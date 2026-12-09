@@ -3,9 +3,14 @@ name: Verify
 # documentation-only; checks runs the repository checks and the Gradle verification tasks that are
 # not tests; test-shard-1 to test-shard-3 run the test task's tests in the shards of
 # backend/test-shards.txt (shard 3 also runs e2eTest); image builds the jar, the SBOM and the image
-# from source and runs every smoke test and scan on it; build is the required check that passes
-# only when every one of those parts succeeded and the shards together ran every test class once.
-# dependencies and static-analysis are the other required checks.
+# from source, builds the dashboard image (frontend/Dockerfile, step F.3 of docs/FRONTEND_PLAN.md) and
+# runs every smoke test and scan on them; frontend installs, lints, type-checks, tests, builds, runs
+# the built server, audits and inventories the dashboard (frontend/, steps F.1 and F.2);
+# frontend-e2e runs the dashboard's Playwright tests in Chromium and Firefox against the full stack of
+# the images that image built (step F.3); static-analysis-typescript runs CodeQL on the TypeScript and
+# JavaScript; build is the required check that passes only when every one of those parts succeeded
+# and the shards together ran every test class once. dependencies and static-analysis are the other
+# required checks.
 #
 # Documentation-only pull requests: only on pull_request, when every changed path is a Markdown
 # file that no build, test, image, smoke test or scanner reads (scripts/classify-changes.py), the
@@ -398,6 +403,28 @@ jobs:
           scripts/gradle-ci.sh gradle-package clean bootJar cyclonedxBom
       - name: Build image from source with strict dependency verification
         run: docker build --progress=plain --build-arg VCS_REF=${{ github.sha }} -t hookrelay-review:local backend
+      - name: Build the dashboard image (frontend/Dockerfile, step F.3 of docs/FRONTEND_PLAN.md)
+        # Build context frontend/ with its deny-all .dockerignore; npm ci installs exactly the lock file
+        # without lifecycle scripts, and the build fails when sharp or @img is traced into the standalone
+        # output.
+        run: docker build --progress=plain --build-arg VCS_REF=${{ github.sha }} -t hookrelay-frontend:local frontend
+      - name: Check the dashboard image's contract and its build context
+        # The image runs as node (uid 1000) with a health check of /healthz and the 384 MiB heap cap,
+        # carries this commit's revision label, and the build context keeps a planted .env.local,
+        # node_modules, the tests and the end-to-end suite out (scripts/test_frontend_build_context.sh).
+        shell: bash
+        run: |
+          set -euo pipefail
+          inspect() { docker image inspect --format "$1" hookrelay-frontend:local; }
+          [ "$(inspect '{{.Config.User}}')" = node ] || { echo "::error::the dashboard image does not run as node"; exit 1; }
+          [ "$(docker run --rm --entrypoint id hookrelay-frontend:local -u)" = 1000 ] || { echo "::error::user node is not uid 1000"; exit 1; }
+          inspect '{{json .Config.Healthcheck.Test}}' | grep -F 'http://127.0.0.1:3000/healthz' >/dev/null ||
+            { echo "::error::the dashboard image has no health check of /healthz"; exit 1; }
+          inspect '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'NODE_OPTIONS=--max-old-space-size=384' ||
+            { echo "::error::NODE_OPTIONS is not the 384 MiB heap cap"; exit 1; }
+          [ "$(inspect '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA" ] ||
+            { echo "::error::the dashboard image does not carry this commit's revision label"; exit 1; }
+          scripts/test_frontend_build_context.sh
       - name: Check the beta deployment topology statically (ports, networks, secrets, hardening, edge, egress policy)
         # Remediation step R8.3 (ADR-024): docker compose config of deploy/compose.prod.yml with the
         # placeholder environment, the Caddyfiles, the nftables policy, the staging receiver, scripts.
@@ -452,8 +479,9 @@ jobs:
         # for Actuator at the edge, no published backend, database or broker port, liveness only inside
         # the container, read-only root filesystems, least-privilege roles and ingestion through the edge;
         # since step A.1 also the sign-in host (discovery, 404 for admin and master realm, forwarded and
-        # log hygiene), Keycloak's database and role, configure-realm.sh and the API with Keycloak stopped.
-        run: python3 scripts/verify-compose-prod.py --live --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local
+        # log hygiene), Keycloak's database and role, configure-realm.sh and the API with Keycloak stopped;
+        # since step F.3 also the dashboard host (headers, access-log redaction) and the frontend container.
+        run: python3 scripts/verify-compose-prod.py --live --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local
       - name: Validate alert rules, Prometheus and Alertmanager configuration
         # The images are the digest-pinned references of docker-compose.yml's observability profile.
         shell: bash
@@ -511,6 +539,19 @@ jobs:
           HOOKRELAY_SCAN_REPORT_NAME: keycloak
           HOOKRELAY_TRIVY_IGNORE_FILE: deploy/keycloak/trivyignore.yaml
         run: scripts/scan-containers.sh
+      - name: Scan the dashboard image (hookrelay-frontend, step F.3) and check its image SBOM
+        # The HIGH/CRITICAL gate of a HookRelay image, never with an ignore file; reports
+        # trivy-frontend.json and trivy-frontend-sbom.cdx.json (the image SBOM that a release attests),
+        # which scripts/check-frontend-sbom.py then checks: no sharp, @img/sharp-*, @next/swc-* or
+        # Playwright package, a next component and the operating system present.
+        env:
+          HOOKRELAY_IMAGE: hookrelay-frontend:local
+          HOOKRELAY_SCAN_REPORT_NAME: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/scan-containers.sh
+          python3 scripts/check-frontend-sbom.py backend/build/reports/trivy-frontend-sbom.cdx.json
       - name: Scan the third-party images of the beta deployment
         # Caddy, PostgreSQL, RabbitMQ and the staging receiver's Python image, pinned by digest under
         # deploy/ (remediation step R8.3; docs/release-process.md, "Scan scope"); same threshold, with
@@ -529,14 +570,152 @@ jobs:
           name: build-and-image-reports
           path: backend/build/reports/
           retention-days: 14
+      - name: Save the images of the dashboard's end-to-end stack for the frontend-e2e job
+        # The exact images this job built and scanned; frontend-e2e loads them instead of building again.
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker save hookrelay-review:local hookrelay-postgres:local hookrelay-keycloak:local hookrelay-frontend:local \
+            | gzip -1 > "$RUNNER_TEMP/e2e-images.tar.gz"
+          ls -l "$RUNNER_TEMP/e2e-images.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-images
+          path: ${{ runner.temp }}/e2e-images.tar.gz
+          compression-level: 0
+          retention-days: 1
+  frontend:
+    # The dashboard (step F.1 of docs/FRONTEND_PLAN.md, ADR-038; frontend/README.md). Node.js comes
+    # from frontend/.nvmrc and npm is the one it bundles; engine-strict in frontend/.npmrc makes
+    # npm ci refuse any other Node.js or npm version. Lifecycle scripts never run; packages come only
+    # from https://registry.npmjs.org/ (frontend/.npmrc, scripts/check-frontend.py). No npm cache is
+    # restored. Skipped for documentation-only pull requests like every build job.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked dependency tree without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Verify the registry signatures and provenance attestations of the installed packages
+        run: npm audit signatures
+      - name: Require a consistent tree (no invalid, missing or extraneous package, no unmet peer)
+        run: npm ls --all
+      - name: Lint (eslint-config-next and the project rules, no warning allowed)
+        run: npm run lint
+      - name: Type-check (TypeScript strict)
+        run: npm run typecheck
+      - name: Unit tests (node --test)
+        run: npm test
+      - name: Build the standalone server
+        run: npm run build
+      - name: Run the built standalone server against a fake realm and console API
+        run: npm run test:standalone
+      - name: Fail on any HIGH or CRITICAL npm advisory without a valid, expiring exception
+        run: node scripts/audit-gate.mjs
+      - name: Write the lock-file dependency inventory (CycloneDX, pinned Trivy; not attested)
+        run: mkdir -p build/reports && ../scripts/frontend-sbom.sh
+      - name: Check the lock-file policy, the source bans and the licence allowlist
+        run: python3 ../scripts/check-frontend.py --summary
+      - name: Check that the generated OpenAPI types match docs/openapi.yaml
+        run: npm run gen:api && git diff --exit-code src/server/backend/types.gen.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: frontend-reports
+          path: frontend/build/reports/
+          retention-days: 14
+  frontend-e2e:
+    # The dashboard's Playwright tests (step F.3 of docs/FRONTEND_PLAN.md, H.6 and H.7; Phase A gate
+    # criterion M.7) in Chromium and Firefox, against deploy/compose.prod.yml with deploy/compose.smoke.yml
+    # and the images the image job built and scanned: sign-in through Keycloak's pages, sign-out, cookie
+    # and storage checks, session fixation, the Origin check, the CSP in the browser, the loop breaker
+    # with a backend that refuses every token, and Caddy's access-log redaction. The browsers come from
+    # the digest-pinned Playwright image of the same version as @playwright/test; npm ci installs the
+    # locked test tool without lifecycle scripts. Required through build.
+    needs: [changes, image]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.image.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked dependency tree (the Playwright test runner) without lifecycle scripts
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-images
+          path: ${{ runner.temp }}
+      - name: Load the images of the image job and pull the pinned Playwright image
+        shell: bash
+        run: |
+          set -euo pipefail
+          gunzip -c "$RUNNER_TEMP/e2e-images.tar.gz" | docker load
+          docker pull "$(python3 -c 'import importlib.util as u; s = u.spec_from_file_location("e", "scripts/verify-dashboard-e2e.py"); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.PLAYWRIGHT_IMAGE)')"
+      - name: Run the dashboard's end-to-end tests against the full stack (Chromium and Firefox)
+        run: python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: frontend-e2e-reports
+          path: frontend/build/reports/playwright/
+          retention-days: 14
+  static-analysis-typescript:
+    # CodeQL security queries for the dashboard's TypeScript and the repository's other JavaScript
+    # (postman/), step F.1 H.4, with the same pinned actions as static-analysis. A job of its own:
+    # CodeQL's build-mode input applies to one language per job (init/action.yml), and a matrix would
+    # rename the required static-analysis check. Required through build.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          category: /language:javascript-typescript
   build:
-    # The required check: it passes only when changes, gradle-dependencies, checks, every test shard
-    # and image succeeded (for a documentation-only pull request: when changes and checks succeeded
-    # and the others were skipped by their conditions), and when the shards' results match the
-    # plan. always() lets it fail instead of being skipped when a part fails or is cancelled. A
-    # failed gradle-dependencies job does not skip the jobs after it (!cancelled()); they resolve on
-    # their own, and build still fails.
-    needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, image]
+    # The required check: it passes only when changes, gradle-dependencies, checks, every test shard,
+    # image, frontend, frontend-e2e and static-analysis-typescript succeeded (for a documentation-only pull
+    # request: when changes and checks succeeded and the others were skipped by their conditions),
+    # and when the shards' results match the plan. always() lets it fail instead of being skipped
+    # when a part fails or is cancelled. A failed gradle-dependencies job does not skip the jobs
+    # after it (!cancelled()); they resolve on their own, and build still fails.
+    needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, image, frontend,
+            frontend-e2e, static-analysis-typescript]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -552,6 +731,9 @@ jobs:
           TEST_SHARD_2: ${{ needs.test-shard-2.result }}
           TEST_SHARD_3: ${{ needs.test-shard-3.result }}
           IMAGE: ${{ needs.image.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+          FRONTEND_E2E: ${{ needs.frontend-e2e.result }}
+          STATIC_ANALYSIS_TYPESCRIPT: ${{ needs.static-analysis-typescript.result }}
         run: |
           set -uo pipefail
           if [ "$DOCS_ONLY" = true ]; then expected=skipped; else expected=success; fi
@@ -559,7 +741,9 @@ jobs:
           for part in "changes $CHANGES success" "gradle-dependencies $GRADLE_DEPENDENCIES $expected" \
             "checks $CHECKS success" \
             "test-shard-1 $TEST_SHARD_1 $expected" "test-shard-2 $TEST_SHARD_2 $expected" \
-            "test-shard-3 $TEST_SHARD_3 $expected" "image $IMAGE $expected"; do
+            "test-shard-3 $TEST_SHARD_3 $expected" "image $IMAGE $expected" \
+            "frontend $FRONTEND $expected" "frontend-e2e $FRONTEND_E2E $expected" \
+            "static-analysis-typescript $STATIC_ANALYSIS_TYPESCRIPT $expected"; do
             read -r name result wanted <<< "$part"
             if [ "$result" = "$wanted" ]; then
               echo "$name: $result"

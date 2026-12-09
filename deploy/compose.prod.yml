@@ -12,7 +12,10 @@
 #   edge     internal, 172.30.0.0/24, hr-edge:    Caddy (.10) -> backend (.20) 8080, readiness 9090;
 #                                                 Caddy and backend -> keycloak (.30) 8080 (step A.1);
 #                                                 the backend names Keycloak keycloak-edge, an alias
-#                                                 on edge only (the service name resolves to .12 on data)
+#                                                 on edge only (the service name resolves to .12 on data);
+#                                                 Caddy -> frontend (.40) 3000, frontend -> backend 8080
+#                                                 and keycloak 8080 (FRONTEND_PLAN step F.3); the
+#                                                 frontend joins edge only (no Internet, no data)
 #   data     internal, 172.29.0.0/24, hr-data:    postgres (.10), rabbitmq (.11), backend (.20),
 #                                                 keycloak (.12, PostgreSQL only)
 #   egress   bridge,   172.28.0.0/24, hr-egress:  backend (.20) only; outbound webhooks, IPv6 off
@@ -39,9 +42,9 @@
 # A Compose file secret is a bind mount, so its uid, gid and mode attributes are ignored: the host
 # directory's 0700 mode is what keeps other host users out.
 #
-# Images: the backend, hookrelay-postgres and hookrelay-keycloak are release digests supplied at
-# deploy time (docs/release-process.md); every other image is pinned by tag and multi-platform index
-# digest (scripts/check-image-pins.py).
+# Images: the backend, the dashboard (hookrelay-frontend), hookrelay-postgres and hookrelay-keycloak
+# are release digests supplied at deploy time (docs/release-process.md); every other image is pinned
+# by tag and multi-platform index digest (scripts/check-image-pins.py).
 name: hookrelay-prod
 
 x-logging: &logging
@@ -69,6 +72,7 @@ services:
     environment:
       HOOKRELAY_PUBLIC_HOST: ${HOOKRELAY_PUBLIC_HOST:?set the public DNS name of the API}
       HOOKRELAY_AUTH_HOST: ${HOOKRELAY_AUTH_HOST:?set the public DNS name of the sign-in host}
+      HOOKRELAY_DASHBOARD_HOST: ${HOOKRELAY_DASHBOARD_HOST:?set the public DNS name of the dashboard host}
       ACME_EMAIL: ${ACME_EMAIL:?set the ACME account contact address}
     # IPv4 only (host_ip 0.0.0.0; the API's public name has an A record only). Without it Docker
     # also listens on [::] through docker-proxy, a second path into Caddy that bypasses Docker's
@@ -83,6 +87,8 @@ services:
       # Step A.1: the shared snippets and the sign-in site (deploy/caddy, ADR-028).
       - ./caddy/snippets/edge-hardening.caddy:/etc/caddy/snippets/edge-hardening.caddy:ro
       - ./caddy/keycloak-site.caddy:/etc/caddy/keycloak-site.caddy:ro
+      # FRONTEND_PLAN step F.3: the dashboard site (its own headers and access log).
+      - ./caddy/dashboard-site.caddy:/etc/caddy/dashboard-site.caddy:ro
       # Certificates, the ACME account key and locks. Keep it across deployments (CA rate limits).
       - caddy_data:/data
     deploy:
@@ -92,7 +98,8 @@ services:
           pids: 256
     stop_grace_period: 15s
     logging: *logging
-    # Never on keycloak: the API site must start and serve while Keycloak is down (step A.1).
+    # Never on keycloak or frontend: the API site must start and serve while Keycloak or the dashboard
+    # is down (step A.1, FRONTEND_PLAN F.3).
     depends_on:
       backend:
         condition: service_healthy
@@ -395,6 +402,50 @@ services:
       data:
         ipv4_address: 172.29.0.12
 
+  frontend:
+    # The dashboard and its backend-for-frontend (FRONTEND_PLAN step F.3, ADR-037, ADR-038): the
+    # release's hookrelay-frontend image by digest (frontend/Dockerfile), the Next.js standalone server
+    # as the image's user node (uid 1000). Caddy proxies https://<dashboard host> to it on edge; it
+    # calls the console API (backend:8080) and Keycloak's token and JWKS endpoints (keycloak-edge:8080)
+    # there, and has no other network. Sessions live in its memory (one instance, ADR-037): a restart
+    # signs users in again through Keycloak's SSO session. Nothing depends on it.
+    image: ${HOOKRELAY_FRONTEND_IMAGE:?set the dashboard release image by digest}
+    restart: unless-stopped
+    # The image's own user (node, uid 1000); the secret file is mode 0444 inside the 0700 directory.
+    user: "1000:1000"
+    # The standalone server writes nothing at run time with image optimisation off (verified in step
+    # F.3); /tmp is the only writable path.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # Every value equals its counterpart of the backend (scripts/verify-compose-prod.py): the origin
+      # is the backend's HOOKRELAY_DASHBOARD_BASE_URL and the issuer the backend's HOOKRELAY_OIDC_ISSUER.
+      HOOKRELAY_DASHBOARD_ORIGIN: https://${HOOKRELAY_DASHBOARD_HOST:?set the dashboard host}
+      HOOKRELAY_BACKEND_INTERNAL_URL: http://backend:8080
+      HOOKRELAY_OIDC_ISSUER: https://${HOOKRELAY_AUTH_HOST:?set the Keycloak public host}/realms/hookrelay
+      # Keycloak's alias on edge only, as the backend uses (the service name resolves to its data
+      # address, which the host policy never admits); plain HTTP on the internal network (D-A18).
+      HOOKRELAY_OIDC_INTERNAL_BASE_URL: http://keycloak-edge:8080
+      HOOKRELAY_OIDC_CLIENT_ID: hookrelay-dashboard
+      HOOKRELAY_OIDC_CLIENT_SECRET_FILE: /run/secrets/keycloak-dashboard-client-secret
+      HOOKRELAY_KEYCLOAK_ACCOUNT_URL: https://${HOOKRELAY_AUTH_HOST:?set the Keycloak public host}/realms/hookrelay/account
+    secrets:
+      - keycloak-dashboard-client-secret
+    deploy:
+      resources:
+        limits:
+          # The image caps the V8 heap at 384 MiB (NODE_OPTIONS); the rest is for code and buffers.
+          memory: 512m
+          pids: 256
+    stop_grace_period: 15s
+    logging: *logging
+    networks:
+      edge:
+        ipv4_address: 172.30.0.40
+
 networks:
   ingress:
     driver: bridge
@@ -469,7 +520,7 @@ secrets:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/keycloak-db-password
   # The two client secrets of realm hookrelay. deploy/keycloak/bin/configure-realm.sh reads them on
   # the host and sets them in Keycloak; the backend mounts the admin client's since step A.7, the
-  # frontend (FRONTEND_PLAN F.3) will mount the dashboard client's.
+  # frontend the dashboard client's since FRONTEND_PLAN step F.3 (each only its own).
   keycloak-dashboard-client-secret:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/keycloak-dashboard-client-secret
   hookrelay.console.keycloak-admin.client-secret:

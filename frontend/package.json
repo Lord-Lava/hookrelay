@@ -1,0 +1,47 @@
+{
+  "name": "hookrelay-dashboard",
+  "version": "0.0.0",
+  "private": true,
+  "description": "HookRelay dashboard: Next.js App Router application and backend-for-frontend (docs/FRONTEND_PLAN.md).",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "type": "module",
+  "engines": {
+    "node": "26.13.0",
+    "npm": "11.20.0"
+  },
+  "packageManager": "npm@11.20.0",
+  "imports": {
+    "#server/*": "./src/server/*",
+    "#lib/*": "./src/lib/*",
+    "#components/*": "./src/components/*"
+  },
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1 -p 3001",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint --max-warnings=0 .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --conditions=react-server --experimental-test-coverage \"test/**/*.test.ts\"",
+    "test:standalone": "node --test \"test/standalone/*.check.ts\"",
+    "gen:api": "openapi-typescript ../docs/openapi.yaml -o src/server/backend/types.gen.ts"
+  },
+  "dependencies": {
+    "next": "16.5.0",
+    "openid-client": "6.9.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "eslint": "9.39.5",
+    "eslint-config-next": "16.5.0",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

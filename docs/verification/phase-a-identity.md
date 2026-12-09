@@ -304,3 +304,221 @@ Reviewed 2026-12-06 on `7914e28` by a separate review agent that did not write A
   passes, because the ID token fails the audience check and the refresh token the signature check.
   Sections 3 and 5, the test comment and `docs/AUTH_PLAN.md` now say so and cite
   `ConsoleJwtValidatorsTest` for the `typ` check itself.
+
+## 13. Addendum (step F.2, 2026-12-07): criterion M.8
+
+Step F.2 of [`docs/FRONTEND_PLAN.md`](../FRONTEND_PLAN.md) built the dashboard's backend-for-frontend
+([ADR-037](../architecture.md#adr-037-dashboard-backend-for-frontend--server-side-sessions-csrf-and-csp)),
+so the BFF half of threat T5 (section 5) now has tests. This addendum records them; sections 1 to 12
+are unchanged.
+
+| Field | Value |
+|---|---|
+| Branch and parent | `feature/dashboard-foundation`, step F.2 on top of `c5e1f82` (step F.1); the commit that adds this addendum |
+| Date | 2026-12-07 (UTC) |
+| Environment | the same workstation as section 1; Node.js 26.13.0 in `node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216` without network (frontend/README.md, "Development on a TLS-intercepting network"); Keycloak 26.8.2 as `hookrelay-keycloak:local` with the local realm for the local run |
+| CI run | none (nothing is pushed); the `frontend` job of `verify.yml` runs the same `npm test` (superseded: section 15 records the CI run of PR #53) |
+
+**T5, BFF half: CSRF and session fixation.**
+
+| Control | Tests (all in `frontend/test/`) |
+|---|---|
+| Exact Origin check on every unsafe method, in `proxy.ts` (covers Server Actions and route handlers). Corrected 2026-12-09: only on the paths the proxy matcher selects, and until commit `143619d` the matcher let lookalike paths such as `/favicon.icoX`, `/_next/staticX` and `/_next/imageX` skip the proxy (section 15) | `proxy.test.ts`: `givenPostWithNullOrigin_whenProxied_then403`, `givenServerActionPostFromSiblingOrigin_whenProxied_then403`, `givenUnsafeMethodWithoutOrigin_whenProxied_then403` (POST, PUT, PATCH, DELETE) |
+| The same check repeated by the sign-out handler | `origin.test.ts` (missing, `null`, foreign, same-site sibling `https://api.example.in`, `Sec-Fetch-Site: cross-site`, near misses; same origin with and without fetch metadata accepted); `logout.test.ts`: `givenForgedLogout_whenHandled_thenForbiddenAndSessionKept` (no Origin, `null`, `https://evil.localhost`) |
+| Login CSRF: `state` bound to a single-use server-side transaction and its `__Host-hr_login` cookie | `oidc-flow.test.ts`: `givenStateMismatch_whenCallbackHandled_thenRejectedAndNoSession`, `givenReusedLoginTransaction_whenCallbackHandledTwice_thenSecondRejected`, `givenErrorAnswerWithForeignState_whenCallbackHandled_thenExpiredPageWithoutErrorCode` |
+| Code injection: PKCE S256, `nonce`, ID-token signature, `iss`, `aud` and `exp` | `oidc-flow.test.ts`: `givenTokenRequest_whenSent_thenClientSecretBasicAuthorizationHeaderAndCodeVerifier`, `givenWrongNonce_whenIdTokenValidated_thenRejected`, the four `givenIdToken…_whenValidated_thenRejected` cases |
+| Session fixation: a new 256-bit ID after every sign-in, any incoming session deleted | `oidc-flow.test.ts`: `givenExistingSessionCookie_whenLoginCompletes_thenOldSessionDeletedAndNewIdIssued` (a live session and a planted cookie value) |
+| Logout CSRF through `/auth/session-ended`: a live session is never touched | `session-ended.test.ts`: `givenLiveSessionCookie_whenSessionEndedRequested_thenNothingClearedAndRedirectToReturnTo` |
+
+Commands and results:
+
+| Command | Exit | Result |
+|---|---|---|
+| `npm ls --all`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` (in the container above) | 0 | `npm test`: 210 tests in 36 suites, 210 passed, 0 failed, 0 skipped (56 of step F.1, 154 of step F.2) |
+| `npm test -- --test-name-pattern='given'` | 0 | 210 of 210 |
+| The 14 new test files on the parent commit `c5e1f82` (a worktree with only the test files copied) | 1 | 14 files fail with `ERR_MODULE_NOT_FOUND` (the BFF does not exist there); the 56 tests of F.1 pass |
+| Behavioural red run: `givenValidCallback_whenHandled_thenNewSessionCookieAndRedirectToReturnTo` against a callback handler that answered 501 | 1 | `AssertionError: 501 !== 303` at the callback's status; the sign-in half of the test passed |
+| Mutation: `enableNonRepudiationChecks` removed from `src/server/oidc/client.ts` | 1 | `givenIdTokenSignedByKeyOutsideJwks_whenValidated_thenRejected` and the JWKS test fail; restored |
+
+**Local run against the real Keycloak** (outside the repository; the committed tree plus one
+scratch page `/auth-check` under the F.2 dashboard layout; since the review of F.2 it is committed
+as `frontend/src/app/(dashboard)/auth-check/page.tsx`):
+the local Compose stack with `hookrelay-review:pr48all` as the backend, a scripted browser and
+Chromium. The authorization request without `code_challenge` was refused (`error=invalid_request`,
+no code); sign-in through Keycloak's form landed on the page with the user from
+`GET /v1/console/me`; a planted cookie value was replaced; `POST /auth/logout` with `Origin: null`,
+`https://evil.localhost`, no Origin, and a Server Action POST from another origin were answered
+403 and the session stayed; every script tag carried the response's nonce; no JWT, session ID or
+client secret was in the HTML, the RSC payload or the BFF's log; after 292 seconds the access
+token was refreshed (`refresh_ok`); sign-out ended Keycloak's session and landed on `/signed-out`;
+the old cookie replayed afterwards went to `/auth/session-ended`, was cleared, and was sent to
+sign-in once.
+
+**Gate.** Criterion M.8 ("the BFF's CSRF and session-fixation tests of F.2 pass") is **met** on
+this branch, locally; CI evidence follows with the first push. T5's BFF half maps to the tests
+above. Criterion M.7 (the Playwright sign-in journey) stays **conditional** until step F.3. With
+M.8 met and M.7 conditional, the gate remains CONDITIONAL PASS by the plan's rule.
+
+**Not verified here.** The browser-level proofs of F.3 (Playwright in Chromium and Firefox against
+`https://app.localhost`, Firefox's `form-action` behaviour, the loop breaker with a backend that
+answers 401 to every console call); a CI run.
+
+**Review of step F.2, fix round 1 (2026-12-07).** The independent review ran the built standalone
+server and found that `instanceof` checks failed across Next.js bundles: a backend 401 rendered a
+500 page instead of ending the session (the loop breaker was never reached), and an unreachable
+token endpoint gave 400 instead of 502. The controls of the table above were not affected (the
+reviewer's mutation run killed 18 of 19 mutants, the survivor being equivalent). The fix brands
+every BFF error class and tests it with guards (ADR-037 note 3). Results after the fix, in the
+same container:
+
+| Command | Exit | Result |
+|---|---|---|
+| `npm ls --all`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` | 0 | `npm test`: 240 tests in 42 suites, 240 passed, 0 failed, 0 skipped |
+| `npm run test:standalone` (the built standalone server, fake realm and fake console API) | 0 | 4 of 4 (5 of 5 from `143619d`, 6 of 6 on the final tree of the PR #53 review; section 15): the protected page with the user and nonced scripts; a persistent backend 401 after a fresh sign-in answers 307 to `/auth/session-ended?returnTo=%2Fauth-check&fresh=1`, then the error page with the sign-out form and no redirect, and the store entry is gone; an unreachable token endpoint answers 502; no token, code or secret and no unhandled error in the server's output |
+| The same check on the commit under review (the placeholder page added, nothing else) | 1 | `status 500 without Location`, `400 !== 502`, and `⨯ [SessionEndedError]` in the server's output |
+| `test/cross-bundle.test.ts` and `test/lint-rules.test.ts` with the two consumers' `instanceof` checks and the ESLint configuration of the commit under review restored | 1 | `Error [SessionEndedError]` thrown from the second module instance, `400 !== 502`, and the eight new lint cases fail |
+
+The browser-level loop-breaker test of F.3 still runs against the built image; this record does
+not replace it.
+
+## 14. Addendum (step F.3, 2026-12-07): criterion M.7
+
+Step F.3 of [`docs/FRONTEND_PLAN.md`](../FRONTEND_PLAN.md) ships the dashboard as the container
+`frontend` of the beta topology (ADR-038 amendment) and adds the Playwright suite that drives the
+sign-in chain in real browsers against the real Keycloak. This addendum records criterion M.7
+("the Playwright sign-in journey passes"); sections 1 to 13 are unchanged.
+
+| Field | Value |
+|---|---|
+| Branch and parent | `feature/dashboard-foundation`, step F.3 on top of `b309ae8` (step F.2 and its review fix); the commit that adds this addendum |
+| Date | 2026-12-07 (UTC) |
+| Stack | `deploy/compose.prod.yml` with `deploy/compose.smoke.yml` (Caddy's internal CA, hosts `api.localhost`, `auth.localhost`, `app.localhost`), started by `scripts/verify-dashboard-e2e.py` with generated secrets: backend `hookrelay-review:pr48all`, `hookrelay-postgres:local`, `hookrelay-keycloak:local` (Keycloak 26.8.2, the realm rendered and configured by `configure-realm.sh` with a temporary bootstrap administrator), and `hookrelay-frontend:local` |
+| Dashboard image | `hookrelay-frontend:local` built from this tree with the local substitute of `frontend/Dockerfile` (npm read from a host cache offline, the runtime stage's `apk` minimum-version upgrade left out, because this workstation's proxy blocks both inside containers); 278,979,708 bytes |
+| Browsers | `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` (the tag's OCI index digest, checked with `docker buildx imagetools inspect`), Chromium and Firefox, `@playwright/test` 1.65.2 from the lock file, in Caddy's network namespace |
+| CI run | none (nothing is pushed); job `frontend-e2e` of `verify.yml` runs the same script (superseded: section 15 records the CI run of PR #53) |
+
+**The journey and the browser-level proofs** (`frontend/e2e/`, each test in Chromium and Firefox):
+
+| Test | Proves |
+|---|---|
+| `givenTestUser_whenSigningInToAuthCheck_thenAuthenticatedPlaceholderShown` | sign-in through Keycloak's own pages lands on the protected `/auth-check` with the user from `GET /v1/console/me`; no CSP violation |
+| `givenSignedIn_whenSignOut_thenLandsOnSignedOutWithoutKeycloakError` | the sign-out form's redirect to Keycloak's end-session endpoint passes `form-action`; `/signed-out` without a Keycloak error page; the session cookie is gone |
+| `givenJavaScriptDisabled_whenSignOutFormSubmitted_thenSignedOut` | Keycloak's form and the dashboard's sign-out form work without JavaScript; the next visit asks for the password again |
+| `givenSignedIn_whenCookiesInspected_thenSessionCookieHttpOnlySecureLaxHostPrefixed` | `__Host-hr_session`: HttpOnly, Secure, SameSite=Lax, Path=/, host-only, a session cookie, 43 base64url characters; no cookie readable by scripts |
+| `givenSignedIn_whenStorageInspected_thenNoTokenInLocalStorageSessionStorageOrDocumentCookie` | no JWT and no session ID in `localStorage`, `sessionStorage`, `document.cookie` or the page HTML |
+| `givenPlantedSessionCookie_whenSignInCompletes_thenCookieValueChanged` | session fixation: a planted value is replaced at sign-in |
+| `givenForeignOriginForm_whenPostingLogout_thenForbiddenAndStillSignedIn` | a form on `https://evil.localhost` posting to `/auth/logout` gets 403 and the session stays. Corrected 2026-12-09: this row called the origin same-site, so that SameSite=Lax sends the cookie; it is cross-site (`localhost` is a public suffix), the browser withheld the cookie, and the test did not exercise the signed-in case. Two tests replace it (section 15) |
+| `givenSignedOut_whenBackNavigation_thenRedirectedToLogin` | the back button after sign-out shows no protected content and leads to Keycloak's sign-in |
+| `givenBackend401AfterFreshLogin_whenPageRequested_thenErrorPageAndNoRedirectLoop` | with the backend's audience mismatched (second phase), one authorization request, then `/auth/session-ended?returnTo=/auth-check&fresh=1` answers 200 with the error page and the sign-out form; no loop |
+| `givenCallbackCompleted_whenCaddyAccessLogRead_thenNoCodeOrStateValue` | the callback's `code`, `state` and `session_state` values and any JWT are absent from Caddy's access log, on the sign-in host and the dashboard host |
+| `givenInjectedInlineScript_whenPageLoaded_thenBlockedByCspAndViolationObserved` | an inline script without the nonce, served with the page's real headers, is blocked: one `script-src` violation, its side effect absent, the nonced scripts ran |
+| `givenAuthCheckDashboardPage_whenHeadersInspected_thenCspNonceFrameAncestorsNoneNoStoreAndReferrerPolicySameOrigin` | one CSP with the response's nonce and `'strict-dynamic'`, `frame-ancestors 'none'`, no `unsafe-*`, every script tag with the nonce, `no-store`, exactly one `Referrer-Policy: same-origin`, `nosniff`, HSTS, no `Server` or `Via` |
+| `givenApiHost_whenConsolePathRequested_then404` | `/v1/console/me` through the API host answers 404, `/v1/endpoints` 401 |
+
+Commands and results (the last run of each on the final tree):
+
+| Command | Exit | Result |
+|---|---|---|
+| `python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:pr48all --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local` | 0 | 6 of 6 assertions: stack healthy (the frontend healthy by its image's health check), realm configured, main phase 24 of 24 (12 Chromium, 12 Firefox; JUnit 24 tests, 0 failures, 0 errors, 0 skipped; superseded by section 15), backend recreated with the mismatched audience, loop-breaker phase 2 of 2, no generated secret, password or token in any container log |
+| The same run's evidence | — | frontend 64.79 MiB after the suite, memory limit 536,870,912 bytes, 256 processes; `HEAD https://app.localhost/auth-check` without a session: 303 to `/auth/login?returnTo=%2Fauth-check` with the nonce CSP, `Cache-Control: no-store`, `Referrer-Policy: same-origin`, HSTS, `nosniff`, no `Server` |
+| `python3 scripts/verify-compose-prod.py --live … --frontend-image hookrelay-frontend:local` | 0 | 26 of 26 static rules and 27 of 27 live assertions, among them `live-dashboard-edge`, `live-dashboard-log-redaction`, `live-frontend-hardening` and `live-auth-log-redaction` with the extended redaction |
+| `npm ls --all`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run test:standalone` (in `node:26.13.0-alpine3.24`, offline) | 0 | `npm test` 240 of 240 (unchanged by F.3); standalone 4 of 4 (superseded by section 15); lint and type check include `e2e/` and `playwright.config.ts` |
+| `deploy/egress/verify-egress.sh` in a Docker-in-Docker host (Docker Engine 29.10.1) with the committed firewall loaded and the topology running (production ports, Caddy's internal CA) | 0 | 58 expectations met, among them the dashboard's: it resolves `backend` and `keycloak-edge` to their `edge` addresses and reaches 8080 on both; 9090 and 9000 get no answer and `edge_denied` grows; no route to PostgreSQL, RabbitMQ or the Internet; Caddy reaches its `/healthz` and not 8080; neither another `edge` address nor the backend opens it |
+
+Red first (scratch logs, not committed):
+
+| Change | Exit | Result |
+|---|---|---|
+| The dashboard site removed from `Caddyfile.smoke` | 1 | `givenTestUser_whenSigningInToAuthCheck_thenAuthenticatedPlaceholderShown` failed in both browsers (`net::ERR_SSL_PROTOCOL_ERROR`, `SSL_ERROR_UNKNOWN`): no site for `app.localhost` |
+| The access-log test before the `edge-log` change | 1 | failed in both browsers: `expect(log).not.toContain(value)` found the callback's code in the sign-in host's log line, from Keycloak's 302 `Location` after the sign-in form (and `state` in the authorization request's URI). `edge-log` now deletes `Location` and replaces `client_data`, `state` and `nonce` (ADR-038 amendment, item 5) |
+| `frontend/.dockerignore` without its `*` line | 1 | `scripts/test_frontend_build_context.sh`: `excluded from the build context but present: .env.local` |
+| The firewall without the two F.3 rules; then with an extra rule admitting the dashboard to the backend's 9090 | 1, 1 | `verify-egress.sh`: `frontend cannot reach backend:8080: timeout` and `Caddy cannot fetch http://172.30.0.40:3000/healthz`; then `172.30.0.20:9090 not blocked: connected` |
+
+**Gate.** Criterion M.7 is **met** on this branch, locally: the Playwright sign-in journey passes in
+Chromium and Firefox against the real Keycloak, on the protected `/auth-check` fixture without any
+F.4 route or action. CI evidence follows with the first push (FRONTEND_PLAN F.3 M.1 asks for CI).
+Every criterion M.1 to M.9 now holds: M.1 in CI run 47678878411 (section 9), M.8 (section 13) and
+M.7 locally on this branch. The gate decision stays **CONDITIONAL PASS** until a CI run of this
+branch passes the `frontend` and `frontend-e2e` jobs; it is PASS by the plan's rule from then on.
+
+**Not verified here.** A CI run (`frontend-e2e`, the dashboard image's Trivy gate, the release dry
+run); `deploy/egress/verify-egress.sh` on a beta host (it ran in Docker-in-Docker only); the
+dashboard image built from the committed `frontend/Dockerfile` (the local build replaced two lines,
+above); WebKit (Q-F08, F.9).
+
+## 15. Addendum (PR #53 review, 2026-12-09): criteria M.7 and M.8 re-recorded
+
+The independent review of PR #53 (steps F.1 to F.3) found that sections 13 and 14 overstated two
+proofs, and its fixes changed the code and tests behind M.7 and M.8. This addendum records both
+criteria again from one run of every command on the final tree of the review fixes; the statements
+of sections 13 and 14 that it supersedes are marked there.
+
+| Field | Value |
+|---|---|
+| Branch and commit | `fix/pr53-review` at `a6abb89`: PR #53's head `3b7eb39` and the 16 review-fix commits (`git log --oneline 3b7eb39..a6abb89`) |
+| Date | 2026-12-09 (UTC) |
+| Environment | the workstation of section 1 (macOS 27.2.1, arm64; Docker Engine 29.9.3, linux/arm64; Python 3.14.7); Node.js 26.13.0 in `node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216` without network |
+| Images | backend `hookrelay-review:pr53fix` (the runtime stage of `backend/Dockerfile` with the jar built from this tree by `./gradlew bootJar`); `hookrelay-frontend:pr53fix` built from this tree with the local substitute of `frontend/Dockerfile` described in section 14 (npm offline from a host cache, the runtime `apk` upgrade left out), 278,980,479 bytes; `hookrelay-postgres:local` and `hookrelay-keycloak:local` (Keycloak 26.8.2), unchanged by the branch (`git diff 3b7eb39..a6abb89 -- deploy/postgres deploy/keycloak backend` is empty; the PostgreSQL image's three scripts are identical to `deploy/postgres/`) |
+| Browsers | the Playwright image of section 14 (`v1.65.2-noble@sha256:d25b33f3…`), Chromium and Firefox |
+| CI run | PR #53's head `3b7eb39`, run [48115522191](https://github.com/Lord-Lava/hookrelay/actions/runs/48115522191), before the review fixes: every job passed; `frontend` 240 of 240 unit tests and standalone 5 of 5; `frontend-e2e` main phase 24 of 24 (12 Chromium, 12 Firefox) and the backend-401 phase 2 of 2, both on the old same-site premise (below). The run of the previous head `d3e328f` (48113599996) was cancelled before `frontend-e2e` finished. **This branch has not run in CI.** |
+
+**Findings of the review that touch M.7 and M.8.**
+
+1. *The same-site premise was false (M.7, T5).* `app.localhost` and `evil.localhost` are different
+   sites because `localhost` is a public suffix. The browser withheld the `SameSite=Lax` session
+   cookie from the forged sign-out, so the browser test proved the 403 only for a request without
+   a session, not the production case (`app.<domain>` and `api.<domain>` are one site, the cookie
+   is sent, and only the Origin check refuses the request).
+2. *The proxy matcher's lookalike-path bypass (M.8, T5).* The matcher's exclusions were an
+   unanchored prefix with an unescaped dot, so `/favicon.icoX`, `/_next/staticX` and
+   `/_next/imageX` skipped `proxy.ts`: on the built server they were answered without the CSP and
+   the other headers, and a cross-site POST to them was not refused by the Origin check. Section 13
+   said the check covered every unsafe method. Commit `143619d` ("fix(frontend): anchor the proxy
+   matcher's exclusions", on PR #53 before this review) excludes only `/_next/static/...`, exactly
+   `/_next/image` and exactly `/favicon.ico`. `test/public-paths.test.ts` checks six lookalikes
+   against Next's matcher; the standalone check
+   `givenLookalikesOfExcludedPaths_whenRequested_thenProxyHeadersAndOriginCheckApply` asserts, on
+   the built server, the CSP and `nosniff` on each lookalike and 403 for a cross-site POST.
+
+**Fixes of this review that touch M.7 and M.8.**
+
+| Commit | Change |
+|---|---|
+| `173cf58` | The browser test of the Origin check is split. `givenSameSiteForeignOriginForm_whenPostingLogout_thenSessionCookieSentButForbiddenAndStillSignedIn` serves the attacker page at `https://app.localhost:8443` (SameSite ignores the port: cross-origin, same-site) and asserts that the forged POST carried `__Host-hr_session` with the value in the browser's cookie jar (the request's Cookie header as Playwright reports it from the browser) before it asserts the 403 and the live session. `givenCrossSiteOriginForm_whenPostingLogout_thenNoSessionCookieAndForbiddenAndStillSignedIn` keeps `https://evil.localhost` and asserts that the cookie was withheld |
+| `022df10` | `scripts/verify-dashboard-e2e.py`: a phase passes only with exactly the Chromium and Firefox projects, each running the phase's number of tests counted from `e2e/*.spec.ts`, and no failure, error or skip; every service's log is scanned from before the backend recreate and from the end; the Playwright containers are named and removed; a failed teardown fails the run |
+| `b966aae` | `test/logout.test.ts`: the case with `Origin: https://evil.localhost` and `Sec-Fetch-Site: same-site` is labelled as a claimed, not a real, same-site origin |
+| `e46e8ec`, `45a1c46` | at most 10 sessions per Keycloak subject (one account cannot evict every other session); the loop-breaker unit test fills the store with distinct subjects |
+| `68fbc0f` | `HOOKRELAY_SESSION_MAX_ENTRIES` bounded by the image's heap (at most 25,000) |
+| `f072ab8` | at most 10 pending sign-ins per client address; `HEAD /auth/login` answers 405 without a login transaction (standalone check `givenHeadRequest_whenSignInRouteAsked_then405WithoutLoginCookieAndOptionsOmitsHead`) |
+| `64ebeea` | a session deleted while its refresh grant ran (a sign-out in another tab) ends the render's session instead of being reported live |
+| `7db6de7` | tests for a missing or foreign `iss` in the authorization response (400, no session, no token request) and for the BFF's idle and absolute timeouts |
+| `abb6c70` | Caddy's error log redacts the sign-in values (`code`, `state`, action tokens, `id_token_hint`, `login_hint`, the Referer); live assertion `live-error-log-redaction` |
+
+**Commands and results on `a6abb89`** (each run once, all on this tree):
+
+| Command | Exit | Result |
+|---|---|---|
+| `npm ls --all && npm run lint && npm run typecheck && npm test && npm run build && npm run test:standalone` (in the Node.js container above, `--network none`) | 0 | `npm test`: 256 tests in 44 suites, 256 passed, 0 failed, 0 skipped; `test:standalone`: 6 of 6 (the protected page with nonced scripts, the backend-401 loop breaker, 502 for an unreachable token endpoint, 405 for `HEAD /auth/login`, the lookalike paths through the proxy, no token, code or secret and no unhandled error in the server's output) |
+| `python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:pr53fix --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:pr53fix` | 0 | 6 of 6 assertions: stack healthy; realm configured; main phase 26 of 26, 13 in Chromium and 13 in Firefox (JUnit 26 tests, 0 failures, 0 errors, 0 skipped); backend recreated with the mismatched audience; backend-401 phase 2 of 2, 1 per browser; no generated secret, test password, administrator password or token in 12 log captures (every service before the backend recreate and at the end) |
+| The same run, the Origin-check tests | — | `givenSameSiteForeignOriginForm_…` passed in Chromium and Firefox: the forged POST from `https://app.localhost:8443` carried `__Host-hr_session`, was answered 403 `Forbidden`, and `/auth-check` still showed the signed-in page. `givenCrossSiteOriginForm_…` passed in both: no session cookie, 403, still signed in |
+| `python3 scripts/verify-compose-prod.py --live --image hookrelay-review:pr53fix --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:pr53fix` | 0 | 26 of 26 static rules and 28 of 28 live assertions, among them `live-dashboard-edge`, `live-dashboard-log-redaction`, `live-frontend-hardening`, `live-auth-log-redaction` and the new `live-error-log-redaction` (the frontend and Keycloak stopped: Caddy's error entries carry no sign-in value) |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | 812 tests, OK |
+| every `scripts/check-*.py` except `check-frontend-sbom.py` (it needs an SBOM argument); `python3 scripts/verify-compose-prod.py`; actionlint | 0 | all pass; static policy 26 of 26 rules |
+
+Red evidence for the same-site test (on the e2e fix branch before it was combined, the same test
+code): with the attacker page moved back to `https://evil.localhost`, the harness's main phase
+failed in Chromium and Firefox at `expect(forged.cookies).toContain(sessionCookie)` (received no
+cookie pair). The matcher fix's red runs are in the message of commit `143619d` (standalone 4 pass,
+1 fail on the previous matcher).
+
+**Gate.** M.7 (the Playwright sign-in journey in Chromium and Firefox against the real Keycloak)
+and M.8 (the BFF's CSRF and session-fixation tests, the Origin check now proved for a same-site
+forged POST that carries the session cookie and on the lookalike paths) are **met on this branch,
+locally**. In CI, PR #53's head `3b7eb39` passed `frontend` and `frontend-e2e` (run 48115522191),
+but on the old premise and without the review fixes. By the rule of section 14 the gate stays
+**CONDITIONAL PASS** until a CI run of the combined branch passes `frontend` and `frontend-e2e`.
+
+**Not verified here.** A CI run of this branch; the dashboard image built from the committed
+`frontend/Dockerfile` (local substitute, section 14); `deploy/egress/verify-egress.sh` on this tree
+(section 14's Docker-in-Docker run predates the review; the review changed no firewall rule);
+WebKit (Q-F08, F.9).

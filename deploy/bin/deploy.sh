@@ -8,6 +8,12 @@
 #                                        Compose sees no change: after deploy/bin/render-secrets.sh
 #                                        changed only backend secret files, which a container reads when it
 #                                        starts (docs/secrets.md, step R8.4)
+#   sudo deploy/bin/deploy.sh --recreate-frontend
+#                                        as the first form, but recreate the dashboard (frontend) container
+#                                        even if Compose sees no change: after a rotation of
+#                                        keycloak-dashboard-client-secret, which the dashboard reads when it
+#                                        starts (docs/runbooks/keycloak-operations.md); waits for its /healthz
+#                                        health check, and the smoke for /healthz through Caddy
 #   sudo deploy/bin/deploy.sh --recreate-postgres
 #                                        recreate only postgres and leave the backend release records
 #                                        unchanged: after deploy/bin/render-secrets.sh
@@ -36,8 +42,9 @@
 # Environment:
 #   HOOKRELAY_ENV_FILE           the deployment variables (default deploy/.env.prod)
 #   HOOKRELAY_IMAGE              overrides the file's image reference (rollback, roll-forward)
-#   HOOKRELAY_REQUIRE_SIGNATURE  true: cosign must verify the image signature and SBOM attestation of
-#                                the release workflow before anything starts (paid production)
+#   HOOKRELAY_REQUIRE_SIGNATURE  true: cosign must verify the signature and SBOM attestation of the
+#                                release workflow for both HookRelay images, the backend and the
+#                                dashboard (frontend), before anything starts (paid production)
 # Every other deployment variable comes from the environment file only, and Compose uses exactly the
 # values checked here:
 #   - the file holds only comments and plain KEY=VALUE lines, each key one of deploy/.env.prod.example
@@ -64,6 +71,10 @@
 # deploy/keycloak/trivyignore.yaml still rests on Keycloak having no Internet egress. The smoke also
 # checks the sign-in host's discovery document and its 404 for the admin console.
 #
+# The dashboard (FRONTEND_PLAN step F.3): HOOKRELAY_FRONTEND_IMAGE must equal the release asset
+# deploy/frontend-image-digest.txt (root-owned, like the PostgreSQL and Keycloak digest files), and the
+# smoke requires https://<HOOKRELAY_DASHBOARD_HOST>/healthz to answer 200 through Caddy.
+#
 # Host firewall: the loaded table inet hookrelay_egress must be this checkout's
 # deploy/egress/hookrelay-egress.nft (its version marker, load-egress-policy.sh --verify-loaded); after
 # an upgrade that changed the policy, `systemctl reload hookrelay-egress` comes first (deploy/README.md).
@@ -80,11 +91,13 @@ smtp_file=$deploy_dir/compose.smtp.yml
 compose_files=(-f "$compose_file")
 postgres_digest_file=$deploy_dir/postgres-image-digest.txt
 keycloak_digest_file=$deploy_dir/keycloak-image-digest.txt
+frontend_digest_file=$deploy_dir/frontend-image-digest.txt
 last_good=$deploy_dir/.last-good
 deploy_lock=/run/lock/hookrelay-deploy.lock
 systemd_unit_dir=/etc/systemd/system
 check_only=false
 recreate_backend=false
+recreate_frontend=false
 recreate_postgres=false
 recreate_keycloak=false
 rollback=false
@@ -92,10 +105,11 @@ case "${1:-}" in
 '') ;;
 --check) check_only=true ;;
 --recreate-backend) recreate_backend=true ;;
+--recreate-frontend) recreate_frontend=true ;;
 --recreate-postgres) recreate_postgres=true ;;
 --recreate-keycloak) recreate_keycloak=true ;;
 --rollback) rollback=true ;;
-*) echo "usage: deploy.sh [--check | --recreate-backend | --recreate-postgres | --recreate-keycloak | --rollback]" >&2; exit 2 ;;
+*) echo "usage: deploy.sh [--check | --recreate-backend | --recreate-frontend | --recreate-postgres | --recreate-keycloak | --rollback]" >&2; exit 2 ;;
 esac
 
 # Secret files of compose.prod.yml, rendered by render-secrets.sh; each is root-owned, mode 0444,
@@ -106,7 +120,8 @@ secret_files=(hookrelay.signing.encryption-key spring.datasource.password spring
 keyring_dir=hookrelay.signing.decryption-keys
 required_settings=(HOOKRELAY_IMAGE HOOKRELAY_POSTGRES_IMAGE HOOKRELAY_BACKUP_AZURE_ACCOUNT HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
 	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_CONSOLE_ENABLED HOOKRELAY_ENVIRONMENT
-	HOOKRELAY_AUTH_HOST HOOKRELAY_DASHBOARD_HOST HOOKRELAY_RUNTIME_DIR KEYCLOAK_IMAGE KEYCLOAK_SMTP_ENABLED)
+	HOOKRELAY_AUTH_HOST HOOKRELAY_DASHBOARD_HOST HOOKRELAY_RUNTIME_DIR KEYCLOAK_IMAGE KEYCLOAK_SMTP_ENABLED
+	HOOKRELAY_FRONTEND_IMAGE)
 # Rule CFG-08 of the production configuration guard refuses these passwords as well.
 forbidden_passwords='^(local_only_change_me|guest|postgres|hookrelay)$'
 
@@ -224,6 +239,26 @@ check_environment_file() {
 		fail "HOOKRELAY_DUMP_RECIPIENT must be empty or an age recipient (age1 and 58 bech32 characters)"
 	check_repository_path
 	check_keycloak_settings
+	check_frontend_settings
+}
+
+# The dashboard's image (FRONTEND_PLAN step F.3): the release's hookrelay-frontend digest, recorded in a
+# root-owned file like the PostgreSQL and Keycloak images'.
+check_frontend_settings() {
+	local frontend_image
+	frontend_image=$(setting HOOKRELAY_FRONTEND_IMAGE)
+	if [[ $frontend_image =~ @sha256:0{64}$ ]]; then
+		fail "HOOKRELAY_FRONTEND_IMAGE is still the placeholder digest (use the release's frontend-image-digest.txt)"
+	fi
+	python3 "$repository/scripts/check-image-pins.py" --reference "$frontend_image" >/dev/null ||
+		fail "HOOKRELAY_FRONTEND_IMAGE is not pinned by digest: $frontend_image"
+	[ -f "$frontend_digest_file" ] && [ ! -L "$frontend_digest_file" ] ||
+		fail "$frontend_digest_file is missing or not a regular file (install the release asset)"
+	[ "$(owner_of "$frontend_digest_file")" = 0 ] || fail "$frontend_digest_file must be owned by root"
+	[ $((8#$(mode_of "$frontend_digest_file") & 8#022)) -eq 0 ] ||
+		fail "$frontend_digest_file must not be writable by group or others"
+	[ "$frontend_image" = "$(cat "$frontend_digest_file")" ] ||
+		fail "HOOKRELAY_FRONTEND_IMAGE does not match the scanned release reference in $frontend_digest_file"
 }
 
 # The path of the pgBackRest repository in the backup container (maintainer decision of 2026-12-09):
@@ -414,18 +449,21 @@ check_host_policy() {
 		fail "the loaded host firewall is not this checkout's deploy/egress/hookrelay-egress.nft: run 'systemctl reload hookrelay-egress', check it with deploy/egress/verify-egress.sh, then deploy again (deploy/README.md, Upgrades)"
 }
 
+# Both HookRelay images, the backend and the dashboard, the same way: the keyless signature and the
+# CycloneDX SBOM attestation of the release workflow on a vX.Y.Z tag (docs/release-process.md).
 verify_signature() {
-	local image identity
-	image=$(setting HOOKRELAY_IMAGE)
+	local identity reference
 	command -v cosign >/dev/null 2>&1 || fail "HOOKRELAY_REQUIRE_SIGNATURE=true needs cosign (docs/release-process.md)"
 	identity='^https://github\.com/Lord-Lava/hookrelay/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'
-	cosign verify --certificate-identity-regexp "$identity" \
-		--certificate-oidc-issuer https://token.actions.githubusercontent.com "$image" >/dev/null ||
-		fail "cosign could not verify the signature of $image"
-	cosign verify-attestation --type cyclonedx --certificate-identity-regexp "$identity" \
-		--certificate-oidc-issuer https://token.actions.githubusercontent.com "$image" >/dev/null ||
-		fail "cosign could not verify the SBOM attestation of $image"
-	note "signature and SBOM attestation of $image verified"
+	for reference in "$(setting HOOKRELAY_IMAGE)" "$(setting HOOKRELAY_FRONTEND_IMAGE)"; do
+		cosign verify --certificate-identity-regexp "$identity" \
+			--certificate-oidc-issuer https://token.actions.githubusercontent.com "$reference" >/dev/null ||
+			fail "cosign could not verify the signature of $reference"
+		cosign verify-attestation --type cyclonedx --certificate-identity-regexp "$identity" \
+			--certificate-oidc-issuer https://token.actions.githubusercontent.com "$reference" >/dev/null ||
+			fail "cosign could not verify the SBOM attestation of $reference"
+		note "signature and SBOM attestation of $reference verified"
+	done
 }
 
 # Compose resolves an exported shell variable before the --env-file value, for every variable, so it
@@ -552,6 +590,7 @@ smoke() { # the public edge answers 401 with HSTS for the API and 404 for Actuat
 	[ "$status" = 404 ] || fail "https://$host/actuator/health answered $status, expected 404"
 	note "smoke passed: https://$host/v1/endpoints 401 with HSTS (publicly trusted certificate), /actuator/health 404"
 	smoke_keycloak
+	smoke_dashboard
 }
 
 smoke_keycloak() { # the sign-in host serves realm hookrelay's discovery document and hides the admin console
@@ -569,6 +608,48 @@ smoke_keycloak() { # the sign-in host serves realm hookrelay's discovery documen
 		[ "$status" = 404 ] || fail "https://$host$path answered $status, expected 404"
 	done
 	note "smoke passed: $issuer discovery 200 with S256; /admin/, /realms/master/, /metrics and client registration 404 at the sign-in host"
+}
+
+smoke_dashboard() { # the dashboard host answers its health route through Caddy (FRONTEND_PLAN F.3)
+	local host deadline status
+	host=$(setting HOOKRELAY_DASHBOARD_HOST)
+	deadline=$((SECONDS + 180))
+	while :; do
+		status=$(curl --silent --max-time 10 --resolve "$host:443:127.0.0.1" --output /dev/null \
+			--write-out '%{http_code}' "https://$host/healthz" 2>/dev/null || true)
+		[ "$status" = 200 ] && break
+		[ $SECONDS -lt $deadline ] || fail "https://$host/healthz answered '${status:-no response}', expected 200 (certificate issuance, the frontend container?)"
+		sleep 3
+	done
+	note "smoke passed: https://$host/healthz 200 (the dashboard)"
+}
+
+# Starts the stack, or recreates the one service of a --recreate-* mode, and waits until it is healthy.
+start_stack() {
+	if $recreate_backend; then
+		# Compose sees no configuration change when only the content of a secret file changed.
+		compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate backend ||
+			fail "the backend did not become healthy; inspect 'docker compose ... ps' and the logs"
+	elif $recreate_frontend; then
+		# The dashboard reads its client secret file only when it starts; --wait waits for the image's
+		# health check of /healthz. Through compose(), so only the checked HOOKRELAY_FRONTEND_IMAGE of the
+		# environment file (equal to frontend-image-digest.txt) can be started.
+		compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate frontend ||
+			fail "the dashboard did not become healthy; inspect 'docker compose ... logs frontend'"
+	elif $recreate_postgres; then
+		# Postgres renders /run/pgbackrest/pgbackrest.conf from mounted secret files only at startup.
+		compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate postgres ||
+			fail "postgres did not become healthy; inspect 'docker compose ... ps' and the logs"
+		HOOKRELAY_COMPOSE=$(compose_string) "$deploy_dir/postgres/bin/ensure-keycloak-database.sh" ||
+			fail "role and database keycloak could not be ensured after recreating postgres"
+	elif $recreate_keycloak; then
+		# Keycloak reads keycloak.conf only when it starts; prepare_keycloak has applied the password.
+		compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate keycloak ||
+			fail "keycloak did not become healthy; inspect 'docker compose ... logs keycloak'"
+	else
+		compose up --detach --wait --wait-timeout 300 --remove-orphans ||
+			fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
+	fi
 }
 
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
@@ -615,24 +696,7 @@ if ! $recreate_postgres && ! $recreate_keycloak; then
 	release_started=true
 fi
 prepare_keycloak
-if $recreate_backend; then
-	# Compose sees no configuration change when only the content of a secret file changed.
-	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate backend ||
-		fail "the backend did not become healthy; inspect 'docker compose ... ps' and the logs"
-elif $recreate_postgres; then
-	# Postgres renders /run/pgbackrest/pgbackrest.conf from mounted secret files only at startup.
-	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate postgres ||
-		fail "postgres did not become healthy; inspect 'docker compose ... ps' and the logs"
-	HOOKRELAY_COMPOSE=$(compose_string) "$deploy_dir/postgres/bin/ensure-keycloak-database.sh" ||
-		fail "role and database keycloak could not be ensured after recreating postgres"
-elif $recreate_keycloak; then
-	# Keycloak reads keycloak.conf only when it starts; prepare_keycloak has applied the password.
-	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate keycloak ||
-		fail "keycloak did not become healthy; inspect 'docker compose ... logs keycloak'"
-else
-	compose up --detach --wait --wait-timeout 300 --remove-orphans ||
-		fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
-fi
+start_stack
 
 # Queue bounds of config/rabbitmq/definitions.json (ADR-021 addendum), imported through the Erlang
 # cookie inside the container: the application user has no management permission.
@@ -660,6 +724,7 @@ release_started=false
 note "deployed $image (image $running); recorded in $last_good"
 note "with $(setting HOOKRELAY_POSTGRES_IMAGE) (image $(docker inspect --format '{{.Image}}' "$(compose ps --quiet postgres)"))"
 note "with $(setting KEYCLOAK_IMAGE) (image $(docker inspect --format '{{.Image}}' "$(compose ps --quiet keycloak)"))"
+note "with $(setting HOOKRELAY_FRONTEND_IMAGE) (image $(docker inspect --format '{{.Image}}' "$(compose ps --quiet frontend)"))"
 if [ -s "$last_good.previous" ]; then
 	note "to roll this deployment back: $deploy_dir/bin/deploy.sh --rollback (redeploys $(cat "$last_good.previous"))"
 fi

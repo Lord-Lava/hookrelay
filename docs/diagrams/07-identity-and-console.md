@@ -13,7 +13,10 @@ the account deletion and organization deactivation of step A.7 (7.16 to 7.18,
 [ADR-032](../architecture.md#adr-032-account-deletion-and-organization-deactivation)), and the
 console rate limits of step A.8 (7.19 and 7.20; the charges also appear in 7.1, 7.2, 7.7, 7.8,
 7.12, 7.14, 7.16 and 7.17), and the sign-in, token and signing-key flows that step A.9 proved
-against a real Keycloak (7.21 to 7.23, [`ConsoleKeycloakE2ETest`](../../backend/src/test/java/com/hookrelay/identity/ConsoleKeycloakE2ETest.java)).
+against a real Keycloak (7.21 to 7.23, [`ConsoleKeycloakE2ETest`](../../backend/src/test/java/com/hookrelay/identity/ConsoleKeycloakE2ETest.java)),
+and the dashboard BFF of step F.2 of [FRONTEND_PLAN.md](../FRONTEND_PLAN.md) that runs these
+flows: its proxy, sessions and loop breaker (7.24) and the session lifecycle (7.25,
+[ADR-037](../architecture.md#adr-037-dashboard-backend-for-frontend--server-side-sessions-csrf-and-csp)).
 The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
 
 ## 7.1 One console request: authentication, then authorization
@@ -1079,26 +1082,31 @@ stateDiagram-v2
 
 ## 7.21 Signing in: Authorization Code with PKCE, then the first console request
 
-The dashboard's server-side BFF (`docs/FRONTEND_PLAN.md` F.2, not built yet; the E2E test plays its
-part) runs the code flow; the browser only ever talks to the sign-in host and the dashboard. The
+The dashboard's server-side BFF (`docs/FRONTEND_PLAN.md` F.2, `frontend/src/server/oidc/`; step
+A.9's E2E test plays the same part against a real Keycloak) runs the code flow; the browser only
+ever talks to the sign-in host and the dashboard, and holds only the opaque `__Host-` cookies. The
 code is exchanged on Keycloak's internal address, yet every token carries the public issuer
 (`KC_HOSTNAME` fixed, `KC_HOSTNAME_BACKCHANNEL_DYNAMIC`), which is the issuer the backend accepts.
 In the beta the sign-in host is `https://<auth host>` and the internal address
 `http://keycloak-edge:8080` (Keycloak's alias on the `edge` network only); in the test they are `http://localhost:18180` and `http://127.0.0.1:18180`.
+Step F.3 runs the whole flow in Chromium and Firefox through Caddy against the real Keycloak and the
+dashboard image (`frontend/e2e/auth.spec.ts`, `scripts/verify-dashboard-e2e.py`), and checks that
+Caddy's access log of both hosts holds none of the code, state or session-state values.
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant U as Browser
-    participant B as Dashboard BFF (planned F.2)
+    participant B as Dashboard BFF (F.2)
     participant KF as Keycloak, sign-in host
     participant KB as Keycloak, internal address
     participant SC as Console security chain
     participant UI as ConsoleUserInterceptor
     participant PG as PostgreSQL
 
-    B->>B: state, nonce, PKCE verifier (32 random bytes) and its S256 challenge
-    B-->>U: 302 to the authorization endpoint: response_type=code, S256 challenge, state, nonce
+    U->>B: GET /auth/login?returnTo=(a validated same-origin path)
+    B->>B: login transaction: state, nonce, PKCE verifier (32 random bytes each),<br/>single use, 10 minutes
+    B-->>U: 303 to the authorization endpoint: response_type=code, S256 challenge, state, nonce,<br/>Set-Cookie __Host-hr_login (HttpOnly, Secure, SameSite=Lax, 10 minutes)
     U->>KF: GET /realms/hookrelay/protocol/openid-connect/auth
     break redirect_uri is not the registered /auth/callback
         KF-->>U: 400 error page, no redirect
@@ -1108,14 +1116,25 @@ sequenceDiagram
     break wrong password, or the account is locked after 10 failures (brute-force detection)
         KF-->>U: login form again, no code (a locked account looks like a wrong password)
     end
-    KF-->>U: 302 to /auth/callback?code&state
-    U->>B: GET /auth/callback?code&state
-    B->>B: state matches the single-use login transaction
+    KF-->>U: 302 to /auth/callback?code&state&iss
+    U->>B: GET /auth/callback?code&state&iss with __Host-hr_login
+    B->>B: take the login transaction (gone when unknown, used or expired)
+    break no transaction, state differs (constant-time compare) or iss differs
+        B-->>U: 400 "Sign-in expired, start again", no session, no code exchange
+    end
     B->>KB: POST .../token: code, redirect_uri and code_verifier, with client_secret_basic
     break verifier missing or wrong
         KB-->>B: 400 invalid_grant, and the code is spent
     end
+    break no answer from the internal address in time (Keycloak unreachable)
+        B-->>U: 502 "Sign-in is unavailable" with the request ID, no session
+    end
     KB-->>B: access token (RS256, iss = sign-in host URL, aud hookrelay-api,<br/>azp hookrelay-dashboard, typ Bearer, 5 min), refresh and ID tokens
+    B->>KB: GET .../certs (openid-client's non-repudiation checks)
+    B->>B: ID token: RS256 signature, iss, aud hookrelay-dashboard, nonce, exp
+    B->>B: delete any session of the incoming __Host-hr_session,<br/>store a new one under a new 256-bit ID (keyed by its SHA-256)
+    B-->>U: 303 to returnTo, Set-Cookie __Host-hr_session (HttpOnly, Secure, SameSite=Lax,<br/>no Max-Age), __Host-hr_login cleared
+    U->>B: GET the page with __Host-hr_session
     B->>SC: GET /v1/console/me with Authorization: Bearer (never a cookie)
     SC->>KB: GET .../certs when the kid is not cached (7.23)
     SC->>SC: signature, iss, aud, azp, typ, iat, exp
@@ -1130,6 +1149,9 @@ sequenceDiagram
 `sub` is the user's ID in the Admin REST API, so account deletion (7.16) and the live claim lookups
 act on the same user. Sources:
 [`ConsoleKeycloakE2ETest`](../../backend/src/test/java/com/hookrelay/identity/ConsoleKeycloakE2ETest.java),
+[`frontend/src/server/oidc/handlers.ts`](../../frontend/src/server/oidc/handlers.ts),
+[`frontend/src/server/oidc/client.ts`](../../frontend/src/server/oidc/client.ts),
+[`frontend/test/oidc-flow.test.ts`](../../frontend/test/oidc-flow.test.ts),
 [`config/keycloak/hookrelay-realm.local.json`](../../config/keycloak/hookrelay-realm.local.json),
 [`deploy/keycloak/realm/hookrelay-realm.json`](../../deploy/keycloak/realm/hookrelay-realm.json),
 [`ConsoleJwtDecoderFactory`](../../backend/src/main/java/com/hookrelay/auth/console/ConsoleJwtDecoderFactory.java).
@@ -1148,16 +1170,20 @@ nobody out.
 sequenceDiagram
     autonumber
     participant U as Browser
-    participant B as Dashboard BFF (planned F.2)
+    participant B as Dashboard BFF (F.2)
     participant KF as Keycloak, sign-in host
     participant KB as Keycloak, internal address
 
+    Note over B: a request finds less than 30 s of access-token life left, and concurrent<br/>requests of the same session await one refresh (single flight)
     B->>KB: POST .../token grant_type=refresh_token (refresh token R1), client_secret_basic
-    KB-->>B: 200 a new access token and refresh token R2
+    KB-->>B: 200 a new access token and refresh token R2, stored in the session
     B->>KB: R1 again (a replayed or stolen copy)
     KB-->>B: 400 invalid_grant
     Note over KB: a restart on the same database keeps the session: R2 is still redeemed
-    U->>KF: GET .../logout with id_token_hint and post_logout_redirect_uri
+    U->>B: POST /auth/logout (a plain form, Origin checked by the proxy and the handler)
+    B->>B: delete the session, clear __Host-hr_session, __Host-hr_login, __Host-hr_invite
+    B-->>U: 303 to the end-session endpoint
+    U->>KF: GET .../logout with id_token_hint, post_logout_redirect_uri and client_id
     break the post-logout URI is not exactly the registered /signed-out
         KF-->>U: 400 error page, no redirect, the session stays
     end
@@ -1167,7 +1193,8 @@ sequenceDiagram
 ```
 
 Sources: [`ConsoleKeycloakE2ETest`](../../backend/src/test/java/com/hookrelay/identity/ConsoleKeycloakE2ETest.java)
-(refresh, sign-out and restart tests), the realm files above,
+(refresh, sign-out and restart tests), [`frontend/src/server/session/verify.ts`](../../frontend/src/server/session/verify.ts),
+[`frontend/test/logout.test.ts`](../../frontend/test/logout.test.ts), the realm files above,
 [runbooks/keycloak-outage.md](../runbooks/keycloak-outage.md).
 
 ## 7.23 Which key validates a console token
@@ -1218,3 +1245,100 @@ The values are the defaults of `hookrelay.console.oidc.*` (`jwks-cache-ttl` 5m,
 most two fetches per interval; an unreachable JWKS with a cached key answers 200, with an unknown
 kid 401). Decision:
 [ADR-029](../architecture.md#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission).
+
+## 7.24 A dashboard request: the proxy, the session and the loop breaker
+
+`proxy.ts` runs before every route except the bundler's static files and the favicon. It never
+reads the session store; the DAL does, during the render. A render cannot change cookies, so a
+session that ends there loses only its store entry, and `/auth/session-ended` clears the cookie.
+The loop breaker stops "backend 401, silent sign-in through Keycloak's SSO session, backend 401"
+after one sign-in: the new session is less than 60 seconds old (`fresh=1`), or the 60-second
+marker cookie is still there. The render's decisions are made by `dal/render.ts` without Next.js;
+`dal/session.ts` turns them into Next.js's `redirect()` (307). The Bff that the render uses was
+built by the instrumentation bundle, whose copy of `SessionEndedError` differs from the page's, so
+the render recognises the console's 401 by the error's brand (`isSessionEndedError`), never with
+`instanceof`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Browser
+    participant P as proxy.ts
+    participant R as Page render (DAL)
+    participant S as Session store (memory)
+    participant H as /auth/session-ended
+    participant C as Console API
+
+    U->>P: request
+    break POST, PUT, PATCH or DELETE whose Origin is missing, null or not exactly<br/>the dashboard origin, or whose Sec-Fetch-Site is not same-origin
+        P-->>U: 403 "Forbidden" (Server Actions and route handlers alike)
+    end
+    break a path outside the public list without __Host-hr_session
+        P-->>U: 303 /auth/login?returnTo=(path and query)
+    end
+    P->>R: forwarded with x-nonce, its Content-Security-Policy, x-request-id
+    P-->>U: (on the response) the same CSP, Referrer-Policy same-origin, nosniff,<br/>Permissions-Policy, COOP and CORP same-origin, Cache-Control no-store
+    R->>S: get(SHA-256 of the cookie): idle and absolute timeouts
+    alt no live session
+        R-->>U: 307 /auth/session-ended?returnTo=
+    else less than 30 s of access-token life left
+        R->>R: refresh once per session (7.22), invalid_grant ends the session,<br/>Keycloak unreachable with the token expired gives the error page
+    end
+    R->>C: GET /v1/console/me, Bearer access token, X-Request-Id, no cookie
+    alt 200 (validated with zod)
+        R-->>U: the page, with display DTOs only
+    else 401 (for example a user in DELETION_PENDING): SessionEndedError,<br/>recognised by isSessionEndedError
+        R->>S: delete the entry
+        R-->>U: 307 /auth/session-ended?returnTo= (and fresh=1 when the session<br/>is less than 60 s old)
+    else another problem, a timeout or an invalid answer
+        R-->>U: error page, the session stays
+    end
+    U->>H: GET /auth/session-ended
+    alt the cookie names a live session (a crafted link)
+        H-->>U: 303 to returnTo, nothing changed
+    else fresh=1, or the marker __Host-hr_ended is present
+        H-->>U: 200 "We could not open your dashboard": request ID,<br/>"Try again" link, "Sign out" form, cookie cleared, no redirect
+    else
+        H-->>U: 303 /auth/login?returnTo=, cookie cleared, marker set for 60 s
+    end
+```
+
+Sources: [`frontend/src/proxy.ts`](../../frontend/src/proxy.ts),
+[`frontend/src/server/dal/render.ts`](../../frontend/src/server/dal/render.ts),
+[`frontend/src/server/dal/session.ts`](../../frontend/src/server/dal/session.ts),
+[`frontend/src/server/errors.ts`](../../frontend/src/server/errors.ts),
+[`frontend/src/server/oidc/handlers.ts`](../../frontend/src/server/oidc/handlers.ts),
+[`frontend/test/proxy.test.ts`](../../frontend/test/proxy.test.ts),
+[`frontend/test/session-ended.test.ts`](../../frontend/test/session-ended.test.ts) (the loop with a
+persistent 401), [`frontend/test/cross-bundle.test.ts`](../../frontend/test/cross-bundle.test.ts),
+[`frontend/test/standalone/standalone-server.check.ts`](../../frontend/test/standalone/standalone-server.check.ts)
+(the built server). Decision:
+[ADR-037](../architecture.md#adr-037-dashboard-backend-for-frontend--server-side-sessions-csrf-and-csp).
+
+## 7.25 BFF session lifecycle
+
+One entry of the in-memory store, keyed by the SHA-256 of the `__Host-hr_session` value. Idle
+timeout 30 minutes and absolute lifetime 12 hours by default
+(`HOOKRELAY_SESSION_IDLE_SECONDS`, `HOOKRELAY_SESSION_ABSOLUTE_SECONDS`), at most 10 entries per
+Keycloak subject (the subject's least recently used is evicted) and 10,000 in all
+(`HOOKRELAY_SESSION_MAX_ENTRIES`, the least recently used is evicted); nothing survives a restart.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Live: callback, new random ID (an incoming one is deleted first)
+    Live --> Live: read (lastSeenAt rewritten at most once a minute)
+    Live --> Refreshing: less than 30 s of access-token life left
+    Refreshing --> Live: refresh grant, rotated tokens stored
+    Refreshing --> Ended: invalid_grant, refused or invalid answer,<br/>or the refresh token expired
+    Refreshing --> Live: Keycloak unreachable, token still valid
+    Refreshing --> Ended: the entry was deleted while the grant ran<br/>(sign-out in another tab); the new tokens are dropped
+    Live --> Ended: backend 401 (endSessionForRender)
+    Live --> Ended: sign-out (POST /auth/logout)
+    Live --> Ended: idle or absolute timeout, at the next read or the 60 s sweep
+    Live --> Ended: evicted (store full, or its subject's cap of 10) or BFF restart
+    Ended --> [*]: /auth/session-ended clears the cookie
+```
+
+Sources: [`frontend/src/server/session/store.ts`](../../frontend/src/server/session/store.ts),
+[`frontend/src/server/session/verify.ts`](../../frontend/src/server/session/verify.ts),
+[`frontend/test/session-store.test.ts`](../../frontend/test/session-store.test.ts).

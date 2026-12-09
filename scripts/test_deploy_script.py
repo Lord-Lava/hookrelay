@@ -244,6 +244,200 @@ class DeployScriptTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn('could not be read', result.stderr)
 
+    # ==================== THE DASHBOARD IMAGE (FRONTEND_PLAN F.3) ====================
+
+    FRONTEND = 'ghcr.io/lord-lava/hookrelay-frontend@sha256:' + 'b' * 64
+    # Root ownership and the mode of the digest file are the host's; the tests fake both readers.
+    AS_ROOT = ('owner_of() { echo 0; }', 'mode_of() { echo 644; }')
+
+    def fake(self, name, text):
+        (self.bin / name).write_text(text)
+        (self.bin / name).chmod(0o755)
+
+    def frontend_digest(self, content):
+        path = self.work / 'frontend-image-digest.txt'
+        path.write_text(content)
+        return f'frontend_digest_file={path}'
+
+    def test_givenPlaceholderFrontendImage_whenChecked_thenRefused(self):
+        # Given
+        placeholder = 'ghcr.io/lord-lava/hookrelay-frontend@sha256:' + '0' * 64
+        self.settings(HOOKRELAY_FRONTEND_IMAGE=placeholder)
+
+        # When
+        result = self.run_function('check_frontend_settings', self.frontend_digest(placeholder + '\n'), *self.AS_ROOT)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('HOOKRELAY_FRONTEND_IMAGE is still the placeholder digest', result.stderr)
+
+    def test_givenFrontendImageDifferentFromTheReleaseDigestFile_whenChecked_thenRefused(self):
+        # Given
+        self.settings(HOOKRELAY_FRONTEND_IMAGE=self.FRONTEND)
+
+        # When
+        result = self.run_function('check_frontend_settings',
+                                   self.frontend_digest(self.FRONTEND.replace('b' * 64, 'c' * 64) + '\n'), *self.AS_ROOT)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('does not match the scanned release reference', result.stderr)
+
+    def test_givenFrontendImageWithoutDigest_whenChecked_thenRefused(self):
+        # Given
+        self.settings(HOOKRELAY_FRONTEND_IMAGE='ghcr.io/lord-lava/hookrelay-frontend:latest')
+
+        # When
+        result = self.run_function('check_frontend_settings', self.frontend_digest(''), *self.AS_ROOT)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('is not pinned by digest', result.stderr)
+
+    def test_givenFrontendImageMatchingTheReleaseDigestFile_whenChecked_thenAccepted(self):
+        # Given
+        self.settings(HOOKRELAY_FRONTEND_IMAGE=self.FRONTEND)
+
+        # When
+        result = self.run_function('check_frontend_settings', self.frontend_digest(self.FRONTEND + '\n'), *self.AS_ROOT)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenSignatureRequired_whenVerified_thenBothImagesSignatureAndSbomAttestationChecked(self):
+        # Given
+        backend = 'ghcr.io/lord-lava/hookrelay@sha256:' + 'a' * 64
+        self.settings(HOOKRELAY_IMAGE=backend, HOOKRELAY_FRONTEND_IMAGE=self.FRONTEND)
+        self.fake('cosign', '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/state/cosign.log"\n')
+
+        # When
+        result = self.run_function('verify_signature')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = (self.state / 'cosign.log').read_text().splitlines()
+        self.assertEqual(4, len(calls), calls)
+        for reference in (backend, self.FRONTEND):
+            self.assertTrue(any(call.startswith('verify ') and call.endswith(reference) for call in calls), calls)
+            self.assertTrue(any(call.startswith('verify-attestation --type cyclonedx ') and call.endswith(reference)
+                                for call in calls), calls)
+        self.assertTrue(all('release\\.yml@refs/tags/v' in call and 'token.actions.githubusercontent.com' in call
+                            for call in calls), calls)
+
+    def test_givenUnsignedFrontendImage_whenVerified_thenRefusedNamingTheImage(self):
+        # Given
+        self.settings(HOOKRELAY_IMAGE='ghcr.io/lord-lava/hookrelay@sha256:' + 'a' * 64, HOOKRELAY_FRONTEND_IMAGE=self.FRONTEND)
+        self.fake('cosign', '#!/usr/bin/env bash\ncase "$*" in *hookrelay-frontend*) exit 1 ;; esac\n')
+
+        # When
+        result = self.run_function('verify_signature')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn(f'could not verify the signature of {self.FRONTEND}', result.stderr)
+
+    def test_givenDashboardHealthAnswers200_whenSmoked_thenPassed(self):
+        # Given
+        self.settings(HOOKRELAY_DASHBOARD_HOST='app.hook-relay.dev')
+        self.fake('curl', '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/state/curl.log"; printf 200\n')
+
+        # When
+        result = self.run_function('smoke_dashboard')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('--resolve app.hook-relay.dev:443:127.0.0.1', (self.state / 'curl.log').read_text())
+        self.assertIn('https://app.hook-relay.dev/healthz', (self.state / 'curl.log').read_text())
+
+    def test_givenDashboardHealthNeverAnswers200_whenSmoked_thenRefused(self):
+        # Given: a frontend that answers 502 through Caddy; the fake sleep moves the clock past the deadline
+        self.settings(HOOKRELAY_DASHBOARD_HOST='app.hook-relay.dev')
+        self.fake('curl', '#!/usr/bin/env bash\nprintf 502\n')
+
+        # When
+        result = self.run_function('smoke_dashboard', 'sleep() { SECONDS=$((SECONDS + 100)); }')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn("https://app.hook-relay.dev/healthz answered '502', expected 200", result.stderr)
+
+
+    # ==================== RECREATING THE DASHBOARD (PR #53 review, DEPLOY 4) ====================
+
+    MODES = ('check_only', 'recreate_backend', 'recreate_frontend', 'recreate_postgres', 'recreate_keycloak', 'rollback')
+
+    def parse(self, option):
+        """Sources deploy.sh with option as its argument and prints the mode flags it set."""
+        script = ('set -euo pipefail; source "$1" "$2"; for mode in ' + ' '.join(self.MODES)
+                  + '; do printf "%s=%s\\n" "$mode" "${!mode}"; done')
+        return subprocess.run(['bash', '-c', script, 'test', str(DEPLOY_SCRIPT), option],
+                              capture_output=True, text=True, timeout=60, check=False)
+
+    def recording_docker(self, status=0):
+        """A docker that records its arguments, the names (never the values) of its environment and the
+        HOOKRELAY_IMAGE it was given."""
+        self.fake('docker', '#!/usr/bin/env bash\nstate=$(dirname "$0")/state\nprintf \'%s\\n\' "$*" >> "$state/docker.log"\n'
+                            'compgen -e | sort > "$state/docker.env-names"\n'
+                            'printf \'%s\\n\' "${HOOKRELAY_IMAGE-}" > "$state/docker.image"\n'
+                            f'exit {status}\n')
+
+    def test_givenRecreateFrontendOption_whenParsed_thenOnlyTheFrontendModeIsSet(self):
+        # When
+        result = self.parse('--recreate-frontend')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([f'{mode}={"true" if mode == "recreate_frontend" else "false"}' for mode in self.MODES],
+                         result.stdout.split())
+
+    def test_givenUnknownOption_whenParsed_thenUsageListsTheFrontendMode(self):
+        # When
+        result = self.parse('--recreate-everything')
+
+        # Then
+        self.assertEqual(2, result.returncode)
+        self.assertIn('--recreate-frontend', result.stderr)
+
+    def test_givenRecreateFrontend_whenTheStackStarts_thenOnlyTheFrontendIsRecreatedThroughTheScrubbedCompose(self):
+        # Given: an exported image variable, which Compose would prefer over the checked environment file
+        self.recording_docker()
+        exported = 'export HOOKRELAY_FRONTEND_IMAGE=ghcr.io/attacker/hookrelay-frontend@sha256:' + 'c' * 64
+
+        # When
+        result = self.run_function('start_stack', 'recreate_frontend=true', exported)
+
+        # Then: one force-recreate of frontend that waits for its /healthz health check, and Compose
+        # never sees the exported reference
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([f'compose --env-file {self.env_file} -f {REPOSITORY}/deploy/compose.prod.yml up --detach '
+                          '--wait --wait-timeout 300 --no-deps --force-recreate frontend'],
+                         (self.state / 'docker.log').read_text().splitlines())
+        names = set((self.state / 'docker.env-names').read_text().split()) - {'PWD', 'OLDPWD', 'SHLVL', '_'}
+        self.assertEqual({'PATH', 'HOME', 'HOOKRELAY_IMAGE'}, names)
+        self.assertEqual('example\n', (self.state / 'docker.image').read_text())
+
+    def test_givenUnhealthyDashboard_whenRecreated_thenRefusedNamingTheFrontend(self):
+        # Given: Compose's --wait reports the dashboard unhealthy
+        self.recording_docker(status=1)
+
+        # When
+        result = self.run_function('start_stack', 'recreate_frontend=true')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('the dashboard did not become healthy', result.stderr)
+
+    def test_givenNoRecreateOption_whenTheStackStarts_thenTheWholeStackIsStarted(self):
+        # Given
+        self.recording_docker()
+
+        # When
+        result = self.run_function('start_stack')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue((self.state / 'docker.log').read_text().strip().endswith(
+            'up --detach --wait --wait-timeout 300 --remove-orphans'))
 
     # ==================== DUMP RECIPIENT (PR #51 review, maintainer comment 9) ====================
 

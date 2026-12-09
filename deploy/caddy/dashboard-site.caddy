@@ -1,0 +1,74 @@
+# HookRelay dashboard host: the Next.js dashboard and its backend-for-frontend behind Caddy (step F.3
+# of docs/FRONTEND_PLAN.md, H.3; ADR-038 amendment). Imported inside the {$HOOKRELAY_DASHBOARD_HOST}
+# site block of Caddyfile (ACME) and Caddyfile.smoke (tls internal, CI); the snippets come from
+# snippets/edge-hardening.caddy, imported once at the top level of both Caddyfiles.
+#
+# Never imports hookrelay-site.caddy: its Referrer-Policy no-referrer makes browsers send Origin: null
+# on the dashboard's own form posts, which the dashboard's exact Origin check refuses (decision
+# D-F13). The dashboard site has its own header block and its own single access log instead of
+# edge-log, so the redaction of the sign-in callback's code and state cannot be lost. The directive
+# names, the snippet imports and the query filter were checked with `caddy validate` of the pinned
+# Caddy 2.11.9 (scripts/verify-compose-prod.py, rule caddy-validate). No depends_on links Caddy to
+# the frontend: the API and sign-in sites serve while the dashboard is down (502 here).
+
+import edge-headers
+
+# Response compression for clients that ask for it; Caddy leaves a response the upstream has already
+# encoded as it is.
+encode zstd gzip
+
+# The dashboard's requests are forms and small JSON bodies; the cap equals the API site's.
+request_body {
+	max_size 1MB
+}
+
+# Per site, never in a snippet (docs/AUTH_PLAN.md Section 5.3): same-origin, so the dashboard's own
+# form posts carry their Origin while cross-origin requests (Keycloak, later Razorpay) receive no
+# referrer. proxy.ts sets the same value on the responses it handles; Caddy covers the ones it does
+# not see (static assets, favicon.ico). Deferred like the snippet's headers, so the value replaces
+# the upstream's instead of being added to it.
+header {
+	Referrer-Policy "same-origin"
+	defer
+}
+
+reverse_proxy frontend:3000 {
+	import edge-proxy-headers
+
+	# Route only to a dashboard that answers its health route (200 "ok", no session, no backend call).
+	health_uri /healthz
+	health_interval 5s
+	health_timeout 3s
+	health_status 200
+
+	transport http {
+		dial_timeout 3s
+		response_header_timeout 30s
+	}
+}
+
+# The access log of this site, on stdout (json-file rotation of the container): the credential and
+# cookie headers are deleted, and so are the session cookies the dashboard sets. Query values of the
+# sign-in callback (/auth/callback?code=...&state=...&session_state=...&iss=...) are deleted, and so
+# are the response's Location header (the dashboard's redirects to Keycloak carry the login's state
+# and nonce, its sign-out redirect the ID token as id_token_hint) and the request's Referer (a page
+# URL that could carry them). Request bodies are never logged.
+log {
+	output stdout
+	format filter {
+		request>headers>X-Api-Key delete
+		request>headers>Authorization delete
+		request>headers>Proxy-Authorization delete
+		request>headers>Cookie delete
+		request>headers>Referer delete
+		resp_headers>Set-Cookie delete
+		resp_headers>Location delete
+		request>uri query {
+			delete code
+			delete state
+			delete session_state
+			delete iss
+		}
+		wrap json
+	}
+}

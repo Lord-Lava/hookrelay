@@ -1,7 +1,8 @@
 # HookRelay private-beta edge (remediation step R8.3, decision D-13, ADR-024): Caddy terminates TLS
 # with ACME certificates for HOOKRELAY_PUBLIC_HOST (the API, proxied to the backend's public listener
-# on the internal edge network) and HOOKRELAY_AUTH_HOST (the sign-in host, proxied to Keycloak's
-# realm paths only; step A.1, ADR-028). The site configurations are shared with Caddyfile.smoke, so
+# on the internal edge network), HOOKRELAY_AUTH_HOST (the sign-in host, proxied to Keycloak's realm
+# paths only; step A.1, ADR-028) and HOOKRELAY_DASHBOARD_HOST (the dashboard, proxied to the frontend;
+# FRONTEND_PLAN step F.3). The site configurations are shared with Caddyfile.smoke, so
 # the CI smoke run proves the same headers, limits, path blocks and proxy rules.
 {
 	# ACME account contact (Let's Encrypt by default). Certificates and the account key live in the
@@ -20,11 +21,10 @@
 			request>headers>Cookie delete
 			request>headers>Referer delete
 			resp_headers>Set-Cookie delete
-			# Caddy's error entry of a failed proxy request (logger http.log.error.logN, written here, never
-			# by a site's access log) carries the full request URI and headers (PR #53 review, DEPLOY 1):
-			# edge-log's query redactions plus the sign-in flow's state and nonce (authorization requests)
-			# and client_data (Keycloak's login-action URLs), and session_state and iss, which only a
-			# callback on the sign-in host would carry; the same list as the dashboard release's.
+			# The union of the sites' query redactions (edge-log and dashboard-site.caddy): Caddy's error
+			# entry of a failed proxy request (logger http.log.error.logN, written here, never by a site's
+			# access log) carries the full request URI and headers (PR #53 review, DEPLOY 1), such as the
+			# sign-in callback's code and state, authorization state/nonce/client_data, or a Keycloak action token.
 			request>uri query {
 				replace code REDACTED
 				replace state REDACTED
@@ -61,4 +61,9 @@ import /etc/caddy/snippets/edge-hardening.caddy
 
 {$HOOKRELAY_AUTH_HOST} {
 	import /etc/caddy/keycloak-site.caddy
+}
+
+# The dashboard (FRONTEND_PLAN step F.3): its own headers and access log, never hookrelay-site.caddy.
+{$HOOKRELAY_DASHBOARD_HOST} {
+	import /etc/caddy/dashboard-site.caddy
 }

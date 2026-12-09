@@ -2,8 +2,11 @@ name: Release
 # Remediation step R8.2 (docs/release-process.md). A SemVer tag vX.Y.Z on a commit of main
 # publishes ghcr.io/<owner>/<repo>:<tag> after every Verify gate, a Trivy HIGH/CRITICAL gate and a
 # Compose smoke of the exact image; it then signs the image by digest (keyless cosign), attests the
-# CycloneDX SBOM and creates the GitHub Release. A manual run defaults to a dry run, which builds,
-# scans and smoke-tests the image and skips every publication step.
+# CycloneDX SBOM and creates the GitHub Release. The dashboard image ghcr.io/<owner>/<repo>-frontend
+# (frontend/Dockerfile, step F.3 of docs/FRONTEND_PLAN.md) is released on the same terms: Trivy gate
+# without an ignore file, a smoke of the exact image, signed by digest, its image SBOM attested after
+# scripts/check-frontend-sbom.py passed it, and frontend-image-digest.txt. A manual run defaults to a
+# dry run, which builds, scans and smoke-tests the images and skips every publication step.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
@@ -142,6 +145,29 @@ jobs:
             scripts/scan-containers.sh
           test "$(docker image inspect --format '{{.Id}}' "$IMAGE-keycloak:$TAG")" = "$keycloak_id"
           echo "image_id=$keycloak_id" >> "$GITHUB_OUTPUT"
+      - name: Build the dashboard image (step F.3) and run the Trivy gate on it, then check its image SBOM
+        # A HookRelay image: the HIGH/CRITICAL gate never loads an ignore file. scan-containers.sh writes
+        # the image SBOM of this exact image (trivy-frontend-sbom.cdx.json, decision D-F14), the SBOM the
+        # sign step attests once scripts/check-frontend-sbom.py has passed it.
+        id: frontend-scan
+        shell: bash
+        env:
+          IMAGE: ${{ steps.coordinates.outputs.image }}
+          TAG: ${{ steps.coordinates.outputs.tag }}
+          VERSION: ${{ steps.coordinates.outputs.version }}
+          HOOKRELAY_SCAN_REPORT_NAME: frontend
+        run: |
+          set -euo pipefail
+          docker build --progress=plain --build-arg APP_VERSION="$VERSION" --build-arg VCS_REF="$GITHUB_SHA" \
+            -t "$IMAGE-frontend:$TAG" frontend
+          labelled=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE-frontend:$TAG")
+          test "$labelled" = "$VERSION" || { echo "::error::Dashboard image version label is '$labelled', expected '$VERSION'."; exit 1; }
+          frontend_id=$(docker image inspect --format '{{.Id}}' "$IMAGE-frontend:$TAG")
+          [[ "$frontend_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          HOOKRELAY_IMAGE="$IMAGE-frontend:$TAG" scripts/scan-containers.sh
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE-frontend:$TAG")" = "$frontend_id"
+          python3 scripts/check-frontend-sbom.py backend/build/reports/trivy-frontend-sbom.cdx.json
+          echo "image_id=$frontend_id" >> "$GITHUB_OUTPUT"
       - name: Preserve downloaded databases even when a scan fails
         if: always() && steps.trivy-cache.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -156,6 +182,54 @@ jobs:
           IMAGE: ${{ steps.coordinates.outputs.image }}
           TAG: ${{ steps.coordinates.outputs.tag }}
         run: python3 scripts/verify-compose.py --image "$IMAGE:$TAG" --expect-revision "$GITHUB_SHA" --e2e
+      - name: Smoke-test the exact dashboard release image (non-root, read-only root, GET /healthz)
+        # The full sign-in journey ran against the same commit in Verify's frontend-e2e job; this proves
+        # the image about to be published starts as uid 1000 without capabilities on a read-only root
+        # filesystem and answers its health route.
+        shell: bash
+        env:
+          IMAGE: ${{ steps.coordinates.outputs.image }}
+          TAG: ${{ steps.coordinates.outputs.tag }}
+        run: |
+          set -euo pipefail
+          secret_dir=$(mktemp -d)
+          head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' > "$secret_dir/keycloak-dashboard-client-secret"
+          chmod 0444 "$secret_dir/keycloak-dashboard-client-secret"
+          container=$(docker run --detach --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m --cap-drop ALL \
+            --security-opt no-new-privileges:true --user 1000:1000 --network none \
+            -e HOOKRELAY_DASHBOARD_ORIGIN=https://app.example.com -e HOOKRELAY_BACKEND_INTERNAL_URL=http://backend:8080 \
+            -e HOOKRELAY_OIDC_ISSUER=https://auth.example.com/realms/hookrelay \
+            -e HOOKRELAY_OIDC_INTERNAL_BASE_URL=http://keycloak-edge:8080 -e HOOKRELAY_OIDC_CLIENT_ID=hookrelay-dashboard \
+            -e HOOKRELAY_OIDC_CLIENT_SECRET_FILE=/run/secrets/keycloak-dashboard-client-secret \
+            -v "$secret_dir/keycloak-dashboard-client-secret:/run/secrets/keycloak-dashboard-client-secret:ro" \
+            "$IMAGE-frontend:$TAG")
+          trap 'docker rm --force "$container" >/dev/null; rm -rf "$secret_dir"' EXIT
+          for attempt in $(seq 1 30); do
+            health=$(docker inspect --format '{{.State.Health.Status}}' "$container")
+            [ "$health" = healthy ] && break
+            [ "$attempt" -lt 30 ] || { docker logs "$container" | tail -20; echo "::error::the dashboard image did not become healthy"; exit 1; }
+            sleep 2
+          done
+          docker exec "$container" node -e "fetch('http://127.0.0.1:3000/healthz').then(async (r) => { const body = await r.text(); process.exit(r.status === 200 && body === 'ok' ? 0 : 1); }, () => process.exit(1))"
+          if docker exec "$container" touch /app/probe 2>/dev/null; then echo "::error::the dashboard's root filesystem is writable"; exit 1; fi
+          echo "Dashboard image $IMAGE-frontend:$TAG: healthy, GET /healthz 200 ok, read-only root, uid $(docker exec "$container" id -u)"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - name: Write the dashboard's lock-file dependency inventory (not attested)
+        # npm ci --ignore-scripts installs exactly the lock file, then scripts/frontend-sbom.sh (pinned
+        # Trivy) writes frontend/build/reports/frontend-sbom.cdx.json: every platform's entries,
+        # optional and dev-optional ones included. It is attached to the release with that label and is
+        # never attested; the attested SBOM is the image SBOM above.
+        shell: bash
+        env:
+          NEXT_TELEMETRY_DISABLED: 1
+        run: |
+          set -euo pipefail
+          (cd frontend && npm ci --ignore-scripts)
+          mkdir -p frontend/build/reports
+          scripts/frontend-sbom.sh
       - name: Generate the application SBOM for the release version
         working-directory: backend
         shell: bash
@@ -192,7 +266,14 @@ jobs:
           cp backend/build/reports/trivy-postgres.json "$assets/trivy-postgres-$VERSION.json"
           cp backend/build/reports/trivy-keycloak-sbom.cdx.json "$assets/hookrelay-keycloak-image-$VERSION.cdx.json"
           cp backend/build/reports/trivy-keycloak.json "$assets/trivy-keycloak-$VERSION.json"
-          ls -l "$assets"
+          # The dashboard (step F.3): the attested image SBOM, its Trivy report and, in a directory of its
+          # own because it is attached with a label, the lock-file inventory.
+          cp backend/build/reports/trivy-frontend-sbom.cdx.json "$assets/hookrelay-frontend-image-$VERSION.cdx.json"
+          cp backend/build/reports/trivy-frontend.json "$assets/trivy-frontend-$VERSION.json"
+          mkdir -p "$RUNNER_TEMP/release-inventory"
+          cp frontend/build/reports/frontend-sbom.cdx.json \
+            "$RUNNER_TEMP/release-inventory/hookrelay-frontend-lockfile-inventory-$VERSION.cdx.json"
+          ls -l "$assets" "$RUNNER_TEMP/release-inventory"
       - name: Dry run - publication skipped
         if: steps.coordinates.outputs.publish != 'true'
         shell: bash
@@ -200,7 +281,7 @@ jobs:
           IMAGE: ${{ steps.coordinates.outputs.image }}
           TAG: ${{ steps.coordinates.outputs.tag }}
         run: |
-          message="Dry run: $IMAGE:$TAG was built, scanned and smoke-tested; push, signing, SBOM attestation and the GitHub Release were skipped."
+          message="Dry run: $IMAGE:$TAG and $IMAGE-frontend:$TAG were built, scanned and smoke-tested; push, signing, SBOM attestation, frontend-image-digest.txt and the GitHub Release were skipped."
           echo "$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
       - name: Push the image to GHCR and record its digest
@@ -212,11 +293,13 @@ jobs:
           TAG: ${{ steps.coordinates.outputs.tag }}
           POSTGRES_SCAN_IMAGE_ID: ${{ steps.postgres-scan.outputs.image_id }}
           KEYCLOAK_SCAN_IMAGE_ID: ${{ steps.keycloak-scan.outputs.image_id }}
+          FRONTEND_SCAN_IMAGE_ID: ${{ steps.frontend-scan.outputs.image_id }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$(docker image inspect --format '{{.Id}}' "$IMAGE-postgres:$TAG")" = "$POSTGRES_SCAN_IMAGE_ID"
           test "$(docker image inspect --format '{{.Id}}' "$IMAGE-keycloak:$TAG")" = "$KEYCLOAK_SCAN_IMAGE_ID"
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE-frontend:$TAG")" = "$FRONTEND_SCAN_IMAGE_ID"
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           commit_tag="sha-${GITHUB_SHA::12}"
           docker tag "$IMAGE:$TAG" "$IMAGE:$commit_tag"
@@ -252,6 +335,22 @@ jobs:
           fi
           printf '%s\n' "$keycloak_reference" > "$RUNNER_TEMP/release-assets/keycloak-image-digest.txt"
           echo "keycloak_reference=$keycloak_reference" >> "$GITHUB_OUTPUT"
+          # The dashboard (step F.3): the same digest proof; deploy/bin/deploy.sh compares
+          # HOOKRELAY_FRONTEND_IMAGE with frontend-image-digest.txt and verifies its signature and SBOM
+          # attestation. image-digest.txt keeps naming the backend image only.
+          docker tag "$IMAGE-frontend:$TAG" "$IMAGE-frontend:$commit_tag"
+          docker push "$IMAGE-frontend:$TAG"
+          docker push "$IMAGE-frontend:$commit_tag"
+          frontend_reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE-frontend:$TAG")
+          case "$frontend_reference" in "$IMAGE-frontend@sha256:"*) ;; *) echo "::error::Unexpected digest reference '$frontend_reference'."; exit 1 ;; esac
+          python3 scripts/check-image-pins.py --reference "$frontend_reference"
+          docker pull "$frontend_reference"
+          if [ "$(docker image inspect --format '{{.Id}}' "$frontend_reference")" != "$FRONTEND_SCAN_IMAGE_ID" ]; then
+            echo "::error::Published dashboard digest does not match the scanned image."
+            exit 1
+          fi
+          printf '%s\n' "$frontend_reference" > "$RUNNER_TEMP/release-assets/frontend-image-digest.txt"
+          echo "frontend_reference=$frontend_reference" >> "$GITHUB_OUTPUT"
           reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")
           case "$reference" in "$IMAGE@sha256:"*) ;; *) echo "::error::Unexpected digest reference '$reference'."; exit 1 ;; esac
           python3 scripts/check-image-pins.py --reference "$reference"
@@ -263,21 +362,27 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.1.6'
-      - name: Sign the image and attest the application SBOM (keyless, by digest)
+      - name: Sign the images, attest the application SBOM and the dashboard's image SBOM (keyless, by digest)
         if: steps.coordinates.outputs.publish == 'true'
         shell: bash
         env:
           REFERENCE: ${{ steps.push.outputs.reference }}
           POSTGRES_REFERENCE: ${{ steps.push.outputs.postgres_reference }}
           KEYCLOAK_REFERENCE: ${{ steps.push.outputs.keycloak_reference }}
+          FRONTEND_REFERENCE: ${{ steps.push.outputs.frontend_reference }}
           VERSION: ${{ steps.coordinates.outputs.version }}
         run: |
           set -euo pipefail
           sbom="$RUNNER_TEMP/release-assets/hookrelay-api-$VERSION.cdx.json"
+          # The dashboard's attested SBOM is the image SBOM of its scan (decision D-F14), checked again here.
+          frontend_sbom="$RUNNER_TEMP/release-assets/hookrelay-frontend-image-$VERSION.cdx.json"
+          python3 scripts/check-frontend-sbom.py "$frontend_sbom"
           cosign sign --yes "$REFERENCE"
           cosign sign --yes "$POSTGRES_REFERENCE"
           cosign sign --yes "$KEYCLOAK_REFERENCE"
+          cosign sign --yes "$FRONTEND_REFERENCE"
           cosign attest --yes --type cyclonedx --predicate "$sbom" "$REFERENCE"
+          cosign attest --yes --type cyclonedx --predicate "$frontend_sbom" "$FRONTEND_REFERENCE"
           # Prove that what an operator will verify at deploy time verifies now.
           identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
           issuer=https://token.actions.githubusercontent.com
@@ -286,6 +391,9 @@ jobs:
             --certificate-oidc-issuer "$issuer" "$REFERENCE" > /dev/null
           cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$POSTGRES_REFERENCE" > /dev/null
           cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$KEYCLOAK_REFERENCE" > /dev/null
+          cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$FRONTEND_REFERENCE" > /dev/null
+          cosign verify-attestation --type cyclonedx --certificate-identity "$identity" \
+            --certificate-oidc-issuer "$issuer" "$FRONTEND_REFERENCE" > /dev/null
       - name: Create the GitHub Release with the digest, SBOMs and scan report
         if: steps.coordinates.outputs.publish == 'true'
         shell: bash
@@ -294,13 +402,17 @@ jobs:
           TAG: ${{ steps.coordinates.outputs.tag }}
         run: |
           set -euo pipefail
+          inventory="$RUNNER_TEMP/release-inventory/hookrelay-frontend-lockfile-inventory-${TAG#v}.cdx.json"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "HookRelay $TAG" \
-            "$RUNNER_TEMP"/release-assets/*
+            "$RUNNER_TEMP"/release-assets/* \
+            "$inventory#Dashboard lock-file dependency inventory (all platforms, includes optional and dev-optional entries; not a description of the image; not attested)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: release-assets-and-reports
           path: |
             ${{ runner.temp }}/release-assets/
+            ${{ runner.temp }}/release-inventory/
             backend/build/reports/
+            frontend/build/reports/
           retention-days: 30

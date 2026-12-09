@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""Run the dashboard's Playwright end-to-end tests against the full stack (FRONTEND_PLAN step F.3).
+
+  python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:local \\
+      --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local
+
+Starts deploy/compose.prod.yml with deploy/compose.smoke.yml as a uniquely named project: Caddy with
+its internal CA (tls internal) for api.localhost, auth.localhost and app.localhost on an ephemeral
+loopback port, secrets generated per run and rendered by deploy/bin/render-secrets.sh, the realm
+rendered by deploy/keycloak/bin/render-realm.py and configured by configure-realm.sh with a temporary
+bootstrap administrator (the procedure of docs/runbooks/keycloak-operations.md). It then runs the
+tests of frontend/e2e in the digest-pinned Playwright image of the same version as @playwright/test,
+in Caddy's network namespace, so the browsers reach every *.localhost site on 127.0.0.1:443, and
+Keycloak's Admin REST API on the internal edge network for the global setup's two test users:
+  phase main          every test except @backend-401, in Chromium and Firefox
+  phase backend-401   the backend recreated with an OIDC audience no dashboard token carries, so every
+                      console call answers 401: the loop-breaker test (@backend-401)
+A phase passes only when Playwright exits 0 and its JUnit report has exactly the two projects
+(chromium, firefox), each with the phase's number of tests (counted from the test declarations of
+frontend/e2e/*.spec.ts), and no failure, error or skipped test. Caddy's output is streamed into a
+file the tests read (the access-log test). Afterwards it records evidence (the frontend's memory
+from docker stats, the image size, the response headers of /auth-check) and asserts that no
+generated secret, test password or token reached a container log: every service's log is captured
+before the backend-401 phase recreates the backend (which discards the main phase's backend log)
+and again at the end, and both captures are scanned. Each Playwright container is named after the
+project and removed after its phase, also when the docker CLI timed out. The project is always
+removed with its volumes, and the generated secrets and test users with it; a failed removal fails
+the run and names the project.
+
+Reports (Playwright HTML report, JUnit XML, evidence) go to --report-dir, by default
+frontend/build/reports/playwright/ (git-ignored; CI uploads it). The script deletes that directory
+first, so it must lie below frontend/build/ or the temporary directory (tempfile.gettempdir()).
+frontend/node_modules must hold the locked @playwright/test (npm ci --ignore-scripts); its version
+must equal the Playwright image's. Standard library only. Exit status 0 when every check passes, 1
+on a failure, 2 when a prerequisite is missing or --report-dir is outside those bounds.
+"""
+import argparse
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FRONTEND = ROOT / 'frontend'
+# The official Playwright image (Ubuntu 24.04 with the browsers of this Playwright release), pinned by
+# its multi-platform index digest; its version must equal frontend/package.json's @playwright/test
+# (scripts/check-stack-versions.py). Resolved 2026-12-07 (docs/dependency-review.md).
+PLAYWRIGHT_IMAGE = 'mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5'
+PLAYWRIGHT_CLI = 'node_modules/@playwright/test/cli.js'
+BACKEND_401_TAG = '@backend-401'
+# The audience the backend demands in the backend-401 phase; the dashboard's tokens carry hookrelay-api.
+MISMATCHED_AUDIENCE = 'hookrelay-api-e2e-mismatch'
+ADMIN_USER = 'e2e-admin'
+# Keycloak's HTTP listener on edge, by the alias the backend and the frontend use.
+KEYCLOAK_EDGE_URL = 'http://keycloak-edge:8080'
+ASSERTIONS = ('e2e-stack-healthy', 'e2e-realm-configured', 'e2e-playwright-main', 'e2e-backend-401-recreated',
+              'e2e-playwright-backend-401', 'e2e-no-secrets-in-logs')
+JWT = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+')
+# The browser projects of frontend/playwright.config.ts; each runs every test of a phase.
+PROJECTS = ('chromium', 'firefox')
+# A test declaration of a spec file: test('<name>', [{ tag: '@backend-401' },] async ...). The
+# suite's names are plain given_when_then literals; a declaration this misses makes the phase fail.
+TEST_DECLARATION = re.compile(r"(?<![.\w])test\(\s*'(given\w+)'\s*,\s*(\{\s*tag:\s*'([^']+)'\s*\})?")
+
+
+def load_verify_compose_prod():
+    """scripts/verify-compose-prod.py: the stack, secrets and HTTPS helpers (one implementation)."""
+    location = Path(__file__).with_name('verify-compose-prod.py')
+    module_spec = importlib.util.spec_from_file_location('verify_compose_prod', location)
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    return module
+
+
+def image_version(reference):
+    """The Playwright version of a mcr.microsoft.com/playwright:v<version>-<os>@sha256:... reference."""
+    match = re.match(r'^mcr\.microsoft\.com/playwright:v([0-9]+\.[0-9]+\.[0-9]+)-[a-z]+@sha256:[0-9a-f]{64}$', reference)
+    return match.group(1) if match else None
+
+
+def installed_playwright(frontend):
+    """The version of frontend/node_modules/@playwright/test, or None when it is not installed."""
+    manifest = Path(frontend) / 'node_modules' / '@playwright' / 'test' / 'package.json'
+    try:
+        return json.loads(manifest.read_text(encoding='utf-8')).get('version')
+    except (OSError, ValueError):
+        return None
+
+
+def backend_override(audience=MISMATCHED_AUDIENCE):
+    """The Compose override of the backend-401 phase (a temporary file, never committed)."""
+    return json.dumps({'services': {'backend': {'environment': {'HOOKRELAY_OIDC_AUDIENCE': audience}}}}, indent=2) + '\n'
+
+
+def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, phase, image=PLAYWRIGHT_IMAGE, *,
+                       name):
+    """docker run of the Playwright CLI in Caddy's network namespace, as container `name` (so it can
+    be removed when the docker CLI is killed). Secrets are never arguments or environment values: the
+    administrator's password and the test users are files of the state directory. The repository's
+    frontend/ is mounted read-only."""
+    selection = ['--grep', BACKEND_401_TAG] if phase == 'backend-401' else ['--grep-invert', BACKEND_401_TAG]
+    # No --read-only: Docker cannot switch a read-only container that joins another's network namespace
+    # to that namespace's DNS configuration (it remounts /etc/resolv.conf).
+    return ['docker', 'run', '--rm', '--network', f'container:{caddy_container}', '--user', uid_gid, '--name', name,
+            '--tmpfs', '/tmp:rw,exec,size=1g', '--shm-size', '1g', '--cap-drop', 'ALL',
+            '--security-opt', 'no-new-privileges:true',
+            '-v', f'{frontend}:/work:ro', '-v', f'{state}:/e2e-state', '-v', f'{logs}:/e2e-logs:ro',
+            '-v', f'{output}:/e2e-output', '-w', '/work',
+            '-e', 'HOME=/tmp', '-e', 'CI=1', '-e', f'HOOKRELAY_E2E_OUTPUT_DIR=/e2e-output/{phase}',
+            '-e', 'HOOKRELAY_E2E_USERS_FILE=/e2e-state/users.json', '-e', f'HOOKRELAY_E2E_ADMIN_USER={ADMIN_USER}',
+            '-e', 'HOOKRELAY_E2E_ADMIN_PASSWORD_FILE=/e2e-state/admin-password',
+            '-e', f'HOOKRELAY_E2E_KEYCLOAK_URL={KEYCLOAK_EDGE_URL}', '-e', 'HOOKRELAY_E2E_CADDY_LOG=/e2e-logs/caddy.log',
+            image, 'node', PLAYWRIGHT_CLI, 'test', '--config', 'playwright.config.ts', *selection]
+
+
+def junit_totals(path):
+    """({tests, failures, errors, skipped}, the same per browser project) of a Playwright JUnit report;
+    Playwright writes one testsuite per file and project, and names the project in its hostname."""
+    root = ElementTree.parse(path).getroot()
+    totals = {}
+    for suite in root.iter('testsuite'):
+        entry = totals.setdefault(suite.get('hostname') or 'unknown', {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0})
+        for case in suite.iter('testcase'):
+            entry['tests'] += 1
+            entry['failures'] += len(case.findall('failure'))
+            entry['errors'] += len(case.findall('error'))
+            entry['skipped'] += len(case.findall('skipped'))
+    overall = {key: sum(entry[key] for entry in totals.values()) for key in ('tests', 'failures', 'errors', 'skipped')}
+    return overall, totals
+
+
+def run_playwright(command, name, timeout=1800):
+    """Runs a Playwright container and returns its exit status. A timeout kills only the docker CLI,
+    and the container would keep running in Caddy's network namespace, so the named container is
+    removed afterwards in every case (`docker rm -f` of a container that --rm already removed only
+    reports that it does not exist)."""
+    try:
+        return subprocess.run(command, text=True, check=False, timeout=timeout).returncode
+    finally:
+        subprocess.run(['docker', 'rm', '-f', name], text=True, capture_output=True, check=False, timeout=120)
+
+
+def phase_verdict(returncode, per_project, expected):
+    """(passed, detail) of a phase: Playwright exited 0 and the JUnit report holds exactly the projects
+    of PROJECTS, each with `expected` tests and no failure, error or skipped test."""
+    problems = [] if returncode == 0 else [f'exit {returncode}']
+    if sorted(per_project) != sorted(PROJECTS):
+        problems.append(f'projects {sorted(per_project)} instead of {list(PROJECTS)}')
+    for project, entry in sorted(per_project.items()):
+        if entry['tests'] != expected:
+            problems.append(f'{project} ran {entry["tests"]} tests instead of {expected}')
+        problems += [f'{project} has {entry[key]} {key}' for key in ('failures', 'errors', 'skipped') if entry[key]]
+    return not problems, '; '.join(problems) or f'{expected} test(s) in each of {", ".join(PROJECTS)}'
+
+
+def expected_tests(e2e_dir):
+    """{'main': n, 'backend-401': m}: the tests each browser project runs in each phase, counted from
+    the test declarations of the *.spec.ts files of e2e_dir."""
+    counts = {'main': 0, 'backend-401': 0}
+    for spec in sorted(Path(e2e_dir).glob('*.spec.ts')):
+        for match in TEST_DECLARATION.finditer(spec.read_text(encoding='utf-8')):
+            counts['backend-401' if match.group(3) == BACKEND_401_TAG else 'main'] += 1
+    return counts
+
+
+def capture_logs(live, services, moment):
+    """{'<service> (<moment>)': its log} for every service of the project."""
+    return {f'{service} ({moment})': live.compose('logs', '--no-color', service).stdout for service in services}
+
+
+def recreate_backend(live, override, services, captured):
+    """Recreates the backend with the backend-401 override. The recreate discards the backend's log
+    of the main phase, so every service's log is captured into `captured` first."""
+    captured.update(capture_logs(live, services, 'main phase'))
+    return subprocess.run(
+        live.command + ['-f', str(override), 'up', '-d', '--wait', '--wait-timeout', '300', '--no-deps',
+                        '--force-recreate', 'backend'],
+        text=True, capture_output=True, env=live.environment, check=False, timeout=420)
+
+
+def teardown(live, project):
+    """Removes the project with its volumes; prints a failure naming the project when that fails, so
+    a leftover stack is reported instead of silently kept."""
+    removed = live.compose('down', '--volumes', '--remove-orphans', '--timeout', '30', check=False)
+    if removed.returncode != 0:
+        print(f'[FAIL] e2e-teardown: docker compose down of {project} exited {removed.returncode}: '
+              f'{removed.stderr.strip()[-300:]}; remove it with docker compose --project-name {project} down --volumes',
+              flush=True)
+    return removed.returncode == 0
+
+
+def report_dir_allowed(path):
+    """Whether the report directory, which the script deletes first, lies strictly below frontend/build
+    or the temporary directory."""
+    resolved = Path(path).resolve()
+    bounds = (FRONTEND / 'build', Path(tempfile.gettempdir()))
+    return any(resolved != bound.resolve() and resolved.is_relative_to(bound.resolve()) for bound in bounds)
+
+
+def log_leaks(texts, values):
+    """[(label, service)] for every sensitive value or token that occurs in a container log."""
+    found = [(label, service) for label, value in values.items() if value
+             for service, text in texts.items() if value in text]
+    found += [('a token (JWS)', service) for service, text in texts.items() if JWT.search(text)]
+    return found
+
+
+class LogMirror(threading.Thread):
+    """Copies a container's whole log into a file twice a second, replacing the file atomically, so
+    a test that reads the file sees every line Docker holds within half a second. A followed log
+    (docker logs --follow, docker compose logs --follow) delivered its last lines only when more
+    output came or the stream ended, which left the last test of a run waiting for its own lines."""
+
+    def __init__(self, container, path, interval=0.5):
+        super().__init__(daemon=True)
+        self.container, self.path, self.interval = container, Path(path), interval
+        self.stopped = threading.Event()
+        self.path.write_text('')
+
+    def copy(self):
+        result = subprocess.run(['docker', 'logs', self.container], capture_output=True, check=False, timeout=60)
+        partial = self.path.with_name(self.path.name + '.partial')
+        partial.write_bytes(result.stdout + result.stderr)
+        os.replace(partial, self.path)
+
+    def run(self):
+        while not self.stopped.wait(self.interval):
+            try:
+                self.copy()
+            except (OSError, subprocess.SubprocessError):
+                continue
+
+    def stop(self):
+        self.stopped.set()
+        self.join(timeout=60)
+
+
+
+def require_containers(started, live, report):
+    """After `docker compose up`: when it failed before creating any container (for example a subnet
+    or bridge-name conflict with a leftover stack), report Compose's own error and stop, instead of
+    inspecting containers that do not exist (which hid the cause behind `docker inspect ''`)."""
+    if started.returncode != 0 and not live.compose('ps', '-aq', check=False).stdout.strip():
+        report.check('e2e-stack-healthy', False,
+                     f'up failed before any container existed: {started.stderr.strip()[-600:]}')
+        raise RuntimeError('docker compose up created no container; see e2e-stack-healthy')
+
+def run(args):
+    vcp = load_verify_compose_prod()
+    helpers = vcp.load_compose_helpers()
+    report = helpers.Report(ASSERTIONS)
+    version = image_version(args.playwright_image)
+    installed = installed_playwright(args.frontend_dir)
+    if version is None or installed != version:
+        print(f'NOT VERIFIED: frontend/node_modules has @playwright/test {installed or "missing"} but the image is '
+              f'{version or args.playwright_image}; run npm ci --ignore-scripts in frontend/ first', flush=True)
+        return 2
+    if not report_dir_allowed(args.report_dir):
+        print(f'NOT VERIFIED: --report-dir {args.report_dir} is not below {FRONTEND / "build"} or '
+              f'{tempfile.gettempdir()}; the script deletes it first', flush=True)
+        return 2
+    expected = expected_tests(Path(args.frontend_dir) / 'e2e')
+    report_dir = Path(args.report_dir).resolve()
+    shutil.rmtree(report_dir, ignore_errors=True)
+    report_dir.mkdir(parents=True)
+    project = 'hookrelay-dashboard-e2e-' + secrets.token_hex(4)
+    admin_password = ''.join(secrets.choice(vcp.ALPHANUMERIC) for _ in range(32))
+    failed = False
+    streamer = None
+    captured = {}
+    uid_gid = f'{os.getuid()}:{os.getgid()}'
+    with tempfile.TemporaryDirectory(prefix='hookrelay-dashboard-e2e-') as scratch:
+        temp = Path(scratch)
+        temp.chmod(0o700)
+        values = vcp.generate_secrets(temp / 'secrets')
+        env_file = temp / 'env'
+        vcp.smoke_env_file(env_file, args.image, temp / 'secrets', args.postgres_image, args.keycloak_image,
+                           temp / 'runtime', args.frontend_image)
+        state, logs = temp / 'state', temp / 'logs'
+        state.mkdir(mode=0o700)
+        logs.mkdir(mode=0o700)
+        (state / 'admin-password').write_text(admin_password + '\n')
+        (state / 'admin-password').chmod(0o600)
+        override = temp / 'compose.backend-401.yml'
+        override.write_text(backend_override())
+        live = vcp.Live(project, env_file)
+        sensitive = dict(values, **{'Keycloak bootstrap administrator password': admin_password})
+        try:
+            rendered = subprocess.run([sys.executable, str(vcp.RENDER_REALM), '--env-file', str(env_file)],
+                                      text=True, capture_output=True, check=False)
+            if rendered.returncode != 0:
+                raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
+            started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
+            require_containers(started, live, report)
+            states = {service: live.inspect(service)['State'] for service in vcp.ADDRESSES}
+            report.check('e2e-stack-healthy',
+                         started.returncode == 0 and all(state_['Status'] == 'running' for state_ in states.values()),
+                         ', '.join(f'{name} {state_["Status"]}/{(state_.get("Health") or {}).get("Status", "no healthcheck")}'
+                                   for name, state_ in states.items())
+                         + ('' if started.returncode == 0 else f'; up failed: {started.stderr.strip()[-300:]}'))
+
+            # docs/runbooks/keycloak-operations.md: a temporary bootstrap administrator, then configure-realm.sh,
+            # which sets the dashboard client's secret from the rendered file.
+            environment = vcp.isolated_compose_env(HOOKRELAY_COMPOSE=' '.join(live.command))
+            live.compose('stop', 'keycloak')
+            bootstrap = subprocess.run(live.command + [
+                'run', '--rm', '--no-deps', '-T', '-e', 'HR_E2E_ADMIN_PASSWORD', 'keycloak',
+                '--config-file=/run/secrets/keycloak.conf', 'bootstrap-admin', 'user', '--optimized',
+                '--username', ADMIN_USER, '--password:env', 'HR_E2E_ADMIN_PASSWORD'],
+                text=True, capture_output=True, env=dict(environment, HR_E2E_ADMIN_PASSWORD=admin_password),
+                check=False, timeout=300)
+            live.compose('start', 'keycloak')
+            restarted = vcp.wait_healthy(live, helpers, 'keycloak', 300)
+            configured = subprocess.run(['bash', str(vcp.CONFIGURE_REALM), '--admin-user', ADMIN_USER], text=True,
+                                        capture_output=True, input=admin_password + '\n',
+                                        env=dict(environment, HOOKRELAY_ENV_FILE=str(env_file)), check=False,
+                                        timeout=600)
+            report.check('e2e-realm-configured',
+                         bootstrap.returncode == 0 and bool(restarted) and configured.returncode == 0,
+                         f'bootstrap-admin exit {bootstrap.returncode}, Keycloak healthy again {bool(restarted)}, '
+                         f'configure-realm.sh exit {configured.returncode}'
+                         + ('' if configured.returncode == 0 else f': {configured.stderr.strip()[-300:]}'))
+
+            caddy = live.container('caddy')
+            streamer = LogMirror(caddy, logs / 'caddy.log')
+            streamer.start()
+            for phase in ('main', 'backend-401'):
+                if phase == 'backend-401':
+                    recreated = recreate_backend(live, override, vcp.ADDRESSES, captured)
+                    audience = dict(item.split('=', 1) for item in live.inspect('backend')['Config']['Env']
+                                    if '=' in item).get('HOOKRELAY_OIDC_AUDIENCE')
+                    report.check('e2e-backend-401-recreated', recreated.returncode == 0 and audience == MISMATCHED_AUDIENCE,
+                                 f'backend recreated with HOOKRELAY_OIDC_AUDIENCE={audience} (exit {recreated.returncode})')
+                name = f'{project}-playwright-{phase}'
+                command = playwright_command(caddy, uid_gid, Path(args.frontend_dir).resolve(), state, logs,
+                                             report_dir, phase, args.playwright_image, name=name)
+                print(f'Running Playwright ({phase}) in {args.playwright_image.split("@")[0]}', flush=True)
+                status = run_playwright(command, name)
+                junit = report_dir / phase / 'junit.xml'
+                overall, per_project = junit_totals(junit) if junit.is_file() else ({}, {})
+                passed, verdict = phase_verdict(status, per_project, expected[phase])
+                report.check(f'e2e-playwright-{phase}', passed,
+                             f'{verdict}; exit {status}; JUnit {overall or "missing"}; per project {per_project}')
+
+            # Evidence (FRONTEND_PLAN F.3 L): the frontend's memory, the image size, the headers of /auth-check.
+            stats = subprocess.run(['docker', 'stats', '--no-stream', '--format',
+                                    '{{.Name}} {{.MemUsage}} {{.MemPerc}} {{.CPUPerc}} {{.PIDs}}', live.container('frontend')],
+                                   text=True, capture_output=True, check=False).stdout.strip()
+            # Docker Desktop's docker stats shows the VM's memory as the limit; the container's own limit is
+            # HostConfig.Memory.
+            limits = subprocess.run(['docker', 'inspect', '--format', '{{.HostConfig.Memory}} {{.HostConfig.PidsLimit}}',
+                                     live.container('frontend')], text=True, capture_output=True, check=False).stdout.split()
+            size = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Size}}', args.frontend_image],
+                                  text=True, capture_output=True, check=False).stdout.strip()
+            bindings = vcp.host_bindings(live.inspect('caddy')['NetworkSettings']['Ports'])
+            live.port = int(bindings[0][2])
+            live.cafile = temp / 'caddy-root.crt'
+            live.cafile.write_text(live.exec('caddy', 'cat', '/data/caddy/pki/authorities/local/root.crt').stdout)
+            status, headers, _ = live.https('HEAD', '/auth-check', host=vcp.DASHBOARD_HOST)
+            dump = [f'HEAD https://{vcp.DASHBOARD_HOST}/auth-check (no session) -> HTTP {status}']
+            dump += [f'{name}: {value}' for name, value in sorted(headers.items())]
+            limit = f'memory limit {limits[0] if limits else "?"} bytes, pids limit {limits[1] if len(limits) > 1 else "?"}'
+            (report_dir / 'evidence.txt').write_text('\n'.join([f'docker stats (frontend): {stats}', f'frontend {limit}',
+                                                                  f'image size of {args.frontend_image}: {size} bytes',
+                                                                  *dump]) + '\n')
+            print(f'docker stats (frontend): {stats}; {limit}; image size {size} bytes', flush=True)
+
+            users = json.loads((state / 'users.json').read_text()) if (state / 'users.json').is_file() else {}
+            for label in ('first', 'second'):
+                sensitive[f'test user {label} password'] = (users.get(label) or {}).get('password', '')
+            captured.update(capture_logs(live, vcp.ADDRESSES, 'end of run'))
+            leaks = log_leaks(captured, sensitive)
+            report.check('e2e-no-secrets-in-logs', not leaks,
+                         'no generated secret, test password, administrator password or token in any container log '
+                         f'({len(captured)} captures: every service before the backend recreate and at the end)'
+                         + (f'; leaked: {leaks}' if leaks else ''))
+        except helpers.SmokeFailure:
+            failed = True
+        except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, IndexError,
+                ValueError) as error:
+            failed = True
+            print(f'[FAIL] e2e: {helpers.redact(repr(error), list(sensitive.values()))[:600]}', flush=True)
+        finally:
+            if streamer is not None:
+                streamer.stop()
+            if failed:
+                tail = live.compose('logs', '--no-color', '--tail', '25', check=False).stdout
+                for line in tail.splitlines():
+                    print('log: ' + helpers.redact(line, list(sensitive.values()))[:300], flush=True)
+                report.not_verified()
+            if not teardown(live, project):
+                failed = True
+    print(f'Reports: {report_dir}', flush=True)
+    if failed:
+        return 1
+    print(f'Dashboard end-to-end tests passed in Chromium and Firefox: {expected["main"]} (main) and '
+          f'{expected["backend-401"]} (backend-401) test(s) in each.', flush=True)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--image', default='hookrelay-review:local', help='backend image')
+    parser.add_argument('--postgres-image', default='hookrelay-postgres:local', help='hookrelay-postgres image')
+    parser.add_argument('--keycloak-image', default='hookrelay-keycloak:local', help='hookrelay-keycloak image')
+    parser.add_argument('--frontend-image', default='hookrelay-frontend:local', help='hookrelay-frontend image (frontend/Dockerfile)')
+    parser.add_argument('--playwright-image', default=PLAYWRIGHT_IMAGE, help='the pinned Playwright image')
+    parser.add_argument('--frontend-dir', default=str(FRONTEND), help='frontend/ with node_modules installed')
+    parser.add_argument('--report-dir', default=str(FRONTEND / 'build' / 'reports' / 'playwright'),
+                        help='where the Playwright reports and the evidence go; deleted first, so it must be below '
+                             'frontend/build/ or the temporary directory')
+    args = parser.parse_args(argv)
+    if shutil.which('docker') is None:
+        print('NOT VERIFIED: docker is required', flush=True)
+        return 2
+    return run(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -54,6 +54,9 @@ class ClassifyChangesTest(unittest.TestCase):
             'benchmark guide next to scripts': ['scripts/bench/README.md'],
             'diagram source': ['docs/diagrams/delivery.mmd'],
             'script': ['scripts/check-docs-placeholders.py'],
+            'dashboard source': ['frontend/README.md', 'frontend/src/app/page.tsx'],
+            'dashboard lock file': ['frontend/package-lock.json'],
+            'dashboard npm settings': ['frontend/.npmrc'],
             'no changes': [],
             'blank lines only': ['', '  '],
         }

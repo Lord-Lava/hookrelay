@@ -36,6 +36,17 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
   container-hardening   every service: read-only, no capability, no-new-privileges, a memory limit,
                         json-file logs with max-size and max-file, a restart policy, a non-root user
   image-digest          every image is <name>[:<tag>]@sha256:<digest>
+  frontend-service      the dashboard (FRONTEND_PLAN step F.3, H.2): the image's non-root user, its
+                        internal backend and Keycloak URLs and client id, the client secret as the
+                        file /run/secrets/keycloak-dashboard-client-secret, a health check that is not
+                        disabled, nothing depending on it (Caddy starts without it); its dashboard
+                        origin equals the backend's HOOKRELAY_DASHBOARD_BASE_URL and https://<Caddy's
+                        HOOKRELAY_DASHBOARD_HOST>, its issuer equals the backend's HOOKRELAY_OIDC_ISSUER
+                        and Keycloak's KC_HOSTNAME/realms/hookrelay, its account URL is under the issuer
+                        (its ports, networks, address and hardening are the general rules above)
+  host-guards           every interpolation of HOOKRELAY_PUBLIC_HOST, HOOKRELAY_AUTH_HOST and
+                        HOOKRELAY_DASHBOARD_HOST in compose.prod.yml is the required form ${NAME:?message}:
+                        a missing host name stops Compose instead of yielding https:// or a default
   postgres-logging      PostgreSQL logs statements without bound parameter values
   postgres-readiness    PostgreSQL's health check connects over TCP to 127.0.0.1:5432 (never the Unix
                         socket, on which the entrypoint's temporary initialisation server also
@@ -50,14 +61,23 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         the Server banner, caps request bodies between the application's cap and
                         1 MiB, sets the slow-client timeouts and header cap, disables the admin API,
                         has a global (default, error) logger that deletes the credential, cookie and
-                        Referer headers and replaces or deletes edge-log's and the sign-in flow's query values,
+                        Referer headers and replaces or deletes every query value either site redacts,
                         proxies only to backend:8080 and strips client forwarded headers; the smoke
                         Caddyfile shares the same site snippet
+  caddy-dashboard-site  the dashboard site of F.3 (H.3): HSTS, nosniff and its own Referrer-Policy
+                        same-origin (never no-referrer, so never hookrelay-site.caddy), no Server or Via,
+                        a body cap of at most 1MB, only frontend:3000 proxied with the /healthz health
+                        check and the forwarded-header removal, and exactly one access log that deletes
+                        the credential, cookie, Referer and Location headers and the callback's code,
+                        state, session_state and iss query values; the snippet structure (edge-headers
+                        and edge-proxy-headers, never edge-log) is rule caddy-structure
   egress-policy         deploy/egress/hookrelay-egress.nft matches the topology: the bogon set
                         holds every special-purpose IPv4 range, IPv6 is dropped from the egress
                         bridge, only TCP 443 leaves it, the data rules name the fixed addresses, and
                         every path into Caddy (forward and input chain) passes the edge admission
-                        before 80/443 is accepted, which admits only the edge sources' IPv4 ranges
+                        before 80/443 is accepted, which admits only the edge sources' IPv4 ranges; on
+                        edge the dashboard (172.30.0.40) has exactly three flows: Caddy to its 3000, and
+                        it to the backend's 8080 and Keycloak's 8080 (never 9090 or 9000)
   staging-receiver      deploy/staging-receiver/compose.yml: hardened services, only its Caddy
                         publishes 80/443, the receiver runs --plain-http, no production network
   deploy-scripts        every shell script under deploy/ is executable and parses (bash -n)
@@ -115,6 +135,22 @@ with its volumes:
   live-error-log-redaction    with Keycloak stopped, sign-in requests with synthetic credentials in the
                               query string and a Referer answer 502/503/504; Caddy's error entries of the
                               sign-in host (the default logger, PR #53 review DEPLOY 1) carry none of them
+  live-dashboard-edge         the dashboard host (FRONTEND_PLAN step F.3): /healthz through Caddy answers 200
+                              with HSTS, nosniff, one Referrer-Policy same-origin, a nonce CSP with
+                              frame-ancestors 'none' and no Server or Via; favicon.ico (not seen by the
+                              proxy) gets Caddy's same-origin and HSTS; /auth/login redirects to the sign-in
+                              host's authorization endpoint; a sign-out POST from https://evil.localhost is 403
+  live-dashboard-log-redaction
+                              a callback with synthetic code, state, session_state and iss values and the
+                              login redirect's state and nonce: Caddy's access log records /auth/callback and
+                              none of the values
+  live-frontend-hardening     the frontend runs as 1000:1000 without capabilities on a read-only root (touch
+                              /app/probe fails, /tmp is writable), healthy, with only its client secret under
+                              /run/secrets, no secret variable, and the image's NODE_OPTIONS heap cap
+  live-error-log-redaction    with the frontend and Keycloak stopped, a callback and a login action with
+                              synthetic credentials in the query string (and a Referer on the dashboard host)
+                              answer 502/503/504; Caddy's error log (the default logger, PR #53 review
+                              DEPLOY 1) has entries of both hosts and none of the values
   live-no-secrets-in-logs     no generated secret or the API key appears in any container log
 Each assertion prints [PASS]/[FAIL]; the first failure stops the run and the rest are listed as NOT
 VERIFIED. Secret values are generated per run, kept in mode-0444 files of a 0700 temporary directory
@@ -155,12 +191,14 @@ CADDYFILE = DEPLOY / 'caddy' / 'Caddyfile'
 SMOKE_CADDYFILE = DEPLOY / 'caddy' / 'Caddyfile.smoke'
 SITE_SNIPPET = 'hookrelay-site.caddy'
 AUTH_SITE_FILE = 'keycloak-site.caddy'
+DASHBOARD_SITE_FILE = 'dashboard-site.caddy'
 SNIPPETS_FILE = 'snippets/edge-hardening.caddy'
 API_SITE = '{$HOOKRELAY_PUBLIC_HOST}'
 AUTH_SITE = '{$HOOKRELAY_AUTH_HOST}'
+DASHBOARD_SITE = '{$HOOKRELAY_DASHBOARD_HOST}'
 EDGE_SNIPPETS = ('edge-headers', 'edge-proxy-headers', 'edge-log')
 # Every file the Caddyfiles import, bind-mounted read-only at the same path under /etc/caddy.
-CADDY_FILES = ('Caddyfile', SITE_SNIPPET, AUTH_SITE_FILE, SNIPPETS_FILE)
+CADDY_FILES = ('Caddyfile', SITE_SNIPPET, AUTH_SITE_FILE, SNIPPETS_FILE, DASHBOARD_SITE_FILE)
 # The pinned Caddy image of compose.prod.yml (the caddy-validate rule runs it).
 CADDY_IMAGE_LINE = re.compile(r'^\s*image:\s*(caddy:[^\s@]+@sha256:[0-9a-f]{64})\s*$', re.MULTILINE)
 KEYCLOAK_DB_SCRIPTS = (DEPLOY / 'postgres' / 'initdb' / '20-keycloak-database.sh',
@@ -173,8 +211,9 @@ Violation = namedtuple('Violation', 'rule detail')
 
 RULES = ('published-ports', 'internal-networks', 'static-addresses', 'service-networks',
          'secret-in-environment', 'secret-files', 'backend-hardening', 'container-hardening',
-         'image-digest', 'postgres-logging', 'postgres-readiness', 'backup-repository', 'keycloak-service', 'smtp-overlay', 'caddy-edge',
-         'caddy-auth-site', 'caddy-structure', 'caddy-validate', 'egress-policy', 'keycloak-database',
+         'image-digest', 'postgres-logging', 'postgres-readiness', 'backup-repository', 'keycloak-service',
+         'frontend-service', 'host-guards', 'smtp-overlay', 'caddy-edge', 'caddy-auth-site', 'caddy-dashboard-site',
+         'caddy-structure', 'caddy-validate', 'egress-policy', 'keycloak-database',
          'render-secrets', 'staging-receiver', 'deploy-scripts', 'secret-storage')
 
 # The topology the host policy keys on (deploy/compose.prod.yml header).
@@ -191,6 +230,8 @@ ADDRESSES = {
     'postgres': {'data': '172.29.0.10', 'backup': '172.31.0.10'},
     'rabbitmq': {'data': '172.29.0.11'},
     'keycloak': {'edge': '172.30.0.30', 'data': '172.29.0.12'},
+    # The dashboard (FRONTEND_PLAN step F.3): edge only, so it has no route to data or the Internet.
+    'frontend': {'edge': '172.30.0.40'},
 }
 # Keycloak's SMTP egress, added only by the overlay compose.smtp.yml (KEYCLOAK_SMTP_ENABLED=true).
 # 172.31.0.0/24 is hr-backup, so kc-egress takes 172.32.0.0/24.
@@ -259,7 +300,21 @@ SECRET_CONSUMERS = {'keycloak.conf': ('keycloak', '/run/secrets/keycloak.conf'),
                     # its application user with the default password guest on a new volume. The file
                     # secret is its guard: Docker refuses to start it while the file is missing.
                     'rabbitmq-application-password.conf':
-                        ('rabbitmq', '/etc/rabbitmq/conf.d/30-hookrelay-application-password.conf')}
+                        ('rabbitmq', '/etc/rabbitmq/conf.d/30-hookrelay-application-password.conf'),
+                    # FRONTEND_PLAN step F.3: only the dashboard holds its Keycloak client's secret.
+                    'keycloak-dashboard-client-secret':
+                        ('frontend', '/run/secrets/keycloak-dashboard-client-secret')}
+# The dashboard's settings of FRONTEND_PLAN section 8 that are the same on every host (step F.3, H.2):
+# the internal origins of the backend and of Keycloak's edge alias (decision D-A18), the client and
+# the secret file. Its origin, issuer and account URL derive from the host names and are compared
+# with the backend's, Caddy's and Keycloak's settings instead.
+FRONTEND_SECRET_FILE = '/run/secrets/keycloak-dashboard-client-secret'
+FRONTEND_ENVIRONMENT = {'HOOKRELAY_BACKEND_INTERNAL_URL': 'http://backend:8080',
+                        'HOOKRELAY_OIDC_INTERNAL_BASE_URL': f'http://{KEYCLOAK_EDGE_ALIAS}:8080',
+                        'HOOKRELAY_OIDC_CLIENT_ID': 'hookrelay-dashboard',
+                        'HOOKRELAY_OIDC_CLIENT_SECRET_FILE': FRONTEND_SECRET_FILE}
+# The host names whose interpolations must stop Compose when unset (rule host-guards).
+HOST_VARIABLES = ('HOOKRELAY_PUBLIC_HOST', 'HOOKRELAY_AUTH_HOST', 'HOOKRELAY_DASHBOARD_HOST')
 KEYCLOAK_COMMAND = ['--config-file=/run/secrets/keycloak.conf', 'start', '--optimized', '--import-realm']
 KEYCLOAK_TMPFS = ('/tmp', '/opt/keycloak/data/tmp', '/opt/keycloak/data/transaction-logs')
 KEYCLOAK_ENVIRONMENT = {'KC_DB_URL': 'jdbc:postgresql://postgres:5432/keycloak', 'KC_DB_USERNAME': 'keycloak',
@@ -676,11 +731,79 @@ def check_keycloak(config):
     return found
 
 
+def check_frontend(config):
+    """The dashboard service of FRONTEND_PLAN step F.3 (H.2): its fixed internal settings, the client
+    secret as a file, the image's health check, nothing depending on it, and the cross-service
+    agreement of its origin and issuer with the backend, Caddy and Keycloak. Its ports, networks,
+    address, hardening, image and secret consumers are the general rules."""
+    services = config.get('services', {})
+    frontend = services.get('frontend')
+    if frontend is None:
+        return [Violation('frontend-service', 'no frontend service')]
+    found = []
+
+    def problem(detail):
+        found.append(Violation('frontend-service', detail))
+
+    environment = environment_of(frontend)
+    for variable, value in FRONTEND_ENVIRONMENT.items():
+        if environment.get(variable) != value:
+            problem(f'frontend {variable} is {environment.get(variable)!r}, expected {value!r}')
+    if (frontend.get('user') or '').split(':', 1)[0] in ('', '0', 'root'):
+        problem(f'frontend user is {frontend.get("user")!r}, expected the image\'s non-root user 1000:1000')
+    if (frontend.get('healthcheck') or {}).get('disable'):
+        problem('frontend disables the image\'s health check of /healthz')
+    if not any(str(entry).split(':', 1)[0] == '/tmp' for entry in frontend.get('tmpfs') or []):
+        problem('frontend has no /tmp tmpfs (its only writable path)')
+    for name, service in services.items():
+        if 'frontend' in (service.get('depends_on') or {}):
+            problem(f'{name} depends on frontend: the API and sign-in sites must start without the dashboard')
+    backend = environment_of(services.get('backend') or {})
+    caddy = environment_of(services.get('caddy') or {})
+    keycloak = environment_of(services.get('keycloak') or {})
+    origin = environment.get('HOOKRELAY_DASHBOARD_ORIGIN') or ''
+    if not CONSOLE_DASHBOARD_BASE_URL.match(origin):
+        problem(f'frontend HOOKRELAY_DASHBOARD_ORIGIN is {origin!r}, expected https://<dashboard host>')
+    if origin != backend.get('HOOKRELAY_DASHBOARD_BASE_URL'):
+        problem(f'frontend HOOKRELAY_DASHBOARD_ORIGIN {origin!r} differs from the backend\'s HOOKRELAY_DASHBOARD_BASE_URL '
+                f'{backend.get("HOOKRELAY_DASHBOARD_BASE_URL")!r} (invitation links would point elsewhere)')
+    if origin != f'https://{caddy.get("HOOKRELAY_DASHBOARD_HOST")}':
+        problem(f'frontend HOOKRELAY_DASHBOARD_ORIGIN {origin!r} is not https://<Caddy\'s HOOKRELAY_DASHBOARD_HOST> '
+                f'(https://{caddy.get("HOOKRELAY_DASHBOARD_HOST")})')
+    issuer = environment.get('HOOKRELAY_OIDC_ISSUER') or ''
+    if not CONSOLE_ISSUER.match(issuer):
+        problem(f'frontend HOOKRELAY_OIDC_ISSUER is {issuer!r}, expected https://<auth host>/realms/hookrelay')
+    if issuer != backend.get('HOOKRELAY_OIDC_ISSUER'):
+        problem(f'frontend HOOKRELAY_OIDC_ISSUER {issuer!r} differs from the backend\'s {backend.get("HOOKRELAY_OIDC_ISSUER")!r} '
+                '(the console API would refuse every dashboard token)')
+    if issuer != f'{keycloak.get("KC_HOSTNAME")}/realms/hookrelay':
+        problem(f'frontend HOOKRELAY_OIDC_ISSUER {issuer!r} is not Keycloak\'s KC_HOSTNAME/realms/hookrelay')
+    if environment.get('HOOKRELAY_KEYCLOAK_ACCOUNT_URL') != f'{issuer}/account':
+        problem(f'frontend HOOKRELAY_KEYCLOAK_ACCOUNT_URL is {environment.get("HOOKRELAY_KEYCLOAK_ACCOUNT_URL")!r}, '
+                f'expected {issuer}/account')
+    return found
+
+
+def check_host_guards(compose_text):
+    """Rule host-guards on the text of compose.prod.yml (docker compose config has already
+    substituted the values): every interpolation of a public host name is ${NAME:?message}."""
+    found = []
+    for number, line in enumerate(compose_text.splitlines(), 1):
+        code = re.sub(r'(^|\s)#.*$', '', line)
+        for name in HOST_VARIABLES:
+            for match in re.finditer(rf'\$(\{{{name}(?P<rest>[^}}]*)\}}|{name}\b)', code):
+                rest = match.group('rest')
+                if rest is None or not re.fullmatch(r':\?\S.*', rest):
+                    found.append(Violation('host-guards', f'compose.prod.yml line {number}: {match.group(0)} is not the '
+                                                          f'required form ${{{name}:?message}}'))
+    return found
+
+
 def check_config(config, networks=None, addresses=None):
     """Every compose-level rule; returns the list of violations (empty = compliant)."""
     return (check_ports(config) + check_networks(config, networks, addresses) + check_secrets(config)
             + check_backend(config) + check_containers(config) + check_images(config) + check_postgres(config)
-            + check_readiness(config) + check_keycloak(config) + check_caddy_mounts(config))
+            + check_readiness(config) + check_keycloak(config) + check_frontend(config) + check_caddy_mounts(config))
 
 
 def check_smtp_overlay(config):
@@ -860,16 +983,11 @@ def caddy_redacts_secrets(block):
 
 
 # Query parameters whose values the access log of the sign-in site replaces (pull request #48 review,
-# extended by the PR #53 review): Keycloak's action tokens (password reset and email verification
-# links), its login-flow session code, the sign-in's client_data (its redirect URI and state), state
-# and nonce, the ID token of a logout, a login hint (an address) and an authorization code.
+# extended by FRONTEND_PLAN F.3 and the PR #53 review): Keycloak's action tokens (password reset
+# and email verification links), its login-flow session code, the sign-in's client_data (its
+# redirect URI and state), state and nonce, the ID token of a logout, a login hint (an address)
+# and an authorization code.
 REDACTED_QUERY_KEYS = ('key', 'session_code', 'client_data', 'state', 'nonce', 'id_token_hint', 'login_hint', 'code')
-# Query values that edge-log does not replace but Caddy's error log must (PR #53 review, DEPLOY 1):
-# session_state and iss, which only a callback on the sign-in host would carry (kept so the list
-# equals the dashboard release's).
-SIGN_IN_FLOW_QUERY_KEYS = ('session_state', 'iss')
-# The default (error) logger of both Caddyfiles redacts edge-log's keys and the sign-in flow's.
-ERROR_LOG_QUERY_KEYS = tuple(dict.fromkeys(REDACTED_QUERY_KEYS + SIGN_IN_FLOW_QUERY_KEYS))
 
 
 def caddy_redacts_query(block, keys=REDACTED_QUERY_KEYS):
@@ -895,7 +1013,7 @@ def check_global_options(text):
             'the global log options do not redact X-Api-Key and credentials (default error log)')
     # PR #53 review, DEPLOY 1: the error entry of a failed proxy request (logger http.log.error.logN)
     # is written by this default logger, never by a site's access log, with the full request URI and
-    # headers, so it needs the sites' redactions (and the sign-in flow's) while an upstream is down.
+    # headers, so it needs the union of the sites' redactions while an upstream is down.
     require(any(re.search(r'request>headers>Referer\s+delete\b', block) for block in blocks),
             'the global log options do not delete the Referer (default error log)')
     missing = [key for key in ERROR_LOG_QUERY_KEYS
@@ -968,6 +1086,9 @@ def check_auth_site(lines):
     require(any(caddy_redacts_secrets(block) and re.search(r'resp_headers>Set-Cookie\s+delete\b', block)
                 for block in log_filter_blocks(body)),
             'the access log does not delete credential headers and Keycloak\'s Set-Cookie values')
+    require(any(re.search(r'resp_headers>Location\s+delete\b', block) for block in log_filter_blocks(body)),
+            'the access log does not delete the Location header (Keycloak\'s redirect to the dashboard\'s callback '
+            'carries the authorization code; FRONTEND_PLAN F.3)')
     require(any(caddy_redacts_query(block) for block in log_filter_blocks(body)),
             f'the access log does not replace the query values {", ".join(REDACTED_QUERY_KEYS)}')
     cap = re.search(r'request_body\s*\{[^}]*max_size\s+(\S+)', body)
@@ -1002,6 +1123,57 @@ def check_auth_site(lines):
     return found
 
 
+# Query values of the dashboard's sign-in callback that its access log deletes (F.3 H.3).
+DASHBOARD_REDACTED_QUERY_KEYS = ('code', 'state', 'session_state', 'iss')
+# The default (error) logger of both Caddyfiles redacts the union of both sites' query values.
+ERROR_LOG_QUERY_KEYS = tuple(dict.fromkeys(DASHBOARD_REDACTED_QUERY_KEYS + REDACTED_QUERY_KEYS))
+DASHBOARD_FORWARDED_HEADERS = ('X-Forwarded-Prefix', 'X-Forwarded-Port', 'X-Forwarded-Ssl', 'X-Real-IP', 'Forwarded')
+
+
+def check_dashboard_site(lines):
+    """The dashboard site of FRONTEND_PLAN step F.3 (H.3), on its lines with imports inlined."""
+    found = []
+
+    def require(condition, detail):
+        if not condition:
+            found.append(Violation('caddy-dashboard-site', detail))
+
+    body = '\n'.join(lines)
+    hsts = re.search(r'Strict-Transport-Security\s+"max-age=(\d+);\s*includeSubDomains"', body)
+    require(hsts and int(hsts.group(1)) >= 31_536_000,
+            'no Strict-Transport-Security with max-age >= 31536000 and includeSubDomains')
+    require(re.search(r'X-Content-Type-Options\s+"?nosniff', body), 'no X-Content-Type-Options nosniff')
+    policies = re.findall(r'Referrer-Policy\s+"?([A-Za-z-]+)"?', body)
+    require(policies == ['same-origin'],
+            f'Referrer-Policy values {policies}, expected exactly same-origin (no-referrer makes the dashboard\'s own '
+            'form posts send Origin: null, decision D-F13)')
+    for banner in ('Server', 'Via'):
+        require(re.search(rf'^\s*-{banner}\s*$', body, re.MULTILINE), f'the {banner} header is not removed')
+    cap = re.search(r'request_body\s*\{[^}]*max_size\s+(\S+)', body)
+    size = size_bytes(cap.group(1)) if cap else None
+    require(size is not None and size <= 1024 ** 2, 'request_body max_size is missing or above 1MB')
+    upstreams = re.findall(r'reverse_proxy\s+([^\s{]+)', body)
+    require(upstreams == ['frontend:3000'], f'reverse_proxy upstreams {upstreams}, expected only frontend:3000')
+    require(re.search(r'^\s*health_uri\s+/healthz\s*$', body, re.MULTILINE),
+            'the proxy has no active health check of /healthz')
+    for header in DASHBOARD_FORWARDED_HEADERS:
+        require(re.search(rf'header_up\s+-{header}\s*$', body, re.MULTILINE),
+                f'client {header} is not removed before proxying to the dashboard')
+    blocks = log_filter_blocks(body)
+    require(len(blocks) == 1, f'{len(blocks)} log blocks, expected exactly one (the site\'s own, never edge-log)')
+    block = blocks[0] if blocks else ''
+    require(caddy_redacts_secrets(block), 'the access log does not delete X-Api-Key and the credential headers')
+    for field in ('resp_headers>Set-Cookie', 'resp_headers>Location', 'request>headers>Referer'):
+        require(re.search(rf'{re.escape(field)}\s+delete\b', block),
+                f'the access log does not delete {field} (session cookies, the redirects\' state, nonce and '
+                'ID-token hint)')
+    query = re.search(r'request>uri\s+query\s*\{([^}]*)\}', block)
+    deleted = re.findall(r'^\s*delete\s+(\S+)\s*$', query.group(1), re.MULTILINE) if query else []
+    missing = [key for key in DASHBOARD_REDACTED_QUERY_KEYS if key not in deleted]
+    require(not missing, f'the access log does not delete the callback\'s query values {missing}')
+    return found
+
+
 def check_caddyfile(text, read=None):
     """Edge rules of a production Caddyfile; read(path) returns an imported file's text."""
     config = parse_caddyfile(text, read)
@@ -1015,7 +1187,11 @@ def check_caddyfile(text, read=None):
         found += check_auth_site(config.sites[AUTH_SITE])
     else:
         found.append(Violation('caddy-auth-site', f'no site {AUTH_SITE}'))
-    for address in sorted(set(config.sites) - {API_SITE, AUTH_SITE}):
+    if DASHBOARD_SITE in config.sites:
+        found += check_dashboard_site(config.sites[DASHBOARD_SITE])
+    else:
+        found.append(Violation('caddy-dashboard-site', f'no site {DASHBOARD_SITE}'))
+    for address in sorted(set(config.sites) - {API_SITE, AUTH_SITE, DASHBOARD_SITE}):
         found.append(Violation('caddy-edge', f'unexpected site {address}'))
     return found
 
@@ -1050,10 +1226,14 @@ def check_caddy_structure(caddyfiles, files):
         if top.count(f'import /etc/caddy/{SNIPPETS_FILE}') != 1:
             problem(f'{name} does not import /etc/caddy/{SNIPPETS_FILE} exactly once at the top level')
         sites = {head: body for head, body in items if body is not None and head}
-        for site, file in ((API_SITE, SITE_SNIPPET), (AUTH_SITE, AUTH_SITE_FILE)):
+        for site, file in ((API_SITE, SITE_SNIPPET), (AUTH_SITE, AUTH_SITE_FILE), (DASHBOARD_SITE, DASHBOARD_SITE_FILE)):
             lines = [line.strip() for line in sites.get(site) or []]
             if f'import /etc/caddy/{file}' not in lines:
                 problem(f'{name} site {site} does not import /etc/caddy/{file}')
+        dashboard = [line.strip() for line in sites.get(DASHBOARD_SITE) or []]
+        for file in (SITE_SNIPPET, AUTH_SITE_FILE):
+            if f'import /etc/caddy/{file}' in dashboard:
+                problem(f'{name} site {DASHBOARD_SITE} imports /etc/caddy/{file}; the dashboard has its own headers and log')
         for site, body in sites.items():
             if any(SNIPPETS_FILE in line for line in body):
                 problem(f'{name} imports the snippets file inside site {site}; snippets are valid only at the top level')
@@ -1076,7 +1256,7 @@ def check_caddy_structure(caddyfiles, files):
         problem(f'edge-log does not replace the query values {", ".join(REDACTED_QUERY_KEYS)}')
     if not any(re.search(r'resp_headers>Location\s+delete\b', block) for block in edge_log):
         problem('edge-log does not delete the Location header (Keycloak\'s redirect after the sign-in form '
-                'carries the authorization code and state)')
+                'and to the dashboard\'s callback carries the authorization code and state)')
     for file in (SITE_SNIPPET, AUTH_SITE_FILE):
         lines = strip_comments(files.get(file, '')).splitlines()
         stripped = [line.strip() for line in lines]
@@ -1093,6 +1273,20 @@ def check_caddy_structure(caddyfiles, files):
                     problem(f'{file}: {inner_head} does not import edge-proxy-headers')
         if any(opens_block(line) and SNIPPET_HEAD.fullmatch(line[:-1].strip()) for line in stripped if line):
             problem(f'{file} defines a snippet; snippets live in {SNIPPETS_FILE}')
+    # The dashboard site (F.3 H.3): edge-headers and edge-proxy-headers, its own single log, never
+    # edge-log (a second logger) nor another site's file.
+    lines = strip_comments(files.get(DASHBOARD_SITE_FILE, '')).splitlines()
+    top = [head for head, body in caddy_items(lines) if body is None]
+    if 'import edge-headers' not in top:
+        problem(f'{DASHBOARD_SITE_FILE} does not import edge-headers at its top level')
+    for refused in ('import edge-log', f'import /etc/caddy/{SITE_SNIPPET}', f'import /etc/caddy/{AUTH_SITE_FILE}'):
+        if any(line.strip() == refused for line in lines):
+            problem(f'{DASHBOARD_SITE_FILE} must not use "{refused}": it defines its own headers and its one access log')
+    for head, body in caddy_items(lines):
+        if head.startswith('reverse_proxy') and 'import edge-proxy-headers' not in [line.strip() for line in body or []]:
+            problem(f'{DASHBOARD_SITE_FILE}: {head} does not import edge-proxy-headers')
+    if any(opens_block(line.strip()) and SNIPPET_HEAD.fullmatch(line.strip()[:-1].strip()) for line in lines if line.strip()):
+        problem(f'{DASHBOARD_SITE_FILE} defines a snippet; snippets live in {SNIPPETS_FILE}')
     return found
 
 
@@ -1182,6 +1376,7 @@ def check_egress_policy(text):
             'a catch-all for hr-* bridges precedes the forward chain\'s last rule')
     found.extend(check_edge_admission(text))
     found.extend(check_keycloak_policy(text))
+    found.extend(check_frontend_policy(text))
     return found
 
 
@@ -1195,6 +1390,23 @@ POLICY_MARKER = 'hookrelay-egress-policy sha256:@POLICY_SHA256@'
 UNKNOWN_BRIDGE_RULE = 'iifname "hr-*" counter name "unknown_bridge_denied" drop'
 KEYCLOAK_EDGE_RULE = 'ip saddr { 172.30.0.10, 172.30.0.20, 172.30.0.40 } ip daddr 172.30.0.30 tcp dport 8080 accept'
 KEYCLOAK_DATA_RULE = 'ip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept'
+# FRONTEND_PLAN step F.3 (H.4): Caddy to the dashboard, the dashboard to the backend's API listener.
+FRONTEND_EDGE_RULES = ('ip saddr 172.30.0.10 ip daddr 172.30.0.40 tcp dport 3000 accept',
+                       'ip saddr 172.30.0.40 ip daddr 172.30.0.20 tcp dport 8080 accept')
+
+
+def check_frontend_policy(text):
+    """Step F.3 (H.4): on edge the dashboard (172.30.0.40) has exactly three flows, Caddy to its
+    listener 3000, and it to the backend's API listener 8080 and (A.1's rule) Keycloak's 8080; never
+    the management ports 9090 or 9000."""
+    edge = chain_rules(text, 'from_edge')
+    found = [Violation('egress-policy', f'from_edge lacks "{rule}"') for rule in FRONTEND_EDGE_RULES if rule not in edge]
+    accepted = [rule for rule in edge if rule.endswith('accept') and '172.30.0.40' in rule]
+    expected = sorted((KEYCLOAK_EDGE_RULE,) + FRONTEND_EDGE_RULES)
+    if sorted(accepted) != expected:
+        found.append(Violation('egress-policy', f'from_edge accepts these flows of the dashboard 172.30.0.40: {accepted}; '
+                                                f'expected exactly {expected}'))
+    return found
 
 
 def check_keycloak_policy(text):
@@ -1471,7 +1683,8 @@ def caddy_validate(image, caddy_dir):
             ['docker', 'run', '--rm', '--read-only', '--user', '10002:10002',
              '--tmpfs', '/data:rw,uid=10002,gid=10002', '--tmpfs', '/config:rw,uid=10002,gid=10002',
              '-v', f'{caddy_dir}:/etc/caddy:ro', '-e', 'HOOKRELAY_PUBLIC_HOST=api.example.com',
-             '-e', 'HOOKRELAY_AUTH_HOST=auth.example.com', '-e', 'ACME_EMAIL=operations@example.com', image,
+             '-e', 'HOOKRELAY_AUTH_HOST=auth.example.com', '-e', 'HOOKRELAY_DASHBOARD_HOST=app.example.com',
+             '-e', 'ACME_EMAIL=operations@example.com', image,
              'caddy', 'validate', '--adapter', 'caddyfile', '--config', f'/etc/caddy/{name}'],
             text=True, capture_output=True, check=False, timeout=120)
         if result.returncode != 0 or 'Valid configuration' not in result.stdout + result.stderr:
@@ -1708,7 +1921,7 @@ def run_static():
               else [Violation('caddy-validate', 'no pinned Caddy image in compose.prod.yml')])
     deploy_sources = deploy_text_files()
     groups = {
-        'compose': check_config(config),
+        'compose': check_config(config) + check_host_guards(COMPOSE_FILE.read_text(encoding='utf-8')),
         'smtp': check_smtp_overlay(smtp_config),
         'backup-repository': (check_backup_repository(config, DEFAULT_REPOSITORY_PATH)
                               + check_backup_repository(override_config, OVERRIDE_REPOSITORY_PATH)),
@@ -1756,7 +1969,8 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-auth-hides-admin', 'live-auth-forwarded-headers', 'live-auth-log-redaction',
                    'live-keycloak-database', 'live-configure-realm', 'live-backend-keycloak-by-name',
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
-                   'live-no-secrets-in-logs')
+                   'live-dashboard-edge', 'live-dashboard-log-redaction', 'live-frontend-hardening',
+                   'live-error-log-redaction', 'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
 AUTH_HOST = 'auth.localhost'
@@ -1841,8 +2055,9 @@ ALPHANUMERIC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 
 
 def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hookrelay-keycloak:local',
-                   runtime_dir='/nonexistent'):
+                   runtime_dir='/nonexistent', frontend_image='hookrelay-frontend:local'):
     overrides = {'HOOKRELAY_IMAGE': image, 'HOOKRELAY_POSTGRES_IMAGE': postgres_image,
+                 'HOOKRELAY_FRONTEND_IMAGE': frontend_image,
                  'HOOKRELAY_BACKUP_AZURE_ACCOUNT': 'smokebackups', 'HOOKRELAY_ARCHIVE': 'off', 'HOOKRELAY_PUBLIC_HOST': API_HOST,
                  'HOOKRELAY_AUTH_HOST': AUTH_HOST, 'HOOKRELAY_DASHBOARD_HOST': DASHBOARD_HOST,
                  'KEYCLOAK_IMAGE': keycloak_image, 'HOOKRELAY_RUNTIME_DIR': str(runtime_dir),
@@ -2064,7 +2279,7 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
     live.https('GET', '/realms/hookrelay/protocol/openid-connect/logout?' + urllib.parse.urlencode(
         {'id_token_hint': id_token_hint}), host=AUTH_HOST)
     caddy_log = live.compose('logs', '--no-color', 'caddy').stdout
-    # The login's state and nonce are replaced too (PR #53 review; the sign-in's state never reaches
+    # The login's state and nonce are replaced too (PR #53 review and FRONTEND_PLAN F.3: the sign-in's state never reaches
     # the access log); the code challenge is a hash and stays, so the request can be found by it.
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(login).query)
     leaked = [label for label, value in [('bearer token', bearer), ('cookie', cookie), ('action token', action_token),
@@ -2244,22 +2459,30 @@ def error_log_probe_matches(entries, marker, paths=ERROR_LOG_PROBES, host=AUTH_H
 def error_log_checks(live, helpers, report):
     """PR #53 review, DEPLOY 1: while an upstream is down, Caddy's default logger (never a site's access
     log) writes an error entry with the request's URI and headers. Keycloak is already stopped
-    (live-api-without-keycloak). Only the error entries are searched: on this branch the sign-in site's
-    access log keeps the Referer and the state, nonce, client_data, session_state and iss values."""
+    (live-api-without-keycloak); the frontend is stopped here, and every probe request on both hosts
+    must produce an error entry matching this run's probe marker that carries none of the synthetic values."""
+    live.compose('stop', 'frontend')
     synthetic = {key: f'synthetic-{key}-' + secrets.token_hex(16) for key in ERROR_LOG_QUERY_KEYS}
     referer = 'synthetic-referer-' + secrets.token_hex(16)
     # Non-sensitive per-run marker (outside ERROR_LOG_QUERY_KEYS so Caddy keeps it in request.uri);
-    # distinguishes each of these probe entries from live-api-without-keycloak's discovery error.
+    # distinguishes each of these probe entries from earlier smoke entries on AUTH_HOST and DASHBOARD_HOST.
     marker = 'probe-' + secrets.token_hex(12)
-    statuses = {
-        path: live.https(
-            'GET',
-            path + '?' + urllib.parse.urlencode(dict({key: synthetic[key] for key in keys}, probe=marker)),
-            host=AUTH_HOST,
-            headers={'Referer': f'https://{AUTH_HOST}/?code={referer}'},
-        )[0]
-        for path, keys in ERROR_LOG_PROBES.items()
-    }
+    dashboard_probes = {'/auth/callback': DASHBOARD_REDACTED_QUERY_KEYS}
+
+    def send_probes(probes, host):
+        return {
+            path: live.https(
+                'GET',
+                path + '?' + urllib.parse.urlencode(dict({key: synthetic[key] for key in keys}, probe=marker)),
+                host=host,
+                headers={'Referer': f'https://{host}/?code={referer}'},
+            )[0]
+            for path, keys in probes.items()
+        }
+
+    auth_statuses = send_probes(ERROR_LOG_PROBES, AUTH_HOST)
+    dashboard_statuses = send_probes(dashboard_probes, DASHBOARD_HOST)
+    all_statuses = list(auth_statuses.values()) + list(dashboard_statuses.values())
     values = dict(synthetic, Referer=referer)
     observed = {}
 
@@ -2269,22 +2492,103 @@ def error_log_checks(live, helpers, report):
         except subprocess.TimeoutExpired:
             return False
         entries, leaked = error_log_entries(caddy_log, values)
-        matched = error_log_probe_matches(entries, marker)
-        observed.update(matched=matched, leaked=leaked)
-        return len(matched) == len(statuses)
+        auth_matched = error_log_probe_matches(entries, marker, ERROR_LOG_PROBES, AUTH_HOST)
+        dashboard_matched = error_log_probe_matches(entries, marker, dashboard_probes, DASHBOARD_HOST)
+        observed.update(auth_matched=auth_matched, dashboard_matched=dashboard_matched, leaked=leaked)
+        return len(auth_matched) == len(ERROR_LOG_PROBES) and len(dashboard_matched) == len(dashboard_probes)
 
     logged = bool(helpers.poll_until(all_probes_logged, 15, interval=0.5))
-    matched = observed.get('matched', [])
+    auth_matched = observed.get('auth_matched', [])
+    dashboard_matched = observed.get('dashboard_matched', [])
     leaked = observed.get('leaked', [])
     report.check('live-error-log-redaction',
-                 all(status in (502, 503, 504) for status in statuses.values()) and logged and not leaked,
-                 f'with Keycloak stopped: {len(statuses)} sign-in requests with synthetic '
-                 f'{", ".join(ERROR_LOG_QUERY_KEYS)} and a Referer answered {sorted(set(statuses.values()))}; Caddy '
-                 f'error entries matched {len(matched)}/{len(statuses)} probe paths of {AUTH_HOST}; '
-                 f'values in them: {leaked or "none"}')
+                 all(status in (502, 503, 504) for status in all_statuses) and logged and not leaked,
+                 f'with the frontend and Keycloak stopped: {len(auth_statuses)} {AUTH_HOST} and '
+                 f'{len(dashboard_statuses)} {DASHBOARD_HOST} requests with synthetic {", ".join(ERROR_LOG_QUERY_KEYS)} '
+                 f'and Referer answered {sorted(set(all_statuses))}; Caddy error entries matched '
+                 f'{AUTH_HOST} {len(auth_matched)}/{len(ERROR_LOG_PROBES)}, '
+                 f'{DASHBOARD_HOST} {len(dashboard_matched)}/{len(dashboard_probes)}; values in them: {leaked or "none"}')
 
 
-def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local'):
+# The dashboard's run-time settings of the image (frontend/Dockerfile) that the live smoke expects.
+FRONTEND_USER = '1000:1000'
+FRONTEND_NODE_OPTIONS = '--max-old-space-size=384'
+
+
+def dashboard_checks(live, helpers, report):
+    """The dashboard host and the frontend container (FRONTEND_PLAN step F.3, H.2 and H.3)."""
+    def dashboard_ready(remaining):
+        try:
+            return live.https('GET', '/healthz', host=DASHBOARD_HOST, timeout=helpers.call_timeout(remaining))[0] == 200
+        except (OSError, ssl.SSLError, http.client.HTTPException):
+            return False
+    if not helpers.poll_until(dashboard_ready, 120, interval=1):
+        raise RuntimeError(f'https://{DASHBOARD_HOST}/healthz did not answer 200 within 120 s')
+    status, headers, body = live.https('GET', '/healthz', host=DASHBOARD_HOST)
+    favicon_status, favicon_headers, _ = live.https('GET', '/favicon.ico', host=DASHBOARD_HOST)
+    login_status, login_headers, _ = live.https('GET', '/auth/login?returnTo=%2Fauth-check', host=DASHBOARD_HOST)
+    location = login_headers.get('location', '')
+    forged = live.https('POST', '/auth/logout', host=DASHBOARD_HOST, form={},
+                        headers={'Origin': 'https://evil.localhost'})[0]
+    csp = headers.get('content-security-policy', '')
+    nonce_csp = "frame-ancestors 'none'" in csp and "'nonce-" in csp
+    authorization = f'https://{AUTH_HOST}/realms/hookrelay/protocol/openid-connect/auth?'
+
+    def edge_headers(found):
+        hsts = re.search(r'max-age=(\d+)', found.get('strict-transport-security', ''))
+        return (hsts is not None and int(hsts.group(1)) >= 31_536_000 and found.get('referrer-policy') == 'same-origin'
+                and found.get('x-content-type-options') == 'nosniff' and 'server' not in found and 'via' not in found)
+    report.check('live-dashboard-edge',
+                 status == 200 and body == b'ok' and edge_headers(headers) and nonce_csp
+                 and favicon_status == 200 and edge_headers(favicon_headers)
+                 and login_status == 303 and location.startswith(authorization) and forged == 403,
+                 f'GET https://{DASHBOARD_HOST}/healthz HTTP {status} {body[:8]!r}, Strict-Transport-Security '
+                 f'"{headers.get("strict-transport-security")}", Referrer-Policy "{headers.get("referrer-policy")}", '
+                 f'X-Content-Type-Options {headers.get("x-content-type-options")}, Server '
+                 f'{headers.get("server", "absent")}, Via {headers.get("via", "absent")}, nonce CSP with '
+                 f'frame-ancestors none: {nonce_csp}; /favicon.ico HTTP '
+                 f'{favicon_status}, Referrer-Policy "{favicon_headers.get("referrer-policy")}"; /auth/login HTTP '
+                 f'{login_status} to the sign-in host: {location.startswith(authorization)}; POST /auth/logout with '
+                 f'Origin https://evil.localhost HTTP {forged}')
+
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)
+    login_state, login_nonce = query.get('state', [''])[0], query.get('nonce', [''])[0]
+    synthetic = {'code': 'synthetic-code-' + secrets.token_hex(16), 'state': 'synthetic-state-' + secrets.token_hex(16),
+                 'session_state': 'synthetic-session-' + secrets.token_hex(16),
+                 'iss': f'https://{AUTH_HOST}/realms/hookrelay'}
+    callback_status = live.https('GET', '/auth/callback?' + urllib.parse.urlencode(synthetic), host=DASHBOARD_HOST)[0]
+    caddy_log = live.compose('logs', '--no-color', 'caddy').stdout
+    values = dict(synthetic, **{'login state': login_state, 'login nonce': login_nonce})
+    values.pop('iss')
+    leaked = sorted(label for label, value in values.items() if value and value in caddy_log)
+    logged = [line for line in caddy_log.splitlines() if '/auth/callback' in line and DASHBOARD_HOST in line]
+    report.check('live-dashboard-log-redaction',
+                 callback_status == 400 and bool(logged) and not leaked and bool(login_state) and bool(login_nonce),
+                 f'GET /auth/callback with synthetic code, state, session_state and iss: HTTP {callback_status} '
+                 f'(no login transaction); Caddy logged it {len(logged)} time(s); the login redirect carried a state '
+                 f'and a nonce: {bool(login_state and login_nonce)}; values in Caddy\'s log: {leaked or "none"}')
+
+    inspected = live.inspect('frontend')
+    environment = dict(item.split('=', 1) for item in inspected['Config']['Env'] if '=' in item)
+    touch = live.exec('frontend', 'touch', '/app/probe')
+    tmp_write = live.exec('frontend', 'sh', '-c', 'echo probe > /tmp/probe && rm /tmp/probe')
+    mounted = sorted(live.exec('frontend', 'ls', '/run/secrets').stdout.split())
+    refused = secret_variables(environment)
+    health = (inspected['State'].get('Health') or {}).get('Status')
+    report.check('live-frontend-hardening',
+                 inspected['Config']['User'] == FRONTEND_USER and inspected['HostConfig']['ReadonlyRootfs'] is True
+                 and 'ALL' in (inspected['HostConfig'].get('CapDrop') or []) and not inspected['HostConfig'].get('CapAdd')
+                 and touch.returncode != 0 and 'Read-only file system' in touch.stderr and tmp_write.returncode == 0
+                 and mounted == ['keycloak-dashboard-client-secret'] and not refused
+                 and environment.get('NODE_OPTIONS') == FRONTEND_NODE_OPTIONS and health == 'healthy',
+                 f'frontend user {inspected["Config"]["User"]}, CapDrop {inspected["HostConfig"].get("CapDrop")}, '
+                 f'ReadonlyRootfs {inspected["HostConfig"]["ReadonlyRootfs"]} (touch /app/probe: '
+                 f'"{touch.stderr.strip()}"; /tmp writable: {tmp_write.returncode == 0}), health {health}, '
+                 f'/run/secrets {mounted}, secret variables {refused or "none"}, NODE_OPTIONS '
+                 f'{environment.get("NODE_OPTIONS")}')
+
+
+def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', frontend_image='hookrelay-frontend:local'):
     helpers = load_compose_helpers()
     report = helpers.Report(LIVE_ASSERTIONS)
     project = 'hookrelay-prod-smoke-' + secrets.token_hex(4)
@@ -2301,7 +2605,7 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local'):
                                     'bearer token': bearer, 'cookie': cookie})
         env_file = temp / 'env'
         runtime = temp / 'runtime'
-        smoke_env_file(env_file, image, temp / 'secrets', postgres_image, keycloak_image, runtime)
+        smoke_env_file(env_file, image, temp / 'secrets', postgres_image, keycloak_image, runtime, frontend_image)
         live = Live(project, env_file)
         try:
             health_test = json.loads(live.compose('config', '--format', 'json').stdout)['services']['postgres']['healthcheck']['test']
@@ -2321,7 +2625,7 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local'):
             states = {service: live.inspect(service)['State'] for service in ADDRESSES}
             healthy = (started.returncode == 0 and all(state['Status'] == 'running' for state in states.values())
                        and all((states[name].get('Health') or {}).get('Status') == 'healthy'
-                               for name in ('backend', 'postgres', 'rabbitmq', 'keycloak')))
+                               for name in ('backend', 'postgres', 'rabbitmq', 'keycloak', 'frontend')))
             report.check('live-stack-healthy', healthy,
                          ', '.join(f'{name} {state["Status"]}/{(state.get("Health") or {}).get("Status", "no healthcheck")}'
                                    for name, state in states.items())
@@ -2350,9 +2654,9 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local'):
             report.check('live-published-ports',
                          not any(bindings.values()) and len(caddy_bindings) == 1
                          and caddy_bindings[0][:2] == ('443/tcp', '127.0.0.1'),
-                         f'caddy {caddy_bindings}; backend, postgres, rabbitmq, keycloak publish '
-                         f'{[b for b in bindings.values() if b] or "nothing"} (8080, 9090, 5432, 5672, 15672 '
-                         f'and Keycloak\'s 8080 and 9000 unpublished)')
+                         f'caddy {caddy_bindings}; {", ".join(bindings)} publish '
+                         f'{[b for b in bindings.values() if b] or "nothing"} (8080, 9090, 5432, 5672, 15672, '
+                         f'Keycloak\'s 8080 and 9000 and the frontend\'s 3000 unpublished)')
             live.port = int(caddy_bindings[0][2])
 
             live.cafile = temp / 'caddy-root.crt'
@@ -2498,6 +2802,7 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
                          f'rabbitmqctl import_definitions (as deploy/bin/deploy.sh runs it): policies '
                          f'{sorted(p["name"] for p in policies)}')
 
+            dashboard_checks(live, helpers, report)
             keycloak_checks(live, helpers, report, env_file, values, api_key, admin_password, bearer, cookie)
             error_log_checks(live, helpers, report)
 
@@ -2539,6 +2844,8 @@ def main(argv=None):
     parser.add_argument('--postgres-image', default='hookrelay-postgres:local', help='hookrelay-postgres image for --live')
     parser.add_argument('--keycloak-image', default='hookrelay-keycloak:local',
                         help='hookrelay-keycloak image (deploy/keycloak/Dockerfile) for --live')
+    parser.add_argument('--frontend-image', default='hookrelay-frontend:local',
+                        help='hookrelay-frontend image (frontend/Dockerfile, the dashboard) for --live')
     args = parser.parse_args(argv)
     if shutil.which('docker') is None:
         print('NOT VERIFIED: docker is required', flush=True)
@@ -2546,7 +2853,7 @@ def main(argv=None):
     status = run_static()
     if status or not args.live:
         return status
-    return run_live(args.image, args.postgres_image, args.keycloak_image)
+    return run_live(args.image, args.postgres_image, args.keycloak_image, args.frontend_image)
 
 
 if __name__ == '__main__':

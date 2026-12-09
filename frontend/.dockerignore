@@ -1,0 +1,13 @@
+# Build context of the dashboard image (step F.3 of docs/FRONTEND_PLAN.md, H.1): deny everything,
+# then admit exactly the files frontend/Dockerfile copies. A local .env* file, node_modules, .next,
+# the tests, the end-to-end suite and build reports never enter the context: Next.js would read an
+# .env file at build time and copy it into .next/standalone. scripts/test_frontend_build_context.sh
+# proves the exclusion with planted files.
+*
+!package.json
+!package-lock.json
+!.npmrc
+!next.config.ts
+!tsconfig.json
+!src/**
+!public/**

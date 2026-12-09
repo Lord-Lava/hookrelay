@@ -48,8 +48,8 @@ The project currently targets the following baseline. Treat it as the **approved
 | CycloneDX Gradle plugin | 3.6.1 | Pinned in `backend/gradle/libs.versions.toml`; `scripts/check-stack-versions.py` keeps this table in step with the build. |
 | PostgreSQL | 18.7 | Latest 18.x security/bugfix patch on 2026-11-13. |
 | RabbitMQ | 4.4.1 | Latest 4.4.x RabbitMQ patch release. |
-| Node.js (planned) | 26.13.0 LTS | Pin when the frontend is scaffolded. |
-| Next.js (planned) | 16.4.6 | Current stable frontend line on 2026-11-13; canaries/previews are not production baselines. |
+| Node.js | 26.13.0 LTS | Pinned in `frontend/.nvmrc`, `engines` and `packageManager` (npm 11.20.0) since step F.1. |
+| Next.js | 16.5.0 | Newest stable release on 2026-12-07 (FRONTEND_PLAN D-F03); canaries/previews are not production baselines. |
 | Build DSL | Kotlin DSL | Keep build logic in `.gradle.kts`; do not introduce Groovy build files. |
 | JSON | Jackson 3 | Use `tools.jackson.*` APIs, with the annotation-package exception below. |
 | HTTP API | Spring MVC | Keep the application imperative/blocking unless a deliberate architecture decision approves reactive processing. |

@@ -21,8 +21,11 @@ PostgreSQL 5432 and RabbitMQ 5672 accept only the backend's address on `data`, a
 Keycloak's (step A.1). Keycloak (`172.30.0.30` on `edge`, `172.29.0.12` on `data`, 1,024 MiB) is
 reached on port 8080 by Caddy's sign-in site and by the backend (JWKS, Admin REST API); its
 management port 9000 is closed to every other container. Its only route out, `kc-egress`, exists
-only with the SMTP overlay (`deploy/compose.smtp.yml`, deferred in the beta). Every container runs
-read-only, as a non-root user, with all capabilities dropped and `no-new-privileges`.
+only with the SMTP overlay (`deploy/compose.smtp.yml`, deferred in the beta). The dashboard
+(`frontend`, step F.3, `172.30.0.40` on `edge` only, 512 MiB) is reached on port 3000 by Caddy's
+dashboard site alone, and reaches only the backend's 8080 and Keycloak's 8080; it has no route out.
+Every container runs read-only, as a non-root user, with all capabilities dropped and
+`no-new-privileges`.
 
 ```mermaid
 flowchart LR
@@ -38,6 +41,7 @@ flowchart LR
         postgres[("postgres<br/>hookrelay-postgres with pgBackRest<br/>data 172.29.0.10 :5432, backup 172.31.0.10")]:::store
         rabbitmq[("rabbitmq<br/>data 172.29.0.11 :5672<br/>management 15672 not published")]:::store
         keycloak["keycloak<br/>edge 172.30.0.30 :8080, data 172.29.0.12<br/>management 9000 closed"]:::container
+        frontend["frontend (dashboard)<br/>edge 172.30.0.40 :3000 only"]:::container
         volumes[("volumes caddy_data,<br/>postgres_data, rabbitmq_data")]:::store
     end
     smtp["SMTP provider<br/>deferred (Q-A03)"]:::planned
@@ -51,6 +55,9 @@ flowchart LR
     caddy -->|"ingress: ACME"| acme
     caddy -->|"edge: :8080, sign-in site only"| keycloak
     backend -->|"edge: :8080 JWKS and Admin REST API"| keycloak
+    caddy -->|"edge: :3000, dashboard site only"| frontend
+    frontend -->|"edge: :8080 console API"| backend
+    frontend -->|"edge: :8080 token endpoint and JWKS"| keycloak
     keycloak -->|"data: 5432, database keycloak"| postgres
     keycloak -.->|"kc-egress 172.32.0.0/24: TCP 465 and 587,<br/>only with the SMTP overlay"| smtp
     admin --> host
@@ -70,9 +77,13 @@ its logs, drops the client's `X-Forwarded-Prefix`, `X-Forwarded-Port`, `X-Forwar
 `X-Real-IP` and `Forwarded` headers before proxying, adds HSTS, and answers `/actuator` with `404`;
 it requests certificates from Let's Encrypt (falling back to ZeroSSL, Caddy's default). The sign-in
 site serves only `/realms/hookrelay/*` and `/resources/*` and answers 404 for `/admin/`,
-`/realms/master/` and `/metrics`; the API site answers 404 for `/v1/console/*`. Sources:
+`/realms/master/` and `/metrics`; the API site answers 404 for `/v1/console/*`. The dashboard site
+sends `Referrer-Policy: same-origin` instead of `no-referrer`, routes only to a dashboard whose
+`/healthz` answers, and its access log also drops `Location`, `Referer` and the callback's `code`,
+`state`, `session_state` and `iss`. Sources:
 [`compose.prod.yml`](../../deploy/compose.prod.yml), [`compose.smtp.yml`](../../deploy/compose.smtp.yml),
 [`Caddyfile`](../../deploy/caddy/Caddyfile), [`keycloak-site.caddy`](../../deploy/caddy/keycloak-site.caddy),
+[`dashboard-site.caddy`](../../deploy/caddy/dashboard-site.caddy),
 [`hookrelay-site.caddy`](../../deploy/caddy/hookrelay-site.caddy),
 [`hookrelay-egress.nft`](../../deploy/egress/hookrelay-egress.nft),
 [`hookrelay-egress.service`](../../deploy/egress/hookrelay-egress.service),
@@ -82,8 +93,10 @@ site serves only `/realms/hookrelay/*` and `/resources/*` and answers 404 for `/
 
 A SemVer tag `vX.Y.Z` on `main` runs [`release.yml`](../../.github/workflows/release.yml). Nothing
 is pushed until every gate has passed on the exact image; a manual run defaults to a dry run that
-stops before publication. The backend and the `hookrelay-postgres` image are both scanned, pushed,
-signed and recorded by digest ([`docs/release-process.md`](../release-process.md)).
+stops before publication. The backend image is scanned, pushed, signed and recorded by digest, and
+so, with their own gates, are `hookrelay-postgres`, `hookrelay-keycloak` and, since step F.3, the
+dashboard image `hookrelay-frontend`, whose attested SBOM is its checked image SBOM
+([`docs/release-process.md`](../release-process.md)).
 
 ```mermaid
 flowchart TD
@@ -91,14 +104,15 @@ flowchart TD
     verify --> wrapper["verify the Gradle Wrapper JAR checksum"]
     wrapper --> build["build the release image from source,<br/>strict dependency verification"]
     build --> trivy["Trivy gate on the backend image:<br/>HIGH or CRITICAL fails"]
-    trivy --> pgimage["build hookrelay-postgres with pgBackRest,<br/>same Trivy gate"]
-    pgimage --> smoke["smoke test of the exact image<br/>in isolated Compose services"]
-    smoke --> sbom["CycloneDX SBOM of the application,<br/>image SBOMs and scan reports"]
+    trivy --> pgimage["build hookrelay-postgres with pgBackRest<br/>and hookrelay-keycloak, their Trivy gates"]
+    pgimage --> feimage["build hookrelay-frontend, Trivy gate without exceptions,<br/>check-frontend-sbom.py on its image SBOM"]
+    feimage --> smoke["smoke test of the exact backend image in isolated<br/>Compose services; dashboard image: read-only, uid 1000, /healthz"]
+    smoke --> sbom["CycloneDX SBOM of the application, image SBOMs,<br/>scan reports, the dashboard's lock-file inventory"]
     sbom --> dry{"dry run?"}
     dry -->|"yes"| stop["stop: nothing pushed, signed or released"]
-    dry -->|"no"| push["push both images to GHCR,<br/>record image digests"]
-    push --> cosign["cosign keyless: sign both digests,<br/>attest the SBOM, verify signature and attestation"]
-    cosign --> release["gh release create with digests,<br/>SBOMs and scan reports"]
+    dry -->|"no"| push["push the images to GHCR, compare each digest<br/>with the scanned image, write the digest files"]
+    push --> cosign["cosign keyless: sign the digests, attest the application SBOM<br/>and the dashboard's image SBOM, verify signatures and attestations"]
+    cosign --> release["gh release create with digest files, SBOMs,<br/>scan reports and the unattested inventory"]
 ```
 
 ## 6.3 Deploying and rolling back with deploy.sh
@@ -118,17 +132,17 @@ flowchart TD
     guard --> rb{"--rollback?"}
     rb -->|"yes"| prev["HOOKRELAY_IMAGE = deploy/.last-good.previous,<br/>refused when none is recorded"]
     rb -->|"no"| envcheck
-    prev --> envcheck["check deploy/.env.prod: plain KEY=VALUE, known keys,<br/>images pinned by digest, postgres digest matches the release asset"]
+    prev --> envcheck["check deploy/.env.prod: plain KEY=VALUE, known keys, images pinned by digest,<br/>postgres, keycloak and frontend digests match their release assets"]
     envcheck --> secrets["check the secret files: on tmpfs, no unencrypted swap, no age identity on disk,<br/>root-owned 0444 in a 0700 directory, no default passwords, valid retired-key directory"]
     secrets --> fw["host firewall loaded"]
     fw --> cfg["docker compose config, Compose environment equals the checked values"]
     cfg --> checkonly{"--check?"}
     checkonly -->|"yes"| done0["exit 0"]
-    checkonly -->|"no"| sig["HOOKRELAY_REQUIRE_SIGNATURE=true: cosign verify signature and SBOM attestation"]
+    checkonly -->|"no"| sig["HOOKRELAY_REQUIRE_SIGNATURE=true: cosign verify signature and SBOM attestation<br/>of the backend and the dashboard image"]
     sig --> pull["docker compose pull"]
     pull --> up["docker compose up --detach --wait<br/>or recreate only backend or postgres"]
     up --> defs["rabbitmqctl import_definitions,<br/>policies hookrelay-events and hookrelay-dlq present"]
-    defs --> smoke["smoke: https://host/v1/endpoints answers 401 with HSTS,<br/>/actuator/health answers 404"]
+    defs --> smoke["smoke: https://host/v1/endpoints answers 401 with HSTS,<br/>/actuator/health answers 404, the dashboard host's /healthz 200"]
     smoke --> record["write deploy/.last-good, move the old value to .last-good.previous"]
     record --> unlocked["host-state.py mark-unlocked:<br/>the scheduled jobs may run"]
     up -->|"failure"| hint["print the command that redeploys the last good release"]

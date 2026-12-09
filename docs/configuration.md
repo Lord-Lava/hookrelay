@@ -386,6 +386,7 @@ placeholders and unpinned images. None is secret: passwords and keys are files.
 | Variable | Used by | Value | Required |
 |---|---|---|---|
 | `HOOKRELAY_IMAGE` | backend image | release reference by digest (`image-digest.txt`), checked with `scripts/check-image-pins.py --reference` | yes |
+| `HOOKRELAY_FRONTEND_IMAGE` | frontend image (the dashboard, step F.3) | release reference by digest (`frontend-image-digest.txt`), equal to `deploy/frontend-image-digest.txt` and checked with `scripts/check-image-pins.py --reference`; its signature and SBOM attestation are verified with `HOOKRELAY_REQUIRE_SIGNATURE=true` | yes |
 | `HOOKRELAY_PUBLIC_HOST` | Caddy site address, ACME certificate | the API's public DNS name | yes |
 | `ACME_EMAIL` | Caddy ACME account | operations contact address | yes |
 | `HOOKRELAY_SECRETS_DIR` | every Compose secret | root-owned 0700 directory of the secret files below, on tmpfs: `/run/hookrelay/secrets` (step R8.4b, ADR-025); `deploy.sh` and `unlock.sh` refuse a directory that is not on tmpfs | yes |
@@ -394,9 +395,9 @@ placeholders and unpinned images. None is secret: passwords and keys are files.
 | `SIGNING_KEY_VERSION`, `FANOUT_ENABLED`, `FANOUT_ROLLOUT_REVIEWED`, `FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED`, `RETENTION_ENABLED`, `HOOKRELAY_ENVIRONMENT`, `DB_POOL_MAX_SIZE` | backend | as in the key tables above; the switches must be `true` or `false` | yes, except `FANOUT_ROLLOUT_REVIEWED` and `FANOUT_ACCEPT_EVENTS_FROM` (needed when fan-out is on) and `DB_POOL_MAX_SIZE` (default 24) |
 | `SIGNING_REENCRYPT_ON_STARTUP`, `SIGNING_VERIFY_ON_STARTUP` | backend | `true` or `false`, `false` outside a master-key rotation ([runbook](runbooks/signing-master-key-rotation.md)); `deploy.sh` refuses other values | no (default `false`) |
 | `HOOKRELAY_INSTANCE_ID` | backend `hookrelay.delivery.dispatcher.instance-id` | stable lease-owner name, default `beta-1` | no |
-| `HOOKRELAY_CONSOLE_ENABLED` | backend `hookrelay.console.enabled` (step A.2); `compose.prod.yml` also derives `HOOKRELAY_OIDC_ISSUER` from `HOOKRELAY_AUTH_HOST` and sets the internal `HOOKRELAY_OIDC_JWKS_URI` | `true` or `false`; `false` until the dashboard is deployed | yes |
+| `HOOKRELAY_CONSOLE_ENABLED` | backend `hookrelay.console.enabled` (step A.2); `compose.prod.yml` also derives `HOOKRELAY_OIDC_ISSUER` from `HOOKRELAY_AUTH_HOST` and sets the internal `HOOKRELAY_OIDC_JWKS_URI` | `true` or `false`; `false` until the dashboard is deployed, `true` with it (the `frontend` service of step F.3 calls the console API) | yes |
 | `HOOKRELAY_AUTH_HOST` | Caddy's sign-in site and ACME certificate; Keycloak's `KC_HOSTNAME` (`https://<host>`, the issuer's origin); the realm's `@HOOKRELAY_AUTH_ORIGIN@` (step A.1) | the sign-in host's public DNS name, `auth.` of the API's domain; distinct from the other two hosts | yes |
-| `HOOKRELAY_DASHBOARD_HOST` | the realm's `@HOOKRELAY_DASHBOARD_ORIGIN@`: the dashboard client's only redirect URI `https://<host>/auth/callback` and post-logout URI `https://<host>/signed-out`; the backend's `HOOKRELAY_DASHBOARD_BASE_URL` (`https://<host>`, the origin of invitation links, step A.4) | the dashboard's public DNS name, `app.` of the same domain (its Caddy site is step F.3) | yes |
+| `HOOKRELAY_DASHBOARD_HOST` | the realm's `@HOOKRELAY_DASHBOARD_ORIGIN@`: the dashboard client's only redirect URI `https://<host>/auth/callback` and post-logout URI `https://<host>/signed-out`; the backend's `HOOKRELAY_DASHBOARD_BASE_URL` (`https://<host>`, the origin of invitation links, step A.4) | the dashboard's public DNS name, `app.` of the same domain; since step F.3 also Caddy's dashboard site (`deploy/caddy/dashboard-site.caddy`) and the `frontend` service's `HOOKRELAY_DASHBOARD_ORIGIN` (`https://<host>`) | yes |
 | `HOOKRELAY_RUNTIME_DIR` | `deploy/keycloak/bin/render-realm.py` writes `keycloak-import/hookrelay-realm.json` there; mounted read-only into Keycloak | absolute, root-owned directory, default `/etc/hookrelay/runtime`; holds no secret | yes |
 | `KEYCLOAK_IMAGE` | keycloak image | release reference by digest (`keycloak-image-digest.txt`), equal to `deploy/keycloak-image-digest.txt` | yes |
 | `KEYCLOAK_SMTP_ENABLED` | `deploy.sh` (adds `deploy/compose.smtp.yml`), `configure-realm.sh` | `false` (SMTP deferred, question Q-A03); `true` only with the four settings below and the secret `keycloak-smtp-password` | yes |
@@ -417,7 +418,7 @@ store by `deploy/bin/render-secrets.sh`, which `deploy/bin/unlock.sh` runs after
 | `pgbackrest-repo1-azure-key`, `pgbackrest-repo1-cipher-pass` | pgBackRest (mounted by remediation step R8.5) | the container-scoped backup SAS and the repository passphrase; optional |
 | `keycloak-db-password` | PostgreSQL's init script and `deploy/postgres/bin/ensure-keycloak-database.sh` for role `keycloak` (step A.1) | at least 32 letters or digits, different from every other password |
 | `keycloak.conf` | Keycloak (`--config-file`) | the line `db-password=<keycloak-db-password>` (derived by the script; never in the store) |
-| `keycloak-dashboard-client-secret` | `configure-realm.sh` (client `hookrelay-dashboard`); the dashboard BFF from step F.3 | at least 43 base64url characters |
+| `keycloak-dashboard-client-secret` | `configure-realm.sh` (client `hookrelay-dashboard`); the `frontend` service (step F.3), as `HOOKRELAY_OIDC_CLIENT_SECRET_FILE`, read once at start | at least 43 base64url characters |
 | `hookrelay.console.keycloak-admin.client-secret` | `configure-realm.sh` (client `hookrelay-backend-admin`); the backend from step A.7 (offboarding) | at least 43 base64url characters |
 | `keycloak-smtp-password` | `configure-realm.sh` when `KEYCLOAK_SMTP_ENABLED=true` | the SMTP provider's password; optional |
 

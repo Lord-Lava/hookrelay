@@ -4545,3 +4545,333 @@ reactivation refused until an ACTIVE owner is assigned), `ConsolePermissionMatri
 amendment's tests.
 
 **Cross-links (step A.9, 2026-12-06).** The Keycloak side: [ADR-028](#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes) (service account `hookrelay-backend-admin`); the last-owner invariant that refuses a sole owner's deletion: [ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model); the audit rows deletion and deactivation write: [ADR-031](#adr-031-human-actors-and-the-organization-audit-log). Step A.9 ran the deletion against a real Keycloak (204, the old token 401, the next sign-in refused, no token or secret in the log) and added the alert `HookRelayConsoleOffboardingStuck`: [verification/phase-a-identity.md](verification/phase-a-identity.md).
+
+## ADR-037: Dashboard backend-for-frontend — server-side sessions, CSRF and CSP
+
+**Status.** Accepted. Written by step F.2 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md) (2026-12-07);
+`client_secret_basic` with PKCE is D-F10 / D-A15 (approved 2026-12-05 and 2026-12-07), the internal
+cleartext hops are the maintainer-accepted beta exception D-A18 (Q-A15). Step F.8 amends it for the
+billing routes. Flows: [diagrams 7.21, 7.22, 7.24 and 7.25](diagrams/07-identity-and-console.md#724-a-dashboard-request-the-proxy-the-session-and-the-loop-breaker);
+commands and local run: [frontend/README.md](../frontend/README.md#sign-in-and-sessions).
+
+*Context.* The dashboard must call a backend that accepts Keycloak access tokens (ADR-029). Tokens
+stored in the browser are exposed to any script that runs in the page. AGENTS.md section 15 forbids
+privileged tokens in bundles and `NEXT_PUBLIC_*` variables and requires CSRF and XSS protection.
+The dashboard, API and sign-in hosts are one site, so `SameSite=Lax` alone does not stop same-site
+request forgery. The beta runs one dashboard instance (ADR-024).
+
+*Decision.* The Next.js server is a confidential OIDC client (`hookrelay-dashboard`, Authorization
+Code with PKCE S256, `state` and `nonce`, `client_secret_basic` token-endpoint authentication;
+Keycloak's OAuth 2.1 confidential-client profile is not applied; `openid-client` with explicit
+metadata: public browser-facing endpoints, internal token and JWKS endpoints). Tokens live only in
+a bounded in-memory session store; the browser receives an opaque 256-bit `__Host-hr_session`
+cookie (HttpOnly, Secure, SameSite=Lax), re-issued at every sign-in. Refreshes are single-flight per
+session because refresh tokens rotate. `proxy.ts` rejects every unsafe-method request whose `Origin`
+is missing, `null` or not exactly the dashboard origin (and whose `Sec-Fetch-Site`, when sent, is
+not `same-origin`), which covers Server Actions and route handlers without relying on Next.js
+internals. GET requests are not Origin-checked: the only GET handlers that change server state
+(`/auth/login`, `/auth/callback`, `/auth/session-ended`) do so in the bounded ways of
+implementation note 5. The proxy serves a fixed list of public paths and redirects
+every other path without a session cookie to sign-in. A per-request nonce CSP (set on the request
+for Next.js and on the response) without `unsafe-inline`, `frame-ancestors 'none'`,
+`Referrer-Policy: same-origin` and related headers are set by `proxy.ts`; every route is rendered
+dynamically and never cached. A backend 401 ends the session through a route handler that clears
+the cookie and stops redirect loops. All data access goes through server-only modules that validate
+backend responses with zod and return explicit DTOs; Next.js's experimental `taint` flag is not
+used because it enables React's experimental channel and is not recommended for production.
+
+*Consequences.* One dashboard instance: a restart ends BFF sessions (users are signed in again
+through Keycloak's SSO session without a password prompt). Scaling to two instances requires a
+shared session store (PostgreSQL table with encrypted tokens or Redis),
+`NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, and a review of this ADR. Static rendering and CDN caching
+are not possible with nonces; the dashboard does not need them. Moving to `private_key_jwt` is a
+reviewed change once Keycloak's assertion-audience handling with the internal token endpoint is
+verified (Q-F13).
+
+**Implementation notes (step F.2, 2026-12-07; openid-client 6.9.1, Next.js 16.5.0, Keycloak 26.8.2).**
+
+1. **OIDC client.** `src/server/oidc/client.ts` builds `new Configuration(metadata, clientId,
+   { id_token_signed_response_alg: 'RS256' }, ClientSecretBasic(secret))` from explicit metadata:
+   `authorization_endpoint` and `end_session_endpoint` under `HOOKRELAY_OIDC_ISSUER`,
+   `token_endpoint` and `jwks_uri` under `HOOKRELAY_OIDC_INTERNAL_BASE_URL` with the same path, and
+   `authorization_response_iss_parameter_supported: true`, so an authorization response without
+   Keycloak's `iss` parameter is refused (RFC 9207 mix-up defence; Keycloak 26.8.2 sends it).
+   Verified in the installed package: `ClientSecretBasic` form-encodes the client ID and secret
+   before the Basic encoding (RFC 6749 section 2.3.1), `authorizationCodeGrant` takes
+   `expectedState`, `expectedNonce` and `pkceCodeVerifier`, and `buildEndSessionUrl` adds
+   `client_id`. openid-client trusts a token-endpoint ID token without checking its signature,
+   relying on TLS; the internal hop is HTTP, so `enableNonRepudiationChecks` makes it verify the
+   RS256 signature against the JWKS (a test with an ID token signed by an unpublished key fails
+   when that call is removed). openid-client's HTTPS-only rule is per `Configuration`, not per
+   endpoint: `allowInsecureRequests` is applied only when the internal base URL is `http://`, and
+   the configuration admits `http://` for the public endpoints only on `localhost`, so in a
+   deployment the lifted rule covers exactly the internal token and JWKS requests (D-A18).
+2. **Keycloak (verified on the pinned image with the local realm).** The effective client policies
+   (`GET .../client-policies/policies?include-global-policies=true`) are exactly
+   `hookrelay-dashboard-policy` (no global policy), whose profile `hookrelay-dashboard-profile` has
+   only `pkce-enforcer`, `reject-implicit-grant` and `reject-ropc-grant`; the built-in profiles that
+   contain `secure-client-authenticator` or `holder-of-key-enforcer` are referenced by no policy. An
+   authorization request without `code_challenge` is answered with
+   `error=invalid_request` ("Missing parameter: code_challenge_method") and no code, and the BFF's
+   `client_secret_basic` + PKCE exchange succeeds (frontend/README.md, "Sign-in and sessions").
+3. **Process-wide state and module instances.** Next.js evaluates a server module once per
+   bundle: the build has separate copies of `src/server/**` for `instrumentation.ts`, for the
+   `/auth/*` route handlers and for each page. The session store, the login transactions and the
+   clients are therefore one object on `globalThis` (`Symbol.for('hookrelay.dashboard.bff')`,
+   `src/server/bff.ts`); the proxy reads only the configuration and never the store.
+   `register()` in `src/instrumentation.ts` validates the configuration when the server starts;
+   with an invalid configuration the standalone server logs `bff_config_invalid` with the variable
+   names only and exits with status 1 (verified with `node server.js` of the standalone output).
+   Because `register()` builds that object from the instrumentation copy, a route handler or page
+   that catches one of its errors holds a different copy of the error's class, and `instanceof` is
+   false. Every error class of the BFF (`SessionEndedError`, `BackendError`, `OidcGrantError`,
+   `RefreshUnavailableError`, `ConfigError`) carries its kind under
+   `Symbol.for('hookrelay.dashboard.error-kind')`, and code tests errors only with the guard that
+   the class's module exports (`src/server/errors.ts`); an ESLint rule forbids `instanceof` with
+   these classes. The independent review of F.2 found this on the built server (2026-12-07): with
+   `instanceof`, a backend 401 rendered a 500 page instead of ending the session, and an
+   unreachable token endpoint gave 400 "Sign-in expired" instead of 502 "Sign-in is unavailable".
+   `test/cross-bundle.test.ts` loads a second instance of `src/server` through Node module hooks,
+   and `npm run test:standalone` runs the built standalone server in CI.
+4. **Route handlers on Web types.** `/auth/login`, `/auth/callback`, `/auth/logout` and
+   `/auth/session-ended` bind handlers of `src/server/oidc/handlers.ts` that use only `Request`,
+   `Response` and `Set-Cookie` strings (`src/server/session/cookies.ts`), so they are unit-tested
+   without Next.js against a fake realm (`frontend/test/support/fake-oidc.ts`). `proxy.ts` imports
+   `next/server.js` with its file extension, which Node's ESM loader needs because the `next` package
+   has no `exports` map; Turbopack resolves the same file.
+5. **State-changing requests.** POST `/auth/logout` (Origin-checked by the proxy and again by the
+   handler) is the only unsafe-method endpoint of step F.2; step F.2 has no Server Action. Two GET
+   handlers change server state in bounded ways: `/auth/callback` (bound to the single-use login
+   transaction and its `__Host-hr_login` cookie, `state` compared in constant time) and
+   `/auth/session-ended` (never touches a live session). `/auth/login` creates a bounded login
+   transaction and is limited to 30 starts per minute per client address (the last
+   `X-Forwarded-For` entry, which Caddy writes) by an in-process token bucket. HEAD is not a sign-in
+   start: Next.js 16.5.0 answers HEAD with a route's GET handler unless the route exports HEAD
+   (`autoImplementMethods` in `next/dist/server/route-modules/app-route/helpers/`), so the login
+   route exports HEAD (405, `Allow: GET, OPTIONS`, no transaction, no cookie) and OPTIONS (that
+   `Allow`, instead of the automatic one that lists HEAD); the standalone check proves it on the
+   built server.
+6. **Refresh outcomes.** `invalid_grant`, any other refusal or invalid answer, or an expired refresh
+   token ends the session; an unreachable Keycloak keeps it and the current access token is used
+   while it is still valid, after which the render fails with an error rather than a sign-out
+   (`RefreshUnavailableError`, recognised with `isRefreshUnavailableError`). A grant that succeeds
+   after the session was deleted (a sign-out in another tab while it ran) also ends the session:
+   its tokens are dropped and the render does not continue as signed in (PR #53 review, BFF
+   finding 4). An unreachable token
+   endpoint during the callback gives the 502 page "Sign-in is unavailable".
+7. **Loop breaker.** A render that gets a backend 401 deletes the store entry and redirects to
+   `/auth/session-ended` with `fresh=1` when the session is younger than 60 seconds; that handler
+   shows the error page instead of redirecting when `fresh=1` or its 60-second marker cookie is
+   present. Every automatic chain therefore reaches `/auth/login` at most once before the error
+   page; a reload by the user starts a new chain. The DAL's decisions (verify, console call, the
+   session end after a 401) live in `src/server/dal/render.ts` without Next.js, and
+   `src/server/dal/session.ts` only turns them into `redirect()`, so the loop tests drive the real
+   mapping with the real backend client against a fake console API; on the built server, the
+   render answers 307 to `/auth/session-ended?returnTo=…&fresh=1` and then the error page
+   (`test/standalone/standalone-server.check.ts`).
+8. **Cache and compression.** The proxy's `Cache-Control: no-store` reaches page responses (Next.js
+   does not replace it); RSC requests are first redirected by Next.js to add its `_rsc`
+   cache-busting parameter, then answered with the same headers.
+9. **Store bounds (PR #53 review, 2026-12-09).** The global caps alone let one actor evict
+   everyone else. With self-registration on and an SSO cookie, one account that scripts
+   `/auth/login` and the callback from many addresses filled the 10,000 session slots and evicted
+   every other user idle for more than about three minutes. The session store therefore holds at
+   most 10 sessions per Keycloak subject (`MAX_SESSIONS_PER_SUBJECT`, a documented constant): at
+   the cap a new sign-in evicts that subject's own least recently used session, and the global
+   `HOOKRELAY_SESSION_MAX_ENTRIES` stays the backstop. The residual: many accounts can still fill
+   the store, at 10 sessions per account. That backstop must fit the heap: the image limits it to
+   384 MiB (`--max-old-space-size=384`), and the review saw the process run out of heap near 80,000
+   sessions while the setting allowed 100,000. Measured on Node 26.13.0 under that limit, a
+   session with tokens of 1,400, 750 and 1,300 characters takes about 4.1 KB of heap (25,000: about
+   105 MiB; 50,000: about 203 MiB; 100,000: out of heap) and the warmed-up standalone server about
+   41 MiB, so the setting now accepts at most 25,000 (`SESSION_MAX_ENTRIES_LIMIT`), which leaves
+   room for tokens twice that size and for request garbage. A larger store needs a larger heap and
+   a new measurement. Pending sign-ins had the same shape: one FIFO of 10,000 login transactions,
+   one per sign-in start, so about 170 addresses at the rate limit could evict a sign-in that takes
+   longer than two minutes (registration with email verification). Each client address (the rate
+   limit's key) now holds at most 10 (`LOGIN_TRANSACTIONS_PER_ADDRESS`); a start beyond that
+   evicts the address's own oldest, and the 10,000 stay the backstop. The residual is the key
+   itself: one IPv6 host can use many addresses of its prefix, which the rate limit shares.
+
+**Evidence.** `frontend/test/`: `oidc-flow.test.ts` (sign-in, the authorization response's `iss`
+missing or foreign, ID-token validation, fixation, refresh single flight, idle and absolute
+timeouts through the BFF), `session-ended.test.ts` (the handler and the loop breaker),
+`logout.test.ts`, `proxy.test.ts`, `origin.test.ts`, `public-paths.test.ts` (with
+`unstable_doesMiddlewareMatch`), `return-to.test.ts`, `csp.test.ts`, `session-store.test.ts`,
+`backend-client.test.ts`, `log.test.ts` (stdout of a complete flow in a child process),
+`config.test.ts`, `rendered-output.test.ts`, `login-guards.test.ts`, `render.test.ts` (the DAL's
+decisions), `cross-bundle.test.ts` (a Bff from a second module instance, and the error guards),
+`standalone/standalone-server.check.ts` (the built standalone server); the Phase A gate record's
+addendum for criterion M.8 ([verification/phase-a-identity.md](verification/phase-a-identity.md#13-addendum-step-f2-2026-12-07-criterion-m8)).
+
+## ADR-038: Frontend toolchain, supply chain and release
+
+**Status.** Accepted. Written by step F.1 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md) (2026-12-07), with
+the maintainer decisions of 2026-12-07 (D-F03 changed to Next.js 16.5.0; Q-F09 accepts the MPL-2.0
+test tool `@axe-core/playwright`). Step F.3 amends it for the image and the release. Admission
+records: [dependency-review.md](dependency-review.md#dashboard-toolchain---2026-12-07-step-f1-of-frontend_planmd);
+commands: [frontend/README.md](../frontend/README.md).
+
+*Context.* AGENTS.md section 15 requires pinned Node and package-manager versions, one lock file,
+audit, SBOM and secret scanning, minimal reviewed dependencies and no secrets in bundles; section
+4.5 requires static analysis. The npm ecosystem's main risks are install scripts, typosquatting,
+floating versions, peer-dependency workarounds that hide an inconsistent tree, and unreviewed
+transitive packages.
+
+*Decision.* `frontend/` uses Node 26.13.0 and its bundled npm 11.20.0 (pinned in `.nvmrc`, `engines`
+and `packageManager`; `engine-strict` makes npm refuse any other version), Next.js 16.5.0 with exact
+versions everywhere, TypeScript 5.9.3 and ESLint 9.39.5 (the newest versions the pinned plugins' peer
+ranges accept), one `package-lock.json` (v3) resolved only from the public registry with SHA-512
+integrity, `npm ci --ignore-scripts` in CI and images, `npm audit signatures` and `npm ls --all`
+clean (no `legacy-peer-deps`, `force` or `overrides`), an audit gate on HIGH/CRITICAL with owned,
+expiring exceptions, a licence allowlist with separate runtime and development lists, CycloneDX
+SBOMs from the repository's pinned Trivy image (no SBOM package in the npm tree, because
+`@cyclonedx/cyclonedx-npm`'s optional `ajv` peer breaks `npm ls --all`): the image SBOM of the
+released image is attested, the lock-file inventory is a non-attested artefact, CodeQL
+`javascript-typescript` security queries, a repository check of the lock file and of forbidden
+patterns (`NEXT_PUBLIC_`, `dangerouslySetInnerHTML`, `X-Api-Key`), generated OpenAPI types checked
+for freshness, and Dependabot proposals reviewed by a human. Runtime dependencies are limited to
+Next.js, React, `openid-client`, `zod` and `server-only`. No experimental Next.js flag is enabled.
+The image (F.3) is built from digest-pinned bases, runs as non-root with a read-only file system,
+and is released, signed, scanned and deployed by digest with the backend image.
+
+*Consequences.* Packages needing install scripts cannot be used without a documented review; image
+optimisation is off. Version bumps of Next.js, React, TypeScript or ESLint are separate reviewed
+PRs, and TypeScript 6+ or ESLint 10 wait until the plugins' peer ranges accept them. The SBOM,
+licence summary and audit results become release artefacts.
+
+**Implementation notes (step F.1, 2026-12-07).**
+
+1. **CI.** `verify.yml` job `frontend` (setup-node from `frontend/.nvmrc` without an npm cache,
+   `npm ci --ignore-scripts`, `npm audit signatures`, `npm ls --all`, lint, type check, `node --test`,
+   `next build`, `scripts/audit-gate.mjs`, `scripts/frontend-sbom.sh`, `scripts/check-frontend.py
+   --summary`, generated-types freshness, artefact `frontend-reports`) and job
+   `static-analysis-typescript` (CodeQL `javascript-typescript`, `build-mode: none`,
+   `security-extended`, the same pinned actions as `static-analysis`). CodeQL's `build-mode` applies
+   to one language per job and a matrix would rename the required `static-analysis` check, so the
+   TypeScript analysis is a job of its own; the required `build` job needs both new jobs, which makes
+   them required without a branch-protection change. Like the Java analysis, findings are reported
+   to code scanning; neither analyze step fails on an alert by itself.
+2. **Boundaries.** Every module under `src/server/` imports `server-only`; ESLint's project rule
+   `hookrelay/no-server-import-in-client` refuses a `#server/...` import or a relative import into
+   `src/server/` from a `'use client'` module; the testable directories of FRONTEND_PLAN section 5.2
+   may not import `next/*`; `no-restricted-syntax` refuses `NEXT_PUBLIC_` reads and `react/no-danger`
+   `dangerouslySetInnerHTML`. `test/lint-rules.test.ts` lints source text through ESLint's API with
+   the committed configuration and fails when any of these rules is switched off.
+3. **Generated types.** `src/server/backend/types.gen.ts` repeats the descriptions of
+   `docs/openapi.yaml`, two of which name the machine API's `X-Api-Key` header. `check-frontend.py`
+   exempts only the comment lines of that one generated file from the `X-Api-Key` ban; CI regenerates
+   it and fails on any difference.
+4. **Standalone output.** Next.js 16.5.0 still traces `sharp` and its `@img/*` binaries into
+   `.next/standalone` with `images.unoptimized`; `outputFileTracingExcludes` removes them (and the
+   new optional `@next/safe-image-optimization` packages, which 16.5.0 does not trace). The traced
+   server contains `next`, `react`, `react-dom`, `styled-jsx`, `client-only`, `@next/env` and
+   `@swc/helpers`, with no native binary.
+5. **Known residuals.** ESLint 9.39.5 is marked unsupported upstream (development only; ESLint 10
+   fails `npm ls --all`); Node.js 26.13.1 is a security release, and moving the baseline before F.3
+   ships an image is pending the maintainer's decision (dependency-review.md, "Node.js 26.13.0 and
+   npm 11.20.0").
+
+**Amendment (step F.3, 2026-12-07).** Step F.3 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md) ships the
+dashboard as a container of the beta topology and releases it with the backend image.
+
+1. **Attested SBOM.** The SBOM attested to the released `hookrelay-frontend` image is the image SBOM
+   that `scripts/scan-containers.sh` writes for that exact image
+   (`HOOKRELAY_SCAN_REPORT_NAME=frontend`: `backend/build/reports/trivy-frontend-sbom.cdx.json`,
+   next to `trivy-frontend.json`, so the backend's `trivy-image.json` is never overwritten) (D-F14).
+   `scripts/check-frontend-sbom.py` passes it before `cosign attest`: it fails on any component
+   named, grouped or `pkg:npm` purl-matched as `sharp`, `@img/sharp-*`, `@next/swc-*`, `playwright`,
+   `playwright-core` or `@playwright/*`, and on an SBOM without a `next` component or without an
+   operating-system component (the lock-file inventory passed by mistake). The lock-file inventory
+   of `scripts/frontend-sbom.sh` (all platforms, optional and dev-optional entries included) is a
+   release asset labelled as such and is never attested: it does not describe the image.
+2. **Image.** `frontend/Dockerfile` builds in two stages on the same base,
+   `node:26.13.0-alpine3.24` pinned by its multi-platform index digest (the base of
+   `postman/newman/Dockerfile`; Dependabot's docker group `node-base` proposes both in one pull
+   request, and the build-context test reads the base from the Dockerfile, PR #53 review). The build stage runs
+   `npm ci --ignore-scripts` from the lock file and `next build`, and fails if `sharp` or `@img` was
+   traced into `.next/standalone`. The runtime stage raises `busybox`, `ssl_client`, `libcrypto3` and
+   `libssl3` to minimum fixed versions (the build fails rather than ship an unfixed package), removes
+   the npm CLI, and holds only the standalone server, `.next/static` and `public/`, owned by root.
+   It runs as `node` (uid 1000) with `NODE_OPTIONS=--max-old-space-size=384` under the 512 MiB
+   container limit, and its `HEALTHCHECK` fetches `/healthz`, which depends on no other service.
+   The image's OCI labels carry the release version and commit. Distroless was not evaluated
+   (question Q-F03): the Alpine base keeps one Node.js base for the repository.
+3. **Build context.** The context is `frontend/`, and `frontend/.dockerignore` denies everything and
+   admits exactly the copied files (`package.json`, `package-lock.json`, `.npmrc`, `next.config.ts`,
+   `tsconfig.json`, `src/`, `public/`), so a local `.env*` file, which `next build` would read and
+   copy into the standalone output, never enters the build. `scripts/test_frontend_build_context.sh`
+   plants `.env.local` and `node_modules/.probe` and builds a probe image from the same context.
+4. **Runtime.** Compose service `frontend` (`deploy/compose.prod.yml`): `edge` only at
+   `172.30.0.40`, user `1000:1000`, read-only root file system with a 32 MiB `/tmp` (the standalone
+   server writes nothing else, verified on the running image), no capability, `no-new-privileges`,
+   512 MiB and 256 processes, the client secret as the file secret `keycloak-dashboard-client-secret`.
+   No service depends on it, so the API and the sign-in host never wait for the dashboard.
+   `scripts/verify-compose-prod.py` checks its environment, the issuer and origin against the
+   backend's and Keycloak's settings, and every host variable's `${NAME:?message}` guard. The host
+   firewall admits Caddy to `.40:3000` and the dashboard to the backend's `8080` only (Keycloak's
+   8080 by A.1's rule).
+5. **Edge.** The dashboard's Caddy site (`deploy/caddy/dashboard-site.caddy`) imports the shared
+   `edge-headers` snippet and sets its own `Referrer-Policy: same-origin` in a deferred header block
+   (the API site's `no-referrer` makes browsers send `Origin: null` on form POSTs, which the
+   dashboard's Origin check refuses). It imports `edge-proxy-headers` for the forwarded-header
+   hygiene, routes only to a healthy dashboard, and has its own access log that deletes cookies,
+   `Set-Cookie`, `Location` and `Referer` and the callback's `code`, `state`, `session_state` and
+   `iss`. The browser test of the access log found that the shared `edge-log` of the sign-in site
+   still recorded the code and state: Keycloak's 302 `Location` after the sign-in form carries
+   them, the authorization request carries `state` and `nonce`, and Keycloak's `client_data`
+   parameter encodes the redirect URI and state. `edge-log` now deletes `Location` and replaces
+   `client_data`, `state` and `nonce` with `REDACTED`, and the live check
+   `live-auth-log-redaction` asserts it. The access logs do not cover Caddy's error entry of a
+   failed proxy request (logger `http.log.error.logN`), which the default logger of the global
+   `log` option writes with the full request URI and headers on every restart or crash of the
+   dashboard or Keycloak (PR #53 review, DEPLOY 1): that logger of both Caddyfiles therefore deletes
+   the `Referer` as well and replaces every query value either site redacts (`code`, `state`,
+   `session_state`, `iss`, `key`, `session_code`, `client_data`, `nonce`, `id_token_hint`,
+   `login_hint`). Rule `caddy-edge` of `scripts/verify-compose-prod.py` requires the union, and
+   `live-error-log-redaction` stops the dashboard (Keycloak is already stopped) and asserts the
+   error entries of both hosts carry none of the synthetic values.
+6. **CI and release.** On every pull request the `image` job of `verify.yml` builds
+   `hookrelay-frontend:local`, asserts its user, health check, heap limit and revision label, runs
+   the build-context test, the Trivy gate (HIGH/CRITICAL, no ignore file) under the report name
+   `frontend` and `check-frontend-sbom.py`, and passes the images to job `frontend-e2e`, which runs
+   the Playwright suite (`scripts/verify-dashboard-e2e.py`). `release.yml` builds, scans and smoke-runs
+   the image before any push, pushes it, writes its digest reference to the release asset
+   `frontend-image-digest.txt` (`image-digest.txt` keeps naming only the backend), checks the pin,
+   signs it keyless by digest, attests the checked image SBOM and verifies both with the workflow's
+   certificate identity. `deploy/bin/deploy.sh` refuses a `HOOKRELAY_FRONTEND_IMAGE` that differs
+   from the installed `frontend-image-digest.txt` and, with `HOOKRELAY_REQUIRE_SIGNATURE=true`,
+   verifies the signature and attestation of both HookRelay images before anything starts.
+7. **End-to-end harness.** Playwright 1.65.2 runs from the official image pinned by digest (its
+   version equals the locked `@playwright/test`, checked by `scripts/check-stack-versions.py` and
+   the harness), in Caddy's network namespace, so `*.localhost` reaches Caddy's internal-CA sites;
+   `ignoreHTTPSErrors` is set only for that CA. The suite creates its users through Keycloak's admin
+   API with a temporary bootstrap administrator and runs a second phase with the backend's audience
+   mismatched for the loop-breaker test.
+8. **Residual risk: the dashboard reaches all of Keycloak's port 8080** (PR #53 review, DEPLOY 3;
+   accepted for the beta, pending the maintainer's decision). The host policy's `from_edge` rule
+   lets the dashboard (`172.30.0.40`) open `172.30.0.30:8080` like Caddy and the backend, and that
+   listener serves every Keycloak path, including `/admin/*` (the admin console and the Admin REST
+   API) and `/realms/master/*`, which Caddy answers with 404 at the sign-in host. The dashboard
+   calls only realm `hookrelay`'s token and JWKS endpoints there (explicit server metadata, no
+   discovery: `src/server/oidc/client.ts`). The backend already has the same reach (ADR-024 item 3,
+   "G13 and the backend-to-Keycloak edge rule"). A
+   compromised dashboard process could therefore address the Admin REST API and the master realm
+   directly. Mitigations in place: the Admin REST API needs a bearer token, and the dashboard holds
+   only the secret of `hookrelay-dashboard`, a confidential client with the authorization-code flow
+   only (no service account, direct access grants disabled in the realm file); realm `hookrelay`'s
+   `admin-cli` has direct access grants disabled by `configure-realm.sh`; the master realm has no
+   standing administrator: a temporary one is created for a procedure and deleted at its end
+   ([keycloak-operations.md](runbooks/keycloak-operations.md#bootstrap-administrator)), so outside
+   that window there is no master-realm credential to obtain or guess. Inside that window, master's
+   own `admin-cli` (which `configure-realm.sh` does not change) accepts a password grant from any
+   edge peer, so the temporary administrator's password must be strong and the window short.
+   Follow-up: route the dashboard's Keycloak calls through an internal reverse proxy that admits
+   only `/realms/hookrelay/protocol/openid-connect/token` and `/certs` (the paths the dashboard
+   uses), and restrict the dashboard's host rule to that proxy; no proxy is added in the beta.
+
+**Evidence (step F.3).** The Playwright suite (14 tests, Chromium and Firefox) against the real
+Keycloak; `scripts/test_check_frontend_sbom.py`, `scripts/test_verify_compose_prod.py`
+(`FrontendPolicyTest`), `scripts/test_deploy_script.py`, `scripts/test_verify_dashboard_e2e.py` and
+`scripts/test_frontend_build_context.sh`; the Phase A gate record's addendum for criterion M.7
+([verification/phase-a-identity.md](verification/phase-a-identity.md#14-addendum-step-f3-2026-12-07-criterion-m7)).

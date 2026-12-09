@@ -13,8 +13,11 @@ is at least once, never exactly once ([ADR-004](../architecture.md#adr-004-at-le
 a receiver deduplicates by `webhook-id`. The operator runs the single beta host: deploys releases,
 renders secrets, and creates projects and API keys with SQL where no dashboard user can (step A.5
 added their management through the console API). Dashboard users sign in at Keycloak, which runs
-on the same host (steps A.1 to A.9 of [AUTH_PLAN.md](../AUTH_PLAN.md)); the console API they will
-use exists, the dashboard (its Next.js server, the BFF that holds their tokens) is not built yet.
+on the same host (steps A.1 to A.9 of [AUTH_PLAN.md](../AUTH_PLAN.md)), and use the dashboard's
+Next.js server, the BFF that holds their tokens and calls the console API for them (sign-in and
+sessions, steps F.1 and F.2 of [FRONTEND_PLAN.md](../FRONTEND_PLAN.md)); since step F.3 it is the
+container `frontend` of the beta topology on the dashboard host, but it has no product page yet
+(F.4 on).
 Every external system below is used by code or scripts in this repository. The dashed box is
 planned work with no code on this branch.
 
@@ -25,7 +28,7 @@ flowchart TB
     operator["Operator<br/>SSH to the beta host, deploy.sh, psql"]:::person
     dashboardUser["Dashboard user<br/>a person of a customer organization"]:::person
 
-    hookrelay["HookRelay<br/>multi-tenant webhook delivery<br/>Spring Boot backend, PostgreSQL, RabbitMQ<br/>and Keycloak behind Caddy"]:::system
+    hookrelay["HookRelay<br/>multi-tenant webhook delivery<br/>Spring Boot backend, PostgreSQL, RabbitMQ,<br/>Keycloak and the dashboard behind Caddy"]:::system
 
     ghcr["GitHub Container Registry<br/>signed release images by digest"]:::external
     actions["GitHub Actions<br/>Verify, Release and Nightly workflows"]:::external
@@ -34,13 +37,13 @@ flowchart TB
     dns["DNS resolvers<br/>receiver host names"]:::external
     alerting["Alerting webhooks<br/>page and ticket receivers"]:::external
 
-    planned["Planned, not built on this branch:<br/>Next.js dashboard and its BFF,<br/>billing"]:::planned
+    planned["Planned, not on this branch:<br/>dashboard product pages (F.4 on),<br/>billing"]:::planned
 
     customerApp -->|"POST /v1/events, endpoint, subscription,<br/>delivery and replay APIs over HTTPS"| hookrelay
     hookrelay -->|"signed HTTPS POST: webhook-id,<br/>webhook-timestamp, webhook-signature"| receiver
     operator -->|"deploys, renders secrets,<br/>provisions API keys with SQL"| hookrelay
-    dashboardUser -->|"signs in at the sign-in host:<br/>Authorization Code with PKCE (Keycloak)"| hookrelay
-    dashboardUser -.->|"console through the dashboard"| planned
+    dashboardUser -->|"dashboard host over HTTPS; signs in at the sign-in host:<br/>Authorization Code with PKCE (Keycloak)"| hookrelay
+    dashboardUser -.->|"organizations, projects, deliveries"| planned
     actions -->|"builds, scans, signs and pushes images"| ghcr
     hookrelay -->|"deploy.sh pulls images by digest"| ghcr
     hookrelay -->|"pgBackRest WAL and base backups,<br/>age-encrypted logical dumps"| blob
@@ -79,7 +82,10 @@ from `application.yml`. `deploy/compose.prod.yml` requires all three variables t
 on the private management port 9090, never through Caddy. Keycloak (step A.1) serves the sign-in
 host only and keeps its own database `keycloak` in the same PostgreSQL cluster; the backend's
 console API (`HOOKRELAY_CONSOLE_ENABLED`, steps A.2 to A.8) fetches the realm's signing keys from
-it and uses its Admin REST API for account deletion, on the internal network. The observability
+it and uses its Admin REST API for account deletion, on the internal network. The dashboard
+(`frontend`, step F.3) serves the dashboard host through Caddy, exchanges codes and refreshes
+tokens at Keycloak's internal token endpoint, and calls the console API with the user's access
+token; nothing waits for it. The observability
 stack exists only as the opt-in `observability` profile of the root `docker-compose.yml`;
 `deploy/README.md` states it is not part of the beta topology yet.
 
@@ -100,7 +106,7 @@ flowchart LR
             mgmt["Management listener :9090<br/>health, prometheus, info"]:::component
         end
         keycloak["keycloak<br/>realm hookrelay, database keycloak<br/>admin console by SSH tunnel only"]:::container
-        bff["dashboard BFF (Next.js)<br/>planned, steps F.1 to F.7"]:::planned
+        bff["frontend<br/>dashboard BFF (Next.js standalone server)<br/>:3000, sessions in memory"]:::container
         pg[("postgres<br/>hookrelay-postgres image<br/>PostgreSQL with pgBackRest")]:::store
         mq[("rabbitmq<br/>exchange hookrelay.events<br/>queue hookrelay.events.ingested.v1<br/>DLX hookrelay.events.dlx<br/>DLQ hookrelay.events.ingested.dlq")]:::store
     end
@@ -129,8 +135,9 @@ flowchart LR
     console -->|"JWKS, Admin REST API<br/>(account deletion)"| keycloak
     console -->|"users, organizations, memberships,<br/>audit log, limits"| pg
     keycloak -->|"database keycloak"| pg
-    bff -.->|"Bearer access token"| console
-    bff -.->|"token endpoint"| keycloak
+    caddy -->|"dashboard host, health_uri /healthz"| bff
+    bff -->|"Bearer access token, HTTP :8080"| console
+    bff -->|"token endpoint and JWKS, HTTP :8080"| keycloak
     prometheus -.->|"scrape /actuator/prometheus"| mgmt
     prometheus -.-> alertmanager
     grafana -.-> prometheus
@@ -148,12 +155,15 @@ Sources: [`application.yml`](../../backend/src/main/resources/application.yml),
 [`RabbitMqConfiguration`](../../backend/src/main/java/com/hookrelay/config/RabbitMqConfiguration.java),
 [`config/rabbitmq/definitions.json`](../../config/rabbitmq/definitions.json),
 [`docker-compose.yml`](../../docker-compose.yml), [`deploy/README.md`](../../deploy/README.md),
-[`deploy/keycloak/Dockerfile`](../../deploy/keycloak/Dockerfile).
+[`deploy/keycloak/Dockerfile`](../../deploy/keycloak/Dockerfile),
+[`frontend/Dockerfile`](../../frontend/Dockerfile).
 Decisions: [ADR-003](../architecture.md#adr-003-transactional-outbox),
 [ADR-011](../architecture.md#adr-011-http-limits-and-management-exposure),
 [ADR-022](../architecture.md#adr-022-observability-stack--metrics-catalogue-bounded-tags-and-a-private-management-port),
 [ADR-028](../architecture.md#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes),
-[ADR-029](../architecture.md#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission).
+[ADR-029](../architecture.md#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission),
+[ADR-037](../architecture.md#adr-037-dashboard-backend-for-frontend--server-side-sessions-csrf-and-csp),
+[ADR-038](../architecture.md#adr-038-frontend-toolchain-supply-chain-and-release).
 
 ## 1.3 Backend components
 

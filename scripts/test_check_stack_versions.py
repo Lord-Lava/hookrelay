@@ -2,6 +2,8 @@
 import contextlib
 import importlib.util
 import io
+import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +12,8 @@ spec = importlib.util.spec_from_file_location(
     'stack_versions', Path(__file__).with_name('check-stack-versions.py'))
 stack_versions = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stack_versions)
+
+ROOT = Path(__file__).resolve().parent.parent
 
 CATALOG = '''[versions]
 spring-boot = "4.1.2"
@@ -68,8 +72,13 @@ STACK_ROWS = {
     'Jackson': '3.1.7 line',
     'Micrometer': '1.17.2 line',
     'Spring Security': '7.1.2',
-    'Next.js (planned)': '16.4.6',
-    'Node.js (planned)': '26.13.0 LTS',
+    'Next.js': '16.5.0',
+    'Node.js': '26.13.0 LTS',
+    'npm': '11.20.0',
+    'React': '19.3.1',
+    'TypeScript': '5.9.3',
+    'ESLint': '9.39.5',
+    'Playwright': '1.65.2',
     'Gradle DSL': 'Kotlin DSL',
     'CycloneDX Gradle plugin': '3.6.1',
     'Testcontainers': '2.0.5',
@@ -90,6 +99,21 @@ STACK_ROWS = {
     'Keycloak': '26.8.2',
 }
 DIGEST = 'sha256:' + '0' * 64
+FRONTEND_PACKAGE = {
+    'name': 'hookrelay-dashboard',
+    'engines': {'node': '26.13.0', 'npm': '11.20.0'},
+    'packageManager': 'npm@11.20.0',
+    'dependencies': {'next': '16.5.0', 'react': '19.3.1', 'react-dom': '19.3.1'},
+    'devDependencies': {'@playwright/test': '1.65.2', 'eslint': '9.39.5', 'eslint-config-next': '16.5.0',
+                        'typescript': '5.9.3'},
+}
+FRONTEND_LOCK = {
+    'lockfileVersion': 3,
+    'packages': {'': {'name': 'hookrelay-dashboard'}} | {
+        f'node_modules/{name}': {'version': version}
+        for section in ('dependencies', 'devDependencies')
+        for name, version in FRONTEND_PACKAGE[section].items()},
+}
 
 
 def table(header, rows):
@@ -115,6 +139,10 @@ class CheckStackVersionsTest(unittest.TestCase):
             '.github/workflows/nightly.yml': NIGHTLY_WORKFLOW,
             '.github/workflows/release.yml': RELEASE_WORKFLOW,
             'scripts/scan-containers.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
+            'scripts/frontend-sbom.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
+            'frontend/.nvmrc': '26.13.0\n',
+            'frontend/package.json': json.dumps(FRONTEND_PACKAGE, indent=2) + '\n',
+            'frontend/package-lock.json': json.dumps(FRONTEND_LOCK, indent=2) + '\n',
             'docker-compose.yml': 'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
                                   '  rabbitmq:\n    image: rabbitmq:4.4.0-management\n'
                                   '  backend:\n    url: jdbc:postgresql://postgres:5432/db\n'
@@ -125,6 +153,9 @@ class CheckStackVersionsTest(unittest.TestCase):
                                          "{'image': 'postgres:18.7-alpine'}\n"
                                          "{'image': 'rabbitmq:4.4.0-management'}\n",
             'postman/newman/Dockerfile': f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n',
+            'frontend/Dockerfile': f'FROM node:26.13.0-alpine3.24@{DIGEST} AS build\nRUN npm ci\n'
+                                   f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n',
+            'scripts/verify-dashboard-e2e.py': f"PLAYWRIGHT_IMAGE = 'mcr.microsoft.com/playwright:v1.65.2-noble@{DIGEST}'\n",
             'postman/newman/package.json': '{\n  "dependencies": {\n    "newman": "6.2.3"\n  }\n}\n',
             'postman/newman/package-lock.json': '{\n  "packages": {\n    "node_modules/newman": {\n'
                                                 '      "version": "6.2.3"\n    }\n  }\n}\n',
@@ -211,6 +242,49 @@ class CheckStackVersionsTest(unittest.TestCase):
         self.assertEqual(1, len(failures))
         self.assertIn('Testcontainers documented 1.20.6, build uses 2.0.5', failures[0])
         self.assertIn('docs/stack-versions.md:', failures[0])
+
+    def test_given_playwright_image_differs_from_the_test_package_when_compared_then_fails(self):
+        cases = {
+            'image of another release': (
+                'scripts/verify-dashboard-e2e.py', ('playwright:v1.65.2-noble', 'playwright:v1.64.0-noble'),
+                'Playwright: machine sources disagree'),
+            'image without its digest': (
+                'scripts/verify-dashboard-e2e.py', (f'-noble@{DIGEST}', '-noble'),
+                'scripts/verify-dashboard-e2e.py: no Playwright version found'),
+            'test package range': (
+                'frontend/package.json', ('"@playwright/test": "1.65.2"', '"@playwright/test": "^1.65.2"'),
+                'frontend/package.json: no Playwright version found'),
+        }
+        for label, (relative, replacement, expected) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.write({relative: replacement})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertTrue(any(failure.startswith(expected) for failure in failures), failures)
+
+    def test_given_dashboard_image_stage_unpinned_or_drifted_when_compared_then_fails(self):
+        cases = {
+            'runtime stage without digest': (
+                f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n', 'FROM node:26.13.0-alpine3.24\nUSER node\n',
+                'frontend/Dockerfile: no Node.js version found'),
+            'build stage of another Node.js': (
+                f'FROM node:26.13.0-alpine3.24@{DIGEST} AS build', f'FROM node:26.14.0-alpine3.24@{DIGEST} AS build',
+                'Node.js: machine sources disagree'),
+        }
+        for label, (old, new, expected) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.write({'frontend/Dockerfile': (old, new)})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertTrue(any(failure.startswith(expected) for failure in failures), failures)
 
     def test_given_agents_section_two_row_differs_when_compared_then_reports_agents_row(self):
         # Given
@@ -517,6 +591,90 @@ class CheckStackVersionsTest(unittest.TestCase):
         # Then
         self.assertEqual(1, len(failures))
         self.assertIn('postman/newman/Dockerfile: no Node.js version found', failures[0])
+
+    def test_given_eslint_config_next_differs_from_next_when_compared_then_fails(self):
+        # Given
+        self.write({'frontend/package.json': ('"eslint-config-next": "16.5.0"', '"eslint-config-next": "16.4.6"')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertTrue(any(failure.startswith('Next.js: machine sources disagree')
+                            and 'devDependencies.eslint-config-next=16.4.6' in failure
+                            for failure in failures), failures)
+
+    def test_given_frontend_pin_drift_when_compared_then_fails(self):
+        cases = {
+            'nvmrc': ('frontend/.nvmrc', '26.13.0\n', '26.12.1\n', 'Node.js', 'frontend/.nvmrc:1=26.12.1'),
+            'packageManager': ('frontend/package.json', '"npm@11.20.0"', '"npm@11.21.3"', 'npm',
+                               'packageManager=11.21.3'),
+            'locked react-dom': ('frontend/package-lock.json',
+                                 '"node_modules/react-dom": {\n      "version": "19.3.1"',
+                                 '"node_modules/react-dom": {\n      "version": "19.3.0"', 'React',
+                                 'node_modules/react-dom.version=19.3.0'),
+            'locked typescript': ('frontend/package-lock.json',
+                                  '"node_modules/typescript": {\n      "version": "5.9.3"',
+                                  '"node_modules/typescript": {\n      "version": "5.9.2"', 'TypeScript',
+                                  'node_modules/typescript.version=5.9.2'),
+        }
+        for case, (relative, old, new, label, detail) in cases.items():
+            with self.subTest(case):
+                # Given
+                self.write({relative: (old, new)})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertTrue(any(failure.startswith(f'{label}: machine sources disagree') and detail in failure
+                                    for failure in failures), failures)
+
+    def test_given_frontend_range_or_missing_pin_when_compared_then_fails(self):
+        cases = {
+            'caret range': ('"eslint": "9.39.5"', '"eslint": "^9.39.5"',
+                            'frontend/package.json: no ESLint version found'),
+            'packageManager without npm@': ('"npm@11.20.0"', '"11.20.0"',
+                                            'frontend/package.json: no npm version found'),
+            'engines.node removed': ('"node": "26.13.0",', '',
+                                     'frontend/package.json: no Node.js version found'),
+        }
+        for case, (old, new, expected) in cases.items():
+            with self.subTest(case):
+                # Given
+                self.write({'frontend/package.json': (old, new)})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertIn(expected, failures)
+
+    def test_given_documented_react_differs_when_compared_then_fails(self):
+        # Given
+        self.write({'docs/stack-versions.md': ('| React | 19.3.1 |', '| React | 19.2.0 |')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertTrue(any('React documented 19.2.0, build uses 19.3.1' in failure for failure in failures),
+                        failures)
+
+    def test_givenTrivyReferences_whenCompared_thenScanAndSbomScriptsUseTheSameDigest(self):
+        # Given: the repository's two literals of the pinned Trivy image
+        reference = re.compile(r'aquasec/trivy:[0-9][0-9.]*@sha256:[0-9a-f]{64}')
+        references = {
+            relative: reference.findall((ROOT / relative).read_text(encoding='utf-8'))
+            for relative in ('scripts/scan-containers.sh', 'scripts/frontend-sbom.sh')
+        }
+
+        # When
+        distinct = {found for found in references.values() for found in found}
+
+        # Then
+        self.assertTrue(all(len(found) == 1 for found in references.values()), references)
+        self.assertEqual(1, len(distinct), references)
 
     def test_given_observability_doc_row_differs_when_compared_then_fails(self):
         # Given

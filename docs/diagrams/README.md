@@ -16,7 +16,9 @@ change documentation, licence metadata and scan-exception records only. In Phase
 (migrations V26 to V28) and updated 1.3, 5.4 and 6.7; steps A.4 to A.8 added 7.7 to 7.20 and
 extended 5.5. Step A.9 added 7.21 to 7.23 (sign-in, tokens and signing keys, as its end-to-end
 tests prove them against a real Keycloak), drew Keycloak and the console in 1.1, 1.2, 6.1 and 6.6,
-and redrew the package view 1.4 with the identity phase's packages. Where code and older prose
+and redrew the package view 1.4 with the identity phase's packages. Step F.2 of
+[`docs/FRONTEND_PLAN.md`](../FRONTEND_PLAN.md) drew the dashboard BFF into 7.21 and 7.22 and added
+7.24 and 7.25. Where code and older prose
 disagree, the diagrams follow the code. Update a diagram in the same change as the code it shows.
 
 ## Files and diagrams
@@ -24,7 +26,7 @@ disagree, the diagrams follow the code. Update a diagram in the same change as t
 | File | Diagram | Type |
 |---|---|---|
 | [01-system-overview.md](01-system-overview.md) | [1.1 System context](01-system-overview.md#11-system-context): actors, external systems, planned work | flowchart (C4 level 1) |
-| | [1.2 Containers](01-system-overview.md#12-containers): Caddy, backend roles and the console, PostgreSQL, RabbitMQ, Keycloak, observability profile | flowchart (C4 level 2) |
+| | [1.2 Containers](01-system-overview.md#12-containers): Caddy, backend roles and the console, PostgreSQL, RabbitMQ, Keycloak, the dashboard, observability profile | flowchart (C4 level 2) |
 | | [1.3 Backend components](01-system-overview.md#13-backend-components): packages and their main classes | flowchart (C4 level 3) |
 | | [1.4 Package dependency direction](01-system-overview.md#14-package-dependency-direction): compile-time imports, the console package map | flowchart |
 | [02-ingestion-and-outbox.md](02-ingestion-and-outbox.md) | [2.1 Edge and admission filters](02-ingestion-and-outbox.md#21-edge-and-admission-filters) | sequence |
@@ -52,7 +54,7 @@ disagree, the diagrams follow the code. Update a diagram in the same change as t
 | | [5.3 Deliveries, cycles, attempts and replay audit](05-data-model.md#53-deliveries-cycles-attempts-and-replay-audit) | entity relationship |
 | | [5.4 Important constraints and indexes](05-data-model.md#54-important-constraints-and-indexes) | table |
 | | [5.5 Users, organizations, memberships and the organization audit log](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log) | entity relationship |
-| [06-operations.md](06-operations.md) | [6.1 Deployment of the beta host](06-operations.md#61-deployment-of-the-beta-host): networks, subnets, ports, egress policy, Keycloak | flowchart |
+| [06-operations.md](06-operations.md) | [6.1 Deployment of the beta host](06-operations.md#61-deployment-of-the-beta-host): networks, subnets, ports, egress policy, Keycloak, the dashboard | flowchart |
 | | [6.2 Release pipeline](06-operations.md#62-release-pipeline) | flowchart |
 | | [6.3 Deploying and rolling back with deploy.sh](06-operations.md#63-deploying-and-rolling-back-with-deploysh) | flowchart |
 | | [6.4 Secrets flow](06-operations.md#64-secrets-flow), including the decided tmpfs unlock of ADR-025 | flowchart |
@@ -82,6 +84,8 @@ disagree, the diagrams follow the code. Update a diagram in the same change as t
 | | [7.21 Signing in: Authorization Code with PKCE, then the first console request](07-identity-and-console.md#721-signing-in-authorization-code-with-pkce-then-the-first-console-request) (step A.9) | sequence |
 | | [7.22 Refreshing and signing out](07-identity-and-console.md#722-refreshing-and-signing-out) | sequence |
 | | [7.23 Which key validates a console token](07-identity-and-console.md#723-which-key-validates-a-console-token): cache, rotation, outage tolerance | flowchart |
+| | [7.24 A dashboard request: the proxy, the session and the loop breaker](07-identity-and-console.md#724-a-dashboard-request-the-proxy-the-session-and-the-loop-breaker) (step F.2) | sequence |
+| | [7.25 BFF session lifecycle](07-identity-and-console.md#725-bff-session-lifecycle) | state |
 
 ## How to read them
 

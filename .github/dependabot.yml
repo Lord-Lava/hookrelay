@@ -55,20 +55,31 @@ updates:
     labels:
       - dependencies
   # The PostgreSQL image of the beta deployment (remediation step R8.5), the Keycloak image (step A.1;
-  # every bump needs a release-notes review, docs/runbooks/keycloak-operations.md) and the Newman
-  # test-tool image (R7.3) pin <name>:<tag>@sha256:<digest>; the docker ecosystem proposes tag and
+  # every bump needs a release-notes review, docs/runbooks/keycloak-operations.md), the Newman
+  # test-tool image (R7.3) and the dashboard image (frontend/Dockerfile, step F.3 of
+  # docs/FRONTEND_PLAN.md) pin <name>:<tag>@sha256:<digest>; the docker ecosystem proposes tag and
   # digest together.
   - package-ecosystem: docker
     directories:
       - /deploy/postgres
       - /deploy/keycloak
       - /postman/newman
+      - /frontend
     schedule:
       interval: weekly
     commit-message:
       prefix: chore(deps)
     labels:
       - dependencies
+    groups:
+      # The dashboard and Newman images build on the same Node.js base, and
+      # scripts/check-stack-versions.py requires one Node.js version: group-by dependency-name makes
+      # a node update one pull request across both directories instead of one per directory (PR #53
+      # review, DEPLOY 2). A new tag still needs the manual edits listed in frontend/README.md.
+      node-base:
+        patterns:
+          - "node"
+        group-by: dependency-name
   - package-ecosystem: docker-compose
     directory: /
     schedule:
@@ -90,3 +101,49 @@ updates:
       prefix: chore(deps)
     labels:
       - dependencies
+  # The dashboard's npm tree (step F.1 of docs/FRONTEND_PLAN.md, ADR-038). Every proposal needs a
+  # human review, a new admission row in docs/dependency-review.md (check-dependency-records.py) and a
+  # green frontend job (lock-file policy, licence allowlist, audit gate, npm ls --all). Routine minor
+  # and patch updates arrive as one pull request; Next.js (with eslint-config-next, which must equal
+  # it) and React (with react-dom) arrive as their own groups, TypeScript and ESLint individually,
+  # majors never grouped. frontend/Dockerfile's base image is the docker ecosystem's above (step F.3);
+  # the Playwright image of scripts/verify-dashboard-e2e.py must equal @playwright/test's version
+  # (scripts/check-stack-versions.py), so a Playwright update changes both in one pull request.
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
+    groups:
+      nextjs:
+        patterns:
+          - "next"
+          - "eslint-config-next"
+      react:
+        patterns:
+          - "react"
+          - "react-dom"
+      npm-routine:
+        update-types:
+          - minor
+          - patch
+        exclude-patterns:
+          - "next"
+          - "eslint-config-next"
+          - "react"
+          - "react-dom"
+          - "typescript"
+          - "eslint"
+    ignore:
+      # TypeScript 6+ and ESLint 10 make npm ls --all fail until the peer ranges of typescript-eslint,
+      # openapi-typescript and the plugins of eslint-config-next accept them (ADR-038).
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "eslint"
+        update-types:
+          - "version-update:semver-major"
