@@ -379,8 +379,10 @@ already started"), a disabled endpoint's 409 with the way to the endpoint, no re
 delivered delivery or a viewer (who sees the endpoint pages without controls); fifty deliveries
 paged once each in the backend's order; no page-level horizontal scroll at 320 CSS px with a
 260-character URL and a 116-character event type; and axe scans of every F.6 page and dialog. The
-endpoint form with a typed URL and the one-time signing secret right after it are scanned in
-Chromium only, as in F.4 and F.5. The events, endpoints and deliveries come from the machine API
+endpoint form with a typed URL, the one-time signing secret right after it and the rotated signing
+secret are scanned in Chromium only, as in F.4 and F.5: Firefox's content process also crashed when
+the rotation's Server Action re-rendered a document axe had scanned, so the rotation starts in a
+fresh document. The events, endpoints and deliveries come from the machine API
 with an API key the test created in the dashboard, as a customer's service would make them; the
 behaviour each test names is checked in the dashboard.
 No e2e test exercises the back-forward cache: Playwright launches Chromium with

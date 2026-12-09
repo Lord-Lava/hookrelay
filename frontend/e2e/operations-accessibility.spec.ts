@@ -31,10 +31,11 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   test.setTimeout(300_000);
   // Given
   const violations = await recordCspViolations(page);
-  // Playwright 1.65.2's Firefox crashes its content process when a complete axe-core scan and typing
-  // into a form field meet in one document (F.4 and F.5): the states with a typed field are scanned in
-  // Chromium only; every page is scanned in a fresh document in both browsers.
-  const scanTypedForms = testInfo.project.name !== 'firefox';
+  // Playwright 1.65.2's Firefox crashes its content process when complete axe-core scans meet typing
+  // into a form field (F.4 and F.5) or a Server Action's re-render (the rotation, in F.6's first full
+  // run) in one document: those states are scanned in Chromium only, and the rotation starts in a
+  // fresh document; every page is scanned in a fresh document in both browsers.
+  const scanAfterInteraction = testInfo.project.name !== 'firefox';
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const setup = await projectWithKey(page, userFor(testInfo, 'operationsAuditor'), 'Operations accessibility');
   const api = await machineApi(setup.apiKey);
@@ -49,13 +50,13 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   // the creation form and the one-time signing secret
   await page.getByRole('button', { name: 'New endpoint' }).click();
   await page.getByLabel('Endpoint URL').fill(`${receiver()}/hook/ok`);
-  if (scanTypedForms) {
+  if (scanAfterInteraction) {
     await expectNoSeriousAxeViolations(page, testInfo, 'endpoints with the form open');
   }
   await page.getByRole('region', { name: 'New endpoint' }).getByRole('button', { name: 'Create endpoint' }).click();
   await expect(oneTimeSigningSecret(page)).toBeVisible();
   recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
-  if (scanTypedForms) {
+  if (scanAfterInteraction) {
     await expectNoSeriousAxeViolations(page, testInfo, 'endpoints with the one-time signing secret');
   }
   await page.getByRole('button', { name: 'Done' }).click();
@@ -73,10 +74,14 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   await page.getByRole('button', { name: 'Rotate signing secret' }).click();
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toBeFocused();
   await expectNoSeriousAxeViolations(page, testInfo, 'rotate dialog');
+  await page.goto(`${base}/endpoints/${endpointId}`);
+  await page.getByRole('button', { name: 'Rotate signing secret' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Rotate secret' }).click();
   await expect(oneTimeSigningSecret(page)).toBeVisible();
   recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
-  await expectNoSeriousAxeViolations(page, testInfo, 'endpoint with the rotated secret');
+  if (scanAfterInteraction) {
+    await expectNoSeriousAxeViolations(page, testInfo, 'endpoint with the rotated secret');
+  }
   await page.getByRole('button', { name: 'Done' }).click();
 
   // the deliveries, the dead letters and refused filters
