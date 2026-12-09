@@ -7,6 +7,7 @@ import { EmptyState } from '#components/EmptyState/EmptyState.tsx';
 import { KeysetPager } from '#components/KeysetPager/KeysetPager.tsx';
 import Link from '#components/Link/Link.tsx';
 import { PageHeader } from '#components/PageHeader/PageHeader.tsx';
+import { PageStatusProvider, PageStatusRegion } from '#components/PageStatus/PageStatus.tsx';
 import { PageProblemView } from '#components/ProblemView/ProblemView.tsx';
 import { CURSOR_PATTERN } from '#server/backend/client.ts';
 import { API_KEY_PAGE_LIMIT, listApiKeys } from '#server/dal/apiKeys.ts';
@@ -63,14 +64,10 @@ export default async function ApiKeysPage({ params, searchParams }: Props) {
     );
   }
   const loaded = await load((call) => listApiKeys(call, project.id, { limit: API_KEY_PAGE_LIMIT, cursor, includeRevoked }));
-  // First use: the empty state replaces the table, below the revoked-keys link (a project whose
-  // keys are all revoked lists none until that link is followed).
+  // First use: the empty state replaces the table, below the status region and the revoked-keys
+  // link (a project whose keys are all revoked lists none until that link is followed). The section
+  // stays in both states, so a revocation's status message survives the switch to the empty state.
   const empty = loaded.kind === 'ok' && loaded.value.apiKeys.length === 0 && cursor === undefined;
-  const toolbar = (
-    <div className={styles['toolbar']}>
-      <Link href={toggleHref}>{includeRevoked ? 'Hide revoked keys' : 'Show revoked keys'}</Link>
-    </div>
-  );
   const list =
     loaded.kind === 'problem' ? (
       <PageProblemView
@@ -80,51 +77,58 @@ export default async function ApiKeysPage({ params, searchParams }: Props) {
         firstPageHref={firstPageHref}
         organizationName={organization.name}
       />
-    ) : empty ? (
-      toolbar
     ) : (
       <section aria-label="Keys" className={styles['section']}>
-        {toolbar}
-        <ApiKeyTable
-          canRevoke={canManage}
-          revoke={revokeApiKeyAction}
-          rows={loaded.value.apiKeys.map((key) => ({
-            id: key.id,
-            name: key.name,
-            keyPrefix: key.keyPrefix,
-            createdAt: key.createdAt,
-            createdBy: key.createdBy,
-            lastUsedAt: key.lastUsedAt,
-            revokedAt: key.revokedAt,
-            revokedBy: key.revokedBy,
-          }))}
-        />
-        <p className={styles['note']}>Last used is accurate to about a minute.</p>
-        <KeysetPager
-          label="Pagination"
-          path={path}
-          limit={API_KEY_PAGE_LIMIT}
-          cursor={cursor}
-          nextCursor={loaded.value.nextCursor}
-          filters={filters}
-          summary={`Showing ${loaded.value.apiKeys.length} ${loaded.value.apiKeys.length === 1 ? 'API key' : 'API keys'}`}
-        />
+        <PageStatusRegion />
+        <div className={styles['toolbar']}>
+          <Link href={toggleHref}>{includeRevoked ? 'Hide revoked keys' : 'Show revoked keys'}</Link>
+        </div>
+        {empty ? null : (
+          <>
+            <ApiKeyTable
+              canRevoke={canManage}
+              revoke={revokeApiKeyAction}
+              rows={loaded.value.apiKeys.map((key) => ({
+                id: key.id,
+                name: key.name,
+                keyPrefix: key.keyPrefix,
+                createdAt: key.createdAt,
+                createdBy: key.createdBy,
+                lastUsedAt: key.lastUsedAt,
+                revokedAt: key.revokedAt,
+                revokedBy: key.revokedBy,
+              }))}
+            />
+            <p className={styles['note']}>Last used is accurate to about a minute.</p>
+            <KeysetPager
+              label="Pagination"
+              path={path}
+              limit={API_KEY_PAGE_LIMIT}
+              cursor={cursor}
+              nextCursor={loaded.value.nextCursor}
+              filters={filters}
+              summary={`Showing ${loaded.value.apiKeys.length} ${loaded.value.apiKeys.length === 1 ? 'API key' : 'API keys'}`}
+            />
+          </>
+        )}
       </section>
     );
   if (canManage) {
     return (
-      <CreateApiKeyForm title={title} crumbs={crumbs} action={createApiKeyAction} empty={empty}>
-        {list}
-      </CreateApiKeyForm>
+      <PageStatusProvider>
+        <CreateApiKeyForm title={title} crumbs={crumbs} action={createApiKeyAction} empty={empty}>
+          {list}
+        </CreateApiKeyForm>
+      </PageStatusProvider>
     );
   }
   return (
-    <>
+    <PageStatusProvider>
       <PageHeader title={title} crumbs={crumbs} />
       {list}
       {empty ? (
         <EmptyState icon={KeyRound} title="No API keys yet" text="A key lets your services send events to this project. An owner, admin or developer can create one." />
       ) : null}
-    </>
+    </PageStatusProvider>
   );
 }

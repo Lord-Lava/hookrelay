@@ -48,7 +48,7 @@ export function CreateApiKeyForm({ title, crumbs, action, empty, children }: Cre
   const [created, setCreated] = useState<CreatedKey | null>(null);
   const [dismissedName, setDismissedName] = useState<string | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
-  const nameInput = useRef<HTMLDivElement>(null);
+  const fields = useRef<HTMLDivElement>(null);
 
   const submit = useCallback(
     async (_previous: FormState, formData: FormData): Promise<FormState> => {
@@ -72,7 +72,7 @@ export function CreateApiKeyForm({ title, crumbs, action, empty, children }: Cre
 
   useEffect(() => {
     if (open) {
-      nameInput.current?.querySelector('input')?.focus();
+      fields.current?.querySelector('input')?.focus();
     }
   }, [open]);
 
@@ -102,7 +102,7 @@ export function CreateApiKeyForm({ title, crumbs, action, empty, children }: Cre
         <h2 id={`${FORM_ID}-heading`}>Create an API key</h2>
         <form action={formAction} className={styles['form']} noValidate>
           {failed ? <ErrorSummary result={state} message={state.message} errors={nameError === undefined ? [] : [['api-key-name', nameError]]} /> : null}
-          <div className={styles['fields']} ref={nameInput}>
+          <div className={styles['fields']} ref={fields}>
             <TextField
               id="api-key-name"
               name="name"
@@ -135,7 +135,7 @@ export function CreateApiKeyForm({ title, crumbs, action, empty, children }: Cre
       <div role="status" className={styles['result']}>
         {created === null ? null : (
           <OneTimeSecret warning="Store this key now; it cannot be shown again." label={`API key "${created.name}"`} value={created.secret} onDone={done}>
-            <p>Send it in the X-Api-Key header of the machine API.</p>
+            <p>Your services send it with each request to the machine API.</p>
           </OneTimeSecret>
         )}
         {created === null && dismissedName !== null ? (

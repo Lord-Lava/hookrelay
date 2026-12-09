@@ -1,9 +1,7 @@
 'use client';
 
-import { useRef, useState } from 'react';
-
-import { Banner } from '#components/Banner/Banner.tsx';
 import { CellSecondary, DataTable } from '#components/DataTable/DataTable.tsx';
+import { useAnnounce } from '#components/PageStatus/PageStatus.tsx';
 import { RelativeTime } from '#components/RelativeTime/RelativeTime.tsx';
 import { RevokeButton } from '#components/RevokeButton/RevokeButton.tsx';
 import { StatusBadge } from '#components/StatusBadge/StatusBadge.tsx';
@@ -40,22 +38,13 @@ function userText(user: { readonly email: string | null }): string {
 /**
  * The API keys of design E.12: name, the key's public prefix (`hr_live_<prefix>_…`), who created it
  * and when, when it was last used (accurate to about a minute) and its status; revocation asks
- * first (D-UI6, the copy of section F.3) and its result appears in the status region above.
+ * first (D-UI6, the copy of section F.3) and its result appears in the page's status region
+ * ({@link useAnnounce}), which survives the list's re-render, even into the empty state.
  */
 export function ApiKeyTable({ rows, canRevoke, revoke }: ApiKeyTableProps) {
-  const [status, setStatus] = useState<string | null>(null);
-  const statusRef = useRef<HTMLDivElement>(null);
-
+  const announce = useAnnounce();
   return (
-    <>
-      <div ref={statusRef} tabIndex={-1} role="status" className={styles['status']}>
-        {status === null ? null : (
-          <Banner tone="success">
-            <p>{status}</p>
-          </Banner>
-        )}
-      </div>
-      <DataTable
+    <DataTable
         id="api-keys-caption"
         caption="API keys"
         captionHidden
@@ -100,16 +89,12 @@ export function ApiKeyTable({ rows, canRevoke, revoke }: ApiKeyTableProps) {
                     data.set('apiKeyId', row.id);
                     return revoke(data);
                   }}
-                  onRevoked={() => {
-                    setStatus(`API key "${row.name}" revoked.`);
-                    requestAnimationFrame(() => statusRef.current?.focus());
-                  }}
+                  onRevoked={() => announce(`API key "${row.name}" revoked.`)}
                 />
               ) : null}
             </td>
           </tr>
         ))}
-      </DataTable>
-    </>
+    </DataTable>
   );
 }
