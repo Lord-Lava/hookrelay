@@ -32,12 +32,14 @@ RUN set -eux; \
     # can ever take it with the build-only packages. Its postinst generates the bundle.
     apt-mark manual ca-certificates; \
     check-ca-bundle.sh; \
-    # Debian security fixes newer than the pinned base (Trivy on hookrelay-postgres, CI run
-    # 47349090431): Kerberos, OpenSSL, zlib and zstd. The floors make the build fail rather than
-    # ship an unfixed package.
-    apt-get install -y --no-install-recommends --only-upgrade libgssapi-krb5-2 libk5crypto3 \
-        libkrb5-3 libkrb5support0 libssl3t64 openssl openssl-provider-legacy zlib1g libzstd1 zstd; \
-    for floor in libkrb5-3=1.21.3-5+deb13u2 libgssapi-krb5-2=1.21.3-5+deb13u2 \
+    # Debian security fixes newer than the pinned base (Trivy on hookrelay-postgres, CI runs
+    # 47349090431 and 48321442765): Kerberos, OpenSSL, zlib, zstd, and glibc (CVE-2026-136270 /
+    # DSA-6693-1). The floors make the build fail rather than ship an unfixed package.
+    apt-get install -y --no-install-recommends --only-upgrade libc-bin libc-l10n libc6 \
+        libgssapi-krb5-2 libk5crypto3 libkrb5-3 libkrb5support0 libssl3t64 locales openssl \
+        openssl-provider-legacy zlib1g libzstd1 zstd; \
+    for floor in libc-bin=2.41-12+deb13u6 libc-l10n=2.41-12+deb13u6 libc6=2.41-12+deb13u6 \
+        locales=2.41-12+deb13u6 libkrb5-3=1.21.3-5+deb13u2 libgssapi-krb5-2=1.21.3-5+deb13u2 \
         libk5crypto3=1.21.3-5+deb13u2 libkrb5support0=1.21.3-5+deb13u2 \
         libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 \
         openssl-provider-legacy=3.5.10-1~deb13u1 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \

@@ -75,7 +75,7 @@ Node.js base must equal the Node.js version CI installs (`verify.yml`). Checked 
 
 | Tool | Version | Control |
 |---|---:|---|
-| Python (smoke receiver) | 3.13.18 | `python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e` in `scripts/verify-compose.py` (`RECEIVER_IMAGE`); runs `scripts/smoke-receiver.py` (standard library only) as a non-root user. |
+| Python (smoke receiver) | 3.13.18 | `python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5` in `scripts/verify-compose.py` (`RECEIVER_IMAGE`); runs `scripts/smoke-receiver.py` (standard library only) as a non-root user. |
 | Newman | 6.2.3 | Exact version in `postman/newman/package.json` and `package-lock.json` (sha512 integrity for all 147 packages, seven reviewed `overrides`), installed with `npm ci --ignore-scripts` into `node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216` by `postman/newman/Dockerfile`. |
 
 ## Beta deployment images (remediation step R8.3)
@@ -98,7 +98,7 @@ The other deployment images, with the versions of the baseline table above:
 - `postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71`;
 - `rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52`;
 - the receiver and egress-probe image, the smoke receiver's
-  `python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e`.
+  `python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5`.
 
 ## Dashboard identity (step A.1 of docs/AUTH_PLAN.md, ADR-028)
 
