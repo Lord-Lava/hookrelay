@@ -28,7 +28,7 @@ import { acceptInvitation, DASHBOARD, invite, newPersonContext, recordCspViolati
 
 /** The text of the event page's data (the `<code>` of JsonText). */
 function eventData(page: Page) {
-  return page.getByRole('region', { name: 'Data' }).locator('pre code');
+  return page.getByRole('region', { name: 'Event data', exact: true }).locator('code');
 }
 
 async function openEvent(page: Page, projectId: string, eventId: string): Promise<void> {

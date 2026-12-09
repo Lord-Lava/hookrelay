@@ -61,7 +61,8 @@ export function JsonText({ text, fileName, label = 'Event data' }: JsonTextProps
 
   return (
     <div className={styles['json']}>
-      <pre className={styles['pre']} tabIndex={0} aria-label={label}>
+      {/* A focusable, labelled region, so keyboard users can scroll it (design D.14). */}
+      <pre className={styles['pre']} role="region" tabIndex={0} aria-label={label}>
         <code>{truncated && !expanded ? preview : text}</code>
       </pre>
       {truncated ? (
