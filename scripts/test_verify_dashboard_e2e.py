@@ -120,6 +120,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                 self.assertIn(f'HOOKRELAY_E2E_OUTPUT_DIR=/e2e-output/{phase}', command)
                 self.assertIn('HOOKRELAY_E2E_ADMIN_PASSWORD_FILE=/e2e-state/admin-password', command)
                 self.assertIn('HOOKRELAY_E2E_PAGING_FILE=/e2e-state/paging.json', command)
+                self.assertIn('HOOKRELAY_E2E_SECRETS_FILE=/e2e-state/created-secrets.txt', command)
                 self.assertIn('/s/hosts:/etc/hosts:ro', command)
                 self.assertIn('ALL', command[command.index('--cap-drop') + 1])
                 self.assertEqual(f'run0123-playwright-{phase}', command[command.index('--name') + 1])
@@ -163,6 +164,15 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         self.assertEqual({'test user chromium primary password': 'p1', 'test user chromium invitee password': 'p2',
                           'test user firefox primary password': 'p3'}, e2e.user_passwords(users))
         self.assertEqual({}, e2e.user_passwords({}))
+
+    def test_givenCreatedSecretsFile_whenCollected_thenEverySecretLineForTheLogScan(self):
+        # Given: the lines the tests appended, with a blank line and surrounding white space
+        text = 'hr_live_AAAAAAAAAAAA_one\n\n  hr_live_BBBBBBBBBBBB_two  \n'
+
+        # When / Then
+        self.assertEqual({'API key secret 1 created by a test': 'hr_live_AAAAAAAAAAAA_one',
+                          'API key secret 3 created by a test': 'hr_live_BBBBBBBBBBBB_two'}, e2e.created_secrets(text))
+        self.assertEqual({}, e2e.created_secrets(''))
 
     def test_givenTimedOutPlaywrightRun_whenRun_thenNamedContainerRemovedAndTimeoutRaised(self):
         # Given: the docker CLI times out; killing it would leave the container running
@@ -315,7 +325,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: the counts the harness demands per browser, and the total the documentation states
         total = counts['main'] + counts['backend-401']
-        self.assertEqual({'main': 28, 'backend-401': 1}, counts)
+        self.assertEqual({'main': 35, 'backend-401': 1}, counts)
         readme = (REPOSITORY / 'frontend' / 'README.md').read_text(encoding='utf-8')
         self.assertIn(f'({total} tests, each in Chromium and Firefox)', readme)
         self.assertIn(f"`e2e/*.spec.ts`: {counts['main']} and {counts['backend-401']} per browser)", readme)

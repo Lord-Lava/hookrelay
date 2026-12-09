@@ -23,7 +23,8 @@ A phase passes only when Playwright exits 0 and its JUnit report has exactly the
 frontend/e2e/*.spec.ts), and no failure, error or skipped test. Caddy's output is streamed into a
 file the tests read (the access-log test). Afterwards it records evidence (the frontend's memory
 from docker stats, the image size, the response headers of /organizations) and asserts that no
-generated secret, test password or token reached a container log: every service's log is captured
+generated secret, test password, token or API key secret a test created (the tests append each to a
+state file) reached a container log: every service's log is captured
 before the backend-401 phase recreates the backend (which discards the main phase's backend log)
 and again at the end, and both captures are scanned. Each Playwright container is named after the
 project and removed after its phase, also when the docker CLI timed out. The project is always
@@ -60,6 +61,9 @@ FRONTEND = ROOT / 'frontend'
 # (scripts/check-stack-versions.py). Resolved 2026-12-07 (docs/dependency-review.md).
 PLAYWRIGHT_IMAGE = 'mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5'
 PLAYWRIGHT_CLI = 'node_modules/@playwright/test/cli.js'
+# The state file the tests append each API key secret they create to (frontend/e2e/support.ts
+# recordCreatedSecret): the log scan looks for every one, so a secret in any container log fails the run.
+CREATED_SECRETS_FILE = 'created-secrets.txt'
 BACKEND_401_TAG = '@backend-401'
 # The audience the backend demands in the backend-401 phase; the dashboard's tokens carry hookrelay-api.
 MISMATCHED_AUDIENCE = 'hookrelay-api-e2e-mismatch'
@@ -138,6 +142,13 @@ def user_passwords(users):
     return found
 
 
+def created_secrets(text):
+    """{label: secret} of the API key secrets the tests created (the state file the tests append to,
+    one per line), so the log scan looks for each of them."""
+    return {f'API key secret {index} created by a test': line.strip()
+            for index, line in enumerate((text or '').splitlines(), start=1) if line.strip()}
+
+
 def load_verify_compose_prod():
     """scripts/verify-compose-prod.py: the stack, secrets and HTTPS helpers (one implementation)."""
     location = Path(__file__).with_name('verify-compose-prod.py')
@@ -184,6 +195,7 @@ def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, 
             '-v', f'{output}:/e2e-output', '-w', '/work',
             '-e', 'HOME=/tmp', '-e', 'CI=1', '-e', f'HOOKRELAY_E2E_OUTPUT_DIR=/e2e-output/{phase}',
             '-e', 'HOOKRELAY_E2E_USERS_FILE=/e2e-state/users.json', '-e', 'HOOKRELAY_E2E_PAGING_FILE=/e2e-state/paging.json',
+            '-e', f'HOOKRELAY_E2E_SECRETS_FILE=/e2e-state/{CREATED_SECRETS_FILE}',
             '-e', f'HOOKRELAY_E2E_ADMIN_USER={ADMIN_USER}',
             '-e', 'HOOKRELAY_E2E_ADMIN_PASSWORD_FILE=/e2e-state/admin-password',
             '-e', f'HOOKRELAY_E2E_KEYCLOAK_URL={KEYCLOAK_EDGE_URL}', '-e', 'HOOKRELAY_E2E_CADDY_LOG=/e2e-logs/caddy.log',
@@ -462,11 +474,16 @@ def run(args):
 
             users = json.loads((state / 'users.json').read_text()) if (state / 'users.json').is_file() else {}
             sensitive.update(user_passwords(users))
+            created = state / CREATED_SECRETS_FILE
+            keys = created_secrets(created.read_text() if created.is_file() else '')
+            sensitive.update(keys)
             captured.update(capture_logs(live, vcp.ADDRESSES, 'end of run'))
             leaks = log_leaks(captured, sensitive)
             report.check('e2e-no-secrets-in-logs', not leaks,
-                         'no generated secret, test password, administrator password or token in any container log '
-                         f'({len(captured)} captures: every service before the backend recreate and at the end)'
+                         'no generated secret, test password, administrator password, token or created API key secret '
+                         'in any container log '
+                         f'({len(captured)} captures: every service before the backend recreate and at the end; '
+                         f'{len(keys)} API key secrets created by the tests)'
                          + (f'; leaked: {leaks}' if leaks else ''))
         except helpers.SmokeFailure:
             failed = True
