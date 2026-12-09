@@ -288,3 +288,49 @@ describe('standalone server', () => {
     assert.ok(lines.some((line) => line.includes('"outcome":"session_ended"')));
   });
 });
+
+// ==================== ERROR CORRELATION TESTS ====================
+
+// After the test above, which asserts that the earlier runs logged no error: this one makes Next.js
+// log one.
+describe('standalone server errors', () => {
+  test('givenConsoleUnavailable_whenProtectedPageRendered_thenErrorPageCarriesRequestIdAndLogTiesItToTheDigest', async () => {
+    // Given: a signed-in browser, then GET /v1/console/me answers 503, so the dashboard layout fails
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+    consoleApi.meStatus = 503;
+    const cookie = [...browser.cookies].map(([name, value]) => `${name}=${value}`).join('; ');
+    const requestId = 'req-standalone-error-1';
+    const logged = serverOutput.length;
+
+    // When
+    const page = await fetch(new URL(PROTECTED_PATH, base), { redirect: 'manual', headers: { cookie, 'x-request-id': requestId } });
+    const html = await page.text();
+
+    // Then: the document carries the request ID for error.tsx, the error's digest is in the page,
+    // and one log line holds both, without the error's message
+    consoleApi.meStatus = 200;
+    assert.match(html, new RegExp(`<body data-request-id="${requestId}"`));
+    assert.doesNotMatch(html, /The console API answered/);
+    const deadline = Date.now() + 5_000;
+    let entries: Array<Record<string, unknown>> = [];
+    while (entries.length === 0 && Date.now() < deadline) {
+      entries = serverOutput
+        .slice(logged)
+        .join('')
+        .split('\n')
+        .filter((line) => line.includes('"event":"bff_request_error"'))
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      if (entries.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    const entry = entries.find((candidate) => candidate['requestId'] === requestId);
+    assert.ok(entry, `no bff_request_error line for ${requestId}`);
+    assert.match(String(entry['digest']), /^[A-Za-z0-9_-]+$/);
+    assert.ok(html.includes(String(entry['digest'])), 'the page carries the digest that the log line names');
+    assert.equal(entry['routeType'], 'render');
+    assert.ok(!JSON.stringify(entry).includes('503'));
+  });
+});

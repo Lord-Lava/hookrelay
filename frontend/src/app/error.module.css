@@ -1,0 +1,5 @@
+/* The identifiers of the error page (design D.19): monospace, wrapped anywhere. */
+.identifier {
+  font-family: var(--hr-font-mono);
+  overflow-wrap: anywhere;
+}
