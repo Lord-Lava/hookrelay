@@ -763,6 +763,7 @@ Where the implementation of F.5 settles a detail D to J leave open:
 - Name fields have no `maxLength`: the backend counts code points (a name of emoji is 80 code points but 160 UTF-16 units, which `maxLength` counts), so a longer name gets the zod field error instead of being cut. The zod schemas of the responses count code points too.
 - "Show revoked keys" is a link (`includeRevoked=true&limit=50`); the BFF sends `includeRevoked` on every page, since a cursor is bound to it. The revocation's status message lives in a page-level region that survives the switch from the table to the empty state.
 - The sidebar's Projects group (design D.2) shows the current project's Overview, API keys and, for owners and admins, Settings; Endpoints and Deliveries arrive with F.6, so no link is rendered for them yet. "All projects" is the overview's projects panel.
+- `OneTimeSecret` (F.4's, used by invitations and API keys) discards its value on `pagehide` with an update committed synchronously (`flushSync`), because a queued React update would leave the value in a page frozen into the back-forward cache, and again on a `pageshow` from that cache (`persisted`) (F.5 review S1). `test/one-time-secret.test.ts` proves both listeners and the synchronous commit. No automated test exercises a real back-forward cache: Playwright 1.65.2 launches Chromium with `--disable-back-forward-cache`, and whether its Firefox restores these `no-store` pages from the cache is not verified, so design D.12's "VERIFY AT IMPLEMENTATION" stays open.
 
 ---
 

@@ -3,10 +3,12 @@
 import { Check, Copy } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 
 import { Banner } from '#components/Banner/Banner.tsx';
 import { button } from '#components/Button/Button.tsx';
 
+import { discardOnLeave } from './discard-on-leave.ts';
 import styles from './OneTimeSecret.module.css';
 
 export interface OneTimeSecretProps {
@@ -16,7 +18,10 @@ export interface OneTimeSecretProps {
   readonly value: string;
   /** Sentences about the value (validity, who it works for). */
   readonly children?: ReactNode;
-  /** Discards the value: Done, and `pagehide` (a back-forward-cache restore then shows nothing). */
+  /**
+   * Discards the value: Done, and leaving the page (`pagehide`, committed before the page can be
+   * frozen into the back-forward cache, and a `pageshow` from that cache), so a restore shows nothing.
+   */
   readonly onDone: () => void;
 }
 
@@ -28,10 +33,7 @@ export interface OneTimeSecretProps {
 export function OneTimeSecret({ warning, label, value, children, onDone }: OneTimeSecretProps) {
   const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
 
-  useEffect(() => {
-    window.addEventListener('pagehide', onDone);
-    return () => window.removeEventListener('pagehide', onDone);
-  }, [onDone]);
+  useEffect(() => discardOnLeave(window, onDone, flushSync), [onDone]);
 
   async function copyValue(): Promise<void> {
     try {

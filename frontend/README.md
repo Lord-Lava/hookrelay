@@ -305,6 +305,10 @@ HTTP response of the browser's network log (the Server Action's, `no-store`) and
 nothing of it after a reload or a return; a revoked key refused with 401 at once; a viewer without
 create or revoke controls whose crafted creation call gets the backend's 403; the project form
 without an environment and a key name over 80 characters; and axe scans of the F.5 pages.
+No e2e test exercises the back-forward cache: Playwright launches Chromium with
+`--disable-back-forward-cache`, and Firefox's behaviour with these `no-store` pages is not verified.
+`OneTimeSecret` discards its value in a synchronous commit on `pagehide` and again on a `pageshow`
+from the cache; `test/one-time-secret.test.ts` proves those listeners, not a browser's cache.
 
 They run against the beta topology (`deploy/compose.prod.yml` with `deploy/compose.smoke.yml`:
 Caddy's internal CA at `https://app.localhost`, `https://auth.localhost`, `https://api.localhost`)
