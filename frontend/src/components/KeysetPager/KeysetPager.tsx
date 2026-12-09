@@ -1,5 +1,7 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import Link from '#components/Link/Link.tsx';
+import { keysetHref } from '#lib/paging.ts';
+import type { KeysetLink } from '#lib/paging.ts';
 
 import styles from './KeysetPager.module.css';
 
@@ -19,43 +21,30 @@ export interface KeysetPagerProps {
   /** The query parameters' names, when a page holds two lists (a delivery's attempts and cycles). */
   readonly limitParam?: string;
   readonly cursorParam?: string;
+  /** `#cycles`: the links return to the list's section, so scrolling is kept (F.6 UI review U8). */
+  readonly fragment?: string;
 }
 
-interface PageParams {
-  readonly path: string;
-  readonly limit: number;
-  readonly filters: Readonly<Record<string, string>>;
-  readonly limitParam: string;
-  readonly cursorParam: string;
-}
-
-function pageHref({ path, limit, filters, limitParam, cursorParam }: PageParams, cursor?: string): string {
-  const query = new URLSearchParams({ [limitParam]: String(limit), ...filters });
-  if (cursor !== undefined) {
-    query.set(cursorParam, cursor);
-  }
-  return `${path}?${query.toString()}`;
-}
 
 /**
  * Keyset paging (section D.6, decision Q-D5): "Next page" carries the opaque `nextCursor`
  * unchanged and an explicit `limit`; "First page" when a cursor is shown. There is no "Previous
  * page": every page is its own URL, so the browser's Back returns to the previous one.
  */
-export function KeysetPager({ path, limit, cursor, nextCursor, summary, label, filters = {}, limitParam = 'limit', cursorParam = 'cursor' }: KeysetPagerProps) {
-  const params: PageParams = { path, limit, filters, limitParam, cursorParam };
+export function KeysetPager({ path, limit, cursor, nextCursor, summary, label, filters = {}, limitParam = 'limit', cursorParam = 'cursor', fragment = '' }: KeysetPagerProps) {
+  const params: KeysetLink = { path, limit, filters, limitParam, cursorParam, fragment };
   return (
     <nav aria-label={label} className={styles['pager']}>
       <span className={styles['count']}>{summary}</span>
       <span className={styles['links']}>
         {cursor === undefined ? null : (
-          <Link href={pageHref(params)}>
+          <Link href={keysetHref(params)}>
             <ChevronLeft className={styles['icon']} />
             First page
           </Link>
         )}
         {nextCursor === null ? null : (
-          <Link href={pageHref(params, nextCursor)}>
+          <Link href={keysetHref(params, nextCursor)}>
             Next page
             <ChevronRight className={styles['icon']} />
           </Link>

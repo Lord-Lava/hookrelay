@@ -177,3 +177,23 @@ export function lastPage(total: number, size: number): number {
 export function isBeyondLastPage(page: number, size: number, total: number): boolean {
   return page > lastPage(total, size);
 }
+
+/** The parts of a keyset page's link (`KeysetPager`). */
+export interface KeysetLink {
+  readonly path: string;
+  readonly limit: number;
+  readonly filters: Readonly<Record<string, string>>;
+  readonly limitParam: string;
+  readonly cursorParam: string;
+  /** `#cycles`: the link returns to its list's section (F.6 UI review U8); empty for none. */
+  readonly fragment: string;
+}
+
+/** A keyset page's link: the explicit limit, the filters, the cursor when given, and the fragment. */
+export function keysetHref({ path, limit, filters, limitParam, cursorParam, fragment }: KeysetLink, cursor?: string): string {
+  const query = new URLSearchParams({ [limitParam]: String(limit), ...filters });
+  if (cursor !== undefined) {
+    query.set(cursorParam, cursor);
+  }
+  return `${path}?${query.toString()}${fragment}`;
+}

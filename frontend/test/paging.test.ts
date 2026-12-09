@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { isBeyondLastPage, keysetSearch, lastPage, offsetSearch, PAGE_SIZES, pageCount, parseKeysetPage, parseOffsetPage } from '#lib/paging.ts';
+import { isBeyondLastPage, keysetHref, keysetSearch, lastPage, offsetSearch, PAGE_SIZES, pageCount, parseKeysetPage, parseOffsetPage } from '#lib/paging.ts';
 
 // docs/FRONTEND_PLAN.md F.6 H.1: keyset and offset paging values are validated before any of them
 // reaches a backend query string, and every request carries an explicit limit, or page and size.
@@ -123,5 +123,23 @@ describe('keyset paging', () => {
     assert.throws(() => keysetSearch({ cursor: '../x' }, 20), TypeError);
     assert.throws(() => offsetSearch({ page: -1 }, 20), TypeError);
     assert.throws(() => offsetSearch({ size: 0 }, 20), TypeError);
+  });
+});
+
+// ==================== KEYSET LINK TESTS ====================
+
+describe('keyset links', () => {
+  test('givenCyclesListWithFragment_whenNextPageLinked_thenLimitOtherListCursorAndFragment', () => {
+    // Given: the cycles list of a delivery whose attempts list is on its second page
+    const link = { path: '/projects/p/deliveries/d', limit: 50, filters: { attemptsLimit: '50', attemptsCursor: 'a1' }, limitParam: 'cyclesLimit', cursorParam: 'cyclesCursor', fragment: '#cycles' };
+
+    // When / Then: "Next page" and "First page" return to the cycles section
+    assert.equal(keysetHref(link, 'c2'), '/projects/p/deliveries/d?cyclesLimit=50&attemptsLimit=50&attemptsCursor=a1&cyclesCursor=c2#cycles');
+    assert.equal(keysetHref(link), '/projects/p/deliveries/d?cyclesLimit=50&attemptsLimit=50&attemptsCursor=a1#cycles');
+  });
+
+  test('givenListWithoutFragment_whenLinked_thenNoFragment', () => {
+    // Given / When / Then
+    assert.equal(keysetHref({ path: '/x', limit: 20, filters: {}, limitParam: 'limit', cursorParam: 'cursor', fragment: '' }, 'n'), '/x?limit=20&cursor=n');
   });
 });

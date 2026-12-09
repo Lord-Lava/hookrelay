@@ -200,6 +200,7 @@ export default async function DeliveryPage({ params, searchParams }: Props) {
               nextCursor={attempts.value.nextCursor}
               limitParam={ATTEMPTS.limitParam}
               cursorParam={ATTEMPTS.cursorParam}
+              fragment="#attempts"
               filters={cyclesPage.ok ? otherList(cyclesPage.value, CYCLES) : {}}
               summary={`Showing ${attempts.value.attempts.length} ${attempts.value.attempts.length === 1 ? 'attempt' : 'attempts'}`}
             />
@@ -232,6 +233,7 @@ export default async function DeliveryPage({ params, searchParams }: Props) {
               nextCursor={cycles.value.nextCursor}
               limitParam={CYCLES.limitParam}
               cursorParam={CYCLES.cursorParam}
+              fragment="#cycles"
               filters={attemptsPage.ok ? otherList(attemptsPage.value, ATTEMPTS) : {}}
               summary={`Showing ${cycles.value.cycles.length} ${cycles.value.cycles.length === 1 ? 'cycle' : 'cycles'}`}
             />

@@ -139,6 +139,7 @@ export default async function EventPage({ params, searchParams }: Props) {
               limit={page.ok ? page.value.limit : PAGE_SIZES.eventDeliveries}
               cursor={page.ok ? page.value.cursor : undefined}
               nextCursor={deliveries.value.nextCursor}
+              fragment="#event-deliveries"
               summary={`Showing ${deliveries.value.deliveries.length} ${deliveries.value.deliveries.length === 1 ? 'delivery' : 'deliveries'}`}
             />
           </>
