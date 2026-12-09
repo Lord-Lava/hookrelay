@@ -5,10 +5,11 @@ import { useActionState, useCallback, useEffect, useRef, useState } from 'react'
 import { Banner } from '#components/Banner/Banner.tsx';
 import { button } from '#components/Button/Button.tsx';
 import { ConfirmDialog } from '#components/ConfirmDialog/ConfirmDialog.tsx';
+import { ErrorSummary } from '#components/ErrorSummary/ErrorSummary.tsx';
 import { TextField } from '#components/Field/Field.tsx';
 import Link from '#components/Link/Link.tsx';
-import { IDLE_REPLAY } from '#lib/operations-form-state.ts';
-import type { ReplayOutcome } from '#lib/operations-form-state.ts';
+import { IDLE_REPLAY_STATE, reasonToKeep } from '#lib/operations-form-state.ts';
+import type { ReplayOutcome, ReplayState } from '#lib/operations-form-state.ts';
 
 import styles from './ReplayForm.module.css';
 
@@ -62,14 +63,24 @@ function outcomeBanner(outcome: ReplayOutcome, endpointHref: string) {
  * and an optional reason of at most 160 characters; "Replay delivery" asks first and then submits
  * the form, whose Server Action sends `Idempotency-Key`. The outcome ("Replay started: cycle N",
  * "This replay was already started: cycle N", the backend's conflict, the wait of a 429) appears in
- * a status region that takes focus, and stays when the delivery is no longer dead-lettered.
+ * a status region that takes focus, and stays when the delivery is no longer dead-lettered. A reason
+ * the server refuses gets the error summary of design D.9, which takes focus. After any outcome but
+ * a new cycle the field keeps the reason that was sent, so a retry sends the same key with the same
+ * reason (React resets the form after an action; the default value is the reason sent).
  */
 export function ReplayForm({ replayable, idempotencyKey, deliveryId, destinationUrl, endpointHref, action }: ReplayFormProps) {
   const form = useRef<HTMLFormElement>(null);
   const status = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const submit = useCallback(async (_previous: ReplayOutcome, formData: FormData): Promise<ReplayOutcome> => action(formData), [action]);
-  const [outcome, formAction, pending] = useActionState(submit, IDLE_REPLAY);
+  const submit = useCallback(
+    async (_previous: ReplayState, formData: FormData): Promise<ReplayState> => {
+      const reason = formData.get('reason');
+      return { outcome: await action(formData), reason: typeof reason === 'string' ? reason : '' };
+    },
+    [action],
+  );
+  const [state, formAction, pending] = useActionState(submit, IDLE_REPLAY_STATE);
+  const outcome = state.outcome;
   const reasonError = outcome.kind === 'invalid' ? outcome.message : undefined;
 
   useEffect(() => {
@@ -87,6 +98,7 @@ export function ReplayForm({ replayable, idempotencyKey, deliveryId, destination
       {replayable ? (
         <section aria-labelledby="delivery-replay" className={styles['section']}>
           <h2 id="delivery-replay">Replay</h2>
+          {reasonError === undefined ? null : <ErrorSummary result={state} errors={[['replay-reason', reasonError]]} />}
           <form ref={form} action={formAction} className={styles['form']} noValidate>
             <input type="hidden" name="idempotencyKey" value={idempotencyKey} />
             <TextField
@@ -95,7 +107,8 @@ export function ReplayForm({ replayable, idempotencyKey, deliveryId, destination
               label="Reason (optional)"
               hint="Stored with the new cycle and in the audit log. Up to 160 characters."
               error={reasonError}
-              defaultValue={outcome.kind === 'invalid' ? outcome.reason : undefined}
+              defaultValue={reasonToKeep(state)}
+              maxLength={160}
               autoComplete="off"
             />
             <div>

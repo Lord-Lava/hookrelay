@@ -38,3 +38,20 @@ export type ReplayOutcome =
   | { readonly kind: 'refused'; readonly tone: 'danger' | 'warning'; readonly message: string; readonly endpointDisabled?: true };
 
 export const IDLE_REPLAY: ReplayOutcome = { kind: 'idle' };
+
+/** The replay form's state on the page: the latest outcome and the reason that was sent with it. */
+export interface ReplayState {
+  readonly outcome: ReplayOutcome;
+  readonly reason: string;
+}
+
+export const IDLE_REPLAY_STATE: ReplayState = { outcome: IDLE_REPLAY, reason: '' };
+
+/**
+ * The reason field's text after an outcome (F.6 UI review U1): the reason that was sent, after
+ * every outcome but a new cycle, so a retry after a refusal, a timeout or a failure sends the same
+ * idempotency key with the same reason (the backend answers 409 to a key reused with another reason).
+ */
+export function reasonToKeep(state: ReplayState): string {
+  return state.outcome.kind === 'started' ? '' : state.reason;
+}

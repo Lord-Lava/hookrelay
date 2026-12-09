@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import type { BackendProblem } from '#server/backend/problems.ts';
+import { reasonToKeep } from '#lib/operations-form-state.ts';
+import type { ReplayOutcome } from '#lib/operations-form-state.ts';
 import { PERMISSION_DENIED } from '#server/forms.ts';
 import { ENDPOINT_DISABLED_DETAIL, parseEndpoint, parseEventType, parseReplay, replayProblemOutcome } from '#server/operations-forms.ts';
 
@@ -125,6 +127,24 @@ describe('replay form', () => {
     assert.equal(parseReplay(form({ idempotencyKey: 'key-1', reason: '' })), null);
     assert.equal(parseReplay(form({ reason: '' })), null);
   });
+});
+
+// ==================== REPLAY REASON TESTS ====================
+
+describe('replay reason after an outcome', () => {
+  const kept: ReadonlyArray<readonly [name: string, outcome: ReplayOutcome, expected: string]> = [
+    ['givenNewCycle_whenReasonKept_thenFieldCleared', { kind: 'started', cycleNumber: 2 }, ''],
+    ['givenRepeat_whenReasonKept_thenSentReasonStays', { kind: 'already-started', cycleNumber: 2 }, 'ops-ticket-4711'],
+    ['givenRefusal_whenReasonKept_thenSentReasonStays', { kind: 'refused', tone: 'danger', message: 'The delivery is not dead-lettered.' }, 'ops-ticket-4711'],
+    ['givenRateLimit_whenReasonKept_thenSentReasonStays', { kind: 'refused', tone: 'warning', message: 'Too many requests. Try again in 30 seconds.' }, 'ops-ticket-4711'],
+    ['givenInvalidReason_whenReasonKept_thenSentReasonStays', { kind: 'invalid', message: 'Enter at most 160 characters.', reason: 'ops-ticket-4711' }, 'ops-ticket-4711'],
+  ];
+  for (const [name, outcome, expected] of kept) {
+    test(name, () => {
+      // Given / When / Then
+      assert.equal(reasonToKeep({ outcome, reason: 'ops-ticket-4711' }), expected);
+    });
+  }
 });
 
 // ==================== REPLAY OUTCOME TESTS ====================

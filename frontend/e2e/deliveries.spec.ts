@@ -238,14 +238,44 @@ test('givenDisabledEndpoint_whenReplaying_then409MessageShown', async ({ page },
   await expect(page.getByRole('status').filter({ hasText: 'Endpoint disabled.' })).toBeFocused();
   await expect(page.getByRole('button', { name: 'Enable endpoint' })).toBeVisible();
 
-  // When: the delivery is replayed
+  // When: the delivery is replayed with a reason
   await openDelivery(page, setup.projectId, deliveryId);
-  await replay(page, deliveryId);
+  await replay(page, deliveryId, 'ops-ticket-4712');
 
   // Then: the backend's 409 with the way to the endpoint, and no new cycle
   const status = page.getByRole('status').filter({ hasText: "The delivery's endpoint is disabled; enable it before replaying." });
   await expect(status).toBeFocused();
   await expect(status.getByRole('link', { name: 'Open the endpoint' })).toHaveAttribute('href', `/projects/${setup.projectId}/endpoints/${endpointId}`);
+  expect(await cycleCount(api, deliveryId)).toBe(1);
+  // and the reason stays for the retry, which sends the same key with the same reason
+  await expect(page.getByLabel('Reason (optional)')).toHaveValue('ops-ticket-4712');
+  await api.dispose();
+});
+
+test('givenReasonOver160Characters_whenReplaying_thenErrorSummaryFocusedAndNoReplay', async ({ page }, testInfo) => {
+  test.slow();
+  // Given: a dead-lettered delivery; the field stops typing at 160, so a longer value is set directly
+  const setup = await projectWithKey(page, userFor(testInfo, 'replayOwner'), 'Long reason');
+  const api = await machineApi(setup.apiKey);
+  const { deliveryId } = await deadLetteredDelivery(api);
+  await openDelivery(page, setup.projectId, deliveryId);
+  const reason = page.getByLabel('Reason (optional)');
+  await expect(reason).toHaveAttribute('maxlength', '160');
+  const long = 'r'.repeat(161);
+  await reason.evaluate((input: HTMLInputElement, value: string) => {
+    input.value = value;
+  }, long);
+
+  // When
+  await page.getByRole('button', { name: 'Replay delivery' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Replay delivery' }).click();
+
+  // Then: the error summary takes focus and links to the field, which keeps the text; no new cycle
+  const summary = page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' });
+  await expect(summary).toBeFocused();
+  await expect(summary.getByRole('link')).toHaveAttribute('href', '#replay-reason');
+  await expect(reason).toHaveAttribute('aria-invalid', 'true');
+  await expect(reason).toHaveValue(long);
   expect(await cycleCount(api, deliveryId)).toBe(1);
   await api.dispose();
 });
