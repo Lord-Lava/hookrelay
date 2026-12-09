@@ -400,7 +400,11 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
    NSG rule `allow-ssh-admin`. Leave `HOOKRELAY_DNS_RESOLVERS_V4` empty: the host resolves through
    Azure's resolver and `daemon.json` sets no `dns`.
 3. **Secrets.** Step 3 as written there (ADR-025, remediation step R8.4b): the host's age identity
-   is created on your workstation (`age-keygen -o hr-beta-host.agekey`) and never copied to the VM;
+   is created on your workstation as a classic X25519 key (`age-keygen -pq=false -o hr-beta-host.agekey`;
+   age-keygen 1.4.0 and later default to post-quantum keys, which the host's age 1.1.1, `unlock.sh`
+   and `deploy.sh` do not accept, and before 1.3.0 there is no `-pq` flag, so leave it out there:
+   [docs/secrets.md, Key type](../../docs/secrets.md#the-secret-store-sops-with-age-private-beta))
+   and never copied to the VM;
    install SOPS and `age` on the VM and copy the encrypted store to
    `/etc/hookrelay/hookrelay.prod.enc.yaml`. Nothing is rendered yet: the first unlock (hand-off
    step 5) renders the files of `deploy/compose.prod.yml` into the tmpfs `HOOKRELAY_SECRETS_DIR`

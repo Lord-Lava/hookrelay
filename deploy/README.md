@@ -214,12 +214,18 @@ on the host's disks: it stays on the operator's workstation or in the password m
    tools on the host: SOPS 3.13.3 by its verified checksum, and `age` from Ubuntu for the encrypted
    dumps ([docs/secrets.md, the secret store](../docs/secrets.md#the-secret-store-sops-with-age-private-beta)).
    Create the host's age identity on the workstation that will keep it (or in the password
-   manager), never on the host:
+   manager), never on the host, as a classic X25519 key:
 
    ```bash
-   (umask 077 && age-keygen -o hr-beta-host.agekey)   # on the workstation, on an encrypted disk
-   age-keygen -y hr-beta-host.agekey                  # the recipient: add it to .sops.yaml of the operations repository
+   (umask 077 && age-keygen -pq=false -o hr-beta-host.agekey)   # on the workstation, on an encrypted disk
+   age-keygen -y hr-beta-host.agekey                            # the recipient: add it to .sops.yaml of the operations repository
    ```
+
+   `unlock.sh`, the host's age 1.1.1 and `deploy.sh` accept only classic X25519 keys, and
+   age-keygen 1.4.0 and later create post-quantum keys unless given `-pq=false`; an age-keygen older
+   than 1.3.0 has no `-pq` flag (it stops and writes nothing), so leave the flag out there. The
+   recipient that `age-keygen -y` prints must start with `age1` and not with `age1pq1`
+   ([docs/secrets.md, Key type](../docs/secrets.md#the-secret-store-sops-with-age-private-beta)).
 
    On the maintainer's machine, create or re-encrypt the store `hookrelay.prod.enc.yaml` for this
    recipient and the maintainer's (`sops updatekeys --yes hookrelay.prod.enc.yaml`), with
@@ -258,8 +264,9 @@ on the host's disks: it stays on the operator's workstation or in the password m
    `/opt/hookrelay/deploy/frontend-image-digest.txt`), the three host names (`HOOKRELAY_PUBLIC_HOST`,
    `HOOKRELAY_AUTH_HOST`, `HOOKRELAY_DASHBOARD_HOST`: `api.`, `auth.` and `app.` of one domain, each
    with an A record), `HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets` (as the example; `deploy.sh`
-   refuses a directory that is not on tmpfs), `HOOKRELAY_DUMP_RECIPIENT` (the age recipient of the
-   logical dumps, whose identity lives off the host), `HOOKRELAY_RUNTIME_DIR`, `KEYCLOAK_SMTP_ENABLED=false`, the ACME
+   refuses a directory that is not on tmpfs), `HOOKRELAY_DUMP_RECIPIENT` (the classic X25519 age
+   recipient of the logical dumps, whose identity lives off the host:
+   [backup-restore.md](../docs/operations/backup-restore.md#first-setup-on-the-host), step 2), `HOOKRELAY_RUNTIME_DIR`, `KEYCLOAK_SMTP_ENABLED=false`, the ACME
    contact, the operator switches (`FANOUT_ENABLED`, `DELIVERY_DISPATCHER_ENABLED`) and
    `RETENTION_ENABLED=false` until backups exist. Download `postgres-image-digest.txt` from the
    GitHub Release for the database image and install the asset on the host:

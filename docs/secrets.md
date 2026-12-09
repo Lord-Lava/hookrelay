@@ -143,9 +143,9 @@ remain proven by the same class.
   leaves the names readable. `rabbitmq-application-password.conf` and `keycloak.conf` are not in
   the store: `render-secrets.sh` derives them (and refuses them in the store).
 - **Recipients.** The live store is encrypted to two age recipients: the host identity (created off
-  the host with `age-keygen -o hr-beta-host.agekey`, kept by the operator, supplied only at an unlock;
-  never stored on a disk of the VM) and the maintainer identity (in the maintainer's password manager,
-  used on the maintainer's machine to edit the store). The
+  the host as a classic X25519 key, "Key type" below; kept by the operator, supplied only at an
+  unlock; never stored on a disk of the VM) and the maintainer identity (in the maintainer's
+  password manager, used on the maintainer's machine to edit the store). The
   escrow store is encrypted to the maintainer identity only, so a host compromise never exposes a
   retired key. Each is a separate key, so one can be revoked without the other
   (compromise case 5). A `.sops.yaml` in the operations repository fixes the recipients:
@@ -157,6 +157,39 @@ remain proven by the same class.
     - path_regex: hookrelay\.escrow\.enc\.yaml$
       age: <maintainer-recipient>
   ```
+
+- **Key type: classic X25519.** The host identity and the identity of the encrypted dumps
+  ([backup-restore.md](operations/backup-restore.md#first-setup-on-the-host), step 2) must be
+  classic X25519 keys: an identity `AGE-SECRET-KEY-1...` and a recipient `age1` followed by 58
+  characters. `unlock.sh` accepts only such an identity; the host's age 1.1.1, which encrypts the
+  dumps, has no post-quantum recipient type (it takes `age1pq1...` for the recipient of a plugin
+  `age-plugin-pq`, which HookRelay does not install); and `deploy.sh` accepts only such a dump
+  recipient. age-keygen 1.4.0 and later create a post-quantum key (`AGE-SECRET-KEY-PQ-1...`,
+  recipient `age1pq1...`) by default; `-pq=false` (age 1.3.0 and later) creates a classic one.
+  Create each key off the host, on the machine that keeps it, on an encrypted disk:
+
+  ```bash
+  (umask 077 && age-keygen -pq=false -o hr-beta-host.agekey)   # or hr-beta-dumps.agekey
+  age-keygen -y hr-beta-host.agekey                            # must start with age1, not age1pq1
+  ```
+
+  An age-keygen older than 1.3.0 has no `-pq` flag: it stops with `flag provided but not defined:
+  -pq` and writes no file, so run it again without `-pq=false` (it creates a classic key). Check
+  the result: `age-keygen -y` must print one recipient that starts with `age1` and not with
+  `age1pq1` (a classic recipient has 62 characters, a post-quantum one about 1960); otherwise
+  delete the file and create the key again. The age command 1.4.0 and later warns whenever it uses
+  a classic key (for example when a dump is decrypted off the host); that is expected, see the
+  limitation below. SOPS 3.13.3 itself would accept either type.
+
+  **Known limitation (follow-up for the maintainer, not decided here).** Classic X25519 keys do
+  not resist "harvest now, decrypt later": a copy of an encrypted dump or of a SOPS store
+  (including every revision in the operations repository) taken today could be decrypted once a
+  cryptographically relevant quantum computer exists. Moving to post-quantum keys needs age 1.3.0
+  or later on the host (Ubuntu 24.04 ships 1.1.1) for the dumps, SOPS support (present since SOPS
+  3.12.0, so in 3.13.3), and changes to the key-type checks: `deploy.sh`'s dump-recipient
+  pattern, `unlock.sh`'s identity pattern and `check-secret-storage.py`'s on-disk identity marker
+  (`AGE-SECRET-KEY-1`, which does not match `AGE-SECRET-KEY-PQ-1`). Files encrypted before the
+  move stay encrypted to the classic keys.
 
 - **Editing.** On the maintainer's machine: `sops edit hookrelay.prod.enc.yaml` (the decrypted
   text exists only in SOPS's private temporary file and the editor). Generate values inside the
@@ -170,7 +203,7 @@ remain proven by the same class.
   - `age` from Ubuntu 24.04 (`apt-get install age`, 1.1.1-1ubuntu0.24.04.3 from noble-security
     on 2026-12-04), for the encrypted logical dump (`scripts/backup/pg-dump.sh`) and restore drills.
     SOPS decrypts age by itself. The host identity is never generated on the host: create it on the
-    workstation that will keep it, `(umask 077 && age-keygen -o hr-beta-host.agekey)`, and give the
+    workstation that will keep it, as a classic X25519 key ("Key type" above), and give the
     maintainer its recipient, `age-keygen -y hr-beta-host.agekey`.
   - SOPS 3.13.3 (2026-07-23), the static release binary, verified before installing:
 
@@ -365,8 +398,9 @@ touched). It moves the storage first and rotates afterwards, so that each rotati
 runbook with the new unlock path.
 
 1. **Off the host** (maintainer's machine): create the new host identity where it will be kept,
-   `(umask 077 && age-keygen -o hr-beta-host.agekey)`; in the operations repository replace the old
-   host recipient in `.sops.yaml` with `age-keygen -y hr-beta-host.agekey`; run
+   `(umask 077 && age-keygen -pq=false -o hr-beta-host.agekey)` (a classic X25519 key; leave out
+   `-pq=false` on age older than 1.3.0, [Key type](#the-secret-store-sops-with-age-private-beta));
+   in the operations repository replace the old host recipient in `.sops.yaml` with `age-keygen -y hr-beta-host.agekey`; run
    `sops updatekeys --yes hookrelay.prod.enc.yaml` and `sops rotate --in-place hookrelay.prod.enc.yaml`
    (a new data key: the old identity can still unwrap the data key of earlier revisions); commit.
 2. **On the host**: stop the stack, put the new release in place and remove the old files:

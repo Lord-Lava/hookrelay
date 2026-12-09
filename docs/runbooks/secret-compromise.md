@@ -166,7 +166,12 @@ every request. Preserve evidence before restarting anything
       could run. `shred` cannot guarantee erasure on a journaling file system or SSD-backed cloud
       storage, so the deletion only stops further use; the disk's snapshots are step 5.
    2. Generate a new identity off the host: on the workstation that will keep the host identity
-      (`age-keygen -o hr-beta-host.agekey`), in the password manager for the maintainer's.
+      (`(umask 077 && age-keygen -pq=false -o hr-beta-host.agekey)`, a classic X25519 key, because
+      `unlock.sh` refuses the post-quantum default of age-keygen 1.4.0 and later; leave out
+      `-pq=false` on age-keygen older than 1.3.0, which has no such flag; `age-keygen -y` must print
+      a recipient that starts with `age1` and not with `age1pq1`:
+      [docs/secrets.md, Key type](../secrets.md#the-secret-store-sops-with-age-private-beta)), in the
+      password manager for the maintainer's.
    3. On the maintainer's machine, replace the old recipient in `.sops.yaml`, then give each store
       the new recipients and a new data key: `sops updatekeys --yes hookrelay.prod.enc.yaml` and
       `sops rotate --in-place hookrelay.prod.enc.yaml` (the same for `hookrelay.escrow.enc.yaml`

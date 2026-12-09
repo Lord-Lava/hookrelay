@@ -208,7 +208,13 @@ restores cannot be trusted.
    `pgbackrest-repo1-cipher-pass` (`openssl rand -base64 48`) into the secret store (both files are
    required since compose mounts them).
 2. `deploy/.env.prod`: `HOOKRELAY_POSTGRES_IMAGE` (release asset `postgres-image-digest.txt`),
-   `HOOKRELAY_BACKUP_AZURE_ACCOUNT` and `HOOKRELAY_DUMP_RECIPIENT`; `HOOKRELAY_PGBACKREST_REPO_PATH`
+   `HOOKRELAY_BACKUP_AZURE_ACCOUNT` and `HOOKRELAY_DUMP_RECIPIENT`, the recipient of a classic
+   X25519 dump key created off the host, where it is kept (step 5):
+   `(umask 077 && age-keygen -pq=false -o hr-beta-dumps.agekey)`, then `age-keygen -y hr-beta-dumps.agekey`,
+   which must print a recipient that starts with `age1` and not with `age1pq1`. The host's age
+   1.1.1 cannot encrypt to the post-quantum default of age-keygen 1.4.0 and later, and `deploy.sh`
+   refuses it; leave out `-pq=false` on age-keygen older than 1.3.0, which has no such flag
+   ([secrets.md, Key type](../secrets.md#the-secret-store-sops-with-age-private-beta)). `HOOKRELAY_PGBACKREST_REPO_PATH`
    stays empty (the repository `/hookrelay`) unless a passphrase rotation chose a new path. Then unlock, which renders and
    deploys ([secrets.md, Rendering](../secrets.md#the-secret-store-sops-with-age-private-beta)):
    - a new host, before the stanza and the job units exist: `unlock.sh --defer-overdue` (starts no
