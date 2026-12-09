@@ -32,9 +32,10 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   // Given
   const violations = await recordCspViolations(page);
   // Playwright 1.65.2's Firefox crashes its content process when complete axe-core scans meet typing
-  // into a form field (F.4 and F.5) or a Server Action's re-render (the rotation, in F.6's first full
-  // run) in one document: those states are scanned in Chromium only, and the rotation starts in a
-  // fresh document; every page is scanned in a fresh document in both browsers.
+  // into a form field (F.4 and F.5) or the re-render of a Server Action confirmed in a scanned modal
+  // dialog (the rotation and the replay, in F.6's first two full runs) in one document: those states
+  // are scanned in Chromium only, and the rotation and the replay start in a fresh document; every
+  // page is scanned in a fresh document in both browsers.
   const scanAfterInteraction = testInfo.project.name !== 'firefox';
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const setup = await projectWithKey(page, userFor(testInfo, 'operationsAuditor'), 'Operations accessibility');
@@ -101,9 +102,13 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   await page.getByRole('button', { name: 'Replay delivery' }).click();
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toBeFocused();
   await expectNoSeriousAxeViolations(page, testInfo, 'replay dialog');
+  await openDelivery(page, setup.projectId, deliveryId);
+  await page.getByRole('button', { name: 'Replay delivery' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Replay delivery' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Replay started: cycle 1.' })).toBeFocused();
-  await expectNoSeriousAxeViolations(page, testInfo, 'delivery after a replay');
+  if (scanAfterInteraction) {
+    await expectNoSeriousAxeViolations(page, testInfo, 'delivery after a replay');
+  }
 
   // the events, a small one and one above 64 KiB
   await page.goto(`${base}/events/${eventId}`);
