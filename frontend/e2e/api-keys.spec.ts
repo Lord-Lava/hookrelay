@@ -48,8 +48,9 @@ interface LoggedResponse {
 }
 
 /**
- * Logs every response and request of a browser context. Bodies are read at once, before the page
- * can navigate away and the browser discards them.
+ * Logs every response and request of a browser context. Bodies are read at once, and `responses`
+ * waits for every read so far: call it before a navigation, after which the browser may discard a
+ * body that was still streaming (a Server Action's answer).
  */
 function networkLog(context: BrowserContext): { responses: () => Promise<LoggedResponse[]>; requests: Request[] } {
   const pending: Promise<LoggedResponse>[] = [];
@@ -140,6 +141,7 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
   const second = await createApiKey(developerPage, 'billing job');
   expect(second).not.toBe(secret);
   await expect(developerPage.getByText(secret, { exact: true })).toHaveCount(0);
+  await log.responses();
   await developerPage.reload();
   await expect(developerPage.getByRole('table', { name: 'API keys' }).getByRole('row')).toHaveCount(3);
 
