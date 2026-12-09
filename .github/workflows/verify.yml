@@ -792,11 +792,35 @@ jobs:
           path: ~/.gradle/caches/modules-2
           key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
           restore-keys: gradle-dependencies-${{ runner.os }}-
-      - name: Scan application, test and build-plugin dependencies
+      - name: Restore the NVD vulnerability database cache (refreshed every 6 h on main)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/hookrelay/nvd-data
+          key: nvd-db-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: nvd-db-v1-${{ runner.os }}-
+      - name: Verify NVD database cache integrity and age (fail closed on pull requests)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          python3 scripts/nvd-cache.py verify --data-dir "$HOME/.cache/hookrelay/nvd-data" --max-age-hours 24
+      - name: Scan application, test and build-plugin dependencies (verified NVD cache on PR)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE: 'false'
+        run: |
+          export HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR="$HOME/.cache/hookrelay/nvd-data"
+          scripts/gradle-ci.sh gradle-dependencies dependencyCheckAnalyze --rerun-tasks
+      - name: Scan application, test and build-plugin dependencies (live NVD update)
+        if: github.event_name != 'pull_request'
         shell: bash
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-        run: scripts/gradle-ci.sh gradle-dependencies dependencyCheckAnalyze --rerun-tasks
+          HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE: 'true'
+        run: |
+          export HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR="$HOME/.cache/hookrelay/nvd-data"
+          mkdir -p "$HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR"
+          scripts/gradle-ci.sh gradle-dependencies dependencyCheckAnalyze --rerun-tasks
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

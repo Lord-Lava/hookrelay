@@ -637,8 +637,14 @@ The scheduled [`.github/workflows/nvd-refresh.yml`](../.github/workflows/nvd-ref
 runs every 6 hours (`13 */6 * * *`) on `main` to refresh the OWASP Dependency-Check H2 database
 under `~/.cache/hookrelay/nvd-data`, stamps and verifies `odc.mv.db` via
 `scripts/nvd-cache.py` (`hookrelay-nvd-meta.json`), and saves the `nvd-db-v1-` GitHub Actions cache
-entry only when update, stamp and integrity verification all pass. `backend/build.gradle.kts` also
-sets `nvd.delay` to `750` ms and `nvd.maxRetryCount` to `30` (with
+entry only when update, stamp and integrity verification all pass. The `dependencies` job in
+[`.github/workflows/verify.yml`](../.github/workflows/verify.yml) restores that `nvd-db-v1-` cache:
+on `pull_request` it verifies the restored database fail-closed with
+`scripts/nvd-cache.py verify --max-age-hours 24` and runs `dependencyCheckAnalyze --rerun-tasks`
+with `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=false`, whereas on non-PR events (`push`,
+`workflow_call`, `schedule`, `workflow_dispatch`) it runs live updates with `NVD_API_KEY`. The
+`osv-lockfile` (OSV-Scanner) and `image` (Trivy) security gates remain independent.
+`backend/build.gradle.kts` also sets `nvd.delay` to `750` ms and `nvd.maxRetryCount` to `30` (with
 `HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR` and `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE` overrides) so
 `NvdApiRetryStrategy` backs off over roughly three and a half minutes rather than exhausting retries
 immediately when `delay` is zero.
