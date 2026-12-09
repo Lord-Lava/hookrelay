@@ -3,9 +3,11 @@ package com.hookrelay.contract;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.common.metrics.HookRelayMeters;
+import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.DeliveryErrorCodes;
 import com.hookrelay.delivery.domain.FanoutRejection;
 import com.hookrelay.delivery.transport.TransportException;
+import com.hookrelay.delivery.transport.TransportResult;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -14,11 +16,13 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
@@ -45,7 +49,19 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  * vocabulary of every code the transport, the worker and the store write, without the fan-out
  * reasons that never reach a delivery; {@code HookRelayMetersTest} pins that vocabulary against the
  * code constants. The table must list exactly that set, so a code added to the backend without a
- * documented meaning, or a documented code the backend cannot emit, fails the build.
+ * documented meaning, or a documented code the backend cannot emit, fails the build. Every code
+ * constant of {@link DeliveryErrorCodes}, {@link TransportException} and {@link TransportResult}
+ * must be listed, and every code {@link TransportResult#errorCodeOf(int)} returns for a status from
+ * 100 to 999.
+ *
+ * <p>The {@code Fields} and {@code Retried} columns are pinned too. For the transport categories
+ * and the HTTP codes they are derived from the code under test: {@link
+ * TransportException#isPermanent()} and {@link TransportResult#outcomeOf(int)}. For the other codes
+ * (the response-read, preflight, hand-back, lease and terminal codes) the expectation is this
+ * test's {@link #engineBehaviours()} table; it is not computed at run time, because the behaviour
+ * lives in the worker and in SQL. Each entry names its writer, and the behaviour it states is
+ * proven by {@code DeliveryWorkerTest} and {@code DeliveryStoreIntegrationTest}; a behaviour change
+ * there must update the table and the document together.
  *
  * <p>The schema stays an open string: a JSON Schema {@code enum} would make an added code a
  * breaking response change, so clients are told to accept unknown codes instead.
@@ -60,8 +76,19 @@ class DeliveryErrorCodeContractTest {
   /** The values of the error-code table's {@code Retried} column. */
   private static final Set<String> RETRIED_VALUES = Set.of("yes", "no", "status", "final");
 
+  /** {@code Fields} of a code stored on the attempt row and, as its reason, on the delivery. */
+  private static final String ATTEMPT_AND_DELIVERY = "attempt, delivery";
+
+  /** {@code Fields} of a code stored on the delivery only. */
+  private static final String DELIVERY = "delivery";
+
   /** The values of the error-code table's {@code Fields} column. */
-  private static final Set<String> FIELD_VALUES = Set.of("attempt, delivery", "delivery");
+  private static final Set<String> FIELD_VALUES = Set.of(ATTEMPT_AND_DELIVERY, DELIVERY);
+
+  /** The HTTP statuses {@link TransportResult#errorCodeOf(int)} is swept over. */
+  private static final int LOWEST_STATUS = 100;
+
+  private static final int HIGHEST_STATUS = 999;
 
   /**
    * Codes of the vocabulary that never reach a delivery column: fan-out rejection reasons recorded
@@ -106,7 +133,8 @@ class DeliveryErrorCodeContractTest {
   }
 
   @ParameterizedTest(name = "{0}")
-  @ValueSource(classes = {DeliveryErrorCodes.class, TransportException.class})
+  @ValueSource(
+      classes = {DeliveryErrorCodes.class, TransportException.class, TransportResult.class})
   void givenCodeConstants_whenComparedWithErrorCodeTable_thenEveryConstantIsDocumented(
       Class<?> constants) throws IllegalAccessException {
     // Given
@@ -132,8 +160,39 @@ class DeliveryErrorCodeContractTest {
 
     // Then: a permanent transport failure dead-letters at once, any other one is retried
     assertThat(row).as("%s is documented", code).isNotNull();
-    assertThat(row.fields()).isEqualTo("attempt, delivery");
+    assertThat(row.fields()).isEqualTo(ATTEMPT_AND_DELIVERY);
     assertThat(row.retried()).isEqualTo(failure.isPermanent() ? "no" : "yes");
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("behaviours")
+  void givenNonTransportCategoryCode_whenComparedWithItsBehaviour_thenFieldsAndRetriedMatch(
+      String code, String fields, String retried) {
+    // Given
+    Map<String, Row> documented = documentedRows();
+
+    // When
+    Row row = documented.get(code);
+
+    // Then
+    assertThat(row).as("%s is documented", code).isNotNull();
+    assertThat(row.fields()).as("Fields of %s", code).isEqualTo(fields);
+    assertThat(row.retried()).as("Retried of %s", code).isEqualTo(retried);
+  }
+
+  @Test
+  void
+      givenBehaviourExpectations_whenComparedWithErrorCodeTable_thenEveryDocumentedCodeIsCovered() {
+    // Given: the codes whose Fields and Retried this class derives or states
+    Set<String> covered = new TreeSet<>();
+    transportFailures().forEach(arguments -> covered.add((String) arguments.get()[0]));
+    behaviours().forEach(arguments -> covered.add((String) arguments.get()[0]));
+
+    // When
+    Set<String> documented = new TreeSet<>(documentedRows().keySet());
+
+    // Then: no documented code escapes the Fields and Retried checks
+    assertThat(covered).containsExactlyElementsOf(documented);
   }
 
   // ==================== SCHEMA SHAPE TESTS ====================
@@ -209,6 +268,71 @@ class DeliveryErrorCodeContractTest {
                 .map(cause -> TransportException.classify("send", cause)),
             Stream.of(TransportException.deadlineExceeded("deadline", null)))
         .map(failure -> Arguments.of(failure.failureCategory(), failure));
+  }
+
+  /** Every expectation of a code that is not a transport-exception category. */
+  static Stream<Arguments> behaviours() {
+    return Stream.concat(httpBehaviours(), engineBehaviours());
+  }
+
+  /**
+   * The HTTP codes and their {@code Retried} value, derived from {@link
+   * TransportResult#errorCodeOf(int)} and {@link TransportResult#outcomeOf(int)} over every status
+   * from {@value #LOWEST_STATUS} to {@value #HIGHEST_STATUS}: {@code yes} when every status of the
+   * code is retryable, {@code no} when every one is permanent; a code mixing outcomes yields a
+   * value the document cannot hold, so the check fails. A response's code is stored on its attempt
+   * row by {@code DeliveryStore.finishAttempt}, so its {@code Fields} are attempt and delivery.
+   */
+  static Stream<Arguments> httpBehaviours() {
+    Map<String, Set<AttemptOutcome>> outcomes = new TreeMap<>();
+    for (int status = LOWEST_STATUS; status <= HIGHEST_STATUS; status++) {
+      String code = TransportResult.errorCodeOf(status);
+      if (code != null) {
+        outcomes
+            .computeIfAbsent(code, ignored -> EnumSet.noneOf(AttemptOutcome.class))
+            .add(TransportResult.outcomeOf(status));
+      }
+    }
+    return outcomes.entrySet().stream()
+        .map(
+            entry -> Arguments.of(entry.getKey(), ATTEMPT_AND_DELIVERY, retried(entry.getValue())));
+  }
+
+  /**
+   * The codes written by the worker and the store rather than by the transport's status mapping or
+   * exception classification. Not derived at run time; each entry names its writer.
+   */
+  static Stream<Arguments> engineBehaviours() {
+    return Stream.of(
+        // SsrfSafeWebhookTransport.readResponse keeps the status-derived outcome; finishAttempt
+        // stores the code on the attempt
+        Arguments.of(TransportResult.RESPONSE_READ_FAILED, ATTEMPT_AND_DELIVERY, "status"),
+        // Lease recovery marks the STARTED attempt UNKNOWN and reschedules the delivery
+        Arguments.of(DeliveryErrorCodes.LEASE_EXPIRED, ATTEMPT_AND_DELIVERY, "yes"),
+        // DeliveryStore.startAttempt hands the claim back to RETRY_SCHEDULED without an attempt
+        Arguments.of(DeliveryErrorCodes.LEASE_BUDGET_EXHAUSTED, DELIVERY, "yes"),
+        // DeliveryStore.releaseClaim: RETRY_SCHEDULED, no attempt
+        Arguments.of(DeliveryErrorCodes.WORKER_SATURATED, DELIVERY, "yes"),
+        // DeliveryWorker releases the claim with a retry time 60 s ahead, no attempt
+        Arguments.of(DeliveryErrorCodes.SIGNING_UNAVAILABLE, DELIVERY, "yes"),
+        Arguments.of(DeliveryErrorCodes.PREFLIGHT_FAILED, DELIVERY, "yes"),
+        // DeliveryWorker releases the claim without a retry time: dead-lettered, no attempt
+        Arguments.of(DeliveryErrorCodes.FANOUT_BODY_MISSING, DELIVERY, "no"),
+        // Terminal reasons set by DeliveryStore (decide, horizon expiry, endpoint deletion)
+        Arguments.of(DeliveryErrorCodes.RETRY_EXHAUSTED, DELIVERY, "final"),
+        Arguments.of(DeliveryErrorCodes.RETRY_HORIZON_EXPIRED, DELIVERY, "final"),
+        Arguments.of(DeliveryErrorCodes.ENDPOINT_DISABLED_HORIZON_EXPIRED, DELIVERY, "final"),
+        Arguments.of(DeliveryErrorCodes.ENDPOINT_DELETED, DELIVERY, "final"));
+  }
+
+  private static String retried(Set<AttemptOutcome> outcomes) {
+    if (outcomes.equals(EnumSet.of(AttemptOutcome.RETRYABLE_FAILURE))) {
+      return "yes";
+    }
+    if (outcomes.equals(EnumSet.of(AttemptOutcome.PERMANENT_FAILURE))) {
+      return "no";
+    }
+    return "mixed " + outcomes;
   }
 
   static Stream<Arguments> errorCodeFields() {

@@ -458,7 +458,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       long startNanos) {
     long durationMs = elapsedMillis(startNanos);
     int statusCode = response.getCode();
-    AttemptOutcome outcome = outcomeFor(statusCode);
+    AttemptOutcome outcome = TransportResult.outcomeOf(statusCode);
     String responseBody;
     try {
       responseBody = readBounded(response.getEntity(), properties.maxResponseBodyBytes());
@@ -481,14 +481,26 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       }
       // Read failure after the HTTP response: keep the status-based outcome.
       return new TransportResult(
-          statusCode, null, sentAt, outcome, durationMs, "RESPONSE_READ_FAILED", null);
+          statusCode,
+          null,
+          sentAt,
+          outcome,
+          durationMs,
+          TransportResult.RESPONSE_READ_FAILED,
+          null);
     }
     Instant retryAt =
         outcome == AttemptOutcome.RETRYABLE_FAILURE
             ? retryAfter(response.getFirstHeader("Retry-After"), receivedAt)
             : null;
     return new TransportResult(
-        statusCode, responseBody, sentAt, outcome, durationMs, httpErrorCode(statusCode), retryAt);
+        statusCode,
+        responseBody,
+        sentAt,
+        outcome,
+        durationMs,
+        TransportResult.errorCodeOf(statusCode),
+        retryAt);
   }
 
   /**
@@ -518,40 +530,6 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     String rawPath = uri.getRawPath();
     String path = rawPath == null || rawPath.isEmpty() ? "/" : rawPath;
     return uri.getRawQuery() == null ? path : path + "?" + uri.getRawQuery();
-  }
-
-  /** 2xx succeeds; 408, 429 and 5xx are retryable; every other status is permanent. */
-  private static AttemptOutcome outcomeFor(int statusCode) {
-    if (statusCode >= 200 && statusCode < 300) {
-      return AttemptOutcome.SUCCEEDED;
-    }
-    if (statusCode == 408 || statusCode == 429 || (statusCode >= 500 && statusCode < 600)) {
-      return AttemptOutcome.RETRYABLE_FAILURE;
-    }
-    return AttemptOutcome.PERMANENT_FAILURE;
-  }
-
-  /**
-   * Reason code for an HTTP response: {@code null} for 2xx; redirects are never followed, so 3xx is
-   * {@code HTTP_3XX}; any other non-2xx status outside 408, 429 and 5xx is {@code HTTP_4XX}.
-   */
-  private static String httpErrorCode(int statusCode) {
-    if (statusCode >= 200 && statusCode < 300) {
-      return null;
-    }
-    if (statusCode == 408) {
-      return "HTTP_408";
-    }
-    if (statusCode == 429) {
-      return "HTTP_429";
-    }
-    if (statusCode >= 500 && statusCode < 600) {
-      return "HTTP_5XX";
-    }
-    if (statusCode >= 300 && statusCode < 400) {
-      return "HTTP_3XX";
-    }
-    return "HTTP_4XX";
   }
 
   /**
