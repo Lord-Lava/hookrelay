@@ -336,6 +336,8 @@ Computed on 2026-12-08 with the script of C.5 (WCAG 2.x relative luminance in sR
 | 33 | text | Tooltip text (RelativeTime) | `white` | `gray-900` | 17.74:1 | 4.5:1 |
 | 34 | text | Skip link | `white` | `indigo-700` | 7.90:1 | 4.5:1 |
 | 35 | text | Danger zone heading on page | `red-800` | `white` | 8.31:1 | 4.5:1 |
+| 60 | text | Ghost danger button label (Remove, Leave) in a hovered table row | `red-700` | `gray-50` | 6.14:1 | 4.5:1 |
+| 61 | text | Ghost danger button label, hover | `red-800` | `gray-100` | 7.47:1 | 4.5:1 |
 | 36 | non-text | Focus ring against page | `indigo-700` | `white` | 7.90:1 | 3:1 |
 | 37 | non-text | Focus ring against subtle surface | `indigo-700` | `gray-50` | 7.50:1 | 3:1 |
 | 38 | non-text | Focus ring against code surface | `indigo-700` | `gray-100` | 7.10:1 | 3:1 |

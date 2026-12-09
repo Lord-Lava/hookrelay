@@ -55,7 +55,7 @@ describe('design tokens', () => {
     }));
 
     // Then
-    assert.equal(results.length, 59);
+    assert.equal(results.length, 61);
     for (const result of results) {
       assert.ok(Math.abs(result.computed - result.stated) < 0.006, `row ${result.row}: ${result.computed.toFixed(3)} is not ${result.stated}`);
       assert.ok(result.computed >= result.required, `row ${result.row} is below ${result.required}:1`);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 // The self-hosted Inter font ships unmodified (docs/design/dashboard.md Q-D2 and section H.3): a
@@ -36,6 +36,17 @@ test('givenCommittedFont_whenHashed_thenMatchesRecordedChecksum', () => {
   // Then
   assert.deepEqual([...recorded.keys()].sort(), ['InterVariable.woff2', 'OFL.txt']);
   assert.deepEqual(actual, recorded);
+});
+
+test('givenFontsDirectory_whenListed_thenExactlyTheRecordedFilesAndSha256Sums', () => {
+  // Given: a file added next to the font (another weight, a subset) would ship without a checksum
+  const recorded = [...recordedChecksums().keys()];
+
+  // When
+  const listed = readdirSync(FONTS).sort();
+
+  // Then
+  assert.deepEqual(listed, [...recorded, 'SHA256SUMS'].sort());
 });
 
 test('givenCommittedLicence_whenRead_thenSilOpenFontLicence11WithoutReservedFontName', () => {
