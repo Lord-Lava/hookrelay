@@ -8,7 +8,7 @@ type-check, test, audit, licence and inventory gates, and CI. Step F.2 adds sign
 sessions, the CSRF and CSP defences and the backend client (ADR-037; see "Sign-in and sessions"
 below). Step F.3 adds the container image, the beta deployment and the Playwright suite (see
 "Container image" and "End-to-end tests" below); the product pages follow from F.4, designed in
-[docs/design/dashboard.md](../docs/design/dashboard.md) (PROPOSED: shell, tokens, components, copy).
+[docs/design/dashboard.md](../docs/design/dashboard.md) (APPROVED 2026-12-09: shell, tokens, components, copy).
 
 ## Toolchain
 

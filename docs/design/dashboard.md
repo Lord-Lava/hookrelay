@@ -1,6 +1,6 @@
 # HookRelay dashboard — interface design (steps F.4 to F.7)
 
-**Status:** PROPOSED for maintainer review (the open questions Q-D1 to Q-D8 were decided on 2026-12-08, section I); F.4–F.7 implement it (F.9 verifies it) · **Date:** 2026-12-08 · **Baseline:** `feature/dashboard-foundation` @ `19cbf07` (F.1–F.3 scaffold) · **Nature:** design document; it changes no code, no route and no API.
+**Status:** APPROVED by the maintainer on 2026-12-09 (open to later changes); the open questions Q-D1 to Q-D8 were decided on 2026-12-08 (section I); F.4–F.7 implement it (F.9 verifies it) · **Date:** 2026-12-08 · **Baseline:** `feature/dashboard-foundation` @ `19cbf07` (F.1–F.3 scaffold) · **Nature:** design document; it changes no code, no route and no API.
 
 Companion documents: [FRONTEND_PLAN.md](../FRONTEND_PLAN.md) (routes §6, BFF §7, steps F.4–F.9), [AUTH_PLAN.md](../AUTH_PLAN.md) Section 6 (roles, rank rule), [openapi.yaml](../openapi.yaml) (field names, enums, paging), [AGENTS.md](../../AGENTS.md) §15. Where this document and the plan disagree, the plan wins until the maintainer decides the open question of section I.
 
