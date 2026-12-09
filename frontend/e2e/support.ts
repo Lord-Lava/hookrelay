@@ -238,7 +238,7 @@ export function pagingSeedFor(testInfo: TestInfo): PagingSeed {
  * state directory), so that scripts/verify-dashboard-e2e.py checks that no container log holds it.
  */
 export function recordCreatedSecret(secret: string): void {
-  appendFileSync(environmentFile('HOOKRELAY_E2E_SECRETS_FILE'), `${secret}\n`, { mode: 0o600 });
+  appendFileSync(requiredEnvironment('HOOKRELAY_E2E_SECRETS_FILE'), `${secret}\n`, { mode: 0o600 });
 }
 
 /** A unique, recognisable name for an organization a test creates. */
