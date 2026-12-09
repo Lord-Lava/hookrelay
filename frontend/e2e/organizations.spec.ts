@@ -364,6 +364,8 @@ test('givenViewport320_whenShellAndPublicPagesOpened_thenNoPageLevelHorizontalSc
     await page.goto(path);
     await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
     await expectNoPageScroll(page, `${label} at 320 px`);
+    // every shell carries the link to the licence notices at the foot of its main column
+    await expect(page.getByRole('main').getByRole('link', { name: 'Third-party notices' })).toHaveAttribute('href', '/third-party-notices');
   }
   await page.goto(`${base}/members`);
   await page.getByRole('button', { name: 'Open navigation' }).click();

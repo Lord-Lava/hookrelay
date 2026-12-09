@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { expect, test } from '@playwright/test';
 
 import { API_HOST, DASHBOARD, PROTECTED_HEADING, PROTECTED_PAGE, recordCspViolations, signIn, userFor } from './support.ts';
@@ -89,4 +92,36 @@ test('givenApiHost_whenConsolePathRequested_then404', async ({ page }) => {
   // Then: the edge answers 404 for the console path, while the machine API behind it answers 401
   expect(await status(`${API_HOST}/v1/console/me`)).toBe(404);
   expect(await status(`${API_HOST}/v1/endpoints`)).toBe(401);
+});
+
+// ==================== LICENCE NOTICES ====================
+
+test('givenSignedOutPage_whenThirdPartyNoticesFollowed_thenEveryRuntimePackageAndTheFontListed', async ({ page }) => {
+  // Given: the public signed-out page with its footer link, and the runtime entries of the lock file
+  const lock = JSON.parse(readFileSync(fileURLToPath(new URL('../package-lock.json', import.meta.url)), 'utf8')) as {
+    packages: Record<string, { name?: string; version?: string; dev?: boolean; devOptional?: boolean }>;
+  };
+  const runtime = Object.entries(lock.packages)
+    .filter(([path, entry]) => path !== '' && entry.dev !== true && entry.devOptional !== true)
+    .map(([path, entry]) => `${entry.name ?? path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length)} ${entry.version ?? ''}`);
+  await page.goto('/signed-out');
+
+  // When
+  const [response] = await Promise.all([
+    page.waitForResponse(`${DASHBOARD}/third-party-notices`),
+    page.getByRole('link', { name: 'Third-party notices' }).click(),
+  ]);
+
+  // Then: plain text from the image's notices file, with each runtime package of the lock file (its
+  // licence text, or why the image does not contain it), lucide-react's Feather licence and Inter's OFL
+  expect(response.status()).toBe(200);
+  expect(response.headers()['content-type']).toBe('text/plain; charset=utf-8');
+  const notices = await response.text();
+  expect(notices.startsWith('HookRelay dashboard: third-party notices\n')).toBe(true);
+  expect(runtime.filter((entry) => !notices.includes(`\n${entry}`))).toEqual([]);
+  expect(notices).toContain('\nlucide-react 1.89.0\nLicense: ISC\n');
+  expect(notices).toContain('The following Lucide icons are derived from the Feather project:');
+  expect(notices).toContain('Copyright (c) 2013-present Cole Bemis');
+  expect(notices).toContain('\nInter 4.1 (font, InterVariable.woff2)\nLicense: OFL-1.1\n');
+  expect(notices).toContain('SIL OPEN FONT LICENSE Version 1.1');
 });

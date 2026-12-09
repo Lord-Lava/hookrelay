@@ -18,6 +18,7 @@ COPY package.json package-lock.json .npmrc ./
 # other Node.js or npm version.
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY next.config.ts tsconfig.json ./
+COPY scripts/third-party-notices.mjs ./scripts/
 COPY src ./src
 COPY public ./public
 # next.config.ts keeps sharp and its @img/* binaries (libvips is LGPL-3.0-or-later) out of the
@@ -28,6 +29,11 @@ RUN npm run build \
         echo "node_modules/$traced was traced into .next/standalone (FRONTEND_PLAN F.3 H.1)" >&2; exit 1; \
       fi; \
     done
+# The licence notices of every runtime package and of the Inter font, with their full licence texts
+# (F.4 review, U1): the minified bundles drop the packages' notices, so the image carries this file
+# and serves it at /third-party-notices. The script fails the build when a shipped package has no
+# licence file and no reviewed source.
+RUN node scripts/third-party-notices.mjs --out THIRD-PARTY-NOTICES.txt
 
 FROM node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216
 # The release workflow passes the tag without its leading v and the commit; other builds keep the
@@ -51,10 +57,12 @@ RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r3
 WORKDIR /app
 # Owned by root and not writable by the server's user. The standalone output holds server.js, the
 # traced node_modules (next, react, react-dom, @next/env, @swc/helpers, styled-jsx, client-only)
-# and the server bundles; Next.js serves .next/static and public/ only from these paths.
+# and the server bundles; Next.js serves .next/static and public/ only from these paths, and the
+# /third-party-notices route reads THIRD-PARTY-NOTICES.txt from the server's directory.
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
+COPY --from=build /app/THIRD-PARTY-NOTICES.txt ./THIRD-PARTY-NOTICES.txt
 USER node
 # The heap stays below the 512 MiB container limit of deploy/compose.prod.yml. The session store's
 # largest size (SESSION_MAX_ENTRIES_LIMIT in src/server/config.ts) was measured against this heap.

@@ -4887,10 +4887,16 @@ from the package root and only those reach the bundles; they render `aria-hidden
 accessible name and set no `style` attribute, so the nonce CSP is unaffected. The same step ships
 the first non-npm runtime asset, the unmodified `InterVariable.woff2` of Inter 4.1 (SIL OFL 1.1):
 its checksum is committed with the release tag and tested on every run, because no lock file or
-image SBOM records it. Open for the maintainer's licence review: the icons' ISC/MIT notice is not
-carried by the minified bundles and the font's licence text is not copied into the image.
+image SBOM records it. The minified bundles carry no licence notices, so (F.4 review, 2026-12-09)
+the image's build stage writes `THIRD-PARTY-NOTICES.txt` (every runtime package's licence text,
+lucide-react's Feather MIT part included, and Inter's OFL) with
+`frontend/scripts/third-party-notices.mjs`, the image serves it at the public route
+`/third-party-notices`, linked from every shell, and `scripts/check-frontend.py` rule 11 fails when
+a runtime lock entry is missing from it ([dependency-review.md](dependency-review.md#third-party-notices-f4-review-finding-u1-2026-12-09)).
+Open for the maintainer's licence review: `client-only` and `server-only` ship no licence file and
+take the MIT text of facebook/react.
 
-**Evidence (step F.4).** The Playwright suite (27 tests per browser in the main phase and one in
+**Evidence (step F.4).** The Playwright suite (28 tests per browser in the main phase and one in
 the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend, with axe scans
 (no serious or critical violation) of these states in both browsers: onboarding, the overview, the
 organizations list, the settings page before any typing, the members page and an invalid members

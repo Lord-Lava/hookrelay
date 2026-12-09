@@ -20,9 +20,17 @@ Step F.1 of docs/FRONTEND_PLAN.md (H.2, ADR-038; AGENTS.md sections 4 and 15). R
   10 licence           a package's license field is missing or fails the allowlist: SPDX expressions
                        are evaluated exactly (parentheses, AND, OR; WITH and anything unparsable
                        fail), with separate runtime and development allowlists
+  11 notices           with frontend/node_modules installed: frontend/scripts/third-party-notices.mjs
+                       (which writes the image's THIRD-PARTY-NOTICES.txt) reports a problem, such as
+                       a shipped package without a licence file, or its --manifest leaves a runtime
+                       lock entry out, lists one twice, lists a package without licence text, calls a
+                       package "not shipped" that next.config.ts does not exclude, calls a required
+                       or installed one "not installed", or omits the Inter font; without
+                       node_modules the rule is reported as not checked, and --require-installed
+                       (CI) makes that a violation
 
 The root entry packages[""] is the project itself (no resolved, integrity or licence of a published
-package) and is exempt from rules 3, 4 and 10. --summary writes
+package) and is exempt from rules 3, 4, 10 and 11. --summary writes
 frontend/build/reports/frontend-licences.json (count per licence expression and the non-MIT
 packages, runtime and development separately) as pull-request evidence. Run from any directory;
 standard library only (Python 3.11+); exit status 1 on any violation.
@@ -31,6 +39,7 @@ import argparse
 import datetime
 import json
 import re
+import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -94,6 +103,13 @@ OPTIONAL_IMAGE_LICENCES = {
 OPTIONAL_IMAGE_PACKAGE = re.compile(r'@img/sharp-[a-z0-9-]+')
 # (licence, exception) pairs allowed with WITH. Initially empty: every WITH expression fails.
 LICENCE_EXCEPTIONS: dict[tuple[str, str], str] = {}
+
+# Rule 11. The generator of the image's notices file (frontend/Dockerfile) and the lock paths that
+# frontend/next.config.ts keeps out of .next/standalone (outputFileTracingExcludes), which may be
+# listed as "not shipped" instead of carrying licence text.
+NOTICES_GENERATOR = 'scripts/third-party-notices.mjs'
+NOT_SHIPPED_PATH = re.compile(r'node_modules/(?:sharp|@img/[^/]+|@next/safe-image-optimization(?:-[^/]+)?)(?:/.*)?')
+NOTICES_FONTS = ('Inter',)
 
 
 @dataclass(frozen=True)
@@ -324,7 +340,58 @@ def check_exceptions(root, today, violations):
         violations.extend(Violation(9, label, problem) for problem in problems)
 
 
-def check(root, today=None):
+def run_notices_generator(frontend):
+    """(manifest, None) of `node scripts/third-party-notices.mjs --manifest` in frontend, or (None, why)."""
+    try:
+        result = subprocess.run(['node', NOTICES_GENERATOR, '--manifest'], cwd=frontend, capture_output=True,
+                                text=True, timeout=120, check=False)
+    except FileNotFoundError:
+        return None, 'node is not installed'
+    except subprocess.TimeoutExpired:
+        return None, 'the generator did not finish within 120 s'
+    try:
+        manifest = json.loads(result.stdout)
+    except ValueError:
+        return None, f'the generator printed no manifest (exit status {result.returncode})'
+    if not isinstance(manifest, dict):
+        return None, 'the generator printed no manifest object'
+    return manifest, None
+
+
+def check_notices(lock, manifest, frontend, violations):
+    """Rule 11: the generator's classification covers every runtime lock entry exactly once."""
+    label = f'{FRONTEND}/{NOTICES_GENERATOR}'
+    for problem in manifest.get('problems') or []:
+        violations.append(Violation(11, label, f'the generator reports: {problem}'))
+    packages = lock.get('packages') or {}
+    runtime = {path for path, entry in packages.items() if path and not is_development(entry)}
+    listed = Counter()
+    for group in ('included', 'notShipped', 'notInstalled'):
+        for item in manifest.get(group) or []:
+            path = item.get('path') if isinstance(item, dict) else None
+            listed[path] += 1
+            if path not in runtime:
+                violations.append(Violation(11, label, f'{group} lists {path}, which is not a runtime lock entry'))
+            elif group == 'included' and not item.get('licenceFiles'):
+                violations.append(Violation(11, label, f'{path} is included without licence text'))
+            elif group == 'notShipped' and not NOT_SHIPPED_PATH.fullmatch(path):
+                violations.append(Violation(11, label, f'{path} is listed as not shipped, but next.config.ts '
+                                                       'does not exclude it from .next/standalone'))
+            elif group == 'notInstalled' and (packages[path].get('optional') is not True
+                                              or (frontend / path / 'package.json').exists()):
+                violations.append(Violation(11, label, f'{path} is listed as not installed, but it is required '
+                                                       'or installed'))
+    for path in sorted(runtime - set(listed)):
+        violations.append(Violation(11, label, f'runtime lock entry {path} is missing from the notices'))
+    for path, count in sorted((path, count) for path, count in listed.items() if count > 1):
+        violations.append(Violation(11, label, f'{path} is listed {count} times'))
+    fonts = {font.get('name') for font in manifest.get('fonts') or [] if isinstance(font, dict)}
+    for font in NOTICES_FONTS:
+        if font not in fonts:
+            violations.append(Violation(11, label, f'the {font} font and its licence are missing from the notices'))
+
+
+def check(root, today=None, require_installed=False, notices_runner=run_notices_generator):
     """Returns the list of violations for the repository at root."""
     root = Path(root)
     today = today or datetime.date.today()
@@ -337,9 +404,23 @@ def check(root, today=None):
         check_settings(frontend, package, violations)
     if isinstance(lock, dict):
         check_lock(lock, violations)
+        if notices_checkable(root):
+            manifest, error = notices_runner(frontend)
+            if error is not None:
+                violations.append(Violation(11, f'{FRONTEND}/{NOTICES_GENERATOR}', error))
+            else:
+                check_notices(lock, manifest, frontend, violations)
+        elif require_installed:
+            violations.append(Violation(11, f'{FRONTEND}/node_modules', 'is missing: run npm ci first (the '
+                                                                        'notices need the installed packages)'))
     check_sources(frontend, violations)
     check_exceptions(root, today, violations)
     return violations
+
+
+def notices_checkable(root):
+    """Rule 11 runs only on an installed tree: the generator reads the packages' licence files."""
+    return (Path(root) / FRONTEND / 'node_modules').is_dir()
 
 
 def licence_summary(lock):
@@ -369,9 +450,13 @@ def main(argv=None):
                         help='write frontend/build/reports/frontend-licences.json')
     parser.add_argument('--today', type=datetime.date.fromisoformat,
                         help='date for the audit-exception expiry rules (default: today, UTC)')
+    parser.add_argument('--require-installed', action='store_true',
+                        help='fail rule 11 when frontend/node_modules is missing (CI, after npm ci)')
     args = parser.parse_args(argv)
     today = args.today or datetime.datetime.now(datetime.timezone.utc).date()
-    violations = check(args.root, today)
+    violations = check(args.root, today, require_installed=args.require_installed)
+    if not args.require_installed and not notices_checkable(args.root):
+        print('NOT CHECKED rule 11 (notices): frontend/node_modules is missing; run npm ci first', file=sys.stderr)
     for violation in violations:
         print(f'FAIL {violation}')
     if args.summary:

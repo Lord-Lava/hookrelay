@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { Sidebar } from '#components/Sidebar/Sidebar.tsx';
+import { SiteFooter } from '#components/SiteFooter/SiteFooter.tsx';
 import type { SidebarProps } from '#components/Sidebar/Sidebar.tsx';
 
 import styles from './AppShell.module.css';
@@ -20,6 +21,7 @@ export function AppShell({ children, ...sidebar }: SidebarProps & { readonly chi
         <Sidebar {...sidebar} />
         <main id="main" tabIndex={-1} className={styles['main']}>
           <div className={styles['inner']}>{children}</div>
+          <SiteFooter />
         </main>
       </div>
     </>

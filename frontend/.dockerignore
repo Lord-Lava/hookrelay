@@ -9,5 +9,6 @@
 !.npmrc
 !next.config.ts
 !tsconfig.json
+!scripts/third-party-notices.mjs
 !src/**
 !public/**

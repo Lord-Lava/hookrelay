@@ -228,13 +228,20 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 ```
 
 - The build context is this directory, and `.dockerignore` denies everything but `package.json`,
-  `package-lock.json`, `.npmrc`, `next.config.ts`, `tsconfig.json`, `src/` and `public/`: a local
+  `package-lock.json`, `.npmrc`, `next.config.ts`, `tsconfig.json`,
+  `scripts/third-party-notices.mjs`, `src/` and `public/`: a local
   `.env*` file, `node_modules`, `.next`, the tests and the reports never reach the build
   (`../scripts/test_frontend_build_context.sh` proves it). Add a file to both lists when the build
   needs it.
 - The build fails if `sharp` or `@img` is traced into `.next/standalone`; the runtime stage holds
-  only the standalone server, `.next/static` and `public/`, without the npm CLI, and raises the
-  Alpine packages Trivy reported to their fixed versions.
+  only the standalone server, `.next/static`, `public/` and `THIRD-PARTY-NOTICES.txt`, without the
+  npm CLI, and raises the Alpine packages Trivy reported to their fixed versions.
+- `scripts/third-party-notices.mjs` writes `THIRD-PARTY-NOTICES.txt` in the build stage: the full
+  licence text of every runtime package and of the Inter font, served at the public route
+  `/third-party-notices` and linked as "Third-party notices" at the foot of every page. The build
+  fails when a shipped package has no licence file (and no reviewed source in the script);
+  `../scripts/check-frontend.py` rule 11 checks that it covers every runtime lock entry (run it
+  after `npm ci`; without `node_modules` the rule reports "not checked").
 - It runs as `node` (uid 1000) on port 3000 with `NODE_OPTIONS=--max-old-space-size=384`, and its
   health check fetches `/healthz` with `node` (no shell tool needed). The standalone server writes
   nothing at run time, so a read-only root file system with a small `/tmp` is enough.

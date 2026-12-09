@@ -629,8 +629,9 @@ jobs:
         run: node scripts/audit-gate.mjs
       - name: Write the lock-file dependency inventory (CycloneDX, pinned Trivy; not attested)
         run: mkdir -p build/reports && ../scripts/frontend-sbom.sh
-      - name: Check the lock-file policy, the source bans and the licence allowlist
-        run: python3 ../scripts/check-frontend.py --summary
+      - name: Check the lock-file policy, the source bans, the licence allowlist and the third-party notices
+        # --require-installed: rule 11 runs the notices generator against the tree npm ci installed above.
+        run: python3 ../scripts/check-frontend.py --summary --require-installed
       - name: Check that the generated OpenAPI types match docs/openapi.yaml
         run: npm run gen:api && git diff --exit-code src/server/backend/types.gen.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

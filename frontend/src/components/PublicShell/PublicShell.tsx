@@ -2,6 +2,7 @@ import Link from '#components/Link/Link.tsx';
 import type { ReactNode } from 'react';
 
 import { AccountMenu } from '#components/AccountMenu/AccountMenu.tsx';
+import { SiteFooter } from '#components/SiteFooter/SiteFooter.tsx';
 
 import styles from './PublicShell.module.css';
 
@@ -30,6 +31,7 @@ export function PublicShell({ accountLabel, children }: PublicShellProps) {
       </header>
       <main id="main" tabIndex={-1} className={styles['main']}>
         {children}
+        <SiteFooter />
       </main>
     </>
   );
