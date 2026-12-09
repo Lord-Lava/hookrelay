@@ -166,6 +166,7 @@ frontend/
       invitations/stash.ts    the invitation stash and the /invitations/stash handler (F.4 H.2)
       dal/pages.ts            the pages' load helpers and the Server Actions' context (F.4)
       dal/project-pages.ts    a project page's project and organization (from the project's organizationId) and a project action's project from its path (F.5)
+      dal/api-key-actions.ts  the API key creation action's decisions without Next.js, with its one log line injected (F.5; unit-tested with the real logger)
       project-forms.ts        zod validation of the project and API-key forms (F.5)
     lib/format.ts             pure formatting helpers (paise → rupees, instants as UTC ISO-8601)
     lib/time.ts               timestamps in fixed `en-GB` patterns in the user's time zone, with UTC (docs/design/dashboard.md F.4, Q-D3; F.4)

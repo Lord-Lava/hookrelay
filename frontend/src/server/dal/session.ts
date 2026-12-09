@@ -8,7 +8,8 @@ import { getBff } from '#server/bff.ts';
 import type { CurrentUser } from '#server/dal/current-user.ts';
 import { consoleCallerFor, endForRender, loadCurrentUser, verifyForRender } from '#server/dal/render.ts';
 import type { ConsoleCaller, Rendered, RenderRequest } from '#server/dal/render.ts';
-import { normaliseRequestId } from '#server/log.ts';
+import { actionEntry, normaliseRequestId } from '#server/log.ts';
+import type { ActionOutcome } from '#server/log.ts';
 import { RENDER_PATH_HEADER, REQUEST_ID_HEADER } from '#server/security/forwarded.ts';
 import { validateReturnTo } from '#server/security/return-to.ts';
 import { SESSION_COOKIE } from '#server/session/cookies.ts';
@@ -111,21 +112,7 @@ export async function consoleCallerOf(session: Session): Promise<ConsoleCaller> 
 }
 
 /** One log line per Server Action (F.2 H.10): the outcome and status, never the form data. */
-export async function logAction(
-  outcome: 'ok' | 'backend_error' | 'invalid_request',
-  status: number,
-  started: number,
-  userSubject?: string,
-): Promise<void> {
+export async function logAction(outcome: ActionOutcome, status: number, started: number, userSubject?: string): Promise<void> {
   const bff = getBff();
-  bff.log.request({
-    level: outcome === 'ok' ? 'info' : 'warn',
-    requestId: await currentRequestId(),
-    route: 'action',
-    method: 'POST',
-    outcome,
-    status,
-    durationMs: bff.clock() - started,
-    userSubject,
-  });
+  bff.log.request(actionEntry(outcome, status, await currentRequestId(), bff.clock() - started, userSubject));
 }

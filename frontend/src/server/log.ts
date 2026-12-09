@@ -79,6 +79,14 @@ export interface Logger {
   requestError(entry: RequestErrorEntry): void;
 }
 
+/** What a Server Action ended in. */
+export type ActionOutcome = Extract<Outcome, 'ok' | 'backend_error' | 'invalid_request'>;
+
+/** The one log line of a Server Action (F.2 H.10): its outcome and status, never its form data or result. */
+export function actionEntry(outcome: ActionOutcome, status: number, requestId: string, durationMs: number, userSubject?: string): RequestLogEntry {
+  return { level: outcome === 'ok' ? 'info' : 'warn', requestId, route: 'action', method: 'POST', outcome, status, durationMs, userSubject };
+}
+
 export type LineWriter = (line: string) => void;
 
 export const stdoutWriter: LineWriter = (line) => {

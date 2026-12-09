@@ -3,9 +3,12 @@ import { after, before, beforeEach, describe, test } from 'node:test';
 
 import { isBackendError } from '#server/backend/problems.ts';
 import type { Bff } from '#server/bff.ts';
+import { createApiKeyFromForm } from '#server/dal/api-key-actions.ts';
+import type { ApiKeyActionContext } from '#server/dal/api-key-actions.ts';
 import { API_KEY_PAGE_LIMIT, createApiKey, listApiKeys, revokeApiKey } from '#server/dal/apiKeys.ts';
 import { createProject, getProject, listProjects, renameProject } from '#server/dal/projects.ts';
 import type { ConsoleCaller } from '#server/dal/render.ts';
+import { actionEntry } from '#server/log.ts';
 
 import { TestClock, testBff } from './support/bff.ts';
 import { startFakeConsole } from './support/fake-console.ts';
@@ -280,20 +283,6 @@ describe('API keys', () => {
     assert.deepEqual(result.ok ? null : [result.problem.status, result.problem.type], [409, 'urn:hookrelay:problem:api-key-limit-reached']);
   });
 
-  test('givenKeyCreated_whenBackendCalled_thenSecretInNoLogLine', async () => {
-    // Given: a BFF whose log lines are captured
-    const lines: string[] = [];
-    const logged = testBff(oidc, { clock: new TestClock().now, write: (line) => lines.push(line) }, { HOOKRELAY_BACKEND_INTERNAL_URL: consoleApi.baseUrl });
-    consoleApi.answer = () => ({ status: 201, json: { apiKey: API_KEY, secret: SECRET } });
-
-    // When
-    const result = await createApiKey((request) => logged.backend.call({ ...request, accessToken: 'access-token-value', requestId: 'req-dal-6' }), PROJECT_ID, 'orders service');
-
-    // Then
-    assert.equal(result.ok, true);
-    assert.ok(lines.every((line) => !line.includes(SECRET) && !line.includes(SECRET.slice(-43))));
-  });
-
   test('givenKey_whenRevoked_thenDeleteWithoutBody', async () => {
     // Given
     consoleApi.answer = () => ({ status: 204 });
@@ -312,3 +301,82 @@ describe('API keys', () => {
     assert.equal(consoleApi.requests.length, 0);
   });
 });
+
+// ==================== CREATION ACTION TESTS ====================
+
+describe('API key creation action', () => {
+  /** The action's context with the BFF's real logger, whose JSON lines land in `lines`. */
+  function loggedContext(lines: string[]): ApiKeyActionContext {
+    const logged = testBff(oidc, { clock: new TestClock().now, write: (line) => lines.push(line) }, { HOOKRELAY_BACKEND_INTERNAL_URL: consoleApi.baseUrl });
+    return {
+      call: (request) => logged.backend.call({ ...request, accessToken: 'access-token-value', requestId: 'req-dal-6' }),
+      requestId: 'req-dal-6',
+      log: (outcome, status) => logged.log.request(actionEntry(outcome, status, 'req-dal-6', 0)),
+    };
+  }
+
+  function nameForm(name: string): FormData {
+    const form = new FormData();
+    form.set('name', name);
+    return form;
+  }
+
+  function logged(lines: readonly string[]): unknown[] {
+    return lines.map((line) => {
+      const entry = JSON.parse(line) as { event?: unknown; route?: unknown; outcome?: unknown; status?: unknown };
+      return [entry.event, entry.route, entry.outcome, entry.status];
+    });
+  }
+
+  test('givenKeyCreated_whenCreationActionRuns_thenSecretInResultAndInNoLogLine', async () => {
+    // Given
+    const lines: string[] = [];
+    consoleApi.answer = () => ({ status: 201, json: { apiKey: API_KEY, secret: SECRET } });
+
+    // When
+    const state = await createApiKeyFromForm(loggedContext(lines), PROJECT_ID, nameForm('orders service'));
+
+    // Then: the secret in the result; the action's one log line, which holds neither it nor its tail
+    assert.deepEqual(state, { status: 'success', created: { name: 'orders service', secret: SECRET } });
+    assert.deepEqual(logged(lines), [['bff_request', 'action', 'ok', 201]]);
+    assert.ok(lines.every((line) => !line.includes(SECRET) && !line.includes(SECRET.slice(-43)) && !line.includes(PREFIX)));
+    assert.deepEqual([lastRequest().method, lastRequest().url], ['POST', `/v1/console/projects/${PROJECT_ID}/api-keys`]);
+  });
+
+  test('givenKeyLimitReached_whenCreationActionRuns_thenProblemShownAndBackendStatusLogged', async () => {
+    // Given
+    const lines: string[] = [];
+    consoleApi.answer = () => ({ status: 409, problem: { type: 'urn:hookrelay:problem:api-key-limit-reached', detail: 'API key limit reached' } });
+
+    // When
+    const state = await createApiKeyFromForm(loggedContext(lines), PROJECT_ID, nameForm('orders service'));
+
+    // Then
+    assert.equal(state.status, 'error');
+    assert.equal(state.created, undefined);
+    assert.equal(state.message, 'This project has the most active API keys allowed. Revoke a key you no longer use, then try again.');
+    assert.deepEqual(state.values, { name: 'orders service' });
+    assert.deepEqual(logged(lines), [['bff_request', 'action', 'backend_error', 409]]);
+  });
+
+  const refused: ReadonlyArray<readonly [name: string, projectId: string | null, keyName: string]> = [
+    ['givenKeyNameOver80Characters_whenCreationActionRuns_thenFieldErrorWithoutBackendCall', PROJECT_ID, 'k'.repeat(81)],
+    ['givenPathWithoutProject_whenCreationActionRuns_thenRefusedWithoutBackendCall', null, 'orders service'],
+  ];
+  for (const [name, projectId, keyName] of refused) {
+    test(name, async () => {
+      // Given
+      const lines: string[] = [];
+
+      // When
+      const state = await createApiKeyFromForm(loggedContext(lines), projectId, nameForm(keyName));
+
+      // Then
+      assert.equal(state.status, 'error');
+      assert.equal(state.created, undefined);
+      assert.equal(consoleApi.requests.length, 0);
+      assert.deepEqual(logged(lines), [['bff_request', 'action', 'invalid_request', 400]]);
+    });
+  }
+});
+
