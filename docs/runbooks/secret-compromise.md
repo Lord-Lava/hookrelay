@@ -261,7 +261,7 @@ every request. Preserve evidence before restarting anything
   `/root/hookrelay-backup.age.key` and SOPS's default `keys.txt` of root and `deploy`) and the files
   under `/etc/hookrelay`, not every file of the host's disks. A copy under another name or path
   passes it, so search the host's own file systems separately and record the result, for example
-  as root: `grep -rlsI --exclude-dir=proc --exclude-dir=sys --exclude-dir=run --exclude-dir=docker -e AGE-SECRET-KEY-1 /`
+  as root: `grep -rlsI --exclude-dir=proc --exclude-dir=sys --exclude-dir=run --exclude-dir=docker -e AGE-SECRET-KEY- /`
   (text files only, `-I`; `/run` is tmpfs; Docker's data root, skipped for its size, holds the
   images and volumes: inspect `/srv/hookrelay-data/docker/volumes` by hand). Check shell histories,
   home directories, `/tmp`, `/var/tmp`, `/var/log/sudo-io` and the operations repository

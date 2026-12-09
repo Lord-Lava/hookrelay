@@ -534,6 +534,19 @@ class IdentityCheckTest(unittest.TestCase):
                                   '(ADR-025); delete it (docs/secrets.md, "Migrating a host")'], problems)
                 self.assertNotIn('SYNTHETIC', ' '.join(problems))
 
+    def test_givenPostQuantumIdentityUnderAnotherNameInEtcHookrelay_whenChecked_thenRefused(self):
+        # Given a post-quantum identity (age-keygen 1.4.0 and later by default) left in /etc/hookrelay
+        renamed = self.root / 'etc-hookrelay' / 'runtime' / 'pq-key'
+        renamed.write_text('# created: 2026-12-09\nAGE-SECRET-KEY-PQ-1SYNTHETICSYNTHETICSYNTHETICSYNTHETIC\n')
+
+        # When
+        problems = storage.identity_problems(self.known, self.scan)
+
+        # Then
+        self.assertEqual([f'{renamed} holds an age secret key: an age identity is never stored on a disk '
+                          'of the host (ADR-025)'], problems)
+        self.assertNotIn('SYNTHETIC', ' '.join(problems))
+
     def test_givenIdentityUnderAnotherNameInEtcHookrelay_whenChecked_thenRefused(self):
         # Given a copy of an identity renamed inside /etc/hookrelay
         renamed = self.root / 'etc-hookrelay' / 'runtime' / 'backup-of-key'
