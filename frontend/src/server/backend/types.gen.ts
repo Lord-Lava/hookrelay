@@ -3111,6 +3111,51 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
         };
+        /**
+         * @description A classification code of a delivery attempt (`DeliveryAttempt.errorCode`) or a delivery
+         *     (`Delivery.lastErrorCode`). The table lists every code the delivery engine writes today.
+         *     It is not an enum: HookRelay may add codes without a new API version, so clients must
+         *     accept, and display as is, a code they do not know.
+         *
+         *     Fields: `attempt, delivery` codes appear on attempts and, as the reason of the last
+         *     failure, on deliveries; `delivery` codes appear on deliveries only, because no request was
+         *     sent or the code is the cycle's terminal reason. Retried: `yes` means the delivery is
+         *     rescheduled while its cycle's attempt budget and deadline allow, and when they end the
+         *     cycle its reason becomes a `final` code (`SIGNING_UNAVAILABLE` and `PREFLIGHT_FAILED`
+         *     stay the reason when their retry would fall after the deadline); `no` means the delivery
+         *     is dead-lettered at once with this code; `status` means the outcome follows the HTTP
+         *     status that was received (`httpStatus`); `final` is the terminal reason of a
+         *     DEAD_LETTERED or CANCELLED delivery (only a dead-lettered one can be replayed).
+         *
+         *     | Code | Fields | Retried | Meaning |
+         *     |---|---|---|---|
+         *     | `HTTP_3XX` | attempt, delivery | no | The receiver answered with a redirect; redirects are never followed. |
+         *     | `HTTP_4XX` | attempt, delivery | no | The receiver answered with a 4xx status other than 408 and 429, or with another status outside 2xx, 3xx and 5xx. |
+         *     | `HTTP_408` | attempt, delivery | yes | The receiver answered 408 Request Timeout. |
+         *     | `HTTP_429` | attempt, delivery | yes | The receiver answered 429 Too Many Requests; a valid Retry-After is honoured within HookRelay's bounds. |
+         *     | `HTTP_5XX` | attempt, delivery | yes | The receiver answered with a 5xx status. |
+         *     | `RESPONSE_READ_FAILED` | attempt, delivery | status | A status line arrived but the response body could not be read. |
+         *     | `TIMEOUT` | attempt, delivery | yes | Connecting, the TLS handshake, waiting for a pooled connection or reading the response timed out. |
+         *     | `TOTAL_DEADLINE_EXCEEDED` | attempt, delivery | yes | The attempt ran past its total time limit before a status line arrived, and is retried; when the limit passed while the body was read, the outcome follows the HTTP status instead. |
+         *     | `TLS_FAILURE` | attempt, delivery | no | The receiver's certificate was untrusted or invalid, its host name did not match, or the TLS handshake failed on a protocol or cipher alert. |
+         *     | `DNS_FAILURE` | attempt, delivery | yes | The host name did not resolve; a missing name and a temporary resolver failure cannot be told apart, so it is retried. |
+         *     | `DNS_TIMEOUT` | attempt, delivery | yes | The host name lookup timed out. |
+         *     | `DNS_INTERRUPTED` | attempt, delivery | yes | The host name lookup was interrupted. |
+         *     | `DNS_CAPACITY_UNAVAILABLE` | attempt, delivery | yes | HookRelay's resolver was saturated, so the host name lookup did not run. |
+         *     | `TRANSPORT_FAILURE` | attempt, delivery | yes | The connection was refused or reset, closed during the TLS handshake or failed after it, or no valid HTTP response arrived; also any other failure to send, such as a host name with no addresses, an unusable URL or a refused header. |
+         *     | `SSRF_REJECTED` | attempt, delivery | no | The URL or an address it resolved to is not allowed by HookRelay's outbound policy. |
+         *     | `LEASE_EXPIRED` | attempt, delivery | yes | The attempt did not report a result before its worker's lease expired; its outcome is UNKNOWN and the receiver may have received the request. On a delivery without such an attempt, the claim expired before any request was sent (for example, preparation hung, the worker stopped, or the attempt could not start). |
+         *     | `LEASE_BUDGET_EXHAUSTED` | delivery | yes | Preparing the attempt left too little of the worker's lease, so no request was sent and no attempt was used. |
+         *     | `WORKER_SATURATED` | delivery | yes | No worker was free to take the claimed delivery, so no request was sent and no attempt was used. |
+         *     | `SIGNING_UNAVAILABLE` | delivery | yes | The request could not be signed; no request was sent and no attempt was used, and it is retried after about 60 seconds. |
+         *     | `PREFLIGHT_FAILED` | delivery | yes | The request could not be prepared for another reason; no request was sent and no attempt was used, and it is retried after about 60 seconds. |
+         *     | `FANOUT_BODY_MISSING` | delivery | no | The stored event body of the delivery is missing, so it can never be sent; no attempt was used. |
+         *     | `RETRY_EXHAUSTED` | delivery | final | The cycle's attempt budget is used, and its last attempt failed with a retryable code or did not report a result. |
+         *     | `RETRY_HORIZON_EXPIRED` | delivery | final | No retry fitted before the cycle deadline, or the deadline passed while the delivery was queued. |
+         *     | `ENDPOINT_DISABLED_HORIZON_EXPIRED` | delivery | final | The cycle deadline passed while the endpoint was disabled. |
+         *     | `ENDPOINT_DELETED` | delivery | final | The endpoint was deleted: the delivery was cancelled, or dead-lettered when its cycle deadline had already passed. |
+         */
+        DeliveryErrorCode: string;
         /** @description A delivery: one event to one endpoint, with its current cycle. Lease fields, signing secrets and the event data are never included; nullable values are omitted when absent. */
         Delivery: {
             /** Format: uuid */
@@ -3151,8 +3196,8 @@ export interface components {
              * @description When a PENDING or RETRY_SCHEDULED delivery is due; absent otherwise.
              */
             nextAttemptAt?: string;
-            /** @description Classification code of the last failure or terminal reason, such as HTTP_5XX, TIMEOUT, RETRY_EXHAUSTED or ENDPOINT_DELETED; absent when none. */
-            lastErrorCode?: string;
+            /** @description The reason of the last failure, or the terminal reason, of the current cycle; absent when none. Any code of DeliveryErrorCode can appear here. A DELIVERED delivery has none, except RESPONSE_READ_FAILED or TOTAL_DEADLINE_EXCEEDED when the body of its 2xx response could not be read; a replay clears it. */
+            lastErrorCode?: components["schemas"]["DeliveryErrorCode"];
             /**
              * Format: date-time
              * @description When the delivery became DELIVERED, DEAD_LETTERED or CANCELLED; absent otherwise.
@@ -3183,8 +3228,8 @@ export interface components {
             outcome: "STARTED" | "SUCCEEDED" | "RETRYABLE_FAILURE" | "PERMANENT_FAILURE" | "UNKNOWN" | "ABORTED";
             /** @description The receiver response status, when one was received. */
             httpStatus?: number;
-            /** @description Failure classification code, such as HTTP_4XX, TIMEOUT or TLS_FAILURE. */
-            errorCode?: string;
+            /** @description The attempt's failure classification: the codes of DeliveryErrorCode marked "attempt" in the Fields column. Absent while the attempt is STARTED, and for a 2xx response whose body was read. */
+            errorCode?: components["schemas"]["DeliveryErrorCode"];
             durationMs?: number;
             /** Format: date-time */
             startedAt: string;
