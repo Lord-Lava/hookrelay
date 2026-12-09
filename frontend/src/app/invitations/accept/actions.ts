@@ -14,8 +14,8 @@ const PROBLEM = 'urn:hookrelay:problem:';
 
 /**
  * Accepts the invitation whose token the stash keeps for this browser (FRONTEND_PLAN F.4 H.3). The
- * stash entry is deleted when acceptance is attempted, whatever the answer, and so is the cookie;
- * the token goes to the backend in the JSON body only. Success opens the organization's overview.
+ * stash entry is deleted when acceptance is attempted, whatever the answer; the token goes to the
+ * backend in the JSON body only. Success opens the organization's overview.
  */
 export async function acceptInvitationAction(): Promise<AcceptOutcome> {
   const bff = getBff();
@@ -25,9 +25,9 @@ export async function acceptInvitationAction(): Promise<AcceptOutcome> {
     await logAction('invalid_request', 401, started);
     return { kind: 'signed-out' };
   }
-  const store = await cookies();
-  const token = bff.invitations.take(store.get(INVITE_COOKIE)?.value);
-  store.set(INVITE_COOKIE, '', { path: '/', secure: true, httpOnly: true, sameSite: 'lax', maxAge: 0 });
+  // The cookie stays until it expires or the user signs out: it names no entry any more, so a later
+  // visit says that the link expired in this browser.
+  const token = bff.invitations.take((await cookies()).get(INVITE_COOKIE)?.value);
   if (token === null) {
     await logAction('invalid_request', 400, started, session.subject);
     return { kind: 'no-token' };
