@@ -3313,7 +3313,14 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
    authoritative), slow-client timeouts and a 16 KB header cap (ADR-011), 404 for `/actuator/*`,
    `X-Forwarded-For/-Proto/-Host` replaced and every other forwarded header removed (the `prod`
    profile trusts them), routing only to a ready instance, an access log without credentials, and no
-   admin API. The CI smoke uses the same site snippet with Caddy's internal CA.
+   admin API. The CI smoke uses the same site snippet with Caddy's internal CA. The access logs do
+   not cover Caddy's error entry of a failed proxy request (logger `http.log.error.logN`), which the
+   default logger of the global `log` option writes with the full request URI and headers whenever
+   an upstream such as Keycloak is down (PR #53 review, DEPLOY 1): that logger of both Caddyfiles
+   deletes the credential, cookie and `Referer` headers and replaces `edge-log`'s query values and
+   the sign-in flow's (`state`, `nonce`, `client_data`, `session_state`, `iss`). Rule `caddy-edge`
+   of `scripts/verify-compose-prod.py` requires them, and `live-error-log-redaction` asserts it
+   with Keycloak stopped.
 8. *Edge per-IP rate limiting* (decision D-07): a WAF/CDN in front of the host is the default
    (ruling X-19), the Caddy rate-limit module with an admission record the alternative. The
    provider is an open maintainer decision; the beta takes no customer traffic before it is made.

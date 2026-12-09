@@ -186,7 +186,20 @@ COMPLIANT_CADDYFILE = '''{
 \t\t\trequest>headers>Authorization delete
 \t\t\trequest>headers>Proxy-Authorization delete
 \t\t\trequest>headers>Cookie delete
+\t\t\trequest>headers>Referer delete
 \t\t\tresp_headers>Set-Cookie delete
+\t\t\trequest>uri query {
+\t\t\t\treplace code REDACTED
+\t\t\t\treplace state REDACTED
+\t\t\t\treplace session_state REDACTED
+\t\t\t\treplace iss REDACTED
+\t\t\t\treplace key REDACTED
+\t\t\t\treplace session_code REDACTED
+\t\t\t\treplace client_data REDACTED
+\t\t\t\treplace nonce REDACTED
+\t\t\t\treplace id_token_hint REDACTED
+\t\t\t\treplace login_hint REDACTED
+\t\t\t}
 \t\t\twrap json
 \t\t}
 \t}
@@ -252,9 +265,13 @@ COMPLIANT_CADDYFILE = '''{
 \t\t\trequest>headers>Proxy-Authorization delete
 \t\t\trequest>headers>Cookie delete
 \t\t\tresp_headers>Set-Cookie delete
+\t\t\tresp_headers>Location delete
 \t\t\trequest>uri query {
 \t\t\t\treplace key REDACTED
 \t\t\t\treplace session_code REDACTED
+\t\t\t\treplace client_data REDACTED
+\t\t\t\treplace state REDACTED
+\t\t\t\treplace nonce REDACTED
 \t\t\t\treplace id_token_hint REDACTED
 \t\t\t\treplace login_hint REDACTED
 \t\t\t\treplace code REDACTED
@@ -859,6 +876,50 @@ class ComposePolicyTest(unittest.TestCase):
         self.assertEqual(len(violations), 1)
         self.assertIn('service_healthy', violations[0].detail)
 
+    # ==================== BACKUP REPOSITORY PATH (maintainer decision of 2026-12-09) ====================
+
+    def test_givenPostgresWithTheExpectedRepositoryPath_whenChecked_thenNoViolation(self):
+        for expected in (verify.DEFAULT_REPOSITORY_PATH, '/hookrelay-202612'):
+            with self.subTest(expected=expected):
+                # Given
+                config = compliant()
+                config['services']['postgres']['environment']['HOOKRELAY_PGBACKREST_REPO_PATH'] = expected
+
+                # When
+                violations = verify.check_backup_repository(config, expected)
+
+                # Then
+                self.assertEqual([], violations)
+
+    def test_givenPostgresWithoutOrWithAnotherRepositoryPath_whenChecked_thenViolation(self):
+        for actual in (None, '/hookrelay', ''):
+            with self.subTest(actual=actual):
+                # Given: Compose no longer passes the setting, or passes another value than the file's
+                config = compliant()
+                if actual is not None:
+                    config['services']['postgres']['environment']['HOOKRELAY_PGBACKREST_REPO_PATH'] = actual
+
+                # When
+                violations = verify.check_backup_repository(config, '/hookrelay-202612')
+
+                # Then
+                self.assertEqual({'backup-repository'}, rules(violations))
+                self.assertIn('/hookrelay-202612', violations[0].detail)
+
+    def test_givenEnvironmentExample_whenRepositoryPathOverridden_thenOnlyThatLineChanges(self):
+        # Given
+        example = verify.ENV_EXAMPLE.read_text(encoding='utf-8')
+
+        # When
+        overridden = verify.with_repository_path(example, '/hookrelay-verify')
+
+        # Then: the example leaves the setting empty (existing hosts keep /hookrelay)
+        self.assertIn('\nHOOKRELAY_PGBACKREST_REPO_PATH=\n', example)
+        changed = [(before, after) for before, after in zip(example.splitlines(), overridden.splitlines())
+                   if before != after]
+        self.assertEqual([('HOOKRELAY_PGBACKREST_REPO_PATH=', 'HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-verify')],
+                         changed)
+
     # ==================== IMAGES (criterion 5) ====================
 
     def test_givenImageWithoutDigest_whenChecked_thenViolation(self):
@@ -1187,6 +1248,12 @@ def caddy_files():
     return caddyfiles, files
 
 
+def global_block(caddyfile):
+    """The global options block of a committed Caddyfile, comments included: up to its first top-level
+    closing brace (nested blocks close indented)."""
+    return caddyfile[:caddyfile.index('\n}\n') + 3]
+
+
 def reader(files):
     return lambda path: files[path[len('/etc/caddy/'):]]
 
@@ -1504,6 +1571,20 @@ class KeycloakPolicyTest(unittest.TestCase):
                 # Then both the sign-in site and the snippet structure report it
                 self.assertTrue({'caddy-auth-site', 'caddy-structure'} <= rules(violations), violations)
 
+    def test_givenAccessLogKeepsTheLocationHeader_whenChecked_thenViolation(self):
+        # Given the shared access log without the deletion of the response's Location header, which
+        # carries the authorization code and state of Keycloak's redirect after the sign-in form
+        caddyfiles, files = caddy_files()
+        line = '\t\t\tresp_headers>Location delete\n'
+        self.assertIn(line, files['snippets/edge-hardening.caddy'])
+        files['snippets/edge-hardening.caddy'] = files['snippets/edge-hardening.caddy'].replace(line, '')
+
+        # When
+        violations = verify.check_caddy_structure(caddyfiles, files)
+
+        # Then
+        self.assertIn('caddy-structure', rules(violations), violations)
+
     def test_givenSiteWithoutEdgeHardeningSnippet_whenChecked_thenViolation(self):
         for file in ('hookrelay-site.caddy', 'keycloak-site.caddy'):
             with self.subTest(file=file):
@@ -1579,6 +1660,176 @@ class KeycloakPolicyTest(unittest.TestCase):
         self.assertIn('header_up -X-Forwarded-Prefix', auth)
         self.assertIn('resp_headers>Set-Cookie delete', auth)
         self.assertNotIn('import', auth)
+
+    # ==================== CADDY ERROR LOG (PR #53 review, DEPLOY 1) ====================
+
+    def test_givenGlobalLogKeepsTheRefererOrAQueryCredential_whenChecked_thenViolation(self):
+        lines = ['\t\t\trequest>headers>Referer delete\n'] + [f'\t\t\t\treplace {key} REDACTED\n'
+                                                            for key in verify.ERROR_LOG_QUERY_KEYS]
+        for name in ('Caddyfile', 'Caddyfile.smoke'):
+            for line in lines:
+                with self.subTest(caddyfile=name, line=line.strip()):
+                    # Given the committed Caddyfile whose global (default, error) logger lacks one redaction
+                    caddyfiles, files = caddy_files()
+                    block = global_block(caddyfiles[name])
+                    self.assertIn(line, block)
+                    caddyfile = caddyfiles[name].replace(block, block.replace(line, '', 1), 1)
+
+                    # When
+                    violations = verify.check_caddyfile(caddyfile, reader(files))
+
+                    # Then
+                    self.assertIn('caddy-edge', rules(violations), line)
+
+    def test_givenRepositoryCaddyfiles_whenGlobalLogComparedWithTheSites_thenEverySiteQueryRedactionIsCovered(self):
+        # Given the query keys the committed site logs redact
+        caddyfiles, files = caddy_files()
+        query_block = re.compile(r'request>uri\s+query\s*\{([^}]*)\}')
+        query_keys = re.compile(r'^\s*(?:replace|delete)\s+(\S+)', re.MULTILINE)
+        site_keys = set()
+        for text in files.values():
+            for block in verify.log_filter_blocks(text):
+                query = query_block.search(block)
+                site_keys |= set(query_keys.findall(query.group(1))) if query else set()
+
+        # When
+        global_keys = {name: set(query_keys.findall(query_block.search(global_block(text)).group(1)))
+                       for name, text in caddyfiles.items()}
+
+        # Then the rule's lists match the sites, and both global loggers cover the sites' keys and the
+        # sign-in flow's
+        self.assertEqual(set(verify.REDACTED_QUERY_KEYS), site_keys)
+        self.assertEqual(site_keys | set(verify.SIGN_IN_FLOW_QUERY_KEYS), set(verify.ERROR_LOG_QUERY_KEYS))
+        for name, keys in global_keys.items():
+            self.assertEqual(set(verify.ERROR_LOG_QUERY_KEYS), keys, name)
+
+    def test_givenErrorLogProbes_whenListed_thenEveryRedactedKeyIsSentToTheSignInHost(self):
+        # Given / When
+        probed = {key for keys in verify.ERROR_LOG_PROBES.values() for key in keys}
+
+        # Then
+        self.assertEqual(set(verify.ERROR_LOG_QUERY_KEYS), probed)
+        self.assertTrue(all(path.startswith('/realms/hookrelay/') for path in verify.ERROR_LOG_PROBES))
+
+    def test_givenCaddyErrorEntries_whenRead_thenOnlyValuesInErrorEntriesReported(self):
+        # Given Caddy 2.11.9's error entries of failed proxy requests, one unredacted, and an access entry
+        # that keeps a value this branch's access log does not redact
+        leaking = ('caddy-1  | {"level":"error","logger":"http.log.error.log1","msg":"dial tcp 172.30.0.30:8080",'
+                   '"request":{"host":"auth.localhost:4443","uri":"/realms/hookrelay/login-actions/action-token'
+                   '?key=synthetic-key-1","headers":{"Referer":["https://auth.localhost/?code=synthetic-referer-1"]}},'
+                   '"status":502}')
+        redacted = ('caddy-1  | {"level":"error","logger":"http.log.error.log1","msg":"dial tcp 172.30.0.30:8080",'
+                    '"request":{"host":"auth.localhost:4443","uri":"/realms/hookrelay/protocol/openid-connect/auth'
+                    '?state=REDACTED","headers":{}},"status":502}')
+        access = ('caddy-1  | {"level":"info","logger":"http.log.access.log1","msg":"handled request",'
+                  '"request":{"uri":"/realms/hookrelay/protocol/openid-connect/auth?state=synthetic-state-1"}}')
+        values = {'key': 'synthetic-key-1', 'state': 'synthetic-state-1', 'Referer': 'synthetic-referer-1'}
+
+        # When
+        entries, leaked = verify.error_log_entries('\n'.join([leaking, redacted, access]), values)
+        clean_entries, clean = verify.error_log_entries('\n'.join([redacted, access]), values)
+
+        # Then
+        self.assertEqual([leaking, redacted], entries)
+        self.assertEqual(['Referer', 'key'], leaked)
+        self.assertEqual([redacted], clean_entries)
+        self.assertEqual([], clean)
+
+    def test_givenPriorDiscoveryAndIncompleteProbes_whenMatched_thenEveryProbePathAndMarkerRequired(self):
+        # Given the earlier live-api-without-keycloak discovery error, a stale probe marker, a duplicate
+        # hit on one probe path, an access-log entry, and only 4 of the 5 current probe paths
+        marker = 'probe-current-run'
+        paths = list(verify.ERROR_LOG_PROBES)
+        discovery = (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+                     f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{verify.DISCOVERY}"}},"status":502}}')
+        stale = (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+                 f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{paths[4]}?code=REDACTED&probe=old-run"}},'
+                 f'"status":502}}')
+        wrong_host = (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+                      f'"request":{{"host":"{verify.API_HOST}:4443","uri":"{paths[4]}?code=REDACTED&probe={marker}"}},'
+                      f'"status":502}}')
+        access = (f'caddy-1  | {{"level":"info","logger":"http.log.access.log1","msg":"handled request",'
+                  f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{paths[4]}?code=REDACTED&probe={marker}"}}}}')
+        first_four = [
+            f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+            f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{path}?state=REDACTED&probe={marker}"}},"status":502}}'
+            for path in (*paths[:4], paths[0])
+        ]
+        fifth = (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+                 f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{paths[4]}?code=REDACTED&probe={marker}"}},'
+                 f'"status":502}}')
+
+        # When only 4 probe paths have been logged alongside unrelated/stale error entries (5+ host errors total)
+        partial_entries, partial_leaked = verify.error_log_entries(
+            '\n'.join([discovery, stale, wrong_host, access, *first_four]), {})
+        complete_entries, complete_leaked = verify.error_log_entries(
+            '\n'.join([discovery, stale, wrong_host, access, *first_four, fifth]), {})
+
+        # Then
+        self.assertEqual([], partial_leaked)
+        self.assertEqual(sorted(paths[:4]), verify.error_log_probe_matches(partial_entries, marker))
+        self.assertLess(len(verify.error_log_probe_matches(partial_entries, marker)), len(verify.ERROR_LOG_PROBES))
+        self.assertEqual([], complete_leaked)
+        self.assertEqual(sorted(paths), verify.error_log_probe_matches(complete_entries, marker))
+
+    def test_givenErrorLogChecks_whenPriorDiscoveryMasksMissingProbe_thenPollsAndRequiresAllFiveProbes(self):
+        class FakeHelpers:
+            def __init__(self, max_polls=3):
+                self.max_polls = max_polls
+                self.polls = 0
+
+            def call_timeout(self, remaining):
+                return min(10.0, max(1.0, remaining))
+
+            def poll_until(self, probe, timeout, interval=0.5):
+                for step in range(self.max_polls):
+                    self.polls += 1
+                    result = probe(max(0.0, timeout - step * interval))
+                    if result:
+                        return result
+                return False
+
+        class FakeReport:
+            def __init__(self):
+                self.recorded = []
+
+            def check(self, name, condition, detail):
+                self.recorded.append((name, condition, detail))
+
+        def make_entry(uri):
+            return (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+                    f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{uri}"}},"status":502}}')
+
+        class FakeLive:
+            def __init__(self, complete_on_poll):
+                self.sent = []
+                self.complete_on_poll = complete_on_poll
+                self.log_calls = 0
+
+            def https(self, method, path, host=None, headers=None):
+                self.sent.append((method, path, host, headers))
+                return 502, {}, b''
+
+            def compose(self, *args, timeout=None):
+                self.log_calls += 1
+                limit = len(self.sent) if self.complete_on_poll and self.log_calls >= self.complete_on_poll else 4
+                # Redact synthetic secrets just as Caddy's global log filter does, keeping probe=<marker>.
+                redacted_uris = [re.sub(r'=synthetic-[^&]+', '=REDACTED', uri) for _, uri, _, _ in self.sent[:limit]]
+                entries = [make_entry(verify.DISCOVERY)] + [make_entry(uri) for uri in redacted_uris]
+                return type('ComposeResult', (), {'stdout': '\n'.join(entries)})()
+
+        # Given all 5 probes reach Caddy only on the second log poll (with discovery error always present)
+        helpers_delayed = FakeHelpers(max_polls=3)
+        report_delayed = FakeReport()
+        verify.error_log_checks(FakeLive(complete_on_poll=2), helpers_delayed, report_delayed)
+        self.assertEqual([('live-error-log-redaction', True)], [(n, c) for n, c, _ in report_delayed.recorded])
+        self.assertEqual(2, helpers_delayed.polls)
+
+        # When only 4 of the 5 probes ever reach the error log despite the discovery error making 5 host entries
+        report_missing = FakeReport()
+        verify.error_log_checks(FakeLive(complete_on_poll=None), FakeHelpers(max_polls=2), report_missing)
+        self.assertEqual([('live-error-log-redaction', False)], [(n, c) for n, c, _ in report_missing.recorded])
+        self.assertIn('matched 4/5', report_missing.recorded[0][2])
 
     # ==================== HOST POLICY ====================
 
@@ -2110,6 +2361,7 @@ class LiveHelpersTest(unittest.TestCase):
             'DOCKER_CONFIG': '/home/runner/.docker', 'DOCKER_TLS_VERIFY': '1',
             'HOOKRELAY_IMAGE': 'evil/other:latest', 'HOOKRELAY_POSTGRES_IMAGE': 'postgres:other',
             'HOOKRELAY_SECRETS_DIR': '/tmp/wrong-secrets', 'HOOKRELAY_ARCHIVE': 'on',
+            'HOOKRELAY_PGBACKREST_REPO_PATH': '/elsewhere',
             'FANOUT_ENABLED': 'false', 'DELIVERY_DISPATCHER_ENABLED': 'true',
             'RETENTION_ENABLED': 'true', 'SIGNING_KEY_VERSION': 'v99',
             'COMPOSE_PROJECT_NAME': 'wrong-project', 'COMPOSE_FILE': 'docker-compose.yml',
@@ -2123,8 +2375,9 @@ class LiveHelpersTest(unittest.TestCase):
         self.assertEqual('default', cleaned['DOCKER_CONTEXT'])
         self.assertEqual('/home/runner/.docker', cleaned['DOCKER_CONFIG'])
         for key in ('HOOKRELAY_IMAGE', 'HOOKRELAY_POSTGRES_IMAGE', 'HOOKRELAY_SECRETS_DIR',
-                    'HOOKRELAY_ARCHIVE', 'FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED',
-                    'RETENTION_ENABLED', 'SIGNING_KEY_VERSION', 'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE'):
+                    'HOOKRELAY_ARCHIVE', 'HOOKRELAY_PGBACKREST_REPO_PATH', 'FANOUT_ENABLED',
+                    'DELIVERY_DISPATCHER_ENABLED', 'RETENTION_ENABLED', 'SIGNING_KEY_VERSION',
+                    'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE'):
             self.assertNotIn(key, cleaned)
 
 

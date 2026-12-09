@@ -223,9 +223,11 @@ every request. Preserve evidence before restarting anything
    the exposed policy immediately (WAL archiving fails and retries safely while PostgreSQL waits),
    then create the replacement policy/token, render, recreate `postgres` and run
    `/opt/hookrelay/scripts/backup/pgbackrest.sh check`.
-   The cipher passphrase: follow step R8.5's procedure for a new repository with a new passphrase and
-   take a new full backup; existing backups stay readable with the old one, so if the SAS leaked
-   with it, this is case 2.
+   The cipher passphrase: start a new repository at a new path with a new passphrase and a new full
+   backup, drill it, then delete the old repository
+   ([secrets.md, Rotating the backup cipher passphrase](../secrets.md#rotating-the-backup-cipher-passphrase-a-new-repository));
+   after a compromise run its step 8 as soon as steps 5 and 6 pass. Until then the existing backups
+   stay readable with the old passphrase, so if the SAS leaked with it, this is case 2.
 9. **L-19 historical key hygiene** (audit finding L-19: commits `aa3947e` and `30873a7` of PR #16
    logged the raw `X-Api-Key` of failed authentications at WARN and were reverted before merge).
    - [ ] List every environment where a build containing either commit ran: the PR #16 branch's

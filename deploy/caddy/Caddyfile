@@ -10,14 +10,33 @@
 	# No admin API: configuration changes are a container restart with a reviewed Caddyfile.
 	admin off
 	persist_config off
-	# Default/error logger (stderr): match the access log filter so upstream proxy errors never leak X-Api-Key.
+	# Default/error logger (stderr): the access logs' redaction, so a failed proxy request never leaks a
+	# credential header, the Referer or a credential in the query string.
 	log {
 		format filter {
 			request>headers>X-Api-Key delete
 			request>headers>Authorization delete
 			request>headers>Proxy-Authorization delete
 			request>headers>Cookie delete
+			request>headers>Referer delete
 			resp_headers>Set-Cookie delete
+			# Caddy's error entry of a failed proxy request (logger http.log.error.logN, written here, never
+			# by a site's access log) carries the full request URI and headers (PR #53 review, DEPLOY 1):
+			# edge-log's query redactions plus the sign-in flow's state and nonce (authorization requests)
+			# and client_data (Keycloak's login-action URLs), and session_state and iss, which only a
+			# callback on the sign-in host would carry; the same list as the dashboard release's.
+			request>uri query {
+				replace code REDACTED
+				replace state REDACTED
+				replace session_state REDACTED
+				replace iss REDACTED
+				replace key REDACTED
+				replace session_code REDACTED
+				replace client_data REDACTED
+				replace nonce REDACTED
+				replace id_token_hint REDACTED
+				replace login_hint REDACTED
+			}
 			wrap json
 		}
 	}

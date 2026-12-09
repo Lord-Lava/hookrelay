@@ -496,7 +496,10 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
 - **Scope:** one container, permissions read, write, delete and list (pgBackRest expires its own
   backups). No account-level or other-container access, no permanent delete: a deleted or
   overwritten blob stays recoverable for 7 days through soft delete. Usable only over HTTPS, and
-  only from the VM's subnet and `<admin-ip>` (storage firewall).
+  only from the VM's subnet and `<admin-ip>` (storage firewall). The token covers every path in the
+  container, so the new repository path of a cipher passphrase rotation
+  (`HOOKRELAY_PGBACKREST_REPO_PATH`, [docs/secrets.md](../../docs/secrets.md#rotating-the-backup-cipher-passphrase-a-new-repository))
+  needs no Azure change; that procedure also deletes the old repository's blobs.
 - **Expiry:** the policy's `<sas-expiry>`, at most 90 days after it is created.
 - **Handling:** `generate-sas` writes the token to `hookrelay-backups.sas` with mode 0600 and
   prints nothing; the account key is fetched by the CLI from the management plane and never shown.
@@ -563,7 +566,9 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
   ```
 
   The rule is scoped to `logical/` on purpose. Never add a lifecycle rule for the whole container:
-  it would delete pgBackRest files outside pgBackRest's own expiry and corrupt the repository.
+  it would delete pgBackRest files outside pgBackRest's own expiry and corrupt the repository. For
+  the same reason the repository's path (`/hookrelay`, or `HOOKRELAY_PGBACKREST_REPO_PATH`) never
+  lies under `logical/`; `deploy/bin/deploy.sh` refuses such a path.
 
 ### 11. Teardown
 

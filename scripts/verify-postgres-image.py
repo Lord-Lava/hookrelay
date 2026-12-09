@@ -23,6 +23,9 @@ checks also run without a network:
                           repo1-storage-ca-file=/etc/ssl/certs/ca-certificates.crt for an Azure repository
   pgbackrest-rejects-untrusted
                           pgBackRest refuses a self-signed TLS server on loopback ([18]): verification is on
+  pgbackrest-repo-path    render-pgbackrest.sh writes repo1-path=/hookrelay for an Azure repository without
+                          HOOKRELAY_PGBACKREST_REPO_PATH, the setting's value with it, and refuses a path
+                          with a .. segment (maintainer decision of 2026-12-09: a new repository path)
 --live-tls HOST (optional; HOST is a primary Blob endpoint <account>.blob.core.windows.net; needs
 outbound HTTPS, never behind a TLS-inspecting proxy) adds:
   live-tls-openssl        openssl s_client -verify_return_error to HOST:443 with the bundle
@@ -63,7 +66,7 @@ FIXTURE_FINGERPRINTS = {
 }
 CHECKS = ('ca-package', 'ca-bundle-readable', 'ca-bundle-certificates', 'tls-chain-ca-file',
           'tls-chain-default-store', 'tls-hostname-mismatch', 'pgbackrest-ca-config',
-          'pgbackrest-rejects-untrusted')
+          'pgbackrest-rejects-untrusted', 'pgbackrest-repo-path')
 LIVE_CHECKS = ('live-tls-openssl', 'live-tls-pgbackrest')
 # The primary Blob endpoint of a storage account, the only form render-pgbackrest.sh can configure
 # (repo1-azure-account must match ^[a-z0-9]{3,24}$).
@@ -75,6 +78,8 @@ UNREACHABLE = re.compile(r'(BIO_lookup|Name or service not known|Temporary failu
                          r'No address associated|connect:errno|Connection refused|Network is unreachable|'
                          r'unable to get address|unable to connect|timeout|timed out)', re.IGNORECASE)
 PASS, FAIL, SKIP = 'PASS', 'FAIL', 'SKIP'
+# A repository path other than the default (docs/secrets.md, "Rotating the backup cipher passphrase").
+REPOSITORY_PATH = '/hookrelay-202612'
 
 
 # ==================== PURE HELPERS (scripts/test_verify_postgres_image.py) ====================
@@ -138,6 +143,14 @@ def classify_pgbackrest(returncode, output):
     if re.search(r'HTTP request failed with [1-5][0-9]{2}\b', output):
         return PASS
     return SKIP if returncode == TIMED_OUT or UNREACHABLE.search(output) else FAIL
+
+
+def repository_path_verdict(default, configured, invalid):
+    """PASS when render-pgbackrest.sh wrote repo1-path=/hookrelay without the setting and
+    REPOSITORY_PATH with it, and refused a path with a .. segment; each is (returncode, output)."""
+    return PASS if (default == (0, 'repo1-path=/hookrelay')
+                    and configured == (0, f'repo1-path={REPOSITORY_PATH}')
+                    and invalid[0] != 0 and 'HOOKRELAY_PGBACKREST_REPO_PATH' in invalid[1]) else FAIL
 
 
 def hardened_run(image, *command, network='none', mounts=(), environment=None, tmpfs=('/tmp',)):
@@ -219,6 +232,16 @@ def run_offline(runner, secrets_dir):
     expected = ['repo1-storage-verify-tls=y', f'repo1-storage-ca-file={BUNDLE}']
     runner.report('pgbackrest-ca-config', PASS if code == 0 and out.splitlines() == expected else FAIL,
                   f'rendered for an Azure repository: {out.splitlines() if out else "no repo1-storage-* setting"}')
+
+    rendered = []
+    for path in (None, REPOSITORY_PATH, '/hookrelay/../x'):
+        environment = dict(azure) if path is None else {**azure, 'HOOKRELAY_PGBACKREST_REPO_PATH': path}
+        rendered.append(runner.shell("render-pgbackrest.sh && grep -E '^repo1-path=' \"$PGBACKREST_CONFIG\"",
+                                     mounts=[(str(secrets_dir), '/secrets')], environment=environment,
+                                     tmpfs=pgbackrest_tmpfs))
+    runner.report('pgbackrest-repo-path', repository_path_verdict(*rendered),
+                  'without the setting, with ' + REPOSITORY_PATH + ' and with /hookrelay/../x: '
+                  + ' / '.join(output.splitlines()[-1][-120:] if output else f'exit {code}' for code, output in rendered))
 
     # A throw-away self-signed server on loopback; bounded wait for its port (5 s), no fixed sleep.
     script = ("render-pgbackrest.sh && cd /tmp && openssl req -x509 -newkey rsa:2048 -nodes -keyout key "

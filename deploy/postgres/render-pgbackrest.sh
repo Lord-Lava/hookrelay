@@ -7,7 +7,10 @@
 # Settings (not secret):
 #   HOOKRELAY_PGBACKREST_REPO_TYPE       azure (default; the beta host) or posix (CI and local drills)
 #   HOOKRELAY_PGBACKREST_REPO_PATH       path inside the repository (azure default /hookrelay) or the
-#                                        directory of the posix repository (default /var/lib/pgbackrest)
+#                                        directory of the posix repository (default /var/lib/pgbackrest):
+#                                        an absolute path of 1 to 100 of [A-Za-z0-9._/-] after the slash,
+#                                        without an empty, . or .. segment or a trailing slash (the rule
+#                                        of deploy/bin/deploy.sh; restore drills pass the caller's value)
 #   HOOKRELAY_PGBACKREST_AZURE_ACCOUNT   storage account name (azure)
 #   HOOKRELAY_PGBACKREST_AZURE_CONTAINER container name (default hookrelay-backups)
 # The repository is always encrypted (repo1-cipher-type=aes-256-cbc); there is no unencrypted mode.
@@ -36,6 +39,11 @@ fail() {
 LC_ALL=C grep -Eqx '[A-Za-z0-9+/=_-]{32,}' "$secrets/pgbackrest-repo1-cipher-pass" ||
 	fail "pgbackrest-repo1-cipher-pass must be 32 or more of [A-Za-z0-9+/=_-]"
 cipher_pass=$(cat "$secrets/pgbackrest-repo1-cipher-pass")
+repo_path=${HOOKRELAY_PGBACKREST_REPO_PATH:-}
+if [ -n "$repo_path" ]; then
+	[[ $repo_path =~ ^/[A-Za-z0-9._/-]{1,100}$ ]] && [[ $repo_path/ != *//* && $repo_path/ != */./* && $repo_path/ != */../* ]] ||
+		fail "HOOKRELAY_PGBACKREST_REPO_PATH must be an absolute path of 1 to 100 of [A-Za-z0-9._/-] after the slash, without an empty, . or .. segment or a trailing slash"
+fi
 
 case $type in
 azure)
@@ -48,7 +56,7 @@ azure)
 	sas=$(cat "$secrets/pgbackrest-repo1-azure-key")
 	sas=${sas#\?}
 	repo_lines="repo1-type=azure
-repo1-path=${HOOKRELAY_PGBACKREST_REPO_PATH:-/hookrelay}
+repo1-path=${repo_path:-/hookrelay}
 repo1-azure-account=$account
 repo1-azure-container=$container
 repo1-azure-key-type=sas
@@ -58,7 +66,7 @@ repo1-storage-ca-file=/etc/ssl/certs/ca-certificates.crt"
 	;;
 posix)
 	repo_lines="repo1-type=posix
-repo1-path=${HOOKRELAY_PGBACKREST_REPO_PATH:-/var/lib/pgbackrest}"
+repo1-path=${repo_path:-/var/lib/pgbackrest}"
 	;;
 *) fail "HOOKRELAY_PGBACKREST_REPO_TYPE must be azure or posix" ;;
 esac

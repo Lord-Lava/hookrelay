@@ -5,6 +5,10 @@ and --verify-loaded compares the loaded table with the checkout's file, so deplo
 refuse a host that still runs an older policy. --print and --verify-loaded need no root and no
 kernel: the verification runs against a fake `nft` first on PATH that prints a canned listing.
 `nft -c` of the real batch runs in CI ("Parse the host egress policy with nftables").
+
+Every run passes --docker-daemon-config with a file of the test's own, so the result never depends
+on the Docker configuration of the machine that runs the tests (a CI runner whose daemon.json sets
+"dns" made the loader refuse; PR #53).
 """
 import hashlib
 import os
@@ -55,6 +59,7 @@ class LoadEgressPolicyTest(unittest.TestCase):
         (bin_dir / 'nft').write_text(FAKE_NFT)
         (bin_dir / 'nft').chmod(0o755)
         self.listing = self.work / 'listing'
+        self.daemon_config = self.work / 'daemon.json'
         self.environment = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}',
                                 FAKE_NFT_LISTING=str(self.listing))
 
@@ -62,8 +67,15 @@ class LoadEgressPolicyTest(unittest.TestCase):
         subprocess.run(['rm', '-rf', str(self.work)], check=True)
 
     def run_loader(self, *arguments):
-        return subprocess.run(['bash', str(LOADER), *arguments], capture_output=True, text=True, timeout=30,
-                              env=self.environment, check=False)
+        return subprocess.run(['bash', str(LOADER), '--docker-daemon-config', str(self.daemon_config), *arguments],
+                              capture_output=True, text=True, timeout=30, env=self.environment, check=False)
+
+    def config_with_resolvers(self, resolvers):
+        config = self.work / 'egress.conf'
+        lines = [line for line in CONFIG.read_text(encoding='utf-8').splitlines()
+                 if not line.startswith('HOOKRELAY_DNS_RESOLVERS_V4=')]
+        config.write_text('\n'.join([*lines, f'HOOKRELAY_DNS_RESOLVERS_V4={resolvers}', '']), encoding='utf-8')
+        return config
 
     def loaded(self, comment):
         self.listing.write_text(LISTING.format(comment=f'\tcomment "{comment}"\n' if comment else ''))
@@ -91,6 +103,41 @@ class LoadEgressPolicyTest(unittest.TestCase):
         self.assertNotIn('@POLICY_SHA256@', result.stdout)
         self.assertNotIn('include "', result.stdout)
         self.assertIn('add element inet hookrelay_egress ssh_allowed_v4 { 203.0.113.10/32 }', result.stdout)
+
+    # ==================== DOCKER DNS OVERRIDE ====================
+
+    def test_givenDaemonConfigSettingDnsAndNoResolvers_whenBatchPrinted_thenRefusedNamingTheSetting(self):
+        # Given
+        self.daemon_config.write_text('{"dns": ["192.0.2.53"]}\n', encoding='utf-8')
+
+        # When
+        result = self.run_loader('--print', '--config', str(self.config_with_resolvers('')))
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn(f'{self.daemon_config} sets "dns": set HOOKRELAY_DNS_RESOLVERS_V4', result.stderr)
+        self.assertEqual('', result.stdout)
+
+    def test_givenLoaderWithoutTheOption_whenRead_thenItChecksTheHostDockerConfiguration(self):
+        # Given
+        text = LOADER.read_text(encoding='utf-8')
+
+        # When
+        defaults = [line for line in text.splitlines() if line.startswith('docker_daemon_config=')]
+
+        # Then: the systemd unit, deploy.sh and verify-egress.sh pass no option and must keep the host's file
+        self.assertEqual(['docker_daemon_config=/etc/docker/daemon.json'], defaults)
+
+    def test_givenDaemonConfigSettingDnsAndMatchingResolvers_whenBatchPrinted_thenResolversAdmitted(self):
+        # Given
+        self.daemon_config.write_text('{"dns": ["192.0.2.53"]}\n', encoding='utf-8')
+
+        # When
+        result = self.run_loader('--print', '--config', str(self.config_with_resolvers('192.0.2.53')))
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('192.0.2.53', result.stdout)
 
     def test_givenPolicyWithoutOrWithTwoMarkers_whenBatchPrinted_thenRefused(self):
         text = POLICY.read_text(encoding='utf-8')

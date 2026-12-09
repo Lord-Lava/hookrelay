@@ -11,7 +11,9 @@
 #   --dump: pg_restore of a pg_dump -Fc file (an .age file is decrypted with --identity first), or
 #   --pitr: pgbackrest restore --type=time --target=<UTC> --target-action=promote from the repository
 #           (posix volume --repo-volume for CI; for the Azure repository export the
-#           HOOKRELAY_PGBACKREST_* settings of deploy/postgres/render-pgbackrest.sh and give
+#           HOOKRELAY_PGBACKREST_* settings of deploy/postgres/render-pgbackrest.sh, the account and
+#           HOOKRELAY_PGBACKREST_REPO_PATH as deploy/.env.prod sets them, so that the drill reads the
+#           repository the host writes to, and give
 #           --secrets-dir with pgbackrest-repo1-cipher-pass and pgbackrest-repo1-azure-key), or
 #   --latest: pgbackrest restore --type=default from the same repository: the newest backup plus every
 #           archived WAL segment, promoted at the end of the archive. PostgreSQL ends a --pitr recovery

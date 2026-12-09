@@ -414,12 +414,17 @@ jobs:
           fi
           nft --version
           sudo nft -c -f deploy/egress/hookrelay-egress.nft
-          sudo deploy/egress/load-egress-policy.sh --check --config deploy/egress/egress.conf.example
+          # The runner's own /etc/docker/daemon.json is not the host's: an empty file stands in for it,
+          # so a runner whose Docker sets "dns" cannot make the check refuse (PR #53).
+          docker_config=$(mktemp)
+          sudo deploy/egress/load-egress-policy.sh --check --config deploy/egress/egress.conf.example \
+            --docker-daemon-config "$docker_config"
           edge_config=$(mktemp)
           sed 's#^HOOKRELAY_EDGE_SOURCES_V4=.*#HOOKRELAY_EDGE_SOURCES_V4=192.0.2.0/24, 198.51.100.0/24#' \
             deploy/egress/egress.conf.example > "$edge_config"
-          sudo deploy/egress/load-egress-policy.sh --print --config "$edge_config" | grep -F 'edge_admission jump edge_sources_only'
-          sudo deploy/egress/load-egress-policy.sh --check --config "$edge_config"
+          sudo deploy/egress/load-egress-policy.sh --print --config "$edge_config" --docker-daemon-config "$docker_config" |
+            grep -F 'edge_admission jump edge_sources_only'
+          sudo deploy/egress/load-egress-policy.sh --check --config "$edge_config" --docker-daemon-config "$docker_config"
       - name: Build the Newman test-tool image (digest-pinned Node.js base, locked dependency tree)
         # CI-only tool (remediation step R7.3; admission in docs/dependency-review.md): npm ci installs
         # exactly postman/newman/package-lock.json with lifecycle scripts disabled.
