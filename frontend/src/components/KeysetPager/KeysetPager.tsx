@@ -14,10 +14,12 @@ export interface KeysetPagerProps {
   /** "Showing 4 members": the count of this page (keyset lists have no totals). */
   readonly summary: string;
   readonly label: string;
+  /** The list's filters (`includeRevoked=true`), carried by both links: a cursor is bound to them. */
+  readonly filters?: Readonly<Record<string, string>>;
 }
 
-function pageHref(path: string, limit: number, cursor?: string): string {
-  const query = new URLSearchParams({ limit: String(limit) });
+function pageHref(path: string, limit: number, filters: Readonly<Record<string, string>>, cursor?: string): string {
+  const query = new URLSearchParams({ limit: String(limit), ...filters });
   if (cursor !== undefined) {
     query.set('cursor', cursor);
   }
@@ -29,19 +31,19 @@ function pageHref(path: string, limit: number, cursor?: string): string {
  * unchanged and an explicit `limit`; "First page" when a cursor is shown. There is no "Previous
  * page": every page is its own URL, so the browser's Back returns to the previous one.
  */
-export function KeysetPager({ path, limit, cursor, nextCursor, summary, label }: KeysetPagerProps) {
+export function KeysetPager({ path, limit, cursor, nextCursor, summary, label, filters = {} }: KeysetPagerProps) {
   return (
     <nav aria-label={label} className={styles['pager']}>
       <span className={styles['count']}>{summary}</span>
       <span className={styles['links']}>
         {cursor === undefined ? null : (
-          <Link href={pageHref(path, limit)}>
+          <Link href={pageHref(path, limit, filters)}>
             <ChevronLeft className={styles['icon']} />
             First page
           </Link>
         )}
         {nextCursor === null ? null : (
-          <Link href={pageHref(path, limit, nextCursor)}>
+          <Link href={pageHref(path, limit, filters, nextCursor)}>
             Next page
             <ChevronRight className={styles['icon']} />
           </Link>

@@ -187,6 +187,53 @@ describe('problem sentences', () => {
     });
   });
 
+  const projectSentences: ReadonlyArray<readonly [name: string, input: BackendProblem, context: Parameters<typeof problemState>[1], expected: string]> = [
+    [
+      'givenApiKeyLimitReached_whenShownInKeyForm_thenRevokeAKeySentence',
+      problem(409, 'urn:hookrelay:problem:api-key-limit-reached', { detail: 'API key limit reached' }),
+      'api-key-create',
+      'This project has the most active API keys allowed. Revoke a key you no longer use, then try again.',
+    ],
+    [
+      'givenProjectNameAndEnvironmentTaken_whenShownInProjectForm_thenBackendDetail',
+      problem(409, 'about:blank', { detail: 'A project with this name and environment already exists' }),
+      'project-create',
+      'A project with this name and environment already exists',
+    ],
+    [
+      'givenProjectLimitReached_whenShownInProjectForm_thenBackendDetail',
+      problem(409, 'about:blank', { detail: 'Project limit reached' }),
+      'project-create',
+      'Project limit reached',
+    ],
+    [
+      'givenViewerCraftedKeyCreation_whenBackendRefused_thenPermissionSentence',
+      problem(403, 'urn:hookrelay:problem:insufficient-role'),
+      'api-key-create',
+      PERMISSION_DENIED,
+    ],
+  ];
+  for (const [name, input, context, expected] of projectSentences) {
+    test(name, () => {
+      // Given / When
+      const state = problemState(input, context, 'req-1');
+
+      // Then
+      assert.equal(state.message, expected);
+    });
+  }
+
+  test('givenBadRequestWithEnvironmentError_whenShownInProjectForm_thenBothFieldsKept', () => {
+    // Given
+    const input = problem(400, 'about:blank', { errors: { environment: 'must be development, staging or production', name: 'x' } });
+
+    // When
+    const state = problemState(input, 'project-create', 'req-1');
+
+    // Then
+    assert.deepEqual(state.fieldErrors, { environment: 'must be development, staging or production', name: 'x' });
+  });
+
   test('givenServerError_whenShownInForm_thenRequestIdOnly', () => {
     // Given / When
     const state = problemState(problem(500, 'about:blank', { detail: 'java.lang.IllegalStateException at x' }), 'member-change', 'req-42');

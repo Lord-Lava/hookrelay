@@ -49,12 +49,15 @@ export interface KeysetPage {
   readonly cursor?: string | undefined;
 }
 
+const FLAG_NAME = /^[a-z][A-Za-z]{0,31}$/;
+
 /**
- * Appends a keyset page's query to a console path. Both values are validated here, so no unchecked
- * input reaches a backend URL: `limit` must be an integer from 1 to 100 and the cursor must match
- * {@link CURSOR_PATTERN}.
+ * Appends a keyset page's query to a console path. Every value is validated here, so no unchecked
+ * input reaches a backend URL: `limit` must be an integer from 1 to 100, the cursor must match
+ * {@link CURSOR_PATTERN}, and a boolean filter (such as `includeRevoked`) is sent as `true` or
+ * `false` under a fixed name. A cursor is bound to its filters, so they are sent on every page.
  */
-export function withKeysetPage(path: BackendPath, page: KeysetPage): BackendPath {
+export function withKeysetPage(path: BackendPath, page: KeysetPage, flags: Readonly<Record<string, boolean>> = {}): BackendPath {
   if (!Number.isInteger(page.limit) || page.limit < 1 || page.limit > 100) {
     throw new TypeError('withKeysetPage: limit outside 1..100');
   }
@@ -64,6 +67,12 @@ export function withKeysetPage(path: BackendPath, page: KeysetPage): BackendPath
   const query = new URLSearchParams({ limit: String(page.limit) });
   if (page.cursor !== undefined) {
     query.set('cursor', page.cursor);
+  }
+  for (const [name, value] of Object.entries(flags)) {
+    if (!FLAG_NAME.test(name) || typeof value !== 'boolean') {
+      throw new TypeError('withKeysetPage: malformed filter');
+    }
+    query.set(name, String(value));
   }
   return `${path}?${query.toString()}` as BackendPath;
 }

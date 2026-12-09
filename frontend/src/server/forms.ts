@@ -89,7 +89,11 @@ export type FormContext =
   | 'invitation-revoke'
   | 'member-change'
   | 'member-remove'
-  | 'member-leave';
+  | 'member-leave'
+  | 'project-create'
+  | 'project-rename'
+  | 'api-key-create'
+  | 'api-key-revoke';
 
 export const PERMISSION_DENIED = 'You do not have permission. Your role does not allow this action.';
 
@@ -118,6 +122,10 @@ const FORM_FIELDS: Readonly<Record<FormContext, readonly string[]>> = {
   'member-change': ['role'],
   'member-remove': [],
   'member-leave': [],
+  'project-create': ['name', 'environment'],
+  'project-rename': ['name'],
+  'api-key-create': ['name'],
+  'api-key-revoke': [],
 };
 
 /**
@@ -167,6 +175,9 @@ export function problemState(
     }
     if (type === `${PROBLEM}invitation-address-unavailable`) {
       return state('An invitation cannot be created for this address.');
+    }
+    if (type === `${PROBLEM}api-key-limit-reached`) {
+      return state('This project has the most active API keys allowed. Revoke a key you no longer use, then try again.');
     }
     return state(problem.detail ?? 'This change conflicts with the current state. Reload the page and try again.');
   }
