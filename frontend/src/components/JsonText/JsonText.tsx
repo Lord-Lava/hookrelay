@@ -24,8 +24,9 @@ const kib = (bytes: number): string => new Intl.NumberFormat('en-IN').format(Mat
 
 /**
  * Event data as text (docs/FRONTEND_PLAN.md F.6 H.2, design D.14): a text child of `<pre><code>`
- * that React escapes, so no markup, script or link can come from it: no `dangerouslySetInnerHTML`,
- * no Markdown, no syntax highlighting. Above 64 KiB of UTF-8 it shows the first 64 KiB (cut at a
+ * that React escapes, so no markup, script or link can come from it: no raw HTML insertion (the
+ * ESLint rule react/no-danger and check-frontend.py rule 6 forbid it), no Markdown, no syntax
+ * highlighting. Above 64 KiB of UTF-8 it shows the first 64 KiB (cut at a
  * code-point boundary) with "Show all" and "Download JSON": an `a[download]` whose `Blob` URL
  * (`application/json`, made from this text) is created on the click and revoked right after the
  * click has been dispatched, and again on unmount.
