@@ -8,9 +8,7 @@
 }
 
 .url {
-  font-family: var(--hr-font-mono);
-  font-weight: var(--hr-font-weight-regular);
-  overflow-wrap: anywhere;
+  --hr-truncate-width: 24rem;
 }
 
 .description {

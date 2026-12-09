@@ -152,6 +152,10 @@ test('givenLongEndpointUrlAndEventType_whenOperationsPagesOpenedAt320_thenNoPage
   // When / Then: the endpoints list and the endpoint page (the URL is its title and breadcrumb)
   await page.goto(`${base}/endpoints`);
   await expectNoPageScroll(page, 'endpoints at 320 px');
+  // the list cuts the URL with an ellipsis; the whole URL is the link's name and description (design F.4)
+  const listed = page.getByRole('table', { name: 'Endpoints' }).getByRole('link', { name: url });
+  expect(await listed.evaluate((element) => [getComputedStyle(element).textOverflow, element.scrollWidth > element.clientWidth])).toEqual(['ellipsis', true]);
+  await expect(listed).toHaveAccessibleDescription(url);
   await page.goto(`${base}/endpoints/${endpointId}`);
   await expect(page.getByRole('heading', { level: 1, name: url })).toBeVisible();
   await expectNoPageScroll(page, 'endpoint at 320 px');

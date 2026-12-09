@@ -14,10 +14,14 @@
   white-space: nowrap;
 }
 
+.idCell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hr-space-1);
+}
+
 .url {
-  max-width: 20rem;
-  font-family: var(--hr-font-mono);
-  overflow-wrap: anywhere;
+  --hr-truncate-width: 20rem;
 }
 
 .number {

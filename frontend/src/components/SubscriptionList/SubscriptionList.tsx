@@ -10,6 +10,7 @@ import { ErrorSummary } from '#components/ErrorSummary/ErrorSummary.tsx';
 import { TextField } from '#components/Field/Field.tsx';
 import { useAnnounce, useClearPageStatus } from '#components/PageStatus/PageStatus.tsx';
 import { RelativeTime } from '#components/RelativeTime/RelativeTime.tsx';
+import { TruncatedText } from '#components/TruncatedText/TruncatedText.tsx';
 import { IDLE_FORM } from '#lib/form-state.ts';
 import type { FormState } from '#lib/form-state.ts';
 
@@ -126,7 +127,7 @@ export function SubscriptionList({ rows, canWrite, subscribe, unsubscribe, child
           {rows.map((row) => (
             <tr key={row.id}>
               <th scope="row" className={styles['eventType']}>
-                {row.eventType}
+                <TruncatedText text={row.eventType} />
               </th>
               <td>
                 <RelativeTime dateTime={row.createdAt} />
