@@ -20,7 +20,7 @@ import { acceptInvitation, DASHBOARD, invite, newPersonContext, recordCspViolati
 /**
  * Events, deliveries and replay end to end (docs/FRONTEND_PLAN.md F.6 J and M) against the e2e
  * stack's dispatcher and the R7.3 receiver: event data rendered as inert text with every digit, a
- * large payload's download whose Blob URL is revoked, a dead-lettered delivery replayed (202, a new
+ * large payload shown in part and read whole only from the event's data route, a dead-lettered delivery replayed (202, a new
  * cycle), the same form submitted twice (one new cycle, then "already started"), a disabled
  * endpoint's 409, no replay control for a delivered delivery or a viewer, and fifty deliveries paged
  * in order.
@@ -120,57 +120,50 @@ test('givenEventWithFortyDigitNumber_whenViewed_thenAllDigitsShown', async ({ pa
   await api.dispose();
 });
 
-test('givenLargePayload_whenDownloaded_thenBlobUrlRevoked', async ({ page }, testInfo) => {
-  // Given: the page's Blob URLs are recorded; an event of about 70 KiB of data
-  await page.addInitScript(() => {
-    const record = { created: [] as string[], revoked: [] as string[] };
-    const create = URL.createObjectURL.bind(URL);
-    const revoke = URL.revokeObjectURL.bind(URL);
-    // Only the JSON downloads of this page are recorded (a framework's own Blob URLs are not).
-    const json = new Set<string>();
-    URL.createObjectURL = (object: Blob | MediaSource) => {
-      const url = create(object);
-      if (object instanceof Blob && object.type === 'application/json') {
-        json.add(url);
-        record.created.push(url);
-      }
-      return url;
-    };
-    URL.revokeObjectURL = (url: string) => {
-      if (json.has(url)) {
-        record.revoked.push(url);
-      }
-      revoke(url);
-    };
-    (window as unknown as { hrBlobUrls: typeof record }).hrBlobUrls = record;
-  });
+test('givenLargePayload_whenShownAllAndDownloaded_thenWholeTextOnlyFromTheDataRoute', async ({ page }, testInfo) => {
+  // Given: an event of about 70 KiB of data; the data route's answers are recorded
   const setup = await projectWithKey(page, userFor(testInfo, 'payloadOwner'), 'Download journey');
   const api = await machineApi(setup.apiKey);
-  const eventId = await eventViaApi(api, 'report.ready', `{"rows":"${'x'.repeat(70_000)}","total":1.50}`);
+  const eventId = await eventViaApi(api, 'report.ready', `{"rows":"${'x'.repeat(70_000)}","end":"zq-tail-91"}`);
+  const dataPath = `/projects/${setup.projectId}/events/${eventId}/data`;
+  const routeAnswers: { url: string; status: number; headers: Record<string, string> }[] = [];
+  page.on('response', (response) => {
+    if (new URL(response.url()).pathname === dataPath) {
+      routeAnswers.push({ url: response.url(), status: response.status(), headers: response.headers() });
+    }
+  });
 
-  // When: the event page shows the first 64 KiB, then all of it
+  // When: the event page
   await openEvent(page, setup.projectId, eventId);
+
+  // Then: the first 64 KiB only, also in the page's own HTML and RSC payload
   await expect(page.getByText('Showing the first 64 KiB of 69 KiB.')).toBeVisible();
-  expect(await eventData(page).textContent()).not.toContain('"total": 1.50');
+  expect(await eventData(page).textContent()).not.toContain('zq-tail-91');
+  expect(await page.content()).not.toContain('zq-tail-91');
+
+  // When: "Show all"
   await page.getByRole('button', { name: 'Show all' }).click();
-  await expect(eventData(page)).toContainText('"total": 1.50');
+
+  // Then: the whole text, read from the data route
+  await expect(eventData(page)).toContainText('"end": "zq-tail-91"');
+  await expect(page.getByText('Showing all 69 KiB.')).toBeVisible();
   const shown = (await eventData(page).textContent()) ?? '';
 
   // When: "Download JSON"
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'Download JSON' }).click()]);
 
-  // Then: the file is the shown text, named after the event
+  // Then: the file is the shown text, named after the event, served without store or sniffing
   expect(download.suggestedFilename()).toBe(`event-${eventId}.json`);
   const file = readFileSync(await download.path(), 'utf8');
   expect(file).toBe(shown);
   expect((JSON.parse(file) as { rows: string }).rows).toHaveLength(70_000);
-  // and the Blob URL was created for this click and revoked right after it
-  await expect
-    .poll(() => page.evaluate(() => (window as unknown as { hrBlobUrls: { created: string[]; revoked: string[] } }).hrBlobUrls))
-    .toEqual({ created: [expect.stringMatching(/^blob:/)], revoked: [expect.stringMatching(/^blob:/)] });
-  const urls = await page.evaluate(() => (window as unknown as { hrBlobUrls: { created: string[]; revoked: string[] } }).hrBlobUrls);
-  expect(urls.revoked).toEqual(urls.created);
-  await expect(page.getByRole('link', { name: 'Download JSON' })).toHaveAttribute('href', '#');
+  await expect.poll(() => routeAnswers.length).toBeGreaterThanOrEqual(1);
+  for (const answer of routeAnswers) {
+    expect(answer.status).toBe(200);
+    expect(answer.headers['cache-control']).toBe('no-store');
+    expect(answer.headers['x-content-type-options']).toBe('nosniff');
+    expect(answer.headers['content-type']).toBe('application/json; charset=utf-8');
+  }
   await api.dispose();
 });
 

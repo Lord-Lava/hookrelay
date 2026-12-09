@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { formatJson, parsePreservingNumbers, previewUtf8 } from '#lib/json-source.ts';
+import { formatJsonWithin, parsePreservingNumbers, previewUtf8, utf8Bytes } from '#lib/json-source.ts';
 
 // docs/FRONTEND_PLAN.md F.6 H.3 (number fidelity, R5.5) and design D.14 (the 64 KiB preview): event
 // data keeps every number's original digits through parse and format, on the pinned Node.js
@@ -28,7 +28,7 @@ describe('number fidelity', () => {
     const amount = '1234567890123456789012345678901234567890';
 
     // When
-    const formatted = formatJson(parsePreservingNumbers(`{"amount":${amount},"fraction":0.1234567890123456789012345678901234567890}`));
+    const { text: formatted } = formatJsonWithin(parsePreservingNumbers(`{"amount":${amount},"fraction":0.1234567890123456789012345678901234567890}`));
 
     // Then
     assert.equal(formatted, `{\n  "amount": ${amount},\n  "fraction": 0.1234567890123456789012345678901234567890\n}`);
@@ -37,7 +37,7 @@ describe('number fidelity', () => {
 
   test('givenExponentLiteral_whenParsedAndStringified_thenExactDigitsUnquoted', () => {
     // Given / When
-    const formatted = formatJson(parsePreservingNumbers('{"big":1E+400,"small":2.5e-7}'));
+    const { text: formatted } = formatJsonWithin(parsePreservingNumbers('{"big":1E+400,"small":2.5e-7}'));
 
     // Then: the literal itself, not Infinity, null or a quoted string
     assert.equal(formatted, '{\n  "big": 1E+400,\n  "small": 2.5e-7\n}');
@@ -119,5 +119,50 @@ describe('64 KiB preview', () => {
     assert.equal(preview.preview.length, 64 * 1024);
     assert.equal(preview.truncated, true);
     assert.equal(preview.totalBytes, 65 * 1024);
+  });
+});
+
+// ==================== FORMAT BUDGET TESTS ====================
+
+describe('formatting within a budget', () => {
+  const shapes: ReadonlyArray<readonly [name: string, text: string]> = [
+    ['givenNestedObjectsAndArrays_whenFormatted_thenSameTextAsJsonStringify', '{"a":[1,[2,[]],{}],"b":{"c":{"d":[{"e":null}]}},"f":true,"g":"x"}'],
+    ['givenProtoKeyAndEscapes_whenFormatted_thenSameTextAsJsonStringify', '{"__proto__":{"x":1},"quote":"\\"<b>\\"","line":"a\\nb","emoji":"🚀","lone":"\\ud800"}'],
+    ['givenTopLevelArrayOfRawNumbers_whenFormatted_thenSameTextAsJsonStringify', '[0.10,1E+400,-0,1234567890123456789012345678901234567890]'],
+  ];
+  for (const [name, text] of shapes) {
+    test(name, () => {
+      // Given
+      const value = parsePreservingNumbers(text);
+
+      // When
+      const formatted = formatJsonWithin(value);
+
+      // Then
+      assert.deepEqual(formatted, { text: JSON.stringify(value, null, 2), indented: true });
+    });
+  }
+
+  test('givenTextOfExactlyTheBudget_whenFormatted_thenIndented', () => {
+    // Given: the indented text's own UTF-8 length as the budget
+    const value = parsePreservingNumbers('{"a":[1,2],"é":"🚀"}');
+    const budget = utf8Bytes(JSON.stringify(value, null, 2));
+
+    // When / Then: at the budget it is indented; one byte less and it is compact
+    assert.equal(formatJsonWithin(value, budget).indented, true);
+    assert.deepEqual(formatJsonWithin(value, budget - 1), { text: '{"a":[1,2],"é":"🚀"}', indented: false });
+  });
+
+  test('givenDeeplyNestedPayload_whenFormatted_thenCompactSourceWithEveryDigit', () => {
+    // Given: 256 KiB of compact JSON nested 500 deep, whose indented form is about 131 MB
+    const leaves = Array.from({ length: 128 * 1024 }, (_, index) => (index === 0 ? '0.10' : '1')).join(',');
+    const text = `{"a":${'['.repeat(499)}${leaves}${']'.repeat(499)}}`;
+
+    // When
+    const formatted = formatJsonWithin(parsePreservingNumbers(text));
+
+    // Then: the compact text, which keeps 0.10, never more than the source
+    assert.equal(formatted.indented, false);
+    assert.equal(formatted.text, text);
   });
 });

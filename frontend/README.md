@@ -269,10 +269,17 @@ seconds."
 returns `JSON.rawJSON(context.source)` for every number (`src/lib/json-source.ts`; Node.js 26.13.0
 supports source text access), so `JSON.stringify(value, null, 2)` prints each number with its
 original digits (`0.10`, `1E+400` and `-0` stay as written; PostgreSQL stores the data as
-`numeric`, so an exponent comes back in plain notation). `JsonText` renders that text as the text
-child of `<pre><code>`: no `dangerouslySetInnerHTML`, no Markdown, no highlighting. Above 64 KiB it
-shows the first 64 KiB, "Show all" and "Download JSON" (a `Blob` URL of `application/json`, revoked
-after the click and on unmount).
+`numeric`, so an exponent comes back in plain notation). Indentation is bounded: deeply nested data
+indents quadratically (256 KiB nested 500 deep would become about 131 MB), so the text is indented
+only while it stays within 4 MiB and is otherwise the compact form, which the page says
+("Shown without indentation"). `JsonText` renders that text as the text child of `<pre><code>`: no
+`dangerouslySetInnerHTML`, no Markdown, no highlighting. The page sends the browser at most the
+first 64 KiB; above that it shows "Show all", which fetches the whole text from
+`GET /projects/{projectId}/events/{eventId}/data`, and "Download JSON", a link to the same route
+with `?download=1` (`Content-Disposition: attachment`). The route reads the event again through the
+DAL with the session's access token, so the backend scopes it to the project like the page; it
+answers 401 without a live session, the console's 403 and 404, `no-store`, `nosniff` and
+`application/json; charset=utf-8` (`src/server/event-data.ts`).
 
 **One-time signing secrets.** As the API keys of F.5: the secret is only in the Server Action's
 result and the panel's state (`OneTimeSecret`, outside every live region, focus on its warning,
@@ -372,8 +379,8 @@ endpoint whose signing secret is shown once, in exactly one HTTP response (the S
 the total and the link from beyond the last page; event data and an endpoint description with
 `<script>`, `<img onerror>`, `javascript:` and Markdown payloads rendered inert (no element in the
 data's `code`, nothing run, no dialog, no CSP violation); a forty-digit number and `1499.10` shown
-digit for digit; a payload above 64 KiB shown in part, then in full, and downloaded, its Blob URL
-revoked after the click; a dead letter replayed (202, "Replay started: cycle 1", a new cycle), the
+digit for digit; a payload above 64 KiB shown in part (its tail in neither the page's HTML nor its
+RSC payload), then in full from the data route, and downloaded with the same text; a dead letter replayed (202, "Replay started: cycle 1", a new cycle), the
 replay form submitted twice at once (two requests with one key, one new cycle, "This replay was
 already started"), a disabled endpoint's 409 with the way to the endpoint, no replay control for a
 delivered delivery or a viewer (who sees the endpoint pages without controls); fifty deliveries

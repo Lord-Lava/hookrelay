@@ -14,7 +14,8 @@ import {
   setEndpointEnabled,
   updateEndpoint,
 } from '#server/dal/endpoints.ts';
-import { getEvent } from '#server/dal/events.ts';
+import { eventDataPreview, getEvent } from '#server/dal/events.ts';
+import { FORMAT_BUDGET_BYTES, PREVIEW_BYTES, utf8Bytes } from '#lib/json-source.ts';
 import type { ConsoleCaller } from '#server/dal/render.ts';
 import { listSubscriptions, subscribe, unsubscribe } from '#server/dal/subscriptions.ts';
 
@@ -403,6 +404,11 @@ describe('deliveries', () => {
 
 // ==================== EVENT TESTS ====================
 
+/** The console's answer for {@link EVENT_ID} with `data` written as the given JSON text. */
+function eventText(data: string): string {
+  return `{"id":"${EVENT_ID}","projectId":"${PROJECT_ID}","eventType":"order.created","data":${data},"createdAt":"${CREATED_AT}"}`;
+}
+
 describe('events', () => {
   test('givenEventWithLongAndExactNumbers_whenRead_thenDataTextKeepsEveryDigit', async () => {
     // Given: the console's text, digit by digit (JSON.stringify of a JavaScript value would round them)
@@ -421,7 +427,54 @@ describe('events', () => {
       result.value.dataText,
       '{\n  "amount": 1234567890123456789012345678901234567890.10,\n  "rate": 0.10,\n  "zero": -0,\n  "big": 1E+400,\n  "note": "<script>alert(1)</script>"\n}',
     );
-    assert.deepEqual({ ...result.value, dataText: '' }, { id: EVENT_ID, eventType: 'order.created', idempotencyKey: 'order-88412', createdAt: CREATED_AT, dataText: '' });
+    assert.deepEqual({ ...result.value, dataText: '' }, { id: EVENT_ID, eventType: 'order.created', idempotencyKey: 'order-88412', createdAt: CREATED_AT, dataText: '', indented: true });
+  });
+
+  test('givenProtoMemberInData_whenRead_thenKeptInDataText', async () => {
+    // Given: a member named "__proto__", which a record schema would drop
+    consoleApi.answer = () => ({ status: 200, text: eventText('{"__proto__":{"admin":true},"orderId":"88412"}') });
+
+    // When
+    const result = await getEvent(call, PROJECT_ID, EVENT_ID);
+
+    // Then
+    assert.ok(result.ok);
+    assert.equal(result.value.dataText, '{\n  "__proto__": {\n    "admin": true\n  },\n  "orderId": "88412"\n}');
+  });
+
+  const numericData: ReadonlyArray<readonly [name: string, data: string]> = [
+    ['givenNumberAsData_whenRead_thenInvalidResponse', '5'],
+    ['givenHugeNumberAsData_whenRead_thenInvalidResponse', '1E+400'],
+  ];
+  for (const [name, data] of numericData) {
+    test(name, async () => {
+      // Given: a raw JSON value is a frozen null-prototype object, which is not event data
+      consoleApi.answer = () => ({ status: 200, text: eventText(data) });
+
+      // When / Then
+      await assert.rejects(getEvent(call, PROJECT_ID, EVENT_ID), isInvalidResponse);
+    });
+  }
+
+  test('givenDeeplyNestedPayload_whenRead_thenCompactTextWithinBudgetAndPreviewOnlyForTheBrowser', async () => {
+    // Given: 256 KiB of compact JSON nested 500 deep, which indents to about 131 MB
+    const leaves = Array.from({ length: 128 * 1024 - 600 }, () => '1').join(',');
+    const data = `{"a":${'['.repeat(499)}${leaves}${']'.repeat(499)}}`;
+    consoleApi.answer = () => ({ status: 200, text: eventText(data) });
+
+    // When
+    const result = await getEvent(call, PROJECT_ID, EVENT_ID);
+
+    // Then: the compact form, no larger than the answer, and the browser's props hold only the preview
+    assert.ok(result.ok);
+    assert.equal(result.value.indented, false);
+    assert.equal(result.value.dataText, data);
+    assert.ok(utf8Bytes(result.value.dataText) < FORMAT_BUDGET_BYTES);
+    const props = eventDataPreview(result.value);
+    assert.deepEqual(Object.keys(props).sort(), ['indented', 'preview', 'totalBytes', 'truncated']);
+    assert.deepEqual([props.truncated, props.totalBytes, props.indented], [true, utf8Bytes(data), false]);
+    assert.ok(utf8Bytes(props.preview) <= PREVIEW_BYTES);
+    assert.ok(JSON.stringify(props).length < PREVIEW_BYTES + 200);
   });
 
   test('givenEventDataNotAnObject_whenRead_thenInvalidResponse', async () => {

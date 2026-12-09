@@ -158,13 +158,16 @@ export const cycleListSchema = z.object({
   nextCursor: keysetCursor.exactOptional(),
 });
 
-/** A plain JSON object (prototype `Object.prototype` or none), the shape of `Event.data`. */
+/**
+ * A JSON object as `JSON.parse` makes it (prototype `Object.prototype`), the shape of `Event.data`.
+ * A null prototype is refused: `JSON.rawJSON` values, which `#lib/json-source.ts` makes of numbers,
+ * are frozen null-prototype objects, so `"data": 5` would otherwise pass as an object.
+ */
 function isJsonObject(value: unknown): value is Readonly<Record<string, unknown>> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
+  return Object.getPrototypeOf(value) === Object.prototype;
 }
 
 /**

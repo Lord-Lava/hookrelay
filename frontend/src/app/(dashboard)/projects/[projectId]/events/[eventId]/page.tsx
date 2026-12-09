@@ -10,9 +10,11 @@ import { RelativeTime } from '#components/RelativeTime/RelativeTime.tsx';
 import { PAGE_SIZES, parseKeysetPage } from '#lib/paging.ts';
 import type { Query } from '#lib/paging.ts';
 import { listEventDeliveries } from '#server/dal/deliveries.ts';
+import { eventDataPreview } from '#server/dal/events.ts';
 import { load, orNotFound } from '#server/dal/pages.ts';
 import { loadProjectContext, projectParam } from '#server/dal/project-pages.ts';
 import { loadEvent, uuidSegment } from '#server/dal/resource-pages.ts';
+import { eventDataPath } from '#server/event-data.ts';
 
 import styles from '../../operations.module.css';
 
@@ -38,7 +40,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
  * One event (docs/FRONTEND_PLAN.md section 6 and F.6 H.2 and H.3, design E.18; EVENT_READ and
  * DELIVERY_READ, every member): its type, ID, acceptance time and idempotency key, its data as text
  * with every number's digits ({@link JsonText}: a text child of `<pre><code>`, nothing rendered as
- * markup, links or Markdown), and its deliveries as keyset pages of 20. Another project's event, and
+ * markup, links or Markdown; at most its first 64 KiB with the page, the rest from the event's data
+ * route), and its deliveries as keyset pages of 20. Another project's event, and
  * one the retention job deleted, are "not found".
  */
 export default async function EventPage({ params, searchParams }: Props) {
@@ -97,7 +100,12 @@ export default async function EventPage({ params, searchParams }: Props) {
       />
       <section aria-labelledby="event-data" className={styles['section']}>
         <h2 id="event-data">Data</h2>
-        <JsonText text={event.dataText} fileName={`event-${event.id}.json`} />
+        <JsonText
+          {...eventDataPreview(event)}
+          dataHref={eventDataPath(project.id, event.id)}
+          downloadHref={eventDataPath(project.id, event.id, true)}
+          fileName={`event-${event.id}.json`}
+        />
       </section>
       <section id="event-deliveries" aria-labelledby="event-deliveries-heading" className={styles['section']}>
         <h2 id="event-deliveries-heading">Deliveries of this event</h2>

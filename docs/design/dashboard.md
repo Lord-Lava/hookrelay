@@ -526,7 +526,7 @@ An unknown enum value (a newer backend) renders its raw value as a neutral badge
 
 ### D.14 JsonText (**client** toggle; plan F.6 H.2, H.3)
 
-- `<pre><code>` text child only, `--hr-font-mono`, `surface-sunken`, `max-height: 40rem` with its own scroll, `tabindex="0"` and `aria-label="Event data"`. Data larger than 64 KiB (UTF-8 bytes of the formatted text, cut at a code-point boundary) shows the first 64 KiB, the note "Showing the first 64 KiB of N KiB.", "Show all" (toggle) and "Download JSON" (Blob URL, revoked after the click and on unmount). Numbers keep every digit (H.3 of the plan). No syntax highlighting, no links, no HTML.
+- `<pre><code>` text child only, `--hr-font-mono`, `surface-sunken`, `max-height: 40rem` with its own scroll, `tabindex="0"` and `aria-label="Event data"`. Data larger than 64 KiB (UTF-8 bytes of the formatted text, cut at a code-point boundary) shows the first 64 KiB, the note "Showing the first 64 KiB of N KiB.", "Show all" (toggle) and "Download JSON". The page carries only those first 64 KiB: "Show all" reads the whole text from the event's data route and "Download JSON" links to that route's attachment (F.6 security review S1, 2026-12-09; no Blob URL). Text that would pass 4 MiB indented is shown compact with the note "Shown without indentation: indented, this data would be larger than 4 MiB." Numbers keep every digit (H.3 of the plan). No syntax highlighting, no links, no HTML.
 - **Icons:** `ChevronDown` / `ChevronUp` (Show all / Show less), `Download`.
 
 ### D.15 Banner (Alert)

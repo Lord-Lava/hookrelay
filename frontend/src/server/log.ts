@@ -34,6 +34,7 @@ export type RouteLabel =
   | '/auth/logout'
   | '/auth/session-ended'
   | '/invitations/stash'
+  | '/projects/[projectId]/events/[eventId]/data'
   | 'proxy'
   | 'render'
   | 'action';

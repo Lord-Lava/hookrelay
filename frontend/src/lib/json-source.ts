@@ -5,7 +5,9 @@
  * `JSON.rawJSON(context.source)` for every number keeps each literal's exact text (TC39 "JSON.parse
  * source text access"), and `JSON.stringify` emits a raw value unquoted with those digits: `0.10`
  * stays `0.10`, `1E+400` stays `1E+400`, `-0` stays `-0`. Verified on the pinned Node.js 26.13.0
- * (2026-12-09). The parse runs on the server only; browsers receive the formatted text.
+ * (2026-12-09). The parse runs on the server only; browsers receive the formatted text: the event
+ * page a preview of at most 64 KiB ({@link PREVIEW_BYTES}), "Show all" and "Download JSON" the
+ * whole text from the event's data route, and only within {@link FORMAT_BUDGET_BYTES}.
  *
  * There is no lossy fallback: a runtime without source text access fails the parse, which the
  * backend client reports as an answer it cannot use, never as data with changed digits. Pure; safe
@@ -21,6 +23,7 @@ interface ReviverContext {
 interface SourceTextJson {
   parse(text: string, reviver: (this: unknown, key: string, value: unknown, context?: ReviverContext) => unknown): unknown;
   rawJSON?: (text: string) => unknown;
+  isRawJSON?: (value: unknown) => boolean;
 }
 
 const sourceJson = JSON as unknown as SourceTextJson;
@@ -53,12 +56,116 @@ export function parsePreservingNumbers(text: string): unknown {
   });
 }
 
-/** The text a page shows: two-space indentation, raw numbers with their original digits. */
-export function formatJson(value: unknown): string {
-  return JSON.stringify(value, null, 2);
+/** Whether a parsed value is a raw JSON value of {@link parsePreservingNumbers} (a number's literal). */
+export function isRawJson(value: unknown): boolean {
+  const isRawJSON = sourceJson.isRawJSON;
+  if (typeof isRawJSON !== 'function') {
+    throw new SourceTextUnavailableError();
+  }
+  return isRawJSON(value);
 }
 
-/** The UTF-8 length of a string without encoding it all (lone surrogates count as U+FFFD, 3 bytes). */
+/**
+ * The largest indented text {@link formatJsonWithin} builds: 4 MiB of UTF-8. Indentation grows with
+ * the depth of every value, so the backend's 256 KiB of deeply nested compact JSON (Jackson allows
+ * a depth of 500) would indent to more than 100 MB, in the process that also holds every session.
+ */
+export const FORMAT_BUDGET_BYTES = 4 * 1024 * 1024;
+
+export interface FormattedJson {
+  /** The text a page shows and a download holds; every number keeps its original digits. */
+  readonly text: string;
+  /**
+   * True for two-space indentation (`JSON.stringify(value, null, 2)`); false when indenting would
+   * pass the budget and the text is the compact form (`JSON.stringify(value)`), which is never
+   * longer than the backend's answer (at most 1 MiB, `MAX_RESPONSE_BYTES`).
+   */
+  readonly indented: boolean;
+}
+
+/** Thrown inside {@link formatJsonWithin} when the next chunk would pass the budget. */
+const OVER_BUDGET = Symbol('over budget');
+
+/**
+ * The text of a parsed value with two-space indentation, exactly as `JSON.stringify(value, null, 2)`
+ * writes it, built chunk by chunk and abandoned as soon as it would pass `budgetBytes` of UTF-8, in
+ * which case the compact form is returned instead. Raw JSON values (numbers) keep their literals in
+ * both forms.
+ */
+export function formatJsonWithin(value: unknown, budgetBytes: number = FORMAT_BUDGET_BYTES): FormattedJson {
+  const chunks: string[] = [];
+  let bytes = 0;
+  const push = (chunk: string): void => {
+    bytes += utf8Bytes(chunk);
+    if (bytes > budgetBytes) {
+      throw OVER_BUDGET;
+    }
+    chunks.push(chunk);
+  };
+  const write = (current: unknown, indent: string): void => {
+    if (current === null || typeof current !== 'object' || isRawJson(current)) {
+      push(JSON.stringify(current));
+      return;
+    }
+    const inner = `${indent}  `;
+    if (Array.isArray(current)) {
+      if (current.length === 0) {
+        push('[]');
+        return;
+      }
+      push('[\n');
+      current.forEach((item: unknown, index) => {
+        push(inner);
+        write(item, inner);
+        push(index === current.length - 1 ? '\n' : ',\n');
+      });
+      push(`${indent}]`);
+      return;
+    }
+    const entries = Object.entries(current);
+    if (entries.length === 0) {
+      push('{}');
+      return;
+    }
+    push('{\n');
+    entries.forEach(([key, item], index) => {
+      push(`${inner}${JSON.stringify(key)}: `);
+      write(item, inner);
+      push(index === entries.length - 1 ? '\n' : ',\n');
+    });
+    push(`${indent}}`);
+  };
+  try {
+    write(value, '');
+  } catch (error) {
+    if (error === OVER_BUDGET) {
+      return { text: JSON.stringify(value), indented: false };
+    }
+    throw error;
+  }
+  return { text: chunks.join(''), indented: true };
+}
+
+/** The UTF-8 length of a string (a lone surrogate counts as U+FFFD, 3 bytes). */
+export function utf8Bytes(text: string): number {
+  let total = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    if (unit < 0x80) {
+      total += 1;
+    } else if (unit < 0x800) {
+      total += 2;
+    } else if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < text.length && (text.charCodeAt(index + 1) & 0xfc00) === 0xdc00) {
+      total += 4;
+      index += 1;
+    } else {
+      total += 3;
+    }
+  }
+  return total;
+}
+
+/** The UTF-8 length of one code point (lone surrogates count as U+FFFD, 3 bytes). */
 function utf8Length(codePoint: number): number {
   if (codePoint < 0x80) {
     return 1;
@@ -68,6 +175,9 @@ function utf8Length(codePoint: number): number {
   }
   return codePoint < 0x10000 ? 3 : 4;
 }
+
+/** Data above this many UTF-8 bytes shows its first part only (docs/design/dashboard.md D.14). */
+export const PREVIEW_BYTES = 64 * 1024;
 
 export interface TextPreview {
   /** The text itself, or its first `limitBytes` of UTF-8, cut at a code-point boundary. */
