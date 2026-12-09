@@ -24,7 +24,8 @@ export interface RecordedConsoleRequest {
   readonly url: string | undefined;
   readonly authorization: string | undefined;
   readonly cookie: string | undefined;
-  readonly idempotencyKey: string | undefined;
+  /** Recorded only when the BFF sent one (replay). */
+  readonly idempotencyKey?: string;
   readonly body: string;
 }
 
@@ -83,7 +84,7 @@ export async function startFakeConsole(): Promise<FakeConsole> {
         url: request.url,
         authorization: request.headers.authorization,
         cookie: request.headers.cookie,
-        idempotencyKey: typeof request.headers['idempotency-key'] === 'string' ? request.headers['idempotency-key'] : undefined,
+        ...(typeof request.headers['idempotency-key'] === 'string' ? { idempotencyKey: request.headers['idempotency-key'] } : {}),
         body,
       });
       const method = request.method ?? 'GET';

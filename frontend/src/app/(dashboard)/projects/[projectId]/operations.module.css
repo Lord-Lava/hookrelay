@@ -1,0 +1,78 @@
+/* The endpoint, delivery and event pages of docs/design/dashboard.md E.10 and E.13 to E.18. */
+.section {
+  display: grid;
+  gap: var(--hr-space-3);
+  margin-bottom: var(--hr-space-8);
+  min-width: 0;
+}
+
+.sectionHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hr-space-3);
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hr-space-3);
+}
+
+.mono {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.note {
+  color: var(--hr-color-text-secondary);
+  font-size: var(--hr-font-size-sm);
+}
+
+.details {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  gap: var(--hr-space-2) var(--hr-space-4);
+  align-items: baseline;
+  max-width: var(--hr-content-max-width);
+}
+
+.details dt {
+  color: var(--hr-color-text-secondary);
+  font-size: var(--hr-font-size-sm);
+}
+
+.details dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dangerZone {
+  display: grid;
+  gap: var(--hr-space-3);
+  padding: var(--hr-space-4);
+  border: var(--hr-border-width) solid var(--hr-status-danger-border);
+  border-radius: var(--hr-radius-md);
+}
+
+.dangerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hr-space-3);
+}
+
+@media (width < 48em) {
+  .details {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .details dd {
+    margin-bottom: var(--hr-space-2);
+  }
+}

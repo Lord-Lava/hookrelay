@@ -134,6 +134,8 @@ export default defineConfig([
       'src/server/dal/subscriptions.ts',
       'src/server/dal/deliveries.ts',
       'src/server/dal/events.ts',
+      'src/server/dal/endpoint-actions.ts',
+      'src/server/operations-forms.ts',
       'src/server/invitations/**',
       'src/server/permissions.ts',
       'src/server/forms.ts',

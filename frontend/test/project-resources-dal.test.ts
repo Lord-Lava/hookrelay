@@ -98,7 +98,7 @@ beforeEach(() => {
   call = (request) => bff.backend.call({ ...request, accessToken: 'access-token-value', requestId: 'req-dal-6' });
 });
 
-function lastRequest(): { method: string | undefined; url: string | undefined; body: string; idempotencyKey: string | undefined } {
+function lastRequest(): { method: string | undefined; url: string | undefined; body: string; idempotencyKey?: string } {
   const request = consoleApi.requests.at(-1);
   assert.ok(request, 'no console request');
   return request;

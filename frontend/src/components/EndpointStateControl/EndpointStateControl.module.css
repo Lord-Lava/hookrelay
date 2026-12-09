@@ -1,0 +1,7 @@
+/* The enable and disable control of docs/design/dashboard.md E.15. */
+.control {
+  display: grid;
+  gap: var(--hr-space-2);
+  justify-items: start;
+  max-width: 100%;
+}

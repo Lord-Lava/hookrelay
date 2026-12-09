@@ -1,0 +1,18 @@
+/* The endpoints table of docs/design/dashboard.md E.13 and the overview panel of E.10. */
+.table {
+  min-width: 44rem;
+}
+
+.compact {
+  min-width: 32rem;
+}
+
+.url {
+  font-family: var(--hr-font-mono);
+  font-weight: var(--hr-font-weight-regular);
+  overflow-wrap: anywhere;
+}
+
+.description {
+  overflow-wrap: anywhere;
+}
