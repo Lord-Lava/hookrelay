@@ -4933,7 +4933,7 @@ in each browser (72) and the backend-401 phase one in each (2), with no failure,
 none of the 16 API key secrets the tests created was in any container log. No ADR changes: the step
 adds no dependency and no BFF endpoint.
 
-**Evidence (step F.6).** The Playwright suite (49 tests per browser in the main phase and one in
+**Evidence (step F.6).** The Playwright suite (50 tests per browser in the main phase and one in
 the backend-401 phase, Chromium and Firefox) against the real Keycloak, backend, dispatcher and the
 R7.3 receiver, which `scripts/verify-dashboard-e2e.py` adds to the stack with a Compose override per
 run (the receiver over HTTPS on 443 as `receiver.smoke.test` on an internal network of a free /24 of

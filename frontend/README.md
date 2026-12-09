@@ -333,7 +333,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (50 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (51 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -384,14 +384,17 @@ data's `code`, nothing run, no dialog, no CSP violation); a forty-digit number a
 digit for digit; a payload above 64 KiB shown in part (its tail in neither the page's HTML nor its
 RSC payload), then in full from the data route, and downloaded with the same text; a dead letter replayed (202, "Replay started: cycle 1", a new cycle), the
 replay form submitted twice at once (two requests with one key, one new cycle, "This replay was
-already started"), a disabled endpoint's 409 with the way to the endpoint, no replay control for a
+already started"), a disabled endpoint's 409 with the way to the endpoint and the reason kept for
+the retry, a reason over 160 characters refused with a focused error summary, no replay control for a
 delivered delivery or a viewer (who sees the endpoint pages without controls); fifty deliveries
 paged once each in the backend's order; no page-level horizontal scroll at 320 CSS px with a
-260-character URL and a 116-character event type; and axe scans of every F.6 page and dialog. The
-endpoint form with a typed URL, the one-time signing secret right after it, the rotated signing
-secret and the delivery after a replay are scanned in Chromium only, as in F.4 and F.5: Firefox's
-content process also crashed when a Server Action confirmed in a scanned modal dialog re-rendered
-the document, so the rotation and the replay start in a fresh document. The events, endpoints and deliveries come from the machine API
+278-character URL (cut with an ellipsis in the list) and a 116-character event type, nor at 768,
+1024 and 1280 px, where the filters' disclosure button is hidden; and axe scans of every F.6 page
+and dialog (disable, rotate, delete, replay). The endpoint form with a typed URL and the one-time
+signing secret right after it are scanned in Chromium only, as in F.4 and F.5. Firefox's content
+process also crashed when a Server Action confirmed in a modal dialog that axe had scanned
+re-rendered the document, so the rotation and the replay start in a fresh document, and their
+outcomes are scanned in both browsers. The events, endpoints and deliveries come from the machine API
 with an API key the test created in the dashboard, as a customer's service would make them; the
 behaviour each test names is checked in the dashboard.
 No e2e test exercises the back-forward cache: Playwright launches Chromium with
@@ -427,11 +430,12 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when both browser projects ran every test of the phase (the
-count of test declarations in `e2e/*.spec.ts`: 49 and 1 per browser) without a failure, error or
-skip. It captures every container log before the backend is recreated (the recreate discards the
-main phase's backend log) and again at the end, scans both captures for the generated secrets,
-passwords and tokens and for every API key and signing secret the tests created (they append each
-to a state file, `HOOKRELAY_E2E_SECRETS_FILE`), removes each Playwright container (also after a timeout) and the stack, and
+count of test declarations in `e2e/*.spec.ts`: 50 and 1 per browser) without a failure, error or
+skip. It captures the log of every container, the R7.3 receiver's included, before the backend is
+recreated (the recreate discards the main phase's backend log) and again at the end, plus the
+receiver's request log files, and scans them for the generated secrets, passwords and tokens and
+for every API key and signing secret the tests created (they append each to a state file,
+`HOOKRELAY_E2E_SECRETS_FILE`), as written, percent-encoded and form-encoded, removes each Playwright container (also after a timeout) and the stack, and
 fails when the stack cannot be removed. Reports: `build/reports/playwright/<phase>/` (HTML report,
 JUnit, screenshots of failures, the axe summaries) and `evidence.txt` (memory, image size, the
 headers of `/organizations`); `--report-dir` is deleted first, so it must lie below `build/` or the temporary
