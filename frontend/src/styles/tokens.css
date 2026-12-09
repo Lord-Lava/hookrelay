@@ -1,0 +1,176 @@
+/* HookRelay dashboard design tokens. Source: docs/design/dashboard.md, section C.
+   Contrast ratios of every pair are in section C.3; do not add a pair without measuring it. */
+:root {
+  color-scheme: light;
+
+  /* Neutral scale */
+  --hr-gray-0: #ffffff;
+  --hr-gray-50: #f8f9fa;
+  --hr-gray-100: #f1f3f5;
+  --hr-gray-200: #e5e7eb;
+  --hr-gray-300: #d1d5db;
+  --hr-gray-400: #9ca3af;
+  --hr-gray-500: #6b7280;
+  --hr-gray-600: #4b5563;
+  --hr-gray-700: #374151;
+  --hr-gray-800: #1f2937;
+  --hr-gray-900: #111827;
+
+  /* Accent scale (indigo) */
+  --hr-indigo-50: #eef2ff;
+  --hr-indigo-100: #e0e7ff;
+  --hr-indigo-200: #c7d2fe;
+  --hr-indigo-600: #4f46e5;
+  --hr-indigo-700: #4338ca;
+  --hr-indigo-800: #3730a3;
+  --hr-indigo-900: #312e81;
+
+  /* Status scales */
+  --hr-green-50: #ecfdf3;
+  --hr-green-700: #15803d;
+  --hr-green-800: #166534;
+  --hr-amber-50: #fffbeb;
+  --hr-amber-100: #fef3c7;
+  --hr-amber-700: #b45309;
+  --hr-amber-800: #92400e;
+  --hr-red-50: #fef2f2;
+  --hr-red-100: #fee2e2;
+  --hr-red-700: #b91c1c;
+  --hr-red-800: #991b1b;
+
+  /* Surfaces and text */
+  --hr-color-page: var(--hr-gray-0);
+  --hr-color-surface-subtle: var(--hr-gray-50);   /* sidebar, table header, hovered row */
+  --hr-color-surface-sunken: var(--hr-gray-100);  /* code, JSON, skeleton, ghost hover */
+  --hr-color-text: var(--hr-gray-900);
+  --hr-color-text-secondary: var(--hr-gray-600);  /* hints, captions, metadata */
+  --hr-color-text-nav: var(--hr-gray-700);
+  --hr-color-link: var(--hr-indigo-700);
+  --hr-color-link-hover: var(--hr-indigo-800);
+  --hr-color-error-text: var(--hr-red-700);
+  /* gray-400 and gray-500 are never text colours (C.4) */
+
+  /* Borders */
+  --hr-color-border-subtle: var(--hr-gray-200);   /* decorative dividers only */
+  --hr-color-border-control: var(--hr-gray-500);  /* inputs, selects, secondary buttons */
+  --hr-color-border-invalid: var(--hr-red-700);
+  --hr-border-width: 1px;
+  --hr-border-width-strong: 2px;                  /* invalid fields, current nav bar */
+
+  /* Actions */
+  --hr-color-accent: var(--hr-indigo-700);
+  --hr-color-accent-hover: var(--hr-indigo-800);
+  --hr-color-on-accent: var(--hr-gray-0);
+  --hr-color-danger: var(--hr-red-700);
+  --hr-color-danger-hover: var(--hr-red-800);
+  --hr-color-on-danger: var(--hr-gray-0);
+  --hr-color-disabled-bg: var(--hr-gray-100);
+  --hr-color-disabled-text: var(--hr-gray-600);
+  --hr-color-disabled-border: var(--hr-gray-300);
+  --hr-color-nav-current-bg: var(--hr-indigo-50);
+  --hr-color-nav-current-text: var(--hr-indigo-800);
+  --hr-color-nav-current-bar: var(--hr-indigo-700);
+  --hr-color-tooltip-bg: var(--hr-gray-900);
+  --hr-color-tooltip-text: var(--hr-gray-0);
+  --hr-color-backdrop: rgb(17 24 39 / 0.5);
+
+  /* Status pairs: background, text, border (badges), banner background */
+  --hr-status-success-bg: var(--hr-green-50);
+  --hr-status-success-text: var(--hr-green-800);
+  --hr-status-success-border: var(--hr-green-700);
+  --hr-status-success-banner-bg: var(--hr-green-50);
+  --hr-status-warning-bg: var(--hr-amber-100);
+  --hr-status-warning-text: var(--hr-amber-800);
+  --hr-status-warning-border: var(--hr-amber-700);
+  --hr-status-warning-banner-bg: var(--hr-amber-50);
+  --hr-status-danger-bg: var(--hr-red-100);
+  --hr-status-danger-text: var(--hr-red-800);
+  --hr-status-danger-border: var(--hr-red-700);
+  --hr-status-danger-banner-bg: var(--hr-red-50);
+  --hr-status-info-bg: var(--hr-indigo-50);
+  --hr-status-info-text: var(--hr-indigo-800);
+  --hr-status-info-border: var(--hr-indigo-700);
+  --hr-status-info-banner-bg: var(--hr-indigo-50);
+  --hr-status-neutral-bg: var(--hr-gray-100);
+  --hr-status-neutral-text: var(--hr-gray-700);
+  --hr-status-neutral-border: var(--hr-gray-500);
+  --hr-banner-link: var(--hr-indigo-800);          /* links inside any banner */
+
+  /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
+  --hr-focus-ring-color: var(--hr-indigo-700);
+  --hr-focus-ring-width: 2px;
+  --hr-focus-ring-offset: 2px;
+
+  /* Type */
+  --hr-font-sans: var(--hr-font-inter, system-ui), system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --hr-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --hr-font-size-xs: 0.8125rem;   /* 13 px: badges, table captions' secondary line */
+  --hr-line-height-xs: 1.125rem;
+  --hr-font-size-sm: 0.875rem;    /* 14 px: tables, hints, secondary text */
+  --hr-line-height-sm: 1.25rem;
+  --hr-font-size-md: 1rem;        /* 16 px: body, inputs, buttons */
+  --hr-line-height-md: 1.5rem;
+  --hr-font-size-lg: 1.125rem;    /* 18 px: h3 */
+  --hr-line-height-lg: 1.75rem;
+  --hr-font-size-xl: 1.25rem;     /* 20 px: h2 */
+  --hr-line-height-xl: 1.75rem;
+  --hr-font-size-2xl: 1.5rem;     /* 24 px: h1 */
+  --hr-line-height-2xl: 2rem;
+  --hr-font-weight-regular: 400;
+  --hr-font-weight-medium: 500;   /* buttons, nav items, table headers */
+  --hr-font-weight-semibold: 600; /* headings, wordmark, current nav item */
+
+  /* Spacing (4 px base) */
+  --hr-space-0: 0;
+  --hr-space-1: 0.25rem;  /* 4 */
+  --hr-space-2: 0.5rem;   /* 8 */
+  --hr-space-3: 0.75rem;  /* 12 */
+  --hr-space-4: 1rem;     /* 16 */
+  --hr-space-5: 1.25rem;  /* 20 */
+  --hr-space-6: 1.5rem;   /* 24 */
+  --hr-space-8: 2rem;     /* 32 */
+  --hr-space-10: 2.5rem;  /* 40 */
+  --hr-space-12: 3rem;    /* 48 */
+  --hr-space-16: 4rem;    /* 64 */
+
+  /* Radii */
+  --hr-radius-sm: 0.25rem;   /* inputs, buttons, code */
+  --hr-radius-md: 0.375rem;  /* panels, banners, table container */
+  --hr-radius-lg: 0.5rem;    /* dialogs, drawer edge */
+  --hr-radius-full: 9999px;  /* badges */
+
+  /* Shadows (only floating layers have one) */
+  --hr-shadow-popover: 0 4px 12px rgb(17 24 39 / 0.12);
+  --hr-shadow-dialog: 0 8px 24px rgb(17 24 39 / 0.18);
+
+  /* Z-index layers (dialogs and the drawer use the native top layer and need none) */
+  --hr-z-base: 0;
+  --hr-z-sticky: 10;     /* sticky table header inside its scroll container */
+  --hr-z-sidebar: 20;
+  --hr-z-popover: 30;    /* organization switcher and account menu lists, tooltips */
+  --hr-z-skip-link: 40;
+
+  /* Sizes */
+  --hr-sidebar-width: 15rem;        /* 240 px */
+  --hr-content-max-width: 72rem;    /* 1152 px */
+  --hr-control-height: 2.5rem;      /* 40 px: inputs, buttons */
+  --hr-control-height-compact: 2.25rem; /* 36 px: row buttons, icon-only buttons */
+  --hr-table-row-min-height: 2.75rem;   /* 44 px */
+  --hr-measure: 40rem;              /* longest line of running text */
+
+  /* Breakpoints: reference values; media queries use the literals (section H) */
+  --hr-breakpoint-md: 48em;   /* 768 px: below it the sidebar becomes a drawer */
+  --hr-breakpoint-lg: 64em;   /* 1024 px: two-column detail layouts */
+  --hr-breakpoint-xl: 80em;   /* 1280 px */
+
+  /* Motion: none unless the user allows it; colour and opacity only, never movement */
+  --hr-duration-fast: 0ms;
+  --hr-easing: ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    --hr-duration-fast: 120ms;
+  }
+}

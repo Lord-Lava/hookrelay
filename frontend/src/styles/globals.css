@@ -1,0 +1,141 @@
+/* Element defaults of the dashboard (docs/design/dashboard.md sections C.2 and H.2). Only --hr-*
+   tokens; media queries repeat the literal em values of the breakpoints. No inline style anywhere:
+   the production CSP allows styles from 'self' and the nonce only. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--hr-color-page);
+  color: var(--hr-color-text);
+  font-family: var(--hr-font-sans);
+  font-size: var(--hr-font-size-md);
+  line-height: var(--hr-line-height-md);
+  font-weight: var(--hr-font-weight-regular);
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+figure {
+  margin: 0;
+}
+
+h1 {
+  font-size: var(--hr-font-size-2xl);
+  line-height: var(--hr-line-height-2xl);
+  font-weight: var(--hr-font-weight-semibold);
+}
+
+h2 {
+  font-size: var(--hr-font-size-xl);
+  line-height: var(--hr-line-height-xl);
+  font-weight: var(--hr-font-weight-semibold);
+}
+
+h3 {
+  font-size: var(--hr-font-size-lg);
+  line-height: var(--hr-line-height-lg);
+  font-weight: var(--hr-font-weight-semibold);
+}
+
+p {
+  max-width: var(--hr-measure);
+}
+
+a {
+  color: var(--hr-color-link);
+  text-underline-offset: 0.15em;
+}
+
+a:hover {
+  color: var(--hr-color-link-hover);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+code,
+kbd,
+samp,
+pre {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-font-size-sm);
+}
+
+/* The focus ring: offset, so it never sits on a filled control (section C.4); never removed. */
+:focus-visible {
+  outline: var(--hr-focus-ring-width) solid var(--hr-focus-ring-color);
+  outline-offset: var(--hr-focus-ring-offset);
+}
+
+[tabindex='-1']:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Hidden from sight, read by screen readers. */
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* The first focusable element of every page (section D.1); visible when focused. */
+.skipLink {
+  position: absolute;
+  top: var(--hr-space-2);
+  left: var(--hr-space-2);
+  z-index: var(--hr-z-skip-link);
+  padding: var(--hr-space-2) var(--hr-space-4);
+  border-radius: var(--hr-radius-sm);
+  background: var(--hr-color-accent);
+  color: var(--hr-color-on-accent);
+  font-weight: var(--hr-font-weight-medium);
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.skipLink:focus,
+.skipLink:focus-visible {
+  transform: none;
+  color: var(--hr-color-on-accent);
+}
+
+dialog::backdrop {
+  background: var(--hr-color-backdrop);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto;
+    transition-duration: 0ms;
+  }
+}
