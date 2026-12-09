@@ -197,6 +197,7 @@ describe('list requests carry their paging explicitly', () => {
   const refused: ReadonlyArray<readonly [name: string, run: () => Promise<unknown>]> = [
     ['givenInvalidStatus_whenDeliveriesListed_thenRefusedBeforeAnyRequest', () => listDeliveries(call, PROJECT_ID, { status: 'GONE' as never })],
     ['givenLocalTimeFilter_whenDeliveriesListed_thenRefusedBeforeAnyRequest', () => listDeliveries(call, PROJECT_ID, { createdAfter: '2026-12-01T10:00' })],
+    ['givenEndpointFilterNotUuid_whenDeliveriesListed_thenRefusedBeforeAnyRequest', () => listDeliveries(call, PROJECT_ID, { endpointId: '../x' })],
     ['givenMalformedCursor_whenAttemptsListed_thenRefusedBeforeAnyRequest', () => listAttempts(call, PROJECT_ID, DELIVERY_ID, { cursor: 'a/b' })],
     ['givenLimitOver100_whenCyclesListed_thenRefusedBeforeAnyRequest', () => listCycles(call, PROJECT_ID, DELIVERY_ID, { limit: 101 })],
     ['givenNegativePage_whenEndpointsListed_thenRefusedBeforeAnyRequest', () => listEndpoints(call, PROJECT_ID, { page: -1 })],
