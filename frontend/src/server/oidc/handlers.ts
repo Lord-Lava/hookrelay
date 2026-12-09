@@ -185,8 +185,9 @@ export async function handleCallback(request: Request, bff: Bff): Promise<Respon
 }
 
 /**
- * `POST /auth/logout` (behind the proxy's Origin check, repeated here): delete the session, clear
- * the session, login and invitation cookies, then 303 to Keycloak's end-session endpoint with the
+ * `POST /auth/logout` (behind the proxy's Origin check, repeated here): delete the session and the
+ * invitation stash entry, clear the session, login and invitation cookies, then 303 to Keycloak's
+ * end-session endpoint with the
  * ID token as hint and the registered post-logout redirect `<origin>/signed-out`.
  */
 export function handleLogout(request: Request, bff: Bff): Response {
@@ -197,7 +198,7 @@ export function handleLogout(request: Request, bff: Bff): Response {
   }
   const cookieValue = readCookie(request.headers.get('cookie'), SESSION_COOKIE);
   const session = isIssuedId(cookieValue) ? bff.sessions.remove(hashId(cookieValue)) : null;
-  // Step F.4 adds the invitation stash and deletes the entry named by __Host-hr_invite here.
+  bff.invitations.remove(readCookie(request.headers.get('cookie'), INVITE_COOKIE));
   const headers = new Headers();
   headers.append('Set-Cookie', clearCookie(SESSION_COOKIE));
   headers.append('Set-Cookie', clearCookie(LOGIN_COOKIE));

@@ -6,6 +6,7 @@ import { isConfigError, loadConfig } from '#server/config.ts';
 import type { DashboardConfig } from '#server/config.ts';
 import { createLogger, stdoutWriter } from '#server/log.ts';
 import type { LineWriter, Logger } from '#server/log.ts';
+import { InvitationStash } from '#server/invitations/stash.ts';
 import { createOidcClient } from '#server/oidc/client.ts';
 import type { OidcClient } from '#server/oidc/client.ts';
 import { LoginTransactions } from '#server/oidc/transactions.ts';
@@ -26,6 +27,9 @@ export interface Bff {
   readonly log: Logger;
   readonly sessions: SessionStore;
   readonly transactions: LoginTransactions;
+  /** Invitation tokens across the sign-in redirect (F.4 H.2). */
+  readonly invitations: InvitationStash;
+  /** Sign-in starts and invitation stashes per client address (one bucket for both). */
   readonly loginLimiter: TokenBucketLimiter;
   readonly oidc: OidcClient;
   readonly verifier: SessionVerifier;
@@ -61,6 +65,7 @@ export function createBff(config: DashboardConfig, dependencies: BffDependencies
     log,
     sessions,
     transactions: new LoginTransactions({ clock, random }),
+    invitations: new InvitationStash({ clock, random }),
     loginLimiter: new TokenBucketLimiter({ clock, perMinute: LOGIN_STARTS_PER_MINUTE, maxKeys: LIMITER_MAX_KEYS }),
     oidc,
     verifier: new SessionVerifier({
@@ -85,9 +90,11 @@ export function createBff(config: DashboardConfig, dependencies: BffDependencies
 export function writeStats(bff: Bff): void {
   bff.sessions.sweep();
   bff.transactions.sweep();
+  bff.invitations.sweep();
   bff.log.stats({
     liveSessions: bff.sessions.size,
     loginTransactions: bff.transactions.size,
+    invitationStashEntries: bff.invitations.size,
     refreshFailures: bff.counters.refreshFailures,
   });
   bff.counters.refreshFailures = 0;

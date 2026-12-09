@@ -7,8 +7,9 @@ import path from 'node:path';
 import { NextRequest } from 'next/server.js';
 
 import { createBff, writeStats } from '#server/bff.ts';
+import { handleInvitationStash } from '#server/invitations/stash.ts';
 import { handleCallback, handleLogin, handleLogout, handleSessionEnded } from '#server/oidc/handlers.ts';
-import { LOGIN_COOKIE, SESSION_COOKIE } from '#server/session/cookies.ts';
+import { INVITE_COOKIE, LOGIN_COOKIE, SESSION_COOKIE } from '#server/session/cookies.ts';
 
 import { browserRequest, CookieJar, DASHBOARD_ORIGIN, location, signIn, TestClock, testConfig, testEnvironment } from './bff.ts';
 import { startFakeOidc } from './fake-oidc.ts';
@@ -60,6 +61,19 @@ oidc.behaviour.refreshInvalidGrant = false;
 const third = new CookieJar();
 await signIn(bff, oidc, third);
 sensitive.push(third.get(SESSION_COOKIE) ?? '');
+
+// An invitation token kept across a sign-in (F.4 H.2), which sign-out then deletes.
+const invitationToken = `hri_${'Q'.repeat(20)}probe${'z'.repeat(18)}`;
+const stashed = await handleInvitationStash(
+  browserRequest('/invitations/stash', third, {
+    method: 'POST',
+    headers: { origin: DASHBOARD_ORIGIN, 'content-type': 'application/json' },
+    body: JSON.stringify({ token: invitationToken }),
+  }),
+  bff,
+);
+third.apply(stashed);
+sensitive.push(invitationToken, third.get(INVITE_COOKIE) ?? '');
 handleLogout(browserRequest('/auth/logout', third, { method: 'POST', headers: { origin: 'null' } }), bff);
 handleLogout(browserRequest('/auth/logout', third, { method: 'POST', headers: { origin: DASHBOARD_ORIGIN } }), bff);
 writeStats(bff);

@@ -23,7 +23,9 @@ export type Outcome =
   | 'session_live'
   | 'loop_breaker'
   | 'signed_out'
-  | 'backend_error';
+  | 'backend_error'
+  | 'stashed'
+  | 'invalid_request';
 
 /** Route patterns and render steps, never raw URLs: paths of later pages carry IDs. */
 export type RouteLabel =
@@ -31,8 +33,10 @@ export type RouteLabel =
   | '/auth/callback'
   | '/auth/logout'
   | '/auth/session-ended'
+  | '/invitations/stash'
   | 'proxy'
-  | 'render';
+  | 'render'
+  | 'action';
 
 export interface RequestLogEntry {
   readonly level?: 'info' | 'warn' | 'error';
@@ -49,6 +53,8 @@ export interface RequestLogEntry {
 export interface StatsEntry {
   readonly liveSessions: number;
   readonly loginTransactions: number;
+  /** Invitation tokens kept across a sign-in (docs/FRONTEND_PLAN.md F.4 H.2). */
+  readonly invitationStashEntries: number;
   /** Refresh grants that failed since the previous line. */
   readonly refreshFailures: number;
 }
@@ -110,6 +116,7 @@ export function createLogger(write: LineWriter = stdoutWriter, clock: Clock = Da
           event: 'bff_stats',
           liveSessions: entry.liveSessions,
           loginTransactions: entry.loginTransactions,
+          invitationStashEntries: entry.invitationStashEntries,
           refreshFailures: entry.refreshFailures,
         }),
       );
