@@ -210,7 +210,7 @@ restores cannot be trusted.
 2. `deploy/.env.prod`: `HOOKRELAY_POSTGRES_IMAGE` (release asset `postgres-image-digest.txt`),
    `HOOKRELAY_BACKUP_AZURE_ACCOUNT` and `HOOKRELAY_DUMP_RECIPIENT`, the recipient of a classic
    X25519 dump key created off the host, where it is kept (step 5):
-   `(umask 077 && age-keygen -pq=false -o hr-beta-dumps.agekey)`, then `age-keygen -y hr-beta-dumps.agekey`,
+   `(umask 077 && age-keygen -pq=false -o hr-beta-dumps.age.key)`, then `age-keygen -y hr-beta-dumps.age.key`,
    which must print a recipient that starts with `age1` and not with `age1pq1`. The host's age
    1.1.1 cannot encrypt to the post-quantum default of age-keygen 1.4.0 and later, and `deploy.sh`
    refuses it; leave out `-pq=false` on age-keygen older than 1.3.0, which has no such flag

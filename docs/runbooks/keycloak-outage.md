@@ -129,7 +129,7 @@ nft list counter inet hookrelay_egress data_denied
      R8.4b):
 
      ```shell
-     ssh hr-beta 'sudo install -d -m 0700 /run/hookrelay/restore && sudo sh -c "umask 077; cat > /run/hookrelay/restore/backup.agekey"' < hookrelay-backup.agekey
+     ssh hr-beta 'sudo install -d -m 0700 /run/hookrelay/restore && sudo sh -c "umask 077; cat > /run/hookrelay/restore/backup.agekey"' < hr-beta-dumps.age.key
      ```
 
      Then, as root on the host, check the dump and that the identity opens it before anything
