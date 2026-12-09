@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 
 import { createSharedClock } from '#lib/shared-clock.ts';
 import { formatLocalExact, formatRelative, formatTooltip, formatUtcExact } from '#lib/time.ts';
@@ -36,6 +36,21 @@ export function RelativeTime({ dateTime, variant = 'list', past = true }: Relati
   const now = useSyncExternalStore(clock.subscribe, clock.snapshot, serverNow);
   const tooltipId = useId();
   const [dismissed, setDismissed] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  useEffect(() => {
+    if (!hovered) {
+      return undefined;
+    }
+    // A tooltip shown by hover alone must be dismissible without moving the pointer (WCAG 1.4.13):
+    // Escape anywhere hides it while the pointer stays.
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setDismissed(true);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [hovered]);
   const utc = formatUtcExact(dateTime);
   if (variant === 'detail') {
     return <time dateTime={dateTime}>{now === 0 ? utc : formatLocalExact(dateTime)}</time>;
@@ -43,7 +58,11 @@ export function RelativeTime({ dateTime, variant = 'list', past = true }: Relati
   return (
     <span
       className={`${styles['wrapper'] ?? ''} ${dismissed ? (styles['dismissed'] ?? '') : ''}`}
-      onMouseLeave={() => setDismissed(false)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => {
+        setHovered(false);
+        setDismissed(false);
+      }}
     >
       <time
         dateTime={dateTime}

@@ -1,5 +1,6 @@
 /* RelativeTime of docs/design/dashboard.md section D.13: the tooltip appears on hover and on
-   keyboard focus, stays while hovered, and Escape hides it (WCAG 1.4.13). */
+   keyboard focus, stays while the pointer is on the time or the tooltip, and Escape hides it
+   (WCAG 1.4.13). */
 .wrapper {
   position: relative;
   display: inline-block;
@@ -27,6 +28,17 @@
   visibility: hidden;
   opacity: 0;
   transition: opacity var(--hr-duration-fast) var(--hr-easing);
+}
+
+/* Bridges the gap between the time and the tooltip, so the pointer can move onto the tooltip
+   without leaving the wrapper's hover. */
+.tooltip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: var(--hr-space-1);
 }
 
 .wrapper:hover .tooltip,

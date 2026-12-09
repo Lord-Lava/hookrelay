@@ -3,6 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { expect, request as playwrightRequest, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
+import { formatTooltip } from '../src/lib/time.ts';
+
 import {
   acceptInvitation,
   accountMenu,
@@ -189,6 +191,41 @@ test('givenSixtyMembers_whenPaging_thenEachShownOnceInOrder', async ({ page }, t
   await page.goBack();
   await page.waitForURL((url) => !url.search.includes('cursor='));
   await expect.poll(() => memberNames(page)).toEqual(first);
+});
+
+// ==================== TIMESTAMPS ====================
+
+test('givenMembersPageInKolkata_whenJoinedTimeHovered_thenIcuTooltipStaysOnTheTooltipAndEscapeHidesIt', async ({ browser }, testInfo) => {
+  // Given: a browser in a zone with a half-hour offset, and the owner's own row on the members page
+  const context = await browser.newContext({ baseURL: DASHBOARD, ignoreHTTPSErrors: true, timezoneId: 'Asia/Kolkata' });
+  const page = await context.newPage();
+  await signIn(page, userFor(testInfo, 'clockOwner'));
+  const organizationId = await createOrganization(page, uniqueName('Timestamps'));
+  await page.goto(`/organizations/${organizationId}/members`);
+  const time = page.getByRole('table', { name: 'Members' }).locator('time').first();
+  const dateTime = (await time.getAttribute('datetime')) ?? '';
+  const tooltip = page.getByRole('tooltip').first();
+
+  // Then: <time dateTime> carries the console API's instant, and the browser's ICU text equals
+  // Node.js's (the strings of test/time.test.ts, in Chromium and Firefox alike)
+  expect(dateTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/);
+  await expect(tooltip).toHaveText(formatTooltip(dateTime, 'Asia/Kolkata'));
+  await expect(time).toHaveText(/^(just now|\d+ min\. ago)$/);
+  await expect(tooltip).toBeHidden();
+
+  // When: the pointer rests on the time, then moves up onto the tooltip
+  await time.hover();
+  await expect(tooltip).toBeVisible();
+  const box = await tooltip.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move((box?.x ?? 0) + 4, (box?.y ?? 0) + (box?.height ?? 0) / 2, { steps: 12 });
+
+  // Then: it stays while hovered (WCAG 1.4.13), and Escape hides it without moving the pointer
+  await expect(tooltip).toBeVisible();
+  await expect(time).not.toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(tooltip).toBeHidden();
+  await context.close();
 });
 
 // ==================== ACCESSIBILITY ====================

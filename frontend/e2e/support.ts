@@ -53,6 +53,7 @@ export const USER_LABELS = [
   'paging',
   'auditor',
   'originOwner',
+  'clockOwner',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
