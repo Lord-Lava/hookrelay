@@ -121,7 +121,8 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
   // Then: the secret, once, with the warning and the copy button; the list shows its prefix only
   const prefix = SECRET_PATTERN.exec(secret)?.[1];
   expect(prefix).toBeDefined();
-  await expect(developerPage.getByText(STORE_NOW)).toBeVisible();
+  // the warning takes focus (the submit button was disabled while pending)
+  await expect(developerPage.getByText(STORE_NOW)).toBeFocused();
   await expect(developerPage.getByText(secret, { exact: true })).toHaveCount(1);
   await expect(developerPage.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
   // only a short line is announced; the key is in no live region, so no screen reader reads it out
@@ -145,6 +146,7 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
   // and a second key from the same form: the first secret never travels back to the server
   const second = await createApiKey(developerPage, 'billing job');
   expect(second).not.toBe(secret);
+  await expect(developerPage.getByText(STORE_NOW)).toBeFocused();
   await expect(developerPage.getByText(secret, { exact: true })).toHaveCount(0);
   await log.responses();
   await developerPage.reload();
@@ -209,9 +211,10 @@ test('givenRevokedKey_whenUsedAgainstMachineApi_then401', async ({ page }, testI
   const secret = await createApiKey(page, 'billing job');
   const api = await playwrightRequest.newContext({ ignoreHTTPSErrors: true });
   expect((await postEvent(api, secret)).status()).toBe(202);
+  // Done removes its own button: focus moves to the message that replaces the panel
   await page.getByRole('button', { name: 'Done' }).click();
   const createdMessage = page.getByRole('status').filter({ hasText: 'API key "billing job" created. The key is no longer shown.' });
-  await expect(createdMessage).toBeVisible();
+  await expect(createdMessage).toBeFocused();
 
   // When: it is revoked through the confirmation dialog
   await page.getByRole('button', { name: 'Revoke billing job' }).click();

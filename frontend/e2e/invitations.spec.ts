@@ -45,7 +45,8 @@ test('givenOwner_whenInvitingDeveloper_thenLinkShownOnceAndInviteeJoinsAfterSign
   const acceptUrl = await invite(page, organizationId, invitee.email, 'Developer');
   const token = new URL(acceptUrl).hash.slice('#token='.length);
   await expect(page.getByText(acceptUrl, { exact: true })).toHaveCount(1);
-  await expect(page.getByText('Copy this link now; it cannot be shown again.')).toBeVisible();
+  // the warning takes focus (the submit button was disabled while pending)
+  await expect(page.getByText('Copy this link now; it cannot be shown again.')).toBeFocused();
   // only a short line is announced; the link is in no live region, so no screen reader reads it out
   await expect(page.getByRole('status').filter({ hasText: 'Invitation created. Copy the link below.' })).toHaveCount(1);
   await expect(page.getByRole('status').filter({ hasText: token })).toHaveCount(0);

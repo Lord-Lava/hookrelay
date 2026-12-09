@@ -1,7 +1,7 @@
 'use client';
 
 import { Check, Copy } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 
@@ -28,10 +28,17 @@ export interface OneTimeSecretProps {
 /**
  * A value shown once (docs/design/dashboard.md D.12; docs/FRONTEND_PLAN.md section 5.4): it lives
  * only in the Server Action's result and this component's state, never in a URL, storage, a log
- * or an `<input>`. Leaving the page discards it, and reloading never shows it again.
+ * or an `<input>`. Leaving the page discards it, and reloading never shows it again. Each new value
+ * moves focus to the warning (the submit button that created it is disabled while pending): the
+ * warning alone, outside every live region, so a screen reader does not read the value aloud.
  */
 export function OneTimeSecret({ warning, label, value, children, onDone }: OneTimeSecretProps) {
   const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const warningRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    warningRef.current?.focus();
+  }, [value]);
 
   useEffect(() => discardOnLeave(window, onDone, flushSync), [onDone]);
 
@@ -45,7 +52,14 @@ export function OneTimeSecret({ warning, label, value, children, onDone }: OneTi
   }
 
   return (
-    <Banner tone="warning" title={warning}>
+    <Banner
+      tone="warning"
+      title={
+        <span ref={warningRef} tabIndex={-1}>
+          {warning}
+        </span>
+      }
+    >
       <div className={styles['panel']}>
         {children}
         <p className={styles['label']}>{label}</p>
