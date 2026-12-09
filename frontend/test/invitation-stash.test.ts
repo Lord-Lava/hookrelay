@@ -134,6 +134,19 @@ describe('POST /invitations/stash', () => {
     assert.equal(bff.invitations.size, 0);
   });
 
+  test('givenContentLengthOver1KiBWithSmallValidBody_whenStashed_then400AndNothingStored', async () => {
+    // Given: the declared length alone exceeds 1 KiB; the body itself is small and valid
+    const body = JSON.stringify({ token: TOKEN });
+
+    // When
+    const response = await handleInvitationStash(stashRequest(new CookieJar(), body, { 'content-length': '2000' }), bff);
+
+    // Then
+    assert.equal(response.status, 400);
+    assert.deepEqual(response.headers.getSetCookie(), []);
+    assert.equal(bff.invitations.size, 0);
+  });
+
   test('givenContentLengthUnderstatingTheBody_whenStashed_then400AndNothingStored', async () => {
     // Given: a small declared length, but the body read from the stream is larger than 1 KiB
     const body = JSON.stringify({ token: TOKEN }) + ' '.repeat(1100);
