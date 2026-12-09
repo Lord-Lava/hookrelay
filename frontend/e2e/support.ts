@@ -40,7 +40,8 @@ export const PROJECTS = ['chromium', 'firefox'] as const;
  * and never joins an organization; `newcomer` has no membership until its onboarding test; the
  * others are the roles of the F.4 journeys, each test with its own owner, because one user may
  * create at most five organizations a day (docs/AUTH_PLAN.md A.8). The F.5 journeys add the owners
- * and members of the project and API-key tests.
+ * and members of the project and API-key tests, the F.6 journeys those of the endpoint, delivery and
+ * event tests (each owner creates at most four organizations).
  */
 export const USER_LABELS = [
   'primary',
@@ -66,6 +67,16 @@ export const USER_LABELS = [
   'projectOwner',
   'keysAuditor',
   'keysNarrowOwner',
+  'endpointsOwner',
+  'endpointsDeveloper',
+  'endpointsPagingOwner',
+  'payloadOwner',
+  'replayOwner',
+  'deliveriesViewerOwner',
+  'deliveriesViewer',
+  'deliveriesPagingOwner',
+  'operationsAuditor',
+  'operationsNarrowOwner',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
@@ -235,8 +246,9 @@ export function pagingSeedFor(testInfo: TestInfo): PagingSeed {
 }
 
 /**
- * Records an API key secret a test created (HOOKRELAY_E2E_SECRETS_FILE, a file of the harness's
- * state directory), so that scripts/verify-dashboard-e2e.py checks that no container log holds it.
+ * Records a secret a test created, an API key or an endpoint's signing secret (HOOKRELAY_E2E_SECRETS_FILE,
+ * a file of the harness's state directory), so that scripts/verify-dashboard-e2e.py checks that no
+ * container log holds it.
  */
 export function recordCreatedSecret(secret: string): void {
   appendFileSync(requiredEnvironment('HOOKRELAY_E2E_SECRETS_FILE'), `${secret}\n`, { mode: 0o600 });
