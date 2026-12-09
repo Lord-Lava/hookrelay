@@ -173,9 +173,18 @@ export async function setDashboardAccessTokenLifespan(seconds: number): Promise<
     return adminCall(`/clients/${id}`, { method: 'PUT', body: JSON.stringify({ ...client, attributes: next }) }, 204);
   };
   await put(String(seconds));
+  const current = async (): Promise<string | undefined> =>
+    ((await adminCall(`/clients/${id}`, { method: 'GET' }, 200)) as { attributes?: Record<string, string> }).attributes?.[ACCESS_TOKEN_LIFESPAN];
   return async () => {
-    // An empty lifespan is Keycloak's "not set": the realm's default applies again.
+    // An empty lifespan is Keycloak's "not set": the realm's default applies again. Should Keycloak
+    // keep the shortened value instead, the realm's own lifespan is set explicitly (the same
+    // behaviour); a lifespan that is still short fails the test rather than the tests after it.
     await put(previous ?? '');
+    if ((await current()) === String(seconds)) {
+      const realm = (await adminCall('', { method: 'GET' }, 200)) as { accessTokenLifespan?: number };
+      await put(String(realm.accessTokenLifespan ?? 300));
+    }
+    expect(await current(), 'the dashboard client\'s access-token lifespan was not restored').not.toBe(String(seconds));
   };
 }
 
