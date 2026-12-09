@@ -125,6 +125,9 @@ test('givenAdmin_whenPromotingToOwnerViaCraftedServerActionInput_thenBackend403S
   await adminPage.goto(`/organizations/${organizationId}/members`);
   const select = adminPage.getByLabel('Your role');
   await expect(select.locator('option')).toHaveText(['Admin', 'Developer', 'Viewer']);
+  // The table has hydrated (its timestamps turned relative) before the DOM is changed: an option
+  // added to the server-rendered HTML before hydration would be discarded by React.
+  await expect(adminPage.getByRole('table', { name: 'Members' }).locator('time').first()).toHaveText(/^(just now|\d+ min ago)$/);
 
   // When: the form is changed in the browser to send "owner", which the page never offers
   await select.evaluate((element) => {
@@ -207,13 +210,14 @@ test('givenMembersPageInKolkata_whenJoinedTimeHovered_thenIcuTooltipStaysOnTheTo
   await page.goto(`/organizations/${organizationId}/members`);
   const time = page.getByRole('table', { name: 'Members' }).locator('time').first();
   const dateTime = (await time.getAttribute('datetime')) ?? '';
-  const tooltip = page.getByRole('tooltip').first();
+  // A hidden tooltip is not in the accessibility tree, so it is located by its role attribute
+  const tooltip = page.locator('[role="tooltip"]').first();
 
   // Then: <time dateTime> carries the console API's instant, and the browser's ICU text equals
   // Node.js's (the strings of test/time.test.ts, in Chromium and Firefox alike)
   expect(dateTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/);
   await expect(tooltip).toHaveText(formatTooltip(dateTime, 'Asia/Kolkata'));
-  await expect(time).toHaveText(/^(just now|\d+ min\. ago)$/);
+  await expect(time).toHaveText(/^(just now|\d+ min ago)$/);
   await expect(tooltip).toBeHidden();
 
   // When: the pointer rests on the time, then moves up onto the tooltip
