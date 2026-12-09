@@ -1,0 +1,177 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+import {
+  deadLetteredDelivery,
+  deliveriesOf,
+  endpointViaApi,
+  eventViaApi,
+  machineApi,
+  oneTimeSigningSecret,
+  openDelivery,
+  projectWithKey,
+  receiver,
+} from './operations.ts';
+import { expectNoPageScroll, expectNoSeriousAxeViolations, recordCreatedSecret, recordCspViolations, userFor } from './support.ts';
+
+/**
+ * Accessibility and reflow of the F.6 pages (docs/FRONTEND_PLAN.md F.6 J and M.5, design G): axe on
+ * every page and dialog of the step without a serious or critical violation and without a CSP
+ * violation, and no page-level horizontal scroll at 320 CSS px with a long endpoint URL and a long
+ * event type.
+ */
+
+/** The endpoint ID of the first row of the endpoints table. */
+async function firstEndpointId(page: Page): Promise<string> {
+  const href = (await page.getByRole('table', { name: 'Endpoints' }).locator('tbody th a').first().getAttribute('href')) ?? '';
+  return href.split('/').at(-1) ?? '';
+}
+
+test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', async ({ page }, testInfo) => {
+  test.setTimeout(300_000);
+  // Given
+  const violations = await recordCspViolations(page);
+  // Playwright 1.65.2's Firefox crashes its content process when a complete axe-core scan and typing
+  // into a form field meet in one document (F.4 and F.5): the states with a typed field are scanned in
+  // Chromium only; every page is scanned in a fresh document in both browsers.
+  const scanTypedForms = testInfo.project.name !== 'firefox';
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const setup = await projectWithKey(page, userFor(testInfo, 'operationsAuditor'), 'Operations accessibility');
+  const api = await machineApi(setup.apiKey);
+  const base = `/projects/${setup.projectId}`;
+
+  // When / Then: the overview and the endpoints page, empty
+  await page.goto(base);
+  await expect(page.getByRole('heading', { level: 2, name: 'Recent dead letters' })).toBeVisible();
+  await expectNoSeriousAxeViolations(page, testInfo, 'project overview, no endpoints');
+  await page.goto(`${base}/endpoints`);
+  await expectNoSeriousAxeViolations(page, testInfo, 'endpoints, empty');
+  // the creation form and the one-time signing secret
+  await page.getByRole('button', { name: 'New endpoint' }).click();
+  await page.getByLabel('Endpoint URL').fill(`${receiver()}/hook/ok`);
+  if (scanTypedForms) {
+    await expectNoSeriousAxeViolations(page, testInfo, 'endpoints with the form open');
+  }
+  await page.getByRole('region', { name: 'New endpoint' }).getByRole('button', { name: 'Create endpoint' }).click();
+  await expect(oneTimeSigningSecret(page)).toBeVisible();
+  recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
+  if (scanTypedForms) {
+    await expectNoSeriousAxeViolations(page, testInfo, 'endpoints with the one-time signing secret');
+  }
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.goto(`${base}/endpoints`);
+  await expectNoSeriousAxeViolations(page, testInfo, 'endpoints, one endpoint');
+
+  // the endpoint page, its disable and rotate dialogs and the rotated secret
+  const endpointId = await firstEndpointId(page);
+  await page.goto(`${base}/endpoints/${endpointId}`);
+  await expectNoSeriousAxeViolations(page, testInfo, 'endpoint');
+  await page.getByRole('button', { name: 'Disable endpoint' }).click();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectNoSeriousAxeViolations(page, testInfo, 'disable dialog');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Rotate signing secret' }).click();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectNoSeriousAxeViolations(page, testInfo, 'rotate dialog');
+  await page.getByRole('dialog').getByRole('button', { name: 'Rotate secret' }).click();
+  await expect(oneTimeSigningSecret(page)).toBeVisible();
+  recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
+  await expectNoSeriousAxeViolations(page, testInfo, 'endpoint with the rotated secret');
+  await page.getByRole('button', { name: 'Done' }).click();
+
+  // the deliveries, the dead letters and refused filters
+  const { deliveryId, eventId } = await deadLetteredDelivery(api);
+  await page.goto(`${base}/deliveries`);
+  await expect(page.getByRole('table', { name: 'Deliveries, newest first' })).toBeVisible();
+  await expectNoSeriousAxeViolations(page, testInfo, 'deliveries');
+  await page.goto(`${base}/deliveries?limit=20&status=DEAD_LETTERED`);
+  await expectNoSeriousAxeViolations(page, testInfo, 'dead letters');
+  await page.goto(`${base}/deliveries?limit=20&status=gone&createdAfter=yesterday`);
+  await expect(page.getByText('There is a problem')).toBeVisible();
+  await expectNoSeriousAxeViolations(page, testInfo, 'deliveries with refused filters');
+
+  // the delivery with its replay form, the replay dialog and the outcome
+  await openDelivery(page, setup.projectId, deliveryId);
+  await expectNoSeriousAxeViolations(page, testInfo, 'dead-lettered delivery');
+  await page.getByRole('button', { name: 'Replay delivery' }).click();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectNoSeriousAxeViolations(page, testInfo, 'replay dialog');
+  await page.getByRole('dialog').getByRole('button', { name: 'Replay delivery' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Replay started: cycle 1.' })).toBeFocused();
+  await expectNoSeriousAxeViolations(page, testInfo, 'delivery after a replay');
+
+  // the events, a small one and one above 64 KiB
+  await page.goto(`${base}/events/${eventId}`);
+  await expectNoSeriousAxeViolations(page, testInfo, 'event');
+  const large = await eventViaApi(api, 'report.ready', `{"rows":"${'x'.repeat(70_000)}"}`);
+  await page.goto(`${base}/events/${large}`);
+  await expect(page.getByRole('button', { name: 'Show all' })).toBeVisible();
+  await expectNoSeriousAxeViolations(page, testInfo, 'event above 64 KiB');
+
+  // the overview with its panels, and the filters' disclosure at 375 px
+  await page.goto(base);
+  await expect(page.getByRole('table', { name: 'Recent dead letters' })).toBeVisible();
+  await expectNoSeriousAxeViolations(page, testInfo, 'project overview with endpoints and a dead letter');
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto(`${base}/deliveries?limit=20&status=DEAD_LETTERED`);
+  const toggle = page.getByRole('button', { name: 'Filters (1 active)' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByLabel('Status')).toBeHidden();
+  await toggle.click();
+  await expect(page.getByLabel('Status')).toBeVisible();
+  await expectNoSeriousAxeViolations(page, testInfo, 'deliveries with the filters open at 375 px');
+  expect(violations).toEqual([]);
+  await api.dispose();
+});
+
+// ==================== REFLOW ====================
+
+test('givenLongEndpointUrlAndEventType_whenOperationsPagesOpenedAt320_thenNoPageLevelHorizontalScroll', async ({ page }, testInfo) => {
+  test.slow();
+  // Given: an endpoint URL and an event type without a break opportunity, and a dead letter of both
+  const setup = await projectWithKey(page, userFor(testInfo, 'operationsNarrowOwner'), 'Operations reflow');
+  const api = await machineApi(setup.apiKey);
+  const url = `${receiver()}/hook/gone?${'q'.repeat(240)}`;
+  const eventType = `order.${'a'.repeat(110)}`;
+  const endpointId = await endpointViaApi(api, url, [eventType]);
+  const eventId = await eventViaApi(api, eventType, '{"orderId":"88412"}');
+  const [deliveryId = ''] = await deliveriesOf(api, eventId, 'DEAD_LETTERED');
+  const base = `/projects/${setup.projectId}`;
+  await page.setViewportSize({ width: 320, height: 640 });
+
+  // When / Then: the endpoints list and the endpoint page (the URL is its title and breadcrumb)
+  await page.goto(`${base}/endpoints`);
+  await expectNoPageScroll(page, 'endpoints at 320 px');
+  await page.goto(`${base}/endpoints/${endpointId}`);
+  await expect(page.getByRole('heading', { level: 1, name: url })).toBeVisible();
+  await expectNoPageScroll(page, 'endpoint at 320 px');
+  for (const [button, title] of [
+    ['Disable endpoint', `Disable the endpoint ${url}?`],
+    ['Rotate signing secret', `Rotate the signing secret of ${url}?`],
+    ['Delete endpoint', `Delete the endpoint ${url}?`],
+  ] as const) {
+    await page.getByRole('button', { name: button }).click();
+    const dialog = page.getByRole('dialog', { name: title });
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth), `the ${button} dialog scrolls sideways`).toBeLessThanOrEqual(0);
+    await expectNoPageScroll(page, `the ${button} dialog at 320 px`);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+  }
+  // the deliveries with their filters, the delivery and its replay dialog, the event and the overview
+  await page.goto(`${base}/deliveries`);
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await expectNoPageScroll(page, 'deliveries with the filters open at 320 px');
+  await page.goto(`${base}/deliveries/${deliveryId}`);
+  await expectNoPageScroll(page, 'delivery at 320 px');
+  await page.getByRole('button', { name: 'Replay delivery' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expectNoPageScroll(page, 'the replay dialog at 320 px');
+  await page.keyboard.press('Escape');
+  await page.goto(`${base}/events/${eventId}`);
+  await expect(page.getByRole('heading', { level: 1, name: `Event ${eventType}` })).toBeVisible();
+  await expectNoPageScroll(page, 'event at 320 px');
+  await page.goto(base);
+  await expectNoPageScroll(page, 'project overview at 320 px');
+  await api.dispose();
+});
