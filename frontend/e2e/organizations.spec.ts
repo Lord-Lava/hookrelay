@@ -265,6 +265,11 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await expectNoSeriousAxeViolations(page, testInfo, 'members');
   // the table's empty status region is in the accessibility tree before its first message
   await expect(page.getByRole('status').and(page.locator('[tabindex="-1"]'))).toHaveCount(1);
+  // a problem under the page's own header is an h2: one h1 per page
+  await page.goto(`${base}/members?cursor=${encodeURIComponent('not a cursor')}&limit=50`);
+  await expect(page.getByRole('heading', { level: 2, name: 'This page link is no longer valid' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(['Members']);
+  await expectNoSeriousAxeViolations(page, testInfo, 'members, invalid page link');
   await page.goto(`${base}/invitations`);
   await expectNoSeriousAxeViolations(page, testInfo, 'invitations, empty');
   await invite(page, organizationId, `axe-${randomBytes(4).toString('hex')}@example.test`, 'Viewer');

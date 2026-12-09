@@ -66,7 +66,7 @@ export default async function MembersPage({ params, searchParams }: Props) {
     return (
       <>
         {header}
-        <PageProblemView problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={`${path}?limit=${MEMBER_PAGE_LIMIT}`} />
+        <PageProblemView headingLevel={2} problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={`${path}?limit=${MEMBER_PAGE_LIMIT}`} />
       </>
     );
   }
@@ -79,6 +79,7 @@ export default async function MembersPage({ params, searchParams }: Props) {
       <>
         {header}
         <PageProblemView
+          headingLevel={2}
           problem={loaded.problem}
           requestId={loaded.requestId}
           retryHref={path}

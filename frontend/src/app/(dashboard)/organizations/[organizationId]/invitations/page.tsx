@@ -51,7 +51,7 @@ export default async function InvitationsPage({ params, searchParams }: Props) {
     return (
       <>
         {header}
-        <PageProblemView problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={firstPageHref} />
+        <PageProblemView headingLevel={2} problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={firstPageHref} />
       </>
     );
   }
@@ -66,6 +66,7 @@ export default async function InvitationsPage({ params, searchParams }: Props) {
       <section aria-label="Open invitations" className={styles['section']}>
         {loaded.kind === 'problem' ? (
           <PageProblemView
+            headingLevel={2}
             problem={loaded.problem}
             requestId={loaded.requestId}
             retryHref={path}
