@@ -137,10 +137,16 @@ test('givenAcceptLink_whenOpened_thenFragmentRemovedFromAddressBar', async ({ pa
   expect(page.url()).toBe(`${DASHBOARD}/invitations/accept`);
   expect(await page.evaluate(() => window.location.href)).toBe(`${DASHBOARD}/invitations/accept`);
   release();
+  // A refused sign-in start is retried by itself (the token is stashed by then); a refused stash by
+  // opening the link again, so each retry takes one token of the sign-in limit
   await reachSignIn(
     page,
     () => Promise.resolve(),
     async () => {
+      if (new URL(page.url()).pathname === '/auth/login') {
+        await page.reload();
+        return;
+      }
       await page.goto('about:blank');
       await page.goto(`/invitations/accept#token=${token}`);
     },

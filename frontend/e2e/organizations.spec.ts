@@ -178,6 +178,8 @@ test('givenSixtyMembers_whenPaging_thenEachShownOnceInOrder', async ({ page }, t
 
   // When: the first page, then "Next page" until there is none
   await page.goto(`/organizations/${organizationId}/members`);
+  // The page streams its loading state first (design D.18): read the rows once the table is shown
+  await expect(page.getByRole('table', { name: 'Members' }).locator('tbody tr')).toHaveCount(50);
   const first = await memberNames(page);
   const pagination = page.getByRole('navigation', { name: 'Pagination' });
   await expect(pagination.getByRole('link', { name: 'First page' })).toHaveCount(0);
@@ -185,6 +187,7 @@ test('givenSixtyMembers_whenPaging_thenEachShownOnceInOrder', async ({ page }, t
   expect(await next.getAttribute('href')).toMatch(/[?&]limit=50(&|$)/);
   await next.click();
   await page.waitForURL(/cursor=/);
+  await expect(page.getByRole('table', { name: 'Members' }).locator('tbody tr')).toHaveCount(10);
   const second = await memberNames(page);
 
   // Then: 50 and 10, each member once, in join order, the paging user last
