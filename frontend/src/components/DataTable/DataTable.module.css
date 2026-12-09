@@ -1,6 +1,10 @@
 /* DataTable of docs/design/dashboard.md section D.6 and D-UI7: comfortable rows, a caption, header
    cells with scope, and horizontal scroll inside the labelled region at narrow widths. */
 .region {
+  /* The containing block of the visually hidden texts in the cells (absolutely positioned), so the
+     region's scrolling clips them too: otherwise one sits at the table's far edge and makes the
+     whole page scroll sideways at 320 px (design section G). */
+  position: relative;
   max-width: 100%;
   overflow-x: auto;
   border: var(--hr-border-width) solid var(--hr-color-border-subtle);
