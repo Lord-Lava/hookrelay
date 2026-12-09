@@ -283,8 +283,12 @@ Caddy's network namespace, with a hosts file that maps the `*.localhost` names t
 test runner's own HTTP client (`global-setup.ts` creates a set of users per browser project
 through Keycloak's admin API; before the tests the script inserts each project's paging
 organization of 59 members and an invitation for its paging user with `psql`, because the console's
-invitation quota of 30 per hour rules out building it through the API). A
-second phase recreates the backend with a mismatched audience and runs only the tests tagged
+invitation quota of 30 per hour rules out building it through the API). Every test of both
+browsers comes from one address, so `support.ts` waits out the dashboard's sign-in limit (30
+starts per minute, shared by `/auth/login` and `/invitations/stash`) and tries again, and the
+null-Origin frame test grants Chromium's `local-network-access` permission to its attacker page
+(Chromium keeps a public page's frame from reaching the local stack; in production both sites are
+public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when both browser projects ran every test of the phase (the
 count of test declarations in `e2e/*.spec.ts`: 24 and 1 per browser) without a failure, error or
 skip. It captures every container log before the backend is recreated (the recreate discards the

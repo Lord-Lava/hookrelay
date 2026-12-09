@@ -12,6 +12,7 @@ import {
   JWT_PATTERN,
   PROTECTED_HEADING,
   PROTECTED_PAGE,
+  reachSignIn,
   recordCspViolations,
   SAME_SITE_ORIGIN,
   SESSION_COOKIE,
@@ -62,8 +63,7 @@ test.describe('without JavaScript', () => {
 
     // Then: signed out at the dashboard and at Keycloak (a new visit asks for the password again)
     await expect(page.getByRole('heading', { name: 'You are signed out' })).toBeVisible();
-    await page.goto(PROTECTED_PAGE);
-    await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
+    await reachSignIn(page, () => page.goto(PROTECTED_PAGE));
     await expect(page.locator('#password')).toBeVisible();
   });
 });
@@ -219,11 +219,11 @@ test('givenSignedOut_whenBackNavigation_thenRedirectedToLogin', async ({ page },
   await signIn(page, userFor(testInfo));
   await signOut(page);
 
-  // When: back to the protected page, which the browser may not show from its cache (no-store)
-  await page.goBack();
+  // When: back to the protected page, which the browser may not show from its cache (no-store); it
+  // ends at Keycloak's sign-in form
+  await reachSignIn(page, () => page.goBack());
 
   // Then
-  await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
   await expect(page.locator('#password')).toBeVisible();
   await expect(page.getByRole('heading', { name: PROTECTED_HEADING })).toHaveCount(0);
 });
@@ -288,17 +288,31 @@ test('givenCallbackCompleted_whenCaddyAccessLogRead_thenNoCodeOrStateValue', asy
   expect(logFile, 'HOOKRELAY_E2E_CADDY_LOG names the file that receives Caddy\'s log').toBeTruthy();
 
   // When: Caddy's log once it holds both requests of this sign-in: the sign-in host's form post, whose
-  // answer redirects to the callback with the code, and the callback itself
-  const logged = (host: string, path: string): boolean =>
-    readFileSync(logFile ?? '', 'utf8')
-      .split('\n')
-      .some((line) => line.includes(marker) && line.includes(`"host":"${host}"`) && line.includes(path));
+  // answer redirects to the callback with the code, and the callback itself. The harness replaces the
+  // file atomically twice a second; a shared folder of Docker Desktop can show that as a moment
+  // without the file, which is read as an empty log.
+  const readLog = (): string => {
+    try {
+      return readFileSync(logFile ?? '', 'utf8');
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+        return '';
+      }
+      throw error;
+    }
+  };
+  const logged = (text: string, host: string, path: string): boolean =>
+    text.split('\n').some((line) => line.includes(marker) && line.includes(`"host":"${host}"`) && line.includes(path));
+  let log = '';
   await expect
-    .poll(() => logged('auth.localhost', '/login-actions/authenticate') && logged('app.localhost', '/auth/callback'), {
-      timeout: 20_000,
-    })
+    .poll(
+      () => {
+        log = readLog();
+        return logged(log, 'auth.localhost', '/login-actions/authenticate') && logged(log, 'app.localhost', '/auth/callback');
+      },
+      { timeout: 20_000 },
+    )
     .toBe(true);
-  const log = readFileSync(logFile ?? '', 'utf8');
 
   // Then
   for (const value of values) {

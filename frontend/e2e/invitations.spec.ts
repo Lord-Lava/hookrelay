@@ -5,14 +5,14 @@ import type { Request } from '@playwright/test';
 
 import {
   acceptInvitation,
-  AUTHORIZATION_ENDPOINT,
   createOrganization,
   DASHBOARD,
   invite,
   newPersonContext,
+  openAcceptLinkAndSignIn,
+  reachSignIn,
   recordCspViolations,
   signIn,
-  submitKeycloakForm,
   uniqueName,
   userFor,
 } from './support.ts';
@@ -55,11 +55,13 @@ test('givenOwner_whenInvitingDeveloper_thenLinkShownOnceAndInviteeJoinsAfterSign
   expect(new URL(inviteePage.url()).pathname).toBe(`/organizations/${organizationId}`);
   await expect(inviteePage.getByRole('status')).toContainText(`You joined ${name} as Developer.`);
   await expect(inviteePage.getByText('Your role: Developer')).toBeVisible();
-  // the token was in no request URL, only in the stash request's JSON body, never in browser storage
+  // the token was in no request URL, only in the stash requests' JSON bodies (one per opening of the
+  // link; the helper opens it again when the sign-in limit refused it), never in browser storage
   expect(token).toMatch(/^hri_[A-Za-z0-9_-]{43}$/);
   expect(requests.filter((request) => request.url().includes(token)).map((request) => request.url())).toEqual([]);
   const stashed = requests.filter((request) => request.url() === `${DASHBOARD}/invitations/stash`);
-  expect(stashed.map((request) => [request.method(), request.postDataJSON()])).toEqual([['POST', { token }]]);
+  expect(stashed.length).toBeGreaterThan(0);
+  expect(stashed.map((request) => [request.method(), request.postDataJSON()])).toEqual(stashed.map(() => ['POST', { token }]));
   const storage = await inviteePage.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), document.cookie]));
   expect(storage).not.toContain(token);
   expect(violations).toEqual([]);
@@ -83,10 +85,7 @@ test('givenInviteeWithOtherEmail_whenAccepting_thenEmailMismatchMessage', async 
   const strangerPage = await strangerContext.newPage();
 
   // When
-  await strangerPage.goto(acceptUrl);
-  await strangerPage.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
-  await submitKeycloakForm(strangerPage, stranger);
-  await strangerPage.waitForURL(`${DASHBOARD}/invitations/accept`);
+  await openAcceptLinkAndSignIn(strangerPage, acceptUrl, stranger);
   await strangerPage.getByRole('button', { name: 'Accept invitation' }).click();
 
   // Then: the specific message, and no membership
@@ -127,7 +126,14 @@ test('givenAcceptLink_whenOpened_thenFragmentRemovedFromAddressBar', async ({ pa
   expect(page.url()).toBe(`${DASHBOARD}/invitations/accept`);
   expect(await page.evaluate(() => window.location.href)).toBe(`${DASHBOARD}/invitations/accept`);
   release();
-  await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
+  await reachSignIn(
+    page,
+    () => Promise.resolve(),
+    async () => {
+      await page.goto('about:blank');
+      await page.goto(`/invitations/accept#token=${token}`);
+    },
+  );
   expect(urls.filter((url) => url.includes(token))).toEqual([]);
   expect(await page.context().cookies(DASHBOARD)).toContainEqual(expect.objectContaining({ name: '__Host-hr_invite', httpOnly: true, secure: true, sameSite: 'Lax' }));
 });

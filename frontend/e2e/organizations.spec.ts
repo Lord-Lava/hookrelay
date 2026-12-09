@@ -146,10 +146,18 @@ test('givenAdmin_whenPromotingToOwnerViaCraftedServerActionInput_thenBackend403S
 
 // ==================== PAGING ====================
 
-/** The first line of each row header: the member's name, with " (you)" on the own row. */
-async function memberNames(page: Page): Promise<string[]> {
-  const headers = await page.getByRole('table', { name: 'Members' }).locator('tbody th').allInnerTexts();
-  return headers.map((text) => text.split('\n')[0]?.trim() ?? '');
+/** Each row header's own text: the member's name, with " (you)" on the own row, without the email under it. */
+function memberNames(page: Page): Promise<string[]> {
+  return page
+    .getByRole('table', { name: 'Members' })
+    .locator('tbody th')
+    .evaluateAll((cells) =>
+      cells.map((cell) =>
+        Array.from(cell.childNodes, (node) => (node.nodeType === Node.TEXT_NODE ? (node.textContent ?? '') : ''))
+          .join('')
+          .trim(),
+      ),
+    );
 }
 
 test('givenSixtyMembers_whenPaging_thenEachShownOnceInOrder', async ({ page }, testInfo) => {
@@ -179,7 +187,8 @@ test('givenSixtyMembers_whenPaging_thenEachShownOnceInOrder', async ({ page }, t
   await expect(pagination.getByRole('link', { name: 'Next page' })).toHaveCount(0);
   await expect(pagination.getByRole('link', { name: 'First page' })).toHaveAttribute('href', `/organizations/${organizationId}/members?limit=50`);
   await page.goBack();
-  expect(await memberNames(page)).toEqual(first);
+  await page.waitForURL((url) => !url.search.includes('cursor='));
+  await expect.poll(() => memberNames(page)).toEqual(first);
 });
 
 // ==================== ACCESSIBILITY ====================
@@ -193,24 +202,36 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await expectNoSeriousAxeViolations(page, testInfo, 'onboarding');
   const organizationId = await createOrganization(page, uniqueName('Accessibility'));
   const base = `/organizations/${organizationId}`;
+  // Playwright 1.65.2's Firefox crashed its content process when a complete axe-core scan and typing
+  // into a form field (Playwright's fill, or setting the value from the page) met in one document:
+  // the settings page and the invitations page after an invitation, on every run on 2026-12-09
+  // (not the pages scanned without typing, and not with a subset of the rules). Those three states
+  // are scanned in Chromium only; their behaviour is still checked in both browsers.
+  const scanTypedForms = testInfo.project.name !== 'firefox';
 
   // When / Then: every F.4 page, the one-time link, the confirmation dialog and the narrow drawer
   await expectNoSeriousAxeViolations(page, testInfo, 'overview');
   await page.goto('/organizations');
   await expectNoSeriousAxeViolations(page, testInfo, 'organizations');
   await page.goto(`${base}/settings`);
-  await expectNoSeriousAxeViolations(page, testInfo, 'settings');
+  if (scanTypedForms) {
+    await expectNoSeriousAxeViolations(page, testInfo, 'settings');
+  }
   await page.getByLabel('Organization name').fill('');
   await page.getByRole('button', { name: 'Save name' }).click();
-  await expect(page.locator('[tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
+  await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
   await expect(page.getByLabel('Organization name')).toHaveAttribute('aria-invalid', 'true');
-  await expectNoSeriousAxeViolations(page, testInfo, 'settings with an error summary');
+  if (scanTypedForms) {
+    await expectNoSeriousAxeViolations(page, testInfo, 'settings with an error summary');
+  }
   await page.goto(`${base}/members`);
   await expectNoSeriousAxeViolations(page, testInfo, 'members');
   await page.goto(`${base}/invitations`);
   await expectNoSeriousAxeViolations(page, testInfo, 'invitations, empty');
   await invite(page, organizationId, `axe-${randomBytes(4).toString('hex')}@example.test`, 'Viewer');
-  await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the one-time link');
+  if (scanTypedForms) {
+    await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the one-time link');
+  }
   await page.reload();
   await page.getByRole('button', { name: /^Revoke/ }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
@@ -291,6 +312,9 @@ test('givenCraftedServerActionPostWithNullOrigin_whenSubmitted_thenForbidden', a
   const frame = `<!DOCTYPE html><form method="post" enctype="multipart/form-data" action="${DASHBOARD}${settingsPath}">
     <input type="hidden" name="$ACTION_ID_${actionId}" value=""><input type="hidden" name="name" value="Renamed by the frame">
     </form><script>document.forms[0].submit();</script>`;
+  // Chromium's Local Network Access check blocks a public page's frame from navigating to the local
+  // e2e stack; in production both sites are public, so the test grants what production would not need.
+  await page.context().grantPermissions(['local-network-access'], { origin: CROSS_SITE_ORIGIN });
   await page.route(`${CROSS_SITE_ORIGIN}/**`, (route) =>
     route.fulfill({
       contentType: 'text/html',
@@ -304,10 +328,12 @@ test('givenCraftedServerActionPostWithNullOrigin_whenSubmitted_thenForbidden', a
     page.goto(`${CROSS_SITE_ORIGIN}/frame`),
   ]);
 
-  // Then: the proxy refused it before Next.js saw the action, and the name is unchanged
+  // Then: the proxy refused it before Next.js saw the action, and the name is unchanged. The body is
+  // not read: the answer's frame-ancestors 'none' keeps the browser from showing it in the frame, and
+  // Firefox discards it (the APIRequestContext test below reads it).
   expect((await response.request().allHeaders())['origin']).toBe('null');
   expect(response.status()).toBe(403);
-  expect((await response.text()).trim()).toBe('Forbidden');
+  expect(response.headers()['content-type']).toMatch(/^text\/plain/);
   await expectOrganizationName(page, settingsPath, name);
 });
 

@@ -130,23 +130,49 @@ export function newPersonContext(browser: Browser): Promise<BrowserContext> {
   return browser.newContext({ baseURL: DASHBOARD, ignoreHTTPSErrors: true });
 }
 
-const SIGN_IN_ATTEMPTS = 4;
+const SIGN_IN_ATTEMPTS = 10;
+const SIGN_IN_WAIT_MS = 3_000;
+/** The dashboard's answers when the sign-in limit is reached: `/auth/login`'s 429 page, the accept page's stash 429. */
+const SIGN_IN_LIMITED = /^Too many (requests|attempts)$/;
+
+type SignInState = 'sign-in' | 'limited' | 'pending';
+
+async function signInState(page: Page): Promise<SignInState> {
+  if (page.url().startsWith(AUTHORIZATION_ENDPOINT)) {
+    return 'sign-in';
+  }
+  try {
+    return (await page.getByText(SIGN_IN_LIMITED).count()) > 0 ? 'limited' : 'pending';
+  } catch {
+    // The page navigated while it was read.
+    return 'pending';
+  }
+}
 
 /**
- * Opens `/auth/login`, waiting out the dashboard's sign-in limit (30 starts per minute per client
- * address, FRONTEND_PLAN section 7; every test of both browsers shares one address) by honouring
- * its Retry-After, then waits for Keycloak's own sign-in form.
+ * Runs `open` until the browser shows Keycloak's sign-in form, waiting out the dashboard's sign-in
+ * limit (30 starts per minute per client address, FRONTEND_PLAN section 7, shared by `/auth/login`
+ * and `/invitations/stash`; every test of both browsers comes from one address). When the page
+ * shows the limit's answer, `retry` (by default a reload of that page) tries again a few seconds
+ * later, as a user would.
  */
-async function openSignIn(page: Page, returnTo: string): Promise<void> {
+export async function reachSignIn(page: Page, open: () => Promise<unknown>, retry: () => Promise<unknown> = () => page.reload()): Promise<void> {
+  await open();
   for (let attempt = 1; ; attempt += 1) {
-    const response = await page.goto(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
-    if (response?.status() !== 429 || attempt === SIGN_IN_ATTEMPTS) {
-      break;
+    await expect.poll(() => signInState(page), { timeout: 15_000 }).not.toBe('pending');
+    // Neither state changes by itself: Keycloak's form waits for the user, the limit's page for a retry.
+    if ((await signInState(page)) === 'sign-in') {
+      return;
     }
-    const wait = Number(response.headers()['retry-after'] ?? '5');
-    await page.waitForTimeout(Math.min(Math.max(wait, 1), 30) * 1000);
+    expect(attempt, 'the sign-in limit did not let the test through').toBeLessThan(SIGN_IN_ATTEMPTS);
+    await page.waitForTimeout(SIGN_IN_WAIT_MS);
+    await retry();
   }
-  await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
+}
+
+/** Opens `/auth/login` with `returnTo` and waits for Keycloak's own sign-in form. */
+async function openSignIn(page: Page, returnTo: string): Promise<void> {
+  await reachSignIn(page, () => page.goto(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`));
 }
 
 /** Fills Keycloak's own sign-in form, which the browser shows now. */
@@ -202,15 +228,28 @@ export async function invite(page: Page, organizationId: string, email: string, 
 }
 
 /**
- * Opens an accept link signed out, signs in as `user` (the page stashes the token and sends the
- * browser to sign-in), accepts on "Join this organization?" and waits for the organization's page.
+ * Opens an accept link signed out (the page stashes the token and sends the browser to sign-in) and
+ * signs in as `user`, up to "Join this organization?". When the sign-in limit refuses the stash or
+ * the sign-in, the link is opened again in a new document (a fragment change alone would not
+ * reload the page).
  */
-export async function acceptInvitation(page: Page, acceptUrl: string, user: TestUser): Promise<void> {
-  await page.goto(acceptUrl);
-  await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
+export async function openAcceptLinkAndSignIn(page: Page, acceptUrl: string, user: TestUser): Promise<void> {
+  const open = async (): Promise<void> => {
+    await page.goto('about:blank');
+    await page.goto(acceptUrl);
+  };
+  // A refused sign-in start is retried by itself (the token is stashed by then); a refused stash by
+  // opening the link again.
+  const retry = async (): Promise<unknown> => (new URL(page.url()).pathname === '/auth/login' ? page.reload() : open());
+  await reachSignIn(page, open, retry);
   await submitKeycloakForm(page, user);
   await page.waitForURL(`${DASHBOARD}/invitations/accept`);
   await expect(page.getByRole('heading', { level: 1, name: 'Join this organization?' })).toBeVisible();
+}
+
+/** Opens an accept link signed out, signs in as `user`, accepts and waits for the organization's page. */
+export async function acceptInvitation(page: Page, acceptUrl: string, user: TestUser): Promise<void> {
+  await openAcceptLinkAndSignIn(page, acceptUrl, user);
   await page.getByRole('button', { name: 'Accept invitation' }).click();
   await page.waitForURL(ORGANIZATION_URL);
 }
