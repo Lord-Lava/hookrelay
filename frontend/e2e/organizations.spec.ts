@@ -307,6 +307,14 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   expect(body).not.toMatch(/hri_/);
   expect(body).not.toContain(new URL(firstLink ?? 'https://x.invalid').hash.slice('#token='.length) || 'no first link');
   await expect(page.locator('code', { hasText: '/invitations/accept#token=' })).not.toHaveText(firstLink ?? '');
+  // a refused invitation keeps the chosen role (React resets the form after an action; the select
+  // would otherwise fall back to Developer)
+  await page.getByLabel('Email address').fill('not-an-address');
+  await page.getByLabel('Role', { exact: true }).selectOption({ label: 'Admin' });
+  await page.getByRole('button', { name: 'Create invitation' }).click();
+  await expect(page.getByLabel('Email address')).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByLabel('Email address')).toHaveValue('not-an-address');
+  await expect(page.getByLabel('Role', { exact: true })).toHaveValue('admin');
   await page.reload();
   const revoke = page.getByRole('button', { name: `Revoke the invitation for ${revoked}` });
   const dialog = page.getByRole('dialog');

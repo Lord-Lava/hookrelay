@@ -85,11 +85,17 @@ export interface SelectFieldProps {
   readonly required?: boolean;
 }
 
-/** A native `select` with its label, hint and error. */
+/**
+ * A native `select` with its label, hint and error. React applies a select's `defaultValue` only
+ * when it mounts, and React resets a form after its action, which returns the select to that first
+ * value: the select is keyed by its default, so a failed submission's value (a new default) mounts
+ * a select that keeps it through the reset.
+ */
 export function SelectField({ id, name, label, hint, error, options, defaultValue, required = false }: SelectFieldProps) {
   return (
     <FieldFrame id={id} label={label} hint={hint} error={error}>
       <select
+        key={defaultValue ?? ''}
         id={id}
         name={name}
         className={styles['control']}

@@ -337,8 +337,15 @@ test('givenProjectFormWithoutEnvironment_whenSubmitted_thenFieldError', async ({
   await expect(environment).toHaveAccessibleDescription(/It cannot be changed later\. Error: Choose an environment\./);
   await expect(page.getByLabel('Project name')).toHaveValue('checkout-api');
   expect(page.url()).toBe(`${DASHBOARD}/organizations/${organizationId}/projects/new`);
-  // and once chosen the project exists; the same name and environment again is the backend's 409
+  // and a refused submission keeps the chosen environment (React resets the form after an action),
+  // so correcting only the name is enough
   await environment.selectOption({ label: 'Production' });
+  await page.getByLabel('Project name').fill('');
+  await page.getByRole('button', { name: 'Create project' }).click();
+  await expect(page.getByRole('link', { name: 'Enter a project name.' })).toBeVisible();
+  await expect(environment).toHaveValue('production');
+  // and once both are valid the project exists; the same name and environment again is the backend's 409
+  await page.getByLabel('Project name').fill('checkout-api');
   await page.getByRole('button', { name: 'Create project' }).click();
   await page.waitForURL(PROJECT_URL);
   await expect(page.getByRole('heading', { level: 1, name: 'checkout-api' })).toBeVisible();
@@ -348,6 +355,8 @@ test('givenProjectFormWithoutEnvironment_whenSubmitted_thenFieldError', async ({
   await page.getByLabel('Environment').selectOption({ label: 'Production' });
   await page.getByRole('button', { name: 'Create project' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'A project with this name and environment already exists' })).toBeFocused();
+  await expect(page.getByLabel('Project name')).toHaveValue('checkout-api');
+  await expect(page.getByLabel('Environment')).toHaveValue('production');
   await page.goto(`/organizations/${organizationId}`);
   const projects = page.getByRole('table', { name: 'Projects' });
   await expect(projects.getByRole('row', { name: /checkout-api/ })).toContainText('Production');
