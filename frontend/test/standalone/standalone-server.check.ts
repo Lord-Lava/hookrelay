@@ -308,10 +308,12 @@ describe('standalone server errors', () => {
     const page = await fetch(new URL(PROTECTED_PATH, base), { redirect: 'manual', headers: { cookie, 'x-request-id': requestId } });
     const html = await page.text();
 
-    // Then: the document carries the request ID for error.tsx, the error's digest is in the page,
-    // and one log line holds both, without the error's message
+    // Then: the document carries the request ID for error.tsx (an error during server rendering sends
+    // Next.js's error shell, and the browser renders <body data-request-id> from the page's React
+    // Server Components payload), the error's digest is in the page, and one log line holds both,
+    // without the error's message
     consoleApi.meStatus = 200;
-    assert.match(html, new RegExp(`<body data-request-id="${requestId}"`));
+    assert.match(html, new RegExp(`data-request-id(?:="|\\\\":\\\\")${requestId}`));
     assert.doesNotMatch(html, /The console API answered/);
     const deadline = Date.now() + 5_000;
     let entries: Array<Record<string, unknown>> = [];
