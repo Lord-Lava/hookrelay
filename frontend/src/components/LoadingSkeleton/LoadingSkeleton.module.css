@@ -1,0 +1,27 @@
+/* LoadingSkeleton of docs/design/dashboard.md section D.18: static blocks, no animation. */
+.blocks {
+  display: grid;
+  gap: var(--hr-space-3);
+}
+
+.block {
+  border-radius: var(--hr-radius-sm);
+  background: var(--hr-color-surface-sunken);
+}
+
+.crumbs {
+  width: 12rem;
+  max-width: 100%;
+  height: var(--hr-space-4);
+}
+
+.title {
+  width: 18rem;
+  max-width: 100%;
+  height: var(--hr-space-8);
+  margin-bottom: var(--hr-space-3);
+}
+
+.row {
+  height: var(--hr-table-row-min-height);
+}

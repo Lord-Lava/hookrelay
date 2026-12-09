@@ -267,6 +267,10 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   }
   await page.goto(`${base}/members`);
   await expectNoSeriousAxeViolations(page, testInfo, 'members');
+  // the page streams the segment's loading state (design D.18) first, then the members table
+  const html = await (await page.request.get(`${base}/members`)).text();
+  expect(html).toMatch(/<p role="status" class="visuallyHidden">Loading…<\/p>/);
+  expect(html.indexOf('Loading…')).toBeLessThan(html.indexOf('<table'));
   // the table's empty status region is in the accessibility tree before its first message
   await expect(page.getByRole('status').and(page.locator('[tabindex="-1"]'))).toHaveCount(1);
   // a problem under the page's own header is an h2: one h1 per page
