@@ -106,17 +106,16 @@ test('givenEventWithFortyDigitNumber_whenViewed_thenAllDigitsShown', async ({ pa
   const setup = await projectWithKey(page, userFor(testInfo, 'payloadOwner'), 'Digits journey');
   const api = await machineApi(setup.apiKey);
   const amount = '1234567890123456789012345678901234567890';
-  const eventId = await eventViaApi(api, 'payment.settled', `{"amount":${amount},"fee":1499.10,"rate":0.1234567890123456789012345678901234567890}`);
+  // The keys are in PostgreSQL jsonb's order (shorter keys first), so the stored order is the sent one.
+  const eventId = await eventViaApi(api, 'payment.settled', `{"fee":1499.10,"rate":0.1234567890123456789012345678901234567890,"amount":${amount}}`);
 
   // When
   await openEvent(page, setup.projectId, eventId);
 
-  // Then: every digit, the trailing zero and no exponent or rounding
+  // Then: exactly the indented text with every digit, the trailing zero and no exponent or rounding
   const code = eventData(page);
-  await expect(code).toContainText(`"amount": ${amount}`);
-  await expect(code).toContainText('"fee": 1499.10');
-  await expect(code).toContainText('"rate": 0.1234567890123456789012345678901234567890');
-  expect(await code.textContent()).not.toMatch(/e\+|E\+|1\.2345678901234568/);
+  await expect(code).toHaveText(`{\n  "fee": 1499.10,\n  "rate": 0.1234567890123456789012345678901234567890,\n  "amount": ${amount}\n}`);
+  expect(await code.textContent()).toBe(`{\n  "fee": 1499.10,\n  "rate": 0.1234567890123456789012345678901234567890,\n  "amount": ${amount}\n}`);
   await api.dispose();
 });
 
