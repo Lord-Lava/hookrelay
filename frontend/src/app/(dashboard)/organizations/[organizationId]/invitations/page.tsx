@@ -73,10 +73,10 @@ export default async function InvitationsPage({ params, searchParams }: Props) {
             firstPageHref={firstPageHref}
             organizationName={organization.name}
           />
-        ) : loaded.value.invitations.length === 0 && cursor === undefined ? (
-          <EmptyState icon={MailPlus} title="No open invitations" text="No open invitations. Invite someone above." />
         ) : (
           <>
+            {/* One InvitationTable whether or not the list is empty, so its status message stays
+                when the last invitation is revoked and the empty state replaces the table. */}
             <InvitationTable
               revoke={revokeInvitationAction}
               rows={loaded.value.invitations.map((invitation) => ({
@@ -88,15 +88,20 @@ export default async function InvitationsPage({ params, searchParams }: Props) {
                 expiresAt: invitation.expiresAt,
                 revocable: canRevokeInvitation(organization.role, invitation.role),
               }))}
+              {...(cursor === undefined
+                ? { empty: <EmptyState icon={MailPlus} title="No open invitations" text="No open invitations. Invite someone above." /> }
+                : {})}
             />
-            <KeysetPager
-              label="Pagination"
-              path={path}
-              limit={INVITATION_PAGE_LIMIT}
-              cursor={cursor}
-              nextCursor={loaded.value.nextCursor}
-              summary={`Showing ${loaded.value.invitations.length} ${loaded.value.invitations.length === 1 ? 'invitation' : 'invitations'}`}
-            />
+            {loaded.value.invitations.length === 0 && cursor === undefined ? null : (
+              <KeysetPager
+                label="Pagination"
+                path={path}
+                limit={INVITATION_PAGE_LIMIT}
+                cursor={cursor}
+                nextCursor={loaded.value.nextCursor}
+                summary={`Showing ${loaded.value.invitations.length} ${loaded.value.invitations.length === 1 ? 'invitation' : 'invitations'}`}
+              />
+            )}
           </>
         )}
       </section>

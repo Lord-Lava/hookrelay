@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState, useTransition } from 'react';
+import type { ReactNode } from 'react';
 
 import { Banner } from '#components/Banner/Banner.tsx';
 import { button, classes } from '#components/Button/Button.tsx';
@@ -29,10 +30,16 @@ export interface InvitationRow {
 export interface InvitationTableProps {
   readonly rows: readonly InvitationRow[];
   readonly revoke: (formData: FormData) => Promise<FormState>;
+  /**
+   * Shown instead of the table when there is no open invitation (the first-use empty state). The
+   * table renders it itself, so its status region, and a revocation's message in it, survive the
+   * revocation of the last invitation.
+   */
+  readonly empty?: ReactNode;
 }
 
 /** The open invitations of design E.7; revoking asks first (D-UI6, copy of section F.3). */
-export function InvitationTable({ rows, revoke }: InvitationTableProps) {
+export function InvitationTable({ rows, revoke, empty }: InvitationTableProps) {
   const [status, setStatus] = useState<string | null>(null);
   const [target, setTarget] = useState<InvitationRow | null>(null);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -64,41 +71,45 @@ export function InvitationTable({ rows, revoke }: InvitationTableProps) {
           </Banner>
         )}
       </div>
-      <DataTable
-        id="invitations-caption"
-        caption="Open invitations"
-        columns={['Email', 'Role', 'Status', 'By', 'Expires', 'Actions']}
-        hiddenColumns={['Actions']}
-        className={styles['table']}
-      >
-        {rows.map((row) => (
-          <tr key={row.id}>
-            <th scope="row">{row.email}</th>
-            <td>{ROLE_LABELS[row.role]}</td>
-            <td>
-              <StatusBadge status={invitationStatusLabel(row.status)} />
-            </td>
-            <td>{row.createdByEmail ?? 'Deleted user'}</td>
-            <td>
-              <RelativeTime dateTime={row.expiresAt} past={false} />
-            </td>
-            <td>
-              {row.revocable ? (
-                <button
-                  type="button"
-                  className={classes(button.ghostDanger, button.compact)}
-                  onClick={() => {
-                    setError(undefined);
-                    setTarget(row);
-                  }}
-                >
-                  Revoke<span className="visuallyHidden"> the invitation for {row.email}</span>
-                </button>
-              ) : null}
-            </td>
-          </tr>
-        ))}
-      </DataTable>
+      {rows.length === 0 && empty !== undefined ? (
+        empty
+      ) : (
+        <DataTable
+          id="invitations-caption"
+          caption="Open invitations"
+          columns={['Email', 'Role', 'Status', 'By', 'Expires', 'Actions']}
+          hiddenColumns={['Actions']}
+          className={styles['table']}
+        >
+          {rows.map((row) => (
+            <tr key={row.id}>
+              <th scope="row">{row.email}</th>
+              <td>{ROLE_LABELS[row.role]}</td>
+              <td>
+                <StatusBadge status={invitationStatusLabel(row.status)} />
+              </td>
+              <td>{row.createdByEmail ?? 'Deleted user'}</td>
+              <td>
+                <RelativeTime dateTime={row.expiresAt} past={false} />
+              </td>
+              <td>
+                {row.revocable ? (
+                  <button
+                    type="button"
+                    className={classes(button.ghostDanger, button.compact)}
+                    onClick={() => {
+                      setError(undefined);
+                      setTarget(row);
+                    }}
+                  >
+                    Revoke<span className="visuallyHidden"> the invitation for {row.email}</span>
+                  </button>
+                ) : null}
+              </td>
+            </tr>
+          ))}
+        </DataTable>
+      )}
       <ConfirmDialog
         open={target !== null}
         title={target === null ? '' : `Revoke the invitation for ${target.email}?`}

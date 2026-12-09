@@ -330,6 +330,12 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole('status').filter({ hasText: `Invitation for ${revoked} revoked.` })).toBeFocused();
   await expect(revoke).toHaveCount(0);
+  // revoking the last one swaps the table for the empty state; its message stays and takes focus
+  await page.getByRole('button', { name: /^Revoke the invitation for / }).click();
+  await dialog.getByRole('button', { name: 'Revoke invitation' }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'No open invitations' })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Open invitations' })).toHaveCount(0);
+  await expect(page.getByRole('status').filter({ hasText: /^Invitation for axe-[0-9a-f]{8}@example\.test revoked\.$/ })).toBeFocused();
   await page.goto(`/organizations/${crypto.randomUUID()}`);
   await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
   await expectNoSeriousAxeViolations(page, testInfo, 'not found');
