@@ -1,0 +1,27 @@
+.sections {
+  display: grid;
+  gap: var(--hr-space-3);
+}
+
+.links {
+  display: grid;
+  gap: var(--hr-space-2);
+}
+
+.links div {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  gap: var(--hr-space-4);
+  align-items: baseline;
+}
+
+.links dd {
+  color: var(--hr-color-text-secondary);
+}
+
+@media (width < 48em) {
+  .links div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}

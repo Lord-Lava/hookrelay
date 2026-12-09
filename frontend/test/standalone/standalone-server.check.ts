@@ -22,7 +22,8 @@ import type { FakeOidc } from '../support/fake-oidc.ts';
 
 const FRONTEND_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const SERVER = path.join(FRONTEND_ROOT, '.next', 'standalone', 'server.js');
-const PROTECTED_PATH = '/auth-check';
+// A protected page of step F.4 that needs only GET /v1/console/me (FAKE_ME has no memberships).
+const PROTECTED_PATH = '/onboarding';
 const STARTUP_DEADLINE_MS = 20_000;
 
 let oidc: FakeOidc;
@@ -170,7 +171,7 @@ describe('standalone server', () => {
     // Then
     assert.equal(page.status, 200);
     const html = await page.text();
-    assert.ok(html.includes('You are signed in'));
+    assert.ok(html.includes('Create your organization'));
     assert.ok(html.includes(FAKE_ME.email), 'the layout shows the email from GET /v1/console/me');
     const nonce = /'nonce-([^']+)'/.exec(page.headers.get('content-security-policy') ?? '')?.[1];
     assert.ok(nonce, 'no nonce in the response CSP');
