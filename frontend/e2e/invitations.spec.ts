@@ -92,9 +92,11 @@ test('givenInviteeWithOtherEmail_whenAccepting_thenEmailMismatchMessage', async 
   await openAcceptLinkAndSignIn(strangerPage, acceptUrl, stranger);
   await strangerPage.getByRole('button', { name: 'Accept invitation' }).click();
 
-  // Then: the specific message, and no membership
-  await expect(strangerPage.getByRole('heading', { level: 1, name: 'This invitation is for a different email address' })).toBeVisible();
-  await expect(strangerPage.getByText(`You are signed in as ${stranger.email}.`)).toBeVisible();
+  // Then: the specific message as an alert, focus on its title (the Accept button is gone), and no membership
+  const title = strangerPage.getByRole('heading', { level: 1, name: 'This invitation is for a different email address' });
+  await expect(title).toBeVisible();
+  await expect(title).toBeFocused();
+  await expect(strangerPage.getByRole('alert').filter({ hasText: `You are signed in as ${stranger.email}.` })).toBeVisible();
   await strangerPage.goto(`/organizations/${organizationId}`);
   await expect(strangerPage.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
   // and the stashed token was used once: the page has nothing left to accept

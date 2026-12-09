@@ -1,7 +1,7 @@
 'use client';
 
 import Link from '#components/Link/Link.tsx';
-import { useActionState, useEffect, useState } from 'react';
+import { useActionState, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { Banner } from '#components/Banner/Banner.tsx';
@@ -177,11 +177,40 @@ export function AcceptInvitation(props: AcceptInvitationProps) {
   }
 }
 
-function Step({ title, tone, children }: { readonly title: string; readonly tone?: 'danger'; readonly children?: ReactNode }) {
+/**
+ * A state of the page. `outcome` marks the answer to the user's Accept (section D.15): the Accept
+ * button is gone, so the title takes focus (focus is never lost to the document), and a failure's
+ * banner is an alert.
+ */
+function Step({
+  title,
+  tone,
+  outcome = false,
+  children,
+}: {
+  readonly title: string;
+  readonly tone?: 'danger';
+  readonly outcome?: boolean;
+  readonly children?: ReactNode;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (outcome) {
+      heading.current?.focus();
+    }
+  }, [outcome]);
   return (
     <>
-      <h1>{title}</h1>
-      {tone === undefined ? children : children === undefined ? null : <Banner tone={tone}>{children}</Banner>}
+      <h1 ref={heading} tabIndex={outcome ? -1 : undefined}>
+        {title}
+      </h1>
+      {tone === undefined ? (
+        children
+      ) : children === undefined ? null : (
+        <Banner tone={tone} {...(outcome ? { role: 'alert' as const } : {})}>
+          {children}
+        </Banner>
+      )}
     </>
   );
 }
@@ -190,7 +219,7 @@ function Outcome({ outcome, email }: { readonly outcome: AcceptOutcome; readonly
   switch (outcome.kind) {
     case 'invalid':
       return (
-        <Step title="This invitation is not valid" tone="danger">
+        <Step outcome title="This invitation is not valid" tone="danger">
           <p>It may have expired, been revoked or been used already. Ask the person who invited you for a new link.</p>
           <p>
             <Link href="/organizations">Go to your organizations</Link>
@@ -199,7 +228,7 @@ function Outcome({ outcome, email }: { readonly outcome: AcceptOutcome; readonly
       );
     case 'email-mismatch':
       return (
-        <Step title="This invitation is for a different email address" tone="danger">
+        <Step outcome title="This invitation is for a different email address" tone="danger">
           <p>
             {email === null ? 'You are signed in with another address.' : `You are signed in as ${email}.`} Sign out and sign in with
             the invited address, or ask for a new invitation.
@@ -213,7 +242,7 @@ function Outcome({ outcome, email }: { readonly outcome: AcceptOutcome; readonly
       );
     case 'already-member':
       return (
-        <Step title="You are already a member" tone="danger">
+        <Step outcome title="You are already a member" tone="danger">
           <p>
             You are already a member of this organization. <Link href="/organizations">Go to your organizations</Link>
           </p>
@@ -221,7 +250,7 @@ function Outcome({ outcome, email }: { readonly outcome: AcceptOutcome; readonly
       );
     case 'email-not-verified':
       return (
-        <Step title="Verify your email address first" tone="danger">
+        <Step outcome title="Verify your email address first" tone="danger">
           <p>
             <Link href="/verify-email">Verify your email</Link>
           </p>
@@ -229,27 +258,27 @@ function Outcome({ outcome, email }: { readonly outcome: AcceptOutcome; readonly
       );
     case 'limit':
       return (
-        <Step title="You cannot join more organizations" tone="danger">
+        <Step outcome title="You cannot join more organizations" tone="danger">
           <p>Leave an organization you no longer need, then open the link again.</p>
         </Step>
       );
     case 'no-token':
-      return <Step title="This invitation link has expired in this browser; open it again" tone="danger" />;
+      return <Step outcome title="This invitation link has expired in this browser; open it again" tone="danger" />;
     case 'signed-out':
       return (
-        <Step title="Sign in to accept your invitation">
+        <Step outcome title="Sign in to accept your invitation">
           <p>Your session has ended. Open the invitation link again, then sign in.</p>
         </Step>
       );
     case 'rate-limited':
       return (
-        <Step title="Too many attempts" tone="danger">
+        <Step outcome title="Too many attempts" tone="danger">
           <p>Try again in {outcome.retryAfterSeconds} seconds.</p>
         </Step>
       );
     case 'error':
       return (
-        <Step title="Something went wrong" tone="danger">
+        <Step outcome title="Something went wrong" tone="danger">
           <p>Try again. If it keeps happening, contact support with this request ID: {outcome.requestId}.</p>
         </Step>
       );
