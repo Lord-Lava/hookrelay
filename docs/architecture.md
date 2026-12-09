@@ -4761,7 +4761,10 @@ licence summary and audit results become release artefacts.
 3. **Generated types.** `src/server/backend/types.gen.ts` repeats the descriptions of
    `docs/openapi.yaml`, two of which name the machine API's `X-Api-Key` header. `check-frontend.py`
    exempts only the comment lines of that one generated file from the `X-Api-Key` ban; CI regenerates
-   it and fails on any difference.
+   it and fails on any difference. A second, narrow exemption (maintainer decision, 2026-12-09; D-F11
+   amended): the exact line of the API key panel's sentence "Send it in the X-Api-Key header of the
+   machine API." (`API_KEY_HEADER_SENTENCE` in `src/components/CreateApiKeyForm/copy.ts`, design
+   E.12), once; the same text anywhere else, and every other line of that file, still fail.
 4. **Standalone output.** Next.js 16.5.0 still traces `sharp` and its `@img/*` binaries into
    `.next/standalone` with `images.unoptimized`; `outputFileTracingExcludes` removes them (and the
    new optional `@next/safe-image-optimization` packages, which 16.5.0 does not trace). The traced

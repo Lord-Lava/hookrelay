@@ -10,7 +10,9 @@ Step F.1 of docs/FRONTEND_PLAN.md (H.2, ADR-038; AGENTS.md sections 4 and 15). R
    4 integrity         every package has one sha512- integrity
    5 install-script    a package declares hasInstallScript only when INSTALL_SCRIPT_ALLOWLIST lists it
    6 forbidden-source  frontend/src/ contains NEXT_PUBLIC_, dangerouslySetInnerHTML or X-Api-Key (the
-                       header name in any letter case; the dashboard never uses a project API key, D-F11)
+                       header name in any letter case; the dashboard never uses a project API key, D-F11;
+                       exempt: comment lines of the generated types, and once the one line of the API
+                       key panel's sentence that names the header, maintainer decision 2026-12-09)
    7 node-pin          frontend/.nvmrc equals the exact engines.node of package.json
    8 peer-workaround   frontend/.npmrc sets legacy-peer-deps or force (any value), or package.json has
                        an overrides key (D-F04: none without an admission record)
@@ -76,6 +78,12 @@ FORBIDDEN_SOURCE = (
 # hand-written code can be added to it.
 GENERATED_TYPES = 'src/server/backend/types.gen.ts'
 COMMENT_LINE = re.compile(r'^\s*(?:/\*\*?|\*)')
+# The API key panel tells the user that their services send the new key in the machine API's
+# X-Api-Key header (docs/design/dashboard.md E.12; maintainer decision 2026-12-09, a narrow
+# exemption). Exempt is exactly this line, once, in this file: the same line a second time, any
+# other line of the file and every other file under src/ still fail.
+API_KEY_COPY_FILE = 'src/components/CreateApiKeyForm/copy.ts'
+API_KEY_COPY_LINE = "export const API_KEY_HEADER_SENTENCE = 'Send it in the X-Api-Key header of the machine API.';"
 
 # Rule 10. Licence -> reason. Runtime entries are neither dev nor devOptional.
 RUNTIME_LICENCES = {
@@ -281,11 +289,16 @@ def check_sources(frontend, violations):
     for path in paths:
         relative = path.relative_to(frontend).as_posix()
         text = path.read_text(encoding='utf-8', errors='replace')
+        copy_line_seen = False
         for number, line in enumerate(text.splitlines(), start=1):
             for name, pattern, reason in FORBIDDEN_SOURCE:
                 if not pattern.search(line):
                     continue
                 if name == 'X-Api-Key' and relative == GENERATED_TYPES and COMMENT_LINE.match(line):
+                    continue
+                if name == 'X-Api-Key' and relative == API_KEY_COPY_FILE and line == API_KEY_COPY_LINE \
+                        and not copy_line_seen:
+                    copy_line_seen = True
                     continue
                 violations.append(Violation(6, f'{FRONTEND}/{relative}:{number}', f'{name}: {reason}'))
 

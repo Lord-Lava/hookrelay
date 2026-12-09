@@ -287,6 +287,46 @@ class CheckFrontendTest(unittest.TestCase):
         # When / Then
         self.assertViolation(6, 'X-Api-Key')
 
+    def test_givenApiKeyHeaderSentenceConstant_whenChecked_thenNoViolation(self):
+        # Given: the API key panel's one sentence that names the header (maintainer decision 2026-12-09)
+        self.files['frontend/src/components/CreateApiKeyForm/copy.ts'] = (
+            '/** The sentence of design E.12. */\n' + check_frontend.API_KEY_COPY_LINE + '\n')
+
+        # When
+        violations = self.violations()
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenApiKeyHeaderSentenceElsewhere_whenChecked_thenViolation(self):
+        cases = {
+            'the same line in another file': ('frontend/src/components/ApiKeyTable/copy.ts', check_frontend.API_KEY_COPY_LINE + '\n'),
+            'the line a second time in the copy file': ('frontend/src/components/CreateApiKeyForm/copy.ts',
+                                                        check_frontend.API_KEY_COPY_LINE + '\n' + check_frontend.API_KEY_COPY_LINE + '\n'),
+            'another line of the copy file': ('frontend/src/components/CreateApiKeyForm/copy.ts',
+                                              check_frontend.API_KEY_COPY_LINE + "\nexport const HEADER = 'x-api-key';\n"),
+            'the sentence under another name': ('frontend/src/components/CreateApiKeyForm/copy.ts',
+                                                "export const HINT = 'Send it in the X-Api-Key header of the machine API.';\n"),
+            'a request header in the copy file': ('frontend/src/components/CreateApiKeyForm/copy.ts',
+                                                  check_frontend.API_KEY_COPY_LINE + "\nexport const init = { headers: { 'X-Api-Key': key } };\n"),
+            'a request header in the backend client': ('frontend/src/server/backend/client.ts',
+                                                       "await fetch(url, { headers: { 'X-Api-Key': key } });\n"),
+        }
+        for case, (path, code) in cases.items():
+            with self.subTest(case):
+                # Given
+                self.files[path] = code
+                try:
+                    # When
+                    violations = [v for v in self.violations() if v.rule == 6]
+                finally:
+                    del self.files[path]
+                    (self.root / path).unlink()
+
+                # Then
+                self.assertEqual(1, len(violations), violations)
+                self.assertIn('X-Api-Key', violations[0].message)
+
     # ==================== RULE 7: NODE PIN ====================
 
     def test_givenNvmrcMismatch_whenChecked_thenViolation(self):

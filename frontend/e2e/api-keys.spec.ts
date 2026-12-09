@@ -200,6 +200,7 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
   await expect(developerPage.getByText(STORE_NOW)).toBeFocused();
   await expect(developerPage.getByText(secret, { exact: true })).toHaveCount(1);
   await expect(developerPage.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
+  await expect(developerPage.getByText('Send it in the X-Api-Key header of the machine API.', { exact: true })).toBeVisible();
   // only a short line is announced; the key is in no live region, so no screen reader reads it out
   await expect(developerPage.getByRole('status').filter({ hasText: 'API key "orders service" created.' })).toHaveCount(1);
   await expect(developerPage.getByRole('status').filter({ hasText: secret })).toHaveCount(0);

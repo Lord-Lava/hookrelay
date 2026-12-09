@@ -900,6 +900,8 @@ Owner and admin only (PROJECT_MANAGE); others have no sidebar item and get the 4
 
 The key column shows `hr_live_<keyPrefix>_…` (the public prefix only). `createdBy` null renders "Operator"; a revoked key shows `{Revoked}`, "Revoked ~1 day ago by <email>" ("by" omitted when `revokedBy` is null: an operator or a deactivation revoked it) and no action. "Show revoked keys" toggles `includeRevoked=true` (a link, keyset `limit=50`). Viewer: no "+ Create key", no Revoke. 409 `api-key-limit-reached`: "This project has the most active API keys allowed. Revoke a key you no longer use, then try again." Empty state (no keys): "No API keys yet. A key lets your services send events to this project. [ + Create a key ]" (viewer: "…An owner, admin or developer can create one.").
 
+The panel's sentence "Send it in the X-Api-Key header of the machine API." is the dashboard's only text that names the header: `scripts/check-frontend.py` rule 6, which bans the header name in `frontend/src/` (D-F11), exempts exactly that one constant line (`API_KEY_HEADER_SENTENCE` in `frontend/src/components/CreateApiKeyForm/copy.ts`), once (maintainer decision, 2026-12-09).
+
 Revoke dialog (D.10, copy in F.3):
 
 ```

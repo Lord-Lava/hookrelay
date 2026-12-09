@@ -16,6 +16,7 @@ import type { ApiKeyFormState } from '#lib/api-key-form-state.ts';
 import { IDLE_FORM } from '#lib/form-state.ts';
 import type { FormState } from '#lib/form-state.ts';
 
+import { API_KEY_HEADER_SENTENCE } from './copy.ts';
 import styles from './CreateApiKeyForm.module.css';
 
 export interface CreateApiKeyFormProps {
@@ -140,7 +141,7 @@ export function CreateApiKeyForm({ title, crumbs, action, empty, children }: Cre
       {created === null ? null : (
         <div className={styles['result']}>
           <OneTimeSecret warning="Store this key now; it cannot be shown again." label={`API key "${created.name}"`} value={created.secret} onDone={done}>
-            <p>Your services send it with each request to the machine API.</p>
+            <p>{API_KEY_HEADER_SENTENCE}</p>
           </OneTimeSecret>
         </div>
       )}
