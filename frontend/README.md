@@ -261,7 +261,7 @@ the CSP blocking an injected script, the response headers, the API host's 404 fo
 with a backend that answers 401, and Caddy's access log without the callback's code and state.
 `organizations.spec.ts` and `invitations.spec.ts` (step F.4): onboarding, a viewer without role
 controls, an admin's crafted "owner" refused by the backend, sixty members paged in order, the
-timestamp tooltip, `/verify-email` for an address Keycloak no longer marks verified, axe scans (no
+timestamp tooltip, no page-level horizontal scroll at 320 CSS px, `/verify-email` for an address Keycloak no longer marks verified, axe scans (no
 serious or critical violation), an invitation accepted in a second browser with a second user (the
 token in no request URL), the email mismatch, the fragment removed from the address bar, the accept
 page's script under the CSP, and Server Action posts with `Origin: null` from a sandboxed frame and

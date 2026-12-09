@@ -11,6 +11,7 @@
 }
 
 .wordmark {
+  flex: none;
   font-size: var(--hr-font-size-lg);
   line-height: var(--hr-line-height-lg);
   font-weight: var(--hr-font-weight-semibold);
@@ -18,8 +19,11 @@
   text-decoration: none;
 }
 
+/* Up to 14rem, narrower when the header is (a long address is cut with an ellipsis), so the
+   page reflows at 320 CSS px (design section G). */
 .account {
-  min-width: 14rem;
+  flex: 0 1 14rem;
+  min-width: 0;
 }
 
 .main {

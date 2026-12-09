@@ -11,6 +11,7 @@ import {
   createOrganization,
   CROSS_SITE_ORIGIN,
   DASHBOARD,
+  expectNoPageScroll,
   expectNoSeriousAxeViolations,
   invite,
   newPersonContext,
@@ -333,6 +334,44 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   expect(violations).toEqual([]);
 });
 
+// ==================== REFLOW ====================
+
+test('givenViewport320_whenShellAndPublicPagesOpened_thenNoPageLevelHorizontalScroll', async ({ page }, testInfo) => {
+  // Given: a signed-in owner of an organization with an open invitation, at 320 x 640 CSS px
+  await signIn(page, userFor(testInfo, 'narrowOwner'));
+  const organizationId = await createOrganization(page, uniqueName('Reflow at three hundred and twenty'));
+  const base = `/organizations/${organizationId}`;
+  await invite(page, organizationId, `reflow-${randomBytes(4).toString('hex')}@example.test`, 'Developer');
+  await page.setViewportSize({ width: 320, height: 640 });
+
+  // When / Then: the shell's pages (tables scroll inside their own region), then the public shell
+  // signed in (with the account menu) and signed out
+  const pages: ReadonlyArray<readonly [label: string, path: string, heading: string | RegExp]> = [
+    ['organizations', '/organizations', 'Your organizations'],
+    ['onboarding', '/onboarding', /^Create (your|an) organization$/],
+    ['overview', base, /^Reflow at three hundred and twenty /],
+    ['members', `${base}/members`, 'Members'],
+    ['invitations', `${base}/invitations`, 'Invitations'],
+    ['settings', `${base}/settings`, 'Organization settings'],
+    ['not found', `/organizations/${crypto.randomUUID()}`, 'Page not found'],
+    ['invitation accept, signed in', '/invitations/accept#token=hri_incomplete', 'This invitation link is incomplete'],
+  ];
+  for (const [label, path, heading] of pages) {
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+    await expectNoPageScroll(page, `${label} at 320 px`);
+  }
+  await page.goto(`${base}/members`);
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  await expect(page.getByRole('dialog', { name: 'Navigation' })).toBeVisible();
+  await expectNoPageScroll(page, 'the navigation drawer at 320 px');
+  await page.keyboard.press('Escape');
+  await page.goto('/invitations/accept#token=hri_incomplete');
+  await signOut(page);
+  await expect(page.getByRole('heading', { level: 1, name: 'You are signed out' })).toBeVisible();
+  await expectNoPageScroll(page, 'signed out at 320 px');
+});
+
 // ==================== EMAIL VERIFICATION ====================
 
 test('givenEmailNoLongerVerified_whenOpeningDashboard_thenVerifyEmailShownWithoutAxeViolations', async ({ page }, testInfo) => {
@@ -362,6 +401,9 @@ test('givenEmailNoLongerVerified_whenOpeningDashboard_thenVerifyEmailShownWithou
     await expect(page.getByRole('heading', { level: 1, name: 'Verify your email address' })).toBeVisible();
     await expect(page.getByText(`We sent a verification link to ${user.email}. Open it, then sign in again to continue.`)).toBeVisible();
     await expectNoSeriousAxeViolations(page, testInfo, 'verify email');
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expectNoPageScroll(page, 'verify email at 320 px');
+    await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/onboarding');
     await expect(page).toHaveURL(`${DASHBOARD}/verify-email`);
     expect(violations).toEqual([]);

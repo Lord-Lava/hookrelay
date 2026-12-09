@@ -55,6 +55,7 @@ export const USER_LABELS = [
   'originOwner',
   'clockOwner',
   'unverified',
+  'narrowOwner',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
@@ -396,6 +397,15 @@ export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInf
     serious.map((violation) => ({ id: violation.id, impact: violation.impact, help: violation.help, targets: violation.nodes.map((node) => node.target) })),
     `serious or critical axe violations on ${label}`,
   ).toEqual([]);
+}
+
+/**
+ * The reflow check of docs/design/dashboard.md section G (WCAG 1.4.10): at the page's current
+ * viewport the document does not scroll sideways; only a data table's own region may.
+ */
+export async function expectNoPageScroll(page: Page, label: string): Promise<void> {
+  const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: window.innerWidth }));
+  expect(widths.scroll, `the page scrolls sideways on ${label}`).toBeLessThanOrEqual(widths.viewport);
 }
 
 /** Fails the test when the page shows Keycloak's error page. */

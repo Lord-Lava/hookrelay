@@ -4890,7 +4890,7 @@ its checksum is committed with the release tag and tested on every run, because 
 image SBOM records it. Open for the maintainer's licence review: the icons' ISC/MIT notice is not
 carried by the minified bundles and the font's licence text is not copied into the image.
 
-**Evidence (step F.4).** The Playwright suite (26 tests per browser in the main phase and one in
+**Evidence (step F.4).** The Playwright suite (27 tests per browser in the main phase and one in
 the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend, with axe scans
 (no serious or critical violation) of these states in both browsers: onboarding, the overview, the
 organizations list, the settings page before any typing, the members page and an invalid members
