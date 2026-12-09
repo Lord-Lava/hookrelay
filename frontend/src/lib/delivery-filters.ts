@@ -211,3 +211,15 @@ export function utcIsoToLocalDateTime(iso: string, timeZone: string): string | n
   const base = `${pad(time.year, 4)}-${pad(time.month)}-${pad(time.day)}T${pad(time.hour)}:${pad(time.minute)}`;
   return time.second === 0 ? base : `${base}:${pad(time.second)}`;
 }
+
+/**
+ * The UTC instant a created-range filter's hidden field sends: the converted control value once the
+ * user has changed it (empty when cleared), else the current value of the URL, but only when it is
+ * an instant, so a refused value is not sent again and the form can fix it (F.6 UI review U5).
+ */
+export function sentInstant(local: string | null, current: string, timeZone: string | null): string {
+  if (local === null || timeZone === null) {
+    return isInstant(current) ? current : '';
+  }
+  return local === '' ? '' : (localDateTimeToUtcIso(local, timeZone) ?? '');
+}

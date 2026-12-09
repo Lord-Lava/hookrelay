@@ -5,7 +5,9 @@
   margin-bottom: var(--hr-space-6);
 }
 
-.toggle {
+/* Two classes, so the rule wins over Button's own `display` whatever the order of the bundles
+   (F.6 UI review U3): the disclosure exists below 48em only. */
+.filters > .toggle {
   display: none;
   justify-self: start;
 }
@@ -17,7 +19,8 @@
 
 .fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  /* A column fits a datetime-local control with seconds (F.6 UI review U4). */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
   gap: var(--hr-space-4);
   align-items: start;
 }
@@ -31,6 +34,14 @@
   display: grid;
   gap: var(--hr-space-1);
   min-width: 0;
+}
+
+/* The control fills its column and may shrink below its intrinsic width, so it never pushes the
+   page sideways (F.6 UI review U4). */
+.field input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .label {
@@ -63,7 +74,7 @@
 }
 
 @media (width < 48em) {
-  .toggle {
+  .filters > .toggle {
     display: inline-flex;
   }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { activeFilterCount, isInstant, localDateTimeToUtcIso, parseDeliveryFilters, utcIsoToLocalDateTime } from '#lib/delivery-filters.ts';
+import { activeFilterCount, isInstant, localDateTimeToUtcIso, parseDeliveryFilters, sentInstant, utcIsoToLocalDateTime } from '#lib/delivery-filters.ts';
 
 // The deliveries filters of docs/FRONTEND_PLAN.md F.6 D and H.1 (design E.16): the status enum, an
 // endpoint UUID and a created range whose datetime-local values the browser converts to UTC ISO.
@@ -119,4 +119,21 @@ describe('datetime-local conversion', () => {
     assert.equal(localDateTimeToUtcIso(local ?? '', 'Asia/Kolkata'), utc);
     assert.equal(utcIsoToLocalDateTime('2026-12-08T10:15:07Z', 'UTC'), '2026-12-08T10:15:07');
   });
+});
+
+// ==================== HIDDEN FIELD TESTS ====================
+
+describe('created-range hidden field', () => {
+  const cases: ReadonlyArray<readonly [name: string, local: string | null, current: string, expected: string]> = [
+    ['givenUntouchedControlWithInstantInUrl_whenSent_thenCurrentInstantSent', null, '2026-12-01T04:30:00Z', '2026-12-01T04:30:00Z'],
+    ['givenUntouchedControlWithInvalidValueInUrl_whenSent_thenNothingSent', null, 'yesterday', ''],
+    ['givenClearedControl_whenSent_thenNothingSent', '', '2026-12-01T04:30:00Z', ''],
+    ['givenChangedControl_whenSent_thenConvertedUtcInstantSent', '2026-12-01T10:00:00', 'yesterday', '2026-12-01T04:30:00.000Z'],
+  ];
+  for (const [name, local, current, expected] of cases) {
+    test(name, () => {
+      // Given / When / Then: the browser's zone is Asia/Kolkata (UTC+5:30)
+      assert.equal(sentInstant(local, current, 'Asia/Kolkata'), expected);
+    });
+  }
 });

@@ -183,5 +183,15 @@ test('givenLongEndpointUrlAndEventType_whenOperationsPagesOpenedAt320_thenNoPage
   await expectNoPageScroll(page, 'event at 320 px');
   await page.goto(base);
   await expectNoPageScroll(page, 'project overview at 320 px');
+
+  // and the deliveries with their filters at tablet and desktop widths: the datetime controls stay in
+  // their columns, and the disclosure button exists below 768 px only (UI review U3 and U4)
+  for (const width of [768, 1024, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`${base}/deliveries`);
+    await expect(page.getByLabel('Created from')).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Filters/ })).toBeHidden();
+    await expectNoPageScroll(page, `deliveries with the filters at ${width} px`);
+  }
   await api.dispose();
 });

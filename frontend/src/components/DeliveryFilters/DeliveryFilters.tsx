@@ -7,7 +7,7 @@ import { button } from '#components/Button/Button.tsx';
 import { ErrorSummary } from '#components/ErrorSummary/ErrorSummary.tsx';
 import { controlClass, SelectField, TextField } from '#components/Field/Field.tsx';
 import Link from '#components/Link/Link.tsx';
-import { DELIVERY_STATUSES, localDateTimeToUtcIso, utcIsoToLocalDateTime } from '#lib/delivery-filters.ts';
+import { DELIVERY_STATUSES, sentInstant, utcIsoToLocalDateTime } from '#lib/delivery-filters.ts';
 import { deliveryStatusLabel } from '#lib/labels.ts';
 
 import styles from './DeliveryFilters.module.css';
@@ -59,13 +59,13 @@ interface DateTimeFieldProps {
 
 /**
  * A `datetime-local` control for a UTC query value: the visible control has no name; a hidden
- * field sends the UTC ISO instant the browser converts it to. Without JavaScript the hidden field
- * keeps the current value.
+ * field sends the UTC ISO instant the browser converts it to, or the current value when the control
+ * is untouched; a current value that is not an instant is dropped, so the refused filter can be fixed.
  */
 function DateTimeField({ id, name, label, instant, error, timeZone }: DateTimeFieldProps) {
   const [local, setLocal] = useState<string | null>(null);
   const shown = local ?? (timeZone === null || instant === '' ? '' : (utcIsoToLocalDateTime(instant, timeZone) ?? ''));
-  const sent = local === null || timeZone === null ? instant : local === '' ? '' : (localDateTimeToUtcIso(local, timeZone) ?? '');
+  const sent = sentInstant(local, instant, timeZone);
   return (
     <div className={styles['field']}>
       <label htmlFor={id} className={styles['label']}>
