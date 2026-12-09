@@ -581,13 +581,30 @@ lockfile, verification-metadata or image changed, and CI does not install either
 ### age 1.1.1 (Ubuntu 24.04 package)
 
 - Identity: [FiloSottile/age](https://github.com/FiloSottile/age), BSD-3-Clause; the Ubuntu package
-  `age` 1.1.1-1ubuntu0.24.04.3 from noble-security (signed by the Ubuntu archive), for
-  `age-keygen` only: SOPS contains its own age implementation for decryption.
-- Advisories: GHSA-32gq-x56h-299c (plugin names, recipients or identities can run a binary; fixed
-  upstream in 1.2.1) concerns age plugins, which HookRelay does not use, and parsing untrusted
-  recipients or identities, which `age-keygen` does not do. Whether Ubuntu's security update
-  1.1.1-1ubuntu0.24.04.3 carries that fix was not verified here. The latest upstream release is
-  1.4.0 (2026-12-01).
+  `age` 1.1.1-1ubuntu0.24.04.3 from noble-security (signed by the Ubuntu archive). The host runs the
+  `age` command, not `age-keygen` (every key is created off the host, docs/secrets.md "Key type"),
+  for two things: it encrypts every nightly logical dump (`scripts/backup/pg-dump.sh`,
+  `age -r "$recipient"`, started by the `logical-dump` job of `deploy/bin/host-state.py` with
+  `HOOKRELAY_DUMP_RECIPIENT`), and it decrypts a dump in an on-host restore
+  (`scripts/backup/restore-drill.sh` and `docs/runbooks/keycloak-outage.md`, `age -d -i` with an
+  identity the operator stages in tmpfs). SOPS does not use it: SOPS contains its own age
+  implementation.
+- Advisories: GHSA-32gq-x56h-299c (medium; fixed upstream in 1.2.1): a plugin name with a path
+  separator in a recipient or identity string can make the `age` command run an arbitrary binary,
+  provided a directory matching `${TMPDIR:-/tmp}/age-plugin-*` exists. age 1.1.1 takes every
+  `age1...` recipient with more than one `1` for a plugin recipient (`plugin.NewRecipient`, the
+  advisory's code path), so the dump job is exposed exactly to the extent that its recipient can be
+  such a string. What keeps it out: `deploy.sh` accepts only a classic X25519 recipient (`age1` and
+  58 bech32 data characters, which never include `1`), and refuses any other value at every
+  deployment and unlock; the job reads the value from the same `.env.prod`, which must be a
+  regular file owned by root, the job's user, and not writable by group or others (`host-state.py`
+  refuses it otherwise). A value edited into
+  `.env.prod` after the last deployment is not re-checked by the job itself, but whoever can edit
+  that file is root already. On decryption the identity is the operator's own key file
+  (`AGE-SECRET-KEY-1...`), not an `AGE-PLUGIN-...` string from an untrusted source. Whether
+  Ubuntu's security update 1.1.1-1ubuntu0.24.04.3 carries the upstream fix was not verified here.
+  The latest upstream release is 1.4.0 (2026-12-01); moving to it on the host is part of the
+  post-quantum follow-up in docs/secrets.md ("Key type").
 - Updates: unattended security upgrades of the host (R8.3a cloud-init).
 
 
