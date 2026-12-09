@@ -1,9 +1,9 @@
 'use client';
 
-import { LayoutDashboard, MailPlus, Menu, Settings, Users, X } from 'lucide-react';
+import { Folder, KeyRound, LayoutDashboard, MailPlus, Menu, Settings, Users, X } from 'lucide-react';
 import Link from '#components/Link/Link.tsx';
 import { usePathname } from 'next/navigation';
-import { useRef } from 'react';
+import { useId, useRef } from 'react';
 
 import { AccountMenu } from '#components/AccountMenu/AccountMenu.tsx';
 import { OrganizationSwitcher } from '#components/OrganizationSwitcher/OrganizationSwitcher.tsx';
@@ -16,26 +16,79 @@ const ICONS = {
   members: Users,
   invitations: MailPlus,
   settings: Settings,
+  apiKeys: KeyRound,
 } as const;
 
 export interface NavItem {
   readonly href: string;
   readonly label: string;
-  readonly icon: keyof typeof ICONS;
+  readonly icon?: keyof typeof ICONS;
   /** Current only on exactly this path (the overview), else on the path and below it. */
   readonly exact?: boolean;
+}
+
+/** The "Projects" group: a label for a nested list with the current project's sections (section D.2). */
+export interface NavGroup {
+  readonly kind: 'projects';
+  readonly label: string;
+  readonly project: { readonly name: string; readonly environmentLabel: string; readonly items: readonly NavItem[] } | null;
+  readonly allProjects: NavItem;
 }
 
 export interface SidebarProps {
   readonly organization: SwitcherOrganization | null;
   readonly memberships: readonly SwitcherOrganization[];
   /** The sections the role may open; items it cannot open are not rendered (section D.2). */
-  readonly items: readonly NavItem[];
+  readonly items: readonly (NavItem | NavGroup)[];
   readonly accountLabel: string;
 }
 
 function isCurrent(pathname: string, item: NavItem): boolean {
   return item.exact === true ? pathname === item.href : pathname === item.href || pathname.startsWith(`${item.href}/`);
+}
+
+function NavLink({ item, pathname, onNavigate }: { readonly item: NavItem; readonly pathname: string; readonly onNavigate?: (() => void) | undefined }) {
+  const Icon = item.icon === undefined ? null : ICONS[item.icon];
+  return (
+    <Link href={item.href} className={styles['item']} aria-current={isCurrent(pathname, item) ? 'page' : undefined} onClick={() => onNavigate?.()}>
+      {Icon === null ? null : <Icon className={styles['icon']} />}
+      {item.label}
+    </Link>
+  );
+}
+
+/** The group label is plain text that labels its nested list (`aria-labelledby`), not a link. */
+function NavGroupItem({ group, pathname, onNavigate }: { readonly group: NavGroup; readonly pathname: string; readonly onNavigate?: (() => void) | undefined }) {
+  const groupId = useId();
+  const projectId = useId();
+  return (
+    <li>
+      <span id={groupId} className={styles['groupLabel']}>
+        <Folder className={styles['icon']} />
+        {group.label}
+      </span>
+      <ul aria-labelledby={groupId} className={styles['nested']}>
+        {group.project === null ? null : (
+          <li>
+            <span id={projectId} className={styles['project']}>
+              <span className={styles['projectName']}>{group.project.name}</span>
+              <span className={styles['environment']}>{group.project.environmentLabel}</span>
+            </span>
+            <ul aria-labelledby={projectId} className={styles['nested']}>
+              {group.project.items.map((item) => (
+                <li key={item.href}>
+                  <NavLink item={item} pathname={pathname} onNavigate={onNavigate} />
+                </li>
+              ))}
+            </ul>
+          </li>
+        )}
+        <li>
+          <NavLink item={group.allProjects} pathname={pathname} onNavigate={onNavigate} />
+        </li>
+      </ul>
+    </li>
+  );
 }
 
 function SidebarContent({ organization, memberships, items, accountLabel, onNavigate }: SidebarProps & { readonly onNavigate?: () => void }) {
@@ -51,22 +104,15 @@ function SidebarContent({ organization, memberships, items, accountLabel, onNavi
       ) : (
         <nav aria-label="Main" className={styles['nav']}>
           <ul>
-            {items.map((item) => {
-              const Icon = ICONS[item.icon];
-              return (
+            {items.map((item) =>
+              'kind' in item ? (
+                <NavGroupItem key={item.kind} group={item} pathname={pathname} onNavigate={onNavigate} />
+              ) : (
                 <li key={item.href}>
-                  <Link
-                    href={item.href}
-                    className={styles['item']}
-                    aria-current={isCurrent(pathname, item) ? 'page' : undefined}
-                    onClick={() => onNavigate?.()}
-                  >
-                    <Icon className={styles['icon']} />
-                    {item.label}
-                  </Link>
+                  <NavLink item={item} pathname={pathname} onNavigate={onNavigate} />
                 </li>
-              );
-            })}
+              ),
+            )}
           </ul>
         </nav>
       )}

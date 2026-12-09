@@ -136,3 +136,39 @@
     border-bottom: var(--hr-border-width) solid var(--hr-color-border-subtle);
   }
 }
+
+/* The "Projects" group of section D.2 (step F.5): a text label and nested lists, indented. */
+.groupLabel,
+.project {
+  display: flex;
+  align-items: center;
+  gap: var(--hr-space-2);
+  min-height: var(--hr-control-height-compact);
+  padding: var(--hr-space-1) var(--hr-space-3);
+  color: var(--hr-color-text-secondary);
+  font-weight: var(--hr-font-weight-medium);
+}
+
+.project {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  color: var(--hr-color-text);
+}
+
+.projectName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.environment {
+  color: var(--hr-color-text-secondary);
+  font-size: var(--hr-font-size-sm);
+  font-weight: var(--hr-font-weight-regular);
+}
+
+.nav ul.nested {
+  padding-left: var(--hr-space-4);
+}

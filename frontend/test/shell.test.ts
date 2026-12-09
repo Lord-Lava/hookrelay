@@ -4,11 +4,21 @@ import { describe, test } from 'node:test';
 import type { Role } from '#lib/roles.ts';
 import type { CurrentUser } from '#server/dal/current-user.ts';
 import { accountLabel, shellProps } from '#server/shell.ts';
+import type { ShellNavGroup, ShellNavItem, ShellProps } from '#server/shell.ts';
 
 // The shell's display data (docs/design/dashboard.md D.1 to D.4): sections a role cannot open are
 // not rendered; the selected organization is the path's, passed in, never stored in the browser.
 
 const ORGANIZATION_ID = '3f2a9c1e-5b7d-4e61-9a0c-2d8f6b1e7a44';
+const PROJECT_ID = '9b1e44d0-2c3a-4f5e-8d7c-6b5a4e3d2c1b';
+
+function links(shell: ShellProps): readonly ShellNavItem[] {
+  return shell.items.filter((item): item is ShellNavItem => !('kind' in item));
+}
+
+function projectsGroup(shell: ShellProps): ShellNavGroup | undefined {
+  return shell.items.find((item): item is ShellNavGroup => 'kind' in item);
+}
 
 const USER: CurrentUser = {
   id: '5d1c0e2a-7b3f-4a6e-9c8d-1f2e3a4b5c6d',
@@ -22,10 +32,10 @@ const USER: CurrentUser = {
 
 describe('shell', () => {
   const items: ReadonlyArray<readonly [name: string, role: Role, labels: readonly string[]]> = [
-    ['givenOwner_whenShellBuilt_thenEverySectionOfStepF4', 'owner', ['Overview', 'Members', 'Invitations', 'Settings']],
-    ['givenAdmin_whenShellBuilt_thenEverySectionOfStepF4', 'admin', ['Overview', 'Members', 'Invitations', 'Settings']],
-    ['givenDeveloper_whenShellBuilt_thenNoInvitationsOrSettings', 'developer', ['Overview', 'Members']],
-    ['givenViewer_whenShellBuilt_thenNoInvitationsOrSettings', 'viewer', ['Overview', 'Members']],
+    ['givenOwner_whenShellBuilt_thenEverySectionOfStepF4', 'owner', ['Overview', 'Projects', 'Members', 'Invitations', 'Settings']],
+    ['givenAdmin_whenShellBuilt_thenEverySectionOfStepF4', 'admin', ['Overview', 'Projects', 'Members', 'Invitations', 'Settings']],
+    ['givenDeveloper_whenShellBuilt_thenNoInvitationsOrSettings', 'developer', ['Overview', 'Projects', 'Members']],
+    ['givenViewer_whenShellBuilt_thenNoInvitationsOrSettings', 'viewer', ['Overview', 'Projects', 'Members']],
   ];
   for (const [name, role, labels] of items) {
     test(name, () => {
@@ -37,7 +47,48 @@ describe('shell', () => {
         shell.items.map((item) => item.label),
         labels,
       );
-      assert.ok(shell.items.every((item) => item.href.startsWith(`/organizations/${ORGANIZATION_ID}`)));
+      assert.ok(links(shell).every((item) => item.href.startsWith(`/organizations/${ORGANIZATION_ID}`)));
+    });
+  }
+
+  test('givenOrganizationPage_whenShellBuilt_thenProjectsGroupWithAllProjectsOnly', () => {
+    // Given / When
+    const group = projectsGroup(shellProps(USER, { id: ORGANIZATION_ID, name: 'Acme Payments', role: 'viewer' }));
+
+    // Then: the group label is not a link; "All projects" is the overview's projects panel
+    assert.deepEqual(group, {
+      kind: 'projects',
+      label: 'Projects',
+      project: null,
+      allProjects: { href: `/organizations/${ORGANIZATION_ID}#projects`, label: 'All projects' },
+    });
+  });
+
+  const projectItems: ReadonlyArray<readonly [name: string, role: Role, labels: readonly string[]]> = [
+    ['givenOwnerOnProjectPage_whenShellBuilt_thenProjectOverviewApiKeysAndSettings', 'owner', ['Overview', 'API keys', 'Settings']],
+    ['givenAdminOnProjectPage_whenShellBuilt_thenProjectOverviewApiKeysAndSettings', 'admin', ['Overview', 'API keys', 'Settings']],
+    ['givenDeveloperOnProjectPage_whenShellBuilt_thenNoProjectSettings', 'developer', ['Overview', 'API keys']],
+    ['givenViewerOnProjectPage_whenShellBuilt_thenNoProjectSettings', 'viewer', ['Overview', 'API keys']],
+  ];
+  for (const [name, role, labels] of projectItems) {
+    test(name, () => {
+      // Given / When: the organization comes from the project (its URL has no organization segment)
+      const shell = shellProps(
+        USER,
+        { id: ORGANIZATION_ID, name: 'Acme Payments', role },
+        { id: PROJECT_ID, name: 'checkout-api', environment: 'production' },
+      );
+
+      // Then
+      const project = projectsGroup(shell)?.project;
+      assert.equal(project?.name, 'checkout-api');
+      assert.equal(project?.environmentLabel, 'Production');
+      assert.deepEqual(
+        project?.items.map((item) => item.label),
+        labels,
+      );
+      assert.ok(project?.items.every((item) => item.href.startsWith(`/projects/${PROJECT_ID}`)));
+      assert.equal(shell.organization?.id, ORGANIZATION_ID);
     });
   }
 
