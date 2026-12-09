@@ -4993,9 +4993,9 @@ components:
         | `DNS_TIMEOUT` | attempt, delivery | yes | The host name lookup timed out. |
         | `DNS_INTERRUPTED` | attempt, delivery | yes | The host name lookup was interrupted. |
         | `DNS_CAPACITY_UNAVAILABLE` | attempt, delivery | yes | HookRelay's resolver was saturated, so the host name lookup did not run. |
-        | `TRANSPORT_FAILURE` | attempt, delivery | yes | The connection was refused or reset, closed during the TLS handshake or failed after it, or no valid HTTP response arrived. |
+        | `TRANSPORT_FAILURE` | attempt, delivery | yes | The connection was refused or reset, closed during the TLS handshake or failed after it, or no valid HTTP response arrived; also any other failure to send, such as a host name with no addresses, an unusable URL or a refused header. |
         | `SSRF_REJECTED` | attempt, delivery | no | The URL or an address it resolved to is not allowed by HookRelay's outbound policy. |
-        | `LEASE_EXPIRED` | attempt, delivery | yes | The attempt did not report a result before its worker's lease expired; its outcome is UNKNOWN and the receiver may have received the request. |
+        | `LEASE_EXPIRED` | attempt, delivery | yes | The attempt did not report a result before its worker's lease expired; its outcome is UNKNOWN and the receiver may have received the request. On a delivery without such an attempt, the claim expired before any request was sent (for example, preparation hung, the worker stopped, or the attempt could not start). |
         | `LEASE_BUDGET_EXHAUSTED` | delivery | yes | Preparing the attempt left too little of the worker's lease, so no request was sent and no attempt was used. |
         | `WORKER_SATURATED` | delivery | yes | No worker was free to take the claimed delivery, so no request was sent and no attempt was used. |
         | `SIGNING_UNAVAILABLE` | delivery | yes | The request could not be signed; no request was sent and no attempt was used, and it is retried after about 60 seconds. |
@@ -5077,7 +5077,8 @@ components:
           $ref: '#/components/schemas/DeliveryErrorCode'
           description: >-
             The attempt's failure classification: the codes of DeliveryErrorCode marked "attempt"
-            in the Fields column. Absent for a 2xx response whose body was read.
+            in the Fields column. Absent while the attempt is STARTED, and for a 2xx response whose
+            body was read.
         durationMs: { type: integer, minimum: 0 }
         startedAt: { type: string, format: date-time }
         completedAt: { type: string, format: date-time }
