@@ -118,6 +118,49 @@ describe('delivery, attempt and endpoint labels', () => {
     assert.equal(errorCodeLegend('DNS_TIMEOUT').meaning, 'The host name could not be resolved (retried).');
   });
 
+  const auditedCodes: ReadonlyArray<readonly [name: string, code: string, meaning: string]> = [
+    [
+      'givenResponseReadFailed_whenLabelled_thenOutcomeFollowsStatus',
+      'RESPONSE_READ_FAILED',
+      "The receiver's status arrived but its response body could not be read (the outcome follows the status).",
+    ],
+    [
+      'givenTotalDeadlineExceeded_whenLabelled_thenRetriedOrOutcomeFollowsStatus',
+      'TOTAL_DEADLINE_EXCEEDED',
+      'The attempt ran past its total time limit (retried); when the limit passed while the response body was being read, the outcome follows the status.',
+    ],
+    [
+      'givenFanoutBodyMissing_whenLabelled_thenPermanent',
+      'FANOUT_BODY_MISSING',
+      "HookRelay could not prepare the request because the delivery's stored body is missing (permanent).",
+    ],
+    ['givenSigningUnavailable_whenLabelled_thenRetriedAfterAboutSixtySeconds', 'SIGNING_UNAVAILABLE', 'HookRelay could not prepare the request (retried after about 60 seconds).'],
+    ['givenPreflightFailed_whenLabelled_thenRetriedAfterAboutSixtySeconds', 'PREFLIGHT_FAILED', 'HookRelay could not prepare the request (retried after about 60 seconds).'],
+  ];
+  for (const [name, code, meaning] of auditedCodes) {
+    test(name, () => {
+      // Given / When / Then: the sentences of the backend audit of every code the delivery engine writes
+      assert.deepEqual(errorCodeLegend(code), { code, meaning, recognised: true });
+    });
+  }
+
+  test('givenDesignLegend_whenEveryCodeLabelled_thenTwentyFiveRecognisedCodes', () => {
+    // Given: the 25 codes the delivery engine writes (design section F.6)
+    const codes = [
+      'HTTP_3XX', 'HTTP_4XX', 'HTTP_408', 'HTTP_429', 'HTTP_5XX', 'TIMEOUT', 'TOTAL_DEADLINE_EXCEEDED', 'RESPONSE_READ_FAILED',
+      'TLS_FAILURE', 'DNS_FAILURE', 'DNS_TIMEOUT', 'DNS_INTERRUPTED', 'DNS_CAPACITY_UNAVAILABLE', 'TRANSPORT_FAILURE',
+      'SSRF_REJECTED', 'RETRY_EXHAUSTED', 'RETRY_HORIZON_EXPIRED', 'ENDPOINT_DISABLED_HORIZON_EXPIRED', 'ENDPOINT_DELETED',
+      'LEASE_EXPIRED', 'LEASE_BUDGET_EXHAUSTED', 'WORKER_SATURATED', 'SIGNING_UNAVAILABLE', 'FANOUT_BODY_MISSING', 'PREFLIGHT_FAILED',
+    ];
+
+    // When
+    const unrecognised = codes.filter((code) => !errorCodeLegend(code).recognised);
+
+    // Then
+    assert.equal(new Set(codes).size, 25);
+    assert.deepEqual(unrecognised, []);
+  });
+
   const unknownCodes: ReadonlyArray<readonly [name: string, code: string]> = [
     ['givenUnknownErrorCode_whenLabelled_thenRawCodeAndUnrecognised', 'QUANTUM_FLUX'],
     ['givenPrototypeKeyAsErrorCode_whenLabelled_thenRawCodeAndUnrecognised', '__proto__'],

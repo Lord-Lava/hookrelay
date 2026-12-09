@@ -86,7 +86,7 @@ export function attemptOutcomeLabel(outcome: string): StatusLabel {
 
 const DNS = 'The host name could not be resolved (retried).';
 const INTERNAL_RETRY = 'HookRelay retried internally before the attempt could finish or start.';
-const NOT_PREPARED = 'HookRelay could not prepare the request.';
+const NOT_PREPARED = 'HookRelay could not prepare the request (retried after about 60 seconds).';
 
 /**
  * The error-code legend of design section F.6: the codes of the backend (`DeliveryErrorCodes`,
@@ -100,7 +100,9 @@ const ERROR_CODES: Readonly<Record<string, string>> = {
   HTTP_429: 'The receiver answered 429 Too Many Requests (retried, honouring Retry-After).',
   HTTP_5XX: 'The receiver answered 5XX (retried).',
   TIMEOUT: 'Connecting, the TLS handshake or reading the response timed out (retried).',
-  TOTAL_DEADLINE_EXCEEDED: 'The attempt ran past its total time limit (retried).',
+  // This code and RESPONSE_READ_FAILED can be on a delivered delivery: past the status line, the outcome follows the status.
+  TOTAL_DEADLINE_EXCEEDED: 'The attempt ran past its total time limit (retried); when the limit passed while the response body was being read, the outcome follows the status.',
+  RESPONSE_READ_FAILED: "The receiver's status arrived but its response body could not be read (the outcome follows the status).",
   TLS_FAILURE: "The receiver's certificate or TLS handshake was rejected (permanent).",
   DNS_FAILURE: DNS,
   DNS_TIMEOUT: DNS,
@@ -116,7 +118,7 @@ const ERROR_CODES: Readonly<Record<string, string>> = {
   LEASE_BUDGET_EXHAUSTED: INTERNAL_RETRY,
   WORKER_SATURATED: INTERNAL_RETRY,
   SIGNING_UNAVAILABLE: NOT_PREPARED,
-  FANOUT_BODY_MISSING: NOT_PREPARED,
+  FANOUT_BODY_MISSING: "HookRelay could not prepare the request because the delivery's stored body is missing (permanent).",
   PREFLIGHT_FAILED: NOT_PREPARED,
 };
 

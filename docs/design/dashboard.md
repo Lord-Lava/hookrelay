@@ -1350,7 +1350,7 @@ Durations: `durationMs` in milliseconds with `en-IN` grouping ("212 ms", "1,018 
 
 ### F.6 Error-code legend (attempts and deliveries)
 
-Shown as one sentence after the mono code in delivery detail and as the cell's description in lists. The list comes from the backend (`DeliveryErrorCodes`, `TransportException`), not from an OpenAPI enum (Q-D7); an unknown code is shown as is with "Unrecognised code".
+Shown as one sentence after the mono code in delivery detail and as the cell's description in lists. The list comes from the backend (`DeliveryErrorCodes`, `TransportException`), not from an OpenAPI enum (Q-D7); an unknown code is shown as is with "Unrecognised code". `TOTAL_DEADLINE_EXCEEDED` and `RESPONSE_READ_FAILED` can also appear on a delivered delivery, because the outcome follows the receiver's status.
 
 | Code | Sentence |
 |---|---|
@@ -1360,7 +1360,8 @@ Shown as one sentence after the mono code in delivery detail and as the cell's d
 | `HTTP_429` | The receiver answered 429 Too Many Requests (retried, honouring Retry-After). |
 | `HTTP_5XX` | The receiver answered 5XX (retried). |
 | `TIMEOUT` | Connecting, the TLS handshake or reading the response timed out (retried). |
-| `TOTAL_DEADLINE_EXCEEDED` | The attempt ran past its total time limit (retried). |
+| `TOTAL_DEADLINE_EXCEEDED` | The attempt ran past its total time limit (retried); when the limit passed while the response body was being read, the outcome follows the status. |
+| `RESPONSE_READ_FAILED` | The receiver's status arrived but its response body could not be read (the outcome follows the status). |
 | `TLS_FAILURE` | The receiver's certificate or TLS handshake was rejected (permanent). |
 | `DNS_FAILURE`, `DNS_TIMEOUT`, `DNS_INTERRUPTED`, `DNS_CAPACITY_UNAVAILABLE` | The host name could not be resolved (retried). |
 | `TRANSPORT_FAILURE` | The connection was refused, reset or returned no valid response (retried). |
@@ -1370,7 +1371,8 @@ Shown as one sentence after the mono code in delivery detail and as the cell's d
 | `ENDPOINT_DISABLED_HORIZON_EXPIRED` | The cycle deadline passed while the endpoint was disabled. |
 | `ENDPOINT_DELETED` | The endpoint was deleted. |
 | `LEASE_EXPIRED`, `LEASE_BUDGET_EXHAUSTED`, `WORKER_SATURATED` | HookRelay retried internally before the attempt could finish or start. |
-| `SIGNING_UNAVAILABLE`, `FANOUT_BODY_MISSING`, `PREFLIGHT_FAILED` | HookRelay could not prepare the request. |
+| `SIGNING_UNAVAILABLE`, `PREFLIGHT_FAILED` | HookRelay could not prepare the request (retried after about 60 seconds). |
+| `FANOUT_BODY_MISSING` | HookRelay could not prepare the request because the delivery's stored body is missing (permanent). |
 
 ### F.7 Audit action labels
 
