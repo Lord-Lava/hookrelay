@@ -4,7 +4,8 @@ import { useEffect, useRef } from 'react';
 
 /**
  * Escape and a click outside close a `<details>` disclosure and return focus to its summary
- * (sections D.3 and D.4). Without JavaScript the disclosure still opens and closes natively.
+ * (sections D.3 and D.4); Escape closes only the disclosure, not a dialog around it. Without
+ * JavaScript the disclosure still opens and closes natively.
  */
 export function useDisclosure() {
   const ref = useRef<HTMLDetailsElement>(null);
@@ -23,6 +24,9 @@ export function useDisclosure() {
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape' && details.open) {
+        // preventDefault as well: Escape's default action is the close request of an open modal
+        // dialog (the narrow screens' navigation drawer), which stopPropagation does not stop.
+        event.preventDefault();
         event.stopPropagation();
         close(true);
       }

@@ -308,8 +308,17 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto(`${base}/members`);
   await page.getByRole('button', { name: 'Open navigation' }).click();
-  await expect(page.getByRole('dialog', { name: 'Navigation' }).getByRole('button', { name: 'Close navigation' })).toBeFocused();
+  const drawer = page.getByRole('dialog', { name: 'Navigation' });
+  await expect(drawer.getByRole('button', { name: 'Close navigation' })).toBeFocused();
   await expectNoSeriousAxeViolations(page, testInfo, 'drawer at 375 px');
+  // Escape in the organization switcher inside the drawer closes the switcher only
+  const switcher = drawer.locator('details').filter({ has: page.locator('summary', { hasText: 'switch organization' }) });
+  await switcher.locator('summary').click();
+  await expect(switcher).toHaveAttribute('open');
+  await page.keyboard.press('Escape');
+  await expect(switcher).not.toHaveAttribute('open');
+  await expect(drawer).toBeVisible();
+  await expect(switcher.locator('summary')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Open navigation' })).toBeFocused();
   await page.setViewportSize({ width: 1280, height: 720 });
