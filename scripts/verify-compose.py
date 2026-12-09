@@ -74,7 +74,7 @@ NEWMAN_REPORTS = ROOT / 'backend' / 'build' / 'reports' / 'newman'
 
 # The receiver runs the standard library only; the image is pinned by tag and index digest
 # (docs/stack-versions.md, docs/dependency-review.md; scripts/check-stack-versions.py).
-RECEIVER_IMAGE = 'python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e'
+RECEIVER_IMAGE = 'python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5'
 # Each --e2e run takes a free /24 of this globally routable block (see smoke_network).
 SMOKE_SUBNET_POOL = '11.111.0.0/16'
 SMOKE_SUBNET_PREFIX = 24

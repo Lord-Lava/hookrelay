@@ -46,7 +46,7 @@ done
 # The standard-library probe runs in the digest-pinned image of the smoke receiver
 # (scripts/verify-compose.py RECEIVER_IMAGE, docs/stack-versions.md). HOOKRELAY_PROBE_IMAGE names a
 # locally loaded copy of the same image on a host that cannot pull it.
-probe_image="${HOOKRELAY_PROBE_IMAGE:-python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e}"
+probe_image="${HOOKRELAY_PROBE_IMAGE:-python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5}"
 network="${project}_egress"
 failures=0
 

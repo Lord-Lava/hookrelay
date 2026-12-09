@@ -49,3 +49,11 @@ vulnerabilities:
     statement: >-
       HIGH, the JDK still trusts eMudhra intermediate CA certificates that should be distrusted; Red Hat marks it will_not_fix. It matters only for TLS connections Keycloak opens: the beta deployment gives Keycloak no Internet egress (SMTP is off, KEYCLOAK_SMTP_ENABLED=false), the realm has no identity provider and no remote client JWKS URL, and HookRelay's own backend validates tokens on its Java 25 runtime, not this JDK. Re-review before SMTP is enabled.
     expired_at: 2027-01-04
+  - id: CVE-2026-136270
+    purls:
+      - pkg:rpm/redhat/glibc@2.34-290.el9_9
+      - pkg:rpm/redhat/glibc-common@2.34-290.el9_9
+      - pkg:rpm/redhat/glibc-langpack-en@2.34-290.el9_9
+    statement: >-
+      HIGH (RHSA-2026:110775 / USN-9730-1), OUTPUT_CHARSET environment-variable handling in gettext() for privileged AT_SECURE programs; quay.io/keycloak/keycloak:26.8.2 ships no package manager and has no UBI rebuild with fixed glibc yet. Not reachable: Keycloak runs unprivileged (user 1000:0), read-only root file system, all capabilities dropped, no-new-privileges, and no published host port (reachable only on the internal edge network behind Caddy), with no untrusted local user able to execute setuid binaries.
+    expired_at: 2027-01-04

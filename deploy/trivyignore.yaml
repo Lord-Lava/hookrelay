@@ -9,7 +9,8 @@
 # Every entry names one advisory and the exact installed package version of the pinned images it was
 # reviewed against, and states why the flaw is not reachable in the beta topology:
 #   caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-#   python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+#   python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
+#   rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52 (CVE-2026-136270 added 2026-12-09 below)
 # (rabbitmq:4.4.1-management@sha256:d74949457982... has no HIGH or CRITICAL finding. The Alpine
 # PostgreSQL image is no longer deployed: the database runs the Debian hookrelay-postgres image, which
 # compose.prod.yml references through ${HOOKRELAY_POSTGRES_IMAGE}, so its exceptions were removed.)
@@ -90,3 +91,18 @@ vulnerabilities:
     statement: *pip-vendored
     expired_at: 2027-03-04
   - {id: CVE-2026-97689, purls: *urllib3, statement: *pip-vendored, expired_at: 2027-03-04}
+
+  # ---- RabbitMQ 4.4.1-management (deploy/compose.prod.yml): glibc ----
+  - id: CVE-2026-136270
+    purls:
+      - pkg:deb/ubuntu/libc-bin@2.43-2ubuntu2.7
+      - pkg:deb/ubuntu/libc-gconv-modules-extra@2.43-2ubuntu2.7
+      - pkg:deb/ubuntu/libc6@2.43-2ubuntu2.7
+    statement: >-
+      HIGH (USN-9730-1), OUTPUT_CHARSET environment-variable handling in gettext() for privileged
+      AT_SECURE programs (fixed in 2.43-2ubuntu2.8; no rebuilt rabbitmq:4.4.1-management digest is
+      published yet). Not reachable: RabbitMQ runs unprivileged as user 999:999 with a read-only
+      root file system, all capabilities dropped, no-new-privileges, internal data network only, and
+      port 15672 unpublished, so no untrusted local user can execute setuid binaries with custom
+      environment variables.
+    expired_at: 2027-01-04
