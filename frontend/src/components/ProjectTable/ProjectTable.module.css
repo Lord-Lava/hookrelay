@@ -1,0 +1,7 @@
+.table {
+  min-width: 32rem;
+}
+
+.table th a {
+  overflow-wrap: anywhere;
+}

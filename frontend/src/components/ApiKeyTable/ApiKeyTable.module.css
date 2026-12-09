@@ -1,0 +1,19 @@
+.table {
+  min-width: 52rem;
+}
+
+.name {
+  overflow-wrap: anywhere;
+}
+
+.prefix {
+  white-space: nowrap;
+}
+
+.status:empty {
+  display: none;
+}
+
+.status:focus {
+  outline: none;
+}
