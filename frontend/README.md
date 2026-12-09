@@ -187,7 +187,9 @@ It runs read-only without capabilities, like the beta's service. Step F.3 checke
 
 The routes of steps F.4 and F.5 (FRONTEND_PLAN section 6; wireframes E.1 to E.12 of
 [docs/design/dashboard.md](../docs/design/dashboard.md); the F.6 pages are in "Operational pages"
-below). Every dashboard page renders per request behind the session; organization and
+below). The dashboard requires JavaScript: with it off, a page below the shell shows only its
+loading skeleton, because Next.js streams the page into a boundary that the client reveals; the
+sign-out form and the public pages work without it. Every dashboard page renders per request behind the session; organization and
 project IDs come only from validated UUID path segments, and any other organization's ID or
 project is "Page not found". Project URLs have no organization segment: the shell takes the
 organization from the project's `organizationId`, read from the console API with the project. Controls a role cannot use are not rendered
