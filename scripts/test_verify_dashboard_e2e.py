@@ -125,6 +125,66 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                 self.assertIn('ALL', command[command.index('--cap-drop') + 1])
                 self.assertEqual(f'run0123-playwright-{phase}', command[command.index('--name') + 1])
                 self.assertFalse([argument for argument in command if 'PASSWORD=' in argument])
+                self.assertIn('HOOKRELAY_E2E_RECEIVER_URL=https://receiver.smoke.test', command)
+
+    # ==================== WEBHOOK RECEIVER (F.6) ====================
+
+    def _helpers(self):
+        """scripts/verify-compose.py, whose R7.3 receiver, subnet and TLS helpers the override reuses."""
+        location = Path(__file__).with_name('verify-compose.py')
+        module_spec = importlib.util.spec_from_file_location('verify_compose_for_test', location)
+        module = importlib.util.module_from_spec(module_spec)
+        module_spec.loader.exec_module(module)
+        return module
+
+    def test_givenReceiverMaterial_whenOverrideRendered_thenHardenedReceiverOnItsOwnRoutableNetwork(self):
+        # Given
+        helpers = self._helpers()
+        subnet = helpers.smoke_network('11.111.42.0/24')
+        material = {'cert': Path('/t/tls/receiver.crt'), 'key': Path('/t/tls/receiver.key'), 'truststore': Path('/t/tls/truststore.p12')}
+
+        # When
+        override = json.loads(e2e.receiver_override(helpers, subnet, material, Path('/t/receiver-log'), '501:20'))
+
+        # Then: the receiver is the R7.3 script over HTTPS on 443, non-root, read-only, without
+        # capabilities, never published, reachable as receiver.smoke.test on an internal network
+        receiver = override['services']['receiver']
+        self.assertEqual(helpers.RECEIVER_IMAGE, receiver['image'])
+        self.assertEqual('501:20', receiver['user'])
+        self.assertTrue(receiver['read_only'])
+        self.assertEqual(['ALL'], receiver['cap_drop'])
+        self.assertEqual(['no-new-privileges:true'], receiver['security_opt'])
+        self.assertNotIn('ports', receiver)
+        self.assertEqual(['python3', '/opt/receiver/smoke-receiver.py', '--cert', '/run/e2e-receiver/receiver.crt',
+                          '--key', '/run/e2e-receiver/receiver.key', '--log-dir', '/var/log/receiver'], receiver['command'])
+        self.assertIn(f'{helpers.RECEIVER_SCRIPT}:/opt/receiver/smoke-receiver.py:ro', receiver['volumes'])
+        self.assertEqual({'ipv4_address': '11.111.42.10', 'aliases': ['receiver.smoke.test']}, receiver['networks']['webhooks'])
+        network = override['networks']['webhooks']
+        self.assertTrue(network['internal'])
+        self.assertFalse(network['enable_ipv6'])
+        self.assertEqual([{'subnet': '11.111.42.0/24', 'ip_range': '11.111.42.128/25'}], network['ipam']['config'])
+
+    def test_givenReceiverOverride_whenRendered_thenBackendTrustsTheRunsCaAndRunsTheDispatcherOnly(self):
+        # Given
+        helpers = self._helpers()
+        material = {'cert': Path('/t/c.crt'), 'key': Path('/t/c.key'), 'truststore': Path('/t/truststore.p12')}
+
+        # When
+        backend = json.loads(e2e.receiver_override(helpers, helpers.smoke_network('11.111.7.0/24'), material, Path('/t/l'), '1:1'))['services']['backend']
+
+        # Then: only the JVM's standard trust-store properties (the store holds the CA certificate and has
+        # no password) and the dispatcher switch; no application property is set or relaxed
+        self.assertEqual({'DELIVERY_DISPATCHER_ENABLED': 'true',
+                          'JAVA_TOOL_OPTIONS': '-Djavax.net.ssl.trustStore=/run/e2e-receiver/truststore.p12 -Djavax.net.ssl.trustStoreType=PKCS12'},
+                         backend['environment'])
+        self.assertNotIn('assword', backend['environment']['JAVA_TOOL_OPTIONS'])
+        self.assertEqual(['/t/truststore.p12:/run/e2e-receiver/truststore.p12:ro'], backend['volumes'])
+        self.assertEqual({'webhooks': {}}, backend['networks'])
+        self.assertEqual({'receiver': {'condition': 'service_healthy'}}, backend['depends_on'])
+
+    def test_givenReceiverHost_whenCompared_thenTheHostOfVerifyComposeAndItsCertificate(self):
+        # Given / When / Then: the tests' endpoint URLs use the name the leaf certificate is issued for
+        self.assertEqual(self._helpers().RECEIVER_HOST, e2e.RECEIVER_HOST)
 
     def test_givenE2eHosts_whenHostsFileWritten_thenEveryHostOnTheLoopback(self):
         # When

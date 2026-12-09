@@ -4,7 +4,8 @@
   python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:local \\
       --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local
 
-Starts deploy/compose.prod.yml with deploy/compose.smoke.yml as a uniquely named project: Caddy with
+Starts deploy/compose.prod.yml with deploy/compose.smoke.yml and a generated receiver override as a
+uniquely named project: Caddy with
 its internal CA (tls internal) for api.localhost, auth.localhost and app.localhost on an ephemeral
 loopback port, secrets generated per run and rendered by deploy/bin/render-secrets.sh, the realm
 rendered by deploy/keycloak/bin/render-realm.py and configured by configure-realm.sh with a temporary
@@ -13,8 +14,14 @@ tests of frontend/e2e in the digest-pinned Playwright image of the same version 
 in Caddy's network namespace, so the browsers reach every *.localhost site on 127.0.0.1:443, and
 Keycloak's Admin REST API on the internal edge network for the global setup's test users (a set per
 browser project), with a hosts file that maps the *.localhost names to that loopback for the test
-runner's own HTTP client. Before the tests it inserts each project's sixty-member paging organization
-(59 synthetic members and an invitation for that project's paging user) with psql:
+runner's own HTTP client. The override adds the webhook receiver of the delivery journeys
+(FRONTEND_PLAN F.6 L; the R7.3 mechanism of scripts/verify-compose.py --e2e): scripts/smoke-receiver.py
+serves HTTPS on 443 as receiver.smoke.test (/hook/ok 200, /hook/gone 410, ...) on its own internal
+network with a globally routable /24 that no Docker network on the host overlaps, the backend joins that
+network, trusts the run's ephemeral CA through the JVM's standard trust-store properties and runs the
+dispatcher, so the backend's SSRF and TLS rules apply unchanged. Before the tests it inserts each
+project's sixty-member paging organization (59 synthetic members and an invitation for that project's
+paging user) with psql:
   phase main          every test except @backend-401, in Chromium and Firefox
   phase backend-401   the backend recreated with an OIDC audience no dashboard token carries, so every
                       console call answers 401: the loop-breaker test (@backend-401)
@@ -68,8 +75,15 @@ BACKEND_401_TAG = '@backend-401'
 # The audience the backend demands in the backend-401 phase; the dashboard's tokens carry hookrelay-api.
 MISMATCHED_AUDIENCE = 'hookrelay-api-e2e-mismatch'
 ADMIN_USER = 'e2e-admin'
+# The receiver of the delivery journeys (FRONTEND_PLAN F.6 L): its Compose service and network, and
+# where the backend reads the run's trust store (the ephemeral CA's certificate only, no password).
+RECEIVER_SERVICE = 'receiver'
+RECEIVER_NETWORK = 'webhooks'
+RECEIVER_TRUSTSTORE = '/run/e2e-receiver/truststore.p12'
 # Keycloak's HTTP listener on edge, by the alias the backend and the frontend use.
 KEYCLOAK_EDGE_URL = 'http://keycloak-edge:8080'
+# The receiver's host name (scripts/verify-compose.py RECEIVER_HOST), which endpoints of the tests use.
+RECEIVER_HOST = 'receiver.smoke.test'
 ASSERTIONS = ('e2e-stack-healthy', 'e2e-realm-configured', 'e2e-paging-seeded', 'e2e-playwright-main',
               'e2e-backend-401-recreated', 'e2e-playwright-backend-401', 'e2e-no-secrets-in-logs')
 JWT = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+')
@@ -178,6 +192,66 @@ def backend_override(audience=MISMATCHED_AUDIENCE):
     return json.dumps({'services': {'backend': {'environment': {'HOOKRELAY_OIDC_AUDIENCE': audience}}}}, indent=2) + '\n'
 
 
+def receiver_override(helpers, subnet, material, log_dir, uid_gid):
+    """The Compose override (a temporary file, never committed) that adds the R7.3 receiver to the
+    stack: scripts/smoke-receiver.py over HTTPS on 443 as receiver.smoke.test, non-root, read-only and
+    without capabilities, on an internal network whose globally routable block the backend's address
+    policy accepts unchanged; the backend joins it, trusts the run's ephemeral CA through the JVM's
+    standard trust-store properties (no application property is set or relaxed) and runs the
+    dispatcher. subnet is (block, receiver address, dynamic range) from verify-compose.py's
+    smoke_network."""
+    network, receiver_address, ip_range = subnet
+    return json.dumps({
+        'services': {
+            'backend': {
+                'environment': {
+                    'DELIVERY_DISPATCHER_ENABLED': 'true',
+                    'JAVA_TOOL_OPTIONS': f'-Djavax.net.ssl.trustStore={RECEIVER_TRUSTSTORE} -Djavax.net.ssl.trustStoreType=PKCS12',
+                },
+                'volumes': [f'{material["truststore"]}:{RECEIVER_TRUSTSTORE}:ro'],
+                'networks': {RECEIVER_NETWORK: {}},
+                'depends_on': {RECEIVER_SERVICE: {'condition': 'service_healthy'}},
+            },
+            RECEIVER_SERVICE: {
+                'image': helpers.RECEIVER_IMAGE,
+                'user': uid_gid,
+                'command': ['python3', '/opt/receiver/smoke-receiver.py', '--cert', '/run/e2e-receiver/receiver.crt',
+                            '--key', '/run/e2e-receiver/receiver.key', '--log-dir', '/var/log/receiver'],
+                'volumes': [f'{helpers.RECEIVER_SCRIPT}:/opt/receiver/smoke-receiver.py:ro',
+                            f'{material["cert"]}:/run/e2e-receiver/receiver.crt:ro',
+                            f'{material["key"]}:/run/e2e-receiver/receiver.key:ro',
+                            f'{log_dir}:/var/log/receiver'],
+                'environment': {'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1'},
+                'read_only': True,
+                'cap_drop': ['ALL'],
+                'security_opt': ['no-new-privileges:true'],
+                'sysctls': {'net.ipv4.ip_unprivileged_port_start': '443'},
+                'networks': {RECEIVER_NETWORK: {'ipv4_address': receiver_address, 'aliases': [helpers.RECEIVER_HOST]}},
+                'healthcheck': {'test': ['CMD', 'python3', '-c',
+                                         "import socket; socket.create_connection(('127.0.0.1', 443), 2).close()"],
+                                'interval': '1s', 'timeout': '3s', 'retries': 30},
+                'deploy': {'resources': {'limits': {'memory': '128m', 'pids': 128}}},
+            },
+        },
+        'networks': {RECEIVER_NETWORK: {'driver': 'bridge', 'internal': True, 'enable_ipv6': False,
+                                        'ipam': {'config': [{'subnet': network, 'ip_range': ip_range}]}}},
+    }, indent=2) + '\n'
+
+
+def prepare_receiver(helpers, temp):
+    """Writes the receiver override of this run into temp and returns its path: a free /24 of
+    verify-compose.py's globally routable pool (so an earlier or concurrent run's network never
+    blocks this one), the ephemeral CA and leaf for receiver.smoke.test, and the request log
+    directory, owned by the invoking user like the receiver's process."""
+    subnet = helpers.smoke_network(helpers.choose_smoke_subnet(None, helpers.docker_network_subnets()))
+    log_dir = temp / 'receiver-log'
+    log_dir.mkdir(mode=0o700)
+    override = temp / 'compose.receiver.yml'
+    override.write_text(receiver_override(helpers, subnet, helpers.generate_tls_material(temp / 'tls'), log_dir,
+                                          f'{os.getuid() or 65534}:{os.getgid() or 65534}'))
+    return override
+
+
 def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, phase, image=PLAYWRIGHT_IMAGE, *,
                        name):
     """docker run of the Playwright CLI in Caddy's network namespace, as container `name` (so it can
@@ -199,6 +273,7 @@ def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, 
             '-e', f'HOOKRELAY_E2E_ADMIN_USER={ADMIN_USER}',
             '-e', 'HOOKRELAY_E2E_ADMIN_PASSWORD_FILE=/e2e-state/admin-password',
             '-e', f'HOOKRELAY_E2E_KEYCLOAK_URL={KEYCLOAK_EDGE_URL}', '-e', 'HOOKRELAY_E2E_CADDY_LOG=/e2e-logs/caddy.log',
+            '-e', f'HOOKRELAY_E2E_RECEIVER_URL=https://{RECEIVER_HOST}',
             image, 'node', PLAYWRIGHT_CLI, 'test', '--config', 'playwright.config.ts', *selection]
 
 
@@ -374,7 +449,13 @@ def run(args):
         (state / 'hosts').chmod(0o644)
         override = temp / 'compose.backend-401.yml'
         override.write_text(backend_override())
+        try:
+            receiver = prepare_receiver(helpers, temp)
+        except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            print(f'[FAIL] e2e-receiver: {str(error)[:300]}', flush=True)
+            return 1
         live = vcp.Live(project, env_file)
+        live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, receiver], env_file, project)
         sensitive = dict(values, **{'Keycloak bootstrap administrator password': admin_password})
         try:
             rendered = subprocess.run([sys.executable, str(vcp.RENDER_REALM), '--env-file', str(env_file)],
@@ -383,7 +464,7 @@ def run(args):
                 raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
             require_containers(started, live, report)
-            states = {service: live.inspect(service)['State'] for service in vcp.ADDRESSES}
+            states = {service: live.inspect(service)['State'] for service in (*vcp.ADDRESSES, RECEIVER_SERVICE)}
             report.check('e2e-stack-healthy',
                          started.returncode == 0 and all(state_['Status'] == 'running' for state_ in states.values()),
                          ', '.join(f'{name} {state_["Status"]}/{(state_.get("Health") or {}).get("Status", "no healthcheck")}'
