@@ -4925,5 +4925,10 @@ summary, the API keys page with the key form open, and with the one-time secret;
 Firefox crashed its content process when a scan followed typing into, or focusing, a form field in
 the same document (2026-12-09), and Firefox still runs those steps without the scan.
 `scripts/verify-dashboard-e2e.py` adds every key secret
-the tests create to its container-log scan. No ADR changes: the step adds no dependency and no BFF
-endpoint.
+the tests create to its container-log scan. Run on 2026-12-09 on commit 5271280 (the F.5 review
+fixes), with images built from that tree locally (the backend's runtime stage around a host-built
+jar; the dashboard's Dockerfile with `npm ci` offline from the host's npm cache and without the
+runtime stage's `apk` upgrade; CI builds the committed Dockerfiles): the main phase passed 36 tests
+in each browser (72) and the backend-401 phase one in each (2), with no failure, error or skip, and
+none of the 16 API key secrets the tests created was in any container log. No ADR changes: the step
+adds no dependency and no BFF endpoint.
