@@ -481,6 +481,50 @@ class DeployScriptTest(unittest.TestCase):
                     self.assertIn('is not an age recipient', result.stderr)
                     self.assertNotIn(recipient, result.stderr)
 
+    # ==================== DUMP RECIPIENT KEY TYPE (deployment log of 2026-12-09, deviation 2) ====================
+
+    def check_dump_recipient_format(self, recipient):
+        self.settings(HOOKRELAY_DUMP_RECIPIENT=recipient)
+        return self.run_function('check_dump_recipient_format')
+
+    def test_givenPostQuantumRecipient_whenFormatChecked_thenRefusedNamingTheCauseAndTheFixWithoutTheValue(self):
+        # Given: age-keygen 1.4.0 and later generate age1pq1... recipients by default; the host's age
+        # 1.1.1 cannot encrypt to them. A synthetic value of the real length (about 1960 characters).
+        recipient = 'age1pq1' + 'q' * 1953
+
+        # When
+        result = self.check_dump_recipient_format(recipient)
+
+        # Then
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('HOOKRELAY_DUMP_RECIPIENT is a post-quantum age recipient', result.stderr)
+        self.assertIn('age-keygen -pq=false', result.stderr)
+        self.assertNotIn('must be empty or an age recipient', result.stderr)
+        self.assertNotIn(recipient[:20], result.stderr)
+
+    def test_givenRecipient_whenFormatChecked_thenOnlyEmptyOrAClassicRecipientIsAccepted(self):
+        for recipient, accepted in (('', True), ('age1' + 'q' * 58, True),
+                                    ('age1' + 'q' * 57, False), ('AGE-SECRET-KEY-1' + 'Q' * 58, False)):
+            with self.subTest(recipient=recipient[:20]):
+                # Given / When
+                result = self.check_dump_recipient_format(recipient)
+
+                # Then
+                self.assertEqual(0 if accepted else 1, result.returncode, result.stderr)
+                if not accepted:
+                    self.assertIn('must be empty or an age recipient', result.stderr)
+                    self.assertNotIn(recipient[:20], result.stderr)
+
+    def test_givenDeployScript_whenTheEnvironmentFileIsChecked_thenTheDumpRecipientFormatIsChecked(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+
+        # When
+        body = text.split('\ncheck_environment_file() {\n', 1)[1].split('\n}\n', 1)[0]
+
+        # Then
+        self.assertIn('\tcheck_dump_recipient_format\n', body + '\n')
+
     # ==================== BACKUP REPOSITORY PATH (maintainer decision of 2026-12-09) ====================
 
     def check_repository_path(self, path):

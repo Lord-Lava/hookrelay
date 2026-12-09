@@ -234,9 +234,7 @@ check_environment_file() {
 	account=$(setting HOOKRELAY_BACKUP_AZURE_ACCOUNT)
 	[[ $account =~ ^[a-z0-9]{3,24}$ ]] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is not a storage account name"
 	[ "$account" != examplebackups ] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is still the placeholder"
-	# The recipient of the logical dump job (step R8.4b); empty until the dump identity exists off the host.
-	[[ $(setting HOOKRELAY_DUMP_RECIPIENT) =~ ^(age1[02-9ac-hj-np-z]{58})?$ ]] ||
-		fail "HOOKRELAY_DUMP_RECIPIENT must be empty or an age recipient (age1 and 58 bech32 characters)"
+	check_dump_recipient_format
 	check_repository_path
 	check_keycloak_settings
 	check_frontend_settings
@@ -259,6 +257,19 @@ check_frontend_settings() {
 		fail "$frontend_digest_file must not be writable by group or others"
 	[ "$frontend_image" = "$(cat "$frontend_digest_file")" ] ||
 		fail "HOOKRELAY_FRONTEND_IMAGE does not match the scanned release reference in $frontend_digest_file"
+}
+
+# The recipient of the logical dump job (step R8.4b); empty until the dump identity exists off the
+# host. A classic X25519 recipient only: the host's age (Ubuntu's 1.1.1) has no post-quantum
+# recipient type, and age-keygen 1.4.0 and later create an age1pq1... key unless given -pq=false
+# (docs/secrets.md, "Key type"), so that mistake gets its own message. The value is never printed.
+check_dump_recipient_format() {
+	local recipient
+	recipient=$(setting HOOKRELAY_DUMP_RECIPIENT)
+	[[ $recipient != age1pq1* ]] ||
+		fail "HOOKRELAY_DUMP_RECIPIENT is a post-quantum age recipient (age1pq1...), which the host's age 1.1.1 cannot encrypt to: create a classic X25519 dump key off the host with age-keygen -pq=false (age 1.3.0 and later; an older age-keygen has no -pq flag and creates a classic key without it) and set its recipient (docs/secrets.md, Key type)"
+	[[ $recipient =~ ^(age1[02-9ac-hj-np-z]{58})?$ ]] ||
+		fail "HOOKRELAY_DUMP_RECIPIENT must be empty or an age recipient (age1 and 58 bech32 characters)"
 }
 
 # The path of the pgBackRest repository in the backup container (maintainer decision of 2026-12-09):
