@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+import type { BackendProblem } from '#server/backend/problems.ts';
+import {
+  parseId,
+  parseInvitation,
+  parseOrganizationName,
+  parseRole,
+  PERMISSION_DENIED,
+  problemState,
+  unexpectedState,
+} from '#server/forms.ts';
+
+// Server-side validation of the F.4 forms (docs/FRONTEND_PLAN.md F.4 H.1) and the sentences of
+// docs/design/dashboard.md section F.5 for console problems in forms.
+
+function form(entries: Record<string, string>): FormData {
+  const data = new FormData();
+  for (const [name, value] of Object.entries(entries)) {
+    data.set(name, value);
+  }
+  return data;
+}
+
+function problem(status: number, type = 'about:blank', extra: Partial<BackendProblem> = {}): BackendProblem {
+  return { status, type, title: 'x', detail: null, ...extra };
+}
+
+// ==================== VALIDATION TESTS ====================
+
+describe('form validation', () => {
+  test('givenNameWithSurroundingSpace_whenParsed_thenTrimmedName', () => {
+    // Given / When
+    const parsed = parseOrganizationName(form({ name: '  Acme Payments  ' }));
+
+    // Then
+    assert.deepEqual(parsed, { ok: true, value: 'Acme Payments' });
+  });
+
+  const badNames: ReadonlyArray<readonly [name: string, value: string, message: string]> = [
+    ['givenBlankName_whenParsed_thenFieldErrorAndValueKept', '   ', 'Enter an organization name.'],
+    ['givenNameOf121Characters_whenParsed_thenFieldError', 'a'.repeat(121), 'Use at most 120 characters.'],
+    ['givenNameWithLineBreak_whenParsed_thenFieldError', 'Acme\nPayments', 'Remove line breaks and other control characters from the name.'],
+  ];
+  for (const [name, value, message] of badNames) {
+    test(name, () => {
+      // Given / When
+      const parsed = parseOrganizationName(form({ name: value }));
+
+      // Then
+      assert.deepEqual(parsed, { ok: false, state: { status: 'error', fieldErrors: { name: message }, values: { name: value } } });
+    });
+  }
+
+  test('givenMissingNameField_whenParsed_thenFieldError', () => {
+    // Given / When
+    const parsed = parseOrganizationName(new FormData());
+
+    // Then
+    assert.equal(parsed.ok, false);
+  });
+
+  test('givenValidInvitation_whenParsed_thenTrimmedEmailAndRole', () => {
+    // Given / When
+    const parsed = parseInvitation(form({ email: ' chen@acme.example ', role: 'developer' }));
+
+    // Then
+    assert.deepEqual(parsed, { ok: true, value: { email: 'chen@acme.example', role: 'developer' } });
+  });
+
+  const badInvitations: ReadonlyArray<readonly [name: string, email: string, role: string, fields: readonly string[]]> = [
+    ['givenEmailWithoutAt_whenParsed_thenEmailError', 'chen.acme.example', 'viewer', ['email']],
+    ['givenEmailWithTwoAts_whenParsed_thenEmailError', 'chen@@acme.example', 'viewer', ['email']],
+    ['givenEmailWithSpace_whenParsed_thenEmailError', 'chen wu@acme.example', 'viewer', ['email']],
+    ['givenNonAsciiEmail_whenParsed_thenEmailError', 'chén@acme.example', 'viewer', ['email']],
+    ['givenUnknownRole_whenParsed_thenRoleError', 'chen@acme.example', 'superuser', ['role']],
+    ['givenNothing_whenParsed_thenBothErrors', '', '', ['email', 'role']],
+  ];
+  for (const [name, email, role, fields] of badInvitations) {
+    test(name, () => {
+      // Given / When
+      const parsed = parseInvitation(form({ email, role }));
+
+      // Then
+      assert.equal(parsed.ok, false);
+      assert.deepEqual(Object.keys(parsed.ok ? {} : (parsed.state.fieldErrors ?? {})), fields);
+    });
+  }
+
+  test('givenIdsAndRoles_whenParsed_thenOnlyUuidsAndTheFourRolesPass', () => {
+    // Given
+    const data = form({ userId: '5D1C0E2A-7B3F-4A6E-9C8D-1F2E3A4B5C6D', bad: '5d1c0e2a', role: 'owner', other: 'root' });
+
+    // When / Then
+    assert.equal(parseId(data, 'userId'), '5d1c0e2a-7b3f-4a6e-9c8d-1f2e3a4b5c6d');
+    assert.equal(parseId(data, 'bad'), null);
+    assert.equal(parseId(data, 'missing'), null);
+    assert.equal(parseRole(data), 'owner');
+    assert.equal(parseRole(data, 'other'), null);
+  });
+});
+
+// ==================== PROBLEM SENTENCE TESTS ====================
+
+describe('problem sentences', () => {
+  const sentences: ReadonlyArray<readonly [name: string, input: BackendProblem, expected: string]> = [
+    ['givenInsufficientRole_whenShownInForm_thenPermissionSentence', problem(403, 'urn:hookrelay:problem:insufficient-role'), PERMISSION_DENIED],
+    [
+      'givenLastOwner_whenShownInForm_thenKeepOneOwnerSentence',
+      problem(409, 'urn:hookrelay:problem:last-owner'),
+      'An organization must keep at least one owner. Make another member an owner first.',
+    ],
+    [
+      'givenOrganizationLimit_whenShownInForm_thenLimitSentenceWithDetail',
+      problem(409, 'urn:hookrelay:problem:organization-limit-reached', { detail: 'Organization limit reached' }),
+      'You cannot create more organizations. Organization limit reached.',
+    ],
+    [
+      'givenAddressUnavailable_whenShownInForm_thenGenericSentence',
+      problem(409, 'urn:hookrelay:problem:invitation-address-unavailable', { detail: 'Invitation cannot be created for this address.' }),
+      'An invitation cannot be created for this address.',
+    ],
+    [
+      'givenAboutBlankConflict_whenShownInForm_thenBackendDetail',
+      problem(409, 'about:blank', { detail: 'Too many pending invitations' }),
+      'Too many pending invitations',
+    ],
+    [
+      'givenRateLimited_whenShownInForm_thenRetryAfterSeconds',
+      problem(429, 'urn:hookrelay:problem:console-rate-limited', { retryAfterSeconds: 40 }),
+      'Too many requests. Try again in 40 seconds.',
+    ],
+    ['givenServiceUnavailable_whenShownInForm_thenWaitSentence', problem(503, 'about:blank', { retryAfterSeconds: 5 }), 'HookRelay is temporarily unavailable. Try again in 5 seconds.'],
+    ['givenTooLarge_whenShownInForm_thenTooLargeSentence', problem(413), 'This request is too large.'],
+  ];
+  for (const [name, input, expected] of sentences) {
+    test(name, () => {
+      // Given / When
+      const state = problemState(input, 'invitation-create', 'req-1');
+
+      // Then
+      assert.equal(state.status, 'error');
+      assert.equal(state.message, expected);
+      assert.ok(!(state.message ?? '').includes('urn:'), 'no problem type URI');
+    });
+  }
+
+  test('givenAlreadyMember_whenShownInForm_thenTheSubmittedAddressNamed', () => {
+    // Given / When
+    const state = problemState(problem(409, 'urn:hookrelay:problem:already-member'), 'invitation-create', 'req-1', {
+      email: 'chen@acme.example',
+    });
+
+    // Then
+    assert.equal(state.message, 'chen@acme.example is already a member.');
+  });
+
+  test('givenBadRequestWithFieldErrors_whenShownInForm_thenOnlyThisFormsFieldsKept', () => {
+    // Given
+    const input = problem(400, 'about:blank', { errors: { name: 'size must be between 1 and 120', other: 'x' } });
+
+    // When
+    const state = problemState(input, 'organization-rename', 'req-1', { name: '' });
+
+    // Then
+    assert.deepEqual(state, {
+      status: 'error',
+      message: 'Check the highlighted fields.',
+      fieldErrors: { name: 'size must be between 1 and 120' },
+      values: { name: '' },
+    });
+  });
+
+  test('givenServerError_whenShownInForm_thenRequestIdOnly', () => {
+    // Given / When
+    const state = problemState(problem(500, 'about:blank', { detail: 'java.lang.IllegalStateException at x' }), 'member-change', 'req-42');
+
+    // Then
+    assert.deepEqual(state, unexpectedState('req-42'));
+    assert.ok((state.message ?? '').includes('req-42'));
+    assert.ok(!(state.message ?? '').includes('Exception'));
+  });
+});

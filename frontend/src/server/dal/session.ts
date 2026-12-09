@@ -6,8 +6,8 @@ import { cache } from 'react';
 
 import { getBff } from '#server/bff.ts';
 import type { CurrentUser } from '#server/dal/current-user.ts';
-import { endForRender, loadCurrentUser, verifyForRender } from '#server/dal/render.ts';
-import type { Rendered, RenderRequest } from '#server/dal/render.ts';
+import { consoleCallerFor, endForRender, loadCurrentUser, verifyForRender } from '#server/dal/render.ts';
+import type { ConsoleCaller, Rendered, RenderRequest } from '#server/dal/render.ts';
 import { normaliseRequestId } from '#server/log.ts';
 import { RENDER_PATH_HEADER, REQUEST_ID_HEADER } from '#server/security/forwarded.ts';
 import { validateReturnTo } from '#server/security/return-to.ts';
@@ -66,3 +66,66 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser> => {
   const session = await verifySession();
   return valueOrRedirect(await loadCurrentUser(getBff(), await renderRequest(), session));
 });
+
+/** The verified session's console calls for this render or Server Action; a 401 ends the session. */
+export async function consoleCaller(): Promise<ConsoleCaller> {
+  const session = await verifySession();
+  return consoleCallerFor(getBff(), await renderRequest(), session, (rendered) => redirect(rendered.location));
+}
+
+/** The request's ID (the proxy's `x-request-id`), shown on error pages and sent to the backend. */
+export async function currentRequestId(): Promise<string> {
+  return (await renderRequest()).requestId;
+}
+
+/** The validated path and query being rendered (or that a Server Action was posted to). */
+export async function currentPath(): Promise<string> {
+  return (await renderRequest()).returnTo;
+}
+
+const ORGANIZATION_PATH = /^\/organizations\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/?]|$)/i;
+
+/**
+ * The organization of the page a Server Action was posted to: the UUID segment of its path, never
+ * a form field, a cookie or browser storage (FRONTEND_PLAN F.4 H.1 and I). Null when the path has
+ * none. The backend still authorizes it through the caller's membership.
+ */
+export async function organizationIdFromPath(): Promise<string | null> {
+  const match = ORGANIZATION_PATH.exec(await currentPath());
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
+/**
+ * The live session of a public page without any redirect: null when there is no cookie or the
+ * session has ended (the invitation accept page shows the sign-in step instead).
+ */
+export async function peekSession(): Promise<Session | null> {
+  const request = await renderRequest();
+  const verified = await getBff().verifier.verify(request.sessionCookie, request);
+  return verified.kind === 'live' ? verified.session : null;
+}
+
+/** The console calls of a session that {@link peekSession} found. */
+export async function consoleCallerOf(session: Session): Promise<ConsoleCaller> {
+  return consoleCallerFor(getBff(), await renderRequest(), session, (rendered) => redirect(rendered.location));
+}
+
+/** One log line per Server Action (F.2 H.10): the outcome and status, never the form data. */
+export async function logAction(
+  outcome: 'ok' | 'backend_error' | 'invalid_request',
+  status: number,
+  started: number,
+  userSubject?: string,
+): Promise<void> {
+  const bff = getBff();
+  bff.log.request({
+    level: outcome === 'ok' ? 'info' : 'warn',
+    requestId: await currentRequestId(),
+    route: 'action',
+    method: 'POST',
+    outcome,
+    status,
+    durationMs: bff.clock() - started,
+    userSubject,
+  });
+}

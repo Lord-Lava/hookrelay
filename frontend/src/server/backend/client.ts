@@ -40,6 +40,34 @@ export function consolePath(segments: TemplateStringsArray, ...ids: readonly str
   return path as BackendPath;
 }
 
+/** An opaque keyset cursor as the console writes it (docs/openapi.yaml `consoleCursor`). */
+export const CURSOR_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** A keyset page request: `limit` 1..100, always sent (FRONTEND_PLAN F.4 F), and the cursor unchanged. */
+export interface KeysetPage {
+  readonly limit: number;
+  readonly cursor?: string | undefined;
+}
+
+/**
+ * Appends a keyset page's query to a console path. Both values are validated here, so no unchecked
+ * input reaches a backend URL: `limit` must be an integer from 1 to 100 and the cursor must match
+ * {@link CURSOR_PATTERN}.
+ */
+export function withKeysetPage(path: BackendPath, page: KeysetPage): BackendPath {
+  if (!Number.isInteger(page.limit) || page.limit < 1 || page.limit > 100) {
+    throw new TypeError('withKeysetPage: limit outside 1..100');
+  }
+  if (page.cursor !== undefined && !CURSOR_PATTERN.test(page.cursor)) {
+    throw new TypeError('withKeysetPage: malformed cursor');
+  }
+  const query = new URLSearchParams({ limit: String(page.limit) });
+  if (page.cursor !== undefined) {
+    query.set('cursor', page.cursor);
+  }
+  return `${path}?${query.toString()}` as BackendPath;
+}
+
 export type BackendResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly problem: BackendProblem };
 
 export interface BackendCall<T> {

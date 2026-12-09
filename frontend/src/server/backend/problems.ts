@@ -12,6 +12,8 @@ export interface BackendProblem {
   readonly detail: string | null;
   /** From `Retry-After` (delta-seconds), for 429 and 503. */
   readonly retryAfterSeconds?: number;
+  /** A 400's field errors (`Problem.errors`: field name to a fixed sentence of the API). */
+  readonly errors?: Readonly<Record<string, string>>;
 }
 
 /** The console answered 401: the access token is no longer accepted, so the session ends (H.9). */
@@ -59,6 +61,11 @@ export const problemSchema = z.object({
   detail: z.string().max(1000).optional(),
 });
 
+/** `Problem.errors` of a 400: at most 20 fields; malformed maps are dropped, not the whole problem. */
+const fieldErrorsSchema = z
+  .record(z.string().regex(/^[A-Za-z][A-Za-z0-9_.]{0,63}$/), z.string().max(300))
+  .refine((errors) => Object.keys(errors).length <= 20);
+
 const RETRY_AFTER = /^[0-9]{1,5}$/;
 
 export function retryAfterSeconds(header: string | null): number | undefined {
@@ -68,11 +75,14 @@ export function retryAfterSeconds(header: string | null): number | undefined {
 export function toBackendProblem(status: number, body: unknown, retryAfter: string | null): BackendProblem {
   const parsed = problemSchema.safeParse(body);
   const seconds = retryAfterSeconds(retryAfter);
+  const errors =
+    typeof body === 'object' && body !== null && 'errors' in body ? fieldErrorsSchema.safeParse(body.errors) : null;
   return {
     status,
     type: parsed.success ? parsed.data.type : 'about:blank',
     title: parsed.success ? parsed.data.title : 'Backend error',
     detail: parsed.success ? (parsed.data.detail ?? null) : null,
     ...(seconds === undefined ? {} : { retryAfterSeconds: seconds }),
+    ...(parsed.success && errors?.success === true ? { errors: errors.data } : {}),
   };
 }
