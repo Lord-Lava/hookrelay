@@ -151,11 +151,14 @@ time() - hookrelay_host_task_last_success_timestamp_seconds
    the store on the host is not the current one. Compare `age-keygen -y hr-beta-host.agekey` on the
    workstation with the recipients in the operations repository's `.sops.yaml`; the maintainer
    re-encrypts the store (`sops updatekeys`) and copies it to `/etc/hookrelay/hookrelay.prod.enc.yaml`.
-   `standard input holds no age identity` before the render: the file is not a classic X25519
-   identity (`AGE-SECRET-KEY-1...`). An identity created by age-keygen 1.4.0 or later without
-   `-pq=false` is post-quantum (`age-keygen -y` prints `age1pq1...`), which `unlock.sh` does not
-   accept; the maintainer replaces it with a classic one as in Action 4
-   ([docs/secrets.md, Key type](../secrets.md#the-secret-store-sops-with-age-private-beta)).
+   Refused before the render, with nothing rendered:
+   - `standard input holds a post-quantum age identity`: the file was created by age-keygen 1.4.0
+     or later without `-pq=false` (`AGE-SECRET-KEY-PQ-1...`; `age-keygen -y` prints `age1pq1...`),
+     and `unlock.sh` accepts only a classic X25519 identity. The maintainer replaces it with a
+     classic one, created with `age-keygen -pq=false`, as in Action 4
+     ([docs/secrets.md, Key type](../secrets.md#the-secret-store-sops-with-age-private-beta));
+   - `standard input holds no age identity`: standard input is not an age identity file at all
+     (a recipient, a password, a truncated or wrong file).
 4. **The identity is lost**: the store is also encrypted to the maintainer's identity, so nothing is
    lost. The maintainer creates a new host identity off the host (a classic X25519 key,
    `age-keygen -pq=false`, [docs/secrets.md, Key type](../secrets.md#the-secret-store-sops-with-age-private-beta)), replaces the old recipient in
