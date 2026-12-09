@@ -93,7 +93,14 @@ export type FormContext =
   | 'project-create'
   | 'project-rename'
   | 'api-key-create'
-  | 'api-key-revoke';
+  | 'api-key-revoke'
+  | 'endpoint-create'
+  | 'endpoint-update'
+  | 'endpoint-state'
+  | 'endpoint-rotate'
+  | 'endpoint-delete'
+  | 'subscription-add'
+  | 'subscription-remove';
 
 export const PERMISSION_DENIED = 'You do not have permission. Your role does not allow this action.';
 
@@ -126,6 +133,23 @@ const FORM_FIELDS: Readonly<Record<FormContext, readonly string[]>> = {
   'project-rename': ['name'],
   'api-key-create': ['name'],
   'api-key-revoke': [],
+  'endpoint-create': ['url', 'description'],
+  'endpoint-update': ['url', 'description'],
+  'endpoint-state': [],
+  'endpoint-rotate': [],
+  'endpoint-delete': [],
+  'subscription-add': ['eventType'],
+  'subscription-remove': [],
+};
+
+/** The 503 of the signing service (docs/openapi.yaml `SigningUnavailable`), apart from a database 503. */
+const SIGNING_UNAVAILABLE = 'Signing service is temporarily unavailable';
+
+/** The field a 400 without a field map is about (design E.14: the backend's URL validation). */
+const FALLBACK_FIELD: Partial<Record<FormContext, readonly [field: string, message: string]>> = {
+  'endpoint-create': ['url', 'Enter an HTTPS URL that HookRelay may call.'],
+  'endpoint-update': ['url', 'Enter an HTTPS URL that HookRelay may call.'],
+  'subscription-add': ['eventType', 'Use lower-case letters and digits separated by dots, for example order.created.'],
 };
 
 /**
@@ -153,7 +177,9 @@ export function problemState(
     return state(`Too many requests. Try again in ${seconds(problem, 60)} seconds.`);
   }
   if (problem.status === 503) {
-    return state(`HookRelay is temporarily unavailable. Try again in ${seconds(problem, 5)} seconds.`);
+    return problem.detail === SIGNING_UNAVAILABLE
+      ? state(`HookRelay cannot create signing secrets right now. Try again in ${seconds(problem, 5)} seconds.`)
+      : state(`HookRelay is temporarily unavailable. Try again in ${seconds(problem, 5)} seconds.`);
   }
   if (problem.status === 413) {
     return state('This request is too large.');
@@ -183,6 +209,14 @@ export function problemState(
   }
   if (problem.status === 400) {
     const fieldErrors = knownFieldErrors(problem, FORM_FIELDS[context]);
+    const fallback = FALLBACK_FIELD[context];
+    if (Object.keys(fieldErrors).length === 0 && fallback !== undefined) {
+      fieldErrors[fallback[0]] = fallback[1];
+    }
+    if (Object.keys(fieldErrors).length === 0 && context === 'endpoint-state' && problem.detail !== null) {
+      // A fixed sentence of the API: "Rotate the signing secret before enabling this endpoint".
+      return state(`${problem.detail.replace(/\.$/, '')}.`);
+    }
     return Object.keys(fieldErrors).length > 0
       ? state('Check the highlighted fields.', fieldErrors)
       : state('Check the highlighted fields.');

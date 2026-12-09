@@ -244,3 +244,48 @@ describe('problem sentences', () => {
     assert.ok(!(state.message ?? '').includes('Exception'));
   });
 });
+
+// ==================== ENDPOINT FORM PROBLEM TESTS (F.6) ====================
+
+describe('endpoint form problems', () => {
+  test('givenUrlRejectedWithoutFieldMap_whenShownInEndpointForm_thenUrlFieldError', () => {
+    // Given: the backend's URL validation (SSRF policy, scheme, port) answers a 400 without `errors`
+    const rejected = problem(400, 'about:blank', { detail: 'Invalid URL' });
+
+    // When
+    const state = problemState(rejected, 'endpoint-create', 'req-1', { url: 'https://10.0.0.1/hook' });
+
+    // Then
+    assert.deepEqual(state, {
+      status: 'error',
+      message: 'Check the highlighted fields.',
+      fieldErrors: { url: 'Enter an HTTPS URL that HookRelay may call.' },
+      values: { url: 'https://10.0.0.1/hook' },
+    });
+  });
+
+  test('givenSigningUnavailable_whenShownInEndpointForm_thenSigningSentence', () => {
+    // Given / When
+    const state = problemState(problem(503, 'about:blank', { detail: 'Signing service is temporarily unavailable', retryAfterSeconds: 5 }), 'endpoint-rotate', 'req-1');
+
+    // Then: apart from a database 503
+    assert.equal(state.message, 'HookRelay cannot create signing secrets right now. Try again in 5 seconds.');
+  });
+
+  test('givenEnableWithoutSecret_whenShownForEndpointState_thenTheApiSentence', () => {
+    // Given / When
+    const state = problemState(problem(400, 'about:blank', { detail: 'Rotate the signing secret before enabling this endpoint' }), 'endpoint-state', 'req-1');
+
+    // Then
+    assert.equal(state.message, 'Rotate the signing secret before enabling this endpoint.');
+    assert.equal(state.fieldErrors, undefined);
+  });
+
+  test('givenEndpointUrlConflict_whenShownInEndpointForm_thenBackendDetail', () => {
+    // Given / When
+    const state = problemState(problem(409, 'about:blank', { detail: 'Endpoint URL already exists for this project' }), 'endpoint-create', 'req-1');
+
+    // Then
+    assert.equal(state.message, 'Endpoint URL already exists for this project');
+  });
+});

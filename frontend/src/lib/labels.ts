@@ -1,9 +1,9 @@
 /**
  * Status labels of docs/design/dashboard.md section D.7: the text is always present and the tone
  * (a status colour of tokens.css) only repeats it. Step F.4 needs the invitation status, F.5 the
- * environment and the API key status; later steps add the delivery, attempt and endpoint statuses
- * here. A value this table does not know (a newer backend) is shown as it is, in the neutral tone.
- * Pure; safe for client components.
+ * environment and the API key status, F.6 the delivery, cycle, attempt and endpoint states and the
+ * error-code legend of section F.6. A value this table does not know (a newer backend) is shown as
+ * it is, in the neutral tone. Pure; safe for client components.
  */
 
 export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
@@ -40,4 +40,96 @@ export function environmentLabel(environment: string): StatusLabel {
 /** An API key is Active until it is revoked (`ApiKey.revokedAt`, section D.7). */
 export function apiKeyStatusLabel(revoked: boolean): StatusLabel {
   return revoked ? { label: 'Revoked', tone: 'neutral' } : { label: 'Active', tone: 'success' };
+}
+
+const DELIVERY_STATUS: Readonly<Record<string, StatusLabel>> = {
+  PENDING: { label: 'Pending', tone: 'neutral' },
+  IN_PROGRESS: { label: 'In progress', tone: 'neutral' },
+  RETRY_SCHEDULED: { label: 'Retry scheduled', tone: 'warning' },
+  DELIVERED: { label: 'Delivered', tone: 'success' },
+  DEAD_LETTERED: { label: 'Dead-lettered', tone: 'danger' },
+  CANCELLED: { label: 'Cancelled', tone: 'neutral' },
+};
+
+function known(table: Readonly<Record<string, StatusLabel>>, value: string): StatusLabel {
+  return Object.hasOwn(table, value) ? (table[value] as StatusLabel) : { label: value, tone: 'neutral' };
+}
+
+/** `Delivery.status`, and a cycle's `terminalStatus` (step F.6, section D.7). */
+export function deliveryStatusLabel(status: string): StatusLabel {
+  return known(DELIVERY_STATUS, status);
+}
+
+/** `DeliveryCycle.terminalStatus`: absent while the cycle is open. */
+export function cycleResultLabel(terminalStatus: string | null): StatusLabel {
+  return terminalStatus === null ? { label: 'Open', tone: 'neutral' } : known(DELIVERY_STATUS, terminalStatus);
+}
+
+/** `WebhookEndpoint.enabled` (section D.7). */
+export function endpointStateLabel(enabled: boolean): StatusLabel {
+  return enabled ? { label: 'Enabled', tone: 'success' } : { label: 'Disabled', tone: 'warning' };
+}
+
+const ATTEMPT_OUTCOME: Readonly<Record<string, StatusLabel>> = {
+  STARTED: { label: 'Started', tone: 'neutral' },
+  SUCCEEDED: { label: 'Succeeded', tone: 'success' },
+  RETRYABLE_FAILURE: { label: 'Failed, will retry', tone: 'warning' },
+  PERMANENT_FAILURE: { label: 'Failed permanently', tone: 'danger' },
+  UNKNOWN: { label: 'Result unknown', tone: 'warning' },
+  ABORTED: { label: 'Aborted', tone: 'neutral' },
+};
+
+/** `DeliveryAttempt.outcome` (section D.7). */
+export function attemptOutcomeLabel(outcome: string): StatusLabel {
+  return known(ATTEMPT_OUTCOME, outcome);
+}
+
+const DNS = 'The host name could not be resolved (retried).';
+const INTERNAL_RETRY = 'HookRelay retried internally before the attempt could finish or start.';
+const NOT_PREPARED = 'HookRelay could not prepare the request.';
+
+/**
+ * The error-code legend of design section F.6: the codes of the backend (`DeliveryErrorCodes`,
+ * `TransportException`), which docs/openapi.yaml lists as free strings until the contract change of
+ * decision Q-D7 documents them.
+ */
+const ERROR_CODES: Readonly<Record<string, string>> = {
+  HTTP_3XX: 'The receiver answered with a redirect; redirects are not followed (permanent).',
+  HTTP_4XX: 'The receiver answered 4XX (permanent).',
+  HTTP_408: 'The receiver answered 408 Request Timeout (retried).',
+  HTTP_429: 'The receiver answered 429 Too Many Requests (retried, honouring Retry-After).',
+  HTTP_5XX: 'The receiver answered 5XX (retried).',
+  TIMEOUT: 'Connecting, the TLS handshake or reading the response timed out (retried).',
+  TOTAL_DEADLINE_EXCEEDED: 'The attempt ran past its total time limit (retried).',
+  TLS_FAILURE: "The receiver's certificate or TLS handshake was rejected (permanent).",
+  DNS_FAILURE: DNS,
+  DNS_TIMEOUT: DNS,
+  DNS_INTERRUPTED: DNS,
+  DNS_CAPACITY_UNAVAILABLE: DNS,
+  TRANSPORT_FAILURE: 'The connection was refused, reset or returned no valid response (retried).',
+  SSRF_REJECTED: "The URL or its address is not allowed by HookRelay's outbound policy (permanent).",
+  RETRY_EXHAUSTED: 'Every attempt of the cycle failed.',
+  RETRY_HORIZON_EXPIRED: 'No retry fitted before the cycle deadline.',
+  ENDPOINT_DISABLED_HORIZON_EXPIRED: 'The cycle deadline passed while the endpoint was disabled.',
+  ENDPOINT_DELETED: 'The endpoint was deleted.',
+  LEASE_EXPIRED: INTERNAL_RETRY,
+  LEASE_BUDGET_EXHAUSTED: INTERNAL_RETRY,
+  WORKER_SATURATED: INTERNAL_RETRY,
+  SIGNING_UNAVAILABLE: NOT_PREPARED,
+  FANOUT_BODY_MISSING: NOT_PREPARED,
+  PREFLIGHT_FAILED: NOT_PREPARED,
+};
+
+export interface ErrorCodeLegend {
+  /** The code as the backend wrote it, shown in mono text. */
+  readonly code: string;
+  readonly meaning: string;
+  readonly recognised: boolean;
+}
+
+/** An attempt's `errorCode` or a delivery's `lastErrorCode` with its sentence; an unknown code stays raw. */
+export function errorCodeLegend(code: string): ErrorCodeLegend {
+  return Object.hasOwn(ERROR_CODES, code)
+    ? { code, meaning: ERROR_CODES[code] as string, recognised: true }
+    : { code, meaning: 'Unrecognised code', recognised: false };
 }

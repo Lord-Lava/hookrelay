@@ -1,6 +1,6 @@
 'use client';
 
-import { Folder, KeyRound, LayoutDashboard, MailPlus, Menu, Settings, Users, X } from 'lucide-react';
+import { Folder, KeyRound, LayoutDashboard, MailPlus, Menu, Send, Settings, Users, Webhook, X } from 'lucide-react';
 import Link from '#components/Link/Link.tsx';
 import { usePathname } from 'next/navigation';
 import { useId, useRef } from 'react';
@@ -17,6 +17,8 @@ const ICONS = {
   invitations: MailPlus,
   settings: Settings,
   apiKeys: KeyRound,
+  endpoints: Webhook,
+  deliveries: Send,
 } as const;
 
 export interface NavItem {

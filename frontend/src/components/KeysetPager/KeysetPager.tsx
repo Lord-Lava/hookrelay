@@ -16,12 +16,23 @@ export interface KeysetPagerProps {
   readonly label: string;
   /** The list's filters (`includeRevoked=true`), carried by both links: a cursor is bound to them. */
   readonly filters?: Readonly<Record<string, string>>;
+  /** The query parameters' names, when a page holds two lists (a delivery's attempts and cycles). */
+  readonly limitParam?: string;
+  readonly cursorParam?: string;
 }
 
-function pageHref(path: string, limit: number, filters: Readonly<Record<string, string>>, cursor?: string): string {
-  const query = new URLSearchParams({ limit: String(limit), ...filters });
+interface PageParams {
+  readonly path: string;
+  readonly limit: number;
+  readonly filters: Readonly<Record<string, string>>;
+  readonly limitParam: string;
+  readonly cursorParam: string;
+}
+
+function pageHref({ path, limit, filters, limitParam, cursorParam }: PageParams, cursor?: string): string {
+  const query = new URLSearchParams({ [limitParam]: String(limit), ...filters });
   if (cursor !== undefined) {
-    query.set('cursor', cursor);
+    query.set(cursorParam, cursor);
   }
   return `${path}?${query.toString()}`;
 }
@@ -31,19 +42,20 @@ function pageHref(path: string, limit: number, filters: Readonly<Record<string, 
  * unchanged and an explicit `limit`; "First page" when a cursor is shown. There is no "Previous
  * page": every page is its own URL, so the browser's Back returns to the previous one.
  */
-export function KeysetPager({ path, limit, cursor, nextCursor, summary, label, filters = {} }: KeysetPagerProps) {
+export function KeysetPager({ path, limit, cursor, nextCursor, summary, label, filters = {}, limitParam = 'limit', cursorParam = 'cursor' }: KeysetPagerProps) {
+  const params: PageParams = { path, limit, filters, limitParam, cursorParam };
   return (
     <nav aria-label={label} className={styles['pager']}>
       <span className={styles['count']}>{summary}</span>
       <span className={styles['links']}>
         {cursor === undefined ? null : (
-          <Link href={pageHref(path, limit, filters)}>
+          <Link href={pageHref(params)}>
             <ChevronLeft className={styles['icon']} />
             First page
           </Link>
         )}
         {nextCursor === null ? null : (
-          <Link href={pageHref(path, limit, filters, nextCursor)}>
+          <Link href={pageHref(params, nextCursor)}>
             Next page
             <ChevronRight className={styles['icon']} />
           </Link>

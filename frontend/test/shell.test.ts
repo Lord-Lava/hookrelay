@@ -65,10 +65,10 @@ describe('shell', () => {
   });
 
   const projectItems: ReadonlyArray<readonly [name: string, role: Role, labels: readonly string[]]> = [
-    ['givenOwnerOnProjectPage_whenShellBuilt_thenProjectOverviewApiKeysAndSettings', 'owner', ['Overview', 'API keys', 'Settings']],
-    ['givenAdminOnProjectPage_whenShellBuilt_thenProjectOverviewApiKeysAndSettings', 'admin', ['Overview', 'API keys', 'Settings']],
-    ['givenDeveloperOnProjectPage_whenShellBuilt_thenNoProjectSettings', 'developer', ['Overview', 'API keys']],
-    ['givenViewerOnProjectPage_whenShellBuilt_thenNoProjectSettings', 'viewer', ['Overview', 'API keys']],
+    ['givenOwnerOnProjectPage_whenShellBuilt_thenProjectOverviewApiKeysAndSettings', 'owner', ['Overview', 'Endpoints', 'Deliveries', 'API keys', 'Settings']],
+    ['givenAdminOnProjectPage_whenShellBuilt_thenProjectOverviewApiKeysAndSettings', 'admin', ['Overview', 'Endpoints', 'Deliveries', 'API keys', 'Settings']],
+    ['givenDeveloperOnProjectPage_whenShellBuilt_thenNoProjectSettings', 'developer', ['Overview', 'Endpoints', 'Deliveries', 'API keys']],
+    ['givenViewerOnProjectPage_whenShellBuilt_thenNoProjectSettings', 'viewer', ['Overview', 'Endpoints', 'Deliveries', 'API keys']],
   ];
   for (const [name, role, labels] of projectItems) {
     test(name, () => {

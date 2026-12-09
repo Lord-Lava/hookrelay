@@ -29,7 +29,7 @@ export interface ShellNavItem {
   readonly href: string;
   readonly label: string;
   /** Absent for "All projects" (design section D.2 gives it no icon). */
-  readonly icon?: 'overview' | 'members' | 'invitations' | 'settings' | 'apiKeys';
+  readonly icon?: 'overview' | 'members' | 'invitations' | 'settings' | 'apiKeys' | 'endpoints' | 'deliveries';
   readonly exact?: boolean;
 }
 
@@ -55,14 +55,13 @@ export function accountLabel(user: CurrentUser): string {
   return user.email ?? user.displayName ?? 'Your account';
 }
 
-/**
- * The sections of a project the role may open (step F.5; Endpoints and Deliveries arrive with F.6,
- * so no link is rendered for them yet).
- */
+/** The sections of a project the role may open (design D.2: Overview, Endpoints, Deliveries, API keys, Settings). */
 function projectNav(organization: ShellOrganization, project: ShellProject): readonly ShellNavItem[] {
   const base = `/projects/${project.id}`;
   const items: ShellNavItem[] = [
     { href: base, label: 'Overview', icon: 'overview', exact: true },
+    { href: `${base}/endpoints`, label: 'Endpoints', icon: 'endpoints' },
+    { href: `${base}/deliveries`, label: 'Deliveries', icon: 'deliveries' },
     { href: `${base}/api-keys`, label: 'API keys', icon: 'apiKeys' },
   ];
   if (can(organization.role, 'PROJECT_MANAGE')) {
