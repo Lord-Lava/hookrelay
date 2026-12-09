@@ -1,0 +1,11 @@
+.table {
+  min-width: 48rem;
+}
+
+.status:empty {
+  display: none;
+}
+
+.status:focus {
+  outline: none;
+}

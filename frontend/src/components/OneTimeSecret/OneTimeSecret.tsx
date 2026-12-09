@@ -1,0 +1,66 @@
+'use client';
+
+import { Check, Copy } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+
+import { Banner } from '#components/Banner/Banner.tsx';
+import { button } from '#components/Button/Button.tsx';
+
+import styles from './OneTimeSecret.module.css';
+
+export interface OneTimeSecretProps {
+  /** "Copy this link now; it cannot be shown again." (design section F.2). */
+  readonly warning: string;
+  readonly label: string;
+  readonly value: string;
+  /** Sentences about the value (validity, who it works for). */
+  readonly children?: ReactNode;
+  /** Discards the value: Done, and `pagehide` (a back-forward-cache restore then shows nothing). */
+  readonly onDone: () => void;
+}
+
+/**
+ * A value shown once (docs/design/dashboard.md D.12; docs/FRONTEND_PLAN.md section 5.4): it lives
+ * only in the Server Action's result and this component's state, never in a URL, storage, a log
+ * or an `<input>`. Leaving the page discards it, and reloading never shows it again.
+ */
+export function OneTimeSecret({ warning, label, value, children, onDone }: OneTimeSecretProps) {
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
+
+  useEffect(() => {
+    window.addEventListener('pagehide', onDone);
+    return () => window.removeEventListener('pagehide', onDone);
+  }, [onDone]);
+
+  async function copyValue(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopy('copied');
+    } catch {
+      setCopy('failed');
+    }
+  }
+
+  return (
+    <Banner tone="warning" title={warning}>
+      <div className={styles['panel']}>
+        {children}
+        <p className={styles['label']}>{label}</p>
+        <code className={styles['value']}>{value}</code>
+        <div className={styles['actions']}>
+          <button type="button" className={button.secondary} onClick={() => void copyValue()}>
+            {copy === 'copied' ? <Check className={styles['icon']} /> : <Copy className={styles['icon']} />}
+            Copy
+          </button>
+          <button type="button" className={button.secondary} onClick={onDone}>
+            Done
+          </button>
+        </div>
+        <p role="status">
+          {copy === 'copied' ? 'Copied to clipboard.' : copy === 'failed' ? 'Copy failed. Select the value and copy it with your keyboard.' : ''}
+        </p>
+      </div>
+    </Banner>
+  );
+}

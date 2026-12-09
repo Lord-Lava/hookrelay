@@ -1,0 +1,95 @@
+/* Button variants of docs/design/dashboard.md section D.8. Links that look like buttons use the
+   same classes and stay <a>. */
+.base {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hr-space-2);
+  min-height: var(--hr-control-height);
+  padding: 0 var(--hr-space-4);
+  border: var(--hr-border-width) solid transparent;
+  border-radius: var(--hr-radius-sm);
+  font-size: var(--hr-font-size-md);
+  font-weight: var(--hr-font-weight-medium);
+  line-height: var(--hr-line-height-md);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--hr-duration-fast) var(--hr-easing),
+    color var(--hr-duration-fast) var(--hr-easing);
+}
+
+.base:disabled {
+  background: var(--hr-color-disabled-bg);
+  border-color: var(--hr-color-disabled-border);
+  color: var(--hr-color-disabled-text);
+  cursor: not-allowed;
+}
+
+.compact {
+  min-height: var(--hr-control-height-compact);
+  padding: 0 var(--hr-space-3);
+  font-size: var(--hr-font-size-sm);
+}
+
+.primary {
+  composes: base;
+  background: var(--hr-color-accent);
+  color: var(--hr-color-on-accent);
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--hr-color-accent-hover);
+  color: var(--hr-color-on-accent);
+}
+
+.secondary {
+  composes: base;
+  background: var(--hr-color-page);
+  border-color: var(--hr-color-border-control);
+  color: var(--hr-color-text);
+}
+
+.secondary:hover:not(:disabled) {
+  background: var(--hr-color-surface-sunken);
+  color: var(--hr-color-text);
+}
+
+.danger {
+  composes: base;
+  background: var(--hr-color-danger);
+  color: var(--hr-color-on-danger);
+}
+
+.danger:hover:not(:disabled) {
+  background: var(--hr-color-danger-hover);
+  color: var(--hr-color-on-danger);
+}
+
+.ghost {
+  composes: base;
+  background: transparent;
+  color: var(--hr-color-text);
+}
+
+.ghost:hover:not(:disabled) {
+  background: var(--hr-color-surface-sunken);
+  color: var(--hr-color-text);
+}
+
+/* A ghost row action whose effect is destructive (Remove, Revoke): red text, still a ghost. */
+.ghostDanger {
+  composes: ghost;
+  color: var(--hr-color-error-text);
+}
+
+.ghostDanger:hover:not(:disabled) {
+  color: var(--hr-color-danger-hover);
+}
+
+.icon {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+}

@@ -1,0 +1,27 @@
+/* AppShell of docs/design/dashboard.md section D.1. */
+.shell {
+  display: grid;
+  grid-template-columns: var(--hr-sidebar-width) minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.main {
+  min-width: 0;
+  padding: var(--hr-space-6);
+}
+
+.inner {
+  display: grid;
+  gap: var(--hr-space-6);
+  max-width: var(--hr-content-max-width);
+}
+
+@media (width < 48em) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .main {
+    padding: var(--hr-space-4);
+  }
+}

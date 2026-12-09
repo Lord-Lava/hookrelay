@@ -1,0 +1,26 @@
+/* The shared error states of docs/design/dashboard.md section D.19 and wireframe E.22. */
+.problem {
+  display: grid;
+  justify-items: start;
+  gap: var(--hr-space-3);
+  padding: var(--hr-space-8) 0;
+}
+
+.icon {
+  width: 2rem;
+  height: 2rem;
+  color: var(--hr-color-text-secondary);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hr-space-3);
+  align-items: center;
+}
+
+.requestId {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-font-size-sm);
+  overflow-wrap: anywhere;
+}

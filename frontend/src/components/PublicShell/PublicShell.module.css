@@ -1,0 +1,41 @@
+/* The frame of public and context-free pages (design E.2, E.8, E.21): a wordmark header and one
+   centred column. */
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hr-space-4);
+  padding: var(--hr-space-3) var(--hr-space-6);
+  border-bottom: var(--hr-border-width) solid var(--hr-color-border-subtle);
+  background: var(--hr-color-surface-subtle);
+}
+
+.wordmark {
+  font-size: var(--hr-font-size-lg);
+  line-height: var(--hr-line-height-lg);
+  font-weight: var(--hr-font-weight-semibold);
+  color: var(--hr-color-text);
+  text-decoration: none;
+}
+
+.account {
+  min-width: 14rem;
+}
+
+.main {
+  display: grid;
+  gap: var(--hr-space-4);
+  max-width: var(--hr-measure);
+  margin: 0 auto;
+  padding: var(--hr-space-10) var(--hr-space-6);
+}
+
+@media (width < 48em) {
+  .header {
+    padding: var(--hr-space-2) var(--hr-space-4);
+  }
+
+  .main {
+    padding: var(--hr-space-6) var(--hr-space-4);
+  }
+}

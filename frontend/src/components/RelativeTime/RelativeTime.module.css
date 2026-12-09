@@ -1,0 +1,42 @@
+/* RelativeTime of docs/design/dashboard.md section D.13: the tooltip appears on hover and on
+   keyboard focus, stays while hovered, and Escape hides it (WCAG 1.4.13). */
+.wrapper {
+  position: relative;
+  display: inline-block;
+}
+
+.time {
+  white-space: nowrap;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.2em;
+}
+
+.tooltip {
+  position: absolute;
+  bottom: calc(100% + var(--hr-space-1));
+  left: 0;
+  z-index: var(--hr-z-popover);
+  padding: var(--hr-space-1) var(--hr-space-2);
+  border-radius: var(--hr-radius-sm);
+  background: var(--hr-color-tooltip-bg);
+  color: var(--hr-color-tooltip-text);
+  box-shadow: var(--hr-shadow-popover);
+  font-size: var(--hr-font-size-xs);
+  line-height: var(--hr-line-height-xs);
+  white-space: nowrap;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity var(--hr-duration-fast) var(--hr-easing);
+}
+
+.wrapper:hover .tooltip,
+.time:focus-visible + .tooltip {
+  visibility: visible;
+  opacity: 1;
+}
+
+.dismissed .tooltip,
+.dismissed:hover .tooltip {
+  visibility: hidden;
+  opacity: 0;
+}

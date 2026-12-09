@@ -1,0 +1,6 @@
+.form {
+  display: grid;
+  gap: var(--hr-space-4);
+  justify-items: start;
+  max-width: 28rem;
+}

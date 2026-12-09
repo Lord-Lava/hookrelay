@@ -1,0 +1,15 @@
+.roleSelect {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hr-space-2);
+}
+
+.select {
+  min-height: var(--hr-control-height-compact);
+  min-width: 8rem;
+  padding: 0 var(--hr-space-2);
+  border: var(--hr-border-width) solid var(--hr-color-border-control);
+  border-radius: var(--hr-radius-sm);
+  background: var(--hr-color-page);
+}
