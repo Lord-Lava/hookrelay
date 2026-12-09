@@ -6,7 +6,7 @@ import styles from './PageHeader.module.css';
 
 export interface Crumb {
   readonly label: string;
-  /** Omitted for the last crumb, the current page. */
+  /** Omitted for the last crumb, the current page, and for a level without its own page ("Events"). */
   readonly href?: string;
 }
 
@@ -28,7 +28,7 @@ export function PageHeader({ title, crumbs = [], meta, action }: PageHeaderProps
             {crumbs.map((crumb, index) => (
               <li key={`${crumb.label}-${index}`}>
                 {index > 0 ? <ChevronRight className={styles['separator']} /> : null}
-                {crumb.href === undefined ? <span aria-current="page">{crumb.label}</span> : <Link href={crumb.href}>{crumb.label}</Link>}
+                {crumb.href !== undefined ? <Link href={crumb.href}>{crumb.label}</Link> : index === crumbs.length - 1 ? <span aria-current="page">{crumb.label}</span> : <span>{crumb.label}</span>}
               </li>
             ))}
           </ol>

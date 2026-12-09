@@ -12,7 +12,7 @@ import {
   projectWithKey,
   receiver,
 } from './operations.ts';
-import { expectNoPageScroll, expectNoSeriousAxeViolations, recordCreatedSecret, recordCspViolations, userFor } from './support.ts';
+import { DASHBOARD, expectNoPageScroll, expectNoSeriousAxeViolations, recordCreatedSecret, recordCspViolations, userFor } from './support.ts';
 
 /**
  * Accessibility and reflow of the F.6 pages (docs/FRONTEND_PLAN.md F.6 J and M.5, design G): axe on
@@ -122,6 +122,10 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   await page.goto(base);
   await expect(page.getByRole('table', { name: 'Recent dead letters' })).toBeVisible();
   await expectNoSeriousAxeViolations(page, testInfo, 'project overview with endpoints and a dead letter');
+  // "+ Endpoint" opens the endpoints page with the creation form open and its URL focused (design E.10)
+  await page.getByRole('link', { name: 'Endpoint', exact: true }).click();
+  await page.waitForURL(`${DASHBOARD}${base}/endpoints?new=1`);
+  await expect(page.getByLabel('Endpoint URL')).toBeFocused();
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto(`${base}/deliveries?limit=20&status=DEAD_LETTERED`);
   const toggle = page.getByRole('button', { name: 'Filters (1 active)' });

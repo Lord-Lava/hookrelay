@@ -51,10 +51,11 @@ export default async function EventPage({ params, searchParams }: Props) {
   }
   const { organization, project } = loadedProject.value;
   const base = `/projects/${project.id}`;
+  // Design E.18: "… / Events / <first 8 characters>"; there is no list of events, so "Events" is text.
   const crumbs = [
     { label: organization.name, href: `/organizations/${organization.id}` },
     { label: project.name, href: base },
-    { label: 'Deliveries', href: `${base}/deliveries` },
+    { label: 'Events' },
   ];
   if (loaded.kind === 'problem') {
     return (
@@ -73,7 +74,7 @@ export default async function EventPage({ params, searchParams }: Props) {
     <>
       <PageHeader
         title={`Event ${event.eventType}`}
-        crumbs={[...crumbs, { label: `Event ${event.id.slice(0, 8)}` }]}
+        crumbs={[...crumbs, { label: event.id.slice(0, 8) }]}
         meta={
           <div className={styles['section']}>
             <div className={styles['meta']}>

@@ -109,7 +109,7 @@ export default async function EndpointsPage({ params, searchParams }: Props) {
   if (canWrite) {
     return (
       <PageStatusProvider>
-        <CreateEndpointForm title={title} crumbs={crumbs} projectId={project.id} action={createEndpointAction} empty={empty}>
+        <CreateEndpointForm title={title} crumbs={crumbs} projectId={project.id} action={createEndpointAction} empty={empty} initiallyOpen={query['new'] === '1'}>
           {list}
         </CreateEndpointForm>
       </PageStatusProvider>

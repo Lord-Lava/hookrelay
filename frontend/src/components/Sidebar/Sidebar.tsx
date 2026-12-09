@@ -8,6 +8,7 @@ import { useId, useRef } from 'react';
 import { AccountMenu } from '#components/AccountMenu/AccountMenu.tsx';
 import { OrganizationSwitcher } from '#components/OrganizationSwitcher/OrganizationSwitcher.tsx';
 import type { SwitcherOrganization } from '#components/OrganizationSwitcher/OrganizationSwitcher.tsx';
+import { isCurrentItem } from '#lib/navigation.ts';
 
 import styles from './Sidebar.module.css';
 
@@ -27,6 +28,8 @@ export interface NavItem {
   readonly icon?: keyof typeof ICONS;
   /** Current only on exactly this path (the overview), else on the path and below it. */
   readonly exact?: boolean;
+  /** Other path prefixes it is current for (`#lib/navigation.ts`). */
+  readonly alsoCurrentBelow?: readonly string[];
 }
 
 /** The "Projects" group: a label for a nested list with the current project's sections (section D.2). */
@@ -45,14 +48,11 @@ export interface SidebarProps {
   readonly accountLabel: string;
 }
 
-function isCurrent(pathname: string, item: NavItem): boolean {
-  return item.exact === true ? pathname === item.href : pathname === item.href || pathname.startsWith(`${item.href}/`);
-}
 
 function NavLink({ item, pathname, onNavigate }: { readonly item: NavItem; readonly pathname: string; readonly onNavigate?: (() => void) | undefined }) {
   const Icon = item.icon === undefined ? null : ICONS[item.icon];
   return (
-    <Link href={item.href} className={styles['item']} aria-current={isCurrent(pathname, item) ? 'page' : undefined} onClick={() => onNavigate?.()}>
+    <Link href={item.href} className={styles['item']} aria-current={isCurrentItem(pathname, item) ? 'page' : undefined} onClick={() => onNavigate?.()}>
       {Icon === null ? null : <Icon className={styles['icon']} />}
       {item.label}
     </Link>

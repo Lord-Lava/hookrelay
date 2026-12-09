@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
+import { isCurrentItem } from '#lib/navigation.ts';
 import type { Role } from '#lib/roles.ts';
 import type { CurrentUser } from '#server/dal/current-user.ts';
 import { accountLabel, shellProps } from '#server/shell.ts';
@@ -91,6 +92,22 @@ describe('shell', () => {
       assert.equal(shell.organization?.id, ORGANIZATION_ID);
     });
   }
+
+  test('givenEventPage_whenSidebarCurrentItemChosen_thenDeliveriesIsCurrent', () => {
+    // Given: an event's page, which is reached from a delivery (design E.18)
+    const shell = shellProps(USER, { id: ORGANIZATION_ID, name: 'Acme Payments', role: 'viewer' }, { id: PROJECT_ID, name: 'checkout-api', environment: 'production' });
+    const items = projectsGroup(shell)?.project?.items ?? [];
+
+    // When
+    const current = (pathname: string): string[] => items.filter((item) => isCurrentItem(pathname, item)).map((item) => item.label);
+
+    // Then: one current item on each page
+    assert.deepEqual(current(`/projects/${PROJECT_ID}/events/55555555-4444-4333-8222-111111111111`), ['Deliveries']);
+    assert.deepEqual(current(`/projects/${PROJECT_ID}/deliveries/5a0c3f72-1b2c-4d3e-8f4a-5b6c7d8e9f0a`), ['Deliveries']);
+    assert.deepEqual(current(`/projects/${PROJECT_ID}`), ['Overview']);
+    assert.deepEqual(current(`/projects/${PROJECT_ID}/endpoints`), ['Endpoints']);
+    assert.deepEqual(current(`/projects/${PROJECT_ID}/eventsx`), []);
+  });
 
   test('givenNoOrganizationInPath_whenShellBuilt_thenSwitcherOnlyAndNoSections', () => {
     // Given / When

@@ -35,7 +35,8 @@ export async function EndpointsPanel({ organization, project }: PanelProps) {
   const canWrite = can(organization.role, 'ENDPOINT_WRITE');
   const loaded = await load((call) => listEndpoints(call, project.id, { page: 0, size: PAGE_SIZES.endpoints }));
   const add = (label: string) => (
-    <Link href={`${base}/endpoints`} className={button.primary}>
+    // The endpoints page with its creation form open (design E.10 and E.13).
+    <Link href={`${base}/endpoints?new=1`} className={button.primary}>
       <Plus className={button.icon} />
       {label}
     </Link>

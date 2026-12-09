@@ -29,6 +29,8 @@ export interface CreateEndpointFormProps {
   readonly empty: boolean;
   /** The endpoint list (server-rendered). */
   readonly children: ReactNode;
+  /** Open with the form shown and its URL focused: the overview's "+ Endpoint" (design E.10). */
+  readonly initiallyOpen?: boolean;
 }
 
 interface CreatedEndpoint {
@@ -48,8 +50,8 @@ const FORM_ID = 'create-endpoint';
  * and leaving the page discard it; a reload or a later visit never shows it again. After Done the
  * page's status region says so until the next action.
  */
-export function CreateEndpointForm({ title, crumbs, projectId, action, empty, children }: CreateEndpointFormProps) {
-  const [open, setOpen] = useState(false);
+export function CreateEndpointForm({ title, crumbs, projectId, action, empty, children, initiallyOpen = false }: CreateEndpointFormProps) {
+  const [open, setOpen] = useState(initiallyOpen);
   const [created, setCreated] = useState<CreatedEndpoint | null>(null);
   const announce = useAnnounce();
   const clearPageStatus = useClearPageStatus();

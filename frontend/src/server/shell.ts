@@ -31,6 +31,8 @@ export interface ShellNavItem {
   /** Absent for "All projects" (design section D.2 gives it no icon). */
   readonly icon?: 'overview' | 'members' | 'invitations' | 'settings' | 'apiKeys' | 'endpoints' | 'deliveries';
   readonly exact?: boolean;
+  /** Other path prefixes the item is current for (`#lib/navigation.ts`). */
+  readonly alsoCurrentBelow?: readonly string[];
 }
 
 /**
@@ -61,7 +63,8 @@ function projectNav(organization: ShellOrganization, project: ShellProject): rea
   const items: ShellNavItem[] = [
     { href: base, label: 'Overview', icon: 'overview', exact: true },
     { href: `${base}/endpoints`, label: 'Endpoints', icon: 'endpoints' },
-    { href: `${base}/deliveries`, label: 'Deliveries', icon: 'deliveries' },
+    // An event's page is reached from a delivery (design E.18), so Deliveries is current there.
+    { href: `${base}/deliveries`, label: 'Deliveries', icon: 'deliveries', alsoCurrentBelow: [`${base}/events`] },
     { href: `${base}/api-keys`, label: 'API keys', icon: 'apiKeys' },
   ];
   if (can(organization.role, 'PROJECT_MANAGE')) {
