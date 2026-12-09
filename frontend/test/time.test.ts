@@ -4,8 +4,10 @@ import { describe, test } from 'node:test';
 import { formatLocalExact, formatRelative, formatTooltip, formatUtcExact, parseInstant } from '#lib/time.ts';
 
 // docs/design/dashboard.md section F.4 (D-UI5, Q-D3): fixed en-GB patterns, 24-hour clock, the
-// browser's time zone; the expected strings are Node.js's ICU output, which the e2e run repeats in
-// Chromium and Firefox.
+// browser's time zone; the expected strings are Node.js's ICU output. The end-to-end test
+// givenMembersPageInKolkata_whenJoinedTimeHovered_thenIcuTooltipStaysOnTheTooltipAndEscapeHidesIt
+// (e2e/organizations.spec.ts) checks that Chromium's and Firefox's tooltip text equals
+// formatTooltip's for the same instant and zone.
 
 const INSTANT = '2026-12-08T10:15:30Z';
 const KOLKATA = 'Asia/Kolkata';
