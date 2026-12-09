@@ -447,28 +447,37 @@ tested procedure. Check their options against `az storage blob list --help` and
 `az storage blob delete-batch --help` of the installed CLI. Step 5 confirms that the blob names
 of a repository start with its path without the leading slash, which step 8's deletion relies on.
 
-1. **Choose the path and check both sides.** `/hookrelay-<yyyymm>` of the rotation's month: a
-   sibling of the old path, never inside it (step 8 deletes everything under the old path), and
-   never under `/logical`, where the dumps' lifecycle rule deletes blobs (`deploy.sh` refuses it).
-   Its prefix must be empty, and the old repository must be healthy:
+1. **Record the current path, choose the new path, and check both sides.** Read
+   `HOOKRELAY_PGBACKREST_REPO_PATH` from `deploy/.env.prod` before changing it (empty or absent
+   means the initial path `/hookrelay`; on a later rotation it holds the current path, such as
+   `/hookrelay-202612`). Keep both that raw `.env.prod` value (for step 7 rollback) and
+   `<old-path-name>` (the active path without its leading `/`, replacing any inner `/` with `-`,
+   e.g. `hookrelay` or `hookrelay-202612`, for steps 2, 8, and 9). Choose `/hookrelay-<yyyymm>` of
+   the rotation's month: a sibling of the old path, never inside it (step 8 deletes everything
+   under the old path), and never under `/logical`, where the dumps' lifecycle rule deletes blobs
+   (`deploy.sh` refuses it). Its prefix must be empty, and the old repository must be healthy:
 
    ```bash
+   ssh hr-beta "sudo sed -n 's/^HOOKRELAY_PGBACKREST_REPO_PATH=//p' /opt/hookrelay/deploy/.env.prod"
    az storage blob list --account-name <storage-account> --container-name hookrelay-backups --auth-mode key \
      --prefix hookrelay-202612/ --num-results '*' --query 'length(@)'      # 0
-   ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh info'  # the old repository's backups
+   ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh info'      # running host: the old repository's backups
    ```
 
-   Note the oldest full backup that `info` lists. From step 4 on pgBackRest no longer expires the
-   old repository, so step 8 must run before that backup is 28 days old, or the 35-day maximum
-   backup lifetime of [backup-restore.md](operations/backup-restore.md#retention-and-encryption-rules)
-   does not hold. Steps 4 to 6 take a few hours.
+   On a locked host (after a boot), PostgreSQL is down until step 4, so inspect `<old-path-name>/` in
+   Azure or unlock first if you need `pgbackrest.sh info` beforehand. Note the oldest full backup
+   of the old repository: from step 4 on pgBackRest no longer expires it, so step 8 must run
+   before that backup is 28 days old, or the 35-day maximum backup lifetime of
+   [backup-restore.md](operations/backup-restore.md#retention-and-encryption-rules) does not hold.
+   Steps 4 to 6 take a few hours.
 2. **Escrow the old passphrase, then replace it** (maintainer's machine). In
-   `sops edit hookrelay.escrow.enc.yaml` add `pgbackrest-repo1-cipher-pass.hookrelay`: the store
-   name, a dot and the old path without its slash (slashes inside it become dashes), as a retired
+   `sops edit hookrelay.escrow.enc.yaml` add `pgbackrest-repo1-cipher-pass.<old-path-name>` (for
+   example `pgbackrest-repo1-cipher-pass.hookrelay`): the store name, a dot and `<old-path-name>`
+   (the old path without its leading slash and with inner slashes turned into dashes), as a retired
    signing key is `hookrelay.signing.decryption-keys.<version>`. Read the live value into the
    editor, never through the terminal or the clipboard: in vim
    `:r !sops decrypt --extract '["pgbackrest-repo1-cipher-pass"]' hookrelay.prod.enc.yaml`, then turn
-   the line into `pgbackrest-repo1-cipher-pass.hookrelay: <that value>` and add a comment with
+   the line into `pgbackrest-repo1-cipher-pass.<old-path-name>: <that value>` and add a comment with
    today's date, the old path and "delete at step 9". The escrow store is encrypted to the
    maintainer identity only and never reaches the host; the live store cannot hold the retired
    passphrase, because `render-secrets.sh` refuses a name it does not know. Then, in
@@ -477,70 +486,113 @@ of a repository start with its path without the leading slash, which step 8's de
    live store to the host ([Editing](#the-secret-store-sops-with-age-private-beta)). Nothing is
    rendered yet: the host still runs on the old passphrase and the old path.
 3. **Set the path** in `deploy/.env.prod` (a file made from an older example lacks the line, so it
-   is appended), and let `deploy.sh` check it before anything changes:
+   is appended cleanly onto its own line and read back), and let `deploy.sh` check it on a running
+   host before anything changes:
 
    ```bash
    ssh hr-beta "sudo sed -i 's#^HOOKRELAY_PGBACKREST_REPO_PATH=.*\$#HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612#' /opt/hookrelay/deploy/.env.prod"
-   ssh hr-beta "sudo grep -qx 'HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612' /opt/hookrelay/deploy/.env.prod || echo 'HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612' | sudo tee -a /opt/hookrelay/deploy/.env.prod >/dev/null"
-   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/deploy.sh --check'
+   ssh hr-beta "sudo grep -qx 'HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612' /opt/hookrelay/deploy/.env.prod || { printf '\nHOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612\n' | sudo tee -a /opt/hookrelay/deploy/.env.prod >/dev/null && sudo grep -qx 'HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612' /opt/hookrelay/deploy/.env.prod; }"
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/deploy.sh --check'          # running host only; see below on a locked host
    ```
 
-   The new path and the new passphrase must reach PostgreSQL in the same start, which step 4 does:
-   a path change with the old passphrase would create the new repository under the exposed one.
-4. **Render and recreate PostgreSQL, without the scheduled jobs** (the new repository has no
-   stanza yet):
+   Leading `\n` in `printf` ensures a file missing a trailing newline does not join the setting onto
+   the last line (`deploy.sh` ignores blank lines), and `sudo grep -qx` reads the standalone line
+   back. The new path and the new passphrase must reach PostgreSQL in the same start, which step 4
+   does: a path change with the old passphrase would create the new repository under the exposed
+   one. On a **locked host** (`/run/hookrelay/secrets` is empty after a boot), `deploy.sh --check`
+   fails at `check_secrets` before checking the path or Compose configuration; do **not** render the
+   new secrets here yet—verify the `HOOKRELAY_PGBACKREST_REPO_PATH` line matches `/<segment>` (not
+   under `/logical`) and run `deploy.sh --check` right after step 4's `--render-only`.
+4. **Hold customer traffic and scheduled jobs, render secrets, check, and start PostgreSQL alone**
+   (the new repository has no stanza yet):
 
    ```bash
-   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue --recreate-postgres' < hr-beta-host.agekey
+   # Running host only (a locked host after boot already has host-state locked and backend stopped):
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/host-state.py lock && sudo docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml stop backend'
+   # Both running and locked hosts:
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/deploy.sh --check'
+   ssh hr-beta 'sudo docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml up --detach --wait --wait-timeout 300 --no-deps --force-recreate postgres'
    ```
 
-   On a locked host (after a boot) use `unlock.sh --defer-overdue`, which starts every container.
-   PostgreSQL now renders `repo1-path=/hookrelay-202612` with the new passphrase; WAL archiving
-   fails and is retried until step 5 creates the stanza, and no customer traffic runs before its
-   `check` succeeds.
-5. **Stanza, check, full backup and verification** of the new repository, on the host
-   ([backup-restore.md, First setup](operations/backup-restore.md#first-setup-on-the-host) step 3;
-   the backup jobs through `host-state.py`, so that their successes are recorded):
+   Neither `unlock.sh --defer-overdue --recreate-postgres` (whose `smoke` check expects `backend` to
+   answer 401) nor `unlock.sh --defer-overdue` on a locked host (which starts every container
+   including `backend`) is used here, because both would let writes hit PostgreSQL before step 5's
+   stanza and initial full backup exist. Locking `host-state` and keeping `backend` stopped (Caddy
+   answers 503) prevents writes and scheduled backup runs while PostgreSQL starts with
+   `repo1-path=/hookrelay-202612` and the new passphrase; WAL archiving fails and retries safely
+   until step 5 creates the stanza.
+5. **Stanza, check, full backup and verification** of the new repository, on the host while
+   `backend` stays stopped and `host-state` is locked (direct `pgbackrest.sh` commands run while
+   locked; `host-state.py run ...` refuses until unlocked):
 
    ```bash
    ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh stanza-create'
    ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh check'
-   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/host-state.py run backup-full'
-   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/host-state.py run backup-verify'
+   ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh backup full'
+   ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh verify'
    ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh info'      # one full backup, WAL from it on
-   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/host-state.py run-overdue'   # the jobs step 4 deferred
    az storage blob list --account-name <storage-account> --container-name hookrelay-backups --auth-mode key \
      --prefix hookrelay-202612/ --num-results '*' --query 'length(@)'          # now more than 0
    ```
 
-   The last command shows the new repository's blobs under `hookrelay-202612/`; the same command
-   with `--prefix hookrelay/` still counts the old repository's.
-6. **Restore drill against the new repository**: the `--latest` drill of
-   [backup-restore.md, The drill](operations/backup-restore.md#the-drill), with its drill-only,
-   read-only secrets directory ([Azure guide](../deploy/azure/README.md#10-storage-for-off-host-backups-beta)
-   step 10; the passphrase it copies from `/run/hookrelay/secrets` is now the new one). The drill
-   reads its repository settings from `deploy/.env.prod`, so it restores from the path the host
-   writes to. It must report `PASS`; record the report's `status` and `rto_seconds` in the deployment
-   log. With a wrong path the drill fails, because the old repository does not open with the new
-   passphrase; it cannot pass against the old repository by mistake.
+   Before starting `backend` (so no concurrent writes change the archive end while step 6's `--latest`
+   drill runs), capture the expected manifest on the host (`expected.manifest.json`):
+
+   ```bash
+   ssh hr-beta "sudo docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT pg_switch_wal()'"
+   ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh check'
+   ssh hr-beta 'sudo docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml exec -T postgres psql -U postgres -d hookrelay -At -f -' < scripts/backup/manifest.sql > expected.manifest.json
+   ```
+
+   Copy `expected.manifest.json` where step 6 runs (or capture it right on the host using
+   `/opt/hookrelay/scripts/backup/manifest.sql`). The Azure list shows the new repository's blobs
+   under `hookrelay-202612/`; `--prefix <old-path-name>/` still counts the old repository's. If the
+   host is pre-customer (no writes arrive once `backend` starts), or once step 6 finishes, bring the
+   stack back up, unlock `host-state`, and run any overdue jobs (or `host-state.py run backup-full`
+   and `backup-verify` if you want fresh job-success stamps right away):
+
+   ```bash
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/deploy.sh'
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/host-state.py run-overdue'
+   ```
+
+   If live customer traffic resumes at this point before step 6 finishes, drill with `--pitr` once
+   a later transaction archives (`--lower` and `--upper`) instead of `--latest`.
+6. **Restore drill against the new repository**: run the `--latest` drill of
+   [backup-restore.md, The drill](operations/backup-restore.md#the-drill) with
+   `--expected expected.manifest.json` (while `backend` is stopped or on an idle host; or `--pitr`
+   once live writes resume) and the drill-only, read-only secrets directory
+   ([Azure guide](../deploy/azure/README.md#10-storage-for-off-host-backups-beta) step 10; the
+   passphrase it copies from `/run/hookrelay/secrets` is now the new one). The drill reads its
+   repository settings from `deploy/.env.prod`, so it restores from the path the host writes to. It
+   must report `PASS`; record the report's `status` and `rto_seconds` in the deployment log. With a
+   wrong path the drill fails, because the old repository does not open with the new passphrase; it
+   cannot pass against the old repository by mistake. (If `backend` was kept stopped during the
+   drill, run `deploy.sh` and `host-state.py run-overdue` now that the drill passed.)
 7. **Rollback, possible until step 8.** The old repository is unchanged. If step 5 or 6 fails and
-   cannot be fixed, put the retired value back as `pgbackrest-repo1-cipher-pass` in the live store,
-   set `HOOKRELAY_PGBACKREST_REPO_PATH=` (empty) again, run step 4's unlock, then
-   `pgbackrest.sh check` and `host-state.py run backup-full`. The old repository lacks the WAL
-   archived to the new path in the meantime, so that new full backup is its first recoverable point
-   after the switch.
-8. **Delete the old repository**, only after steps 5 and 6 passed. The pattern matches the old
-   path's blobs only (`hookrelay/...`), not `hookrelay-202612/` and not `logical/`; check the dry
-   run's list before the deletion:
+   cannot be fixed, put the retired value `pgbackrest-repo1-cipher-pass.<old-path-name>` back as
+   `pgbackrest-repo1-cipher-pass` in the live store, restore `HOOKRELAY_PGBACKREST_REPO_PATH` in
+   `deploy/.env.prod` to the exact value recorded in step 1 (empty `HOOKRELAY_PGBACKREST_REPO_PATH=`
+   when the old repository was the default `/hookrelay`, or e.g.
+   `HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612` if rotating from `/hookrelay-202612`), then
+   repeat step 4 (`host-state.py lock` / `stop backend`, `unlock.sh --render-only`, `deploy.sh --check`,
+   recreate `postgres`), run `pgbackrest.sh check`, `pgbackrest.sh backup full`, `pgbackrest.sh verify`,
+   and bring the stack back up (`deploy.sh`, then `host-state.py run-overdue`). The old repository
+   lacks the WAL archived to the new path in the meantime, so that new full backup is its first
+   recoverable point after the switch.
+8. **Delete the old repository**, only after steps 5 and 6 passed. The pattern matches `<old-path-name>/*`
+   only (for example `hookrelay/*` after the first rotation, not `hookrelay-202612/*` and not
+   `logical/`); check the dry run's list before the deletion:
 
    ```bash
    az storage blob delete-batch --account-name <storage-account> --source hookrelay-backups --auth-mode key \
-     --pattern 'hookrelay/*' --dryrun
+     --pattern '<old-path-name>/*' --dryrun
    # IRREVERSIBLE once soft delete ends (7 days): deletes every backup of the old repository
    az storage blob delete-batch --account-name <storage-account> --source hookrelay-backups --auth-mode key \
-     --pattern 'hookrelay/*'
+     --pattern '<old-path-name>/*'
    az storage blob list --account-name <storage-account> --container-name hookrelay-backups --auth-mode key \
-     --prefix hookrelay/ --num-results '*' --query 'length(@)'           # 0
+     --prefix <old-path-name>/ --num-results '*' --query 'length(@)'     # 0
    ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh check'  # the new repository is unaffected
    ```
 
@@ -550,8 +602,8 @@ of a repository start with its path without the leading slash, which step 8's de
 9. **Delete the retired passphrase** when the soft delete of step 8 has ended (7 days later): until
    then an undelete of the old repository is still possible, and it needs the passphrase; after
    that nothing of the old repository remains. In `sops edit hookrelay.escrow.enc.yaml` delete
-   `pgbackrest-repo1-cipher-pass.hookrelay` and commit. Earlier revisions of the escrow store in the
-   operations repository still hold it, readable by the maintainer identity only
+   `pgbackrest-repo1-cipher-pass.<old-path-name>` and commit. Earlier revisions of the escrow store
+   in the operations repository still hold it, readable by the maintainer identity only
    ([Editing](#the-secret-store-sops-with-age-private-beta)).
 
 ## Handling rules

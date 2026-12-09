@@ -408,18 +408,27 @@ scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --pitr "2026
   --report drill-report.json --max-rto 7200
 
 # latest drill: the newest backup plus every archived WAL segment (pgBackRest --type=default), with
-# the same three settings
+# the same three settings. Capture expected.manifest.json on an idle host or with writers (`backend`)
+# stopped so the archive does not advance during the drill:
+compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml "$@"; }
+compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT pg_switch_wal()'
+/opt/hookrelay/scripts/backup/pgbackrest.sh check
+compose exec -T postgres psql -U postgres -d hookrelay -At -f - < scripts/backup/manifest.sql > expected.manifest.json
 scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --latest \
-  --secrets-dir "$HOOKRELAY_DRILL_SECRETS_DIR" --expected <manifest of the release> \
+  --secrets-dir "$HOOKRELAY_DRILL_SECRETS_DIR" --expected expected.manifest.json \
   --report drill-report.json --max-rto 7200
 ```
 
 **Which repository drill.** `--pitr` needs a transaction that committed after its target: PostgreSQL
 stops at the first commit past the target, and when the archive ends before one it fails with
 "recovery ended before configured recovery target was reached". On an idle host (no write after the
-last backup, as on the beta host before customers) every target after the backup fails that way, so
-drill it with `--latest`, which replays the whole archive and promotes at its end. `--pitr` proves a
-real point in time once there is traffic. The report's `recovery_target` is the timestamp, `latest`,
+last backup, as on the beta host before customers) or during maintenance with `backend` stopped, use
+`--latest`: flush and verify WAL (`pg_switch_wal()` and `pgbackrest.sh check`) and dump
+`expected.manifest.json` with `scripts/backup/manifest.sql` (`--expected expected.manifest.json`).
+Because `--latest` replays the whole archive and promotes at its end, `--expected` assumes no
+concurrent writes archive while the drill runs; once live traffic is running without stopping
+`backend`, wait for a transaction to archive past a UTC timestamp and drill `--pitr` with
+`--lower` and `--upper` from `manifest.sql`. The report's `recovery_target` is the timestamp, `latest`,
 or null for a dump drill.
 
 **Secrets.** A repository drill (`--pitr`, `--latest`) restores the cluster with its own roles and
