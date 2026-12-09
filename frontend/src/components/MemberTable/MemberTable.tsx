@@ -267,7 +267,7 @@ function dialogCopy(change: Pending, organization: string) {
     };
   }
   return {
-    title: `Change ${change.row.name}’s role to ${to}?`,
+    title: `Change ${change.row.name}'s role to ${to}?`,
     body: (
       <>
         <p>
