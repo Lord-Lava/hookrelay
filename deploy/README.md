@@ -22,7 +22,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `.env.prod.example` | deployment variables, placeholders only; copied to `.env.prod` on the host |
 | `caddy/Caddyfile`, `caddy/hookrelay-site.caddy` | the public edge: ACME TLS, security headers, body cap, slow-client timeouts, Actuator 404, forwarded-header hygiene, readiness-based routing |
 | `caddy/snippets/edge-hardening.caddy`, `caddy/keycloak-site.caddy` | the shared edge snippets (headers, forwarded-header removal, redacted access log) and the sign-in site (step A.1) |
-| `caddy/dashboard-site.caddy` | the dashboard site (step F.3): the shared headers with `Referrer-Policy: same-origin`, the body cap, the proxy to `frontend:3000` with its `/healthz` health check, and its own redacted access log |
+| `caddy/dashboard-site.caddy` | the dashboard site (step F.3): the shared headers with `Referrer-Policy: same-origin`, the body cap (1 KiB on `/invitations/stash*`, F.4), the proxy to `frontend:3000` with its `/healthz` health check, and its own redacted access log |
 | `keycloak/` | Keycloak (step A.1, ADR-028): the optimized image's `Dockerfile`, the realm import template `realm/hookrelay-realm.json`, `bin/render-realm.py`, `bin/configure-realm.sh`, and the rule for later realm changes (`changes/README.md`) |
 | `compose.smtp.yml` | overlay for `KEYCLOAK_SMTP_ENABLED=true` only: network `kc-egress` for Keycloak's SMTP (deferred, question Q-A03) |
 | `postgres/initdb/20-keycloak-database.sh`, `postgres/bin/ensure-keycloak-database.sh` | Keycloak's database and least-privilege role, on a new and on an existing data directory |

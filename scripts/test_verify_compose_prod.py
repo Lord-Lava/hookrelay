@@ -335,6 +335,9 @@ COMPLIANT_CADDYFILE = '''{
 \trequest_body {
 \t\tmax_size 1MB
 \t}
+\trequest_body /invitations/stash* {
+\t\tmax_size 1KiB
+\t}
 \theader {
 \t\tReferrer-Policy "same-origin"
 \t\tdefer
@@ -2475,6 +2478,10 @@ class FrontendPolicyTest(unittest.TestCase):
             'another upstream': ('reverse_proxy frontend:3000 {', 'reverse_proxy backend:8080 {'),
             'no health check': ('\thealth_uri /healthz\n', ''),
             'larger body cap': ('max_size 1MB', 'max_size 10MB'),
+            # F.4 review S1: the stash's 1 KiB holds only at the edge
+            'larger stash body cap': ('max_size 1KiB', 'max_size 1MB'),
+            'stash cap on another path': ('request_body /invitations/stash* {', 'request_body /invitations/accept* {'),
+            'no stash body cap': ('request_body /invitations/stash* {\n\tmax_size 1KiB\n}\n', ''),
         }
         for label, (old, new) in mutations.items():
             with self.subTest(label):

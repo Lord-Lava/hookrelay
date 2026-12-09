@@ -9,7 +9,9 @@
 # edge-log, so the redaction of the sign-in callback's code and state cannot be lost. The directive
 # names, the snippet imports and the query filter were checked with `caddy validate` of the pinned
 # Caddy 2.11.9 (scripts/verify-compose-prod.py, rule caddy-validate). No depends_on links Caddy to
-# the frontend: the API and sign-in sites serve while the dashboard is down (502 here).
+# the frontend: the API and sign-in sites serve while the dashboard is down (502 here). The matcher-
+# scoped request_body of the stash was checked the same way on 2026-12-09 (a probe of the pinned
+# image answered 413 above 1024 bytes, also chunked, and passed 1024).
 
 import edge-headers
 
@@ -20,6 +22,15 @@ encode zstd gzip
 # The dashboard's requests are forms and small JSON bodies; the cap equals the API site's.
 request_body {
 	max_size 1MB
+}
+
+# The invitation stash takes one token in at most 1 KiB of JSON (FRONTEND_PLAN F.4 H.2). Its route
+# handler's own limit cannot stop Next.js from first reading the whole body for proxy.ts (up to the
+# 1MB above), so the real limit sits here: Caddy answers 413 to a larger body, declared or chunked,
+# before the dashboard reads it. The handler's checks stay as the second layer. The path matcher is
+# case-insensitive and also covers /invitations/stash/ and longer paths. Caddy's KiB is 1024 bytes.
+request_body /invitations/stash* {
+	max_size 1KiB
 }
 
 # Per site, never in a snippet (docs/AUTH_PLAN.md Section 5.3): same-origin, so the dashboard's own

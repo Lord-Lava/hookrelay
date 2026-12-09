@@ -25,7 +25,11 @@ import type { Clock, RandomBytes } from '#server/session/store.ts';
 export const STASH_MAX_ENTRIES = 10_000;
 export const STASH_TTL_MS = 15 * 60_000;
 export const INVITE_COOKIE_MAX_AGE_SECONDS = STASH_TTL_MS / 1000;
-/** The largest request body the stash reads; `Content-Length` and the stream are both bounded. */
+/**
+ * The largest request body the stash reads; `Content-Length` and the stream are both bounded. This
+ * is the second layer: Next.js reads a request body for proxy.ts before this handler runs, so the
+ * edge (`deploy/caddy/dashboard-site.caddy`, 413 above 1 KiB) is what keeps a larger body out.
+ */
 export const STASH_MAX_BODY_BYTES = 1024;
 
 interface Entry {

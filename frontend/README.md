@@ -203,7 +203,9 @@ decides, and its 403 reads "You do not have permission".
 `POST /invitations/stash` keeps the token on the server across the sign-in redirect
 (`src/server/invitations/stash.ts`): the Origin check and the sign-in bucket of `/auth/login`, a
 JSON body of at most 1 KiB with a well-formed token, at most 10,000 entries for 15 minutes, named
-by the `__Host-hr_invite` cookie and used once.
+by the `__Host-hr_invite` cookie and used once. The 1 KiB limit holds at the edge: Next.js reads a
+body for `proxy.ts` before the handler runs, so Caddy answers 413 to a larger stash body
+(`deploy/caddy/dashboard-site.caddy`); the handler's own bounds are the second layer.
 
 Lowering a role, removing a member, leaving and revoking an invitation ask in a modal dialog first
 (decision D-UI6: Cancel focused, focus trapped and returned); results appear in a status region
