@@ -111,8 +111,10 @@ login transaction) and `/auth/session-ended` (it never touches a live session).
 
 Logs are one JSON line per BFF request, Server Action and OIDC step on stdout (`bff_request`),
 plus `bff_stats` every 60 seconds (live sessions, login transactions, invitation stash entries,
-refresh failures). They never contain cookies, tokens, invitation tokens, `code`, `state`,
-`nonce`, query strings or bodies (`src/server/log.ts`).
+refresh failures) and `bff_request_error` for each server error Next.js captures (the request ID
+and the digest that the error page shows as its reference, from `onRequestError` in
+`src/instrumentation.ts`; never the error's message). They never contain cookies, tokens,
+invitation tokens, `code`, `state`, `nonce`, query strings or bodies (`src/server/log.ts`).
 
 ### Configuration
 
