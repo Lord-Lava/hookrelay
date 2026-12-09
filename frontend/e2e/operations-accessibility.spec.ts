@@ -32,12 +32,14 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   // Given
   const violations = await recordCspViolations(page);
   // Playwright 1.65.2's Firefox crashes its content process when complete axe-core scans meet typing
-  // into a form field in one document (F.4 and F.5): the form with a typed URL and the one-time
-  // secret after it are scanned in Chromium only. In F.6's first two full runs it also crashed when a
-  // Server Action confirmed in a modal dialog that axe had scanned re-rendered the document, so the
-  // rotation and the replay start in a fresh document; their outcomes are scanned in both browsers.
-  // Every page is scanned in a fresh document in both browsers.
-  const scanAfterTyping = testInfo.project.name !== 'firefox';
+  // into a form field in one document (F.4 and F.5), and in F.6's runs also when they meet the
+  // re-render of a Server Action: after axe had scanned the confirm dialog of the same document (the
+  // first two runs, at the rotation and the replay), and when axe scanned the rotated secret in a
+  // fresh document (the run after the F.6 review). So the form with a typed URL, the one-time secret
+  // after it, the rotated secret and the delivery after a replay are scanned in Chromium only, and
+  // the rotation and the replay start in a fresh document. Every page and dialog is scanned in a
+  // fresh document in both browsers.
+  const scanAfterAction = testInfo.project.name !== 'firefox';
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const setup = await projectWithKey(page, userFor(testInfo, 'operationsAuditor'), 'Operations accessibility');
   const api = await machineApi(setup.apiKey);
@@ -52,13 +54,13 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   // the creation form and the one-time signing secret
   await page.getByRole('button', { name: 'New endpoint' }).click();
   await page.getByLabel('Endpoint URL').fill(`${receiver()}/hook/ok`);
-  if (scanAfterTyping) {
+  if (scanAfterAction) {
     await expectNoSeriousAxeViolations(page, testInfo, 'endpoints with the form open');
   }
   await page.getByRole('region', { name: 'New endpoint' }).getByRole('button', { name: 'Create endpoint' }).click();
   await expect(oneTimeSigningSecret(page)).toBeVisible();
   recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
-  if (scanAfterTyping) {
+  if (scanAfterAction) {
     await expectNoSeriousAxeViolations(page, testInfo, 'endpoints with the one-time signing secret');
   }
   await page.getByRole('button', { name: 'Done' }).click();
@@ -85,7 +87,9 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   await page.getByRole('dialog').getByRole('button', { name: 'Rotate secret' }).click();
   await expect(oneTimeSigningSecret(page)).toBeVisible();
   recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
-  await expectNoSeriousAxeViolations(page, testInfo, 'endpoint with the rotated secret');
+  if (scanAfterAction) {
+    await expectNoSeriousAxeViolations(page, testInfo, 'endpoint with the rotated secret');
+  }
   await page.getByRole('button', { name: 'Done' }).click();
 
   // the deliveries, the dead letters and refused filters
@@ -109,7 +113,9 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   await page.getByRole('button', { name: 'Replay delivery' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Replay delivery' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Replay started: cycle 1.' })).toBeFocused();
-  await expectNoSeriousAxeViolations(page, testInfo, 'delivery after a replay');
+  if (scanAfterAction) {
+    await expectNoSeriousAxeViolations(page, testInfo, 'delivery after a replay');
+  }
 
   // the events, a small one and one above 64 KiB
   await page.goto(`${base}/events/${eventId}`);

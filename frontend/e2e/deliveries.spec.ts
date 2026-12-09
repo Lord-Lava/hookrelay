@@ -120,10 +120,11 @@ test('givenEventWithFortyDigitNumber_whenViewed_thenAllDigitsShown', async ({ pa
 });
 
 test('givenLargePayload_whenShownAllAndDownloaded_thenWholeTextOnlyFromTheDataRoute', async ({ page }, testInfo) => {
-  // Given: an event of about 70 KiB of data; the data route's answers are recorded
+  // Given: an event of about 70 KiB of data whose marker member comes last (PostgreSQL jsonb orders
+  // shorter keys first); the data route's answers are recorded
   const setup = await projectWithKey(page, userFor(testInfo, 'payloadOwner'), 'Download journey');
   const api = await machineApi(setup.apiKey);
-  const eventId = await eventViaApi(api, 'report.ready', `{"rows":"${'x'.repeat(70_000)}","end":"zq-tail-91"}`);
+  const eventId = await eventViaApi(api, 'report.ready', `{"rows":"${'x'.repeat(70_000)}","trailerMark":"zq-tail-91"}`);
   const dataPath = `/projects/${setup.projectId}/events/${eventId}/data`;
   const routeAnswers: { url: string; status: number; headers: Record<string, string> }[] = [];
   page.on('response', (response) => {
@@ -144,7 +145,7 @@ test('givenLargePayload_whenShownAllAndDownloaded_thenWholeTextOnlyFromTheDataRo
   await page.getByRole('button', { name: 'Show all' }).click();
 
   // Then: the whole text, read from the data route
-  await expect(eventData(page)).toContainText('"end": "zq-tail-91"');
+  await expect(eventData(page)).toContainText('"trailerMark": "zq-tail-91"');
   await expect(page.getByText('Showing all 69 KiB.')).toBeVisible();
   const shown = (await eventData(page).textContent()) ?? '';
 
