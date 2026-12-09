@@ -4932,3 +4932,17 @@ runtime stage's `apk` upgrade; CI builds the committed Dockerfiles): the main ph
 in each browser (72) and the backend-401 phase one in each (2), with no failure, error or skip, and
 none of the 16 API key secrets the tests created was in any container log. No ADR changes: the step
 adds no dependency and no BFF endpoint.
+
+**Evidence (step F.6).** The Playwright suite (49 tests per browser in the main phase and one in
+the backend-401 phase, Chromium and Firefox) against the real Keycloak, backend, dispatcher and the
+R7.3 receiver, which `scripts/verify-dashboard-e2e.py` adds to the stack with a Compose override per
+run (the receiver over HTTPS on 443 as `receiver.smoke.test` on an internal network of a free /24 of
+the globally routable `11.111.0.0/16`, the run's ephemeral CA trusted by the backend through the
+JVM's standard trust-store properties; the backend's address policy, TLS and hostname checks
+unchanged): an endpoint's signing secret shown once, in exactly one HTTP response body and in no
+header, request or live region; offset and keyset paging; event data and endpoint descriptions with
+script, markup and `javascript:` payloads rendered inert; numbers shown digit for digit (the BFF
+parses the event with `JSON.parse` source text access and `JSON.rawJSON`, Node.js 26.13.0); a large
+payload's download with its Blob URL revoked; replay (202, the same form twice, a disabled
+endpoint's 409, no control for a delivered delivery or a viewer); axe on every F.6 page and dialog;
+reflow at 320 CSS px. No ADR changes: the step adds no dependency and no BFF endpoint.

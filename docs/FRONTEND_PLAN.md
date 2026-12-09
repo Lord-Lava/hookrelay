@@ -168,10 +168,18 @@ frontend/
       dal/project-pages.ts    a project page's project and organization (from the project's organizationId) and a project action's project from its path (F.5)
       dal/api-key-actions.ts  the API key creation action's decisions without Next.js, with its one log line injected (F.5; unit-tested with the real logger)
       project-forms.ts        zod validation of the project and API-key forms (F.5)
+      dal/endpoints.ts, dal/subscriptions.ts, dal/deliveries.ts, dal/events.ts  the console mirrors of A.6 (F.6)
+      dal/endpoint-actions.ts the signing-secret and replay actions' decisions without Next.js, tested with the real logger (F.6)
+      dal/resource-pages.ts   the endpoint, delivery and event pages' IDs and loads (F.6)
+      backend/project-resource-schemas.ts  zod schemas of the A.6 DTOs (F.6)
+      operations-forms.ts     zod validation of the endpoint, subscription and replay forms; the replay outcomes (F.6)
     lib/format.ts             pure formatting helpers (paise → rupees, instants as UTC ISO-8601)
     lib/time.ts               timestamps in fixed `en-GB` patterns in the user's time zone, with UTC (docs/design/dashboard.md F.4, Q-D3; F.4)
     lib/html-page.ts          the escaped, script-free error pages of the route handlers (F.2)
     lib/environments.ts, lib/api-key-form-state.ts  the project environments and the API key form's result type (F.5)
+    lib/paging.ts, lib/delivery-filters.ts  keyset and offset paging and the deliveries filters, validated before any request (F.6 H.1)
+    lib/json-source.ts        event data parsed with every number's source text, formatted, and the 64 KiB preview (F.6 H.3)
+    lib/event-types.ts, lib/operations-form-state.ts  the subscription event-type pattern; the endpoint, rotation and replay results (F.6)
   test/                       node:test unit tests (*.test.ts)
   test/standalone/            checks of the built standalone server (*.check.ts, `npm run test:standalone` after `npm run build`; F.2)
   public/                     favicon.ico only (excluded from the proxy matcher); every other asset is imported through the bundler and served from /_next/static
@@ -227,7 +235,7 @@ Role requirements repeat the backend's permission (`docs/AUTH_PLAN.md` Section 6
 | `/projects/[projectId]/api-keys` | list (keyset, `limit=50`), create (secret shown once), revoke | `GET`/`POST …/api-keys`, `DELETE …/api-keys/{id}` | API_KEY_READ (all); API_KEY_MANAGE (owner, admin, developer) | F.5 |
 | `/projects/[projectId]/endpoints` | list (offset, `size=20`), create (signing secret shown once) | `GET`/`POST …/endpoints` | ENDPOINT_READ (all); ENDPOINT_WRITE (owner, admin, developer) | F.6 |
 | `/projects/[projectId]/endpoints/[endpointId]` | detail, edit, enable/disable, rotate secret (shown once), delete, subscriptions (offset, `size=50`) | `GET`/`PATCH`/`DELETE …/endpoints/{id}`, `POST …/{enable,disable,rotate-secret}`, `GET …/subscriptions`, `PUT`/`DELETE …/subscriptions/{eventType}` | ENDPOINT_READ; ENDPOINT_WRITE | F.6 |
-| `/projects/[projectId]/deliveries` | deliveries with filters (status incl. dead letters, endpoint, created range), keyset (`limit=20`) | `GET …/deliveries` | DELIVERY_READ (all) | F.6 |
+| `/projects/[projectId]/deliveries` | deliveries with filters (status incl. dead letters, endpoint, created range), keyset (`limit=20`) | `GET …/deliveries`, `GET …/endpoints?page=0&size=100` (the endpoint filter's choices; above 100 endpoints a UUID field, design Q-D6, added by F.6) | DELIVERY_READ (all) | F.6 |
 | `/projects/[projectId]/deliveries/[deliveryId]` | delivery, attempts and cycles (keyset, `limit=50`), replay (dead-lettered deliveries only) | `GET …/deliveries/{id}`, `…/attempts`, `…/cycles`, `POST …/replay` | DELIVERY_READ; DELIVERY_REPLAY (owner, admin, developer) | F.6 |
 | `/projects/[projectId]/events/[eventId]` | event data (safe text) and its deliveries (keyset, `limit=20`) | `GET …/events/{id}`, `GET …/events/{id}/deliveries` | EVENT_READ, DELIVERY_READ (all) | F.6 |
 | `/account` | profile, link to Keycloak account console, delete account | `GET /v1/console/me`, `DELETE /v1/console/me` | session | F.7 |
@@ -827,6 +835,18 @@ F.1 commands; `scripts/verify-dashboard-e2e.py` (the e2e stack runs fan-out and 
 
 #### N. Risk, rollback and scope
 Risk MEDIUM. Rollback: revert. Not here: sending test events (Q-A09).
+
+#### O. Implementation record (2026-12-09)
+Where the implementation of F.6 settles a detail D to J leave open:
+- H.3 was verified on the pinned Node.js 26.13.0 (the image of `.nvmrc`): `JSON.rawJSON` exists and the reviver's `context.source` holds each literal, so `[0.10,1E+400,-0]` round-trips unchanged (`test/json-source.test.ts` asserts it on the runtime that runs the suite). The parse runs only in the BFF, so browsers need neither feature; a runtime without them fails the parse (an answer outside the contract) and never shows changed digits. PostgreSQL stores event data as `numeric`, so an exponent literal comes back from the backend in plain notation; the end-to-end test therefore checks a forty-digit integer, `1499.10` and a forty-digit fraction.
+- `Event.data` is checked as a JSON object with `z.custom` rather than `z.record(z.string(), z.unknown())`: a record schema copies the object and drops a member named `__proto__`, and the page must show the stored data exactly. The check is the same shape test.
+- The deliveries filter converts its `datetime-local` values in the browser (the server does not know the browser's time zone): the visible controls have no name, hidden fields send the UTC instants, and without JavaScript the hidden fields keep the current values. The status and endpoint filters work without JavaScript.
+- A delivery's attempts and cycles page apart on one page (`attemptsCursor`/`attemptsLimit`, `cyclesCursor`/`cyclesLimit`); each list's links carry the other list's position. `KeysetPager` takes the parameter names for this.
+- Replay is a form (hidden `idempotencyKey`, `reason`) whose button opens the confirm dialog of design F.3; the dialog's confirmation submits the form. The outcome stays on the page after the refresh that follows a new cycle, although the form is then gone (the delivery is no longer dead-lettered). The disabled-endpoint 409 is recognised by the backend's fixed detail and offers the delivery's endpoint, whose ID the page has from the delivery.
+- The rotation's new secret is shown once the confirm dialog has closed: a modal dialog keeps the page inert, so `OneTimeSecret`'s focus move to its warning would fail while it is open.
+- The e2e stack gains the R7.3 receiver (L): `scripts/verify-dashboard-e2e.py` writes a Compose override per run with the mechanism of `scripts/verify-compose.py --e2e` (a free /24 of the globally routable `11.111.0.0/16` on an internal network, the receiver as `receiver.smoke.test` on 443, the run's ephemeral CA trusted through the JVM's standard trust-store properties, the dispatcher on). The backend's address policy, TLS and hostname checks apply unchanged. The tests make events and most list rows through the machine API with a key created in the dashboard; `/hook/gone` (410) dead-letters a delivery at its first attempt.
+- The F.5 network log moved unchanged from `e2e/api-keys.spec.ts` to `e2e/network-log.ts`, so the endpoint journey's signing secret is checked the same way (one response body, no header, no request); signing secrets join the harness's log scan.
+- The sidebar's project group now lists Endpoints and Deliveries (design D.2 order: Overview, Endpoints, Deliveries, API keys, Settings).
 
 ---
 
