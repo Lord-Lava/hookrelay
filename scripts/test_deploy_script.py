@@ -54,6 +54,8 @@ try:
 except BlockingIOError:
     sys.exit(1)
 """
+# The bech32 data alphabet (no 1, b, i or o).
+BECH32_DATA = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
 LISTING = 'table inet hookrelay_egress {{\n{comment}\tchain forward {{\n\t}}\n}}\n'
 
 
@@ -487,10 +489,16 @@ class DeployScriptTest(unittest.TestCase):
         self.settings(HOOKRELAY_DUMP_RECIPIENT=recipient)
         return self.run_function('check_dump_recipient_format')
 
+    def assertNoWindowOf(self, value, output, width=8):
+        """No run of width characters of value appears in output (a partial print is a leak too)."""
+        leaked = [value[index:index + width] for index in range(len(value) - width + 1)
+                  if value[index:index + width] in output]
+        self.assertEqual([], leaked[:1], 'part of the value appears in the output')
+
     def test_givenPostQuantumRecipient_whenFormatChecked_thenRefusedNamingTheCauseAndTheFixWithoutTheValue(self):
         # Given: age-keygen 1.4.0 and later generate age1pq1... recipients by default; the host's age
         # 1.1.1 cannot encrypt to them. A synthetic value of the real length (about 1960 characters).
-        recipient = 'age1pq1' + 'q' * 1953
+        recipient = 'age1pq1' + ''.join(secrets.choice(BECH32_DATA) for _ in range(1953))
 
         # When
         result = self.check_dump_recipient_format(recipient)
@@ -500,12 +508,17 @@ class DeployScriptTest(unittest.TestCase):
         self.assertIn('HOOKRELAY_DUMP_RECIPIENT is a post-quantum age recipient', result.stderr)
         self.assertIn('age-keygen -pq=false', result.stderr)
         self.assertNotIn('must be empty or an age recipient', result.stderr)
-        self.assertNotIn(recipient[:20], result.stderr)
+        self.assertNoWindowOf(recipient, result.stdout + result.stderr)
 
     def test_givenRecipient_whenFormatChecked_thenOnlyEmptyOrAClassicRecipientIsAccepted(self):
-        for recipient, accepted in (('', True), ('age1' + 'q' * 58, True),
-                                    ('age1' + 'q' * 57, False), ('AGE-SECRET-KEY-1' + 'Q' * 58, False)):
-            with self.subTest(recipient=recipient[:20]):
+        classic = 'age1' + ''.join(secrets.choice(BECH32_DATA) for _ in range(58))
+        cases = (('empty', '', True), ('classic', classic, True), ('57 characters', classic[:-1], False),
+                 ('59 characters', classic + 'q', False), ('b, not in bech32', 'age1' + 'b' * 58, False),
+                 ('i, not in bech32', classic[:-1] + 'i', False), ('o, not in bech32', classic[:-1] + 'o', False),
+                 ('1 in the data (a plugin recipient)', classic[:-1] + '1', False),
+                 ('an identity', 'AGE-SECRET-KEY-1' + 'Q' * 58, False))
+        for label, recipient, accepted in cases:
+            with self.subTest(label):
                 # Given / When
                 result = self.check_dump_recipient_format(recipient)
 
@@ -513,7 +526,7 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertEqual(0 if accepted else 1, result.returncode, result.stderr)
                 if not accepted:
                     self.assertIn('must be empty or an age recipient', result.stderr)
-                    self.assertNotIn(recipient[:20], result.stderr)
+                    self.assertNoWindowOf(recipient, result.stdout + result.stderr)
 
     def test_givenDeployScript_whenTheEnvironmentFileIsChecked_thenTheDumpRecipientFormatIsChecked(self):
         # Given
