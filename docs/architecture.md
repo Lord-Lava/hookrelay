@@ -4940,19 +4940,24 @@ run (the receiver over HTTPS on 443 as `receiver.smoke.test` on an internal netw
 the globally routable `11.111.0.0/16`, the run's ephemeral CA trusted by the backend through the
 JVM's standard trust-store properties; the backend's address policy, TLS and hostname checks
 unchanged): an endpoint's signing secret shown once, in exactly one HTTP response body and in no
-header, request or live region; offset and keyset paging; event data and endpoint descriptions with
-script, markup and `javascript:` payloads rendered inert; numbers shown digit for digit (the BFF
-parses the event with `JSON.parse` source text access and `JSON.rawJSON`, Node.js 26.13.0); a large
-payload's download with its Blob URL revoked; replay (202, the same form twice, a disabled
-endpoint's 409, no control for a delivered delivery or a viewer); axe on every F.6 page and dialog;
-reflow at 320 CSS px. Four states are scanned in Chromium only: the endpoint form with a typed URL,
-the one-time signing secret after it, the rotated signing secret and the delivery after a replay.
-Playwright 1.65.2's Firefox crashed its content process in the first two full runs when the
-re-render of a Server Action confirmed in a scanned modal dialog (the rotation, then the replay)
-followed axe scans in the same document; the rotation and the replay now start in a freshly loaded
-page, and Firefox still runs every step without those scans. Run on 2026-12-09 on commit 0383889,
-with images built from that tree locally as in F.5: the main phase passed 49 tests in each browser
-(98) and the backend-401 phase one in each (2), with no failure, error or skip, and none of the 114
-secrets the tests recorded (API keys and endpoint signing secrets) was in any container log. The
-red-first journey failed in both browsers against the dashboard image of the parent commit dc6655c
-(no endpoints page). No ADR changes: the step adds no dependency and no BFF endpoint.
+header, request or live region (as written, percent-encoded or form-encoded); offset and keyset
+paging; event data and endpoint descriptions with script, markup and `javascript:` payloads
+rendered inert; numbers shown digit for digit, the whole indented text compared (the BFF parses the
+event with `JSON.parse` source text access and `JSON.rawJSON`, Node.js 26.13.0); a large payload
+whose tail is in neither the page's HTML nor its RSC payload, shown in full and downloaded from the
+event data route (`no-store`, `nosniff`); replay (202, the same form twice, a disabled endpoint's
+409 with the reason kept, a reason over 160 characters refused with a focused error summary, no
+control for a delivered delivery or a viewer); axe on every F.6 page and dialog; reflow at 320,
+768, 1024 and 1280 CSS px. Four states are scanned in Chromium only: the endpoint form with a typed
+URL, the one-time signing secret after it, the rotated signing secret and the delivery after a
+replay, because Playwright 1.65.2's Firefox crashed its content process when axe met typing or the
+re-render of a Server Action in the same document (also with the rotation started in a fresh
+document, in the first run after the F.6 review). Run on 2026-12-09 on commit 60fe6ce, with images
+built from that tree locally as in F.5: the main phase passed 50 tests in each browser (100) and the
+backend-401 phase one in each (2), with no failure, error or skip, and none of the 118 secrets the
+tests recorded (API keys and endpoint signing secrets) was in any of the 15 log captures (every
+service and the receiver before the backend recreate and at the end, and the receiver's request
+log), as written or encoded. Before the review the red-first journey failed in both browsers
+against the dashboard image of the parent commit dc6655c (no endpoints page). No ADR changes: the
+step adds no dependency, and its one BFF route (`GET /projects/{projectId}/events/{eventId}/data`)
+reads the event through the existing DAL with the session's token.
