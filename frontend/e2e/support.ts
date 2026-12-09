@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 import AxeBuilder from '@axe-core/playwright';
 import { expect } from '@playwright/test';
-import type { Browser, BrowserContext, Locator, Page, TestInfo } from '@playwright/test';
+import type { Browser, BrowserContext, Locator, Page, Response, TestInfo } from '@playwright/test';
 
 /** The hosts of the end-to-end stack (deploy/compose.smoke.yml, Caddyfile.smoke). */
 export const DASHBOARD = 'https://app.localhost';
@@ -225,10 +225,16 @@ export function newPersonContext(browser: Browser): Promise<BrowserContext> {
   return browser.newContext({ baseURL: DASHBOARD, ignoreHTTPSErrors: true });
 }
 
-const SIGN_IN_ATTEMPTS = 10;
-const SIGN_IN_WAIT_MS = 3_000;
+/**
+ * At most this many refusals by the sign-in limit per sign-in: a refused attempt waits for the
+ * bucket's next token, and a flow takes at most two (the stash, then `/auth/login`).
+ */
+const SIGN_IN_ATTEMPTS = 6;
+/** The longest Retry-After the dashboard's sign-in bucket can answer (one token at 30 per minute is 2 s). */
+const RETRY_AFTER_MAX_SECONDS = 60;
 /** The dashboard's answers when the sign-in limit is reached: `/auth/login`'s 429 page, the accept page's stash 429. */
 const SIGN_IN_LIMITED = /^Too many (requests|attempts)$/;
+const LIMITED_PATHS: ReadonlySet<string> = new Set(['/auth/login', '/invitations/stash']);
 
 type SignInState = 'sign-in' | 'limited' | 'pending';
 
@@ -248,20 +254,35 @@ async function signInState(page: Page): Promise<SignInState> {
  * Runs `open` until the browser shows Keycloak's sign-in form, waiting out the dashboard's sign-in
  * limit (30 starts per minute per client address, FRONTEND_PLAN section 7, shared by `/auth/login`
  * and `/invitations/stash`; every test of both browsers comes from one address). When the page
- * shows the limit's answer, `retry` (by default a reload of that page) tries again a few seconds
- * later, as a user would.
+ * shows the limit's answer, the test waits exactly the `Retry-After` of that 429 (the time until the
+ * bucket's next token; bounded, never a guessed pause) and `retry` (by default a reload of that
+ * page) tries again, as a user would.
  */
 export async function reachSignIn(page: Page, open: () => Promise<unknown>, retry: () => Promise<unknown> = () => page.reload()): Promise<void> {
-  await open();
-  for (let attempt = 1; ; attempt += 1) {
-    await expect.poll(() => signInState(page), { timeout: 15_000 }).not.toBe('pending');
-    // Neither state changes by itself: Keycloak's form waits for the user, the limit's page for a retry.
-    if ((await signInState(page)) === 'sign-in') {
-      return;
+  let retryAfterSeconds: number | undefined;
+  const onResponse = (response: Response): void => {
+    if (response.status() === 429 && LIMITED_PATHS.has(new URL(response.url()).pathname)) {
+      retryAfterSeconds = Number(response.headers()['retry-after']);
     }
-    expect(attempt, 'the sign-in limit did not let the test through').toBeLessThan(SIGN_IN_ATTEMPTS);
-    await page.waitForTimeout(SIGN_IN_WAIT_MS);
-    await retry();
+  };
+  page.on('response', onResponse);
+  try {
+    await open();
+    for (let attempt = 1; ; attempt += 1) {
+      await expect.poll(() => signInState(page), { timeout: 15_000 }).not.toBe('pending');
+      // Neither state changes by itself: Keycloak's form waits for the user, the limit's page for a retry.
+      if ((await signInState(page)) === 'sign-in') {
+        return;
+      }
+      expect(attempt, 'the sign-in limit did not let the test through').toBeLessThan(SIGN_IN_ATTEMPTS);
+      const seconds = retryAfterSeconds;
+      expect(Number.isInteger(seconds) && (seconds ?? 0) >= 1 && (seconds ?? 0) <= RETRY_AFTER_MAX_SECONDS, 'the 429 carried a Retry-After in seconds').toBe(true);
+      retryAfterSeconds = undefined;
+      await page.waitForTimeout((seconds ?? RETRY_AFTER_MAX_SECONDS) * 1000);
+      await retry();
+    }
+  } finally {
+    page.off('response', onResponse);
   }
 }
 
