@@ -1,6 +1,8 @@
 import { expect } from '@playwright/test';
 import type { BrowserContext, Request, Response } from '@playwright/test';
 
+import { holdsSecret } from './secret-forms.ts';
+
 /**
  * The browser's network log of the one-time secret journeys (FRONTEND_PLAN F.5 M and F.6 H.5): every
  * request and response of a context, with bodies and every header (`allHeaders`, Set-Cookie,
@@ -102,7 +104,8 @@ export function networkLog(context: BrowserContext): NetworkLog {
 
 /**
  * Where `secret` travelled: the responses whose body holds it, and the responses and requests that
- * carry it anywhere else (a header such as Set-Cookie, Location or Cookie; a request URL or body). It
+ * carry it anywhere else (a header such as Set-Cookie, Location or Cookie; a request URL or body), as
+ * written, percent-encoded or form-encoded. It
  * fails when anything that could hold the secret was not readable: a response body (files under
  * /_next/static/ are the image's build output, and the browser may not hand out a preloaded font's
  * body, so they cannot hold a key created at run time), the headers of a response or request, or
@@ -127,13 +130,13 @@ export function secretCarriers(
     ...log.requests.filter((entry) => entry.failedServerAction).map((entry) => `answer of the failed Server Action request ${entry.url}`),
   ];
   expect(unreadable, 'parts of the network log that could not be read').toEqual([]);
+  // Every check matches the secret as written, percent-encoded and form-encoded (./secret-forms.ts).
+  const holds = (text: string | null): boolean => text !== null && holdsSecret(text, secret);
   return {
-    bodies: log.responses.filter((entry) => entry.body?.includes(secret) === true),
+    bodies: log.responses.filter((entry) => holds(entry.body)),
     elsewhere: [
-      ...log.responses.filter((entry) => entry.headers?.includes(secret) === true).map((entry) => `response headers of ${entry.method} ${entry.url}`),
-      ...log.requests
-        .filter((entry) => entry.url.includes(secret) || entry.postData.includes(secret) || entry.headers?.includes(secret) === true)
-        .map((entry) => `request ${entry.url}`),
+      ...log.responses.filter((entry) => holds(entry.headers)).map((entry) => `response headers of ${entry.method} ${entry.url}`),
+      ...log.requests.filter((entry) => holds(entry.url) || holds(entry.postData) || holds(entry.headers)).map((entry) => `request ${entry.url}`),
     ],
   };
 }

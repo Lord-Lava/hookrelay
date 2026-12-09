@@ -56,6 +56,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import threading
 import uuid
 import xml.etree.ElementTree as ElementTree
@@ -157,9 +158,9 @@ def user_passwords(users):
 
 
 def created_secrets(text):
-    """{label: secret} of the API key secrets the tests created (the state file the tests append to,
-    one per line), so the log scan looks for each of them."""
-    return {f'API key secret {index} created by a test': line.strip()
+    """{label: secret} of the secrets the tests created and recorded, API keys and endpoint signing
+    secrets (the state file the tests append to, one per line), so the log scan looks for each."""
+    return {f'secret {index} created by a test (an API key or a signing secret)': line.strip()
             for index, line in enumerate((text or '').splitlines(), start=1) if line.strip()}
 
 
@@ -332,6 +333,14 @@ def capture_logs(live, services, moment):
     return {f'{service} ({moment})': live.compose('logs', '--no-color', service).stdout for service in services}
 
 
+def request_log_texts(directory):
+    """{'receiver request log <file>': its text} of the receiver's request log directory, so the
+    log scan covers what the receiver wrote besides its container log."""
+    root = Path(directory)
+    return {f'receiver request log {path.name}': path.read_text(encoding='utf-8', errors='replace')
+            for path in sorted(root.iterdir()) if path.is_file()} if root.is_dir() else {}
+
+
 def recreate_backend(live, override, services, captured):
     """Recreates the backend with the backend-401 override. The recreate discards the backend's log
     of the main phase, so every service's log is captured into `captured` first."""
@@ -361,10 +370,21 @@ def report_dir_allowed(path):
     return any(resolved != bound.resolve() and resolved.is_relative_to(bound.resolve()) for bound in bounds)
 
 
+def encoded_forms(value):
+    """The forms a value can take in a log (F.6 tests review T1): as written, percent-encoded as in
+    a URL or a Location or Set-Cookie header (upper- and lower-case hex), and form-encoded. A
+    signing secret ends in '=' and may hold '+' and '/', which an access log's URI writes encoded."""
+    percent = urllib.parse.quote(value, safe='')
+    plus = urllib.parse.quote_plus(value, safe='')
+    lower = lambda text: re.sub('%[0-9A-F]{2}', lambda escape: escape.group(0).lower(), text)
+    return list(dict.fromkeys([value, percent, lower(percent), plus, lower(plus)]))
+
+
 def log_leaks(texts, values):
-    """[(label, service)] for every sensitive value or token that occurs in a container log."""
+    """[(label, service)] for every sensitive value (in any of its encoded forms) or token that
+    occurs in a container log."""
     found = [(label, service) for label, value in values.items() if value
-             for service, text in texts.items() if value in text]
+             for service, text in texts.items() if any(form in text for form in encoded_forms(value))]
     found += [('a token (JWS)', service) for service, text in texts.items() if JWT.search(text)]
     return found
 
@@ -514,7 +534,7 @@ def run(args):
             streamer.start()
             for phase in ('main', 'backend-401'):
                 if phase == 'backend-401':
-                    recreated = recreate_backend(live, override, vcp.ADDRESSES, captured)
+                    recreated = recreate_backend(live, override, (*vcp.ADDRESSES, RECEIVER_SERVICE), captured)
                     audience = dict(item.split('=', 1) for item in live.inspect('backend')['Config']['Env']
                                     if '=' in item).get('HOOKRELAY_OIDC_AUDIENCE')
                     report.check('e2e-backend-401-recreated', recreated.returncode == 0 and audience == MISMATCHED_AUDIENCE,
@@ -558,13 +578,15 @@ def run(args):
             created = state / CREATED_SECRETS_FILE
             keys = created_secrets(created.read_text() if created.is_file() else '')
             sensitive.update(keys)
-            captured.update(capture_logs(live, vcp.ADDRESSES, 'end of run'))
+            captured.update(capture_logs(live, (*vcp.ADDRESSES, RECEIVER_SERVICE), 'end of run'))
+            captured.update(request_log_texts(temp / 'receiver-log'))
             leaks = log_leaks(captured, sensitive)
             report.check('e2e-no-secrets-in-logs', not leaks,
-                         'no generated secret, test password, administrator password, token or created API key secret '
-                         'in any container log '
-                         f'({len(captured)} captures: every service before the backend recreate and at the end; '
-                         f'{len(keys)} API key secrets created by the tests)'
+                         'no generated secret, test password, administrator password, token, created API key or '
+                         'signing secret, as written or encoded, in any container log or the receiver\'s request log '
+                         f'({len(captured)} captures: every service and the receiver before the backend recreate and '
+                         f'at the end, and the receiver\'s request log files; '
+                         f'{len(keys)} secrets created by the tests, API keys and signing secrets)'
                          + (f'; leaked: {leaks}' if leaks else ''))
         except helpers.SmokeFailure:
             failed = True

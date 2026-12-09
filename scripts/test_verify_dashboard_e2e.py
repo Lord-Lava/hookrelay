@@ -230,8 +230,9 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         text = 'hr_live_AAAAAAAAAAAA_one\n\n  hr_live_BBBBBBBBBBBB_two  \n'
 
         # When / Then
-        self.assertEqual({'API key secret 1 created by a test': 'hr_live_AAAAAAAAAAAA_one',
-                          'API key secret 3 created by a test': 'hr_live_BBBBBBBBBBBB_two'}, e2e.created_secrets(text))
+        self.assertEqual({'secret 1 created by a test (an API key or a signing secret)': 'hr_live_AAAAAAAAAAAA_one',
+                          'secret 3 created by a test (an API key or a signing secret)': 'hr_live_BBBBBBBBBBBB_two'},
+                         e2e.created_secrets(text))
         self.assertEqual({}, e2e.created_secrets(''))
 
     def test_givenTimedOutPlaywrightRun_whenRun_thenNamedContainerRemovedAndTimeoutRaised(self):
@@ -440,6 +441,37 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         # Then
         self.assertEqual([('test user first password', 'backend'), ('a token (JWS)', 'caddy')], leaks)
         self.assertEqual([], e2e.log_leaks({'frontend': 'ready'}, {'secret': 'absent'}))
+
+    def test_givenSigningSecretEncodedInAccessLogUri_whenScanned_thenLeakNamed(self):
+        # Given: a signing secret with '+', '/' and '=' that an access log, a form body and a redirect
+        # wrote percent-encoded, upper- and lower-case, or form-encoded
+        secret = 'whsec_AQ+DBAUG/wgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA='
+        texts = {'caddy': '{"uri":"/projects?s=whsec_AQ%2BDBAUG%2FwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA%3D"}',
+                 'frontend': 'location: /x?s=whsec_AQ%2bDBAUG%2fwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA%3d',
+                 'backend': 'started', 'receiver': 'POST /hook/ok 200'}
+
+        # When
+        leaks = e2e.log_leaks(texts, {'secret 1 created by a test': secret})
+
+        # Then
+        self.assertEqual([('secret 1 created by a test', 'caddy'), ('secret 1 created by a test', 'frontend')], leaks)
+        self.assertEqual([secret, 'whsec_AQ%2BDBAUG%2FwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA%3D',
+                          'whsec_AQ%2bDBAUG%2fwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA%3d'], e2e.encoded_forms(secret))
+
+    def test_givenSpaceInValue_whenFormsListed_thenFormEncodingWithPlusIncluded(self):
+        # Given / When / Then
+        self.assertIn('two+words%3D', e2e.encoded_forms('two words='))
+        self.assertIn('two%20words%3D', e2e.encoded_forms('two words='))
+
+    def test_givenReceiverRequestLogFiles_whenCollected_thenEachFileForTheLogScan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given
+            (Path(directory) / 'requests.log').write_text('POST /hook/ok\n')
+            (Path(directory) / 'nested').mkdir()
+
+            # When / Then: the files only; a missing directory gives nothing
+            self.assertEqual({'receiver request log requests.log': 'POST /hook/ok\n'}, e2e.request_log_texts(directory))
+            self.assertEqual({}, e2e.request_log_texts(Path(directory) / 'absent'))
 
     def test_givenRunningContainer_whenLogMirrored_thenFileHoldsTheWholeLogAndIsReplaced(self):
         with tempfile.TemporaryDirectory() as directory:
