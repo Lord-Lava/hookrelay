@@ -9,6 +9,7 @@ import {
   createOrganization,
   createProject,
   DASHBOARD,
+  expectNoPageScroll,
   expectNoSeriousAxeViolations,
   invite,
   keyForm,
@@ -469,4 +470,25 @@ test('givenProjectAndApiKeyPages_whenScannedWithAxe_thenNoSeriousOrCriticalViola
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Open navigation' })).toBeFocused();
   expect(violations).toEqual([]);
+});
+
+// ==================== REFLOW ====================
+
+test('givenLongUnbrokenNames_whenProjectAndKeyPagesOpenedAt320_thenNoPageLevelHorizontalScroll', async ({ page }, testInfo) => {
+  // Given: a project and a key whose names have no break opportunity (120 and 80 characters)
+  const projectName = `checkout${'x'.repeat(112)}`;
+  const keyName = `orders${'k'.repeat(74)}`;
+  await signIn(page, userFor(testInfo, 'keysNarrowOwner'));
+  const organizationId = await createOrganization(page, uniqueName('Keys reflow'));
+  const projectId = await createProject(page, organizationId, projectName, 'Production');
+  await page.setViewportSize({ width: 320, height: 640 });
+
+  // When / Then: the one-time panel with the key's name, and the message after Done
+  await openApiKeys(page, projectId);
+  await expectNoPageScroll(page, 'API keys at 320 px');
+  await createApiKey(page, keyName);
+  await expectNoPageScroll(page, 'the one-time key panel at 320 px');
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'The key is no longer shown.' })).toBeVisible();
+  await expectNoPageScroll(page, 'the message after Done at 320 px');
 });

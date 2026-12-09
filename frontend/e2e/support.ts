@@ -65,6 +65,7 @@ export const USER_LABELS = [
   'keysViewer',
   'projectOwner',
   'keysAuditor',
+  'keysNarrowOwner',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];

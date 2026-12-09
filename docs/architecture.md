@@ -4910,7 +4910,7 @@ content process whenever an axe-core scan followed typing in the same document (
 `test/font-checksum.test.ts`, `test/tokens.test.ts` and `test/lint-rules.test.ts` (the
 inline-style rules).
 
-**Evidence (step F.5).** The Playwright suite (35 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) against the real
+**Evidence (step F.5).** The Playwright suite (36 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) against the real
 Keycloak and backend: a console-created API key shown once and accepted by `POST /v1/events`, its
 secret in exactly one HTTP response of the browser's network log (the Server Action's, `no-store`)
 and in no request, a revoked key refused with 401, a viewer's crafted key creation refused by the

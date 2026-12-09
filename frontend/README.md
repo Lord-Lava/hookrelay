@@ -275,7 +275,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (36 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (37 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -304,7 +304,9 @@ next render refreshes the token that carries the new `email_verified`.
 HTTP response of the browser's network log (the Server Action's, `no-store`) and in no request;
 nothing of it after a reload or a return; a revoked key refused with 401 at once; a viewer without
 create or revoke controls whose crafted creation call gets the backend's 403; the project form
-without an environment and a key name over 80 characters; and axe scans of the F.5 pages.
+without an environment and a key name over 80 characters; no page-level horizontal scroll at 320 CSS
+px with a 120-character project name and an 80-character key name, neither with a break
+opportunity; and axe scans of the F.5 pages.
 No e2e test exercises the back-forward cache: Playwright launches Chromium with
 `--disable-back-forward-cache`, and Firefox's behaviour with these `no-store` pages is not verified.
 `OneTimeSecret` discards its value in a synchronous commit on `pagehide` and again on a `pageshow`
@@ -334,7 +336,7 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when both browser projects ran every test of the phase (the
-count of test declarations in `e2e/*.spec.ts`: 35 and 1 per browser) without a failure, error or
+count of test declarations in `e2e/*.spec.ts`: 36 and 1 per browser) without a failure, error or
 skip. It captures every container log before the backend is recreated (the recreate discards the
 main phase's backend log) and again at the end, scans both captures for the generated secrets,
 passwords and tokens and for every API key secret the tests created (they append each to a state

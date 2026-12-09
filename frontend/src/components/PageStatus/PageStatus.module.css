@@ -7,3 +7,8 @@
 .status:focus {
   outline: none;
 }
+
+/* A message names a resource ("API key "<name>" revoked."), which may be one long word. */
+.status p {
+  overflow-wrap: anywhere;
+}
