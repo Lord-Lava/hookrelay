@@ -147,6 +147,11 @@ describe('problem sentences', () => {
       'Too many requests. Try again in 40 seconds.',
     ],
     ['givenServiceUnavailable_whenShownInForm_thenWaitSentence', problem(503, 'about:blank', { retryAfterSeconds: 5 }), 'HookRelay is temporarily unavailable. Try again in 5 seconds.'],
+    [
+      'givenRateLimitedForOneSecond_whenShownInForm_thenSingularSecond',
+      problem(429, 'urn:hookrelay:problem:console-rate-limited', { retryAfterSeconds: 1 }),
+      'Too many requests. Try again in 1 second.',
+    ],
     ['givenTooLarge_whenShownInForm_thenTooLargeSentence', problem(413), 'This request is too large.'],
   ];
   for (const [name, input, expected] of sentences) {

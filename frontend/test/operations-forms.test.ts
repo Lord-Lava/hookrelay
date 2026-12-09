@@ -177,6 +177,11 @@ describe('replay outcomes', () => {
       problem(503, { detail: 'Signing service is temporarily unavailable', retryAfterSeconds: 5 }),
       'HookRelay cannot sign deliveries right now. Try again in 5 seconds.',
     ],
+    [
+      'givenReplayQuotaForOneSecond_whenRefused_thenSingularSecond',
+      problem(429, { detail: 'Project replay limit exceeded', retryAfterSeconds: 1 }),
+      'Too many replays for this project. Try again in 1 second.',
+    ],
     ['givenViewerCraftedCall_whenRefused_thenPermissionSentence', problem(403, { type: 'urn:hookrelay:problem:insufficient-role' }), PERMISSION_DENIED],
     ['givenServerError_whenRefused_thenRequestId', problem(500), 'Something went wrong. Try again. If it keeps happening, contact support with this request ID: req-1.'],
   ];

@@ -4,6 +4,7 @@ import Link from '#components/Link/Link.tsx';
 import type { ReactNode } from 'react';
 
 import { button } from '#components/Button/Button.tsx';
+import { tryAgainIn } from '#lib/format.ts';
 
 import styles from './ProblemView.module.css';
 
@@ -112,7 +113,7 @@ export function WaitView({
       title={kind === 'rate-limited' ? 'Too many requests' : 'HookRelay is temporarily unavailable'}
       headingLevel={headingLevel}
     >
-      <p>Try again in {wait} seconds.</p>
+      <p>{tryAgainIn(wait)}</p>
       <a href={retryHref} className={button.primary}>
         Try again
       </a>

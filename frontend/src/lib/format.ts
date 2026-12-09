@@ -40,3 +40,11 @@ export function formatInstant(instant: string): string {
   }
   return new Date(milliseconds).toISOString().replace('.000Z', 'Z');
 }
+
+/**
+ * "Try again in 1 second." / "Try again in 30 seconds.": the wait of a 429 or 503 (`Retry-After`),
+ * singular or plural (F.6 UI review U9; design F.4: singular and plural forms, no "(s)").
+ */
+export function tryAgainIn(seconds: number): string {
+  return `Try again in ${new Intl.NumberFormat('en-IN').format(seconds)} ${seconds === 1 ? 'second' : 'seconds'}.`;
+}

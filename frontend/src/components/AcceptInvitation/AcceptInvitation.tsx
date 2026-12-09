@@ -8,6 +8,7 @@ import { Banner } from '#components/Banner/Banner.tsx';
 import { button } from '#components/Button/Button.tsx';
 import type { AcceptOutcome } from '#lib/form-state.ts';
 import { isInvitationToken } from '#lib/invitation-token.ts';
+import { tryAgainIn } from '#lib/format.ts';
 
 /** Where sign-in returns to: this page, without the fragment (the token is stashed by then). */
 const SIGN_IN = '/auth/login?returnTo=%2Finvitations%2Faccept';
@@ -165,7 +166,7 @@ export function AcceptInvitation(props: AcceptInvitationProps) {
     case 'too-many':
       return (
         <Step title="Too many attempts" tone="danger">
-          <p>Try again in {phase.retryAfterSeconds} seconds.</p>
+          <p>{tryAgainIn(phase.retryAfterSeconds)}</p>
         </Step>
       );
     case 'stash-failed':
@@ -273,7 +274,7 @@ function Outcome({ outcome, email }: { readonly outcome: AcceptOutcome; readonly
     case 'rate-limited':
       return (
         <Step outcome title="Too many attempts" tone="danger">
-          <p>Try again in {outcome.retryAfterSeconds} seconds.</p>
+          <p>{tryAgainIn(outcome.retryAfterSeconds)}</p>
         </Step>
       );
     case 'error':

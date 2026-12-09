@@ -7,6 +7,7 @@ import type { ReplayOutcome } from '#lib/operations-form-state.ts';
 import type { BackendProblem } from '#server/backend/problems.ts';
 import type { Parsed } from '#server/forms.ts';
 import { PERMISSION_DENIED } from '#server/forms.ts';
+import { tryAgainIn } from '#lib/format.ts';
 
 /**
  * zod validation of the endpoint, subscription and replay forms (docs/FRONTEND_PLAN.md F.6 D and
@@ -142,13 +143,13 @@ export function replayProblemOutcome(problem: BackendProblem, requestId: string)
   }
   if (problem.status === 429) {
     return problem.type === `${PROBLEM}console-rate-limited` || problem.detail !== REPLAY_LIMIT
-      ? { kind: 'refused', tone: 'warning', message: `Too many requests. Try again in ${wait(60)} seconds.` }
-      : { kind: 'refused', tone: 'warning', message: `Too many replays for this project. Try again in ${wait(60)} seconds.` };
+      ? { kind: 'refused', tone: 'warning', message: `Too many requests. ${tryAgainIn(wait(60))}` }
+      : { kind: 'refused', tone: 'warning', message: `Too many replays for this project. ${tryAgainIn(wait(60))}` };
   }
   if (problem.status === 503) {
     return problem.detail === SIGNING_UNAVAILABLE
-      ? { kind: 'refused', tone: 'warning', message: `HookRelay cannot sign deliveries right now. Try again in ${wait(5)} seconds.` }
-      : { kind: 'refused', tone: 'warning', message: `HookRelay is temporarily unavailable. Try again in ${wait(5)} seconds.` };
+      ? { kind: 'refused', tone: 'warning', message: `HookRelay cannot sign deliveries right now. ${tryAgainIn(wait(5))}` }
+      : { kind: 'refused', tone: 'warning', message: `HookRelay is temporarily unavailable. ${tryAgainIn(wait(5))}` };
   }
   if (problem.status === 404) {
     return { kind: 'refused', tone: 'danger', message: 'This delivery no longer exists, or its endpoint was deleted.' };

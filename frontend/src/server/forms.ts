@@ -6,6 +6,7 @@ import type { FormState } from '#lib/form-state.ts';
 import { ROLES } from '#lib/roles.ts';
 import type { Role } from '#lib/roles.ts';
 import type { BackendProblem } from '#server/backend/problems.ts';
+import { tryAgainIn } from '#lib/format.ts';
 
 /**
  * Validation of the Server Actions' form data and the sentences for console problems in forms
@@ -174,12 +175,12 @@ export function problemState(
     return state(PERMISSION_DENIED);
   }
   if (problem.status === 429) {
-    return state(`Too many requests. Try again in ${seconds(problem, 60)} seconds.`);
+    return state(`Too many requests. ${tryAgainIn(seconds(problem, 60))}`);
   }
   if (problem.status === 503) {
     return problem.detail === SIGNING_UNAVAILABLE
-      ? state(`HookRelay cannot create signing secrets right now. Try again in ${seconds(problem, 5)} seconds.`)
-      : state(`HookRelay is temporarily unavailable. Try again in ${seconds(problem, 5)} seconds.`);
+      ? state(`HookRelay cannot create signing secrets right now. ${tryAgainIn(seconds(problem, 5))}`)
+      : state(`HookRelay is temporarily unavailable. ${tryAgainIn(seconds(problem, 5))}`);
   }
   if (problem.status === 413) {
     return state('This request is too large.');
