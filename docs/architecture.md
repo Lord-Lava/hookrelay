@@ -4875,3 +4875,17 @@ Keycloak; `scripts/test_check_frontend_sbom.py`, `scripts/test_verify_compose_pr
 (`FrontendPolicyTest`), `scripts/test_deploy_script.py`, `scripts/test_verify_dashboard_e2e.py` and
 `scripts/test_frontend_build_context.sh`; the Phase A gate record's addendum for criterion M.7
 ([verification/phase-a-identity.md](verification/phase-a-identity.md#14-addendum-step-f3-2026-12-07-criterion-m7)).
+
+**Amendment (step F.4, 2026-12-09).** Decision Q-D1 of [design/dashboard.md](design/dashboard.md)
+(maintainer, 2026-12-08) adds one runtime dependency: the dashboard's runtime dependencies are
+Next.js, React, `openid-client`, `zod`, `server-only` and **`lucide-react` 1.89.0** (ISC; MIT for the
+icons derived from Feather), the icon set of decision D-UI4. It was admitted under AGENTS.md
+section 4.1 on 2026-12-09 ([dependency-review.md](dependency-review.md#admission-review---lucide-react-1890)):
+pinned exactly, no dependencies and no install script, a SLSA provenance attestation and a verified
+registry signature, no advisory, React 19 within its peer range. Icons are imported one by one
+from the package root and only those reach the bundles; they render `aria-hidden` unless given an
+accessible name and set no `style` attribute, so the nonce CSP is unaffected. The same step ships
+the first non-npm runtime asset, the unmodified `InterVariable.woff2` of Inter 4.1 (SIL OFL 1.1):
+its checksum is committed with the release tag and tested on every run, because no lock file or
+image SBOM records it. Open for the maintainer's licence review: the icons' ISC/MIT notice is not
+carried by the minified bundles and the font's licence text is not copied into the image.

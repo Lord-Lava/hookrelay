@@ -26,6 +26,7 @@
     "gen:api": "openapi-typescript ../docs/openapi.yaml -o src/server/backend/types.gen.ts"
   },
   "dependencies": {
+    "lucide-react": "1.89.0",
     "next": "16.5.0",
     "openid-client": "6.9.1",
     "react": "19.3.1",

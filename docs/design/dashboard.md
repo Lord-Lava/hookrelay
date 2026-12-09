@@ -394,7 +394,7 @@ F.9 repeats the check in the browser with axe's `color-contrast` rule; a new tok
 
 ## D. Components
 
-All components live in `frontend/src/components/<Name>/` (section H). Server Components unless marked **client**. Every icon is from `lucide-react` (names as exported by the version admitted in F.4; VERIFY AT IMPLEMENTATION against that version's export list): decorative icons get `aria-hidden="true"` and sit next to visible text; an icon-only control has an accessible name.
+All components live in `frontend/src/components/<Name>/` (section H). Server Components unless marked **client**. Every icon is from `lucide-react` (names as exported by 1.89.0, the version admitted in F.4 on 2026-12-09, which renamed `TriangleAlert` and `OctagonAlert` to `TriangleExclamationPoint` and `OctagonExclamationPoint`; verified against its export list): decorative icons get `aria-hidden="true"` and sit next to visible text; an icon-only control has an accessible name.
 
 ### D.1 AppShell
 
@@ -500,7 +500,7 @@ An unknown enum value (a newer backend) renders its raw value as a neutral badge
 - **Anatomy:** native `<dialog>` with `showModal()`: `h3` title naming the resource, one or two sentences of effect, optional consequence list, buttons right-aligned: Cancel (secondary, `autoFocus`) then the danger button labelled with the action. Width `min(32rem, 100vw - 2rem)`, `radius-lg`, `shadow-dialog`, backdrop `--hr-color-backdrop`.
 - **States:** open; pending (danger button "Revoking…", Cancel disabled); failed (danger banner inside the dialog with the message, dialog stays open); done (dialog closes; result in the page's status region).
 - **Accessibility:** `aria-labelledby` (title) and `aria-describedby` (effect text); Escape cancels; focus is trapped by the modal top layer and restored to the trigger on close; when the trigger no longer exists (the revoked row), focus moves to the page's status message (`tabindex="-1"`). Without JavaScript the trigger does nothing; every destructive action needs JavaScript (the Server Action validates again regardless).
-- **Icons:** `TriangleAlert` (decorative, beside the title).
+- **Icons:** `TriangleExclamationPoint` (decorative, beside the title).
 
 ### D.11 TypedConfirmation (**client**, F.7)
 
@@ -512,7 +512,7 @@ An unknown enum value (a newer backend) renders its raw value as a neutral badge
 - **Anatomy:** warning banner (warning colours) with the sentence of section F.2 → label ("API key", "Signing secret", "Invitation link") → the value in `--hr-font-mono` inside a `surface-sunken` box, wrapped with `overflow-wrap: anywhere`, `user-select: all` → "Copy" button → `role="status"` line → "Done" button.
 - **States:** shown; copied ("Copied to clipboard."); copy failed ("Copy failed. Select the value and copy it with your keyboard."); dismissed (value removed from state).
 - **Rules:** the value exists only in the Server Action's result and this component's state (plan §5.4); never in a URL, storage, log or `<input>`; the panel clears its state on `pagehide` so a back-forward-cache restore shows nothing (VERIFY AT IMPLEMENTATION whether Chromium restores `no-store` pages from the bfcache); reloading or returning to the page never shows it again.
-- **Icons:** `Copy`, `Check` (after copying), `TriangleAlert` (warning).
+- **Icons:** `Copy`, `Check` (after copying), `TriangleExclamationPoint` (warning).
 
 ### D.13 RelativeTime (**client**)
 
@@ -531,7 +531,7 @@ An unknown enum value (a newer backend) renders its raw value as a neutral badge
 
 - **Variants:** info, success, warning, danger: `*-banner-bg`, 4 px left rule in the status border colour, an icon, a short title in semibold and body text; links inside use `--hr-banner-link`.
 - **Live behaviour:** a banner present when the page loads has no live role; a banner that appears after an action is inside a `role="status"` region (success, info) or uses `role="alert"` (failures that need attention).
-- **Icons:** `Info`, `CircleCheck`, `TriangleAlert`, `OctagonAlert`.
+- **Icons:** `Info`, `CircleCheck`, `TriangleExclamationPoint`, `OctagonExclamationPoint`.
 
 ### D.16 EmptyState
 
@@ -551,8 +551,8 @@ Results are shown inline, in a `role="status"` region next to (or at the top of)
 |---|---|---|---|---|
 | 404 (`not-found.tsx`; also another organization's or project's ID) | Page not found | "This page does not exist, or you do not have access to it." | "Go to your organizations" | `SearchX` |
 | 403 (shared error component) | You do not have permission | "Your role in <organization> does not allow this. Ask an owner or admin of the organization." (the organization is named only when known from the path) | "Go back to <section>" | `Lock` |
-| Unexpected error (`error.tsx`, 5xx, response validation failure) | Something went wrong | "Try again. If it keeps happening, contact support with this request ID." then "Request ID: <id>" in mono with copy | "Try again" (`reset()`), "Go to your organizations" | `TriangleAlert` |
-| 429 | Too many requests | "Try again in N seconds." (from `Retry-After`) | "Try again" | `TriangleAlert` |
+| Unexpected error (`error.tsx`, 5xx, response validation failure) | Something went wrong | "Try again. If it keeps happening, contact support with this request ID." then "Request ID: <id>" in mono with copy | "Try again" (`reset()`), "Go to your organizations" | `TriangleExclamationPoint` |
+| 429 | Too many requests | "Try again in N seconds." (from `Retry-After`) | "Try again" | `TriangleExclamationPoint` |
 
 No exception text, problem `type`, stack or backend detail beyond the fixed messages of section F.5 is shown.
 
