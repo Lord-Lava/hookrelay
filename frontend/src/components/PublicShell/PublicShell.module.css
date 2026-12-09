@@ -29,6 +29,8 @@
 .main {
   display: grid;
   gap: var(--hr-space-4);
+  /* A long address or link breaks anywhere rather than widening the page at 320 px (design G). */
+  overflow-wrap: anywhere;
   max-width: var(--hr-measure);
   margin: 0 auto;
   padding: var(--hr-space-10) var(--hr-space-6);
