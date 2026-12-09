@@ -499,4 +499,12 @@ test('givenLongUnbrokenNames_whenProjectAndKeyPagesOpenedAt320_thenNoPageLevelHo
   await page.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'The key is no longer shown.' })).toBeVisible();
   await expectNoPageScroll(page, 'the message after Done at 320 px');
+  // and the revoke dialog, whose title names the key: wrapped inside the dialog, not clipped
+  await page.getByRole('button', { name: `Revoke ${keyName}` }).click();
+  const dialog = page.getByRole('dialog', { name: `Revoke API key "${keyName}"?` });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth), 'the dialog scrolls sideways').toBeLessThanOrEqual(0);
+  await expectNoPageScroll(page, 'the revoke dialog at 320 px');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
 });

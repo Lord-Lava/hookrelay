@@ -17,6 +17,12 @@
   margin-bottom: var(--hr-space-3);
 }
 
+/* The title names the resource ("Revoke API key "<name>"?"), which may be one long word. */
+.title span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .icon {
   flex: none;
   width: 1.25rem;
