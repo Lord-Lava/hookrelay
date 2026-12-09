@@ -7,7 +7,8 @@ are [AGENTS.md](../AGENTS.md) section 15. Step F.1 is the scaffold: `GET /health
 type-check, test, audit, licence and inventory gates, and CI. Step F.2 adds sign-in, server-side
 sessions, the CSRF and CSP defences and the backend client (ADR-037; see "Sign-in and sessions"
 below). Step F.3 adds the container image, the beta deployment and the Playwright suite (see
-"Container image" and "End-to-end tests" below); the product pages follow from F.4.
+"Container image" and "End-to-end tests" below); the product pages follow from F.4, designed in
+[docs/design/dashboard.md](../docs/design/dashboard.md) (PROPOSED: shell, tokens, components, copy).
 
 ## Toolchain
 
