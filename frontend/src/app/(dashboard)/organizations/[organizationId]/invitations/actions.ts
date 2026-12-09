@@ -19,7 +19,13 @@ import { parseId, parseInvitation, problemState, unexpectedState } from '#server
 
 const NOT_FROM_PAGE: FormState = { status: 'error', message: 'This change can only be made from the invitations page.' };
 
-export async function createInvitationAction(_previous: InvitationFormState, formData: FormData): Promise<InvitationFormState> {
+/**
+ * Takes the form data only: a Server Action called through `useActionState` with a previous-state
+ * parameter receives that state back from the browser on the next submit, and the previous state
+ * of this form holds the accept link (F.4 review, F5-1). InvitationForm keeps its state on the
+ * client.
+ */
+export async function createInvitationAction(formData: FormData): Promise<InvitationFormState> {
   const context = await actionContext();
   const organizationId = await organizationIdFromPath();
   const parsed = parseInvitation(formData);

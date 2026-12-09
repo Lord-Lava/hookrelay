@@ -15,7 +15,8 @@ import type { Role } from '#lib/roles.ts';
 import styles from './InvitationForm.module.css';
 
 export interface InvitationFormProps {
-  readonly action: (previous: InvitationFormState, formData: FormData) => Promise<InvitationFormState>;
+  /** The Server Action: the form data only, so no earlier result (and its accept link) is ever sent back. */
+  readonly action: (formData: FormData) => Promise<InvitationFormState>;
   /** The roles the actor may invite to (rank rule): owners all four, admins developer and viewer. */
   readonly roles: readonly Role[];
 }
@@ -28,7 +29,10 @@ const IDLE: InvitationFormState = { status: 'idle' };
  * component's state, and Done or leaving the page discards it.
  */
 export function InvitationForm({ action, roles }: InvitationFormProps) {
-  const [state, formAction, pending] = useActionState(action, IDLE);
+  // A client function, so React keeps the previous state (with the one-time link) in the browser and
+  // the Server Action receives only the submitted fields.
+  const submit = useCallback((_previous: InvitationFormState, formData: FormData) => action(formData), [action]);
+  const [state, formAction, pending] = useActionState(submit, IDLE);
   const [dismissed, setDismissed] = useState<InvitationFormState | null>(null);
   const dismiss = useCallback(() => setDismissed(state), [state]);
   const failed = state.status === 'error';

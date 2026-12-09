@@ -291,9 +291,22 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   if (scanTypedForms) {
     await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the one-time link');
   }
-  // a second invitation, so the table (and its status message) stays after one is revoked
+  // a second invitation from the same page, so the table (and its status message) stays after one
+  // is revoked; the Server Action request carries the new address only, never the first link's
+  // token (the form's previous state stays in the browser)
   const revoked = `axe-revoked-${randomBytes(4).toString('hex')}@example.test`;
-  await invite(page, organizationId, revoked, 'Viewer');
+  const firstLink = await page.locator('code', { hasText: '/invitations/accept#token=' }).textContent();
+  await page.getByLabel('Email address').fill(revoked);
+  await page.getByLabel('Role', { exact: true }).selectOption({ label: 'Viewer' });
+  const [second] = await Promise.all([
+    page.waitForRequest((request) => request.method() === 'POST' && request.headers()['next-action'] !== undefined),
+    page.getByRole('button', { name: 'Create invitation' }).click(),
+  ]);
+  const body = second.postDataBuffer()?.toString('utf8') ?? '';
+  expect(body).toContain(revoked);
+  expect(body).not.toMatch(/hri_/);
+  expect(body).not.toContain(new URL(firstLink ?? 'https://x.invalid').hash.slice('#token='.length) || 'no first link');
+  await expect(page.locator('code', { hasText: '/invitations/accept#token=' })).not.toHaveText(firstLink ?? '');
   await page.reload();
   const revoke = page.getByRole('button', { name: `Revoke the invitation for ${revoked}` });
   const dialog = page.getByRole('dialog');
