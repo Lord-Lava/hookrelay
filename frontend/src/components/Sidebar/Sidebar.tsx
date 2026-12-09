@@ -71,7 +71,9 @@ function NavGroupItem({ group, pathname, onNavigate }: { readonly group: NavGrou
         {group.project === null ? null : (
           <li>
             <span id={projectId} className={styles['project']}>
-              <span className={styles['projectName']}>{group.project.name}</span>
+              <span className={styles['projectName']} title={group.project.name}>
+                {group.project.name}
+              </span>
               <span className={styles['environment']}>{group.project.environmentLabel}</span>
             </span>
             <ul aria-labelledby={projectId} className={styles['nested']}>

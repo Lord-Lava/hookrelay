@@ -491,6 +491,20 @@ test('givenLongUnbrokenNames_whenProjectAndKeyPagesOpenedAt320_thenNoPageLevelHo
   await page.goto(`/projects/${projectId}/settings`);
   await expect(page.getByRole('heading', { level: 1, name: 'Project settings' })).toBeVisible();
   await expectNoPageScroll(page, 'project settings at 320 px');
+  // and the navigation drawer: the project's name ends in an ellipsis inside the drawer, in full as its title
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  const drawer = page.getByRole('dialog', { name: 'Navigation' });
+  const sidebarName = drawer.getByRole('navigation', { name: 'Main' }).getByTitle(projectName, { exact: true });
+  await expect(sidebarName).toHaveCSS('text-overflow', 'ellipsis');
+  const fit = await sidebarName.evaluate((element) => ({
+    truncated: element.scrollWidth > element.clientWidth,
+    overhang: element.getBoundingClientRect().right - (element.closest('nav')?.getBoundingClientRect().right ?? 0),
+  }));
+  expect(fit.truncated, 'the name is cut short').toBe(true);
+  expect(fit.overhang, 'the name ends past the navigation').toBeLessThanOrEqual(0);
+  await expectNoPageScroll(page, 'the navigation drawer at 320 px');
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
   // and the one-time panel with the key's name, and the message after Done
   await openApiKeys(page, projectId);
   await expectNoPageScroll(page, 'API keys at 320 px');

@@ -50,6 +50,12 @@
   list-style: none;
 }
 
+/* A grid item is at least as wide as its content by default: a long project name that does not
+   wrap would widen the list past the sidebar instead of ending in an ellipsis. */
+.nav li {
+  min-width: 0;
+}
+
 .item {
   display: flex;
   align-items: center;
@@ -153,10 +159,12 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 0;
+  min-width: 0;
   color: var(--hr-color-text);
 }
 
 .projectName {
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
