@@ -12,6 +12,8 @@ interface PageStatusValue {
   /** Set until the region has taken focus for the latest message. */
   readonly focusPending: boolean;
   readonly announce: (message: string) => void;
+  /** Removes the message: the next action has started (D.17: a result lasts until then). */
+  readonly clear: () => void;
   readonly focused: () => void;
 }
 
@@ -30,14 +32,23 @@ export function PageStatusProvider({ children }: { readonly children: ReactNode 
     setMessage(next);
     setFocusPending(true);
   }, []);
+  const clear = useCallback(() => {
+    setMessage(null);
+    setFocusPending(false);
+  }, []);
   const focused = useCallback(() => setFocusPending(false), []);
-  const value = useMemo(() => ({ message, focusPending, announce, focused }), [message, focusPending, announce, focused]);
+  const value = useMemo(() => ({ message, focusPending, announce, clear, focused }), [message, focusPending, announce, clear, focused]);
   return <PageStatusContext value={value}>{children}</PageStatusContext>;
 }
 
 /** Reports a result in the page's status region (a no-op outside a {@link PageStatusProvider}). */
 export function useAnnounce(): (message: string) => void {
   return useContext(PageStatusContext)?.announce ?? noop;
+}
+
+/** Removes the page's status message when the next action starts (a no-op outside a provider). */
+export function useClearPageStatus(): () => void {
+  return useContext(PageStatusContext)?.clear ?? noop;
 }
 
 function noop(): void {

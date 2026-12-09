@@ -32,7 +32,7 @@
   gap: var(--hr-space-3);
 }
 
-/* The one-time panel and the message after Done, each outside or inside the status region. */
+/* The one-time panel, outside every live region. */
 .result {
   margin-bottom: var(--hr-space-6);
 }

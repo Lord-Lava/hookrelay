@@ -209,7 +209,9 @@ test('givenRevokedKey_whenUsedAgainstMachineApi_then401', async ({ page }, testI
   const secret = await createApiKey(page, 'billing job');
   const api = await playwrightRequest.newContext({ ignoreHTTPSErrors: true });
   expect((await postEvent(api, secret)).status()).toBe(202);
-  await page.reload();
+  await page.getByRole('button', { name: 'Done' }).click();
+  const createdMessage = page.getByRole('status').filter({ hasText: 'API key "billing job" created. The key is no longer shown.' });
+  await expect(createdMessage).toBeVisible();
 
   // When: it is revoked through the confirmation dialog
   await page.getByRole('button', { name: 'Revoke billing job' }).click();
@@ -221,12 +223,18 @@ test('givenRevokedKey_whenUsedAgainstMachineApi_then401', async ({ page }, testI
   );
   await dialog.getByRole('button', { name: 'Revoke key' }).click();
 
-  // Then: the page says so, the active list no longer has it, the machine API refuses it at once
-  await expect(page.getByRole('status').filter({ hasText: 'API key "billing job" revoked.' })).toBeFocused();
+  // Then: the page says so, in place of the creation's message (a result lasts until the next
+  // action), the active list no longer has it, the machine API refuses it at once
+  const revokedMessage = page.getByRole('status').filter({ hasText: 'API key "billing job" revoked.' });
+  await expect(revokedMessage).toBeFocused();
+  await expect(createdMessage).toHaveCount(0);
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: 'No API keys yet' })).toBeVisible();
   const refused = await postEvent(api, secret);
   expect(refused.status()).toBe(401);
+  // and the next creation ends the revocation's message
+  await createApiKey(page, 'ledger export');
+  await expect(revokedMessage).toHaveCount(0);
   // and "Show revoked keys" lists it as revoked by the owner, without a Revoke control
   await page.getByRole('link', { name: 'Show revoked keys' }).click();
   await page.waitForURL(/includeRevoked=true/);

@@ -4,7 +4,6 @@ import { KeyRound, Plus } from 'lucide-react';
 import { useActionState, useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { Banner } from '#components/Banner/Banner.tsx';
 import { button } from '#components/Button/Button.tsx';
 import { EmptyState } from '#components/EmptyState/EmptyState.tsx';
 import { ErrorSummary } from '#components/ErrorSummary/ErrorSummary.tsx';
@@ -12,6 +11,7 @@ import { TextField } from '#components/Field/Field.tsx';
 import { OneTimeSecret } from '#components/OneTimeSecret/OneTimeSecret.tsx';
 import { PageHeader } from '#components/PageHeader/PageHeader.tsx';
 import type { Crumb } from '#components/PageHeader/PageHeader.tsx';
+import { useAnnounce, useClearPageStatus } from '#components/PageStatus/PageStatus.tsx';
 import type { ApiKeyFormState } from '#lib/api-key-form-state.ts';
 import { IDLE_FORM } from '#lib/form-state.ts';
 import type { FormState } from '#lib/form-state.ts';
@@ -41,34 +41,36 @@ const FORM_ID = 'create-api-key';
  * the page header's "Create key" reveals the form; the key name is validated on the server with
  * zod; the new key's secret is shown once in a {@link OneTimeSecret} with "Store this key now; it
  * cannot be shown again". The secret exists only in this component's state: Done and `pagehide`
- * discard it, and a reload or a later visit never shows it again.
+ * discard it, and a reload or a later visit never shows it again. After Done, the page's status
+ * region says the key was created; like a revocation's message, it lasts until the next action.
  */
 export function CreateApiKeyForm({ title, crumbs, action, empty, children }: CreateApiKeyFormProps) {
   const [open, setOpen] = useState(false);
   const [created, setCreated] = useState<CreatedKey | null>(null);
-  const [dismissedName, setDismissedName] = useState<string | null>(null);
+  const announce = useAnnounce();
+  const clearPageStatus = useClearPageStatus();
   const toggle = useRef<HTMLButtonElement>(null);
   const fields = useRef<HTMLDivElement>(null);
 
   const submit = useCallback(
     async (_previous: FormState, formData: FormData): Promise<FormState> => {
+      clearPageStatus();
       const { created: key, ...result } = await action(formData);
       if (key !== undefined) {
         setCreated({ name: key.name, secret: key.secret });
-        setDismissedName(null);
       }
       return result;
     },
-    [action],
+    [action, clearPageStatus],
   );
   const [state, formAction, pending] = useActionState(submit, IDLE_FORM);
   const createdName = created?.name ?? null;
   const done = useCallback(() => {
     if (createdName !== null) {
-      setDismissedName(createdName);
+      announce(`API key "${createdName}" created. The key is no longer shown.`);
     }
     setCreated(null);
-  }, [createdName]);
+  }, [createdName, announce]);
 
   useEffect(() => {
     if (open) {
@@ -134,16 +136,7 @@ export function CreateApiKeyForm({ title, crumbs, action, empty, children }: Cre
       </section>
       {/* Only a short line is announced: the key itself stays out of every live region, so a screen
           reader never reads the secret aloud on its own. */}
-      <div role="status">
-        {created === null ? null : <p className="visuallyHidden">API key &quot;{created.name}&quot; created.</p>}
-        {created === null && dismissedName !== null ? (
-          <div className={styles['result']}>
-            <Banner tone="success">
-              <p>API key &ldquo;{dismissedName}&rdquo; created. The key is no longer shown.</p>
-            </Banner>
-          </div>
-        ) : null}
-      </div>
+      <div role="status">{created === null ? null : <p className="visuallyHidden">API key &quot;{created.name}&quot; created.</p>}</div>
       {created === null ? null : (
         <div className={styles['result']}>
           <OneTimeSecret warning="Store this key now; it cannot be shown again." label={`API key "${created.name}"`} value={created.secret} onDone={done}>
