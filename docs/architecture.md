@@ -4950,9 +4950,9 @@ the one-time signing secret after it, the rotated signing secret and the deliver
 Playwright 1.65.2's Firefox crashed its content process in the first two full runs when the
 re-render of a Server Action confirmed in a scanned modal dialog (the rotation, then the replay)
 followed axe scans in the same document; the rotation and the replay now start in a freshly loaded
-page, and Firefox still runs every step without those scans. Run on 2026-12-09 on commit 7a1be19,
+page, and Firefox still runs every step without those scans. Run on 2026-12-09 on commit 0383889,
 with images built from that tree locally as in F.5: the main phase passed 49 tests in each browser
 (98) and the backend-401 phase one in each (2), with no failure, error or skip, and none of the 114
 secrets the tests recorded (API keys and endpoint signing secrets) was in any container log. The
-red-first journey failed in both browsers against the dashboard image of the parent commit bc66685
+red-first journey failed in both browsers against the dashboard image of the parent commit dc6655c
 (no endpoints page). No ADR changes: the step adds no dependency and no BFF endpoint.
