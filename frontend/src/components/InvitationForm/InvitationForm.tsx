@@ -68,22 +68,25 @@ export function InvitationForm({ action, roles }: InvitationFormProps) {
         </div>
         <p className={styles['note']}>Inviting an address again replaces its open invitation.</p>
       </form>
+      {/* Only a short line is announced: the link itself stays out of every live region, so a
+          screen reader never reads the secret aloud on its own. */}
       <div role="status">
-        {created === undefined ? null : (
-          <OneTimeSecret warning="Copy this link now; it cannot be shown again." label="Invitation link" value={created.acceptUrl} onDone={dismiss}>
-            <p>
-              Invitation link for {created.email} ({created.roleLabel}), valid until{' '}
-              <RelativeTime dateTime={created.expiresAt} variant="detail" />. HookRelay does not email it; send it yourself. It works
-              once, for that address only.
-            </p>
-          </OneTimeSecret>
-        )}
+        {created === undefined ? null : <p className="visuallyHidden">Invitation created. Copy the link below.</p>}
         {state.status === 'success' && created === undefined && dismissed === state ? (
           <Banner tone="success">
             <p>Invitation created. The link is no longer shown.</p>
           </Banner>
         ) : null}
       </div>
+      {created === undefined ? null : (
+        <OneTimeSecret warning="Copy this link now; it cannot be shown again." label="Invitation link" value={created.acceptUrl} onDone={dismiss}>
+          <p>
+            Invitation link for {created.email} ({created.roleLabel}), valid until{' '}
+            <RelativeTime dateTime={created.expiresAt} variant="detail" />. HookRelay does not email it; send it yourself. It works
+            once, for that address only.
+          </p>
+        </OneTimeSecret>
+      )}
     </div>
   );
 }

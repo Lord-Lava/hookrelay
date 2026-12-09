@@ -44,6 +44,10 @@ test('givenOwner_whenInvitingDeveloper_thenLinkShownOnceAndInviteeJoinsAfterSign
   const token = new URL(acceptUrl).hash.slice('#token='.length);
   await expect(page.getByText(acceptUrl, { exact: true })).toHaveCount(1);
   await expect(page.getByText('Copy this link now; it cannot be shown again.')).toBeVisible();
+  // only a short line is announced; the link is in no live region, so no screen reader reads it out
+  await expect(page.getByRole('status').filter({ hasText: 'Invitation created. Copy the link below.' })).toHaveCount(1);
+  await expect(page.getByRole('status').filter({ hasText: token })).toHaveCount(0);
+  await expect(page.getByRole('alert').filter({ hasText: token })).toHaveCount(0);
   const inviteeContext = await newPersonContext(browser);
   const requests: Request[] = [];
   inviteeContext.on('request', (request) => requests.push(request));

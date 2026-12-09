@@ -263,6 +263,8 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   }
   await page.goto(`${base}/members`);
   await expectNoSeriousAxeViolations(page, testInfo, 'members');
+  // the table's empty status region is in the accessibility tree before its first message
+  await expect(page.getByRole('status').and(page.locator('[tabindex="-1"]'))).toHaveCount(1);
   await page.goto(`${base}/invitations`);
   await expectNoSeriousAxeViolations(page, testInfo, 'invitations, empty');
   await invite(page, organizationId, `axe-${randomBytes(4).toString('hex')}@example.test`, 'Viewer');
