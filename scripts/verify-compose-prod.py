@@ -2526,7 +2526,7 @@ def dashboard_checks(live, helpers, report):
         raise RuntimeError(f'https://{DASHBOARD_HOST}/healthz did not answer 200 within 120 s')
     status, headers, body = live.https('GET', '/healthz', host=DASHBOARD_HOST)
     favicon_status, favicon_headers, _ = live.https('GET', '/favicon.ico', host=DASHBOARD_HOST)
-    login_status, login_headers, _ = live.https('GET', '/auth/login?returnTo=%2Fauth-check', host=DASHBOARD_HOST)
+    login_status, login_headers, _ = live.https('GET', '/auth/login?returnTo=%2Forganizations', host=DASHBOARD_HOST)
     location = login_headers.get('location', '')
     forged = live.https('POST', '/auth/logout', host=DASHBOARD_HOST, form={},
                         headers={'Origin': 'https://evil.localhost'})[0]

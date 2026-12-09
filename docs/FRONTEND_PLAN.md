@@ -136,8 +136,9 @@ frontend/
       auth/session-ended/route.ts  GET: clear a dead session cookie, loop breaker (F.2 H.9)
       invitations/stash/route.ts   POST: keep an invitation token server-side across sign-in (F.4)
       (dashboard)/...         authenticated pages, one folder per Section 6 row (the group name is not part of any URL)
-      (dashboard)/auth-check/page.tsx  protected, non-mutating placeholder for the standalone-server check and F.3's e2e journeys (F.2; F.4 deletes it)
-    components/               presentational components (no data access)
+      (dashboard)/onboarding/page.tsx  first organization; the protected page of the standalone-server check and F.3's e2e journeys since F.4 deleted F.2's `/auth-check` placeholder
+    components/               presentational components (no data access; one folder per component with its CSS Module; F.4)
+    styles/                   tokens.css (docs/design/dashboard.md C.1), globals.css, fonts.ts (next/font/local) and fonts/ (InterVariable.woff2, OFL.txt, SHA256SUMS; F.4)
     server/                   'server-only' modules
       config.ts               loadConfig(): environment and secret files, zod-validated, memoised (never at import time)
       log.ts                  structured JSON logger with a redaction list (F.2 H.10)
@@ -161,12 +162,16 @@ frontend/
       dal/*.ts                one module per resource (organizations, members, projects, keys, endpoints, deliveries, billing); dal/session.ts and dal/current-user.ts from F.2
       dal/render.ts           the DAL's decisions without Next.js (verify, console call, session end after a 401); dal/session.ts is its Next.js adapter (F.2)
       permissions.ts          role → UI capability map mirroring docs/AUTH_PLAN.md Section 6.2 (display only)
-    lib/format.ts             pure formatting helpers (dates in the user's locale, paise → rupees)
+      forms.ts, shell.ts      Server Action input parsing and problem mapping; the shell's navigation and account label (F.4)
+      invitations/stash.ts    the invitation stash and the /invitations/stash handler (F.4 H.2)
+      dal/pages.ts            the pages' load helpers and the Server Actions' context (F.4)
+    lib/format.ts             pure formatting helpers (paise → rupees, instants as UTC ISO-8601)
+    lib/time.ts               timestamps in fixed `en-GB` patterns in the user's time zone, with UTC (docs/design/dashboard.md F.4, Q-D3; F.4)
     lib/html-page.ts          the escaped, script-free error pages of the route handlers (F.2)
   test/                       node:test unit tests (*.test.ts)
   test/standalone/            checks of the built standalone server (*.check.ts, `npm run test:standalone` after `npm run build`; F.2)
   public/                     favicon.ico only (excluded from the proxy matcher); every other asset is imported through the bundler and served from /_next/static
-  e2e/                        Playwright tests (auth.spec.ts, security-headers.spec.ts), support.ts, global-setup.ts that creates the Keycloak test users (F.3)
+  e2e/                        Playwright tests (auth.spec.ts, security-headers.spec.ts from F.3; organizations.spec.ts, invitations.spec.ts from F.4), support.ts, global-setup.ts that creates the Keycloak test users (F.3; one set per browser project and role since F.4)
   playwright.config.ts        Chromium and Firefox projects, https://app.localhost, reports under HOOKRELAY_E2E_OUTPUT_DIR (F.3)
   build/reports/              CI output only (SBOM from scripts/frontend-sbom.sh, licence summary); ignored by Git
 ```
@@ -664,7 +669,7 @@ None new.
 
 #### H. Behaviour
 **H.1 Pages.**
-- First sign-in without memberships → `/onboarding` (create organization) → organization overview. `emailVerified=false` → `/verify-email` for every dashboard route.
+- First sign-in without memberships → `/onboarding` (create organization) → organization overview. `emailVerified=false` → `/verify-email` for every dashboard route except `/account` (docs/design/dashboard.md Q-D4: A.7 lets an unverified user delete the account; F.4 implements the exemption, F.7 the page and the "Delete account" link on `/verify-email`).
 - The switcher lists `GET /v1/console/me` memberships; the selected organization is the path segment, never a cookie or local storage value.
 - The organization overview shows the name, the user's role and links to members and invitations; the projects panel arrives with F.5 and the usage summary with F.8. No member count is shown (the members API has no totals).
 - Invitation creation returns `acceptUrl` once; `OneTimeSecret` shows it; leaving the page discards it.
@@ -832,6 +837,7 @@ Section 6 rows marked F.7.
 `HOOKRELAY_KEYCLOAK_ACCOUNT_URL`.
 
 #### H. Behaviour
+`/account` is exempt from the `/verify-email` redirect since F.4 (docs/design/dashboard.md Q-D4); for an unverified user it shows only the profile and account deletion. F.4 does not render the "Delete account" link on `/verify-email` because `/account` does not exist yet: the link is added in F.7 (design E.2).
 Account deletion: the user types `delete my account`; the Server Action reads the session's `idToken`, sends the confirmation header, and then:
 - 409 → lists the organizations (names from the user's memberships) that need another owner first, with links; the session stays.
 - 204 (the Keycloak user and its SSO sessions are gone) → delete the BFF session, clear `__Host-hr_session` (Server Actions may set cookies) and redirect to `/signed-out`.
