@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 
 import AxeBuilder from '@axe-core/playwright';
 import { expect } from '@playwright/test';
-import type { Browser, BrowserContext, Locator, Page, Response, TestInfo } from '@playwright/test';
+import type { APIRequestContext, APIResponse, Browser, BrowserContext, Locator, Page, Response, TestInfo } from '@playwright/test';
 
 /** The hosts of the end-to-end stack (deploy/compose.smoke.yml, Caddyfile.smoke). */
 export const DASHBOARD = 'https://app.localhost';
@@ -30,6 +30,7 @@ export const PROTECTED_HEADING = 'Create your organization';
 /** A compact JWS (header.payload.signature): an access, refresh or ID token. */
 export const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/;
 export const ORGANIZATION_URL = /\/organizations\/([0-9a-f-]{36})(?:\?joined=1)?$/;
+export const PROJECT_URL = /\/projects\/([0-9a-f-]{36})$/;
 
 /** The browser projects of playwright.config.ts; each has its own set of users. */
 export const PROJECTS = ['chromium', 'firefox'] as const;
@@ -38,7 +39,8 @@ export const PROJECTS = ['chromium', 'firefox'] as const;
  * The users of one browser project (e2e/global-setup.ts). `primary` signs in for the F.3 journeys
  * and never joins an organization; `newcomer` has no membership until its onboarding test; the
  * others are the roles of the F.4 journeys, each test with its own owner, because one user may
- * create at most five organizations a day (docs/AUTH_PLAN.md A.8).
+ * create at most five organizations a day (docs/AUTH_PLAN.md A.8). The F.5 journeys add the owners
+ * and members of the project and API-key tests.
  */
 export const USER_LABELS = [
   'primary',
@@ -56,6 +58,13 @@ export const USER_LABELS = [
   'clockOwner',
   'unverified',
   'narrowOwner',
+  'keysOwner',
+  'developer',
+  'revoker',
+  'keysViewerOwner',
+  'keysViewer',
+  'projectOwner',
+  'keysAuditor',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
@@ -224,6 +233,14 @@ export function pagingSeedFor(testInfo: TestInfo): PagingSeed {
   return seed;
 }
 
+/**
+ * Records an API key secret a test created (HOOKRELAY_E2E_SECRETS_FILE, a file of the harness's
+ * state directory), so that scripts/verify-dashboard-e2e.py checks that no container log holds it.
+ */
+export function recordCreatedSecret(secret: string): void {
+  appendFileSync(environmentFile('HOOKRELAY_E2E_SECRETS_FILE'), `${secret}\n`, { mode: 0o600 });
+}
+
 /** A unique, recognisable name for an organization a test creates. */
 export function uniqueName(prefix: string): string {
   return `${prefix} ${randomBytes(3).toString('hex')}`;
@@ -339,6 +356,69 @@ export async function createOrganization(page: Page, name: string): Promise<stri
   await page.waitForURL(ORGANIZATION_URL);
   await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
   return ORGANIZATION_URL.exec(new URL(page.url()).pathname)?.[1] ?? '';
+}
+
+/** Creates a project through `/organizations/[id]/projects/new` and returns its ID. */
+export async function createProject(page: Page, organizationId: string, name: string, environment: 'Development' | 'Staging' | 'Production'): Promise<string> {
+  await page.goto(`/organizations/${organizationId}/projects/new`);
+  await page.getByLabel('Project name').fill(name);
+  await page.getByLabel('Environment').selectOption({ label: environment });
+  await page.getByRole('button', { name: 'Create project' }).click();
+  await page.waitForURL(PROJECT_URL);
+  await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+  return PROJECT_URL.exec(new URL(page.url()).pathname)?.[1] ?? '';
+}
+
+/** The header's "Create key", which reveals the key form (a disclosure button with aria-expanded). */
+export function keyFormToggle(page: Page): Locator {
+  return page.locator('button[aria-controls="create-api-key"]');
+}
+
+/** The "Create an API key" section of the API keys page. */
+export function keyForm(page: Page): Locator {
+  return page.getByRole('region', { name: 'Create an API key' });
+}
+
+/** Opens the key form unless it is open; opening it moves focus to its name field. */
+export async function openKeyForm(page: Page): Promise<void> {
+  if ((await keyFormToggle(page).getAttribute('aria-expanded')) !== 'true') {
+    await keyFormToggle(page).click();
+    await expect(page.getByLabel('Key name')).toBeFocused();
+  }
+}
+
+/** The value of the one-time secret panel of the API keys page (design D.12): a whole key, never the list's prefix. */
+export function oneTimeSecret(page: Page): Locator {
+  return page.locator('code', { hasText: /^hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$/ });
+}
+
+/**
+ * Creates an API key on the project's API keys page (the page must be open) and returns the secret
+ * it shows once; the secret is recorded for the harness's log scan.
+ */
+export async function createApiKey(page: Page, name: string): Promise<string> {
+  await openKeyForm(page);
+  const shown = (await oneTimeSecret(page).count()) > 0 ? await oneTimeSecret(page).textContent() : null;
+  await page.getByLabel('Key name').fill(name);
+  await keyForm(page).getByRole('button', { name: 'Create key' }).click();
+  await expect(oneTimeSecret(page)).toBeVisible();
+  if (shown !== null) {
+    // The panel still shows the previous key until the new one replaces it.
+    await expect(oneTimeSecret(page)).not.toHaveText(shown);
+  }
+  await expect(page.getByText(`API key "${name}"`, { exact: true })).toBeVisible();
+  const secret = (await oneTimeSecret(page).textContent()) ?? '';
+  recordCreatedSecret(secret);
+  return secret;
+}
+
+/** Sends one event to the machine API of the end-to-end stack with an API key. */
+export async function postEvent(request: APIRequestContext, apiKey: string): Promise<APIResponse> {
+  return request.post(`${API_HOST}/v1/events`, {
+    headers: { 'X-Api-Key': apiKey, 'Idempotency-Key': `e2e-${randomBytes(8).toString('hex')}` },
+    data: { eventType: 'e2e.key.check', data: { check: randomBytes(4).toString('hex') } },
+    maxRedirects: 0,
+  });
 }
 
 /** Creates an invitation on the organization's invitations page and returns the accept link it shows once. */
