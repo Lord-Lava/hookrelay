@@ -78,7 +78,7 @@ never add a private CA to make a failing connection work.
   When Azure cannot be reached or does not answer in time they print `[SKIP]` and the run still
   passes, so a green CI run alone does not prove a live handshake: look for `[PASS]
   live-tls-openssl` and `[PASS] live-tls-pgbackrest` in the log of the step "Verify the PostgreSQL
-  image's CA bundle and pgBackRest TLS verification" (job `image` of `verify.yml`). On the host,
+  image's CA bundle and pgBackRest TLS verification" (job `image-topology` of `verify.yml`). On the host,
   `pgbackrest.sh check` is the proof.
 - **The fixture** `scripts/fixtures/azure-blob-storage/` holds public certificates only, as presented
   by `azureopendatastorage.blob.core.windows.net` on 2026-12-06: the leaf `*.blob.core.windows.net`

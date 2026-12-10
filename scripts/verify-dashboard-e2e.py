@@ -2,7 +2,8 @@
 """Run the dashboard's Playwright end-to-end tests against the full stack (FRONTEND_PLAN step F.3).
 
   python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:local \\
-      --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local
+      --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local \\
+      [--project chromium] [--project firefox]
 
 Starts deploy/compose.prod.yml with deploy/compose.smoke.yml and a generated receiver override as a
 uniquely named project: Caddy with
@@ -26,11 +27,15 @@ so A.7 answers 202 DELETION_PENDING for that user, and the offboarding job waits
 not complete that deletion during the run. Before the tests it inserts each
 project's sixty-member paging organization (59 synthetic members and an invitation for that project's
 paging user) with psql:
-  phase main          every test except @backend-401, in Chromium and Firefox
+  phase main          every test except @backend-401, in each selected browser project
   phase backend-401   the backend recreated with an OIDC audience no dashboard token carries, so every
                       console call answers 401: the loop-breaker test (@backend-401)
-A phase passes only when Playwright exits 0 and its JUnit report has exactly the two projects
-(chromium, firefox), each with the phase's number of tests (counted from the test declarations of
+--project selects a browser project of frontend/playwright.config.ts (chromium or firefox; repeat it
+for both); without it the run covers both. CI runs one job per browser, each with its own stack, so
+the Playwright run, its expected-test count, its JUnit check and the log scan hold per browser. The
+paging seed and the global setup's test users still cover every project (the global setup requires
+both). A phase passes only when Playwright exits 0 and its JUnit report has exactly the selected
+projects, each with the phase's number of tests (counted from the test declarations of
 frontend/e2e/*.spec.ts), and no failure, error or skipped test. Caddy's output is streamed into a
 file the tests read (the access-log test). Afterwards it records evidence (the frontend's memory
 from docker stats, the image size, the response headers of /organizations) and asserts that no
@@ -385,13 +390,19 @@ def prepare_receiver(helpers, temp):
     return override
 
 
+def selected_projects(requested):
+    """The browser projects to run, in the order of PROJECTS: every project when none is requested."""
+    return tuple(project for project in PROJECTS if not requested or project in requested)
+
+
 def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, phase, image=PLAYWRIGHT_IMAGE, *,
-                       name):
+                       name, projects=PROJECTS):
     """docker run of the Playwright CLI in Caddy's network namespace, as container `name` (so it can
-    be removed when the docker CLI is killed). Secrets are never arguments or environment values: the
-    administrator's password and the test users are files of the state directory. The repository's
-    frontend/ is mounted read-only."""
+    be removed when the docker CLI is killed), for the browser projects `projects`. Secrets are never
+    arguments or environment values: the administrator's password and the test users are files of the
+    state directory. The repository's frontend/ is mounted read-only."""
     selection = ['--grep', BACKEND_401_TAG] if phase == 'backend-401' else ['--grep-invert', BACKEND_401_TAG]
+    project_arguments = [argument for project in projects for argument in ('--project', project)]
     # No --read-only: Docker cannot switch a read-only container that joins another's network namespace
     # to that namespace's DNS configuration (it remounts /etc/resolv.conf).
     return ['docker', 'run', '--rm', '--network', f'container:{caddy_container}', '--user', uid_gid, '--name', name,
@@ -407,7 +418,8 @@ def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, 
             '-e', 'HOOKRELAY_E2E_ADMIN_PASSWORD_FILE=/e2e-state/admin-password',
             '-e', f'HOOKRELAY_E2E_KEYCLOAK_URL={KEYCLOAK_EDGE_URL}', '-e', 'HOOKRELAY_E2E_CADDY_LOG=/e2e-logs/caddy.log',
             '-e', f'HOOKRELAY_E2E_RECEIVER_URL=https://{RECEIVER_HOST}',
-            image, 'node', PLAYWRIGHT_CLI, 'test', '--config', 'playwright.config.ts', *selection]
+            image, 'node', PLAYWRIGHT_CLI, 'test', '--config', 'playwright.config.ts', *project_arguments,
+            *selection]
 
 
 def junit_totals(path):
@@ -477,17 +489,17 @@ def redact_report(path, values):
         path.write_text(redact_output(path.read_text(encoding='utf-8', errors='replace'), values), encoding='utf-8')
 
 
-def phase_verdict(returncode, per_project, expected):
-    """(passed, detail) of a phase: Playwright exited 0 and the JUnit report holds exactly the projects
-    of PROJECTS, each with `expected` tests and no failure, error or skipped test."""
+def phase_verdict(returncode, per_project, expected, projects=PROJECTS):
+    """(passed, detail) of a phase: Playwright exited 0 and the JUnit report holds exactly the selected
+    `projects`, each with `expected` tests and no failure, error or skipped test."""
     problems = [] if returncode == 0 else [f'exit {returncode}']
-    if sorted(per_project) != sorted(PROJECTS):
-        problems.append(f'projects {sorted(per_project)} instead of {list(PROJECTS)}')
+    if sorted(per_project) != sorted(projects):
+        problems.append(f'projects {sorted(per_project)} instead of {list(projects)}')
     for project, entry in sorted(per_project.items()):
         if entry['tests'] != expected:
             problems.append(f'{project} ran {entry["tests"]} tests instead of {expected}')
         problems += [f'{project} has {entry[key]} {key}' for key in ('failures', 'errors', 'skipped') if entry[key]]
-    return not problems, '; '.join(problems) or f'{expected} test(s) in each of {", ".join(PROJECTS)}'
+    return not problems, '; '.join(problems) or f'{expected} test(s) in each of {", ".join(projects)}'
 
 
 def expected_tests(e2e_dir):
@@ -616,6 +628,7 @@ def run(args):
               f'{tempfile.gettempdir()}; the script deletes it first', flush=True)
         return 2
     expected = expected_tests(Path(args.frontend_dir) / 'e2e')
+    projects = selected_projects(args.projects)
     report_dir = Path(args.report_dir).resolve()
     shutil.rmtree(report_dir, ignore_errors=True)
     report_dir.mkdir(parents=True)
@@ -728,13 +741,14 @@ def run(args):
                                  f'backend recreated with HOOKRELAY_OIDC_AUDIENCE={audience} (exit {recreated.returncode})')
                 name = playwright_container_name(project, phase)
                 command = playwright_command(caddy, uid_gid, Path(args.frontend_dir).resolve(), state, logs,
-                                             report_dir, phase, args.playwright_image, name=name)
-                print(f'Running Playwright ({phase}) in {args.playwright_image.split("@")[0]}', flush=True)
+                                             report_dir, phase, args.playwright_image, name=name, projects=projects)
+                print(f'Running Playwright ({phase}, {", ".join(projects)}) in {args.playwright_image.split("@")[0]}',
+                      flush=True)
                 status = run_playwright(command, name, list(sensitive.values()))
                 junit = report_dir / phase / 'junit.xml'
                 redact_report(junit, list(sensitive.values()))
                 overall, per_project = junit_totals(junit) if junit.is_file() else ({}, {})
-                passed, verdict = phase_verdict(status, per_project, expected[phase])
+                passed, verdict = phase_verdict(status, per_project, expected[phase], projects)
                 report.check(f'e2e-playwright-{phase}', passed,
                              f'{verdict}; exit {status}; JUnit {overall or "missing"}; per project {per_project}')
 
@@ -795,7 +809,7 @@ def run(args):
     print(f'Reports: {report_dir}', flush=True)
     if failed:
         return 1
-    print(f'Dashboard end-to-end tests passed in Chromium and Firefox: {expected["main"]} (main) and '
+    print(f'Dashboard end-to-end tests passed in {", ".join(projects)}: {expected["main"]} (main) and '
           f'{expected["backend-401"]} (backend-401) test(s) in each.', flush=True)
     return 0
 
@@ -807,6 +821,9 @@ def main(argv=None):
     parser.add_argument('--keycloak-image', default='hookrelay-keycloak:local', help='hookrelay-keycloak image')
     parser.add_argument('--frontend-image', default='hookrelay-frontend:local', help='hookrelay-frontend image (frontend/Dockerfile)')
     parser.add_argument('--playwright-image', default=PLAYWRIGHT_IMAGE, help='the pinned Playwright image')
+    parser.add_argument('--project', dest='projects', action='append', choices=PROJECTS,
+                        help='a browser project of frontend/playwright.config.ts to run; repeat it for several '
+                             '(default: every project)')
     parser.add_argument('--frontend-dir', default=str(FRONTEND), help='frontend/ with node_modules installed')
     parser.add_argument('--report-dir', default=str(FRONTEND / 'build' / 'reports' / 'playwright'),
                         help='where the Playwright reports and the evidence go; deleted first, so it must be below '

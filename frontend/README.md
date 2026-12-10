@@ -490,8 +490,8 @@ starts per minute, shared by `/auth/login` and `/invitations/stash`) and tries a
 null-Origin frame test grants Chromium's `local-network-access` permission to its attacker page
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
-`@backend-401`. A phase passes only when both browser projects ran every test of the phase (the
-count of test declarations in `e2e/*.spec.ts`: 66 and 1 per browser) without a failure, error or
+`@backend-401`. A phase passes only when every selected browser project ran every test of the phase
+(the count of test declarations in `e2e/*.spec.ts`: 66 and 1 per browser) without a failure, error or
 skip. It captures the log of every container, the R7.3 receiver's and the fault proxy's included, before the backend is
 recreated (the recreate discards the main phase's backend log) and again at the end, plus the
 receiver's request log files, and scans them for the generated secrets, passwords and tokens and
@@ -500,7 +500,13 @@ for every API key and signing secret the tests created (they append each to a st
 fails when the stack cannot be removed. Reports: `build/reports/playwright/<phase>/` (HTML report,
 JUnit, screenshots of failures, the axe summaries) and `evidence.txt` (memory, image size, the
 headers of `/organizations`); `--report-dir` is deleted first, so it must lie below `build/` or the temporary
-directory. CI runs it in the `frontend-e2e` job of `.github/workflows/verify.yml`.
+directory. `--project chromium` or `--project firefox` runs one browser (both by default); the
+Playwright run, its expected-test count and its JUnit check then apply to the selected browser, while
+the paging seed and Keycloak test users still cover both projects (global setup requires both), and
+the log scan always checks the captured stack and receiver logs against every generated secret,
+created API key or signing secret, paging token and test-user password across both projects. CI runs
+it in the `frontend-e2e` jobs of `.github/workflows/verify.yml`, one per browser, each with
+`--project` and its own stack.
 
 ## Rules (AGENTS.md section 15)
 

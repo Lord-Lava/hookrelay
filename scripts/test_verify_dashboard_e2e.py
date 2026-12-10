@@ -1,8 +1,9 @@
 """Unit tests for scripts/verify-dashboard-e2e.py (step F.3 of docs/FRONTEND_PLAN.md).
 
-The pure helpers: the Playwright image and package versions, the docker run command of each phase,
-the backend override of the backend-401 phase, the JUnit totals and each phase's verdict, the
-expected test counts read from the spec files, the log capture before the backend is recreated,
+The pure helpers: the Playwright image and package versions, the browser-project selection (and its
+agreement with frontend/playwright.config.ts and the browser matrix of the Verify workflow), the
+docker run command of each phase, the backend override of the backend-401 phase, the JUnit totals
+and each phase's verdict for every selection, the expected test counts read from the spec files, the log capture before the backend is recreated,
 the log scan and the log mirror (with a fake docker first on PATH), the removal of the Playwright
 container and of the stack, and the report directory's bounds. The stack itself is exercised by
 running the script.
@@ -13,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -141,6 +143,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                 self.assertIn('/s/hosts:/etc/hosts:ro', command)
                 self.assertIn('ALL', command[command.index('--cap-drop') + 1])
                 self.assertEqual(f'run0123-playwright-{phase}', command[command.index('--name') + 1])
+                self.assertEqual(['--project', 'chromium', '--project', 'firefox'], command[-6:-2])
                 self.assertFalse([argument for argument in command if 'PASSWORD=' in argument])
                 self.assertIn('HOOKRELAY_E2E_RECEIVER_URL=https://receiver.smoke.test', command)
 
@@ -330,6 +333,79 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                           'secret 3 created by a test (an API key or a signing secret)': 'hr_live_BBBBBBBBBBBB_two'},
                          e2e.created_secrets(text))
         self.assertEqual({}, e2e.created_secrets(''))
+
+    def test_givenSelectedProjects_whenCommandBuilt_thenPlaywrightRunsExactlyThoseProjects(self):
+        cases = {('chromium',): ['--project', 'chromium'], ('firefox',): ['--project', 'firefox'],
+                 ('chromium', 'firefox'): ['--project', 'chromium', '--project', 'firefox']}
+        for projects, expected in cases.items():
+            with self.subTest(projects=projects):
+                # When
+                command = e2e.playwright_command('caddy0123', '501:20', Path('/repo/frontend'), Path('/s'), Path('/l'),
+                                                 Path('/o'), 'main', name='run0123-playwright-main', projects=projects)
+
+                # Then: the project flags come right before the phase's grep selection
+                tail = command[command.index('playwright.config.ts') + 1:]
+                self.assertEqual(expected + ['--grep-invert', '@backend-401'], tail)
+
+    # ==================== BROWSER PROJECTS ====================
+
+    def test_givenRequestedProjects_whenSelected_thenConfigOrderWithoutDuplicatesAndEveryProjectByDefault(self):
+        cases = ((None, ('chromium', 'firefox')), ([], ('chromium', 'firefox')), (['firefox'], ('firefox',)),
+                 (['chromium'], ('chromium',)), (['firefox', 'chromium', 'firefox'], ('chromium', 'firefox')))
+        for requested, expected in cases:
+            with self.subTest(requested=requested):
+                # When / Then
+                self.assertEqual(expected, e2e.selected_projects(requested))
+
+    def test_givenUnknownProject_whenArgumentsParsed_thenUsageErrorBeforeAnythingRuns(self):
+        # Given: a project that frontend/playwright.config.ts does not define
+        with mock.patch.object(e2e, 'run') as run, contextlib.redirect_stderr(io.StringIO()) as err:
+            # When / Then
+            with self.assertRaises(SystemExit) as raised:
+                e2e.main(['--project', 'webkit'])
+        self.assertEqual(2, raised.exception.code)
+        self.assertIn('webkit', err.getvalue())
+        run.assert_not_called()
+
+    def test_givenProjectArguments_whenArgumentsParsed_thenTheSelectionReachesTheRun(self):
+        for argv, expected in ((['--project', 'firefox'], ['firefox']), ([], None),
+                               (['--project', 'chromium', '--project', 'firefox'], ['chromium', 'firefox'])):
+            with self.subTest(argv=argv):
+                # Given
+                with mock.patch.object(e2e, 'run', return_value=0) as run, \
+                        mock.patch.object(e2e.shutil, 'which', return_value='/usr/bin/docker'):
+                    # When
+                    status = e2e.main(argv)
+
+                # Then
+                self.assertEqual(0, status)
+                self.assertEqual(expected, run.call_args.args[0].projects)
+
+    def test_givenPlaywrightConfig_whenProjectsRead_thenTheyAreExactlyTheHarnessProjects(self):
+        # Given
+        config = (REPOSITORY / 'frontend' / 'playwright.config.ts').read_text(encoding='utf-8')
+
+        # When
+        projects = re.findall(r"^\s+name:\s*'([^']+)'", config, re.MULTILINE)
+
+        # Then: a project added to the config must be added to the harness (and to CI's matrix)
+        self.assertEqual(list(e2e.PROJECTS), projects)
+
+    def test_givenVerifyWorkflow_whenBrowserMatrixRead_thenOneJobPerProjectEachSelectingItsBrowser(self):
+        # Given
+        workflow = (REPOSITORY / '.github' / 'workflows' / 'verify.yml').read_text(encoding='utf-8')
+        job = workflow[workflow.index('\n  frontend-e2e:\n'):workflow.index('\n  static-analysis-typescript:\n')]
+
+        # When
+        matrix = re.findall(r'^\s+browser:\s*\[([^\]]*)\]\s*$', job, re.MULTILINE)
+
+        # Then: every project runs in a job of its own, the job passes its browser to the script, and
+        # the jobs' report artifacts do not collide
+        self.assertEqual([', '.join(e2e.PROJECTS)], matrix)
+        self.assertIn('fail-fast: false', job)
+        self.assertRegex(job, r'verify-dashboard-e2e\.py [^\n]*--project "\$BROWSER"')
+        self.assertIn('BROWSER: ${{ matrix.browser }}', job)
+        self.assertIn('name: frontend-e2e-reports-${{ matrix.browser }}', job)
 
     def test_givenTimedOutPlaywrightRun_whenRun_thenNamedContainerRemovedAndTimeoutRaised(self):
         # Given: the docker CLI times out; killing it would leave the container running
@@ -525,6 +601,29 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
                 # Then
                 self.assertIs(expected, passed, detail)
+
+    def test_givenOneSelectedProject_whenPhaseJudged_thenExactlyThatProjectMustRunCompletely(self):
+        clean = {'tests': 13, 'failures': 0, 'errors': 0, 'skipped': 0}
+        cases = {
+            'chromium alone, complete': (('chromium',), 0, {'chromium': clean}, True),
+            'firefox alone, complete': (('firefox',), 0, {'firefox': clean}, True),
+            'the other browser instead': (('chromium',), 0, {'firefox': clean}, False),
+            'both browsers for one selected': (('firefox',), 0, {'chromium': clean, 'firefox': clean}, False),
+            'one test fewer': (('firefox',), 0, {'firefox': dict(clean, tests=12)}, False),
+            'a skipped test': (('chromium',), 0, {'chromium': dict(clean, skipped=1)}, False),
+            'a failure': (('firefox',), 0, {'firefox': dict(clean, failures=1)}, False),
+            'exit status 1': (('chromium',), 1, {'chromium': clean}, False),
+            'no report': (('chromium',), 0, {}, False),
+        }
+        for label, (projects, code, per_project, expected) in cases.items():
+            with self.subTest(case=label):
+                # When
+                passed, detail = e2e.phase_verdict(code, per_project, 13, projects)
+
+                # Then
+                self.assertIs(expected, passed, detail)
+                if expected:
+                    self.assertEqual(f'13 test(s) in each of {projects[0]}', detail)
 
     def test_givenSpecFiles_whenExpectedTestsCounted_thenMainAndBackend401PerBrowser(self):
         with tempfile.TemporaryDirectory() as directory:

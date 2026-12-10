@@ -240,7 +240,8 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   runs Trivy 0.76.2 with
   `--scanners vuln --severity HIGH,CRITICAL --exit-code 1` and writes
   `backend/build/reports/trivy-image-hookrelay-newman-ci.json` (artifact
-  `build-and-image-reports`). A finding fails the `build` job, except an approved advisory listed
+  `build-and-image-reports`, job `image-scans`; the image is built once in job `images` and loaded
+  from the artifact `e2e-images` by `image-smoke` for the Postman run and by `image-scans`). A finding fails the `build` job, except an approved advisory listed
   in the reviewed ignore file below; the application image is scanned with ignore files disabled.
   - First result (CI run 47178940716, 2026-12-03, single-stage image): the application image and
     the secret scan were clean; the Newman image failed with 32 High findings and no Critical,
@@ -746,7 +747,7 @@ that first takes paying customers (the maintainer to assign a date).
   restored by pull requests, re-downloaded by Trivy once past their `NextUpdate`), and
   `scripts/ci-cache-prune.py` deletes main's superseded `nvd-db-v1-` and `trivy-` entries, keeping
   the two newest; details in docs/testing.md, "NVD and Trivy database caches". `osv-lockfile` plus
-  the `image` Trivy scans stay independent gates.
+  the `image-scans` Trivy scans stay independent gates.
 - Key-less gate: the `osv-lockfile` job of `.github/workflows/verify.yml` runs OSV-Scanner
   (`google/osv-scanner-action` v2.7.1, SHA-pinned) over `backend/gradle.lockfile` on every pull
   request, forks included. Locally: `osv-scanner --config=backend/osv-scanner.toml --lockfile=backend/gradle.lockfile`
@@ -1002,7 +1003,7 @@ above) and is first used here.
   must equal the locked `@playwright/test` and `playwright-core` (`scripts/check-stack-versions.py`
   and `scripts/test_verify_dashboard_e2e.py`), because each Playwright release drives exactly its
   own browser builds. `docs/stack-versions.md` lists it.
-- Use: CI job `frontend-e2e` and local runs only. It runs the locked `@playwright/test` from the
+- Use: CI jobs `frontend-e2e` (one per browser) and local runs only. It runs the locked `@playwright/test` from the
   mounted, read-only `frontend/` as the invoking user, with all capabilities dropped,
   `no-new-privileges` and a 1 GiB `/tmp`, in the network namespace of the disposable stack's Caddy
   (it reaches only that Compose project and Caddy's internal-CA sites), with synthetic users and
@@ -1029,9 +1030,10 @@ above) and is first used here.
   MIT, the counterpart of the already pinned `actions/upload-artifact` v7.0.2.
 - Pin: commit `9000827ccba6bdab643e8b6fd33ac0654aef8333`, the `v8.0.2` tag, checked with
   `gh api repos/actions/download-artifact/git/ref/tags/v8.0.2` on 2026-12-07.
-- Use: job `frontend-e2e` downloads the artefact `e2e-images` (the four images the `image` job
-  built and scanned, kept for one day) instead of building them a second time; `contents: read`
-  only. Dependabot's `github-actions` ecosystem proposes its updates.
+- Use: jobs `image-smoke`, `image-topology`, `image-scans` and `frontend-e2e` (one per browser)
+  download the artefact `e2e-images` (the five images the `images` job built once, kept for one
+  day) instead of building them again, and `image-scans` downloads `package-reports` (the SBOM's
+  reports of `images`); `contents: read` only. Dependabot's `github-actions` ecosystem proposes its updates.
 
 ### The dashboard image's base and packages
 

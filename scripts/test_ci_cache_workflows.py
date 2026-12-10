@@ -144,7 +144,7 @@ class CacheSaveTest(unittest.TestCase):
         # Given
         expected = {
             ('verify.yml', 'dependencies', NVD_KEY, MAIN_PUSH),
-            ('verify.yml', 'image', TRIVY_KEY,
+            ('verify.yml', 'image-scans', TRIVY_KEY,
              f"always() && steps.trivy-cache.outcome == 'success' && {MAIN_PUSH}"),
             ('nvd-refresh.yml', 'refresh', NVD_KEY, "github.ref == 'refs/heads/main'"),
         }
@@ -171,9 +171,9 @@ class CacheSaveTest(unittest.TestCase):
         # Then
         self.assertEqual({'schedule', 'workflow_dispatch'}, triggers)
 
-    def test_givenPullRequest_whenImageJobRuns_thenItStillRestoresMainsTrivyDatabase(self):
+    def test_givenPullRequest_whenImageScansJobRuns_thenItStillRestoresMainsTrivyDatabase(self):
         # When
-        restores = [step for step in load('verify.yml').jobs['image'].steps
+        restores = [step for step in load('verify.yml').jobs['image-scans'].steps
                     if step.uses.startswith('actions/cache/restore@') and step.maps['with'].get('path') == TRIVY_PATH]
 
         # Then
@@ -295,8 +295,13 @@ DATA_DIR_ARGUMENT = re.compile(r'--data-dir "([^"]*)"')
 
 
 def _trivy_scan_steps():
-    return [step for step in load('verify.yml').jobs['image'].steps
+    return [step for step in load('verify.yml').jobs['image-scans'].steps
             if 'scan-containers.sh' in step.run or 'scan-deploy-images.sh' in step.run]
+
+
+# The jobs that took over the former image job's steps (images builds, the other three verify and scan);
+# none of them may soften a gate.
+IMAGE_JOBS = ('images', 'image-smoke', 'image-topology', 'image-scans', 'frontend-e2e')
 
 
 class GateStrengthTest(unittest.TestCase):
@@ -311,8 +316,11 @@ class GateStrengthTest(unittest.TestCase):
         self.assertGreaterEqual(len(trivy_scans), 5)
 
         # Then
-        for job in (verify.jobs['dependencies'], refresh, verify.jobs['image']):
+        for job in (verify.jobs['dependencies'], refresh, *(verify.jobs[name] for name in IMAGE_JOBS)):
             self.assertNotIn('continue-on-error', job.fields, job.name)
+        for name in IMAGE_JOBS:
+            for step in verify.jobs[name].steps:
+                self.assertNotIn('continue-on-error', step.fields, f'{name}: {step.fields.get("name")}')
         for job in (verify.jobs['dependencies'], refresh):
             for step in job.steps:
                 self.assertNotIn('continue-on-error', step.fields, f'{job.name}: {step.fields.get("name")}')
@@ -360,7 +368,7 @@ class PruneJobTest(unittest.TestCase):
         nvd, trivy = [step for step in prune.steps if 'ci-cache-prune.py' in step.run]
 
         # Then
-        self.assertEqual({'dependencies', 'image'}, set(prune.needs))
+        self.assertEqual({'dependencies', 'image-scans'}, set(prune.needs))
         self.assertNotIn('cache-prune', workflow.jobs['build'].needs)
         self.assertEqual(NVD_KEY, nvd.maps['env']['NVD_SAVED_KEY'])
         self.assertEqual(TRIVY_KEY, trivy.maps['env']['TRIVY_SAVED_KEY'])
