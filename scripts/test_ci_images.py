@@ -1,8 +1,9 @@
 """Unit tests for scripts/ci-images.py (the Verify workflow's hand-over of the images job's images).
 
 A fake docker first on PATH stands in for the daemon: `image inspect` answers from a file of IDs,
-`save` writes a marker for the image, `load` records what it received and can fail for one image.
-gzip and gunzip are the real tools. Tests follow givenX_whenY_thenZ.
+`save` writes a marker for the image (or nothing, or fails, for one image), `load` records what it
+received and can fail for one image. gzip and gunzip are the real tools, except where a test puts a
+failing gzip first on PATH. Tests follow givenX_whenY_thenZ.
 """
 import contextlib
 import gzip
@@ -10,9 +11,12 @@ import importlib.util
 import io
 import json
 import os
+import re
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name('ci-images.py')
 _spec = importlib.util.spec_from_file_location('ci_images', SCRIPT)
@@ -22,6 +26,7 @@ _spec.loader.exec_module(ci_images)
 ID_A = 'sha256:' + 'a' * 64
 ID_B = 'sha256:' + 'b' * 64
 ID_C = 'sha256:' + 'c' * 64
+BOTH = ('--image', 'hookrelay-review:local', '--image', 'hookrelay-newman:ci')
 FAKE_DOCKER = r'''#!/usr/bin/env bash
 state="$(dirname "$0")"
 case "$1 $2" in
@@ -30,9 +35,11 @@ case "$1 $2" in
     printf '%s\n' "${line#*=}" ;;
   "save "*)
     [ "$2" = "$(cat "$state/fail-save" 2>/dev/null)" ] && exit 3
+    [ "$2" = "$(cat "$state/empty-save" 2>/dev/null)" ] && exit 0
     printf 'image:%s\n' "$2" ;;
   "load ")
-    content=$(cat)
+    content=$(head -c 200 | tr -d '\0')
+    cat > /dev/null
     printf '%s\n' "$content" >> "$state/loaded"
     [ "$content" = "image:$(cat "$state/fail-load" 2>/dev/null)" ] && exit 4
     printf 'Loaded image: %s\n' "${content#image:}" ;;
@@ -72,6 +79,7 @@ class CiImagesTest(unittest.TestCase):
 
     def saved(self):
         output = self.root / 'github-output'
+        output.unlink(missing_ok=True)
         status, _ = self.run_main('save', '--dir', str(self.directory), '--output', str(output),
                                   'hookrelay-review:local', 'hookrelay-newman:ci')
         self.assertEqual(0, status)
@@ -106,6 +114,67 @@ class CiImagesTest(unittest.TestCase):
         self.assertFalse(output.exists())
         self.assertFalse((self.directory / 'images.json').exists())
 
+    def test_givenFailingGzip_whenSaved_thenFailureNamesGzipEvenThoughItWroteAnArchive(self):
+        # Given: a gzip that compresses correctly but exits 5 (the archive alone looks fine)
+        real_gzip = shutil.which('gzip', path=self.previous_path)
+        (self.bin / 'gzip').write_text(f'#!/usr/bin/env bash\n"{real_gzip}" "$@"\nexit 5\n')
+        (self.bin / 'gzip').chmod(0o755)
+
+        # When
+        status, out = self.run_main('save', '--dir', str(self.directory), 'hookrelay-review:local')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('hookrelay-review:local: docker save exited 0, gzip exited 5', out)
+        self.assertFalse((self.directory / 'images.json').exists())
+
+    def test_givenImageNamedTwice_whenSaved_thenRefusedBeforeAnythingIsWritten(self):
+        # When
+        status, out = self.run_main('save', '--dir', str(self.directory), 'hookrelay-review:local',
+                                    'hookrelay-review:local')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('an image is named twice', out)
+        self.assertFalse((self.directory / 'images.json').exists())
+
+    def test_givenEmptyImageStream_whenSaved_thenTheEmptyArchiveIsRefused(self):
+        # Given: docker save exits 0 but writes nothing
+        (self.bin / 'empty-save').write_text('hookrelay-review:local')
+
+        # When
+        status, out = self.run_main('save', '--dir', str(self.directory), 'hookrelay-review:local')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('hookrelay-review_local.tar.gz holds no image data', out)
+        self.assertFalse((self.directory / 'images.json').exists())
+
+    def test_givenCrashingSaveWorker_whenSaved_thenTheCrashFailsTheSave(self):
+        cases = {'an unexpected exception': ValueError('unexpected'),
+                 'a worker that ends without a result': SystemExit(0)}
+        real = ci_images.pipeline
+        for number, (label, crash) in enumerate(cases.items()):
+            with self.subTest(case=label):
+                # Given: the pipeline of one image raises what the first version of the worker missed
+                def pipeline(first, second, crash=crash, **kwargs):
+                    if first == ['docker', 'save', 'hookrelay-newman:ci']:
+                        raise crash
+                    return real(first, second, **kwargs)
+
+                output = self.root / f'github-output-{number}'
+
+                # When
+                with mock.patch.object(ci_images, 'pipeline', side_effect=pipeline):
+                    status, out = self.run_main('save', '--dir', str(self.directory), '--output', str(output),
+                                                'hookrelay-review:local', 'hookrelay-newman:ci')
+
+                # Then
+                self.assertEqual(1, status)
+                self.assertIn('hookrelay-newman:ci', out)
+                self.assertFalse(output.exists())
+                self.assertFalse((self.directory / 'images.json').exists())
+
     def test_givenImageWithoutSha256Id_whenSaved_thenRefused(self):
         # Given
         self.ids('hookrelay-review:local', 'not-a-digest')
@@ -124,7 +193,7 @@ class CiImagesTest(unittest.TestCase):
         expected = self.saved()
 
         # When
-        status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2')
+        status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2', *BOTH)
 
         # Then
         self.assertEqual(0, status, out)
@@ -139,7 +208,7 @@ class CiImagesTest(unittest.TestCase):
         self.ids('hookrelay-review:local', ID_C)
 
         # When
-        status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2')
+        status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2', *BOTH)
 
         # Then
         self.assertEqual(1, status)
@@ -158,11 +227,102 @@ class CiImagesTest(unittest.TestCase):
         for label, (expected, count, message) in cases.items():
             with self.subTest(case=label):
                 # When
-                status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', count)
+                status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', count,
+                                            '--image', 'hookrelay-review:local')
 
                 # Then
                 self.assertEqual(1, status)
                 self.assertIn(message, out)
+                self.assertFalse((self.bin / 'loaded').exists())
+
+    def test_givenRequiredSubset_whenLoaded_thenOnlyThoseArchivesAreLoadedAndChecked(self):
+        # Given: the artifact holds both images; this job needs only Newman
+        expected = self.saved()
+
+        # When
+        status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2',
+                                    '--image', 'hookrelay-newman:ci')
+
+        # Then
+        self.assertEqual(0, status, out)
+        self.assertEqual(['image:hookrelay-newman:ci'], (self.bin / 'loaded').read_text().split())
+        self.assertIn(f'hookrelay-newman:ci {ID_B}', out)
+        self.assertNotIn(f'hookrelay-review:local {ID_A}', out)
+
+    def test_givenRequiredImagesThatTheImagesJobDidNotRecord_whenLoaded_thenRefusedBeforeLoading(self):
+        cases = {
+            'an unknown image': (('--image', 'hookrelay-other:local'), 'which the images job did not record'),
+            'an image named twice': (('--image', 'hookrelay-newman:ci', '--image', 'hookrelay-newman:ci'),
+                                     'named twice in --image'),
+        }
+        expected = self.saved()
+        for label, (images, message) in cases.items():
+            with self.subTest(case=label):
+                # When
+                status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2',
+                                            *images)
+
+                # Then
+                self.assertEqual(1, status)
+                self.assertIn(message, out)
+                self.assertFalse((self.bin / 'loaded').exists())
+
+    def test_givenNoRequiredImage_whenArgumentsParsed_thenUsageError(self):
+        # When / Then
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            ci_images.main(['load', '--dir', str(self.directory), '--expect', '', '--count', '0'])
+        self.assertEqual(2, raised.exception.code)
+
+    def test_givenManifestNamingAnotherArchive_whenLoaded_thenRefusedBeforeLoading(self):
+        # Given: the manifest points one image at another (present) archive; its ID still matches
+        expected = self.saved()
+        manifest_path = self.directory / 'images.json'
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        shutil.copy(self.directory / 'hookrelay-review_local.tar.gz', self.directory / 'other.tar.gz')
+        manifest['hookrelay-review:local']['archive'] = 'other.tar.gz'
+        manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+
+        # When
+        status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2', *BOTH)
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn("hookrelay-review:local: the artifact manifest names archive 'other.tar.gz'", out)
+        self.assertFalse((self.bin / 'loaded').exists())
+
+    def test_givenTruncatedArchive_whenLoaded_thenTheGunzipFailureFailsTheLoad(self):
+        # Given: a large archive cut in half; its first bytes still decompress, so only gunzip notices
+        expected = self.saved()
+        archive = self.directory / 'hookrelay-newman_ci.tar.gz'
+        with gzip.open(archive, 'wb') as handle:
+            handle.write(b'image:hookrelay-newman:ci\n' + os.urandom(256 * 1024))
+        archive.write_bytes(archive.read_bytes()[:128 * 1024])
+
+        # When
+        status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2', *BOTH)
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertRegex(out, r'hookrelay-newman:ci: gunzip exited [1-9][0-9]*, docker load exited 0')
+
+    def test_givenCorruptOrEmptyArchive_whenLoaded_thenRefusedBeforeDockerLoad(self):
+        cases = {'not gzip data': (b'this is not gzip', 'is not a readable gzip archive'),
+                 'an empty file': (b'', 'holds no image data'),
+                 'gzip of nothing': (gzip.compress(b''), 'holds no image data')}
+        for label, (content, message) in cases.items():
+            with self.subTest(case=label):
+                # Given
+                expected = self.saved()
+                (self.directory / 'hookrelay-review_local.tar.gz').write_bytes(content)
+                (self.bin / 'loaded').unlink(missing_ok=True)
+
+                # When
+                status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2',
+                                            '--image', 'hookrelay-review:local')
+
+                # Then
+                self.assertEqual(1, status)
+                self.assertIn(f'hookrelay-review:local: hookrelay-review_local.tar.gz {message}', out)
                 self.assertFalse((self.bin / 'loaded').exists())
 
     def test_givenFailingDockerLoad_whenLoaded_thenFailureNamesTheImage(self):
@@ -171,7 +331,7 @@ class CiImagesTest(unittest.TestCase):
         (self.bin / 'fail-load').write_text('hookrelay-newman:ci')
 
         # When
-        status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2')
+        status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2', *BOTH)
 
         # Then
         self.assertEqual(1, status)
@@ -180,7 +340,7 @@ class CiImagesTest(unittest.TestCase):
     def test_givenMissingManifest_whenLoaded_thenRefused(self):
         # When
         status, out = self.run_main('load', '--dir', str(self.directory), '--expect', f'hookrelay-review:local={ID_A}',
-                                    '--count', '1')
+                                    '--count', '1', '--image', 'hookrelay-review:local')
 
         # Then
         self.assertEqual(1, status)
@@ -188,25 +348,36 @@ class CiImagesTest(unittest.TestCase):
 
     # ==================== WORKFLOW ====================
 
-    def test_givenVerifyWorkflow_whenImageJobsRead_thenImagesSavesAllFiveAndEveryLoaderChecksAllFive(self):
+    def test_givenVerifyWorkflow_whenImageJobsRead_thenImagesSavesAllFiveAndEachJobLoadsExactlyWhatItNeeds(self):
         # Given
         workflow = (Path(__file__).resolve().parent.parent / '.github' / 'workflows' / 'verify.yml').read_text(
             encoding='utf-8')
+        stack = ['hookrelay-review:local', 'hookrelay-postgres:local', 'hookrelay-keycloak:local',
+                 'hookrelay-frontend:local']
+        wanted = {'image-smoke': ['hookrelay-review:local', 'hookrelay-newman:ci'], 'image-topology': stack,
+                  'image-scans': stack + ['hookrelay-newman:ci'], 'frontend-e2e': stack}
+
+        def job(name):
+            start = workflow.index(f'\n  {name}:\n')
+            following = re.search(r'\n  [a-z0-9-]+:\n', workflow[start + 1:])
+            return workflow[start:start + 1 + following.start()] if following else workflow[start:]
 
         # When
         saves = [line for line in workflow.splitlines() if 'python3 scripts/ci-images.py save' in line]
-        loads = [line for line in workflow.splitlines() if 'python3 scripts/ci-images.py load' in line]
+        loads = {name: [line for line in job(name).splitlines() if 'python3 scripts/ci-images.py load' in line]
+                 for name in wanted}
 
-        # Then: one save of the five images, and each of the five loading jobs checks five IDs
+        # Then: one save of the five images; each loading job checks the five recorded IDs and loads
+        # exactly the images it uses
         self.assertEqual(1, len(saves))
-        for image in ('hookrelay-review:local', 'hookrelay-postgres:local', 'hookrelay-keycloak:local',
-                      'hookrelay-frontend:local', 'hookrelay-newman:ci'):
-            self.assertIn(image, saves[0])
-        self.assertEqual(4, len(loads))  # image-smoke, image-topology, image-scans, frontend-e2e (matrix)
-        for line in loads:
-            self.assertIn('--expect "$IMAGE_IDS" --count 5', line)
-        self.assertEqual(4, workflow.count('IMAGE_IDS: ${{ needs.images.outputs.image_ids }}'))
-
+        self.assertEqual(stack + ['hookrelay-newman:ci'], re.findall(r'hookrelay-[a-z]+:[a-z]+', saves[0]))
+        for name, images in wanted.items():
+            with self.subTest(job=name):
+                self.assertEqual(1, len(loads[name]))
+                self.assertIn('--expect "$IMAGE_IDS" --count 5', loads[name][0])
+                self.assertEqual(sorted(images), sorted(re.findall(r'--image (\S+)', loads[name][0])))
+                self.assertIn('IMAGE_IDS: ${{ needs.images.outputs.image_ids }}', job(name))
+        self.assertEqual(4, workflow.count('python3 scripts/ci-images.py load'))
 
 if __name__ == '__main__':
     unittest.main()

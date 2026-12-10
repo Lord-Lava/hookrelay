@@ -2,26 +2,32 @@
 """Hand the images of the Verify workflow's images job to the jobs that test and scan them.
 
   python3 scripts/ci-images.py save --dir DIR --output "$GITHUB_OUTPUT" IMAGE...
-  python3 scripts/ci-images.py load --dir DIR --expect "$IMAGE_IDS" --count N
+  python3 scripts/ci-images.py load --dir DIR --expect "$IMAGE_IDS" --count N --image IMAGE...
 
 save: records the local image ID of every IMAGE (it must be sha256:<64 hex>), writes each image with
-  `docker save IMAGE | gzip -1` to its own archive in DIR, all of them at the same time, and writes
-  DIR/images.json (image -> archive and ID). With --output it appends one line
-  image_ids=<image>=<id> <image>=<id> ... (the job output that the other jobs check against).
-load: loads every archive of DIR/images.json with `gunzip -c ARCHIVE | docker load`, all of them at
-  the same time, and fails unless --expect names exactly N images, exactly the images of
-  DIR/images.json, each with the ID the manifest records, and every loaded image has that ID. So a
-  job that loads the artifact runs and scans exactly the images the images job built.
+  `docker save IMAGE | gzip -1` to its own archive in DIR, all of them at the same time, refuses an
+  archive that holds no data, and writes DIR/images.json (image -> archive and ID). With --output it
+  appends one line image_ids=<image>=<id> <image>=<id> ... (the job output that the other jobs check
+  against). Any failure of any image, a crashed worker included, fails the command and writes
+  neither the manifest nor the output.
+load: fails unless --expect names exactly N images and exactly the images of DIR/images.json, each
+  with the archive name and the ID the manifest records, and every --image (the images this job
+  needs, at least one) is one of them. It then loads the archives of those images only, with
+  `gunzip -c ARCHIVE | docker load`, all of them at the same time (an archive that holds no data is
+  refused first), and fails unless every one of them has its recorded ID afterwards. So a job runs
+  and scans exactly the images the images job built.
 
 Image IDs are not secret; nothing else is printed. Standard library only. Exit status 0 when every
 check passes, 1 on a failed check or command, 2 on a usage error.
 """
 import argparse
+import gzip
 import json
 import re
 import subprocess
 import sys
 import threading
+import zlib
 from pathlib import Path
 
 MANIFEST = 'images.json'
@@ -48,6 +54,17 @@ def image_id(image):
     return found
 
 
+def require_data(image, archive):
+    """Refuses an archive that is missing, empty or decompresses to nothing (reads one byte only)."""
+    try:
+        with gzip.open(archive, 'rb') as handle:
+            empty = not handle.read(1)
+    except (OSError, EOFError, zlib.error) as error:
+        raise ImageError(f'{image}: {archive.name} is not a readable gzip archive ({error})') from error
+    if empty:
+        raise ImageError(f'{image}: {archive.name} holds no image data')
+
+
 def pipeline(first, second, stdin=None, stdout=None):
     """Runs `first | second` and returns (first's exit status, second's exit status, second's stdout)."""
     with subprocess.Popen(first, stdin=stdin, stdout=subprocess.PIPE) as producer:
@@ -61,22 +78,27 @@ def pipeline(first, second, stdin=None, stdout=None):
 
 
 def run_concurrently(tasks):
-    """Runs every callable of `tasks` ({label: callable}) in a thread of its own; returns {label: result
-    or the exception it raised}."""
-    results = {}
+    """Runs every callable of `tasks` ({label: callable}) in a thread of its own. Returns ({label:
+    result}, [failure messages]): a task that raised, or that left no result at all (a thread that
+    ended without returning), is a failure, so no task counts as done unless it returned."""
+    results, errors = {}, {}
 
     def call(label, task):
         try:
             results[label] = task()
-        except (ImageError, OSError, subprocess.SubprocessError) as error:
-            results[label] = error
+        except ImageError as error:
+            errors[label] = str(error)
+        except Exception as error:  # noqa: BLE001 - a worker's crash must fail the command, never vanish
+            errors[label] = f'{label}: {type(error).__name__}: {error}'
 
     threads = [threading.Thread(target=call, args=item) for item in tasks.items()]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    return results
+    failures = [errors[label] if label in errors else f'{label}: the worker ended without a result'
+                for label in tasks if label not in results]
+    return results, sorted(failures)
 
 
 def parse_expected(text):
@@ -100,16 +122,17 @@ def save(directory, images, output=None):
     ids = {image: image_id(image) for image in images}
 
     def save_one(image):
-        with open(directory / archive_name(image), 'wb') as archive:
-            saved, zipped, _ = pipeline(['docker', 'save', image], ['gzip', '-1'], stdout=archive)
+        archive = directory / archive_name(image)
+        with open(archive, 'wb') as handle:
+            saved, zipped, _ = pipeline(['docker', 'save', image], ['gzip', '-1'], stdout=handle)
         if saved or zipped:
             raise ImageError(f'{image}: docker save exited {saved}, gzip exited {zipped}')
+        require_data(image, archive)
+        return archive
 
-    failures = [f'{label}: {error}' if not isinstance(error, ImageError) else str(error)
-                for label, error in run_concurrently({image: (lambda i=image: save_one(i)) for image in images}).items()
-                if error is not None]
+    _, failures = run_concurrently({image: (lambda i=image: save_one(i)) for image in images})
     if failures:
-        raise ImageError('; '.join(sorted(failures)))
+        raise ImageError('; '.join(failures))
     manifest = {image: {'archive': archive_name(image), 'id': ids[image]} for image in images}
     (directory / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     for image in images:
@@ -120,11 +143,19 @@ def save(directory, images, output=None):
     return ids
 
 
-def load(directory, expected_text, count):
-    """Loads the archives of `directory` and checks them against the expected IDs; returns {image: id}."""
+def load(directory, expected_text, count, required):
+    """Checks the artifact in `directory` against the expected IDs, loads the `required` images and
+    checks their IDs; returns {image: id} of the loaded images."""
     expected = parse_expected(expected_text)
     if len(expected) != count:
         raise ImageError(f'the images job recorded {len(expected)} image IDs, expected {count}')
+    if not required:
+        raise ImageError('no image to load (name each image the job needs with --image)')
+    if len(set(required)) != len(required):
+        raise ImageError('an image is named twice in --image')
+    unknown = sorted(set(required) - set(expected))
+    if unknown:
+        raise ImageError(f'--image names {unknown}, which the images job did not record')
     try:
         manifest = json.loads((directory / MANIFEST).read_text(encoding='utf-8'))
     except (OSError, ValueError) as error:
@@ -133,28 +164,34 @@ def load(directory, expected_text, count):
         raise ImageError(f'the artifact holds {sorted(manifest) if isinstance(manifest, dict) else "no images"}, '
                          f'the images job recorded {sorted(expected)}')
     for image, entry in sorted(manifest.items()):
-        if not isinstance(entry, dict) or entry.get('id') != expected[image] or entry.get('archive') != archive_name(image):
+        if not isinstance(entry, dict) or entry.get('id') != expected[image]:
             raise ImageError(f'{image}: the artifact manifest does not match the recorded ID')
+        if entry.get('archive') != archive_name(image):
+            raise ImageError(f'{image}: the artifact manifest names archive {entry.get("archive")!r}, '
+                             f'expected {archive_name(image)!r}')
 
     def load_one(image):
-        with open(directory / archive_name(image), 'rb') as archive:
-            unzipped, loaded, output = pipeline(['gunzip', '-c'], ['docker', 'load'], stdin=archive)
+        archive = directory / archive_name(image)
+        require_data(image, archive)
+        with open(archive, 'rb') as handle:
+            unzipped, loaded, output = pipeline(['gunzip', '-c'], ['docker', 'load'], stdin=handle)
         if unzipped or loaded:
             raise ImageError(f'{image}: gunzip exited {unzipped}, docker load exited {loaded}')
         return output.strip()
 
-    results = run_concurrently({image: (lambda i=image: load_one(i)) for image in sorted(expected)})
-    failures = [str(result) for result in results.values() if isinstance(result, Exception)]
+    results, failures = run_concurrently({image: (lambda i=image: load_one(i)) for image in sorted(required)})
     if failures:
-        raise ImageError('; '.join(sorted(failures)))
-    for image in sorted(expected):
+        raise ImageError('; '.join(failures))
+    for image in sorted(required):
         print(results[image], flush=True)
-    for image, wanted in sorted(expected.items()):
+    loaded = {}
+    for image in sorted(required):
         found = image_id(image)
-        if found != wanted:
-            raise ImageError(f'{image} is {found}, but the images job built {wanted}')
+        if found != expected[image]:
+            raise ImageError(f'{image} is {found}, but the images job built {expected[image]}')
         print(f'{image} {found}', flush=True)
-    return expected
+        loaded[image] = found
+    return loaded
 
 
 def main(argv=None):
@@ -164,16 +201,18 @@ def main(argv=None):
     save_parser.add_argument('--dir', required=True, type=Path)
     save_parser.add_argument('--output', help='file to append the image_ids=... line to ($GITHUB_OUTPUT)')
     save_parser.add_argument('images', nargs='+')
-    load_parser = commands.add_parser('load', help='load the saved images and check their IDs')
+    load_parser = commands.add_parser('load', help='load the saved images this job needs and check their IDs')
     load_parser.add_argument('--dir', required=True, type=Path)
     load_parser.add_argument('--expect', required=True, help='the images job output image_ids')
-    load_parser.add_argument('--count', required=True, type=int, help='the number of images expected')
+    load_parser.add_argument('--count', required=True, type=int, help='the number of images the images job recorded')
+    load_parser.add_argument('--image', dest='images', action='append', required=True,
+                             help='an image this job needs; repeat it for each')
     args = parser.parse_args(argv)
     try:
         if args.command == 'save':
             save(args.dir, args.images, args.output)
         else:
-            load(args.dir, args.expect, args.count)
+            load(args.dir, args.expect, args.count, args.images)
     except ImageError as error:
         print(f'::error::{error}', flush=True)
         return 1

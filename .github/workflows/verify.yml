@@ -403,9 +403,11 @@ jobs:
     # image and the Newman test tool. The five builds and the application SBOM run at the same time,
     # each build's log printed in a group of its own when all have ended; one failure fails the step.
     # scripts/ci-images.py save records each image's ID as the output image_ids and writes the five
-    # images to the artifact e2e-images; image-smoke, image-topology, image-scans and frontend-e2e load
-    # it with scripts/ci-images.py load, which fails unless every loaded image has the recorded ID, so
-    # the images the jobs verify and scan are the images the end-to-end tests run. The SBOM's reports go
+    # images to the artifact e2e-images; image-smoke, image-topology, image-scans and frontend-e2e each
+    # load the images they use with scripts/ci-images.py load --image, which first checks the whole
+    # artifact against the recorded IDs and fails unless every loaded image has its recorded ID, so
+    # the images the jobs verify and scan are the images the end-to-end tests run. Each build's log is
+    # also uploaded as image-build-logs, after a failure, a timeout or a cancellation too. The SBOM's reports go
     # to the artifact package-reports, which image-scans puts back into build-and-image-reports. No jar
     # is built on the runner: the image build's own bootJar is the jar that ships.
     needs: [changes, gradle-dependencies]
@@ -434,6 +436,9 @@ jobs:
           key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
           restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Build the five images and the CycloneDX SBOM at the same time
+        # A step deadline below the job's, so the always() upload of the build logs below still runs
+        # when a build hangs; each log is also printed as soon as its build has been waited for.
+        timeout-minutes: 20
         # The backend image from source with strict dependency verification (backend/Dockerfile runs
         # Gradle with gradle/verification-metadata.xml inside its build stage); the dashboard image
         # from frontend/ with its deny-all .dockerignore (npm ci of the lock file without lifecycle
@@ -473,6 +478,14 @@ jobs:
             [ "$code" -eq 0 ] || { echo "::error::docker build of $name exited $code"; status=1; }
           done
           exit "$status"
+      - name: Upload the image build logs (also after a failure, a timeout or a cancellation)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-build-logs
+          path: ${{ runner.temp }}/image-builds/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Check the dashboard image's contract and its build context
         # The image runs as node (uid 1000) with a health check of /healthz and the 384 MiB heap cap,
         # carries this commit's revision label, and the build context keeps a planted .env.local,
@@ -526,7 +539,13 @@ jobs:
       - name: Load the images of the images job and check that each has the ID that job recorded
         env:
           IMAGE_IDS: ${{ needs.images.outputs.image_ids }}
-        run: python3 scripts/ci-images.py load --dir "$RUNNER_TEMP/images" --expect "$IMAGE_IDS" --count 5
+        run: python3 scripts/ci-images.py load --dir "$RUNNER_TEMP/images" --expect "$IMAGE_IDS" --count 5 --image hookrelay-review:local --image hookrelay-newman:ci
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        # Pinned for keytool: verify-compose.py --e2e builds the receiver's trust store with the
+        # keytool of JAVA_HOME; without this step it would be the runner's unpinned default JDK.
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
       - name: Verify packaged application end to end in isolated Compose services and run the Postman collections
         # Fan-out and dispatcher on, HTTPS receiver container, independent signature checks, dead
         # letter, replay, retry and TLS-mismatch assertions; Newman JUnit XML goes to
@@ -588,7 +607,7 @@ jobs:
       - name: Load the images of the images job and check that each has the ID that job recorded
         env:
           IMAGE_IDS: ${{ needs.images.outputs.image_ids }}
-        run: python3 scripts/ci-images.py load --dir "$RUNNER_TEMP/images" --expect "$IMAGE_IDS" --count 5
+        run: python3 scripts/ci-images.py load --dir "$RUNNER_TEMP/images" --expect "$IMAGE_IDS" --count 5 --image hookrelay-review:local --image hookrelay-postgres:local --image hookrelay-keycloak:local --image hookrelay-frontend:local
       - name: Verify the PostgreSQL image's CA bundle and pgBackRest TLS verification (v0.1.1)
         # On the final image as uid 999 (read-only, no capability): the CA bundle is readable and
         # complete, the committed Azure Blob Storage chain verifies offline at a fixed time, pgBackRest
@@ -630,7 +649,7 @@ jobs:
       - name: Load the images of the images job and check that each has the ID that job recorded
         env:
           IMAGE_IDS: ${{ needs.images.outputs.image_ids }}
-        run: python3 scripts/ci-images.py load --dir "$RUNNER_TEMP/images" --expect "$IMAGE_IDS" --count 5
+        run: python3 scripts/ci-images.py load --dir "$RUNNER_TEMP/images" --expect "$IMAGE_IDS" --count 5 --image hookrelay-review:local --image hookrelay-postgres:local --image hookrelay-keycloak:local --image hookrelay-frontend:local --image hookrelay-newman:ci
       - name: Restore Trivy databases
         id: trivy-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -817,12 +836,18 @@ jobs:
           docker pull "$playwright" > "$RUNNER_TEMP/playwright-pull.log" 2>&1 &
           pull=$!
           loaded=0
-          python3 scripts/ci-images.py load --dir "$RUNNER_TEMP/images" --expect "$IMAGE_IDS" --count 5 || loaded=$?
+          python3 scripts/ci-images.py load --dir "$RUNNER_TEMP/images" --expect "$IMAGE_IDS" --count 5 --image hookrelay-review:local --image hookrelay-postgres:local --image hookrelay-keycloak:local --image hookrelay-frontend:local || loaded=$?
           pulled=0
           wait "$pull" || pulled=$?
           cat "$RUNNER_TEMP/playwright-pull.log"
           [ "$pulled" -eq 0 ] || { echo "::error::docker pull of the Playwright image exited $pulled"; exit 1; }
           exit "$loaded"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        # Pinned like image-smoke's, so any keytool or Java the harness uses is Temurin 25.0.5+8 and
+        # never the runner's unpinned default JDK.
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
       - name: Run the dashboard's end-to-end tests against the full stack (${{ matrix.browser }})
         env:
           BROWSER: ${{ matrix.browser }}
