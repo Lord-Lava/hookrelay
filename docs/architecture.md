@@ -5057,8 +5057,8 @@ each fixed in its own commit: Escape on a focus-opened tooltip, a date field's f
 h1 on two problem states, forced colours' nav bar and dialog edges, the time tooltip cut off at
 320 px, list timestamps as Tab stops (decision Q-D8 refined: one "Show exact times" button per list),
 the loading states' titles, and, in the idle warning, automatic retries after a failed check (WCAG
-2.2.1) and focus kept in the dialog while a request runs. Run on 2026-12-10 on commit 2a0f90d (the
-branch rebased onto F.7's 711eb61 with its CodeRabbit fixes; the run of the tree before that rebase
+2.2.1) and focus kept in the dialog while a request runs. Run on 2026-12-10 on commit the F.9 tree verified here (the
+branch rebased onto F.7's F.7 with its CodeRabbit fixes with its CodeRabbit fixes; the run of the tree before that rebase
 is superseded), with images built from that tree locally as in F.5: the main phase passed 97 tests
 in each browser (194) and the backend-401 phase one in each (2), with no failure, error or skip; the
 118 axe scans in Chromium and 105 in Firefox reported no violation of any impact, and the 30
