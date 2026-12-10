@@ -63,6 +63,8 @@ test('givenAdmin_whenOpeningAuditLog_thenRecentActionsListedNewestFirst', async 
   await expect(adminPage.getByRole('heading', { level: 1, name: 'Audit log' })).toBeVisible();
   // A fresh document for the scans: the invitation's Server Action re-rendered the one the link opened in.
   await adminPage.reload();
+  // The page streams in after its loading state: wait for the list before reading it.
+  await expect(rowOf(adminPage, 'Created the organization')).toBeVisible();
   const labels = await actionLabels(adminPage);
   const at = (label: string): number => labels.indexOf(label);
   for (const label of ['Accepted an invitation', 'Added a member', 'Invited someone', 'Created a project', 'Renamed the organization', 'Created the organization']) {
@@ -88,7 +90,7 @@ test('givenAdmin_whenOpeningAuditLog_thenRecentActionsListedNewestFirst', async 
   await adminPage.waitForURL(/projectId=/);
 
   // Then: only that project's change
-  expect(await actionLabels(adminPage)).toEqual(['Created a project']);
+  await expect.poll(() => actionLabels(adminPage)).toEqual(['Created a project']);
   await expect(adminPage.getByLabel('Project', { exact: true })).toHaveValue(new URL(adminPage.url()).searchParams.get('projectId') ?? '');
   await expectNoSeriousAxeViolations(adminPage, testInfo, 'audit log filtered by project');
 

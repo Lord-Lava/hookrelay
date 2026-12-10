@@ -44,6 +44,9 @@ test('givenOwner_whenDeactivatingWithWrongName_thenErrorAndNothingChanged', asyn
   await page.setViewportSize({ width: 320, height: 640 });
   await expectNoPageScroll(page, 'organization settings with a long name at 320 px');
   await page.setViewportSize({ width: 1280, height: 720 });
+  // A new document for the typing: Playwright 1.65.2's Firefox crashed its content process when
+  // typing followed a scan in the same document (F.4's settings page does the same).
+  await page.reload();
 
   // When: the name without its last character
   await page.getByLabel(confirmationLabel(name)).fill(name.slice(0, -1));

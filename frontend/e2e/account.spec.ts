@@ -57,7 +57,7 @@ test('givenMemberOnlyUser_whenDeletingAccount_thenSignedOutAndCannotSignInAgain'
   await accountMenu(deleterPage).getByRole('link', { name: 'Account' }).click();
   await deleterPage.waitForURL(`${DASHBOARD}/account`);
   await expect(deleterPage.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
-  await expect(deleterPage.getByText(deleter.email, { exact: true })).toBeVisible();
+  await expect(deleterPage.getByRole('main').getByText(deleter.email, { exact: true })).toBeVisible();
   // A fresh document for the scan: the invitation's Server Action re-rendered the one the link opened in.
   await deleterPage.reload();
   await expectNoSeriousAxeViolations(deleterPage, testInfo, 'account');
@@ -88,6 +88,20 @@ test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async (
   expect(id).not.toBeNull();
   expect(await keycloakSessionCount(id ?? '')).toBeGreaterThan(0);
   const log = networkLog(page.context());
+  // The action's answer is fetched here and handed to the browser unchanged, so its body is read
+  // before the browser navigates away to Keycloak (Chromium discards a body it had not handed out
+  // by then, which the network log would report as unreadable).
+  let actionBody: string | null = null;
+  await page.route(`${DASHBOARD}/account`, async (route) => {
+    const sent = route.request();
+    if (sent.method() !== 'POST' || sent.headers()['next-action'] === undefined) {
+      await route.continue();
+      return;
+    }
+    const answer = await route.fetch({ headers: { ...sent.headers(), origin: DASHBOARD }, maxRedirects: 0 });
+    actionBody = (await answer.body()).toString('latin1');
+    await route.fulfill({ response: answer });
+  });
   await page.goto('/account');
   await page.getByLabel(PHRASE_LABEL).fill('delete my account');
 
@@ -111,7 +125,10 @@ test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async (
   expect(await keycloakUserId(user)).toBe(id);
   expect(await keycloakSessionCount(id ?? '')).toBe(0);
   // The ID token travelled only in the action's redirect and the one end-session request
-  const carriers = secretCarriers(await log.settled(), idToken);
+  const settled = await log.settled();
+  const responses = settled.responses.map((entry) => (entry.isServerAction && entry.body === null && actionBody !== null ? { ...entry, body: actionBody } : entry));
+  expect(actionBody, 'the action\'s answer was read').not.toBeNull();
+  const carriers = secretCarriers({ responses, requests: settled.requests }, idToken);
   expect(carriers.bodies.map((entry) => `${entry.method} ${entry.url}`)).toEqual([]);
   expect(carriers.elsewhere.map((where) => where.replace(/\?.*$/, ''))).toEqual([`response headers of POST ${DASHBOARD}/account`, `request ${END_SESSION}`]);
   // A later visit shows Keycloak's sign-in form: no silent sign-in
