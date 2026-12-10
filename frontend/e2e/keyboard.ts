@@ -31,7 +31,9 @@ async function focusState(page: Page): Promise<FocusState | null> {
     const name = (element.getAttribute('aria-label') ?? element.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
     return {
       description: `${element.tagName.toLowerCase()}${element.id === '' ? '' : `#${element.id}`} "${name}"`,
-      ring: element.matches(':focus-visible') && style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) >= 2,
+      // The ring is the outline of globals.css (`:focus-visible`, and `input:focus-within` for the
+      // picker button inside a date input, where Chromium matches neither on the input).
+      ring: style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) >= 2,
     };
   });
 }
@@ -49,19 +51,36 @@ export async function expectVisibleFocus(page: Page): Promise<void> {
 }
 
 /**
- * Presses Tab (or Shift+Tab) until `target` has focus, checking the focus ring at every stop on the
- * way; returns the number of presses. The target must be visible first: a streamed segment (a
- * route's `loading.tsx` fallback, then its content) is revealed only once input pauses, so tabbing
- * at once would cycle through the shell around the fallback. The target is resolved again before
- * every press, since an action's answer or a soft navigation may render it anew.
+ * Whether `target` comes before the focused element in the document, so Shift+Tab reaches it
+ * without wrapping. Playwright 1.65.2's Firefox does not wrap: past the last element focus leaves
+ * the document and further presses do not bring it back.
+ */
+async function precedesFocus(target: Locator): Promise<boolean> {
+  return target.evaluate((node) => {
+    const active = document.activeElement;
+    if (active === null || active === document.body || active === document.documentElement || node.contains(active)) {
+      return false;
+    }
+    return (node.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  });
+}
+
+/**
+ * Presses Tab, or Shift+Tab when the target comes before the focused element, until `target` has
+ * focus, checking the focus ring at every stop on the way; returns the number of presses. The
+ * target must be visible first: a streamed segment (a route's `loading.tsx` fallback, then its
+ * content) is revealed only once input pauses, so tabbing at once would cycle through the shell
+ * around the fallback. The target is resolved again before every press, since an action's answer
+ * or a soft navigation may render it anew.
  */
 export async function tabTo(page: Page, target: Locator, options: { readonly backwards?: boolean } = {}): Promise<number> {
   await expect(target).toBeVisible({ timeout: 15_000 });
+  const backwards = options.backwards ?? (await precedesFocus(target));
   for (let presses = 0; presses <= MAX_TAB_STOPS; presses += 1) {
     if (await target.evaluate((node) => node === document.activeElement, undefined, { timeout: 15_000 })) {
       return presses;
     }
-    await page.keyboard.press(options.backwards === true ? 'Shift+Tab' : 'Tab');
+    await page.keyboard.press(backwards ? 'Shift+Tab' : 'Tab');
     await expectVisibleFocus(page);
   }
   throw new Error(`Tab did not reach the target within ${MAX_TAB_STOPS} presses`);
