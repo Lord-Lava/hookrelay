@@ -214,7 +214,7 @@ jobs:
           docker exec "$container" node -e "fetch('http://127.0.0.1:3000/healthz').then(async (r) => { const body = await r.text(); process.exit(r.status === 200 && body === 'ok' ? 0 : 1); }, () => process.exit(1))"
           if docker exec "$container" touch /app/probe 2>/dev/null; then echo "::error::the dashboard's root filesystem is writable"; exit 1; fi
           echo "Dashboard image $IMAGE-frontend:$TAG: healthy, GET /healthz 200 ok, read-only root, uid $(docker exec "$container" id -u)"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           package-manager-cache: false
