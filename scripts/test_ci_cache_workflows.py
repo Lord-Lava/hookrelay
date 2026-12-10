@@ -1,9 +1,12 @@
-"""Structure tests for the NVD and Trivy database caches of .github/workflows/.
+"""Structure tests for the CI caches of .github/workflows/.
 
 They read the committed workflow files (standard library only: a small reader for the two-space
 layout the workflows use) and pin the rules of docs/testing.md, "NVD and Trivy database caches":
 only a push to main saves an nvd-db-v1- or trivy- entry, pull-request jobs never hold actions: write,
-and the pull-request path still verifies the restored NVD database fail-closed (<= 24 h).
+and the pull-request path still verifies the restored NVD database fail-closed (<= 24 h). They also
+pin the Gradle dependency cache and the backend image build's dependency seed (docs/testing.md,
+"Caches"): only the warm-up job saves the Gradle cache, the seed is a copy of the restored cache that
+no other source can fill, and nothing disables Gradle's dependency verification or locking.
 """
 import re
 import unittest
@@ -110,9 +113,9 @@ class Job:
 
 class Workflow:
 
-    def __init__(self, path):
+    def __init__(self, path, text=None):
         self.path = path
-        self.text = path.read_text(encoding='utf-8')
+        self.text = path.read_text(encoding='utf-8') if text is None else text
         lines = self.text.splitlines()
         top = {line.rstrip(':'): index for index, line in enumerate(lines) if re.fullmatch(r'[a-z]+:', line)}
         self.triggers = set(_mapping(_block(lines, top['on'], 0), 2))
@@ -398,6 +401,482 @@ class PruneJobTest(unittest.TestCase):
         self.assertEqual(['refresh'], prune.needs)
         self.assertEqual(NVD_KEY, step.maps['env']['NVD_SAVED_KEY'])
         self.assertEqual(NVD_KEY.removesuffix(RUN_SUFFIX), step.maps['env']['NVD_PREFIX'])
+
+
+
+# ==================== GRADLE DEPENDENCY CACHE AND THE IMAGE BUILD'S SEED ====================
+
+BACKEND = ROOT / 'backend'
+GRADLE_PATH = '~/.gradle/caches/modules-2'
+GRADLE_KEY = ("gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', "
+              "'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', "
+              "'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}")
+GRADLE_RESTORE_KEYS = 'gradle-dependencies-${{ runner.os }}-'
+SEED_RUN = 'scripts/gradle-seed.sh "$RUNNER_TEMP/gradle-seed"'
+SEED_CONTEXT = '--build-context gradle-seed="$RUNNER_TEMP/gradle-seed"'
+# The jobs that build backend/Dockerfile seeded, once each. The release image and the nightly
+# restore drill build it unseeded, from an empty Gradle home.
+SEEDED_BUILDS = (('verify.yml', 'images'),)
+UNSEEDED_BUILDS = ['nightly.yml/restore-drill', 'release.yml/release']
+RELEASE_BUILD = 'scripts/docker-build-ci.sh release-image-build'
+# A write to the runner's Gradle home (or a pointer to another cache) by anything but the restore.
+GRADLE_HOME_WRITE = re.compile(r'(?:~|\$HOME|\$\{HOME\})/\.gradle|GRADLE_USER_HOME|GRADLE_RO_DEP_CACHE')
+GRADLE_RUN = re.compile(r'\./gradlew|scripts/gradle-ci\.sh')
+# Anything that weakens dependency verification or locking, or hides a failed resolution
+# (AGENTS.md sections 4.3, 4.4 and 5).
+WEAKENING = (
+    re.compile(r'--dependency-verification[= ]+(?!strict\b)'),
+    re.compile(r'(?<![\w-])-F\s*(?:off|lenient)\b'),
+    re.compile(r'org\.gradle\.dependency\.verification'),
+    re.compile(r'[Dd]ependencyVerificationMode'),
+    re.compile(r'--offline\b'),
+    re.compile(r'--write-verification-metadata\b'),
+    re.compile(r'--(?:write|update)-locks\b'),
+    re.compile(r'LockMode\.LENIENT'),
+    re.compile(r'ignoredDependencies'),
+)
+# Files whose Gradle invocations or settings could weaken verification for an image or CI build.
+GUARDED_FILES = ('backend/Dockerfile', 'backend/gradle.properties', 'backend/build.gradle.kts',
+                 'backend/settings.gradle.kts', 'scripts/gradle-ci.sh', 'scripts/gradle-seed.sh',
+                 'scripts/docker-build-ci.sh', 'scripts/nvd-refresh.sh')
+
+
+def _all_with_values(step):
+    return list(step.maps['with'].values()) + list(step.maps['env'].values())
+
+
+def gradle_cache_violations(workflows):
+    """Who may save the Gradle cache and what may supply the seed, over every workflow."""
+    violations = []
+    for file_name, workflow in workflows.items():
+        for job in workflow.jobs.values():
+            for step in job.steps:
+                where = f'{file_name}/{job.name}: {step.fields.get("name") or step.uses}'
+                path = step.maps['with'].get('path', '')
+                if 'gradle-seed' in path:
+                    violations.append(f'{where}: an action fills or saves the seed')
+                if GRADLE_PATH not in path:
+                    continue
+                if step.uses.startswith('actions/cache@'):
+                    violations.append(f'{where}: actions/cache saves the Gradle cache implicitly')
+                if step.uses.startswith('actions/cache/save@'):
+                    if (file_name, job.name) != ('verify.yml', 'gradle-dependencies'):
+                        violations.append(f'{where}: only the warm-up job saves the Gradle cache')
+                    elif step.maps['with'].get('key') != '${{ steps.gradle-cache.outputs.cache-primary-key }}':
+                        violations.append(f'{where}: the warm-up saves another key than it restored')
+                if step.uses.startswith('actions/cache/restore@') and (
+                        step.maps['with'].get('key') != GRADLE_KEY
+                        or step.maps['with'].get('restore-keys') != GRADLE_RESTORE_KEYS):
+                    violations.append(f'{where}: the Gradle cache is restored under another key')
+    return violations
+
+
+def _commands(run):
+    """The shell commands of a run script, continuation lines joined."""
+    return [line.strip() for line in run.replace('\\\n', ' ').splitlines() if line.strip()]
+
+
+def seed_violations(workflow, job_name):
+    """The seed of one backend image build: a copy of the restored cache, taken before any Gradle run."""
+    steps = workflow.jobs[job_name].steps
+    restores = [index for index, step in enumerate(steps)
+                if step.uses.startswith('actions/cache/restore@') and step.maps['with'].get('path') == GRADLE_PATH]
+    seeds = [index for index, step in enumerate(steps) if step.run == SEED_RUN]
+    builds = [index for index, step in enumerate(steps)
+              if any(SEED_CONTEXT in command for command in _commands(step.run))]
+    if len(restores) != 1 or len(seeds) != 1 or len(builds) != 1:
+        return [f'{job_name}: expected one restore, one seed copy and one seeded build, '
+                f'found {len(restores)}, {len(seeds)} and {len(builds)}']
+    (restore,), (seed,), (build,) = restores, seeds, builds
+    violations = []
+    if not restore < seed < build:
+        violations.append(f'{job_name}: the seed is not copied between the restore and the build')
+    for index in (restore, seed):
+        if steps[index].condition is not None:
+            violations.append(f'{job_name}: step {index} is conditional')
+    restored = steps[restore].maps['with']
+    if restored.get('key') != GRADLE_KEY or restored.get('restore-keys') != GRADLE_RESTORE_KEYS:
+        violations.append(f'{job_name}: the seed comes from another cache key')
+    for index, step in enumerate(steps):
+        mentions = 'gradle-seed' in step.run or any('gradle-seed' in value for value in _all_with_values(step))
+        if mentions and index not in (seed, build):
+            violations.append(f'{job_name}: step {index} ({step.fields.get("name")}) touches the seed')
+        if index < seed and index != restore and (GRADLE_HOME_WRITE.search(step.run) or GRADLE_RUN.search(step.run)):
+            violations.append(f'{job_name}: step {index} ({step.fields.get("name")}) runs Gradle or writes '
+                              f'~/.gradle before the seed is copied')
+    seeded = [command for command in _commands(steps[build].run) if SEED_CONTEXT in command]
+    if len(seeded) != 1 or not seeded[0].endswith(' backend'):
+        violations.append(f'{job_name}: the seed goes to another build than backend/')
+    return violations
+
+
+def release_isolation_violations(workflow):
+    """The release job builds the shipped image from an empty Gradle home: no cache, no seed."""
+    violations = []
+    steps = workflow.jobs['release'].steps
+    for step in steps:
+        where = f'release: {step.fields.get("name") or step.uses}'
+        if GRADLE_PATH in step.maps['with'].get('path', '') or 'gradle-seed' in step.run + ' '.join(
+                _all_with_values(step)):
+            violations.append(f'{where}: the release job takes a Gradle cache or a seed')
+    builds = [command for step in steps for command in _commands(step.run) if command.endswith(' backend')]
+    if len(builds) != 1 or not builds[0].startswith(RELEASE_BUILD) or '--build-context' in builds[0]:
+        violations.append(f'release: the backend image is not built by {RELEASE_BUILD} without a build context')
+    return violations
+
+
+def backend_builds(workflows):
+    """(file/job, command) of every docker build of the backend/ context."""
+    builds = []
+    for file_name, workflow in workflows.items():
+        for job in workflow.jobs.values():
+            for step in job.steps:
+                for command in _commands(step.run):
+                    image_build = 'docker build' in command or 'docker-build-ci.sh' in command or command.startswith('build ')
+                    if image_build and command.endswith(' backend'):
+                        builds.append((f'{file_name}/{job.name}', command))
+    return builds
+
+
+def logical_instructions(text):
+    """Dockerfile instructions: comment lines dropped, continuation lines joined."""
+    instructions, current = [], ''
+    for line in text.splitlines():
+        if line.lstrip().startswith('#') or (not line.strip() and not current):
+            continue
+        if line.rstrip().endswith('\\'):
+            current += line.rstrip()[:-1] + ' '
+            continue
+        instructions.append(re.sub(r'\s+', ' ', current + line).strip())
+        current = ''
+    return instructions
+
+
+def dockerfile_seed_violations(text):
+    """backend/Dockerfile: an empty default seed, only modules-2 taken from it, the jar built from source."""
+    instructions = logical_instructions(text)
+    violations = []
+    froms = [index for index, line in enumerate(instructions) if line.upper().startswith('FROM ')]
+    if not froms or instructions[froms[0]] != 'FROM scratch AS gradle-seed':
+        violations.append('the first stage is not the empty FROM scratch AS gradle-seed')
+    mentions = [line for line in instructions if 'gradle-seed' in line]
+    mounts = [line for line in mentions if line.startswith('RUN ')]
+    if len(mentions) != 2 or len(mounts) != 1:
+        violations.append('gradle-seed is used elsewhere than its stage and one RUN mount')
+        return violations
+    (mount,) = mounts
+    if not mount.startswith('RUN --mount=type=bind,from=gradle-seed,target=/tmp/gradle-seed '):
+        violations.append('the seed is not a read-only bind mount at /tmp/gradle-seed')
+    if set(re.findall(r'/tmp/gradle-seed\S*', mount)) != {
+            '/tmp/gradle-seed', '/tmp/gradle-seed/modules-2', '/tmp/gradle-seed/modules-2/.'}:
+        violations.append('more than the seed\'s modules-2 is read')
+    if 'cp -R /tmp/gradle-seed/modules-2/. "$HOME/.gradle/caches/modules-2/";' not in mount:
+        violations.append('the seed is not copied into the module cache only')
+    if "\\( -name '*.lock' -o -name gc.properties \\) -type f -delete" not in mount:
+        violations.append('the seed\'s lock files are not removed')
+    if not mount.endswith('./gradlew --no-daemon dependencies'):
+        violations.append('the seeded RUN does not end with the dependency resolution')
+    copies_from = [line for line in instructions if line.startswith('COPY --from')]
+    if copies_from != ['COPY --from=build /workspace/build/libs/hookrelay-api-${APP_VERSION}.jar app.jar']:
+        violations.append('the runtime stage copies something other than the jar the build stage built')
+    sources = instructions.index('COPY --chown=gradle:gradle src ./src') if (
+        'COPY --chown=gradle:gradle src ./src' in instructions) else -1
+    boot_jars = [index for index, line in enumerate(instructions)
+                 if line.startswith('RUN ./gradlew --no-daemon bootJar')]
+    if sources < 0 or len(boot_jars) != 1 or not sources < boot_jars[0] < froms[-1]:
+        violations.append('the jar is not built from the copied sources in the build stage')
+    return violations
+
+
+def verification_violations(texts):
+    """Gradle verification, locking and the verification metadata of the image build stay strict."""
+    violations = []
+    for name, text in texts.items():
+        if name.endswith('.yml') or name in GUARDED_FILES:
+            for pattern in WEAKENING:
+                for match in pattern.finditer(text):
+                    violations.append(f'{name}: {match.group(0).strip()}')
+    metadata = texts['backend/gradle/verification-metadata.xml']
+    if '<verify-metadata>true</verify-metadata>' not in metadata:
+        violations.append('verification-metadata.xml: metadata files are not verified')
+    if 'lockAllConfigurations()' not in texts['backend/build.gradle.kts']:
+        violations.append('build.gradle.kts: not every configuration is locked')
+    instructions = logical_instructions(texts['backend/Dockerfile'])
+    gradle_runs = [index for index, line in enumerate(instructions) if line.startswith('RUN ') and './gradlew' in line]
+    inputs = ('COPY --chown=gradle:gradle gradle ./gradle',
+              'COPY --chown=gradle:gradle settings.gradle.kts build.gradle.kts gradle.properties gradle.lockfile '
+              'settings-gradle.lockfile buildscript-gradle.lockfile ./')
+    for line in inputs:
+        if line not in instructions or not gradle_runs or instructions.index(line) > gradle_runs[0]:
+            violations.append(f'Dockerfile: "{line}" does not come before the first Gradle run')
+    ignored = {line.strip().rstrip('/') for line in texts['backend/.dockerignore'].splitlines()}
+    for entry in ('gradle', 'gradle/verification-metadata.xml', '*.xml', '*.lockfile', 'gradle/*'):
+        if entry in ignored:
+            violations.append(f'.dockerignore: {entry} keeps verification or lock state out of the image build')
+    return violations
+
+
+def guarded_texts():
+    texts = {path.name: path.read_text(encoding='utf-8') for path in sorted(WORKFLOWS.glob('*.yml'))}
+    for relative in (*GUARDED_FILES, 'backend/gradle/verification-metadata.xml', 'backend/.dockerignore'):
+        texts[relative] = (ROOT / relative).read_text(encoding='utf-8')
+    return texts
+
+
+def mutate_job(text, job, old, new):
+    """``text`` with ``old`` replaced by ``new`` once, inside the block of ``job`` only."""
+    match = re.search(rf'^  {re.escape(job)}:\n(?:(?!  [A-Za-z0-9_-]+:\n).*\n|\n)*', text, re.MULTILINE)
+    block = match.group(0)
+    if block.count(old) != 1:
+        raise AssertionError(f'{job}: {old!r} occurs {block.count(old)} times')
+    return text[:match.start()] + block.replace(old, new) + text[match.end():]
+
+
+SEED_STEP = f'        run: {SEED_RUN}\n'
+SAVE_STEP = ('      - name: Save the Gradle cache\n'
+             '        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n'
+             '        with:\n'
+             f'          path: {GRADLE_PATH}\n'
+             '          key: gradle-dependencies-${{ runner.os }}-${{ github.run_id }}\n')
+
+
+class GradleSeedWorkflowTest(unittest.TestCase):
+
+    # ==================== COMMITTED WIRING ====================
+
+    def test_givenEveryWorkflow_whenGradleCacheSavesAndRestoresRead_thenOnlyTheWarmUpSavesItsRestoredKey(self):
+        # When
+        violations = gradle_cache_violations(all_workflows())
+
+        # Then
+        self.assertEqual([], violations)
+        warm_up = load('verify.yml').jobs['gradle-dependencies'].steps
+        saves = [step for step in warm_up if step.uses.startswith('actions/cache/save@')]
+        self.assertEqual(["steps.gradle-cache.outputs.cache-hit != 'true'"], [step.condition for step in saves])
+
+    def test_givenBackendImageBuilds_whenRead_thenEachIsSeededWithACopyOfTheRestoredCacheOnly(self):
+        for file_name, job in SEEDED_BUILDS:
+            with self.subTest(f'{file_name}/{job}'):
+                # When
+                violations = seed_violations(load(file_name), job)
+
+                # Then
+                self.assertEqual([], violations)
+
+    def test_givenEveryWorkflow_whenDockerBuildsOfBackendRead_thenOnlyTheReleaseAndTheNightlyDrillAreUnseeded(self):
+        # When: every docker build of the backend/ context, in every workflow. The nightly restore
+        # drill keeps building without the seed, so CI still proves the standalone build.
+        builds = backend_builds(all_workflows())
+
+        # Then
+        self.assertEqual(['verify.yml/images'], [where for where, command in builds if SEED_CONTEXT in command])
+        self.assertEqual(UNSEEDED_BUILDS, sorted(where for where, command in builds if '--build-context' not in command))
+
+    def test_givenRelease_whenRead_thenTheShippedImageIsBuiltFromAnEmptyGradleHome(self):
+        # When
+        violations = release_isolation_violations(load('release.yml'))
+
+        # Then
+        self.assertEqual([], violations)
+
+    # ==================== MUTATIONS THE CHECKS MUST CATCH ====================
+
+    def test_givenSeedFromAnotherSource_whenChecked_thenViolationReported(self):
+        verify = load('verify.yml').text
+        artifact = ('        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0\n'
+                    '        with:\n'
+                    '          name: gradle-seed\n'
+                    '          path: ${{ runner.temp }}/gradle-seed\n')
+        mutations = {
+            # A seed handed over as an artifact, which any pull request run can upload.
+            'seed downloaded as an artifact': mutate_job(verify, 'images', SEED_STEP, artifact),
+            # Something writes into the seed after the copy.
+            'seed refilled after the copy': mutate_job(
+                verify, 'images', SEED_STEP,
+                SEED_STEP + '      - name: Refill\n'
+                            '        run: cp -R pr-cache/. "$RUNNER_TEMP/gradle-seed/modules-2/"\n'),
+            # The restored cache is overwritten before it is copied.
+            'Gradle home written before the copy': mutate_job(
+                verify, 'images', '      - name: Copy the restored module cache',
+                '      - name: Overwrite\n'
+                '        run: cp -R pr-cache ~/.gradle/caches/modules-2\n'
+                '      - name: Copy the restored module cache'),
+            # A Gradle run on the runner before the copy can change the cache.
+            'Gradle run before the copy': mutate_job(
+                verify, 'images', '      - name: Copy the restored module cache',
+                '      - name: SBOM first\n'
+                '        run: scripts/gradle-ci.sh gradle-sbom cyclonedxBom\n'
+                '      - name: Copy the restored module cache'),
+            # A key that a pull request's own job writes.
+            'restore of a pull-request key': mutate_job(
+                verify, 'images', f'          key: {GRADLE_KEY}\n',
+                '          key: gradle-seed-${{ github.head_ref }}\n'),
+        }
+        for label, text in mutations.items():
+            with self.subTest(label):
+                # When
+                workflow = Workflow(WORKFLOWS / 'verify.yml', text)
+                violations = seed_violations(workflow, 'images') + gradle_cache_violations({'verify.yml': workflow})
+
+                # Then
+                self.assertNotEqual([], violations)
+
+    def test_givenGradleCacheSavedOutsideTheWarmUp_whenChecked_thenViolationReported(self):
+        for file_name, job, anchor in (
+                ('verify.yml', 'images', '      - name: Copy the restored module cache'),
+                ('release.yml', 'release', '      - name: Build the release image from source')):
+            with self.subTest(f'{file_name}/{job}'):
+                # Given: a save that a pull request run (images) or a tag run (release) would make
+                text = mutate_job(load(file_name).text, job, anchor, SAVE_STEP + anchor)
+
+                # When
+                violations = gradle_cache_violations({file_name: Workflow(WORKFLOWS / file_name, text)})
+
+                # Then
+                self.assertEqual(1, len(violations), violations)
+                self.assertIn('only the warm-up job saves the Gradle cache', violations[0])
+
+    def test_givenReleaseTakingACacheOrSeed_whenChecked_thenViolationReported(self):
+        release = load('release.yml').text
+        anchor = '      - name: Build the release image from source with strict dependency verification\n'
+        restore = ('      - name: Restore the Gradle dependency cache\n'
+                   '        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n'
+                   '        with:\n'
+                   f'          path: {GRADLE_PATH}\n'
+                   f'          key: {GRADLE_KEY}\n')
+        mutations = {
+            'Gradle cache restored': mutate_job(release, 'release', anchor, restore + anchor),
+            'seeded release build': mutate_job(release, 'release', '-t "$IMAGE:$TAG" backend',
+                                               f'{SEED_CONTEXT} -t "$IMAGE:$TAG" backend'),
+            'plain docker build without the retry script': mutate_job(
+                release, 'release', 'scripts/docker-build-ci.sh release-image-build',
+                'docker build --progress=plain'),
+        }
+        for label, text in mutations.items():
+            with self.subTest(label):
+                # When
+                violations = release_isolation_violations(Workflow(WORKFLOWS / 'release.yml', text))
+
+                # Then
+                self.assertNotEqual([], violations)
+
+    def test_givenUnseededBackendBuild_whenChecked_thenViolationReported(self):
+        # Given: the seed copied, but handed to the dashboard build instead
+        verify = load('verify.yml').text
+        text = mutate_job(verify, 'images', f' {SEED_CONTEXT} \\\n            -t hookrelay-review:local backend',
+                          ' -t hookrelay-review:local backend')
+        text = mutate_job(text, 'images', '-t hookrelay-frontend:local frontend',
+                          f'{SEED_CONTEXT} -t hookrelay-frontend:local frontend')
+
+        # When
+        violations = seed_violations(Workflow(WORKFLOWS / 'verify.yml', text), 'images')
+
+        # Then
+        self.assertIn('images: the seed goes to another build than backend/', violations)
+
+
+class GradleSeedDockerfileTest(unittest.TestCase):
+
+    def setUp(self):
+        self.dockerfile = (BACKEND / 'Dockerfile').read_text(encoding='utf-8')
+
+    # ==================== COMMITTED DOCKERFILE ====================
+
+    def test_givenBackendDockerfile_whenRead_thenSeedIsEmptyByDefaultAndOnlyItsModulesAreCopied(self):
+        # When
+        violations = dockerfile_seed_violations(self.dockerfile)
+
+        # Then
+        self.assertEqual([], violations)
+
+    # ==================== MUTATIONS THE CHECK MUST CATCH ====================
+
+    def test_givenSeedUsedBeyondTheModuleCache_whenChecked_thenViolationReported(self):
+        mount = 'RUN --mount=type=bind,from=gradle-seed,target=/tmp/gradle-seed'
+        copy = 'cp -R /tmp/gradle-seed/modules-2/. "$HOME/.gradle/caches/modules-2/";'
+        mutations = {
+            'whole Gradle home from the seed (build cache, transforms)':
+                (copy, 'cp -R /tmp/gradle-seed/. "$HOME/.gradle/";'),
+            'writable mount': (mount, mount + ',rw'),
+            'lock files kept': ("-name '*.lock' -o -name gc.properties", "-name '*.tmp' -o -name gc.properties"),
+            'seed copied into the workspace with COPY':
+                ('COPY --chown=gradle:gradle src ./src',
+                 'COPY --from=gradle-seed / /workspace/build/\nCOPY --chown=gradle:gradle src ./src'),
+            'jar taken from the seed':
+                ('COPY --from=build /workspace/build/libs/hookrelay-api-${APP_VERSION}.jar app.jar',
+                 'COPY --from=gradle-seed /hookrelay-api.jar app.jar'),
+            'jar no longer built': ('RUN ./gradlew --no-daemon bootJar', 'RUN ./gradlew --no-daemon classes'),
+            'seed stage from an image': ('FROM scratch AS gradle-seed', 'FROM busybox AS gradle-seed'),
+        }
+        for label, (old, new) in mutations.items():
+            with self.subTest(label):
+                # Given
+                self.assertEqual(1, self.dockerfile.count(old), old)
+                mutated = self.dockerfile.replace(old, new)
+
+                # When
+                violations = dockerfile_seed_violations(mutated)
+
+                # Then
+                self.assertNotEqual([], violations)
+
+
+class DependencyVerificationTest(unittest.TestCase):
+
+    # ==================== COMMITTED STATE ====================
+
+    def test_givenImageAndCiBuilds_whenRead_thenVerificationAndLockingStayStrict(self):
+        # When
+        violations = verification_violations(guarded_texts())
+
+        # Then
+        self.assertEqual([], violations)
+
+    # ==================== MUTATIONS THE CHECK MUST CATCH ====================
+
+    def test_givenVerificationWeakened_whenChecked_thenViolationReported(self):
+        gradle_run = './gradlew --no-daemon dependencies'
+        mutations = {
+            'verification off on the seeded run':
+                ('backend/Dockerfile', gradle_run, './gradlew --no-daemon --dependency-verification=off dependencies'),
+            'lenient verification on the jar build':
+                ('backend/Dockerfile', 'RUN ./gradlew --no-daemon bootJar', 'RUN ./gradlew --no-daemon -F lenient bootJar'),
+            'verification off by system property':
+                ('backend/Dockerfile', gradle_run, './gradlew -Dorg.gradle.dependency.verification=off dependencies'),
+            'offline resolution hiding a miss': ('backend/Dockerfile', gradle_run, './gradlew --no-daemon --offline dependencies'),
+            'verification off in gradle.properties':
+                ('backend/gradle.properties', 'org.gradle.caching=true',
+                 'org.gradle.caching=true\norg.gradle.dependency.verification=off'),
+            'metadata files not verified':
+                ('backend/gradle/verification-metadata.xml', '<verify-metadata>true</verify-metadata>',
+                 '<verify-metadata>false</verify-metadata>'),
+            'metadata regenerated in CI':
+                ('verify.yml', 'scripts/gradle-ci.sh gradle-resolve resolveDependencies',
+                 'scripts/gradle-ci.sh gradle-resolve resolveDependencies --write-verification-metadata sha256'),
+            'locks rewritten in CI':
+                ('verify.yml', 'scripts/gradle-ci.sh gradle-resolve resolveDependencies',
+                 'scripts/gradle-ci.sh gradle-resolve resolveDependencies --write-locks'),
+            'locking dropped': ('backend/build.gradle.kts', 'lockAllConfigurations()', 'lockMode.set(LockMode.LENIENT)'),
+            'modules taken out of the lock state':
+                ('backend/build.gradle.kts', 'lockAllConfigurations()',
+                 'lockAllConfigurations()\n    ignoredDependencies.add("org.springframework:*")'),
+            'metadata kept out of the build context':
+                ('backend/.dockerignore', '.gradle/', '.gradle/\ngradle/verification-metadata.xml'),
+            'verification metadata copied after resolution':
+                ('backend/Dockerfile', 'COPY --chown=gradle:gradle gradle ./gradle\n', ''),
+        }
+        texts = guarded_texts()
+        for label, (name, old, new) in mutations.items():
+            with self.subTest(label):
+                # Given
+                self.assertEqual(1, texts[name].count(old), f'{name}: {old}')
+                mutated = dict(texts, **{name: texts[name].replace(old, new)})
+
+                # When
+                violations = verification_violations(mutated)
+
+                # Then
+                self.assertNotEqual([], violations)
 
 
 if __name__ == '__main__':
