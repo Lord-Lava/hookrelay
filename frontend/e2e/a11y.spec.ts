@@ -1,0 +1,298 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+import { expectNoSeriousAxeViolationsInState } from './axe-states.ts';
+import { deadLetteredDelivery, machineApi, oneTimeSigningSecret, openDelivery, projectWithKey, receiver } from './operations.ts';
+import { everyRoute, seedEveryRoute } from './routes.ts';
+import {
+  createApiKey,
+  createOrganization,
+  DASHBOARD,
+  expectNoPageScroll,
+  expectNoSeriousAxeViolations,
+  invite,
+  newPersonContext,
+  openAcceptLinkAndSignIn,
+  ORGANIZATION_URL,
+  recordCreatedSecret,
+  recordCspViolations,
+  SESSION_COOKIE,
+  setDashboardAccessTokenLifespan,
+  setEmailVerified,
+  signIn,
+  signOut,
+  uniqueName,
+  userFor,
+} from './support.ts';
+
+/**
+ * WCAG 2.2 AA checks of every dashboard route (docs/FRONTEND_PLAN.md F.9 D, H, J and M; design G),
+ * in Chromium and Firefox, with axe-core's wcag2a, wcag2aa, wcag21a, wcag21aa and wcag22aa rules
+ * (support.ts AXE_TAGS): no serious or critical violation and no CSP violation. Every route of
+ * section 6 is scanned in a freshly loaded document with seeded data; each page also has exactly one
+ * h1 and no skipped heading level, and no page-level horizontal scroll at 320 CSS px (WCAG 1.4.10)
+ * and at 640 CSS px (1280 px at 200 % zoom, WCAG 1.4.4). The states that a typed field or a Server
+ * Action's answer produces, which F.4 to F.7 scanned in Chromium only, are scanned live in Chromium
+ * and as a snapshot in a fresh document in Firefox (e2e/axe-states.ts); the event above 64 KiB stays
+ * as operations-accessibility.spec.ts scans it.
+ */
+
+/** Exactly one h1 and no heading level skipped (h2 to h4 without an h3), over the rendered headings. */
+async function expectHeadingStructure(page: Page, label: string): Promise<void> {
+  const levels = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('h1, h2, h3, h4, h5, h6'))
+      .filter((heading) => heading.checkVisibility())
+      .map((heading) => Number(heading.tagName.slice(1))),
+  );
+  expect(levels.filter((level) => level === 1), `one h1 on ${label}`).toHaveLength(1);
+  expect(
+    levels.filter((level, index) => index > 0 && level > (levels[index - 1] ?? 0) + 1),
+    `no skipped heading level on ${label} (${levels.join(' ')})`,
+  ).toEqual([]);
+}
+
+/** No page-level horizontal scroll at 320 and at 640 CSS px, then back to the desktop width. */
+async function expectReflow(page: Page, label: string): Promise<void> {
+  for (const width of [320, 640]) {
+    await page.setViewportSize({ width, height: width === 320 ? 640 : 400 });
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expectNoPageScroll(page, `${label} at ${width} px`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+}
+
+// ==================== EVERY ROUTE ====================
+
+test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', async ({ page, browser }, testInfo) => {
+  test.setTimeout(600_000);
+  // Given: an owner's organization with a project, an API key, an endpoint with a dead-lettered
+  // delivery and its event, and an open invitation for a second person
+  const owner = userFor(testInfo, 'a11yOwner');
+  const invitee = userFor(testInfo, 'a11yInvitee');
+  const violations = await recordCspViolations(page);
+  // The scans measure the final colours (a button's 120 ms colour transition would be mid-way).
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const seed = await seedEveryRoute(page, owner, 'Every route', invitee);
+
+  // When / Then: every page route of section 6 in a freshly loaded document
+  for (const route of everyRoute(seed)) {
+    await page.goto(route.path);
+    await expect(page.getByRole('heading', { level: 1, name: route.heading })).toBeVisible();
+    await expectNoSeriousAxeViolations(page, testInfo, route.label);
+    await expectHeadingStructure(page, route.label);
+    await expectReflow(page, route.label);
+  }
+
+  // the invitation page signed in as the invitee, then a page the developer role may not open
+  const inviteeContext = await newPersonContext(browser);
+  const inviteePage = await inviteeContext.newPage();
+  const inviteeViolations = await recordCspViolations(inviteePage);
+  await inviteePage.emulateMedia({ reducedMotion: 'reduce' });
+  await openAcceptLinkAndSignIn(inviteePage, seed.acceptUrl, invitee);
+  await expectNoSeriousAxeViolations(inviteePage, testInfo, 'invitation accept, signed in');
+  await expectHeadingStructure(inviteePage, 'invitation accept, signed in');
+  await expectReflow(inviteePage, 'invitation accept, signed in');
+  await inviteePage.getByRole('button', { name: 'Accept invitation' }).click();
+  await inviteePage.waitForURL(ORGANIZATION_URL);
+  await inviteePage.goto(`/organizations/${seed.organizationId}/audit`);
+  await expect(inviteePage.getByRole('heading', { level: 1, name: 'You do not have permission' })).toBeVisible();
+  await expectNoSeriousAxeViolations(inviteePage, testInfo, 'forbidden');
+  await expectHeadingStructure(inviteePage, 'forbidden');
+  await expectReflow(inviteePage, 'forbidden');
+  expect(inviteeViolations).toEqual([]);
+  await inviteeContext.close();
+
+  // the public pages: signed out, and the route handlers' pages (a sign-in callback without its
+  // login, the loop breaker for a cookie that names no session)
+  await signOut(page);
+  await expectNoSeriousAxeViolations(page, testInfo, 'signed out');
+  await expectHeadingStructure(page, 'signed out');
+  await expectReflow(page, 'signed out');
+  await page.goto('/auth/callback?code=e2e-code&state=e2e-state');
+  await expect(page.getByRole('heading', { level: 1, name: 'Sign-in expired, start again' })).toBeVisible();
+  await expectNoSeriousAxeViolations(page, testInfo, 'sign-in expired');
+  await expectHeadingStructure(page, 'sign-in expired');
+  await expectReflow(page, 'sign-in expired');
+  await page.context().addCookies([{ name: SESSION_COOKIE, value: 'A'.repeat(43), url: `${DASHBOARD}/`, secure: true, httpOnly: true, sameSite: 'Lax' }]);
+  await page.goto('/auth/session-ended?returnTo=%2Forganizations&fresh=1');
+  await expect(page.getByRole('heading', { level: 1, name: 'We could not open your dashboard' })).toBeVisible();
+  await expectNoSeriousAxeViolations(page, testInfo, 'loop breaker');
+  await expectHeadingStructure(page, 'loop breaker');
+  await expectReflow(page, 'loop breaker');
+  expect(violations).toEqual([]);
+});
+
+test('givenUnverifiedEmail_whenVerifyEmailAndAccountOpened_thenNoSeriousOrCriticalViolations', async ({ page }, testInfo) => {
+  // Given: a signed-in user whose address Keycloak then marks unverified (as F.4's verify-email
+  // test: a short access-token lifespan makes the next render carry the new email_verified)
+  const user = userFor(testInfo, 'a11yUnverified');
+  const violations = await recordCspViolations(page);
+  const restoreLifespan = await setDashboardAccessTokenLifespan(20);
+  try {
+    await signIn(page, user);
+    await setEmailVerified(user, false);
+    await expect
+      .poll(
+        async () => {
+          await page.goto('/organizations');
+          return new URL(page.url()).pathname;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe('/verify-email');
+
+    // When / Then: /verify-email, and /account in its unverified form (decision Q-D4)
+    await expect(page.getByRole('heading', { level: 1, name: 'Verify your email address' })).toBeVisible();
+    await expectNoSeriousAxeViolations(page, testInfo, 'verify email');
+    await expectHeadingStructure(page, 'verify email');
+    await expectReflow(page, 'verify email');
+    await page.goto('/account');
+    await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Main' })).toHaveCount(0);
+    await expectNoSeriousAxeViolations(page, testInfo, 'account, unverified');
+    await expectHeadingStructure(page, 'account, unverified');
+    await expectReflow(page, 'account, unverified');
+    expect(violations).toEqual([]);
+  } finally {
+    await restoreLifespan();
+    await setEmailVerified(user, true);
+  }
+});
+
+// ==================== STATES AFTER TYPING OR AN ACTION ====================
+
+test('givenOrganizationAndAccountStatesAfterAnAction_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', async ({ page }, testInfo) => {
+  test.slow();
+  // Given: an owner of one organization
+  const violations = await recordCspViolations(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await signIn(page, userFor(testInfo, 'a11yStatesOwner'));
+  const name = uniqueName('States');
+  const organizationId = await createOrganization(page, name);
+  const settings = `/organizations/${organizationId}/settings`;
+
+  // When / Then: the settings' rename refused (an empty name), with its error summary
+  await page.goto(settings);
+  await page.getByLabel('Organization name', { exact: true }).fill('');
+  await page.getByRole('button', { name: 'Save name' }).click();
+  await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'settings with an error summary');
+  // the deactivation refused (the name without its last character)
+  await page.goto(settings);
+  const confirmation = page.getByRole('textbox', { name: /^Type the organization name/ });
+  await confirmation.fill(name.slice(0, -1));
+  await page.getByRole('button', { name: 'Deactivate organization' }).click();
+  await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'organization settings, wrong name typed');
+  // the invitation's one-time link
+  await invite(page, organizationId, `states-${uniqueName('').trim()}@example.test`, 'Viewer');
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'invitations with the one-time link');
+  // the project form refused (no name, no environment)
+  await page.goto(`/organizations/${organizationId}/projects/new`);
+  await page.getByRole('button', { name: 'Create project' }).click();
+  await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'new project with an error summary');
+  // the account deletion refused: mistyped, then the sole owner's organizations listed (409)
+  await page.goto('/account');
+  await page.getByLabel('Type delete my account to confirm').fill('delete account');
+  await page.getByRole('button', { name: 'Delete my account' }).click();
+  await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'account, mistyped phrase');
+  await page.goto('/account');
+  await page.getByLabel('Type delete my account to confirm').fill('delete my account');
+  await page.getByRole('button', { name: 'Delete my account' }).click();
+  await expect(page.locator('main [tabindex="-1"]', { hasText: 'You are the only owner of these organizations' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'account, sole owner refused');
+  // a second organization, deactivated
+  const second = uniqueName('States deactivated');
+  const secondId = await createOrganization(page, second);
+  await page.goto(`/organizations/${secondId}/settings`);
+  await page.getByRole('textbox', { name: /^Type the organization name/ }).fill(second);
+  await page.getByRole('button', { name: 'Deactivate organization' }).click();
+  await expect(page.getByRole('status').filter({ hasText: `${second} is deactivated.` })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'organization deactivated');
+  expect(violations).toEqual([]);
+});
+
+test('givenProjectAndOperationsStatesAfterAnAction_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', async ({ page }, testInfo) => {
+  test.setTimeout(300_000);
+  // Given: an owner's project with an API key for the machine API
+  const violations = await recordCspViolations(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const setup = await projectWithKey(page, userFor(testInfo, 'a11yOperationsOwner'), 'Operation states');
+  const base = `/projects/${setup.projectId}`;
+
+  // When / Then: the API key form open, then a created key's one-time secret
+  await page.goto(`${base}/api-keys`);
+  await page.locator('button[aria-controls="create-api-key"]').click();
+  await expect(page.getByLabel('Key name')).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'API keys with the form open');
+  await page.goto(`${base}/api-keys`);
+  await createApiKey(page, 'states service');
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'API keys with the one-time secret');
+  // the endpoint form with a typed URL, then the created endpoint's signing secret
+  await page.goto(`${base}/endpoints`);
+  await page.getByRole('button', { name: 'New endpoint' }).click();
+  await page.getByLabel('Endpoint URL').fill(`${receiver()}/hook/ok`);
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'endpoints with the form open');
+  await page.goto(`${base}/endpoints?new=1`);
+  await page.getByLabel('Endpoint URL').fill(`${receiver()}/hook/ok`);
+  await page.getByRole('region', { name: 'New endpoint' }).getByRole('button', { name: 'Create endpoint' }).click();
+  await expect(oneTimeSigningSecret(page)).toBeVisible();
+  recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'endpoints with the one-time signing secret');
+  // the rotated signing secret
+  await page.goto(`${base}/endpoints`);
+  await page.getByRole('table', { name: 'Endpoints' }).locator('tbody th a').first().click();
+  await page.waitForURL(/\/endpoints\/[0-9a-f-]{36}$/);
+  await page.getByRole('button', { name: 'Rotate signing secret' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Rotate secret' }).click();
+  await expect(oneTimeSigningSecret(page)).toBeVisible();
+  recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'endpoint with the rotated secret');
+  // a dead-lettered delivery after its replay
+  const api = await machineApi(setup.apiKey);
+  const { deliveryId } = await deadLetteredDelivery(api);
+  await api.dispose();
+  await openDelivery(page, setup.projectId, deliveryId);
+  await page.getByRole('button', { name: 'Replay delivery' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Replay delivery' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Replay started: cycle 1.' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'delivery after a replay');
+  expect(violations).toEqual([]);
+});
+
+// ==================== MOTION, ZOOM AND FORCED COLOURS ====================
+
+test('givenReducedMotionAndForcedColours_whenShellRendered_thenNoTransitionAndFocusRingKept', async ({ page }, testInfo) => {
+  // Given: a signed-in owner's organization
+  await signIn(page, userFor(testInfo, 'a11yMotionOwner'));
+  const organizationId = await createOrganization(page, uniqueName('Motion'));
+  await page.goto(`/organizations/${organizationId}/settings`);
+  const save = page.getByRole('button', { name: 'Save name' });
+  const transition = (): Promise<string> => save.evaluate((element) => getComputedStyle(element).transitionDuration);
+
+  // When / Then: with motion allowed, the colour transition of 120 ms; with reduced motion, none
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  expect((await transition()).split(',').map((value) => value.trim())).toEqual(['0.12s', '0.12s']);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect((await transition()).split(',').map((value) => value.trim())).toEqual(['0s', '0s']);
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollBehavior)).toBe('auto');
+
+  // and in forced-colours mode (where the browser emulates it) the focus ring stays an outline
+  await page.emulateMedia({ forcedColors: 'active' });
+  const forced = await page.evaluate(() => matchMedia('(forced-colors: active)').matches);
+  testInfo.annotations.push({ type: 'forced-colors', description: forced ? 'emulated and checked' : 'not emulated by this browser' });
+  if (forced) {
+    await page.getByLabel('Organization name', { exact: true }).focus();
+    await page.keyboard.press('Tab');
+    await expect(save).toBeFocused();
+    const ring = await save.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) >= 2;
+    });
+    expect(ring, 'the focus ring in forced-colours mode').toBe(true);
+  }
+  await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
+  await expect(page).toHaveURL(`${DASHBOARD}/organizations/${organizationId}/settings`);
+});
