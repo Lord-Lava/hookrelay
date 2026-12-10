@@ -97,10 +97,10 @@ function reads(actions: IdleActions): IdleActions['seen'] {
 // ==================== WARNING AND EXTENSION ====================
 
 test('givenIdleSession_whenWarningShown_thenExtendKeepsSession', async ({ page }, testInfo) => {
-  // Given: the server says the session ends in 2 minutes 5 seconds, and 1 minute 50 seconds when
+  // Given: the server says the session ends in 2 minutes 30 seconds, and 1 minute 50 seconds when
   // it is asked again; focus is on the skip link
   const { actions, openings } = await signedInWithFakeClock(page, testInfo, 'idleExtender');
-  actions.answer('read', live(WARNING_WINDOW + 5_000));
+  actions.answer('read', live(WARNING_WINDOW + 30_000));
   actions.answer('read', live(110_000));
   await openProtectedPage(page, actions);
   await page.keyboard.press('Tab');
@@ -108,7 +108,7 @@ test('givenIdleSession_whenWarningShown_thenExtendKeepsSession', async ({ page }
   await expect(skipLink).toBeFocused();
 
   // When: the fake clock reaches the warning (the countdown asks the server again)
-  await page.clock.runFor(6_000);
+  await page.clock.runFor(31_000);
 
   // Then: the dialog, announced by its name and description, "Stay signed in" focused, focus trapped
   const dialog = warning(page);

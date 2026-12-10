@@ -309,7 +309,7 @@ test('givenKeyboardOnly_whenFilteringTheAuditLogAndReadingATimestamp_thenSucceed
   await page.goto(`/organizations/${organizationId}/audit`);
 
   // When: the project filter by typing the first project's name, then "Apply"
-  await chooseByTyping(page, page.getByLabel('Project'), first, firstId);
+  await chooseByTyping(page, page.getByLabel('Project', { exact: true }), first, firstId);
   await activate(page, page.getByRole('button', { name: 'Apply' }));
 
   // Then: the filtered log
