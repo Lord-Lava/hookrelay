@@ -102,6 +102,17 @@ The Next.js server is the dashboard's backend-for-frontend (BFF, ADR-037 in
 7. `POST /auth/logout` (a plain HTML form, so it works without JavaScript) deletes the session,
    clears the session, login and invitation cookies and redirects to Keycloak's end-session
    endpoint with `id_token_hint` and `post_logout_redirect_uri=<origin>/signed-out`.
+8. Two minutes before the earlier of the idle and absolute timeouts, every dashboard page shows the
+   time-limit warning (`IdleWarning`, step F.9, design D.20): "Stay signed in" at the idle limit,
+   "Sign out now" and "Close" at the absolute limit, which nothing can move. The dashboard layout
+   passes the remaining time the server computes; the browser counts it down on
+   `performance.now()` and asks the read-only `getIdleDeadline()` Server Action again (it peeks at
+   the store: no touch, no token refresh) at hydration, two minutes before the end, at zero, after
+   `visibilitychange` to visible, after a persisted `pageshow` and when a 15-second watchdog sees
+   its own wall clock run ahead of its monotonic clock (a sleep); it never compares the browser's
+   clock with the server's. Only the server's "ended" sends the browser to `/auth/session-ended`;
+   a failed check shows "Try again". "Stay signed in" calls `extendSession()`, which verifies the
+   session and touches it without the 60-second throttle.
 
 `src/proxy.ts` runs before every route except `/_next/static`, `/_next/image` and `/favicon.ico`:
 it refuses every POST, PUT, PATCH and DELETE whose `Origin` is missing, `null` or not exactly
@@ -665,15 +676,15 @@ Node.js 26.13.0 directly with `engine-strict`, so CI stays the authority for the
 
 ## Layout
 
-See FRONTEND_PLAN section 5.2. After step F.7:
+See FRONTEND_PLAN section 5.2. After step F.9:
 
 - `src/proxy.ts` — Origin check, nonce CSP, public-path allowlist, security headers;
 - `src/instrumentation.ts` — configuration check and housekeeping at server start;
 - `src/app/` — `layout.tsx` (dynamic rendering, tokens, styles, font), `page.tsx` (redirect),
   `signed-out/page.tsx`, `not-found.tsx`, `error.tsx`, `global-error.tsx`,
   `auth/{login,callback,logout,session-ended}/route.ts`, `invitations/stash/route.ts`,
-  `invitations/accept/` (page and Server Action), `(dashboard)/layout.tsx` (session gate and the
-  verify-email redirect), `(dashboard)/{verify-email,onboarding,organizations,projects}/` with the
+  `invitations/accept/` (page and Server Action), `(dashboard)/layout.tsx` (session gate, the
+  verify-email redirect and the idle warning; its Server Actions in `(dashboard)/actions/`, F.9), `(dashboard)/{verify-email,onboarding,organizations,projects}/` with the
   organization and project layouts, pages and Server Actions (`actions.ts` next to each page; the
   project's `endpoints/`, `deliveries/` and `events/` pages and the overview's `overview-panels.tsx`
   of F.6; `account/` with its own layout, which picks the shell, from F.7), `healthz/route.ts`;
@@ -681,7 +692,8 @@ See FRONTEND_PLAN section 5.2. After step F.7:
 - `src/styles/` — `tokens.css`, `globals.css`, `fonts.ts` and `fonts/` (Inter, OFL, checksums);
 - `src/server/` — `config.ts`, `log.ts`, `bff.ts` (the process's stores and clients),
   `errors.ts` (error kinds that survive separate module instances),
-  `session/` (store, cookies, verification and refresh), `oidc/` (client, login transactions,
+  `session/` (store, cookies, verification and refresh, and `idle.ts`, the idle warning's read and
+  extension, from F.9), `oidc/` (client, login transactions,
   route handlers), `security/` (Origin check, `returnTo`, CSP and headers, public paths, the
   sign-in rate limit, forwarded request headers), `backend/` (client, problems, zod schemas,
   generated types), `dal/` (`render.ts` decisions, `session.ts` and `pages.ts` Next.js adapters,
@@ -697,10 +709,12 @@ See FRONTEND_PLAN section 5.2. After step F.7:
   `time.ts`, `roles.ts`, `labels.ts`, `invitation-token.ts`, `form-state.ts`, `environments.ts`,
   `api-key-form-state.ts`, and from F.6 `paging.ts` (H.1), `delivery-filters.ts`, `json-source.ts`
   (H.3), `event-types.ts`, `operations-form-state.ts`, and from F.7 `typed-confirmation.ts`,
-  `offboarding-form-state.ts`, `audit-filters.ts`;
+  `offboarding-form-state.ts`, `audit-filters.ts`, and from F.9 `idle-session.ts` (the idle
+  warning's timing);
 - `test/` — `node:test` unit tests, with `test/support/fake-oidc.ts` (a fake realm with RS256
   tokens, JWKS, PKCE and rotating refresh tokens), `test/support/fake-console.ts` (a fake console
   API) and `test/support/second-bundle.ts` (a second instance of `src/server`);
+  `test/support/idle-wire.ts` (the idle warning's answer as it travels, F.9);
   `test/standalone/` (checks of the built server); `scripts/audit-gate.mjs`; `audit-exceptions.json`;
 - `Dockerfile`, `.dockerignore`, `public/favicon.ico` — the image (F.3);
 - `e2e/` — `auth.spec.ts`, `security-headers.spec.ts`, `organizations.spec.ts`,
@@ -708,6 +722,10 @@ See FRONTEND_PLAN section 5.2. After step F.7:
   `operations-accessibility.spec.ts`, `operations.ts` (the machine API, the receiver and the dead
   letters of the F.6 journeys), `account.spec.ts`, `deactivation.spec.ts`, `audit.spec.ts`,
   `offboarding.ts` (the captured Server Action of the F.7 crafted calls, the cleared-cookie checks),
+  `a11y.spec.ts`, `keyboard.spec.ts`, `headers-all-routes.spec.ts`, `idle.spec.ts` and their
+  helpers `routes.ts` (every route with seeded data), `axe-states.ts` (Firefox snapshot scans),
+  `keyboard.ts` (Tab journeys with the focus-ring check) and `idle-actions.ts` (the idle answers'
+  rewriting and the test's server clock) from F.9,
   `network-log.ts`, `secret-forms.ts`, `leak-safe.ts` (assertions that never quote a secret),
   `support.ts` (hosts, users, sign-in, invitation, project, API key and axe steps, the table-width
   check, the created secrets for the log scan, the CSP violation recorder), `global-setup.ts` (Keycloak test users per browser project);
