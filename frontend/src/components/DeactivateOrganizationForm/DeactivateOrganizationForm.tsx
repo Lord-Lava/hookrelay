@@ -62,7 +62,11 @@ export function DeactivateOrganizationForm({ organizationName, action }: Deactiv
         ) : null}
         <TypedConfirmation
           id={FIELD_ID}
-          label={`Type the organization name, ${organizationName}, to confirm`}
+          label={
+            <>
+              Type the organization name, <span className={styles['name']}>{organizationName}</span>, to confirm
+            </>
+          }
           submitLabel="Deactivate organization"
           pendingLabel="Deactivating…"
           error={error}

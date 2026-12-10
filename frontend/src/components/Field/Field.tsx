@@ -4,7 +4,7 @@ import styles from './Field.module.css';
 
 interface FieldFrameProps {
   readonly id: string;
-  readonly label: string;
+  readonly label: ReactNode;
   readonly hint?: string | undefined;
   readonly error?: string | undefined;
   readonly children: ReactNode;
@@ -43,7 +43,8 @@ function FieldFrame({ id, label, hint, error, children }: FieldFrameProps) {
 export interface TextFieldProps {
   readonly id: string;
   readonly name: string;
-  readonly label: string;
+  /** Text, or text with a set-apart value (the typed confirmation's organization name, F.7). */
+  readonly label: ReactNode;
   readonly hint?: string;
   readonly error?: string | undefined;
   readonly type?: 'text' | 'email';
@@ -53,10 +54,13 @@ export interface TextFieldProps {
   readonly autoComplete?: string;
   /** False for text that is not prose (a typed confirmation, F.7); email fields are never checked. */
   readonly spellCheck?: boolean;
+  /** "none" and "off" for text that must be typed exactly (F.7 UI review U2): phone keyboards neither capitalise nor correct it. */
+  readonly autoCapitalize?: 'none';
+  readonly autoCorrect?: 'off';
 }
 
 /** A text or email field with its label, hint and error wired through `aria-describedby`. */
-export function TextField({ id, name, label, hint, error, type = 'text', defaultValue, required = false, maxLength, autoComplete, spellCheck }: TextFieldProps) {
+export function TextField({ id, name, label, hint, error, type = 'text', defaultValue, required = false, maxLength, autoComplete, spellCheck, autoCapitalize, autoCorrect }: TextFieldProps) {
   return (
     <FieldFrame id={id} label={label} hint={hint} error={error}>
       <input
@@ -69,6 +73,8 @@ export function TextField({ id, name, label, hint, error, type = 'text', default
         maxLength={maxLength}
         autoComplete={autoComplete}
         spellCheck={type === 'email' ? false : spellCheck}
+        autoCapitalize={autoCapitalize}
+        autoCorrect={autoCorrect}
         aria-describedby={describedBy(id, hint, error)}
         aria-invalid={error === undefined ? undefined : true}
       />

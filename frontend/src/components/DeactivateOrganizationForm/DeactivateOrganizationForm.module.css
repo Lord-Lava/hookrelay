@@ -8,3 +8,14 @@
   margin-top: var(--hr-space-8);
   overflow-wrap: anywhere;
 }
+
+/* The name to type, set apart from the label's sentence (F.7 UI review U3): mono on the sunken
+   surface, its spaces kept as typed (two spaces stay two), and it wraps anywhere at 320 px. */
+.name {
+  padding: 0 var(--hr-space-1);
+  border-radius: var(--hr-radius-sm);
+  background: var(--hr-color-surface-sunken);
+  font-family: var(--hr-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
