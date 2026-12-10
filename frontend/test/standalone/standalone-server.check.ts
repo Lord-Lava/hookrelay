@@ -187,6 +187,19 @@ function secretsIssuedSoFar(): string[] {
   ];
 }
 
+/** The proxy's headers on one response (docs/FRONTEND_PLAN.md F.2 H.8; F.9 I). */
+function assertSecurityHeaders(response: Response, label: string): void {
+  const policy = response.headers.get('content-security-policy') ?? '';
+  assert.ok(/^default-src 'self'; script-src 'self' 'nonce-[A-Za-z0-9+/=]{24}' 'strict-dynamic';/.test(policy), `the nonce policy on ${label}`);
+  assert.ok(policy.includes("frame-ancestors 'none'"), `frame-ancestors on ${label}`);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff', label);
+  assert.equal(response.headers.get('referrer-policy'), 'same-origin', label);
+  assert.equal(response.headers.get('permissions-policy'), 'camera=(), microphone=(), geolocation=(), payment=()', label);
+  assert.equal(response.headers.get('cross-origin-opener-policy'), 'same-origin', label);
+  assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin', label);
+  assert.ok((response.headers.get('cache-control') ?? '').split(',').map((directive) => directive.trim()).includes('no-store'), `no-store on ${label}`);
+}
+
 // ==================== SESSION PATH TESTS ====================
 
 describe('standalone server', () => {
@@ -339,6 +352,38 @@ describe('standalone server', () => {
     assert.equal(oidc.tokenRequests.length, grants);
   });
 
+  test('givenSessionOlderThanTheThrottle_whenReadThenExtended_thenTheExtensionMovesTheDeadline', async () => {
+    // Given: a session a little over a minute old, past the 60-second throttle, so the deadline the
+    // read reports has visibly run down
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+    await new Promise((resolve) => setTimeout(resolve, 61_000));
+
+    // When
+    const read = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
+    const extended = findIdleDeadline(await (await postAction(browser, actionId('extendSession'))).text());
+
+    // Then: the read shows the minute gone, and the extension gives it back (it touched the session)
+    assert.ok(read?.session === 'live' && extended?.session === 'live', 'two live deadlines');
+    assert.ok(read.remainingMs <= IDLE_MS - 61_000, `read ${read.remainingMs}`);
+    assert.ok(extended.remainingMs - read.remainingMs >= 60_000, `moved by ${extended.remainingMs - read.remainingMs}`);
+  });
+
+  test('givenServerActionAnswer_whenHeadersInspected_thenSecurityHeadersPresent', async () => {
+    // Given
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+
+    // When
+    const action = await postAction(browser, actionId('getIdleDeadline'));
+
+    // Then
+    assert.equal(action.status, 200);
+    assertSecurityHeaders(action, 'a Server Action answer');
+  });
+
   test('givenIdleActions_whenPostedCrossOriginOrForAnUnknownSession_thenForbiddenOrEnded', async () => {
     // Given
     consoleApi.meStatus = 200;
@@ -374,6 +419,24 @@ describe('standalone server', () => {
       [],
     );
     assert.ok(lines.some((line) => line.includes('"outcome":"session_ended"')));
+  });
+
+  // After the output check on purpose: this run logs the unexpected error the server meets.
+  test('givenMalformedConsoleAnswer_whenPageRendered_thenServerErrorPageWithSecurityHeaders', async () => {
+    // Given: a console answer that fails its schema (an unexpected error, not a problem the DAL maps)
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+    consoleApi.me = { unexpected: true };
+
+    // When
+    const failed = await browser.get(PROTECTED_PATH);
+    consoleApi.me = FAKE_ME;
+
+    // Then: the 500 document (app/error.tsx renders in the browser) carries the proxy's headers
+    assert.equal(failed.status, 500);
+    assertSecurityHeaders(failed, 'the 500 page');
+    assert.ok((await failed.text()).includes('id="__next_error__"'), 'the error document');
   });
 });
 
