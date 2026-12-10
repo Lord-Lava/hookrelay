@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke test of the Compose observability profile against a built backend image (R6.3).
+"""Smoke test of the Compose observability profile against a built backend image (R6.3, R8.6).
 
 The smoke resolves the repository's docker-compose.yml with the "observability" profile
 (`docker compose config`), so Prometheus, Grafana and Alertmanager run exactly as configured
@@ -11,9 +11,10 @@ never publishes the backend's private management port 9090.
 It then ingests one event and asserts: the hookrelay-backend and rabbitmq scrape targets are up;
 the ingest counter has a sample; every alert rule of deploy/alerts is loaded and evaluates, with a
 severity and a runbook that exists; every metric an alert reads is emitted; Alertmanager is ready,
-has only the placeholder receiver and is an active Alertmanager of Prometheus; Grafana provisions
-the three dashboards and its datasource reaches Prometheus; every dashboard panel expression and
-every PromQL block of docs/runbooks evaluates. The project is always torn down.
+has exactly the receivers page and ticket (step R8.6) and is an active Alertmanager of Prometheus;
+Grafana provisions the three dashboards and its datasource reaches Prometheus; every dashboard
+panel expression and every PromQL block of docs/runbooks evaluates. The project is always torn
+down.
 
 The module also holds the pure helpers that scripts/test_verify_observability.py tests without
 Docker: a parser for the YAML subset of the observability files, the rule/runbook/dashboard
