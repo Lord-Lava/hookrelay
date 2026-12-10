@@ -360,6 +360,7 @@ COMPLIANT_CADDYFILE = '''{
 \t\t\trequest>headers>Referer delete
 \t\t\tresp_headers>Set-Cookie delete
 \t\t\tresp_headers>Location delete
+\t\t\tresp_headers>X-Action-Redirect delete
 \t\t\trequest>uri query {
 \t\t\t\tdelete code
 \t\t\t\tdelete state
