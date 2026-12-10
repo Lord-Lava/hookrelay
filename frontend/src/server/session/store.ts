@@ -114,6 +114,14 @@ export interface NewSession extends SessionTokens {
  */
 export const MAX_SESSIONS_PER_SUBJECT = 10;
 
+/** The earlier of a live session's two deadlines, as {@link SessionStore.peekDeadline} reads it. */
+export interface SessionDeadline {
+  /** Milliseconds from the store's clock now until the session ends; always positive. */
+  readonly remainingMs: number;
+  /** The timeout that ends the session first. */
+  readonly limit: 'idle' | 'absolute';
+}
+
 /** `lastSeenAt` is rewritten on a read at most once per this interval (F.2 H.4). */
 export const LAST_SEEN_THROTTLE_MS = 60_000;
 
@@ -203,15 +211,30 @@ export class SessionStore {
 
   /**
    * Milliseconds until the earlier of the idle and absolute deadlines, without updating
-   * `lastSeenAt` (F.9's `getIdleDeadline()`); null at or after either deadline.
+   * `lastSeenAt`; null at or after either deadline.
    */
   peek(idHash: string): number | null {
+    return this.peekDeadline(idHash)?.remainingMs ?? null;
+  }
+
+  /**
+   * {@link peek} with the limit that ends the session first (F.9's `getIdleDeadline()`): `idle`
+   * when `lastSeenAt + idle` comes first, `absolute` when `createdAt + absolute` does (or both fall
+   * on the same instant, because no activity can move it). Reads only: no `lastSeenAt` update, no
+   * change of the least recently used order. Null at or after either deadline.
+   */
+  peekDeadline(idHash: string): SessionDeadline | null {
     const session = this.#sessions.get(idHash);
     if (session === undefined) {
       return null;
     }
-    const remaining = this.#deadline(session) - this.#clock();
-    return remaining > 0 ? remaining : null;
+    const idleAt = session.lastSeenAt + this.#idleMs;
+    const absoluteAt = session.createdAt + this.#absoluteMs;
+    const remainingMs = Math.min(idleAt, absoluteAt) - this.#clock();
+    if (remainingMs <= 0) {
+      return null;
+    }
+    return { remainingMs, limit: absoluteAt <= idleAt ? 'absolute' : 'idle' };
   }
 
   /** Replaces the tokens after a refresh grant; false when the session ended meanwhile. */

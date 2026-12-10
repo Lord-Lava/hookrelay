@@ -256,4 +256,61 @@ describe('last seen', () => {
     assert.equal(sessions.peek(session.idHash), null);
     assert.equal(sessions.peek('unknown'), null);
   });
+
+  test('givenPeek_whenDeadlineRead_thenLastSeenUnchanged', () => {
+    // Given: two sessions; the first is the least recently used
+    const clock = new TestClock();
+    const sessions = store(clock, 2);
+    const first = sessions.create(newSession());
+    clock.advance(5 * MINUTE);
+    sessions.create(newSession());
+    clock.advance(5 * MINUTE);
+
+    // When: the first session's deadline is read, twice
+    const deadline = sessions.peekDeadline(first.session.idHash);
+    sessions.peekDeadline(first.session.idHash);
+
+    // Then: 20 minutes to its idle deadline; lastSeenAt and the eviction order are unchanged, so the
+    // next sign-in still evicts it
+    assert.deepEqual(deadline, { remainingMs: 20 * MINUTE, limit: 'idle' });
+    assert.equal(first.session.lastSeenAt, first.session.createdAt);
+    sessions.create(newSession());
+    assert.equal(sessions.peekDeadline(first.session.idHash), null);
+  });
+
+  test('givenDeadlineEqualToNow_whenRead_thenSessionEnded', () => {
+    // Given: exactly at the idle deadline, then exactly at the absolute deadline of an active session
+    const clock = new TestClock();
+    const sessions = new SessionStore({ clock: clock.now, maxEntries: 10, idleSeconds: 1_800, absoluteSeconds: 3_600 });
+    const idle = sessions.create(newSession());
+    clock.advance(30 * MINUTE);
+    assert.equal(sessions.peekDeadline(idle.session.idHash), null);
+    const active = sessions.create(newSession());
+    for (let minute = 25; minute < 60; minute += 25) {
+      clock.advance(25 * MINUTE);
+      assert.equal(sessions.touch(active.session.idHash), true);
+    }
+    clock.advance(10 * MINUTE);
+
+    // When / Then: remaining 0 is no remaining time
+    assert.equal(sessions.peekDeadline(active.session.idHash), null);
+    assert.equal(sessions.peek(active.session.idHash), null);
+  });
+
+  test('givenTouchNearAbsoluteDeadline_whenDeadlineRead_thenAbsoluteLimitAndNotPostponed', () => {
+    // Given: touched at 25 and 54 minutes of a one-hour absolute timeout
+    const clock = new TestClock();
+    const sessions = new SessionStore({ clock: clock.now, maxEntries: 10, idleSeconds: 1_800, absoluteSeconds: 3_600 });
+    const { session } = sessions.create(newSession());
+    clock.advance(25 * MINUTE);
+    sessions.touch(session.idHash);
+    clock.advance(29 * MINUTE);
+    sessions.touch(session.idHash);
+
+    // When
+    const deadline = sessions.peekDeadline(session.idHash);
+
+    // Then: the absolute deadline caps it, six minutes away
+    assert.deepEqual(deadline, { remainingMs: 6 * MINUTE, limit: 'absolute' });
+  });
 });
