@@ -479,7 +479,8 @@ test('givenIdleWarning_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', as
   await expect(unconfirmed).toHaveAccessibleDescription('You may still be signed in. Check your connection, then try again.');
   const tryAgain = unconfirmed.getByRole('button', { name: 'Try again' });
   await expect(tryAgain).toBeFocused();
-  expect(actions.failed).toBe(1);
+  // the failed extension above and this read
+  expect(actions.failed).toBe(2);
   await page.keyboard.press('Enter');
   await expect(idleDialog(page)).toBeHidden();
   actions.fail('read');
