@@ -661,6 +661,13 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                                      'has no declared tests'),
             'nested spec directory': ({**specs, 'sub/c.spec.ts': "test('givenX_whenY_thenZ', async () => {});\n"},
                                       'shards 2\n1 a.spec.ts\n', 'nested *.spec.ts'),
+            'catch-all spec with a double-quoted test': ({**specs, 'c.spec.ts': 'test("givenX_whenY_thenZ", async () => {});\n'},
+                                                         'shards 2\n1 a.spec.ts\n', 'c.spec.ts: 0 counted test declaration(s) of 1'),
+            'catch-all spec with only skipped tests': ({**specs, 'c.spec.ts': "test.skip('givenX_whenY_thenZ', async () => {});\n"},
+                                                       'shards 2\n1 a.spec.ts\n', 'c.spec.ts: 0 counted test declaration(s) of 1'),
+            'spec with one uncounted test among counted ones': (
+                {**specs, 'c.spec.ts': "test('givenX_whenY_thenZ', async () => {});\ntest('notBdd', async () => {});\n"},
+                'shards 2\n1 a.spec.ts\n', 'c.spec.ts: 1 counted test declaration(s) of 2'),
         }
         for label, (tree_specs, plan_text, fragment) in cases.items():
             with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:

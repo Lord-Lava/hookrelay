@@ -129,6 +129,9 @@ E2E_SPEC_NAME = re.compile(r'[A-Za-z0-9._-]+\.spec\.ts')
 # A test declaration of a spec file: test('<name>', [{ tag: '@backend-401' },] async ...). The
 # suite's names are plain given_when_then literals; a declaration this misses makes the phase fail.
 TEST_DECLARATION = re.compile(r"(?<![.\w])test\(\s*'(given\w+)'\s*,\s*(\{\s*tag:\s*'([^']+)'\s*\})?")
+# Every call that declares or skips a test. A spec passes the shard check only when each of these is a
+# TEST_DECLARATION, so no test can run uncounted and no spec can drop out of a shard's file filter.
+TEST_CALL = re.compile(r"(?<![.\w])test(?:\.(?:skip|only|fixme|fail))?\(")
 # Members seeded into each project's paging organization; the test user who accepts the seeded
 # invitation is the sixtieth (FRONTEND_PLAN F.4 J, givenSixtyMembers_whenPaging_thenEachShownOnceInOrder).
 PAGING_SEEDED_MEMBERS = 59
@@ -453,6 +456,13 @@ def check_shard_plan(frontend_dir=FRONTEND):
         problems.append(f'{e2e_dir}: nested *.spec.ts files are not allowed ({", ".join(nested)})')
     if e2e_dir.is_dir() and not direct:
         problems.append(f'{e2e_dir}: no *.spec.ts files found')
+    for spec in direct:
+        text = (e2e_dir / spec).read_text(encoding='utf-8')
+        calls, declared = len(TEST_CALL.findall(text)), len(TEST_DECLARATION.findall(text))
+        if declared == 0 or calls != declared:
+            problems.append(f'{spec}: {declared} counted test declaration(s) of {calls} test call(s); declare every '
+                            "test as test('given…', …) with single quotes, and none with test.skip, .only, "
+                            '.fixme or .fail')
     parse_problems, count, assignments = parse_shard_plan(plan_path.read_text(encoding='utf-8'))
     problems.extend(parse_problems)
     if count is None or count < 2:

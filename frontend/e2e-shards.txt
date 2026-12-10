@@ -9,6 +9,9 @@
 # - Each spec file is assigned at most once, exists directly under frontend/e2e/, and every shard
 #   from 1 to N is non-empty. Nested subdirectories under frontend/e2e/ are rejected so no spec
 #   file can be skipped quietly.
+# - Every test call of every spec file is a counted declaration, test('given…', …) with single
+#   quotes, and none uses test.skip, .only, .fixme or .fail; otherwise a spec could drop out of its
+#   shard's file filter, or a test could run uncounted.
 # - Each spec file stays whole in one shard: its tests share per-file users, daily organization
 #   quotas and sequential assumptions (such as the seeded audit invitation in audit.spec.ts), while
 #   every CI matrix leg (browser x shard) runs on its own runner with its own disposable Compose
