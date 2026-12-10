@@ -563,10 +563,15 @@ real Keycloak 26.8.2 image the `images` job built.
 
 **M.8: the BFF's CSRF and session-fixation tests, in CI.**
 - Job `frontend`'s unit tests: 806 of 806 in 121 suites, with 0 failures, 0 cancelled, 0 skipped and
-  0 todo. **Every test that section 13's T5 tables name passed** (13 named tests, each found as
-  passed in the job's log). Section 13's tables cover:
+  0 todo. **Every test that section 13's T5 tables name passed**: 11 named tests and four ID-token
+  rejection cases for signature, audience, issuer and expiry, 15 in all. Each passed in the job's
+  log. Section 13's tables cover:
   - the exact Origin check in `proxy.ts`, which also covers Server Actions;
-  - the sign-out handler's repeated check (`origin.test.ts`);
+  - the sign-out handler's repeated check (`origin.test.ts`; its seven tests all passed:
+    `givenMissingOrigin_whenAsserted_thenForbidden`, `givenNullOrigin_whenAsserted_thenForbidden`,
+    `givenForeignOrigin_whenAsserted_thenForbidden`, `givenSameSiteSiblingOrigin_whenAsserted_thenForbidden`,
+    `givenSameOriginButCrossSiteFetchMetadata_whenAsserted_thenForbidden`,
+    `givenSameOrigin_whenAsserted_thenAllowed`, `givenSameOriginWithoutFetchMetadata_whenAsserted_thenAllowed`);
   - login CSRF and code injection (`oidc-flow.test.ts`);
   - session fixation, `givenExistingSessionCookie_whenLoginCompletes_thenOldSessionDeletedAndNewIdIssued`;
   - logout CSRF through `/auth/session-ended` (`session-ended.test.ts`).
@@ -611,7 +616,7 @@ By the plan's rule (`docs/AUTH_PLAN.md` A.9 M: PASS when criteria 1 to 9 hold), 
   - the OIDC userinfo lookup for two tokens of the same second.
 - The identity scenarios S-A1 to S-A5 and G-A1 to G-A4 (Phase 9, section 8).
 
-**Independent review of this addendum (criterion M.9).** The first draft was reviewed on 2026-12-11
+**Independent review of this addendum (criterion M.9).** The first draft was reviewed on 2026-12-10 (UTC)
 by a reviewer who wrote none of it. The reviewer re-checked every number against run 48603469754's
 artifacts and logs, and the commit's code. Verdict: no Blocker, and the PASS decision is supported
 by the evidence. Its findings are all addressed above:
@@ -626,3 +631,5 @@ by the evidence. Its findings are all addressed above:
   - M.1 cited only the PR #48 run;
   - section 10's remaining gaps were missing;
   - one punctuation slip.
+
+Re-reviewed on the final text of this addendum on 2026-12-10 (UTC) by the same independent reviewer, who confirmed every finding above fixed and re-checked the new claims against the same artifacts: **APPROVE**. Its three remaining wording corrections (the count of T5 tests, the UTC review date and this verdict line) are applied here; they change no evidence and no gate decision.
