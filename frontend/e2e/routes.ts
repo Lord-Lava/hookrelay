@@ -4,6 +4,8 @@ import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
 import { deadLetteredDelivery, machineApi, projectWithKey, receiver } from './operations.ts';
+import { EVERY_ROUTE_TEMPLATES } from './route-templates.ts';
+import type { EveryRouteLabel } from './route-templates.ts';
 import { invite } from './support.ts';
 import type { TestUser } from './support.ts';
 
@@ -60,29 +62,51 @@ export async function seedEveryRoute(page: Page, owner: TestUser, label: string,
   };
 }
 
-/** The page routes of section 6 for one signed-in owner, each with the `h1` it shows. */
+/** The heading each page shows for the seeded data. */
+function headingOf(label: EveryRouteLabel, seed: SeededRoutes): string {
+  const headings: Readonly<Record<EveryRouteLabel, string>> = {
+    organizations: 'Your organizations',
+    onboarding: 'Create an organization',
+    'organization overview': seed.organizationName,
+    'organization settings': 'Organization settings',
+    members: 'Members',
+    invitations: 'Invitations',
+    'audit log': 'Audit log',
+    'new project': 'Create a project',
+    'project overview': seed.projectName,
+    'project settings': 'Project settings',
+    'API keys': 'API keys',
+    endpoints: 'Endpoints',
+    endpoint: seed.endpointUrl,
+    deliveries: 'Deliveries',
+    delivery: `Delivery ${seed.deliveryId.slice(0, 8)}…`,
+    event: 'Event order.created',
+    account: 'Account',
+    'not found': 'Page not found',
+    'invitation accept, incomplete link': 'This invitation link is incomplete',
+  };
+  return headings[label];
+}
+
+/**
+ * The page routes of section 6 for one signed-in owner, each with the `h1` it shows: the templates
+ * of e2e/route-templates.ts (which a unit test compares with the app tree) filled with the seed.
+ */
 export function everyRoute(seed: SeededRoutes): readonly SeededRoute[] {
-  const organization = `/organizations/${seed.organizationId}`;
-  const project = `/projects/${seed.projectId}`;
-  return [
-    { label: 'organizations', path: '/organizations', heading: 'Your organizations' },
-    { label: 'onboarding', path: '/onboarding', heading: 'Create an organization' },
-    { label: 'organization overview', path: organization, heading: seed.organizationName },
-    { label: 'organization settings', path: `${organization}/settings`, heading: 'Organization settings' },
-    { label: 'members', path: `${organization}/members`, heading: 'Members' },
-    { label: 'invitations', path: `${organization}/invitations`, heading: 'Invitations' },
-    { label: 'audit log', path: `${organization}/audit`, heading: 'Audit log' },
-    { label: 'new project', path: `${organization}/projects/new`, heading: 'Create a project' },
-    { label: 'project overview', path: project, heading: seed.projectName },
-    { label: 'project settings', path: `${project}/settings`, heading: 'Project settings' },
-    { label: 'API keys', path: `${project}/api-keys`, heading: 'API keys' },
-    { label: 'endpoints', path: `${project}/endpoints`, heading: 'Endpoints' },
-    { label: 'endpoint', path: `${project}/endpoints/${seed.endpointId}`, heading: seed.endpointUrl },
-    { label: 'deliveries', path: `${project}/deliveries`, heading: 'Deliveries' },
-    { label: 'delivery', path: `${project}/deliveries/${seed.deliveryId}`, heading: `Delivery ${seed.deliveryId.slice(0, 8)}…` },
-    { label: 'event', path: `${project}/events/${seed.eventId}`, heading: 'Event order.created' },
-    { label: 'account', path: '/account', heading: 'Account' },
-    { label: 'not found', path: `/organizations/${crypto.randomUUID()}`, heading: 'Page not found' },
-    { label: 'invitation accept, incomplete link', path: '/invitations/accept#token=hri_incomplete', heading: 'This invitation link is incomplete' },
-  ];
+  const values: Readonly<Record<string, string>> = {
+    organizationId: seed.organizationId,
+    projectId: seed.projectId,
+    endpointId: seed.endpointId,
+    deliveryId: seed.deliveryId,
+    eventId: seed.eventId,
+    unknownOrganizationId: crypto.randomUUID(),
+  };
+  return EVERY_ROUTE_TEMPLATES.map(({ label, template }) => {
+    const path = template.replace(/\[([A-Za-z]+)\]/g, (_match, name: string) => values[name] ?? '');
+    return {
+      label,
+      path: label === 'invitation accept, incomplete link' ? `${path}#token=hri_incomplete` : path,
+      heading: headingOf(label, seed),
+    };
+  });
 }
