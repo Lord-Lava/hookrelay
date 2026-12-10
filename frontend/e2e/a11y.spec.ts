@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { expectNoSeriousAxeViolationsInState } from './axe-states.ts';
 import { expectSecurityHeaders } from './headers.ts';
-import { deadLetteredDelivery, machineApi, oneTimeSigningSecret, openDelivery, projectWithKey, receiver } from './operations.ts';
+import { tabTo } from './keyboard.ts';
+import { deadLetteredDelivery, deliveriesOf, endpointViaApi, eventViaApi, machineApi, oneTimeSigningSecret, openDelivery, projectWithKey, receiver } from './operations.ts';
 import { everyRoute, seedEveryRoute } from './routes.ts';
 import {
   accountMenu,
@@ -397,28 +398,102 @@ test('givenMenusDialogsTooltipAndProblemViews_whenScannedWithAxe_thenNoSeriousOr
   expect(violations).toEqual([]);
 });
 
-test('givenFocusOpenedTooltip_whenEscapePressed_thenHiddenByTheStylesheet', async ({ page }) => {
-  // Given: TruncatedText's own stylesheet (the module's source; its custom properties do not decide
-  // display) and its markup, in this browser engine; Escape adds the dismissed class as the
-  // component does (F.9 tests review T6: the fix "let Escape hide a tooltip that keyboard focus opened" must hold in Chromium and Firefox)
-  const css = readFileSync(new URL('../src/components/TruncatedText/TruncatedText.module.css', import.meta.url), 'utf8');
-  await page.setContent(`<style>${css}</style><button>Before</button><span class="wrapper" id="wrapper"><span class="value" tabindex="0" id="value">https://receiver.example/a/very/long/path</span><span role="tooltip" class="tooltip" id="tip">https://receiver.example/a/very/long/path</span></span>`);
-  await page.evaluate(() => {
-    document.getElementById('value')?.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') {
-        document.getElementById('wrapper')?.classList.add('dismissed');
+// ==================== TRUNCATED VALUES ====================
+
+test('givenLongAndShortDestinationsInTheDeliveriesList_whenMeasuredFocusedAndEscaped_thenOnlyTheCutValueIsATabStopAndItsTooltipStaysInView', async ({ page }, testInfo) => {
+  // Given: a project's deliveries list (newest first) with a short destination URL and, in its first
+  // row, a 150-character one; the real TruncatedText measures both in this browser (F.9 PR review 2
+  // and 5)
+  const owner = userFor(testInfo, 'a11yTruncationOwner');
+  const violations = await recordCspViolations(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const setup = await projectWithKey(page, owner, 'Truncation');
+  const api = await machineApi(setup.apiKey);
+  const shortUrl = `${receiver()}/hook/ok`;
+  const prefix = `${receiver()}/hook/ok?pad=`;
+  const longUrl = `${prefix}${'x'.repeat(150 - prefix.length)}`;
+  await endpointViaApi(api, shortUrl, ['order.created']);
+  await endpointViaApi(api, longUrl, ['order.shipped']);
+  await deliveriesOf(api, await eventViaApi(api, 'order.created', '{"orderId":"short"}'), 'SUCCEEDED');
+  await deliveriesOf(api, await eventViaApi(api, 'order.shipped', '{"orderId":"long"}'), 'SUCCEEDED');
+  await api.dispose();
+  await page.goto(`/projects/${setup.projectId}/deliveries`);
+  const rows = page.locator('main tbody tr');
+  const valueOf = (url: string) => rows.getByText(url, { exact: true }).and(page.locator(':not([role="tooltip"])'));
+  const long = valueOf(longUrl);
+  const short = valueOf(shortUrl);
+  await expect(rows.first()).toContainText(longUrl);
+
+  // When / Then: measured at the desktop width: the cut value is a Tab stop described by its
+  // tooltip, the whole one is neither
+  const expectCut = async (value: Locator, cut: boolean, label: string): Promise<void> => {
+    if (cut) {
+      await expect(value, `${label} is a Tab stop`).toHaveAttribute('tabindex', '0');
+      await expect(value, `${label} is described by its tooltip`).toHaveAccessibleDescription(value === long ? longUrl : shortUrl);
+    } else {
+      await expect(value, `${label} is no Tab stop`).not.toHaveAttribute('tabindex');
+      await expect(value, `${label} has no description`).not.toHaveAttribute('aria-describedby');
+    }
+  };
+  await expectCut(long, true, 'the long URL');
+  await expectCut(short, false, 'the short URL');
+  // at 320 px the table keeps its minimum width and scrolls in its region, so its columns, and the
+  // measurement, stay as they were
+  await page.setViewportSize({ width: 320, height: 640 });
+  await expectCut(long, true, 'the long URL at 320 px');
+  await expectCut(short, false, 'the short URL at 320 px');
+  // the measurement follows the column's width (the list's --hr-truncate-width): narrowed below
+  // the short URL, that value is cut; widened past the long one, it is shown whole
+  const setColumn = (value: Locator, width: string | null) =>
+    value.evaluate((element, chosen) => {
+      const wrapper = element.parentElement;
+      if (chosen === null) {
+        wrapper?.style.removeProperty('--hr-truncate-width');
+      } else {
+        wrapper?.style.setProperty('--hr-truncate-width', chosen);
       }
-    });
-  });
+    }, width);
+  await setColumn(short, '8rem');
+  await expectCut(short, true, 'the short URL in an 8rem column');
+  await setColumn(short, null);
+  await expectCut(short, false, 'the short URL in its own column again');
+  await setColumn(long, '80rem');
+  await expectCut(long, false, 'the long URL in an 80rem column');
+  await setColumn(long, null);
+  await expectCut(long, true, 'the long URL in its own column again');
+
+  // When: Tab reaches the cut value of the first row, at 320 px
+  await tabTo(page, long);
+
+  // Then: its tooltip shows, whole, inside the viewport, and Escape hides it while focus stays
+  const tooltip = long.locator('xpath=following-sibling::span[@role="tooltip"]');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toHaveText(longUrl);
+  const box = await tooltip.boundingBox();
+  expect(box !== null && box.x >= 0 && box.x + box.width <= 320 && box.y >= 0 && box.y + box.height <= 640, `the tooltip inside the 320 px viewport (${JSON.stringify(box)})`).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(tooltip).toBeHidden();
+  await expect(long).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  expect(violations).toEqual([]);
+});
+
+test('givenTruncatedTextStylesheet_whenWrapperMarkedDismissed_thenCascadeHidesTheFocusShownTooltip', async ({ page }) => {
+  // Given: only TruncatedText's stylesheet (the module's source; its custom properties do not decide
+  // display) and the component's markup with a placed tooltip, in this browser engine. A check of
+  // the CSS cascade alone: the component's own Escape handling is proven on a real list above (F.9
+  // tests review T6; PR review 15)
+  const css = readFileSync(new URL('../src/components/TruncatedText/TruncatedText.module.css', import.meta.url), 'utf8');
+  await page.setContent(`<style>${css}</style><button>Before</button><span class="wrapper" id="wrapper"><span class="value" tabindex="0" id="value">https://receiver.example/a/very/long/path</span><span role="tooltip" class="tooltip" id="tip" data-placed="">https://receiver.example/a/very/long/path</span></span>`);
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
   await expect(page.locator('#value')).toBeFocused();
   await expect(page.locator('#tip')).toBeVisible();
 
-  // When
-  await page.keyboard.press('Escape');
+  // When: the wrapper carries the dismissed class, as the component adds it on Escape
+  await page.locator('#wrapper').evaluate((wrapper) => wrapper.classList.add('dismissed'));
 
-  // Then: hidden, focus staying
+  // Then: the cascade hides the tooltip, focus staying
   await expect(page.locator('#tip')).toBeHidden();
   await expect(page.locator('#value')).toBeFocused();
 });
