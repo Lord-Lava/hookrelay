@@ -1,0 +1,6 @@
+/* The "Show exact times" toggle above a list (D.13, Q-D8 as refined in F.9). */
+.toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--hr-space-2);
+}
