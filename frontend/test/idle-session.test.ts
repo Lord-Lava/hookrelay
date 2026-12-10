@@ -8,9 +8,12 @@ import {
   HIDDEN,
   IdleMonitor,
   MINIMUM_RECHECK_MS,
+  MINIMUM_WARNING_MS,
   minutesText,
+  RESUME_RETRY_MS,
   RETRY_INITIAL_MS,
   RETRY_MAX_MS,
+  WARNING_RETRY_MS,
   sessionEndedUrl,
   WARNING_WINDOW_MS,
   WATCHDOG_INTERVAL_MS,
@@ -319,16 +322,17 @@ describe('expiry', () => {
     // Given: the warning is open and the local countdown reaches zero
     const { browser, server, view, ended } = fixture();
     await server.answer('read', live(WARNING_WINDOW_MS - 1_000));
-    await browser.advance(WARNING_WINDOW_MS);
+    await browser.advance(WARNING_WINDOW_MS - 1_000);
     assert.equal(server.pending.length, 1, 'the zero recheck');
+    const askedAt = browser.monotonic;
 
     // When: the server says the session was extended elsewhere
     await server.answer('read', live(20 * MINUTE));
 
-    // Then: no redirect, the dialog closed, the countdown re-armed
+    // Then: no redirect, the dialog closed, the countdown re-armed for the new end
     assert.equal(ended(), 0);
     assert.equal(view().kind, 'hidden');
-    assert.ok((browser.countdownDueAt() ?? 0) > browser.monotonic);
+    assert.equal(browser.countdownDueAt(), askedAt + 20 * MINUTE - WARNING_WINDOW_MS);
   });
 
   test('givenLocalCountdownZero_whenServerSaysEnded_thenSessionEnded', async () => {
@@ -365,19 +369,41 @@ describe('expiry', () => {
     assert.equal(ended(), 1);
   });
 
-  test('givenWarningCheckUnreachable_whenLocalEstimateStands_thenWarningFromEstimate', async () => {
+  test('givenWarningCheckFailsOnce_whenRetriedSilently_thenServerDurationAndNoFalseWarning', async () => {
+    // Given: soft navigations have moved the server's deadline, which the countdown cannot see
+    const { browser, server, views } = fixture();
+    await server.answer('read', live(10 * MINUTE));
+    await browser.advance(8 * MINUTE);
+
+    // When: the check two minutes before the end fails once (a blip), then its retry answers
+    await server.answer('read', new Error('network'));
+    assert.equal(browser.countdownDueAt(), browser.monotonic + WARNING_RETRY_MS, 'one silent retry');
+    await browser.advance(WARNING_RETRY_MS);
+    const askedAt = browser.monotonic;
+    await server.answer('read', live(27 * MINUTE));
+
+    // Then: no warning at any time, counting down to the server's end
+    assert.ok(views.every((view) => view.kind === 'hidden'));
+    assert.equal(browser.countdownDueAt(), askedAt + 27 * MINUTE - WARNING_WINDOW_MS);
+  });
+
+  test('givenWarningCheckUnreachableTwice_whenLocalEstimateStands_thenWarningFromEstimate', async () => {
     // Given
     const { browser, server, view, ended } = fixture();
     await server.answer('read', live(10 * MINUTE));
     await browser.advance(8 * MINUTE);
 
-    // When: the check two minutes before the end fails
+    // When: the check two minutes before the end fails, and so does its retry
+    await server.answer('read', new Error('network'));
+    assert.equal(view().kind, 'hidden', 'no warning before the retry');
+    await browser.advance(WARNING_RETRY_MS);
     await server.answer('read', new Error('network'));
 
-    // Then: the warning opens from the last answer's estimate, and the zero recheck is scheduled
+    // Then: the warning opens from the last answer's estimate (a lost connection cannot hide it),
+    // with more than 20 seconds left, and the zero recheck is scheduled
     assert.equal(view().kind, 'warning');
     assert.equal(ended(), 0);
-    assert.ok((browser.countdownDueAt() ?? 0) > browser.monotonic);
+    assert.ok((browser.countdownDueAt() ?? 0) - browser.monotonic > MINIMUM_WARNING_MS);
   });
 
   test('givenAnswerAtTheEstimatedEnd_whenScheduled_thenRecheckNotSoonerThanMinimum', async () => {
@@ -685,14 +711,35 @@ describe('resume', () => {
     await server.answer('read', live(IDLE_MS));
     browser.sleep(40 * MINUTE);
 
-    // When
+    // When: the read after the wake fails, and so does its retry 3 seconds later
     monitor.resume();
+    await server.answer('read', new Error('network'));
+    assert.equal(view().kind, 'hidden', 'no dialog before the retry');
+    assert.equal(browser.countdownDueAt(), browser.monotonic + RESUME_RETRY_MS);
+    await browser.advance(RESUME_RETRY_MS);
     await server.answer('read', new Error('network'));
 
     // Then: the monotonic estimate is not trusted after a sleep; only the automatic retry is due
     assert.deepEqual(view(), { kind: 'unconfirmed', pending: false });
     assert.equal(browser.countdownDueAt(), browser.monotonic + RETRY_INITIAL_MS);
     assert.equal(ended(), 0);
+  });
+
+  test('givenResumeCheckFailsOnce_whenRetriedAfterAMoment_thenNoCouldNotCheckDialog', async () => {
+    // Given: Wi-Fi comes back a moment after the wake
+    const { browser, server, monitor, views } = fixture();
+    await server.answer('read', live(IDLE_MS));
+    browser.sleep(10 * MINUTE);
+    const shown = views.length;
+
+    // When
+    monitor.resume();
+    await server.answer('read', new Error('network'));
+    await browser.advance(RESUME_RETRY_MS);
+    await server.answer('read', live(20 * MINUTE));
+
+    // Then: the dialog never showed
+    assert.ok(views.slice(shown).every((view) => view.kind === 'hidden'));
   });
 
   test('givenExtendInFlightAtWake_whenStaleExtendAnswersInsideWindow_thenDiscarded', async () => {
@@ -826,12 +873,52 @@ describe('automatic retry', () => {
     assert.deepEqual(waits, [RETRY_INITIAL_MS, 2 * RETRY_INITIAL_MS, RETRY_MAX_MS, RETRY_MAX_MS, RETRY_MAX_MS]);
   });
 
+  test('givenBackoffCap_whenComparedWithTheWarningWindow_thenAReturningConnectionLeavesTwentySeconds', () => {
+    assert.equal(RETRY_MAX_MS, WARNING_WINDOW_MS - MINIMUM_WARNING_MS);
+    assert.ok(MINIMUM_WARNING_MS >= 20_000);
+  });
+
+  test('givenFailedChecks_whenBrowserComesOnline_thenAskedAtOnceAndBackoffReset', async () => {
+    // Given: the zero recheck and the first automatic retry failed (the next one 60 seconds away)
+    const { browser, server, monitor, view } = fixture();
+    await server.answer('read', live(WARNING_WINDOW_MS - 1_000));
+    await browser.advance(WARNING_WINDOW_MS);
+    await server.answer('read', new Error('network'));
+    await browser.advance(RETRY_INITIAL_MS);
+    await server.answer('read', new Error('network'));
+    assert.equal(browser.countdownDueAt(), browser.monotonic + 2 * RETRY_INITIAL_MS);
+
+    // When: the browser reports the connection back, and that read fails too
+    monitor.online();
+    assert.equal(server.pending.length, 1, 'asked at once');
+    await server.answer('read', new Error('network'));
+
+    // Then: the backoff started over
+    assert.deepEqual(view(), { kind: 'unconfirmed', pending: false });
+    assert.equal(browser.countdownDueAt(), browser.monotonic + RETRY_INITIAL_MS);
+  });
+
+  test('givenNoFailedCheck_whenBrowserComesOnline_thenNothingAsked', async () => {
+    // Given
+    const { server, monitor } = fixture();
+    await server.answer('read', live(IDLE_MS));
+
+    // When
+    monitor.online();
+
+    // Then
+    assert.equal(server.pending.length, 0);
+    assert.equal(server.reads, 1);
+  });
+
   test('givenUnconfirmedShown_whenAutomaticRetryFindsTimeOutsideWindow_thenClosedAndRearmed', async () => {
     // Given
     const { browser, server, view } = fixture();
     await server.answer('read', live(IDLE_MS));
     browser.sleep(40 * MINUTE);
     await browser.advance(WATCHDOG_INTERVAL_MS);
+    await server.answer('read', new Error('network'));
+    await browser.advance(RESUME_RETRY_MS);
     await server.answer('read', new Error('network'));
     assert.deepEqual(view(), { kind: 'unconfirmed', pending: false });
 

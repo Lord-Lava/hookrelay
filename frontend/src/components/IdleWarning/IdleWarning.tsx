@@ -90,11 +90,14 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
         instance.resume();
       }
     };
+    const onOnline = (): void => instance.online();
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('online', onOnline);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('online', onOnline);
       instance.stop();
       monitor.current = null;
     };
@@ -113,6 +116,10 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
       element.close();
     }
     if (form !== null && !element.open) {
+      // The native autofocus attribute (design D.20): showModal's focusing steps go straight to the
+      // dialog's own choice, never through "Sign out" first. React's autoFocus would only call
+      // focus() when the button mounts, before the dialog is open.
+      focusTarget.current?.setAttribute('autofocus', '');
       element.showModal();
       focusTarget.current?.focus();
     } else if (form === null && element.open) {

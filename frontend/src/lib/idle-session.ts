@@ -9,11 +9,15 @@
  *   compared with anything the server sent, so a browser clock hours off changes nothing.
  * - **Recheck before acting.** Two minutes before the estimated end the monitor asks the server
  *   again: activity in this tab or another (a soft navigation, a form) moves the server's deadline,
- *   so only a server answer inside the warning window opens the dialog, and only a server answer of
- *   "ended" signs the browser out. A local countdown that reaches zero asks the server again too; a
- *   failed request shows "try again" and never counts as the session's end; the server is then
- *   asked again on its own, backing off from 30 seconds to two minutes, also after the user closed
- *   that dialog.
+ *   so a server answer inside the warning window opens the dialog (a failed warning-time read is
+ *   tried once more after 7.5 seconds, and only if that fails too does the last answer's estimate
+ *   open it, so a lost connection cannot hide the warning), and only a server answer of "ended"
+ *   signs the browser out. A local countdown that reaches zero asks the server again too; a failed
+ *   request shows "try again" and never counts as the session's end; the server is then asked again
+ *   on its own, backing off from 30 seconds to 100 (the warning window less 20 seconds, so a
+ *   returning connection still finds 20 seconds to act, WCAG 2.2.1), also after the user closed
+ *   that dialog, and at once when the browser reports it is `online` again. A failed read after a
+ *   wake is tried once more after 3 seconds before that dialog shows.
  * - **Resume.** Browsers on macOS and Linux do not advance `performance.now()` while the device
  *   sleeps, and waking a visible tab may fire neither `visibilitychange` nor a persisted `pageshow`.
  *   So besides those two events a watchdog compares the browser's own wall clock with its monotonic
@@ -43,8 +47,22 @@ export const MINIMUM_RECHECK_MS = 1_000;
  * is back (WCAG 2.2.1; F.9 accessibility review A1).
  */
 export const RETRY_INITIAL_MS = 30_000;
-/** The longest wait between automatic retries: the warning window, so a returning connection finds the warning in time. */
-export const RETRY_MAX_MS = WARNING_WINDOW_MS;
+/**
+ * The least time a warning must leave the user (WCAG 2.2.1 asks for at least 20 seconds to act).
+ * The automatic retries back off to at most the warning window less this, so a retry that finds
+ * the connection back still opens the warning with at least this long left.
+ */
+export const MINIMUM_WARNING_MS = 20_000;
+/** The longest wait between automatic retries (F.9 PR review 4). */
+export const RETRY_MAX_MS = WARNING_WINDOW_MS - MINIMUM_WARNING_MS;
+/**
+ * A failed warning-time read is tried once more after this long, silently, before the local
+ * estimate opens the warning: soft navigations move the server's deadline without the countdown
+ * knowing, so the estimate alone could warn an active user (F.9 PR review 3).
+ */
+export const WARNING_RETRY_MS = 7_500;
+/** A failed read after a wake is tried once more after this long before "could not check" shows (Wi-Fi often returns a moment after the wake). */
+export const RESUME_RETRY_MS = 3_000;
 
 export type SessionLimit = 'idle' | 'absolute';
 
@@ -101,7 +119,7 @@ export interface IdleMonitorOptions {
 }
 
 /** Why a check runs; a failed check falls back to the local estimate only for the first two. */
-type CheckReason = 'hydration' | 'warning' | 'zero' | 'resume' | 'retry' | 'automatic';
+type CheckReason = 'hydration' | 'warning' | 'warning-retry' | 'zero' | 'resume' | 'resume-retry' | 'retry' | 'automatic' | 'online';
 
 /** `minutes` of a warning `remainingMs` before the end. */
 export function warningMinutes(remainingMs: number): number {
@@ -165,6 +183,8 @@ export class IdleMonitor {
   #unconfirmedDismissed = false;
   /** The wait before the next automatic retry after a failed check. */
   #retryDelay = RETRY_INITIAL_MS;
+  /** The last check failed and no answer has arrived since: the browser's `online` event asks again. */
+  #failing = false;
   #stopped = false;
 
   constructor(options: IdleMonitorOptions) {
@@ -258,6 +278,21 @@ export class IdleMonitor {
   }
 
   /**
+   * The browser's `online` event: after a failed check, the server is asked at once and the
+   * backoff starts over (F.9 PR review 4). Without a failed check, or while "Stay signed in" runs,
+   * nothing happens.
+   */
+  online(): void {
+    const view = this.#view;
+    if (this.#stopped || !this.#failing || (view.kind === 'warning' && view.pending)) {
+      return;
+    }
+    this.#clearCountdown();
+    this.#retryDelay = RETRY_INITIAL_MS;
+    void this.#check('online');
+  }
+
+  /**
    * Escape on the unconfirmed dialog: closed, while the automatic retries go on; a retry that
    * reaches the server shows the warning again if the window has begun.
    */
@@ -298,6 +333,7 @@ export class IdleMonitor {
     }
     this.#unconfirmedDismissed = false;
     this.#retryDelay = RETRY_INITIAL_MS;
+    this.#failing = false;
     this.#endsAt = started + answer.remainingMs;
     this.#limit = answer.limit;
     this.#follow();
@@ -319,17 +355,39 @@ export class IdleMonitor {
     this.#schedule();
   }
 
-  /** A check that could not reach the server. */
+  /**
+   * A check that could not reach the server. A warning-time read is tried once more, silently,
+   * while that leaves the user enough time; a read after a wake once more after a moment. Then the
+   * local estimate of an earlier answer (or the layout's) opens the warning if it still stands,
+   * and otherwise "could not check" shows and the automatic retries begin.
+   */
   #failed(reason: CheckReason): void {
+    this.#failing = true;
     const left = this.#endsAt === null ? 0 : this.#endsAt - this.#options.monotonicNow();
-    if ((reason === 'hydration' || reason === 'warning') && left > 0) {
-      // The estimate of an earlier answer (or the layout's) still stands; the next check follows it.
+    if (reason === 'warning' && left - WARNING_RETRY_MS > MINIMUM_WARNING_MS) {
+      this.#retryOnce('warning-retry', WARNING_RETRY_MS);
+      return;
+    }
+    if (reason === 'resume') {
+      this.#retryOnce('resume-retry', RESUME_RETRY_MS);
+      return;
+    }
+    if ((reason === 'hydration' || reason === 'warning' || reason === 'warning-retry' || reason === 'online') && left > 0) {
       this.#follow();
       return;
     }
     this.#clearCountdown();
     this.#show(this.#unconfirmedDismissed ? HIDDEN : { kind: 'unconfirmed', pending: false });
     this.#scheduleRetry();
+  }
+
+  /** One silent second attempt of a failed read, `delay` later. */
+  #retryOnce(reason: CheckReason, delay: number): void {
+    this.#clearCountdown();
+    this.#countdown = this.#options.timers.setTimeout(() => {
+      this.#countdown = undefined;
+      void this.#check(reason);
+    }, delay);
   }
 
   /** The next automatic retry after a failed check, backing off up to {@link RETRY_MAX_MS}. */
