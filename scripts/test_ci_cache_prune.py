@@ -69,6 +69,8 @@ class FakeGitHub(BaseHTTPRequestHandler):
     listing = []
     requests = []
     delete_status = 204
+    get_mode = 'ok'     # 'ok', 'truncated' (short body), 'bad-status' or 'redirect'
+    redirect_to = ''
 
     def _record(self):
         type(self).requests.append((self.command, self.path, self.headers.get('Authorization'),
@@ -76,18 +78,47 @@ class FakeGitHub(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802 (http.server naming)
         self._record()
+        mode = type(self).get_mode
+        if mode == 'bad-status':
+            self.wfile.write(b'not an HTTP status line\r\n\r\n')
+            self.close_connection = True
+            return
+        if mode == 'redirect':
+            self.send_response(302)
+            self.send_header('Location', type(self).redirect_to)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         body = json.dumps({'total_count': len(self.listing), 'actions_caches': self.listing}).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(body)))
+        # A truncated response announces more bytes than it sends, then closes the connection.
+        self.send_header('Content-Length', str(len(body) + (100 if mode == 'truncated' else 0)))
         self.end_headers()
         self.wfile.write(body)
+        if mode == 'truncated':
+            self.close_connection = True
 
     def do_DELETE(self):  # noqa: N802
         self._record()
         self.send_response(type(self).delete_status)
         self.send_header('Content-Length', '0')
         self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+class RedirectTarget(BaseHTTPRequestHandler):
+    """Another origin a redirect points to; records whether a request arrived with credentials."""
+    requests = []
+
+    def do_GET(self):  # noqa: N802
+        type(self).requests.append('Authorization' in self.headers)
+        self.send_response(200)
+        self.send_header('Content-Length', '2')
+        self.end_headers()
+        self.wfile.write(b'{}')
 
     def log_message(self, *_):
         pass
@@ -120,6 +151,20 @@ class PlanDeletionsTest(unittest.TestCase):
 
         # Then
         self.assertEqual([11, 12], ids(deletions))
+
+    def test_givenKeepPlusOneEntriesNewerThanTheSavedOne_whenPlanned_thenNoneOfThemIsDeleted(self):
+        # Given: three entries (keep + 1) of concurrent runs were saved after this run's 300-1
+        newer = [entry(14, f'{NVD}400-2', '2026-12-10T08:00:00Z'),
+                 entry(15, f'{NVD}500-1', '2026-12-10T09:00:00Z'),
+                 entry(16, f'{NVD}600-1', '2026-12-10T10:00:00Z')]
+        listing = [item for item in LISTING if item['id'] != 14] + newer
+
+        # When
+        deletions = ci_cache_prune.plan_deletions(listing, NVD, MAIN, f'{NVD}300-1', keep=2)
+
+        # Then: only entries older than the saved one go; 14 is past the keep window but newer
+        self.assertEqual([11, 12], ids(deletions))
+        self.assertFalse({14, 15, 16} & set(ids(deletions)))
 
     def test_givenOnlyTheSavedEntry_whenPlanned_thenNothingIsDeleted(self):
         # Given
@@ -247,6 +292,8 @@ class MainTest(unittest.TestCase):
         FakeGitHub.listing = LISTING
         FakeGitHub.requests = []
         FakeGitHub.delete_status = 204
+        FakeGitHub.get_mode = 'ok'
+        RedirectTarget.requests = []
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), FakeGitHub)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -295,6 +342,42 @@ class MainTest(unittest.TestCase):
         self.assertEqual(2, output.count('::warning::'))
         self.assertIn('HTTP 500', output)
         self.assertFalse(TOKEN in output, 'the token was printed')
+
+    def test_givenTruncatedOrMalformedListingResponse_whenMainRuns_thenWarnsExitsZeroAndDeletesNothing(self):
+        for mode, expected in (('truncated', 'IncompleteRead'), ('bad-status', 'BadStatusLine')):
+            with self.subTest(mode):
+                # Given
+                FakeGitHub.get_mode = mode
+                FakeGitHub.requests = []
+
+                # When
+                rc, output = self._main('--prefix', NVD, '--saved-key', f'{NVD}400-2')
+
+                # Then
+                self.assertEqual(0, rc)
+                self.assertIn('::warning::cache prune:', output)
+                self.assertIn(expected, output)
+                self.assertEqual(['GET'], [method for method, _, _, _ in FakeGitHub.requests])
+
+    def test_givenListingRedirectsToAnotherOrigin_whenMainRuns_thenRefusesToFollowAndSendsNoToken(self):
+        # Given
+        target = ThreadingHTTPServer(('127.0.0.1', 0), RedirectTarget)
+        thread = threading.Thread(target=target.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(target.server_close)
+        self.addCleanup(target.shutdown)
+        FakeGitHub.get_mode = 'redirect'
+        FakeGitHub.redirect_to = f'http://127.0.0.1:{target.server_port}/elsewhere'
+
+        # When
+        rc, output = self._main('--prefix', NVD, '--saved-key', f'{NVD}400-2')
+
+        # Then
+        self.assertEqual(0, rc)
+        self.assertIn('answered HTTP 302', output)
+        self.assertEqual([], RedirectTarget.requests)
+        self.assertEqual(['GET'], [method for method, _, _, _ in FakeGitHub.requests])
 
     def test_givenUnreachableApi_whenMainRuns_thenWarnsAndExitsZero(self):
         # Given

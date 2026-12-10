@@ -17,9 +17,11 @@ Rules (plan_deletions):
 
 Pruning is hygiene, not a gate: a failed list or delete request prints a GitHub ``::warning::``
 and the script still exits 0. Only invalid arguments or a missing GITHUB_TOKEN / GITHUB_REPOSITORY
-exit 2. The token is sent to GITHUB_API_URL only and never printed. Standard library only.
+exit 2. The token is sent to GITHUB_API_URL only, never along a redirect, and never printed.
+Standard library only.
 """
 import argparse
+import http.client
 import json
 import os
 import re
@@ -41,6 +43,14 @@ LOOPBACK_HOSTS = ('127.0.0.1', 'localhost', '::1')
 
 class PruneError(RuntimeError):
     """A cache listing that cannot be planned safely, or a failed GitHub API request."""
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Turns every 3xx into an HTTPError: urllib's default handler would resend the Authorization
+    header to the redirect target, which may be another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _created_at(entry):
@@ -87,6 +97,7 @@ class GitHubCacheApi:
     def __init__(self, api_url, repository, token):
         self._base = f'{api_url.rstrip("/")}/repos/{repository}/actions/caches'
         self._token = token
+        self._opener = urllib.request.build_opener(_RefuseRedirects)
 
     def _request(self, method, url):
         request = urllib.request.Request(url, method=method, headers={
@@ -95,13 +106,14 @@ class GitHubCacheApi:
             'X-GitHub-Api-Version': '2022-11-28',
         })
         try:
-            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            with self._opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                 return response.read()
         except urllib.error.HTTPError as exc:
             exc.close()
             raise PruneError(f'{method} {url} answered HTTP {exc.code}') from exc
-        except (urllib.error.URLError, OSError) as exc:
-            raise PruneError(f'{method} {url} failed: {exc}') from exc
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+            # HTTPException covers a truncated body (IncompleteRead) and a malformed status line.
+            raise PruneError(f'{method} {url} failed: {type(exc).__name__}: {exc}') from exc
 
     def list_caches(self, prefix, ref):
         """Returns (entries, total_count): the newest PAGE_SIZE entries of the prefix on ref."""
