@@ -14,6 +14,11 @@ export interface BackendProblem {
   readonly retryAfterSeconds?: number;
   /** A 400's field errors (`Problem.errors`: field name to a fixed sentence of the API). */
   readonly errors?: Readonly<Record<string, string>>;
+  /**
+   * The organizations of `DELETE /v1/console/me`'s 409 `last-owner` (docs/openapi.yaml
+   * `AccountDeletionLastOwnerProblem`): those the caller is the only owner of, at most 100 UUIDs.
+   */
+  readonly organizationIds?: readonly string[];
 }
 
 /** The console answered 401: the access token is no longer accepted, so the session ends (H.9). */
@@ -66,6 +71,9 @@ const fieldErrorsSchema = z
   .record(z.string().regex(/^[A-Za-z][A-Za-z0-9_.]{0,63}$/), z.string().max(300))
   .refine((errors) => Object.keys(errors).length <= 20);
 
+/** `organizationIds` of the last-owner problem: 1 to 100 UUIDs; a malformed list is dropped, not the problem. */
+const organizationIdsSchema = z.array(z.uuid()).min(1).max(100);
+
 const RETRY_AFTER = /^[0-9]{1,5}$/;
 
 export function retryAfterSeconds(header: string | null): number | undefined {
@@ -77,6 +85,8 @@ export function toBackendProblem(status: number, body: unknown, retryAfter: stri
   const seconds = retryAfterSeconds(retryAfter);
   const errors =
     typeof body === 'object' && body !== null && 'errors' in body ? fieldErrorsSchema.safeParse(body.errors) : null;
+  const organizationIds =
+    typeof body === 'object' && body !== null && 'organizationIds' in body ? organizationIdsSchema.safeParse(body.organizationIds) : null;
   return {
     status,
     type: parsed.success ? parsed.data.type : 'about:blank',
@@ -84,5 +94,8 @@ export function toBackendProblem(status: number, body: unknown, retryAfter: stri
     detail: parsed.success ? (parsed.data.detail ?? null) : null,
     ...(seconds === undefined ? {} : { retryAfterSeconds: seconds }),
     ...(parsed.success && errors?.success === true ? { errors: errors.data } : {}),
+    ...(parsed.success && organizationIds?.success === true
+      ? { organizationIds: organizationIds.data.map((id) => id.toLowerCase()) }
+      : {}),
   };
 }
