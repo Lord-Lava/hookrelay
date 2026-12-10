@@ -65,23 +65,58 @@ async function precedesFocus(target: Locator): Promise<boolean> {
   });
 }
 
+/** A number for the focused element, stable while the document lives (0: nothing focused). */
+async function focusedElementId(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const element = document.activeElement;
+    if (element === null || element === document.body || element === document.documentElement) {
+      return 0;
+    }
+    const store = window as unknown as { __tabIds?: WeakMap<Element, number>; __tabCount?: number };
+    store.__tabIds ??= new WeakMap();
+    let id = store.__tabIds.get(element);
+    if (id === undefined) {
+      store.__tabCount = (store.__tabCount ?? 0) + 1;
+      id = store.__tabCount;
+      store.__tabIds.set(element, id);
+    }
+    return id;
+  });
+}
+
 /**
  * Presses Tab, or Shift+Tab when the target comes before the focused element, until `target` has
  * focus, checking the focus ring at every stop on the way; returns the number of presses. The
  * target must be visible first: a streamed segment (a route's `loading.tsx` fallback, then its
  * content) is revealed only once input pauses, so tabbing at once would cycle through the shell
  * around the fallback. The target is resolved again before every press, since an action's answer
- * or a soft navigation may render it anew.
+ * or a soft navigation may render it anew. When focus comes back to an element it already passed
+ * (not the same one again, which is a date field's next part), the cycle does not hold the target,
+ * as when Firefox cycles within the main content after a navigation left focus on the page, so the
+ * direction turns once.
  */
 export async function tabTo(page: Page, target: Locator, options: { readonly backwards?: boolean } = {}): Promise<number> {
   await expect(target).toBeVisible({ timeout: 15_000 });
-  const backwards = options.backwards ?? (await precedesFocus(target));
+  let backwards = options.backwards ?? (await precedesFocus(target));
+  let turned = false;
+  let seen = new Set<number>();
+  let previous = await focusedElementId(page);
   for (let presses = 0; presses <= MAX_TAB_STOPS; presses += 1) {
     if (await target.evaluate((node) => node === document.activeElement, undefined, { timeout: 15_000 })) {
       return presses;
     }
     await page.keyboard.press(backwards ? 'Shift+Tab' : 'Tab');
     await expectVisibleFocus(page);
+    const current = await focusedElementId(page);
+    if (current !== 0 && current !== previous && seen.has(current) && !turned) {
+      backwards = !backwards;
+      turned = true;
+      seen = new Set();
+    }
+    if (current !== 0) {
+      seen.add(current);
+    }
+    previous = current;
   }
   throw new Error(`Tab did not reach the target within ${MAX_TAB_STOPS} presses`);
 }
