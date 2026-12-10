@@ -92,6 +92,9 @@ jobs:
           expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Build the release image from source with strict dependency verification
+        # Never seeded from a cache: the build stage resolves every dependency online from an empty
+        # Gradle home, so the shipped jar depends on no CI cache entry; only HTTP 429 is retried
+        # (scripts/docker-build-ci.sh; docs/testing.md, "Caches").
         shell: bash
         env:
           IMAGE: ${{ steps.coordinates.outputs.image }}
@@ -99,7 +102,7 @@ jobs:
           VERSION: ${{ steps.coordinates.outputs.version }}
         run: |
           set -euo pipefail
-          docker build --progress=plain --build-arg APP_VERSION="$VERSION" --build-arg VCS_REF="$GITHUB_SHA" \
+          scripts/docker-build-ci.sh release-image-build --build-arg APP_VERSION="$VERSION" --build-arg VCS_REF="$GITHUB_SHA" \
             -t "$IMAGE:$TAG" backend
           labelled=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE:$TAG")
           test "$labelled" = "$VERSION" || { echo "::error::Image version label is '$labelled', expected '$VERSION'."; exit 1; }
