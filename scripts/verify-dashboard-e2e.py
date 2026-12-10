@@ -105,6 +105,11 @@ OFFBOARDING_RETRY_INTERVAL = '1h'
 ASSERTIONS = ('e2e-stack-healthy', 'e2e-realm-configured', 'e2e-paging-seeded', 'e2e-playwright-main',
               'e2e-backend-401-recreated', 'e2e-playwright-backend-401', 'e2e-no-secrets-in-logs')
 JWT = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+')
+# The forms of the secrets a test creates or reads at run time, which the harness cannot know in
+# advance: a JWS (ID and access tokens), an API key, an endpoint signing secret (as written or
+# percent-encoded) and an invitation token. The run's own output is redacted of them (F.7 tests
+# review T9: a failed assertion printed a Caddy log line with an ID token).
+SECRET_SHAPES = re.compile(JWT.pattern + r'|hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}|whsec_[A-Za-z0-9+/%]{20,}|hri_[A-Za-z0-9_-]{43}')
 # The browser projects of frontend/playwright.config.ts; each runs every test of a phase.
 PROJECTS = ('chromium', 'firefox')
 # A test declaration of a spec file: test('<name>', [{ tag: '@backend-401' },] async ...). The
@@ -347,15 +352,49 @@ def junit_totals(path):
     return overall, totals
 
 
-def run_playwright(command, name, timeout=1800):
-    """Runs a Playwright container and returns its exit status. A timeout kills only the docker CLI,
-    and the container would keep running in Caddy's network namespace, so the named container is
-    removed afterwards in every case (`docker rm -f` of a container that --rm already removed only
-    reports that it does not exist)."""
+def redact_output(text, values):
+    """`text` without any of the known sensitive `values` (helpers' redact) and without anything of
+    the form of a run-time secret (SECRET_SHAPES), for the lines the harness prints."""
+    redacted = text
+    for value in values:
+        if value:
+            redacted = redacted.replace(value, '[redacted]')
+    return SECRET_SHAPES.sub('[redacted]', redacted)
+
+
+def copy_redacted(stream, values, out=None):
+    """Copies a process's output line by line to `out` (standard output), each line redacted."""
+    target = out or sys.stdout
+    for line in stream:
+        target.write(redact_output(line, values))
+        target.flush()
+
+
+def run_playwright(command, name, values=(), timeout=1800):
+    """Runs a Playwright container and returns its exit status; its output (the list reporter's
+    lines, failure messages included) is printed through redact_output, so no token or secret a
+    failure message might quote reaches the run's log. A timeout kills only the docker CLI, and the
+    container would keep running in Caddy's network namespace, so the named container is removed
+    afterwards in every case (`docker rm -f` of a container that --rm already removed only reports
+    that it does not exist)."""
+    process = subprocess.Popen(command, text=True, errors='replace', stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    copier = threading.Thread(target=copy_redacted, args=(process.stdout, tuple(values)), daemon=True)
+    copier.start()
     try:
-        return subprocess.run(command, text=True, check=False, timeout=timeout).returncode
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        raise
     finally:
+        copier.join(timeout=30)
         subprocess.run(['docker', 'rm', '-f', name], text=True, capture_output=True, check=False, timeout=120)
+
+
+def redact_report(path, values):
+    """Rewrites a JUnit report through redact_output: it holds the failure messages too."""
+    if path.is_file():
+        path.write_text(redact_output(path.read_text(encoding='utf-8', errors='replace'), values), encoding='utf-8')
 
 
 def phase_verdict(returncode, per_project, expected):
@@ -598,8 +637,9 @@ def run(args):
                 command = playwright_command(caddy, uid_gid, Path(args.frontend_dir).resolve(), state, logs,
                                              report_dir, phase, args.playwright_image, name=name)
                 print(f'Running Playwright ({phase}) in {args.playwright_image.split("@")[0]}', flush=True)
-                status = run_playwright(command, name)
+                status = run_playwright(command, name, list(sensitive.values()))
                 junit = report_dir / phase / 'junit.xml'
+                redact_report(junit, list(sensitive.values()))
                 overall, per_project = junit_totals(junit) if junit.is_file() else ({}, {})
                 passed, verdict = phase_verdict(status, per_project, expected[phase])
                 report.check(f'e2e-playwright-{phase}', passed,
@@ -648,14 +688,14 @@ def run(args):
         except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, IndexError,
                 ValueError) as error:
             failed = True
-            print(f'[FAIL] e2e: {helpers.redact(repr(error), list(sensitive.values()))[:600]}', flush=True)
+            print(f'[FAIL] e2e: {redact_output(repr(error), list(sensitive.values()))[:600]}', flush=True)
         finally:
             if streamer is not None:
                 streamer.stop()
             if failed:
                 tail = live.compose('logs', '--no-color', '--tail', '25', check=False).stdout
                 for line in tail.splitlines():
-                    print('log: ' + helpers.redact(line, list(sensitive.values()))[:300], flush=True)
+                    print('log: ' + redact_output(line, list(sensitive.values()))[:300], flush=True)
                 report.not_verified()
             if not teardown(live, project):
                 failed = True

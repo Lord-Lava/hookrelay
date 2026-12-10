@@ -38,6 +38,22 @@ JUNIT = '''<?xml version="1.0" encoding="UTF-8"?>
 '''
 
 
+class FakePlaywrightProcess:
+    """A subprocess.Popen stand-in of a Playwright run: its output lines, then an exit or a timeout."""
+
+    def __init__(self, lines, returncode=0, timeout=False):
+        self.stdout = iter(lines)
+        self.returncode, self.timeout, self.killed = returncode, timeout, False
+
+    def wait(self, timeout=None):
+        if self.timeout and not self.killed:
+            raise subprocess.TimeoutExpired('docker run', timeout)
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+
+
 class VerifyDashboardE2eTest(unittest.TestCase):
 
     # ==================== VERSIONS ====================
@@ -284,17 +300,18 @@ class VerifyDashboardE2eTest(unittest.TestCase):
     def test_givenTimedOutPlaywrightRun_whenRun_thenNamedContainerRemovedAndTimeoutRaised(self):
         # Given: the docker CLI times out; killing it would leave the container running
         calls = []
+        process = FakePlaywrightProcess([], timeout=True)
 
         def fake_run(command, **_):
             calls.append(command)
-            if command[:2] == ['docker', 'run']:
-                raise subprocess.TimeoutExpired(command, 1800)
             return subprocess.CompletedProcess(command, 0, '', '')
 
         # When / Then
-        with mock.patch.object(e2e.subprocess, 'run', side_effect=fake_run):
+        with mock.patch.object(e2e.subprocess, 'Popen', return_value=process), \
+                mock.patch.object(e2e.subprocess, 'run', side_effect=fake_run), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(subprocess.TimeoutExpired):
                 e2e.run_playwright(['docker', 'run', '--name', 'run0123-playwright-main'], 'run0123-playwright-main')
+        self.assertTrue(process.killed)
         self.assertEqual(['docker', 'rm', '-f', 'run0123-playwright-main'], calls[-1][:4])
 
     def test_givenFinishedPlaywrightRun_whenRun_thenExitStatusReturnedAndContainerRemovalAttempted(self):
@@ -303,15 +320,51 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         def fake_run(command, **_):
             calls.append(command)
-            return subprocess.CompletedProcess(command, 1 if command[:2] == ['docker', 'run'] else 0, '', '')
+            return subprocess.CompletedProcess(command, 0, '', '')
 
         # When
-        with mock.patch.object(e2e.subprocess, 'run', side_effect=fake_run):
+        with mock.patch.object(e2e.subprocess, 'Popen', return_value=FakePlaywrightProcess(['  ok 1 test\n'], returncode=1)), \
+                mock.patch.object(e2e.subprocess, 'run', side_effect=fake_run), contextlib.redirect_stdout(io.StringIO()):
             status = e2e.run_playwright(['docker', 'run'], 'run0123-playwright-main')
 
         # Then
         self.assertEqual(1, status)
         self.assertEqual(['docker', 'rm', '-f', 'run0123-playwright-main'], calls[-1][:4])
+
+    def test_givenFailureMessageQuotingSecrets_whenPlaywrightOutputCopied_thenEachRedacted(self):
+        # Given: a failure message that quotes a log line with an ID token, a known generated secret,
+        # an API key, a signing secret (percent-encoded too) and an invitation token
+        token = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.c2lnbmF0dXJl'
+        api_key = 'hr_live_' + 'A' * 12 + '_' + 'b' * 43
+        signing = 'whsec_' + 'C' * 43 + '='
+        invitation = 'hri_' + 'd' * 43
+        lines = [f'Received string: "x-action-redirect: /logout?id_token_hint={token}"\n',
+                 f'generated-admin-secret {api_key} {signing} whsec_{"E" * 43}%3D {invitation}\n']
+        out = io.StringIO()
+
+        # When
+        e2e.copy_redacted(lines, ('generated-admin-secret',), out)
+
+        # Then
+        printed = out.getvalue()
+        for secret in (token, 'generated-admin-secret', api_key, signing, 'E' * 43, invitation):
+            self.assertNotIn(secret, printed)
+        self.assertEqual(6, printed.count('[redacted]'))
+
+    def test_givenJunitReportWithAToken_whenRedacted_thenStillXmlWithoutTheToken(self):
+        # Given
+        token = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.c2lnbmF0dXJl'
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / 'junit.xml'
+            report.write_text(f'<testsuites><testsuite name="x" tests="1"><testcase name="t"><failure message="{token}"/></testcase></testsuite></testsuites>')
+
+            # When
+            e2e.redact_report(report, ())
+
+            # Then
+            text = report.read_text()
+            self.assertNotIn(token, text)
+            self.assertEqual('[redacted]', e2e.ElementTree.parse(report).find('.//failure').get('message'))
 
     # ==================== TEARDOWN AND REPORT DIRECTORY ====================
 
