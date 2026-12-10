@@ -137,8 +137,10 @@ export const USER_LABELS = [
   'keyboardLeaver',
   'keyboardEndpointEditor',
   'keyboardPagerOwner',
-  // F.9 PR review fixes: the truncated values of a real list
+  // F.9 PR review fixes: the truncated values of a real list and Escape on the idle warning
   'a11yTruncationOwner',
+  'idleEscape',
+  'idleUnconfirmedEscape',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];

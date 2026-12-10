@@ -97,6 +97,16 @@ function reads(actions: IdleActions): IdleActions['seen'] {
   return actions.seen.filter((action) => action.kind === 'read');
 }
 
+/** Records the name of every element that receives focus from now on, in this document. */
+async function recordFocus(page: Page): Promise<() => Promise<string[]>> {
+  await page.evaluate(() => {
+    const focused: string[] = [];
+    Object.assign(window, { hookRelayFocused: focused });
+    document.addEventListener('focusin', (event) => focused.push(event.target instanceof HTMLElement ? event.target.innerText : ''));
+  });
+  return () => page.evaluate(() => (window as unknown as { hookRelayFocused: string[] }).hookRelayFocused);
+}
+
 // ==================== WARNING AND EXTENSION ====================
 
 test('givenIdleSession_whenWarningShown_thenExtendKeepsSession', async ({ page }, testInfo) => {
@@ -109,6 +119,7 @@ test('givenIdleSession_whenWarningShown_thenExtendKeepsSession', async ({ page }
   await page.keyboard.press('Tab');
   const skipLink = page.getByRole('link', { name: 'Skip to main content' });
   await expect(skipLink).toBeFocused();
+  const focused = await recordFocus(page);
 
   // When: the fake clock reaches the warning (the countdown asks the server again)
   await page.clock.runFor(31_000);
@@ -119,6 +130,9 @@ test('givenIdleSession_whenWarningShown_thenExtendKeepsSession', async ({ page }
   await expect(dialog).toHaveAccessibleDescription(IDLE_TEXT);
   const stay = dialog.getByRole('button', { name: 'Stay signed in' });
   await expect(stay).toBeFocused();
+  // focus went straight to it: the dialog opened with "Stay signed in" as its autofocus, never
+  // through "Sign out", its first control (design D.20; F.9 PR review 11)
+  expect(await focused()).toEqual(['Stay signed in']);
   await page.keyboard.press('Shift+Tab');
   await expect(dialog.getByRole('button', { name: 'Sign out' })).toBeFocused();
   await page.keyboard.press('Tab');
@@ -202,7 +216,10 @@ test('givenClientNavigationWithinIdleWindow_whenWarningDue_thenNoDialog', async 
   }
 
   // Then: one more read when the countdown reached two minutes before the first deadline (and no
-  // other: the warning stayed mounted), its answer outside the window; the dialog never opened
+  // other: the warning stayed mounted), its answer outside the window; the dialog never opened.
+  // The server half (a render past the 60-second throttle moves the deadline the read returns) is
+  // the standalone check's givenSessionOlderThanTheThrottle_whenPageRenderedAndExtended_thenEachMovesTheDeadline,
+  // on the same build: this browser test keeps the server's clock itself (F.9 PR review 9)
   expect(reads(actions).map((action) => action.sent.session === 'live' && action.sent.remainingMs > WARNING_WINDOW)).toEqual([true, true]);
   expect(openings).toEqual([]);
 });
@@ -253,6 +270,93 @@ test('givenIdleDeadlineBeyondAbsoluteExpiry_whenWarningDue_thenWarnAtAbsoluteDea
   await actions.received('extend', 1);
   await expect(dialog).toHaveAccessibleDescription(ABSOLUTE_TEXT);
   await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
+});
+
+// ==================== ESCAPE ====================
+
+test('givenIdleWarning_whenEscapePressed_thenOneExtensionMovesTheDeadlineAndDialogStaysOpenWhilePending', async ({ page }, testInfo) => {
+  // Given: the warning at the idle limit (the server said 1 minute 40 seconds), "Stay signed in"
+  // focused; the extension's answer will be held, and every Server Action request is counted
+  const { actions, openings } = await signedInWithFakeClock(page, testInfo, 'idleEscape');
+  actions.answer('read', live(100_000));
+  await openProtectedPage(page, actions);
+  const dialog = warning(page);
+  await expect(dialog.getByRole('button', { name: 'Stay signed in' })).toBeFocused();
+  const actionRequests: Request[] = [];
+  page.on('request', (request) => {
+    if (request.headers()['next-action'] !== undefined) {
+      actionRequests.push(request);
+    }
+  });
+  const held = actions.hold('extend');
+
+  // When: Escape, which means carrying on, and Escape again while the real extension runs
+  await page.keyboard.press('Escape');
+  await held.arrived;
+  const staying = dialog.getByRole('button', { name: 'Staying signed in…' });
+  await expect(staying).toBeFocused();
+  await page.keyboard.press('Escape');
+
+  // Then: the dialog stays open while the request runs, focus on its button
+  await expect(dialog).toBeVisible();
+  await expect(staying).toBeFocused();
+  await expect(staying).toHaveAttribute('aria-disabled', 'true');
+
+  // When: the real answer arrives
+  held.release();
+
+  // Then: the dialog closes; one request in all, the extension, whose real answer moved the
+  // deadline past the first read's (inside the throttle only the extension can have moved it)
+  await expect(idleDialog(page)).toBeHidden();
+  await actions.received('extend', 1);
+  expect(actionRequests).toHaveLength(1);
+  expect(actions.count('extend')).toBe(1);
+  const extension = actions.seen.find((action) => action.kind === 'extend');
+  const firstRead = reads(actions)[0];
+  expect(
+    firstRead?.real.session === 'live' && extension?.real.session === 'live' && extension.real.remainingMs > firstRead.real.remainingMs,
+    'the extension moved the real deadline past the first read\'s',
+  ).toBe(true);
+  expect(openings).toEqual(['open', 'closed']);
+});
+
+test('givenCouldNotCheckDialog_whenEscapePressed_thenHiddenAndAutomaticRetriesGoOn', async ({ page }, testInfo) => {
+  // Given: the warning (the server said 1 minute 40 seconds); at zero the server cannot be asked,
+  // and neither can it at the first automatic retry
+  const { actions, openings, sessionEnded } = await signedInWithFakeClock(page, testInfo, 'idleUnconfirmedEscape');
+  actions.answer('read', live(100_000));
+  await openProtectedPage(page, actions);
+  await expect(warning(page)).toBeVisible();
+  actions.fail('read');
+  actions.fail('read');
+  await page.clock.runFor(100_000);
+  const unconfirmed = page.getByRole('dialog', { name: 'We could not check your session' });
+  await expect(unconfirmed.getByRole('button', { name: 'Try again' })).toBeFocused();
+
+  // When: Escape
+  await page.keyboard.press('Escape');
+
+  // Then: the dialog closes
+  await expect(idleDialog(page)).toBeHidden();
+
+  // When: the first automatic retry is due, 30 seconds after the failed check, and fails
+  await page.clock.runFor(30_000);
+
+  // Then: it was sent, and the dialog stays closed
+  await expect.poll(() => actions.failed, { message: 'the zero check and the first automatic retry failed' }).toBe(2);
+  await expect(idleDialog(page)).toBeHidden();
+
+  // When: the next retry, a minute later, reaches the server (its real answer: the session is live)
+  const answered = actions.count('read');
+  await page.clock.runFor(60_000);
+
+  // Then: asked again; the dialog stays closed, no redirect
+  await actions.received('read', answered + 1);
+  await expect(idleDialog(page)).toBeHidden();
+  expect(sessionEnded).toEqual([]);
+  await expect(page).toHaveURL(`${DASHBOARD}${PROTECTED_PAGE}`);
+  // the warning, then "could not check" (closed and opened again), then closed by Escape only
+  expect(openings).toEqual(['open', 'closed', 'open', 'closed']);
 });
 
 // ==================== BROWSER CLOCK SKEW ====================
@@ -483,8 +587,12 @@ test('givenIdleWarning_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', as
   expect(actions.failed).toBe(2);
   await page.keyboard.press('Enter');
   await expect(idleDialog(page)).toBeHidden();
+  // a read after a wake is tried once more after 3 seconds before "could not check" shows
+  actions.fail('read');
   actions.fail('read');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.clock.runFor(3_000);
   await expect(tryAgain).toBeFocused();
+  expect(actions.failed).toBe(4);
   await expectNoSeriousAxeViolationsInState(page, testInfo, 'idle warning, session not confirmed');
 });
