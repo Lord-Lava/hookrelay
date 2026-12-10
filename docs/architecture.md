@@ -5019,4 +5019,13 @@ assertions).
 
 **Evidence (F.7, CodeRabbit on #71).** The fixes of the six review comments add one journey: Keycloak
 returns an unconfirmed deletion's end-session `state` to `/signed-out`, which says the deletion may
-still be completing. The Playwright suite (65 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox).
+still be completing. The other fixes are a linear-time typed-confirmation strip after the length
+check, the deletion's own 30 s deadline with an unconfirmed outcome that ends the session, the audit
+filter's project-ID fallback when the project list cannot be loaded, "First page" for an exhausted
+cursor, a stricter zero-count leak check, and the harness's run identifier kept out of its seeding
+loop. The Playwright suite (65 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox)
+passed on 2026-12-10 on commit eff3831, rebased on main 1e1a87d, with images built from that tree
+locally as in F.5: 130 tests in the main phase and 2 in the backend-401 phase, with no failure, error
+or skip; none of the 120 secrets the tests recorded was in any of the 17 log captures, and the run's
+log and JUnit reports hold no JWS. `scripts/verify-compose-prod.py --live` passed with the same
+images (27 static rules and 29 runtime assertions).
