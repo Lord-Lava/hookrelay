@@ -24,6 +24,22 @@ import { DASHBOARD, expectNoPageScroll, expectNoSeriousAxeViolations, recordCrea
 /** The event page's data region (`JsonText`'s `pre`, `role="region"`). */
 const LARGE_DATA_REGION = 'pre[role="region"][aria-label="Event data"]';
 
+/**
+ * A list's table stays near its designed width with values at the contract's maximum (F.7 UI
+ * review): a cut value caps its column, so the table's region scrolls by at most a little more than
+ * the designed width, the wider of the region and the table's own minimum width. Before the fix a
+ * 128-character event type made its column 979 px wide and the region scrolled to 2185 px.
+ */
+async function expectTableWithinItsWidth(page: Page, caption: string, label: string): Promise<void> {
+  const region = page.getByRole('region', { name: caption, exact: true });
+  const { scroll, designed } = await region.evaluate((element) => {
+    const table = element.querySelector('table');
+    const minimum = table === null ? 0 : Number.parseFloat(getComputedStyle(table).minWidth) || 0;
+    return { scroll: element.scrollWidth, designed: Math.max(element.clientWidth, minimum) };
+  });
+  expect(scroll, `the ${caption} table's width on ${label} (designed ${designed} px)`).toBeLessThanOrEqual(designed + 160);
+}
+
 /** The endpoint ID of the first row of the endpoints table. */
 async function firstEndpointId(page: Page): Promise<string> {
   const href = (await page.getByRole('table', { name: 'Endpoints' }).locator('tbody th a').first().getAttribute('href')) ?? '';
@@ -156,11 +172,13 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
 
 test('givenLongEndpointUrlAndEventType_whenOperationsPagesOpenedAt320_thenNoPageLevelHorizontalScroll', async ({ page }, testInfo) => {
   test.slow();
-  // Given: an endpoint URL and an event type without a break opportunity, and a dead letter of both
+  // Given: an endpoint URL and an event type at the contract's maximum (2048 and 128 characters)
+  // without a break opportunity, and a dead letter of both
   const setup = await projectWithKey(page, userFor(testInfo, 'operationsNarrowOwner'), 'Operations reflow');
   const api = await machineApi(setup.apiKey);
-  const url = `${receiver()}/hook/gone?${'q'.repeat(240)}`;
-  const eventType = `order.${'a'.repeat(110)}`;
+  const prefix = `${receiver()}/hook/gone?`;
+  const url = `${prefix}${'q'.repeat(2048 - prefix.length)}`;
+  const eventType = `order.${'a'.repeat(128 - 'order.'.length)}`;
   const endpointId = await endpointViaApi(api, url, [eventType]);
   const eventId = await eventViaApi(api, eventType, '{"orderId":"88412"}');
   const [deliveryId = ''] = await deliveriesOf(api, eventId, 'DEAD_LETTERED');
@@ -174,6 +192,7 @@ test('givenLongEndpointUrlAndEventType_whenOperationsPagesOpenedAt320_thenNoPage
   const listed = page.getByRole('table', { name: 'Endpoints' }).getByRole('link', { name: url });
   expect(await listed.evaluate((element) => [getComputedStyle(element).textOverflow, element.scrollWidth > element.clientWidth])).toEqual(['ellipsis', true]);
   await expect(listed).toHaveAccessibleDescription(url);
+  await expectTableWithinItsWidth(page, 'Endpoints', 'endpoints at 320 px');
   await page.goto(`${base}/endpoints/${endpointId}`);
   await expect(page.getByRole('heading', { level: 1, name: url })).toBeVisible();
   await expectNoPageScroll(page, 'endpoint at 320 px');
@@ -194,6 +213,7 @@ test('givenLongEndpointUrlAndEventType_whenOperationsPagesOpenedAt320_thenNoPage
   await page.goto(`${base}/deliveries`);
   await page.getByRole('button', { name: 'Filters' }).click();
   await expectNoPageScroll(page, 'deliveries with the filters open at 320 px');
+  await expectTableWithinItsWidth(page, 'Deliveries, newest first', 'deliveries at 320 px');
   await page.goto(`${base}/deliveries/${deliveryId}`);
   await expectNoPageScroll(page, 'delivery at 320 px');
   await page.getByRole('button', { name: 'Replay delivery' }).click();
@@ -214,6 +234,9 @@ test('givenLongEndpointUrlAndEventType_whenOperationsPagesOpenedAt320_thenNoPage
     await expect(page.getByLabel('Created from')).toBeVisible();
     await expect(page.getByRole('button', { name: /^Filters/ })).toBeHidden();
     await expectNoPageScroll(page, `deliveries with the filters at ${width} px`);
+    await expectTableWithinItsWidth(page, 'Deliveries, newest first', `deliveries at ${width} px`);
   }
+  await page.goto(`${base}/endpoints`);
+  await expectTableWithinItsWidth(page, 'Endpoints', 'endpoints at 1280 px');
   await api.dispose();
 });

@@ -4,7 +4,7 @@
 .wrapper {
   position: relative;
   display: block;
-  max-width: min(100%, var(--hr-truncate-width, 20rem));
+  max-width: var(--hr-truncate-width, 20rem);
 }
 
 .value {
