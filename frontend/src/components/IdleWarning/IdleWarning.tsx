@@ -93,6 +93,7 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
 
   const open = view.kind !== 'hidden';
   const form = view.kind === 'hidden' ? null : view.kind === 'warning' ? `warning-${view.limit}` : 'unconfirmed';
+  /** The form the effect below last showed, or null once it closed the dialog; the close handler reads it. */
   const shownForm = useRef<string | null>(null);
   useEffect(() => {
     const element = dialog.current;
@@ -137,7 +138,7 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
       aria-labelledby={open ? titleId : undefined}
       aria-describedby={open ? bodyId : undefined}
       onCancel={onCancel}
-      onClose={(event) => handleWarningClose(view, event.currentTarget, monitor.current)}
+      onClose={(event) => handleWarningClose(shownForm.current !== null, view, event.currentTarget, monitor.current)}
       data-idle-warning=""
       data-deadline-read={checked ? 'done' : 'pending'}
     >

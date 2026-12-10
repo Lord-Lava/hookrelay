@@ -70,17 +70,25 @@ export function dismissWarning(view: IdleView, monitor: IdleControls | null): vo
 }
 
 /**
- * The warning's `close` event, by ConfirmDialog's rule (`close-event.ts`). A close event delivered
- * while the dialog is shown again is an earlier opening's, and a close the component made itself
- * (the view hidden) needs nothing. A close the browser made on its own while the view still shows
- * the warning (a close request without a cancelable cancel event, such as a repeated Escape) would
- * leave the view `warning` with the dialog closed: it counts as closing the warning
- * ({@link dismissWarning}). At the idle limit that is the extension, during which the dialog stays
- * shown, as after Escape, so its outcome (a failure's message, or the absolute limit's copy) is
- * seen; the other forms' dismissals hide the view.
+ * The warning's `close` event, by ConfirmDialog's rule (`close-event.ts`), where `requested` is
+ * whether the component last showed the dialog (its effect's last step), not whether the view
+ * shows a warning: the view comes from a Server Action's answer, so React runs the effect that
+ * shows the dialog some time after it renders the view, and a close event of the earlier opening
+ * can arrive in between, the dialog still closed. A close event delivered while the dialog is shown
+ * again is an earlier opening's, and a close the component made itself needs nothing. A close the
+ * browser made on its own while the component shows the dialog (a close request without a
+ * cancelable cancel event, such as a repeated Escape) would leave the view `warning` with the dialog
+ * closed: it counts as closing the warning ({@link dismissWarning}). At the idle limit that is the
+ * extension, during which the dialog stays shown, as after Escape, so its outcome (a failure's
+ * message, or the absolute limit's copy) is seen; the other forms' dismissals hide the view.
  */
-export function handleWarningClose(view: IdleView, dialog: { readonly open: boolean; showModal(): void }, monitor: IdleControls | null): void {
-  if (monitor === null || dialogCloseOutcome(view.kind !== 'hidden', dialog.open) !== 'browser-closed') {
+export function handleWarningClose(
+  requested: boolean,
+  view: IdleView,
+  dialog: { readonly open: boolean; showModal(): void },
+  monitor: IdleControls | null,
+): void {
+  if (monitor === null || view.kind === 'hidden' || dialogCloseOutcome(requested, dialog.open) !== 'browser-closed') {
     return;
   }
   dismissWarning(view, monitor);

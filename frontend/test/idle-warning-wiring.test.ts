@@ -146,7 +146,7 @@ describe('IdleWarning closing', () => {
     const dialog = new FakeDialog(false);
 
     // When: its close event arrives
-    handleWarningClose(IDLE, dialog, monitor);
+    handleWarningClose(true, IDLE, dialog, monitor);
 
     // Then: carrying on, as Escape means, with the dialog shown while the extension runs
     assert.deepEqual(calls, ['extend']);
@@ -159,7 +159,7 @@ describe('IdleWarning closing', () => {
     const dialog = new FakeDialog(false);
 
     // When
-    handleWarningClose({ ...IDLE, pending: true }, dialog, monitor);
+    handleWarningClose(true, { ...IDLE, pending: true }, dialog, monitor);
 
     // Then: the dialog follows the view, which still shows the pending extension
     assert.deepEqual(calls, ['extend']);
@@ -177,7 +177,7 @@ describe('IdleWarning closing', () => {
       const dialog = new FakeDialog(false);
 
       // When
-      handleWarningClose(view, dialog, monitor);
+      handleWarningClose(true, view, dialog, monitor);
 
       // Then: the dismissal hides the view, so the dialog stays closed
       assert.deepEqual(calls, [call]);
@@ -192,9 +192,24 @@ describe('IdleWarning closing', () => {
     const dialog = new FakeDialog(true);
 
     // When
-    handleWarningClose(ABSOLUTE, dialog, monitor);
+    handleWarningClose(true, ABSOLUTE, dialog, monitor);
 
     // Then
+    assert.deepEqual(calls, []);
+    assert.equal(dialog.shows, 0);
+  });
+
+  test('givenWarningRenderedBeforeItsEffectShowsTheDialog_whenAnEarlierOpeningsCloseArrives_thenIgnored', () => {
+    // Given: a wake hid the warning (the effect closed the dialog, so the component no longer shows
+    // it), and the post-wake answer has rendered the warning again, but the effect that shows the
+    // dialog has not run yet when the earlier close event arrives (the e2e run of this batch)
+    const { monitor, calls } = recordingMonitor();
+    const dialog = new FakeDialog(false);
+
+    // When
+    handleWarningClose(false, IDLE, dialog, monitor);
+
+    // Then: not the browser's close; no extension, and the effect shows the dialog as usual
     assert.deepEqual(calls, []);
     assert.equal(dialog.shows, 0);
   });
@@ -205,7 +220,7 @@ describe('IdleWarning closing', () => {
     const dialog = new FakeDialog(false);
 
     // When
-    handleWarningClose(HIDDEN, dialog, monitor);
+    handleWarningClose(false, HIDDEN, dialog, monitor);
 
     // Then
     assert.deepEqual(calls, []);
@@ -216,10 +231,12 @@ describe('IdleWarning closing', () => {
     // Given
     const source = readFileSync(new URL('../src/components/IdleWarning/IdleWarning.tsx', import.meta.url), 'utf8');
 
-    // When / Then: the monitor listens to the real document and window for as long as it runs, and
-    // the dialog's cancel and close events pass the latest view and the element
+    // When / Then: the monitor listens to the real document and window for as long as it runs; the
+    // dialog's cancel and close events pass the latest view and the element, and the close event
+    // whether the effect, which records the form it showed after each step, last showed the dialog
     assert.match(source, /const stopListening = listenToBrowser\(instance, \{ document, window \}\);\n\s*return \(\) => \{\n\s*stopListening\(\);\n\s*instance\.stop\(\);/);
     assert.match(source, /event\.preventDefault\(\);\n\s*dismissWarning\(view, monitor\.current\);/);
-    assert.match(source, /onCancel=\{onCancel\}\n\s*onClose=\{\(event\) => handleWarningClose\(view, event\.currentTarget, monitor\.current\)\}/);
+    assert.match(source, /onCancel=\{onCancel\}\n\s*onClose=\{\(event\) => handleWarningClose\(shownForm\.current !== null, view, event\.currentTarget, monitor\.current\)\}/);
+    assert.match(source, /element\.close\(\);\n\s*\}\n\s*shownForm\.current = form;\n\s*\}, \[form\]\);/);
   });
 });
