@@ -59,7 +59,7 @@ export default async function ApiKeysPage({ params, searchParams }: Props) {
     return (
       <>
         <PageHeader title={title} crumbs={crumbs} />
-        <PageProblemView problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={firstPageHref} />
+        <PageProblemView problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={firstPageHref} headingLevel={2} />
       </>
     );
   }
@@ -76,6 +76,7 @@ export default async function ApiKeysPage({ params, searchParams }: Props) {
         retryHref={path}
         firstPageHref={firstPageHref}
         organizationName={organization.name}
+        headingLevel={2}
       />
     ) : (
       <section aria-label="Keys" className={styles['section']}>

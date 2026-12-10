@@ -66,7 +66,7 @@ export default async function OrganizationPage({ params, searchParams }: Props) 
       <section id="projects" aria-labelledby="organization-projects" className={styles['sections']}>
         <h2 id="organization-projects">Projects</h2>
         {projects.kind === 'problem' ? (
-          <PageProblemView problem={projects.problem} requestId={projects.requestId} retryHref={base} organizationName={organization.name} />
+          <PageProblemView problem={projects.problem} requestId={projects.requestId} retryHref={base} organizationName={organization.name} headingLevel={2} />
         ) : projects.value.length === 0 ? (
           <EmptyState
             icon={Folder}
