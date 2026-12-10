@@ -516,6 +516,32 @@ Testcontainers `GenericContainer` and `ImageFromDockerfile`.
   authentication built into the backend (password storage and recovery flows in a codebase whose
   security effort is on delivery), another self-hosted IdP (Keycloak is the most widely deployed
   Apache-2.0 option with OIDC, PKCE, brute-force protection and an Admin API).
+- Re-pin, 2026-12-11 (Dependabot PR #55, superseded by this change):
+  - **The new digest.** Keycloak published rebuild `26.8.2-4` (2026-12-07) of the same release, now
+    under tags `26.8.2`, `26.8.2-4`, `26.8` and `latest`, index digest `sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43`
+    (`docker buildx imagetools inspect`), on the same platforms (amd64, arm64, ppc64le).
+  - **What changed inside.** Compared from the two images' RPM databases on linux/arm64 (`rpm
+    --dbpath` in `registry.access.redhat.com/ubi9/ubi-minimal`, offline): both have 44 packages,
+    and the only one that differs is `sqlite-libs` 3.34.1-11.el9_8 → **3.34.1-12.el9_9**, Red Hat's
+    fix for the HIGH CVE-2026-119373, CVE-2026-119379 and CVE-2026-119586 (RHSA-2026:104830,
+    2026-11-30, Red Hat security data API). Those three entries are
+    removed from `deploy/keycloak/trivyignore.yaml`.
+  - **Still excepted.** `glibc` 2.34-290.el9_9 and `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9
+    are unchanged, so CVE-2026-136270 (glibc, expires 2026-12-23; Red Hat's RHEL 9 fix is RHSA-2026:110819,
+    `glibc-2.34-290.el9_9.2` of 2026-12-09, not yet in a Keycloak rebuild), CVE-2026-91403 (the JDK)
+    and CVE-2026-102554 (guava) remain. The files under `/opt/keycloak` are identical in both
+    images (502 files hashed on amd64 and arm64).
+  - **Still the right release.** 26.8.2 is still the newest Keycloak release (GitHub releases API,
+    read 2026-12-11). No Keycloak repository advisory affects 26.8.2; GHSA-f8m4-v488-rmrm's range
+    reads `< 26.37.1`, an upstream typo for its patched 26.7.1 (SAML broker metadata import; the
+    HookRelay realm has no identity provider).
+  - **Scans.** The independent review of this change ran Trivy 0.76.2 (the pinned scanner image)
+    with a database downloaded on 2026-12-10: the image built from this Dockerfile (arm64) and the
+    new amd64 base report 0 unignored HIGH/CRITICAL findings (2 suppressed: CVE-2026-91403 and
+    CVE-2026-102554); the old base with the reduced ignore file reports exactly the three sqlite
+    HIGHs. The package comparison was repeated on amd64 with the same result. Not verified: the
+    ppc64le packages and an amd64 build of the final image; CI's `image-scans` gates both platforms'
+    image it builds.
 
 ## Release tooling — 2026-12-03 (remediation step R8.2)
 
@@ -841,7 +867,7 @@ Triggered by `Verify/image` failure on PR #53 (`Verify` run `48321442765`, Trivy
 - **Database image (`deploy/postgres/Dockerfile`, `postgres:18.7` Debian 13):** Debian `trixie-security` (`DSA-6693-1`) ships `2.41-12+deb13u6`, while the upstream `postgres:18.7` image still carried `2.41-12+deb13u4`/`deb13u5`. Added `libc-bin`, `libc-l10n`, `libc6` and `locales` (`>= 2.41-12+deb13u6`) to the existing `--only-upgrade` and version-floor verification loop, keeping all existing reviewed PURLs in `deploy/postgres/trivyignore.yaml` intact.
 - **Python smoke receiver and egress probe (`python:3.13.18-alpine`):** Upstream rebuilt `python:3.13.18-alpine` on 2026-12-08 as multi-platform index `sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5` on **Alpine 3.25** (with `sqlite-libs` `3.54.1-r0`, BusyBox `1.38.0-r9`, and OpenSSL `3.5.10-r0`), fixing all three SQLite advisories and all Alpine base BusyBox/OpenSSL advisories. Updated the pinned digest in `scripts/verify-compose.py`, `deploy/staging-receiver/compose.yml`, `deploy/egress/verify-egress.sh`, `docs/stack-versions.md` and this document. `caddy:2.11.9-alpine` remains at `sha256:003a9780...` (Alpine 3.24.4), so the Alpine BusyBox (`CVE-2026-140044`) and OpenSSL (`CVE-2026-107494`, `CVE-2026-124709`) exceptions in `deploy/trivyignore.yaml` now match **only Caddy**, while Python's uninvoked `pip 26.2.2` exceptions remain active.
 - **RabbitMQ (`rabbitmq:4.4.1-management@sha256:d7494945...`):** Upstream Ubuntu 26.04 (`2.43-2ubuntu2.7`) has not rebuilt with `2.43-2ubuntu2.8` yet. Recorded a reviewed, version-scoped, short-lived expiring (`2026-12-23`, owner: the maintainer) exception for `CVE-2026-136270` (`libc-bin`, `libc-gconv-modules-extra`, `libc6` `@2.43-2ubuntu2.7`) in `deploy/trivyignore.yaml`; compensating controls are `user: "999:999"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, internal `data` network only, and management port `15672` unpublished. Removal condition: pin the rebuilt upstream `rabbitmq:4.4.1-management` digest once published (`2.43-2ubuntu2.8` or later), and delete the entry in that same PR.
-- **Keycloak (`hookrelay-keycloak`, `quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e...`):** Red Hat issued `RHSA-2026:110775` for RHEL 9 `glibc` (`2.34-290.el9_9` in the pinned UBI 9 image), and upstream `26.8.2` ships no package manager (`rpm`/`microdnf`/`dnf` are absent). Recorded a reviewed, version-scoped, short-lived expiring (`2026-12-23`, owner: the maintainer) exception for `CVE-2026-136270` (`glibc`, `glibc-common`, `glibc-langpack-en` `@2.34-290.el9_9`) in `deploy/keycloak/trivyignore.yaml`; compensating controls are `user: "1000:0"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, no published host port, and internal edge routing behind Caddy. Removal condition: pin a rebuilt upstream Keycloak digest carrying a UBI 9 glibc rebuild, and delete the entry in that same PR.
+- **Keycloak (`hookrelay-keycloak`, `quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e...`):** Red Hat issued `RHSA-2026:110775` (RHEL 10; the RHEL 9 advisory is `RHSA-2026:110819`, `glibc-2.34-290.el9_9.2`, corrected 2026-12-11) for `glibc` (`2.34-290.el9_9` in the pinned UBI 9 image), and upstream `26.8.2` ships no package manager (`rpm`/`microdnf`/`dnf` are absent). Recorded a reviewed, version-scoped, short-lived expiring (`2026-12-23`, owner: the maintainer) exception for `CVE-2026-136270` (`glibc`, `glibc-common`, `glibc-langpack-en` `@2.34-290.el9_9`) in `deploy/keycloak/trivyignore.yaml`; compensating controls are `user: "1000:0"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, no published host port, and internal edge routing behind Caddy. Removal condition: pin a rebuilt upstream Keycloak digest carrying a UBI 9 glibc rebuild, and delete the entry in that same PR.
 - **Maintainer status:** approved for beta CI/deployment (`2026-12-09`); local Docker daemon was unavailable, and CI `Verify` run `48327643605` (Trivy 0.76.2) verified `0` unignored HIGH/CRITICAL findings across `trivy-image.json`, `trivy-postgres.json`, `trivy-keycloak.json`, `trivy-deploy-caddy.json`, `trivy-deploy-python.json` (`alpine 3.25.0`), and `trivy-deploy-rabbitmq.json` (`CVE-2026-136270` suppressed).
 
 ## Dashboard toolchain - 2026-12-07 (step F.1 of FRONTEND_PLAN.md)

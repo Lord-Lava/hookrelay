@@ -9,31 +9,15 @@
 # Scope. scripts/scan-containers.sh loads this file only for an image named hookrelay-keycloak
 # (verify.yml and release.yml pass it); the application image is never scanned with an ignore file.
 # Source: Trivy 0.76.2 on CI run 47678878411. Every entry is a HIGH advisory in the official
-# quay.io/keycloak/keycloak:26.8.2 image (digest sha256:7e66a96e…, rebuild 26.8.2-3 of 2026-11-19,
-# the newest image of the newest release on 2026-12-06), which HookRelay re-packages with
+# quay.io/keycloak/keycloak:26.8.2 image (first reviewed on digest sha256:7e66a96e…, rebuild 26.8.2-3 of
+# 2026-11-19, the newest image of the newest release on 2026-12-06; on 2026-12-11 the pin moved to
+# Keycloak's rebuild 26.8.2-4 of 2026-12-07, sha256:b12c63c2…, whose only package change is sqlite-libs 3.34.1-12.el9_9, so the
+# three sqlite-libs entries were removed), which HookRelay re-packages with
 # `kc.sh build` only; the image has no package manager, so a fix comes from a Keycloak rebuild or
 # release. Each entry is scoped to the exact package version, so it stops matching once Keycloak
 # ships a fixed package, and expires on 2027-01-04: re-run the scan monthly, take Keycloak's newer
 # digest, and drop or re-review the rest.
 vulnerabilities:
-  - id: CVE-2026-119373
-    purls:
-      - pkg:rpm/redhat/sqlite-libs@3.34.1-11.el9_8
-    statement: >-
-      HIGH, SQLite FTS5 heap overflow in the UBI 9 base's sqlite-libs; Keycloak is a Java server that never loads libsqlite (its database is PostgreSQL over JDBC), the image has no sqlite3 program, and no untrusted input reaches the library. Red Hat's fix 3.34.1-12.el9_9 arrives with Keycloak's next image rebuild.
-    expired_at: 2027-01-04
-  - id: CVE-2026-119379
-    purls:
-      - pkg:rpm/redhat/sqlite-libs@3.34.1-11.el9_8
-    statement: >-
-      HIGH, crafted SQLite session changesets in the UBI 9 base's sqlite-libs; Keycloak never loads libsqlite and applies no changeset, the image has no sqlite3 program. Red Hat's fix 3.34.1-12.el9_9 arrives with Keycloak's next image rebuild.
-    expired_at: 2027-01-04
-  - id: CVE-2026-119586
-    purls:
-      - pkg:rpm/redhat/sqlite-libs@3.34.1-11.el9_8
-    statement: >-
-      HIGH, the sqlite3 shell's .recover command; the image contains no sqlite3 program, only the library, which Keycloak never loads. Red Hat's fix 3.34.1-12.el9_9 arrives with Keycloak's next image rebuild.
-    expired_at: 2027-01-04
   - id: CVE-2026-102554
     paths: [opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar]
     purls:
@@ -55,5 +39,5 @@ vulnerabilities:
       - pkg:rpm/redhat/glibc-common@2.34-290.el9_9
       - pkg:rpm/redhat/glibc-langpack-en@2.34-290.el9_9
     statement: >-
-      HIGH (RHSA-2026:110775 / USN-9730-1), OUTPUT_CHARSET environment-variable handling in gettext() for privileged AT_SECURE programs; quay.io/keycloak/keycloak:26.8.2 ships no package manager and has no UBI rebuild with fixed glibc yet. Not reachable: Keycloak runs unprivileged (user 1000:0), read-only root file system, all capabilities dropped, no-new-privileges, and no published host port (reachable only on the internal edge network behind Caddy), with no untrusted local user able to execute setuid binaries. Reviewed 2026-12-09 (owner: maintainer). Removal condition: pin a rebuilt upstream Keycloak digest carrying a UBI 9 glibc rebuild, and delete this entry in that same PR.
+      HIGH (RHEL 9: RHSA-2026:110819, glibc 2.34-290.el9_9.2 of 2026-12-09; RHEL 10: RHSA-2026:110775; USN-9730-1), OUTPUT_CHARSET environment-variable handling in gettext() for privileged AT_SECURE programs; quay.io/keycloak/keycloak:26.8.2 ships no package manager and had no rebuild with the fixed glibc when reviewed (the 26.8.2-4 rebuild of 2026-12-07 still ships 2.34-290.el9_9; Trivy's database of 2026-12-10 no longer reports this CVE for that package, but Red Hat lists it as affected, so the entry stays until a rebuild ships 2.34-290.el9_9.2). Not reachable: Keycloak runs unprivileged (user 1000:0), read-only root file system, all capabilities dropped, no-new-privileges, and no published host port (reachable only on the internal edge network behind Caddy), with no untrusted local user able to execute setuid binaries. Reviewed 2026-12-09 (owner: maintainer). Removal condition: pin a rebuilt upstream Keycloak digest carrying a UBI 9 glibc rebuild, and delete this entry in that same PR.
     expired_at: 2026-12-23
