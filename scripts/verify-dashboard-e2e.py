@@ -19,7 +19,11 @@ runner's own HTTP client. The override adds the webhook receiver of the delivery
 serves HTTPS on 443 as receiver.smoke.test (/hook/ok 200, /hook/gone 410, ...) on its own internal
 network with a globally routable /24 that no Docker network on the host overlaps, the backend joins that
 network, trusts the run's ephemeral CA through the JVM's standard trust-store properties and runs the
-dispatcher, so the backend's SSRF and TLS rules apply unchanged. Before the tests it inserts each
+dispatcher, so the backend's SSRF and TLS rules apply unchanged. A second generated override puts
+scripts/keycloak-admin-fault-proxy.py between the backend's Keycloak admin client and Keycloak
+(FRONTEND_PLAN F.7 J, M.3): it answers 503 to the first lookup of each deletion-pending test user,
+so A.7 answers 202 DELETION_PENDING for that user, and the offboarding job waits an hour, so it does
+not complete that deletion during the run. Before the tests it inserts each
 project's sixty-member paging organization (59 synthetic members and an invitation for that project's
 paging user) with psql:
   phase main          every test except @backend-401, in Chromium and Firefox
@@ -85,6 +89,19 @@ RECEIVER_TRUSTSTORE = '/run/e2e-receiver/truststore.p12'
 KEYCLOAK_EDGE_URL = 'http://keycloak-edge:8080'
 # The receiver's host name (scripts/verify-compose.py RECEIVER_HOST), which endpoints of the tests use.
 RECEIVER_HOST = 'receiver.smoke.test'
+# The Keycloak admin fault proxy of the deletion-pending journey (FRONTEND_PLAN F.7 J, M.3): the
+# backend's admin client calls Keycloak through it, and it answers 503 to the first lookup of each
+# user whose email matches FAULT_EMAILS (global-setup.ts's address of the deletionPending label),
+# so A.7 answers 202 DELETION_PENDING for that user only. A fixed edge address, beside the static
+# ones of deploy/compose.prod.yml.
+FAULT_SERVICE = 'keycloak-admin-fault'
+FAULT_SCRIPT = ROOT / 'scripts' / 'keycloak-admin-fault-proxy.py'
+FAULT_ADDRESS = '172.30.0.50'
+FAULT_EMAILS = r'^e2e-[a-z]+-deletionpending-[0-9a-f]{12}@example\.test$'
+# The offboarding job's interval in the e2e stack: its first run is one interval after start-up, so
+# with an hour (A.7's maximum) it never completes the pending deletion while the test inspects
+# Keycloak; the run takes minutes.
+OFFBOARDING_RETRY_INTERVAL = '1h'
 ASSERTIONS = ('e2e-stack-healthy', 'e2e-realm-configured', 'e2e-paging-seeded', 'e2e-playwright-main',
               'e2e-backend-401-recreated', 'e2e-playwright-backend-401', 'e2e-no-secrets-in-logs')
 JWT = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+')
@@ -236,6 +253,42 @@ def receiver_override(helpers, subnet, material, log_dir, uid_gid):
         },
         'networks': {RECEIVER_NETWORK: {'driver': 'bridge', 'internal': True, 'enable_ipv6': False,
                                         'ipam': {'config': [{'subnet': network, 'ip_range': ip_range}]}}},
+    }, indent=2) + '\n'
+
+
+def keycloak_admin_fault_override(helpers, uid_gid):
+    """The Compose override (a temporary file, never committed) of the deletion-pending journey: the
+    fault proxy of scripts/keycloak-admin-fault-proxy.py on edge, non-root, read-only and without
+    capabilities, in front of Keycloak's edge alias; the backend's Keycloak admin client points at
+    it, and its offboarding job waits an hour. Nothing else of the backend changes: its admin client,
+    CFG-16 (an http:// base URL needs a dotless internal host) and A.7's logic run unchanged."""
+    return json.dumps({
+        'services': {
+            'backend': {
+                'environment': {
+                    'HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL': f'http://{FAULT_SERVICE}:8080',
+                    'HOOKRELAY_CONSOLE_OFFBOARDING_RETRYINTERVAL': OFFBOARDING_RETRY_INTERVAL,
+                },
+                'depends_on': {FAULT_SERVICE: {'condition': 'service_healthy'}},
+            },
+            FAULT_SERVICE: {
+                'image': helpers.RECEIVER_IMAGE,
+                'user': uid_gid,
+                'command': ['python3', '/opt/fault/keycloak-admin-fault-proxy.py', '--upstream', f'{KEYCLOAK_EDGE_URL.split("//", 1)[1]}',
+                            # $$ is Compose's escape of a literal $ (the pattern's end anchor).
+                            '--port', '8080', '--fail-once-email', FAULT_EMAILS.replace('$', '$$')],
+                'volumes': [f'{FAULT_SCRIPT}:/opt/fault/keycloak-admin-fault-proxy.py:ro'],
+                'environment': {'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1'},
+                'read_only': True,
+                'cap_drop': ['ALL'],
+                'security_opt': ['no-new-privileges:true'],
+                'networks': {'edge': {'ipv4_address': FAULT_ADDRESS}},
+                'healthcheck': {'test': ['CMD', 'python3', '-c',
+                                         "import socket; socket.create_connection(('127.0.0.1', 8080), 2).close()"],
+                                'interval': '1s', 'timeout': '3s', 'retries': 30},
+                'deploy': {'resources': {'limits': {'memory': '64m', 'pids': 64}}},
+            },
+        },
     }, indent=2) + '\n'
 
 
@@ -474,8 +527,10 @@ def run(args):
         except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             print(f'[FAIL] e2e-receiver: {str(error)[:300]}', flush=True)
             return 1
+        fault = temp / 'compose.keycloak-admin-fault.yml'
+        fault.write_text(keycloak_admin_fault_override(helpers, f'{os.getuid() or 65534}:{os.getgid() or 65534}'))
         live = vcp.Live(project, env_file)
-        live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, receiver], env_file, project)
+        live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, receiver, fault], env_file, project)
         sensitive = dict(values, **{'Keycloak bootstrap administrator password': admin_password})
         try:
             rendered = subprocess.run([sys.executable, str(vcp.RENDER_REALM), '--env-file', str(env_file)],
@@ -484,7 +539,7 @@ def run(args):
                 raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
             require_containers(started, live, report)
-            states = {service: live.inspect(service)['State'] for service in (*vcp.ADDRESSES, RECEIVER_SERVICE)}
+            states = {service: live.inspect(service)['State'] for service in (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE)}
             report.check('e2e-stack-healthy',
                          started.returncode == 0 and all(state_['Status'] == 'running' for state_ in states.values()),
                          ', '.join(f'{name} {state_["Status"]}/{(state_.get("Health") or {}).get("Status", "no healthcheck")}'
@@ -534,7 +589,7 @@ def run(args):
             streamer.start()
             for phase in ('main', 'backend-401'):
                 if phase == 'backend-401':
-                    recreated = recreate_backend(live, override, (*vcp.ADDRESSES, RECEIVER_SERVICE), captured)
+                    recreated = recreate_backend(live, override, (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE), captured)
                     audience = dict(item.split('=', 1) for item in live.inspect('backend')['Config']['Env']
                                     if '=' in item).get('HOOKRELAY_OIDC_AUDIENCE')
                     report.check('e2e-backend-401-recreated', recreated.returncode == 0 and audience == MISMATCHED_AUDIENCE,
@@ -578,7 +633,7 @@ def run(args):
             created = state / CREATED_SECRETS_FILE
             keys = created_secrets(created.read_text() if created.is_file() else '')
             sensitive.update(keys)
-            captured.update(capture_logs(live, (*vcp.ADDRESSES, RECEIVER_SERVICE), 'end of run'))
+            captured.update(capture_logs(live, (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE), 'end of run'))
             captured.update(request_log_texts(temp / 'receiver-log'))
             leaks = log_leaks(captured, sensitive)
             report.check('e2e-no-secrets-in-logs', not leaks,
