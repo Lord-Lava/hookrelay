@@ -23,6 +23,7 @@ import {
   signIn,
   uniqueName,
   userFor,
+  waitForIdleRead,
 } from './support.ts';
 import { expectNoElementHolds, expectNoMatch, expectSecretAbsent, expectShownExactly, expectTextPresent } from './leak-safe.ts';
 import { networkLog, secretCarriers } from './network-log.ts';
@@ -60,6 +61,9 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
   const developerPage = await developerContext.newPage();
   const violations = await recordCspViolations(developerPage);
   await acceptInvitation(developerPage, acceptUrl, developer);
+  // The organization page's idle-deadline read (F.9) answers before the log starts, so that leaving
+  // the page cannot discard a body the log is waiting for.
+  await waitForIdleRead(developerPage);
   const log = networkLog(developerContext);
 
   // When: the developer creates a key on the project's API keys page
@@ -236,6 +240,8 @@ test('givenViewer_whenOpeningApiKeys_thenNoCreateOrRevokeControls', async ({ pag
   // the owner's browser captures the action's real request without sending it
   let captured: { actionId: string; contentType: string; routerStateTree: string | undefined; body: Buffer } | undefined;
   const keysPath = `/projects/${projectId}/api-keys`;
+  await openApiKeys(page, projectId);
+  await waitForIdleRead(page);
   await page.route(`${DASHBOARD}${keysPath}`, async (route) => {
     const headers = route.request().headers();
     if (route.request().method() === 'POST' && headers['next-action'] !== undefined) {
@@ -250,7 +256,6 @@ test('givenViewer_whenOpeningApiKeys_thenNoCreateOrRevokeControls', async ({ pag
     }
     await route.continue();
   });
-  await openApiKeys(page, projectId);
   await openKeyForm(page);
   await page.getByLabel('Key name').fill('crafted by a viewer');
   await keyForm(page).getByRole('button', { name: 'Create key' }).click();
@@ -360,12 +365,10 @@ test('givenProjectAndApiKeyPages_whenScannedWithAxe_thenNoSeriousOrCriticalViola
   const violations = await recordCspViolations(page);
   await signIn(page, owner);
   const organizationId = await createOrganization(page, uniqueName('Keys accessibility'));
-  // Playwright 1.65.2's Firefox crashes its content process when a complete axe-core scan and typing
-  // into a form field meet in one document (F.4, e2e/organizations.spec.ts); here it also crashed on
-  // the scan after the key form opened and focused its field (2026-12-09). Every page is scanned in
-  // a fresh document in both browsers; the states with a focused or typed field in the same document
-  // are scanned in Chromium only, and their behaviour is still checked in both.
-  const scanTypedForms = testInfo.project.name !== 'firefox';
+  // Playwright 1.65.2's Firefox crashed its content process when a complete axe-core scan and typing
+  // into a form field met in one document (F.4, e2e/organizations.spec.ts), and here on the scan
+  // after the key form opened and focused its field (2026-12-09): Firefox scans every state,
+  // these included, as a copy of the document (support.ts, expectNoSeriousAxeViolations).
   // The scans measure the final colours: with motion allowed, a button that turns from its pending
   // grey back to indigo is mid-transition (120 ms) right after the action returns.
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -378,9 +381,7 @@ test('givenProjectAndApiKeyPages_whenScannedWithAxe_thenNoSeriousOrCriticalViola
   await page.getByLabel('Project name').fill('a'.repeat(121));
   await page.getByRole('button', { name: 'Create project' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
-  if (scanTypedForms) {
-    await expectNoSeriousAxeViolations(page, testInfo, 'new project with an error summary');
-  }
+  await expectNoSeriousAxeViolations(page, testInfo, 'new project with an error summary');
   const projectId = await createProject(page, organizationId, 'checkout-api', 'Production');
   await page.reload();
   await expectNoSeriousAxeViolations(page, testInfo, 'project overview');
@@ -389,14 +390,10 @@ test('givenProjectAndApiKeyPages_whenScannedWithAxe_thenNoSeriousOrCriticalViola
   await page.goto(`/projects/${projectId}/api-keys`);
   await expectNoSeriousAxeViolations(page, testInfo, 'API keys, empty');
   await openKeyForm(page);
-  if (scanTypedForms) {
-    await expectNoSeriousAxeViolations(page, testInfo, 'API keys with the form open');
-  }
+  await expectNoSeriousAxeViolations(page, testInfo, 'API keys with the form open');
   const secret = await createApiKey(page, 'orders service');
   await expect(keyForm(page).getByRole('button', { name: 'Create key' })).toBeEnabled();
-  if (scanTypedForms) {
-    await expectNoSeriousAxeViolations(page, testInfo, 'API keys with the one-time secret');
-  }
+  await expectNoSeriousAxeViolations(page, testInfo, 'API keys with the one-time secret');
   await page.getByRole('button', { name: 'Done' }).click();
   await expectNoElementHolds(page.locator('body'), secret, 'the page after Done');
   await page.reload();

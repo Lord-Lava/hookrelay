@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { Banner } from '#components/Banner/Banner.tsx';
 import { button } from '#components/Button/Button.tsx';
 
+import { handleDialogClose, syncDialogOpen } from './close-event.ts';
 import styles from './ConfirmDialog.module.css';
 
 export interface ConfirmDialogProps {
@@ -36,7 +37,9 @@ export interface ConfirmDialogProps {
  * The confirmation of every destructive action (docs/design/dashboard.md D-UI6 and D.10): a modal
  * dialog naming the resource and the effect, Cancel focused when it opens, Escape cancels, focus
  * trapped by the modal top layer and returned to the trigger by the browser when it closes. A close
- * that the browser makes on its own is reported as a cancel, so the parent's state follows it.
+ * that the browser makes on its own is reported as a cancel, so the parent's state follows it; a
+ * close event delivered after the dialog was opened again belongs to the earlier opening and is
+ * ignored (`close-event.ts`).
  */
 export function ConfirmDialog({
   open,
@@ -57,14 +60,8 @@ export function ConfirmDialog({
 
   useEffect(() => {
     const element = dialog.current;
-    if (element === null) {
-      return;
-    }
-    if (open && !element.open) {
-      element.showModal();
-      cancel.current?.focus();
-    } else if (!open && element.open) {
-      element.close();
+    if (element !== null) {
+      syncDialogOpen(open, element, () => cancel.current?.focus());
     }
   }, [open]);
 
@@ -80,15 +77,7 @@ export function ConfirmDialog({
           onCancel();
         }
       }}
-      onClose={() => {
-        if (open) {
-          // The browser closed it without a cancelable cancel event (a repeated close request, for
-          // example): follow it, or the dialog could never open again.
-          onCancel();
-          return;
-        }
-        onClosed?.();
-      }}
+      onClose={(event) => handleDialogClose(open, event.currentTarget, { onCancel, onClosed })}
     >
       <h3 id={titleId} className={styles['title']}>
         <TriangleExclamationPoint className={styles['icon']} />

@@ -68,4 +68,28 @@ describe('loading states', () => {
     // Then
     assert.deepEqual(withLoading, []);
   });
+
+  test('givenPagesWithAFixedTitle_whenTheirLoadingStateRead_thenItShowsThatTitle', () => {
+    // Given: every page whose h1 is a fixed string (a PageHeader title literal, or a `title`
+    // constant), beside its loading.tsx (design D.18: the PageHeader text that is already known)
+    const fixedTitle = (source: string): string | undefined =>
+      /<PageHeader\b[^>]*?\btitle="([^"]+)"/s.exec(source)?.[1] ?? /\bconst title = '([^']+)';/.exec(source)?.[1];
+    // Detail pages name their h1 from their data ("Delivery 1a2b3c4d…"); their fixed "Delivery",
+    // "Endpoint" or "Event" is only the title of a problem.
+    const titledFromData = new Set(['deliveries/[deliveryId]', 'endpoints/[endpointId]', 'events/[eventId]'].map((route) => path.join('(dashboard)', 'projects', '[projectId]', route, 'page.tsx')));
+    const pages = readdirSync(APP, { recursive: true, encoding: 'utf8' })
+      .filter((file) => path.basename(file) === 'page.tsx' && existsSync(path.join(APP, path.dirname(file), 'loading.tsx')) && !titledFromData.has(file))
+      .map((file) => ({ file, title: fixedTitle(readFileSync(path.join(APP, file), 'utf8')) }))
+      .filter((page): page is { file: string; title: string } => page.title !== undefined);
+    assert.ok(pages.length >= 10, `only ${pages.length} pages with a fixed title`);
+
+    // When
+    const withoutTitle = pages
+      .filter(({ file, title }) => !readFileSync(path.join(APP, path.dirname(file), 'loading.tsx'), 'utf8').includes(`<LoadingSkeleton title="${title}" />`))
+      .map(({ file }) => file)
+      .sort();
+
+    // Then
+    assert.deepEqual(withoutTitle, []);
+  });
 });

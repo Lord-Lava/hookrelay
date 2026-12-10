@@ -103,8 +103,11 @@ test('givenAdmin_whenOpeningAuditLog_thenRecentActionsListedNewestFirst', async 
   await expect(rowOf(adminPage, 'Invited someone')).toContainText(owner.email);
   await expect(rowOf(adminPage, 'Accepted an invitation')).toContainText(admin.email);
   await expect(rowOf(adminPage, 'Created a project')).toContainText(projectName);
-  // timestamps are focusable for their exact time; long values are cut in the list
-  await expect(rowOf(adminPage, 'Created the organization').locator('time')).toHaveAttribute('tabindex', '0');
+  // timestamps are not Tab stops (decision Q-D8 as refined in F.9): screen readers read the exact
+  // time from the visually hidden text after each, keyboard users switch the list to exact times
+  const created = rowOf(adminPage, 'Created the organization').locator('time');
+  await expect(created).not.toHaveAttribute('tabindex');
+  await expect(created.locator('xpath=following-sibling::span[1]')).toContainText('UTC');
   await expectNoSeriousAxeViolations(adminPage, testInfo, 'audit log');
   await adminPage.setViewportSize({ width: 320, height: 640 });
   await expectNoPageScroll(adminPage, 'audit log at 320 px');

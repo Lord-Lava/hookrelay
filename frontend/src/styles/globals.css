@@ -83,8 +83,12 @@ pre {
   font-size: var(--hr-font-size-sm);
 }
 
-/* The focus ring: offset, so it never sits on a filled control (section C.4); never removed. */
-:focus-visible {
+/* The focus ring: offset, so it never sits on a filled control (section C.4); never removed. A
+   date input's picker button is a Tab stop of its own, and while it has focus Chromium matches
+   neither :focus nor :focus-visible on the input, so the input keeps the ring through
+   :focus-within (F.9). */
+:focus-visible,
+input[type='datetime-local']:focus-within {
   outline: var(--hr-focus-ring-width) solid var(--hr-focus-ring-color);
   outline-offset: var(--hr-focus-ring-offset);
 }

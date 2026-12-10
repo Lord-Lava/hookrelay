@@ -1,6 +1,9 @@
 'use client';
 
-import { useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+
+import { useExactTimes } from '#components/ExactTimes/ExactTimes.tsx';
+import { useFixedTooltip } from '#components/Tooltip/useFixedTooltip.ts';
 
 import { createSharedClock } from '#lib/shared-clock.ts';
 import { formatLocalExact, formatRelative, formatTooltip, formatUtcExact } from '#lib/time.ts';
@@ -25,16 +28,24 @@ function serverNow(): number {
 export interface RelativeTimeProps {
   /** An ISO-8601 instant with its zone designator, as the console API sends it. */
   readonly dateTime: string;
-  /** `list` (relative text with a tooltip, focusable) or `detail` (exact local time with offset). */
+  /** `list` (relative text with the exact time for screen readers and on hover) or `detail` (exact local time with offset). */
   readonly variant?: 'list' | 'detail';
   /** False for deadlines such as an invitation's expiry. */
   readonly past?: boolean;
 }
 
-/** A timestamp of docs/design/dashboard.md section D.13 (decisions D-UI5, Q-D3 and Q-D8). */
+/**
+ * A timestamp of docs/design/dashboard.md section D.13 (decisions D-UI5, Q-D3 and Q-D8). In a list
+ * the time shows relative text and is not a Tab stop (Q-D8 as refined in F.9: long lists keep few
+ * Tab stops): screen readers read the exact local and UTC time after it from visually hidden text,
+ * pointer users see it in a tooltip on hover (kept while hovered, hidden by Escape, WCAG 1.4.13),
+ * and keyboard users switch the list to exact times with its "Show exact times" button
+ * (`ExactTimes`).
+ */
 export function RelativeTime({ dateTime, variant = 'list', past = true }: RelativeTimeProps) {
   const now = useSyncExternalStore(clock.subscribe, clock.snapshot, serverNow);
-  const tooltipId = useId();
+  const exact = useExactTimes();
+  const tooltip = useRef<HTMLSpanElement>(null);
   const [dismissed, setDismissed] = useState(false);
   const [hovered, setHovered] = useState(false);
   useEffect(() => {
@@ -51,9 +62,13 @@ export function RelativeTime({ dateTime, variant = 'list', past = true }: Relati
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [hovered]);
+  useFixedTooltip(tooltip, hovered);
   const utc = formatUtcExact(dateTime);
   if (variant === 'detail') {
     return <time dateTime={dateTime}>{now === 0 ? utc : formatLocalExact(dateTime)}</time>;
+  }
+  if (exact) {
+    return <time dateTime={dateTime}>{now === 0 ? utc : formatTooltip(dateTime)}</time>;
   }
   return (
     <span
@@ -64,21 +79,11 @@ export function RelativeTime({ dateTime, variant = 'list', past = true }: Relati
         setDismissed(false);
       }}
     >
-      <time
-        dateTime={dateTime}
-        className={styles['time']}
-        tabIndex={0}
-        aria-describedby={tooltipId}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            setDismissed(true);
-          }
-        }}
-        onBlur={() => setDismissed(false)}
-      >
+      <time dateTime={dateTime} className={styles['time']}>
         {now === 0 ? utc : formatRelative(dateTime, now, { past })}
       </time>
-      <span role="tooltip" id={tooltipId} className={styles['tooltip']}>
+      {now === 0 ? null : <span className="visuallyHidden">{` (${formatTooltip(dateTime)})`}</span>}
+      <span ref={tooltip} role="tooltip" aria-hidden="true" className={styles['tooltip']}>
         {now === 0 ? utc : formatTooltip(dateTime)}
       </span>
     </span>

@@ -81,6 +81,18 @@
   font-weight: var(--hr-font-weight-semibold);
 }
 
+/* Forced colours paint every border, the transparent ones included: without these system colours
+   each item would get the current item's bar (F.9 accessibility review A4). */
+@media (forced-colors: active) {
+  .item {
+    border-left-color: Canvas;
+  }
+
+  .item[aria-current='page'] {
+    border-left-color: Highlight;
+  }
+}
+
 .icon {
   flex: none;
   width: 1.125rem;
@@ -100,7 +112,9 @@
   max-height: none;
   margin: 0;
   padding: 0;
+  /* Invisible normally; forced colours paint it, so the drawer keeps an edge there. */
   border: none;
+  border-right: var(--hr-border-width) solid transparent;
   border-radius: 0 var(--hr-radius-lg) var(--hr-radius-lg) 0;
   background: var(--hr-color-surface-subtle);
   color: var(--hr-color-text);

@@ -29,8 +29,16 @@ test('givenInjectedInlineScript_whenPageLoaded_thenBlockedByCspAndViolationObser
   );
   expect(headers['content-security-policy']).toContain("'nonce-");
   const html = ((await original?.text()) ?? '').replace('</body>', `<script>window.${INJECTED_MARKER} = true;</script></body>`);
-  await page.route(`${DASHBOARD}${PROTECTED_PAGE}`, (route) => route.fulfill({ status: 200, headers, body: html }), {
-    times: 1,
+  // Only the next navigation is served again: the idle warning's Server Actions (F.9) POST to the
+  // page's own URL and go to the server.
+  let served = false;
+  await page.route(`${DASHBOARD}${PROTECTED_PAGE}`, async (route) => {
+    if (served || route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    served = true;
+    await route.fulfill({ status: 200, headers, body: html });
   });
   const violations = await recordCspViolations(page);
 

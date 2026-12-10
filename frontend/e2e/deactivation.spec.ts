@@ -17,6 +17,7 @@ import {
   signIn,
   uniqueName,
   userFor,
+  waitForIdleRead,
 } from './support.ts';
 
 /**
@@ -61,10 +62,8 @@ test('givenOwner_whenDeactivatingWithWrongName_thenErrorAndNothingChanged', asyn
   await expect(summary).toBeFocused();
   await expect(summary.getByRole('link', { name: 'Type the text exactly as shown.' })).toBeVisible();
   await expect(page.getByLabel(confirmationLabel(name))).toHaveValue(name.slice(0, -1));
-  if (testInfo.project.name === 'chromium') {
-    // Chromium only: Playwright 1.65.2's Firefox crashes when a full scan follows typing in the document (F.4; review T3).
-    await expectNoSeriousAxeViolations(page, testInfo, 'organization settings, wrong name typed');
-  }
+  // after typing in the document: Firefox scans a copy (support.ts, expectNoSeriousAxeViolations)
+  await expectNoSeriousAxeViolations(page, testInfo, 'organization settings, wrong name typed');
   await page.goto(settings);
   await expect(page.getByRole('heading', { level: 1, name: 'Organization settings' })).toBeVisible();
   await expect(page.getByLabel('Organization name', { exact: true })).toHaveValue(name);
@@ -95,10 +94,8 @@ test('givenOwner_whenDeactivatingOrganization_thenApiKeysStopWorking', async ({ 
   await expect(result).toBeFocused();
   await expect(result).toContainText(`${name} is deactivated. 1 API key and 0 invitations were revoked. Deliveries already queued still complete.`);
   await expect(page.getByRole('button', { name: DEACTIVATE })).toHaveCount(0);
-  if (testInfo.project.name === 'chromium') {
-    // Chromium only: Playwright 1.65.2's Firefox crashes when a full scan follows typing in the document (F.4).
-    await expectNoSeriousAxeViolations(page, testInfo, 'organization deactivated');
-  }
+  // after typing in the document: Firefox scans a copy (support.ts, expectNoSeriousAxeViolations)
+  await expectNoSeriousAxeViolations(page, testInfo, 'organization deactivated');
   expect((await postEvent(request, apiKey)).status()).toBe(401);
   // and the organization's pages answer "not found"
   await result.getByRole('link', { name: 'Go to your organizations' }).click();
@@ -165,6 +162,7 @@ test('givenOwnerCraftedCallWithoutOrWithStaleConfirmation_whenDeactivating_thenR
   await expect(field).toHaveAttribute('autocorrect', 'off');
 
   // When: a crafted call, the exact name typed but the field removed from the form before it is sent
+  await waitForIdleRead(page);
   await field.fill(name);
   await field.evaluate((element) => element.removeAttribute('name'));
   const [response] = await Promise.all([

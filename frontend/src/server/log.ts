@@ -80,8 +80,8 @@ export interface Logger {
   requestError(entry: RequestErrorEntry): void;
 }
 
-/** What a Server Action ended in. */
-export type ActionOutcome = Extract<Outcome, 'ok' | 'backend_error' | 'invalid_request'>;
+/** What a Server Action ended in; `session_ended` for the idle warning's actions on a session that is gone (F.9). */
+export type ActionOutcome = Extract<Outcome, 'ok' | 'backend_error' | 'invalid_request' | 'session_ended'>;
 
 /** The one log line of a Server Action (F.2 H.10): its outcome and status, never its form data or result. */
 export function actionEntry(outcome: ActionOutcome, status: number, requestId: string, durationMs: number, userSubject?: string): RequestLogEntry {

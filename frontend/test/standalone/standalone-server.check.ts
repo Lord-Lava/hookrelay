@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -13,6 +13,7 @@ import { FAKE_ME, startFakeConsole } from '../support/fake-console.ts';
 import type { FakeConsole } from '../support/fake-console.ts';
 import { startFakeOidc } from '../support/fake-oidc.ts';
 import type { FakeOidc } from '../support/fake-oidc.ts';
+import { findIdleDeadline } from '../support/idle-wire.ts';
 
 // The built standalone server (`npm run build`, then `npm run test:standalone`) against the fake
 // realm and a fake console API, driven over HTTP like a browser that does not follow redirects.
@@ -25,6 +26,9 @@ const SERVER = path.join(FRONTEND_ROOT, '.next', 'standalone', 'server.js');
 // A protected page of step F.4 that needs only GET /v1/console/me (FAKE_ME has no memberships).
 const PROTECTED_PATH = '/onboarding';
 const STARTUP_DEADLINE_MS = 20_000;
+// How long the aged-session check waits after the render before it extends: inside the 60-second
+// throttle, so only the extension's own touch can move the deadline meanwhile.
+const EXTENSION_WAIT_MS = 5_000;
 
 let oidc: FakeOidc;
 let consoleApi: FakeConsole;
@@ -145,6 +149,37 @@ function redirectTarget(response: Response): string {
   return target.pathname + target.search;
 }
 
+/** The default idle timeout of the configuration (HOOKRELAY_SESSION_IDLE_SECONDS unset: 1,800 seconds). */
+const IDLE_MS = 1_800_000;
+
+/** A Server Action's ID from the built standalone server's manifest, by its exported name. */
+function actionId(exportedName: string): string {
+  const manifest = JSON.parse(readFileSync(path.join(path.dirname(SERVER), '.next', 'server', 'server-reference-manifest.json'), 'utf8')) as {
+    node: Record<string, { exportedName?: string }>;
+  };
+  const ids = Object.entries(manifest.node).filter(([, entry]) => entry.exportedName === exportedName).map(([id]) => id);
+  assert.equal(ids.length, 1, `one Server Action named ${exportedName}`);
+  return ids[0] ?? '';
+}
+
+/** A Server Action without arguments posted as the browser's runtime posts it, to the protected page. */
+function postAction(browser: Browser, id: string, options: { readonly origin?: string | null } = {}): Promise<Response> {
+  const headers: Record<string, string> = {
+    cookie: [...browser.cookies].map(([name, value]) => `${name}=${value}`).join('; '),
+    'next-action': id,
+    accept: 'text/x-component',
+    'content-type': 'text/plain;charset=UTF-8',
+    // Next.js compares Origin with the forwarded host (Caddy sets it in front of the image): the
+    // server listens on 127.0.0.1, the configured origin names localhost.
+    'x-forwarded-host': new URL(origin).host,
+  };
+  const sentOrigin = options.origin === undefined ? origin : options.origin;
+  if (sentOrigin !== null) {
+    headers['origin'] = sentOrigin;
+  }
+  return fetch(new URL(PROTECTED_PATH, base), { method: 'POST', redirect: 'manual', headers, body: '[]' });
+}
+
 function secretsIssuedSoFar(): string[] {
   return [
     ...oidc.issued.accessTokens,
@@ -153,6 +188,19 @@ function secretsIssuedSoFar(): string[] {
     ...oidc.issued.codes,
     oidc.clientSecret,
   ];
+}
+
+/** The proxy's headers on one response (docs/FRONTEND_PLAN.md F.2 H.8; F.9 I). */
+function assertSecurityHeaders(response: Response, label: string): void {
+  const policy = response.headers.get('content-security-policy') ?? '';
+  assert.ok(/^default-src 'self'; script-src 'self' 'nonce-[A-Za-z0-9+/=]{24}' 'strict-dynamic';/.test(policy), `the nonce policy on ${label}`);
+  assert.ok(policy.includes("frame-ancestors 'none'"), `frame-ancestors on ${label}`);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff', label);
+  assert.equal(response.headers.get('referrer-policy'), 'same-origin', label);
+  assert.equal(response.headers.get('permissions-policy'), 'camera=(), microphone=(), geolocation=(), payment=()', label);
+  assert.equal(response.headers.get('cross-origin-opener-policy'), 'same-origin', label);
+  assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin', label);
+  assert.ok((response.headers.get('cache-control') ?? '').split(',').map((directive) => directive.trim()).includes('no-store'), `no-store on ${label}`);
 }
 
 // ==================== SESSION PATH TESTS ====================
@@ -273,6 +321,110 @@ describe('standalone server', () => {
     }
   });
 
+  test('givenSignedIn_whenIdleDeadlineReadThenExtended_thenReadLeavesTheSessionAndExtendTouchesIt', async () => {
+    // Given: a session 1.5 seconds old (inside the 60-second throttle of an ordinary read), and the
+    // real IDs of the idle warning's two Server Actions from the build's manifest
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const read = actionId('getIdleDeadline');
+    const extend = actionId('extendSession');
+    const consoleCalls = consoleApi.requests.length;
+    const grants = oidc.tokenRequests.length;
+
+    // When: the deadline is read, then extended
+    const before = await postAction(browser, read);
+    const afterRead = await postAction(browser, read);
+    const extended = await postAction(browser, extend);
+
+    // Then: each answer is the IdleDeadline JSON in the Flight response (the form the e2e tests
+    // rewrite); the reads did not touch the session (the remaining time went down, not back to the
+    // full 30 minutes) and rendered nothing (no console call, no token grant); the extension did
+    for (const response of [before, afterRead, extended]) {
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type') ?? '', /^text\/x-component/);
+    }
+    const [first, second, third] = await Promise.all([before.text(), afterRead.text(), extended.text()]).then((bodies) => bodies.map(findIdleDeadline));
+    assert.ok(first?.session === 'live' && second?.session === 'live' && third?.session === 'live', 'three live deadlines');
+    assert.equal(first.limit, 'idle');
+    assert.ok(first.remainingMs <= IDLE_MS - 1_400 && first.remainingMs > IDLE_MS - 20_000, `read ${first.remainingMs}`);
+    assert.ok(second.remainingMs <= first.remainingMs, 'a read does not move the deadline');
+    assert.ok(third.remainingMs > IDLE_MS - 1_000, `extended ${third.remainingMs}`);
+    assert.equal(consoleApi.requests.length, consoleCalls);
+    assert.equal(oidc.tokenRequests.length, grants);
+  });
+
+  test('givenSessionOlderThanTheThrottle_whenPageRenderedAndExtended_thenEachMovesTheDeadline', async () => {
+    // Given: a session a little over a minute old, past the 60-second throttle, so the deadline the
+    // read reports has visibly run down
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+    await new Promise((resolve) => setTimeout(resolve, 61_000));
+
+    // When: a read; a dashboard page rendered (as a soft navigation does); a read; then, a few
+    // seconds later (inside the throttle the render restarted, so only the extension can move the
+    // deadline), a read and an extension
+    const read = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
+    const page = await browser.get(PROTECTED_PATH);
+    const afterRender = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
+    await new Promise((resolve) => setTimeout(resolve, EXTENSION_WAIT_MS));
+    const beforeExtension = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
+    const extended = findIdleDeadline(await (await postAction(browser, actionId('extendSession'))).text());
+
+    // Then: the read shows the minute gone; the render past the throttle touched the session, so the
+    // next read has the minute back (the server half of the e2e navigation test, F.9 PR review 9);
+    // the wait ran the deadline down again, and the extension gives back the seconds waited,
+    // leaving the full idle timeout (without its touch the deadline would stay where the last read
+    // found it)
+    assert.equal(page.status, 200);
+    assert.ok(
+      read?.session === 'live' && afterRender?.session === 'live' && beforeExtension?.session === 'live' && extended?.session === 'live',
+      'four live deadlines',
+    );
+    assert.ok(read.remainingMs <= IDLE_MS - 61_000, `read ${read.remainingMs}`);
+    assert.ok(afterRender.remainingMs - read.remainingMs >= 55_000, `moved by the render ${afterRender.remainingMs - read.remainingMs}`);
+    assert.ok(afterRender.remainingMs - beforeExtension.remainingMs >= EXTENSION_WAIT_MS - 1_000, `run down by the wait ${afterRender.remainingMs - beforeExtension.remainingMs}`);
+    assert.ok(extended.remainingMs - beforeExtension.remainingMs >= EXTENSION_WAIT_MS - 1_000, `moved by the extension ${extended.remainingMs - beforeExtension.remainingMs}`);
+    assert.ok(extended.remainingMs > IDLE_MS - 1_000, `extended ${extended.remainingMs}`);
+  });
+
+  test('givenServerActionAnswer_whenHeadersInspected_thenSecurityHeadersPresent', async () => {
+    // Given
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+
+    // When
+    const action = await postAction(browser, actionId('getIdleDeadline'));
+
+    // Then
+    assert.equal(action.status, 200);
+    assertSecurityHeaders(action, 'a Server Action answer');
+  });
+
+  test('givenIdleActions_whenPostedCrossOriginOrForAnUnknownSession_thenForbiddenOrEnded', async () => {
+    // Given
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+    const extend = actionId('extendSession');
+
+    // When: another origin, no Origin at all, and a well-formed cookie that names no session
+    const foreign = await postAction(browser, extend, { origin: 'https://evil.example' });
+    const missing = await postAction(browser, extend, { origin: null });
+    browser.cookies.set('__Host-hr_session', 'A'.repeat(43));
+    const unknown = await postAction(browser, actionId('getIdleDeadline'));
+
+    // Then: the proxy refuses both cross-origin posts before Next.js runs the action; the unknown
+    // session is ended, not an error
+    assert.equal(foreign.status, 403);
+    assert.equal(missing.status, 403);
+    assert.equal(unknown.status, 200);
+    assert.deepEqual(findIdleDeadline(await unknown.text()), { session: 'ended' });
+  });
+
   test('givenTheRunsAbove_whenServerOutputRead_thenNoTokenCodeOrSecretAndNoUnhandledError', () => {
     // Given / When
     const lines = serverOutput.join('').split('\n');
@@ -287,6 +439,24 @@ describe('standalone server', () => {
       [],
     );
     assert.ok(lines.some((line) => line.includes('"outcome":"session_ended"')));
+  });
+
+  // After the output check on purpose: this run logs the unexpected error the server meets.
+  test('givenMalformedConsoleAnswer_whenPageRendered_thenServerErrorPageWithSecurityHeaders', async () => {
+    // Given: a console answer that fails its schema (an unexpected error, not a problem the DAL maps)
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+    consoleApi.me = { unexpected: true };
+
+    // When
+    const failed = await browser.get(PROTECTED_PATH);
+    consoleApi.me = FAKE_ME;
+
+    // Then: the 500 document (app/error.tsx renders in the browser) carries the proxy's headers
+    assert.equal(failed.status, 500);
+    assertSecurityHeaders(failed, 'the 500 page');
+    assert.ok((await failed.text()).includes('id="__next_error__"'), 'the error document');
   });
 });
 

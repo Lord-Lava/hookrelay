@@ -4,6 +4,7 @@ import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { cache } from 'react';
 
+import type { IdleDeadline } from '#lib/idle-session.ts';
 import { getBff } from '#server/bff.ts';
 import type { CurrentUser } from '#server/dal/current-user.ts';
 import { consoleCallerFor, endForRender, loadCurrentUser, verifyForRender } from '#server/dal/render.ts';
@@ -13,6 +14,7 @@ import type { ActionOutcome } from '#server/log.ts';
 import { RENDER_PATH_HEADER, REQUEST_ID_HEADER } from '#server/security/forwarded.ts';
 import { validateReturnTo } from '#server/security/return-to.ts';
 import { SESSION_COOKIE } from '#server/session/cookies.ts';
+import { extendIdleDeadline, readIdleDeadline } from '#server/session/idle.ts';
 import type { Session } from '#server/session/store.ts';
 
 /**
@@ -115,4 +117,19 @@ export async function consoleCallerOf(session: Session): Promise<ConsoleCaller> 
 export async function logAction(outcome: ActionOutcome, status: number, started: number, userSubject?: string): Promise<void> {
   const bff = getBff();
   bff.log.request(actionEntry(outcome, status, await currentRequestId(), bff.clock() - started, userSubject));
+}
+
+/**
+ * The remaining time of this request's session without touching it or refreshing a token (F.9 H):
+ * the dashboard layout's first value for `IdleWarning` and the answer of `getIdleDeadline()`.
+ */
+export async function peekIdleDeadline(): Promise<IdleDeadline> {
+  return readIdleDeadline(getBff().sessions, (await renderRequest()).sessionCookie);
+}
+
+/** `extendSession()`'s core: verify, touch without the throttle, answer the remaining time (F.9 H). */
+export async function extendIdleSession(): Promise<{ readonly deadline: IdleDeadline; readonly subject: string | undefined }> {
+  const bff = getBff();
+  const request = await renderRequest();
+  return extendIdleDeadline(bff.verifier, bff.sessions, request.sessionCookie, request);
 }

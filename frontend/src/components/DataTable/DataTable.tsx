@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
 
+import { ExactTimes } from '#components/ExactTimes/ExactTimes.tsx';
+
 import styles from './DataTable.module.css';
 
 export interface DataTableProps {
@@ -13,16 +15,19 @@ export interface DataTableProps {
   readonly hiddenColumns?: readonly string[];
   /** The table's minimum width, so columns scroll instead of crushing (CSS class of the caller). */
   readonly className?: string | undefined;
+  /** The "Show exact times" button above the table (every list of the dashboard has timestamps). */
+  readonly exactTimes?: boolean;
   readonly children: ReactNode;
 }
 
 /**
  * A data table inside a focusable, labelled region that scrolls sideways at narrow widths (the
  * region is focusable only so keyboard users can scroll it). Rows are the caller's; the identifying
- * cell of each row is a `<th scope="row">`.
+ * cell of each row is a `<th scope="row">`. Above it, the list's "Show exact times" button: its
+ * timestamps are not Tab stops (`RelativeTime`, decision Q-D8 as refined in F.9).
  */
-export function DataTable({ id, caption, captionHidden = false, columns, hiddenColumns = [], className, children }: DataTableProps) {
-  return (
+export function DataTable({ id, caption, captionHidden = false, columns, hiddenColumns = [], className, exactTimes = true, children }: DataTableProps) {
+  const table = (
     <div className={styles['region']} role="region" aria-labelledby={id} tabIndex={0}>
       <table className={`${styles['table'] ?? ''} ${className ?? ''}`}>
         <caption id={id} className={captionHidden ? 'visuallyHidden' : styles['caption']}>
@@ -41,6 +46,7 @@ export function DataTable({ id, caption, captionHidden = false, columns, hiddenC
       </table>
     </div>
   );
+  return exactTimes ? <ExactTimes caption={caption}>{table}</ExactTimes> : table;
 }
 
 /** The secondary line of a cell (an email under a name). */

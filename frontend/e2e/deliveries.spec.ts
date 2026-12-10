@@ -15,7 +15,7 @@ import {
   projectWithKey,
   receiver,
 } from './operations.ts';
-import { acceptInvitation, DASHBOARD, invite, newPersonContext, recordCspViolations, userFor } from './support.ts';
+import { acceptInvitation, DASHBOARD, invite, newPersonContext, recordCspViolations, userFor, waitForIdleRead } from './support.ts';
 
 /**
  * Events, deliveries and replay end to end (docs/FRONTEND_PLAN.md F.6 J and M) against the e2e
@@ -201,6 +201,7 @@ test('givenReplayFormSubmittedTwice_whenProcessed_thenOneNewCycleAndAlreadyStart
   const api = await machineApi(setup.apiKey);
   const { deliveryId } = await deadLetteredDelivery(api);
   await openDelivery(page, setup.projectId, deliveryId);
+  await waitForIdleRead(page);
   const posts: string[] = [];
   page.on('request', (request) => {
     if (request.method() === 'POST' && request.headers()['next-action'] !== undefined) {

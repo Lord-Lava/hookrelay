@@ -102,6 +102,18 @@ The Next.js server is the dashboard's backend-for-frontend (BFF, ADR-037 in
 7. `POST /auth/logout` (a plain HTML form, so it works without JavaScript) deletes the session,
    clears the session, login and invitation cookies and redirects to Keycloak's end-session
    endpoint with `id_token_hint` and `post_logout_redirect_uri=<origin>/signed-out`.
+8. Two minutes before the earlier of the idle and absolute timeouts, every dashboard page shows the
+   time-limit warning (`IdleWarning`, step F.9, design D.20): "Stay signed in" at the idle limit,
+   "Sign out now" and "Close" at the absolute limit, which nothing can move. The dashboard layout
+   passes the remaining time the server computes; the browser counts it down on
+   `performance.now()` and asks the read-only `getIdleDeadline()` Server Action again (it peeks at
+   the store: no touch, no token refresh) at hydration, two minutes before the end, at zero, after
+   `visibilitychange` to visible, after a persisted `pageshow` and when a 15-second watchdog sees
+   its own wall clock run ahead of its monotonic clock (a sleep); it never compares the browser's
+   clock with the server's. Only the server's "ended" sends the browser to `/auth/session-ended`;
+   a failed check shows "Try again", and the server is asked again on its own after 30 seconds,
+   backing off to two minutes, also once that dialog is closed. "Stay signed in" calls
+   `extendSession()`, which verifies the session and touches it without the 60-second throttle.
 
 `src/proxy.ts` runs before every route except `/_next/static`, `/_next/image` and `/favicon.ico`:
 it refuses every POST, PUT, PATCH and DELETE whose `Origin` is missing, `null` or not exactly
@@ -351,7 +363,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (67 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (102 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -370,9 +382,9 @@ the overview, the organizations list, the pristine settings page, the members pa
 members page link, the empty invitations page, the revoke dialog, not found, the drawer at 375 px,
 the accept page (incomplete link; signed in at "Join this organization?"; after an email mismatch;
 after the link was used), `/verify-email` and the signed-out page. The settings page with its
-error summary and the invitations page with the one-time link are scanned in Chromium only:
-Playwright 1.65.2's Firefox crashed its content process whenever a scan followed typing in the same
-document; Firefox still runs those steps without the scan. The verify-email test shortens the
+error summary and the invitations page with the one-time link were scanned in Chromium only until
+F.9: Playwright 1.65.2's Firefox crashed its content process whenever a scan followed typing in the
+same document. Every Firefox scan now runs on a copy of the document (F.9, below). The verify-email test shortens the
 dashboard client's access-token lifespan in Keycloak for its own duration (and restores it), so the
 next render refreshes the token that carries the new `email_verified`.
 `api-keys.spec.ts` (step F.5): a developer's key shown once and accepted by the machine API at
@@ -388,10 +400,10 @@ px with a 120-character project name and an 80-character key name, neither with 
 opportunity; and axe scans of the F.5 pages. axe scans, in both browsers, the overview without and
 with a project, the new project form, the project overview and settings, the API keys page empty,
 with one key and with a revoked key, the revoke dialog and the drawer at 375 px on a project page.
-Three states are scanned in Chromium only: the new project form with its error summary, the API keys
-page with the key form open, and with the one-time secret. Playwright 1.65.2's Firefox crashed its
-content process when a scan followed typing into, or focusing, a form field in the same document
-(2026-12-09); Firefox still runs those steps without the scan.
+Three states were scanned in Chromium only until F.9: the new project form with its error summary,
+the API keys page with the key form open, and with the one-time secret. Playwright 1.65.2's Firefox
+crashed its content process when a scan followed typing into, or focusing, a form field in the same
+document (2026-12-09); every Firefox scan now runs on a copy of the document (F.9, below).
 `endpoints.spec.ts`, `deliveries.spec.ts` and `operations-accessibility.spec.ts` (step F.6, helpers
 in `operations.ts`; `network-log.ts` holds the network log that F.5 and F.6 share): a developer's
 endpoint whose signing secret is shown once, in exactly one HTTP response (the Server Action's,
@@ -411,7 +423,8 @@ link is no longer valid" and "First page"; no page-level horizontal scroll at 32
 and an event type at the contract's maximum (2048 and 128 characters, cut with an ellipsis in the
 lists, whose tables stay near their designed width), nor at 768, 1024 and 1280 px, where the
 filters' disclosure button is hidden; and axe scans of every F.6 page
-and dialog (disable, rotate, delete, replay). Four states are scanned in Chromium only: the
+and dialog (disable, rotate, delete, replay). Four states were scanned in Chromium only until F.9,
+which scans every Firefox state as a copy of the document (below): the
 endpoint form with a typed URL and the one-time signing secret after it (F.4's and F.5's crash of
 Firefox's content process when axe meets typing), and the rotated signing secret and the delivery
 after a replay: Firefox also crashed when axe met the re-render of a Server Action, first after a
@@ -444,17 +457,56 @@ value is a field error; the harness's seeded audit log (below) pages by 50 with 
 both links, shows the system and operator actors, keeps its widest row inside the table's region at
 1280 and 320 px, keeps an unlisted project selected, and offers the first page for a broken page
 link; the member's deletion shows "Deleted user" in the owner's audit log; a developer gets the
-permission page. axe scans every new page and state; those reached by typing in the document (the
-sole owner's refusal, the mistyped phrase, the wrong organization name and the deactivated
-organization) in Chromium only, because typing then scanning crashes Playwright 1.65.2's Firefox.
+permission page. axe scans every new page and state in both browsers; those reached by typing in
+the document (the sole owner's refusal, the mistyped phrase, the wrong organization name and the
+deactivated organization) were scanned in Chromium only until F.9, because typing then scanning
+crashed Playwright 1.65.2's Firefox.
 Assertions on a token, secret, log, page or network answer go through `e2e/leak-safe.ts`, whose
 failure messages never quote the value (F.7 tests review T9; `test/e2e-leak-guard.test.ts` keeps
 the suite that way), and the harness prints Playwright's output and rewrites its JUnit report
 without anything of the form of a token or secret.
-No e2e test exercises the back-forward cache: Playwright launches Chromium with
-`--disable-back-forward-cache`, and Firefox's behaviour with these `no-store` pages is not verified.
-`OneTimeSecret` discards its value in a synchronous commit on `pagehide` and again on a `pageshow`
-from the cache; `test/one-time-secret.test.ts` proves those listeners, not a browser's cache.
+`idle.spec.ts`, `a11y.spec.ts`, `keyboard.spec.ts` and `headers-all-routes.spec.ts` (step F.9;
+helpers in `idle-actions.ts`, `keyboard.ts`, `routes.ts` and `snapshot.ts`): the session's
+time-limit warning with Playwright's fake clock (`page.clock`) for the browser and the test's own
+clock for the server: the built image's clock cannot be moved, so the idle warning's two Server
+Actions run for real and the test rewrites the duration in their answers
+(`test/support/idle-wire.ts` holds their form, which the standalone check proves on the build) or
+lets the real answer through; where the server must say "ended", the BFF session really ends (its
+cookie signed out from a separate request context). Covered: the warning at two minutes and "Stay
+signed in" (focus trapped and returned, the next load needs no sign-in), an ended session at "Stay
+signed in" (signed out to Keycloak's form), soft navigations that keep the dialog closed, the
+warning at the absolute limit and an extension that cannot pass it, a browser clock an hour ahead
+or behind, a zero recheck that re-arms, a simulated sleep with `performance.now()` frozen followed
+by `visibilitychange`, a synthetic persisted `pageshow`, and a sleep that only the wall-clock
+watchdog sees, each discarding the answer of a request from before; axe on the dialog's three
+forms. Every route of FRONTEND_PLAN section 6 (before F.8) is scanned with axe in a fresh document
+in both browsers, with one `h1`, no skipped heading level and no page-level horizontal scroll at 320
+and 640 CSS px; `/verify-email` and the unverified `/account`, the signed-in invitation page, the
+forbidden page, the signed-out page and the route handlers' sign-in-expired and loop-breaker pages
+too. Every axe scan of the suite runs live in Chromium and, in Firefox, on a copy of the same DOM
+(every field's value kept, scripts removed) in a fresh page of the same browser context:
+`expectNoSeriousAxeViolations` of `support.ts` decides it for every spec, and
+`test/e2e-axe-guard.test.ts` keeps every scan going through it. Playwright 1.65.2's Firefox crashes
+its content process, intermittently, during axe's analysis of a live document: after typing or a
+Server Action, and in CI also on freshly loaded pages. The states that F.4 to F.7 scanned in
+Chromium only are scanned in both browsers that way; the event above 64 KiB keeps its Firefox
+exclusion. Reduced motion removes the 120 ms colour transitions, and forced colours
+keep the focus ring where the browser emulates them. One keyboard-only test per journey of F.4 to
+F.7 (onboarding with the skip link; inviting, accepting, lowering a role and removing a member; the
+rename, the switcher and the drawer; a project, its rename and an API key's revocation; an
+endpoint's creation, subscription, disabling and enabling; filtering deliveries, a replay and the
+event's data region; the audit filter and its "Show exact times" button; deactivation; account
+deletion) moves only with Tab and acts only with Enter, Space, typing and Escape, and fails when any
+element Tab reaches lacks the focus ring. The security headers (the full nonce CSP with a fresh nonce,
+`frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`, the Permissions-Policy, COOP,
+CORP, HSTS, `no-store`, no Server or Via) of every page route, the public pages, the route
+handlers and the proxy's 403; and no request outside the dashboard's origin while every
+non-billing route loads (the browser's network log).
+Playwright launches Chromium with `--disable-back-forward-cache`, so no e2e test uses the real
+back-forward cache: the idle tests dispatch a persisted `pageshow` themselves, and Firefox's
+behaviour with these `no-store` pages is not verified. `OneTimeSecret` discards its value in a
+synchronous commit on `pagehide` and again on a `pageshow` from the cache;
+`test/one-time-secret.test.ts` proves those listeners, not a browser's cache.
 
 They run against the beta topology (`deploy/compose.prod.yml` with `deploy/compose.smoke.yml`:
 Caddy's internal CA at `https://app.localhost`, `https://auth.localhost`, `https://api.localhost`)
@@ -491,7 +543,7 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when every selected browser project ran every test of the phase
-(the count of test declarations in `e2e/*.spec.ts`: 66 and 1 per browser) without a failure, error or
+(the count of test declarations in `e2e/*.spec.ts`: 101 and 1 per browser) without a failure, error or
 skip. It captures the log of every container, the R7.3 receiver's and the fault proxy's included, before the backend is
 recreated (the recreate discards the main phase's backend log) and again at the end, plus the
 receiver's request log files, and scans them for the generated secrets, passwords and tokens and
@@ -631,15 +683,15 @@ Node.js 26.13.0 directly with `engine-strict`, so CI stays the authority for the
 
 ## Layout
 
-See FRONTEND_PLAN section 5.2. After step F.7:
+See FRONTEND_PLAN section 5.2. After step F.9:
 
 - `src/proxy.ts` — Origin check, nonce CSP, public-path allowlist, security headers;
 - `src/instrumentation.ts` — configuration check and housekeeping at server start;
 - `src/app/` — `layout.tsx` (dynamic rendering, tokens, styles, font), `page.tsx` (redirect),
   `signed-out/page.tsx`, `not-found.tsx`, `error.tsx`, `global-error.tsx`,
   `auth/{login,callback,logout,session-ended}/route.ts`, `invitations/stash/route.ts`,
-  `invitations/accept/` (page and Server Action), `(dashboard)/layout.tsx` (session gate and the
-  verify-email redirect), `(dashboard)/{verify-email,onboarding,organizations,projects}/` with the
+  `invitations/accept/` (page and Server Action), `(dashboard)/layout.tsx` (session gate, the
+  verify-email redirect and the idle warning; its Server Actions in `(dashboard)/actions/`, F.9), `(dashboard)/{verify-email,onboarding,organizations,projects}/` with the
   organization and project layouts, pages and Server Actions (`actions.ts` next to each page; the
   project's `endpoints/`, `deliveries/` and `events/` pages and the overview's `overview-panels.tsx`
   of F.6; `account/` with its own layout, which picks the shell, from F.7), `healthz/route.ts`;
@@ -647,7 +699,8 @@ See FRONTEND_PLAN section 5.2. After step F.7:
 - `src/styles/` — `tokens.css`, `globals.css`, `fonts.ts` and `fonts/` (Inter, OFL, checksums);
 - `src/server/` — `config.ts`, `log.ts`, `bff.ts` (the process's stores and clients),
   `errors.ts` (error kinds that survive separate module instances),
-  `session/` (store, cookies, verification and refresh), `oidc/` (client, login transactions,
+  `session/` (store, cookies, verification and refresh, and `idle.ts`, the idle warning's read and
+  extension, from F.9), `oidc/` (client, login transactions,
   route handlers), `security/` (Origin check, `returnTo`, CSP and headers, public paths, the
   sign-in rate limit, forwarded request headers), `backend/` (client, problems, zod schemas,
   generated types), `dal/` (`render.ts` decisions, `session.ts` and `pages.ts` Next.js adapters,
@@ -659,14 +712,18 @@ See FRONTEND_PLAN section 5.2. After step F.7:
   `project-forms.ts` (zod validation of the project and key forms), `operations-forms.ts` (the
   endpoint, subscription and replay forms, the replay outcomes), `offboarding-forms.ts` (the typed
   confirmations of F.7), `shell.ts`;
+- `src/components/ExactTimes/` — the "Show exact times" button above every list (F.9: list
+  timestamps are not Tab stops, decision Q-D8 as refined in F.9);
 - `src/lib/` — `format.ts`, `plain-text.ts`, `html-page.ts` (the route handlers' error pages),
   `time.ts`, `roles.ts`, `labels.ts`, `invitation-token.ts`, `form-state.ts`, `environments.ts`,
   `api-key-form-state.ts`, and from F.6 `paging.ts` (H.1), `delivery-filters.ts`, `json-source.ts`
   (H.3), `event-types.ts`, `operations-form-state.ts`, and from F.7 `typed-confirmation.ts`,
-  `offboarding-form-state.ts`, `audit-filters.ts`;
+  `offboarding-form-state.ts`, `audit-filters.ts`, and from F.9 `idle-session.ts` (the idle
+  warning's timing);
 - `test/` — `node:test` unit tests, with `test/support/fake-oidc.ts` (a fake realm with RS256
   tokens, JWKS, PKCE and rotating refresh tokens), `test/support/fake-console.ts` (a fake console
   API) and `test/support/second-bundle.ts` (a second instance of `src/server`);
+  `test/support/idle-wire.ts` (the idle warning's answer as it travels, F.9);
   `test/standalone/` (checks of the built server); `scripts/audit-gate.mjs`; `audit-exceptions.json`;
 - `Dockerfile`, `.dockerignore`, `public/favicon.ico` — the image (F.3);
 - `e2e/` — `auth.spec.ts`, `security-headers.spec.ts`, `organizations.spec.ts`,
@@ -674,6 +731,12 @@ See FRONTEND_PLAN section 5.2. After step F.7:
   `operations-accessibility.spec.ts`, `operations.ts` (the machine API, the receiver and the dead
   letters of the F.6 journeys), `account.spec.ts`, `deactivation.spec.ts`, `audit.spec.ts`,
   `offboarding.ts` (the captured Server Action of the F.7 crafted calls, the cleared-cookie checks),
+  `a11y.spec.ts`, `keyboard.spec.ts`, `headers-all-routes.spec.ts`, `idle.spec.ts` and their
+  helpers `routes.ts` (every route with seeded data),
+  `keyboard.ts` (Tab journeys with the focus-ring check), `idle-actions.ts` (the idle answers'
+  rewriting and the test's server clock), `snapshot.ts` (the static copy of a page that the
+  Firefox scans and the dialog-contrast scan load) and `headers.ts` (the security headers of a
+  response) from F.9,
   `network-log.ts`, `secret-forms.ts`, `leak-safe.ts` (assertions that never quote a secret),
   `support.ts` (hosts, users, sign-in, invitation, project, API key and axe steps, the table-width
   check, the created secrets for the log scan, the CSP violation recorder), `global-setup.ts` (Keycloak test users per browser project);

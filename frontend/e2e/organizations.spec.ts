@@ -25,6 +25,7 @@ import {
   signOut,
   uniqueName,
   userFor,
+  waitForIdleRead,
 } from './support.ts';
 
 /**
@@ -129,6 +130,7 @@ test('givenAdmin_whenPromotingToOwnerViaCraftedServerActionInput_thenBackend403S
   // The table has hydrated (its timestamps turned relative) before the DOM is changed: an option
   // added to the server-rendered HTML before hydration would be discarded by React.
   await expect(adminPage.getByRole('table', { name: 'Members' }).locator('time').first()).toHaveText(/^(just now|\d+ min ago)$/);
+  await waitForIdleRead(adminPage);
 
   // When: the form is changed in the browser to send "owner", which the page never offers
   await select.evaluate((element) => {
@@ -253,10 +255,8 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   // Playwright 1.65.2's Firefox crashed its content process when a complete axe-core scan followed
   // typing into a form field (Playwright's fill, or setting the value from the page) in the same
   // document: the settings page with its error summary and the invitations page with the one-time
-  // link, on every run on 2026-12-09 (not a page scanned before any typing, and not with a subset of
-  // the rules). Those two states are scanned in Chromium only; their behaviour is still checked in
-  // both browsers. Every other state, the pristine settings page included, is scanned in both.
-  const scanTypedForms = testInfo.project.name !== 'firefox';
+  // link, on every run on 2026-12-09. Firefox scans every state, these two included, as a copy of
+  // the document (support.ts, expectNoSeriousAxeViolations).
 
   // When / Then: every F.4 page, the one-time link, the confirmation dialog and the narrow drawer
   await expectNoSeriousAxeViolations(page, testInfo, 'overview');
@@ -270,9 +270,7 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await page.getByRole('button', { name: 'Save name' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
   await expect(page.getByLabel('Organization name', { exact: true })).toHaveAttribute('aria-invalid', 'true');
-  if (scanTypedForms) {
-    await expectNoSeriousAxeViolations(page, testInfo, 'settings with an error summary');
-  }
+  await expectNoSeriousAxeViolations(page, testInfo, 'settings with an error summary');
   await page.goto(`${base}/members`);
   await expectNoSeriousAxeViolations(page, testInfo, 'members');
   // the page streams the segment's loading state (design D.18) first, then the members table
@@ -289,9 +287,7 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await page.goto(`${base}/invitations`);
   await expectNoSeriousAxeViolations(page, testInfo, 'invitations, empty');
   await invite(page, organizationId, `axe-${randomBytes(4).toString('hex')}@example.test`, 'Viewer');
-  if (scanTypedForms) {
-    await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the one-time link');
-  }
+  await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the one-time link');
   // a second invitation from the same page, so the table (and its status message) stays after one
   // is revoked; the Server Action request carries the new address only, never the first link's
   // token (the form's previous state stays in the browser)
@@ -470,6 +466,8 @@ interface CapturedAction {
  */
 async function captureRenameAction(page: Page, settingsPath: string, name: string): Promise<CapturedAction> {
   let captured: CapturedAction | undefined;
+  await page.goto(settingsPath);
+  await waitForIdleRead(page);
   await page.route(`${DASHBOARD}${settingsPath}`, async (route) => {
     const headers = route.request().headers();
     if (route.request().method() === 'POST' && headers['next-action'] !== undefined) {
@@ -484,7 +482,6 @@ async function captureRenameAction(page: Page, settingsPath: string, name: strin
     }
     await route.continue();
   });
-  await page.goto(settingsPath);
   await page.getByLabel('Organization name', { exact: true }).fill(name);
   await page.getByRole('button', { name: 'Save name' }).click();
   await expect.poll(() => captured !== undefined).toBe(true);

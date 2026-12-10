@@ -5036,3 +5036,55 @@ Keycloak lookup (`2.8 s`) followed by a delayed Keycloak `DELETE` `503` (`2.8 s`
 default `5 s` timeout after committing `DELETION_PENDING`) against the real stack (`deletionDelayed`),
 bringing the Playwright suite to (66 tests per browser in the main phase and one in the backend-401
 phase, Chromium and Firefox) for CI (`Verify/frontend-e2e`) verification on PR #71.
+
+
+**Evidence (step F.9).** The Playwright suite (101 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend adds
+every route of FRONTEND_PLAN section 6 that exists before F.8, scanned with axe in a freshly loaded
+document in both browsers, with no page-level horizontal scroll at 320 and 640 CSS px; one h1 and no
+skipped heading level on every scan of the suite; the colour contrast inside every open dialog,
+measured in a copy of the dialog alone; the 13 states F.4 to F.7 scanned in Chromium only, now also
+scanned in Firefox as a copy of the same DOM in a fresh document; the open switcher and account
+menu, a time's tooltip at 320 px inside the viewport, the in-page problem of a broken page link on
+four pages, the members role-change and leave dialogs and two permission pages; reduced motion and
+emulated forced colours (the focus ring, the current sidebar item's bar, the drawer's edge); twelve
+keyboard-only journeys covering F.4 to F.7, with the focus ring checked at every Tab stop and on
+every control the page focuses itself; the security headers of every page, route handler, error
+response, a Server Action's answer, the invitation stash and sign-out, a fresh nonce on each, and no
+request outside the dashboard's origin while the non-billing and public pages load; and thirteen idle
+warning journeys driven by Playwright's clock, the warning's five forms scanned. The first pass's
+keyboard journeys found two gaps and the three independent reviews (no Blocker or High) seven more,
+each fixed in its own commit: Escape on a focus-opened tooltip, a date field's focus ring, a second
+h1 on two problem states, forced colours' nav bar and dialog edges, the time tooltip cut off at
+320 px, list timestamps as Tab stops (decision Q-D8 refined: one "Show exact times" button per list),
+the loading states' titles, and, in the idle warning, automatic retries after a failed check (WCAG
+2.2.1) and focus kept in the dialog while a request runs. The external review of the pull request
+(#73) and two defects reported after it were handled the same way: retries of a failed
+warning-time or wake read, an `online` check and a backoff that leaves 20 seconds, truncated values'
+tooltips placed inside the viewport and measured again after the font swap, the exact-times switch
+announced, the warning's focus straight to its choice, and a confirmation dialog's late close event
+that cancelled a reopened dialog in Chromium were fixed; Firefox's content-process crash during a
+live route scan in CI, which also failed a live scan on main, is mitigated by scanning every Firefox
+document as a copy (the suite's one scan helper decides it for every spec), which CI runs have yet
+to confirm. An independent review of those fixes added more, each in its own commit: the aged
+session's standalone check isolates the extension's touch, a hidden tooltip is not placed from an
+empty box, ConfirmDialog's wiring and the idle warning's browser events are tested, the idle
+warning treats the browser's own close of its dialog as closing it (judged by the dialog the
+component showed), the focus recorder keeps element text out of failure messages, and every
+Firefox scan of every spec runs on a copy. Run on 2026-12-10 on the tree after those fixes (the
+F.9 commits on the head of F.7's pull request #71, which contains main; commits are named by
+content because they are applied again onto the pull request), with images built from that tree
+locally as in F.5: the main phase passed 101 tests in each browser (202) and the backend-401 phase
+one in each (2), with no failure, error or skip; the 118 axe scans in each browser (all of
+Firefox's on copies) reported no violation of any impact, and the 30 dialog-contrast measurements
+none and nothing incomplete; none of the 210 secrets the tests recorded was in any of the 17 log
+captures, and the run's log and JUnit reports hold no JWS. `scripts/verify-compose-prod.py --live`
+passed (27 static rules and 29 runtime assertions) with the images of the tree before that review,
+and was not run again. The Python suite and the repository checks ran on the same tree; their
+results, the checklist, the accepted gaps, the WCAG 2.2.1 exception of the absolute session limit
+and the pending manual screen-reader pass and second-person review are in
+[`docs/verification/dashboard-accessibility.md`](verification/dashboard-accessibility.md). No ADR
+changes: the step adds no dependency, and its two Server Actions read and touch the existing BFF
+session (ADR-037).
+
+
+That suite includes the F.7 base's last end-to-end regression (a delayed Keycloak lookup followed by a Keycloak `DELETE` 503, answered within the deletion's own deadline) and the three tests that the F.9 pull request's review added (a truncated value on a real list, and Escape on the idle warning's two dialogs).

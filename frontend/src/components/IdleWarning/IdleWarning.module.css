@@ -1,0 +1,44 @@
+/* IdleWarning of docs/design/dashboard.md section D.20: a native modal <dialog> like ConfirmDialog
+   (D.10), not destructive; the top layer makes the page inert, so focus stays inside. */
+.dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  padding: var(--hr-space-6);
+  /* Invisible normally; forced colours paint it, so the dialog keeps an edge there. */
+  border: var(--hr-border-width) solid transparent;
+  border-radius: var(--hr-radius-lg);
+  box-shadow: var(--hr-shadow-dialog);
+  background: var(--hr-color-page);
+  color: var(--hr-color-text);
+}
+
+.title {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--hr-space-2);
+  margin-bottom: var(--hr-space-3);
+}
+
+.title span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.icon {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-top: 0.25rem;
+  color: var(--hr-color-accent);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--hr-space-3);
+  margin-top: var(--hr-space-6);
+}
+
+.form {
+  display: contents;
+}

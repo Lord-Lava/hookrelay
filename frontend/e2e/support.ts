@@ -5,6 +5,8 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect } from '@playwright/test';
 import type { APIRequestContext, APIResponse, Browser, BrowserContext, Locator, Page, Response, TestInfo } from '@playwright/test';
 
+import { serveOnce, snapshotDocument, snapshotUrl } from './snapshot.ts';
+
 /** The hosts of the end-to-end stack (deploy/compose.smoke.yml, Caddyfile.smoke). */
 export const DASHBOARD = 'https://app.localhost';
 export const SIGN_IN_HOST = 'https://auth.localhost';
@@ -98,6 +100,47 @@ export const USER_LABELS = [
   'auditAdmin',
   'auditDeveloper',
   'auditPaging',
+  // F.9: the accessibility, keyboard, header and idle-warning journeys, each test with its own user
+  'a11yOwner',
+  'a11yInvitee',
+  'a11yUnverified',
+  'a11yStatesOwner',
+  'a11yOperationsOwner',
+  'a11yMotionOwner',
+  'keyboardNewcomer',
+  'keyboardInviter',
+  'keyboardInvitee',
+  'keyboardSettingsOwner',
+  'keyboardProjectOwner',
+  'keyboardEndpointsOwner',
+  'keyboardDeliveriesOwner',
+  'keyboardAuditOwner',
+  'keyboardDeactivationOwner',
+  'keyboardDeleter',
+  'headersOwner',
+  'thirdPartyOwner',
+  'idleExtender',
+  'idleAbsolute',
+  'idleNavigator',
+  'idleBeyondAbsolute',
+  'idleClockAhead',
+  'idleClockBehind',
+  'idleRearm',
+  'idleSleeper',
+  'idleBfcache',
+  'idleWatchdog',
+  'idleAxe',
+  // F.9 review fixes: the overlay scans and the further keyboard journeys
+  'a11yOverlayOwner',
+  'a11yOverlayMember',
+  'keyboardRevoker',
+  'keyboardLeaver',
+  'keyboardEndpointEditor',
+  'keyboardPagerOwner',
+  // F.9 PR review fixes: the truncated values of a real list and Escape on the idle warning
+  'a11yTruncationOwner',
+  'idleEscape',
+  'idleUnconfirmedEscape',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
@@ -203,6 +246,18 @@ export async function keycloakUserId(user: TestUser): Promise<string | null> {
     throw new Error('Keycloak answered a user without a usable ID');
   }
   return id;
+}
+
+/**
+ * Ends every Keycloak SSO session of the user (Admin REST API `POST /users/{id}/logout`), so the next
+ * sign-in shows Keycloak's form instead of signing in silently (F.9 idle tests).
+ */
+export async function endKeycloakSessions(user: TestUser): Promise<void> {
+  const id = await keycloakUserId(user);
+  if (id === null) {
+    throw new Error('Keycloak has no user with the test address');
+  }
+  await adminCall(`/users/${id}/logout`, { method: 'POST' }, 204);
 }
 
 /** How many SSO sessions Keycloak holds for the user (Admin REST API `GET /users/{id}/sessions`). */
@@ -432,6 +487,19 @@ export async function signOut(page: Page): Promise<void> {
   await page.waitForURL(`${DASHBOARD}/signed-out`);
 }
 
+/**
+ * Waits until the idle warning's first read has answered. A dashboard page's idle warning (F.9)
+ * reads the session's deadline right after hydration, as a Server Action POST to the page's own
+ * URL; a test that then listens for, captures or counts the page's own Server Action, or starts a
+ * network log whose bodies must all be readable, waits for that read first. The dialog element
+ * says so itself (`data-deadline-read="done"`, set once the answer is handled, its body read), so
+ * the wait is deterministic. The warning makes no other request until two minutes before the
+ * session ends, a wake or a failed check.
+ */
+export async function waitForIdleRead(page: Page): Promise<void> {
+  await expect(page.locator('dialog[data-idle-warning][data-deadline-read="done"]')).toBeAttached();
+}
+
 /** Creates an organization through /onboarding and returns its ID. */
 export async function createOrganization(page: Page, name: string): Promise<string> {
   await page.goto('/onboarding');
@@ -578,30 +646,118 @@ export interface AxeScanOptions {
    * hide a violation: the F.6 event page's data region above 64 KiB in Firefox (see its caller).
    */
   readonly exclude?: readonly string[];
+  /** A request is held on purpose: scan without waiting for the network to be idle. */
+  readonly inFlight?: boolean;
 }
 
 /**
- * Scans the page as it is now with axe-core and fails on any serious or critical violation (plan F.4
- * M.2). Every scan's counts are attached to the test and printed, the axe summary of the evidence;
- * excluded selectors are named in it.
+ * The browser projects whose scans run on a copy of the document: Playwright 1.65.2's Firefox
+ * crashes its content process, intermittently, during axe's analyze() of a live document (after
+ * typing or a Server Action's re-render, F.4 to F.7; on freshly loaded pages in CI runs 48387584654,
+ * 48558675283 and, on main, 48557313244). Chromium scans every document live.
  */
-export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInfo, label: string, options: AxeScanOptions = {}): Promise<void> {
-  // Playwright 1.65.2's Firefox has crashed its content process during analyze() (F.4 to F.6, and in
-  // CI run 48387584654 on a freshly loaded 70 KB event page): the scan starts only once the page's
-  // requests are done and two frames have been painted, so it never runs over a document that is
-  // still streaming or laying out.
-  await page.waitForLoadState('networkidle');
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  const builder = new AxeBuilder({ page }).withTags(AXE_TAGS);
-  for (const selector of options.exclude ?? []) {
+const COPY_SCAN_PROJECTS: ReadonlySet<string> = new Set(['firefox']);
+
+/** Whether `project`'s axe scans run on a copy of the document rather than on the live one. */
+function scansACopy(project: string): boolean {
+  return COPY_SCAN_PROJECTS.has(project);
+}
+
+/**
+ * Exactly one visible h1 and no heading level skipped (h2 to h4 without an h3), over the rendered
+ * headings outside dialogs, whose titles are h3 wherever they open (design G). axe's
+ * `page-has-heading-one` and `heading-order` are best-practice rules outside the WCAG tags, so
+ * every scan checks the headings itself (F.9 accessibility review A2).
+ */
+async function expectHeadingStructure(page: Page, label: string): Promise<void> {
+  const levels = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('h1, h2, h3, h4, h5, h6'))
+      .filter((heading) => heading.checkVisibility() && heading.closest('dialog') === null)
+      .map((heading) => Number(heading.tagName.slice(1))),
+  );
+  expect(levels.filter((level) => level === 1), `one h1 on ${label}`).toHaveLength(1);
+  expect(
+    levels.filter((level, index) => index > 0 && level > (levels[index - 1] ?? 0) + 1),
+    `no skipped heading level on ${label} (${levels.join(' ')})`,
+  ).toEqual([]);
+}
+
+/** The media features the copy of a page must share with it: what the page's own stylesheets query. */
+async function mediaOf(page: Page): Promise<NonNullable<Parameters<Page['emulateMedia']>[0]>> {
+  const media = await page.evaluate(() => ({
+    reduce: matchMedia('(prefers-reduced-motion: reduce)').matches,
+    forced: matchMedia('(forced-colors: active)').matches,
+    dark: matchMedia('(prefers-color-scheme: dark)').matches,
+  }));
+  return {
+    reducedMotion: media.reduce ? 'reduce' : 'no-preference',
+    forcedColors: media.forced ? 'active' : 'none',
+    colorScheme: media.dark ? 'dark' : 'light',
+  };
+}
+
+/**
+ * Runs `inspect` on a static copy of `page` (e2e/snapshot.ts: the live DOM with every field's
+ * value, its scripts removed) in a fresh page of the same browser context, at the page's own URL and
+ * viewport, so the dashboard's stylesheets and font apply as they do live; the live page is left as
+ * it is. `media` is the copy's media emulation; the live page's by default.
+ */
+async function inCopy<T>(
+  page: Page,
+  inspect: (copy: Page) => Promise<T>,
+  options: { readonly dialogOnly?: boolean; readonly media?: Parameters<Page['emulateMedia']>[0] } = {},
+): Promise<T> {
+  const html = await snapshotDocument(page, { dialogOnly: options.dialogOnly === true });
+  const url = snapshotUrl(page);
+  const media = options.media ?? (await mediaOf(page));
+  const copy = await page.context().newPage();
+  try {
+    await copy.setViewportSize(page.viewportSize() ?? { width: 1280, height: 720 });
+    await copy.emulateMedia(media);
+    await serveOnce(copy, url, html);
+    await copy.goto(url);
+    await copy.waitForLoadState('networkidle');
+    await copy.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    return await inspect(copy);
+  } finally {
+    await copy.close();
+  }
+}
+
+/**
+ * The colour contrast inside an open dialog, measured (F.9 accessibility review A3): in the live
+ * page axe reports a modal dialog's text as `incomplete` (the top layer overlaps everything), so
+ * the dialog is copied alone into a fresh page of the same browser context (e2e/snapshot.ts) and
+ * axe's `color-contrast` must pass there with nothing incomplete. Nothing happens without a dialog.
+ */
+export async function expectDialogContrastMeasured(page: Page, testInfo: TestInfo, label: string): Promise<void> {
+  if ((await page.locator('dialog[open]').count()) === 0) {
+    return;
+  }
+  const results = await inCopy(page, (view) => new AxeBuilder({ page: view }).withRules(['color-contrast']).include('dialog').analyze(), {
+    dialogOnly: true,
+    media: { reducedMotion: 'reduce' },
+  });
+  const nodes = (list: typeof results.passes): number => list.reduce((sum, rule) => sum + rule.nodes.length, 0);
+  const summary = { page: `${label} (dialog contrast)`, passes: nodes(results.passes), violations: nodes(results.violations), incomplete: nodes(results.incomplete) };
+  console.log(`axe ${testInfo.project.name} ${JSON.stringify(summary)}`);
+  expect(summary.violations, `colour-contrast violations in the dialog of ${label}`).toBe(0);
+  expect(summary.incomplete, `colour contrast left unmeasured in the dialog of ${label}`).toBe(0);
+  expect(summary.passes, `colour contrast measured in the dialog of ${label}`).toBeGreaterThan(0);
+}
+
+/** The axe scan of `target` as it is now, its summary printed and attached, and its headings checked. */
+async function scanWithAxe(target: Page, testInfo: TestInfo, label: string, exclude: readonly string[]): Promise<void> {
+  const builder = new AxeBuilder({ page: target }).withTags(AXE_TAGS);
+  for (const selector of exclude) {
     builder.exclude(selector);
   }
   const results = await builder.analyze();
   const serious = results.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical');
   const summary = {
     page: label,
-    url: new URL(page.url()).pathname,
-    excluded: options.exclude ?? [],
+    url: new URL(target.url()).pathname,
+    excluded: exclude,
     passes: results.passes.length,
     violations: results.violations.map((violation) => ({ id: violation.id, impact: violation.impact, nodes: violation.nodes.length })),
     incomplete: results.incomplete.length,
@@ -612,6 +768,41 @@ export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInf
     serious.map((violation) => ({ id: violation.id, impact: violation.impact, help: violation.help, targets: violation.nodes.map((node) => node.target) })),
     `serious or critical axe violations on ${label}`,
   ).toEqual([]);
+  await expectHeadingStructure(target, label);
+}
+
+/**
+ * Scans the page as it is now with axe-core and fails on any serious or critical violation (plan F.4
+ * M.2), checks its headings and measures an open dialog's contrast. Every scan's counts are attached
+ * to the test and printed, the axe summary of the evidence; excluded selectors are named in it. The
+ * one entry point of every spec's scans: in the projects of {@link scansACopy} (Firefox) the dialog's
+ * contrast is measured first, while the live page shows it, and the scan then runs on a copy of the
+ * document in a fresh page (its label ends in "(snapshot)"; what a copy cannot show is listed in
+ * e2e/snapshot.ts), so no spec scans a live document in Firefox and the live page is unchanged.
+ */
+export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInfo, label: string, options: AxeScanOptions = {}): Promise<void> {
+  // Settle first, in both browsers: the load state reached and two frames painted. `networkidle`
+  // returns at once when the document already reached it, so after an in-page Server Action it
+  // does not wait for the action's answer; the title wait below covers the one symptom seen so far.
+  if (options.inFlight !== true) {
+    await page.waitForLoadState('networkidle');
+  }
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  // A Server Action's answer can re-render the document head after the page has settled, leaving it
+  // briefly without its <title> (axe's serious `document-title`, seen once in CI in Chromium after
+  // creating an endpoint). Wait for a title, as a boolean so no page text is printed; a page that
+  // never gets one still fails here, by name.
+  await expect
+    .poll(() => page.evaluate(() => document.title.trim() !== ''), { message: `the document has a title before the axe scan of ${label}` })
+    .toBe(true);
+  const exclude = options.exclude ?? [];
+  if (scansACopy(testInfo.project.name)) {
+    await expectDialogContrastMeasured(page, testInfo, label);
+    await inCopy(page, (copy) => scanWithAxe(copy, testInfo, `${label} (snapshot)`, exclude));
+    return;
+  }
+  await scanWithAxe(page, testInfo, label, exclude);
+  await expectDialogContrastMeasured(page, testInfo, label);
 }
 
 /**
