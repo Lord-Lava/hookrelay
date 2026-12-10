@@ -250,6 +250,27 @@ class CiImagesTest(unittest.TestCase):
         self.assertIn(f'hookrelay-newman:ci {ID_B}', out)
         self.assertNotIn(f'hookrelay-review:local {ID_A}', out)
 
+    def test_givenUnrequestedArchiveMissingOrEmpty_whenLoaded_thenRefusedBeforeLoading(self):
+        cases = {
+            'missing': lambda path: path.unlink(),
+            'empty gzip': lambda path: path.write_bytes(gzip.compress(b'')),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(case=label):
+                # Given: another recorded image's archive is broken while requesting only Newman
+                expected = self.saved()
+                mutate(self.directory / 'hookrelay-review_local.tar.gz')
+                (self.bin / 'loaded').unlink(missing_ok=True)
+
+                # When
+                status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2',
+                                            '--image', 'hookrelay-newman:ci')
+
+                # Then
+                self.assertEqual(1, status)
+                self.assertIn('hookrelay-review:local:', out)
+                self.assertFalse((self.bin / 'loaded').exists())
+
     def test_givenRequiredImagesThatTheImagesJobDidNotRecord_whenLoaded_thenRefusedBeforeLoading(self):
         cases = {
             'an unknown image': (('--image', 'hookrelay-other:local'), 'which the images job did not record'),

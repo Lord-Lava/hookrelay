@@ -599,10 +599,10 @@ it too, except for a documentation-only pull request. The parts:
   `package-reports`.
 - Four jobs that need `images` and run in parallel. Each downloads `e2e-images` and runs
   `scripts/ci-images.py load` with the images it uses (`--image`). The script fails unless the
-  artifact holds exactly the five recorded images with their recorded archive names and IDs, and
-  every image the job names is one of them. It then loads only those images, refusing an archive
-  that holds no data and failing on any gunzip or docker load error, and requires each loaded
-  image to have its recorded ID:
+  artifact holds exactly the five recorded images with their recorded archive names, IDs and
+  readable non-empty archives, and every image the job names is one of them. It then loads only
+  those images, failing on any gunzip or docker load error, and requires each loaded image to have
+  its recorded ID:
   - `image-smoke` (backend and Newman images, with the pinned Temurin 25.0.5+8 for the `keytool`
     of `verify-compose.py --e2e`): the Compose smoke tests with Newman and the observability
     profile. Newman's JUnit XML is in the artifact `image-smoke-reports`.

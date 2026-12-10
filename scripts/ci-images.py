@@ -11,11 +11,11 @@ save: records the local image ID of every IMAGE (it must be sha256:<64 hex>), wr
   against). Any failure of any image, a crashed worker included, fails the command and writes
   neither the manifest nor the output.
 load: fails unless --expect names exactly N images and exactly the images of DIR/images.json, each
-  with the archive name and the ID the manifest records, and every --image (the images this job
-  needs, at least one) is one of them. It then loads the archives of those images only, with
-  `gunzip -c ARCHIVE | docker load`, all of them at the same time (an archive that holds no data is
-  refused first), and fails unless every one of them has its recorded ID afterwards. So a job runs
-  and scans exactly the images the images job built.
+  with the archive name, the ID the manifest records and a readable archive that holds data, and
+  every --image (the images this job needs, at least one) is one of them. It then loads the
+  archives of those images only, with `gunzip -c ARCHIVE | docker load`, all of them at the same time,
+  and fails unless every one of them has its recorded ID afterwards. So a job runs and scans
+  exactly the images the images job built.
 
 Image IDs are not secret; nothing else is printed. Standard library only. Exit status 0 when every
 check passes, 1 on a failed check or command, 2 on a usage error.
@@ -170,10 +170,11 @@ def load(directory, expected_text, count, required):
         if entry.get('archive') != archive_name(image):
             raise ImageError(f'{image}: the artifact manifest names archive {entry.get("archive")!r}, '
                              f'expected {archive_name(image)!r}')
+    for image in sorted(expected):
+        require_data(image, directory / archive_name(image))
 
     def load_one(image):
         archive = directory / archive_name(image)
-        require_data(image, archive)
         with open(archive, 'rb') as handle:
             unzipped, loaded, output = pipeline(['gunzip', '-c'], ['docker', 'load'], stdin=handle)
         if unzipped or loaded:
