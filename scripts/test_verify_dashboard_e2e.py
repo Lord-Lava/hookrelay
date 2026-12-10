@@ -255,6 +255,34 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         # Then: the test runner's own HTTP client resolves the stack's names to Caddy's listener
         self.assertEqual('127.0.0.1\tlocalhost app.localhost auth.localhost api.localhost evil.localhost\n::1\tlocalhost\n', hosts)
 
+    def test_givenProject_whenAuditSeeded_thenSixtyEventsTheOtherActorsTheWidestRowAndAnAdminInvitation(self):
+        # Given
+        seed = e2e.audit_seed('firefox')
+
+        # When
+        sql = e2e.audit_seed_sql(seed)
+
+        # Then: 55 events of the filtered project and 5 others, one of each other actor, the widest
+        # row of the contract within the database's 2,048 bytes of details; the token only as its hash
+        values = sql.split('target_id, details, request_id, created_at) VALUES\n', 1)[1].split(';\n', 1)[0].split(',\n')
+        self.assertEqual(60, len(values))
+        self.assertEqual(55, sum(f"'{seed['projectId']}', 'USER'" in row for row in values))
+        self.assertEqual(1, sum("'SYSTEM', NULL" in row for row in values))
+        self.assertEqual(1, sum("'OPERATOR', NULL" in row for row in values))
+        self.assertEqual(320, len(seed['wideActorEmail']))
+        wide = next(row for row in values if seed['wideActorId'] in row)
+        details = wide[wide.index("'{\"") + 1:wide.index("}'") + 1]
+        self.assertLessEqual(len(e2e.json.dumps(e2e.json.loads(details))), 2048)
+        self.assertEqual(7, len(e2e.json.loads(details)))
+        self.assertTrue(all(len(key) == 48 and len(value) == 200 for key, value in e2e.json.loads(details).items()))
+        self.assertIn(f"'{'Z' * 48}', '{'T' * 24}'", wide)
+        self.assertIn(f"'{'r' * 64}'", wide)
+        self.assertRegex(seed['email'], r'^e2e-audit-paging-firefox-[0-9a-f]{8}@example\.test$')
+        self.assertIn(f"'{seed['email']}', 'admin'", sql)
+        self.assertNotIn(seed['token'], sql)
+        self.assertIn(e2e.hashlib.sha256(seed['token'].encode()).hexdigest(), sql)
+        self.assertTrue(sql.startswith('BEGIN;\n') and sql.endswith('COMMIT;\n'))
+
     def test_givenProject_whenPagingSeeded_thenFiftyNineMembersAndAViewerInvitationForTheProjectsAddress(self):
         # Given
         seed = e2e.paging_seed('chromium')
@@ -485,7 +513,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: the counts the harness demands per browser, and the total the documentation states
         total = counts['main'] + counts['backend-401']
-        self.assertEqual({'main': 61, 'backend-401': 1}, counts)
+        self.assertEqual({'main': 64, 'backend-401': 1}, counts)
         readme = (REPOSITORY / 'frontend' / 'README.md').read_text(encoding='utf-8')
         self.assertIn(f'({total} tests, each in Chromium and Firefox)', readme)
         self.assertIn(f"`e2e/*.spec.ts`: {counts['main']} and {counts['backend-401']} per browser)", readme)

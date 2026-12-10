@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 
 import { DASHBOARD } from './support.ts';
 
@@ -51,4 +51,24 @@ export function actionHeaders(action: CapturedAction): Record<string, string> {
     Accept: 'text/x-component',
     ...(action.routerStateTree === undefined ? {} : { 'Next-Router-State-Tree': action.routerStateTree }),
   };
+}
+
+/** The cookies of a signed-in browser, which an accepted deletion clears (dal/account-actions.ts). */
+const SIGNED_IN_COOKIES = ['__Host-hr_session', '__Host-hr_login', '__Host-hr_invite'] as const;
+
+/**
+ * Whether an answer's Set-Cookie headers (`headersArray()` entries; Firefox joins repeated headers
+ * with a newline) clear each signed-in cookie: empty, Max-Age=0, Path=/ and Secure, as a `__Host-`
+ * deletion must be (F.7 tests review T7). A boolean, so a failure never prints a cookie's value.
+ */
+export function clearsSignedInCookies(headers: readonly { readonly name: string; readonly value: string }[]): boolean {
+  const lines = headers.filter((header) => header.name.toLowerCase() === 'set-cookie').flatMap((header) => header.value.split('\n'));
+  return SIGNED_IN_COOKIES.every((name) =>
+    lines.some((line) => line.startsWith(`${name}=;`) && /;\s*max-age=0(;|$)/i.test(line) && /;\s*path=\/(;|$)/i.test(line) && /;\s*secure(;|$)/i.test(line)),
+  );
+}
+
+/** The signed-in cookies the browser still holds, by name only. */
+export async function heldSignedInCookies(context: BrowserContext): Promise<string[]> {
+  return (await context.cookies(DASHBOARD)).map((cookie) => cookie.name).filter((name) => (SIGNED_IN_COOKIES as readonly string[]).includes(name));
 }

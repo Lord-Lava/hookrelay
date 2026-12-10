@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 import { expectShape } from './leak-safe.ts';
 import { networkLog, secretCarriers } from './network-log.ts';
+import { clearsSignedInCookies, heldSignedInCookies } from './offboarding.ts';
 import { redactedUrl } from './secret-forms.ts';
 import {
   acceptInvitation,
@@ -18,7 +19,6 @@ import {
   newPersonContext,
   reachSignIn,
   recordCspViolations,
-  SESSION_COOKIE,
   setDashboardAccessTokenLifespan,
   setEmailVerified,
   SIGN_IN_HOST,
@@ -66,20 +66,32 @@ test('givenMemberOnlyUser_whenDeletingAccount_thenSignedOutAndCannotSignInAgain'
   // And a new document for the typing: Playwright 1.65.2's Firefox crashed its content process when
   // typing followed a scan in the same document.
   await deleterPage.reload();
+  // the phrase is typed exactly: no automatic capitals or corrections on a phone keyboard (review U2)
+  await expect(deleterPage.getByLabel(PHRASE_LABEL)).toHaveAttribute('autocapitalize', 'none');
+  await expect(deleterPage.getByLabel(PHRASE_LABEL)).toHaveAttribute('autocorrect', 'off');
   await deleterPage.getByLabel(PHRASE_LABEL).fill('delete my account');
-  await deleterPage.getByRole('button', { name: 'Delete my account' }).click();
+  const [deletion] = await Promise.all([
+    deleterPage.waitForResponse((response) => response.request().method() === 'POST' && response.request().headers()['next-action'] !== undefined),
+    deleterPage.getByRole('button', { name: 'Delete my account' }).click(),
+  ]);
 
   // Then: /signed-out without the session cookie; the Keycloak user is gone, so its credentials fail
   await deleterPage.waitForURL(`${DASHBOARD}/signed-out`);
   await expect(deleterPage.getByRole('heading', { level: 1, name: 'You are signed out' })).toBeVisible();
-  expect((await context.cookies(DASHBOARD)).map((cookie) => cookie.name)).not.toContain(SESSION_COOKIE);
+  // the action's answer cleared the session, login and invitation cookies, and the browser holds none (review T7)
+  expect(clearsSignedInCookies(await deletion.headersArray()), 'the action cleared the three signed-in cookies').toBe(true);
+  expect(await heldSignedInCookies(context)).toEqual([]);
   expect(await keycloakUserId(deleter)).toBeNull();
   await submitSignIn(deleterPage, deleter);
   await expect(deleterPage.getByText(/Invalid username or password/)).toBeVisible();
   expect(deleterPage.url().startsWith(`${SIGN_IN_HOST}/`)).toBe(true);
-  // and the organization no longer lists the member
+  // and the organization no longer lists the member; its audit log names the actor "Deleted user" (review T4)
   await page.goto(`/organizations/${organizationId}/members`);
   await expect(page.getByRole('table', { name: 'Members' }).locator('tbody tr')).toHaveCount(1);
+  await page.goto(`/organizations/${organizationId}/audit`);
+  const accepted = page.getByRole('table', { name: 'Changes, newest first' }).locator('tbody tr').filter({ hasText: 'Accepted an invitation' });
+  await expect(accepted).toContainText('Deleted user');
+  await expect(accepted).not.toContainText(deleter.email);
   expect(violations).toEqual([]);
   await context.close();
 });
@@ -97,6 +109,7 @@ test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async (
   // before the browser navigates away to Keycloak (Chromium discards a body it had not handed out
   // by then, which the network log would report as unreadable).
   let actionBody: string | null = null;
+  let actionCleared = false;
   await page.route(`${DASHBOARD}/account`, async (route) => {
     const sent = route.request();
     if (sent.method() !== 'POST' || sent.headers()['next-action'] === undefined) {
@@ -105,6 +118,7 @@ test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async (
     }
     const answer = await route.fetch({ headers: { ...sent.headers(), origin: DASHBOARD }, maxRedirects: 0 });
     actionBody = (await answer.body()).toString('latin1');
+    actionCleared = clearsSignedInCookies(answer.headersArray());
     await route.fulfill({ response: answer });
   });
   await page.goto('/account');
@@ -126,6 +140,9 @@ test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async (
   expect(target.searchParams.get('post_logout_redirect_uri')).toBe(`${DASHBOARD}/signed-out`);
   // A fetch action answers 200 and names the target in x-action-redirect; the browser then navigates there
   expect(action.status()).toBe(200);
+  // the action's answer cleared the session, login and invitation cookies, and the browser holds none (review T7)
+  expect(actionCleared, 'the action cleared the three signed-in cookies').toBe(true);
+  expect(await heldSignedInCookies(page.context())).toEqual([]);
   // Keycloak still has the user (its deletion is pending) but no session of it any more
   expect(await keycloakUserId(user)).toBe(id);
   expect(await keycloakSessionCount(id ?? '')).toBe(0);
@@ -195,6 +212,10 @@ test('givenWrongOrMissingConfirmation_whenDeletingAccount_thenRefusedAndAccountK
   await expect(summary.getByRole('link', { name: 'Type the text exactly as shown.' })).toBeVisible();
   await expect(page.getByLabel(PHRASE_LABEL)).toHaveValue('delete account');
   await expect(page.getByLabel(PHRASE_LABEL)).toHaveAttribute('aria-invalid', 'true');
+  if (testInfo.project.name === 'chromium') {
+    // Chromium only: Playwright 1.65.2's Firefox crashes when a full scan follows typing in the document (F.4; review T3).
+    await expectNoSeriousAxeViolations(page, testInfo, 'account, mistyped phrase');
+  }
 
   // When: a crafted call, the exact phrase typed but the field removed from the form before it is sent
   await page.reload();

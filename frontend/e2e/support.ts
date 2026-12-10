@@ -45,6 +45,8 @@ export const PROJECTS = ['chromium', 'firefox'] as const;
  * a destructive test deletes only a user created for it (`deleter`, `deletionPending`), so no other
  * test's user is affected. `deletionPending`'s address is the one the stack's Keycloak admin fault
  * proxy fails once for (scripts/verify-dashboard-e2e.py FAULT_EMAILS), so its deletion is pending.
+ * `auditPaging` joins the harness's audit paging organization as an admin through its seeded
+ * invitation (FRONTEND_PLAN F.7 J, review T2).
  */
 export const USER_LABELS = [
   'primary',
@@ -91,6 +93,7 @@ export const USER_LABELS = [
   'auditOwner',
   'auditAdmin',
   'auditDeveloper',
+  'auditPaging',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
@@ -276,6 +279,28 @@ export interface PagingSeed {
   readonly organizationName: string;
   /** The seeded members' display names in join order. */
   readonly members: readonly string[];
+}
+
+/** The harness's audit paging organization of a browser project (scripts/verify-dashboard-e2e.py audit_seed). */
+export interface AuditPagingSeed {
+  readonly email: string;
+  readonly token: string;
+  readonly organizationId: string;
+  readonly organizationName: string;
+  /** The project of the 55 seeded events, and the other project of two. */
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly otherProjectName: string;
+  /** The widest row's actor: an email of 320 characters (the contract's maximum). */
+  readonly wideActorEmail: string;
+}
+
+export function auditPagingSeedFor(testInfo: TestInfo): AuditPagingSeed {
+  const seed = pagingSeedFor(testInfo) as PagingSeed & { readonly audit?: AuditPagingSeed };
+  if (seed.audit === undefined) {
+    throw new Error(`${pagingFile()} has no audit seed for ${testInfo.project.name}`);
+  }
+  return seed.audit;
 }
 
 export function pagingSeedFor(testInfo: TestInfo): PagingSeed {
@@ -583,6 +608,23 @@ export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInf
     serious.map((violation) => ({ id: violation.id, impact: violation.impact, help: violation.help, targets: violation.nodes.map((node) => node.target) })),
     `serious or critical axe violations on ${label}`,
   ).toEqual([]);
+}
+
+/**
+ * A list's table stays near its designed width with values at the contract's maximum (F.7 UI
+ * review): a cut value caps its column, so the table's region scrolls by at most a little more than
+ * the designed width, the wider of the region and the table's own minimum width. Before the fix a
+ * 128-character event type made its column 979 px wide and the region scrolled to 2185 px. Moved here
+ * from operations-accessibility.spec.ts in F.7, unchanged, so the audit log uses the same check.
+ */
+export async function expectTableWithinItsWidth(page: Page, caption: string, label: string): Promise<void> {
+  const region = page.getByRole('region', { name: caption, exact: true });
+  const { scroll, designed } = await region.evaluate((element) => {
+    const table = element.querySelector('table');
+    const minimum = table === null ? 0 : Number.parseFloat(getComputedStyle(table).minWidth) || 0;
+    return { scroll: element.scrollWidth, designed: Math.max(element.clientWidth, minimum) };
+  });
+  expect(scroll, `the ${caption} table's width on ${label} (designed ${designed} px)`).toBeLessThanOrEqual(designed + 160);
 }
 
 /**

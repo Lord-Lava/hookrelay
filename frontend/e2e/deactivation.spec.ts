@@ -22,7 +22,10 @@ import {
 /**
  * The organization's danger zone of step F.7 (docs/FRONTEND_PLAN.md F.7 J and M): a wrong name
  * changes nothing, the exact name deactivates the organization and its API keys stop working at
- * once, and an admin, who sees no control, gets the backend's 403 for a crafted call.
+ * once, and an admin, who sees no control, gets the backend's 403 for a crafted call. An owner's
+ * crafted call without the confirmation field, or replayed after a rename, is refused and the
+ * organization stays active (M.2; the backend's own refusal of a wrong `confirmName` is
+ * OrganizationDeactivationHttpIntegrationTest.givenWrongConfirmName_whenDeactivate_then400AndNothingChanged).
  */
 
 const DEACTIVATE = 'Deactivate organization';
@@ -58,6 +61,10 @@ test('givenOwner_whenDeactivatingWithWrongName_thenErrorAndNothingChanged', asyn
   await expect(summary).toBeFocused();
   await expect(summary.getByRole('link', { name: 'Type the text exactly as shown.' })).toBeVisible();
   await expect(page.getByLabel(confirmationLabel(name))).toHaveValue(name.slice(0, -1));
+  if (testInfo.project.name === 'chromium') {
+    // Chromium only: Playwright 1.65.2's Firefox crashes when a full scan follows typing in the document (F.4; review T3).
+    await expectNoSeriousAxeViolations(page, testInfo, 'organization settings, wrong name typed');
+  }
   await page.goto(settings);
   await expect(page.getByRole('heading', { level: 1, name: 'Organization settings' })).toBeVisible();
   await expect(page.getByLabel('Organization name', { exact: true })).toHaveValue(name);
@@ -138,4 +145,57 @@ test('givenAdmin_whenDeactivatingViaCraftedServerAction_thenBackend403AndOrganiz
   await expect(page.getByRole('heading', { level: 3, name: 'Danger zone' })).toBeVisible();
   await crafted.dispose();
   await adminContext.close();
+});
+
+test('givenOwnerCraftedCallWithoutOrWithStaleConfirmation_whenDeactivating_thenRefusedAndOrganizationStillActive', async ({ page }, testInfo) => {
+  // Given: an owner of an organization whose name holds a comma and two spaces in a row
+  const owner = userFor(testInfo, 'deactivationOwner');
+  await signIn(page, owner);
+  const name = `Acme, Inc.  ${uniqueName('crafted').slice('crafted '.length)}`;
+  const organizationId = await createOrganization(page, name);
+  const settings = `/organizations/${organizationId}/settings`;
+  await page.goto(settings);
+  const field = page.getByRole('textbox', { name: /^Type the organization name/ });
+
+  // Then: the name is its own element of the label, its two spaces kept as typed, and the field is
+  // neither capitalised nor corrected by a phone keyboard (F.7 UI review U2 and U3)
+  const shown = page.locator('label[for="deactivate-organization-confirmation"] span');
+  expect(await shown.evaluate((element) => [element.textContent, getComputedStyle(element).whiteSpace])).toEqual([name, 'pre-wrap']);
+  await expect(field).toHaveAttribute('autocapitalize', 'none');
+  await expect(field).toHaveAttribute('autocorrect', 'off');
+
+  // When: a crafted call, the exact name typed but the field removed from the form before it is sent
+  await field.fill(name);
+  await field.evaluate((element) => element.removeAttribute('name'));
+  const [response] = await Promise.all([
+    page.waitForResponse((candidate) => candidate.request().method() === 'POST' && candidate.request().headers()['next-action'] !== undefined),
+    page.getByRole('button', { name: DEACTIVATE }).click(),
+  ]);
+
+  // Then: the Server Action refused it before any deactivation call
+  expect(response.status()).toBe(200);
+  await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
+
+  // When: the owner's real request with the exact name, captured before it reaches the server, sent
+  // after the organization was renamed: the name it carries is no longer the organization's
+  await page.goto(settings);
+  const action = await captureAction(page, settings, async () => {
+    await field.fill(name);
+    await page.getByRole('button', { name: DEACTIVATE }).click();
+  });
+  await page.goto(settings);
+  const renamed = uniqueName('Renamed before the replay');
+  await page.getByLabel('Organization name', { exact: true }).fill(renamed);
+  await page.getByRole('button', { name: 'Save name' }).click();
+  await expect(page.getByText('Organization name saved.')).toBeVisible();
+  const crafted = await playwrightRequest.newContext({ baseURL: DASHBOARD, ignoreHTTPSErrors: true, storageState: await page.context().storageState() });
+  const answered = await crafted.post(settings, { headers: actionHeaders(action), data: action.body, maxRedirects: 0 });
+
+  // Then: the typed-name mismatch, and the organization is still active under its new name
+  expect(answered.status()).toBe(200);
+  expectTextPresent(await answered.text(), 'Type the text exactly as shown.', 'the replayed action\'s answer');
+  await page.goto(settings);
+  await expect(page.getByRole('heading', { level: 3, name: 'Danger zone' })).toBeVisible();
+  await expect(page.getByLabel('Organization name', { exact: true })).toHaveValue(renamed);
+  await crafted.dispose();
 });

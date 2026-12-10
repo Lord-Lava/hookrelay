@@ -11,7 +11,7 @@ import type { TestUser, UserLabel } from './support.ts';
  * and the invitee, a viewer, an admin, a user without memberships, the paging user). It writes them
  * to HOOKRELAY_E2E_USERS_FILE, a file outside the repository that scripts/verify-dashboard-e2e.py
  * removes with the stack; a second run against the same stack (the backend-401 phase) reuses it.
- * The paging users get the addresses of the invitations that the harness seeded
+ * The paging and audit paging users get the addresses of the invitations that the harness seeded
  * (HOOKRELAY_E2E_PAGING_FILE).
  *
  * The administrator is the temporary bootstrap administrator that verify-dashboard-e2e.py creates in
@@ -46,17 +46,19 @@ function alreadyExists(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === 'EEXIST';
 }
 
-/** The paging users' addresses, one per project, from the harness's seed. */
-function pagingEmails(): Record<string, string> {
+/** The seeded users' addresses per project from the harness's seed: the paging user's and the audit paging user's. */
+function pagingEmails(): Record<string, { readonly paging: string; readonly auditPaging: string }> {
   const parsed: unknown = JSON.parse(readFileSync(pagingFile(), 'utf8'));
-  const emails: Record<string, string> = {};
+  const emails: Record<string, { readonly paging: string; readonly auditPaging: string }> = {};
+  const field = (value: unknown, name: string): unknown => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[name] : undefined);
   for (const project of PROJECTS) {
-    const entry = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>)[project] : undefined;
-    const email = typeof entry === 'object' && entry !== null ? (entry as Record<string, unknown>)['email'] : undefined;
-    if (typeof email !== 'string') {
-      throw new Error(`${pagingFile()} has no paging address for ${project}`);
+    const entry = field(parsed, project);
+    const paging = field(entry, 'email');
+    const auditPaging = field(field(entry, 'audit'), 'email');
+    if (typeof paging !== 'string' || typeof auditPaging !== 'string') {
+      throw new Error(`${pagingFile()} has no paging or audit paging address for ${project}`);
     }
-    emails[project] = email;
+    emails[project] = { paging, auditPaging };
   }
   return emails;
 }
@@ -84,7 +86,8 @@ export default async function globalSetup(): Promise<void> {
     for (const project of PROJECTS) {
       const set: Partial<Record<UserLabel, TestUser>> = {};
       for (const label of USER_LABELS) {
-        const email = label === 'paging' ? (paging[project] ?? '') : `e2e-${project}-${label.toLowerCase()}-${randomBytes(6).toString('hex')}@example.test`;
+        const seeded = label === 'paging' || label === 'auditPaging' ? paging[project]?.[label] : undefined;
+        const email = seeded ?? `e2e-${project}-${label.toLowerCase()}-${randomBytes(6).toString('hex')}@example.test`;
         set[label] = await createUser(keycloak, token, `${project} ${label}`, email);
       }
       users[project] = set as Record<UserLabel, TestUser>;

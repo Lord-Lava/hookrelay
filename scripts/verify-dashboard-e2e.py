@@ -169,6 +169,76 @@ def paging_seed_sql(seed):
             'COMMIT;\n')
 
 
+# The audit paging organization of each browser project (FRONTEND_PLAN F.7 J; F.7 tests review T2 and
+# T4): 55 events of one project, enough for a second page of 50 with the filter applied, then the
+# other actors and the widest row of the contract. Inserted directly: an organization's console
+# changes are rate-limited, and the stack has no console path for the operator and system actors.
+# The test user joins as an admin through the seeded invitation, which adds two events.
+AUDIT_PROJECT_EVENTS = 55
+AUDIT_OTHER_EVENTS = 5
+# The widest row: an actor email of 320 characters, a 48-character unknown action, a 24-character
+# target type, a 64-character request ID and seven 48-character keys with 200-character values
+# (the database allows 2,048 bytes of details).
+AUDIT_WIDE_DETAIL_PAIRS = 7
+
+
+def audit_seed(project, random=secrets):
+    """One project's audit paging organization: an owner, two projects, the events and an open admin
+    invitation for the address the global setup gives that project's audit paging user. IDs, names
+    and the token come from random hex and UUIDs only, so the SQL needs no quoting."""
+    suffix = random.token_hex(4)
+    local = f'wide-{suffix}'.ljust(64, 'w')
+    wide_email = local + '@' + 'd' * (320 - len(local) - 1 - len('.test')) + '.test'
+    return {'project': project, 'organizationId': str(uuid.uuid4()), 'organizationName': f'E2E audit paging {project} {suffix}',
+            'ownerId': str(uuid.uuid4()), 'ownerEmail': f'audit-owner-{suffix}@example.test',
+            'wideActorId': str(uuid.uuid4()), 'wideActorEmail': wide_email,
+            'projectId': str(uuid.uuid4()), 'projectName': f'audit-paging-{suffix}',
+            'otherProjectId': str(uuid.uuid4()), 'otherProjectName': f'audit-other-{suffix}',
+            'invitationId': str(uuid.uuid4()), 'email': f'e2e-audit-paging-{project}-{suffix}@example.test',
+            'token': 'hri_' + random.token_urlsafe(32)[:43].ljust(43, 'A'),
+            'projectTargets': [str(uuid.uuid4()) for _ in range(AUDIT_PROJECT_EVENTS)],
+            'otherTargets': [str(uuid.uuid4()) for _ in range(AUDIT_OTHER_EVENTS)]}
+
+
+def audit_seed_sql(seed):
+    """One transaction that inserts an audit seed's users, organization, membership, projects, events
+    and invitation. The project's events are the oldest, one second apart; the other actors' and the
+    widest row follow, so they are on the first page."""
+    org, owner, wide = seed['organizationId'], seed['ownerId'], seed['wideActorId']
+    first, other = seed['projectId'], seed['otherProjectId']
+    at = lambda second: f"now() - interval '2 hours' + interval '1 second' * {second}"
+    rows = [f"('{uuid.uuid4()}', '{org}', '{first}', 'USER', '{owner}', 'API_KEY_CREATED', 'API_KEY', '{target}', '{{}}', NULL, {at(index)})"
+            for index, target in enumerate(seed['projectTargets'])]
+    base = len(rows)
+    details = '{' + ', '.join(f'"k{index}' + 'x' * 46 + '": "' + 'v' * 200 + '"' for index in range(AUDIT_WIDE_DETAIL_PAIRS)) + '}'
+    o1, o2, o3, o4, o5 = seed['otherTargets']
+    rows += [f"('{uuid.uuid4()}', '{org}', '{other}', 'USER', '{owner}', 'API_KEY_CREATED', 'API_KEY', '{o1}', '{{}}', NULL, {at(base)})",
+             f"('{uuid.uuid4()}', '{org}', '{other}', 'USER', '{owner}', 'API_KEY_REVOKED', 'API_KEY', '{o2}', '{{}}', NULL, {at(base + 1)})",
+             f"('{uuid.uuid4()}', '{org}', NULL, 'SYSTEM', NULL, 'MEMBERSHIP_REMOVED', 'MEMBERSHIP', '{o3}', '{{}}', NULL, {at(base + 2)})",
+             f"('{uuid.uuid4()}', '{org}', NULL, 'OPERATOR', NULL, 'ORGANIZATION_RENAMED', 'ORGANIZATION', '{org}', '{{}}', NULL, {at(base + 3)})",
+             f"('{uuid.uuid4()}', '{org}', NULL, 'USER', '{wide}', '{'Z' * 48}', '{'T' * 24}', '{o4}', '{details}', '{'r' * 64}', {at(base + 4)})"]
+    token_hash = hashlib.sha256(seed['token'].encode('ascii')).hexdigest()
+    user = lambda identifier, email, name: (f"('{identifier}', 'e2e-seed-{identifier}', '{email}', '{email.lower()}', TRUE, '{name}', 'ACTIVE', "
+                                            "now() - interval '1 day')")
+    return ('BEGIN;\n'
+            'INSERT INTO users (id, subject, email, email_normalized, email_verified, display_name, status, created_at) VALUES\n'
+            f"{user(owner, seed['ownerEmail'], 'Audit owner')},\n{user(wide, seed['wideActorEmail'], 'Audit wide actor')};\n"
+            'INSERT INTO organizations (id, name, created_at, created_by_user_id) VALUES '
+            f"('{org}', '{seed['organizationName']}', now() - interval '1 day', '{owner}');\n"
+            'INSERT INTO organization_memberships (organization_id, user_id, role, created_at, updated_at) VALUES '
+            f"('{org}', '{owner}', 'owner', now() - interval '1 day', now() - interval '1 day');\n"
+            'INSERT INTO projects (id, organization_id, name, environment, created_at, created_by_user_id) VALUES '
+            f"('{first}', '{org}', '{seed['projectName']}', 'production', now() - interval '1 day', '{owner}'), "
+            f"('{other}', '{org}', '{seed['otherProjectName']}', 'staging', now() - interval '1 day', '{owner}');\n"
+            'INSERT INTO organization_audit_events (id, organization_id, project_id, actor_type, actor_user_id, action, target_type, '
+            'target_id, details, request_id, created_at) VALUES\n' + ',\n'.join(rows) + ';\n'
+            'INSERT INTO organization_invitations (id, organization_id, email_normalized, role, token_hash, created_by_user_id, '
+            'created_at, expires_at) VALUES '
+            f"('{seed['invitationId']}', '{org}', '{seed['email']}', 'admin', '{token_hash}', '{owner}', "
+            "now(), now() + interval '1 day');\n"
+            'COMMIT;\n')
+
+
 def user_passwords(users):
     """{label: password} of every test user of the global setup's users file (both browser projects)."""
     found = {}
@@ -612,16 +682,27 @@ def run(args):
             # the API, so its synthetic members are inserted directly; the test user joins through the
             # seeded invitation like any invitee.
             seeds = {project: paging_seed(project) for project in PROJECTS}
-            for seed in seeds.values():
-                live.psql(paging_seed_sql(seed), timeout=120)
+            audits = {project: audit_seed(project) for project in PROJECTS}
+            for project in PROJECTS:
+                live.psql(paging_seed_sql(seeds[project]), timeout=120)
+                live.psql(audit_seed_sql(audits[project]), timeout=120)
             counted = live.psql('SELECT count(*) FROM organization_memberships WHERE organization_id IN ('
                                 + ', '.join(f"'{seed['organizationId']}'" for seed in seeds.values()) + ');', timeout=60)
+            audited = live.psql('SELECT count(*) FROM organization_audit_events WHERE organization_id IN ('
+                                + ', '.join(f"'{seed['organizationId']}'" for seed in audits.values()) + ');', timeout=60)
             (state / 'paging.json').write_text(json.dumps({project: {
                 'email': seed['email'], 'token': seed['token'], 'organizationName': seed['organizationName'],
-                'members': [member['name'] for member in seed['members']]} for project, seed in seeds.items()}))
+                'members': [member['name'] for member in seed['members']],
+                'audit': {key: audits[project][key] for key in ('email', 'token', 'organizationId', 'organizationName', 'projectId',
+                                                                'projectName', 'otherProjectName', 'wideActorEmail')}}
+                for project, seed in seeds.items()}))
             sensitive.update({f'paging invitation token {project}': seed['token'] for project, seed in seeds.items()})
-            report.check('e2e-paging-seeded', counted.strip() == str(PAGING_SEEDED_MEMBERS * len(PROJECTS)),
-                         f'{counted.strip()} seeded memberships in {len(seeds)} paging organizations')
+            sensitive.update({f'audit paging invitation token {project}': seed['token'] for project, seed in audits.items()})
+            seeded_events = (AUDIT_PROJECT_EVENTS + AUDIT_OTHER_EVENTS) * len(PROJECTS)
+            report.check('e2e-paging-seeded',
+                         counted.strip() == str(PAGING_SEEDED_MEMBERS * len(PROJECTS)) and audited.strip() == str(seeded_events),
+                         f'{counted.strip()} seeded memberships in {len(seeds)} paging organizations; '
+                         f'{audited.strip()} of {seeded_events} audit events in {len(audits)} audit paging organizations')
 
             caddy = live.container('caddy')
             streamer = LogMirror(caddy, logs / 'caddy.log')

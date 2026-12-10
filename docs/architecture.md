@@ -4966,7 +4966,7 @@ against the dashboard image of the parent commit dc6655c (no endpoints page). No
 step adds no dependency, and its one BFF route (`GET /projects/{projectId}/events/{eventId}/data`)
 reads the event through the existing DAL with the session's token.
 
-**Evidence (step F.7).** The Playwright suite (61 tests per browser in the main phase and one in the
+**Evidence (step F.7).** The Playwright suite (64 tests per browser in the main phase and one in the
 backend-401 phase, Chromium and Firefox) against the real Keycloak and backend: a member deletes the
 account (204), lands on `/signed-out` without the session cookie, and Keycloak refuses the
 credentials; a deletion whose Keycloak admin lookup fails once is pending (202), and the end-session
