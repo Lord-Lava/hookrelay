@@ -2,16 +2,15 @@ import { ScrollText } from 'lucide-react';
 import type { Metadata } from 'next';
 
 import { AuditFilters } from '#components/AuditFilters/AuditFilters.tsx';
-import type { ProjectChoice } from '#components/AuditFilters/AuditFilters.tsx';
 import { AuditTable } from '#components/AuditTable/AuditTable.tsx';
 import { EmptyState } from '#components/EmptyState/EmptyState.tsx';
 import { KeysetPager } from '#components/KeysetPager/KeysetPager.tsx';
 import Link from '#components/Link/Link.tsx';
 import { PageHeader } from '#components/PageHeader/PageHeader.tsx';
 import { ForbiddenView, PageProblemView } from '#components/ProblemView/ProblemView.tsx';
-import { AUDIT_PROJECT_CHOICES, auditFilterParams, parseAuditFilters } from '#lib/audit-filters.ts';
+import { AUDIT_LIST_FRAGMENT, AUDIT_PROJECT_CHOICES, auditFilterParams, auditFirstPageHref, checkAuditQuery } from '#lib/audit-filters.ts';
+import type { AuditFilters as Filters, ProjectChoice } from '#lib/audit-filters.ts';
 import { ENVIRONMENT_LABELS } from '#lib/environments.ts';
-import { parseKeysetPage, single } from '#lib/paging.ts';
 import type { Query } from '#lib/paging.ts';
 import { AUDIT_PAGE_LIMIT, listAuditEvents } from '#server/dal/audit.ts';
 import { load, loadOrganization, organizationParam } from '#server/dal/pages.ts';
@@ -40,8 +39,10 @@ function raw(query: Query, name: string): string {
  * The organization's audit log (docs/FRONTEND_PLAN.md section 6 and F.7 H, design E.19;
  * AUDIT_READ: owners and admins): keyset pages of 50, newest first, with "Next page" and "First
  * page" (decision Q-D5), and an optional project filter whose choices come from `GET …/projects`
- * (decision Q-D6). The filter and paging values are validated before any request; an invalid one
- * is a field error, not a request. Developers and viewers get the permission page.
+ * (decision Q-D6). The filter and paging values are validated before any request: an invalid filter
+ * is a field error, a broken page link (`limit`, `cursor`) offers the first page, and neither makes a
+ * request. The pager's links return to the list's section. Developers and viewers get the
+ * permission page.
  */
 export default async function AuditLogPage({ params, searchParams }: Props) {
   const organizationId = await organizationParam(params);
@@ -62,39 +63,37 @@ export default async function AuditLogPage({ params, searchParams }: Props) {
     </>
   );
   const query = await searchParams;
-  const filters = parseAuditFilters(query);
-  const page = parseKeysetPage(query, { defaultLimit: AUDIT_PAGE_LIMIT });
-  const limit = page.ok ? page.value.limit : AUDIT_PAGE_LIMIT;
-  const errors = { ...(filters.ok ? {} : filters.errors), ...(page.ok ? {} : page.errors) };
+  const { filters, page, fieldErrors, pageLinkInvalid, limit } = checkAuditQuery(query, AUDIT_PAGE_LIMIT);
+  const valid: Filters = filters.ok ? filters.value : {};
   const projectsLoaded = await load((call) => listProjects(call, organization.id));
   const projects = projectsLoaded.kind === 'ok' ? projectsLoaded.value : [];
   const choices: readonly ProjectChoice[] | null =
     projectsLoaded.kind === 'ok' && projects.length > AUDIT_PROJECT_CHOICES
       ? null
       : projects.map((project) => ({ id: project.id, label: `${project.name} (${ENVIRONMENT_LABELS[project.environment]})` }));
-  const filterForm = <AuditFilters path={path} limit={limit} projectId={raw(query, 'projectId')} errors={errors} projects={choices} />;
-  const valid = filters.ok ? filters.value : {};
-  const firstPageHref = `${path}?${new URLSearchParams({ limit: String(limit), ...auditFilterParams(valid) }).toString()}`;
+  const filterForm = <AuditFilters path={path} limit={limit} projectId={raw(query, 'projectId')} filters={valid} errors={fieldErrors} projects={choices} />;
+  const firstPageHref = auditFirstPageHref(path, limit, valid);
+  const brokenLink = <PageProblemView problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={firstPageHref} headingLevel={2} />;
   if (!filters.ok || !page.ok) {
-    // Invalid values reach no backend query: the form shows them with their errors. A malformed
-    // cursor alone offers the first page of the same filter.
-    const cursorOnly = filters.ok && single(query, 'cursor') !== undefined && Object.keys(errors).every((name) => name === 'cursor');
+    // Invalid values reach no backend query: the filter's errors are field errors; a malformed
+    // cursor or an out-of-range limit belongs to no field and offers the first page of the valid filter.
     return (
       <>
         {header}
         {filterForm}
-        {cursorOnly ? <PageProblemView problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={firstPageHref} headingLevel={2} /> : null}
+        {pageLinkInvalid ? brokenLink : null}
       </>
     );
   }
   const cursor = page.value.cursor;
+  const filtered = valid.projectId !== undefined;
   const loaded = await load((call) => listAuditEvents(call, organization.id, { limit, cursor, projectId: valid.projectId }));
   const names = new Map(projects.map((project) => [project.id, project.name]));
   return (
     <>
       {header}
       {filterForm}
-      <section aria-label="Audit events" className={styles['events']}>
+      <section id={AUDIT_LIST_FRAGMENT.slice(1)} aria-label="Audit events" className={styles['events']}>
         {loaded.kind === 'problem' ? (
           <PageProblemView
             problem={loaded.problem}
@@ -105,12 +104,16 @@ export default async function AuditLogPage({ params, searchParams }: Props) {
             back={{ href: base, label: 'the overview' }}
             headingLevel={2}
           />
-        ) : loaded.value.events.length === 0 && cursor === undefined && valid.projectId === undefined ? (
-          <EmptyState icon={ScrollText} title="No changes recorded yet" text="Changes made in this organization appear here." />
-        ) : loaded.value.events.length === 0 ? (
+        ) : loaded.value.events.length === 0 && filtered ? (
           <p>
-            No changes match this project. <Link href={`${path}?${new URLSearchParams({ limit: String(limit) }).toString()}`}>All projects</Link>
+            No changes match these filters. <Link href={`${path}?${new URLSearchParams({ limit: String(limit) }).toString()}`}>Clear filters</Link>
           </p>
+        ) : loaded.value.events.length === 0 && cursor !== undefined ? (
+          // A cursor past the end of the list: nothing to show on this link any more.
+          brokenLink
+        ) : loaded.value.events.length === 0 ? (
+          // Design E.19's empty state; D.16's anatomy adds its one sentence (F.7 section O).
+          <EmptyState icon={ScrollText} title="No changes recorded yet" text="Changes made in this organization appear here." />
         ) : (
           <>
             <AuditTable
@@ -133,6 +136,7 @@ export default async function AuditLogPage({ params, searchParams }: Props) {
               cursor={cursor}
               nextCursor={loaded.value.nextCursor}
               filters={auditFilterParams(valid)}
+              fragment={AUDIT_LIST_FRAGMENT}
               summary={`Showing ${loaded.value.events.length} ${loaded.value.events.length === 1 ? 'event' : 'events'}`}
             />
           </>

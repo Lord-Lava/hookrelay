@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
-import { parseAuditFilters } from '#lib/audit-filters.ts';
+import { auditFirstPageHref, auditProjectOptions, checkAuditQuery, parseAuditFilters } from '#lib/audit-filters.ts';
 import { auditActionLabel, auditActorLabel, auditDetailsText, auditTargetLabel } from '#lib/labels.ts';
 import { isBackendError } from '#server/backend/problems.ts';
 import { AUDIT_PAGE_LIMIT, listAuditEvents } from '#server/dal/audit.ts';
@@ -131,6 +131,84 @@ describe('audit log filter', () => {
     assert.deepEqual(parseAuditFilters({}), { ok: true, value: {} });
     assert.deepEqual(parseAuditFilters({ projectId: '' }), { ok: true, value: {} });
     assert.deepEqual(parseAuditFilters({ projectId: PROJECT_ID.toUpperCase() }), { ok: true, value: { projectId: PROJECT_ID } });
+  });
+});
+
+// ==================== PAGE QUERY TESTS ====================
+
+describe('audit log page query', () => {
+  const CURSOR = 'abc_DEF-123';
+
+  const broken: ReadonlyArray<readonly [label: string, query: Record<string, string>]> = [
+    ['a limit above 100', { limit: '500' }],
+    ['a limit of 0', { limit: '0' }],
+    ['a malformed cursor', { limit: '50', cursor: '%%%' }],
+    ['a cursor of 129 characters', { limit: '50', cursor: 'a'.repeat(129) }],
+  ];
+  for (const [label, query] of broken) {
+    test(`givenBrokenPageLink_whenQueryChecked_thenPageLinkInvalidAndNoFieldError (${label})`, () => {
+      // When
+      const checked = checkAuditQuery({ ...query, projectId: PROJECT_ID }, AUDIT_PAGE_LIMIT);
+
+      // Then: no field holds the value, so the page offers the first page of the valid filter
+      assert.deepEqual([checked.pageLinkInvalid, checked.fieldErrors, checked.limit, checked.filters], [true, {}, AUDIT_PAGE_LIMIT, { ok: true, value: { projectId: PROJECT_ID } }]);
+    });
+  }
+
+  test('givenNextPageLink_whenQueryChecked_thenCursorLimitAndFilterKept', () => {
+    // When
+    const checked = checkAuditQuery({ limit: '50', cursor: CURSOR, projectId: PROJECT_ID }, AUDIT_PAGE_LIMIT);
+
+    // Then
+    assert.deepEqual([checked.pageLinkInvalid, checked.page, checked.filters], [false, { ok: true, value: { limit: 50, cursor: CURSOR } }, { ok: true, value: { projectId: PROJECT_ID } }]);
+  });
+
+  test('givenNoQuery_whenQueryChecked_thenFirstPageOfFifty', () => {
+    // When / Then
+    assert.deepEqual(checkAuditQuery({}, AUDIT_PAGE_LIMIT).page, { ok: true, value: { limit: 50 } });
+  });
+
+  test('givenInvalidFilterAndCursor_whenQueryChecked_thenFieldErrorAndPageLinkInvalid', () => {
+    // When
+    const checked = checkAuditQuery({ projectId: 'checkout-api', cursor: '%%%' }, AUDIT_PAGE_LIMIT);
+
+    // Then
+    assert.deepEqual([checked.pageLinkInvalid, checked.fieldErrors], [true, { projectId: 'Choose a project from the list, or all projects.' }]);
+  });
+
+  test('givenFilter_whenFirstPageLinked_thenLimitFilterAndListFragment', () => {
+    // When / Then
+    assert.equal(auditFirstPageHref('/organizations/o/audit', 50, { projectId: PROJECT_ID }), `/organizations/o/audit?limit=50&projectId=${PROJECT_ID}#audit-events`);
+    assert.equal(auditFirstPageHref('/organizations/o/audit', 50, {}), '/organizations/o/audit?limit=50#audit-events');
+  });
+});
+
+describe('audit log project choices', () => {
+  const projects = [{ id: PROJECT_ID, label: 'checkout-api (Production)' }];
+
+  test('givenListedProjectFiltered_whenOptionsBuilt_thenAllProjectsAndTheListOnly', () => {
+    // When / Then
+    assert.deepEqual(auditProjectOptions(projects, { projectId: PROJECT_ID }), [
+      { value: '', label: 'All projects' },
+      { value: PROJECT_ID, label: 'checkout-api (Production)' },
+    ]);
+  });
+
+  test('givenUnlistedProjectFiltered_whenOptionsBuilt_thenItsIdIsAChoiceSoTheSelectShowsIt', () => {
+    // Given: a valid project ID the list does not hold (deleted since, or a link from elsewhere)
+    const other = '0d9e8f7a-6b5c-4d3e-8f1a-2b3c4d5e6f70';
+
+    // When
+    const options = auditProjectOptions(projects, { projectId: other });
+
+    // Then
+    assert.deepEqual(options.at(-1), { value: other, label: 'Project 0d9e8f7a…' });
+    assert.equal(options.length, 3);
+  });
+
+  test('givenNoFilter_whenOptionsBuilt_thenNoExtraChoice', () => {
+    // When / Then
+    assert.equal(auditProjectOptions(projects, {}).length, 2);
   });
 });
 
