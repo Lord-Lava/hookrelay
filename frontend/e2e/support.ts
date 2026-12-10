@@ -5,6 +5,8 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect } from '@playwright/test';
 import type { APIRequestContext, APIResponse, Browser, BrowserContext, Locator, Page, Response, TestInfo } from '@playwright/test';
 
+import { serveOnce, snapshotDocument, snapshotUrl } from './snapshot.ts';
+
 /** The hosts of the end-to-end stack (deploy/compose.smoke.yml, Caddyfile.smoke). */
 export const DASHBOARD = 'https://app.localhost';
 export const SIGN_IN_HOST = 'https://auth.localhost';
@@ -128,6 +130,13 @@ export const USER_LABELS = [
   'idleBfcache',
   'idleWatchdog',
   'idleAxe',
+  // F.9 review fixes: the overlay scans and the further keyboard journeys
+  'a11yOverlayOwner',
+  'a11yOverlayMember',
+  'keyboardRevoker',
+  'keyboardLeaver',
+  'keyboardEndpointEditor',
+  'keyboardPagerOwner',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
@@ -633,6 +642,62 @@ export interface AxeScanOptions {
    * hide a violation: the F.6 event page's data region above 64 KiB in Firefox (see its caller).
    */
   readonly exclude?: readonly string[];
+  /** The page is a static snapshot (e2e/snapshot.ts) whose dialogs were measured live already. */
+  readonly snapshot?: boolean;
+  /** A page that shows no h1 by design (a loading state whose title comes from the page's data). */
+  readonly withoutHeadings?: boolean;
+  /** A request is held on purpose: scan without waiting for the network to be idle. */
+  readonly inFlight?: boolean;
+}
+
+/**
+ * Exactly one visible h1 and no heading level skipped (h2 to h4 without an h3), over the rendered
+ * headings outside dialogs, whose titles are h3 wherever they open (design G). axe's
+ * `page-has-heading-one` and `heading-order` are best-practice rules outside the WCAG tags, so
+ * every scan checks the headings itself (F.9 accessibility review A2).
+ */
+export async function expectHeadingStructure(page: Page, label: string): Promise<void> {
+  const levels = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('h1, h2, h3, h4, h5, h6'))
+      .filter((heading) => heading.checkVisibility() && heading.closest('dialog') === null)
+      .map((heading) => Number(heading.tagName.slice(1))),
+  );
+  expect(levels.filter((level) => level === 1), `one h1 on ${label}`).toHaveLength(1);
+  expect(
+    levels.filter((level, index) => index > 0 && level > (levels[index - 1] ?? 0) + 1),
+    `no skipped heading level on ${label} (${levels.join(' ')})`,
+  ).toEqual([]);
+}
+
+/**
+ * The colour contrast inside an open dialog, measured (F.9 accessibility review A3): in the live
+ * page axe reports a modal dialog's text as `incomplete` (the top layer overlaps everything), so
+ * the dialog is copied alone into a fresh page of the same browser context (e2e/snapshot.ts) and
+ * axe's `color-contrast` must pass there with nothing incomplete. Nothing happens without a dialog.
+ */
+export async function expectDialogContrastMeasured(page: Page, testInfo: TestInfo, label: string): Promise<void> {
+  if ((await page.locator('dialog[open]').count()) === 0) {
+    return;
+  }
+  const html = await snapshotDocument(page, { dialogOnly: true });
+  const url = snapshotUrl(page);
+  const view = await page.context().newPage();
+  try {
+    await view.setViewportSize(page.viewportSize() ?? { width: 1280, height: 720 });
+    await view.emulateMedia({ reducedMotion: 'reduce' });
+    await serveOnce(view, url, html);
+    await view.goto(url);
+    await view.waitForLoadState('networkidle');
+    const results = await new AxeBuilder({ page: view }).withRules(['color-contrast']).include('dialog').analyze();
+    const nodes = (list: typeof results.passes): number => list.reduce((sum, rule) => sum + rule.nodes.length, 0);
+    const summary = { page: `${label} (dialog contrast)`, passes: nodes(results.passes), violations: nodes(results.violations), incomplete: nodes(results.incomplete) };
+    console.log(`axe ${testInfo.project.name} ${JSON.stringify(summary)}`);
+    expect(summary.violations, `colour-contrast violations in the dialog of ${label}`).toBe(0);
+    expect(summary.incomplete, `colour contrast left unmeasured in the dialog of ${label}`).toBe(0);
+    expect(summary.passes, `colour contrast measured in the dialog of ${label}`).toBeGreaterThan(0);
+  } finally {
+    await view.close();
+  }
 }
 
 /**
@@ -645,7 +710,9 @@ export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInf
   // CI run 48387584654 on a freshly loaded 70 KB event page): the scan starts only once the page's
   // requests are done and two frames have been painted, so it never runs over a document that is
   // still streaming or laying out.
-  await page.waitForLoadState('networkidle');
+  if (options.inFlight !== true) {
+    await page.waitForLoadState('networkidle');
+  }
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const builder = new AxeBuilder({ page }).withTags(AXE_TAGS);
   for (const selector of options.exclude ?? []) {
@@ -667,6 +734,12 @@ export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInf
     serious.map((violation) => ({ id: violation.id, impact: violation.impact, help: violation.help, targets: violation.nodes.map((node) => node.target) })),
     `serious or critical axe violations on ${label}`,
   ).toEqual([]);
+  if (options.withoutHeadings !== true) {
+    await expectHeadingStructure(page, label);
+  }
+  if (options.snapshot !== true) {
+    await expectDialogContrastMeasured(page, testInfo, label);
+  }
 }
 
 /**
