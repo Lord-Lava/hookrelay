@@ -15,33 +15,51 @@
 # The e2e- and bench-tagged tests are excluded from every shard, as from the test task; CI runs
 # e2eTest in shard N's job.
 #
-# Balance: seconds are the class times of Verify run 47562863868 (main ee622a9) on the
-# ubuntu-24.04 runner, the four seeded-fixture plan classes scaled by their measured local speed-up.
-# Shards 1 and 2 hold about 250 s each; shard 3 holds the remaining 170 s plus e2eTest (75 s).
-# Rebalance from the junit-xml-* artifacts when a shard's job drifts away from the others.
+# Balance: seconds are the class times of the JUnit XML artifacts of Verify run 48335048627 (PR #53's
+# final run) on the ubuntu-24.04 runner. In that run the shards' tests took 265 s, 216 s and 335 s,
+# and e2eTest 128 s after shard 3's, so shard 3's job ran 9m16s against 5m04s and 5m56s. Shards 1
+# and 2 now hold about 312 s and 318 s; shard 3 holds the remaining 184 s plus e2eTest (128 s and
+# the 4 s between the tasks), about 316 s. Shard 1 keeps only classes without a Spring context or a
+# RabbitMQ broker (JDBC and in-process tests), so it starts neither; shard 2 already starts both.
+# A class's time includes its own setup (its isolated database, its Spring context), which moves
+# with it; the first Spring class of a job also pays the broker's and the first context's start
+# (about 12 s), so that class stays where it is. Rebalance from the junit-xml-* artifacts when a
+# shard's job drifts away from the others.
 shards 3
 
-floor 1 170
-floor 2 220
+floor 1 270
+floor 2 490
 floor 3 1900
 floor total 2500
 
-# Shard 1: about 252 s
-1 com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest  # 117.7 s, 158 tests
-1 com.hookrelay.delivery.repository.DeliveryHousekeepingPlanIntegrationTest  # 66.4 s, 8 tests
-1 com.hookrelay.delivery.repository.DeliveryQueueStatisticsIntegrationTest  # 48.8 s, 7 tests
-1 com.hookrelay.delivery.repository.DeliveryClaimPlanIntegrationTest  # 19.4 s, 5 tests
+# Shard 1: about 312 s, 286 tests (no Spring context, no broker)
+1 com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest  # 135.9 s, 158 tests
+1 com.hookrelay.delivery.repository.DeliveryHousekeepingPlanIntegrationTest  # 59.1 s, 8 tests
+1 com.hookrelay.delivery.repository.DeliveryQueueStatisticsIntegrationTest  # 46.2 s, 7 tests
+1 com.hookrelay.delivery.repository.DeliveryClaimPlanIntegrationTest  # 23.3 s, 5 tests
+1 com.hookrelay.retention.RetentionPlanIntegrationTest  # 13.2 s, 15 tests
+1 com.hookrelay.config.ConnectionPoolFirstConnectionStallIntegrationTest  # 7.1 s, 3 tests
+1 com.hookrelay.delivery.transport.SsrfSafeWebhookTransportDeadlineIntegrationTest  # 6.2 s, 4 tests
+1 com.hookrelay.delivery.repository.FanoutStoreIntegrationTest  # 6.1 s, 16 tests
+1 com.hookrelay.endpoint.application.SigningSecretReencryptionServiceIntegrationTest  # 5.6 s, 37 tests
+1 com.hookrelay.delivery.application.InFlightSamplerTest  # 5.0 s, 3 tests
+1 com.hookrelay.delivery.transport.SsrfSafeWebhookTransportTlsIntegrationTest  # 4.7 s, 30 tests
 
-# Shard 2: about 242 s
-2 com.hookrelay.delivery.repository.DeliveryQueryRepositoryIntegrationTest  # 43.1 s, 69 tests
-2 com.hookrelay.migration.SchemaUpgradeIntegrationTest  # 38.5 s, 31 tests
-2 com.hookrelay.delivery.messaging.FanoutIntegrationTest  # 35.5 s, 37 tests
-2 com.hookrelay.outbox.OutboxStoreIntegrationTest  # 19.7 s, 16 tests
-2 com.hookrelay.auth.ApiKeyAuthServiceIntegrationTest  # 19.6 s, 12 tests
-2 com.hookrelay.retention.RetentionPlanIntegrationTest  # 18.1 s, 11 tests
-2 com.hookrelay.delivery.application.DeliveryWorkerIntegrationTest  # 18.0 s, 32 tests
-2 com.hookrelay.retention.RetentionStoreIntegrationTest  # 18.0 s, 22 tests
-2 com.hookrelay.config.ConnectionBudgetIntegrationTest  # 15.9 s, 3 tests
-2 com.hookrelay.http.HealthGroupsIntegrationTest  # 15.6 s, 5 tests
+# Shard 2: about 318 s, 515 tests
+2 com.hookrelay.auth.console.ConsoleJwksOutageHttpIntegrationTest  # 69.6 s, 2 tests
+2 com.hookrelay.migration.SchemaUpgradeIntegrationTest  # 47.7 s, 54 tests
+2 com.hookrelay.delivery.messaging.FanoutIntegrationTest  # 37.6 s, 37 tests
+2 com.hookrelay.delivery.repository.DeliveryQueryRepositoryIntegrationTest  # 27.2 s, 69 tests
+2 com.hookrelay.retention.RetentionStoreIntegrationTest  # 17.2 s, 29 tests
+2 com.hookrelay.http.HealthGroupsIntegrationTest  # 16.1 s, 5 tests
+2 com.hookrelay.delivery.application.DeliveryWorkerIntegrationTest  # 15.3 s, 32 tests
+2 com.hookrelay.auth.ApiKeyAuthServiceIntegrationTest  # 14.8 s, 12 tests
+2 com.hookrelay.config.ConnectionBudgetIntegrationTest  # 13.6 s, 4 tests
+2 com.hookrelay.outbox.OutboxStoreIntegrationTest  # 13.5 s, 16 tests
+2 com.hookrelay.auth.console.ConsoleFailureHttpIntegrationTest  # 13.3 s, 15 tests
+2 com.hookrelay.organization.api.ConsolePermissionMatrixHttpIntegrationTest  # 11.4 s, 219 tests
+2 com.hookrelay.http.PoolExhaustionHttpIntegrationTest  # 7.2 s, 4 tests
+2 com.hookrelay.outbox.OutboxIntegrationTest  # 6.9 s, 15 tests
+2 com.hookrelay.endpoint.api.EndpointDeletionHttpIntegrationTest  # 6.5 s, 2 tests
 
-# Shard 3: every other test class (about 170 s, 2,106 tests)
+# Shard 3: every other test class (about 184 s, 3,293 tests), then e2eTest (about 128 s, 43 tests)
