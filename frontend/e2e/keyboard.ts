@@ -22,7 +22,9 @@ interface FocusState {
 async function focusState(page: Page): Promise<FocusState | null> {
   return page.evaluate(() => {
     const element = document.activeElement;
-    if (element === null || element === document.body || element === document.documentElement) {
+    // A result that the page focused itself (`tabindex="-1"`, design G "Focus order") is not a Tab
+    // stop: the next Tab continues from it.
+    if (element === null || element === document.body || element === document.documentElement || element.getAttribute('tabindex') === '-1') {
       return null;
     }
     const style = getComputedStyle(element);
@@ -36,7 +38,8 @@ async function focusState(page: Page): Promise<FocusState | null> {
 
 /**
  * The element Tab moved focus to shows the focus ring. Focus that has left the document (the
- * browser's own interface after the last element) has no element to check.
+ * browser's own interface after the last element) has no element to check, nor has a result the
+ * page focused programmatically while Tab was pressed.
  */
 export async function expectVisibleFocus(page: Page): Promise<void> {
   const state = await focusState(page);
@@ -47,23 +50,19 @@ export async function expectVisibleFocus(page: Page): Promise<void> {
 
 /**
  * Presses Tab (or Shift+Tab) until `target` has focus, checking the focus ring at every stop on the
- * way; returns the number of presses.
+ * way; returns the number of presses. The target must be visible first: a streamed segment (a
+ * route's `loading.tsx` fallback, then its content) is revealed only once input pauses, so tabbing
+ * at once would cycle through the shell around the fallback. The target is resolved again before
+ * every press, since an action's answer or a soft navigation may render it anew.
  */
 export async function tabTo(page: Page, target: Locator, options: { readonly backwards?: boolean } = {}): Promise<number> {
-  const element = await target.elementHandle({ timeout: 15_000 });
-  if (element === null) {
-    throw new Error('the target of the Tab journey is not on the page');
-  }
-  try {
-    for (let presses = 0; presses <= MAX_TAB_STOPS; presses += 1) {
-      if (await element.evaluate((node) => node === document.activeElement)) {
-        return presses;
-      }
-      await page.keyboard.press(options.backwards === true ? 'Shift+Tab' : 'Tab');
-      await expectVisibleFocus(page);
+  await expect(target).toBeVisible({ timeout: 15_000 });
+  for (let presses = 0; presses <= MAX_TAB_STOPS; presses += 1) {
+    if (await target.evaluate((node) => node === document.activeElement, undefined, { timeout: 15_000 })) {
+      return presses;
     }
-  } finally {
-    await element.dispose();
+    await page.keyboard.press(options.backwards === true ? 'Shift+Tab' : 'Tab');
+    await expectVisibleFocus(page);
   }
   throw new Error(`Tab did not reach the target within ${MAX_TAB_STOPS} presses`);
 }

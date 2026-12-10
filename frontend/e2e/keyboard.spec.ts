@@ -203,6 +203,7 @@ test('givenKeyboardOnly_whenCreatingAProjectAndRevokingAnApiKey_thenSucceeds', a
   recordCreatedSecret((await secret.textContent()) ?? '');
   await activate(page, page.getByRole('button', { name: 'Done' }));
   await expect(secret).toHaveCount(0);
+  await expect(page.getByRole('status').filter({ hasText: 'API key "keyboard service" created. The key is no longer shown.' })).toBeFocused();
 
   // When: it is revoked through the dialog
   await activate(page, page.getByRole('button', { name: 'Revoke keyboard service' }));
@@ -234,6 +235,7 @@ test('givenKeyboardOnly_whenCreatingSubscribingAndDisablingAnEndpoint_thenSuccee
   await expect(oneTimeSigningSecret(page)).toBeVisible();
   recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
   await activate(page, page.getByRole('button', { name: 'Done' }));
+  await expect(page.getByRole('status').filter({ hasText: `Endpoint ${url} created. The signing secret is no longer shown.` })).toBeFocused();
   await activate(page, page.getByRole('table', { name: 'Endpoints' }).getByRole('link', { name: url }));
   await page.waitForURL(/\/endpoints\/[0-9a-f-]{36}$/);
   await expect(page.getByRole('heading', { level: 1, name: url })).toBeVisible();
