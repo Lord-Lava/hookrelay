@@ -12,7 +12,6 @@ import {
   createApiKey,
   createOrganization,
   DASHBOARD,
-  expectHeadingStructure,
   expectNoPageScroll,
   expectNoSeriousAxeViolations,
   invite,
@@ -70,7 +69,6 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
     await page.goto(route.path);
     await expect(page.getByRole('heading', { level: 1, name: route.heading })).toBeVisible();
     await expectNoSeriousAxeViolations(page, testInfo, route.label);
-    await expectHeadingStructure(page, route.label);
     await expectReflow(page, route.label);
   }
 
@@ -81,14 +79,12 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   await inviteePage.emulateMedia({ reducedMotion: 'reduce' });
   await openAcceptLinkAndSignIn(inviteePage, seed.acceptUrl, invitee);
   await expectNoSeriousAxeViolations(inviteePage, testInfo, 'invitation accept, signed in');
-  await expectHeadingStructure(inviteePage, 'invitation accept, signed in');
   await expectReflow(inviteePage, 'invitation accept, signed in');
   await inviteePage.getByRole('button', { name: 'Accept invitation' }).click();
   await inviteePage.waitForURL(ORGANIZATION_URL);
   await inviteePage.goto(`/organizations/${seed.organizationId}/audit`);
   await expect(inviteePage.getByRole('heading', { level: 1, name: 'You do not have permission' })).toBeVisible();
   await expectNoSeriousAxeViolations(inviteePage, testInfo, 'forbidden');
-  await expectHeadingStructure(inviteePage, 'forbidden');
   await expectReflow(inviteePage, 'forbidden');
   // a second permission page (a developer may not manage invitations), and its headers
   await inviteePage.goto(`/organizations/${seed.organizationId}/invitations`);
@@ -105,18 +101,15 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   // login, the loop breaker for a cookie that names no session)
   await signOut(page);
   await expectNoSeriousAxeViolations(page, testInfo, 'signed out');
-  await expectHeadingStructure(page, 'signed out');
   await expectReflow(page, 'signed out');
   await page.goto('/auth/callback?code=e2e-code&state=e2e-state');
   await expect(page.getByRole('heading', { level: 1, name: 'Sign-in expired, start again' })).toBeVisible();
   await expectNoSeriousAxeViolations(page, testInfo, 'sign-in expired');
-  await expectHeadingStructure(page, 'sign-in expired');
   await expectReflow(page, 'sign-in expired');
   await page.context().addCookies([{ name: SESSION_COOKIE, value: 'A'.repeat(43), url: `${DASHBOARD}/`, secure: true, httpOnly: true, sameSite: 'Lax' }]);
   await page.goto('/auth/session-ended?returnTo=%2Forganizations&fresh=1');
   await expect(page.getByRole('heading', { level: 1, name: 'We could not open your dashboard' })).toBeVisible();
   await expectNoSeriousAxeViolations(page, testInfo, 'loop breaker');
-  await expectHeadingStructure(page, 'loop breaker');
   await expectReflow(page, 'loop breaker');
   expect(violations).toEqual([]);
 });
@@ -146,13 +139,11 @@ test('givenUnverifiedEmail_whenVerifyEmailAndAccountOpened_thenNoSeriousOrCritic
     expect(verifyEmail.status()).toBe(200);
     expectSecurityHeaders(verifyEmail.headersArray(), 'the unverified /verify-email');
     await expectNoSeriousAxeViolations(page, testInfo, 'verify email');
-    await expectHeadingStructure(page, 'verify email');
     await expectReflow(page, 'verify email');
     await page.goto('/account');
     await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
     await expect(page.getByRole('navigation', { name: 'Main' })).toHaveCount(0);
     await expectNoSeriousAxeViolations(page, testInfo, 'account, unverified');
-    await expectHeadingStructure(page, 'account, unverified');
     await expectReflow(page, 'account, unverified');
     expect(violations).toEqual([]);
   } finally {

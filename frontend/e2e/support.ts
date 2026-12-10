@@ -644,8 +644,6 @@ export interface AxeScanOptions {
   readonly exclude?: readonly string[];
   /** The page is a static snapshot (e2e/snapshot.ts) whose dialogs were measured live already. */
   readonly snapshot?: boolean;
-  /** A page that shows no h1 by design (a loading state whose title comes from the page's data). */
-  readonly withoutHeadings?: boolean;
   /** A request is held on purpose: scan without waiting for the network to be idle. */
   readonly inFlight?: boolean;
 }
@@ -656,7 +654,7 @@ export interface AxeScanOptions {
  * `page-has-heading-one` and `heading-order` are best-practice rules outside the WCAG tags, so
  * every scan checks the headings itself (F.9 accessibility review A2).
  */
-export async function expectHeadingStructure(page: Page, label: string): Promise<void> {
+async function expectHeadingStructure(page: Page, label: string): Promise<void> {
   const levels = await page.evaluate(() =>
     Array.from(document.querySelectorAll('h1, h2, h3, h4, h5, h6'))
       .filter((heading) => heading.checkVisibility() && heading.closest('dialog') === null)
@@ -734,9 +732,7 @@ export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInf
     serious.map((violation) => ({ id: violation.id, impact: violation.impact, help: violation.help, targets: violation.nodes.map((node) => node.target) })),
     `serious or critical axe violations on ${label}`,
   ).toEqual([]);
-  if (options.withoutHeadings !== true) {
-    await expectHeadingStructure(page, label);
-  }
+  await expectHeadingStructure(page, label);
   if (options.snapshot !== true) {
     await expectDialogContrastMeasured(page, testInfo, label);
   }
