@@ -66,7 +66,7 @@ test('givenEveryRoute_whenHeadersInspected_thenSecurityHeadersPresent', async ({
     ['root', '/', 307, null],
     ['verify email of a verified user', '/verify-email', 307, null],
     ['invitation accept', '/invitations/accept', 200, /^text\/html/],
-    ['event data', `${project}/events/${seed.eventId}/data`, 200, /^text\/plain/],
+    ['event data', `${project}/events/${seed.eventId}/data`, 200, /^application\/json/],
     ['unknown path', '/no-such-page', 404, /^text\/html/],
     ['third-party notices', '/third-party-notices', 200, /^text\/plain/],
     ['health', '/healthz', 200, /^text\/plain/],
