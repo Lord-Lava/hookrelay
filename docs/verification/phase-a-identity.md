@@ -522,3 +522,74 @@ but on the old premise and without the review fixes. By the rule of section 14 t
 `frontend/Dockerfile` (local substitute, section 14); `deploy/egress/verify-egress.sh` on this tree
 (section 14's Docker-in-Docker run predates the review; the review changed no firewall rule);
 WebKit (Q-F08, F.9).
+
+## 16. Addendum (2026-12-10): CI evidence for M.7 and M.8, gate PASS
+
+Sections 14 and 15 left one condition: a CI run of the combined branch must pass the `frontend` and
+`frontend-e2e` jobs. PR #53 (steps F.1 to F.3 with the review fixes of section 15) has since merged,
+together with steps F.4 to F.7. This addendum records the first CI evidence on `main` that satisfies
+that condition; sections 1 to 15 are unchanged.
+
+| Field | Value |
+|---|---|
+| Commit | `main` at `576a5a3caa90650b89b71442e50afc2caca16ae5` (`576a5a3`, the merge of PR #76) |
+| CI run | [48603469754](https://github.com/Lord-Lava/hookrelay/actions/runs/48603469754) (`push`, 2026-12-10, 17:23 to 17:36 UTC): every job succeeded, `build` included |
+| Evidence read | The run's artifacts `frontend-e2e-reports-chromium` and `frontend-e2e-reports-firefox` (JUnit XML of both phases) and the `frontend` job's log, downloaded with `gh run download` and `gh run view --log` on 2026-12-10 |
+
+**M.7: the Playwright sign-in journey, in CI.** Job `frontend-e2e` ran once per browser against the
+real Keycloak 26.8.2 image the `images` job built.
+- Main phase: 66 of 66 tests in Chromium and 66 of 66 in Firefox, with 0 failures, 0 errors and
+  0 skipped.
+- Backend-401 phase: 1 of 1 in each browser
+  (`givenBackend401AfterFreshLogin_whenPageRequested_thenErrorPageAndNoRedirectLoop`).
+- Every test signs in through Keycloak's own pages. The sign-in tests of `e2e/auth.spec.ts` all
+  passed in both browsers:
+  - `givenSignedIn_whenSignOut_thenLandsOnSignedOutWithoutKeycloakError`
+  - `givenJavaScriptDisabled_whenSignOutFormSubmitted_thenSignedOut`
+  - `givenSignedIn_whenCookiesInspected_thenSessionCookieHttpOnlySecureLaxHostPrefixed`
+  - `givenSignedIn_whenStorageInspected_thenNoTokenInLocalStorageSessionStorageOrDocumentCookie`
+  - `givenSignedOut_whenBackNavigation_thenRedirectedToLogin`
+  - `givenCallbackCompleted_whenCaddyAccessLogRead_thenNoCodeOrStateValue`
+
+**M.8: the BFF's CSRF and session-fixation tests, in CI.**
+- Job `frontend`'s unit tests: 806 of 806 in 121 suites, with 0 failures, 0 skipped and 0 todo.
+  They include:
+  - the Origin check of `test/origin.test.ts`:
+    - `givenMissingOrigin_whenAsserted_thenForbidden`
+    - `givenNullOrigin_whenAsserted_thenForbidden`
+    - `givenForeignOrigin_whenAsserted_thenForbidden`
+    - `givenSameSiteSiblingOrigin_whenAsserted_thenForbidden`
+    - `givenSameOriginButCrossSiteFetchMetadata_whenAsserted_thenForbidden`
+    - `givenSameOrigin_whenAsserted_thenAllowed`
+    - `givenSameOriginWithoutFetchMetadata_whenAsserted_thenAllowed`
+  - `givenNullOrigin_whenStashed_then403AndNothingStored`;
+  - the new session after sign-in, `givenValidCallback_whenHandled_thenNewSessionCookieAndRedirectToReturnTo`.
+- The same job's standalone built-server check passed 7 of 7.
+- In `frontend-e2e`, both browsers passed the browser-level proofs of section 15:
+  - `givenPlantedSessionCookie_whenSignInCompletes_thenCookieValueChanged` (fixation)
+  - `givenSameSiteForeignOriginForm_whenPostingLogout_thenSessionCookieSentButForbiddenAndStillSignedIn`
+  - `givenCrossSiteOriginForm_whenPostingLogout_thenNoSessionCookieAndForbiddenAndStillSignedIn`
+
+**Items of sections 10, 14 and 15 that this run closes.**
+- **A CI run of the dashboard.** The `frontend` and `frontend-e2e` jobs above.
+- **The dashboard image built from the committed `frontend/Dockerfile`.** The `images` job built
+  it, and `frontend-e2e` and `image-scans` loaded it by its recorded image ID.
+- **The dashboard image's Trivy gate.** `image-scans` succeeded.
+- **The BFF half of threat T5** (section 5, criterion M.2). It is now proved in CI by the tests
+  named under M.8, so M.2 holds without exception.
+- **Game-day scenario G-A3.** Its dependency, a deployed dashboard with BFF sessions (F.2 and
+  F.3), now exists; the scenario itself runs in R9.2.
+
+**Gate.** Criteria M.1 to M.9 all hold:
+- M.1 in CI run 47678878411 (section 9);
+- M.2 to M.6 and M.9 as recorded in section 9;
+- M.7 and M.8 in CI run 48603469754.
+
+By the plan's rule (`docs/AUTH_PLAN.md` A.9 M: PASS when criteria 1 to 9 hold), the Phase A gate is
+**PASS** as of `576a5a3`. Step R9.2's precondition that M.7 and M.8 pass before the game day is met.
+
+**Not verified here.**
+- `deploy/egress/verify-egress.sh` on the beta host for a release that ships the dashboard. No such
+  release has been deployed; it runs at that deployment and again in R9.2.
+- WebKit (Q-F08, F.9).
+- The identity scenarios S-A1 to S-A5 and G-A1 to G-A4 (Phase 9, section 8).
