@@ -67,9 +67,10 @@ def require_data(image, archive):
 
 def pipeline(first, second, stdin=None, stdout=None):
     """Runs `first | second` and returns (first's exit status, second's exit status, second's stdout)."""
+    consumer_text = {'text': True, 'encoding': 'utf-8', 'errors': 'replace'} if stdout is None else {}
     with subprocess.Popen(first, stdin=stdin, stdout=subprocess.PIPE) as producer:
         with subprocess.Popen(second, stdin=producer.stdout, stdout=stdout or subprocess.PIPE,
-                              text=stdout is None) as consumer:
+                              **consumer_text) as consumer:
             producer.stdout.close()
             output = consumer.stdout.read() if stdout is None else ''
             consumer.wait()

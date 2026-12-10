@@ -38,9 +38,10 @@ case "$1 $2" in
     [ "$2" = "$(cat "$state/empty-save" 2>/dev/null)" ] && exit 0
     printf 'image:%s\n' "$2" ;;
   "load ")
-    content=$(head -c 200 | tr -d '\0')
+    content=$(head -n 1 | tr -d '\0')
     cat > /dev/null
     printf '%s\n' "$content" >> "$state/loaded"
+    [ -f "$state/nonutf8-load" ] && printf 'Loaded non-utf8: \260\377\n'
     [ "$content" = "image:$(cat "$state/fail-load" 2>/dev/null)" ] && exit 4
     printf 'Loaded image: %s\n' "${content#image:}" ;;
   *) exit 64 ;;
@@ -304,6 +305,20 @@ class CiImagesTest(unittest.TestCase):
         # Then
         self.assertEqual(1, status)
         self.assertRegex(out, r'hookrelay-newman:ci: gunzip exited [1-9][0-9]*, docker load exited 0')
+
+    def test_givenNonUtf8DockerLoadOutput_whenLoaded_thenReplacedWithoutFailing(self):
+        # Given: docker load emits bytes outside UTF-8 alongside valid status output
+        expected = self.saved()
+        (self.bin / 'nonutf8-load').write_text('yes')
+
+        # When
+        status, out = self.run_main('load', '--dir', str(self.directory), '--expect', expected, '--count', '2',
+                                    '--image', 'hookrelay-newman:ci')
+
+        # Then
+        self.assertEqual(0, status, out)
+        self.assertIn('Loaded non-utf8: \ufffd\ufffd', out)
+        self.assertIn(f'hookrelay-newman:ci {ID_B}', out)
 
     def test_givenCorruptOrEmptyArchive_whenLoaded_thenRefusedBeforeDockerLoad(self):
         cases = {'not gzip data': (b'this is not gzip', 'is not a readable gzip archive'),
