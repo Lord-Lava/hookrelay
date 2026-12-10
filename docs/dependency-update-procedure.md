@@ -40,8 +40,8 @@ Run from the pull request branch, using the committed Wrapper.
 8. Commit the refresh on the pull request branch as `chore(deps): refresh lockfiles and verification metadata`,
    separate from the version change (AGENTS.md 4.4).
 
-CI backs this up: `dependencies` (Dependency-Check, CVSS >= 7, needs the NVD key on same-repository
-pull requests), `osv-lockfile` (key-less, all pull requests) and the nightly `dependency-provenance`
+CI backs this up: `dependencies` (Dependency-Check, CVSS >= 7; pull requests scan against main's
+verified NVD cache, at most 24 hours old, and the push to `main` scans with live NVD data), `osv-lockfile` (key-less, all pull requests) and the nightly `dependency-provenance`
 and `suppression-expiry` jobs. A new OSV finding is either fixed by the upgrade or recorded as a
 narrow, expiring exception in `backend/osv-scanner.toml` with the AGENTS.md 4.5 fields.
 

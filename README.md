@@ -741,8 +741,9 @@ CVSS 7.0 or higher and on any scanner error, including advisory data it could no
 (`failOnError`). `dependencyCheckAnalyze` (and `securityAudit`) needs `NVD_API_KEY`: without it
 the plugin rejects the empty key and the task fails (audit L-12), so the SCA scan is "not
 verified", never a clean result
-([Dependency-Check needs `NVD_API_KEY`](docs/development/local-environment.md#dependency-check-needs-nvd_api_key)). CI runs it in the `dependencies` job with the key
-from the repository secrets, and the `build` job scans the application image, the Newman
+([Dependency-Check needs `NVD_API_KEY`](docs/development/local-environment.md#dependency-check-needs-nvd_api_key)). CI runs it in the `dependencies` job: pushes, releases and scheduled
+runs update the database live with the key from the repository secrets, and pull requests scan against main's
+verified cached database, at most 24 hours old ([docs/testing.md](docs/testing.md#nvd-and-trivy-database-caches)); and the `build` job scans the application image, the Newman
 test-tool image and the repository with Trivy (`scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml`; only the Newman scan loads that reviewed ignore file of approved, expiring exceptions). Inspect
 dependency resolution with `./gradlew dependencies --configuration runtimeClasspath` and
 `./gradlew dependencyInsight --dependency <name> --configuration runtimeClasspath`; lock files and
