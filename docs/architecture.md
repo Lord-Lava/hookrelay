@@ -4839,8 +4839,8 @@ dashboard as a container of the beta topology and releases it with the backend i
    runs the build-context test and hands the image on with the stack's other images; the
    `image-scans` job runs the Trivy gate (HIGH/CRITICAL, no ignore file) under the report name
    `frontend` and `check-frontend-sbom.py` on that image, `image-topology` runs the live topology
-   with it, and the `frontend-e2e` jobs (one per browser) run the Playwright suite
-   (`scripts/verify-dashboard-e2e.py --project <browser>`) against it; every one of them loads it
+   with it, and the `frontend-e2e` jobs (one per browser and shard of `frontend/e2e-shards.txt`) run the Playwright suite
+   (`scripts/verify-dashboard-e2e.py --project <browser> --shard <n>`) against it; every one of them loads it
    from the same artifact with `scripts/ci-images.py load` and checks its image ID. `release.yml` builds, scans and smoke-runs
    the image before any push, pushes it, writes its digest reference to the release asset
    `frontend-image-digest.txt` (`image-digest.txt` keeps naming only the backend), checks the pin,

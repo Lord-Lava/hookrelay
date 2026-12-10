@@ -500,13 +500,19 @@ for every API key and signing secret the tests created (they append each to a st
 fails when the stack cannot be removed. Reports: `build/reports/playwright/<phase>/` (HTML report,
 JUnit, screenshots of failures, the axe summaries) and `evidence.txt` (memory, image size, the
 headers of `/organizations`); `--report-dir` is deleted first, so it must lie below `build/` or the temporary
-directory. `--project chromium` or `--project firefox` runs one browser (both by default); the
-Playwright run, its expected-test count and its JUnit check then apply to the selected browser, while
+directory. `--project chromium` or `--project firefox` runs one browser (both by default); `--shard N`
+runs only shard `N`'s `*.spec.ts` files from `e2e-shards.txt` (and skips the `backend-401` phase when
+none of those files declares `@backend-401`), while `--check-shards` validates that every `e2e/*.spec.ts`
+file belongs to exactly one shard without Docker. Keep each spec file whole in one shard because
+intra-file tests share per-file users, daily organization quotas and sequential state (such as
+`auditPaging`'s seeded invitation in `e2e/audit.spec.ts`), whereas separate CI shards never share a
+stack. Whenever `--project` or `--shard` narrows the run, the
+Playwright run, its expected-test count and its JUnit suites check apply to that selection, while
 the paging seed and Keycloak test users still cover both projects (global setup requires both), and
 the log scan always checks the captured stack and receiver logs against every generated secret,
 created API key or signing secret, paging token and test-user password across both projects. CI runs
-it in the `frontend-e2e` jobs of `.github/workflows/verify.yml`, one per browser, each with
-`--project` and its own stack.
+it in the `frontend-e2e` matrix of `.github/workflows/verify.yml` (`browser` × `shard`), each with
+`--project`, `--shard` and its own stack.
 
 ## Rules (AGENTS.md section 15)
 

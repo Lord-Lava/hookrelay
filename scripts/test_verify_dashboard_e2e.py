@@ -347,6 +347,17 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                 tail = command[command.index('playwright.config.ts') + 1:]
                 self.assertEqual(expected + ['--grep-invert', '@backend-401'], tail)
 
+    def test_givenSelectedSpecs_whenCommandBuilt_thenAnchoredFileFiltersFollowSelection(self):
+        # When
+        command = e2e.playwright_command('caddy0123', '501:20', Path('/repo/frontend'), Path('/s'), Path('/l'),
+                                         Path('/o'), 'main', name='run0123-playwright-main', projects=('firefox',),
+                                         specs=('auth.spec.ts', 'organizations.spec.ts'))
+
+        # Then
+        tail = command[command.index('playwright.config.ts') + 1:]
+        self.assertEqual(['--project', 'firefox', '--grep-invert', '@backend-401',
+                          r'e2e/auth\.spec\.ts$', r'e2e/organizations\.spec\.ts$'], tail)
+
     # ==================== BROWSER PROJECTS ====================
 
     def test_givenRequestedProjects_whenSelected_thenConfigOrderWithoutDuplicatesAndEveryProjectByDefault(self):
@@ -391,21 +402,28 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         # Then: a project added to the config must be added to the harness (and to CI's matrix)
         self.assertEqual(list(e2e.PROJECTS), projects)
 
-    def test_givenVerifyWorkflow_whenBrowserMatrixRead_thenOneJobPerProjectEachSelectingItsBrowser(self):
+    def test_givenVerifyWorkflow_whenBrowserMatrixRead_thenOneJobPerProjectAndShard(self):
         # Given
         workflow = (REPOSITORY / '.github' / 'workflows' / 'verify.yml').read_text(encoding='utf-8')
+        checks = workflow[workflow.index('\n  checks:\n'):workflow.index('\n  test-shard-1:\n')]
         job = workflow[workflow.index('\n  frontend-e2e:\n'):workflow.index('\n  static-analysis-typescript:\n')]
+        problems, shard_count, _ = e2e.check_shard_plan(REPOSITORY / 'frontend')
+        self.assertEqual([], problems)
 
         # When
-        matrix = re.findall(r'^\s+browser:\s*\[([^\]]*)\]\s*$', job, re.MULTILINE)
+        browsers = re.findall(r'^\s+browser:\s*\[([^\]]*)\]\s*$', job, re.MULTILINE)
+        shards = re.findall(r'^\s+shard:\s*\[([^\]]*)\]\s*$', job, re.MULTILINE)
 
-        # Then: every project runs in a job of its own, the job passes its browser to the script, and
-        # the jobs' report artifacts do not collide
-        self.assertEqual([', '.join(e2e.PROJECTS)], matrix)
+        # Then: every (browser, shard) runs in a job of its own, checks validates the shard plan,
+        # the job passes its browser and shard to the script, and report artifacts do not collide
+        self.assertIn('verify-dashboard-e2e.py --check-shards', checks)
+        self.assertEqual([', '.join(e2e.PROJECTS)], browsers)
+        self.assertEqual([', '.join(str(s) for s in range(1, shard_count + 1))], shards)
         self.assertIn('fail-fast: false', job)
-        self.assertRegex(job, r'verify-dashboard-e2e\.py [^\n]*--project "\$BROWSER"')
+        self.assertRegex(job, r'verify-dashboard-e2e\.py [^\n]*--project "\$BROWSER" [^\n]*--shard "\$SHARD"')
         self.assertIn('BROWSER: ${{ matrix.browser }}', job)
-        self.assertIn('name: frontend-e2e-reports-${{ matrix.browser }}', job)
+        self.assertIn('SHARD: ${{ matrix.shard }}', job)
+        self.assertIn('name: frontend-e2e-reports-${{ matrix.browser }}-shard-${{ matrix.shard }}', job)
 
     def test_givenTimedOutPlaywrightRun_whenRun_thenNamedContainerRemovedAndTimeoutRaised(self):
         # Given: the docker CLI times out; killing it would leave the container running
@@ -575,11 +593,145 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
             # When
             overall, per_project = e2e.junit_totals(path)
+            ran_specs = e2e.junit_suites(path)
 
         # Then
         self.assertEqual({'tests': 4, 'failures': 1, 'errors': 0, 'skipped': 1}, overall)
         self.assertEqual({'tests': 2, 'failures': 1, 'errors': 0, 'skipped': 0}, per_project['chromium'])
         self.assertEqual({'tests': 2, 'failures': 0, 'errors': 0, 'skipped': 1}, per_project['firefox'])
+        self.assertEqual({'chromium': ('auth.spec.ts',), 'firefox': ('auth.spec.ts',)}, ran_specs)
+
+    def test_givenExpectedSpecs_whenPhaseJudged_thenSpecMismatchFails(self):
+        clean = {'tests': 2, 'failures': 0, 'errors': 0, 'skipped': 0}
+        self.assertTrue(e2e.phase_verdict(0, {'firefox': clean}, 2, ('firefox',),
+                                          ran_specs={'firefox': ('a.spec.ts',)}, expected_specs=('a.spec.ts',))[0])
+        passed, detail = e2e.phase_verdict(0, {'firefox': clean}, 2, ('firefox',),
+                                           ran_specs={'firefox': ('b.spec.ts',)}, expected_specs=('a.spec.ts',))
+        self.assertFalse(passed)
+        self.assertIn("['b.spec.ts']", detail)
+
+    # ==================== E2E SHARDS ====================
+
+    def _write_e2e_tree(self, root, specs, plan_text):
+        e2e_dir = Path(root) / 'e2e'
+        e2e_dir.mkdir(parents=True)
+        for name, content in specs.items():
+            target = e2e_dir / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding='utf-8')
+        if plan_text is not None:
+            (Path(root) / 'e2e-shards.txt').write_text(plan_text, encoding='utf-8')
+
+    def test_givenValidShardPlan_whenChecked_thenCatchAllGetsRemainingSpecsAndCountsSplitCleanly(self):
+        specs = {
+            'a.spec.ts': "test('givenA_whenB_thenC', async () => {});\n",
+            'b.spec.ts': "test('givenD_whenE_thenF', async () => {});\ntest('givenG_whenH_thenI', { tag: '@backend-401' }, async () => {});\n",
+            'c.spec.ts': "test('givenJ_whenK_thenL', async () => {});\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            self._write_e2e_tree(directory, specs, 'shards 2\n1 a.spec.ts # note\n')
+            problems, count, planned = e2e.check_shard_plan(directory)
+
+            self.assertEqual([], problems)
+            self.assertEqual(2, count)
+            self.assertEqual({1: ('a.spec.ts',), 2: ('b.spec.ts', 'c.spec.ts')}, planned)
+            self.assertEqual({'main': 1, 'backend-401': 0}, e2e.expected_tests(Path(directory) / 'e2e', planned[1]))
+            self.assertEqual({'main': 2, 'backend-401': 1}, e2e.expected_tests(Path(directory) / 'e2e', planned[2]))
+            self.assertEqual(('b.spec.ts', 'c.spec.ts'), e2e.phase_specs(Path(directory) / 'e2e', planned[2], 'main'))
+            self.assertEqual(('b.spec.ts',), e2e.phase_specs(Path(directory) / 'e2e', planned[2], 'backend-401'))
+
+    def test_givenBrokenShardPlans_whenChecked_thenEachDefectRejected(self):
+        specs = {
+            'a.spec.ts': "test('givenA_whenB_thenC', async () => {});\n",
+            'b.spec.ts': "test('givenD_whenE_thenF', async () => {});\n",
+        }
+        cases = {
+            'missing plan file': (specs, None, 'missing shard plan'),
+            'missing shards header': (specs, '1 a.spec.ts\n', 'no "shards N"'),
+            'only one shard': (specs, 'shards 1\n', 'at least 2'),
+            'duplicate shards header': (specs, 'shards 2\nshards 2\n1 a.spec.ts\n', 'second "shards"'),
+            'shard 0': (specs, 'shards 2\n0 a.spec.ts\n', 'must be in 1..1'),
+            'assigned to catch-all shard': (specs, 'shards 2\n2 a.spec.ts\n', 'must be in 1..1'),
+            'unknown spec': (specs, 'shards 2\n1 nope.spec.ts\n', 'unknown spec'),
+            'path in spec': (specs, 'shards 2\n1 e2e/a.spec.ts\n', 'plain *.spec.ts'),
+            'duplicate spec': (specs, 'shards 2\n1 a.spec.ts\n1 a.spec.ts\n', 'already assigned'),
+            'empty explicit shard': (specs, 'shards 3\n1 a.spec.ts\n', 'shard 2 has no spec files'),
+            'empty catch-all shard': (specs, 'shards 2\n1 a.spec.ts\n1 b.spec.ts\n', 'shard 2 has no spec files'),
+            'spec with zero tests': ({**specs, 'empty.spec.ts': '// helper comment\n'}, 'shards 2\n1 empty.spec.ts\n',
+                                     'has no declared tests'),
+            'nested spec directory': ({**specs, 'sub/c.spec.ts': "test('givenX_whenY_thenZ', async () => {});\n"},
+                                      'shards 2\n1 a.spec.ts\n', 'nested *.spec.ts'),
+            'catch-all spec with a double-quoted test': ({**specs, 'c.spec.ts': 'test("givenX_whenY_thenZ", async () => {});\n'},
+                                                         'shards 2\n1 a.spec.ts\n', 'c.spec.ts: 0 counted test declaration(s) of 1'),
+            'catch-all spec with only skipped tests': ({**specs, 'c.spec.ts': "test.skip('givenX_whenY_thenZ', async () => {});\n"},
+                                                       'shards 2\n1 a.spec.ts\n', 'c.spec.ts: 0 counted test declaration(s) of 1'),
+            'spec with one uncounted test among counted ones': (
+                {**specs, 'c.spec.ts': "test('givenX_whenY_thenZ', async () => {});\ntest('notBdd', async () => {});\n"},
+                'shards 2\n1 a.spec.ts\n', 'c.spec.ts: 1 counted test declaration(s) of 2'),
+        }
+        for label, (tree_specs, plan_text, fragment) in cases.items():
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                self._write_e2e_tree(directory, tree_specs, plan_text)
+                problems, _, _ = e2e.check_shard_plan(directory)
+                self.assertTrue(any(fragment in p for p in problems), f'{label}: {problems}')
+
+    def test_givenInvalidShardNumber_whenRun_thenRefusedBeforeTouchingReportDir(self):
+        with tempfile.TemporaryDirectory(dir=e2e.ROOT) as directory:
+            target = Path(directory) / 'report'
+            target.mkdir()
+            keep = target / 'keep.txt'
+            keep.write_text('keep')
+            with tempfile.TemporaryDirectory() as front_dir:
+                self._write_e2e_tree(front_dir, {
+                    'a.spec.ts': "test('givenA_whenB_thenC', async () => {});\n",
+                    'b.spec.ts': "test('givenD_whenE_thenF', async () => {});\n",
+                }, 'shards 2\n1 a.spec.ts\n')
+                for bad_shard in (0, 3):
+                    with self.subTest(shard=bad_shard):
+                        args = mock.Mock(playwright_image=e2e.PLAYWRIGHT_IMAGE, frontend_dir=front_dir,
+                                         report_dir=str(target), shard=bad_shard)
+                        with mock.patch.object(e2e, 'installed_playwright', return_value='1.65.2'), \
+                                mock.patch.object(e2e, 'load_verify_compose_prod'), \
+                                mock.patch.object(e2e, 'report_dir_allowed', return_value=True), \
+                                contextlib.redirect_stdout(io.StringIO()) as out:
+                            status = e2e.run(args)
+                        self.assertEqual(2, status)
+                        self.assertIn('--shard', out.getvalue())
+                        self.assertTrue(keep.is_file())
+
+    def test_givenShardArguments_whenMainCalled_thenCheckShardsOrShardPassedToRun(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            status = e2e.main(['--check-shards'])
+        self.assertEqual(0, status)
+        self.assertIn('66 main, 1 backend-401', out.getvalue())
+
+        with mock.patch.object(e2e, 'run', return_value=0) as run, \
+                mock.patch.object(e2e.shutil, 'which', return_value='/usr/bin/docker'):
+            status = e2e.main(['--project', 'firefox', '--shard', '1'])
+        self.assertEqual(0, status)
+        self.assertEqual(1, run.call_args.args[0].shard)
+        self.assertEqual(['firefox'], run.call_args.args[0].projects)
+
+    def test_givenRepositoryShardPlan_whenChecked_thenPartitionCoversWholeSuiteWithoutOverlap(self):
+        # When
+        problems, count, planned = e2e.check_shard_plan(REPOSITORY / 'frontend')
+
+        # Then: every *.spec.ts under frontend/e2e/ belongs to exactly one shard and totals equal the full suite
+        self.assertEqual([], problems)
+        self.assertEqual(2, count)
+        e2e_dir = REPOSITORY / 'frontend' / 'e2e'
+        expected_files = sorted(path.name for path in e2e_dir.glob('*.spec.ts'))
+        assigned = [name for shard in range(1, count + 1) for name in planned[shard]]
+        self.assertEqual(expected_files, sorted(assigned))
+        self.assertEqual(len(expected_files), len(set(assigned)))
+        full = e2e.expected_tests(e2e_dir)
+        by_shard = [e2e.expected_tests(e2e_dir, planned[shard]) for shard in range(1, count + 1)]
+        for phase in ('main', 'backend-401'):
+            self.assertEqual(full[phase], sum(counts[phase] for counts in by_shard))
+            # Check assertions in phase matches cleanly: no empty phase_specs list in an active phase
+            for shard in range(1, count + 1):
+                if by_shard[shard - 1][phase] > 0:
+                    self.assertTrue(e2e.phase_specs(e2e_dir, planned[shard], phase))
 
     def test_givenJunitOutcomes_whenPhaseJudged_thenOnlyACompleteRunWithoutSkipsPasses(self):
         clean = {'tests': 13, 'failures': 0, 'errors': 0, 'skipped': 0}
