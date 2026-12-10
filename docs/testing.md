@@ -640,7 +640,9 @@ refreshed live by [`scripts/nvd-refresh.sh`](../scripts/nvd-refresh.sh), the one
 refresh sources run: it removes the restored stamp, runs `dependencyCheckUpdate` with `NVD_API_KEY`
 and `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=true`, then stamps `odc.mv.db` and verifies it with
 `scripts/nvd-cache.py verify --max-age-hours 1` (`hookrelay-nvd-meta.json`: SHA-256, size, UTC
-time). The cache is saved only when all three pass. The refresh sources are:
+time). The Gradle update task sets `nvd.validForHours=0` so even a recently checked database
+requires a fresh NVD check before the timestamp is renewed. The cache is saved only when all
+three steps pass. The refresh sources are:
 
 - every push to `main`: the `dependencies` job of
   [`.github/workflows/verify.yml`](../.github/workflows/verify.yml) refreshes, saves the entry, and

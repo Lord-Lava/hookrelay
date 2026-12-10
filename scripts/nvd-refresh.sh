@@ -5,7 +5,8 @@
 # event except pull_request), so the two cannot drift. In HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR
 # (default ~/.cache/hookrelay/nvd-data) it removes the stamp of the restored cache, runs
 # dependencyCheckUpdate with HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=true through scripts/gradle-ci.sh
-# (log $RUNNER_TEMP/LOG_NAME.log), then stamps the database and verifies it with
+# (log $RUNNER_TEMP/LOG_NAME.log). The Gradle update task disables Dependency-Check's four-hour
+# skip window. The script then stamps the database and verifies it with
 # --max-age-hours 1 (scripts/nvd-cache.py). Any failure exits non-zero before a stamp exists, so the
 # workflow's cache-save step that follows never saves an unverified database. Requires NVD_API_KEY;
 # its value is never printed. Saving the cache is left to the workflow (actions/cache/save).
