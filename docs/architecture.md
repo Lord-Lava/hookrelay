@@ -4965,3 +4965,71 @@ log), as written or encoded. Before the review the red-first journey failed in b
 against the dashboard image of the parent commit dc6655c (no endpoints page). No ADR changes: the
 step adds no dependency, and its one BFF route (`GET /projects/{projectId}/events/{eventId}/data`)
 reads the event through the existing DAL with the session's token.
+
+**Evidence (step F.7).** The Playwright suite (61 tests per browser in the main phase and one in the
+backend-401 phase, Chromium and Firefox) against the real Keycloak and backend: a member deletes the
+account (204), lands on `/signed-out` without the session cookie, and Keycloak refuses the
+credentials; a deletion whose Keycloak admin lookup fails once is pending (202), and the end-session
+redirect leaves the user in Keycloak without any session, the ID token in no response body and in no
+request but the end-session one (and the Server Action's `X-Action-Redirect`), and a later visit at
+Keycloak's sign-in form; a sole owner gets the organizations that need another owner and stays
+signed in; a mistyped phrase and a request without the field change nothing; an unverified user
+reaches `/account` from `/verify-email`; a wrong organization name changes nothing, the exact one
+revokes the organization's API key at once (401) and its pages answer 404; an admin's crafted
+deactivation gets the backend's 403; an admin reads the audit log newest first and by project, and a
+developer gets the permission page. The 202 comes from `scripts/keycloak-admin-fault-proxy.py`,
+which `scripts/verify-dashboard-e2e.py` puts between the backend's Keycloak admin client and
+Keycloak for the run (503 for the first lookup of each deletion-pending test user, every other
+request forwarded; the offboarding job's interval an hour, so it does not complete that deletion
+during the run). axe found no violation at all on the account page, the unverified account page, the
+settings page with the danger zone, the audit log, the filtered audit log and the audit log's
+permission page in both browsers, and on the sole owner's refusal and the deactivated organization
+in Chromium only (both after typing in the document, F.4's Firefox crash). The first run found the
+ID token in Caddy's dashboard access log: a fetch Server Action answers a redirect with 200 and
+`X-Action-Redirect`, which the site's log filter did not delete; `deploy/caddy/dashboard-site.caddy`
+deletes it now, rule `caddy-dashboard-site` requires it, and `scripts/verify-compose-prod.py --live`
+passed with the changed site (27 static rules and 29 runtime assertions). Run on 2026-12-10 on
+commit 2cc64db, with images built from that tree locally as in F.5: the main phase passed 61 tests
+in each browser (122) and the backend-401 phase one in each (2), with no failure, error or skip, and
+none of the 120 secrets the tests recorded was in any of the 17 log captures (the fault proxy's
+included), as written or encoded. The red-first journey failed in both browsers against the
+dashboard image of the parent commit eaeb5dc (no Account link in the account menu). No ADR changes:
+the step adds no dependency and no BFF endpoint; ADR-037's session rules apply to the deletion (the
+session and the stash entry removed, the cookies cleared, RP-initiated logout as `/auth/logout` does
+it).
+
+**Evidence (F.7 review fixes).** After the three independent F.7 reviews (security, tests and docs,
+UI and accessibility; no Blocker or High), the branch was rebased onto F.6's final commit 51ab85b and
+the fixes were added as new commits. The Playwright suite (64 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) adds these journeys: the harness's seeded audit paging organization
+(60 events with a system and an operator actor and a row at the contract's maxima) pages by 50 and
+12, and with the project filter by 50 and 5, the filter and `limit=50` kept by both links and every
+next-page request; the widest row stays within the table's width at 1280 and 320 px; an unlisted
+project stays selected; a broken page link offers "First page"; an owner's crafted deactivation
+without the field, or replayed after a rename, is refused; both deletions clear the three
+signed-in cookies; the member's deletion shows "Deleted user". axe found no violation on any F.7
+page or state; the invalid filter, the filtered empty list and the broken link in both browsers, the
+mistyped phrase and the wrong organization name in Chromium only (after typing, F.4's Firefox crash).
+Assertions on tokens, secrets and logs no longer quote the value when they fail, and the harness
+redacts the run's output and JUnit report. Run on 2026-12-10 on commit 2005b4b, with images built
+from that tree locally as in F.5: the main phase passed 64 tests in each browser (128) and the
+backend-401 phase one in each (2), with no failure, error or skip; none of the 120 secrets the tests
+recorded was in any of the 17 log captures, and the run's log and JUnit reports hold no JWS.
+`scripts/verify-compose-prod.py --live` passed with the same images (27 static rules and 29 runtime
+assertions).
+
+**Evidence (F.7, CodeRabbit on #71).** The fixes of the six review comments add one journey: Keycloak
+returns an unconfirmed deletion's end-session `state` to `/signed-out`, which says the deletion may
+still be completing. The other fixes are a linear-time typed-confirmation strip after the length
+check, the deletion's own 30 s deadline with an unconfirmed outcome that ends the session, the audit
+filter's project-ID fallback when the project list cannot be loaded, "First page" for an exhausted
+cursor, a stricter zero-count leak check, and the harness's run identifier kept out of its seeding
+loop. The Playwright suite (65 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox)
+passed on 2026-12-10 on commit eff3831, rebased on main 1e1a87d, with images built from that tree
+locally as in F.5: 130 tests in the main phase and 2 in the backend-401 phase, with no failure, error
+or skip; none of the 120 secrets the tests recorded was in any of the 17 log captures, and the run's
+log and JUnit reports hold no JWS. `scripts/verify-compose-prod.py --live` passed with the same
+images (27 static rules and 29 runtime assertions). A follow-up regression adds the combined slow
+Keycloak lookup (`2.8 s`) followed by a delayed Keycloak `DELETE` `503` (`2.8 s`, exceeding the BFF's
+default `5 s` timeout after committing `DELETION_PENDING`) against the real stack (`deletionDelayed`),
+bringing the Playwright suite to (66 tests per browser in the main phase and one in the backend-401
+phase, Chromium and Firefox) for CI (`Verify/frontend-e2e`) verification on PR #71.

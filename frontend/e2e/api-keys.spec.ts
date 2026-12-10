@@ -24,6 +24,7 @@ import {
   uniqueName,
   userFor,
 } from './support.ts';
+import { expectNoElementHolds, expectNoMatch, expectSecretAbsent, expectShownExactly, expectTextPresent } from './leak-safe.ts';
 import { networkLog, secretCarriers } from './network-log.ts';
 
 /**
@@ -70,20 +71,20 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
   expect(prefix).toBeDefined();
   // the warning takes focus (the submit button was disabled while pending)
   await expect(developerPage.getByText(STORE_NOW)).toBeFocused();
-  await expect(developerPage.getByText(secret, { exact: true })).toHaveCount(1);
+  await expectShownExactly(developerPage, secret, 1, 'the page after the key was created');
   await expect(developerPage.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
   await expect(developerPage.getByText('Send it in the X-Api-Key header of the machine API.', { exact: true })).toBeVisible();
   // only a short line is announced; the key is in no live region, so no screen reader reads it out
   await expect(developerPage.getByRole('status').filter({ hasText: 'API key "orders service" created.' })).toHaveCount(1);
-  await expect(developerPage.getByRole('status').filter({ hasText: secret })).toHaveCount(0);
-  await expect(developerPage.getByRole('alert').filter({ hasText: secret })).toHaveCount(0);
-  await expect(developerPage.locator('[aria-live]').filter({ hasText: secret })).toHaveCount(0);
+  await expectNoElementHolds(developerPage.getByRole('status'), secret, 'a status region');
+  await expectNoElementHolds(developerPage.getByRole('alert'), secret, 'an alert region');
+  await expectNoElementHolds(developerPage.locator('[aria-live]'), secret, 'a live region');
   const row = developerPage.getByRole('table', { name: 'API keys' }).getByRole('row', { name: /orders service/ });
   await expect(row).toContainText(`hr_live_${prefix}_…`);
   await expect(row).toContainText(developer.email);
   await expect(row).toContainText('Never');
   await expect(row).toContainText('Active');
-  expect(await row.textContent()).not.toContain(secret);
+  expectSecretAbsent((await row.textContent()) ?? '', secret, 'the key\'s row');
 
   // and the machine API accepts it: 202, a new event
   const api = await playwrightRequest.newContext({ ignoreHTTPSErrors: true });
@@ -93,9 +94,9 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
 
   // and a second key from the same form: the first secret never travels back to the server
   const second = await createApiKey(developerPage, 'billing job');
-  expect(second).not.toBe(secret);
+  expect(second !== secret, 'the second key has the first one\'s secret').toBe(true);
   await expect(developerPage.getByText(STORE_NOW)).toBeFocused();
-  await expect(developerPage.getByText(secret, { exact: true })).toHaveCount(0);
+  await expectNoElementHolds(developerPage.locator('body'), secret, 'the page after the second key was created');
   await log.settled();
   await developerPage.reload();
   await expect(developerPage.getByRole('table', { name: 'API keys' }).getByRole('row')).toHaveCount(3);
@@ -113,7 +114,7 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
     expect(carriers.elsewhere).toEqual([]);
   }
   const storage = await developerPage.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), document.cookie]));
-  expect(storage).not.toContain(secret);
+  expectSecretAbsent(storage, secret, 'the browser storage');
   expect(violations).toEqual([]);
   await api.dispose();
   await developerContext.close();
@@ -128,7 +129,7 @@ test('givenCreatedKey_whenPageReloaded_thenSecretNotShownAgain', async ({ page }
   await openApiKeys(page, projectId);
   const secret = await createApiKey(page, 'nightly export');
   const tail = secret.slice(-SECRET_TAIL_LENGTH);
-  expect(tail).toHaveLength(SECRET_TAIL_LENGTH);
+  expect(tail.length, 'the secret\'s tail has its length').toBe(SECRET_TAIL_LENGTH);
 
   // When: the page is reloaded
   await page.reload();
@@ -137,7 +138,7 @@ test('givenCreatedKey_whenPageReloaded_thenSecretNotShownAgain', async ({ page }
   // Then: no secret and no warning, only the public prefix in the list
   await expect(oneTimeSecret(page)).toHaveCount(0);
   await expect(page.getByText(STORE_NOW)).toHaveCount(0);
-  expect(await page.content()).not.toContain(tail);
+  expectSecretAbsent(await page.content(), tail, 'the reloaded page');
   await expect(page.getByRole('row', { name: /nightly export/ })).toContainText(/hr_live_[A-Za-z0-9]{12}_…/);
   // and neither after leaving the page and coming back, by a link or the browser's Back
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Overview' }).first().click();
@@ -146,7 +147,7 @@ test('givenCreatedKey_whenPageReloaded_thenSecretNotShownAgain', async ({ page }
   await page.waitForURL(`${DASHBOARD}/projects/${projectId}/api-keys`);
   await expect(page.getByRole('row', { name: /nightly export/ })).toBeVisible();
   await expect(oneTimeSecret(page)).toHaveCount(0);
-  expect(await page.content()).not.toContain(tail);
+  expectSecretAbsent(await page.content(), tail, 'the page after Back');
 });
 
 // ==================== REVOKING A KEY ====================
@@ -270,8 +271,8 @@ test('givenViewer_whenOpeningApiKeys_thenNoCreateOrRevokeControls', async ({ pag
   });
   expect(response.status()).toBe(200);
   const answer = await response.text();
-  expect(answer).toContain(PERMISSION_DENIED);
-  expect(answer).not.toMatch(/hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}/);
+  expectTextPresent(answer, PERMISSION_DENIED, 'the crafted action\'s answer');
+  expectNoMatch(answer, /hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}/, 'the crafted action\'s answer');
   await openApiKeys(page, projectId);
   await expect(page.getByRole('table', { name: 'API keys' }).getByRole('row')).toHaveCount(2);
   await expect(page.getByRole('row', { name: /crafted by a viewer/ })).toHaveCount(0);
@@ -397,7 +398,7 @@ test('givenProjectAndApiKeyPages_whenScannedWithAxe_thenNoSeriousOrCriticalViola
     await expectNoSeriousAxeViolations(page, testInfo, 'API keys with the one-time secret');
   }
   await page.getByRole('button', { name: 'Done' }).click();
-  await expect(page.getByText(secret)).toHaveCount(0);
+  await expectNoElementHolds(page.locator('body'), secret, 'the page after Done');
   await page.reload();
   await expectNoSeriousAxeViolations(page, testInfo, 'API keys, one key');
   await page.getByRole('button', { name: 'Revoke orders service' }).click();

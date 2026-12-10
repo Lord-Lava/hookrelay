@@ -16,3 +16,17 @@ export function secretForms(secret: string): readonly string[] {
 export function holdsSecret(text: string, secret: string): boolean {
   return secretForms(secret).some((form) => text.includes(form));
 }
+
+/**
+ * A URL as a failure message or a network-log entry may name it: origin and path only. A query or
+ * fragment can hold a token (an end-session request's `id_token_hint`, a callback's `code`, an
+ * invitation link's token), so it is replaced by `?…` (F.7 tests review T9). An unparsable URL is
+ * not shown at all.
+ */
+export function redactedUrl(url: string): string {
+  if (!URL.canParse(url)) {
+    return '[a URL that does not parse]';
+  }
+  const parsed = new URL(url);
+  return `${parsed.origin}${parsed.pathname}${parsed.search === '' && parsed.hash === '' ? '' : '?…'}`;
+}

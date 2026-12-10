@@ -2,6 +2,8 @@
 
 import { ChevronUp, CircleUser, LogOut } from 'lucide-react';
 
+import Link from '#components/Link/Link.tsx';
+
 import styles from '#components/OrganizationSwitcher/OrganizationSwitcher.module.css';
 import { useDisclosure } from '#components/OrganizationSwitcher/useDisclosure.ts';
 
@@ -15,7 +17,7 @@ export interface AccountMenuProps {
 /**
  * The account menu of docs/design/dashboard.md section D.4. "Sign out" is a plain HTML form posting
  * to `/auth/logout`, so it works before hydration and without JavaScript (the `<details>`
- * disclosure opens natively). The "Account" link arrives with the account page (step F.7).
+ * disclosure opens natively). "Account" opens the account page (step F.7).
  */
 export function AccountMenu({ label, direction = 'up' }: AccountMenuProps) {
   const ref = useDisclosure();
@@ -30,6 +32,12 @@ export function AccountMenu({ label, direction = 'up' }: AccountMenuProps) {
         <span className="visuallyHidden">, account menu</span>
       </summary>
       <ul className={styles['list']}>
+        <li>
+          <Link href="/account">
+            <CircleUser className={styles['icon']} />
+            Account
+          </Link>
+        </li>
         <li>
           <form method="post" action="/auth/logout">
             <button type="submit">

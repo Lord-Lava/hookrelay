@@ -19,7 +19,11 @@ runner's own HTTP client. The override adds the webhook receiver of the delivery
 serves HTTPS on 443 as receiver.smoke.test (/hook/ok 200, /hook/gone 410, ...) on its own internal
 network with a globally routable /24 that no Docker network on the host overlaps, the backend joins that
 network, trusts the run's ephemeral CA through the JVM's standard trust-store properties and runs the
-dispatcher, so the backend's SSRF and TLS rules apply unchanged. Before the tests it inserts each
+dispatcher, so the backend's SSRF and TLS rules apply unchanged. A second generated override puts
+scripts/keycloak-admin-fault-proxy.py between the backend's Keycloak admin client and Keycloak
+(FRONTEND_PLAN F.7 J, M.3): it answers 503 to the first lookup of each deletion-pending test user,
+so A.7 answers 202 DELETION_PENDING for that user, and the offboarding job waits an hour, so it does
+not complete that deletion during the run. Before the tests it inserts each
 project's sixty-member paging organization (59 synthetic members and an invitation for that project's
 paging user) with psql:
   phase main          every test except @backend-401, in Chromium and Firefox
@@ -85,9 +89,29 @@ RECEIVER_TRUSTSTORE = '/run/e2e-receiver/truststore.p12'
 KEYCLOAK_EDGE_URL = 'http://keycloak-edge:8080'
 # The receiver's host name (scripts/verify-compose.py RECEIVER_HOST), which endpoints of the tests use.
 RECEIVER_HOST = 'receiver.smoke.test'
+# The Keycloak admin fault proxy of the deletion-pending journey (FRONTEND_PLAN F.7 J, M.3): the
+# backend's admin client calls Keycloak through it, and it answers 503 to the first lookup of each
+# user whose email matches FAULT_EMAILS (global-setup.ts's address of the deletionPending label),
+# so A.7 answers 202 DELETION_PENDING for that user only. A fixed edge address, beside the static
+# ones of deploy/compose.prod.yml.
+FAULT_SERVICE = 'keycloak-admin-fault'
+FAULT_SCRIPT = ROOT / 'scripts' / 'keycloak-admin-fault-proxy.py'
+FAULT_ADDRESS = '172.30.0.50'
+FAULT_EMAILS = r'^e2e-[a-z]+-deletionpending-[0-9a-f]{12}@example\.test$'
+DELAY_DELETE_EMAILS = r'^e2e-[a-z]+-deletiondelayed-[0-9a-f]{12}@example\.test$'
+FAULT_DELAY_SECONDS = '2.8'
+# The offboarding job's interval in the e2e stack: its first run is one interval after start-up, so
+# with an hour (A.7's maximum) it never completes the pending deletion while the test inspects
+# Keycloak; the run takes minutes.
+OFFBOARDING_RETRY_INTERVAL = '1h'
 ASSERTIONS = ('e2e-stack-healthy', 'e2e-realm-configured', 'e2e-paging-seeded', 'e2e-playwright-main',
               'e2e-backend-401-recreated', 'e2e-playwright-backend-401', 'e2e-no-secrets-in-logs')
 JWT = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+')
+# The forms of the secrets a test creates or reads at run time, which the harness cannot know in
+# advance: a JWS (ID and access tokens), an API key, an endpoint signing secret (as written or
+# percent-encoded) and an invitation token. The run's own output is redacted of them (F.7 tests
+# review T9: a failed assertion printed a Caddy log line with an ID token).
+SECRET_SHAPES = re.compile(JWT.pattern + r'|hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}|whsec_[A-Za-z0-9+/%]{20,}|hri_[A-Za-z0-9_-]{43}')
 # The browser projects of frontend/playwright.config.ts; each runs every test of a phase.
 PROJECTS = ('chromium', 'firefox')
 # A test declaration of a spec file: test('<name>', [{ tag: '@backend-401' },] async ...). The
@@ -143,6 +167,76 @@ def paging_seed_sql(seed):
             'INSERT INTO organization_invitations (id, organization_id, email_normalized, role, token_hash, created_by_user_id, '
             'created_at, expires_at) VALUES '
             f"('{seed['invitationId']}', '{seed['organizationId']}', '{seed['email']}', 'viewer', '{token_hash}', '{owner}', "
+            "now(), now() + interval '1 day');\n"
+            'COMMIT;\n')
+
+
+# The audit paging organization of each browser project (FRONTEND_PLAN F.7 J; F.7 tests review T2 and
+# T4): 55 events of one project, enough for a second page of 50 with the filter applied, then the
+# other actors and the widest row of the contract. Inserted directly: an organization's console
+# changes are rate-limited, and the stack has no console path for the operator and system actors.
+# The test user joins as an admin through the seeded invitation, which adds two events.
+AUDIT_PROJECT_EVENTS = 55
+AUDIT_OTHER_EVENTS = 5
+# The widest row: an actor email of 320 characters, a 48-character unknown action, a 24-character
+# target type, a 64-character request ID and seven 48-character keys with 200-character values
+# (the database allows 2,048 bytes of details).
+AUDIT_WIDE_DETAIL_PAIRS = 7
+
+
+def audit_seed(project, random=secrets):
+    """One project's audit paging organization: an owner, two projects, the events and an open admin
+    invitation for the address the global setup gives that project's audit paging user. IDs, names
+    and the token come from random hex and UUIDs only, so the SQL needs no quoting."""
+    suffix = random.token_hex(4)
+    local = f'wide-{suffix}'.ljust(64, 'w')
+    wide_email = local + '@' + 'd' * (320 - len(local) - 1 - len('.test')) + '.test'
+    return {'project': project, 'organizationId': str(uuid.uuid4()), 'organizationName': f'E2E audit paging {project} {suffix}',
+            'ownerId': str(uuid.uuid4()), 'ownerEmail': f'audit-owner-{suffix}@example.test',
+            'wideActorId': str(uuid.uuid4()), 'wideActorEmail': wide_email,
+            'projectId': str(uuid.uuid4()), 'projectName': f'audit-paging-{suffix}',
+            'otherProjectId': str(uuid.uuid4()), 'otherProjectName': f'audit-other-{suffix}',
+            'invitationId': str(uuid.uuid4()), 'email': f'e2e-audit-paging-{project}-{suffix}@example.test',
+            'token': 'hri_' + random.token_urlsafe(32)[:43].ljust(43, 'A'),
+            'projectTargets': [str(uuid.uuid4()) for _ in range(AUDIT_PROJECT_EVENTS)],
+            'otherTargets': [str(uuid.uuid4()) for _ in range(AUDIT_OTHER_EVENTS)]}
+
+
+def audit_seed_sql(seed):
+    """One transaction that inserts an audit seed's users, organization, membership, projects, events
+    and invitation. The project's events are the oldest, one second apart; the other actors' and the
+    widest row follow, so they are on the first page."""
+    org, owner, wide = seed['organizationId'], seed['ownerId'], seed['wideActorId']
+    first, other = seed['projectId'], seed['otherProjectId']
+    at = lambda second: f"now() - interval '2 hours' + interval '1 second' * {second}"
+    rows = [f"('{uuid.uuid4()}', '{org}', '{first}', 'USER', '{owner}', 'API_KEY_CREATED', 'API_KEY', '{target}', '{{}}', NULL, {at(index)})"
+            for index, target in enumerate(seed['projectTargets'])]
+    base = len(rows)
+    details = '{' + ', '.join(f'"k{index}' + 'x' * 46 + '": "' + 'v' * 200 + '"' for index in range(AUDIT_WIDE_DETAIL_PAIRS)) + '}'
+    o1, o2, o3, o4, o5 = seed['otherTargets']
+    rows += [f"('{uuid.uuid4()}', '{org}', '{other}', 'USER', '{owner}', 'API_KEY_CREATED', 'API_KEY', '{o1}', '{{}}', NULL, {at(base)})",
+             f"('{uuid.uuid4()}', '{org}', '{other}', 'USER', '{owner}', 'API_KEY_REVOKED', 'API_KEY', '{o2}', '{{}}', NULL, {at(base + 1)})",
+             f"('{uuid.uuid4()}', '{org}', NULL, 'SYSTEM', NULL, 'MEMBERSHIP_REMOVED', 'MEMBERSHIP', '{o3}', '{{}}', NULL, {at(base + 2)})",
+             f"('{uuid.uuid4()}', '{org}', NULL, 'OPERATOR', NULL, 'ORGANIZATION_RENAMED', 'ORGANIZATION', '{org}', '{{}}', NULL, {at(base + 3)})",
+             f"('{uuid.uuid4()}', '{org}', NULL, 'USER', '{wide}', '{'Z' * 48}', '{'T' * 24}', '{o4}', '{details}', '{'r' * 64}', {at(base + 4)})"]
+    token_hash = hashlib.sha256(seed['token'].encode('ascii')).hexdigest()
+    user = lambda identifier, email, name: (f"('{identifier}', 'e2e-seed-{identifier}', '{email}', '{email.lower()}', TRUE, '{name}', 'ACTIVE', "
+                                            "now() - interval '1 day')")
+    return ('BEGIN;\n'
+            'INSERT INTO users (id, subject, email, email_normalized, email_verified, display_name, status, created_at) VALUES\n'
+            f"{user(owner, seed['ownerEmail'], 'Audit owner')},\n{user(wide, seed['wideActorEmail'], 'Audit wide actor')};\n"
+            'INSERT INTO organizations (id, name, created_at, created_by_user_id) VALUES '
+            f"('{org}', '{seed['organizationName']}', now() - interval '1 day', '{owner}');\n"
+            'INSERT INTO organization_memberships (organization_id, user_id, role, created_at, updated_at) VALUES '
+            f"('{org}', '{owner}', 'owner', now() - interval '1 day', now() - interval '1 day');\n"
+            'INSERT INTO projects (id, organization_id, name, environment, created_at, created_by_user_id) VALUES '
+            f"('{first}', '{org}', '{seed['projectName']}', 'production', now() - interval '1 day', '{owner}'), "
+            f"('{other}', '{org}', '{seed['otherProjectName']}', 'staging', now() - interval '1 day', '{owner}');\n"
+            'INSERT INTO organization_audit_events (id, organization_id, project_id, actor_type, actor_user_id, action, target_type, '
+            'target_id, details, request_id, created_at) VALUES\n' + ',\n'.join(rows) + ';\n'
+            'INSERT INTO organization_invitations (id, organization_id, email_normalized, role, token_hash, created_by_user_id, '
+            'created_at, expires_at) VALUES '
+            f"('{seed['invitationId']}', '{org}', '{seed['email']}', 'admin', '{token_hash}', '{owner}', "
             "now(), now() + interval '1 day');\n"
             'COMMIT;\n')
 
@@ -239,6 +333,44 @@ def receiver_override(helpers, subnet, material, log_dir, uid_gid):
     }, indent=2) + '\n'
 
 
+def keycloak_admin_fault_override(helpers, uid_gid):
+    """The Compose override (a temporary file, never committed) of the deletion-pending journey: the
+    fault proxy of scripts/keycloak-admin-fault-proxy.py on edge, non-root, read-only and without
+    capabilities, in front of Keycloak's edge alias; the backend's Keycloak admin client points at
+    it, and its offboarding job waits an hour. Nothing else of the backend changes: its admin client,
+    CFG-16 (an http:// base URL needs a dotless internal host) and A.7's logic run unchanged."""
+    return json.dumps({
+        'services': {
+            'backend': {
+                'environment': {
+                    'HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL': f'http://{FAULT_SERVICE}:8080',
+                    'HOOKRELAY_CONSOLE_OFFBOARDING_RETRYINTERVAL': OFFBOARDING_RETRY_INTERVAL,
+                },
+                'depends_on': {FAULT_SERVICE: {'condition': 'service_healthy'}},
+            },
+            FAULT_SERVICE: {
+                'image': helpers.RECEIVER_IMAGE,
+                'user': uid_gid,
+                'command': ['python3', '/opt/fault/keycloak-admin-fault-proxy.py', '--upstream', f'{KEYCLOAK_EDGE_URL.split("//", 1)[1]}',
+                            # $$ is Compose's escape of a literal $ (the pattern's end anchor).
+                            '--port', '8080', '--fail-once-email', FAULT_EMAILS.replace('$', '$$'),
+                            '--delay-lookup-fail-delete-email', DELAY_DELETE_EMAILS.replace('$', '$$'),
+                            '--fault-delay-seconds', FAULT_DELAY_SECONDS],
+                'volumes': [f'{FAULT_SCRIPT}:/opt/fault/keycloak-admin-fault-proxy.py:ro'],
+                'environment': {'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1'},
+                'read_only': True,
+                'cap_drop': ['ALL'],
+                'security_opt': ['no-new-privileges:true'],
+                'networks': {'edge': {'ipv4_address': FAULT_ADDRESS}},
+                'healthcheck': {'test': ['CMD', 'python3', '-c',
+                                         "import socket; socket.create_connection(('127.0.0.1', 8080), 2).close()"],
+                                'interval': '1s', 'timeout': '3s', 'retries': 30},
+                'deploy': {'resources': {'limits': {'memory': '64m', 'pids': 64}}},
+            },
+        },
+    }, indent=2) + '\n'
+
+
 def prepare_receiver(helpers, temp):
     """Writes the receiver override of this run into temp and returns its path: a free /24 of
     verify-compose.py's globally routable pool (so an earlier or concurrent run's network never
@@ -294,15 +426,55 @@ def junit_totals(path):
     return overall, totals
 
 
-def run_playwright(command, name, timeout=1800):
-    """Runs a Playwright container and returns its exit status. A timeout kills only the docker CLI,
-    and the container would keep running in Caddy's network namespace, so the named container is
-    removed afterwards in every case (`docker rm -f` of a container that --rm already removed only
-    reports that it does not exist)."""
+def redact_output(text, values):
+    """`text` without any of the known sensitive `values` (helpers' redact) and without anything of
+    the form of a run-time secret (SECRET_SHAPES), for the lines the harness prints."""
+    redacted = text
+    for value in values:
+        if value:
+            redacted = redacted.replace(value, '[redacted]')
+    return SECRET_SHAPES.sub('[redacted]', redacted)
+
+
+def copy_redacted(stream, values, out=None):
+    """Copies a process's output line by line to `out` (standard output), each line redacted."""
+    target = out or sys.stdout
+    for line in stream:
+        target.write(redact_output(line, values))
+        target.flush()
+
+
+def playwright_container_name(compose_project, phase):
+    """The Playwright container of a phase, named after the run's Compose project (its identifier), so
+    a leftover container is traced to its run."""
+    return f'{compose_project}-playwright-{phase}'
+
+
+def run_playwright(command, name, values=(), timeout=1800):
+    """Runs a Playwright container and returns its exit status; its output (the list reporter's
+    lines, failure messages included) is printed through redact_output, so no token or secret a
+    failure message might quote reaches the run's log. A timeout kills only the docker CLI, and the
+    container would keep running in Caddy's network namespace, so the named container is removed
+    afterwards in every case (`docker rm -f` of a container that --rm already removed only reports
+    that it does not exist)."""
+    process = subprocess.Popen(command, text=True, errors='replace', stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    copier = threading.Thread(target=copy_redacted, args=(process.stdout, tuple(values)), daemon=True)
+    copier.start()
     try:
-        return subprocess.run(command, text=True, check=False, timeout=timeout).returncode
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        raise
     finally:
+        copier.join(timeout=30)
         subprocess.run(['docker', 'rm', '-f', name], text=True, capture_output=True, check=False, timeout=120)
+
+
+def redact_report(path, values):
+    """Rewrites a JUnit report through redact_output: it holds the failure messages too."""
+    if path.is_file():
+        path.write_text(redact_output(path.read_text(encoding='utf-8', errors='replace'), values), encoding='utf-8')
 
 
 def phase_verdict(returncode, per_project, expected):
@@ -474,8 +646,10 @@ def run(args):
         except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             print(f'[FAIL] e2e-receiver: {str(error)[:300]}', flush=True)
             return 1
+        fault = temp / 'compose.keycloak-admin-fault.yml'
+        fault.write_text(keycloak_admin_fault_override(helpers, f'{os.getuid() or 65534}:{os.getgid() or 65534}'))
         live = vcp.Live(project, env_file)
-        live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, receiver], env_file, project)
+        live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, receiver, fault], env_file, project)
         sensitive = dict(values, **{'Keycloak bootstrap administrator password': admin_password})
         try:
             rendered = subprocess.run([sys.executable, str(vcp.RENDER_REALM), '--env-file', str(env_file)],
@@ -484,7 +658,7 @@ def run(args):
                 raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
             require_containers(started, live, report)
-            states = {service: live.inspect(service)['State'] for service in (*vcp.ADDRESSES, RECEIVER_SERVICE)}
+            states = {service: live.inspect(service)['State'] for service in (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE)}
             report.check('e2e-stack-healthy',
                          started.returncode == 0 and all(state_['Status'] == 'running' for state_ in states.values()),
                          ', '.join(f'{name} {state_["Status"]}/{(state_.get("Health") or {}).get("Status", "no healthcheck")}'
@@ -517,34 +691,48 @@ def run(args):
             # console's invitation quota (30 per organization and hour) rules out building it through
             # the API, so its synthetic members are inserted directly; the test user joins through the
             # seeded invitation like any invitee.
-            seeds = {project: paging_seed(project) for project in PROJECTS}
-            for seed in seeds.values():
-                live.psql(paging_seed_sql(seed), timeout=120)
+            # browser_project, never project: project is the run's Compose project, which the Playwright
+            # containers' names and teardown() use (CodeRabbit on #71).
+            seeds = {browser_project: paging_seed(browser_project) for browser_project in PROJECTS}
+            audits = {browser_project: audit_seed(browser_project) for browser_project in PROJECTS}
+            for browser_project in PROJECTS:
+                live.psql(paging_seed_sql(seeds[browser_project]), timeout=120)
+                live.psql(audit_seed_sql(audits[browser_project]), timeout=120)
             counted = live.psql('SELECT count(*) FROM organization_memberships WHERE organization_id IN ('
                                 + ', '.join(f"'{seed['organizationId']}'" for seed in seeds.values()) + ');', timeout=60)
-            (state / 'paging.json').write_text(json.dumps({project: {
+            audited = live.psql('SELECT count(*) FROM organization_audit_events WHERE organization_id IN ('
+                                + ', '.join(f"'{seed['organizationId']}'" for seed in audits.values()) + ');', timeout=60)
+            (state / 'paging.json').write_text(json.dumps({browser_project: {
                 'email': seed['email'], 'token': seed['token'], 'organizationName': seed['organizationName'],
-                'members': [member['name'] for member in seed['members']]} for project, seed in seeds.items()}))
-            sensitive.update({f'paging invitation token {project}': seed['token'] for project, seed in seeds.items()})
-            report.check('e2e-paging-seeded', counted.strip() == str(PAGING_SEEDED_MEMBERS * len(PROJECTS)),
-                         f'{counted.strip()} seeded memberships in {len(seeds)} paging organizations')
+                'members': [member['name'] for member in seed['members']],
+                'audit': {key: audits[browser_project][key] for key in ('email', 'token', 'organizationId', 'organizationName', 'projectId',
+                                                                'projectName', 'otherProjectName', 'wideActorEmail')}}
+                for browser_project, seed in seeds.items()}))
+            sensitive.update({f'paging invitation token {browser_project}': seed['token'] for browser_project, seed in seeds.items()})
+            sensitive.update({f'audit paging invitation token {browser_project}': seed['token'] for browser_project, seed in audits.items()})
+            seeded_events = (AUDIT_PROJECT_EVENTS + AUDIT_OTHER_EVENTS) * len(PROJECTS)
+            report.check('e2e-paging-seeded',
+                         counted.strip() == str(PAGING_SEEDED_MEMBERS * len(PROJECTS)) and audited.strip() == str(seeded_events),
+                         f'{counted.strip()} seeded memberships in {len(seeds)} paging organizations; '
+                         f'{audited.strip()} of {seeded_events} audit events in {len(audits)} audit paging organizations')
 
             caddy = live.container('caddy')
             streamer = LogMirror(caddy, logs / 'caddy.log')
             streamer.start()
             for phase in ('main', 'backend-401'):
                 if phase == 'backend-401':
-                    recreated = recreate_backend(live, override, (*vcp.ADDRESSES, RECEIVER_SERVICE), captured)
+                    recreated = recreate_backend(live, override, (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE), captured)
                     audience = dict(item.split('=', 1) for item in live.inspect('backend')['Config']['Env']
                                     if '=' in item).get('HOOKRELAY_OIDC_AUDIENCE')
                     report.check('e2e-backend-401-recreated', recreated.returncode == 0 and audience == MISMATCHED_AUDIENCE,
                                  f'backend recreated with HOOKRELAY_OIDC_AUDIENCE={audience} (exit {recreated.returncode})')
-                name = f'{project}-playwright-{phase}'
+                name = playwright_container_name(project, phase)
                 command = playwright_command(caddy, uid_gid, Path(args.frontend_dir).resolve(), state, logs,
                                              report_dir, phase, args.playwright_image, name=name)
                 print(f'Running Playwright ({phase}) in {args.playwright_image.split("@")[0]}', flush=True)
-                status = run_playwright(command, name)
+                status = run_playwright(command, name, list(sensitive.values()))
                 junit = report_dir / phase / 'junit.xml'
+                redact_report(junit, list(sensitive.values()))
                 overall, per_project = junit_totals(junit) if junit.is_file() else ({}, {})
                 passed, verdict = phase_verdict(status, per_project, expected[phase])
                 report.check(f'e2e-playwright-{phase}', passed,
@@ -578,7 +766,7 @@ def run(args):
             created = state / CREATED_SECRETS_FILE
             keys = created_secrets(created.read_text() if created.is_file() else '')
             sensitive.update(keys)
-            captured.update(capture_logs(live, (*vcp.ADDRESSES, RECEIVER_SERVICE), 'end of run'))
+            captured.update(capture_logs(live, (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE), 'end of run'))
             captured.update(request_log_texts(temp / 'receiver-log'))
             leaks = log_leaks(captured, sensitive)
             report.check('e2e-no-secrets-in-logs', not leaks,
@@ -593,14 +781,14 @@ def run(args):
         except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, IndexError,
                 ValueError) as error:
             failed = True
-            print(f'[FAIL] e2e: {helpers.redact(repr(error), list(sensitive.values()))[:600]}', flush=True)
+            print(f'[FAIL] e2e: {redact_output(repr(error), list(sensitive.values()))[:600]}', flush=True)
         finally:
             if streamer is not None:
                 streamer.stop()
             if failed:
                 tail = live.compose('logs', '--no-color', '--tail', '25', check=False).stdout
                 for line in tail.splitlines():
-                    print('log: ' + helpers.redact(line, list(sensitive.values()))[:300], flush=True)
+                    print('log: ' + redact_output(line, list(sensitive.values()))[:300], flush=True)
                 report.not_verified()
             if not teardown(live, project):
                 failed = True

@@ -3,7 +3,9 @@
 import { refresh } from 'next/cache';
 
 import type { FormState } from '#lib/form-state.ts';
+import type { DeactivationState } from '#lib/offboarding-form-state.ts';
 import { isBackendError } from '#server/backend/problems.ts';
+import { deactivateFromForm } from '#server/dal/organization-actions.ts';
 import { renameOrganization } from '#server/dal/organizations.ts';
 import { actionContext } from '#server/dal/pages.ts';
 import { logAction, organizationIdFromPath } from '#server/dal/session.ts';
@@ -38,4 +40,22 @@ export async function renameOrganizationAction(_previous: FormState, formData: F
   await logAction('ok', 200, context.started, context.session.subject);
   refresh();
   return { status: 'success', message: 'Organization name saved.' };
+}
+
+/**
+ * Deactivates the organization of the page's path after the typed name (design E.5, ORG_DEACTIVATE:
+ * owners); the decisions are in dal/organization-actions.ts. The page is not refreshed afterwards:
+ * the organization's routes answer 404 from the commit on, and the form shows the result instead.
+ */
+export async function deactivateOrganizationAction(_previous: DeactivationState, formData: FormData): Promise<DeactivationState> {
+  const context = await actionContext();
+  return deactivateFromForm(
+    {
+      call: context.call,
+      requestId: context.requestId,
+      log: (outcome, status) => logAction(outcome, status, context.started, context.session.subject),
+    },
+    await organizationIdFromPath(),
+    formData,
+  );
 }

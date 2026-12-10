@@ -1,14 +1,16 @@
 import { expect } from '@playwright/test';
 import type { BrowserContext, Request, Response } from '@playwright/test';
 
-import { holdsSecret } from './secret-forms.ts';
+import { holdsSecret, redactedUrl } from './secret-forms.ts';
 
 /**
  * The browser's network log of the one-time secret journeys (FRONTEND_PLAN F.5 M and F.6 H.5): every
  * request and response of a context, with bodies and every header (`allHeaders`, Set-Cookie,
  * Location and Cookie included), read as soon as they arrive; it waits until no request is in
  * flight and fails closed on anything it could not read. Moved here from api-keys.spec.ts in F.6,
- * unchanged, so the endpoint journeys use the same checks.
+ * unchanged, so the endpoint journeys use the same checks. Every URL it names in a failure message or
+ * a carrier is {@link redactedUrl}'s origin and path: a query can hold the very token being looked
+ * for (F.7 tests review T9).
  */
 
 /** A response of the browser's network log with its body and headers, read as soon as it arrived. */
@@ -88,7 +90,7 @@ export function networkLog(context: BrowserContext): NetworkLog {
   });
   return {
     settled: async () => {
-      await expect.poll(() => [...inFlight].map((request) => `${request.method()} ${request.url()}`), { message: 'requests still in flight' }).toEqual([]);
+      await expect.poll(() => [...inFlight].map((request) => `${request.method()} ${redactedUrl(request.url())}`), { message: 'requests still in flight' }).toEqual([]);
       const sent = await Promise.all(
         requests.map(async (request) => ({
           url: request.url(),
@@ -124,10 +126,10 @@ export function secretCarriers(
           entry.status !== 204 &&
           !new URL(entry.url).pathname.startsWith('/_next/static/'),
       )
-      .map((entry) => `body of ${entry.method} ${entry.url} ${entry.status}`),
-    ...log.responses.filter((entry) => entry.headers === null).map((entry) => `headers of ${entry.method} ${entry.url} ${entry.status}`),
-    ...log.requests.filter((entry) => entry.headers === null).map((entry) => `headers of the request ${entry.url}`),
-    ...log.requests.filter((entry) => entry.failedServerAction).map((entry) => `answer of the failed Server Action request ${entry.url}`),
+      .map((entry) => `body of ${entry.method} ${redactedUrl(entry.url)} ${entry.status}`),
+    ...log.responses.filter((entry) => entry.headers === null).map((entry) => `headers of ${entry.method} ${redactedUrl(entry.url)} ${entry.status}`),
+    ...log.requests.filter((entry) => entry.headers === null).map((entry) => `headers of the request ${redactedUrl(entry.url)}`),
+    ...log.requests.filter((entry) => entry.failedServerAction).map((entry) => `answer of the failed Server Action request ${redactedUrl(entry.url)}`),
   ];
   expect(unreadable, 'parts of the network log that could not be read').toEqual([]);
   // Every check matches the secret as written, percent-encoded and form-encoded (./secret-forms.ts).
@@ -135,8 +137,8 @@ export function secretCarriers(
   return {
     bodies: log.responses.filter((entry) => holds(entry.body)),
     elsewhere: [
-      ...log.responses.filter((entry) => holds(entry.headers)).map((entry) => `response headers of ${entry.method} ${entry.url}`),
-      ...log.requests.filter((entry) => holds(entry.url) || holds(entry.postData) || holds(entry.headers)).map((entry) => `request ${entry.url}`),
+      ...log.responses.filter((entry) => holds(entry.headers)).map((entry) => `response headers of ${entry.method} ${redactedUrl(entry.url)}`),
+      ...log.requests.filter((entry) => holds(entry.url) || holds(entry.postData) || holds(entry.headers)).map((entry) => `request ${redactedUrl(entry.url)}`),
     ],
   };
 }

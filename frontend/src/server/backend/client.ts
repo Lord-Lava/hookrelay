@@ -110,6 +110,12 @@ export function withEventType(path: BackendPath, eventType: string): BackendPath
   return `${path}/${eventType}` as BackendPath;
 }
 
+/**
+ * The one value of `X-Confirm-Delete` that `DELETE /v1/console/me` accepts (docs/AUTH_PLAN.md A.7):
+ * the BFF sends it only after the user typed the confirmation (FRONTEND_PLAN F.7 H).
+ */
+export const ACCOUNT_DELETION_CONFIRMATION = 'delete-my-account';
+
 /** The console's `Idempotency-Key` (docs/openapi.yaml, replay): 1 to 128 of `[A-Za-z0-9._:-]`. */
 export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
@@ -125,12 +131,28 @@ export interface BackendCall<T> {
   readonly schema: z.ZodType<T> | null;
   /** Sent as `Idempotency-Key` (replay); refused unless it matches {@link IDEMPOTENCY_KEY_PATTERN}. */
   readonly idempotencyKey?: string;
+  /** Sent as `X-Confirm-Delete` (account deletion only); the type admits the one accepted value. */
+  readonly confirmDeletion?: typeof ACCOUNT_DELETION_CONFIRMATION;
+  /**
+   * The value of a `204 No Content` for a call whose success is either a document (validated by
+   * `schema`) or no body at all (account deletion: 202 with a body, or 204).
+   */
+  readonly noContentValue?: T;
   /**
    * Parses a successful answer's text instead of `JSON.parse` (the event's data keeps every number's
    * digits, `#lib/json-source.ts`); a parse error is an answer outside the contract.
    */
   readonly parse?: (text: string) => unknown;
+  /**
+   * This call's deadline in milliseconds, instead of the client's (`HOOKRELAY_BACKEND_TIMEOUT_MS`):
+   * the account deletion, whose backend waits on Keycloak's admin API (dal/account.ts). 1 to
+   * {@link MAX_CALL_TIMEOUT_MS}.
+   */
+  readonly timeoutMs?: number;
 }
+
+/** The longest deadline a single call may ask for. */
+export const MAX_CALL_TIMEOUT_MS = 60_000;
 
 export interface BackendClient {
   call<T>(request: BackendCall<T>): Promise<BackendResult<T>>;
@@ -200,6 +222,12 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
       if (request.idempotencyKey !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(request.idempotencyKey)) {
         throw new TypeError('BackendClient: malformed Idempotency-Key');
       }
+      if (request.confirmDeletion !== undefined && request.confirmDeletion !== ACCOUNT_DELETION_CONFIRMATION) {
+        throw new TypeError('BackendClient: malformed X-Confirm-Delete');
+      }
+      if (request.timeoutMs !== undefined && !(Number.isInteger(request.timeoutMs) && request.timeoutMs >= 1 && request.timeoutMs <= MAX_CALL_TIMEOUT_MS)) {
+        throw new TypeError('BackendClient: deadline outside 1..60000 ms');
+      }
       let response: Response;
       let text: string;
       try {
@@ -211,11 +239,12 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
             Accept: 'application/json',
             'X-Request-Id': request.requestId,
             ...(request.idempotencyKey === undefined ? {} : { 'Idempotency-Key': request.idempotencyKey }),
+            ...(request.confirmDeletion === undefined ? {} : { 'X-Confirm-Delete': request.confirmDeletion }),
           },
           ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
           cache: 'no-store',
           redirect: 'error',
-          signal: AbortSignal.timeout(options.timeoutMs),
+          signal: AbortSignal.timeout(request.timeoutMs ?? options.timeoutMs),
         });
         if (response.status === 401) {
           await response.body?.cancel();
@@ -233,6 +262,9 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
       if (response.ok) {
         if (request.schema === null) {
           return { ok: true, value: undefined as T };
+        }
+        if (response.status === 204 && request.noContentValue !== undefined) {
+          return { ok: true, value: request.noContentValue };
         }
         if (type !== 'application/json') {
           throw new BackendError('invalid_response');

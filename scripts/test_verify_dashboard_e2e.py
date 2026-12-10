@@ -7,6 +7,7 @@ the log scan and the log mirror (with a fake docker first on PATH), the removal 
 container and of the stack, and the report directory's bounds. The stack itself is exercised by
 running the script.
 """
+import ast
 import contextlib
 import importlib.util
 import io
@@ -36,6 +37,22 @@ JUNIT = '''<?xml version="1.0" encoding="UTF-8"?>
 </testsuite>
 </testsuites>
 '''
+
+
+class FakePlaywrightProcess:
+    """A subprocess.Popen stand-in of a Playwright run: its output lines, then an exit or a timeout."""
+
+    def __init__(self, lines, returncode=0, timeout=False):
+        self.stdout = iter(lines)
+        self.returncode, self.timeout, self.killed = returncode, timeout, False
+
+    def wait(self, timeout=None):
+        if self.timeout and not self.killed:
+            raise subprocess.TimeoutExpired('docker run', timeout)
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
 
 
 class VerifyDashboardE2eTest(unittest.TestCase):
@@ -182,6 +199,57 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         self.assertEqual({'webhooks': {}}, backend['networks'])
         self.assertEqual({'receiver': {'condition': 'service_healthy'}}, backend['depends_on'])
 
+    # ==================== KEYCLOAK ADMIN FAULT (F.7) ====================
+
+    def test_givenFaultOverride_whenRendered_thenHardenedProxyOnEdgeInFrontOfKeycloak(self):
+        # Given
+        helpers = self._helpers()
+
+        # When
+        override = json.loads(e2e.keycloak_admin_fault_override(helpers, '501:20'))
+
+        # Then: the proxy script, non-root, read-only, without capabilities, never published, on edge
+        proxy = override['services']['keycloak-admin-fault']
+        self.assertEqual(helpers.RECEIVER_IMAGE, proxy['image'])
+        self.assertEqual('501:20', proxy['user'])
+        self.assertTrue(proxy['read_only'])
+        self.assertEqual(['ALL'], proxy['cap_drop'])
+        self.assertEqual(['no-new-privileges:true'], proxy['security_opt'])
+        self.assertNotIn('ports', proxy)
+        self.assertEqual({'edge': {'ipv4_address': '172.30.0.50'}}, proxy['networks'])
+        self.assertEqual([f'{e2e.FAULT_SCRIPT}:/opt/fault/keycloak-admin-fault-proxy.py:ro'], proxy['volumes'])
+        self.assertEqual(['python3', '/opt/fault/keycloak-admin-fault-proxy.py', '--upstream', 'keycloak-edge:8080', '--port', '8080',
+                          '--fail-once-email', '^e2e-[a-z]+-deletionpending-[0-9a-f]{12}@example\\.test$$',
+                          '--delay-lookup-fail-delete-email', '^e2e-[a-z]+-deletiondelayed-[0-9a-f]{12}@example\\.test$$',
+                          '--fault-delay-seconds', '2.8'], proxy['command'])
+        self.assertTrue(e2e.FAULT_SCRIPT.is_file())
+
+    def test_givenFaultOverride_whenRendered_thenBackendAdminClientThroughProxyAndJobAfterAnHour(self):
+        # When
+        backend = json.loads(e2e.keycloak_admin_fault_override(self._helpers(), '1:1'))['services']['backend']
+
+        # Then: only the admin client's base URL (a dotless internal host, as CFG-16 requires) and the
+        # job's interval change; no secret, no other property
+        self.assertEqual({'HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL': 'http://keycloak-admin-fault:8080',
+                          'HOOKRELAY_CONSOLE_OFFBOARDING_RETRYINTERVAL': '1h'}, backend['environment'])
+        self.assertEqual({'keycloak-admin-fault': {'condition': 'service_healthy'}}, backend['depends_on'])
+
+    def test_givenGlobalSetupAddresses_whenMatched_thenOnlyTheDeletionPendingUsersFailOnce(self):
+        # Given: frontend/e2e/global-setup.ts writes e2e-<project>-<label in lower case>-<12 hex>@example.test
+        import re
+        setup = (REPOSITORY / 'frontend' / 'e2e' / 'global-setup.ts').read_text(encoding='utf-8')
+        support = (REPOSITORY / 'frontend' / 'e2e' / 'support.ts').read_text(encoding='utf-8')
+
+        # When / Then
+        self.assertIn("`e2e-${project}-${label.toLowerCase()}-${randomBytes(6).toString('hex')}@example.test`", setup)
+        self.assertIn("'deletionPending',", support)
+        self.assertIn("'deletionDelayed',", support)
+        self.assertRegex('e2e-firefox-deletionpending-0a1b2c3d4e5f@example.test', e2e.FAULT_EMAILS)
+        self.assertIsNone(re.fullmatch(e2e.FAULT_EMAILS, 'e2e-firefox-deleter-0a1b2c3d4e5f@example.test'))
+        self.assertIsNone(re.fullmatch(e2e.FAULT_EMAILS, 'e2e-firefox-deletionpendingx-0a1b2c3d4e5f@example.test'))
+        self.assertRegex('e2e-chromium-deletiondelayed-0a1b2c3d4e5f@example.test', e2e.DELAY_DELETE_EMAILS)
+        self.assertIsNone(re.fullmatch(e2e.DELAY_DELETE_EMAILS, 'e2e-chromium-deletionpending-0a1b2c3d4e5f@example.test'))
+
     def test_givenReceiverHost_whenCompared_thenTheHostOfVerifyComposeAndItsCertificate(self):
         # Given / When / Then: the tests' endpoint URLs use the name the leaf certificate is issued for
         self.assertEqual(self._helpers().RECEIVER_HOST, e2e.RECEIVER_HOST)
@@ -192,6 +260,34 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: the test runner's own HTTP client resolves the stack's names to Caddy's listener
         self.assertEqual('127.0.0.1\tlocalhost app.localhost auth.localhost api.localhost evil.localhost\n::1\tlocalhost\n', hosts)
+
+    def test_givenProject_whenAuditSeeded_thenSixtyEventsTheOtherActorsTheWidestRowAndAnAdminInvitation(self):
+        # Given
+        seed = e2e.audit_seed('firefox')
+
+        # When
+        sql = e2e.audit_seed_sql(seed)
+
+        # Then: 55 events of the filtered project and 5 others, one of each other actor, the widest
+        # row of the contract within the database's 2,048 bytes of details; the token only as its hash
+        values = sql.split('target_id, details, request_id, created_at) VALUES\n', 1)[1].split(';\n', 1)[0].split(',\n')
+        self.assertEqual(60, len(values))
+        self.assertEqual(55, sum(f"'{seed['projectId']}', 'USER'" in row for row in values))
+        self.assertEqual(1, sum("'SYSTEM', NULL" in row for row in values))
+        self.assertEqual(1, sum("'OPERATOR', NULL" in row for row in values))
+        self.assertEqual(320, len(seed['wideActorEmail']))
+        wide = next(row for row in values if seed['wideActorId'] in row)
+        details = wide[wide.index("'{\"") + 1:wide.index("}'") + 1]
+        self.assertLessEqual(len(e2e.json.dumps(e2e.json.loads(details))), 2048)
+        self.assertEqual(7, len(e2e.json.loads(details)))
+        self.assertTrue(all(len(key) == 48 and len(value) == 200 for key, value in e2e.json.loads(details).items()))
+        self.assertIn(f"'{'Z' * 48}', '{'T' * 24}'", wide)
+        self.assertIn(f"'{'r' * 64}'", wide)
+        self.assertRegex(seed['email'], r'^e2e-audit-paging-firefox-[0-9a-f]{8}@example\.test$')
+        self.assertIn(f"'{seed['email']}', 'admin'", sql)
+        self.assertNotIn(seed['token'], sql)
+        self.assertIn(e2e.hashlib.sha256(seed['token'].encode()).hexdigest(), sql)
+        self.assertTrue(sql.startswith('BEGIN;\n') and sql.endswith('COMMIT;\n'))
 
     def test_givenProject_whenPagingSeeded_thenFiftyNineMembersAndAViewerInvitationForTheProjectsAddress(self):
         # Given
@@ -238,17 +334,18 @@ class VerifyDashboardE2eTest(unittest.TestCase):
     def test_givenTimedOutPlaywrightRun_whenRun_thenNamedContainerRemovedAndTimeoutRaised(self):
         # Given: the docker CLI times out; killing it would leave the container running
         calls = []
+        process = FakePlaywrightProcess([], timeout=True)
 
         def fake_run(command, **_):
             calls.append(command)
-            if command[:2] == ['docker', 'run']:
-                raise subprocess.TimeoutExpired(command, 1800)
             return subprocess.CompletedProcess(command, 0, '', '')
 
         # When / Then
-        with mock.patch.object(e2e.subprocess, 'run', side_effect=fake_run):
+        with mock.patch.object(e2e.subprocess, 'Popen', return_value=process), \
+                mock.patch.object(e2e.subprocess, 'run', side_effect=fake_run), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(subprocess.TimeoutExpired):
                 e2e.run_playwright(['docker', 'run', '--name', 'run0123-playwright-main'], 'run0123-playwright-main')
+        self.assertTrue(process.killed)
         self.assertEqual(['docker', 'rm', '-f', 'run0123-playwright-main'], calls[-1][:4])
 
     def test_givenFinishedPlaywrightRun_whenRun_thenExitStatusReturnedAndContainerRemovalAttempted(self):
@@ -257,17 +354,82 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         def fake_run(command, **_):
             calls.append(command)
-            return subprocess.CompletedProcess(command, 1 if command[:2] == ['docker', 'run'] else 0, '', '')
+            return subprocess.CompletedProcess(command, 0, '', '')
 
         # When
-        with mock.patch.object(e2e.subprocess, 'run', side_effect=fake_run):
+        with mock.patch.object(e2e.subprocess, 'Popen', return_value=FakePlaywrightProcess(['  ok 1 test\n'], returncode=1)), \
+                mock.patch.object(e2e.subprocess, 'run', side_effect=fake_run), contextlib.redirect_stdout(io.StringIO()):
             status = e2e.run_playwright(['docker', 'run'], 'run0123-playwright-main')
 
         # Then
         self.assertEqual(1, status)
         self.assertEqual(['docker', 'rm', '-f', 'run0123-playwright-main'], calls[-1][:4])
 
+    def test_givenFailureMessageQuotingSecrets_whenPlaywrightOutputCopied_thenEachRedacted(self):
+        # Given: a failure message that quotes a log line with an ID token, a known generated secret,
+        # an API key, a signing secret (percent-encoded too) and an invitation token
+        token = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.c2lnbmF0dXJl'
+        api_key = 'hr_live_' + 'A' * 12 + '_' + 'b' * 43
+        signing = 'whsec_' + 'C' * 43 + '='
+        invitation = 'hri_' + 'd' * 43
+        lines = [f'Received string: "x-action-redirect: /logout?id_token_hint={token}"\n',
+                 f'generated-admin-secret {api_key} {signing} whsec_{"E" * 43}%3D {invitation}\n']
+        out = io.StringIO()
+
+        # When
+        e2e.copy_redacted(lines, ('generated-admin-secret',), out)
+
+        # Then
+        printed = out.getvalue()
+        for secret in (token, 'generated-admin-secret', api_key, signing, 'E' * 43, invitation):
+            self.assertNotIn(secret, printed)
+        self.assertEqual(6, printed.count('[redacted]'))
+
+    def test_givenJunitReportWithAToken_whenRedacted_thenStillXmlWithoutTheToken(self):
+        # Given
+        token = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.c2lnbmF0dXJl'
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / 'junit.xml'
+            report.write_text(f'<testsuites><testsuite name="x" tests="1"><testcase name="t"><failure message="{token}"/></testcase></testsuite></testsuites>')
+
+            # When
+            e2e.redact_report(report, ())
+
+            # Then
+            text = report.read_text()
+            self.assertNotIn(token, text)
+            self.assertEqual('[redacted]', e2e.ElementTree.parse(report).find('.//failure').get('message'))
+
     # ==================== TEARDOWN AND REPORT DIRECTORY ====================
+
+    def test_givenRunSource_whenBindingsOfProjectListed_thenOnlyTheRunsComposeProject(self):
+        # Given: run()'s own bindings of `project`, nested comprehensions and functions aside (their
+        # names are their own scope); a loop over the browser projects once rebound it to "firefox",
+        # which the Playwright containers' names and teardown() then used (CodeRabbit on #71)
+        tree = ast.parse(SCRIPT.read_text(encoding='utf-8'))
+        run = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'run')
+        own_scope = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda,
+                     ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+        def stores(node):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, own_scope):
+                    continue
+                if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store) and child.id == 'project':
+                    yield child.lineno
+                yield from stores(child)
+
+        # When
+        bindings = list(stores(run))
+
+        # Then: the one assignment of the run's identifier
+        self.assertEqual(1, len(bindings), bindings)
+
+    def test_givenRunIdentifier_whenPlaywrightContainerNamed_thenNamedAfterTheRun(self):
+        # When / Then
+        self.assertEqual('hookrelay-dashboard-e2e-0123abcd-playwright-main', e2e.playwright_container_name('hookrelay-dashboard-e2e-0123abcd', 'main'))
+        self.assertEqual('hookrelay-dashboard-e2e-0123abcd-playwright-backend-401',
+                         e2e.playwright_container_name('hookrelay-dashboard-e2e-0123abcd', 'backend-401'))
 
     def test_givenTeardownOutcome_whenStackRemoved_thenFailureReportedWithTheProject(self):
         for code, expected in ((0, True), (1, False)):
@@ -386,7 +548,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: the counts the harness demands per browser, and the total the documentation states
         total = counts['main'] + counts['backend-401']
-        self.assertEqual({'main': 50, 'backend-401': 1}, counts)
+        self.assertEqual({'main': 66, 'backend-401': 1}, counts)
         readme = (REPOSITORY / 'frontend' / 'README.md').read_text(encoding='utf-8')
         self.assertIn(f'({total} tests, each in Chromium and Firefox)', readme)
         self.assertIn(f"`e2e/*.spec.ts`: {counts['main']} and {counts['backend-401']} per browser)", readme)

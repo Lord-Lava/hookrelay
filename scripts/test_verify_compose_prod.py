@@ -360,6 +360,7 @@ COMPLIANT_CADDYFILE = '''{
 \t\t\trequest>headers>Referer delete
 \t\t\tresp_headers>Set-Cookie delete
 \t\t\tresp_headers>Location delete
+\t\t\tresp_headers>X-Action-Redirect delete
 \t\t\trequest>uri query {
 \t\t\t\tdelete code
 \t\t\t\tdelete state
@@ -2498,7 +2499,8 @@ class FrontendPolicyTest(unittest.TestCase):
 
     def test_givenDashboardAccessLogKeepsACallbackValueOrHeader_whenChecked_thenViolation(self):
         lines = ['\t\t\tdelete code\n', '\t\t\tdelete state\n', '\t\t\tdelete session_state\n', '\t\t\tdelete iss\n',
-                 '\t\tresp_headers>Location delete\n', '\t\trequest>headers>Referer delete\n',
+                 '\t\tresp_headers>Location delete\n', '\t\tresp_headers>X-Action-Redirect delete\n',
+                 '\t\trequest>headers>Referer delete\n',
                  '\t\trequest>headers>Cookie delete\n', '\t\tresp_headers>Set-Cookie delete\n']
         for line in lines:
             with self.subTest(line=line.strip()):

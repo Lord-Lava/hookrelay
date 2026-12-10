@@ -143,6 +143,33 @@ describe('response', () => {
     await assert.rejects(getMe(), (error: unknown) => isBackendError(error) && error.failure === 'timeout');
   });
 
+  test('givenCallDeadlineLongerThanTheClients_whenAnswerArrivesAfterTheDefault_thenAnswerUsed', async () => {
+    // Given: an answer after 800 ms, beyond the client's 500 ms (the account deletion's own deadline)
+    handler = (_request, response) => {
+      setTimeout(() => {
+        response.writeHead(204);
+        response.end();
+      }, 800);
+    };
+
+    // When
+    const result = await client.call({ method: 'DELETE', path: consolePath`/v1/console/me`, accessToken: ACCESS_TOKEN, requestId: 'req-backend-9', schema: null, timeoutMs: 3_000 });
+
+    // Then
+    assert.equal(result.ok, true);
+  });
+
+  test('givenCallDeadlineOutsideItsRange_whenCalled_thenRefusedBeforeSending', async () => {
+    // When / Then
+    for (const timeoutMs of [0, 60_001, 1.5]) {
+      await assert.rejects(
+        client.call({ method: 'GET', path: consolePath`/v1/console/me`, accessToken: ACCESS_TOKEN, requestId: 'req-backend-10', schema: null, timeoutMs }),
+        TypeError,
+      );
+    }
+    assert.deepEqual(received, []);
+  });
+
   test('givenProblemResponse_whenCalled_thenBackendProblemWithRetryAfter', async () => {
     // Given
     handler = (_request, response) => {
@@ -257,5 +284,111 @@ describe('response', () => {
     // Then
     assert.equal(result.ok, true);
     assert.equal(JSON.stringify(result).includes('internalNote'), false);
+  });
+});
+
+// ==================== ACCOUNT DELETION TESTS (F.7) ====================
+
+describe('account deletion call', () => {
+  const pending = z.object({ status: z.literal('DELETION_PENDING') }).transform(() => 'pending' as 'pending' | 'deleted');
+
+  function deleteMe(): ReturnType<BackendClient['call']> {
+    return client.call({
+      method: 'DELETE',
+      path: consolePath`/v1/console/me`,
+      accessToken: ACCESS_TOKEN,
+      requestId: 'req-backend-7',
+      confirmDeletion: 'delete-my-account',
+      schema: pending,
+      noContentValue: 'deleted',
+    });
+  }
+
+  test('givenDeletionCall_whenSent_thenConfirmationHeaderExactlyAndOnlyThere', async () => {
+    // Given
+    handler = (request, response) => {
+      if (request.method === 'DELETE') {
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(ME));
+    };
+
+    // When
+    const result = await deleteMe();
+    await getMe();
+
+    // Then: the header on the deletion only; a 204 is the call's no-content value
+    assert.deepEqual(result, { ok: true, value: 'deleted' });
+    assert.deepEqual(received.map((request) => [request.method, request.headers['x-confirm-delete']]), [
+      ['DELETE', 'delete-my-account'],
+      ['GET', undefined],
+    ]);
+  });
+
+  test('givenDeletionPending_whenAnswered202_thenPendingFromTheValidatedBody', async () => {
+    // Given
+    handler = (_request, response) => {
+      response.writeHead(202, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ status: 'DELETION_PENDING' }));
+    };
+
+    // When / Then
+    assert.deepEqual(await deleteMe(), { ok: true, value: 'pending' });
+  });
+
+  test('givenAnotherConfirmationValue_whenCalled_thenRefusedBeforeSending', async () => {
+    // When / Then: only the one accepted value can be sent
+    await assert.rejects(
+      client.call({
+        method: 'DELETE',
+        path: consolePath`/v1/console/me`,
+        accessToken: ACCESS_TOKEN,
+        requestId: 'req-backend-7',
+        confirmDeletion: 'yes' as 'delete-my-account',
+        schema: null,
+      }),
+      TypeError,
+    );
+    assert.deepEqual(received, []);
+  });
+
+  test('givenLastOwnerProblem_whenAnswered409_thenOrganizationIdsOfTheProblem', async () => {
+    // Given
+    handler = (_request, response) => {
+      response.writeHead(409, { 'Content-Type': 'application/problem+json' });
+      response.end(
+        JSON.stringify({
+          type: 'urn:hookrelay:problem:last-owner',
+          title: 'Conflict',
+          status: 409,
+          detail: 'Transfer the ownership of these organizations before deleting the account.',
+          organizationIds: ['5F0C3B9E-8D7A-4C1B-9E2F-1A2B3C4D5E6F'],
+        }),
+      );
+    };
+
+    // When
+    const result = await deleteMe();
+
+    // Then
+    assert.deepEqual(result.ok ? null : result.problem.organizationIds, ['5f0c3b9e-8d7a-4c1b-9e2f-1a2b3c4d5e6f']);
+  });
+
+  test('givenMalformedOrganizationIds_whenAnswered409_thenListDroppedNotTheProblem', async () => {
+    // Given
+    handler = (_request, response) => {
+      response.writeHead(409, { 'Content-Type': 'application/problem+json' });
+      response.end(JSON.stringify({ type: 'urn:hookrelay:problem:last-owner', title: 'Conflict', status: 409, organizationIds: ['not-a-uuid'] }));
+    };
+
+    // When
+    const result = await deleteMe();
+
+    // Then
+    assert.equal(result.ok ? null : result.problem.type, 'urn:hookrelay:problem:last-owner');
+    assert.equal(result.ok ? null : result.problem.organizationIds, undefined);
   });
 });

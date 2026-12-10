@@ -444,8 +444,9 @@ server keeps the tokens, calls Keycloak's token endpoint and the backend's conso
   browser's real `Origin` header, which the API site's `no-referrer` turns into `null` on every form
   POST, as the Fetch standard requires), caps
   bodies at 1 MB, routes only to a healthy dashboard (`/healthz` every 5 s) and writes its own
-  access log without cookies, `Set-Cookie`, `Location`, `Referer` and the callback's `code`,
-  `state`, `session_state` and `iss`. The dashboard sets the Content Security Policy (a nonce per
+  access log without cookies, `Set-Cookie`, `Location`, `X-Action-Redirect` (a Server Action's
+  redirect, which carries the ID token for account deletion's end-session redirect, F.7),
+  `Referer` and the callback's `code`, `state`, `session_state` and `iss`. The dashboard sets the Content Security Policy (a nonce per
   response) itself.
 
 Deploy order: the dashboard needs the Keycloak client secret in the store and in Keycloak (step 3

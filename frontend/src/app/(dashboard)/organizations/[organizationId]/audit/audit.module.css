@@ -1,0 +1,8 @@
+/* The audit log page of docs/design/dashboard.md E.19. The list's section is a grid item of the
+   shell's content grid: without min-width 0 it would grow to the table's minimum width and make the
+   whole page scroll sideways at 320 px, instead of the table's own region (D-UI7). */
+.events {
+  display: grid;
+  gap: var(--hr-space-3);
+  min-width: 0;
+}

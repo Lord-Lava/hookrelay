@@ -16,6 +16,7 @@ const PRODUCTION: Environment = {
   HOOKRELAY_OIDC_ISSUER: 'https://auth.example.in/realms/hookrelay',
   HOOKRELAY_OIDC_INTERNAL_BASE_URL: 'http://keycloak-edge:8080',
   HOOKRELAY_OIDC_CLIENT_ID: 'hookrelay-dashboard',
+  HOOKRELAY_KEYCLOAK_ACCOUNT_URL: 'https://auth.example.in/realms/hookrelay/account',
   HOOKRELAY_OIDC_CLIENT_SECRET_FILE: SECRET_FILE,
 };
 
@@ -64,6 +65,7 @@ describe('accepted', () => {
       HOOKRELAY_BACKEND_INTERNAL_URL: 'http://localhost:8080',
       HOOKRELAY_OIDC_ISSUER: 'http://localhost:8180/realms/hookrelay',
       HOOKRELAY_OIDC_INTERNAL_BASE_URL: 'http://localhost:8180',
+      HOOKRELAY_KEYCLOAK_ACCOUNT_URL: 'http://localhost:8180/realms/hookrelay/account',
     };
 
     // When
@@ -72,6 +74,23 @@ describe('accepted', () => {
     // Then
     assert.equal(config.dashboardOrigin, 'http://localhost:3001');
     assert.equal(config.oidcIssuer, 'http://localhost:8180/realms/hookrelay');
+    assert.equal(config.keycloakAccountUrl, 'http://localhost:8180/realms/hookrelay/account');
+  });
+
+  test('givenAccountConsoleBelowIssuer_whenConfigLoaded_thenItIsTheFixedAccountLink', () => {
+    // Given / When: docs/FRONTEND_PLAN.md section 8, F.7
+    const config = parseConfig(PRODUCTION, readSecret);
+
+    // Then
+    assert.equal(config.keycloakAccountUrl, 'https://auth.example.in/realms/hookrelay/account');
+  });
+
+  test('givenInvalidIssuer_whenConfigLoaded_thenOnlyTheIssuerNamedForAnAccountUrlThatFollowsTheRules', () => {
+    // Given: the account URL cannot be compared with an issuer that is itself refused
+    const env = { ...PRODUCTION, HOOKRELAY_OIDC_ISSUER: 'https://auth.example.in/realms/master' };
+
+    // When / Then
+    assert.deepEqual(invalidVariables(env), ['HOOKRELAY_OIDC_ISSUER']);
   });
 
   test('givenSessionMaxEntriesAtHeapBound_whenConfigLoaded_thenAccepted', () => {
@@ -149,6 +168,21 @@ describe('refused', () => {
     ['HOOKRELAY_SESSION_MAX_ENTRIES', '25001'],
     ['HOOKRELAY_BACKEND_TIMEOUT_MS', '30001'],
     ['HOOKRELAY_BACKEND_TIMEOUT_MS', '5e3'],
+    // The account console (F.7): below the issuer, in serialized form, no query, fragment or credentials.
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', ''],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/hookrelay'],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/hookrelay/'],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/master/account'],
+    // the issuer as a mere prefix of another realm's path (F.7 tests review T6)
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/hookrelay-evil/account'],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://evil.example.in/realms/hookrelay/account'],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'http://auth.example.in/realms/hookrelay/account'],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/hookrelay/../master/account'],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/hookrelay/account?redirect=https://evil.example.in'],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/hookrelay/account#x'],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://user@auth.example.in/realms/hookrelay/account'],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in.evil.example/realms/hookrelay/account'],
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'javascript:alert(1)'],
   ];
   for (const [variable, value] of values) {
     test(`givenInvalidValue_whenConfigLoaded_thenRefusedByName (${variable}=${value})`, () => {
@@ -185,6 +219,7 @@ describe('refused', () => {
       'HOOKRELAY_OIDC_ISSUER',
       'HOOKRELAY_OIDC_INTERNAL_BASE_URL',
       'HOOKRELAY_OIDC_CLIENT_ID',
+      'HOOKRELAY_KEYCLOAK_ACCOUNT_URL',
       'HOOKRELAY_OIDC_CLIENT_SECRET_FILE',
     ]);
   });

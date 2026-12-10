@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { holdsSecret, secretForms } from '../e2e/secret-forms.ts';
+import { holdsSecret, redactedUrl, secretForms } from '../e2e/secret-forms.ts';
 
 // The secret matcher of the e2e network log (F.6 tests review T1): a signing secret ends in `=` and
 // may hold `+` and `/`, so an encoded leak in a URL, a form body or a header must be caught too.
@@ -41,4 +41,21 @@ describe('secret forms', () => {
       'whsec_AQ%2bDBAUG%2fwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA%3d',
     ]);
   });
+});
+
+// ==================== URL REDACTION TESTS ====================
+
+describe('redacted URLs', () => {
+  const cases: ReadonlyArray<readonly [name: string, url: string, expected: string]> = [
+    ['givenEndSessionUrlWithIdTokenHint_whenRedacted_thenOriginAndPathOnly', 'https://auth.localhost/realms/hookrelay/protocol/openid-connect/logout?id_token_hint=eyJh.eyJi.c&client_id=x', 'https://auth.localhost/realms/hookrelay/protocol/openid-connect/logout?…'],
+    ['givenInvitationLinkWithTokenFragment_whenRedacted_thenFragmentDropped', 'https://app.localhost/invitations/accept#token=hri_abc', 'https://app.localhost/invitations/accept?…'],
+    ['givenUrlWithoutQuery_whenRedacted_thenUnchanged', 'https://app.localhost/account', 'https://app.localhost/account'],
+    ['givenUnparsableUrl_whenRedacted_thenNotShown', 'not a url ?code=secret', '[a URL that does not parse]'],
+  ];
+  for (const [name, url, expected] of cases) {
+    test(name, () => {
+      // Given / When / Then
+      assert.equal(redactedUrl(url), expected);
+    });
+  }
 });

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import type { Request } from '@playwright/test';
 
+import { expectNoElementHolds, expectSecretAbsent, expectShape } from './leak-safe.ts';
 import {
   acceptInvitation,
   createOrganization,
@@ -49,8 +50,8 @@ test('givenOwner_whenInvitingDeveloper_thenLinkShownOnceAndInviteeJoinsAfterSign
   await expect(page.getByText('Copy this link now; it cannot be shown again.')).toBeFocused();
   // only a short line is announced; the link is in no live region, so no screen reader reads it out
   await expect(page.getByRole('status').filter({ hasText: 'Invitation created. Copy the link below.' })).toHaveCount(1);
-  await expect(page.getByRole('status').filter({ hasText: token })).toHaveCount(0);
-  await expect(page.getByRole('alert').filter({ hasText: token })).toHaveCount(0);
+  await expectNoElementHolds(page.getByRole('status'), token, 'a status region');
+  await expectNoElementHolds(page.getByRole('alert'), token, 'an alert region');
   const inviteeContext = await newPersonContext(browser);
   const requests: Request[] = [];
   inviteeContext.on('request', (request) => requests.push(request));
@@ -64,13 +65,16 @@ test('givenOwner_whenInvitingDeveloper_thenLinkShownOnceAndInviteeJoinsAfterSign
   await expect(inviteePage.getByText('Your role: Developer')).toBeVisible();
   // the token was in no request URL, only in the stash requests' JSON bodies (one per opening of the
   // link; the helper opens it again when the sign-in limit refused it), never in browser storage
-  expect(token).toMatch(/^hri_[A-Za-z0-9_-]{43}$/);
-  expect(requests.filter((request) => request.url().includes(token)).map((request) => request.url())).toEqual([]);
+  expectShape(token, /hri_[A-Za-z0-9_-]{43}/, 'the invitation token');
+  expect(requests.filter((request) => request.url().includes(token)).length, 'requests whose URL holds the token').toBe(0);
   const stashed = requests.filter((request) => request.url() === `${DASHBOARD}/invitations/stash`);
   expect(stashed.length).toBeGreaterThan(0);
-  expect(stashed.map((request) => [request.method(), request.postDataJSON()])).toEqual(stashed.map(() => ['POST', { token }]));
+  expect(
+    stashed.every((request) => request.method() === 'POST' && JSON.stringify(request.postDataJSON()) === JSON.stringify({ token })),
+    'every stash request is a POST of exactly the token',
+  ).toBe(true);
   const storage = await inviteePage.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), document.cookie]));
-  expect(storage).not.toContain(token);
+  expectSecretAbsent(storage, token, 'the browser storage');
   expect(violations).toEqual([]);
   // and the inviter's pages no longer show the link: the members list has the invitee, the open invitations do not
   await page.goto(`/organizations/${organizationId}/invitations`);
@@ -152,8 +156,14 @@ test('givenAcceptLink_whenOpened_thenFragmentRemovedFromAddressBar', async ({ pa
       await page.goto(`/invitations/accept#token=${token}`);
     },
   );
-  expect(urls.filter((url) => url.includes(token))).toEqual([]);
-  expect(await page.context().cookies(DASHBOARD)).toContainEqual(expect.objectContaining({ name: '__Host-hr_invite', httpOnly: true, secure: true, sameSite: 'Lax' }));
+  expect(urls.filter((url) => url.includes(token)).length, 'requests whose URL holds the token').toBe(0);
+  // the cookies' attributes only: a failure must not print their values
+  expect((await page.context().cookies(DASHBOARD)).map(({ name, httpOnly, secure, sameSite }) => ({ name, httpOnly, secure, sameSite }))).toContainEqual({
+    name: '__Host-hr_invite',
+    httpOnly: true,
+    secure: true,
+    sameSite: 'Lax',
+  });
 });
 
 test('givenInvitationAcceptPage_whenLoaded_thenItsScriptRunsUnderCsp', async ({ page }) => {

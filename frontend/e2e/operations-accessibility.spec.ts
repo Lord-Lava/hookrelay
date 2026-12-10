@@ -12,7 +12,7 @@ import {
   projectWithKey,
   receiver,
 } from './operations.ts';
-import { DASHBOARD, expectNoPageScroll, expectNoSeriousAxeViolations, recordCreatedSecret, recordCspViolations, userFor } from './support.ts';
+import { DASHBOARD, expectNoPageScroll, expectNoSeriousAxeViolations, expectTableWithinItsWidth, recordCreatedSecret, recordCspViolations, userFor } from './support.ts';
 
 /**
  * Accessibility and reflow of the F.6 pages (docs/FRONTEND_PLAN.md F.6 J and M.5, design G): axe on
@@ -23,22 +23,6 @@ import { DASHBOARD, expectNoPageScroll, expectNoSeriousAxeViolations, recordCrea
 
 /** The event page's data region (`JsonText`'s `pre`, `role="region"`). */
 const LARGE_DATA_REGION = 'pre[role="region"][aria-label="Event data"]';
-
-/**
- * A list's table stays near its designed width with values at the contract's maximum (F.7 UI
- * review): a cut value caps its column, so the table's region scrolls by at most a little more than
- * the designed width, the wider of the region and the table's own minimum width. Before the fix a
- * 128-character event type made its column 979 px wide and the region scrolled to 2185 px.
- */
-async function expectTableWithinItsWidth(page: Page, caption: string, label: string): Promise<void> {
-  const region = page.getByRole('region', { name: caption, exact: true });
-  const { scroll, designed } = await region.evaluate((element) => {
-    const table = element.querySelector('table');
-    const minimum = table === null ? 0 : Number.parseFloat(getComputedStyle(table).minWidth) || 0;
-    return { scroll: element.scrollWidth, designed: Math.max(element.clientWidth, minimum) };
-  });
-  expect(scroll, `the ${caption} table's width on ${label} (designed ${designed} px)`).toBeLessThanOrEqual(designed + 160);
-}
 
 /** The endpoint ID of the first row of the endpoints table. */
 async function firstEndpointId(page: Page): Promise<string> {

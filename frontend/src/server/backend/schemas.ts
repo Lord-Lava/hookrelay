@@ -158,6 +158,52 @@ export const createdApiKeySchema = z.object({
   secret: z.string().regex(API_KEY_SECRET_PATTERN),
 });
 
+/** The 202 of `DELETE /v1/console/me` (step A.7): the Keycloak user is deleted later by the job. */
+export const accountDeletionPendingSchema = z.object({
+  status: z.literal('DELETION_PENDING'),
+});
+
+/** The 200 of `POST …/deactivate` (step A.7): what the deactivation revoked. */
+export const organizationDeactivationSchema = z.object({
+  deactivatedAt: instant,
+  revokedApiKeys: z.int().min(0),
+  revokedInvitations: z.int().min(0),
+});
+
+export const auditActorSchema = z.object({
+  type: z.enum(['USER', 'OPERATOR', 'SYSTEM']),
+  userId: z.uuid().nullable(),
+  email: z.string().max(320).nullable(),
+});
+
+/**
+ * `AuditEvent.details`: the API's allowlisted pairs (at most 2,048 bytes there). Bounded again
+ * here, because the page renders them: at most 16 pairs of a short code-like name and a value of
+ * at most 200 characters; anything else is an answer outside the contract.
+ */
+const auditDetailsSchema = z
+  .record(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}$/), z.string().max(200))
+  .refine((details) => Object.keys(details).length <= 16);
+
+/** One row of the organization's audit log (step A.3; docs/openapi.yaml `AuditEvent`). */
+export const auditEventSchema = z.object({
+  id: z.uuid(),
+  action: z.string().min(1).max(48),
+  targetType: z.string().min(1).max(24),
+  targetId: z.uuid().nullable(),
+  projectId: z.uuid().nullable(),
+  actor: auditActorSchema,
+  details: auditDetailsSchema,
+  requestId: z.string().max(64).nullable(),
+  createdAt: instant,
+});
+
+/** `GET …/audit-events`: a keyset page, newest first. */
+export const auditEventListSchema = z.object({
+  events: z.array(auditEventSchema).max(100),
+  nextCursor,
+});
+
 type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 
 /** Compile-time checks against the generated contract types. */
@@ -179,4 +225,9 @@ export const contractChecks: readonly [
   Exact<z.infer<typeof apiKeySchema>, components['schemas']['ApiKey']>,
   Exact<z.infer<typeof apiKeyListSchema>, components['schemas']['ApiKeyList']>,
   Exact<z.infer<typeof createdApiKeySchema>, components['schemas']['CreatedApiKey']>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
+  Exact<z.infer<typeof accountDeletionPendingSchema>, components['schemas']['AccountDeletionPending']>,
+  Exact<z.infer<typeof organizationDeactivationSchema>, components['schemas']['OrganizationDeactivation']>,
+  Exact<z.infer<typeof auditActorSchema>, components['schemas']['AuditActor']>,
+  Exact<z.infer<typeof auditEventSchema>, components['schemas']['AuditEvent']>,
+  Exact<z.infer<typeof auditEventListSchema>, components['schemas']['AuditEventList']>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
