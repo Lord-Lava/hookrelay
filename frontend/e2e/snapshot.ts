@@ -1,7 +1,8 @@
 import type { Page } from '@playwright/test';
 
 /**
- * A static copy of a page's current DOM (FRONTEND_PLAN F.9; e2e/axe-states.ts): the live document
+ * A static copy of a page's current DOM (FRONTEND_PLAN F.9; every Firefox scan of
+ * support.ts, expectNoSeriousAxeViolations, runs on one): the live document
  * serialized with every field's current value written into its markup and its scripts removed, so
  * nothing hydrates or changes it, for serving at the page's own URL where the dashboard's
  * stylesheets and font apply as they do live. What the copy loses: focus and `:focus-visible`, the

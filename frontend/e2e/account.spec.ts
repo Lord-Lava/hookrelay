@@ -211,10 +211,8 @@ test('givenSoleOwner_whenDeletingAccount_thenOrganizationsNeedingOwnerListed', a
   await expect(banner.getByRole('link', { name: first })).toHaveAttribute('href', `/organizations/${firstId}/members`);
   await expect(banner.getByRole('link', { name: long })).toHaveAttribute('href', `/organizations/${longId}/members`);
   await expect(page.getByLabel(PHRASE_LABEL)).toHaveValue('delete my account');
-  if (testInfo.project.name === 'chromium') {
-    // Chromium only: Playwright 1.65.2's Firefox crashes when a full scan follows typing in the document (F.4).
-    await expectNoSeriousAxeViolations(page, testInfo, 'account, sole owner refused');
-  }
+  // after typing in the document: Firefox scans a copy (support.ts, expectNoSeriousAxeViolations)
+  await expectNoSeriousAxeViolations(page, testInfo, 'account, sole owner refused');
   await page.setViewportSize({ width: 320, height: 640 });
   await expectNoPageScroll(page, 'account with the sole-owner list at 320 px');
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -241,10 +239,8 @@ test('givenWrongOrMissingConfirmation_whenDeletingAccount_thenRefusedAndAccountK
   await expect(summary.getByRole('link', { name: 'Type the text exactly as shown.' })).toBeVisible();
   await expect(page.getByLabel(PHRASE_LABEL)).toHaveValue('delete account');
   await expect(page.getByLabel(PHRASE_LABEL)).toHaveAttribute('aria-invalid', 'true');
-  if (testInfo.project.name === 'chromium') {
-    // Chromium only: Playwright 1.65.2's Firefox crashes when a full scan follows typing in the document (F.4; review T3).
-    await expectNoSeriousAxeViolations(page, testInfo, 'account, mistyped phrase');
-  }
+  // after typing in the document: Firefox scans a copy (support.ts, expectNoSeriousAxeViolations)
+  await expectNoSeriousAxeViolations(page, testInfo, 'account, mistyped phrase');
 
   // When: a crafted call, the exact phrase typed but the field removed from the form before it is sent
   await page.reload();

@@ -147,19 +147,25 @@ Action's re-render in the same document:
 One more state was scanned in Firefox only in part: the event above 64 KiB, whose data region is
 excluded in Firefox (a crash in CI run 48387584654).
 
-After F.9, all 13 states are scanned in Firefox too: `e2e/axe-states.ts` scans them live in
-Chromium and, in Firefox, as a copy of the same DOM served at the page's own URL in a fresh
-document (`e2e/snapshot.ts`: every field's current value written into the markup, scripts removed,
-so the page's own stylesheets apply). The F.4 to F.7 specs keep their own Chromium-only scans
-unchanged. The event above 64 KiB keeps its Firefox exclusion (section 8).
+After F.9, all 13 states are scanned in Firefox too, and every other Firefox scan as well: Chromium
+scans every document live, and Firefox scans a copy of the same DOM served at the page's own URL in
+a fresh page of the same browser context (`e2e/snapshot.ts`: every field's current value written
+into the markup, scripts removed, so the page's own stylesheets apply). The decision is made once,
+in `expectNoSeriousAxeViolations` of `e2e/support.ts`, the one entry point of every spec's scans:
+in Firefox it measures an open dialog's contrast while the live page shows it, then scans the copy
+(its label ends in "(snapshot)"), and leaves the live page as it was, so the test goes on there. No
+spec constructs axe itself, and `test/e2e-axe-guard.test.ts` fails if one does or if the entry point
+stops copying in Firefox. The F.4 to F.7 specs' own Chromium-only guards of the typed states are
+removed, so those states are now scanned in both browsers; the event above 64 KiB keeps its Firefox
+exclusion (section 8). No other route or state is excluded, and no scan is retried.
 
-Since the #73 fixes, Firefox also scans the every-route documents and the two permission pages,
-`/signed-out`, the expired sign-in, the loop breaker, `/verify-email` and the unverified account page
-as copies (26 more, 46 copies in all): the pull request's CI run 48558675283 crashed Firefox's
-content process during the live scan of the endpoint page, the same intermittent Playwright 1.65.2
-crash. Chromium scans them all live, and the reflow is measured on the live page before the copy is
-made; no route is excluded and no scan is retried. The other Firefox scans (the signed-in invitation
-page, the overlay states, the idle warning's forms and the F.4 to F.7 specs' own scans) stay live.
+The copies first covered only `a11y.spec.ts` and the idle warning: the 13 states, and after the
+pull request's CI run 48558675283 crashed Firefox's content process during the live scan of the
+endpoint page, the every-route documents and the permission, signed-out, expired sign-in,
+loop-breaker and unverified pages. The same intermittent crash then failed main's CI run
+48557313244 in `operations-accessibility.spec.ts`, whose scans were still live in Firefox, which
+moved the decision into the shared scan. The reflow is still measured on the live page before a
+copy is made.
 
 A copy is not the live document: it has no script, no focus and no `:focus-visible` state; a
 native `<dialog>` keeps its `open` attribute but not the top layer (its contrast is measured
@@ -169,10 +175,10 @@ show whether that announcer is accessible. It is also served by Playwright's `ro
 its content type only, without the Content-Security-Policy or any other response header of the
 live page (`serveOnce` in `e2e/snapshot.ts`), so a style the policy blocks on the live page would
 still apply in the copy, and the copy's contrast would be measured with it. The policy is checked
-on the live documents instead: the `a11y.spec.ts` tests whose scans Firefox makes on copies record
-every `securitypolicyviolation` of the live pages, before each copy is made
-(`recordCspViolations` of `e2e/support.ts`), and require none, and the header specs check every
-response's policy. Contrast, names, roles, headings and structure are
+on the live documents instead: the dedicated axe tests (those of `a11y.spec.ts` and of the F.4 to
+F.7 specs) record every `securitypolicyviolation` of their live pages, before each copy is made
+(`recordCspViolations` of `e2e/support.ts`), and require none; the scans inside other tests, the
+idle warning's among them, record none, and the header specs check every response's policy. Contrast, names, roles, headings and structure are
 what a copy checks.
 
 ## 5. The session-expiry warning (criterion M.3)

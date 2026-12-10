@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 
-import { expectNoSeriousAxeViolationsInState } from './axe-states.ts';
 import { expectSecurityHeaders } from './headers.ts';
 import { tabTo } from './keyboard.ts';
 import { deadLetteredDelivery, deliveriesOf, endpointViaApi, eventViaApi, machineApi, oneTimeSigningSecret, openDelivery, projectWithKey, receiver } from './operations.ts';
@@ -35,13 +34,13 @@ import {
  * in Chromium and Firefox, with axe-core's wcag2a, wcag2aa, wcag21a, wcag21aa and wcag22aa rules
  * (support.ts AXE_TAGS): no serious or critical violation and no CSP violation. Every route of
  * section 6 is scanned in a freshly loaded document with seeded data (live in Chromium; in Firefox,
- * whose content process crashed during a live route scan in CI, as a copy of that document's DOM in
- * a fresh document, e2e/axe-states.ts, after the reflow was measured live); each page also has
+ * whose content process crashed during live scans in CI, as a copy of that document's DOM in a
+ * fresh page, as every Firefox scan is: support.ts, expectNoSeriousAxeViolations; the reflow is
+ * measured live before); each page also has
  * exactly one h1 and no skipped heading level, and no page-level horizontal scroll at 320 CSS px
  * (WCAG 1.4.10) and at 640 CSS px (1280 px at 200 % zoom, WCAG 1.4.4). The states that a typed field or a Server
  * Action's answer produces, which F.4 to F.7 scanned in Chromium only, are scanned live in Chromium
- * and as a snapshot in a fresh document in Firefox (e2e/axe-states.ts); the event above 64 KiB stays
- * as operations-accessibility.spec.ts scans it.
+ * and as copies in Firefox; the event above 64 KiB stays as operations-accessibility.spec.ts scans it.
  */
 
 /** No page-level horizontal scroll at 320 and at 640 CSS px, then back to the desktop width. */
@@ -68,13 +67,13 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   const seed = await seedEveryRoute(page, owner, 'Every route', invitee);
 
   // When / Then: every page route of section 6 in a freshly loaded document: the reflow on the live
-  // page, then the scan, which Firefox makes on a copy of the same DOM in a fresh document (its
-  // content process crashed during a live route scan in CI run 48558675283: e2e/axe-states.ts)
+  // page, then the scan, which Firefox makes on a copy of the same DOM in a fresh page (its content
+  // process crashed during a live route scan in CI run 48558675283)
   for (const route of everyRoute(seed)) {
     await page.goto(route.path);
     await expect(page.getByRole('heading', { level: 1, name: route.heading })).toBeVisible();
     await expectReflow(page, route.label);
-    await expectNoSeriousAxeViolationsInState(page, testInfo, route.label);
+    await expectNoSeriousAxeViolations(page, testInfo, route.label);
   }
 
   // the invitation page signed in as the invitee, then a page the developer role may not open
@@ -90,12 +89,12 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   await inviteePage.goto(`/organizations/${seed.organizationId}/audit`);
   await expect(inviteePage.getByRole('heading', { level: 1, name: 'You do not have permission' })).toBeVisible();
   await expectReflow(inviteePage, 'forbidden');
-  await expectNoSeriousAxeViolationsInState(inviteePage, testInfo, 'forbidden');
+  await expectNoSeriousAxeViolations(inviteePage, testInfo, 'forbidden');
   // a second permission page (a developer may not manage invitations), and its headers
   await inviteePage.goto(`/organizations/${seed.organizationId}/invitations`);
   await expect(inviteePage.getByRole('heading', { level: 1, name: 'You do not have permission' })).toBeVisible();
   await expectReflow(inviteePage, 'forbidden invitations');
-  await expectNoSeriousAxeViolationsInState(inviteePage, testInfo, 'forbidden invitations');
+  await expectNoSeriousAxeViolations(inviteePage, testInfo, 'forbidden invitations');
   const forbidden = await inviteePage.request.get(`/organizations/${seed.organizationId}/invitations`, { maxRedirects: 0 });
   expect(forbidden.headers()['content-type'] ?? '').toMatch(/^text\/html/);
   expectSecurityHeaders(forbidden.headersArray(), 'the permission page');
@@ -108,16 +107,16 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   await page.goto('/organizations');
   await signOut(page);
   await expectReflow(page, 'signed out');
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'signed out');
+  await expectNoSeriousAxeViolations(page, testInfo, 'signed out');
   await page.goto('/auth/callback?code=e2e-code&state=e2e-state');
   await expect(page.getByRole('heading', { level: 1, name: 'Sign-in expired, start again' })).toBeVisible();
   await expectReflow(page, 'sign-in expired');
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'sign-in expired');
+  await expectNoSeriousAxeViolations(page, testInfo, 'sign-in expired');
   await page.context().addCookies([{ name: SESSION_COOKIE, value: 'A'.repeat(43), url: `${DASHBOARD}/`, secure: true, httpOnly: true, sameSite: 'Lax' }]);
   await page.goto('/auth/session-ended?returnTo=%2Forganizations&fresh=1');
   await expect(page.getByRole('heading', { level: 1, name: 'We could not open your dashboard' })).toBeVisible();
   await expectReflow(page, 'loop breaker');
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'loop breaker');
+  await expectNoSeriousAxeViolations(page, testInfo, 'loop breaker');
   expect(violations).toEqual([]);
 });
 
@@ -146,12 +145,12 @@ test('givenUnverifiedEmail_whenVerifyEmailAndAccountOpened_thenNoSeriousOrCritic
     expect(verifyEmail.status()).toBe(200);
     expectSecurityHeaders(verifyEmail.headersArray(), 'the unverified /verify-email');
     await expectReflow(page, 'verify email');
-    await expectNoSeriousAxeViolationsInState(page, testInfo, 'verify email');
+    await expectNoSeriousAxeViolations(page, testInfo, 'verify email');
     await page.goto('/account');
     await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
     await expect(page.getByRole('navigation', { name: 'Main' })).toHaveCount(0);
     await expectReflow(page, 'account, unverified');
-    await expectNoSeriousAxeViolationsInState(page, testInfo, 'account, unverified');
+    await expectNoSeriousAxeViolations(page, testInfo, 'account, unverified');
     expect(violations).toEqual([]);
   } finally {
     await restoreLifespan();
@@ -176,33 +175,33 @@ test('givenOrganizationAndAccountStatesAfterAnAction_whenScannedWithAxe_thenNoSe
   await page.getByLabel('Organization name', { exact: true }).fill('');
   await page.getByRole('button', { name: 'Save name' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'settings with an error summary');
+  await expectNoSeriousAxeViolations(page, testInfo, 'settings with an error summary');
   // the deactivation refused (the name without its last character)
   await page.goto(settings);
   const confirmation = page.getByRole('textbox', { name: /^Type the organization name/ });
   await confirmation.fill(name.slice(0, -1));
   await page.getByRole('button', { name: 'Deactivate organization' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'organization settings, wrong name typed');
+  await expectNoSeriousAxeViolations(page, testInfo, 'organization settings, wrong name typed');
   // the invitation's one-time link
   await invite(page, organizationId, `states-${uniqueName('').trim()}@example.test`, 'Viewer');
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'invitations with the one-time link');
+  await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the one-time link');
   // the project form refused (no name, no environment)
   await page.goto(`/organizations/${organizationId}/projects/new`);
   await page.getByRole('button', { name: 'Create project' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'new project with an error summary');
+  await expectNoSeriousAxeViolations(page, testInfo, 'new project with an error summary');
   // the account deletion refused: mistyped, then the sole owner's organizations listed (409)
   await page.goto('/account');
   await page.getByLabel('Type delete my account to confirm').fill('delete account');
   await page.getByRole('button', { name: 'Delete my account' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'account, mistyped phrase');
+  await expectNoSeriousAxeViolations(page, testInfo, 'account, mistyped phrase');
   await page.goto('/account');
   await page.getByLabel('Type delete my account to confirm').fill('delete my account');
   await page.getByRole('button', { name: 'Delete my account' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'You are the only owner of these organizations' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'account, sole owner refused');
+  await expectNoSeriousAxeViolations(page, testInfo, 'account, sole owner refused');
   // a second organization, deactivated
   const second = uniqueName('States deactivated');
   const secondId = await createOrganization(page, second);
@@ -210,7 +209,7 @@ test('givenOrganizationAndAccountStatesAfterAnAction_whenScannedWithAxe_thenNoSe
   await page.getByRole('textbox', { name: /^Type the organization name/ }).fill(second);
   await page.getByRole('button', { name: 'Deactivate organization' }).click();
   await expect(page.getByRole('status').filter({ hasText: `${second} is deactivated.` })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'organization deactivated');
+  await expectNoSeriousAxeViolations(page, testInfo, 'organization deactivated');
   expect(violations).toEqual([]);
 });
 
@@ -226,21 +225,21 @@ test('givenProjectAndOperationsStatesAfterAnAction_whenScannedWithAxe_thenNoSeri
   await page.goto(`${base}/api-keys`);
   await page.locator('button[aria-controls="create-api-key"]').click();
   await expect(page.getByLabel('Key name')).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'API keys with the form open');
+  await expectNoSeriousAxeViolations(page, testInfo, 'API keys with the form open');
   await page.goto(`${base}/api-keys`);
   await createApiKey(page, 'states service');
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'API keys with the one-time secret');
+  await expectNoSeriousAxeViolations(page, testInfo, 'API keys with the one-time secret');
   // the endpoint form with a typed URL, then the created endpoint's signing secret
   await page.goto(`${base}/endpoints`);
   await page.getByRole('button', { name: 'New endpoint' }).click();
   await page.getByLabel('Endpoint URL').fill(`${receiver()}/hook/ok`);
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'endpoints with the form open');
+  await expectNoSeriousAxeViolations(page, testInfo, 'endpoints with the form open');
   await page.goto(`${base}/endpoints?new=1`);
   await page.getByLabel('Endpoint URL').fill(`${receiver()}/hook/ok`);
   await page.getByRole('region', { name: 'New endpoint' }).getByRole('button', { name: 'Create endpoint' }).click();
   await expect(oneTimeSigningSecret(page)).toBeVisible();
   recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'endpoints with the one-time signing secret');
+  await expectNoSeriousAxeViolations(page, testInfo, 'endpoints with the one-time signing secret');
   // the rotated signing secret
   await page.goto(`${base}/endpoints`);
   await page.getByRole('table', { name: 'Endpoints' }).locator('tbody th a').first().click();
@@ -249,7 +248,7 @@ test('givenProjectAndOperationsStatesAfterAnAction_whenScannedWithAxe_thenNoSeri
   await page.getByRole('dialog').getByRole('button', { name: 'Rotate secret' }).click();
   await expect(oneTimeSigningSecret(page)).toBeVisible();
   recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'endpoint with the rotated secret');
+  await expectNoSeriousAxeViolations(page, testInfo, 'endpoint with the rotated secret');
   // a dead-lettered delivery after its replay
   const api = await machineApi(setup.apiKey);
   const { deliveryId } = await deadLetteredDelivery(api);
@@ -258,7 +257,7 @@ test('givenProjectAndOperationsStatesAfterAnAction_whenScannedWithAxe_thenNoSeri
   await page.getByRole('button', { name: 'Replay delivery' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Replay delivery' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Replay started: cycle 1.' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'delivery after a replay');
+  await expectNoSeriousAxeViolations(page, testInfo, 'delivery after a replay');
   expect(violations).toEqual([]);
 });
 
@@ -393,12 +392,12 @@ test('givenMenusDialogsTooltipAndProblemViews_whenScannedWithAxe_thenNoSeriousOr
   await page.getByRole('button', { name: `Save (Role of ${member.name})` }).click();
   const roleChange = page.getByRole('dialog', { name: `Change ${member.name}'s role to Viewer?` });
   await expect(roleChange.getByRole('button', { name: 'Cancel' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'members, role-change dialog');
+  await expectNoSeriousAxeViolations(page, testInfo, 'members, role-change dialog');
   await memberPage.goto(`${organization}/members`);
   await memberPage.getByRole('button', { name: 'Leave' }).click();
   const leave = memberPage.getByRole('dialog', { name: /^Leave .+\?$/ });
   await expect(leave.getByRole('button', { name: 'Cancel' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(memberPage, testInfo, 'members, leave dialog');
+  await expectNoSeriousAxeViolations(memberPage, testInfo, 'members, leave dialog');
   expect(memberViolations).toEqual([]);
   await memberContext.close();
   expect(violations).toEqual([]);

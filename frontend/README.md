@@ -382,9 +382,9 @@ the overview, the organizations list, the pristine settings page, the members pa
 members page link, the empty invitations page, the revoke dialog, not found, the drawer at 375 px,
 the accept page (incomplete link; signed in at "Join this organization?"; after an email mismatch;
 after the link was used), `/verify-email` and the signed-out page. The settings page with its
-error summary and the invitations page with the one-time link are scanned in Chromium only:
-Playwright 1.65.2's Firefox crashed its content process whenever a scan followed typing in the same
-document; Firefox still runs those steps without the scan. The verify-email test shortens the
+error summary and the invitations page with the one-time link were scanned in Chromium only until
+F.9: Playwright 1.65.2's Firefox crashed its content process whenever a scan followed typing in the
+same document. Every Firefox scan now runs on a copy of the document (F.9, below). The verify-email test shortens the
 dashboard client's access-token lifespan in Keycloak for its own duration (and restores it), so the
 next render refreshes the token that carries the new `email_verified`.
 `api-keys.spec.ts` (step F.5): a developer's key shown once and accepted by the machine API at
@@ -400,10 +400,10 @@ px with a 120-character project name and an 80-character key name, neither with 
 opportunity; and axe scans of the F.5 pages. axe scans, in both browsers, the overview without and
 with a project, the new project form, the project overview and settings, the API keys page empty,
 with one key and with a revoked key, the revoke dialog and the drawer at 375 px on a project page.
-Three states are scanned in Chromium only: the new project form with its error summary, the API keys
-page with the key form open, and with the one-time secret. Playwright 1.65.2's Firefox crashed its
-content process when a scan followed typing into, or focusing, a form field in the same document
-(2026-12-09); Firefox still runs those steps without the scan.
+Three states were scanned in Chromium only until F.9: the new project form with its error summary,
+the API keys page with the key form open, and with the one-time secret. Playwright 1.65.2's Firefox
+crashed its content process when a scan followed typing into, or focusing, a form field in the same
+document (2026-12-09); every Firefox scan now runs on a copy of the document (F.9, below).
 `endpoints.spec.ts`, `deliveries.spec.ts` and `operations-accessibility.spec.ts` (step F.6, helpers
 in `operations.ts`; `network-log.ts` holds the network log that F.5 and F.6 share): a developer's
 endpoint whose signing secret is shown once, in exactly one HTTP response (the Server Action's,
@@ -423,7 +423,8 @@ link is no longer valid" and "First page"; no page-level horizontal scroll at 32
 and an event type at the contract's maximum (2048 and 128 characters, cut with an ellipsis in the
 lists, whose tables stay near their designed width), nor at 768, 1024 and 1280 px, where the
 filters' disclosure button is hidden; and axe scans of every F.6 page
-and dialog (disable, rotate, delete, replay). Four states are scanned in Chromium only: the
+and dialog (disable, rotate, delete, replay). Four states were scanned in Chromium only until F.9,
+which scans every Firefox state as a copy of the document (below): the
 endpoint form with a typed URL and the one-time signing secret after it (F.4's and F.5's crash of
 Firefox's content process when axe meets typing), and the rotated signing secret and the delivery
 after a replay: Firefox also crashed when axe met the re-render of a Server Action, first after a
@@ -456,15 +457,16 @@ value is a field error; the harness's seeded audit log (below) pages by 50 with 
 both links, shows the system and operator actors, keeps its widest row inside the table's region at
 1280 and 320 px, keeps an unlisted project selected, and offers the first page for a broken page
 link; the member's deletion shows "Deleted user" in the owner's audit log; a developer gets the
-permission page. axe scans every new page and state; those reached by typing in the document (the
-sole owner's refusal, the mistyped phrase, the wrong organization name and the deactivated
-organization) in Chromium only, because typing then scanning crashes Playwright 1.65.2's Firefox.
+permission page. axe scans every new page and state in both browsers; those reached by typing in
+the document (the sole owner's refusal, the mistyped phrase, the wrong organization name and the
+deactivated organization) were scanned in Chromium only until F.9, because typing then scanning
+crashed Playwright 1.65.2's Firefox.
 Assertions on a token, secret, log, page or network answer go through `e2e/leak-safe.ts`, whose
 failure messages never quote the value (F.7 tests review T9; `test/e2e-leak-guard.test.ts` keeps
 the suite that way), and the harness prints Playwright's output and rewrites its JUnit report
 without anything of the form of a token or secret.
 `idle.spec.ts`, `a11y.spec.ts`, `keyboard.spec.ts` and `headers-all-routes.spec.ts` (step F.9;
-helpers in `idle-actions.ts`, `axe-states.ts`, `keyboard.ts` and `routes.ts`): the session's
+helpers in `idle-actions.ts`, `keyboard.ts`, `routes.ts` and `snapshot.ts`): the session's
 time-limit warning with Playwright's fake clock (`page.clock`) for the browser and the test's own
 clock for the server: the built image's clock cannot be moved, so the idle warning's two Server
 Actions run for real and the test rewrites the duration in their answers
@@ -481,10 +483,14 @@ forms. Every route of FRONTEND_PLAN section 6 (before F.8) is scanned with axe i
 in both browsers, with one `h1`, no skipped heading level and no page-level horizontal scroll at 320
 and 640 CSS px; `/verify-email` and the unverified `/account`, the signed-in invitation page, the
 forbidden page, the signed-out page and the route handlers' sign-in-expired and loop-breaker pages
-too. The states that F.4 to F.7 scanned in Chromium only (after typing or a Server Action) are
-scanned live in Chromium and, in Firefox, as a snapshot of the same DOM (every field's value kept,
-scripts removed) in a fresh document, where the crash does not occur; the event above 64 KiB keeps
-its Firefox exclusion. Reduced motion removes the 120 ms colour transitions, and forced colours
+too. Every axe scan of the suite runs live in Chromium and, in Firefox, on a copy of the same DOM
+(every field's value kept, scripts removed) in a fresh page of the same browser context:
+`expectNoSeriousAxeViolations` of `support.ts` decides it for every spec, and
+`test/e2e-axe-guard.test.ts` keeps every scan going through it. Playwright 1.65.2's Firefox crashes
+its content process, intermittently, during axe's analysis of a live document: after typing or a
+Server Action, and in CI also on freshly loaded pages. The states that F.4 to F.7 scanned in
+Chromium only are scanned in both browsers that way; the event above 64 KiB keeps its Firefox
+exclusion. Reduced motion removes the 120 ms colour transitions, and forced colours
 keep the focus ring where the browser emulates them. One keyboard-only test per journey of F.4 to
 F.7 (onboarding with the skip link; inviting, accepting, lowering a role and removing a member; the
 rename, the switcher and the drawer; a project, its rename and an API key's revocation; an
@@ -726,7 +732,7 @@ See FRONTEND_PLAN section 5.2. After step F.9:
   letters of the F.6 journeys), `account.spec.ts`, `deactivation.spec.ts`, `audit.spec.ts`,
   `offboarding.ts` (the captured Server Action of the F.7 crafted calls, the cleared-cookie checks),
   `a11y.spec.ts`, `keyboard.spec.ts`, `headers-all-routes.spec.ts`, `idle.spec.ts` and their
-  helpers `routes.ts` (every route with seeded data), `axe-states.ts` (Firefox snapshot scans),
+  helpers `routes.ts` (every route with seeded data),
   `keyboard.ts` (Tab journeys with the focus-ring check), `idle-actions.ts` (the idle answers'
   rewriting and the test's server clock), `snapshot.ts` (the static copy of a page that the
   Firefox scans and the dialog-contrast scan load) and `headers.ts` (the security headers of a

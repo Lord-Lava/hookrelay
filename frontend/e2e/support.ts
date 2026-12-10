@@ -646,10 +646,21 @@ export interface AxeScanOptions {
    * hide a violation: the F.6 event page's data region above 64 KiB in Firefox (see its caller).
    */
   readonly exclude?: readonly string[];
-  /** The page is a static snapshot (e2e/snapshot.ts) whose dialogs were measured live already. */
-  readonly snapshot?: boolean;
   /** A request is held on purpose: scan without waiting for the network to be idle. */
   readonly inFlight?: boolean;
+}
+
+/**
+ * The browser projects whose scans run on a copy of the document: Playwright 1.65.2's Firefox
+ * crashes its content process, intermittently, during axe's analyze() of a live document (after
+ * typing or a Server Action's re-render, F.4 to F.7; on freshly loaded pages in CI runs 48387584654,
+ * 48558675283 and, on main, 48557313244). Chromium scans every document live.
+ */
+const COPY_SCAN_PROJECTS: ReadonlySet<string> = new Set(['firefox']);
+
+/** Whether `project`'s axe scans run on a copy of the document rather than on the live one. */
+function scansACopy(project: string): boolean {
+  return COPY_SCAN_PROJECTS.has(project);
 }
 
 /**
@@ -671,6 +682,48 @@ async function expectHeadingStructure(page: Page, label: string): Promise<void> 
   ).toEqual([]);
 }
 
+/** The media features the copy of a page must share with it: what the page's own stylesheets query. */
+async function mediaOf(page: Page): Promise<NonNullable<Parameters<Page['emulateMedia']>[0]>> {
+  const media = await page.evaluate(() => ({
+    reduce: matchMedia('(prefers-reduced-motion: reduce)').matches,
+    forced: matchMedia('(forced-colors: active)').matches,
+    dark: matchMedia('(prefers-color-scheme: dark)').matches,
+  }));
+  return {
+    reducedMotion: media.reduce ? 'reduce' : 'no-preference',
+    forcedColors: media.forced ? 'active' : 'none',
+    colorScheme: media.dark ? 'dark' : 'light',
+  };
+}
+
+/**
+ * Runs `inspect` on a static copy of `page` (e2e/snapshot.ts: the live DOM with every field's
+ * value, its scripts removed) in a fresh page of the same browser context, at the page's own URL and
+ * viewport, so the dashboard's stylesheets and font apply as they do live; the live page is left as
+ * it is. `media` is the copy's media emulation; the live page's by default.
+ */
+async function inCopy<T>(
+  page: Page,
+  inspect: (copy: Page) => Promise<T>,
+  options: { readonly dialogOnly?: boolean; readonly media?: Parameters<Page['emulateMedia']>[0] } = {},
+): Promise<T> {
+  const html = await snapshotDocument(page, { dialogOnly: options.dialogOnly === true });
+  const url = snapshotUrl(page);
+  const media = options.media ?? (await mediaOf(page));
+  const copy = await page.context().newPage();
+  try {
+    await copy.setViewportSize(page.viewportSize() ?? { width: 1280, height: 720 });
+    await copy.emulateMedia(media);
+    await serveOnce(copy, url, html);
+    await copy.goto(url);
+    await copy.waitForLoadState('networkidle');
+    await copy.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    return await inspect(copy);
+  } finally {
+    await copy.close();
+  }
+}
+
 /**
  * The colour contrast inside an open dialog, measured (F.9 accessibility review A3): in the live
  * page axe reports a modal dialog's text as `incomplete` (the top layer overlaps everything), so
@@ -681,51 +734,30 @@ export async function expectDialogContrastMeasured(page: Page, testInfo: TestInf
   if ((await page.locator('dialog[open]').count()) === 0) {
     return;
   }
-  const html = await snapshotDocument(page, { dialogOnly: true });
-  const url = snapshotUrl(page);
-  const view = await page.context().newPage();
-  try {
-    await view.setViewportSize(page.viewportSize() ?? { width: 1280, height: 720 });
-    await view.emulateMedia({ reducedMotion: 'reduce' });
-    await serveOnce(view, url, html);
-    await view.goto(url);
-    await view.waitForLoadState('networkidle');
-    const results = await new AxeBuilder({ page: view }).withRules(['color-contrast']).include('dialog').analyze();
-    const nodes = (list: typeof results.passes): number => list.reduce((sum, rule) => sum + rule.nodes.length, 0);
-    const summary = { page: `${label} (dialog contrast)`, passes: nodes(results.passes), violations: nodes(results.violations), incomplete: nodes(results.incomplete) };
-    console.log(`axe ${testInfo.project.name} ${JSON.stringify(summary)}`);
-    expect(summary.violations, `colour-contrast violations in the dialog of ${label}`).toBe(0);
-    expect(summary.incomplete, `colour contrast left unmeasured in the dialog of ${label}`).toBe(0);
-    expect(summary.passes, `colour contrast measured in the dialog of ${label}`).toBeGreaterThan(0);
-  } finally {
-    await view.close();
-  }
+  const results = await inCopy(page, (view) => new AxeBuilder({ page: view }).withRules(['color-contrast']).include('dialog').analyze(), {
+    dialogOnly: true,
+    media: { reducedMotion: 'reduce' },
+  });
+  const nodes = (list: typeof results.passes): number => list.reduce((sum, rule) => sum + rule.nodes.length, 0);
+  const summary = { page: `${label} (dialog contrast)`, passes: nodes(results.passes), violations: nodes(results.violations), incomplete: nodes(results.incomplete) };
+  console.log(`axe ${testInfo.project.name} ${JSON.stringify(summary)}`);
+  expect(summary.violations, `colour-contrast violations in the dialog of ${label}`).toBe(0);
+  expect(summary.incomplete, `colour contrast left unmeasured in the dialog of ${label}`).toBe(0);
+  expect(summary.passes, `colour contrast measured in the dialog of ${label}`).toBeGreaterThan(0);
 }
 
-/**
- * Scans the page as it is now with axe-core and fails on any serious or critical violation (plan F.4
- * M.2). Every scan's counts are attached to the test and printed, the axe summary of the evidence;
- * excluded selectors are named in it.
- */
-export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInfo, label: string, options: AxeScanOptions = {}): Promise<void> {
-  // Playwright 1.65.2's Firefox has crashed its content process during analyze() (F.4 to F.6, and in
-  // CI run 48387584654 on a freshly loaded 70 KB event page): the scan starts only once the page's
-  // requests are done and two frames have been painted, so it never runs over a document that is
-  // still streaming or laying out.
-  if (options.inFlight !== true) {
-    await page.waitForLoadState('networkidle');
-  }
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  const builder = new AxeBuilder({ page }).withTags(AXE_TAGS);
-  for (const selector of options.exclude ?? []) {
+/** The axe scan of `target` as it is now, its summary printed and attached, and its headings checked. */
+async function scanWithAxe(target: Page, testInfo: TestInfo, label: string, exclude: readonly string[]): Promise<void> {
+  const builder = new AxeBuilder({ page: target }).withTags(AXE_TAGS);
+  for (const selector of exclude) {
     builder.exclude(selector);
   }
   const results = await builder.analyze();
   const serious = results.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical');
   const summary = {
     page: label,
-    url: new URL(page.url()).pathname,
-    excluded: options.exclude ?? [],
+    url: new URL(target.url()).pathname,
+    excluded: exclude,
     passes: results.passes.length,
     violations: results.violations.map((violation) => ({ id: violation.id, impact: violation.impact, nodes: violation.nodes.length })),
     incomplete: results.incomplete.length,
@@ -736,10 +768,33 @@ export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInf
     serious.map((violation) => ({ id: violation.id, impact: violation.impact, help: violation.help, targets: violation.nodes.map((node) => node.target) })),
     `serious or critical axe violations on ${label}`,
   ).toEqual([]);
-  await expectHeadingStructure(page, label);
-  if (options.snapshot !== true) {
-    await expectDialogContrastMeasured(page, testInfo, label);
+  await expectHeadingStructure(target, label);
+}
+
+/**
+ * Scans the page as it is now with axe-core and fails on any serious or critical violation (plan F.4
+ * M.2), checks its headings and measures an open dialog's contrast. Every scan's counts are attached
+ * to the test and printed, the axe summary of the evidence; excluded selectors are named in it. The
+ * one entry point of every spec's scans: in the projects of {@link scansACopy} (Firefox) the dialog's
+ * contrast is measured first, while the live page shows it, and the scan then runs on a copy of the
+ * document in a fresh page (its label ends in "(snapshot)"; what a copy cannot show is listed in
+ * e2e/snapshot.ts), so no spec scans a live document in Firefox and the live page is unchanged.
+ */
+export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInfo, label: string, options: AxeScanOptions = {}): Promise<void> {
+  // Settle first, in both browsers: the page's requests done and two frames painted, so neither the
+  // scan nor the copy catches a document that is still streaming or laying out.
+  if (options.inFlight !== true) {
+    await page.waitForLoadState('networkidle');
   }
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const exclude = options.exclude ?? [];
+  if (scansACopy(testInfo.project.name)) {
+    await expectDialogContrastMeasured(page, testInfo, label);
+    await inCopy(page, (copy) => scanWithAxe(copy, testInfo, `${label} (snapshot)`, exclude));
+    return;
+  }
+  await scanWithAxe(page, testInfo, label, exclude);
+  await expectDialogContrastMeasured(page, testInfo, label);
 }
 
 /**

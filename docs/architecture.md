@@ -5063,8 +5063,9 @@ warning-time or wake read, an `online` check and a backoff that leaves 20 second
 tooltips placed inside the viewport and measured again after the font swap, the exact-times switch
 announced, the warning's focus straight to its choice, and a confirmation dialog's late close event
 that cancelled a reopened dialog in Chromium were fixed; Firefox's content-process crash during a
-live route scan in CI is mitigated by scanning the route documents as copies, which CI runs have
-yet to confirm. Run on 2026-12-10 on the tree after those fixes (the F.9 commits on the head of F.7's pull
+live route scan in CI, which also failed a live scan on main, is mitigated by scanning every Firefox
+document as a copy (the suite's one scan helper decides it for every spec), which CI runs have yet
+to confirm. Run on 2026-12-10 on the tree after those fixes (the F.9 commits on the head of F.7's pull
 request #71, which contains main; commits are named by content because they are applied again onto
 the pull request), with images built from that tree locally as in F.5: the main phase passed 101
 tests in each browser (202) and the backend-401 phase one in each (2), with no failure, error or

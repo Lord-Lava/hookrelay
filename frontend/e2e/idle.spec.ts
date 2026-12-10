@@ -1,14 +1,11 @@
 import { expect, test } from '@playwright/test';
 import type { Page, Request, TestInfo } from '@playwright/test';
 
-import { expectNoSeriousAxeViolationsInState } from './axe-states.ts';
 import { endServerSession, ENDED, IdleActions, idleDialog, live, pageNow, recordIdleDialog, ServerSession } from './idle-actions.ts';
-import { serveOnce, snapshotDocument, snapshotUrl } from './snapshot.ts';
 import {
   createOrganization,
   DASHBOARD,
   endKeycloakSessions,
-  expectDialogContrastMeasured,
   expectNoSeriousAxeViolations,
   PROTECTED_HEADING,
   PROTECTED_PAGE,
@@ -536,7 +533,7 @@ test('givenVisibleTabSleepWithoutVisibilityOrPageshowEvents_whenWallClockJumpsPa
 
 test('givenIdleWarning_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', async ({ page }, testInfo) => {
   // Given: its three forms, each opened by the server's answers (Chromium scans them live, Firefox
-  // in a fresh document: e2e/axe-states.ts)
+  // as copies in a fresh page: support.ts, expectNoSeriousAxeViolations)
   const { actions } = await signedInWithFakeClock(page, testInfo, 'idleAxe');
   await page.emulateMedia({ reducedMotion: 'reduce' });
 
@@ -544,15 +541,15 @@ test('givenIdleWarning_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', as
   actions.answer('read', live(100_000));
   await openProtectedPage(page, actions);
   await expect(warning(page).getByRole('button', { name: 'Stay signed in' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'idle warning');
+  await expectNoSeriousAxeViolations(page, testInfo, 'idle warning');
   // at the absolute limit
   actions.answer('read', live(100_000, 'absolute'));
   await openProtectedPage(page, actions);
   await expect(warning(page).getByRole('button', { name: 'Close' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'idle warning at the absolute limit');
+  await expectNoSeriousAxeViolations(page, testInfo, 'idle warning at the absolute limit');
   // while "Stay signed in" runs: focus stays on its button, which is aria-disabled, never on the
-  // page (F.9 review A8); its answer is held during the scan (no network-idle wait for it; Firefox
-  // copies the document first and lets the answer go before loading the copy)
+  // page (F.9 review A8); its answer is held during the scan (no network-idle wait for it; Firefox's
+  // copy is made while it is held)
   actions.answer('read', live(100_000));
   await openProtectedPage(page, actions);
   await expect(warning(page).getByRole('button', { name: 'Stay signed in' })).toBeFocused();
@@ -562,20 +559,9 @@ test('givenIdleWarning_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', as
   const staying = warning(page).getByRole('button', { name: 'Staying signed in…' });
   await expect(staying).toBeFocused();
   await expect(staying).toHaveAttribute('aria-disabled', 'true');
-  if (testInfo.project.name === 'firefox') {
-    await expectDialogContrastMeasured(page, testInfo, 'idle warning, staying signed in');
-    const html = await snapshotDocument(page);
-    held.release(live(100_000));
-    await actions.received('extend', 1);
-    const url = snapshotUrl(page);
-    await serveOnce(page, url, html);
-    await page.goto(url);
-    await expectNoSeriousAxeViolations(page, testInfo, 'idle warning, staying signed in (snapshot)', { snapshot: true });
-  } else {
-    await expectNoSeriousAxeViolations(page, testInfo, 'idle warning, staying signed in', { inFlight: true });
-    held.release(live(100_000));
-    await actions.received('extend', 1);
-  }
+  await expectNoSeriousAxeViolations(page, testInfo, 'idle warning, staying signed in', { inFlight: true });
+  held.release(live(100_000));
+  await actions.received('extend', 1);
   // after a failed "Stay signed in": its alert, focus back on the button
   actions.answer('read', live(100_000));
   await openProtectedPage(page, actions);
@@ -584,7 +570,7 @@ test('givenIdleWarning_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', as
   await page.keyboard.press('Enter');
   await expect(warning(page).getByRole('alert')).toHaveText('We could not keep you signed in. Check your connection, then try again.');
   await expect(warning(page).getByRole('button', { name: 'Stay signed in' })).toBeFocused();
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'idle warning, extension failed');
+  await expectNoSeriousAxeViolations(page, testInfo, 'idle warning, extension failed');
   // and when the server cannot be asked: the zero recheck fails; "Try again" asks again
   actions.answer('read', live(100_000));
   await openProtectedPage(page, actions);
@@ -605,5 +591,5 @@ test('givenIdleWarning_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', as
   await page.clock.runFor(3_000);
   await expect(tryAgain).toBeFocused();
   expect(actions.failed).toBe(4);
-  await expectNoSeriousAxeViolationsInState(page, testInfo, 'idle warning, session not confirmed');
+  await expectNoSeriousAxeViolations(page, testInfo, 'idle warning, session not confirmed');
 });
