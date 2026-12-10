@@ -699,6 +699,26 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                         self.assertIn('--shard', out.getvalue())
                         self.assertTrue(keep.is_file())
 
+    def test_givenFixtureShardPlan_whenCheckShardsRun_thenPrintsExactShardAndTotalLines(self):
+        # Given: three specs, one of them with a backend-401 test, and a plan assigning a.spec.ts to shard 1
+        specs = {
+            'a.spec.ts': "test('givenA_whenB_thenC', async () => {});\n",
+            'b.spec.ts': "test('givenD_whenE_thenF', async () => {});\ntest('givenG_whenH_thenI', { tag: '@backend-401' }, async () => {});\n",
+            'c.spec.ts': "test('givenJ_whenK_thenL', async () => {});\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            self._write_e2e_tree(directory, specs, 'shards 2\n1 a.spec.ts\n')
+
+            # When
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                status = e2e.main(['--check-shards', '--frontend-dir', directory])
+
+        # Then: the exact summary, so a wrong per-shard or total count fails here
+        self.assertEqual(0, status)
+        self.assertEqual(['shard 1: 1 specs, 1 main, 0 backend-401', 'shard 2: 2 specs, 2 main, 1 backend-401',
+                          'Every one of the 3 spec files (3 main, 1 backend-401 tests) is in exactly one of 2 shards.'],
+                         out.getvalue().splitlines())
+
     def test_givenShardArguments_whenMainCalled_thenCheckShardsOrShardPassedToRun(self):
         # The expected summary comes from the repository's own plan, so a rebalance does not break this test.
         _, count, planned = e2e.check_shard_plan(REPOSITORY / 'frontend')
