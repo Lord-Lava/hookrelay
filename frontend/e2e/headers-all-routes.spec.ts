@@ -13,10 +13,10 @@ import { DASHBOARD, SESSION_COOKIE, signOut, userFor } from './support.ts';
  * response the proxy handles (section 5.3: every path but the bundler's static files and
  * favicon.ico). Pages, their redirects and errors, the public pages, the route handlers (the event
  * data, the licence notices, the health route, the sign-in routes, the invitation stash, sign-out),
- * a Server Action's answer and the proxy's own 403 (e2e/headers.ts; the forbidden page and the
- * unverified /verify-email are checked in a11y.spec.ts, the 500 page by the standalone check). Then
- * no request outside the dashboard's origin while every non-billing route and the public pages
- * load in the browser.
+ * a Server Action's answer, the proxy's own redirect to sign-in and its 403 (e2e/headers.ts; the
+ * forbidden page and the unverified /verify-email are checked in a11y.spec.ts, the 500 page by the
+ * standalone check). Then no request outside the dashboard's origin while every non-billing route
+ * and the public pages load in the browser.
  */
 
 test('givenEveryRoute_whenHeadersInspected_thenSecurityHeadersPresent', async ({ page }, testInfo) => {
@@ -64,6 +64,12 @@ test('givenEveryRoute_whenHeadersInspected_thenSecurityHeadersPresent', async ({
   const ended = await anonymous.get('/auth/session-ended?returnTo=%2Forganizations', { maxRedirects: 0 });
   expect(ended.status()).toBe(303);
   nonces.push(expectSecurityHeaders(ended.headersArray(), 'session ended without a session'));
+  // the proxy's own redirect of a signed-out request for a protected page to sign-in (F.9 PR review 12)
+  const toSignIn = await anonymous.get('/organizations', { maxRedirects: 0 });
+  expect(toSignIn.status()).toBe(303);
+  const signInTarget = new URL(toSignIn.headers()['location'] ?? '', DASHBOARD);
+  expect([signInTarget.origin, signInTarget.pathname, signInTarget.searchParams.get('returnTo')]).toEqual([DASHBOARD, '/auth/login', '/organizations']);
+  nonces.push(expectSecurityHeaders(toSignIn.headersArray(), 'the proxy\'s redirect to sign-in'));
   await anonymous.dispose();
   // and the proxy's refusal of a cross-origin POST carries them too
   const refused = await page.request.post(`${project}/settings`, { headers: { Origin: 'https://evil.localhost' }, data: 'x', maxRedirects: 0 });
