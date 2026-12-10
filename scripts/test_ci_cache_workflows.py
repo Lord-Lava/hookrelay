@@ -435,6 +435,7 @@ WEAKENING = (
     re.compile(r'LockMode\.LENIENT'),
     re.compile(r'ignoredDependencies'),
 )
+TRUST_RULE = re.compile(r'<\s*(trusted-artifacts|trust|also-trust|trusted-keys?|ignored-keys?)\b')
 # Files whose Gradle invocations or settings could weaken verification for an image or CI build.
 GUARDED_FILES = ('backend/Dockerfile', 'backend/gradle.properties', 'backend/build.gradle.kts',
                  'backend/settings.gradle.kts', 'scripts/gradle-ci.sh', 'scripts/gradle-seed.sh',
@@ -525,6 +526,32 @@ def release_isolation_violations(workflow):
     return violations
 
 
+# What would let a release job ship or reuse an image that Verify built (seeded) instead of its own:
+# the run's artifacts, image archives, Verify's image tags or Verify's job outputs.
+VERIFY_IMAGE_REUSE = (
+    re.compile(r'e2e-images'),
+    re.compile(r'ci-images\.py'),
+    re.compile(r'docker\s+(?:image\s+)?(?:load|import)\b'),
+    re.compile(r'needs\.[A-Za-z0-9_-]+\.outputs'),
+    re.compile(r'actions/download-artifact@'),
+    re.compile(r'gh\s+run\s+download\b'),
+    re.compile(r'hookrelay-[a-z-]+:(?:local|ci)\b'),
+)
+
+
+def release_reuse_violations(workflow):
+    """No job of release.yml but the call of verify.yml touches what Verify built."""
+    violations = []
+    for job in workflow.jobs.values():
+        if job.fields.get('uses') == './.github/workflows/verify.yml':
+            continue
+        text = '\n'.join(line for line in job.lines if not line.lstrip().startswith('#'))
+        for pattern in VERIFY_IMAGE_REUSE:
+            for match in pattern.finditer(text):
+                violations.append(f'{job.name}: {match.group(0)} reuses what Verify built')
+    return violations
+
+
 def backend_builds(workflows):
     """(file/job, command) of every docker build of the backend/ context."""
     builds = []
@@ -572,6 +599,10 @@ def dockerfile_seed_violations(text):
         violations.append('more than the seed\'s modules-2 is read')
     if 'cp -R /tmp/gradle-seed/modules-2/. "$HOME/.gradle/caches/modules-2/";' not in mount:
         violations.append('the seed is not copied into the module cache only')
+    if ('odd=$(find /tmp/gradle-seed/modules-2 ! -type f ! -type d -print -quit);' not in mount
+            or 'refusing the seed" >&2; exit 1;' not in mount
+            or mount.index('-print -quit') > mount.index('cp -R ')):
+        violations.append('a seed holding symlinks or other non-regular files is not refused before the copy')
     if "\\( -name '*.lock' -o -name gc.properties \\) -type f -delete" not in mount:
         violations.append('the seed\'s lock files are not removed')
     if not mount.endswith('./gradlew --no-daemon dependencies'):
@@ -599,6 +630,11 @@ def verification_violations(texts):
     metadata = texts['backend/gradle/verification-metadata.xml']
     if '<verify-metadata>true</verify-metadata>' not in metadata:
         violations.append('verification-metadata.xml: metadata files are not verified')
+    # No trust rule exists today (none is reviewed): each one exempts artifacts from the checksum
+    # check (trusted-artifacts/trust), accepts a second checksum (also-trust) or lets a key stand in
+    # for checksums (trusted-key).
+    for match in TRUST_RULE.finditer(metadata):
+        violations.append(f'verification-metadata.xml: <{match.group(1)}> trust rule')
     if 'lockAllConfigurations()' not in texts['backend/build.gradle.kts']:
         violations.append('build.gradle.kts: not every configuration is locked')
     instructions = logical_instructions(texts['backend/Dockerfile'])
@@ -760,6 +796,63 @@ class GradleSeedWorkflowTest(unittest.TestCase):
                 # Then
                 self.assertNotEqual([], violations)
 
+    def test_givenRelease_whenRead_thenNoJobReusesWhatVerifyBuilt(self):
+        # When
+        violations = release_reuse_violations(load('release.yml'))
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenReleaseReusingVerifysImages_whenChecked_thenViolationReported(self):
+        release = load('release.yml').text
+        anchor = '      - name: Restore Trivy databases'
+        steps = {
+            'e2e-images downloaded': ('      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0\n'
+                                      '        with:\n'
+                                      '          name: e2e-images\n'
+                                      '          path: images\n'),
+            'any artifact downloaded': ('      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0\n'
+                                        '        with:\n'
+                                        '          name: release-candidate\n'),
+            'ci-images.py load': ('      - name: Load\n'
+                                  '        run: python3 scripts/ci-images.py load --dir images --count 5 --image x\n'),
+            'docker load': '      - name: Load\n        run: gunzip -c images/backend.tar.gz | docker load\n',
+            'docker image import': '      - name: Import\n        run: docker image import images/backend.tar backend\n',
+            "Verify's image retagged": '      - name: Retag\n        run: docker tag hookrelay-review:local "$IMAGE:$TAG"\n',
+            "Verify's job outputs": ('      - name: Expect\n'
+                                     '        env:\n'
+                                     '          IDS: ${{ needs.verify.outputs.image_ids }}\n'
+                                     '        run: echo "$IDS"\n'),
+            'gh run download': '      - name: Fetch\n        run: gh run download "$GITHUB_RUN_ID" -n release-candidate\n',
+        }
+        for label, step in steps.items():
+            with self.subTest(label):
+                # Given: the reviewer's attack, a release that ships Verify's seeded image
+                text = mutate_job(release, 'release', anchor, step + anchor)
+
+                # When
+                violations = release_reuse_violations(Workflow(WORKFLOWS / 'release.yml', text))
+
+                # Then
+                self.assertNotEqual([], violations)
+
+    def test_givenAnotherReleaseJobLoadingVerifysImages_whenChecked_thenViolationReported(self):
+        # Given: a second job of release.yml that publishes Verify's image
+        release = load('release.yml').text
+        job = ('  publish:\n'
+               '    needs: verify\n'
+               '    runs-on: ubuntu-24.04\n'
+               '    steps:\n'
+               '      - name: Load and push\n'
+               '        run: docker load -i backend.tar && docker push "$IMAGE"\n')
+        text = release.replace('\n  release:\n', '\n' + job + '  release:\n', 1)
+
+        # When
+        violations = release_reuse_violations(Workflow(WORKFLOWS / 'release.yml', text))
+
+        # Then
+        self.assertEqual(['publish: docker load reuses what Verify built'], violations)
+
     def test_givenUnseededBackendBuild_whenChecked_thenViolationReported(self):
         # Given: the seed copied, but handed to the dashboard build instead
         verify = load('verify.yml').text
@@ -799,6 +892,7 @@ class GradleSeedDockerfileTest(unittest.TestCase):
                 (copy, 'cp -R /tmp/gradle-seed/. "$HOME/.gradle/";'),
             'writable mount': (mount, mount + ',rw'),
             'lock files kept': ("-name '*.lock' -o -name gc.properties", "-name '*.tmp' -o -name gc.properties"),
+            'symlinks in the seed accepted': ('exit 1; fi;', 'fi;'),
             'seed copied into the workspace with COPY':
                 ('COPY --chown=gradle:gradle src ./src',
                  'COPY --from=gradle-seed / /workspace/build/\nCOPY --chown=gradle:gradle src ./src'),
@@ -847,6 +941,23 @@ class DependencyVerificationTest(unittest.TestCase):
             'verification off in gradle.properties':
                 ('backend/gradle.properties', 'org.gradle.caching=true',
                  'org.gradle.caching=true\norg.gradle.dependency.verification=off'),
+            'every artifact trusted (the review finding)':
+                ('backend/gradle/verification-metadata.xml', '   </configuration>',
+                 '      <trusted-artifacts>\n         <trust file=".*" regex="true"/>\n      </trusted-artifacts>\n'
+                 '   </configuration>'),
+            'a group trusted':
+                ('backend/gradle/verification-metadata.xml', '   </configuration>',
+                 '      <trusted-artifacts>\n         <trust group="org.springframework"/>\n      </trusted-artifacts>\n'
+                 '   </configuration>'),
+            'a second checksum accepted':
+                ('backend/gradle/verification-metadata.xml',
+                 '<sha256 value="0addec670fedcd3f113c5c8091d783280d23f75e3acb841b61a9cdb079376a08" origin="Generated by Gradle"/>',
+                 '<sha256 value="0addec670fedcd3f113c5c8091d783280d23f75e3acb841b61a9cdb079376a08" origin="Generated by Gradle">'
+                 '<also-trust value="00"/></sha256>'),
+            'a key trusted for a group':
+                ('backend/gradle/verification-metadata.xml', '   </configuration>',
+                 '      <trusted-keys>\n         <trusted-key id="0123456789ABCDEF" group="org.springframework"/>\n'
+                 '      </trusted-keys>\n   </configuration>'),
             'metadata files not verified':
                 ('backend/gradle/verification-metadata.xml', '<verify-metadata>true</verify-metadata>',
                  '<verify-metadata>false</verify-metadata>'),
