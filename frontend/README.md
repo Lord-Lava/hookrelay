@@ -233,9 +233,19 @@ Lowering a role, removing a member, leaving, revoking an invitation and revoking
 a modal dialog first (decision D-UI6: Cancel focused, focus trapped and returned); results appear in
 a status region above the list. Deleting the account and deactivating an organization ask for a
 typed confirmation instead (design D.11): the Server Action compares the text before any call
-(`src/server/offboarding-forms.ts`), and the backend checks again (`X-Confirm-Delete`,
-`confirmName`). Account deletion reads the session's ID token only to build the one end-session
-redirect of a pending deletion; it is never logged and never reaches the page. Timestamps show the exact UTC time from the server and switch to relative text with
+(`src/server/offboarding-forms.ts`, after stripping what Java's `String.strip()` strips, as the
+backend strips `confirmName`; the organization's name is sent as typed), and the backend checks
+again (`X-Confirm-Delete`, `confirmName`). Account deletion reads the session's ID token only to
+build the one end-session redirect of a pending deletion; it is never logged and never reaches the
+page. That redirect is a GET to Keycloak's end-session endpoint with `id_token_hint`, as
+`/auth/logout` does it (OIDC RP-Initiated Logout allows it): the token is visible in the browser's
+own network and redirect records only, and neither Caddy (its access log drops `Location` and
+`X-Action-Redirect` on every host) nor Keycloak logs it. A POST form would need a nonce'd
+auto-submitting page under the CSP for little gain (F.7 security review S2, decided by the
+maintainers). After a deletion, the user's other dashboard sessions end at their next console call,
+which the backend answers 401; until then another tab may still show pages from the browser's
+router cache (Back and Forward), but nothing new is fetched, because every render and action makes
+a console call (review S3). Timestamps show the exact UTC time from the server and switch to relative text with
 a local-time tooltip in the browser (`src/components/RelativeTime`). Styles are CSS Modules over
 the tokens of `src/styles/tokens.css` (design section C) and the self-hosted Inter font
 (`src/styles/fonts/`, checksums in `SHA256SUMS`); icons are `lucide-react`. There is no inline
@@ -427,9 +437,20 @@ removed change nothing; an unverified user reaches the page from `/verify-email`
 console link is the configured URL; a wrong organization name changes nothing, the exact one
 revokes the organization's API key at once (401) and its pages answer "Page not found"; an admin's
 crafted deactivation, replayed from the owner's captured request with the admin's session, gets
-the backend's 403; an admin reads the audit log newest first and by project, an invalid project
-value is a field error; a developer gets the permission page. axe scans every new page and state;
-the sole owner's refusal and the deactivated organization (both after typing) in Chromium only.
+the backend's 403, and an owner's crafted deactivation without the field, or replayed after a
+rename, is refused with the organization still active; both deletions clear the session, login and
+invitation cookies; an admin reads the audit log newest first and by project, an invalid project
+value is a field error; the harness's seeded audit log (below) pages by 50 with the filter kept by
+both links, shows the system and operator actors, keeps its widest row inside the table's region at
+1280 and 320 px, keeps an unlisted project selected, and offers the first page for a broken page
+link; the member's deletion shows "Deleted user" in the owner's audit log; a developer gets the
+permission page. axe scans every new page and state; those reached by typing in the document (the
+sole owner's refusal, the mistyped phrase, the wrong organization name and the deactivated
+organization) in Chromium only, because typing then scanning crashes Playwright 1.65.2's Firefox.
+Assertions on a token, secret, log, page or network answer go through `e2e/leak-safe.ts`, whose
+failure messages never quote the value (F.7 tests review T9; `test/e2e-leak-guard.test.ts` keeps
+the suite that way), and the harness prints Playwright's output and rewrites its JUnit report
+without anything of the form of a token or secret.
 No e2e test exercises the back-forward cache: Playwright launches Chromium with
 `--disable-back-forward-cache`, and Firefox's behaviour with these `no-store` pages is not verified.
 `OneTimeSecret` discards its value in a synchronous commit on `pagehide` and again on a `pageshow`
@@ -461,7 +482,9 @@ Caddy's network namespace, with a hosts file that maps the `*.localhost` names t
 test runner's own HTTP client (`global-setup.ts` creates a set of users per browser project
 through Keycloak's admin API; before the tests the script inserts each project's paging
 organization of 59 members and an invitation for its paging user with `psql`, because the console's
-invitation quota of 30 per hour rules out building it through the API). Every test of both
+invitation quota of 30 per hour rules out building it through the API, and each project's audit
+paging organization: 60 events, among them a system and an operator actor and the contract's widest
+row, and an admin invitation for its `auditPaging` user). Every test of both
 browsers comes from one address, so `support.ts` waits out the dashboard's sign-in limit (30
 starts per minute, shared by `/auth/login` and `/invitations/stash`) and tries again, and the
 null-Origin frame test grants Chromium's `local-network-access` permission to its attacker page
@@ -596,7 +619,7 @@ Node.js 26.13.0 directly with `engine-strict`, so CI stays the authority for the
 
 ## Layout
 
-See FRONTEND_PLAN section 5.2. After step F.6:
+See FRONTEND_PLAN section 5.2. After step F.7:
 
 - `src/proxy.ts` — Origin check, nonce CSP, public-path allowlist, security headers;
 - `src/instrumentation.ts` — configuration check and housekeeping at server start;
@@ -607,7 +630,7 @@ See FRONTEND_PLAN section 5.2. After step F.6:
   verify-email redirect), `(dashboard)/{verify-email,onboarding,organizations,projects}/` with the
   organization and project layouts, pages and Server Actions (`actions.ts` next to each page; the
   project's `endpoints/`, `deliveries/` and `events/` pages and the overview's `overview-panels.tsx`
-  of F.6), `healthz/route.ts`;
+  of F.6; `account/` with its own layout, which picks the shell, from F.7), `healthz/route.ts`;
 - `src/components/` — one folder per component of design section D, with its CSS Module;
 - `src/styles/` — `tokens.css`, `globals.css`, `fonts.ts` and `fonts/` (Inter, OFL, checksums);
 - `src/server/` — `config.ts`, `log.ts`, `bff.ts` (the process's stores and clients),
@@ -638,7 +661,8 @@ See FRONTEND_PLAN section 5.2. After step F.6:
   `invitations.spec.ts`, `api-keys.spec.ts`, `endpoints.spec.ts`, `deliveries.spec.ts`,
   `operations-accessibility.spec.ts`, `operations.ts` (the machine API, the receiver and the dead
   letters of the F.6 journeys), `account.spec.ts`, `deactivation.spec.ts`, `audit.spec.ts`,
-  `offboarding.ts` (the captured Server Action of the F.7 crafted calls), `network-log.ts`, `support.ts` (hosts, users, sign-in, invitation,
-  project, API key and axe steps, the created secrets for the log scan, the CSP
-  violation recorder), `global-setup.ts` (Keycloak test users per browser project);
+  `offboarding.ts` (the captured Server Action of the F.7 crafted calls, the cleared-cookie checks),
+  `network-log.ts`, `secret-forms.ts`, `leak-safe.ts` (assertions that never quote a secret),
+  `support.ts` (hosts, users, sign-in, invitation, project, API key and axe steps, the table-width
+  check, the created secrets for the log scan, the CSP violation recorder), `global-setup.ts` (Keycloak test users per browser project);
   `playwright.config.ts` (Chromium and Firefox, `*.localhost` mapped to Caddy).
