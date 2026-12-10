@@ -114,6 +114,14 @@ test('givenKeyboardOnly_whenInvitingAcceptingAndManagingAMember_thenSucceeds', a
   await expect(remove).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(removal.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  // Escape and at once Enter, three times in a row: each time the dialog opens again and stays open
+  // (the close event of the earlier opening, delivered after the reopening, must not cancel it)
+  for (let round = 1; round <= 3; round += 1) {
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Enter');
+    await expect(removal.getByRole('button', { name: 'Cancel' }), `the removal dialog open after round ${round}`).toBeFocused();
+  }
+  await expect(removal).toBeVisible();
   await page.keyboard.press('Tab');
   await expect(removal.getByRole('button', { name: 'Remove member' })).toBeFocused();
   await page.keyboard.press('Enter');

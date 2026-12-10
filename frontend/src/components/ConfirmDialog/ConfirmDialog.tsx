@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { Banner } from '#components/Banner/Banner.tsx';
 import { button } from '#components/Button/Button.tsx';
 
+import { dialogCloseOutcome } from './close-event.ts';
 import styles from './ConfirmDialog.module.css';
 
 export interface ConfirmDialogProps {
@@ -36,7 +37,9 @@ export interface ConfirmDialogProps {
  * The confirmation of every destructive action (docs/design/dashboard.md D-UI6 and D.10): a modal
  * dialog naming the resource and the effect, Cancel focused when it opens, Escape cancels, focus
  * trapped by the modal top layer and returned to the trigger by the browser when it closes. A close
- * that the browser makes on its own is reported as a cancel, so the parent's state follows it.
+ * that the browser makes on its own is reported as a cancel, so the parent's state follows it; a
+ * close event delivered after the dialog was opened again belongs to the earlier opening and is
+ * ignored (`close-event.ts`).
  */
 export function ConfirmDialog({
   open,
@@ -80,14 +83,20 @@ export function ConfirmDialog({
           onCancel();
         }
       }}
-      onClose={() => {
-        if (open) {
-          // The browser closed it without a cancelable cancel event (a repeated close request, for
-          // example): follow it, or the dialog could never open again.
-          onCancel();
-          return;
+      onClose={(event) => {
+        switch (dialogCloseOutcome(open, event.currentTarget.open)) {
+          case 'stale':
+            // An earlier opening's close, delivered after the dialog was opened again: ignore it.
+            break;
+          case 'browser-closed':
+            // The browser closed it without a cancelable cancel event (a repeated close request, for
+            // example): follow it, or the dialog could never open again.
+            onCancel();
+            break;
+          case 'closed':
+            onClosed?.();
+            break;
         }
-        onClosed?.();
       }}
     >
       <h3 id={titleId} className={styles['title']}>
