@@ -44,7 +44,14 @@ export async function snapshotDocument(page: Page, options: { readonly dialogOnl
   }, options.dialogOnly === true);
 }
 
-/** Serves `html` to the next GET of `href` on `page`; every other request goes to the server. */
+/**
+ * Serves `html` to the next GET of `href` on `page`; every other request goes to the server. The
+ * copy is fulfilled with its content type only, without the server's Content-Security-Policy or any
+ * other response header, so a style or resource the policy blocks on the live page would still
+ * apply in the copy: the copy checks what the page shows, not the policy. The policy is checked on
+ * the live page, whose violations `recordCspViolations` (`support.ts`) records before the copy is
+ * made, and every response's headers by the header specs.
+ */
 export async function serveOnce(page: Page, href: string, html: string): Promise<void> {
   let served = false;
   await page.route(

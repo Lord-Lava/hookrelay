@@ -5038,7 +5038,7 @@ bringing the Playwright suite to (66 tests per browser in the main phase and one
 phase, Chromium and Firefox) for CI (`Verify/frontend-e2e`) verification on PR #71.
 
 
-**Evidence (step F.9).** The Playwright suite (97 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend adds
+**Evidence (step F.9).** The Playwright suite (101 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend adds
 every route of FRONTEND_PLAN section 6 that exists before F.8, scanned with axe in a freshly loaded
 document in both browsers, with no page-level horizontal scroll at 320 and 640 CSS px; one h1 and no
 skipped heading level on every scan of the suite; the colour contrast inside every open dialog,
@@ -5058,12 +5058,13 @@ h1 on two problem states, forced colours' nav bar and dialog edges, the time too
 320 px, list timestamps as Tab stops (decision Q-D8 refined: one "Show exact times" button per list),
 the loading states' titles, and, in the idle warning, automatic retries after a failed check (WCAG
 2.2.1) and focus kept in the dialog while a request runs. The external review of the pull request
-(#73) and two defects reported after it were fixed the same way: retries of a failed warning-time or
-wake read, an `online` check and a backoff that leaves 20 seconds, truncated values' tooltips placed
-inside the viewport and measured again after the font swap, the exact-times switch announced, the
-warning's focus straight to its choice, a confirmation dialog's late close event that cancelled a
-reopened dialog in Chromium, and Firefox's route scans as copies after a content-process crash in
-CI. Run on 2026-12-10 on the tree after those fixes (the F.9 commits on the head of F.7's pull
+(#73) and two defects reported after it were handled the same way: retries of a failed
+warning-time or wake read, an `online` check and a backoff that leaves 20 seconds, truncated values'
+tooltips placed inside the viewport and measured again after the font swap, the exact-times switch
+announced, the warning's focus straight to its choice, and a confirmation dialog's late close event
+that cancelled a reopened dialog in Chromium were fixed; Firefox's content-process crash during a
+live route scan in CI is mitigated by scanning the route documents as copies, which CI runs have
+yet to confirm. Run on 2026-12-10 on the tree after those fixes (the F.9 commits on the head of F.7's pull
 request #71, which contains main; commits are named by content because they are applied again onto
 the pull request), with images built from that tree locally as in F.5: the main phase passed 101
 tests in each browser (202) and the backend-401 phase one in each (2), with no failure, error or
@@ -5079,4 +5080,4 @@ changes: the step adds no dependency, and its two Server Actions read and touch 
 session (ADR-037).
 
 
-The suite of that run includes the F.7 base's last end-to-end regression (a delayed Keycloak lookup followed by a Keycloak `DELETE` 503, answered within the deletion's own deadline) and the three tests of the F.9 pull request's review (a truncated value on a real list, and Escape on the idle warning's two dialogs), so it has (101 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox).
+That suite includes the F.7 base's last end-to-end regression (a delayed Keycloak lookup followed by a Keycloak `DELETE` 503, answered within the deletion's own deadline) and the three tests that the F.9 pull request's review added (a truncated value on a real list, and Escape on the idle warning's two dialogs).
