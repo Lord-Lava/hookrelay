@@ -207,6 +207,36 @@ describe('hydration', () => {
     assert.equal(view().kind, 'hidden');
   });
 
+  test('givenFirstRead_whenAnsweredOrFailed_thenCheckedReported', async () => {
+    // Given
+    let checks = 0;
+    const browser = new Browser();
+    const server = new Server();
+    const monitor = new IdleMonitor({
+      monotonicNow: () => browser.monotonic,
+      wallNow: () => browser.wall,
+      isVisible: () => true,
+      timers: browser,
+      readDeadline: server.readDeadline,
+      extend: server.extend,
+      render: () => undefined,
+      sessionEnded: () => undefined,
+      checked: () => {
+        checks += 1;
+      },
+    });
+    monitor.start(live(IDLE_MS));
+    assert.equal(checks, 0);
+
+    // When / Then: after the answer, and after a failed check
+    await server.answer('read', live(IDLE_MS));
+    assert.equal(checks, 1);
+    monitor.resume();
+    await server.answer('read', new Error('network'));
+    assert.equal(checks, 2);
+    monitor.stop();
+  });
+
   test('givenLayoutSaysEnded_whenServerConfirms_thenSessionEnded', async () => {
     // Given
     const { server, ended } = fixture(ENDED);

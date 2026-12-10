@@ -48,6 +48,8 @@ function SignOutButton({ label, disabled }: { readonly label: string; readonly d
  */
 export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps) {
   const [view, setView] = useState<IdleView>(HIDDEN);
+  /** The first check has answered: `data-deadline-read="done"`, which the e2e tests wait for. */
+  const [checked, setChecked] = useState(false);
   const monitor = useRef<IdleMonitor | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const focusTarget = useRef<HTMLButtonElement>(null);
@@ -68,6 +70,7 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
       readDeadline,
       extend,
       render: setView,
+      checked: () => setChecked(true),
       sessionEnded: () => window.location.assign(sessionEndedUrl(window.location.pathname + window.location.search)),
     });
     instance.start(initial);
@@ -153,6 +156,7 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
       aria-describedby={open ? bodyId : undefined}
       onCancel={onCancel}
       data-idle-warning=""
+      data-deadline-read={checked ? 'done' : 'pending'}
     >
       {view.kind === 'hidden' ? null : (
         <>

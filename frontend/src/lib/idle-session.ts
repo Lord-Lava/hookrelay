@@ -96,6 +96,8 @@ export interface IdleMonitorOptions {
   readonly render: (view: IdleView) => void;
   /** The server confirmed the end: go to `/auth/session-ended`. */
   readonly sessionEnded: () => void;
+  /** A check's answer (or failure) has been handled: IdleWarning marks its first one in the DOM. */
+  readonly checked?: () => void;
 }
 
 /** Why a check runs; a failed check falls back to the local estimate only for the first two. */
@@ -276,11 +278,13 @@ export class IdleMonitor {
       if (epoch === this.#epoch && !this.#stopped) {
         this.#failed(reason);
       }
+      this.#options.checked?.();
       return;
     }
     if (epoch === this.#epoch && !this.#stopped) {
       this.#apply(answer, started);
     }
+    this.#options.checked?.();
   }
 
   /** A server answer to a request sent at the monotonic instant `started`. */

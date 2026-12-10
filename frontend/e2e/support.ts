@@ -475,14 +475,16 @@ export async function signOut(page: Page): Promise<void> {
 }
 
 /**
- * Waits until the page's network is idle. A dashboard page's idle warning (F.9) reads the session's
- * deadline right after hydration, as a Server Action POST to the page's own URL; a test that then
- * listens for, captures or counts the page's own Server Action, or starts a network log whose
- * bodies must all be readable, waits for that read first. The warning makes no other request until
- * two minutes before the session ends or a wake.
+ * Waits until the idle warning's first read has answered. A dashboard page's idle warning (F.9)
+ * reads the session's deadline right after hydration, as a Server Action POST to the page's own
+ * URL; a test that then listens for, captures or counts the page's own Server Action, or starts a
+ * network log whose bodies must all be readable, waits for that read first. The dialog element
+ * says so itself (`data-deadline-read="done"`, set once the answer is handled, its body read), so
+ * the wait is deterministic. The warning makes no other request until two minutes before the
+ * session ends, a wake or a failed check.
  */
 export async function waitForIdleRead(page: Page): Promise<void> {
-  await page.waitForLoadState('networkidle');
+  await expect(page.locator('dialog[data-idle-warning][data-deadline-read="done"]')).toBeAttached();
 }
 
 /** Creates an organization through /onboarding and returns its ID. */
