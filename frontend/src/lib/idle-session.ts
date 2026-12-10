@@ -118,7 +118,7 @@ export interface IdleMonitorOptions {
   readonly checked?: () => void;
 }
 
-/** Why a check runs; a failed check falls back to the local estimate only for the first two. */
+/** Why a check runs; a failed check falls back to the local estimate only for `hydration`, `warning`, `warning-retry` and `online`. */
 type CheckReason = 'hydration' | 'warning' | 'warning-retry' | 'zero' | 'resume' | 'resume-retry' | 'retry' | 'automatic' | 'online';
 
 /** `minutes` of a warning `remainingMs` before the end. */

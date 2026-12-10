@@ -406,6 +406,23 @@ describe('expiry', () => {
     assert.ok((browser.countdownDueAt() ?? 0) - browser.monotonic > MINIMUM_WARNING_MS);
   });
 
+  test('givenWarningCheckFailingTooLateForASilentRetry_whenFailed_thenWarningFromEstimateAtOnce', async () => {
+    // Given: the check two minutes before the end is sent, and its request hangs for 95 seconds
+    const { browser, server, view, ended } = fixture();
+    await server.answer('read', live(10 * MINUTE));
+    await browser.advance(8 * MINUTE);
+    await browser.advance(95_000);
+
+    // When: it fails with 25 seconds left, too little for a retry 7.5 seconds later to leave 20
+    await server.answer('read', new Error('network'));
+
+    // Then: no silent retry; the warning opens now from the estimate, and the zero recheck is due at the end
+    assert.equal(view().kind, 'warning');
+    assert.equal(ended(), 0);
+    assert.equal(server.pending.length, 0);
+    assert.equal(browser.countdownDueAt(), browser.monotonic + 25_000);
+  });
+
   test('givenAnswerAtTheEstimatedEnd_whenScheduled_thenRecheckNotSoonerThanMinimum', async () => {
     // Given / When: a positive answer that the round trip has already used up
     const { browser, server } = fixture();
@@ -873,9 +890,35 @@ describe('automatic retry', () => {
     assert.deepEqual(waits, [RETRY_INITIAL_MS, 2 * RETRY_INITIAL_MS, RETRY_MAX_MS, RETRY_MAX_MS, RETRY_MAX_MS]);
   });
 
-  test('givenBackoffCap_whenComparedWithTheWarningWindow_thenAReturningConnectionLeavesTwentySeconds', () => {
-    assert.equal(RETRY_MAX_MS, WARNING_WINDOW_MS - MINIMUM_WARNING_MS);
-    assert.ok(MINIMUM_WARNING_MS >= 20_000);
+  test('givenRetriesBackedOffToTheirLongestWait_whenTheConnectionReturnsJustAfterAFailedRetry_thenTheWarningLeavesTwentySeconds', async () => {
+    // Given: the zero recheck failed, and the automatic retries failed until their wait stopped growing
+    const { browser, server, view, ended } = fixture();
+    await server.answer('read', live(WARNING_WINDOW_MS - 1_000));
+    await browser.advance(WARNING_WINDOW_MS);
+    await server.answer('read', new Error('network'));
+    let wait = 0;
+    for (;;) {
+      const next = (browser.countdownDueAt() ?? 0) - browser.monotonic;
+      if (next === wait) {
+        break;
+      }
+      wait = next;
+      await browser.advance(wait);
+      await server.answer('read', new Error('network'));
+    }
+    // the server's session (the user is away, so it runs down) enters its last two minutes at the
+    // failure, and the connection comes back at once, unreported
+    const serverEndsAt = browser.monotonic + WARNING_WINDOW_MS;
+
+    // When: the next automatic retry reaches the server
+    await browser.advance((browser.countdownDueAt() ?? 0) - browser.monotonic);
+    const left = serverEndsAt - browser.monotonic;
+    await server.answer('read', left > 0 ? live(left) : ENDED);
+
+    // Then: the warning, with at least the 20 seconds WCAG 2.2.1 asks for to act
+    assert.equal(ended(), 0);
+    assert.equal(view().kind, 'warning');
+    assert.ok(left >= MINIMUM_WARNING_MS, `the warning left ${left} ms`);
   });
 
   test('givenFailedChecks_whenBrowserComesOnline_thenAskedAtOnceAndBackoffReset', async () => {
@@ -909,6 +952,24 @@ describe('automatic retry', () => {
     // Then
     assert.equal(server.pending.length, 0);
     assert.equal(server.reads, 1);
+  });
+
+  test('givenFailedCheckThenAnAnswer_whenBrowserComesOnline_thenNothingAsked', async () => {
+    // Given: the zero recheck failed, then "Try again" reached the server
+    const { browser, server, monitor } = fixture();
+    await server.answer('read', live(WARNING_WINDOW_MS - 1_000));
+    await browser.advance(WARNING_WINDOW_MS);
+    await server.answer('read', new Error('network'));
+    monitor.retry();
+    await server.answer('read', live(IDLE_MS));
+    const reads = server.reads;
+
+    // When
+    monitor.online();
+
+    // Then: the answer ended the failure, so `online` asks nothing
+    assert.equal(server.pending.length, 0);
+    assert.equal(server.reads, reads);
   });
 
   test('givenUnconfirmedShown_whenAutomaticRetryFindsTimeOutsideWindow_thenClosedAndRearmed', async () => {
