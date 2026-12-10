@@ -102,6 +102,20 @@ describe('extendSession', () => {
     assert.equal(session?.lastSeenAt, clock.current);
   });
 
+  test('givenAccessTokenDue_whenExtended_thenSessionVerifiedWithARefreshGrant', async () => {
+    // Given: ten minutes after sign-in, past the five-minute access token
+    const cookie = await signedIn();
+    clock.advance(10 * MINUTE);
+    const grants = grantCount();
+
+    // When
+    const { deadline } = await extendIdleDeadline(bff.verifier, bff.sessions, cookie, CONTEXT);
+
+    // Then: the extension verified the session as every request does, refreshing the token once
+    assert.equal(grantCount(), grants + 1);
+    assert.deepEqual(deadline, { session: 'live', remainingMs: 30 * MINUTE, limit: 'idle' });
+  });
+
   test('givenIdleDeadlineBeyondAbsoluteExpiry_whenExtended_thenAbsoluteDeadlineNotPostponed', async () => {
     // Given: extended at 25 minutes (refreshing the expired access token); at 54 minutes the idle
     // deadline after another extension (84 minutes) lies beyond the absolute one (60 minutes)

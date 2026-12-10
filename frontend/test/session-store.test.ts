@@ -313,4 +313,21 @@ describe('last seen', () => {
     // Then: the absolute deadline caps it, six minutes away
     assert.deepEqual(deadline, { remainingMs: 6 * MINUTE, limit: 'absolute' });
   });
+
+  test('givenIdleAndAbsoluteDeadlinesEqual_whenDeadlineRead_thenAbsoluteLimit', () => {
+    // Given: touched at 25 and 30 minutes of a one-hour absolute timeout, so both deadlines fall at 60
+    const clock = new TestClock();
+    const sessions = new SessionStore({ clock: clock.now, maxEntries: 10, idleSeconds: 1_800, absoluteSeconds: 3_600 });
+    const { session } = sessions.create(newSession());
+    clock.advance(25 * MINUTE);
+    sessions.touch(session.idHash);
+    clock.advance(5 * MINUTE);
+    sessions.touch(session.idHash);
+
+    // When
+    const deadline = sessions.peekDeadline(session.idHash);
+
+    // Then: a tie is the absolute limit, which no extension can move (the copy offers no "Stay signed in")
+    assert.deepEqual(deadline, { remainingMs: 30 * MINUTE, limit: 'absolute' });
+  });
 });
