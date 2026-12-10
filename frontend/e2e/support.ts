@@ -98,6 +98,36 @@ export const USER_LABELS = [
   'auditAdmin',
   'auditDeveloper',
   'auditPaging',
+  // F.9: the accessibility, keyboard, header and idle-warning journeys, each test with its own user
+  'a11yOwner',
+  'a11yInvitee',
+  'a11yUnverified',
+  'a11yStatesOwner',
+  'a11yOperationsOwner',
+  'a11yMotionOwner',
+  'keyboardNewcomer',
+  'keyboardInviter',
+  'keyboardInvitee',
+  'keyboardSettingsOwner',
+  'keyboardProjectOwner',
+  'keyboardEndpointsOwner',
+  'keyboardDeliveriesOwner',
+  'keyboardAuditOwner',
+  'keyboardDeactivationOwner',
+  'keyboardDeleter',
+  'headersOwner',
+  'thirdPartyOwner',
+  'idleExtender',
+  'idleAbsolute',
+  'idleNavigator',
+  'idleBeyondAbsolute',
+  'idleClockAhead',
+  'idleClockBehind',
+  'idleRearm',
+  'idleSleeper',
+  'idleBfcache',
+  'idleWatchdog',
+  'idleAxe',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
@@ -203,6 +233,18 @@ export async function keycloakUserId(user: TestUser): Promise<string | null> {
     throw new Error('Keycloak answered a user without a usable ID');
   }
   return id;
+}
+
+/**
+ * Ends every Keycloak SSO session of the user (Admin REST API `POST /users/{id}/logout`), so the next
+ * sign-in shows Keycloak's form instead of signing in silently (F.9 idle tests).
+ */
+export async function endKeycloakSessions(user: TestUser): Promise<void> {
+  const id = await keycloakUserId(user);
+  if (id === null) {
+    throw new Error('Keycloak has no user with the test address');
+  }
+  await adminCall(`/users/${id}/logout`, { method: 'POST' }, 204);
 }
 
 /** How many SSO sessions Keycloak holds for the user (Admin REST API `GET /users/{id}/sessions`). */
