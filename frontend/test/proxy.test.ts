@@ -27,6 +27,7 @@ before(() => {
     HOOKRELAY_OIDC_ISSUER: 'https://auth.example.in/realms/hookrelay',
     HOOKRELAY_OIDC_INTERNAL_BASE_URL: 'http://keycloak-edge:8080',
     HOOKRELAY_OIDC_CLIENT_ID: 'hookrelay-dashboard',
+    HOOKRELAY_KEYCLOAK_ACCOUNT_URL: 'https://auth.example.in/realms/hookrelay/account',
     HOOKRELAY_OIDC_CLIENT_SECRET_FILE: secretFile,
   });
 });

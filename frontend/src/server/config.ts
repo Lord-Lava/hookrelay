@@ -49,6 +49,12 @@ export interface DashboardConfig {
   readonly sessionAbsoluteSeconds: number;
   readonly sessionMaxEntries: number;
   readonly backendTimeoutMs: number;
+  /**
+   * Keycloak's account console for the password, two-factor authentication and sessions (F.7), e.g.
+   * `https://auth.example.in/realms/hookrelay/account`: a fixed address below the issuer, never one
+   * taken from a request.
+   */
+  readonly keycloakAccountUrl: string;
 }
 
 /** Thrown with the names of the invalid variables only, never their values. */
@@ -154,6 +160,25 @@ const VARIABLES = {
 
 type VariableName = keyof typeof VARIABLES;
 
+const ACCOUNT_URL_VARIABLE = 'HOOKRELAY_KEYCLOAK_ACCOUNT_URL';
+
+/**
+ * The account console's address (docs/FRONTEND_PLAN.md section 8, F.7): the localhost rule, in
+ * serialized form, and below the issuer (`<issuer>/...`), so it has the sign-in host's origin and
+ * the realm's path. The page links to this value only, so no request can change where it points.
+ * When the issuer itself is invalid, that variable is reported and only the URL rules apply here.
+ */
+function isAccountUrl(raw: string | undefined, issuerValue: string | undefined): boolean {
+  if (raw === undefined) {
+    return false;
+  }
+  const url = parseUrl(raw);
+  if (url === null || url.href !== raw || !isPublicUrl(url)) {
+    return false;
+  }
+  return issuerValue === undefined || (raw.startsWith(`${issuerValue}/`) && raw.length > issuerValue.length + 1);
+}
+
 const SECRET_FILE_VARIABLE = 'HOOKRELAY_OIDC_CLIENT_SECRET_FILE';
 
 /** The client secret: a readable file of at most 256 bytes, printable ASCII, one trailing newline allowed. */
@@ -191,6 +216,11 @@ export function parseConfig(env: Environment, read: ReadSecretFile): DashboardCo
       invalid.push(name);
     }
   }
+  const issuerValue = values.has('HOOKRELAY_OIDC_ISSUER') ? String(values.get('HOOKRELAY_OIDC_ISSUER')) : undefined;
+  const accountUrl = env[ACCOUNT_URL_VARIABLE];
+  if (!isAccountUrl(accountUrl, issuerValue)) {
+    invalid.push(ACCOUNT_URL_VARIABLE);
+  }
   const secret = readClientSecret(env[SECRET_FILE_VARIABLE], read);
   if (secret === null) {
     invalid.push(SECRET_FILE_VARIABLE);
@@ -211,6 +241,7 @@ export function parseConfig(env: Environment, read: ReadSecretFile): DashboardCo
     sessionAbsoluteSeconds: number('HOOKRELAY_SESSION_ABSOLUTE_SECONDS'),
     sessionMaxEntries: number('HOOKRELAY_SESSION_MAX_ENTRIES'),
     backendTimeoutMs: number('HOOKRELAY_BACKEND_TIMEOUT_MS'),
+    keycloakAccountUrl: String(accountUrl),
   });
 }
 

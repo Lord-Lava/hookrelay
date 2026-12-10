@@ -30,6 +30,7 @@ export function testEnvironment(oidc: Pick<FakeOidc, 'issuer' | 'internalBaseUrl
     HOOKRELAY_OIDC_ISSUER: oidc.issuer,
     HOOKRELAY_OIDC_INTERNAL_BASE_URL: oidc.internalBaseUrl,
     HOOKRELAY_OIDC_CLIENT_ID: oidc.clientId,
+    HOOKRELAY_KEYCLOAK_ACCOUNT_URL: `${oidc.issuer}/account`,
     HOOKRELAY_OIDC_CLIENT_SECRET_FILE: SECRET_PATH,
   };
 }
