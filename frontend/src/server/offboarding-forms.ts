@@ -13,13 +13,31 @@ export { ACCOUNT_DELETION_PHRASE, CONFIRMATION_FIELD, CONFIRMATION_MAX_LENGTH, C
  */
 
 /**
- * The typed text, accepted when it equals `expected` after trimming both (the backend compares
- * `confirmName` exactly after trimming); otherwise the field error, keeping what was typed.
+ * The characters Java's `String.strip()` removes from both ends, which the backend applies to
+ * `confirmName` before it compares it with the stored name exactly: `Character.isWhitespace`, that is
+ * the controls U+0009..U+000D and U+001C..U+001F, the Unicode space separators except the no-break
+ * ones (U+00A0, U+2007, U+202F), and the line and paragraph separators. JavaScript's `trim()` also
+ * removes the no-break spaces and U+FEFF and keeps U+001C..U+001F, so a check with it could accept
+ * what the backend refuses, or refuse a name the backend would take (F.7 security review S1).
+ */
+const JAVA_WHITESPACE = '\\t-\\r\\x1C-\\x20\\u1680\\u2000-\\u2006\\u2008-\\u200A\\u2028\\u2029\\u205F\\u3000';
+const EDGE_WHITESPACE = new RegExp(`^[${JAVA_WHITESPACE}]+|[${JAVA_WHITESPACE}]+$`, 'g');
+
+/** `text` without the white space Java's `String.strip()` removes from its ends. */
+export function javaStrip(text: string): string {
+  return text.replace(EDGE_WHITESPACE, '');
+}
+
+/**
+ * The typed text, accepted when it is `expected` once stripped as the backend strips `confirmName`
+ * ({@link javaStrip}); otherwise the field error, keeping what was typed. The accepted value is the
+ * text as typed: the deactivation sends it unchanged, so the backend makes the same comparison.
  */
 export function parseTypedConfirmation(formData: FormData, expected: string): Parsed<string> {
   const value = formData.get(CONFIRMATION_FIELD);
   const raw = typeof value === 'string' ? value : '';
-  if (raw.length > CONFIRMATION_MAX_LENGTH || raw.trim() === '' || raw.trim() !== expected.trim()) {
+  const stripped = javaStrip(raw);
+  if (raw.length > CONFIRMATION_MAX_LENGTH || stripped === '' || stripped !== expected) {
     return {
       ok: false,
       state: {
@@ -29,5 +47,5 @@ export function parseTypedConfirmation(formData: FormData, expected: string): Pa
       },
     };
   }
-  return { ok: true, value: raw.trim() };
+  return { ok: true, value: raw };
 }

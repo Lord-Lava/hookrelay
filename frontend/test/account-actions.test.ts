@@ -96,6 +96,11 @@ describe('account deletion confirmation', () => {
     ['other case', 'Delete my account'],
     ['the header value', 'delete-my-account'],
     ['over the field length', `delete my account${' '.repeat(300)}`],
+    ['a negation around the phrase', 'do not delete my account'],
+    ['words after the phrase', 'delete my account please'],
+    ['words before the phrase', 'please delete my account'],
+    ['the phrase twice', 'delete my account delete my account'],
+    ['a no-break space before the phrase', '\u00A0delete my account'],
   ];
   for (const [label, typed] of refused) {
     test(`givenConfirmationNotTheExactPhrase_whenDeleting_thenFieldErrorAndNoBackendCall (${label})`, async () => {

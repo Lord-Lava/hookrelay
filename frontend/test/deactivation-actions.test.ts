@@ -55,11 +55,11 @@ function form(confirmation: string): FormData {
   return data;
 }
 
-/** The organization answers GET; `deactivate` answers the POST. */
-function routes(deactivate: FakeAnswer): void {
+/** The organization (named `name`) answers GET; `deactivate` answers the POST. */
+function routes(deactivate: FakeAnswer, name = ORGANIZATION.name): void {
   consoleApi.answer = ({ method, url }) => {
     if (method === 'GET' && url === PATH) {
-      return { status: 200, json: ORGANIZATION };
+      return { status: 200, json: { ...ORGANIZATION, name } };
     }
     return method === 'POST' && url === `${PATH}/deactivate` ? deactivate : undefined;
   };
@@ -92,6 +92,64 @@ describe('deactivation confirmation', () => {
     });
   }
 
+  // The backend compares `confirmName.strip()` (Java) with the stored name exactly; Java's strip()
+  // keeps the no-break spaces U+00A0, U+2007 and U+202F, which JavaScript's trim() removes.
+  const NO_BREAK_SPACES: ReadonlyArray<readonly [label: string, space: string]> = [
+    ['U+00A0', '\u00A0'],
+    ['U+202F', '\u202F'],
+    ['U+2007', '\u2007'],
+  ];
+  for (const [label, space] of NO_BREAK_SPACES) {
+    test(`givenStoredNameEndingInNoBreakSpace_whenTypedExactly_thenDeactivatedWithTheNameAsTyped (${label})`, async () => {
+      // Given
+      const name = `Acme Payments${space}`;
+      routes({ status: 200, json: { deactivatedAt: '2026-12-09T10:00:00Z', revokedApiKeys: 0, revokedInvitations: 0 } }, name);
+
+      // When: the name with surrounding ASCII spaces, which both sides strip
+      const state = await deactivateFromForm(context(), ORGANIZATION_ID, form(` ${name} `));
+
+      // Then
+      assert.equal(state.status, 'success');
+      assert.deepEqual(posts().map((body) => JSON.parse(body) as unknown), [{ confirmName: ` ${name} ` }]);
+    });
+
+    test(`givenStoredNameEndingInNoBreakSpace_whenTypedWithoutIt_thenFieldErrorAndNoDeactivationCall (${label})`, async () => {
+      // Given
+      routes({ status: 200, json: { deactivatedAt: '2026-12-09T10:00:00Z', revokedApiKeys: 0, revokedInvitations: 0 } }, `Acme Payments${space}`);
+
+      // When
+      const state = await deactivateFromForm(context(), ORGANIZATION_ID, form('Acme Payments'));
+
+      // Then
+      assert.deepEqual(state.fieldErrors, { confirmation: 'Type the text exactly as shown.' });
+      assert.deepEqual(posts(), []);
+    });
+
+    test(`givenNameTypedWithTrailingNoBreakSpace_whenDeactivating_thenFieldErrorAsTheBackendWouldRefuse (${label})`, async () => {
+      // Given
+      routes({ status: 200, json: { deactivatedAt: '2026-12-09T10:00:00Z', revokedApiKeys: 0, revokedInvitations: 0 } });
+
+      // When
+      const state = await deactivateFromForm(context(), ORGANIZATION_ID, form(`Acme Payments${space}`));
+
+      // Then
+      assert.deepEqual(state.fieldErrors, { confirmation: 'Type the text exactly as shown.' });
+      assert.deepEqual(posts(), []);
+    });
+  }
+
+  test('givenNameTypedWithTrailingInformationSeparator_whenDeactivating_thenAcceptedAsJavaStripsIt', async () => {
+    // Given: U+001F is white space to Java's strip() and not to JavaScript's trim()
+    routes({ status: 200, json: { deactivatedAt: '2026-12-09T10:00:00Z', revokedApiKeys: 0, revokedInvitations: 0 } });
+
+    // When
+    const state = await deactivateFromForm(context(), ORGANIZATION_ID, form('Acme Payments\u001F'));
+
+    // Then
+    assert.equal(state.status, 'success');
+    assert.deepEqual(posts().map((body) => JSON.parse(body) as unknown), [{ confirmName: 'Acme Payments\u001F' }]);
+  });
+
   test('givenNoOrganizationInPath_whenDeactivating_thenRefusedWithoutBackendCall', async () => {
     // When
     const state = await deactivateFromForm(context(), null, form('Acme Payments'));
@@ -112,8 +170,8 @@ describe('deactivation', () => {
     // When
     const state = await deactivateFromForm(context(), ORGANIZATION_ID, form(' Acme Payments '));
 
-    // Then
-    assert.deepEqual(posts().map((body) => JSON.parse(body) as unknown), [{ confirmName: 'Acme Payments' }]);
+    // Then: the name as typed; the backend strips it as the pre-check did
+    assert.deepEqual(posts().map((body) => JSON.parse(body) as unknown), [{ confirmName: ' Acme Payments ' }]);
     assert.deepEqual(state, { status: 'success', deactivated: { organizationName: 'Acme Payments', revokedApiKeys: 3, revokedInvitations: 1 } });
     assert.equal(
       deactivationSentence({ organizationName: 'Acme Payments', revokedApiKeys: 3, revokedInvitations: 1 }),
