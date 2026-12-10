@@ -61,6 +61,9 @@ test('givenMemberOnlyUser_whenDeletingAccount_thenSignedOutAndCannotSignInAgain'
   // A fresh document for the scan: the invitation's Server Action re-rendered the one the link opened in.
   await deleterPage.reload();
   await expectNoSeriousAxeViolations(deleterPage, testInfo, 'account');
+  // And a new document for the typing: Playwright 1.65.2's Firefox crashed its content process when
+  // typing followed a scan in the same document.
+  await deleterPage.reload();
   await deleterPage.getByLabel(PHRASE_LABEL).fill('delete my account');
   await deleterPage.getByRole('button', { name: 'Delete my account' }).click();
 
