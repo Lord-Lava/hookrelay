@@ -289,6 +289,66 @@ class DependenciesJobTest(unittest.TestCase):
         self.assertIn('failBuildOnCVSS = 7.0F', build)
 
 
+DATA_DIR = '$HOME/' + NVD_PATH.removeprefix('~/')
+DATA_DIR_ASSIGNMENT = re.compile(r'HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR="([^"]*)"')
+DATA_DIR_ARGUMENT = re.compile(r'--data-dir "([^"]*)"')
+
+
+def _trivy_scan_steps():
+    return [step for step in load('verify.yml').jobs['image'].steps
+            if 'scan-containers.sh' in step.run or 'scan-deploy-images.sh' in step.run]
+
+
+class GateStrengthTest(unittest.TestCase):
+
+    # ==================== NO SOFT GATES ====================
+
+    def test_givenGateJobsAndTrivyScans_whenRead_thenNoneSetsContinueOnError(self):
+        # Given
+        verify = load('verify.yml')
+        refresh = load('nvd-refresh.yml').jobs['refresh']
+        trivy_scans = _trivy_scan_steps()
+        self.assertGreaterEqual(len(trivy_scans), 5)
+
+        # Then
+        for job in (verify.jobs['dependencies'], refresh, verify.jobs['image']):
+            self.assertNotIn('continue-on-error', job.fields, job.name)
+        for job in (verify.jobs['dependencies'], refresh):
+            for step in job.steps:
+                self.assertNotIn('continue-on-error', step.fields, f'{job.name}: {step.fields.get("name")}')
+        for step in trivy_scans:
+            self.assertNotIn('continue-on-error', step.fields, step.fields.get('name'))
+
+    # ==================== ONE DATABASE ====================
+
+    def test_givenDependenciesJob_whenRead_thenVerifyUpdateAndBothScansUseTheRestoredAndSavedDirectory(self):
+        # Given
+        steps = load('verify.yml').jobs['dependencies'].steps
+        nvd_cache_steps = [step for step in steps if step.maps['with'].get('path') == NVD_PATH]
+        gradle_or_verify = [step for step in steps
+                            if 'nvd-refresh.sh' in step.run or 'dependencyCheckAnalyze' in step.run
+                            or 'nvd-cache.py' in step.run]
+
+        # Then
+        self.assertEqual(2, len(nvd_cache_steps))
+        self.assertEqual(4, len(gradle_or_verify))
+        for step in gradle_or_verify:
+            name = step.fields.get('name')
+            self.assertNotIn('HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR', step.maps['env'], name)
+            directories = DATA_DIR_ASSIGNMENT.findall(step.run) + DATA_DIR_ARGUMENT.findall(step.run)
+            self.assertEqual([DATA_DIR], directories, name)
+
+    def test_givenNvdRefresh_whenRead_thenTheUpdateUsesTheRestoredAndSavedDirectory(self):
+        # Given
+        steps = load('nvd-refresh.yml').jobs['refresh'].steps
+        (update,) = [step for step in steps if 'nvd-refresh.sh' in step.run]
+
+        # Then
+        self.assertEqual(2, sum(step.maps['with'].get('path') == NVD_PATH for step in steps))
+        self.assertNotIn('HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR', update.maps['env'])
+        self.assertEqual([DATA_DIR], DATA_DIR_ASSIGNMENT.findall(update.run))
+
+
 class PruneJobTest(unittest.TestCase):
 
     # ==================== PRUNE WIRING ====================
@@ -297,19 +357,29 @@ class PruneJobTest(unittest.TestCase):
         # Given
         workflow = load('verify.yml')
         prune = workflow.jobs['cache-prune']
-        (step,) = [step for step in prune.steps if 'ci-cache-prune.py' in step.run]
-        env = step.maps['env']
+        nvd, trivy = [step for step in prune.steps if 'ci-cache-prune.py' in step.run]
 
         # Then
         self.assertEqual({'dependencies', 'image'}, set(prune.needs))
         self.assertNotIn('cache-prune', workflow.jobs['build'].needs)
-        self.assertEqual(NVD_KEY, env['NVD_SAVED_KEY'])
-        self.assertEqual(TRIVY_KEY, env['TRIVY_SAVED_KEY'])
-        self.assertEqual(NVD_KEY.removesuffix(RUN_SUFFIX), env['NVD_PREFIX'])
-        self.assertEqual(TRIVY_KEY.removesuffix(RUN_SUFFIX), env['TRIVY_PREFIX'])
-        self.assertEqual('${{ github.token }}', env['GITHUB_TOKEN'])
-        self.assertIn('--prefix "$NVD_PREFIX" --saved-key "$NVD_SAVED_KEY"', step.run)
-        self.assertIn('--prefix "$TRIVY_PREFIX" --saved-key "$TRIVY_SAVED_KEY"', step.run)
+        self.assertEqual(NVD_KEY, nvd.maps['env']['NVD_SAVED_KEY'])
+        self.assertEqual(TRIVY_KEY, trivy.maps['env']['TRIVY_SAVED_KEY'])
+        self.assertEqual(NVD_KEY.removesuffix(RUN_SUFFIX), nvd.maps['env']['NVD_PREFIX'])
+        self.assertEqual(TRIVY_KEY.removesuffix(RUN_SUFFIX), trivy.maps['env']['TRIVY_PREFIX'])
+        for step in (nvd, trivy):
+            self.assertEqual('${{ github.token }}', step.maps['env']['GITHUB_TOKEN'])
+        self.assertEqual('python3 scripts/ci-cache-prune.py --prefix "$NVD_PREFIX" --saved-key "$NVD_SAVED_KEY"',
+                         nvd.run)
+        self.assertEqual('python3 scripts/ci-cache-prune.py --prefix "$TRIVY_PREFIX" --saved-key "$TRIVY_SAVED_KEY"',
+                         trivy.run)
+
+    def test_givenVerify_whenTheNvdPruneFails_thenTheTrivyPruneStillRuns(self):
+        # Given
+        nvd, trivy = [step for step in load('verify.yml').jobs['cache-prune'].steps if 'ci-cache-prune.py' in step.run]
+
+        # Then: separate steps, the second one not skipped by a failure of the first
+        self.assertIsNone(nvd.condition)
+        self.assertEqual('${{ !cancelled() }}', trivy.condition)
 
     def test_givenNvdRefresh_whenPruneRuns_thenItFollowsTheRefreshAndPrunesItsKey(self):
         # Given

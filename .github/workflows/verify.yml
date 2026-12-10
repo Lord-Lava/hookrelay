@@ -829,9 +829,11 @@ jobs:
       # Every other event (push, workflow_call from Release, schedule, workflow_dispatch) updates the
       # database live in this job, as nvd-refresh.yml does (scripts/nvd-refresh.sh: update, stamp,
       # verify --max-age-hours 1), and then scans against exactly that database. Only a push to main
-      # saves it: a pull request restores entries of its merge ref and of main only, so an entry of a
-      # tag or another branch would serve no pull request. Update and scan are separate steps, so a
-      # CVSS >= 7 finding fails the scan without costing the save of a good database.
+      # saves it: a pull request restores entries of its merge ref, its base branch and main, and no
+      # workflow saves the nvd-db-v1- or trivy- prefixes on any ref but main, so a pull request (a
+      # stacked one whose base is not main included) always restores main's entry. Update and scan
+      # are separate steps, so a CVSS >= 7 finding fails the scan without costing the save of a good
+      # database.
       - name: Update, stamp and verify the NVD database live (scripts/nvd-refresh.sh, every event except pull_request)
         if: github.event_name != 'pull_request'
         shell: bash
@@ -876,17 +878,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Delete main's superseded NVD and Trivy cache entries (warns, never fails)
+      - name: Delete main's superseded NVD cache entries (warns, never fails)
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NVD_PREFIX: nvd-db-v1-${{ runner.os }}-
           NVD_SAVED_KEY: nvd-db-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 scripts/ci-cache-prune.py --prefix "$NVD_PREFIX" --saved-key "$NVD_SAVED_KEY"
+      - name: Delete main's superseded Trivy cache entries (warns, never fails; runs whatever the NVD prune did)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
           TRIVY_PREFIX: trivy-${{ runner.os }}-0.76.2-
           TRIVY_SAVED_KEY: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          python3 scripts/ci-cache-prune.py --prefix "$NVD_PREFIX" --saved-key "$NVD_SAVED_KEY"
-          python3 scripts/ci-cache-prune.py --prefix "$TRIVY_PREFIX" --saved-key "$TRIVY_SAVED_KEY"
+        run: python3 scripts/ci-cache-prune.py --prefix "$TRIVY_PREFIX" --saved-key "$TRIVY_SAVED_KEY"
   osv-lockfile:
     # Key-less SCA gate (remediation step R8.7, audit finding L-12): OSV-Scanner reads the
     # production and test lockfile and fails on known vulnerabilities without an NVD key, so pull

@@ -651,10 +651,13 @@ time). The cache is saved only when all three pass. The refresh sources are:
   (`13 */6 * * *`) on `main`, as the backstop for quiet periods, and on manual dispatch.
 
 Every other event that is not a pull request (`workflow_call` from Release on a tag, `schedule`,
-`workflow_dispatch`) refreshes and scans the same way but saves nothing: a pull request restores
-only entries of its own merge ref and of `main`
+`workflow_dispatch`) refreshes and scans the same way but saves nothing. A pull request restores
+entries of its merge ref, its base branch and `main`
 ([GitHub, "Restrictions for accessing a cache"](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)),
-so an entry of a tag or another branch would serve no pull request. Release therefore still scans
+and no workflow saves the `nvd-db-v1-` or `trivy-` prefixes on any ref but `main`, so an entry of a
+tag would serve no pull request. A stacked pull request whose base is not `main` finds no entry of
+these prefixes on its base branch either and restores main's, which the same 24-hour age check
+gates. Release therefore still scans
 with NVD data updated in the same run. A pull request runs no update: it restores main's newest
 `nvd-db-v1-` entry, verifies it fail-closed with `scripts/nvd-cache.py verify --max-age-hours 24`
 and runs `dependencyCheckAnalyze --rerun-tasks` with `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=false`.
