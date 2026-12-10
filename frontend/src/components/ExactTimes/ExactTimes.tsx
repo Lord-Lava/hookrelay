@@ -25,17 +25,30 @@ export interface ExactTimesProps {
  * a list's timestamps are not Tab stops, so a sighted keyboard user reads their exact times by
  * pressing this one button above the list instead of tabbing to every time. Its text says what it
  * does next ("Show relative times" once pressed), so the state is in words, not in a colour; screen
- * readers get the exact time with each relative one either way. The state lives in the browser.
+ * readers get the exact time with each relative one either way, and hear "Exact times shown" or
+ * "Exact times hidden" from a polite live region beside the button (F.9 PR review 16; not the
+ * page's status region, which takes focus and exists on few pages). The state lives in the browser.
  */
 export function ExactTimes({ caption, children }: ExactTimesProps) {
   const [exact, setExact] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
   return (
     <ExactTimesContext value={exact}>
       <div className={styles['toolbar']}>
-        <button type="button" className={classes(button.ghost, button.compact)} onClick={() => setExact((shown) => !shown)}>
+        <button
+          type="button"
+          className={classes(button.ghost, button.compact)}
+          onClick={() => {
+            setExact(!exact);
+            setAnnouncement(exact ? 'Exact times hidden' : 'Exact times shown');
+          }}
+        >
           {exact ? 'Show relative times' : 'Show exact times'}
           <span className="visuallyHidden"> in {caption}</span>
         </button>
+        <span aria-live="polite" className="visuallyHidden">
+          {announcement}
+        </span>
       </div>
       {children}
     </ExactTimesContext>
