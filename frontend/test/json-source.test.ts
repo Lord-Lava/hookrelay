@@ -5,7 +5,7 @@ import { formatJsonWithin, parsePreservingNumbers, previewUtf8, utf8Bytes } from
 
 // docs/FRONTEND_PLAN.md F.6 H.3 (number fidelity, R5.5) and design D.14 (the 64 KiB preview): event
 // data keeps every number's original digits through parse and format, on the pinned Node.js
-// (26.13.0, `.nvmrc`), which supports JSON.parse source text access and JSON.rawJSON.
+// (26.15.0, `.nvmrc`), which supports JSON.parse source text access and JSON.rawJSON.
 
 function roundTrip(text: string): string {
   return JSON.stringify(parsePreservingNumbers(text));
@@ -15,7 +15,7 @@ function roundTrip(text: string): string {
 
 describe('number fidelity', () => {
   test('givenPinnedNode_whenSourceTextAccessUsed_thenRuntimeSupportsIt', () => {
-    // Given / When: the runtime this suite runs on (CI and the container use Node.js 26.13.0)
+    // Given / When: the runtime this suite runs on (CI and the container use Node.js 26.15.0)
     const version = process.versions.node;
 
     // Then
