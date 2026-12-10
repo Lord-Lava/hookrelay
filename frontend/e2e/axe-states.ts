@@ -47,9 +47,19 @@ export async function expectNoSeriousAxeViolationsInState(page: Page, testInfo: 
   });
   const url = new URL(page.url());
   url.hash = '';
-  await page.route((candidate) => candidate.href === url.href, (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html }), {
-    times: 1,
-  });
+  // Only the next navigation gets the snapshot: the idle warning's Server Actions POST to the same URL.
+  let served = false;
+  await page.route(
+    (candidate) => candidate.href === url.href,
+    async (route) => {
+      if (served || route.request().method() !== 'GET') {
+        await route.fallback();
+        return;
+      }
+      served = true;
+      await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
+    },
+  );
   await page.goto(url.href);
   await expectNoSeriousAxeViolations(page, testInfo, `${label} (snapshot)`);
   return 'snapshot';
