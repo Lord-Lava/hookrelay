@@ -31,6 +31,9 @@ jobs:
       contents: read
       security-events: write
       packages: read
+      # Only verify.yml's cache-prune job requests it, and that job runs on a push to main only, so
+      # it is skipped on a tag; without the grant the called workflow would be rejected.
+      actions: write
   release:
     needs: verify
     runs-on: ubuntu-24.04
@@ -100,7 +103,10 @@ jobs:
             -t "$IMAGE:$TAG" backend
           labelled=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE:$TAG")
           test "$labelled" = "$VERSION" || { echo "::error::Image version label is '$labelled', expected '$VERSION'."; exit 1; }
-      - name: Restore Trivy databases
+      - name: Restore Trivy databases (main's newest entry; a release never saves one)
+        # An entry saved on a tag could be restored only by runs of that same tag
+        # (docs/testing.md, "NVD and Trivy database caches"); Trivy still re-downloads a restored
+        # database that is past its NextUpdate.
         id: trivy-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -168,12 +174,6 @@ jobs:
           test "$(docker image inspect --format '{{.Id}}' "$IMAGE-frontend:$TAG")" = "$frontend_id"
           python3 scripts/check-frontend-sbom.py backend/build/reports/trivy-frontend-sbom.cdx.json
           echo "image_id=$frontend_id" >> "$GITHUB_OUTPUT"
-      - name: Preserve downloaded databases even when a scan fails
-        if: always() && steps.trivy-cache.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/hookrelay/trivy
-          key: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Smoke-test the exact release image end to end in isolated Compose services
         # --e2e implies --fanout and adds delivery to an HTTPS receiver container; the image
         # contract (non-root, this commit's revision label, HEALTHCHECK on 9090 only) and a healthy

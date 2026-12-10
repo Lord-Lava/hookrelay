@@ -1,8 +1,12 @@
 name: NVD Refresh
 # Refreshes and stamps the OWASP Dependency-Check vulnerability database on a 6-hour schedule so
 # pull-request scans can verify dependencies against a stamped, fresh (<= 24 h) cache without
-# failing on cold NIST NVD API 503 bursts. Never weakens CVSS or error gates; saves cache only
-# when update, stamp, and verification all succeed.
+# failing on cold NIST NVD API 503 bursts. Since every push to main refreshes and saves the same
+# cache in Verify / dependencies, this schedule is the backstop for quiet periods; a manual run is
+# the remedy after an NVD outage longer than 24 h (docs/testing.md). Never weakens CVSS or error
+# gates; scripts/nvd-refresh.sh (shared with verify.yml) updates, stamps and verifies, and the cache
+# is saved only on main when all three succeed. The prune job then deletes main's superseded
+# nvd-db-v1- entries; it is the only job with actions: write.
 on:
   schedule:
     - cron: '13 */6 * * *'
@@ -29,15 +33,6 @@ jobs:
         run: |
           expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
-      - name: Require NVD API key secret
-        shell: bash
-        env:
-          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-        run: |
-          if [ -z "${NVD_API_KEY:-}" ]; then
-            echo "NVD_API_KEY secret is required to refresh the NVD database." >&2
-            exit 1
-          fi
       - name: Restore the Gradle dependency cache (downloaded modules only)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -50,23 +45,35 @@ jobs:
           path: ~/.cache/hookrelay/nvd-data
           key: nvd-db-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: nvd-db-v1-${{ runner.os }}-
-      - name: Update OWASP Dependency-Check vulnerability database
+      - name: Update, stamp and verify the NVD database (scripts/nvd-refresh.sh, shared with verify.yml)
         shell: bash
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-          HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE: 'true'
-        run: |
-          export HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR="$HOME/.cache/hookrelay/nvd-data"
-          mkdir -p "$HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR"
-          rm -f "$HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR/hookrelay-nvd-meta.json"
-          scripts/gradle-ci.sh nvd-refresh dependencyCheckUpdate
-      - name: Stamp and verify the refreshed NVD database
-        shell: bash
-        run: |
-          python3 scripts/nvd-cache.py stamp --data-dir "$HOME/.cache/hookrelay/nvd-data"
-          python3 scripts/nvd-cache.py verify --data-dir "$HOME/.cache/hookrelay/nvd-data" --max-age-hours 1
-      - name: Save the refreshed NVD database cache
+        run: HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR="$HOME/.cache/hookrelay/nvd-data" scripts/nvd-refresh.sh nvd-refresh
+      - name: Save the refreshed NVD database cache (main only; pull requests restore main's entries)
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/hookrelay/nvd-data
           key: nvd-db-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+  prune:
+    # Hygiene, not a gate: keeps the two newest nvd-db-v1- entries on main, the one just saved
+    # included, and warns instead of failing (scripts/ci-cache-prune.py).
+    needs: refresh
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write   # DELETE /repos/{owner}/{repo}/actions/caches/{cache_id}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Delete main's superseded NVD database cache entries (warns, never fails)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NVD_PREFIX: nvd-db-v1-${{ runner.os }}-
+          NVD_SAVED_KEY: nvd-db-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 scripts/ci-cache-prune.py --prefix "$NVD_PREFIX" --saved-key "$NVD_SAVED_KEY"
