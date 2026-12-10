@@ -409,7 +409,7 @@ test('givenMenusDialogsTooltipAndProblemViews_whenScannedWithAxe_thenNoSeriousOr
 test('givenFocusOpenedTooltip_whenEscapePressed_thenHiddenByTheStylesheet', async ({ page }) => {
   // Given: TruncatedText's own stylesheet (the module's source; its custom properties do not decide
   // display) and its markup, in this browser engine; Escape adds the dismissed class as the
-  // component does (F.9 tests review T6: the fix of e1abd91 must hold in Chromium and Firefox)
+  // component does (F.9 tests review T6: the fix "let Escape hide a tooltip that keyboard focus opened" must hold in Chromium and Firefox)
   const css = readFileSync(new URL('../src/components/TruncatedText/TruncatedText.module.css', import.meta.url), 'utf8');
   await page.setContent(`<style>${css}</style><button>Before</button><span class="wrapper" id="wrapper"><span class="value" tabindex="0" id="value">https://receiver.example/a/very/long/path</span><span role="tooltip" class="tooltip" id="tip">https://receiver.example/a/very/long/path</span></span>`);
   await page.evaluate(() => {
