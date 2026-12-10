@@ -731,11 +731,22 @@ that first takes paying customers (the maintainer to assign a date).
   To absorb transient NIST NVD `503` bursts, `backend/build.gradle.kts` configures `nvd.delay`
   (`750` ms default, configurable via `HOOKRELAY_NVD_DELAY_MS`) and `nvd.maxRetryCount = 30`,
   `scripts/gradle-ci.sh` adds bounded retries on transient NVD `429`/`502`/`503`/`504` errors,
-  and `.github/workflows/nvd-refresh.yml` refreshes and SHA-256-stamps (`scripts/nvd-cache.py`) the
-  Dependency-Check H2 database every 6 hours on `main`. Pull-request runs of `Verify / dependencies`
-  restore that cache, verify integrity and freshness (`<= 24` hours, failing closed otherwise), and
-  run with `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=false`, while `push` and `release.yml` runs
-  keep live updates enabled and `osv-lockfile` plus `image` Trivy scans stay independent gates.
+  and `scripts/nvd-refresh.sh` updates the Dependency-Check H2 database live and SHA-256-stamps and
+  verifies it (`scripts/nvd-cache.py`). Two sources run it and save the `nvd-db-v1-` cache on `main`:
+  every push to `main` (`Verify / dependencies`, which then scans against that database) and
+  `.github/workflows/nvd-refresh.yml` every 6 hours as the backstop. `release.yml`, `schedule` and
+  `workflow_dispatch` runs also update live in the same job before they scan, but save nothing.
+  Pull-request runs of `Verify / dependencies` restore main's entry, verify integrity and freshness
+  (`<= 24` hours, failing closed otherwise), and run with `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=false`;
+  every path keeps CVSS >= 7 and `failOnError`. Accepted trade-off: a pull request scans against NVD
+  data up to 24 hours old and can miss a CVE published since; the live scan of the push to `main`
+  after the merge catches it. If NVD is down for more than 24 hours, pull requests fail closed as
+  stale; the remedy is a manual run of `nvd-refresh.yml` once NVD is back, never a larger
+  `--max-age-hours`. Trivy's databases are cached on the same rule (saved only on a push to `main`,
+  restored by pull requests, re-downloaded by Trivy once past their `NextUpdate`), and
+  `scripts/ci-cache-prune.py` deletes main's superseded `nvd-db-v1-` and `trivy-` entries, keeping
+  the two newest; details in docs/testing.md, "NVD and Trivy database caches". `osv-lockfile` plus
+  the `image` Trivy scans stay independent gates.
 - Key-less gate: the `osv-lockfile` job of `.github/workflows/verify.yml` runs OSV-Scanner
   (`google/osv-scanner-action` v2.7.1, SHA-pinned) over `backend/gradle.lockfile` on every pull
   request, forks included. Locally: `osv-scanner --config=backend/osv-scanner.toml --lockfile=backend/gradle.lockfile`

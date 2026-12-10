@@ -633,21 +633,74 @@ HTTP 429 from a dependency repository or a transient NVD API error (`429`, `502`
 `NVD Update Failed: attempted to retrieve`), at most five attempts, after 10, 20, 40 and 80 s, each
 with a random jitter of up to a quarter of the delay, so the waits add up to at most 187 s.
 
-The scheduled [`.github/workflows/nvd-refresh.yml`](../.github/workflows/nvd-refresh.yml) workflow
-runs every 6 hours (`13 */6 * * *`) on `main` to refresh the OWASP Dependency-Check H2 database
-under `~/.cache/hookrelay/nvd-data`, stamps and verifies `odc.mv.db` via
-`scripts/nvd-cache.py` (`hookrelay-nvd-meta.json`), and saves the `nvd-db-v1-` GitHub Actions cache
-entry only when update, stamp and integrity verification all pass. The `dependencies` job in
-[`.github/workflows/verify.yml`](../.github/workflows/verify.yml) restores that `nvd-db-v1-` cache:
-on `pull_request` it verifies the restored database fail-closed with
-`scripts/nvd-cache.py verify --max-age-hours 24` and runs `dependencyCheckAnalyze --rerun-tasks`
-with `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=false`, whereas on non-PR events (`push`,
-`workflow_call`, `schedule`, `workflow_dispatch`) it runs live updates with `NVD_API_KEY`. The
-`osv-lockfile` (OSV-Scanner) and `image` (Trivy) security gates remain independent.
+#### NVD and Trivy database caches
+
+Dependency-Check's H2 database (`~/.cache/hookrelay/nvd-data`, cache prefix `nvd-db-v1-`) is
+refreshed live by [`scripts/nvd-refresh.sh`](../scripts/nvd-refresh.sh), the one sequence that both
+refresh sources run: it removes the restored stamp, runs `dependencyCheckUpdate` with `NVD_API_KEY`
+and `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=true`, then stamps `odc.mv.db` and verifies it with
+`scripts/nvd-cache.py verify --max-age-hours 1` (`hookrelay-nvd-meta.json`: SHA-256, size, UTC
+time). The Gradle update task sets `nvd.validForHours=0` so even a recently checked database
+requires a fresh NVD check before the timestamp is renewed. The cache is saved only when all
+three steps pass. The refresh sources are:
+
+- every push to `main`: the `dependencies` job of
+  [`.github/workflows/verify.yml`](../.github/workflows/verify.yml) refreshes, saves the entry, and
+  then runs `dependencyCheckAnalyze --rerun-tasks` with `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=false`
+  against exactly the database it has just updated. Update and scan are separate steps, so a
+  CVSS >= 7 finding still fails the job but does not cost the save of a good database;
+- [`.github/workflows/nvd-refresh.yml`](../.github/workflows/nvd-refresh.yml), every 6 hours
+  (`13 */6 * * *`) on `main`, as the backstop for quiet periods, and on manual dispatch.
+
+Every other event that is not a pull request (`workflow_call` from Release on a tag, `schedule`,
+`workflow_dispatch`) refreshes and scans the same way but saves nothing. A pull request restores
+entries of its merge ref, its base branch and `main`
+([GitHub, "Restrictions for accessing a cache"](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)),
+and no workflow saves the `nvd-db-v1-` or `trivy-` prefixes on any ref but `main`, so an entry of a
+tag would serve no pull request. A stacked pull request whose base is not `main` finds no entry of
+these prefixes on its base branch either and restores main's, which the same 24-hour age check
+gates. Release therefore still scans
+with NVD data updated in the same run. A pull request runs no update: it restores main's newest
+`nvd-db-v1-` entry, verifies it fail-closed with `scripts/nvd-cache.py verify --max-age-hours 24`
+and runs `dependencyCheckAnalyze --rerun-tasks` with `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=false`.
+Both paths keep the gates of `backend/build.gradle.kts`: `failBuildOnCVSS = 7.0F` and
+`failOnError = true`.
+
+The trade-off: a pull request scans against NVD data up to 24 hours old, so it can miss a CVE
+published since the last refresh; the live scan of the push to `main` that follows the merge
+catches it. When NVD is unavailable for more than 24 hours, no refresh succeeds, the newest entry
+ages past 24 hours and every pull request's `dependencies` job fails closed as stale. The remedy is
+a manual run of `nvd-refresh.yml` on `main` once NVD answers again (or the next push to `main`);
+never raise `--max-age-hours`.
+
+Trivy's databases (`~/.cache/hookrelay/trivy`, prefix `trivy-Linux-0.76.2-`) are saved by the
+`image` job only on a push to `main`, still even when a scan fails; pull requests restore main's
+newest entry and never save one (a merge-ref entry of about 1 GB would serve only re-runs of that
+pull request), and Release restores without saving. Trivy 0.76.2 decides freshness itself: it
+downloads the vulnerability database again when the restored one is past the `NextUpdate` in its
+metadata, unless it was downloaded within the last hour, and the Java database when it is past its
+`NextUpdate` and was downloaded more than a day ago (`pkg/db/db.go` and `pkg/javadb/client.go` at
+the v0.76.2 tag); a failed download fails the scan. So a pull request after a quiet day on `main`
+downloads instead of reusing the cache: slower, never staler than before.
+
+After the saves of a push to `main`, the `cache-prune` job of `verify.yml` (and the `prune` job of
+`nvd-refresh.yml` for its own save) runs
+[`scripts/ci-cache-prune.py`](../scripts/ci-cache-prune.py). For each prefix it lists main's
+entries, keeps the two newest (the one just saved included) and deletes older entries whose key is
+the prefix followed by `<run id>-<run attempt>`. It deletes nothing when the just-saved entry is not
+listed, never deletes an entry newer than that one, and never touches another prefix or ref. A
+failed list or delete request is a warning, never a failure: pruning is hygiene, not a gate. The
+two prune jobs are the only jobs with `actions: write`; every other job keeps `contents: read`, and
+Release grants `actions: write` to its call of `verify.yml` only because a called job may not
+request more than its caller grants (the job is skipped on a tag). Entries scoped to a pull request's
+merge ref are not deleted from `main`; GitHub removes an entry not accessed for 7 days, and evicts
+least recently used entries above the repository's 10 GB limit.
+
 `backend/build.gradle.kts` also sets `nvd.delay` to `750` ms and `nvd.maxRetryCount` to `30` (with
 `HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR` and `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE` overrides) so
 `NvdApiRetryStrategy` backs off over roughly three and a half minutes rather than exhausting retries
-immediately when `delay` is zero.
+immediately when `delay` is zero. The `osv-lockfile` (OSV-Scanner) and `image` (Trivy) security
+gates remain independent of the NVD cache.
 
 ## Rules for new tests
 

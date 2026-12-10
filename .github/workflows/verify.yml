@@ -10,7 +10,11 @@ name: Verify
 # the images that image built (step F.3); static-analysis-typescript runs CodeQL on the TypeScript and
 # JavaScript; build is the required check that passes only when every one of those parts succeeded
 # and the shards together ran every test class once. dependencies and static-analysis are the other
-# required checks.
+# required checks. cache-prune runs after a push to main only and is hygiene, not a gate.
+#
+# Vulnerability-database caches (docs/testing.md, "NVD and Trivy database caches"): only a push to
+# main saves the nvd-db-v1- (Dependency-Check) and trivy- entries; pull requests restore main's
+# newest entry and never save one, and cache-prune deletes main's superseded entries.
 #
 # Documentation-only pull requests: only on pull_request, when every changed path is a Markdown
 # file that no build, test, image, smoke test or scanner reads (scripts/classify-changes.py), the
@@ -558,8 +562,11 @@ jobs:
         # only the reviewed, version-scoped and expiring exceptions of deploy/trivyignore.yaml.
         if: always() && steps.trivy-cache.outcome == 'success'
         run: scripts/scan-deploy-images.sh
-      - name: Preserve downloaded databases even when a scan fails
-        if: always() && steps.trivy-cache.outcome == 'success'
+      - name: Preserve downloaded databases even when a scan fails (push to main only)
+        # A pull request restores main's newest entry and never saves its own: an entry of its merge
+        # ref (~1 GB) would serve only re-runs of that pull request. Trivy re-downloads a restored
+        # database that is past its NextUpdate, so not saving costs time, never freshness.
+        if: always() && steps.trivy-cache.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/hookrelay/trivy
@@ -800,7 +807,7 @@ jobs:
           path: ~/.gradle/caches/modules-2
           key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
           restore-keys: gradle-dependencies-${{ runner.os }}-
-      - name: Restore the NVD vulnerability database cache (refreshed every 6 h on main)
+      - name: Restore the NVD vulnerability database cache (saved by every push to main and the 6-hourly NVD Refresh)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/hookrelay/nvd-data
@@ -819,15 +826,33 @@ jobs:
         run: |
           export HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR="$HOME/.cache/hookrelay/nvd-data"
           scripts/gradle-ci.sh gradle-dependencies dependencyCheckAnalyze --rerun-tasks
-      - name: Scan application, test and build-plugin dependencies (live NVD update)
+      # Every other event (push, workflow_call from Release, schedule, workflow_dispatch) updates the
+      # database live in this job, as nvd-refresh.yml does (scripts/nvd-refresh.sh: update, stamp,
+      # verify --max-age-hours 1), and then scans against exactly that database. Only a push to main
+      # saves it: a pull request restores entries of its merge ref, its base branch and main, and no
+      # workflow saves the nvd-db-v1- or trivy- prefixes on any ref but main, so a pull request (a
+      # stacked one whose base is not main included) always restores main's entry. Update and scan
+      # are separate steps, so a CVSS >= 7 finding fails the scan without costing the save of a good
+      # database.
+      - name: Update, stamp and verify the NVD database live (scripts/nvd-refresh.sh, every event except pull_request)
         if: github.event_name != 'pull_request'
         shell: bash
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-          HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE: 'true'
+        run: HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR="$HOME/.cache/hookrelay/nvd-data" scripts/nvd-refresh.sh nvd-update
+      - name: Save the refreshed NVD database cache (push to main only; cache-prune deletes superseded entries)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/hookrelay/nvd-data
+          key: nvd-db-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Scan application, test and build-plugin dependencies (NVD database updated in this job)
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE: 'false'
         run: |
           export HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR="$HOME/.cache/hookrelay/nvd-data"
-          mkdir -p "$HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR"
           scripts/gradle-ci.sh gradle-dependencies dependencyCheckAnalyze --rerun-tasks
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -835,6 +860,39 @@ jobs:
           name: dependency-reports
           path: backend/build/reports/dependency-check/
           retention-days: 14
+  cache-prune:
+    # Hygiene, not a gate, and not a need of build: after a push to main, deletes main's superseded
+    # nvd-db-v1- and trivy- entries, keeping the two newest of each prefix, the one this run saved
+    # included; it deletes nothing when this run's entry is not listed, and a failed request only
+    # warns (scripts/ci-cache-prune.py). The only job of this file with actions: write; it runs no
+    # build code. Release grants actions: write to its call of this file only because a called job
+    # may not request more than its caller grants; the job is skipped there (tag ref).
+    needs: [dependencies, image]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write   # DELETE /repos/{owner}/{repo}/actions/caches/{cache_id}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Delete main's superseded NVD cache entries (warns, never fails)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NVD_PREFIX: nvd-db-v1-${{ runner.os }}-
+          NVD_SAVED_KEY: nvd-db-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 scripts/ci-cache-prune.py --prefix "$NVD_PREFIX" --saved-key "$NVD_SAVED_KEY"
+      - name: Delete main's superseded Trivy cache entries (warns, never fails; runs whatever the NVD prune did)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIVY_PREFIX: trivy-${{ runner.os }}-0.76.2-
+          TRIVY_SAVED_KEY: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 scripts/ci-cache-prune.py --prefix "$TRIVY_PREFIX" --saved-key "$TRIVY_SAVED_KEY"
   osv-lockfile:
     # Key-less SCA gate (remediation step R8.7, audit finding L-12): OSV-Scanner reads the
     # production and test lockfile and fails on known vulnerabilities without an NVD key, so pull

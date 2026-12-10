@@ -2,6 +2,7 @@ import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension
 import org.owasp.dependencycheck.gradle.tasks.ConfiguredTask
+import org.owasp.dependencycheck.gradle.tasks.Update
 import org.w3c.dom.Element
 
 buildscript {
@@ -168,6 +169,12 @@ dependencyCheckDataDir?.let { resolvedDataDir ->
     tasks.withType<ConfiguredTask>().configureEach {
         data.directory.set(resolvedDataDir)
     }
+}
+
+tasks.withType<Update>().configureEach {
+    // CI stamps the database after this task succeeds. Disable Dependency-Check's four-hour
+    // skip window so a restored database cannot receive a new stamp without an NVD check.
+    nvd.validForHours.set(0)
 }
 
 tasks.withType<JavaCompile>().configureEach {
