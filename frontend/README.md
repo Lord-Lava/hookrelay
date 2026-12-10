@@ -111,8 +111,9 @@ The Next.js server is the dashboard's backend-for-frontend (BFF, ADR-037 in
    `visibilitychange` to visible, after a persisted `pageshow` and when a 15-second watchdog sees
    its own wall clock run ahead of its monotonic clock (a sleep); it never compares the browser's
    clock with the server's. Only the server's "ended" sends the browser to `/auth/session-ended`;
-   a failed check shows "Try again". "Stay signed in" calls `extendSession()`, which verifies the
-   session and touches it without the 60-second throttle.
+   a failed check shows "Try again", and the server is asked again on its own after 30 seconds,
+   backing off to two minutes, also once that dialog is closed. "Stay signed in" calls
+   `extendSession()`, which verifies the session and touches it without the 60-second throttle.
 
 `src/proxy.ts` runs before every route except `/_next/static`, `/_next/image` and `/favicon.ico`:
 it refuses every POST, PUT, PATCH and DELETE whose `Origin` is missing, `null` or not exactly
@@ -362,7 +363,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (94 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (99 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -536,7 +537,7 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when every selected browser project ran every test of the phase
-(the count of test declarations in `e2e/*.spec.ts`: 93 and 1 per browser) without a failure, error or
+(the count of test declarations in `e2e/*.spec.ts`: 98 and 1 per browser) without a failure, error or
 skip. It captures the log of every container, the R7.3 receiver's and the fault proxy's included, before the backend is
 recreated (the recreate discards the main phase's backend log) and again at the end, plus the
 receiver's request log files, and scans them for the generated secrets, passwords and tokens and
@@ -705,6 +706,8 @@ See FRONTEND_PLAN section 5.2. After step F.9:
   `project-forms.ts` (zod validation of the project and key forms), `operations-forms.ts` (the
   endpoint, subscription and replay forms, the replay outcomes), `offboarding-forms.ts` (the typed
   confirmations of F.7), `shell.ts`;
+- `src/components/ExactTimes/` — the "Show exact times" button above every list (F.9: list
+  timestamps are not Tab stops, decision Q-D8 as refined in F.9);
 - `src/lib/` — `format.ts`, `plain-text.ts`, `html-page.ts` (the route handlers' error pages),
   `time.ts`, `roles.ts`, `labels.ts`, `invitation-token.ts`, `form-state.ts`, `environments.ts`,
   `api-key-form-state.ts`, and from F.6 `paging.ts` (H.1), `delivery-filters.ts`, `json-source.ts`
@@ -724,8 +727,10 @@ See FRONTEND_PLAN section 5.2. After step F.9:
   `offboarding.ts` (the captured Server Action of the F.7 crafted calls, the cleared-cookie checks),
   `a11y.spec.ts`, `keyboard.spec.ts`, `headers-all-routes.spec.ts`, `idle.spec.ts` and their
   helpers `routes.ts` (every route with seeded data), `axe-states.ts` (Firefox snapshot scans),
-  `keyboard.ts` (Tab journeys with the focus-ring check) and `idle-actions.ts` (the idle answers'
-  rewriting and the test's server clock) from F.9,
+  `keyboard.ts` (Tab journeys with the focus-ring check), `idle-actions.ts` (the idle answers'
+  rewriting and the test's server clock), `snapshot.ts` (the static copy of a page that the
+  Firefox scans and the dialog-contrast scan load) and `headers.ts` (the security headers of a
+  response) from F.9,
   `network-log.ts`, `secret-forms.ts`, `leak-safe.ts` (assertions that never quote a secret),
   `support.ts` (hosts, users, sign-in, invitation, project, API key and axe steps, the table-width
   check, the created secrets for the log scan, the CSP violation recorder), `global-setup.ts` (Keycloak test users per browser project);
