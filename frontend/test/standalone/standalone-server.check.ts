@@ -26,6 +26,9 @@ const SERVER = path.join(FRONTEND_ROOT, '.next', 'standalone', 'server.js');
 // A protected page of step F.4 that needs only GET /v1/console/me (FAKE_ME has no memberships).
 const PROTECTED_PATH = '/onboarding';
 const STARTUP_DEADLINE_MS = 20_000;
+// How long the aged-session check waits after the render before it extends: inside the 60-second
+// throttle, so only the extension's own touch can move the deadline meanwhile.
+const EXTENSION_WAIT_MS = 5_000;
 
 let oidc: FakeOidc;
 let consoleApi: FakeConsole;
@@ -360,20 +363,25 @@ describe('standalone server', () => {
     await browser.signIn(PROTECTED_PATH);
     await new Promise((resolve) => setTimeout(resolve, 61_000));
 
-    // When: a read; a dashboard page rendered (as a soft navigation does); a read; an extension
+    // When: a read; a dashboard page rendered (as a soft navigation does); a read; then, a few
+    // seconds later (inside the throttle the render restarted, so only the extension can move the
+    // deadline), an extension
     const read = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
     const page = await browser.get(PROTECTED_PATH);
     const afterRender = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
+    await new Promise((resolve) => setTimeout(resolve, EXTENSION_WAIT_MS));
     const extended = findIdleDeadline(await (await postAction(browser, actionId('extendSession'))).text());
 
     // Then: the read shows the minute gone; the render past the throttle touched the session, so the
     // next read has the minute back (the server half of the e2e navigation test, F.9 PR review 9);
-    // and the extension leaves the full idle timeout
+    // and the extension gives back the seconds waited since, leaving the full idle timeout (without
+    // its touch the deadline would have run down by those seconds)
     assert.equal(page.status, 200);
     assert.ok(read?.session === 'live' && afterRender?.session === 'live' && extended?.session === 'live', 'three live deadlines');
     assert.ok(read.remainingMs <= IDLE_MS - 61_000, `read ${read.remainingMs}`);
     assert.ok(afterRender.remainingMs - read.remainingMs >= 55_000, `moved by the render ${afterRender.remainingMs - read.remainingMs}`);
-    assert.ok(extended.remainingMs - read.remainingMs >= 60_000, `moved by ${extended.remainingMs - read.remainingMs}`);
+    assert.ok(extended.remainingMs - afterRender.remainingMs >= EXTENSION_WAIT_MS - 1_000, `moved by the extension ${extended.remainingMs - afterRender.remainingMs}`);
+    assert.ok(extended.remainingMs > IDLE_MS - 1_000, `extended ${extended.remainingMs}`);
   });
 
   test('givenServerActionAnswer_whenHeadersInspected_thenSecurityHeadersPresent', async () => {
