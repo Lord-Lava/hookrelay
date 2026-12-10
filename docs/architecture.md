@@ -4956,7 +4956,7 @@ document, in the first run after the F.6 review). One region is scanned in Chrom
 page of an event above 64 KiB, Firefox's scan excludes the data region (`pre[role="region"]`
 "Event data"), because Firefox crashed in that scan of a freshly loaded page in CI run 48387584654;
 the rest of that page, its note and its "Show all" and "Download JSON" controls stay scanned in
-Firefox, and the small event's data region is scanned in both browsers. Run on 2026-12-09 on commit 60fe6ce, with images
+Firefox, and the small event's data region is scanned in both browsers. Run on 2026-12-10 on commit 0c398ac, with images
 built from that tree locally as in F.5: the main phase passed 50 tests in each browser (100) and the
 backend-401 phase one in each (2), with no failure, error or skip, and none of the 118 secrets the
 tests recorded (API keys and endpoint signing secrets) was in any of the 15 log captures (every
