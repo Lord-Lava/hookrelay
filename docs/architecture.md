@@ -5057,14 +5057,13 @@ each fixed in its own commit: Escape on a focus-opened tooltip, a date field's f
 h1 on two problem states, forced colours' nav bar and dialog edges, the time tooltip cut off at
 320 px, list timestamps as Tab stops (decision Q-D8 refined: one "Show exact times" button per list),
 the loading states' titles, and, in the idle warning, automatic retries after a failed check (WCAG
-2.2.1) and focus kept in the dialog while a request runs. Run on 2026-12-10 on commit 518338f (the
-branch rebased onto F.7's 90c1a06; the second run on that tree, the first failed two tests by a
-miscounted failure in the idle axe test), with images built from that tree locally as in F.5: the
-main phase passed 96 tests in each browser (192) and the backend-401 phase one in each (2), with no
-failure, error or skip; the 118 axe scans in Chromium and 105 in Firefox reported no violation of
-any impact, and the 30 dialog-contrast measurements none and nothing incomplete; none of the 204
-secrets the tests recorded was in any of the 17 log captures, and the run's log and JUnit reports
-hold no JWS. `scripts/verify-compose-prod.py --live` passed with the same images (27 static rules
+2.2.1) and focus kept in the dialog while a request runs. Run on 2026-12-10 on commit 2a0f90d (the
+branch rebased onto F.7's 711eb61 with its CodeRabbit fixes; the run of the tree before that rebase
+is superseded), with images built from that tree locally as in F.5: the main phase passed 97 tests
+in each browser (194) and the backend-401 phase one in each (2), with no failure, error or skip; the
+118 axe scans in Chromium and 105 in Firefox reported no violation of any impact, and the 30
+dialog-contrast measurements none and nothing incomplete; none of the 204 secrets the tests recorded
+was in any of the 17 log captures, and the run's log and JUnit reports hold no JWS. `scripts/verify-compose-prod.py --live` passed with the same images (27 static rules
 and 29 runtime assertions). The Python suite and the repository checks ran on the branch's final
 commit; their results, the checklist, the accepted gaps, the WCAG 2.2.1 exception of the absolute
 session limit and the pending manual screen-reader pass and second-person review are in

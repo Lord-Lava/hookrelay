@@ -10,14 +10,14 @@ that produced it, against the commit below, and everything that did not run is l
 marked passed with its test or accepted as a gap with an owner and a date. A formal third-party
 audit is out of scope (plan decision Q-F12). The record covers the step after its three independent
 reviews (session and idle security, accessibility, tests and documentation; no Blocker or High),
-whose findings were fixed as new commits on the branch rebased onto F.7's `90c1a06`.
+whose findings were fixed as new commits; the branch was then rebased onto F.7's `711eb61` (F.7 with its CodeRabbit fixes), and every slow check below ran on that tree.
 
 ## 1. Record
 
 | Field | Value |
 |---|---|
-| Step | F.9 of [`FRONTEND_PLAN.md`](../FRONTEND_PLAN.md), branch `feature/dashboard-f9`, on F.7's `90c1a06` |
-| Commit verified | `518338f6268b4b4c769ee6be67bf43072892be3b` (`518338f`), the last commit that changed code or tests. The commits after it change documentation only (this file, `docs/architecture.md`, the plan's F.9 record, `frontend/README.md`); the Python suite and the repository checks of section 2 ran on the branch's final commit, because some of them read those documents |
+| Step | F.9 of [`FRONTEND_PLAN.md`](../FRONTEND_PLAN.md), branch `feature/dashboard-f9`, on F.7's `711eb61` |
+| Commit verified | `2a0f90d4` (`2a0f90d`), the branch's head when the checks below ran: 40 commits on `711eb61`, after the coordinator's rebase onto F.7's CodeRabbit fixes. The commit that records this run changes documentation only (this file, `docs/architecture.md`, the plan's F.9 record); every command below ran on `2a0f90d`'s tree |
 | Date | 2026-12-10 (UTC) |
 | Environment | macOS 27.2.1 (Darwin 27.2.0, arm64); Docker Engine 29.9.3 (Docker Desktop); Python 3.14.7; OpenJDK 25.0.2 (Homebrew build) and Gradle 9.9.3 (the committed Wrapper) for the host `bootJar`; Node.js 26.13.0 and npm 11.20.0 in the pinned `node:26.13.0-alpine3.24` image for the frontend checks; host Node.js 24.12.0 for the audit gate and `npm audit signatures`; Playwright 1.65.2 in `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` (the image `scripts/verify-dashboard-e2e.py` pins), Chromium and Firefox; axe-core 4.14.1 through `@axe-core/playwright` |
 | Images | Built locally from the verified tree as in F.4 to F.7, tag `:f9`: the backend's runtime stage around a host `bootJar` (a local substitute for `docker build backend`, which cannot download Gradle dependencies through this workstation's TLS-intercepting proxy), PostgreSQL from `deploy/postgres`, Keycloak from `deploy/keycloak`, the dashboard through the F.4 local substitute of `frontend/Dockerfile` (offline npm cache, no `apk upgrade`) |
@@ -34,15 +34,15 @@ repository root unless a directory is named.
 | `npm ls --all` (frontend, Node.js image) | 0 | 932 lines, no missing, invalid or extraneous package |
 | `npm run lint` (frontend, Node.js image) | 0 | ESLint with `--max-warnings=0`: no finding |
 | `npm run typecheck` (frontend, Node.js image) | 0 | `tsc --noEmit`: no error |
-| `npm test` (frontend, Node.js image) | 0 | 843 tests in 130 suites, 843 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo |
+| `npm test` (frontend, Node.js image) | 0 | 863 tests in 134 suites, 863 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo |
 | `npm run build` (frontend, Node.js image) | 0 | Next.js 16.5.0 production build, compiled successfully |
 | `npm run test:standalone` (frontend, Node.js image, after the build) | 0 | 12 tests in 2 suites, 12 passed, 0 failed, 0 skipped (the review added the aged-session extension, the Server Action answer's headers and the 500 page's headers) |
 | `node scripts/audit-gate.mjs` (frontend, host) | 0 | npm audit: 0 info, 0 low, 0 moderate, 0 high, 0 critical; 0 HIGH/CRITICAL findings without a valid exception, 0 exception problems |
 | `npm audit signatures` (frontend, host) | 0 | 386 packages with verified registry signatures, 99 with verified attestations |
-| `python3 scripts/check-frontend.py --require-installed` | 0 | 0 frontend supply-chain violations; `package.json` and `package-lock.json` are unchanged since `90c1a06`, and every `resolved` URL of the lock file starts with `https://registry.npmjs.org/` |
-| `python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:f9 --postgres-image hookrelay-postgres:f9 --keycloak-image hookrelay-keycloak:f9 --frontend-image hookrelay-frontend:f9 --report-dir frontend/build/reports/playwright` | 0 | Second run on the rebased tree (section 9). Main phase: 96 tests in each browser, JUnit 192 tests, 0 failures, 0 errors, 0 skipped; backend-401 phase: 1 test in each browser, JUnit 2 tests, 0 failures, 0 errors, 0 skipped; 118 axe scans in Chromium and 105 in Firefox (20 of them copies), each with an empty violation list (no violation of any impact); 30 dialog-contrast measurements (15 per browser), each with no violation and nothing incomplete; forced colours "emulated and checked" in both browsers; none of the 204 secrets the tests created was in any of the 17 log captures, as written or encoded; no JWS-shaped string in the run's output or either JUnit report |
+| `python3 scripts/check-frontend.py --require-installed` | 0 | 0 frontend supply-chain violations; `package.json` and `package-lock.json` are unchanged since `711eb61`, and every `resolved` URL of the lock file starts with `https://registry.npmjs.org/` |
+| `python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:f9 --postgres-image hookrelay-postgres:f9 --keycloak-image hookrelay-keycloak:f9 --frontend-image hookrelay-frontend:f9 --report-dir frontend/build/reports/playwright` | 0 | One run on `2a0f90d` (section 9 lists the earlier, superseded runs). Main phase: 97 tests in each browser, JUnit 194 tests, 0 failures, 0 errors, 0 skipped; backend-401 phase: 1 test in each browser, JUnit 2 tests, 0 failures, 0 errors, 0 skipped; 118 axe scans in Chromium and 105 in Firefox (20 of them copies), each with an empty violation list (no violation of any impact); 30 dialog-contrast measurements (15 per browser), each with no violation and nothing incomplete; forced colours "emulated and checked" in both browsers; none of the 204 secrets the tests created was in any of the 17 log captures, as written or encoded; no JWS-shaped string in the run's output or either JUnit report |
 | `python3 scripts/verify-compose-prod.py --live --image hookrelay-review:f9 --postgres-image hookrelay-postgres:f9 --keycloak-image hookrelay-keycloak:f9 --frontend-image hookrelay-frontend:f9` | 0 | 27 of 27 static rules and 29 of 29 live assertions passed with the same images, among them `live-dashboard-edge`, `live-frontend-hardening` and `live-no-secrets-in-logs`; `Production topology live smoke passed.` |
-| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | 884 tests, `OK` (`test_verify_dashboard_e2e.py` expects 96 and 1 tests per browser and the counts in `frontend/README.md` and `docs/architecture.md`) |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | 886 tests, `OK` (`test_verify_dashboard_e2e.py` expects 97 and 1 tests per browser and the counts in `frontend/README.md` and `docs/architecture.md`) |
 | `python3 scripts/check-<name>.py` for every check except `check-frontend-sbom.py` and `check-beta-host.py`: `check-azure-host`, `check-config-hygiene`, `check-dependency-records`, `check-docs-placeholders`, `check-frontend`, `check-image-pins`, `check-keycloak-realm`, `check-runbooks`, `check-stack-versions`, `check-suppression-expiry`, `check-test-shards` | 0 | every check passed; `check-docs-placeholders.py`: 0 documentation findings |
 
 Unit mutation runs (cheap red-green checks of the review fixes, the source restored after each):
@@ -260,18 +260,21 @@ The paging journey reaches "Next page" past 20 rows.
 
 ## 9. Earlier e2e runs on this branch
 
-- Before the rebase (on `e600a3d`'s tree): three runs, the first two failed (13 and 5 failures in
+None of these is evidence for this record; each ran on a tree that was later rebased.
+
+- On `e600a3d`'s tree (before the review): three runs, the first two failed (13 and 5 failures in
   182 main-phase tests, fixed in test commits and in the two component fixes of section 3), the
-  third passed (91 main-phase tests in each browser). Those commits were rebased onto `90c1a06`
-  unchanged, so that run is not evidence for this record.
-- On the rebased tree, after the review fixes: the first run failed 2 of 192 main-phase tests (the
+  third passed (91 main-phase tests in each browser).
+- On `90c1a06`'s tree, after the review fixes: the first run failed 2 of 192 main-phase tests (the
   backend-401 phase did not run): `givenIdleWarning_whenScannedWithAxe_…` in both browsers counted
-  one failed request where the test, newly, fails two (the extension and the read). The test's
-  count was corrected (`518338f`), and the run of section 2 is the second.
+  one failed request where the test, newly, fails two (the extension and the read); after the
+  count's correction the second run passed (96 main-phase tests in each browser).
+- On `711eb61`'s tree (`2a0f90d`), with F.7's added e2e test: the run of section 2, the only one,
+  passed.
 
 ## 10. Review findings
 
-The three F.9 reviews' findings and their outcome; the commits are on the branch after `2d7cad8`.
+The three F.9 reviews' findings and their outcome; the commits are the branch's review-fix commits (after the F.9 implementation's own record commit).
 
 | Finding | Outcome |
 |---|---|
