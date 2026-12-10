@@ -489,9 +489,9 @@ keep the focus ring where the browser emulates them. One keyboard-only test per 
 F.7 (onboarding with the skip link; inviting, accepting, lowering a role and removing a member; the
 rename, the switcher and the drawer; a project, its rename and an API key's revocation; an
 endpoint's creation, subscription, disabling and enabling; filtering deliveries, a replay and the
-event's data region; the audit filter and a timestamp's tooltip; deactivation; account deletion)
-moves only with Tab and acts only with Enter, Space, typing and Escape, and fails when any element
-Tab reaches lacks the focus ring. The security headers (the full nonce CSP with a fresh nonce,
+event's data region; the audit filter and its "Show exact times" button; deactivation; account
+deletion) moves only with Tab and acts only with Enter, Space, typing and Escape, and fails when any
+element Tab reaches lacks the focus ring. The security headers (the full nonce CSP with a fresh nonce,
 `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`, the Permissions-Policy, COOP,
 CORP, HSTS, `no-store`, no Server or Via) of every page route, the public pages, the route
 handlers and the proxy's 403; and no request outside the dashboard's origin while every

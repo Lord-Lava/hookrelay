@@ -10,14 +10,15 @@ that produced it, against the commit below, and everything that did not run is l
 marked passed with its test or accepted as a gap with an owner and a date. A formal third-party
 audit is out of scope (plan decision Q-F12). The record covers the step after its three independent
 reviews (session and idle security, accessibility, tests and documentation; no Blocker or High),
-whose findings were fixed as new commits; the branch was then rebased onto F.7's F.7 with its CodeRabbit fixes (F.7 with its CodeRabbit fixes), and every slow check below ran on that tree.
+whose findings were fixed as new commits; the branch was then rebased onto F.7 with its CodeRabbit
+fixes, and every slow check below ran on that tree.
 
 ## 1. Record
 
 | Field | Value |
 |---|---|
-| Step | F.9 of [`FRONTEND_PLAN.md`](../FRONTEND_PLAN.md), branch `feature/dashboard-f9`, on F.7's F.7 with its CodeRabbit fixes |
-| Commit verified | The F.9 tree verified here (named by content, see the addendum), the branch's head when the checks below ran: 40 commits on F.7 with its CodeRabbit fixes, after the coordinator's rebase onto F.7's CodeRabbit fixes. The commit that records this run changes documentation only (this file, `docs/architecture.md`, the plan's F.9 record); every command below ran on the F.9 tree verified here's tree |
+| Step | F.9 of [`FRONTEND_PLAN.md`](../FRONTEND_PLAN.md), branch `feature/dashboard-f9`, on F.7 with its CodeRabbit fixes |
+| Commit verified | The F.9 tree described here (named by its content, not by hash; see the addendum), the branch's head when the checks below ran: 40 commits on F.7 with its CodeRabbit fixes, after the coordinator's rebase. The commit that records this run changes documentation only (this file, `docs/architecture.md`, the plan's F.9 record); every command below ran on that tree |
 | Date | 2026-12-10 (UTC) |
 | Environment | macOS 27.2.1 (Darwin 27.2.0, arm64); Docker Engine 29.9.3 (Docker Desktop); Python 3.14.7; OpenJDK 25.0.2 (Homebrew build) and Gradle 9.9.3 (the committed Wrapper) for the host `bootJar`; Node.js 26.13.0 and npm 11.20.0 in the pinned `node:26.13.0-alpine3.24` image for the frontend checks; host Node.js 24.12.0 for the audit gate and `npm audit signatures`; Playwright 1.65.2 in `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` (the image `scripts/verify-dashboard-e2e.py` pins), Chromium and Firefox; axe-core 4.14.1 through `@axe-core/playwright` |
 | Images | Built locally from the verified tree as in F.4 to F.7, tag `:f9`: the backend's runtime stage around a host `bootJar` (a local substitute for `docker build backend`, which cannot download Gradle dependencies through this workstation's TLS-intercepting proxy), PostgreSQL from `deploy/postgres`, Keycloak from `deploy/keycloak`, the dashboard through the F.4 local substitute of `frontend/Dockerfile` (offline npm cache, no `apk upgrade`) |
@@ -189,6 +190,15 @@ exception of WCAG 2.2.1 (Timing Adjustable), and record it here.
   `givenAbsoluteTimeoutReached_whenExtendClicked_thenSignedOut` shows the browser sent to
   `/auth/session-ended`. Unsaved form input of that page is lost, which the two-minute warning gives
   time to avoid.
+- **The alternative considered: a limit of at least 20 hours.** WCAG 2.2.1 also exempts a time
+  limit longer than 20 hours, and `HOOKRELAY_SESSION_ABSOLUTE_SECONDS` accepts up to 86,400 seconds
+  (24 hours), so a deployment could meet the criterion without the exception by setting it to at
+  least 72,000 seconds. The maintainer kept 12 hours: it halves the time a stolen or forgotten
+  session cookie stays usable, makes every user sign in through Keycloak again at least once per
+  working day, and matches the realm's SSO session maximum (`ssoSessionMaxLifespan` 43,200 seconds
+  in `deploy/keycloak/realm/hookrelay-realm.json`), past which the refresh grant that verifies an
+  extension fails, so a longer dashboard limit would also need a longer Keycloak session. The
+  decision stays 12 hours, as the security exception above.
 - **Owner and review.** Owner: the maintainer. Review date: 2027-06-10, or earlier if the session
   limits or the warning change.
 
@@ -268,16 +278,17 @@ None of these is evidence for this record; each ran on a tree that was later reb
 - On the first F.9 tree (before the review): three runs, the first two failed (13 and 5 failures in
   182 main-phase tests, fixed in test commits and in the two component fixes of section 3), the
   third passed (91 main-phase tests in each browser).
-- On F.7 before its CodeRabbit fixes's tree, after the review fixes: the first run failed 2 of 192 main-phase tests (the
-  backend-401 phase did not run): `givenIdleWarning_whenScannedWithAxe_…` in both browsers counted
+- On the tree based on F.7 before its CodeRabbit fixes, after the review fixes: the first run
+  failed 2 of 192 main-phase tests (the backend-401 phase did not run): `givenIdleWarning_whenScannedWithAxe_…` in both browsers counted
   one failed request where the test, newly, fails two (the extension and the read); after the
   count's correction the second run passed (96 main-phase tests in each browser).
-- On F.7 with its CodeRabbit fixes's tree (the F.9 tree verified here), with F.7's added e2e test: the run of section 2, the only one,
-  passed.
+- On the tree based on F.7 with its CodeRabbit fixes (the tree described here), with F.7's added
+  e2e test: the run of section 2, the only one, passed.
 
 ## 10. Review findings
 
-The three F.9 reviews' findings and their outcome; the commits are the branch's review-fix commits (after the F.9 implementation's own record commit).
+The three F.9 reviews' findings and their outcome. The fixes are the branch's review-fix commits,
+which follow the commit that recorded the F.9 implementation's first verification.
 
 | Finding | Outcome |
 |---|---|

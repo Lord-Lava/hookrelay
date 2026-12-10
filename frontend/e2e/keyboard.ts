@@ -10,7 +10,7 @@ import type { Locator, Page } from '@playwright/test';
  * through it.
  */
 
-/** The most Tab presses a journey may need to reach one control (Q-D8: list timestamps are tab stops). */
+/** The most Tab presses a journey may need to reach one control (a full list and its pager: since Q-D8 was refined in F.9, list timestamps are not Tab stops). */
 const MAX_TAB_STOPS = 120;
 
 interface FocusState {
