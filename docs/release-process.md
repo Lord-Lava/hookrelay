@@ -32,7 +32,11 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
       `main`;
    2. builds `ghcr.io/lord-lava/hookrelay:vX.Y.Z` from source with
       `--build-arg APP_VERSION=X.Y.Z --build-arg VCS_REF=<commit>` (strict Gradle dependency
-      verification inside the build stage) and checks the version label;
+      verification inside the build stage) and checks the version label. The release build takes
+      no Gradle cache and no dependency seed: its build stage resolves every dependency online from
+      an empty Gradle home ([Caches](testing.md#caches)), and `scripts/docker-build-ci.sh` retries
+      only a build that a repository answered with HTTP 429 (three attempts, never after a
+      dependency verification failure);
    3. **Trivy gate**: `HOOKRELAY_IMAGE=<image> scripts/scan-containers.sh`, which fails on any
       HIGH or CRITICAL vulnerability, any secret in the tracked files, or a scanner error, and
       writes the image SBOM. Nothing is pushed before this step passes;
