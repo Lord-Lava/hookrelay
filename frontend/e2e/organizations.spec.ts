@@ -265,10 +265,10 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await expectNoSeriousAxeViolations(page, testInfo, 'settings');
   // a new document for the typing, so the pristine scan above and the typing never share one
   await page.reload();
-  await page.getByLabel('Organization name').fill('');
+  await page.getByLabel('Organization name', { exact: true }).fill('');
   await page.getByRole('button', { name: 'Save name' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
-  await expect(page.getByLabel('Organization name')).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByLabel('Organization name', { exact: true })).toHaveAttribute('aria-invalid', 'true');
   if (scanTypedForms) {
     await expectNoSeriousAxeViolations(page, testInfo, 'settings with an error summary');
   }
@@ -482,7 +482,7 @@ async function captureRenameAction(page: Page, settingsPath: string, name: strin
     await route.continue();
   });
   await page.goto(settingsPath);
-  await page.getByLabel('Organization name').fill(name);
+  await page.getByLabel('Organization name', { exact: true }).fill(name);
   await page.getByRole('button', { name: 'Save name' }).click();
   await expect.poll(() => captured !== undefined).toBe(true);
   await page.unroute(`${DASHBOARD}${settingsPath}`);
@@ -491,7 +491,7 @@ async function captureRenameAction(page: Page, settingsPath: string, name: strin
 
 async function expectOrganizationName(page: Page, settingsPath: string, name: string): Promise<void> {
   await page.goto(settingsPath);
-  await expect(page.getByLabel('Organization name')).toHaveValue(name);
+  await expect(page.getByLabel('Organization name', { exact: true })).toHaveValue(name);
 }
 
 test('givenCraftedServerActionPostWithNullOrigin_whenSubmitted_thenForbidden', async ({ page }, testInfo) => {

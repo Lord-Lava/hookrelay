@@ -41,7 +41,10 @@ export const PROJECTS = ['chromium', 'firefox'] as const;
  * others are the roles of the F.4 journeys, each test with its own owner, because one user may
  * create at most five organizations a day (docs/AUTH_PLAN.md A.8). The F.5 journeys add the owners
  * and members of the project and API-key tests, the F.6 journeys those of the endpoint, delivery and
- * event tests (each owner creates at most four organizations).
+ * event tests (each owner creates at most four organizations). The F.7 journeys add their own users:
+ * a destructive test deletes only a user created for it (`deleter`, `deletionPending`), so no other
+ * test's user is affected. `deletionPending`'s address is the one the stack's Keycloak admin fault
+ * proxy fails once for (scripts/verify-dashboard-e2e.py FAULT_EMAILS), so its deletion is pending.
  */
 export const USER_LABELS = [
   'primary',
@@ -77,6 +80,17 @@ export const USER_LABELS = [
   'deliveriesPagingOwner',
   'operationsAuditor',
   'operationsNarrowOwner',
+  'deletionOwner',
+  'deleter',
+  'deletionPending',
+  'soleOwner',
+  'accountKeeper',
+  'accountUnverified',
+  'deactivationOwner',
+  'deactivationAdmin',
+  'auditOwner',
+  'auditAdmin',
+  'auditDeveloper',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
@@ -166,6 +180,34 @@ export async function setEmailVerified(user: TestUser, verified: boolean): Promi
   // The whole representation goes back: the realm's user profile validates every attribute of an update.
   const representation = (await adminCall(`/users/${id}`, { method: 'GET' }, 200)) as Record<string, unknown>;
   await adminCall(`/users/${id}`, { method: 'PUT', body: JSON.stringify({ ...representation, emailVerified: verified }) }, 204);
+}
+
+const KEYCLOAK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** A test user's Keycloak user ID, or null when Keycloak has no such user (deleted, F.7). */
+export async function keycloakUserId(user: TestUser): Promise<string | null> {
+  const users = await adminCall(`/users?exact=true&email=${encodeURIComponent(user.email)}`, { method: 'GET' }, 200);
+  const first: unknown = Array.isArray(users) ? users[0] : undefined;
+  if (first === undefined) {
+    return null;
+  }
+  const id = typeof first === 'object' && first !== null ? (first as Record<string, unknown>)['id'] : undefined;
+  if (typeof id !== 'string' || !KEYCLOAK_ID.test(id)) {
+    throw new Error('Keycloak answered a user without a usable ID');
+  }
+  return id;
+}
+
+/** How many SSO sessions Keycloak holds for the user (Admin REST API `GET /users/{id}/sessions`). */
+export async function keycloakSessionCount(id: string): Promise<number> {
+  if (!KEYCLOAK_ID.test(id)) {
+    throw new Error('not a Keycloak user ID');
+  }
+  const sessions = await adminCall(`/users/${id}/sessions`, { method: 'GET' }, 200);
+  if (!Array.isArray(sessions)) {
+    throw new Error('Keycloak answered sessions that are not a list');
+  }
+  return sessions.length;
 }
 
 const DASHBOARD_CLIENT = 'hookrelay-dashboard';
