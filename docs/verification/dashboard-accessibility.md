@@ -24,7 +24,7 @@ whose findings were fixed as new commits; the branch was then rebased onto F.7's
 | CI run | None. The branch is not pushed (pushing needs the maintainer's authorization), so no GitHub Actions run covers this commit |
 
 
-**Addendum (2026-12-10).** After this run the branch was moved onto one more F.7 commit, a unit test for a slow 202 account deletion (CodeRabbit on #71), and gained a comment-only commit. With them the unit suite has 864 tests, all passing (typecheck and lint clean); the e2e, live-smoke and Python results above are unaffected, since neither commit changes code that those checks run. Commit hashes are not cited: the branch is applied with `git am`, which gives every commit a new hash.
+**Addendum (2026-12-10).** After the recorded F.9 run, the F.7 base gained a further end-to-end regression for a delayed Keycloak lookup followed by a delayed Keycloak `DELETE` 503 after `DELETION_PENDING` (CodeRabbit on #71). The stacked branch therefore has 98 main-phase Playwright tests and one backend-401 test per browser; the 97-test F.9 run above predates this additional inherited F.7 test, which CI must also run. The slow-202 unit regression already in F.7 brings the frontend unit suite to 864 tests, all passing; typecheck and lint are clean. The live-smoke and Python results above describe the recorded F.9 verification tree and have not been rerun on the stacked head. Commit hashes are not cited because the branch was reconstructed from the patch.
 
 ## 2. Commands and results
 
@@ -37,7 +37,7 @@ repository root unless a directory is named.
 | `npm ls --all` (frontend, Node.js image) | 0 | 932 lines, no missing, invalid or extraneous package |
 | `npm run lint` (frontend, Node.js image) | 0 | ESLint with `--max-warnings=0`: no finding |
 | `npm run typecheck` (frontend, Node.js image) | 0 | `tsc --noEmit`: no error |
-| `npm test` (frontend, Node.js image) | 0 | 863 tests in 134 suites, 863 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo |
+| `npm test` (frontend, Node.js image) | 0 | 864 tests in 134 suites, 864 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo |
 | `npm run build` (frontend, Node.js image) | 0 | Next.js 16.5.0 production build, compiled successfully |
 | `npm run test:standalone` (frontend, Node.js image, after the build) | 0 | 12 tests in 2 suites, 12 passed, 0 failed, 0 skipped (the review added the aged-session extension, the Server Action answer's headers and the 500 page's headers) |
 | `node scripts/audit-gate.mjs` (frontend, host) | 0 | npm audit: 0 info, 0 low, 0 moderate, 0 high, 0 critical; 0 HIGH/CRITICAL findings without a valid exception, 0 exception problems |
