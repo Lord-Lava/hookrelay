@@ -342,9 +342,20 @@ test('givenKeyboardOnly_whenFilteringTheAuditLogAndReadingATimestamp_thenSucceed
   await expect(table.locator('time[tabindex]')).toHaveCount(0);
   await activate(page, page.getByRole('button', { name: /^Show exact times/ }));
 
-  // Then: the times show the exact local and UTC time, and the button says what it does next
+  // Then: the times show the exact local and UTC time, the button says what it does next, and the
+  // polite live region beside it announces the change (F.9 PR review 16)
   await expect(time).toContainText('UTC');
   await expect(page.getByRole('button', { name: /^Show relative times/ })).toBeFocused();
+  const announcement = page.getByRole('button', { name: /^Show (exact|relative) times in / }).locator('xpath=following-sibling::*[@aria-live="polite"]');
+  await expect(announcement).toHaveText('Exact times shown');
+
+  // When: the button again
+  await page.keyboard.press('Enter');
+
+  // Then: relative times again, announced
+  await expect(time).not.toContainText('UTC');
+  await expect(page.getByRole('button', { name: /^Show exact times/ })).toBeFocused();
+  await expect(announcement).toHaveText('Exact times hidden');
 });
 
 test('givenKeyboardOnly_whenDeactivatingAnOrganization_thenSucceeds', async ({ page }, testInfo) => {
