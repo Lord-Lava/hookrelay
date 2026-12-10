@@ -86,6 +86,7 @@ export function parseRole(formData: FormData, name = 'role'): Role | null {
 export type FormContext =
   | 'organization-create'
   | 'organization-rename'
+  | 'organization-deactivate'
   | 'invitation-create'
   | 'invitation-revoke'
   | 'member-change'
@@ -125,6 +126,7 @@ function knownFieldErrors(problem: BackendProblem, fields: readonly string[]): R
 const FORM_FIELDS: Readonly<Record<FormContext, readonly string[]>> = {
   'organization-create': ['name'],
   'organization-rename': ['name'],
+  'organization-deactivate': [],
   'invitation-create': ['email', 'role'],
   'invitation-revoke': [],
   'member-change': ['role'],

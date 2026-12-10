@@ -3,7 +3,7 @@ import 'server-only';
 import type { Role } from '#lib/roles.ts';
 import { consolePath } from '#server/backend/client.ts';
 import type { BackendResult } from '#server/backend/client.ts';
-import { organizationListSchema, organizationSchema } from '#server/backend/schemas.ts';
+import { organizationDeactivationSchema, organizationListSchema, organizationSchema } from '#server/backend/schemas.ts';
 import type { ConsoleCaller } from '#server/dal/render.ts';
 
 /**
@@ -78,4 +78,32 @@ export async function renameOrganization(
     schema: organizationSchema,
   });
   return mapResult(result, toView);
+}
+
+export interface DeactivationView {
+  readonly revokedApiKeys: number;
+  readonly revokedInvitations: number;
+}
+
+/**
+ * `POST …/{id}/deactivate` with `confirmName` (ORG_DEACTIVATE, owners; docs/AUTH_PLAN.md A.7 H.3):
+ * the backend compares it with the current name again (exact, after trimming) and answers 400 on a
+ * mismatch; on success every API key and open invitation is revoked and the organization's routes
+ * answer 404.
+ */
+export async function deactivateOrganization(
+  call: ConsoleCaller,
+  organizationId: string,
+  confirmName: string,
+): Promise<BackendResult<DeactivationView>> {
+  const result = await call({
+    method: 'POST',
+    path: consolePath`/v1/console/organizations/${organizationId}/deactivate`,
+    body: { confirmName },
+    schema: organizationDeactivationSchema,
+  });
+  return mapResult(result, (deactivation) => ({
+    revokedApiKeys: deactivation.revokedApiKeys,
+    revokedInvitations: deactivation.revokedInvitations,
+  }));
 }
