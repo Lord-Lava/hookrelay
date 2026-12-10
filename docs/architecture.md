@@ -4966,7 +4966,7 @@ against the dashboard image of the parent commit dc6655c (no endpoints page). No
 step adds no dependency, and its one BFF route (`GET /projects/{projectId}/events/{eventId}/data`)
 reads the event through the existing DAL with the session's token.
 
-**Evidence (step F.7).** The Playwright suite (64 tests per browser in the main phase and one in the
+**Evidence (step F.7).** The Playwright suite (61 tests per browser in the main phase and one in the
 backend-401 phase, Chromium and Firefox) against the real Keycloak and backend: a member deletes the
 account (204), lands on `/signed-out` without the session cookie, and Keycloak refuses the
 credentials; a deletion whose Keycloak admin lookup fails once is pending (202), and the end-session
@@ -4997,3 +4997,22 @@ dashboard image of the parent commit eaeb5dc (no Account link in the account men
 the step adds no dependency and no BFF endpoint; ADR-037's session rules apply to the deletion (the
 session and the stash entry removed, the cookies cleared, RP-initiated logout as `/auth/logout` does
 it).
+
+**Evidence (F.7 review fixes).** After the three independent F.7 reviews (security, tests and docs,
+UI and accessibility; no Blocker or High), the branch was rebased onto F.6's final commit 51ab85b and
+the fixes were added as new commits. The Playwright suite (64 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) adds these journeys: the harness's seeded audit paging organization
+(60 events with a system and an operator actor and a row at the contract's maxima) pages by 50 and
+12, and with the project filter by 50 and 5, the filter and `limit=50` kept by both links and every
+next-page request; the widest row stays within the table's width at 1280 and 320 px; an unlisted
+project stays selected; a broken page link offers "First page"; an owner's crafted deactivation
+without the field, or replayed after a rename, is refused; both deletions clear the three
+signed-in cookies; the member's deletion shows "Deleted user". axe found no violation on any F.7
+page or state; the invalid filter, the filtered empty list and the broken link in both browsers, the
+mistyped phrase and the wrong organization name in Chromium only (after typing, F.4's Firefox crash).
+Assertions on tokens, secrets and logs no longer quote the value when they fail, and the harness
+redacts the run's output and JUnit report. Run on 2026-12-10 on commit 2005b4b, with images built
+from that tree locally as in F.5: the main phase passed 64 tests in each browser (128) and the
+backend-401 phase one in each (2), with no failure, error or skip; none of the 120 secrets the tests
+recorded was in any of the 17 log captures, and the run's log and JUnit reports hold no JWS.
+`scripts/verify-compose-prod.py --live` passed with the same images (27 static rules and 29 runtime
+assertions).
