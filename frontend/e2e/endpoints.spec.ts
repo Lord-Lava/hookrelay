@@ -130,15 +130,18 @@ test('givenTwentyFiveEndpoints_whenPaging_thenTwoOffsetPagesWithTotal', async ({
   await expect(pager.getByRole('link', { name: 'Previous page' })).toHaveCount(0);
   const first = await rowUrls();
 
-  // When: the next page
-  await pager.getByRole('link', { name: 'Next page' }).click();
-  await page.waitForURL(`${DASHBOARD}${path}?page=1&size=20`);
+  // When: the next page, by keyboard
+  await pager.getByRole('link', { name: 'Next page' }).focus();
+  await page.keyboard.press('Enter');
+  await page.waitForURL(`${DASHBOARD}${path}?page=1&size=20#endpoint-list`);
 
   // Then: the other 5, "Page 2 of 2", no "Next page" link; together each endpoint once
   await expect(page.getByRole('table', { name: 'Endpoints' }).locator('tbody tr')).toHaveCount(5);
   await expect(pager).toContainText('Page 2 of 2');
   await expect(pager.getByRole('link', { name: 'Next page' })).toHaveCount(0);
-  await expect(pager.getByRole('link', { name: 'Previous page' })).toHaveAttribute('href', `${path}?page=0&size=20`);
+  await expect(pager.getByRole('link', { name: 'Previous page' })).toHaveAttribute('href', `${path}?page=0&size=20#endpoint-list`);
+  // the view returns to the list, not to where the link was
+  await expect(page.locator('#endpoint-list')).toBeInViewport();
   const second = await rowUrls();
   expect([...first, ...second].sort()).toEqual([...urls].sort());
 

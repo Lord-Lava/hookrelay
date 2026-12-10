@@ -75,7 +75,7 @@ export default async function EndpointsPage({ params, searchParams }: Props) {
     loaded.kind === 'problem' ? (
       <PageProblemView problem={loaded.problem} requestId={loaded.requestId} retryHref={path} firstPageHref={firstPageHref} organizationName={organization.name} headingLevel={2} />
     ) : (
-      <section aria-label="Endpoint list" className={styles['section']}>
+      <section id="endpoint-list" aria-label="Endpoint list" className={styles['section']}>
         <PageStatusRegion />
         {deleted ? (
           <Banner tone="success" role="status">
@@ -101,7 +101,7 @@ export default async function EndpointsPage({ params, searchParams }: Props) {
                 createdAt: endpoint.createdAt,
               }))}
             />
-            <OffsetPager path={path} page={page} size={size} total={loaded.value.total} summary={count(loaded.value.total)} label="Pagination" />
+            <OffsetPager path={path} page={page} size={size} total={loaded.value.total} summary={count(loaded.value.total)} label="Pagination" fragment="#endpoint-list" />
           </>
         )}
       </section>

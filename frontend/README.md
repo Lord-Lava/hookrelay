@@ -387,9 +387,12 @@ replay form submitted twice at once (two requests with one key, one new cycle, "
 already started"), a disabled endpoint's 409 with the way to the endpoint and the reason kept for
 the retry, a reason over 160 characters refused with a focused error summary, no replay control for a
 delivered delivery or a viewer (who sees the endpoint pages without controls); fifty deliveries
-paged once each in the backend's order; no page-level horizontal scroll at 320 CSS px with a
-278-character URL (cut with an ellipsis in the list) and a 116-character event type, nor at 768,
-1024 and 1280 px, where the filters' disclosure button is hidden; and axe scans of every F.6 page
+paged once each in the backend's order, "Next page" by keyboard returning the view to the list, and
+a broken page link (limit out of range, malformed or 129-character cursor) answered with "This page
+link is no longer valid" and "First page"; no page-level horizontal scroll at 320 CSS px with a URL
+and an event type at the contract's maximum (2048 and 128 characters, cut with an ellipsis in the
+lists, whose tables stay near their designed width), nor at 768, 1024 and 1280 px, where the
+filters' disclosure button is hidden; and axe scans of every F.6 page
 and dialog (disable, rotate, delete, replay). Four states are scanned in Chromium only: the
 endpoint form with a typed URL and the one-time signing secret after it (F.4's and F.5's crash of
 Firefox's content process when axe meets typing), and the rotated signing secret and the delivery
