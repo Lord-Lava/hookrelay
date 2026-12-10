@@ -82,8 +82,11 @@ class NvdRefreshTest(unittest.TestCase):
 
     # ==================== FAIL-CLOSED TESTS ====================
 
-    def test_givenUpdateFails_whenRefreshed_thenFailsAndLeavesNoStamp(self):
-        # Given
+    def test_givenRestoredDatabaseAndUpdateFails_whenRefreshed_thenFailsAndNeverStampsTheOldDatabase(self):
+        # Given: a restored cache, database and stamp, that stamp could vouch for if the failure were ignored
+        restored = b'synthetic-restored-h2-mvstore'
+        database = self.data_dir / 'odc.mv.db'
+        database.write_bytes(restored)
         self._plant_old_stamp()
 
         # When
@@ -91,8 +94,10 @@ class NvdRefreshTest(unittest.TestCase):
 
         # Then
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual(1, len(calls))
+        self.assertEqual(['--no-daemon dependencyCheckUpdate'], calls)
         self.assertFalse(self.stamp.exists())
+        self.assertEqual(restored, database.read_bytes())
+        self.assertNotIn('Stamped NVD cache', result.stdout)
 
     def test_givenUpdateLeavesALockFile_whenRefreshed_thenStampRefusesAndNoStampExists(self):
         # When
