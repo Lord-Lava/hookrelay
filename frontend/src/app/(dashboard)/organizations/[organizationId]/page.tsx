@@ -106,6 +106,14 @@ export default async function OrganizationPage({ params, searchParams }: Props) 
               <dd>Invite people by link</dd>
             </div>
           ) : null}
+          {can(organization.role, 'AUDIT_READ') ? (
+            <div>
+              <dt>
+                <Link href={`${base}/audit`}>Audit log</Link>
+              </dt>
+              <dd>Every change, newest first</dd>
+            </div>
+          ) : null}
           {can(organization.role, 'ORG_UPDATE') ? (
             <div>
               <dt>

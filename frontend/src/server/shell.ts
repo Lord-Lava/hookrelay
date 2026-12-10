@@ -29,7 +29,7 @@ export interface ShellNavItem {
   readonly href: string;
   readonly label: string;
   /** Absent for "All projects" (design section D.2 gives it no icon). */
-  readonly icon?: 'overview' | 'members' | 'invitations' | 'settings' | 'apiKeys' | 'endpoints' | 'deliveries';
+  readonly icon?: 'overview' | 'members' | 'invitations' | 'audit' | 'settings' | 'apiKeys' | 'endpoints' | 'deliveries';
   readonly exact?: boolean;
   /** Other path prefixes the item is current for (`#lib/navigation.ts`). */
   readonly alsoCurrentBelow?: readonly string[];
@@ -73,7 +73,7 @@ function projectNav(organization: ShellOrganization, project: ShellProject): rea
   return items;
 }
 
-/** The sections of an organization the role may open (Audit log and billing arrive later). */
+/** The sections of an organization the role may open (design D.2 order; Usage and Billing arrive with F.8). */
 export function organizationNav(organization: ShellOrganization, project: ShellProject | null = null): readonly (ShellNavItem | ShellNavGroup)[] {
   const base = `/organizations/${organization.id}`;
   const items: (ShellNavItem | ShellNavGroup)[] = [
@@ -91,6 +91,9 @@ export function organizationNav(organization: ShellOrganization, project: ShellP
   ];
   if (can(organization.role, 'INVITATION_MANAGE')) {
     items.push({ href: `${base}/invitations`, label: 'Invitations', icon: 'invitations' });
+  }
+  if (can(organization.role, 'AUDIT_READ')) {
+    items.push({ href: `${base}/audit`, label: 'Audit log', icon: 'audit' });
   }
   if (can(organization.role, 'ORG_UPDATE')) {
     items.push({ href: `${base}/settings`, label: 'Settings', icon: 'settings' });

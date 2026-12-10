@@ -135,3 +135,78 @@ export function errorCodeLegend(code: string): ErrorCodeLegend {
     ? { code, meaning: ERROR_CODES[code] as string, recognised: true }
     : { code, meaning: 'Unrecognised code', recognised: false };
 }
+
+/** The audit log's action labels of docs/design/dashboard.md section F.7 (step F.7). */
+const AUDIT_ACTIONS: Readonly<Record<string, string>> = {
+  ORGANIZATION_CREATED: 'Created the organization',
+  ORGANIZATION_RENAMED: 'Renamed the organization',
+  ORGANIZATION_DEACTIVATED: 'Deactivated the organization',
+  MEMBERSHIP_ADDED: 'Added a member',
+  MEMBERSHIP_ROLE_CHANGED: "Changed a member's role",
+  MEMBERSHIP_REMOVED: 'Removed a member',
+  MEMBERSHIP_LEFT: 'Left the organization',
+  USER_DELETED: 'Deleted their account',
+  INVITATION_CREATED: 'Invited someone',
+  INVITATION_REVOKED: 'Revoked an invitation',
+  INVITATION_ACCEPTED: 'Accepted an invitation',
+  PROJECT_CREATED: 'Created a project',
+  PROJECT_RENAMED: 'Renamed a project',
+  API_KEY_CREATED: 'Created an API key',
+  API_KEY_REVOKED: 'Revoked an API key',
+  ENDPOINT_CREATED: 'Created an endpoint',
+  ENDPOINT_UPDATED: 'Changed an endpoint',
+  ENDPOINT_ENABLED: 'Enabled an endpoint',
+  ENDPOINT_DISABLED: 'Disabled an endpoint',
+  ENDPOINT_DELETED: 'Deleted an endpoint',
+  ENDPOINT_SECRET_ROTATED: 'Rotated a signing secret',
+  SUBSCRIPTION_ADDED: 'Subscribed an endpoint',
+  SUBSCRIPTION_REMOVED: 'Unsubscribed an endpoint',
+  DELIVERY_REPLAYED: 'Replayed a delivery',
+};
+
+export interface AuditActionLabel {
+  readonly label: string;
+  /** False for a code this table does not know (a newer backend): the page shows it raw, in mono. */
+  readonly recognised: boolean;
+}
+
+/** An audit row's `action`; any other code is shown raw (section F.7). */
+export function auditActionLabel(action: string): AuditActionLabel {
+  return Object.hasOwn(AUDIT_ACTIONS, action) ? { label: AUDIT_ACTIONS[action] as string, recognised: true } : { label: action, recognised: false };
+}
+
+/**
+ * An audit row's actor (docs/FRONTEND_PLAN.md F.7 H, design E.19): a user's email, "Deleted user"
+ * for a user without one (account deletion pending or done), "HookRelay" for the system and
+ * "Operator" for the operator.
+ */
+export function auditActorLabel(actor: { readonly type: string; readonly email: string | null }): string {
+  if (actor.type === 'SYSTEM') {
+    return 'HookRelay';
+  }
+  if (actor.type === 'OPERATOR') {
+    return 'Operator';
+  }
+  return actor.email ?? 'Deleted user';
+}
+
+const AUDIT_TARGETS: Readonly<Record<string, string>> = {
+  ORGANIZATION: 'Organization',
+  MEMBERSHIP: 'Member',
+  USER: 'User',
+  INVITATION: 'Invitation',
+  PROJECT: 'Project',
+  API_KEY: 'API key',
+  ENDPOINT: 'Endpoint',
+  DELIVERY: 'Delivery',
+};
+
+/** An audit row's `targetType` as a noun ("Member 5d1c…"); an unknown type stays raw. */
+export function auditTargetLabel(targetType: string): string {
+  return Object.hasOwn(AUDIT_TARGETS, targetType) ? (AUDIT_TARGETS[targetType] as string) : targetType;
+}
+
+/** An audit row's `details` as "key value" text pairs (design E.19: "from admin to developer"). */
+export function auditDetailsText(details: readonly (readonly [name: string, value: string])[]): string {
+  return details.map(([name, value]) => `${name} ${value}`).join(' ');
+}

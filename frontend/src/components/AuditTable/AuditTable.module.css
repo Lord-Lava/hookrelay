@@ -1,0 +1,30 @@
+/* The audit log of docs/design/dashboard.md E.19: it scrolls inside its region at narrow widths
+   (D-UI7); long actors and details are cut with an ellipsis (TruncatedText). */
+.table {
+  min-width: 52rem;
+}
+
+.when {
+  white-space: nowrap;
+  font-weight: var(--hr-font-weight-regular);
+}
+
+.actor {
+  --hr-truncate-width: 16rem;
+}
+
+.action {
+  --hr-truncate-width: 18rem;
+}
+
+.mono {
+  font-family: var(--hr-font-mono);
+  white-space: nowrap;
+}
+
+.request {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--hr-space-1);
+}

@@ -32,9 +32,10 @@ const USER: CurrentUser = {
 // ==================== NAVIGATION TESTS ====================
 
 describe('shell', () => {
+  // Step F.7 adds the Audit log (AUDIT_READ: owners and admins) between Invitations and Settings (design D.2).
   const items: ReadonlyArray<readonly [name: string, role: Role, labels: readonly string[]]> = [
-    ['givenOwner_whenShellBuilt_thenEverySectionOfStepF4', 'owner', ['Overview', 'Projects', 'Members', 'Invitations', 'Settings']],
-    ['givenAdmin_whenShellBuilt_thenEverySectionOfStepF4', 'admin', ['Overview', 'Projects', 'Members', 'Invitations', 'Settings']],
+    ['givenOwner_whenShellBuilt_thenEverySectionOfStepF4', 'owner', ['Overview', 'Projects', 'Members', 'Invitations', 'Audit log', 'Settings']],
+    ['givenAdmin_whenShellBuilt_thenEverySectionOfStepF4', 'admin', ['Overview', 'Projects', 'Members', 'Invitations', 'Audit log', 'Settings']],
     ['givenDeveloper_whenShellBuilt_thenNoInvitationsOrSettings', 'developer', ['Overview', 'Projects', 'Members']],
     ['givenViewer_whenShellBuilt_thenNoInvitationsOrSettings', 'viewer', ['Overview', 'Projects', 'Members']],
   ];
