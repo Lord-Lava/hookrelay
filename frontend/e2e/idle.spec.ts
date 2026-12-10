@@ -338,6 +338,8 @@ test('givenCouldNotCheckDialog_whenEscapePressed_thenHiddenAndAutomaticRetriesGo
 
   // Then: the dialog closes
   await expect(idleDialog(page)).toBeHidden();
+  await expect.poll(() => openings.at(-1), { message: 'the recorder saw the dialog close' }).toBe('closed');
+  const openingsAtEscape = openings.length;
 
   // When: the first automatic retry is due, 30 seconds after the failed check, and fails
   await page.clock.runFor(30_000);
@@ -355,8 +357,9 @@ test('givenCouldNotCheckDialog_whenEscapePressed_thenHiddenAndAutomaticRetriesGo
   await expect(idleDialog(page)).toBeHidden();
   expect(sessionEnded).toEqual([]);
   await expect(page).toHaveURL(`${DASHBOARD}${PROTECTED_PAGE}`);
-  // the warning, then "could not check" (closed and opened again), then closed by Escape only
-  expect(openings).toEqual(['open', 'closed', 'open', 'closed']);
+  // closed by Escape, it never opened again (the recorder reads `open` when its callback runs, so
+  // the close and reopen into "could not check" within one task reads as two openings)
+  expect(openings.slice(openingsAtEscape)).toEqual([]);
 });
 
 // ==================== BROWSER CLOCK SKEW ====================

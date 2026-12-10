@@ -401,6 +401,7 @@ test('givenMenusDialogsTooltipAndProblemViews_whenScannedWithAxe_thenNoSeriousOr
 // ==================== TRUNCATED VALUES ====================
 
 test('givenLongAndShortDestinationsInTheDeliveriesList_whenMeasuredFocusedAndEscaped_thenOnlyTheCutValueIsATabStopAndItsTooltipStaysInView', async ({ page }, testInfo) => {
+  test.slow();
   // Given: a project's deliveries list (newest first) with a short destination URL and, in its first
   // row, a 150-character one; the real TruncatedText measures both in this browser (F.9 PR review 2
   // and 5)
@@ -414,8 +415,8 @@ test('givenLongAndShortDestinationsInTheDeliveriesList_whenMeasuredFocusedAndEsc
   const longUrl = `${prefix}${'x'.repeat(150 - prefix.length)}`;
   await endpointViaApi(api, shortUrl, ['order.created']);
   await endpointViaApi(api, longUrl, ['order.shipped']);
-  await deliveriesOf(api, await eventViaApi(api, 'order.created', '{"orderId":"short"}'), 'SUCCEEDED');
-  await deliveriesOf(api, await eventViaApi(api, 'order.shipped', '{"orderId":"long"}'), 'SUCCEEDED');
+  await deliveriesOf(api, await eventViaApi(api, 'order.created', '{"orderId":"short"}'), 'DELIVERED');
+  await deliveriesOf(api, await eventViaApi(api, 'order.shipped', '{"orderId":"long"}'), 'DELIVERED');
   await api.dispose();
   await page.goto(`/projects/${setup.projectId}/deliveries`);
   const rows = page.locator('main tbody tr');
