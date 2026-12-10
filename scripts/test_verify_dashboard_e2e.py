@@ -700,10 +700,16 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                         self.assertTrue(keep.is_file())
 
     def test_givenShardArguments_whenMainCalled_thenCheckShardsOrShardPassedToRun(self):
+        # The expected summary comes from the repository's own plan, so a rebalance does not break this test.
+        _, count, planned = e2e.check_shard_plan(REPOSITORY / 'frontend')
+        counts = {shard: e2e.expected_tests(REPOSITORY / 'frontend' / 'e2e', planned[shard]) for shard in planned}
         with contextlib.redirect_stdout(io.StringIO()) as out:
             status = e2e.main(['--check-shards'])
         self.assertEqual(0, status)
-        self.assertIn('66 main, 1 backend-401', out.getvalue())
+        for shard, phase_counts in counts.items():
+            self.assertIn(f"shard {shard}: {len(planned[shard])} specs, {phase_counts['main']} main, "
+                          f"{phase_counts['backend-401']} backend-401", out.getvalue())
+        self.assertIn(f'is in exactly one of {count} shards', out.getvalue())
 
         with mock.patch.object(e2e, 'run', return_value=0) as run, \
                 mock.patch.object(e2e.shutil, 'which', return_value='/usr/bin/docker'):
