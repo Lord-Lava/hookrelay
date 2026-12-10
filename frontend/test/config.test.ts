@@ -173,6 +173,8 @@ describe('refused', () => {
     ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/hookrelay'],
     ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/hookrelay/'],
     ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/master/account'],
+    // the issuer as a mere prefix of another realm's path (F.7 tests review T6)
+    ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/hookrelay-evil/account'],
     ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://evil.example.in/realms/hookrelay/account'],
     ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'http://auth.example.in/realms/hookrelay/account'],
     ['HOOKRELAY_KEYCLOAK_ACCOUNT_URL', 'https://auth.example.in/realms/hookrelay/../master/account'],
