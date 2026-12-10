@@ -9,7 +9,7 @@
 # src/server/backend/types.gen.ts is committed (CI checks its freshness), so the build reads nothing
 # outside frontend/. Both stages use the Node.js base of postman/newman/Dockerfile, pinned by tag and
 # multi-platform index digest (scripts/check-image-pins.py); Dependabot proposes both together.
-FROM node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216 AS build
+FROM node:26.14.0-alpine3.24@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS build
 ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
@@ -35,7 +35,7 @@ RUN npm run build \
 # licence file and no reviewed source.
 RUN node scripts/third-party-notices.mjs --out THIRD-PARTY-NOTICES.txt
 
-FROM node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216
+FROM node:26.14.0-alpine3.24@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f
 # The release workflow passes the tag without its leading v and the commit; other builds keep the
 # package version and an empty revision, so an unlabelled image is visible.
 ARG APP_VERSION=0.0.0
