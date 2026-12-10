@@ -36,6 +36,8 @@ describe('e2e failure messages', () => {
     ['givenNotToBeSecret_whenScanned_thenFound', '  expect(second).not.toBe(secret);'],
     ['givenNotToHaveTextShown_whenScanned_thenFound', '  await expect(oneTimeSecret(page)).not.toHaveText(shown);'],
     ['givenZeroCountOfLeafElements_whenScanned_thenFound', "  await expectShownExactly(page, secret, 0, 'the page');"],
+    ['givenRecorderOfFocusedText_whenScanned_thenFound', "    document.addEventListener('focusin', (event) => focused.push(event.target instanceof HTMLElement ? event.target.innerText : ''));"],
+    ['givenRecorderOfTextContent_whenScanned_thenFound', '    seen.push(element.textContent ?? \'\');'],
   ];
   for (const [name, source] of leaky) {
     test(name, () => {

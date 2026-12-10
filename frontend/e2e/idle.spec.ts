@@ -97,12 +97,20 @@ function reads(actions: IdleActions): IdleActions['seen'] {
   return actions.seen.filter((action) => action.kind === 'read');
 }
 
-/** Records the name of every element that receives focus from now on, in this document. */
+/**
+ * Records which control receives focus from now on, in this document, as a fixed label: the
+ * warning's "Stay signed in" or "Sign out", or `other`. Never an element's text, which a failed
+ * assertion would print into the run's output (a focused page element can hold a secret).
+ */
 async function recordFocus(page: Page): Promise<() => Promise<string[]>> {
   await page.evaluate(() => {
     const focused: string[] = [];
     Object.assign(window, { hookRelayFocused: focused });
-    document.addEventListener('focusin', (event) => focused.push(event.target instanceof HTMLElement ? event.target.innerText : ''));
+    document.addEventListener('focusin', (event) => {
+      const target = event.target;
+      const name = target instanceof HTMLButtonElement && target.closest('[data-idle-warning]') !== null ? (target.textContent ?? '').trim() : '';
+      focused.push(name === 'Stay signed in' ? 'stay-signed-in' : name === 'Sign out' ? 'sign-out' : 'other');
+    });
   });
   return () => page.evaluate(() => (window as unknown as { hookRelayFocused: string[] }).hookRelayFocused);
 }
@@ -132,7 +140,7 @@ test('givenIdleSession_whenWarningShown_thenExtendKeepsSession', async ({ page }
   await expect(stay).toBeFocused();
   // focus went straight to it: the dialog opened with "Stay signed in" as its autofocus, never
   // through "Sign out", its first control (design D.20; F.9 PR review 11)
-  expect(await focused()).toEqual(['Stay signed in']);
+  expect(await focused(), 'the controls focused when the warning opened, as fixed labels').toEqual(['stay-signed-in']);
   await page.keyboard.press('Shift+Tab');
   await expect(dialog.getByRole('button', { name: 'Sign out' })).toBeFocused();
   await page.keyboard.press('Tab');
