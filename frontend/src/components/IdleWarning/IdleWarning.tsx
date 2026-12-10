@@ -6,10 +6,11 @@ import type { SyntheticEvent } from 'react';
 
 import { Banner } from '#components/Banner/Banner.tsx';
 import { button } from '#components/Button/Button.tsx';
-import { browserClocks, escapeAction, HIDDEN, IdleMonitor, minutesText, sessionEndedUrl } from '#lib/idle-session.ts';
+import { browserClocks, HIDDEN, IdleMonitor, minutesText, sessionEndedUrl } from '#lib/idle-session.ts';
 import type { IdleDeadline, IdleView } from '#lib/idle-session.ts';
 
 import styles from './IdleWarning.module.css';
+import { dismissWarning, handleWarningClose, listenToBrowser } from './wiring.ts';
 
 export interface IdleWarningProps {
   /** The layout's server-calculated remaining time, or `ended`; the first check follows at once. */
@@ -43,8 +44,10 @@ function SignOutButton({ label, disabled }: { readonly label: string; readonly d
  * body are its accessible name and description, read when focus moves in. While a request runs the
  * focused button stays focusable (`aria-disabled`), so focus never falls to the page; when the
  * dialog changes form while open (the absolute limit after "Stay signed in", or a failed check) it
- * is closed and opened again, so the new title and text are announced. The timing is
- * `IdleMonitor`'s (`#lib/idle-session.ts`).
+ * is closed and opened again, so the new title and text are announced. A close the browser makes
+ * on its own while the warning shows (no cancelable cancel event) counts as closing it, as Escape
+ * does, and a close event of an earlier opening is ignored (`wiring.ts`, ConfirmDialog's rule). The
+ * timing is `IdleMonitor`'s (`#lib/idle-session.ts`).
  */
 export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps) {
   const [view, setView] = useState<IdleView>(HIDDEN);
@@ -80,24 +83,9 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
   useEffect(() => {
     const instance = startMonitor();
     monitor.current = instance;
-    const onVisibilityChange = (): void => {
-      if (document.visibilityState === 'visible') {
-        instance.resume();
-      }
-    };
-    const onPageShow = (event: PageTransitionEvent): void => {
-      if (event.persisted) {
-        instance.resume();
-      }
-    };
-    const onOnline = (): void => instance.online();
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('pageshow', onPageShow);
-    window.addEventListener('online', onOnline);
+    const stopListening = listenToBrowser(instance, { document, window });
     return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('pageshow', onPageShow);
-      window.removeEventListener('online', onOnline);
+      stopListening();
       instance.stop();
       monitor.current = null;
     };
@@ -139,20 +127,7 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
 
   const onCancel = (event: SyntheticEvent<HTMLDialogElement>): void => {
     event.preventDefault();
-    const current = monitor.current;
-    switch (escapeAction(view)) {
-      case 'extend':
-        void current?.extend();
-        break;
-      case 'dismiss-absolute':
-        current?.dismissAbsolute();
-        break;
-      case 'dismiss-unconfirmed':
-        current?.dismissUnconfirmed();
-        break;
-      case 'none':
-        break;
-    }
+    dismissWarning(view, monitor.current);
   };
 
   return (
@@ -162,6 +137,7 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
       aria-labelledby={open ? titleId : undefined}
       aria-describedby={open ? bodyId : undefined}
       onCancel={onCancel}
+      onClose={(event) => handleWarningClose(view, event.currentTarget, monitor.current)}
       data-idle-warning=""
       data-deadline-read={checked ? 'done' : 'pending'}
     >
