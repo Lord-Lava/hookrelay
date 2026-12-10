@@ -17,8 +17,10 @@ export interface AuditFiltersProps {
   readonly filters: Filters;
   /** The filter's field errors (no request was made); a broken page link is the page's own view. */
   readonly errors: Readonly<Record<string, string>>;
-  /** The organization's projects (`GET …/projects`, decision Q-D6), or null above 100: then an ID field. */
+  /** The organization's projects (`GET …/projects`, decision Q-D6), or null (above 100, or not loaded): then an ID field. */
   readonly projects: readonly ProjectChoice[] | null;
+  /** Set when the project list could not be loaded: the same page, to load it again. */
+  readonly projectsRetryHref?: string | undefined;
 }
 
 const FIELD_ID = 'audit-filter-project';
@@ -29,7 +31,7 @@ const FIELD_ID = 'audit-filter-project';
  * hold it), and "Clear filters" while one applies (design D.6). The page validates the value before
  * any request; a refused value comes back as a field error, shown in the error summary.
  */
-export function AuditFilters({ path, limit, projectId, filters, errors, projects }: AuditFiltersProps) {
+export function AuditFilters({ path, limit, projectId, filters, errors, projects, projectsRetryHref }: AuditFiltersProps) {
   const error = errors['projectId'];
   const invalid = Object.keys(errors).length > 0;
   return (
@@ -42,7 +44,11 @@ export function AuditFilters({ path, limit, projectId, filters, errors, projects
             id={FIELD_ID}
             name="projectId"
             label="Project ID"
-            hint="This organization has more than 100 projects; enter one's ID, or leave it empty for all."
+            hint={
+              projectsRetryHref === undefined
+                ? "This organization has more than 100 projects; enter one's ID, or leave it empty for all."
+                : "Enter a project's ID, or leave it empty for all."
+            }
             defaultValue={projectId}
             error={error}
             autoComplete="off"
@@ -65,6 +71,11 @@ export function AuditFilters({ path, limit, projectId, filters, errors, projects
           {projectId === '' ? null : <Link href={`${path}?${new URLSearchParams({ limit: String(limit) }).toString()}`}>Clear filters</Link>}
         </div>
       </div>
+      {projectsRetryHref === undefined ? null : (
+        <p className={styles['note']}>
+          The project list could not be loaded. <Link href={projectsRetryHref}>Load the project list again</Link>
+        </p>
+      )}
     </form>
   );
 }

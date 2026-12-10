@@ -1,4 +1,6 @@
 import { isUuid } from '#lib/delivery-filters.ts';
+import { ENVIRONMENT_LABELS } from '#lib/environments.ts';
+import type { Environment } from '#lib/environments.ts';
 import { parseKeysetPage, single } from '#lib/paging.ts';
 import type { Checked, KeysetPage, Query } from '#lib/paging.ts';
 
@@ -84,4 +86,40 @@ export function auditProjectOptions(projects: readonly ProjectChoice[], filters:
   const current = filters.projectId;
   const unlisted = current === undefined || projects.some((project) => project.id === current) ? [] : [{ value: current, label: `Project ${current.slice(0, 8)}…` }];
   return [{ value: '', label: 'All projects' }, ...listed, ...unlisted];
+}
+
+/**
+ * The project filter's form: the organization's projects as choices, or the project-ID field when
+ * there are more than {@link AUDIT_PROJECT_CHOICES} or when the list could not be loaded (`null`):
+ * then the page says so and offers to load it again, the events and the current filter staying
+ * (CodeRabbit on #71: a failed list used to leave only "All projects").
+ */
+export function auditFilterChoices(
+  projects: readonly { readonly id: string; readonly name: string; readonly environment: Environment }[] | null,
+): { readonly choices: readonly ProjectChoice[] | null; readonly unavailable: boolean } {
+  if (projects === null) {
+    return { choices: null, unavailable: true };
+  }
+  if (projects.length > AUDIT_PROJECT_CHOICES) {
+    return { choices: null, unavailable: false };
+  }
+  return { choices: projects.map((project) => ({ id: project.id, label: `${project.name} (${ENVIRONMENT_LABELS[project.environment]})` })), unavailable: false };
+}
+
+/** What the audit list's section shows for a loaded page. */
+export type AuditListView = 'list' | 'page-link-invalid' | 'filtered-empty' | 'empty';
+
+/**
+ * An empty page reached by a cursor is a page link that no longer leads anywhere, filtered or not:
+ * it offers the first page of the same filter (CodeRabbit on #71). An empty first page is "No
+ * changes match these filters." when filtered, otherwise the first-use empty state.
+ */
+export function auditListView(page: { readonly empty: boolean; readonly cursor: string | undefined; readonly filtered: boolean }): AuditListView {
+  if (!page.empty) {
+    return 'list';
+  }
+  if (page.cursor !== undefined) {
+    return 'page-link-invalid';
+  }
+  return page.filtered ? 'filtered-empty' : 'empty';
 }

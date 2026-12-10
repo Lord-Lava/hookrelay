@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
-import { auditFirstPageHref, auditProjectOptions, checkAuditQuery, parseAuditFilters } from '#lib/audit-filters.ts';
+import { auditFilterChoices, auditFirstPageHref, auditListView, auditProjectOptions, checkAuditQuery, parseAuditFilters } from '#lib/audit-filters.ts';
 import { auditActionLabel, auditActorLabel, auditDetailsText, auditTargetLabel } from '#lib/labels.ts';
 import { isBackendError } from '#server/backend/problems.ts';
 import { AUDIT_PAGE_LIMIT, listAuditEvents } from '#server/dal/audit.ts';
@@ -210,6 +210,39 @@ describe('audit log project choices', () => {
     // When / Then
     assert.equal(auditProjectOptions(projects, {}).length, 2);
   });
+});
+
+// ==================== PROJECT LIST AND EMPTY PAGE TESTS ====================
+
+describe('audit log project list and empty pages', () => {
+  test('givenProjectListUnavailable_whenFilterBuilt_thenProjectIdFieldWithTheRetryNote', () => {
+    // When / Then: the ID field (null choices), flagged so the page offers to load the list again
+    assert.deepEqual(auditFilterChoices(null), { choices: null, unavailable: true });
+  });
+
+  test('givenProjectsLoaded_whenFilterBuilt_thenChoicesOrTheIdFieldAbove100', () => {
+    // Given
+    const one = [{ id: PROJECT_ID, name: 'checkout-api', environment: 'production' as const }];
+    const many = Array.from({ length: 101 }, (_, index) => ({ id: `${index}`, name: `p${index}`, environment: 'staging' as const }));
+
+    // When / Then
+    assert.deepEqual(auditFilterChoices(one), { choices: [{ id: PROJECT_ID, label: 'checkout-api (Production)' }], unavailable: false });
+    assert.deepEqual(auditFilterChoices(many), { choices: null, unavailable: false });
+  });
+
+  const views: ReadonlyArray<readonly [label: string, page: { empty: boolean; cursor: string | undefined; filtered: boolean }, view: string]> = [
+    ['an exhausted cursor with a filter', { empty: true, cursor: 'abc', filtered: true }, 'page-link-invalid'],
+    ['an exhausted cursor without a filter', { empty: true, cursor: 'abc', filtered: false }, 'page-link-invalid'],
+    ['an empty filtered first page', { empty: true, cursor: undefined, filtered: true }, 'filtered-empty'],
+    ['an empty first page', { empty: true, cursor: undefined, filtered: false }, 'empty'],
+    ['rows on a later filtered page', { empty: false, cursor: 'abc', filtered: true }, 'list'],
+  ];
+  for (const [label, page, view] of views) {
+    test(`givenLoadedPage_whenViewChosen_thenFirstPageOfferedForAnExhaustedCursor (${label})`, () => {
+      // When / Then
+      assert.equal(auditListView(page), view);
+    });
+  }
 });
 
 // ==================== LABEL TESTS ====================

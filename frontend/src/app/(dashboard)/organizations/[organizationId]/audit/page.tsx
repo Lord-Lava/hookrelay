@@ -8,9 +8,8 @@ import { KeysetPager } from '#components/KeysetPager/KeysetPager.tsx';
 import Link from '#components/Link/Link.tsx';
 import { PageHeader } from '#components/PageHeader/PageHeader.tsx';
 import { ForbiddenView, PageProblemView } from '#components/ProblemView/ProblemView.tsx';
-import { AUDIT_LIST_FRAGMENT, AUDIT_PROJECT_CHOICES, auditFilterParams, auditFirstPageHref, checkAuditQuery } from '#lib/audit-filters.ts';
-import type { AuditFilters as Filters, ProjectChoice } from '#lib/audit-filters.ts';
-import { ENVIRONMENT_LABELS } from '#lib/environments.ts';
+import { AUDIT_LIST_FRAGMENT, auditFilterChoices, auditFilterParams, auditFirstPageHref, auditListView, checkAuditQuery } from '#lib/audit-filters.ts';
+import type { AuditFilters as Filters } from '#lib/audit-filters.ts';
 import type { Query } from '#lib/paging.ts';
 import { AUDIT_PAGE_LIMIT, listAuditEvents } from '#server/dal/audit.ts';
 import { load, loadOrganization, organizationParam } from '#server/dal/pages.ts';
@@ -67,11 +66,12 @@ export default async function AuditLogPage({ params, searchParams }: Props) {
   const valid: Filters = filters.ok ? filters.value : {};
   const projectsLoaded = await load((call) => listProjects(call, organization.id));
   const projects = projectsLoaded.kind === 'ok' ? projectsLoaded.value : [];
-  const choices: readonly ProjectChoice[] | null =
-    projectsLoaded.kind === 'ok' && projects.length > AUDIT_PROJECT_CHOICES
-      ? null
-      : projects.map((project) => ({ id: project.id, label: `${project.name} (${ENVIRONMENT_LABELS[project.environment]})` }));
-  const filterForm = <AuditFilters path={path} limit={limit} projectId={raw(query, 'projectId')} filters={valid} errors={fieldErrors} projects={choices} />;
+  const { choices, unavailable } = auditFilterChoices(projectsLoaded.kind === 'ok' ? projects : null);
+  // The same page again, for "Load the project list again" when the list could not be loaded.
+  const retryHref = `${path}?${new URLSearchParams({ limit: String(limit), ...auditFilterParams(valid), ...(page.ok && page.value.cursor !== undefined ? { cursor: page.value.cursor } : {}) }).toString()}`;
+  const filterForm = (
+    <AuditFilters path={path} limit={limit} projectId={raw(query, 'projectId')} filters={valid} errors={fieldErrors} projects={choices} projectsRetryHref={unavailable ? retryHref : undefined} />
+  );
   const firstPageHref = auditFirstPageHref(path, limit, valid);
   const brokenLink = <PageProblemView problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={firstPageHref} headingLevel={2} />;
   if (!filters.ok || !page.ok) {
@@ -88,6 +88,7 @@ export default async function AuditLogPage({ params, searchParams }: Props) {
   const cursor = page.value.cursor;
   const filtered = valid.projectId !== undefined;
   const loaded = await load((call) => listAuditEvents(call, organization.id, { limit, cursor, projectId: valid.projectId }));
+  const view = loaded.kind === 'ok' ? auditListView({ empty: loaded.value.events.length === 0, cursor, filtered }) : null;
   const names = new Map(projects.map((project) => [project.id, project.name]));
   return (
     <>
@@ -104,14 +105,14 @@ export default async function AuditLogPage({ params, searchParams }: Props) {
             back={{ href: base, label: 'the overview' }}
             headingLevel={2}
           />
-        ) : loaded.value.events.length === 0 && filtered ? (
+        ) : view === 'page-link-invalid' ? (
+          // A cursor past the end of the list, filtered or not: the first page of the same filter.
+          brokenLink
+        ) : view === 'filtered-empty' ? (
           <p>
             No changes match these filters. <Link href={`${path}?${new URLSearchParams({ limit: String(limit) }).toString()}`}>Clear filters</Link>
           </p>
-        ) : loaded.value.events.length === 0 && cursor !== undefined ? (
-          // A cursor past the end of the list: nothing to show on this link any more.
-          brokenLink
-        ) : loaded.value.events.length === 0 ? (
+        ) : view === 'empty' ? (
           // Design E.19's empty state; D.16's anatomy adds its one sentence (F.7 section O).
           <EmptyState icon={ScrollText} title="No changes recorded yet" text="Changes made in this organization appear here." />
         ) : (
