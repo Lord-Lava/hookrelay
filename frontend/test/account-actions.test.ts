@@ -216,6 +216,40 @@ describe('account deletion without a timely answer', () => {
     assert.equal(endSessionAfterDeletion(slow.bff, slow.session, 'deleted', undefined), '/signed-out');
   });
 
+  test('givenSlowKeycloakThen503AfterThePendingCommit_whenDeleting_then202AwaitedSessionEndedCookiesClearedAndKeycloakLogout', async () => {
+    // Given: the backend's Keycloak lookup is slow and its Keycloak DELETE answers 503 after the
+    // DELETION_PENDING commit, so it answers 202 only after 900 ms, beyond the 500 ms of every other
+    // call (the stand-in for the previous 5 s default) and within the deletion's 30 s deadline
+    // (CodeRabbit on #71)
+    const slow = await slowBackendContext(consoleApi.baseUrl);
+    consoleApi.answer = ({ method }) => (method === 'DELETE' ? { status: 202, json: { status: 'DELETION_PENDING' }, delayMs: 900 } : undefined);
+    const idToken = slow.session.idToken;
+    const cleared: [name: string, value: string, options: unknown][] = [];
+
+    // When: the action's steps after an accepted deletion (app/(dashboard)/account/actions.ts)
+    const attempt = await deleteAccountFromForm(slow.context, form('delete my account'));
+    const location = new URL(attempt.kind === 'accepted' ? endSessionAfterDeletion(slow.bff, slow.session, attempt.deletion, undefined) : '/');
+    clearSignedInCookies({ set: (name, value, options) => cleared.push([name, value, options]) });
+
+    // Then: pending, the BFF session gone, the three __Host- cookies cleared, RP-initiated logout
+    assert.deepEqual(attempt, { kind: 'accepted', deletion: 'pending' });
+    assert.equal(slow.bff.sessions.get(slow.session.idHash), null);
+    assert.deepEqual(
+      cleared.map(([name, value]) => [name, value]),
+      [
+        ['__Host-hr_session', ''],
+        ['__Host-hr_login', ''],
+        ['__Host-hr_invite', ''],
+      ],
+    );
+    assert.equal(`${location.origin}${location.pathname}`, `${oidc.issuer}/protocol/openid-connect/logout`);
+    assert.equal(location.searchParams.get('id_token_hint'), idToken);
+    assert.equal(location.searchParams.get('client_id'), 'hookrelay-dashboard');
+    assert.equal(location.searchParams.get('post_logout_redirect_uri'), `${DASHBOARD_ORIGIN}/signed-out`);
+    assert.equal(location.searchParams.get('state'), null);
+    assert.deepEqual(logged(), [['action', 'ok', 202]]);
+  });
+
   test('givenNoAnswerWithinTheDeletionDeadline_whenDeleting_thenUnconfirmedAndSessionEndedAtKeycloakWithState', async () => {
     // Given: the request reaches the backend, which may commit the deletion, but answers too late
     consoleApi.answer = ({ method }) => (method === 'DELETE' ? { status: 204, delayMs: 1_000 } : undefined);
