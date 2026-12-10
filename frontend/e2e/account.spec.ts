@@ -57,7 +57,7 @@ test('givenMemberOnlyUser_whenDeletingAccount_thenSignedOutAndCannotSignInAgain'
   await accountMenu(deleterPage).getByRole('link', { name: 'Account' }).click();
   await deleterPage.waitForURL(`${DASHBOARD}/account`);
   await expect(deleterPage.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
-  await expect(deleterPage.getByRole('main').getByText(deleter.email, { exact: true })).toBeVisible();
+  await expect(deleterPage.getByRole('main')).toContainText(`${deleter.email} (verified)`);
   // A fresh document for the scan: the invitation's Server Action re-rendered the one the link opened in.
   await deleterPage.reload();
   await expectNoSeriousAxeViolations(deleterPage, testInfo, 'account');
