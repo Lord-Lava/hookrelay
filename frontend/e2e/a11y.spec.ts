@@ -34,9 +34,11 @@ import {
  * WCAG 2.2 AA checks of every dashboard route (docs/FRONTEND_PLAN.md F.9 D, H, J and M; design G),
  * in Chromium and Firefox, with axe-core's wcag2a, wcag2aa, wcag21a, wcag21aa and wcag22aa rules
  * (support.ts AXE_TAGS): no serious or critical violation and no CSP violation. Every route of
- * section 6 is scanned in a freshly loaded document with seeded data; each page also has exactly one
- * h1 and no skipped heading level, and no page-level horizontal scroll at 320 CSS px (WCAG 1.4.10)
- * and at 640 CSS px (1280 px at 200 % zoom, WCAG 1.4.4). The states that a typed field or a Server
+ * section 6 is scanned in a freshly loaded document with seeded data (live in Chromium; in Firefox,
+ * whose content process crashed during a live route scan in CI, as a copy of that document's DOM in
+ * a fresh document, e2e/axe-states.ts, after the reflow was measured live); each page also has
+ * exactly one h1 and no skipped heading level, and no page-level horizontal scroll at 320 CSS px
+ * (WCAG 1.4.10) and at 640 CSS px (1280 px at 200 % zoom, WCAG 1.4.4). The states that a typed field or a Server
  * Action's answer produces, which F.4 to F.7 scanned in Chromium only, are scanned live in Chromium
  * and as a snapshot in a fresh document in Firefox (e2e/axe-states.ts); the event above 64 KiB stays
  * as operations-accessibility.spec.ts scans it.
@@ -65,12 +67,14 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const seed = await seedEveryRoute(page, owner, 'Every route', invitee);
 
-  // When / Then: every page route of section 6 in a freshly loaded document
+  // When / Then: every page route of section 6 in a freshly loaded document: the reflow on the live
+  // page, then the scan, which Firefox makes on a copy of the same DOM in a fresh document (its
+  // content process crashed during a live route scan in CI run 48558675283: e2e/axe-states.ts)
   for (const route of everyRoute(seed)) {
     await page.goto(route.path);
     await expect(page.getByRole('heading', { level: 1, name: route.heading })).toBeVisible();
-    await expectNoSeriousAxeViolations(page, testInfo, route.label);
     await expectReflow(page, route.label);
+    await expectNoSeriousAxeViolationsInState(page, testInfo, route.label);
   }
 
   // the invitation page signed in as the invitee, then a page the developer role may not open
@@ -85,13 +89,13 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   await inviteePage.waitForURL(ORGANIZATION_URL);
   await inviteePage.goto(`/organizations/${seed.organizationId}/audit`);
   await expect(inviteePage.getByRole('heading', { level: 1, name: 'You do not have permission' })).toBeVisible();
-  await expectNoSeriousAxeViolations(inviteePage, testInfo, 'forbidden');
   await expectReflow(inviteePage, 'forbidden');
+  await expectNoSeriousAxeViolationsInState(inviteePage, testInfo, 'forbidden');
   // a second permission page (a developer may not manage invitations), and its headers
   await inviteePage.goto(`/organizations/${seed.organizationId}/invitations`);
   await expect(inviteePage.getByRole('heading', { level: 1, name: 'You do not have permission' })).toBeVisible();
-  await expectNoSeriousAxeViolations(inviteePage, testInfo, 'forbidden invitations');
   await expectReflow(inviteePage, 'forbidden invitations');
+  await expectNoSeriousAxeViolationsInState(inviteePage, testInfo, 'forbidden invitations');
   const forbidden = await inviteePage.request.get(`/organizations/${seed.organizationId}/invitations`, { maxRedirects: 0 });
   expect(forbidden.headers()['content-type'] ?? '').toMatch(/^text\/html/);
   expectSecurityHeaders(forbidden.headersArray(), 'the permission page');
@@ -99,19 +103,21 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   await inviteeContext.close();
 
   // the public pages: signed out, and the route handlers' pages (a sign-in callback without its
-  // login, the loop breaker for a cookie that names no session)
+  // login, the loop breaker for a cookie that names no session); a live page first (Firefox's
+  // last scan left a copy)
+  await page.goto('/organizations');
   await signOut(page);
-  await expectNoSeriousAxeViolations(page, testInfo, 'signed out');
   await expectReflow(page, 'signed out');
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'signed out');
   await page.goto('/auth/callback?code=e2e-code&state=e2e-state');
   await expect(page.getByRole('heading', { level: 1, name: 'Sign-in expired, start again' })).toBeVisible();
-  await expectNoSeriousAxeViolations(page, testInfo, 'sign-in expired');
   await expectReflow(page, 'sign-in expired');
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'sign-in expired');
   await page.context().addCookies([{ name: SESSION_COOKIE, value: 'A'.repeat(43), url: `${DASHBOARD}/`, secure: true, httpOnly: true, sameSite: 'Lax' }]);
   await page.goto('/auth/session-ended?returnTo=%2Forganizations&fresh=1');
   await expect(page.getByRole('heading', { level: 1, name: 'We could not open your dashboard' })).toBeVisible();
-  await expectNoSeriousAxeViolations(page, testInfo, 'loop breaker');
   await expectReflow(page, 'loop breaker');
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'loop breaker');
   expect(violations).toEqual([]);
 });
 
@@ -139,13 +145,13 @@ test('givenUnverifiedEmail_whenVerifyEmailAndAccountOpened_thenNoSeriousOrCritic
     const verifyEmail = await page.request.get('/verify-email', { maxRedirects: 0 });
     expect(verifyEmail.status()).toBe(200);
     expectSecurityHeaders(verifyEmail.headersArray(), 'the unverified /verify-email');
-    await expectNoSeriousAxeViolations(page, testInfo, 'verify email');
     await expectReflow(page, 'verify email');
+    await expectNoSeriousAxeViolationsInState(page, testInfo, 'verify email');
     await page.goto('/account');
     await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
     await expect(page.getByRole('navigation', { name: 'Main' })).toHaveCount(0);
-    await expectNoSeriousAxeViolations(page, testInfo, 'account, unverified');
     await expectReflow(page, 'account, unverified');
+    await expectNoSeriousAxeViolationsInState(page, testInfo, 'account, unverified');
     expect(violations).toEqual([]);
   } finally {
     await restoreLifespan();
