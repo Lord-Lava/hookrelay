@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
 import { expectShape } from './leak-safe.ts';
 import { networkLog, secretCarriers } from './network-log.ts';
@@ -27,13 +28,15 @@ import {
   uniqueName,
   userFor,
 } from './support.ts';
+import type { TestUser } from './support.ts';
 
 /**
  * The account page of step F.7 (docs/FRONTEND_PLAN.md F.7 J and M) against the real stack: a
  * member deletes the account (204: signed out, and the credentials no longer sign in), a deletion
  * whose Keycloak call fails once (202: the stack's fault proxy, scripts/verify-dashboard-e2e.py)
- * ends Keycloak's session too, a sole owner is told which organizations need another owner, a
- * mistyped or crafted confirmation changes nothing, and an unverified user reaches the page from
+ * or whose Keycloak lookup is delayed before a delayed DELETE 503 exceeds the BFF's default
+ * timeout ends Keycloak's session too, a sole owner is told which organizations need another owner,
+ * a mistyped or crafted confirmation changes nothing, and an unverified user reaches the page from
  * /verify-email. Every destructive test deletes only a user created for it.
  */
 
@@ -96,9 +99,11 @@ test('givenMemberOnlyUser_whenDeletingAccount_thenSignedOutAndCannotSignInAgain'
   await context.close();
 });
 
-test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async ({ page }, testInfo) => {
-  // Given: a signed-in user whose deletion the stack's Keycloak admin fault proxy makes pending
-  const user = userFor(testInfo, 'deletionPending');
+async function expectPendingDeletionEndsKeycloakSession(
+  page: Page,
+  user: TestUser,
+  options?: { readonly minimumActionDelayMs?: number },
+): Promise<void> {
   const violations = await recordCspViolations(page);
   await signIn(page, user);
   const id = await keycloakUserId(user);
@@ -125,19 +130,27 @@ test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async (
   await page.getByLabel(PHRASE_LABEL).fill('delete my account');
 
   // When
+  const started = Date.now();
   const [endSession, action] = await Promise.all([
     page.waitForRequest((request) => request.url().startsWith(`${END_SESSION}?`)),
     page.waitForResponse((response) => response.request().method() === 'POST' && response.request().headers()['next-action'] !== undefined),
     page.getByRole('button', { name: 'Delete my account' }).click(),
   ]);
+  const elapsedMs = Date.now() - started;
   await page.waitForURL(`${DASHBOARD}/signed-out`);
 
   // Then: RP-initiated logout with the ID token as hint, the client and the registered redirect
+  if (options?.minimumActionDelayMs !== undefined) {
+    expect(elapsedMs).toBeGreaterThanOrEqual(options.minimumActionDelayMs);
+  }
   const target = new URL(endSession.url());
   const idToken = target.searchParams.get('id_token_hint') ?? '';
   expectShape(idToken, JWT_PATTERN, 'the end-session request\'s id_token_hint');
   expect(target.searchParams.get('client_id')).toBe('hookrelay-dashboard');
   expect(target.searchParams.get('post_logout_redirect_uri')).toBe(`${DASHBOARD}/signed-out`);
+  expect(target.searchParams.get('state')).toBeNull();
+  await expect(page.getByRole('heading', { level: 1, name: 'You are signed out' })).toBeVisible();
+  await expect(page.getByText(/may still be completing/)).toHaveCount(0);
   // A fetch action answers 200 and names the target in x-action-redirect; the browser then navigates there
   expect(action.status()).toBe(200);
   // the action's answer cleared the session, login and invitation cookies, and the browser holds none (review T7)
@@ -158,6 +171,17 @@ test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async (
   expect(page.url().startsWith(AUTHORIZATION_ENDPOINT)).toBe(true);
   await expect(page.locator('#username')).toBeVisible();
   expect(violations).toEqual([]);
+}
+
+test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async ({ page }, testInfo) => {
+  // Given: a signed-in user whose deletion the stack's Keycloak admin fault proxy makes pending
+  await expectPendingDeletionEndsKeycloakSession(page, userFor(testInfo, 'deletionPending'));
+});
+
+test('givenDelayedLookupAndKeycloakDelete503_whenAccountDeleted_then202ClearsCookiesAndEndsKeycloakSession', async ({ page }, testInfo) => {
+  // Given: a signed-in user whose Keycloak lookup is delayed and whose DELETE then returns 503,
+  // exceeding the BFF's default 5 s backend timeout while staying within the deletion's 30 s
+  await expectPendingDeletionEndsKeycloakSession(page, userFor(testInfo, 'deletionDelayed'), { minimumActionDelayMs: 5_000 });
 });
 
 // ==================== REFUSALS ====================

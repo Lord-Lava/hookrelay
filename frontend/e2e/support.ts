@@ -42,9 +42,12 @@ export const PROJECTS = ['chromium', 'firefox'] as const;
  * create at most five organizations a day (docs/AUTH_PLAN.md A.8). The F.5 journeys add the owners
  * and members of the project and API-key tests, the F.6 journeys those of the endpoint, delivery and
  * event tests (each owner creates at most four organizations). The F.7 journeys add their own users:
- * a destructive test deletes only a user created for it (`deleter`, `deletionPending`), so no other
- * test's user is affected. `deletionPending`'s address is the one the stack's Keycloak admin fault
- * proxy fails once for (scripts/verify-dashboard-e2e.py FAULT_EMAILS), so its deletion is pending.
+ * a destructive test deletes only a user created for it (`deleter`, `deletionPending`,
+ * `deletionDelayed`), so no other test's user is affected. `deletionPending`'s address is the one
+ * the stack's Keycloak admin fault proxy fails once for (scripts/verify-dashboard-e2e.py
+ * FAULT_EMAILS), so its deletion is pending; `deletionDelayed`'s address has a delayed lookup and a
+ * delayed first DELETE 503 (DELAY_DELETE_EMAILS) so the combined sequence exceeds the BFF's 5 s
+ * default timeout and completes within the deletion deadline.
  * `auditPaging` joins the harness's audit paging organization as an admin through its seeded
  * invitation (FRONTEND_PLAN F.7 J, review T2).
  */
@@ -85,6 +88,7 @@ export const USER_LABELS = [
   'deletionOwner',
   'deleter',
   'deletionPending',
+  'deletionDelayed',
   'soleOwner',
   'accountKeeper',
   'accountUnverified',

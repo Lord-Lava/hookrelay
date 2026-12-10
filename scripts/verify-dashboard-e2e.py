@@ -98,6 +98,8 @@ FAULT_SERVICE = 'keycloak-admin-fault'
 FAULT_SCRIPT = ROOT / 'scripts' / 'keycloak-admin-fault-proxy.py'
 FAULT_ADDRESS = '172.30.0.50'
 FAULT_EMAILS = r'^e2e-[a-z]+-deletionpending-[0-9a-f]{12}@example\.test$'
+DELAY_DELETE_EMAILS = r'^e2e-[a-z]+-deletiondelayed-[0-9a-f]{12}@example\.test$'
+FAULT_DELAY_SECONDS = '2.8'
 # The offboarding job's interval in the e2e stack: its first run is one interval after start-up, so
 # with an hour (A.7's maximum) it never completes the pending deletion while the test inspects
 # Keycloak; the run takes minutes.
@@ -351,7 +353,9 @@ def keycloak_admin_fault_override(helpers, uid_gid):
                 'user': uid_gid,
                 'command': ['python3', '/opt/fault/keycloak-admin-fault-proxy.py', '--upstream', f'{KEYCLOAK_EDGE_URL.split("//", 1)[1]}',
                             # $$ is Compose's escape of a literal $ (the pattern's end anchor).
-                            '--port', '8080', '--fail-once-email', FAULT_EMAILS.replace('$', '$$')],
+                            '--port', '8080', '--fail-once-email', FAULT_EMAILS.replace('$', '$$'),
+                            '--delay-lookup-fail-delete-email', DELAY_DELETE_EMAILS.replace('$', '$$'),
+                            '--fault-delay-seconds', FAULT_DELAY_SECONDS],
                 'volumes': [f'{FAULT_SCRIPT}:/opt/fault/keycloak-admin-fault-proxy.py:ro'],
                 'environment': {'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1'},
                 'read_only': True,

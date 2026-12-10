@@ -219,7 +219,9 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         self.assertEqual({'edge': {'ipv4_address': '172.30.0.50'}}, proxy['networks'])
         self.assertEqual([f'{e2e.FAULT_SCRIPT}:/opt/fault/keycloak-admin-fault-proxy.py:ro'], proxy['volumes'])
         self.assertEqual(['python3', '/opt/fault/keycloak-admin-fault-proxy.py', '--upstream', 'keycloak-edge:8080', '--port', '8080',
-                          '--fail-once-email', '^e2e-[a-z]+-deletionpending-[0-9a-f]{12}@example\\.test$$'], proxy['command'])
+                          '--fail-once-email', '^e2e-[a-z]+-deletionpending-[0-9a-f]{12}@example\\.test$$',
+                          '--delay-lookup-fail-delete-email', '^e2e-[a-z]+-deletiondelayed-[0-9a-f]{12}@example\\.test$$',
+                          '--fault-delay-seconds', '2.8'], proxy['command'])
         self.assertTrue(e2e.FAULT_SCRIPT.is_file())
 
     def test_givenFaultOverride_whenRendered_thenBackendAdminClientThroughProxyAndJobAfterAnHour(self):
@@ -241,9 +243,12 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         # When / Then
         self.assertIn("`e2e-${project}-${label.toLowerCase()}-${randomBytes(6).toString('hex')}@example.test`", setup)
         self.assertIn("'deletionPending',", support)
+        self.assertIn("'deletionDelayed',", support)
         self.assertRegex('e2e-firefox-deletionpending-0a1b2c3d4e5f@example.test', e2e.FAULT_EMAILS)
         self.assertIsNone(re.fullmatch(e2e.FAULT_EMAILS, 'e2e-firefox-deleter-0a1b2c3d4e5f@example.test'))
         self.assertIsNone(re.fullmatch(e2e.FAULT_EMAILS, 'e2e-firefox-deletionpendingx-0a1b2c3d4e5f@example.test'))
+        self.assertRegex('e2e-chromium-deletiondelayed-0a1b2c3d4e5f@example.test', e2e.DELAY_DELETE_EMAILS)
+        self.assertIsNone(re.fullmatch(e2e.DELAY_DELETE_EMAILS, 'e2e-chromium-deletionpending-0a1b2c3d4e5f@example.test'))
 
     def test_givenReceiverHost_whenCompared_thenTheHostOfVerifyComposeAndItsCertificate(self):
         # Given / When / Then: the tests' endpoint URLs use the name the leaf certificate is issued for
@@ -543,7 +548,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: the counts the harness demands per browser, and the total the documentation states
         total = counts['main'] + counts['backend-401']
-        self.assertEqual({'main': 65, 'backend-401': 1}, counts)
+        self.assertEqual({'main': 66, 'backend-401': 1}, counts)
         readme = (REPOSITORY / 'frontend' / 'README.md').read_text(encoding='utf-8')
         self.assertIn(f'({total} tests, each in Chromium and Firefox)', readme)
         self.assertIn(f"`e2e/*.spec.ts`: {counts['main']} and {counts['backend-401']} per browser)", readme)

@@ -21,9 +21,15 @@ proxy = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(proxy)
 
 MARKED = '^e2e-[a-z]+-deletionpending-[0-9a-f]{12}@example\\.test$'
+DELAY_DELETE = '^e2e-[a-z]+-deletiondelayed-[0-9a-f]{12}@example\\.test$'
+DELAY_DELETE_ID = '33333333-4444-4555-8666-777777777777'
 PENDING_ID = '0f1e2d3c-4b5a-4968-8776-655443322110'
 OTHER_ID = '11111111-2222-4333-8444-555555555555'
-USERS = {PENDING_ID: 'e2e-chromium-deletionpending-0123456789ab@example.test', OTHER_ID: 'e2e-chromium-deleter-0123456789ab@example.test'}
+USERS = {
+    PENDING_ID: 'e2e-chromium-deletionpending-0123456789ab@example.test',
+    DELAY_DELETE_ID: 'e2e-chromium-deletiondelayed-0123456789ab@example.test',
+    OTHER_ID: 'e2e-chromium-deleter-0123456789ab@example.test',
+}
 
 
 class StubKeycloak(BaseHTTPRequestHandler):
@@ -191,11 +197,69 @@ class KeycloakAdminFaultProxyTest(unittest.TestCase):
         self.assertEqual(413, status)
         self.assertEqual([], StubKeycloak.seen)
 
+    def test_givenDelayedLookupThenDelete503_whenProxied_thenLookupDelayedDeleteBlockedAndRetryForwarded(self):
+        # Given: a proxy armed with --delay-lookup-fail-delete-email and a stubbed sleep clock
+        sleeps = []
+        delayed_proxy = proxy.ProxyServer(
+            ('127.0.0.1', 0),
+            proxy.make_handler(
+                self.upstream_address,
+                proxy.FailOnce(MARKED, DELAY_DELETE, delay_seconds=2.8),
+                timeout=5,
+                sleep=sleeps.append,
+            ),
+        )
+        threading.Thread(target=delayed_proxy.serve_forever, daemon=True).start()
+        printed = io.StringIO()
+        connection = http.client.HTTPConnection('127.0.0.1', delayed_proxy.server_address[1], timeout=5)
+        try:
+            with contextlib.redirect_stdout(printed):
+                # When: lookup arrives, then DELETE fails once with 503 after delay, then a retry DELETE succeeds
+                connection.request('GET', f'/admin/realms/hookrelay/users/{DELAY_DELETE_ID}',
+                                   headers={'Authorization': 'Bearer admin-token'})
+                lookup_resp = connection.getresponse()
+                lookup_body = lookup_resp.read()
+                connection.request('DELETE', f'/admin/realms/hookrelay/users/{DELAY_DELETE_ID}',
+                                   headers={'Authorization': 'Bearer admin-token'})
+                first_delete = connection.getresponse()
+                first_delete.read()
+                connection.request('DELETE', f'/admin/realms/hookrelay/users/{DELAY_DELETE_ID}',
+                                   headers={'Authorization': 'Bearer admin-token'})
+                second_delete = connection.getresponse()
+                second_delete.read()
+        finally:
+            connection.close()
+            delayed_proxy.shutdown()
+            delayed_proxy.server_close()
+
+        # Then: lookup waited 2.8 s and returned the user; first DELETE waited 2.8 s and answered 503
+        # without reaching Keycloak; the job's retry DELETE forwarded normally; no PII logged
+        self.assertEqual([2.8, 2.8], sleeps)
+        self.assertEqual(200, lookup_resp.status)
+        self.assertEqual(USERS[DELAY_DELETE_ID], json.loads(lookup_body)['email'])
+        self.assertEqual(503, first_delete.status)
+        self.assertEqual(204, second_delete.status)
+        self.assertEqual([
+            ('GET', f'/admin/realms/hookrelay/users/{DELAY_DELETE_ID}', self.upstream_address, 'Bearer admin-token', b''),
+            ('DELETE', f'/admin/realms/hookrelay/users/{DELAY_DELETE_ID}', self.upstream_address, 'Bearer admin-token', b''),
+        ], StubKeycloak.seen)
+        self.assertEqual([
+            'keycloak-admin-fault-proxy: delayed lookup of a marked user',
+            'keycloak-admin-fault-proxy: answered 503 after delay to the first delete of a marked user',
+        ], printed.getvalue().splitlines())
+        self.assertNotIn(DELAY_DELETE_ID, printed.getvalue())
+
     def test_givenArguments_whenParsed_thenUpstreamMustBeHostAndPort(self):
         # When / Then
-        self.assertEqual('keycloak-edge:8080', proxy.parse_args(['--upstream', 'keycloak-edge:8080', '--fail-once-email', MARKED]).upstream)
+        parsed = proxy.parse_args(['--upstream', 'keycloak-edge:8080', '--fail-once-email', MARKED,
+                                   '--delay-lookup-fail-delete-email', DELAY_DELETE, '--fault-delay-seconds', '2.8'])
+        self.assertEqual('keycloak-edge:8080', parsed.upstream)
+        self.assertEqual(DELAY_DELETE, parsed.delay_lookup_fail_delete_email)
+        self.assertAlmostEqual(2.8, parsed.fault_delay_seconds)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             proxy.parse_args(['--upstream', 'http://keycloak-edge:8080/', '--fail-once-email', MARKED])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            proxy.parse_args(['--upstream', 'keycloak-edge:8080', '--fail-once-email', MARKED, '--fault-delay-seconds', '-1'])
 
 
 if __name__ == '__main__':

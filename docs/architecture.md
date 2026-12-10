@@ -5028,4 +5028,8 @@ passed on 2026-12-10 on commit eff3831, rebased on main 1e1a87d, with images bui
 locally as in F.5: 130 tests in the main phase and 2 in the backend-401 phase, with no failure, error
 or skip; none of the 120 secrets the tests recorded was in any of the 17 log captures, and the run's
 log and JUnit reports hold no JWS. `scripts/verify-compose-prod.py --live` passed with the same
-images (27 static rules and 29 runtime assertions).
+images (27 static rules and 29 runtime assertions). A follow-up regression adds the combined slow
+Keycloak lookup (`2.8 s`) followed by a delayed Keycloak `DELETE` `503` (`2.8 s`, exceeding the BFF's
+default `5 s` timeout after committing `DELETION_PENDING`) against the real stack (`deletionDelayed`),
+bringing the Playwright suite to (66 tests per browser in the main phase and one in the backend-401
+phase, Chromium and Firefox) for CI (`Verify/frontend-e2e`) verification on PR #71.

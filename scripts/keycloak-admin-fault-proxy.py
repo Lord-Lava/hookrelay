@@ -22,14 +22,17 @@ header, a token, a body or a user ID. Bodies are limited to 1 MiB each way; a la
 import argparse
 import http.client
 import json
+import math
 import re
 import signal
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BODY_BYTES = 1024 * 1024
 UPSTREAM_TIMEOUT_SECONDS = 10
+DEFAULT_FAULT_DELAY_SECONDS = 2.8
 USER_PATH = re.compile(r'^/admin/realms/hookrelay/users/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')
 # Hop-by-hop headers (RFC 9110 section 7.6.1) and the ones this proxy sets itself.
 HOP_BY_HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te',
@@ -37,29 +40,72 @@ HOP_BY_HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authoriza
 
 
 class FailOnce:
-    """Decides which answers become a 503: the first successful lookup of each marked user."""
+    """Injects Keycloak admin faults: immediate lookup 503 (--fail-once-email), or delayed lookup
+    followed by a delayed DELETE 503 (--delay-lookup-fail-delete-email)."""
 
-    def __init__(self, email_pattern):
+    def __init__(self, email_pattern, delay_lookup_fail_delete_email='', delay_seconds=DEFAULT_FAULT_DELAY_SECONDS):
+        if isinstance(delay_seconds, bool) or not math.isfinite(delay_seconds) or delay_seconds < 0:
+            raise ValueError(f'delay_seconds must be a finite non-negative number, got {delay_seconds!r}')
         self._pattern = re.compile(email_pattern)
+        self._delay_delete_pattern = (
+            re.compile(delay_lookup_fail_delete_email) if delay_lookup_fail_delete_email else None)
+        self.delay_seconds = float(delay_seconds)
         self._failed = set()
+        self._delayed_lookups = set()
+        self._awaiting_delete = set()
         self._lock = threading.Lock()
 
-    def should_fail(self, method, path, status, body):
-        """True once per user ID for a 200 to GET .../users/{id} whose `email` matches the pattern."""
+    @staticmethod
+    def _matched_user(method, path, status, body, pattern):
+        if pattern is None or method != 'GET' or status != 200:
+            return None
         match = USER_PATH.match(path)
-        if method != 'GET' or match is None or status != 200:
-            return False
+        if match is None:
+            return None
         try:
             document = json.loads(body)
         except ValueError:
-            return False
+            return None
         email = document.get('email') if isinstance(document, dict) else None
-        if not isinstance(email, str) or self._pattern.fullmatch(email) is None:
+        if not isinstance(email, str) or pattern.fullmatch(email) is None:
+            return None
+        return match.group(1)
+
+    def should_fail(self, method, path, status, body):
+        """True once per user ID for a 200 to GET .../users/{id} whose `email` matches --fail-once-email."""
+        user_id = self._matched_user(method, path, status, body, self._pattern)
+        if user_id is None:
             return False
         with self._lock:
-            if match.group(1) in self._failed:
+            if user_id in self._failed:
                 return False
-            self._failed.add(match.group(1))
+            self._failed.add(user_id)
+            return True
+
+    def should_delay_lookup(self, method, path, status, body):
+        """True once per user ID for a 200 GET matching --delay-lookup-fail-delete-email; arms DELETE 503."""
+        user_id = self._matched_user(method, path, status, body, self._delay_delete_pattern)
+        if user_id is None:
+            return False
+        with self._lock:
+            if user_id in self._delayed_lookups:
+                return False
+            self._delayed_lookups.add(user_id)
+            self._awaiting_delete.add(user_id)
+            return True
+
+    def should_fail_delete(self, method, path):
+        """True once for a DELETE .../users/{id} whose delayed lookup already armed a 503."""
+        if method != 'DELETE':
+            return False
+        match = USER_PATH.match(path)
+        if match is None:
+            return False
+        user_id = match.group(1)
+        with self._lock:
+            if user_id not in self._awaiting_delete:
+                return False
+            self._awaiting_delete.remove(user_id)
             return True
 
 
@@ -69,7 +115,7 @@ def forwarded_headers(headers, upstream):
     return [('Host', upstream), *kept]
 
 
-def make_handler(upstream, faults, timeout=UPSTREAM_TIMEOUT_SECONDS):
+def make_handler(upstream, faults, timeout=UPSTREAM_TIMEOUT_SECONDS, sleep=time.sleep):
     host, _, port = upstream.rpartition(':')
 
     class Handler(BaseHTTPRequestHandler):
@@ -99,6 +145,13 @@ def make_handler(upstream, faults, timeout=UPSTREAM_TIMEOUT_SECONDS):
                 self._reply(411, b'length required\n', [('Content-Type', 'text/plain'), ('Connection', 'close')])
                 return
             body = self.rfile.read(int(length)) if length else b''
+            if faults.should_fail_delete(self.command, self.path):
+                if faults.delay_seconds > 0:
+                    sleep(faults.delay_seconds)
+                print('keycloak-admin-fault-proxy: answered 503 after delay to the first delete of a marked user',
+                      flush=True)
+                self._reply(503, b'fault injected by the end-to-end stack\n', [('Content-Type', 'text/plain')])
+                return
             connection = http.client.HTTPConnection(host, int(port), timeout=timeout)
             try:
                 connection.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
@@ -115,6 +168,10 @@ def make_handler(upstream, faults, timeout=UPSTREAM_TIMEOUT_SECONDS):
                     print('keycloak-admin-fault-proxy: answered 503 to the first lookup of a marked user', flush=True)
                     self._reply(503, b'fault injected by the end-to-end stack\n', [('Content-Type', 'text/plain')])
                     return
+                if faults.should_delay_lookup(self.command, self.path, response.status, answer):
+                    if faults.delay_seconds > 0:
+                        sleep(faults.delay_seconds)
+                    print('keycloak-admin-fault-proxy: delayed lookup of a marked user', flush=True)
                 headers = [(name, value) for name, value in response.getheaders() if name.lower() not in HOP_BY_HOP]
                 self._reply(response.status, answer, headers)
             except (OSError, http.client.HTTPException):
@@ -142,16 +199,25 @@ def parse_args(argv=None):
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--bind', default='0.0.0.0')
     parser.add_argument('--fail-once-email', required=True, help='regular expression of the marked users\' emails')
+    parser.add_argument('--delay-lookup-fail-delete-email', default='',
+                        help='regular expression of users whose lookup is delayed and first DELETE returns 503')
+    parser.add_argument('--fault-delay-seconds', type=float, default=DEFAULT_FAULT_DELAY_SECONDS,
+                        help='seconds to delay each step of --delay-lookup-fail-delete-email')
     args = parser.parse_args(argv)
     if re.fullmatch(r'[A-Za-z0-9.-]+:[0-9]{1,5}', args.upstream) is None:
         parser.error('--upstream must be host:port')
+    if not math.isfinite(args.fault_delay_seconds) or args.fault_delay_seconds < 0:
+        parser.error('--fault-delay-seconds must be a finite non-negative number')
     re.compile(args.fail_once_email)
+    if args.delay_lookup_fail_delete_email:
+        re.compile(args.delay_lookup_fail_delete_email)
     return args
 
 
 def main(argv=None):
     args = parse_args(argv)
-    server = ProxyServer((args.bind, args.port), make_handler(args.upstream, FailOnce(args.fail_once_email)))
+    faults = FailOnce(args.fail_once_email, args.delay_lookup_fail_delete_email, args.fault_delay_seconds)
+    server = ProxyServer((args.bind, args.port), make_handler(args.upstream, faults))
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
     print(f'keycloak-admin-fault-proxy: listening on {args.port}', flush=True)
     server.serve_forever()
