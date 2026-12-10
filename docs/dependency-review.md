@@ -516,6 +516,23 @@ Testcontainers `GenericContainer` and `ImageFromDockerfile`.
   authentication built into the backend (password storage and recovery flows in a codebase whose
   security effort is on delivery), another self-hosted IdP (Keycloak is the most widely deployed
   Apache-2.0 option with OIDC, PKCE, brute-force protection and an Admin API).
+- Re-pin, 2026-12-11 (Dependabot PR #55, superseded by this change):
+  - **The new digest.** Keycloak published a rebuild of the same release under tag `26.8.2`, index
+    digest `sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43`
+    (`docker buildx imagetools inspect`), on the same platforms (amd64, arm64, ppc64le).
+  - **What changed inside.** Compared from the two images' RPM databases on linux/arm64 (`rpm
+    --dbpath` in `registry.access.redhat.com/ubi9/ubi-minimal`, offline): both have 44 packages,
+    and the only one that differs is `sqlite-libs` 3.34.1-11.el9_8 → **3.34.1-12.el9_9**, Red Hat's
+    fix for the HIGH CVE-2026-119373, CVE-2026-119379 and CVE-2026-119586. Those three entries are
+    removed from `deploy/keycloak/trivyignore.yaml`.
+  - **Still excepted.** `glibc` 2.34-290.el9_9 and `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9
+    are unchanged, so CVE-2026-136270 (glibc, expires 2026-12-23), CVE-2026-91403 (the JDK) and
+    CVE-2026-102554 (guava) remain.
+  - **Still the right release.** 26.8.2 is still the newest Keycloak release (GitHub releases API,
+    read 2026-12-11), and no repository advisory lists 26.8.x in its vulnerable range.
+  - **Not verified locally.** Trivy, because the workstation proxy blocks its database. CI's
+    `image-scans` gates the rebuilt `hookrelay-keycloak` image with the reduced ignore file. The
+    amd64 and ppc64le package sets were not inspected.
 
 ## Release tooling — 2026-12-03 (remediation step R8.2)
 

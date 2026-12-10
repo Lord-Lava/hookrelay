@@ -123,8 +123,9 @@ The other deployment images, with the versions of the baseline table above:
 Keycloak runs as the `keycloak` service of `deploy/compose.prod.yml` (and of the local
 `docker-compose.yml`), built by `deploy/keycloak/Dockerfile` as an optimized image of the official
 image, pinned by tag and multi-platform index digest in both build stages (resolved with `docker
-buildx imagetools inspect quay.io/keycloak/keycloak:26.8.2` on 2026-12-05: index
-`sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3`, linux/amd64, linux/arm64
+buildx imagetools inspect quay.io/keycloak/keycloak:26.8.2` on 2026-12-05, re-pinned on 2026-12-11 to
+Keycloak's rebuild of the same release: index
+`sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43`, linux/amd64, linux/arm64
 and linux/ppc64le). 26.8.2 is the current release on https://www.keycloak.org/downloads (checked
 2026-12-04 for the plan); the image's `LICENSE.txt` is the Apache License 2.0 and
 `version.txt` reads "Keycloak - Version 26.8.2" (checked in the pulled image on 2026-12-05). The
@@ -134,7 +135,7 @@ candidate before a bump ([runbook](runbooks/keycloak-operations.md#upgrade)).
 
 | Tool | Version | Control |
 |---|---:|---|
-| Keycloak | 26.8.2 | `quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` in both stages of `deploy/keycloak/Dockerfile`; runs its own bundled JVM (Java 21 of the Red Hat UBI 9 base), independent of the backend's Java 25. |
+| Keycloak | 26.8.2 | `quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43` in both stages of `deploy/keycloak/Dockerfile`; runs its own bundled JVM (Java 21 of the Red Hat UBI 9 base), independent of the backend's Java 25. |
 
 ## Azure host packages (remediation step R8.3a)
 
