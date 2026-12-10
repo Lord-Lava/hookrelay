@@ -26,6 +26,8 @@ export interface RecordedConsoleRequest {
   readonly cookie: string | undefined;
   /** Recorded only when the BFF sent one (replay). */
   readonly idempotencyKey?: string;
+  /** `X-Confirm-Delete`, recorded only when the BFF sent one (account deletion, F.7). */
+  readonly confirmDelete?: string;
   readonly body: string;
 }
 
@@ -41,7 +43,14 @@ export type FakeAnswer =
   | { readonly status: 204 }
   | {
       readonly status: number;
-      readonly problem: { readonly type?: string; readonly title?: string; readonly detail?: string; readonly errors?: unknown };
+      readonly problem: {
+        readonly type?: string;
+        readonly title?: string;
+        readonly detail?: string;
+        readonly errors?: unknown;
+        /** Extension members of the problem, such as `organizationIds` of the account deletion's 409. */
+        readonly extensions?: Readonly<Record<string, unknown>>;
+      };
       readonly retryAfter?: string;
     };
 
@@ -60,6 +69,8 @@ const TITLES: Readonly<Record<number, string>> = {
 export interface FakeConsole {
   readonly baseUrl: string;
   meStatus: FakeConsoleStatus;
+  /** The body of `GET /v1/console/me` while its status is 200; {@link FAKE_ME} by default. */
+  me: unknown;
   /** Answers every request except `GET /v1/console/me`; undefined (the default) is 404. */
   answer: FakeRoute;
   readonly requests: RecordedConsoleRequest[];
@@ -76,7 +87,7 @@ async function readBody(request: IncomingMessage): Promise<string> {
 
 export async function startFakeConsole(): Promise<FakeConsole> {
   const requests: RecordedConsoleRequest[] = [];
-  const state: { meStatus: FakeConsoleStatus; answer: FakeRoute } = { meStatus: 200, answer: () => undefined };
+  const state: { meStatus: FakeConsoleStatus; me: unknown; answer: FakeRoute } = { meStatus: 200, me: FAKE_ME, answer: () => undefined };
   const server: Server = createServer((request, response) => {
     void readBody(request).then((body) => {
       requests.push({
@@ -85,6 +96,7 @@ export async function startFakeConsole(): Promise<FakeConsole> {
         authorization: request.headers.authorization,
         cookie: request.headers.cookie,
         ...(typeof request.headers['idempotency-key'] === 'string' ? { idempotencyKey: request.headers['idempotency-key'] } : {}),
+        ...(typeof request.headers['x-confirm-delete'] === 'string' ? { confirmDelete: request.headers['x-confirm-delete'] } : {}),
         body,
       });
       const method = request.method ?? 'GET';
@@ -92,7 +104,7 @@ export async function startFakeConsole(): Promise<FakeConsole> {
       const isMe = method === 'GET' && url === '/v1/console/me';
       if (isMe && state.meStatus === 200) {
         response.writeHead(200, { 'Content-Type': 'application/json' });
-        response.end(JSON.stringify(FAKE_ME));
+        response.end(JSON.stringify(state.me));
         return;
       }
       const answer: FakeAnswer =
@@ -125,6 +137,7 @@ export async function startFakeConsole(): Promise<FakeConsole> {
           status: answer.status,
           ...(answer.problem.detail === undefined ? {} : { detail: answer.problem.detail }),
           ...(answer.problem.errors === undefined ? {} : { errors: answer.problem.errors }),
+          ...(answer.problem.extensions ?? {}),
         }),
       );
     });
@@ -139,6 +152,12 @@ export async function startFakeConsole(): Promise<FakeConsole> {
     },
     set meStatus(status) {
       state.meStatus = status;
+    },
+    get me() {
+      return state.me;
+    },
+    set me(body) {
+      state.me = body;
     },
     get answer() {
       return state.answer;

@@ -51,10 +51,12 @@ export interface TextFieldProps {
   readonly required?: boolean;
   readonly maxLength?: number;
   readonly autoComplete?: string;
+  /** False for text that is not prose (a typed confirmation, F.7); email fields are never checked. */
+  readonly spellCheck?: boolean;
 }
 
 /** A text or email field with its label, hint and error wired through `aria-describedby`. */
-export function TextField({ id, name, label, hint, error, type = 'text', defaultValue, required = false, maxLength, autoComplete }: TextFieldProps) {
+export function TextField({ id, name, label, hint, error, type = 'text', defaultValue, required = false, maxLength, autoComplete, spellCheck }: TextFieldProps) {
   return (
     <FieldFrame id={id} label={label} hint={hint} error={error}>
       <input
@@ -66,7 +68,7 @@ export function TextField({ id, name, label, hint, error, type = 'text', default
         required={required}
         maxLength={maxLength}
         autoComplete={autoComplete}
-        spellCheck={type === 'email' ? false : undefined}
+        spellCheck={type === 'email' ? false : spellCheck}
         aria-describedby={describedBy(id, hint, error)}
         aria-invalid={error === undefined ? undefined : true}
       />

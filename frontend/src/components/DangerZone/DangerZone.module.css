@@ -1,0 +1,22 @@
+/* The danger zone of docs/design/dashboard.md E.5 and E.20: a red border (the danger status border,
+   4.59:1 or more against the page, C.3), the action in semibold, running text within the measure. */
+.zone {
+  display: grid;
+  gap: var(--hr-space-3);
+  max-width: var(--hr-measure);
+  margin-top: var(--hr-space-8);
+  padding: var(--hr-space-4) var(--hr-space-5);
+  border: var(--hr-border-width-strong) solid var(--hr-status-danger-border);
+  border-radius: var(--hr-radius-md);
+  overflow-wrap: anywhere;
+}
+
+.action {
+  font-weight: var(--hr-font-weight-semibold);
+}
+
+@media (width < 48em) {
+  .zone {
+    padding: var(--hr-space-3) var(--hr-space-4);
+  }
+}

@@ -1,0 +1,17 @@
+/* docs/design/dashboard.md D.11: the field above its danger button. A long organization name in the
+   label wraps anywhere, so the field never widens the page at 320 px (F.5 review lesson). */
+.confirmation {
+  display: grid;
+  gap: var(--hr-space-4);
+  justify-items: start;
+  max-width: 28rem;
+  min-width: 0;
+}
+
+.confirmation label {
+  overflow-wrap: anywhere;
+}
+
+.confirmation > :first-child {
+  width: 100%;
+}

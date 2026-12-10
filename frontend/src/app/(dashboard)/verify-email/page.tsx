@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 
 import { button } from '#components/Button/Button.tsx';
+import Link from '#components/Link/Link.tsx';
 import { PublicShell } from '#components/PublicShell/PublicShell.tsx';
 import { getCurrentUser } from '#server/dal/session.ts';
 import { accountLabel } from '#server/shell.ts';
@@ -11,8 +12,9 @@ export const metadata: Metadata = { title: 'Verify your email address' };
 /**
  * `/verify-email` (docs/FRONTEND_PLAN.md section 6, design wireframe E.2): shown while the
  * account's email is unverified. Signing in again picks up a verification made meanwhile, because
- * the new tokens carry the new `email_verified`. The "Delete account" link of E.2 points to
- * `/account`, which step F.7 adds; it is not shown before that page exists (no dead links).
+ * the new tokens carry the new `email_verified`. "Delete account" (E.2, added by step F.7) opens
+ * `/account`, which is exempt from this page's redirect (decision Q-D4), for an address signed up
+ * by mistake.
  */
 export default async function VerifyEmailPage() {
   const user = await getCurrentUser();
@@ -38,6 +40,9 @@ export default async function VerifyEmailPage() {
         </button>
       </form>
       <p>Did not get the email? Sign in again and choose &ldquo;Resend&rdquo; on the sign-in page.</p>
+      <p>
+        Signed up with the wrong address? <Link href="/account">Delete account</Link>
+      </p>
     </PublicShell>
   );
 }

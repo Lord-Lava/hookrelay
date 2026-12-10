@@ -1,0 +1,248 @@
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, describe, test } from 'node:test';
+
+import type { Bff } from '#server/bff.ts';
+import { deleteAccountFromForm, endSessionAfterDeletion } from '#server/dal/account-actions.ts';
+import type { AccountActionContext } from '#server/dal/account-actions.ts';
+import { actionEntry } from '#server/log.ts';
+import { SESSION_COOKIE } from '#server/session/cookies.ts';
+import { hashId } from '#server/session/store.ts';
+import type { Session } from '#server/session/store.ts';
+
+import { CookieJar, DASHBOARD_ORIGIN, signIn, TestClock, testBff } from './support/bff.ts';
+import { FAKE_ME, startFakeConsole } from './support/fake-console.ts';
+import type { FakeConsole } from './support/fake-console.ts';
+import { startFakeOidc } from './support/fake-oidc.ts';
+import type { FakeOidc } from './support/fake-oidc.ts';
+
+// Account deletion (docs/FRONTEND_PLAN.md F.7 H and I; design E.20), run with the BFF's real
+// logger, backend client and session store against a fake console API and a fake Keycloak: the
+// typed confirmation is checked before any call, the confirmation header is sent, a 409 names the
+// organizations from the memberships and keeps the session, and an accepted deletion ends the BFF
+// session and chooses /signed-out (204) or Keycloak's end-session endpoint (202). The ID token is
+// in no log line and in no result.
+
+const ACME = '5f0c3b9e-8d7a-4c1b-9e2f-1a2b3c4d5e6f';
+const LEDGER = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+const UNKNOWN = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+const LAST_OWNER = 'urn:hookrelay:problem:last-owner';
+
+let oidc: FakeOidc;
+let consoleApi: FakeConsole;
+let bff: Bff;
+let lines: string[];
+let session: Session;
+
+before(async () => {
+  oidc = await startFakeOidc();
+  consoleApi = await startFakeConsole();
+});
+
+after(async () => {
+  await consoleApi.close();
+  await oidc.close();
+});
+
+beforeEach(async () => {
+  oidc.reset();
+  consoleApi.requests.length = 0;
+  consoleApi.answer = () => undefined;
+  consoleApi.me = FAKE_ME;
+  lines = [];
+  bff = testBff(oidc, { clock: new TestClock().now, write: (line) => lines.push(line) }, { HOOKRELAY_BACKEND_INTERNAL_URL: consoleApi.baseUrl });
+  const jar = new CookieJar();
+  await signIn(bff, oidc, jar);
+  const found = bff.sessions.get(hashId(jar.get(SESSION_COOKIE) ?? ''));
+  assert.ok(found);
+  session = found;
+  // The sign-in's own log lines are not the action's.
+  lines.length = 0;
+});
+
+function context(): AccountActionContext {
+  return {
+    call: (request) => bff.backend.call({ ...request, accessToken: session.accessToken, requestId: 'req-account-7' }),
+    requestId: 'req-account-7',
+    log: (outcome, status) => bff.log.request(actionEntry(outcome, status, 'req-account-7', 0, session.subject)),
+  };
+}
+
+function form(confirmation: string | null): FormData {
+  const data = new FormData();
+  if (confirmation !== null) {
+    data.set('confirmation', confirmation);
+  }
+  return data;
+}
+
+function deletions(): typeof consoleApi.requests {
+  return consoleApi.requests.filter((request) => request.method === 'DELETE');
+}
+
+function logged(): unknown[] {
+  return lines.map((line) => {
+    const entry = JSON.parse(line) as { route?: unknown; outcome?: unknown; status?: unknown };
+    return [entry.route, entry.outcome, entry.status];
+  });
+}
+
+// ==================== TYPED CONFIRMATION TESTS ====================
+
+describe('account deletion confirmation', () => {
+  const refused: ReadonlyArray<readonly [label: string, typed: string | null]> = [
+    ['missing', null],
+    ['empty', ''],
+    ['another phrase', 'delete account'],
+    ['other case', 'Delete my account'],
+    ['the header value', 'delete-my-account'],
+    ['over the field length', `delete my account${' '.repeat(300)}`],
+  ];
+  for (const [label, typed] of refused) {
+    test(`givenConfirmationNotTheExactPhrase_whenDeleting_thenFieldErrorAndNoBackendCall (${label})`, async () => {
+      // When
+      const attempt = await deleteAccountFromForm(context(), form(typed));
+
+      // Then: design D.11's field error, no request to the console, the session kept
+      assert.equal(attempt.kind, 'refused');
+      assert.deepEqual(attempt.kind === 'refused' ? attempt.state.fieldErrors : null, { confirmation: 'Type the text exactly as shown.' });
+      assert.deepEqual(deletions(), []);
+      assert.ok(bff.sessions.get(session.idHash));
+      assert.deepEqual(logged(), [['action', 'invalid_request', 400]]);
+    });
+  }
+
+  test('givenPhraseWithSurroundingSpaces_whenDeleting_thenAcceptedAsTheBackendTrims', async () => {
+    // Given
+    consoleApi.answer = ({ method, url }) => (method === 'DELETE' && url === '/v1/console/me' ? { status: 204 } : undefined);
+
+    // When
+    const attempt = await deleteAccountFromForm(context(), form('  delete my account '));
+
+    // Then
+    assert.deepEqual(attempt, { kind: 'accepted', deletion: 'deleted' });
+  });
+});
+
+// ==================== ACCEPTED DELETION TESTS ====================
+
+describe('accepted account deletion', () => {
+  test('givenMemberOnlyUser_whenDeleted_thenConfirmationHeaderSentAnd204EndsSessionToSignedOut', async () => {
+    // Given
+    consoleApi.answer = ({ method, url }) => (method === 'DELETE' && url === '/v1/console/me' ? { status: 204 } : undefined);
+
+    // When
+    const attempt = await deleteAccountFromForm(context(), form('delete my account'));
+    const location = attempt.kind === 'accepted' ? endSessionAfterDeletion(bff, session, attempt.deletion, undefined) : null;
+
+    // Then: X-Confirm-Delete exactly, the session removed, /signed-out (the Keycloak user is gone)
+    assert.deepEqual(attempt, { kind: 'accepted', deletion: 'deleted' });
+    assert.deepEqual(deletions().map((request) => [request.url, request.confirmDelete, request.cookie]), [['/v1/console/me', 'delete-my-account', undefined]]);
+    assert.equal(location, '/signed-out');
+    assert.equal(bff.sessions.get(session.idHash), null);
+    assert.deepEqual(logged(), [['action', 'ok', 204]]);
+  });
+
+  test('givenKeycloakDeletionPending_whenDeleted_then202EndsSessionAtKeycloakWithIdTokenHint', async () => {
+    // Given: A.7 could not reach Keycloak's admin API
+    consoleApi.answer = ({ method }) => (method === 'DELETE' ? { status: 202, json: { status: 'DELETION_PENDING' } } : undefined);
+    const idToken = session.idToken;
+
+    // When
+    const attempt = await deleteAccountFromForm(context(), form('delete my account'));
+    const location = new URL(attempt.kind === 'accepted' ? endSessionAfterDeletion(bff, session, attempt.deletion, undefined) : '/');
+
+    // Then: RP-initiated logout, so Keycloak's SSO session ends as well as the BFF's
+    assert.deepEqual(attempt, { kind: 'accepted', deletion: 'pending' });
+    assert.equal(`${location.origin}${location.pathname}`, `${oidc.issuer}/protocol/openid-connect/logout`);
+    assert.equal(location.searchParams.get('id_token_hint'), idToken);
+    assert.equal(location.searchParams.get('client_id'), 'hookrelay-dashboard');
+    assert.equal(location.searchParams.get('post_logout_redirect_uri'), `${DASHBOARD_ORIGIN}/signed-out`);
+    assert.equal(bff.sessions.get(session.idHash), null);
+    assert.deepEqual(logged(), [['action', 'ok', 202]]);
+    for (const line of lines) {
+      assert.ok(!line.includes(idToken) && !line.includes(encodeURIComponent(idToken)), 'the ID token reached a log line');
+    }
+  });
+
+  test('givenStashedInvitation_whenSessionEndedAfterDeletion_thenStashEntryRemoved', () => {
+    // Given: this browser's invitation stash entry (F.4 H.2), as sign-out removes it
+    const stashed = bff.invitations.put(`hri_${'a'.repeat(43)}`);
+
+    // When
+    endSessionAfterDeletion(bff, session, 'deleted', stashed);
+
+    // Then
+    assert.equal(bff.invitations.size, 0);
+  });
+});
+
+// ==================== REFUSED DELETION TESTS ====================
+
+describe('refused account deletion', () => {
+  test('givenSoleOwner_whenDeleting_then409NamesOrganizationsFromMembershipsAndSessionStays', async () => {
+    // Given: the caller owns Acme alone, and an organization the memberships do not list
+    consoleApi.me = {
+      ...FAKE_ME,
+      memberships: [
+        { organizationId: ACME, organizationName: 'Acme Payments', role: 'owner' },
+        { organizationId: LEDGER, organizationName: 'Ledger Labs', role: 'admin' },
+      ],
+    };
+    consoleApi.answer = ({ method }) =>
+      method === 'DELETE'
+        ? { status: 409, problem: { type: LAST_OWNER, detail: 'Transfer the ownership of these organizations before deleting the account.', extensions: { organizationIds: [ACME, UNKNOWN] } } }
+        : undefined;
+
+    // When
+    const attempt = await deleteAccountFromForm(context(), form('delete my account'));
+
+    // Then: names from the memberships, no guessing for an unknown ID; the session stays
+    assert.equal(attempt.kind, 'refused');
+    assert.deepEqual(attempt.kind === 'refused' ? attempt.state.soleOwnerOf : null, [
+      { id: ACME, name: 'Acme Payments' },
+      { id: UNKNOWN, name: null },
+    ]);
+    assert.ok(bff.sessions.get(session.idHash));
+    assert.deepEqual(logged(), [['action', 'backend_error', 409]]);
+  });
+
+  test('givenProfileUnreadable_whenSoleOwnerDeleting_thenOrganizationsListedWithoutNames', async () => {
+    // Given
+    consoleApi.meStatus = 503;
+    consoleApi.answer = ({ method }) =>
+      method === 'DELETE' ? { status: 409, problem: { type: LAST_OWNER, detail: 'x', extensions: { organizationIds: [ACME] } } } : undefined;
+
+    try {
+      // When
+      const attempt = await deleteAccountFromForm(context(), form('delete my account'));
+
+      // Then
+      assert.deepEqual(attempt.kind === 'refused' ? attempt.state.soleOwnerOf : null, [{ id: ACME, name: null }]);
+    } finally {
+      consoleApi.meStatus = 200;
+    }
+  });
+
+  const problems: ReadonlyArray<readonly [label: string, status: number, retryAfter: string | undefined, message: RegExp]> = [
+    ['account-delete quota', 429, '7200', /^Too many requests\. Try again in 7,200 seconds\.$/],
+    ['database unavailable', 503, '5', /^HookRelay is temporarily unavailable\. Try again in 5 seconds\.$/],
+    ['missing confirmation header', 400, undefined, /request ID: req-account-7\.$/],
+  ];
+  for (const [label, status, retryAfter, message] of problems) {
+    test(`givenBackendRefusal_whenDeleting_thenMessageAndSessionKept (${label})`, async () => {
+      // Given
+      consoleApi.answer = ({ method }) =>
+        method === 'DELETE' ? { status, problem: { detail: 'internal detail text' }, ...(retryAfter === undefined ? {} : { retryAfter }) } : undefined;
+
+      // When
+      const attempt = await deleteAccountFromForm(context(), form('delete my account'));
+
+      // Then: a fixed sentence, never the backend's detail; the session stays
+      assert.equal(attempt.kind, 'refused');
+      const shown = attempt.kind === 'refused' ? (attempt.state.message ?? '') : '';
+      assert.match(shown, message);
+      assert.ok(!shown.includes('internal detail text'));
+      assert.ok(bff.sessions.get(session.idHash));
+    });
+  }
+});

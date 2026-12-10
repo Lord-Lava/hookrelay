@@ -1,0 +1,60 @@
+/* The account page of docs/design/dashboard.md E.20: label and value pairs, the account console
+   link with its external-link icon and the hint below it. Long emails wrap anywhere at 320 px. */
+.profile {
+  display: grid;
+  gap: var(--hr-space-3);
+  max-width: var(--hr-measure);
+}
+
+.facts {
+  display: grid;
+  gap: var(--hr-space-2);
+  margin: 0;
+}
+
+.facts div {
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 1fr);
+  gap: var(--hr-space-4);
+  align-items: baseline;
+}
+
+.facts dt {
+  color: var(--hr-color-text-secondary);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (width < 48em) {
+  .facts div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
+.secondary {
+  color: var(--hr-color-text-secondary);
+  font-size: var(--hr-font-size-sm);
+  line-height: var(--hr-line-height-sm);
+}
+
+.console {
+  display: grid;
+  gap: var(--hr-space-1);
+}
+
+.console a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hr-space-1);
+  justify-self: start;
+}
+
+.icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}
