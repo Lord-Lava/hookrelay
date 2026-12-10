@@ -395,8 +395,13 @@ endpoint form with a typed URL and the one-time signing secret after it (F.4's a
 Firefox's content process when axe meets typing), and the rotated signing secret and the delivery
 after a replay: Firefox also crashed when axe met the re-render of a Server Action, first after a
 scanned confirm dialog in the same document and then, with the rotation started in a fresh
-document, at the scan of the rotated secret. The rotation and the replay start in a fresh document;
-every page and dialog is scanned in both browsers. The events, endpoints and deliveries come from the machine API
+document, at the scan of the rotated secret. One region is scanned in Chromium only: on the page
+of an event above 64 KiB, Firefox's scan leaves out the data region (`pre[role="region"]` "Event
+data", 64 KiB of text), because Firefox crashed in that scan of a freshly loaded page in CI (run
+48387584654); the rest of that page, its note, "Show all" and "Download JSON" are scanned in
+Firefox, and the small event's data region is scanned in both browsers. Every scan starts once the
+page's requests are done and two frames are painted. The rotation and the replay start in a fresh
+document; every other page and dialog is scanned in full in both browsers. The events, endpoints and deliveries come from the machine API
 with an API key the test created in the dashboard, as a customer's service would make them; the
 behaviour each test names is checked in the dashboard.
 No e2e test exercises the back-forward cache: Playwright launches Chromium with

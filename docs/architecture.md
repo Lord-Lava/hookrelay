@@ -4952,7 +4952,11 @@ control for a delivered delivery or a viewer); axe on every F.6 page and dialog;
 URL, the one-time signing secret after it, the rotated signing secret and the delivery after a
 replay, because Playwright 1.65.2's Firefox crashed its content process when axe met typing or the
 re-render of a Server Action in the same document (also with the rotation started in a fresh
-document, in the first run after the F.6 review). Run on 2026-12-09 on commit 60fe6ce, with images
+document, in the first run after the F.6 review). One region is scanned in Chromium only: on the
+page of an event above 64 KiB, Firefox's scan excludes the data region (`pre[role="region"]`
+"Event data"), because Firefox crashed in that scan of a freshly loaded page in CI run 48387584654;
+the rest of that page, its note and its "Show all" and "Download JSON" controls stay scanned in
+Firefox, and the small event's data region is scanned in both browsers. Run on 2026-12-09 on commit 60fe6ce, with images
 built from that tree locally as in F.5: the main phase passed 50 tests in each browser (100) and the
 backend-401 phase one in each (2), with no failure, error or skip, and none of the 118 secrets the
 tests recorded (API keys and endpoint signing secrets) was in any of the 15 log captures (every

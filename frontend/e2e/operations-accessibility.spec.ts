@@ -21,6 +21,9 @@ import { DASHBOARD, expectNoPageScroll, expectNoSeriousAxeViolations, recordCrea
  * long endpoint URL and a long event type, and at 768, 1024 and 1280 px.
  */
 
+/** The event page's data region (`JsonText`'s `pre`, `role="region"`). */
+const LARGE_DATA_REGION = 'pre[role="region"][aria-label="Event data"]';
+
 /** The endpoint ID of the first row of the endpoints table. */
 async function firstEndpointId(page: Page): Promise<string> {
   const href = (await page.getByRole('table', { name: 'Endpoints' }).locator('tbody th a').first().getAttribute('href')) ?? '';
@@ -123,7 +126,11 @@ test('givenOperationsPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolations'
   const large = await eventViaApi(api, 'report.ready', `{"rows":"${'x'.repeat(70_000)}"}`);
   await page.goto(`${base}/events/${large}`);
   await expect(page.getByRole('button', { name: 'Show all' })).toBeVisible();
-  await expectNoSeriousAxeViolations(page, testInfo, 'event above 64 KiB');
+  // Firefox crashed its content process in this scan in CI (run 48387584654, a fresh document with
+  // 64 KiB of text in the data region): there the region itself is left out, and the page, the note
+  // and "Show all" and "Download JSON" are still scanned. Chromium scans the whole page, and the small
+  // event's data region above is scanned in both browsers.
+  await expectNoSeriousAxeViolations(page, testInfo, 'event above 64 KiB', testInfo.project.name === 'firefox' ? { exclude: [LARGE_DATA_REGION] } : {});
 
   // the overview with its panels, and the filters' disclosure at 375 px
   await page.goto(base);

@@ -500,16 +500,36 @@ export async function recordCspViolations(page: Page): Promise<string[]> {
 /** The WCAG 2.2 A and AA rules of axe-core (plan section 1.2 targets WCAG 2.2 AA). */
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
+export interface AxeScanOptions {
+  /**
+   * CSS selectors axe leaves out of this scan. Use it only for a documented browser defect, never to
+   * hide a violation: the F.6 event page's data region above 64 KiB in Firefox (see its caller).
+   */
+  readonly exclude?: readonly string[];
+}
+
 /**
  * Scans the page as it is now with axe-core and fails on any serious or critical violation (plan F.4
- * M.2). Every scan's counts are attached to the test and printed, the axe summary of the evidence.
+ * M.2). Every scan's counts are attached to the test and printed, the axe summary of the evidence;
+ * excluded selectors are named in it.
  */
-export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInfo, label: string): Promise<void> {
-  const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInfo, label: string, options: AxeScanOptions = {}): Promise<void> {
+  // Playwright 1.65.2's Firefox has crashed its content process during analyze() (F.4 to F.6, and in
+  // CI run 48387584654 on a freshly loaded 70 KB event page): the scan starts only once the page's
+  // requests are done and two frames have been painted, so it never runs over a document that is
+  // still streaming or laying out.
+  await page.waitForLoadState('networkidle');
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const builder = new AxeBuilder({ page }).withTags(AXE_TAGS);
+  for (const selector of options.exclude ?? []) {
+    builder.exclude(selector);
+  }
+  const results = await builder.analyze();
   const serious = results.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical');
   const summary = {
     page: label,
     url: new URL(page.url()).pathname,
+    excluded: options.exclude ?? [],
     passes: results.passes.length,
     violations: results.violations.map((violation) => ({ id: violation.id, impact: violation.impact, nodes: violation.nodes.length })),
     incomplete: results.incomplete.length,
