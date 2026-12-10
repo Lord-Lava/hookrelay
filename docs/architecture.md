@@ -5036,3 +5036,30 @@ Keycloak lookup (`2.8 s`) followed by a delayed Keycloak `DELETE` `503` (`2.8 s`
 default `5 s` timeout after committing `DELETION_PENDING`) against the real stack (`deletionDelayed`),
 bringing the Playwright suite to (66 tests per browser in the main phase and one in the backend-401
 phase, Chromium and Firefox) for CI (`Verify/frontend-e2e`) verification on PR #71.
+
+
+**Evidence (step F.9).** The Playwright suite (91 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend adds
+every route of FRONTEND_PLAN section 6 that exists before F.8, scanned with axe in a freshly loaded
+document in both browsers, with one `h1`, no skipped heading level and no page-level horizontal
+scroll at 320 and 640 CSS px; the 13 states F.4 to F.7 scanned in Chromium only, now also scanned in
+Firefox as a snapshot of the same DOM in a fresh document; reduced motion and emulated forced
+colours; one keyboard-only test per F.4 to F.7 journey, with the focus ring checked at every Tab
+stop; the security headers of every page, route handler and error response, a fresh nonce on each,
+and no request outside the dashboard's origin while the non-billing routes load; and eleven idle
+warning journeys driven by Playwright's clock (the warning, its extension, the absolute limit, soft
+navigations, browser clocks an hour ahead and behind, a local countdown at zero, a simulated sleep,
+a bfcache restore, a visible-tab wake found by the watchdog, and the dialog's three forms under
+axe). The keyboard journeys found two gaps, fixed in their own commits: Escape did not hide a
+timestamp's or truncated value's tooltip that keyboard focus had opened (WCAG 1.4.13), and a date
+field lost the focus ring while its picker button had focus in Chromium. Run on 2026-12-10 on commit
+0b3a81e (the third run; the first two, on earlier commits of the branch, failed and are described in
+the record), with images built from that tree locally as in F.5: the main phase passed 91 tests in
+each browser (182) and the backend-401 phase one in each (2), with no failure, error or skip; the
+106 axe scans in Chromium and 93 in Firefox reported no violation of any impact; none of the 150
+secrets the tests recorded was in any of the 17 log captures, and the run's log and JUnit reports
+hold no JWS. `scripts/verify-compose-prod.py --live` passed with the same images (27 static rules
+and 29 runtime assertions). The checklist's results, the accepted gaps and the pending manual
+screen-reader pass and second-person review are in
+[`docs/verification/dashboard-accessibility.md`](verification/dashboard-accessibility.md). No ADR
+changes: the step adds no dependency, and its two Server Actions read and touch the existing BFF
+session (ADR-037).
