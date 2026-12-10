@@ -13,6 +13,7 @@ import type { ConsoleCaller } from '#server/dal/render.ts';
 import { PERMISSION_DENIED, unexpectedState } from '#server/forms.ts';
 import type { ActionOutcome } from '#server/log.ts';
 import { ACCOUNT_DELETION_PHRASE, parseTypedConfirmation } from '#server/offboarding-forms.ts';
+import { INVITE_COOKIE, LOGIN_COOKIE, SESSION_COOKIE } from '#server/session/cookies.ts';
 import type { Session } from '#server/session/store.ts';
 
 /**
@@ -121,4 +122,26 @@ export function endSessionAfterDeletion(bff: Bff, session: Session, deletion: Ac
   bff.sessions.remove(session.idHash);
   bff.invitations.remove(inviteCookie);
   return deletion === 'pending' ? bff.oidc.endSessionUrl(session.idToken).href : '/signed-out';
+}
+
+/** The attributes the `__Host-` cookies were set with (session/cookies.ts), which a deletion repeats, and Max-Age=0. */
+export const CLEARED_COOKIE = { path: '/', secure: true, httpOnly: true, sameSite: 'lax', maxAge: 0 } as const;
+
+/** The cookies of a signed-in browser: the session, the pending login and the invitation stash entry. */
+export const SIGNED_IN_COOKIES = [SESSION_COOKIE, LOGIN_COOKIE, INVITE_COOKIE] as const;
+
+/** What the deletion needs of a cookie store (Next.js `cookies()` in the action). */
+export interface CookieWriter {
+  set(name: string, value: string, options: typeof CLEARED_COOKIE): unknown;
+}
+
+/**
+ * Clears the signed-in cookies after an accepted deletion ({@link endSessionAfterDeletion} has
+ * removed what they named): each is set empty with its own attributes and Max-Age=0, because a
+ * browser deletes a `__Host-` cookie only when the attributes match.
+ */
+export function clearSignedInCookies(jar: CookieWriter): void {
+  for (const name of SIGNED_IN_COOKIES) {
+    jar.set(name, '', CLEARED_COOKIE);
+  }
 }

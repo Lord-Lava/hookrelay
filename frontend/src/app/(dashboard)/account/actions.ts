@@ -5,13 +5,10 @@ import { redirect } from 'next/navigation';
 
 import type { AccountDeletionState } from '#lib/offboarding-form-state.ts';
 import { getBff } from '#server/bff.ts';
-import { deleteAccountFromForm, endSessionAfterDeletion } from '#server/dal/account-actions.ts';
+import { clearSignedInCookies, deleteAccountFromForm, endSessionAfterDeletion } from '#server/dal/account-actions.ts';
 import { actionContext } from '#server/dal/pages.ts';
 import { logAction } from '#server/dal/session.ts';
-import { INVITE_COOKIE, LOGIN_COOKIE, SESSION_COOKIE } from '#server/session/cookies.ts';
-
-/** The attributes the `__Host-` cookies were set with; a deletion must repeat them (cookies.ts). */
-const CLEARED = { path: '/', secure: true, httpOnly: true, sameSite: 'lax', maxAge: 0 } as const;
+import { INVITE_COOKIE } from '#server/session/cookies.ts';
 
 /**
  * Deletes the signed-in user's account (docs/FRONTEND_PLAN.md F.7 H; design E.20): the Next.js
@@ -35,8 +32,6 @@ export async function deleteAccountAction(_previous: AccountDeletionState, formD
   }
   const jar = await cookies();
   const location = endSessionAfterDeletion(getBff(), context.session, attempt.deletion, jar.get(INVITE_COOKIE)?.value);
-  for (const name of [SESSION_COOKIE, LOGIN_COOKIE, INVITE_COOKIE]) {
-    jar.set(name, '', CLEARED);
-  }
+  clearSignedInCookies(jar);
   redirect(location);
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
 import type { Bff } from '#server/bff.ts';
-import { deleteAccountFromForm, endSessionAfterDeletion } from '#server/dal/account-actions.ts';
+import { clearSignedInCookies, deleteAccountFromForm, endSessionAfterDeletion } from '#server/dal/account-actions.ts';
 import type { AccountActionContext } from '#server/dal/account-actions.ts';
 import { actionEntry } from '#server/log.ts';
 import { SESSION_COOKIE } from '#server/session/cookies.ts';
@@ -181,6 +181,27 @@ describe('accepted account deletion', () => {
   });
 });
 
+// ==================== COOKIE TESTS ====================
+
+describe('cookies after an accepted deletion', () => {
+  test('givenAcceptedDeletion_whenCookiesCleared_thenSessionLoginAndInvitationCookiesExpireWithTheirAttributes', () => {
+    // Given: a cookie store that records what the action sets (F.7 tests review T7)
+    const set: [name: string, value: string, options: unknown][] = [];
+
+    // When
+    clearSignedInCookies({ set: (name, value, options) => set.push([name, value, options]) });
+
+    // Then: each __Host- cookie empty, Max-Age=0, with the attributes it was set with (a browser
+    // keeps a __Host- cookie whose deletion names other attributes)
+    const attributes = { path: '/', secure: true, httpOnly: true, sameSite: 'lax', maxAge: 0 };
+    assert.deepEqual(set, [
+      ['__Host-hr_session', '', attributes],
+      ['__Host-hr_login', '', attributes],
+      ['__Host-hr_invite', '', attributes],
+    ]);
+  });
+});
+
 // ==================== REFUSED DELETION TESTS ====================
 
 describe('refused account deletion', () => {
@@ -226,6 +247,23 @@ describe('refused account deletion', () => {
     } finally {
       consoleApi.meStatus = 200;
     }
+  });
+
+  test('givenConflictOfAnotherType_whenDeleting_thenUnexpectedErrorNotTheSoleOwnerList', async () => {
+    // Given: a 409 with organizationIds whose type is not last-owner (F.7 tests review T11)
+    consoleApi.answer = ({ method }) =>
+      method === 'DELETE'
+        ? { status: 409, problem: { type: 'urn:hookrelay:problem:conflict', detail: 'internal detail text', extensions: { organizationIds: [ACME] } } }
+        : undefined;
+
+    // When
+    const attempt = await deleteAccountFromForm(context(), form('delete my account'));
+
+    // Then: the fixed unexpected-error sentence with the request ID; no organization list; the session stays
+    assert.equal(attempt.kind, 'refused');
+    assert.equal(attempt.kind === 'refused' ? attempt.state.soleOwnerOf : 'accepted', undefined);
+    assert.match(attempt.kind === 'refused' ? (attempt.state.message ?? '') : '', /request ID: req-account-7\.$/);
+    assert.ok(bff.sessions.get(session.idHash));
   });
 
   const problems: ReadonlyArray<readonly [label: string, status: number, retryAfter: string | undefined, message: RegExp]> = [
