@@ -46,4 +46,26 @@ describe('loading states', () => {
     // Then
     assert.deepEqual(withoutLoading, []);
   });
+
+  test('givenPagesRenderingTheirOwnShell_whenRouteFilesListed_thenNoLoadingStateOutsideTheShell', () => {
+    // Given: every page.tsx that renders a shell itself; a loading.tsx beside it, or above it below
+    // app/, would show the skeleton without the shell's header, sidebar and main (F.7 UI review U4)
+    const pages = readdirSync(APP, { recursive: true, encoding: 'utf8' })
+      .filter((file) => path.basename(file) === 'page.tsx')
+      .filter((file) => /<(AppShell|PublicShell)\b/.test(readFileSync(path.join(APP, file), 'utf8')));
+    assert.ok(pages.length >= 4, `only ${pages.length} pages render their own shell`);
+
+    // When
+    const directories = (page: string): string[] => {
+      const found: string[] = [];
+      for (let directory = path.dirname(page); directory !== '.'; directory = path.dirname(directory)) {
+        found.push(directory);
+      }
+      return found;
+    };
+    const withLoading = pages.filter((page) => directories(page).some((directory) => existsSync(path.join(APP, directory, 'loading.tsx')))).sort();
+
+    // Then
+    assert.deepEqual(withLoading, []);
+  });
 });
