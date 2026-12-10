@@ -162,10 +162,13 @@ test('givenIdleSession_whenWarningShown_thenExtendKeepsSession', async ({ page }
     firstRead?.real.session === 'live' && extension?.real.session === 'live' && extension.real.remainingMs > firstRead.real.remainingMs,
     'the extension moved the real deadline past the first read\'s',
   ).toBe(true);
-  // and the next page load succeeds without signing in
+  // and the next page load succeeds without signing in; its first read is answered before the test
+  // ends, so the page's route handler never reads a response the closing context has disposed
+  const readsBeforeReload = actions.count('read');
   await page.reload();
   await expect(page).toHaveURL(`${DASHBOARD}${PROTECTED_PAGE}`);
   await expect(page.getByRole('heading', { level: 1, name: PROTECTED_HEADING })).toBeVisible();
+  await actions.received('read', readsBeforeReload + 1);
   expect(openings).toEqual(['open', 'closed']);
 });
 
