@@ -7,6 +7,7 @@ the log scan and the log mirror (with a fake docker first on PATH), the removal 
 container and of the stack, and the report directory's bounds. The stack itself is exercised by
 running the script.
 """
+import ast
 import contextlib
 import importlib.util
 import io
@@ -395,6 +396,35 @@ class VerifyDashboardE2eTest(unittest.TestCase):
             self.assertEqual('[redacted]', e2e.ElementTree.parse(report).find('.//failure').get('message'))
 
     # ==================== TEARDOWN AND REPORT DIRECTORY ====================
+
+    def test_givenRunSource_whenBindingsOfProjectListed_thenOnlyTheRunsComposeProject(self):
+        # Given: run()'s own bindings of `project`, nested comprehensions and functions aside (their
+        # names are their own scope); a loop over the browser projects once rebound it to "firefox",
+        # which the Playwright containers' names and teardown() then used (CodeRabbit on #71)
+        tree = ast.parse(SCRIPT.read_text(encoding='utf-8'))
+        run = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'run')
+        own_scope = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda,
+                     ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+        def stores(node):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, own_scope):
+                    continue
+                if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store) and child.id == 'project':
+                    yield child.lineno
+                yield from stores(child)
+
+        # When
+        bindings = list(stores(run))
+
+        # Then: the one assignment of the run's identifier
+        self.assertEqual(1, len(bindings), bindings)
+
+    def test_givenRunIdentifier_whenPlaywrightContainerNamed_thenNamedAfterTheRun(self):
+        # When / Then
+        self.assertEqual('hookrelay-dashboard-e2e-0123abcd-playwright-main', e2e.playwright_container_name('hookrelay-dashboard-e2e-0123abcd', 'main'))
+        self.assertEqual('hookrelay-dashboard-e2e-0123abcd-playwright-backend-401',
+                         e2e.playwright_container_name('hookrelay-dashboard-e2e-0123abcd', 'backend-401'))
 
     def test_givenTeardownOutcome_whenStackRemoved_thenFailureReportedWithTheProject(self):
         for code, expected in ((0, True), (1, False)):

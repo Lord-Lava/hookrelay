@@ -440,6 +440,12 @@ def copy_redacted(stream, values, out=None):
         target.flush()
 
 
+def playwright_container_name(compose_project, phase):
+    """The Playwright container of a phase, named after the run's Compose project (its identifier), so
+    a leftover container is traced to its run."""
+    return f'{compose_project}-playwright-{phase}'
+
+
 def run_playwright(command, name, values=(), timeout=1800):
     """Runs a Playwright container and returns its exit status; its output (the list reporter's
     lines, failure messages included) is printed through redact_output, so no token or secret a
@@ -681,23 +687,25 @@ def run(args):
             # console's invitation quota (30 per organization and hour) rules out building it through
             # the API, so its synthetic members are inserted directly; the test user joins through the
             # seeded invitation like any invitee.
-            seeds = {project: paging_seed(project) for project in PROJECTS}
-            audits = {project: audit_seed(project) for project in PROJECTS}
-            for project in PROJECTS:
-                live.psql(paging_seed_sql(seeds[project]), timeout=120)
-                live.psql(audit_seed_sql(audits[project]), timeout=120)
+            # browser_project, never project: project is the run's Compose project, which the Playwright
+            # containers' names and teardown() use (CodeRabbit on #71).
+            seeds = {browser_project: paging_seed(browser_project) for browser_project in PROJECTS}
+            audits = {browser_project: audit_seed(browser_project) for browser_project in PROJECTS}
+            for browser_project in PROJECTS:
+                live.psql(paging_seed_sql(seeds[browser_project]), timeout=120)
+                live.psql(audit_seed_sql(audits[browser_project]), timeout=120)
             counted = live.psql('SELECT count(*) FROM organization_memberships WHERE organization_id IN ('
                                 + ', '.join(f"'{seed['organizationId']}'" for seed in seeds.values()) + ');', timeout=60)
             audited = live.psql('SELECT count(*) FROM organization_audit_events WHERE organization_id IN ('
                                 + ', '.join(f"'{seed['organizationId']}'" for seed in audits.values()) + ');', timeout=60)
-            (state / 'paging.json').write_text(json.dumps({project: {
+            (state / 'paging.json').write_text(json.dumps({browser_project: {
                 'email': seed['email'], 'token': seed['token'], 'organizationName': seed['organizationName'],
                 'members': [member['name'] for member in seed['members']],
-                'audit': {key: audits[project][key] for key in ('email', 'token', 'organizationId', 'organizationName', 'projectId',
+                'audit': {key: audits[browser_project][key] for key in ('email', 'token', 'organizationId', 'organizationName', 'projectId',
                                                                 'projectName', 'otherProjectName', 'wideActorEmail')}}
-                for project, seed in seeds.items()}))
-            sensitive.update({f'paging invitation token {project}': seed['token'] for project, seed in seeds.items()})
-            sensitive.update({f'audit paging invitation token {project}': seed['token'] for project, seed in audits.items()})
+                for browser_project, seed in seeds.items()}))
+            sensitive.update({f'paging invitation token {browser_project}': seed['token'] for browser_project, seed in seeds.items()})
+            sensitive.update({f'audit paging invitation token {browser_project}': seed['token'] for browser_project, seed in audits.items()})
             seeded_events = (AUDIT_PROJECT_EVENTS + AUDIT_OTHER_EVENTS) * len(PROJECTS)
             report.check('e2e-paging-seeded',
                          counted.strip() == str(PAGING_SEEDED_MEMBERS * len(PROJECTS)) and audited.strip() == str(seeded_events),
@@ -714,7 +722,7 @@ def run(args):
                                     if '=' in item).get('HOOKRELAY_OIDC_AUDIENCE')
                     report.check('e2e-backend-401-recreated', recreated.returncode == 0 and audience == MISMATCHED_AUDIENCE,
                                  f'backend recreated with HOOKRELAY_OIDC_AUDIENCE={audience} (exit {recreated.returncode})')
-                name = f'{project}-playwright-{phase}'
+                name = playwright_container_name(project, phase)
                 command = playwright_command(caddy, uid_gid, Path(args.frontend_dir).resolve(), state, logs,
                                              report_dir, phase, args.playwright_image, name=name)
                 print(f'Running Playwright ({phase}) in {args.playwright_image.split("@")[0]}', flush=True)
