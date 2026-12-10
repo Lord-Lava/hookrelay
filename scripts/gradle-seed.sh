@@ -9,6 +9,8 @@
 # live directory: a Gradle run on the runner may write to the live cache while the image builds.
 # Nothing but modules-2 is copied (no build cache, transforms or compiled scripts), and the image's
 # Gradle still checks every seeded artifact against gradle/verification-metadata.xml.
+# A module cache holding anything but regular files and directories (a symlink, for example) is
+# refused (exit 1, SEED_DIR left empty); backend/Dockerfile refuses such a seed too.
 # Without a restored module cache SEED_DIR stays empty and the image build downloads everything.
 # SEED_DIR must not exist yet, or be an empty directory.
 set -euo pipefail
@@ -26,6 +28,11 @@ mkdir -p "$seed"
 if [ ! -d "$cache" ]; then
   echo "gradle-seed: no module cache at $cache; the image build downloads every dependency"
   exit 0
+fi
+odd=$(find "$cache" ! -type f ! -type d -print -quit)
+if [ -n "$odd" ]; then
+  echo "gradle-seed: $odd is not a regular file or directory; no seed written" >&2
+  exit 1
 fi
 cp -R "$cache" "$seed/modules-2"
 find "$seed/modules-2" \( -name '*.lock' -o -name gc.properties \) -type f -delete

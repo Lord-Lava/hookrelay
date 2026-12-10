@@ -101,6 +101,24 @@ class GradleSeedTest(unittest.TestCase):
         self.assertEqual([], list(self.seed.iterdir()))
         self.assertIn('the image build downloads every dependency', result.stdout)
 
+    def test_givenCacheHoldingASymlink_whenSeeded_thenRefusedAndNothingCopied(self):
+        for target in ('/etc/passwd', 'lib-1.0.jar'):
+            with self.subTest(target=target):
+                # Given: a symlink planted in the restored cache, absolute or relative
+                self._write_cache()
+                link = self.gradle_home / 'caches/modules-2/files-2.1/org.example/lib/1.0/0a1b/link.jar'
+                link.symlink_to(target)
+
+                # When
+                result = self._run(str(self.seed))
+
+                # Then
+                self.assertEqual(1, result.returncode)
+                self.assertIn('link.jar is not a regular file or directory', result.stderr)
+                self.assertEqual([], list(self.seed.iterdir()))
+                link.unlink()
+                self.seed.rmdir()
+
     # ==================== USAGE TESTS ====================
 
     def test_givenNonEmptySeedDirectory_whenSeeded_thenRefusedAndLeftUntouched(self):

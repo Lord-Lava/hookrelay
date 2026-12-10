@@ -28,9 +28,14 @@ COPY --chown=gradle:gradle settings.gradle.kts build.gradle.kts gradle.propertie
 RUN ./gradlew --no-daemon --version
 # Copies the seed's modules-2, when there is one, into the build user's Gradle home (the documented
 # way to reuse a dependency cache: https://docs.gradle.org/9.9.3/userguide/dependency_caching.html,
-# "Copying and reusing the cache"; *.lock and gc.properties are never taken).
+# "Copying and reusing the cache"; *.lock and gc.properties are never taken). A seed holding anything
+# but regular files and directories (a symlink, for example) fails the build before anything is copied.
 RUN --mount=type=bind,from=gradle-seed,target=/tmp/gradle-seed \
     set -eu; \
+    if [ -e /tmp/gradle-seed/modules-2 ] || [ -L /tmp/gradle-seed/modules-2 ]; then \
+        odd=$(find /tmp/gradle-seed/modules-2 ! -type f ! -type d -print -quit); \
+        if [ -n "$odd" ]; then echo "gradle-seed: $odd is not a regular file or directory; refusing the seed" >&2; exit 1; fi; \
+    fi; \
     if [ -d /tmp/gradle-seed/modules-2 ]; then \
         mkdir -p "$HOME/.gradle/caches/modules-2"; \
         cp -R /tmp/gradle-seed/modules-2/. "$HOME/.gradle/caches/modules-2/"; \
