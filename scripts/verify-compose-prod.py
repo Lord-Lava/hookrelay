@@ -1176,10 +1176,11 @@ def check_dashboard_site(lines):
     require(len(blocks) == 1, f'{len(blocks)} log blocks, expected exactly one (the site\'s own, never edge-log)')
     block = blocks[0] if blocks else ''
     require(caddy_redacts_secrets(block), 'the access log does not delete X-Api-Key and the credential headers')
-    for field in ('resp_headers>Set-Cookie', 'resp_headers>Location', 'request>headers>Referer'):
+    for field in ('resp_headers>Set-Cookie', 'resp_headers>Location', 'resp_headers>X-Action-Redirect',
+                  'request>headers>Referer'):
         require(re.search(rf'{re.escape(field)}\s+delete\b', block),
                 f'the access log does not delete {field} (session cookies, the redirects\' state, nonce and '
-                'ID-token hint)')
+                'ID-token hint, also in a Server Action\'s redirect; FRONTEND_PLAN F.3 and F.7)')
     query = re.search(r'request>uri\s+query\s*\{([^}]*)\}', block)
     deleted = re.findall(r'^\s*delete\s+(\S+)\s*$', query.group(1), re.MULTILINE) if query else []
     missing = [key for key in DASHBOARD_REDACTED_QUERY_KEYS if key not in deleted]

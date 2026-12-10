@@ -62,8 +62,10 @@ reverse_proxy frontend:3000 {
 # cookie headers are deleted, and so are the session cookies the dashboard sets. Query values of the
 # sign-in callback (/auth/callback?code=...&state=...&session_state=...&iss=...) are deleted, and so
 # are the response's Location header (the dashboard's redirects to Keycloak carry the login's state
-# and nonce, its sign-out redirect the ID token as id_token_hint) and the request's Referer (a page
-# URL that could carry them). Request bodies are never logged.
+# and nonce, its sign-out redirect the ID token as id_token_hint), the response's X-Action-Redirect
+# header (a Server Action's redirect: account deletion's end-session URL carries the ID token as
+# id_token_hint, FRONTEND_PLAN F.7) and the request's Referer (a page URL that could carry them).
+# Request bodies are never logged.
 log {
 	output stdout
 	format filter {
@@ -74,6 +76,7 @@ log {
 		request>headers>Referer delete
 		resp_headers>Set-Cookie delete
 		resp_headers>Location delete
+		resp_headers>X-Action-Redirect delete
 		request>uri query {
 			delete code
 			delete state
