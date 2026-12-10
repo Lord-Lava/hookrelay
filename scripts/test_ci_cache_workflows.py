@@ -301,7 +301,7 @@ def _trivy_scan_steps():
 
 # The jobs that took over the former image job's steps (images builds, the other three verify and scan);
 # none of them may soften a gate.
-IMAGE_JOBS = ('images', 'image-smoke', 'image-topology', 'image-scans')
+IMAGE_JOBS = ('images', 'image-smoke', 'image-topology', 'image-scans', 'frontend-e2e')
 
 
 class GateStrengthTest(unittest.TestCase):

@@ -747,7 +747,7 @@ that first takes paying customers (the maintainer to assign a date).
   restored by pull requests, re-downloaded by Trivy once past their `NextUpdate`), and
   `scripts/ci-cache-prune.py` deletes main's superseded `nvd-db-v1-` and `trivy-` entries, keeping
   the two newest; details in docs/testing.md, "NVD and Trivy database caches". `osv-lockfile` plus
-  the `image` Trivy scans stay independent gates.
+  the `image-scans` Trivy scans stay independent gates.
 - Key-less gate: the `osv-lockfile` job of `.github/workflows/verify.yml` runs OSV-Scanner
   (`google/osv-scanner-action` v2.7.1, SHA-pinned) over `backend/gradle.lockfile` on every pull
   request, forks included. Locally: `osv-scanner --config=backend/osv-scanner.toml --lockfile=backend/gradle.lockfile`

@@ -744,7 +744,7 @@ least recently used entries above the repository's 10 GB limit.
 `backend/build.gradle.kts` also sets `nvd.delay` to `750` ms and `nvd.maxRetryCount` to `30` (with
 `HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR` and `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE` overrides) so
 `NvdApiRetryStrategy` backs off over roughly three and a half minutes rather than exhausting retries
-immediately when `delay` is zero. The `osv-lockfile` (OSV-Scanner) and `image` (Trivy) security
+immediately when `delay` is zero. The `osv-lockfile` (OSV-Scanner) and `image-scans` (Trivy) security
 gates remain independent of the NVD cache.
 
 ## Rules for new tests
