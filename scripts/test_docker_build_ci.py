@@ -13,12 +13,17 @@ echo "$*" >> "$(dirname "$0")/calls"
 outcome=$(sed -n "$(($(wc -l < "$(dirname "$0")/calls")))p" "$(dirname "$0")/plan")
 case "$outcome" in
   ok) echo "#20 naming to docker.io/library/hookrelay:test done"; exit 0 ;;
-  429) echo "#16 41.65 > Could not GET 'https://repo.maven.apache.org/x.pom'. Received status code 429 from server: Too Many Requests"
+  429) echo "#16 41.65             > Could not get resource 'https://plugins.gradle.org/m2/org/springframework/spring-core/7.0.10/spring-core-7.0.10.pom'."
+       echo "#16 41.65                > Could not GET 'https://repo.maven.apache.org/maven2/org/springframework/spring-core/7.0.10/spring-core-7.0.10.pom'."
+       echo "#16 41.65                   > Received status code 429 from server: Too Many Requests"
        echo "ERROR: process \\"/bin/sh -c ./gradlew --no-daemon dependencies\\" did not complete successfully: exit code: 1"; exit 1 ;;
+  stray429) echo "#9 0.512 notice: the test fixture logs: Received status code 429 from server: Too Many Requests"
+            echo "ERROR: failed to solve: process \\"/bin/sh -c apt-get update\\" did not complete successfully: exit code: 100"; exit 4 ;;
   verification) echo "#17 7.825 > Dependency verification failed for configuration 'classpath'"
                 echo "#17 7.825   One artifact failed verification: spring-core-7.0.10.jar"; exit 1 ;;
-  verification429) echo "Received status code 429 from server: Too Many Requests"
-                   echo "> Dependency verification failed for configuration 'compileClasspath'"; exit 1 ;;
+  verification429) echo "#16 4.1 > Could not GET 'https://repo.maven.apache.org/maven2/x/x/1/x-1.pom'."
+                   echo "#16 4.1    > Received status code 429 from server: Too Many Requests"
+                   echo "> Dependency verification failed for configuration 'compileClasspath'"; exit 5 ;;
   *) echo "ERROR: failed to solve"; exit 3 ;;
 esac
 '''
@@ -86,21 +91,21 @@ class DockerBuildCiTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertEqual(3, len(calls))
         self.assertEqual(2, len(sleeps))
-        self.assertIn('still received HTTP 429 after 3 attempts', result.stdout)
+        self.assertIn('still received HTTP 429 on attempt 3 of 3 (exit 1)', result.stdout)
 
     # ==================== VERIFICATION IS NEVER RETRIED ====================
 
-    def test_givenVerificationFailure_whenRun_thenFailsAtOnceWithoutRetry(self):
-        for outcome in ('verification', 'verification429'):
+    def test_givenVerificationFailure_whenRun_thenFailsAtOnceWithDockersStatusWithoutRetry(self):
+        for outcome, status in (('verification', 1), ('verification429', 5)):
             with self.subTest(outcome):
                 # When: a tampered or unlisted artifact, alone or next to a rate-limited request
                 result, calls, _, sleeps = self._run([outcome, 'ok'], 'image-test', 'backend')
 
                 # Then
-                self.assertEqual(1, result.returncode)
+                self.assertEqual(status, result.returncode)
                 self.assertEqual(1, len(calls))
                 self.assertEqual([], sleeps)
-                self.assertIn('failed dependency verification; not retried', result.stdout)
+                self.assertIn(f'failed dependency verification (exit {status}); not retried', result.stdout)
 
     def test_givenVerificationFailureAfterRateLimit_whenRun_thenStopsAtTheVerificationFailure(self):
         # When
@@ -110,15 +115,26 @@ class DockerBuildCiTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertEqual(2, len(calls))
         self.assertEqual(1, len(sleeps))
+        self.assertIn('failed dependency verification (exit 1); not retried', result.stdout)
 
-    def test_givenOtherFailure_whenRun_thenFailsWithoutRetry(self):
+    def test_givenOtherFailure_whenRun_thenFailsWithDockersStatusWithoutRetry(self):
         # When
         result, calls, _, sleeps = self._run(['fail', 'ok'], 'image-test', 'backend')
 
-        # Then: pipefail reports docker's failure, not tee's success
-        self.assertEqual(1, result.returncode)
+        # Then: docker's own status, not tee's success
+        self.assertEqual(3, result.returncode)
         self.assertEqual(1, len(calls))
         self.assertEqual([], sleeps)
+
+    def test_givenStray429TextInAnUnrelatedFailure_whenRun_thenFailsWithDockersStatusWithoutRetry(self):
+        # When: the 429 text without Gradle's "Could not GET" line before it
+        result, calls, _, sleeps = self._run(['stray429', 'ok'], 'image-test', 'backend')
+
+        # Then
+        self.assertEqual(4, result.returncode)
+        self.assertEqual(1, len(calls))
+        self.assertEqual([], sleeps)
+        self.assertNotIn('HTTP 429', result.stdout.replace('Received status code 429', ''))
 
     # ==================== SCHEDULE TESTS ====================
 

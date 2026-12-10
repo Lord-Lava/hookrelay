@@ -3,11 +3,13 @@
 # Runs docker build --progress=plain DOCKER_BUILD_ARGUMENT... for the release workflow's backend
 # image, whose build stage resolves every dependency online from an empty Gradle home (the release
 # image is never seeded; docs/testing.md, "Caches"), and writes the output to the console and to
-# $RUNNER_TEMP/LOG_NAME.log. Only a build that Maven Central or the Plugin Portal answered with
-# HTTP 429 is retried: at most three attempts in all, after 30 and 60 s, each with a random jitter of
-# up to a quarter of the delay either way (at most 112 s of waiting). A build whose log reports a
-# dependency verification failure is never retried, whatever else it reports, and every retry runs
-# the whole verification again. Any other failure fails at once with docker's exit status (pipefail).
+# $RUNNER_TEMP/LOG_NAME.log. Only a build that Gradle's dependency resolution failed with HTTP 429
+# is retried: a "> Could not GET 'https://...'." line directly followed by Gradle's
+# "> Received status code 429 from server: Too Many Requests" (the lines of run 48635295532). At most
+# three attempts in all, after 30 and 60 s, each with a random jitter of up to a quarter of the delay
+# either way (at most 112 s of waiting). A build whose log reports a dependency verification
+# failure is never retried, whatever else it reports, and every retry runs the whole verification
+# again. Every failure that is not retried, and the last 429 failure, exits with docker's own status.
 #
 # For the script's tests only: HOOKRELAY_DOCKER (default: docker),
 # HOOKRELAY_DOCKER_BUILD_RETRY_DELAY_SECONDS (the delay unit, default 30),
@@ -32,23 +34,27 @@ if [ -n "${HOOKRELAY_DOCKER_BUILD_RETRY_SEED:-}" ]; then
   RANDOM=$HOOKRELAY_DOCKER_BUILD_RETRY_SEED
 fi
 for ((attempt = 1; attempt <= attempts; attempt++)); do
-  if "$docker_command" build --progress=plain "$@" 2>&1 | tee "$log"; then
+  "$docker_command" build --progress=plain "$@" 2>&1 | tee "$log"
+  status=${PIPESTATUS[0]}
+  if [ "$status" -eq 0 ]; then
     exit 0
   fi
   if grep -qE 'Dependency verification failed|failed verification' "$log"; then
-    echo "The image build failed dependency verification; not retried."
-    exit 1
+    echo "The image build failed dependency verification (exit $status); not retried."
+    exit "$status"
   fi
-  if ! grep -q 'Received status code 429 from server' "$log"; then
-    exit 1
+  if ! awk '/> Could not GET .https:\/\/[^ ]+.\.$/ { get = NR; next }
+            get == NR - 1 && /> Received status code 429 from server: Too Many Requests$/ { found = 1 }
+            END { exit !found }' "$log"; then
+    exit "$status"
   fi
   if [ "$attempt" -eq "$attempts" ]; then
-    echo "The image build's dependency resolution still received HTTP 429 after $attempt attempts."
-    exit 1
+    echo "Gradle's dependency resolution in the image build still received HTTP 429 on attempt $attempt of $attempts (exit $status)."
+    exit "$status"
   fi
   nominal=$((delay_unit << (attempt - 1)))
   spread=$((nominal / 4))
   delay=$((nominal - spread + RANDOM % (2 * spread + 1)))
-  echo "The image build's dependency resolution received HTTP 429; retrying in ${delay}s (attempt $((attempt + 1))/$attempts)."
+  echo "Gradle's dependency resolution in the image build received HTTP 429; retrying in ${delay}s (attempt $((attempt + 1))/$attempts)."
   "$sleep_command" "$delay"
 done
