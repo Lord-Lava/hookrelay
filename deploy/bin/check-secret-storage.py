@@ -28,7 +28,7 @@ container changes. It refuses, naming each reason and never a value:
              cannot be resolved, is refused.
   identity   an age identity on a disk: a file at one of the paths that earlier procedures or SOPS's
              defaults use (IDENTITY_PATHS below), or any regular file under /etc/hookrelay that holds
-             an age secret key (AGE-SECRET-KEY-1...). The host identity lives only in the private
+             an age secret key (AGE-SECRET-KEY-1... or AGE-SECRET-KEY-PQ-1...). The host identity lives only in the private
              tmpfs file of an unlock.
 
 It also warns when a sudoers file turns on the logging of standard input (log_input or log_stdin, or
@@ -62,7 +62,9 @@ SUDOERS = (Path('/etc/sudoers'), Path('/etc/sudoers.d'))
 IDENTITY_PATHS = (Path('/etc/hookrelay/age.key'), Path('/root/hookrelay-backup.age.key'),
                   Path('/root/.config/sops/age/keys.txt'), Path('/home/deploy/.config/sops/age/keys.txt'))
 IDENTITY_SCAN = (Path('/etc/hookrelay'),)
-IDENTITY_MARKER = b'AGE-SECRET-KEY-1'
+# Both native identity types: classic X25519 (AGE-SECRET-KEY-1...) and post-quantum
+# (AGE-SECRET-KEY-PQ-1..., age-keygen's default since age 1.4.0).
+IDENTITY_MARKER = b'AGE-SECRET-KEY-'
 SCAN_LIMIT = 1024 * 1024
 TMPFS = 'tmpfs'
 ZRAM = re.compile(r'^/dev/(zram[0-9]+)$')

@@ -143,9 +143,9 @@ remain proven by the same class.
   leaves the names readable. `rabbitmq-application-password.conf` and `keycloak.conf` are not in
   the store: `render-secrets.sh` derives them (and refuses them in the store).
 - **Recipients.** The live store is encrypted to two age recipients: the host identity (created off
-  the host with `age-keygen -o hr-beta-host.agekey`, kept by the operator, supplied only at an unlock;
-  never stored on a disk of the VM) and the maintainer identity (in the maintainer's password manager,
-  used on the maintainer's machine to edit the store). The
+  the host as a classic X25519 key, "Key type" below; kept by the operator, supplied only at an
+  unlock; never stored on a disk of the VM) and the maintainer identity (in the maintainer's
+  password manager, used on the maintainer's machine to edit the store). The
   escrow store is encrypted to the maintainer identity only, so a host compromise never exposes a
   retired key. Each is a separate key, so one can be revoked without the other
   (compromise case 5). A `.sops.yaml` in the operations repository fixes the recipients:
@@ -157,6 +157,39 @@ remain proven by the same class.
     - path_regex: hookrelay\.escrow\.enc\.yaml$
       age: <maintainer-recipient>
   ```
+
+- **Key type: classic X25519.** The host identity and the identity of the encrypted dumps
+  ([backup-restore.md](operations/backup-restore.md#first-setup-on-the-host), step 2) must be
+  classic X25519 keys: an identity `AGE-SECRET-KEY-1...` and a recipient `age1` followed by 58
+  characters. `unlock.sh` accepts only such an identity; the host's age 1.1.1, which encrypts the
+  dumps, has no post-quantum recipient type (it takes `age1pq1...` for the recipient of a plugin
+  `age-plugin-pq`, which HookRelay does not install); and `deploy.sh` accepts only such a dump
+  recipient. age-keygen 1.4.0 and later create a post-quantum key (`AGE-SECRET-KEY-PQ-1...`,
+  recipient `age1pq1...`) by default; `-pq=false` (age 1.3.0 and later) creates a classic one.
+  Create each key off the host, on the machine that keeps it, on an encrypted disk:
+
+  ```bash
+  (umask 077 && age-keygen -pq=false -o hr-beta-host.agekey)   # or hr-beta-dumps.age.key
+  age-keygen -y hr-beta-host.agekey                            # must start with age1, not age1pq1
+  ```
+
+  An age-keygen older than 1.3.0 has no `-pq` flag: it stops with `flag provided but not defined:
+  -pq` and writes no file, so run it again without `-pq=false` (it creates a classic key). Check
+  the result: `age-keygen -y` must print one recipient that starts with `age1` and not with
+  `age1pq1` (a classic recipient has 62 characters, a post-quantum one about 1960); otherwise
+  delete the file and create the key again. The age command 1.4.0 and later warns whenever it uses
+  a classic key (for example when a dump is decrypted off the host); that is expected, see the
+  limitation below. SOPS 3.13.3 itself would accept either type.
+
+  **Known limitation (follow-up for the maintainer, not decided here).** Classic X25519 keys do
+  not resist "harvest now, decrypt later": a copy of an encrypted dump or of a SOPS store
+  (including every revision in the operations repository) taken today could be decrypted once a
+  cryptographically relevant quantum computer exists. Moving to post-quantum keys needs age 1.3.0
+  or later on the host (Ubuntu 24.04 ships 1.1.1) for the dumps, SOPS support (present since SOPS
+  3.12.0, so in 3.13.3), and changes to the key-type checks: `deploy.sh`'s dump-recipient
+  pattern and `unlock.sh`'s identity pattern, which both refuse post-quantum keys today
+  (`check-secret-storage.py` already finds either identity type on a disk). Files encrypted before
+  the move stay encrypted to the classic keys.
 
 - **Editing.** On the maintainer's machine: `sops edit hookrelay.prod.enc.yaml` (the decrypted
   text exists only in SOPS's private temporary file and the editor). Generate values inside the
@@ -170,7 +203,7 @@ remain proven by the same class.
   - `age` from Ubuntu 24.04 (`apt-get install age`, 1.1.1-1ubuntu0.24.04.3 from noble-security
     on 2026-12-04), for the encrypted logical dump (`scripts/backup/pg-dump.sh`) and restore drills.
     SOPS decrypts age by itself. The host identity is never generated on the host: create it on the
-    workstation that will keep it, `(umask 077 && age-keygen -o hr-beta-host.agekey)`, and give the
+    workstation that will keep it, as a classic X25519 key ("Key type" above), and give the
     maintainer its recipient, `age-keygen -y hr-beta-host.agekey`.
   - SOPS 3.13.3 (2026-07-23), the static release binary, verified before installing:
 
@@ -256,7 +289,7 @@ not stop the stack. Pages swapped out before the check noticed stay a residual r
 |---|---|
 | `HOOKRELAY_SECRETS_DIR` is on tmpfs (the beta uses `/run/hookrelay/secrets`, on systemd's tmpfs `/run`; a boot empties it) | the path is resolved, symbolic links followed (a dangling one to where it points); a directory not created yet is judged by its nearest existing parent. Its mount is found as `findmnt --target` finds it: the device of the filesystem that holds the path (`st_dev` of `os.stat`) against the `major:minor` field of `/proc/self/mountinfo`, so a later mount over a parent directory, which hides a mount below it, is the one that counts; a device the table does not list is refused. Its filesystem type must be `tmpfs` |
 | no unencrypted swap is active (tmpfs pages can be swapped out, which would put secrets and the identity on a disk) | every area of `/proc/swaps` must be zram (compressed RAM) without a writeback device (a partition entry `/dev/zramN` whose device number resolves through `/sys/dev/block` to that `zramN`, and whose `/sys/block/zramN` exists with `backing_dev` absent or `none`; a backing device receives idle and incompressible pages; the name alone, a swap file named so, or a missing sysfs directory is refused), or a swap partition or swap file whose block device is dm-crypt in an encrypting mode: the device-mapper UUID in `/sys/dev/block/<major>:<minor>/dm/uuid` starts with `CRYPT-LUKS1-`, `CRYPT-LUKS2-`, `CRYPT-PLAIN-`, `CRYPT-TCRYPT-` or `CRYPT-BITLK-` (cryptsetup's names), directly or below LVM, where every lower device must be encrypted, and whose table (`dmsetup table`, which prints no key) has only `crypt` segments with a real cipher: a `CRYPT-` UUID alone is no proof, because cryptsetup accepts `cipher_null` and a LUKS2 online reencryption maps part of the device as plaintext (`linear`) under the same UUID; a table that cannot be read is refused. Not accepted: `CRYPT-SUBDEV-` (the dm-integrity device below a LUKS2 device with integrity, which authenticates and does not encrypt), `CRYPT-VERITY-` and `CRYPT-INTEGRITY-`. A swap file is judged by the device of its filesystem (`st_dev`). Anything else, and a device that cannot be resolved, is refused. Azure's Ubuntu 24.04 image configures no swap, and `deploy/azure/cloud-init.yaml` cannot add one (`scripts/check-azure-host.py` admits only the reviewed top-level keys, neither `swap` nor `mounts`) |
-| no age identity on a disk of the host | refused: a file at a path that earlier procedures documented or SOPS uses by default, `/etc/hookrelay/age.key` (R8.4), `/root/hookrelay-backup.age.key` (the dump-restore example of `keycloak-outage.md` before R8.4b) and SOPS's default `~/.config/sops/age/keys.txt` of root and of the operator account `deploy`; and any regular file under `/etc/hookrelay` that holds an age secret key (`AGE-SECRET-KEY-1`) |
+| no age identity on a disk of the host | refused: a file at a path that earlier procedures documented or SOPS uses by default, `/etc/hookrelay/age.key` (R8.4), `/root/hookrelay-backup.age.key` (the dump-restore example of `keycloak-outage.md` before R8.4b) and SOPS's default `~/.config/sops/age/keys.txt` of root and of the operator account `deploy`; and any regular file under `/etc/hookrelay` that holds an age secret key (`AGE-SECRET-KEY-`, classic `AGE-SECRET-KEY-1...` and post-quantum `AGE-SECRET-KEY-PQ-1...`) |
 | `render-secrets.sh --provider sops` has no default identity | `--age-key` is required; rule `secret-storage` of `scripts/verify-compose-prod.py` refuses a default, a secrets directory outside `/run/` in `deploy/.env.prod.example`, and the R8.4 disk paths anywhere under `deploy/` |
 
 Rules for the operator that no script can check: never hibernate the VM (Azure's hibernation writes
@@ -365,8 +398,9 @@ touched). It moves the storage first and rotates afterwards, so that each rotati
 runbook with the new unlock path.
 
 1. **Off the host** (maintainer's machine): create the new host identity where it will be kept,
-   `(umask 077 && age-keygen -o hr-beta-host.agekey)`; in the operations repository replace the old
-   host recipient in `.sops.yaml` with `age-keygen -y hr-beta-host.agekey`; run
+   `(umask 077 && age-keygen -pq=false -o hr-beta-host.agekey)` (a classic X25519 key; leave out
+   `-pq=false` on age older than 1.3.0, [Key type](#the-secret-store-sops-with-age-private-beta));
+   in the operations repository replace the old host recipient in `.sops.yaml` with `age-keygen -y hr-beta-host.agekey`; run
    `sops updatekeys --yes hookrelay.prod.enc.yaml` and `sops rotate --in-place hookrelay.prod.enc.yaml`
    (a new data key: the old identity can still unwrap the data key of earlier revisions); commit.
 2. **On the host**: stop the stack, put the new release in place and remove the old files:

@@ -812,6 +812,27 @@ class UnlockFailureTest(UnlockFixture):
                 self.assertIsNone(self.sops())
                 self.assertIdentityGone()
 
+    def test_givenPostQuantumIdentityOnStdin_whenUnlocked_thenRefusedNamingTheCauseAndTheFixWithoutTheValue(self):
+        # Given: age-keygen 1.4.0 and later create a post-quantum identity unless given -pq=false
+        data = ''.join(secrets.choice(BECH32) for _ in range(58))
+        key = 'AGE-SECRET-KEY-PQ-1' + data
+        text = f'# created: 2026-12-09T08:00:00Z\n# public key: age1pq1{"q" * 60}\n{key}\n'
+
+        # When
+        result = self.unlock(stdin=text)
+
+        # Then
+        output = result.stdout + result.stderr
+        self.assertEqual(1, result.returncode)
+        self.assertIn('standard input holds a post-quantum age identity', result.stderr)
+        self.assertIn('age-keygen -pq=false', result.stderr)
+        self.assertNotIn('standard input holds no age identity', result.stderr)
+        # no 8-character run of the key's secret data (the type prefix is named in the message)
+        self.assertEqual([], [data[index:index + 8] for index in range(len(data) - 7) if data[index:index + 8] in output][:1])
+        self.assertIsNone(self.sops())
+        self.assertIdentityGone()
+        self.assertEqual([], self.calls('deploy.sh'))
+
     def test_givenOversizedInput_whenUnlocked_thenRefused(self):
         # Given an identity followed by more than 16 KiB
         # When

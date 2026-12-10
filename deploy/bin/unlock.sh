@@ -32,7 +32,8 @@
 #      killed by SIGKILL or the OOM killer left next to it (.unlock.*, .render-secrets.*), creates a
 #      private directory (0700) there and checks that one as well;
 #   4. copies standard input (at most 16 KiB) into a 0600 file in that directory and checks that it
-#      holds an age identity (AGE-SECRET-KEY-1...), printing nothing of it;
+#      holds a classic age identity (AGE-SECRET-KEY-1...; a post-quantum AGE-SECRET-KEY-PQ-1... is
+#      refused with its own message), printing nothing of it;
 #   5. runs deploy/bin/render-secrets.sh --provider sops with that file, then deletes the file and the
 #      directory; a trap deletes them on every other exit as well, including a failure, an interrupt
 #      and a closed SSH session (SIGHUP). Only SIGKILL or a power loss leaves it, in memory, until
@@ -198,6 +199,10 @@ python3 "$deploy_dir/bin/check-secret-storage.py" --path "$identity_dir" >/dev/n
 identity=$identity_dir/age.key
 head -c $((identity_limit + 1)) >"$identity"
 [ "$(wc -c <"$identity" | tr -d ' ')" -le "$identity_limit" ] || fail "standard input is longer than an age identity file"
+# A post-quantum identity (age-keygen's default since age 1.4.0) gets its own message: unlock.sh
+# accepts only a classic X25519 identity (docs/secrets.md, "Key type"). Nothing of it is printed.
+! LC_ALL=C grep -q '^AGE-SECRET-KEY-PQ-1' "$identity" ||
+	fail "standard input holds a post-quantum age identity (AGE-SECRET-KEY-PQ-1...), which unlock.sh does not accept: the maintainer creates a classic X25519 host identity off the host with age-keygen -pq=false and makes it the store's host recipient (docs/runbooks/host-unlock.md, Action 4); nothing was rendered"
 LC_ALL=C grep -Eq '^AGE-SECRET-KEY-1[0-9A-Z]{58}$' "$identity" ||
 	fail "standard input holds no age identity (a line AGE-SECRET-KEY-1...); nothing was rendered"
 note "age identity read into a private tmpfs file; rendering $secrets_dir"
