@@ -173,6 +173,9 @@ frontend/
       dal/resource-pages.ts   the endpoint, delivery and event pages' IDs and loads (F.6)
       backend/project-resource-schemas.ts  zod schemas of the A.6 DTOs (F.6)
       operations-forms.ts     zod validation of the endpoint, subscription and replay forms; the replay outcomes (F.6)
+      dal/account.ts, dal/audit.ts  account deletion and the audit log (F.7)
+      dal/account-actions.ts, dal/organization-actions.ts  the account deletion's and the deactivation's decisions without Next.js (F.7)
+      offboarding-forms.ts    the typed confirmations of account deletion and deactivation (F.7)
     lib/format.ts             pure formatting helpers (paise → rupees, instants as UTC ISO-8601)
     lib/time.ts               timestamps in fixed `en-GB` patterns in the user's time zone, with UTC (docs/design/dashboard.md F.4, Q-D3; F.4)
     lib/html-page.ts          the escaped, script-free error pages of the route handlers (F.2)
@@ -180,10 +183,11 @@ frontend/
     lib/paging.ts, lib/delivery-filters.ts  keyset and offset paging and the deliveries filters, validated before any request (F.6 H.1)
     lib/json-source.ts        event data parsed with every number's source text, formatted, and the 64 KiB preview (F.6 H.3)
     lib/event-types.ts, lib/operations-form-state.ts  the subscription event-type pattern; the endpoint, rotation and replay results (F.6)
+    lib/typed-confirmation.ts, lib/offboarding-form-state.ts, lib/audit-filters.ts  the confirmation's constants, the account deletion's and deactivation's results, the audit filter (F.7)
   test/                       node:test unit tests (*.test.ts)
   test/standalone/            checks of the built standalone server (*.check.ts, `npm run test:standalone` after `npm run build`; F.2)
   public/                     favicon.ico only (excluded from the proxy matcher); every other asset is imported through the bundler and served from /_next/static
-  e2e/                        Playwright tests (auth.spec.ts, security-headers.spec.ts from F.3; organizations.spec.ts, invitations.spec.ts from F.4; api-keys.spec.ts from F.5), support.ts, global-setup.ts that creates the Keycloak test users (F.3; one set per browser project and role since F.4)
+  e2e/                        Playwright tests (auth.spec.ts, security-headers.spec.ts from F.3; organizations.spec.ts, invitations.spec.ts from F.4; api-keys.spec.ts from F.5), support.ts, global-setup.ts that creates the Keycloak test users (F.3; one set per browser project and role since F.4); account.spec.ts, deactivation.spec.ts and audit.spec.ts from F.7
   playwright.config.ts        Chromium and Firefox projects, https://app.localhost, reports under HOOKRELAY_E2E_OUTPUT_DIR (F.3)
   build/reports/              CI output only (SBOM from scripts/frontend-sbom.sh, licence summary); ignored by Git
 ```
@@ -228,7 +232,7 @@ Role requirements repeat the backend's permission (`docs/AUTH_PLAN.md` Section 6
 | `/organizations/[organizationId]/members` | members (keyset, `limit=50`), role changes, remove, leave | `GET …/members`, `PATCH`/`DELETE …/members/{userId}` | MEMBER_READ (all); MEMBER_MANAGE (owner, admin within rank rule); leave (self) | F.4 |
 | `/organizations/[organizationId]/invitations` | create (link shown once), list (keyset, `limit=50`), revoke | `GET`/`POST …/invitations`, `DELETE …/invitations/{id}` | INVITATION_MANAGE (owner, admin within rank rule) | F.4 |
 | `/invitations/accept` | accept an invitation (token from the URL fragment, kept server-side across sign-in) | `POST /v1/console/invitations/accept` | session with the invited verified email | F.4 |
-| `/organizations/[organizationId]/audit` | audit log (keyset, `limit=50`, optional project filter) | `GET …/audit-events` | AUDIT_READ (owner, admin) | F.7 |
+| `/organizations/[organizationId]/audit` | audit log (keyset, `limit=50`, optional project filter) | `GET …/audit-events`, `GET …/projects` (the filter's choices; above 100 projects an ID field, design Q-D6, added by F.7) | AUDIT_READ (owner, admin) | F.7 |
 | `/organizations/[organizationId]/projects/new` | create project (name, environment) | `POST …/projects` | PROJECT_MANAGE (owner, admin) | F.5 |
 | `/projects/[projectId]` | project overview: endpoints (first offset page), recent dead letters | `GET /v1/console/projects/{id}`, `GET …/endpoints?page=0&size=20`, `GET …/deliveries?status=DEAD_LETTERED&limit=5` | PROJECT_READ (all) | F.5, F.6 |
 | `/projects/[projectId]/settings` | rename | `PATCH /v1/console/projects/{id}` | PROJECT_MANAGE | F.5 |
@@ -905,6 +909,17 @@ F.1 commands; `scripts/verify-dashboard-e2e.py`.
 
 #### N. Risk, rollback and scope
 Risk MEDIUM. Rollback: revert. Not here: data export (Q-A08).
+
+#### O. Implementation record (2026-12-10)
+Where the implementation of F.7 settles a detail D to J leave open:
+- `HOOKRELAY_KEYCLOAK_ACCOUNT_URL` is required (section 8): `loadConfig()` refuses a value that breaks the localhost rule, is not in serialized form (a `..` segment, a query, a fragment or credentials included) or does not lie below `HOOKRELAY_OIDC_ISSUER` (`<issuer>/...`, so the issuer's origin and realm path). The account page links to that value only. The release workflow's image smoke run passes it.
+- Account deletion's decisions are in `dal/account-actions.ts` (unit-tested with the real logger, backend client and session store against the fake console and Keycloak); the Server Action only clears the cookies and redirects. The typed phrase is compared after trimming (as the backend trims `confirmName`), case-sensitive. The backend client sends `X-Confirm-Delete` only through a typed field whose one value is `delete-my-account`, and a call may name the value of a 204 (`DELETE /v1/console/me` answers 202 with a body or 204 without one). The 409's `organizationIds` are named from `GET /v1/console/me`, read again by the action; an ID without a membership reads "An organization you own" without a link. A deletion the backend accepted removes the BFF session and the invitation stash entry and clears `__Host-hr_session`, `__Host-hr_login` and `__Host-hr_invite` (as sign-out does), then `redirect()`s: Next.js 16.5 answers a fetch Server Action's redirect with 200 and `x-action-redirect`, and the client navigates to an external URL (the 202's end-session URL) as a full page load. The ID token therefore appears in that response header and in the one end-session request; the e2e test checks the browser's network log for exactly those two. Other BFF sessions of the same user end at their next console call (the backend answers 401 from phase 1).
+- An unverified user's `/account` uses the public shell of `/verify-email` (no organization navigation) with the profile, the account console link and the deletion.
+- Deactivation's decisions are in `dal/organization-actions.ts`: the action reads the organization again and compares the typed name (after trimming) before `POST …/deactivate`; the backend's 400 (a rename in between) is the same field error. The page is not refreshed after success (its routes answer 404 from the commit on); the result replaces the danger zone and takes focus. A typed confirmation's field takes at most 240 UTF-16 units (120 code points), and a refused value is returned to the page at most that long.
+- The audit page reads `GET …/projects` for the filter's choices (design Q-D6, section 6's row); above 100 projects the filter is an ID field, as the deliveries' endpoint filter. The page renders "Deleted user", "HookRelay" and "Operator" in sentence case (design E.19 and F.7). Audit `details` are validated as at most 16 pairs of at most 200 characters, beyond the API's 2,048 bytes, because the page renders them.
+- The 202 path needs A.7's Keycloak admin call to fail. `scripts/verify-dashboard-e2e.py` starts `scripts/keycloak-admin-fault-proxy.py` (standard library; non-root, read-only, no capabilities, on `edge` at 172.30.0.50) in a per-run Compose override and points the backend's `HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL` at it: it forwards every request unchanged (with Keycloak's edge alias as `Host`) and answers 503 to the first successful `GET /admin/realms/hookrelay/users/{id}` of each user whose address is `global-setup.ts`'s `deletionPending` one, so A.7's live check fails once and the deletion is pending. The override also sets the offboarding job's interval to its maximum of an hour, because its first run would otherwise complete that deletion within minutes of start-up, possibly while the test reads the user's Keycloak sessions. `scripts/test_keycloak_admin_fault_proxy.py` and `scripts/test_verify_dashboard_e2e.py` cover the proxy and the override.
+- The deactivation journeys are in `e2e/deactivation.spec.ts` (D names only `account.spec.ts` and `audit.spec.ts`). The settings page's name field is matched exactly in `e2e/organizations.spec.ts`, because the danger zone's label ("Type the organization name, <name>, to confirm") also contains "organization name".
+- M.2's backend half: the BFF never sends `DELETE /v1/console/me` without the confirmation header (its type admits nothing else), so no browser request can show the backend's refusal; that 400 is A.7's own `givenMissingConfirmationHeader_whenDeleteMe_then400`. The crafted account-deletion test removes the field from the form and shows that nothing changed; the crafted deactivation test replays the owner's captured request with an admin's session and shows the backend's 403.
 
 ---
 

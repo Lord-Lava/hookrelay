@@ -140,6 +140,7 @@ reference.
 | `HOOKRELAY_SESSION_ABSOLUTE_SECONDS` | `43200` (default) | 3,600 to 86,400 |
 | `HOOKRELAY_SESSION_MAX_ENTRIES` | `10000` (default) | 100 to 25,000; the bound fits the image's 384 MiB heap (`SESSION_MAX_ENTRIES_LIMIT` in `src/server/config.ts`), so raise it only with the heap limit |
 | `HOOKRELAY_BACKEND_TIMEOUT_MS` | `5000` (default) | 500 to 30,000 |
+| `HOOKRELAY_KEYCLOAK_ACCOUNT_URL` | `https://auth.example.in/realms/hookrelay/account` (local `http://localhost:8180/realms/hookrelay/account`) | the same localhost rule, in serialized form without query, fragment or credentials, and below `HOOKRELAY_OIDC_ISSUER` (`<issuer>/...`); the account page's only link to Keycloak's account console (F.7) |
 
 ### Local run against the local Keycloak
 
@@ -158,6 +159,7 @@ HOOKRELAY_BACKEND_INTERNAL_URL=http://localhost:8080 \
 HOOKRELAY_OIDC_ISSUER=http://localhost:8180/realms/hookrelay \
 HOOKRELAY_OIDC_INTERNAL_BASE_URL=http://localhost:8180 \
 HOOKRELAY_OIDC_CLIENT_ID=hookrelay-dashboard \
+HOOKRELAY_KEYCLOAK_ACCOUNT_URL=http://localhost:8180/realms/hookrelay/account \
 HOOKRELAY_OIDC_CLIENT_SECRET_FILE="$HOME/.config/hookrelay/dashboard-client-secret" \
 npm run dev
 ```
@@ -185,9 +187,9 @@ It runs read-only without capabilities, like the beta's service. Step F.3 checke
 
 ## Pages
 
-The routes of steps F.4 and F.5 (FRONTEND_PLAN section 6; wireframes E.1 to E.12 of
-[docs/design/dashboard.md](../docs/design/dashboard.md); the F.6 pages are in "Operational pages"
-below). The dashboard requires JavaScript: with it off, a page below the shell shows only its
+The routes of steps F.4, F.5 and F.7 (FRONTEND_PLAN section 6; wireframes E.1 to E.12, E.19 and
+E.20 of [docs/design/dashboard.md](../docs/design/dashboard.md); the F.6 pages are in "Operational
+pages" below). The dashboard requires JavaScript: with it off, a page below the shell shows only its
 loading skeleton, because Next.js streams the page into a boundary that the client reveals; the
 sign-out form and the public pages work without it. Every dashboard page renders per request behind the session; organization and
 project IDs come only from validated UUID path segments, and any other organization's ID or
@@ -199,14 +201,16 @@ decides, and its 403 reads "You do not have permission".
 | Route | Content | Role |
 |---|---|---|
 | `/` | redirect: `/organizations` with a session cookie, else sign-in | — |
-| `/verify-email` | the verification hint, "Sign in again", "Use a different account"; every other dashboard path except `/account` redirects here while the email is unverified (the "Delete account" link follows with `/account` in F.7) | session, unverified |
+| `/verify-email` | the verification hint, "Sign in again", "Use a different account" and "Delete account" (to `/account`); every other dashboard path except `/account` redirects here while the email is unverified | session, unverified |
+| `/account` | the profile (name, email and whether it is verified), the link to Keycloak's account console for the password, two-factor authentication and sessions (the configured `HOOKRELAY_KEYCLOAK_ACCOUNT_URL`), and the danger zone: type "delete my account" to delete the account. A sole owner gets the list of organizations that need another owner first (linked to their members pages) and stays signed in; a deletion ends the dashboard's session and goes to `/signed-out`, through Keycloak's end-session endpoint when Keycloak's own deletion is still pending (202), so its SSO session ends too. An unverified user sees the profile and the deletion only, without the organization navigation | session (unverified allowed) |
 | `/onboarding` | create an organization (the creator becomes its owner); `/organizations` sends a user without memberships here | session |
 | `/organizations` | the user's organizations (bounded, at most 100) | session |
 | `/organizations/[organizationId]` | name, the user's role, the projects with their environment (F.5; "New project" for owners and admins) and the sections; usage arrives with F.8 | every member |
 | `…/projects/new` | create a project: a name (1 to 120 characters) and an environment chosen deliberately (the select preselects none; it never changes) | owner, admin |
-| `…/settings` | rename (deactivation is F.7) | owner, admin |
+| `…/settings` | rename; for owners, the danger zone: type the organization's name to deactivate it (every API key and open invitation revoked at once, queued deliveries still complete; the page then shows what was revoked and the organization's pages answer "Page not found") | owner, admin; deactivate: owner |
 | `…/members` | keyset pages of 50 (`limit` always sent, "Next page" carries the cursor unchanged, "First page"; the browser's Back returns), role changes and removal within the rank rule, leaving | every member; changes: owner, admin |
 | `…/invitations` | invite by address and role (the accept link is shown once), open invitations as keyset pages of 50, revoke | owner, admin |
+| `…/audit` | the audit log: keyset pages of 50, newest first ("Next page", "First page"), filtered by project (the choices from `GET …/projects`; an ID field above 100 projects; an invalid value is a field error and sends no request); actor (email, "Deleted user", "HookRelay" or "Operator"), action, the API's details as text, the request ID and the target, long values cut with an ellipsis | owner, admin |
 | `/projects/[projectId]` | the project's name, environment and ID, the endpoints panel (the first offset page) and the five most recent dead letters (F.6), and the way to its API keys | every member |
 | `/projects/[projectId]/settings` | rename; the environment and the ID | owner, admin |
 | `/projects/[projectId]/api-keys` | keyset pages of 50 (active keys; "Show revoked keys" adds `includeRevoked=true`): name, the public prefix `hr_live_<prefix>_…`, created by ("Operator" for an operator's key), last used (accurate to about a minute) and status; "Create key" shows the new secret once ("Store this key now; it cannot be shown again"); revoking asks first | every member; create and revoke: owner, admin, developer |
@@ -227,7 +231,11 @@ the page or a reload discards it. The project of every project action comes from
 
 Lowering a role, removing a member, leaving, revoking an invitation and revoking an API key ask in
 a modal dialog first (decision D-UI6: Cancel focused, focus trapped and returned); results appear in
-a status region above the list. Timestamps show the exact UTC time from the server and switch to relative text with
+a status region above the list. Deleting the account and deactivating an organization ask for a
+typed confirmation instead (design D.11): the Server Action compares the text before any call
+(`src/server/offboarding-forms.ts`), and the backend checks again (`X-Confirm-Delete`,
+`confirmName`). Account deletion reads the session's ID token only to build the one end-session
+redirect of a pending deletion; it is never logged and never reaches the page. Timestamps show the exact UTC time from the server and switch to relative text with
 a local-time tooltip in the browser (`src/components/RelativeTime`). Styles are CSS Modules over
 the tokens of `src/styles/tokens.css` (design section C) and the self-hosted Inter font
 (`src/styles/fonts/`, checksums in `SHA256SUMS`); icons are `lucide-react`. There is no inline
@@ -333,7 +341,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (51 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (62 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -407,6 +415,21 @@ page's requests are done and two frames are painted. The rotation and the replay
 document; every other page and dialog is scanned in full in both browsers. The events, endpoints and deliveries come from the machine API
 with an API key the test created in the dashboard, as a customer's service would make them; the
 behaviour each test names is checked in the dashboard.
+`account.spec.ts`, `deactivation.spec.ts` and `audit.spec.ts` (step F.7, helpers in
+`offboarding.ts`; every destructive test deletes only users created for it): a member deletes the
+account from the account menu's page and its credentials no longer sign in; a deletion that
+Keycloak's admin API answers 503 for once (the stack's fault proxy, below) is pending, and the
+end-session redirect leaves the user in Keycloak without a session, the ID token in no response body
+and in no request but that one redirect, and a later visit at Keycloak's sign-in form; a sole owner
+gets the list of organizations (one of them with a 110-character unbroken name, no page-level
+horizontal scroll at 320 px) and stays signed in; a mistyped phrase and a request with the field
+removed change nothing; an unverified user reaches the page from `/verify-email`; the account
+console link is the configured URL; a wrong organization name changes nothing, the exact one
+revokes the organization's API key at once (401) and its pages answer "Page not found"; an admin's
+crafted deactivation, replayed from the owner's captured request with the admin's session, gets
+the backend's 403; an admin reads the audit log newest first and by project, an invalid project
+value is a field error; a developer gets the permission page. axe scans every new page and state;
+the sole owner's refusal and the deactivated organization (both after typing) in Chromium only.
 No e2e test exercises the back-forward cache: Playwright launches Chromium with
 `--disable-back-forward-cache`, and Firefox's behaviour with these `no-store` pages is not verified.
 `OneTimeSecret` discards its value in a synchronous commit on `pagehide` and again on a `pageshow`
@@ -427,7 +450,12 @@ The script starts the stack with generated secrets and the R7.3 webhook receiver
 (`scripts/smoke-receiver.py` over HTTPS on 443 as `receiver.smoke.test`, on an internal network with
 a free /24 of the globally routable `11.111.0.0/16`, trusted by the backend through the JVM's
 standard trust-store properties with a run's ephemeral CA, as `scripts/verify-compose.py --e2e`
-does; the backend runs the dispatcher; nothing in HookRelay is relaxed), creates a temporary Keycloak administrator,
+does; the backend runs the dispatcher; nothing in HookRelay is relaxed) and the Keycloak admin fault
+proxy (`scripts/keycloak-admin-fault-proxy.py` on the edge network, between the backend's Keycloak
+admin client and Keycloak: it forwards every request and answers 503 only to the first lookup of
+each `deletionPending` test user, so `DELETE /v1/console/me` answers 202 for that user; the
+offboarding job's interval is an hour, so it does not complete the deletion during the run),
+creates a temporary Keycloak administrator,
 runs `configure-realm.sh`, mirrors Caddy's log into a file the tests read, and runs Playwright in
 Caddy's network namespace, with a hosts file that maps the `*.localhost` names to Caddy for the
 test runner's own HTTP client (`global-setup.ts` creates a set of users per browser project
@@ -440,8 +468,8 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when both browser projects ran every test of the phase (the
-count of test declarations in `e2e/*.spec.ts`: 50 and 1 per browser) without a failure, error or
-skip. It captures the log of every container, the R7.3 receiver's included, before the backend is
+count of test declarations in `e2e/*.spec.ts`: 61 and 1 per browser) without a failure, error or
+skip. It captures the log of every container, the R7.3 receiver's and the fault proxy's included, before the backend is
 recreated (the recreate discards the main phase's backend log) and again at the end, plus the
 receiver's request log files, and scans them for the generated secrets, passwords and tokens and
 for every API key and signing secret the tests created (they append each to a state file,
@@ -590,14 +618,17 @@ See FRONTEND_PLAN section 5.2. After step F.6:
   generated types), `dal/` (`render.ts` decisions, `session.ts` and `pages.ts` Next.js adapters,
   `current-user.ts` DTO, `organizations.ts`, `members.ts`, `invitations.ts`, `projects.ts`,
   `apiKeys.ts`, `project-pages.ts`, and from F.6 `endpoints.ts`, `subscriptions.ts`,
-  `deliveries.ts`, `events.ts`, `endpoint-actions.ts`, `resource-pages.ts`), `backend/project-resource-schemas.ts`
+  `deliveries.ts`, `events.ts`, `endpoint-actions.ts`, `resource-pages.ts`, and from F.7 `account.ts`,
+  `account-actions.ts`, `organization-actions.ts`, `audit.ts`), `backend/project-resource-schemas.ts`
   (the A.6 DTOs), `invitations/stash.ts`, `permissions.ts`, `forms.ts`,
   `project-forms.ts` (zod validation of the project and key forms), `operations-forms.ts` (the
-  endpoint, subscription and replay forms, the replay outcomes), `shell.ts`;
+  endpoint, subscription and replay forms, the replay outcomes), `offboarding-forms.ts` (the typed
+  confirmations of F.7), `shell.ts`;
 - `src/lib/` — `format.ts`, `plain-text.ts`, `html-page.ts` (the route handlers' error pages),
   `time.ts`, `roles.ts`, `labels.ts`, `invitation-token.ts`, `form-state.ts`, `environments.ts`,
   `api-key-form-state.ts`, and from F.6 `paging.ts` (H.1), `delivery-filters.ts`, `json-source.ts`
-  (H.3), `event-types.ts`, `operations-form-state.ts`;
+  (H.3), `event-types.ts`, `operations-form-state.ts`, and from F.7 `typed-confirmation.ts`,
+  `offboarding-form-state.ts`, `audit-filters.ts`;
 - `test/` — `node:test` unit tests, with `test/support/fake-oidc.ts` (a fake realm with RS256
   tokens, JWKS, PKCE and rotating refresh tokens), `test/support/fake-console.ts` (a fake console
   API) and `test/support/second-bundle.ts` (a second instance of `src/server`);
@@ -606,7 +637,8 @@ See FRONTEND_PLAN section 5.2. After step F.6:
 - `e2e/` — `auth.spec.ts`, `security-headers.spec.ts`, `organizations.spec.ts`,
   `invitations.spec.ts`, `api-keys.spec.ts`, `endpoints.spec.ts`, `deliveries.spec.ts`,
   `operations-accessibility.spec.ts`, `operations.ts` (the machine API, the receiver and the dead
-  letters of the F.6 journeys), `network-log.ts`, `support.ts` (hosts, users, sign-in, invitation,
+  letters of the F.6 journeys), `account.spec.ts`, `deactivation.spec.ts`, `audit.spec.ts`,
+  `offboarding.ts` (the captured Server Action of the F.7 crafted calls), `network-log.ts`, `support.ts` (hosts, users, sign-in, invitation,
   project, API key and axe steps, the created secrets for the log scan, the CSP
   violation recorder), `global-setup.ts` (Keycloak test users per browser project);
   `playwright.config.ts` (Chromium and Firefox, `*.localhost` mapped to Caddy).
