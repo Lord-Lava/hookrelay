@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import type { Page, Response } from '@playwright/test';
 
+import { expectNoMatch, expectSecretAbsent, expectShape } from './leak-safe.ts';
 import {
   AUTHORIZATION_ENDPOINT,
   CROSS_SITE_ORIGIN,
@@ -86,7 +87,7 @@ test('givenSignedIn_whenCookiesInspected_thenSessionCookieHttpOnlySecureLaxHostP
   expect(session?.path).toBe('/');
   expect(session?.domain).toBe('app.localhost');
   expect(session?.expires).toBe(-1);
-  expect(session?.value).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expectShape(session?.value ?? '', /[A-Za-z0-9_-]{43}/, 'the session cookie');
   for (const cookie of cookies) {
     expect(cookie.httpOnly, `${cookie.name} is readable by scripts`).toBe(true);
   }
@@ -111,8 +112,8 @@ test('givenSignedIn_whenStorageInspected_thenNoTokenInLocalStorageSessionStorage
   expect(storage.session).toEqual([]);
   expect(storage.cookie).toBe('');
   for (const text of [JSON.stringify(storage), html]) {
-    expect(text).not.toMatch(JWT_PATTERN);
-    expect(text).not.toContain(session?.value ?? 'no session cookie');
+    expectNoMatch(text, JWT_PATTERN, 'the page or the browser storage');
+    expectSecretAbsent(text, session?.value ?? 'no session cookie', 'the page or the browser storage');
   }
 });
 
@@ -129,7 +130,7 @@ test('givenPlantedSessionCookie_whenSignInCompletes_thenCookieValueChanged', asy
   // Then: the callback issued a new session ID; the planted value names nothing
   const session = (await page.context().cookies(DASHBOARD)).find((cookie) => cookie.name === SESSION_COOKIE);
   expect(session?.value).toBeDefined();
-  expect(session?.value).not.toBe(planted);
+  expect(session?.value !== planted, 'the planted session cookie value was kept').toBe(true);
   await expect(page.getByRole('heading', { name: PROTECTED_HEADING })).toBeVisible();
 });
 
@@ -194,7 +195,7 @@ test('givenSameSiteForeignOriginForm_whenPostingLogout_thenSessionCookieSentButF
   const forged = await submitForgedLogout(page, SAME_SITE_ORIGIN);
 
   // Then: the premise holds (the browser sent the session cookie), so only the Origin check refused it
-  expect(forged.cookies).toContain(sessionCookie);
+  expect(forged.cookies.includes(sessionCookie), 'the forged request carried the session cookie').toBe(true);
   await expectForbiddenAndStillSignedIn(page, forged, SAME_SITE_ORIGIN);
 });
 
@@ -210,7 +211,7 @@ test('givenCrossSiteOriginForm_whenPostingLogout_thenNoSessionCookieAndForbidden
   const forged = await submitForgedLogout(page, CROSS_SITE_ORIGIN);
 
   // Then: SameSite=Lax withheld the session cookie, and the Origin check refused the request as well
-  expect(forged.cookies).not.toContain(sessionCookie);
+  expect(forged.cookies.includes(sessionCookie), 'the forged request carried the session cookie').toBe(false);
   await expectForbiddenAndStillSignedIn(page, forged, CROSS_SITE_ORIGIN);
 });
 
@@ -315,8 +316,8 @@ test('givenCallbackCompleted_whenCaddyAccessLogRead_thenNoCodeOrStateValue', asy
     .toBe(true);
 
   // Then
-  for (const value of values) {
-    expect(log).not.toContain(value);
+  for (const [index, value] of values.entries()) {
+    expectSecretAbsent(log, value, `Caddy's log (callback parameter ${index + 1})`);
   }
-  expect(log).not.toMatch(JWT_PATTERN);
+  expectNoMatch(log, JWT_PATTERN, 'Caddy\'s log');
 });

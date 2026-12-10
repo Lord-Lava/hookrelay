@@ -5,6 +5,7 @@ import type { Page } from '@playwright/test';
 
 import { formatTooltip } from '../src/lib/time.ts';
 
+import { expectNoMatch, expectSecretAbsent, expectTextPresent } from './leak-safe.ts';
 import {
   acceptInvitation,
   accountMenu,
@@ -303,10 +304,12 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
     page.getByRole('button', { name: 'Create invitation' }).click(),
   ]);
   const body = second.postDataBuffer()?.toString('utf8') ?? '';
-  expect(body).toContain(revoked);
-  expect(body).not.toMatch(/hri_/);
-  expect(body).not.toContain(new URL(firstLink ?? 'https://x.invalid').hash.slice('#token='.length) || 'no first link');
-  await expect(page.locator('code', { hasText: '/invitations/accept#token=' })).not.toHaveText(firstLink ?? '');
+  expectTextPresent(body, revoked, 'the second invitation\'s request');
+  expectNoMatch(body, /hri_/, 'the second invitation\'s request');
+  expectSecretAbsent(body, new URL(firstLink ?? 'https://x.invalid').hash.slice('#token='.length) || 'no first link', 'the second invitation\'s request');
+  await expect
+    .poll(async () => (await page.locator('code', { hasText: '/invitations/accept#token=' }).textContent()) !== firstLink, { message: 'the first invitation\'s link is still shown' })
+    .toBe(true);
   // a refused invitation keeps the chosen role (React resets the form after an action; the select
   // would otherwise fall back to Developer)
   await page.getByLabel('Email address').fill('not-an-address');

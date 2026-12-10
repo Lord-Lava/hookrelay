@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test';
 
 import { networkLog, secretCarriers } from './network-log.ts';
 import { endpointViaApi, machineApi, oneTimeSigningSecret, projectWithKey, receiver, SIGNING_SECRET, STORE_SIGNING_SECRET } from './operations.ts';
+import { expectNoElementHolds, expectSecretAbsent, expectShape } from './leak-safe.ts';
 import {
   acceptInvitation,
   createOrganization,
@@ -55,18 +56,18 @@ test('givenDeveloper_whenCreatingEndpointAndSubscribing_thenSecretShownOnceAndEn
   await expect(oneTimeSigningSecret(developerPage)).toBeVisible();
   const secret = (await oneTimeSigningSecret(developerPage).textContent()) ?? '';
   recordCreatedSecret(secret);
-  expect(secret).toMatch(SIGNING_SECRET);
+  expectShape(secret, SIGNING_SECRET, 'the signing secret');
   await expect(developerPage.getByText(STORE_SIGNING_SECRET)).toBeFocused();
   await expect(developerPage.getByText(`Signing secret of ${url}`, { exact: true })).toBeVisible();
   await expect(developerPage.getByRole('status').filter({ hasText: `Endpoint ${url} created.` })).toHaveCount(1);
-  await expect(developerPage.getByRole('status').filter({ hasText: secret })).toHaveCount(0);
-  await expect(developerPage.getByRole('alert').filter({ hasText: secret })).toHaveCount(0);
-  await expect(developerPage.locator('[aria-live]').filter({ hasText: secret })).toHaveCount(0);
+  await expectNoElementHolds(developerPage.getByRole('status'), secret, 'a status region');
+  await expectNoElementHolds(developerPage.getByRole('alert'), secret, 'an alert region');
+  await expectNoElementHolds(developerPage.locator('[aria-live]'), secret, 'a live region');
   // and the endpoint is listed: its URL as the link's text, its description and state
   const row = developerPage.getByRole('table', { name: 'Endpoints' }).getByRole('row', { name: new RegExp(url.replaceAll('.', '\\.')) });
   await expect(row).toContainText('Order events');
   await expect(row).toContainText('Enabled');
-  expect(await row.textContent()).not.toContain(secret);
+  expectSecretAbsent((await row.textContent()) ?? '', secret, 'the endpoint\'s row');
   await expect(developerPage.getByRole('navigation', { name: 'Pagination' })).toContainText('1 endpoint');
   await expect(developerPage.getByRole('navigation', { name: 'Pagination' })).toContainText('Page 1 of 1');
 
@@ -90,13 +91,13 @@ test('givenDeveloper_whenCreatingEndpointAndSubscribing_thenSecretShownOnceAndEn
   // Then: the subscription is listed and the page says so; the secret is not on this page
   await expect(developerPage.getByRole('status').filter({ hasText: 'Subscribed to order.created.' })).toBeFocused();
   await expect(developerPage.getByRole('table', { name: 'Subscriptions' }).getByRole('row', { name: /order\.created/ })).toBeVisible();
-  await expect(developerPage.getByText(secret)).toHaveCount(0);
+  await expectNoElementHolds(developerPage.locator('body'), secret, 'the endpoint\'s page');
   // and neither a reload of the endpoints page nor the browser's storage shows it again
   await developerPage.goto(`/projects/${projectId}/endpoints`);
   await expect(developerPage.getByRole('table', { name: 'Endpoints' }).getByRole('row')).toHaveCount(2);
-  expect(await developerPage.content()).not.toContain(secret.slice('whsec_'.length));
+  expectSecretAbsent(await developerPage.content(), secret.slice('whsec_'.length), 'the reloaded endpoints page');
   const storage = await developerPage.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), document.cookie]));
-  expect(storage).not.toContain(secret);
+  expectSecretAbsent(storage, secret, 'the browser storage');
   expect(violations).toEqual([]);
   await developerContext.close();
 });

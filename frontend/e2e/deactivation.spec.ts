@@ -1,6 +1,7 @@
 import { expect, request as playwrightRequest, test } from '@playwright/test';
 
 import { actionHeaders, captureAction } from './offboarding.ts';
+import { expectTextPresent } from './leak-safe.ts';
 import {
   acceptInvitation,
   createApiKey,
@@ -130,7 +131,7 @@ test('givenAdmin_whenDeactivatingViaCraftedServerAction_thenBackend403AndOrganiz
 
   // Then: the action ran for the admin and the backend refused it; the organization is unchanged
   expect(answered.status()).toBe(200);
-  expect(await answered.text()).toContain('You do not have permission. Your role does not allow this action.');
+  expectTextPresent(await answered.text(), 'You do not have permission. Your role does not allow this action.', 'the crafted action\'s answer');
   await adminPage.reload();
   await expect(adminPage.getByRole('heading', { level: 1, name: 'Organization settings' })).toBeVisible();
   await page.goto(settings);

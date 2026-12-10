@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 
+import { expectShape } from './leak-safe.ts';
 import { networkLog, secretCarriers } from './network-log.ts';
+import { redactedUrl } from './secret-forms.ts';
 import {
   acceptInvitation,
   accountMenu,
@@ -119,7 +121,7 @@ test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async (
   // Then: RP-initiated logout with the ID token as hint, the client and the registered redirect
   const target = new URL(endSession.url());
   const idToken = target.searchParams.get('id_token_hint') ?? '';
-  expect(idToken).toMatch(new RegExp(`^${JWT_PATTERN.source}$`));
+  expectShape(idToken, JWT_PATTERN, 'the end-session request\'s id_token_hint');
   expect(target.searchParams.get('client_id')).toBe('hookrelay-dashboard');
   expect(target.searchParams.get('post_logout_redirect_uri')).toBe(`${DASHBOARD}/signed-out`);
   // A fetch action answers 200 and names the target in x-action-redirect; the browser then navigates there
@@ -132,8 +134,8 @@ test('givenDeletionPending_whenAccountDeleted_thenKeycloakSessionEnded', async (
   const responses = settled.responses.map((entry) => (entry.isServerAction && entry.body === null && actionBody !== null ? { ...entry, body: actionBody } : entry));
   expect(actionBody, 'the action\'s answer was read').not.toBeNull();
   const carriers = secretCarriers({ responses, requests: settled.requests }, idToken);
-  expect(carriers.bodies.map((entry) => `${entry.method} ${entry.url}`)).toEqual([]);
-  expect(carriers.elsewhere.map((where) => where.replace(/\?.*$/, ''))).toEqual([`response headers of POST ${DASHBOARD}/account`, `request ${END_SESSION}`]);
+  expect(carriers.bodies.map((entry) => `${entry.method} ${redactedUrl(entry.url)}`)).toEqual([]);
+  expect(carriers.elsewhere).toEqual([`response headers of POST ${DASHBOARD}/account`, `request ${END_SESSION}?…`]);
   // A later visit shows Keycloak's sign-in form: no silent sign-in
   await reachSignIn(page, () => page.goto('/organizations'));
   expect(page.url().startsWith(AUTHORIZATION_ENDPOINT)).toBe(true);

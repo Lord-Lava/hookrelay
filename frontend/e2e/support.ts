@@ -459,7 +459,8 @@ export async function createApiKey(page: Page, name: string): Promise<string> {
   await expect(oneTimeSecret(page)).toBeVisible();
   if (shown !== null) {
     // The panel still shows the previous key until the new one replaces it.
-    await expect(oneTimeSecret(page)).not.toHaveText(shown);
+    // (polled as a boolean: a failed `not.toHaveText(shown)` would print the secret)
+    await expect.poll(async () => (await oneTimeSecret(page).textContent()) !== shown, { message: 'the previous key\'s secret is still shown' }).toBe(true);
   }
   await expect(page.getByText(`API key "${name}"`, { exact: true })).toBeVisible();
   const secret = (await oneTimeSecret(page).textContent()) ?? '';
