@@ -3,7 +3,8 @@
 .dialog {
   width: min(32rem, calc(100vw - 2rem));
   padding: var(--hr-space-6);
-  border: none;
+  /* Invisible normally; forced colours paint it, so the dialog keeps an edge there. */
+  border: var(--hr-border-width) solid transparent;
   border-radius: var(--hr-radius-lg);
   box-shadow: var(--hr-shadow-dialog);
   background: var(--hr-color-page);
