@@ -1,13 +1,18 @@
+import { readFileSync } from 'node:fs';
+
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
 import { expectNoSeriousAxeViolationsInState } from './axe-states.ts';
+import { expectSecurityHeaders } from './headers.ts';
 import { deadLetteredDelivery, machineApi, oneTimeSigningSecret, openDelivery, projectWithKey, receiver } from './operations.ts';
 import { everyRoute, seedEveryRoute } from './routes.ts';
 import {
+  accountMenu,
   createApiKey,
   createOrganization,
   DASHBOARD,
+  expectHeadingStructure,
   expectNoPageScroll,
   expectNoSeriousAxeViolations,
   invite,
@@ -36,20 +41,6 @@ import {
  * and as a snapshot in a fresh document in Firefox (e2e/axe-states.ts); the event above 64 KiB stays
  * as operations-accessibility.spec.ts scans it.
  */
-
-/** Exactly one h1 and no heading level skipped (h2 to h4 without an h3), over the rendered headings. */
-async function expectHeadingStructure(page: Page, label: string): Promise<void> {
-  const levels = await page.evaluate(() =>
-    Array.from(document.querySelectorAll('h1, h2, h3, h4, h5, h6'))
-      .filter((heading) => heading.checkVisibility())
-      .map((heading) => Number(heading.tagName.slice(1))),
-  );
-  expect(levels.filter((level) => level === 1), `one h1 on ${label}`).toHaveLength(1);
-  expect(
-    levels.filter((level, index) => index > 0 && level > (levels[index - 1] ?? 0) + 1),
-    `no skipped heading level on ${label} (${levels.join(' ')})`,
-  ).toEqual([]);
-}
 
 /** No page-level horizontal scroll at 320 and at 640 CSS px, then back to the desktop width. */
 async function expectReflow(page: Page, label: string): Promise<void> {
@@ -99,6 +90,14 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   await expectNoSeriousAxeViolations(inviteePage, testInfo, 'forbidden');
   await expectHeadingStructure(inviteePage, 'forbidden');
   await expectReflow(inviteePage, 'forbidden');
+  // a second permission page (a developer may not manage invitations), and its headers
+  await inviteePage.goto(`/organizations/${seed.organizationId}/invitations`);
+  await expect(inviteePage.getByRole('heading', { level: 1, name: 'You do not have permission' })).toBeVisible();
+  await expectNoSeriousAxeViolations(inviteePage, testInfo, 'forbidden invitations');
+  await expectReflow(inviteePage, 'forbidden invitations');
+  const forbidden = await inviteePage.request.get(`/organizations/${seed.organizationId}/invitations`, { maxRedirects: 0 });
+  expect(forbidden.headers()['content-type'] ?? '').toMatch(/^text\/html/);
+  expectSecurityHeaders(forbidden.headersArray(), 'the permission page');
   expect(inviteeViolations).toEqual([]);
   await inviteeContext.close();
 
@@ -143,6 +142,9 @@ test('givenUnverifiedEmail_whenVerifyEmailAndAccountOpened_thenNoSeriousOrCritic
 
     // When / Then: /verify-email, and /account in its unverified form (decision Q-D4)
     await expect(page.getByRole('heading', { level: 1, name: 'Verify your email address' })).toBeVisible();
+    const verifyEmail = await page.request.get('/verify-email', { maxRedirects: 0 });
+    expect(verifyEmail.status()).toBe(200);
+    expectSecurityHeaders(verifyEmail.headersArray(), 'the unverified /verify-email');
     await expectNoSeriousAxeViolations(page, testInfo, 'verify email');
     await expectHeadingStructure(page, 'verify email');
     await expectReflow(page, 'verify email');
@@ -292,7 +294,140 @@ test('givenReducedMotionAndForcedColours_whenShellRendered_thenNoTransitionAndFo
       return style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) >= 2;
     });
     expect(ring, 'the focus ring in forced-colours mode').toBe(true);
+    // the current sidebar item keeps a bar of its own, the others show none (F.9 review A4)
+    const bars = await page
+      .getByRole('navigation', { name: 'Main' })
+      .locator('a')
+      .evaluateAll((links) =>
+        links
+          .filter((link) => getComputedStyle(link).borderLeftStyle !== 'none')
+          .map((link) => ({ current: link.getAttribute('aria-current') === 'page', colour: getComputedStyle(link).borderLeftColor })),
+      );
+    const current = bars.filter((bar) => bar.current).map((bar) => bar.colour);
+    const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(current, 'one current sidebar item').toHaveLength(1);
+    expect(bars.filter((bar) => !bar.current && bar.colour === current[0]), 'other items with the current bar').toEqual([]);
+    expect(bars.filter((bar) => !bar.current && bar.colour !== background), 'other items with a visible bar').toEqual([]);
+    // and a dialog (the navigation drawer) keeps a visible edge
+    await page.setViewportSize({ width: 375, height: 800 });
+    const opener = page.getByRole('button', { name: 'Open navigation' });
+    await opener.click();
+    const drawer = page.getByRole('dialog', { name: 'Navigation' });
+    await expect(drawer).toBeVisible();
+    const edge = await drawer.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { style: style.borderRightStyle, width: Number.parseFloat(style.borderRightWidth), colour: style.borderRightColor };
+    });
+    expect(edge.style, 'the drawer\'s edge').toBe('solid');
+    expect(edge.width).toBeGreaterThanOrEqual(1);
+    expect(edge.colour, 'the drawer\'s edge against the page').not.toBe(background);
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await page.setViewportSize({ width: 1280, height: 720 });
   }
   await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
   await expect(page).toHaveURL(`${DASHBOARD}/organizations/${organizationId}/settings`);
+});
+
+// ==================== MENUS, DIALOGS, TOOLTIPS AND PROBLEMS ====================
+
+test('givenMenusDialogsTooltipAndProblemViews_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', async ({ page, browser }, testInfo) => {
+  test.setTimeout(300_000);
+  // Given: an owner's project with a dead-lettered delivery and its event, and a developer member
+  const owner = userFor(testInfo, 'a11yOverlayOwner');
+  const member = userFor(testInfo, 'a11yOverlayMember');
+  const violations = await recordCspViolations(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const setup = await projectWithKey(page, owner, 'Overlays');
+  const api = await machineApi(setup.apiKey);
+  const { eventId } = await deadLetteredDelivery(api);
+  await api.dispose();
+  const organization = `/organizations/${setup.organizationId}`;
+  const project = `/projects/${setup.projectId}`;
+  const acceptUrl = await invite(page, setup.organizationId, member.email, 'Developer');
+  const memberContext = await newPersonContext(browser);
+  const memberPage = await memberContext.newPage();
+  const memberViolations = await recordCspViolations(memberPage);
+  await memberPage.emulateMedia({ reducedMotion: 'reduce' });
+  await openAcceptLinkAndSignIn(memberPage, acceptUrl, member);
+  await memberPage.getByRole('button', { name: 'Accept invitation' }).click();
+  await memberPage.waitForURL(ORGANIZATION_URL);
+
+  // When / Then: the organization switcher open, then the account menu open
+  await page.goto(organization);
+  const switcher = page.locator('details:visible').filter({ has: page.locator('summary', { hasText: 'switch organization' }) });
+  await switcher.locator('summary').click();
+  await expect(switcher).toHaveAttribute('open');
+  await expectNoSeriousAxeViolations(page, testInfo, 'organization switcher open');
+  await switcher.locator('summary').click();
+  await accountMenu(page).locator('summary').click();
+  await expect(accountMenu(page)).toHaveAttribute('open');
+  await expectNoSeriousAxeViolations(page, testInfo, 'account menu open');
+
+  // a time's tooltip shown by hover at 320 px: inside the viewport (F.9 review A7), then scanned
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(`${project}/api-keys`);
+  const time = page.locator('main table time').first();
+  await time.hover();
+  const tooltip = time.locator('xpath=following-sibling::span[@role="tooltip"]');
+  await expect(tooltip).toBeVisible();
+  const box = await tooltip.boundingBox();
+  expect(box !== null && box.x >= 0 && box.x + box.width <= 320 && box.y >= 0, `the tooltip inside the 320 px viewport (${JSON.stringify(box)})`).toBe(true);
+  await expectNoSeriousAxeViolations(page, testInfo, 'API keys with a time tooltip at 320 px');
+  await page.mouse.move(0, 0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // the in-page problems of a broken page link, below each page's own h1
+  for (const [label, path] of [
+    ['API keys, broken page link', `${project}/api-keys?cursor=%25%25%25`],
+    ['endpoints, broken page link', `${project}/endpoints?page=-1&size=20`],
+    ['deliveries, broken page link', `${project}/deliveries?limit=500`],
+    ['event, broken page link', `${project}/events/${eventId}?limit=500`],
+  ] as const) {
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 2, name: 'This page link is no longer valid' })).toBeVisible();
+    await expectNoSeriousAxeViolations(page, testInfo, label);
+  }
+
+  // the owner's role-change dialog for the member, and the member's leave dialog
+  await page.goto(`${organization}/members`);
+  await page.getByLabel(`Role of ${member.name}`).selectOption('viewer');
+  await page.getByRole('button', { name: `Save (Role of ${member.name})` }).click();
+  const roleChange = page.getByRole('dialog', { name: `Change ${member.name}'s role to Viewer?` });
+  await expect(roleChange.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'members, role-change dialog');
+  await memberPage.goto(`${organization}/members`);
+  await memberPage.getByRole('button', { name: 'Leave' }).click();
+  const leave = memberPage.getByRole('dialog', { name: /^Leave .+\?$/ });
+  await expect(leave.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(memberPage, testInfo, 'members, leave dialog');
+  expect(memberViolations).toEqual([]);
+  await memberContext.close();
+  expect(violations).toEqual([]);
+});
+
+test('givenFocusOpenedTooltip_whenEscapePressed_thenHiddenByTheStylesheet', async ({ page }) => {
+  // Given: TruncatedText's own stylesheet (the module's source; its custom properties do not decide
+  // display) and its markup, in this browser engine; Escape adds the dismissed class as the
+  // component does (F.9 tests review T6: the fix of e1abd91 must hold in Chromium and Firefox)
+  const css = readFileSync(new URL('../src/components/TruncatedText/TruncatedText.module.css', import.meta.url), 'utf8');
+  await page.setContent(`<style>${css}</style><button>Before</button><span class="wrapper" id="wrapper"><span class="value" tabindex="0" id="value">https://receiver.example/a/very/long/path</span><span role="tooltip" class="tooltip" id="tip">https://receiver.example/a/very/long/path</span></span>`);
+  await page.evaluate(() => {
+    document.getElementById('value')?.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        document.getElementById('wrapper')?.classList.add('dismissed');
+      }
+    });
+  });
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(page.locator('#value')).toBeFocused();
+  await expect(page.locator('#tip')).toBeVisible();
+
+  // When
+  await page.keyboard.press('Escape');
+
+  // Then: hidden, focus staying
+  await expect(page.locator('#tip')).toBeHidden();
+  await expect(page.locator('#value')).toBeFocused();
 });
