@@ -38,3 +38,9 @@ export function deactivationSentence(result: NonNullable<DeactivationState['deac
   const invitations = countOf(result.revokedInvitations, 'invitation', 'invitations');
   return `${result.organizationName} is deactivated. ${keys} and ${invitations} were revoked. Deliveries already queued still complete.`;
 }
+
+/**
+ * The end-session `state` of an account deletion whose answer did not arrive in time: Keycloak
+ * returns it to `/signed-out`, which then says the deletion may still be completing (F.7 O).
+ */
+export const DELETION_UNCONFIRMED_STATE = 'deletion-unconfirmed';

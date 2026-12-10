@@ -143,7 +143,16 @@ export interface BackendCall<T> {
    * digits, `#lib/json-source.ts`); a parse error is an answer outside the contract.
    */
   readonly parse?: (text: string) => unknown;
+  /**
+   * This call's deadline in milliseconds, instead of the client's (`HOOKRELAY_BACKEND_TIMEOUT_MS`):
+   * the account deletion, whose backend waits on Keycloak's admin API (dal/account.ts). 1 to
+   * {@link MAX_CALL_TIMEOUT_MS}.
+   */
+  readonly timeoutMs?: number;
 }
+
+/** The longest deadline a single call may ask for. */
+export const MAX_CALL_TIMEOUT_MS = 60_000;
 
 export interface BackendClient {
   call<T>(request: BackendCall<T>): Promise<BackendResult<T>>;
@@ -216,6 +225,9 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
       if (request.confirmDeletion !== undefined && request.confirmDeletion !== ACCOUNT_DELETION_CONFIRMATION) {
         throw new TypeError('BackendClient: malformed X-Confirm-Delete');
       }
+      if (request.timeoutMs !== undefined && !(Number.isInteger(request.timeoutMs) && request.timeoutMs >= 1 && request.timeoutMs <= MAX_CALL_TIMEOUT_MS)) {
+        throw new TypeError('BackendClient: deadline outside 1..60000 ms');
+      }
       let response: Response;
       let text: string;
       try {
@@ -232,7 +244,7 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
           ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
           cache: 'no-store',
           redirect: 'error',
-          signal: AbortSignal.timeout(options.timeoutMs),
+          signal: AbortSignal.timeout(request.timeoutMs ?? options.timeoutMs),
         });
         if (response.status === 401) {
           await response.body?.cancel();

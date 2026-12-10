@@ -5016,3 +5016,7 @@ backend-401 phase one in each (2), with no failure, error or skip; none of the 1
 recorded was in any of the 17 log captures, and the run's log and JUnit reports hold no JWS.
 `scripts/verify-compose-prod.py --live` passed with the same images (27 static rules and 29 runtime
 assertions).
+
+**Evidence (F.7, CodeRabbit on #71).** The fixes of the six review comments add one journey: Keycloak
+returns an unconfirmed deletion's end-session `state` to `/signed-out`, which says the deletion may
+still be completing. The Playwright suite (65 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox).

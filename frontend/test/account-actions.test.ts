@@ -181,6 +181,81 @@ describe('accepted account deletion', () => {
   });
 });
 
+// ==================== SLOW OR LOST ANSWER TESTS ====================
+
+describe('account deletion without a timely answer', () => {
+  /** A BFF whose console calls have the configuration's shortest deadline (500 ms), signed in. */
+  async function slowBackendContext(baseUrl: string): Promise<{ readonly bff: Bff; readonly context: AccountActionContext; readonly session: Session }> {
+    const slow = testBff(oidc, { clock: new TestClock().now, write: (line) => lines.push(line) }, { HOOKRELAY_BACKEND_INTERNAL_URL: baseUrl, HOOKRELAY_BACKEND_TIMEOUT_MS: '500' });
+    const jar = new CookieJar();
+    await signIn(slow, oidc, jar);
+    const signedIn = slow.sessions.get(hashId(jar.get(SESSION_COOKIE) ?? ''));
+    assert.ok(signedIn);
+    lines.length = 0;
+    return {
+      bff: slow,
+      session: signedIn,
+      context: {
+        call: (request) => slow.backend.call({ ...request, accessToken: signedIn.accessToken, requestId: 'req-account-8' }),
+        requestId: 'req-account-8',
+        log: (outcome, status) => slow.log.request(actionEntry(outcome, status, 'req-account-8', 0, signedIn.subject)),
+      },
+    };
+  }
+
+  test('givenAnswerSlowerThanTheDefaultDeadline_whenDeleting_thenAwaitedWithTheDeletionDeadline', async () => {
+    // Given: the backend answers the deletion after 900 ms, beyond the 500 ms of every other call
+    const slow = await slowBackendContext(consoleApi.baseUrl);
+    consoleApi.answer = ({ method }) => (method === 'DELETE' ? { status: 204, delayMs: 900 } : undefined);
+
+    // When
+    const attempt = await deleteAccountFromForm(slow.context, form('delete my account'));
+
+    // Then: the deletion's own deadline (30 s) waited for it
+    assert.deepEqual(attempt, { kind: 'accepted', deletion: 'deleted' });
+    assert.equal(endSessionAfterDeletion(slow.bff, slow.session, 'deleted', undefined), '/signed-out');
+  });
+
+  test('givenNoAnswerWithinTheDeletionDeadline_whenDeleting_thenUnconfirmedAndSessionEndedAtKeycloakWithState', async () => {
+    // Given: the request reaches the backend, which may commit the deletion, but answers too late
+    consoleApi.answer = ({ method }) => (method === 'DELETE' ? { status: 204, delayMs: 1_000 } : undefined);
+
+    // When
+    const attempt = await deleteAccountFromForm({ ...context(), deletionTimeoutMs: 200 }, form('delete my account'));
+    const location = new URL(attempt.kind === 'accepted' ? endSessionAfterDeletion(bff, session, attempt.deletion, undefined) : '/');
+
+    // Then: not a refusal: the session ends with RP-initiated logout, and /signed-out learns why
+    assert.deepEqual(attempt, { kind: 'accepted', deletion: 'unconfirmed' });
+    assert.equal(deletions().length, 1);
+    assert.equal(`${location.origin}${location.pathname}`, `${oidc.issuer}/protocol/openid-connect/logout`);
+    assert.equal(location.searchParams.get('state'), 'deletion-unconfirmed');
+    assert.equal(location.searchParams.get('id_token_hint'), session.idToken);
+    assert.equal(location.searchParams.get('post_logout_redirect_uri'), `${DASHBOARD_ORIGIN}/signed-out`);
+    assert.equal(bff.sessions.get(session.idHash), null);
+    assert.deepEqual(logged(), [['action', 'backend_error', 504]]);
+  });
+
+  test('givenBackendConnectionLost_whenDeleting_thenUnconfirmedNotRefused', async () => {
+    // Given: nothing listens at the backend's address (a transport error)
+    const lost = await slowBackendContext('http://localhost:9');
+
+    // When
+    const attempt = await deleteAccountFromForm(lost.context, form('delete my account'));
+
+    // Then
+    assert.deepEqual(attempt, { kind: 'accepted', deletion: 'unconfirmed' });
+    assert.deepEqual(logged(), [['action', 'backend_error', 502]]);
+  });
+
+  test('givenPendingDeletion_whenSessionEnded_thenEndSessionUrlWithoutState', async () => {
+    // Given / When: a 202 is a known outcome; only the unconfirmed one carries the state
+    const location = new URL(endSessionAfterDeletion(bff, session, 'pending', undefined));
+
+    // Then
+    assert.equal(location.searchParams.get('state'), null);
+  });
+});
+
 // ==================== COOKIE TESTS ====================
 
 describe('cookies after an accepted deletion', () => {

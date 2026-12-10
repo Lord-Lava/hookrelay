@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { DELETION_UNCONFIRMED_STATE } from '#lib/offboarding-form-state.ts';
 import type { AccountDeletionState, SoleOwnedOrganization } from '#lib/offboarding-form-state.ts';
 import { tryAgainIn } from '#lib/format.ts';
 import { consolePath } from '#server/backend/client.ts';
@@ -7,7 +8,7 @@ import { isBackendError } from '#server/backend/problems.ts';
 import type { BackendProblem } from '#server/backend/problems.ts';
 import { consoleMeSchema } from '#server/backend/schemas.ts';
 import type { Bff } from '#server/bff.ts';
-import { deleteAccount } from '#server/dal/account.ts';
+import { ACCOUNT_DELETION_TIMEOUT_MS, deleteAccount } from '#server/dal/account.ts';
 import type { AccountDeletion } from '#server/dal/account.ts';
 import type { ConsoleCaller } from '#server/dal/render.ts';
 import { PERMISSION_DENIED, unexpectedState } from '#server/forms.ts';
@@ -29,6 +30,8 @@ export interface AccountActionContext {
   readonly requestId: string;
   /** Writes the action's one log line (`logAction` of dal/session.ts): outcome and status only. */
   readonly log: (outcome: ActionOutcome, status: number) => Promise<void> | void;
+  /** The deletion's deadline; dal/account.ts's {@link ACCOUNT_DELETION_TIMEOUT_MS} unless a test sets it. */
+  readonly deletionTimeoutMs?: number;
 }
 
 export type AccountDeletionAttempt =
@@ -75,7 +78,11 @@ function refusal(problem: BackendProblem, requestId: string): AccountDeletionSta
  * Deletes the account after the typed confirmation (design D.11): a mismatch is a field error and
  * no backend call; a 409 `last-owner` lists the organizations that need another owner first, by
  * the names of the caller's memberships, and the session stays; 204 and 202 are accepted
- * deletions, which end the session ({@link endSessionAfterDeletion}).
+ * deletions, which end the session ({@link endSessionAfterDeletion}). A request that was sent but
+ * timed out or lost its connection is `unconfirmed`, not refused: the backend may have committed
+ * the deletion (and then answers 401 to this session), so the session ends as for a 202 and the
+ * user is told that the deletion may still be completing (CodeRabbit on #71). Any answer the backend
+ * gave (a problem document) stays a refusal with its message.
  */
 export async function deleteAccountFromForm(context: AccountActionContext, formData: FormData): Promise<AccountDeletionAttempt> {
   const parsed = parseTypedConfirmation(formData, ACCOUNT_DELETION_PHRASE);
@@ -85,7 +92,7 @@ export async function deleteAccountFromForm(context: AccountActionContext, formD
   }
   const values = { confirmation: parsed.value };
   try {
-    const result = await deleteAccount(context.call);
+    const result = await deleteAccount(context.call, context.deletionTimeoutMs ?? ACCOUNT_DELETION_TIMEOUT_MS);
     if (result.ok) {
       await context.log('ok', result.value === 'deleted' ? 204 : 202);
       return { kind: 'accepted', deletion: result.value };
@@ -99,6 +106,10 @@ export async function deleteAccountFromForm(context: AccountActionContext, formD
     }
     return { kind: 'refused', state: { ...refusal(result.problem, context.requestId), values } };
   } catch (error) {
+    if (isBackendError(error) && (error.failure === 'timeout' || error.failure === 'unavailable')) {
+      await context.log('backend_error', error.failure === 'timeout' ? 504 : 502);
+      return { kind: 'accepted', deletion: 'unconfirmed' };
+    }
     if (isBackendError(error)) {
       await context.log('backend_error', 502);
       return { kind: 'refused', state: unexpectedState(context.requestId, values) };
@@ -114,14 +125,19 @@ export async function deleteAccountFromForm(context: AccountActionContext, formD
  *   - 204 (`deleted`): `/signed-out`, because the Keycloak user and its SSO sessions are gone;
  *   - 202 (`pending`): Keycloak's end-session endpoint with `id_token_hint`, `client_id` and
  *     `post_logout_redirect_uri=<origin>/signed-out` (RP-initiated logout), because Keycloak's SSO
- *     session may still exist and a later visit must not sign in again silently.
+ *     session may still exist and a later visit must not sign in again silently;
+ *   - no answer in time (`unconfirmed`): the same, with `state=deletion-unconfirmed`, which Keycloak
+ *     returns to `/signed-out` so that the page says the deletion may still be completing.
  * This is the only place outside `/auth/logout` where the ID token leaves the server: in the one
  * redirect to Keycloak.
  */
 export function endSessionAfterDeletion(bff: Bff, session: Session, deletion: AccountDeletion, inviteCookie: string | undefined): string {
   bff.sessions.remove(session.idHash);
   bff.invitations.remove(inviteCookie);
-  return deletion === 'pending' ? bff.oidc.endSessionUrl(session.idToken).href : '/signed-out';
+  if (deletion === 'deleted') {
+    return '/signed-out';
+  }
+  return bff.oidc.endSessionUrl(session.idToken, deletion === 'unconfirmed' ? DELETION_UNCONFIRMED_STATE : undefined).href;
 }
 
 /** The attributes the `__Host-` cookies were set with (session/cookies.ts), which a deletion repeats, and Max-Age=0. */

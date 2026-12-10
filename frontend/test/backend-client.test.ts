@@ -143,6 +143,33 @@ describe('response', () => {
     await assert.rejects(getMe(), (error: unknown) => isBackendError(error) && error.failure === 'timeout');
   });
 
+  test('givenCallDeadlineLongerThanTheClients_whenAnswerArrivesAfterTheDefault_thenAnswerUsed', async () => {
+    // Given: an answer after 800 ms, beyond the client's 500 ms (the account deletion's own deadline)
+    handler = (_request, response) => {
+      setTimeout(() => {
+        response.writeHead(204);
+        response.end();
+      }, 800);
+    };
+
+    // When
+    const result = await client.call({ method: 'DELETE', path: consolePath`/v1/console/me`, accessToken: ACCESS_TOKEN, requestId: 'req-backend-9', schema: null, timeoutMs: 3_000 });
+
+    // Then
+    assert.equal(result.ok, true);
+  });
+
+  test('givenCallDeadlineOutsideItsRange_whenCalled_thenRefusedBeforeSending', async () => {
+    // When / Then
+    for (const timeoutMs of [0, 60_001, 1.5]) {
+      await assert.rejects(
+        client.call({ method: 'GET', path: consolePath`/v1/console/me`, accessToken: ACCESS_TOKEN, requestId: 'req-backend-10', schema: null, timeoutMs }),
+        TypeError,
+      );
+    }
+    assert.deepEqual(received, []);
+  });
+
   test('givenProblemResponse_whenCalled_thenBackendProblemWithRetryAfter', async () => {
     // Given
     handler = (_request, response) => {

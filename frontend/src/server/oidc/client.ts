@@ -61,7 +61,8 @@ export interface OidcClient {
   authorizationUrl(transaction: LoginTransaction): Promise<URL>;
   exchangeCode(callbackUrl: URL, transaction: LoginTransaction): Promise<GrantedTokens>;
   refresh(refreshToken: string, expectedSubject: string): Promise<GrantedTokens>;
-  endSessionUrl(idTokenHint: string | undefined): URL;
+  /** Keycloak's end-session URL; `state` comes back to `/signed-out` as its query's `state`. */
+  endSessionUrl(idTokenHint: string | undefined, state?: string): URL;
 }
 
 export interface OidcClientOptions {
@@ -193,10 +194,11 @@ export function createOidcClient(config: DashboardConfig, options: OidcClientOpt
       }
     },
 
-    endSessionUrl(idTokenHint) {
+    endSessionUrl(idTokenHint, state) {
       return buildEndSessionUrl(configuration, {
         post_logout_redirect_uri: `${config.dashboardOrigin}/signed-out`,
         ...(idTokenHint === undefined ? {} : { id_token_hint: idTokenHint }),
+        ...(state === undefined ? {} : { state }),
       });
     },
   };

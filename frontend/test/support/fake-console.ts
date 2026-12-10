@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import type { IncomingMessage, Server } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 /**
@@ -37,7 +37,7 @@ export type FakeConsoleStatus = 200 | 401 | 503;
  * An answer of a fake route: JSON (`application/json`), JSON written as the given text (numbers the
  * test spells out digit by digit), a problem, or an empty 204.
  */
-export type FakeAnswer =
+export type FakeAnswer = (
   | { readonly status: 200 | 201 | 202; readonly json: unknown }
   | { readonly status: 200 | 201 | 202; readonly text: string }
   | { readonly status: 204 }
@@ -52,7 +52,11 @@ export type FakeAnswer =
         readonly extensions?: Readonly<Record<string, unknown>>;
       };
       readonly retryAfter?: string;
-    };
+    }
+) & {
+  /** Milliseconds the route waits before it answers (a slow backend, F.7's account deletion). */
+  readonly delayMs?: number;
+};
 
 export type FakeRoute = (request: { readonly method: string; readonly url: string; readonly body: string }) => FakeAnswer | undefined;
 
@@ -110,40 +114,49 @@ export async function startFakeConsole(): Promise<FakeConsole> {
       const answer: FakeAnswer =
         (isMe ? undefined : state.answer({ method, url, body })) ??
         ({ status: isMe ? state.meStatus : 404, problem: {} } as FakeAnswer);
-      if ('json' in answer) {
-        response.writeHead(answer.status, { 'Content-Type': 'application/json' });
-        response.end(JSON.stringify(answer.json));
+      if (answer.delayMs !== undefined) {
+        setTimeout(() => respond(response, answer), answer.delayMs);
         return;
       }
-      if ('text' in answer) {
-        response.writeHead(answer.status, { 'Content-Type': 'application/json' });
-        response.end(answer.text);
-        return;
-      }
-      if (!('problem' in answer)) {
-        response.writeHead(204);
-        response.end();
-        return;
-      }
-      const headers: Record<string, string> = { 'Content-Type': 'application/problem+json' };
-      if (answer.retryAfter !== undefined) {
-        headers['Retry-After'] = answer.retryAfter;
-      }
-      response.writeHead(answer.status, headers);
-      response.end(
-        JSON.stringify({
-          type: answer.problem.type ?? 'about:blank',
-          title: answer.problem.title ?? TITLES[answer.status] ?? 'Error',
-          status: answer.status,
-          ...(answer.problem.detail === undefined ? {} : { detail: answer.problem.detail }),
-          ...(answer.problem.errors === undefined ? {} : { errors: answer.problem.errors }),
-          ...(answer.problem.extensions ?? {}),
-        }),
-      );
+      respond(response, answer);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
+
+  /** Writes a route's answer (after its delay, when it has one). */
+  function respond(response: ServerResponse, answer: FakeAnswer): void {
+    if ('json' in answer) {
+      response.writeHead(answer.status, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(answer.json));
+      return;
+    }
+    if ('text' in answer) {
+      response.writeHead(answer.status, { 'Content-Type': 'application/json' });
+      response.end(answer.text);
+      return;
+    }
+    if (!('problem' in answer)) {
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    const headers: Record<string, string> = { 'Content-Type': 'application/problem+json' };
+    if (answer.retryAfter !== undefined) {
+      headers['Retry-After'] = answer.retryAfter;
+    }
+    response.writeHead(answer.status, headers);
+    response.end(
+      JSON.stringify({
+        type: answer.problem.type ?? 'about:blank',
+        title: answer.problem.title ?? TITLES[answer.status] ?? 'Error',
+        status: answer.status,
+        ...(answer.problem.detail === undefined ? {} : { detail: answer.problem.detail }),
+        ...(answer.problem.errors === undefined ? {} : { errors: answer.problem.errors }),
+        ...(answer.problem.extensions ?? {}),
+      }),
+    );
+  }
 
   return {
     baseUrl: `http://localhost:${port}`,

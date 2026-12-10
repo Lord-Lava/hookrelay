@@ -202,7 +202,7 @@ decides, and its 403 reads "You do not have permission".
 |---|---|---|
 | `/` | redirect: `/organizations` with a session cookie, else sign-in | — |
 | `/verify-email` | the verification hint, "Sign in again", "Use a different account" and "Delete account" (to `/account`); every other dashboard path except `/account` redirects here while the email is unverified | session, unverified |
-| `/account` | the profile (name, email and whether it is verified), the link to Keycloak's account console for the password, two-factor authentication and sessions (the configured `HOOKRELAY_KEYCLOAK_ACCOUNT_URL`), and the danger zone: type "delete my account" to delete the account. A sole owner gets the list of organizations that need another owner first (linked to their members pages) and stays signed in; a deletion ends the dashboard's session and goes to `/signed-out`, through Keycloak's end-session endpoint when Keycloak's own deletion is still pending (202), so its SSO session ends too. An unverified user sees the profile and the deletion only, without the organization navigation | session (unverified allowed) |
+| `/account` | the profile (name, email and whether it is verified), the link to Keycloak's account console for the password, two-factor authentication and sessions (the configured `HOOKRELAY_KEYCLOAK_ACCOUNT_URL`), and the danger zone: type "delete my account" to delete the account. A sole owner gets the list of organizations that need another owner first (linked to their members pages) and stays signed in; a deletion ends the dashboard's session and goes to `/signed-out`, through Keycloak's end-session endpoint when Keycloak's own deletion is still pending (202), so its SSO session ends too, and also when no answer arrived within the deletion's own 30 s deadline: the deletion may have been committed, so `/signed-out` then says it may still be completing. An unverified user sees the profile and the deletion only, without the organization navigation | session (unverified allowed) |
 | `/onboarding` | create an organization (the creator becomes its owner); `/organizations` sends a user without memberships here | session |
 | `/organizations` | the user's organizations (bounded, at most 100) | session |
 | `/organizations/[organizationId]` | name, the user's role, the projects with their environment (F.5; "New project" for owners and admins) and the sections; usage arrives with F.8 | every member |
@@ -351,7 +351,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (65 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (66 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -491,7 +491,7 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when both browser projects ran every test of the phase (the
-count of test declarations in `e2e/*.spec.ts`: 64 and 1 per browser) without a failure, error or
+count of test declarations in `e2e/*.spec.ts`: 65 and 1 per browser) without a failure, error or
 skip. It captures the log of every container, the R7.3 receiver's and the fault proxy's included, before the backend is
 recreated (the recreate discards the main phase's backend log) and again at the end, plus the
 receiver's request log files, and scans them for the generated secrets, passwords and tokens and

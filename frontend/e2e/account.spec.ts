@@ -288,3 +288,23 @@ test('givenAccountPage_whenOpened_thenAccountConsoleIsTheConfiguredKeycloakLink'
   await page.setViewportSize({ width: 320, height: 640 });
   await expectNoPageScroll(page, 'account at 320 px');
 });
+
+test('givenUnconfirmedDeletionState_whenKeycloakEndsTheSession_thenSignedOutSaysTheDeletionMayStillBeCompleting', async ({ page }, testInfo) => {
+  // Given: a signed-in user, and the end-session request of a deletion whose answer did not arrive in
+  // time (dal/account-actions.ts), here without an ID token hint, so Keycloak asks before it signs out
+  await signIn(page, userFor(testInfo, 'accountKeeper'));
+  const logout = new URL(END_SESSION);
+  logout.search = new URLSearchParams({ client_id: 'hookrelay-dashboard', post_logout_redirect_uri: `${DASHBOARD}/signed-out`, state: 'deletion-unconfirmed' }).toString();
+
+  // When
+  await page.goto(logout.href);
+  await page.locator('#kc-logout').click();
+
+  // Then: Keycloak returns the state to /signed-out, which says why (CodeRabbit on #71)
+  await page.waitForURL(/\/signed-out\?state=deletion-unconfirmed$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'You are signed out' })).toBeVisible();
+  await expect(page.getByText('Your account deletion may still be completing.', { exact: false })).toBeVisible();
+  // and a plain sign-out does not say it
+  await page.goto('/signed-out');
+  await expect(page.getByText(/may still be completing/)).toHaveCount(0);
+});
