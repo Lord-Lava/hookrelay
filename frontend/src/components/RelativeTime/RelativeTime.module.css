@@ -25,9 +25,9 @@
   font-size: var(--hr-font-size-xs);
   line-height: var(--hr-line-height-xs);
   white-space: nowrap;
-  visibility: hidden;
-  opacity: 0;
-  transition: opacity var(--hr-duration-fast) var(--hr-easing);
+  /* Out of the layout while hidden: a hidden but laid-out tooltip, absolutely positioned, still
+     widens the scrollable area of a table's region (F.7 UI review of F.6's lists). */
+  display: none;
 }
 
 /* Bridges the gap between the time and the tooltip, so the pointer can move onto the tooltip
@@ -43,12 +43,10 @@
 
 .wrapper:hover .tooltip,
 .time:focus-visible + .tooltip {
-  visibility: visible;
-  opacity: 1;
+  display: block;
 }
 
 .dismissed .tooltip,
 .dismissed:hover .tooltip {
-  visibility: hidden;
-  opacity: 0;
+  display: none;
 }

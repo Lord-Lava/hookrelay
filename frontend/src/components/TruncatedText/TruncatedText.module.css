@@ -36,9 +36,9 @@
   line-height: var(--hr-line-height-xs);
   overflow-wrap: anywhere;
   white-space: normal;
-  visibility: hidden;
-  opacity: 0;
-  transition: opacity var(--hr-duration-fast) var(--hr-easing);
+  /* Out of the layout while hidden: a hidden but laid-out tooltip, absolutely positioned, still
+     widens the scrollable area of a table's region (F.7 UI review of F.6's lists). */
+  display: none;
 }
 
 /* Bridges the gap between the value and the tooltip for the pointer. */
@@ -53,12 +53,10 @@
 
 .wrapper:hover .tooltip,
 .value:focus-visible + .tooltip {
-  visibility: visible;
-  opacity: 1;
+  display: block;
 }
 
 .dismissed .tooltip,
 .dismissed:hover .tooltip {
-  visibility: hidden;
-  opacity: 0;
+  display: none;
 }
