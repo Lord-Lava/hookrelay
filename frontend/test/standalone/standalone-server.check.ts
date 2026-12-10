@@ -352,7 +352,7 @@ describe('standalone server', () => {
     assert.equal(oidc.tokenRequests.length, grants);
   });
 
-  test('givenSessionOlderThanTheThrottle_whenReadThenExtended_thenTheExtensionMovesTheDeadline', async () => {
+  test('givenSessionOlderThanTheThrottle_whenPageRenderedAndExtended_thenEachMovesTheDeadline', async () => {
     // Given: a session a little over a minute old, past the 60-second throttle, so the deadline the
     // read reports has visibly run down
     consoleApi.meStatus = 200;
@@ -360,13 +360,19 @@ describe('standalone server', () => {
     await browser.signIn(PROTECTED_PATH);
     await new Promise((resolve) => setTimeout(resolve, 61_000));
 
-    // When
+    // When: a read; a dashboard page rendered (as a soft navigation does); a read; an extension
     const read = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
+    const page = await browser.get(PROTECTED_PATH);
+    const afterRender = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
     const extended = findIdleDeadline(await (await postAction(browser, actionId('extendSession'))).text());
 
-    // Then: the read shows the minute gone, and the extension gives it back (it touched the session)
-    assert.ok(read?.session === 'live' && extended?.session === 'live', 'two live deadlines');
+    // Then: the read shows the minute gone; the render past the throttle touched the session, so the
+    // next read has the minute back (the server half of the e2e navigation test, F.9 PR review 9);
+    // and the extension leaves the full idle timeout
+    assert.equal(page.status, 200);
+    assert.ok(read?.session === 'live' && afterRender?.session === 'live' && extended?.session === 'live', 'three live deadlines');
     assert.ok(read.remainingMs <= IDLE_MS - 61_000, `read ${read.remainingMs}`);
+    assert.ok(afterRender.remainingMs - read.remainingMs >= 55_000, `moved by the render ${afterRender.remainingMs - read.remainingMs}`);
     assert.ok(extended.remainingMs - read.remainingMs >= 60_000, `moved by ${extended.remainingMs - read.remainingMs}`);
   });
 
