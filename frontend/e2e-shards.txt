@@ -1,0 +1,37 @@
+# End-to-end test shards of the Verify workflow (frontend/README.md, docs/testing.md). Read by
+# scripts/verify-dashboard-e2e.py (--shard N and --check-shards).
+#
+# Rules, checked by scripts/verify-dashboard-e2e.py --check-shards:
+# - "shards N" comes first (N >= 2). Shards 1 to N-1 run exactly the spec files assigned to them
+#   below (one *.spec.ts filename directly under frontend/e2e/ per line, no paths or globs); shard N
+#   runs every other *.spec.ts file under frontend/e2e/. So every spec file runs in exactly one
+#   shard, and a new spec file runs in shard N until it is assigned.
+# - Each spec file is assigned at most once, exists directly under frontend/e2e/, and every shard
+#   from 1 to N is non-empty. Nested subdirectories under frontend/e2e/ are rejected so no spec
+#   file can be skipped quietly.
+# - Each spec file stays whole in one shard: its tests share per-file users, daily organization
+#   quotas and sequential assumptions (such as the seeded audit invitation in audit.spec.ts), while
+#   every CI matrix leg (browser x shard) runs on its own runner with its own disposable Compose
+#   stack, database seeds and Keycloak test users. Only shards whose specs declare @backend-401
+#   tests run the backend-401 backend recreate and phase.
+#
+# Balance: seconds are the Firefox and Chromium suite times from the JUnit XML artifacts of Verify
+# run 48588742604 (main @ e141a6a) on ubuntu-24.04. In that run, frontend-e2e (firefox) ran all 66
+# main tests (298.29 s sum / 309 s wall) plus backend-401 (14.26 s backend recreate + 6.0 s
+# Playwright = ~21.2 s) serially on one worker, making it the workflow's critical path (8m55s job,
+# ending at +13m36s). Balancing by Firefox duration (including the ~21.2 s backend-401 phase on
+# auth.spec.ts's shard) splits Playwright execution to ~159.8 s per Firefox shard (~110.8 s / 106.8 s
+# Chromium). Rebalance from frontend-e2e-reports-*-shard-* artifacts when spec durations shift.
+shards 2
+
+# Shard 1: about 159.75 s Firefox (110.77 s Chromium), 35 main tests, 0 @backend-401 tests
+1 organizations.spec.ts            # 51.47 s Firefox, 30.74 s Chromium, 11 tests
+1 deliveries.spec.ts               # 50.42 s Firefox, 38.16 s Chromium, 10 tests
+1 account.spec.ts                  # 33.05 s Firefox, 25.16 s Chromium, 8 tests
+1 deactivation.spec.ts             # 14.99 s Firefox, 11.17 s Chromium, 4 tests
+1 endpoints.spec.ts                #  9.82 s Firefox,  5.54 s Chromium, 2 tests
+
+# Shard 2 (catch-all): about 138.55 s main + 21.20 s backend-401 = ~159.75 s Firefox (~106.8 s Chromium)
+# Holds api-keys.spec.ts (45.39 s Firefox, 8 tests), operations-accessibility.spec.ts (39.89 s, 2 tests),
+# audit.spec.ts (23.85 s, 4 tests), auth.spec.ts (12.93 s + ~21.20 s backend-401, 9 + 1 tests),
+# invitations.spec.ts (12.67 s, 4 tests) and security-headers.spec.ts (3.82 s, 4 tests): 31 main + 1 @backend-401.

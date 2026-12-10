@@ -10,7 +10,8 @@ name: Verify
 # images it uses: image-smoke (the Compose smoke tests with Postman, the observability profile),
 # image-topology (the beta topology, static and live, and the PostgreSQL image's TLS trust),
 # image-scans (every Trivy gate and image SBOM) and frontend-e2e, the dashboard's Playwright tests
-# against the full stack, one job per browser (Chromium, Firefox; step F.3); checks also validates
+# against the full stack, one job per browser and shard of frontend/e2e-shards.txt (Chromium,
+# Firefox x shards 1 and 2); checks also validates
 # the alert rules and the Prometheus and Alertmanager configuration, which need none of the run's
 # images; frontend installs, lints, type-checks, tests, builds, runs the built server, audits and
 # inventories the dashboard (frontend/, steps F.1 and F.2); static-analysis-typescript runs CodeQL on
@@ -165,6 +166,8 @@ jobs:
         run: python3 scripts/check-azure-host.py
       - name: Check the test shard plan against the test sources (every test class in exactly one shard)
         run: python3 scripts/check-test-shards.py
+      - name: Check the dashboard end-to-end shard plan against the spec files (every spec in exactly one shard)
+        run: python3 scripts/verify-dashboard-e2e.py --check-shards
       - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins, Azure host, shards, path filter)
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -785,18 +788,21 @@ jobs:
           retention-days: 14
   frontend-e2e:
     # The dashboard's Playwright tests (step F.3 of docs/FRONTEND_PLAN.md, H.6 and H.7; Phase A gate
-    # criterion M.7), one job per browser of frontend/playwright.config.ts, each against its own
+    # criterion M.7), one job per browser of frontend/playwright.config.ts and shard of
+    # frontend/e2e-shards.txt, each against its own
     # deploy/compose.prod.yml with deploy/compose.smoke.yml on its own runner (so the stack's fixed
-    # subnets and bridge names never meet another stack) and the images that images built, loaded from
+    # subnets, bridge names, seeded paging organizations and Keycloak test users never meet another
+    # shard) and the images that images built, loaded from
     # its artifact and checked against their recorded IDs: sign-in through Keycloak's pages, sign-out,
     # cookie and storage checks, session fixation, the Origin check, the CSP in the browser, the loop
     # breaker with a backend that refuses every token, Caddy's access-log redaction, and since step F.6
     # the endpoint, delivery, replay and event pages with the dispatcher and the R7.3 receiver. Each job's
-    # expected-test count, JUnit check and log-secret scan apply to its browser
-    # (scripts/verify-dashboard-e2e.py --project). The browsers come from the digest-pinned Playwright
+    # expected-test count, JUnit spec suites check and log-secret scan apply to its browser and shard
+    # (scripts/verify-dashboard-e2e.py --project --shard). Only shards whose spec files declare
+    # @backend-401 tests run the backend-401 backend recreate and phase. The browsers come from the digest-pinned Playwright
     # image of the same version as @playwright/test; npm ci installs the locked test tool without
     # lifecycle scripts. In parallel with image-smoke, image-topology and image-scans; required through
-    # build, which needs both browsers' jobs to succeed (fail-fast is off, so one browser's failure does not cancel the other's run).
+    # build, which needs every browser-and-shard leg to succeed (fail-fast is off, so one leg's failure does not cancel another's run).
     needs: [changes, images]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -807,6 +813,7 @@ jobs:
       fail-fast: false
       matrix:
         browser: [chromium, firefox]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -844,14 +851,15 @@ jobs:
           cat "$RUNNER_TEMP/playwright-pull.log"
           [ "$pulled" -eq 0 ] || { echo "::error::docker pull of the Playwright image exited $pulled"; exit 1; }
           exit "$loaded"
-      - name: Run the dashboard's end-to-end tests against the full stack (${{ matrix.browser }})
+      - name: Run the dashboard's end-to-end tests against the full stack (${{ matrix.browser }}, shard ${{ matrix.shard }})
         env:
           BROWSER: ${{ matrix.browser }}
-        run: python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local --project "$BROWSER"
+          SHARD: ${{ matrix.shard }}
+        run: python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local --project "$BROWSER" --shard "$SHARD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: frontend-e2e-reports-${{ matrix.browser }}
+          name: frontend-e2e-reports-${{ matrix.browser }}-shard-${{ matrix.shard }}
           path: frontend/build/reports/playwright/
           retention-days: 14
   static-analysis-typescript:
@@ -885,7 +893,7 @@ jobs:
     # static-analysis-typescript succeeded (for a
     # documentation-only pull request: when changes and checks succeeded and the others were skipped
     # by their conditions), and when the shards' results match the plan. frontend-e2e is a matrix:
-    # its result is success only when the job of every browser succeeded. always() lets it fail
+    # its result is success only when every browser-and-shard job succeeded. always() lets it fail
     # instead of being skipped when a part fails or is cancelled. A failed gradle-dependencies job
     # does not skip the jobs after it (!cancelled()); they resolve on their own, and build still
     # fails. A failed images job skips the four jobs that load its images, and build fails on each.

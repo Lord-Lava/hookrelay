@@ -3,7 +3,8 @@
 
   python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:local \\
       --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local \\
-      [--project chromium] [--project firefox]
+      [--project chromium] [--project firefox] [--shard N]
+  python3 scripts/verify-dashboard-e2e.py --check-shards
 
 Starts deploy/compose.prod.yml with deploy/compose.smoke.yml and a generated receiver override as a
 uniquely named project: Caddy with
@@ -31,12 +32,15 @@ paging user) with psql:
   phase backend-401   the backend recreated with an OIDC audience no dashboard token carries, so every
                       console call answers 401: the loop-breaker test (@backend-401)
 --project selects a browser project of frontend/playwright.config.ts (chromium or firefox; repeat it
-for both); without it the run covers both. CI runs one job per browser, each with its own stack, so
-the Playwright run, its expected-test count, its JUnit check and the log scan hold per browser. The
-paging seed and the global setup's test users still cover every project (the global setup requires
-both). A phase passes only when Playwright exits 0 and its JUnit report has exactly the selected
-projects, each with the phase's number of tests (counted from the test declarations of
-frontend/e2e/*.spec.ts), and no failure, error or skipped test. Caddy's output is streamed into a
+for both); without it the run covers both. --shard N runs only shard N's *.spec.ts files from
+frontend/e2e-shards.txt; --check-shards validates that shard plan without Docker. CI runs one job
+per browser and shard, each with its own stack, so the Playwright run, its expected-test count, its
+JUnit suites check and the log scan hold per browser shard; only shards whose specs declare
+@backend-401 tests recreate the backend for phase backend-401. The paging seed and the global
+setup's test users still cover every project (the global setup requires both). A phase passes only
+when Playwright exits 0 and its JUnit report has exactly the selected projects, each with the phase's
+number of tests and exact spec suites (counted from the test declarations of the shard's
+*.spec.ts files), and no failure, error or skipped test. Caddy's output is streamed into a
 file the tests read (the access-log test). Afterwards it records evidence (the frontend's memory
 from docker stats, the image size, the response headers of /organizations) and asserts that no
 generated secret, test password, token or API key secret a test created (the tests append each to a
@@ -119,6 +123,9 @@ JWT = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+')
 SECRET_SHAPES = re.compile(JWT.pattern + r'|hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}|whsec_[A-Za-z0-9+/%]{20,}|hri_[A-Za-z0-9_-]{43}')
 # The browser projects of frontend/playwright.config.ts; each runs every test of a phase.
 PROJECTS = ('chromium', 'firefox')
+# Committed shard plan assigning frontend/e2e/*.spec.ts files across CI browser shards.
+E2E_SHARDS_FILE = 'e2e-shards.txt'
+E2E_SPEC_NAME = re.compile(r'[A-Za-z0-9._-]+\.spec\.ts')
 # A test declaration of a spec file: test('<name>', [{ tag: '@backend-401' },] async ...). The
 # suite's names are plain given_when_then literals; a declaration this misses makes the phase fail.
 TEST_DECLARATION = re.compile(r"(?<![.\w])test\(\s*'(given\w+)'\s*,\s*(\{\s*tag:\s*'([^']+)'\s*\})?")
@@ -395,14 +402,102 @@ def selected_projects(requested):
     return tuple(project for project in PROJECTS if not requested or project in requested)
 
 
+def parse_shard_plan(text):
+    """Returns (problems, count, assignments) of frontend/e2e-shards.txt; assignments are (line, shard, spec)."""
+    count = None
+    assignments = []
+    problems = []
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.split('#', 1)[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        if fields[0] == 'shards' and len(fields) == 2 and fields[1].isdigit():
+            if count is not None:
+                problems.append(f'{E2E_SHARDS_FILE}:{number}: a second "shards" line')
+            count = int(fields[1])
+        elif len(fields) == 2 and fields[0].isdigit():
+            assignments.append((number, int(fields[0]), fields[1]))
+        else:
+            problems.append(f'{E2E_SHARDS_FILE}:{number}: unreadable line "{line}"')
+    if count is None:
+        problems.append(f'{E2E_SHARDS_FILE}: no "shards N" line')
+    elif count < 2:
+        problems.append(f'{E2E_SHARDS_FILE}: "shards {count}" must be at least 2')
+    return problems, count, assignments
+
+
+def discover_e2e_specs(e2e_dir):
+    """Returns (direct *.spec.ts filenames, nested *.spec.ts relative paths) under e2e_dir."""
+    base = Path(e2e_dir)
+    if not base.is_dir():
+        return [], []
+    direct = sorted(path.name for path in base.glob('*.spec.ts') if path.is_file())
+    nested = sorted(path.relative_to(base).as_posix() for path in base.rglob('*.spec.ts') if path.parent != base)
+    return direct, nested
+
+
+def check_shard_plan(frontend_dir=FRONTEND):
+    """Validates frontend/e2e-shards.txt against frontend/e2e/*.spec.ts; returns (problems, count, planned)."""
+    root = Path(frontend_dir)
+    plan_path = root / E2E_SHARDS_FILE
+    e2e_dir = root / 'e2e'
+    problems = []
+    if not e2e_dir.is_dir():
+        problems.append(f'{e2e_dir}: no e2e directory')
+    if not plan_path.is_file():
+        problems.append(f'{plan_path}: missing shard plan file')
+        return problems, None, {}
+    direct, nested = discover_e2e_specs(e2e_dir)
+    if nested:
+        problems.append(f'{e2e_dir}: nested *.spec.ts files are not allowed ({", ".join(nested)})')
+    if e2e_dir.is_dir() and not direct:
+        problems.append(f'{e2e_dir}: no *.spec.ts files found')
+    parse_problems, count, assignments = parse_shard_plan(plan_path.read_text(encoding='utf-8'))
+    problems.extend(parse_problems)
+    if count is None or count < 2:
+        return problems, count, {}
+    direct_set = set(direct)
+    seen = {}
+    planned = {shard: [] for shard in range(1, count + 1)}
+    for number, shard, spec in assignments:
+        if shard < 1 or shard >= count:
+            problems.append(f'{E2E_SHARDS_FILE}:{number}: shard {shard} must be in 1..{count - 1} '
+                            f'(shard {count} runs every remaining spec)')
+        elif not E2E_SPEC_NAME.fullmatch(spec):
+            problems.append(f'{E2E_SHARDS_FILE}:{number}: "{spec}" must be a plain *.spec.ts filename')
+        elif spec not in direct_set:
+            problems.append(f'{E2E_SHARDS_FILE}:{number}: unknown spec "{spec}" (not in {e2e_dir})')
+        elif spec in seen:
+            problems.append(f'{E2E_SHARDS_FILE}:{number}: "{spec}" already assigned on line {seen[spec]}')
+        else:
+            seen[spec] = number
+            planned[shard].append(spec)
+    planned[count] = [spec for spec in direct if spec not in seen]
+    ordered = {}
+    for shard in range(1, count + 1):
+        ordered[shard] = tuple(sorted(planned[shard]))
+        if not ordered[shard]:
+            problems.append(f'{E2E_SHARDS_FILE}: shard {shard} has no spec files')
+        elif sum(expected_tests(e2e_dir, ordered[shard]).values()) == 0:
+            problems.append(f'{E2E_SHARDS_FILE}: shard {shard} has no declared tests')
+    return problems, count, ordered
+
+
+def playwright_specs(specs):
+    """Playwright positional CLI file filters anchored to the exact direct child spec paths."""
+    return [f'e2e/{re.escape(spec)}$' for spec in specs]
+
+
 def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, phase, image=PLAYWRIGHT_IMAGE, *,
-                       name, projects=PROJECTS):
+                       name, projects=PROJECTS, specs=None):
     """docker run of the Playwright CLI in Caddy's network namespace, as container `name` (so it can
     be removed when the docker CLI is killed), for the browser projects `projects`. Secrets are never
     arguments or environment values: the administrator's password and the test users are files of the
     state directory. The repository's frontend/ is mounted read-only."""
     selection = ['--grep', BACKEND_401_TAG] if phase == 'backend-401' else ['--grep-invert', BACKEND_401_TAG]
     project_arguments = [argument for project in projects for argument in ('--project', project)]
+    spec_arguments = playwright_specs(specs) if specs else []
     # No --read-only: Docker cannot switch a read-only container that joins another's network namespace
     # to that namespace's DNS configuration (it remounts /etc/resolv.conf).
     return ['docker', 'run', '--rm', '--network', f'container:{caddy_container}', '--user', uid_gid, '--name', name,
@@ -419,7 +514,7 @@ def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, 
             '-e', f'HOOKRELAY_E2E_KEYCLOAK_URL={KEYCLOAK_EDGE_URL}', '-e', 'HOOKRELAY_E2E_CADDY_LOG=/e2e-logs/caddy.log',
             '-e', f'HOOKRELAY_E2E_RECEIVER_URL=https://{RECEIVER_HOST}',
             image, 'node', PLAYWRIGHT_CLI, 'test', '--config', 'playwright.config.ts', *project_arguments,
-            *selection]
+            *selection, *spec_arguments]
 
 
 def junit_totals(path):
@@ -436,6 +531,18 @@ def junit_totals(path):
             entry['skipped'] += len(case.findall('skipped'))
     overall = {key: sum(entry[key] for entry in totals.values()) for key in ('tests', 'failures', 'errors', 'skipped')}
     return overall, totals
+
+
+def junit_suites(path):
+    """{project: sorted tuple of testsuite names that ran at least one testcase} of a Playwright JUnit report."""
+    root = ElementTree.parse(path).getroot()
+    suites = {}
+    for suite in root.iter('testsuite'):
+        project = suite.get('hostname') or 'unknown'
+        name = suite.get('name') or ''
+        if name and next(suite.iter('testcase'), None) is not None:
+            suites.setdefault(project, set()).add(name)
+    return {project: tuple(sorted(names)) for project, names in suites.items()}
 
 
 def redact_output(text, values):
@@ -489,27 +596,49 @@ def redact_report(path, values):
         path.write_text(redact_output(path.read_text(encoding='utf-8', errors='replace'), values), encoding='utf-8')
 
 
-def phase_verdict(returncode, per_project, expected, projects=PROJECTS):
+def phase_verdict(returncode, per_project, expected, projects=PROJECTS, *, ran_specs=None, expected_specs=None):
     """(passed, detail) of a phase: Playwright exited 0 and the JUnit report holds exactly the selected
-    `projects`, each with `expected` tests and no failure, error or skipped test."""
+    `projects`, each with `expected` tests (and `expected_specs` when provided) and no failure, error or skipped test."""
     problems = [] if returncode == 0 else [f'exit {returncode}']
     if sorted(per_project) != sorted(projects):
         problems.append(f'projects {sorted(per_project)} instead of {list(projects)}')
+    expected_suite_names = tuple(sorted(expected_specs)) if expected_specs is not None else None
     for project, entry in sorted(per_project.items()):
         if entry['tests'] != expected:
             problems.append(f'{project} ran {entry["tests"]} tests instead of {expected}')
+        if expected_suite_names is not None and ran_specs is not None:
+            actual_specs = ran_specs.get(project, ())
+            if actual_specs != expected_suite_names:
+                problems.append(f'{project} ran specs {list(actual_specs)} instead of {list(expected_suite_names)}')
         problems += [f'{project} has {entry[key]} {key}' for key in ('failures', 'errors', 'skipped') if entry[key]]
     return not problems, '; '.join(problems) or f'{expected} test(s) in each of {", ".join(projects)}'
 
 
-def expected_tests(e2e_dir):
-    """{'main': n, 'backend-401': m}: the tests each browser project runs in each phase, counted from
-    the test declarations of the *.spec.ts files of e2e_dir."""
-    counts = {'main': 0, 'backend-401': 0}
-    for spec in sorted(Path(e2e_dir).glob('*.spec.ts')):
-        for match in TEST_DECLARATION.finditer(spec.read_text(encoding='utf-8')):
+def _spec_phase_counts(e2e_dir, specs=None):
+    """{spec_name: {'main': n, 'backend-401': m}} of the requested specs or every direct *.spec.ts."""
+    base = Path(e2e_dir)
+    paths = [base / name for name in specs] if specs is not None else sorted(base.glob('*.spec.ts'))
+    by_spec = {}
+    for path in paths:
+        counts = {'main': 0, 'backend-401': 0}
+        for match in TEST_DECLARATION.finditer(path.read_text(encoding='utf-8')):
             counts['backend-401' if match.group(3) == BACKEND_401_TAG else 'main'] += 1
-    return counts
+        by_spec[path.name] = counts
+    return by_spec
+
+
+def expected_tests(e2e_dir, specs=None):
+    """{'main': n, 'backend-401': m}: the tests each browser project runs in each phase, counted from
+    the test declarations of the *.spec.ts files of e2e_dir (or `specs` when narrowed)."""
+    by_spec = _spec_phase_counts(e2e_dir, specs)
+    return {phase: sum(entry[phase] for entry in by_spec.values()) for phase in ('main', 'backend-401')}
+
+
+def phase_specs(e2e_dir, specs, phase):
+    """Sorted tuple of spec filenames among `specs` (or all direct *.spec.ts when None) with at least
+    one declared test for `phase`."""
+    by_spec = _spec_phase_counts(e2e_dir, specs)
+    return tuple(sorted(name for name, entry in by_spec.items() if entry[phase] > 0))
 
 
 def capture_logs(live, services, moment):
@@ -616,7 +745,6 @@ def require_containers(started, live, report):
 def run(args):
     vcp = load_verify_compose_prod()
     helpers = vcp.load_compose_helpers()
-    report = helpers.Report(ASSERTIONS)
     version = image_version(args.playwright_image)
     installed = installed_playwright(args.frontend_dir)
     if version is None or installed != version:
@@ -627,7 +755,29 @@ def run(args):
         print(f'NOT VERIFIED: --report-dir {args.report_dir} is not below {FRONTEND / "build"} or '
               f'{tempfile.gettempdir()}; the script deletes it first', flush=True)
         return 2
-    expected = expected_tests(Path(args.frontend_dir) / 'e2e')
+    e2e_dir = Path(args.frontend_dir) / 'e2e'
+    if args.shard is not None:
+        problems, shard_count, planned = check_shard_plan(args.frontend_dir)
+        if problems:
+            print('NOT VERIFIED: ' + '; '.join(problems), flush=True)
+            return 2
+        if not 1 <= args.shard <= shard_count:
+            print(f'NOT VERIFIED: --shard {args.shard} must be in 1..{shard_count}', flush=True)
+            return 2
+        active_specs = planned[args.shard]
+        all_specs = active_specs
+    else:
+        all_specs, nested = discover_e2e_specs(e2e_dir)
+        if nested:
+            print(f'NOT VERIFIED: {e2e_dir} contains nested *.spec.ts files: {", ".join(nested)}', flush=True)
+            return 2
+        active_specs = None
+    expected = expected_tests(e2e_dir, active_specs)
+    phases = tuple(phase for phase in ('main', 'backend-401') if expected[phase] > 0)
+    if not phases:
+        print(f'NOT VERIFIED: no declared tests in {e2e_dir}', flush=True)
+        return 2
+    report = helpers.Report([name for name in ASSERTIONS if 'backend-401' in phases or 'backend-401' not in name])
     projects = selected_projects(args.projects)
     report_dir = Path(args.report_dir).resolve()
     shutil.rmtree(report_dir, ignore_errors=True)
@@ -732,23 +882,29 @@ def run(args):
             caddy = live.container('caddy')
             streamer = LogMirror(caddy, logs / 'caddy.log')
             streamer.start()
-            for phase in ('main', 'backend-401'):
+            for phase in phases:
                 if phase == 'backend-401':
                     recreated = recreate_backend(live, override, (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE), captured)
                     audience = dict(item.split('=', 1) for item in live.inspect('backend')['Config']['Env']
                                     if '=' in item).get('HOOKRELAY_OIDC_AUDIENCE')
                     report.check('e2e-backend-401-recreated', recreated.returncode == 0 and audience == MISMATCHED_AUDIENCE,
                                  f'backend recreated with HOOKRELAY_OIDC_AUDIENCE={audience} (exit {recreated.returncode})')
+                phase_expected_specs = phase_specs(e2e_dir, all_specs, phase)
+                command_specs = phase_expected_specs if args.shard is not None else None
                 name = playwright_container_name(project, phase)
                 command = playwright_command(caddy, uid_gid, Path(args.frontend_dir).resolve(), state, logs,
-                                             report_dir, phase, args.playwright_image, name=name, projects=projects)
-                print(f'Running Playwright ({phase}, {", ".join(projects)}) in {args.playwright_image.split("@")[0]}',
+                                             report_dir, phase, args.playwright_image, name=name, projects=projects,
+                                             specs=command_specs)
+                shard_note = f', shard {args.shard}' if args.shard is not None else ''
+                print(f'Running Playwright ({phase}, {", ".join(projects)}{shard_note}) in {args.playwright_image.split("@")[0]}',
                       flush=True)
                 status = run_playwright(command, name, list(sensitive.values()))
                 junit = report_dir / phase / 'junit.xml'
                 redact_report(junit, list(sensitive.values()))
                 overall, per_project = junit_totals(junit) if junit.is_file() else ({}, {})
-                passed, verdict = phase_verdict(status, per_project, expected[phase], projects)
+                ran_specs = junit_suites(junit) if junit.is_file() else {}
+                passed, verdict = phase_verdict(status, per_project, expected[phase], projects,
+                                                ran_specs=ran_specs, expected_specs=phase_expected_specs)
                 report.check(f'e2e-playwright-{phase}', passed,
                              f'{verdict}; exit {status}; JUnit {overall or "missing"}; per project {per_project}')
 
@@ -783,11 +939,13 @@ def run(args):
             captured.update(capture_logs(live, (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE), 'end of run'))
             captured.update(request_log_texts(temp / 'receiver-log'))
             leaks = log_leaks(captured, sensitive)
+            capture_moment = ('before the backend recreate and at the end' if 'backend-401' in phases
+                              else 'at the end of the run')
             report.check('e2e-no-secrets-in-logs', not leaks,
                          'no generated secret, test password, administrator password, token, created API key or '
                          'signing secret, as written or encoded, in any container log or the receiver\'s request log '
-                         f'({len(captured)} captures: every service and the receiver before the backend recreate and '
-                         f'at the end, and the receiver\'s request log files; '
+                         f'({len(captured)} captures: every service and the receiver {capture_moment}, '
+                         f'and the receiver\'s request log files; '
                          f'{len(keys)} secrets created by the tests, API keys and signing secrets)'
                          + (f'; leaked: {leaks}' if leaks else ''))
         except helpers.SmokeFailure:
@@ -809,7 +967,8 @@ def run(args):
     print(f'Reports: {report_dir}', flush=True)
     if failed:
         return 1
-    print(f'Dashboard end-to-end tests passed in {", ".join(projects)}: {expected["main"]} (main) and '
+    scope = f'{", ".join(projects)} (shard {args.shard})' if args.shard is not None else ", ".join(projects)
+    print(f'Dashboard end-to-end tests passed in {scope}: {expected["main"]} (main) and '
           f'{expected["backend-401"]} (backend-401) test(s) in each.', flush=True)
     return 0
 
@@ -824,11 +983,32 @@ def main(argv=None):
     parser.add_argument('--project', dest='projects', action='append', choices=PROJECTS,
                         help='a browser project of frontend/playwright.config.ts to run; repeat it for several '
                              '(default: every project)')
+    parser.add_argument('--shard', type=int, default=None,
+                        help='1-based shard index from frontend/e2e-shards.txt to run (default: every spec file)')
+    parser.add_argument('--check-shards', action='store_true',
+                        help='validate frontend/e2e-shards.txt against frontend/e2e/*.spec.ts without running Docker')
     parser.add_argument('--frontend-dir', default=str(FRONTEND), help='frontend/ with node_modules installed')
     parser.add_argument('--report-dir', default=str(FRONTEND / 'build' / 'reports' / 'playwright'),
                         help='where the Playwright reports and the evidence go; deleted first, so it must be below '
                              'frontend/build/ or the temporary directory')
     args = parser.parse_args(argv)
+    if args.check_shards:
+        problems, count, planned = check_shard_plan(args.frontend_dir)
+        for problem in problems:
+            print(problem, flush=True)
+        if problems:
+            print(f'{len(problems)} problem(s) in the e2e shard plan.', flush=True)
+            return 1
+        e2e_dir = Path(args.frontend_dir) / 'e2e'
+        for shard, specs in planned.items():
+            counts = expected_tests(e2e_dir, specs)
+            print(f'shard {shard}: {len(specs)} specs, {counts["main"]} main, {counts["backend-401"]} backend-401',
+                  flush=True)
+        totals = expected_tests(e2e_dir)
+        print(f'Every one of the {sum(len(specs) for specs in planned.values())} spec files '
+              f'({totals["main"]} main, {totals["backend-401"]} backend-401 tests) is in exactly one of '
+              f'{count} shards.', flush=True)
+        return 0
     if shutil.which('docker') is None:
         print('NOT VERIFIED: docker is required', flush=True)
         return 2

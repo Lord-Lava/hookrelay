@@ -564,8 +564,9 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   of `application.yml` that [`configuration.md`](configuration.md) does not name (remediation
   step R8.1).
 
-- **Test shard plan and results.** `python3 scripts/check-test-shards.py` and the `build` job's
-  results check (see [Test shards](#test-shards)).
+- **Test shard plan and results.** `python3 scripts/check-test-shards.py`, the `build` job's
+  results check (see [Test shards](#test-shards)), and `python3 scripts/verify-dashboard-e2e.py --check-shards`
+  for `frontend/e2e-shards.txt`.
 
 The `checks` job runs these scripts from the repository root, their unit tests with
 `python3 -m unittest discover -s scripts -p 'test_*.py'`, the Postman collection lint, the
@@ -616,15 +617,17 @@ it too, except for a documentation-only pull request. The parts:
     skipped and `build-and-image-reports` is not uploaded at all; `package-reports` (uploaded by
     `images` with `if: always()`) and `image-build-logs` (each image build's log, also after a
     failure, timeout or cancellation) are then the evidence.
-  - `frontend-e2e` (the four stack images, with the same pinned Temurin; step F.3: one job per
-    browser of `frontend/playwright.config.ts`, Chromium and Firefox, each on its own runner with
-    its own stack; each loads `e2e-images`, checks the same image IDs and runs `scripts/verify-dashboard-e2e.py --project <browser>`, the Playwright
-    suite of `frontend/e2e/` from the digest-pinned Playwright image against the beta topology with
-    the real Keycloak, so the expected-test count, the JUnit check and the log-secret scan apply per
-    browser; fail-fast is off; reports in the artifacts `frontend-e2e-reports-chromium` and
-    `frontend-e2e-reports-firefox`). For a matrix job, GitHub's contexts reference says only that
+  - `frontend-e2e` (the four stack images, with the same pinned Temurin; step F.3: a matrix over each
+    browser of `frontend/playwright.config.ts`, Chromium and Firefox, and each shard of
+    `frontend/e2e-shards.txt`, each on its own runner with its own stack; each loads `e2e-images`,
+    checks the same image IDs and runs `scripts/verify-dashboard-e2e.py --project <browser> --shard <n>`,
+    the Playwright suite of `frontend/e2e/` from the digest-pinned Playwright image against the beta
+    topology with the real Keycloak, running the `backend-401` phase only on shards whose spec files
+    declare `@backend-401` tests; expected-test count, JUnit spec suites check and log-secret scan
+    apply per browser shard; fail-fast is off; reports in the artifacts
+    `frontend-e2e-reports-<browser>-shard-<n>`). For a matrix job, GitHub's contexts reference says only that
     `needs.<job_id>.result` "returns the result for the whole job, not individual matrix
-    configurations"; that the whole job is `success` only when every browser's job succeeded is
+    configurations"; that the whole job is `success` only when every matrix leg succeeded is
     GitHub's observed behaviour, not a documented rule. `build` fails closed either way: it
     requires exactly `success`, so any other aggregate (`failure`, `cancelled`, `skipped`) fails it.
 - `frontend` (the dashboard's
