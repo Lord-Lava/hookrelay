@@ -21,11 +21,14 @@
 }
 
 .tooltip {
-  position: absolute;
-  bottom: calc(100% + var(--hr-space-1));
+  /* Fixed coordinates inside the viewport, set by the component (useFixedTooltip): a table's
+     scroll region clips an absolutely positioned tooltip on both axes (F.9 PR review 5). */
+  position: fixed;
+  top: 0;
   left: 0;
   z-index: var(--hr-z-popover);
-  max-width: min(32rem, 80vw);
+  width: max-content;
+  max-width: min(32rem, calc(100vw - 2rem));
   padding: var(--hr-space-1) var(--hr-space-2);
   border-radius: var(--hr-radius-sm);
   background: var(--hr-color-tooltip-bg);
@@ -41,19 +44,31 @@
   display: none;
 }
 
-/* Bridges the gap between the value and the tooltip for the pointer. */
+/* Bridges the gap between the value and the tooltip for the pointer, on the side the tooltip is
+   placed (below the value when there is no room above it); taller than the gap, which the
+   placement rounds to whole pixels. */
 .tooltip::after {
   content: '';
   position: absolute;
   top: 100%;
   right: 0;
   left: 0;
-  height: var(--hr-space-1);
+  height: var(--hr-space-3);
+}
+
+.tooltip[data-below]::after {
+  top: auto;
+  bottom: 100%;
 }
 
 .wrapper:hover .tooltip,
 .value:focus-visible + .tooltip {
   display: block;
+}
+
+/* Laid out for measuring, but not shown until the component has placed it (data-placed). */
+.tooltip:not([data-placed]) {
+  visibility: hidden;
 }
 
 .dismissed .tooltip,

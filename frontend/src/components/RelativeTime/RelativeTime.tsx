@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { useExactTimes } from '#components/ExactTimes/ExactTimes.tsx';
+import { useFixedTooltip } from '#components/Tooltip/useFixedTooltip.ts';
 
 import { createSharedClock } from '#lib/shared-clock.ts';
 import { formatLocalExact, formatRelative, formatTooltip, formatUtcExact } from '#lib/time.ts';
@@ -33,27 +34,6 @@ export interface RelativeTimeProps {
   readonly past?: boolean;
 }
 
-/** The tooltip's distance from the viewport's edges and from the time, in CSS px. */
-const EDGE_PX = 8;
-const GAP_PX = 4;
-
-/**
- * Places a shown tooltip above its time with fixed coordinates, kept inside the viewport (a table
- * region that scrolls sideways would otherwise cut it off; F.9 accessibility review A7). Set
- * through the CSSOM, which the style-src policy does not govern (design H.2).
- */
-function placeTooltip(tooltip: HTMLElement): void {
-  const anchor = tooltip.parentElement?.getBoundingClientRect();
-  if (anchor === undefined) {
-    return;
-  }
-  const box = tooltip.getBoundingClientRect();
-  const left = Math.min(Math.max(anchor.left, EDGE_PX), Math.max(EDGE_PX, window.innerWidth - EDGE_PX - box.width));
-  const top = Math.max(EDGE_PX, anchor.top - GAP_PX - box.height);
-  tooltip.style.setProperty('left', `${Math.round(left)}px`);
-  tooltip.style.setProperty('top', `${Math.round(top)}px`);
-}
-
 /**
  * A timestamp of docs/design/dashboard.md section D.13 (decisions D-UI5, Q-D3 and Q-D8). In a list
  * the time shows relative text and is not a Tab stop (Q-D8 as refined in F.9: long lists keep few
@@ -82,23 +62,7 @@ export function RelativeTime({ dateTime, variant = 'list', past = true }: Relati
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [hovered]);
-  useLayoutEffect(() => {
-    const element = tooltip.current;
-    if (!hovered || element === null) {
-      return undefined;
-    }
-    const place = (): void => placeTooltip(element);
-    place();
-    // Shown only once placed: before this effect the hover rule displays it at the viewport's corner.
-    element.dataset['placed'] = '';
-    window.addEventListener('scroll', place, true);
-    window.addEventListener('resize', place);
-    return () => {
-      delete element.dataset['placed'];
-      window.removeEventListener('scroll', place, true);
-      window.removeEventListener('resize', place);
-    };
-  }, [hovered]);
+  useFixedTooltip(tooltip, hovered);
   const utc = formatUtcExact(dateTime);
   if (variant === 'detail') {
     return <time dateTime={dateTime}>{now === 0 ? utc : formatLocalExact(dateTime)}</time>;

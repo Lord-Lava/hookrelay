@@ -46,6 +46,11 @@
   height: var(--hr-space-3);
 }
 
+.tooltip[data-below]::after {
+  top: auto;
+  bottom: 100%;
+}
+
 .wrapper:hover .tooltip {
   display: block;
 }
