@@ -10,7 +10,7 @@
 # frontend/), and fails when the probe finds a planted file, node_modules, the tests or the
 # end-to-end suite in the context, or misses an admitted file. It removes what it planted and the
 # probe image, and refuses to run when frontend/.env.local already exists (it never touches a
-# developer's file). Run by the image job of .github/workflows/verify.yml.
+# developer's file). Run by the images job of .github/workflows/verify.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # The base of frontend/Dockerfile, read from it, so a Dependabot refresh of the base changes the

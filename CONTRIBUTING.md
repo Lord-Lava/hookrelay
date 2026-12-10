@@ -48,8 +48,10 @@ anyone with access. When R0.1 read them on 2026-11-23 they were:
 The `Verify` workflow keeps these three check names. Since the CI speed-up of 2026-12 `build` is an
 aggregator job: it passes only when the dependency warm-up (`gradle-dependencies`), the
 repository checks (`checks`), the three test shards
-(`test-shard-1` to `test-shard-3`, with `e2eTest` in the third) and the image build with its smoke
-tests and scans (`image`) all succeeded and the shards ran every test class exactly once
+(`test-shard-1` to `test-shard-3`, with `e2eTest` in the third), the image builds (`images`), the
+smoke tests and scans of those images (`image`), the dashboard jobs (`frontend`, the per-browser
+`frontend-e2e` jobs) and `static-analysis-typescript` all succeeded and the shards ran every test
+class exactly once
 ([`docs/testing.md`](docs/testing.md), "Required checks and the build job"). The protection
 therefore needs no change. A pull request that changes only Markdown files which no build, test or
 scanner reads (for example `README.md` or `docs/testing.md`, but not `docs/runbooks/`,

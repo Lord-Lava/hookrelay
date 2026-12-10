@@ -434,9 +434,14 @@ shard 3 on its runner. `backend/test-shards.txt` defines the shards:
   tests, failed tests, too few tests and no discovered tests fail the shard) and `floor total M`
   is the floor of the three shards' summed JUnit totals.
 - The listed classes are the heavy ones, balanced with the class times of the JUnit XML artifacts
-  (the seconds are noted next to each class). Rebalance by moving classes between shards 1 and 2 or
-  by listing a class of shard 3 when one job runs clearly longer than the others; adjust the
-  floors in the same change (lowering a floor needs a justification in the PR).
+  (the seconds are noted next to each class). Shard 3's job also runs `e2eTest`, so shard 3 holds
+  correspondingly less of `test`: with the times of Verify run 48335048627, shards 1 and 2 hold
+  about 312 s and 318 s, and shard 3 about 184 s plus `e2eTest`'s 128 s. Shard 1 holds only classes
+  that start neither a Spring context nor RabbitMQ; a class's time includes its own setup, except
+  that the first Spring class of a job also pays the broker's and the first context's start.
+  Rebalance by moving classes between shards 1 and 2 or by listing a class of shard 3 when one job
+  runs clearly longer than the others; adjust the floors in the same change (lowering a floor
+  needs a justification in the PR).
 
 `backend/build.gradle.kts` registers `testShard1` to `testShard3` from the file; each runs what
 `test` runs (e2e and bench tags excluded) narrowed to its shard. Run one shard locally exactly as
@@ -575,15 +580,24 @@ record can be checked against the artifacts: the three shards' totals add up to 
 
 Branch protection requires `build`, `dependencies` and `static-analysis`. `build` is an aggregator:
 it needs `changes`, `gradle-dependencies` (see [Caches](#caches)), `checks`, the three shard jobs,
-`image` (jar, SBOM, the image built from
-source with strict dependency verification, the Compose smoke tests with Newman, the beta
-topology checks, the observability checks and every Trivy scan; since step F.3 also the dashboard
-image `hookrelay-frontend:local`, its image contract, the build-context test
-`scripts/test_frontend_build_context.sh`, its Trivy gate under the report name `frontend` and
-`scripts/check-frontend-sbom.py`), `frontend-e2e` (step F.3: after `image`, it loads the images
-`image` built and runs `scripts/verify-dashboard-e2e.py`, the Playwright suite of `frontend/e2e/` in
-Chromium and Firefox from the digest-pinned Playwright image against the beta topology with the
-real Keycloak; reports in the artifact `frontend-e2e-reports`), `frontend` (the dashboard's
+`images` (the jar and the application SBOM, the image built from source with strict dependency
+verification, the dashboard image `hookrelay-frontend:local` with its image contract and the
+build-context test `scripts/test_frontend_build_context.sh`, the PostgreSQL image and the Keycloak
+image: every image of the run is built once, here; it records their image IDs as a job output and
+saves them as the artifact `e2e-images`, and the jar's and SBOM's reports as `package-reports`),
+`image` (after `images`: it loads `e2e-images`, fails unless every image has the ID `images`
+recorded, and runs the Compose smoke tests with Newman (it builds the Newman test tool, which only
+it uses), the beta topology checks, the observability checks and every Trivy scan, the dashboard
+image's gate under the report name `frontend` and `scripts/check-frontend-sbom.py` included; it
+puts `package-reports` back into `build-and-image-reports`), `frontend-e2e` (step F.3: after
+`images` and in parallel with `image`, one job per browser of `frontend/playwright.config.ts`,
+Chromium and Firefox, each on its own runner with its own stack; each loads `e2e-images`, checks
+the same image IDs and runs `scripts/verify-dashboard-e2e.py --project <browser>`, the Playwright
+suite of `frontend/e2e/` from the digest-pinned Playwright image against the beta topology with
+the real Keycloak, so the expected-test count, the JUnit check and the log-secret scan apply per
+browser; fail-fast is off; reports in the artifacts `frontend-e2e-reports-chromium` and
+`frontend-e2e-reports-firefox`; for a matrix job `needs.frontend-e2e.result` is the result of the
+whole job, success only when both browsers' jobs succeeded), `frontend` (the dashboard's
 `npm ci --ignore-scripts`, `npm audit signatures`, `npm ls --all`, lint, type check, unit tests,
 build, the built standalone server against a fake realm and console API (`npm run test:standalone`),
 audit gate, lock-file inventory, `scripts/check-frontend.py` and generated-types freshness;
@@ -601,7 +615,7 @@ whether every changed path is a Markdown file that no build, test, image, smoke 
 reads: a Markdown file at the repository root, under `docs/`, or `frontend/README.md` or
 `infrastructure/README.md`, except the Gradle test inputs `docs/receiving-webhooks.md`,
 `docs/observability.md`, `docs/identity-operations.md` and `docs/runbooks/`. For such a pull request the `gradle-dependencies`,
-shard, image, `frontend`, `frontend-e2e`, `static-analysis-typescript`, `dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their
+shard, `images`, `image`, `frontend`, `frontend-e2e`, `static-analysis-typescript`, `dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their
 conditions, which GitHub reports as successful for a required check, and `checks` runs only the documentation
 checks and the script tests (which read the real documents); `build` then requires exactly that.
 Every other path, an empty or failed classification, and every other event (`push` to `main`,
@@ -626,7 +640,8 @@ build cache that `backend/gradle.properties` enables (`~/.gradle/caches/build-ca
 cached, so no task output, test results included, comes from an earlier run; every job starts
 from a clean checkout. Docker layers are not cached: the BuildKit cache backend for GitHub Actions
 needs actions that the repository has not admitted, and every image is built from source on every
-run.
+run, once, in the `images` job; `image` and `frontend-e2e` load those images from the run's
+artifact `e2e-images` and check their image IDs instead of building them again.
 
 `scripts/gradle-ci.sh` runs every CI Gradle invocation. It retries only a build that failed with
 HTTP 429 from a dependency repository or a transient NVD API error (`429`, `502`, `503`, `504` or

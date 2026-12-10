@@ -183,7 +183,7 @@ jobs:
           TAG: ${{ steps.coordinates.outputs.tag }}
         run: python3 scripts/verify-compose.py --image "$IMAGE:$TAG" --expect-revision "$GITHUB_SHA" --e2e
       - name: Smoke-test the exact dashboard release image (non-root, read-only root, GET /healthz)
-        # The full sign-in journey ran against the same commit in Verify's frontend-e2e job; this proves
+        # The full sign-in journey ran against the same commit in Verify's frontend-e2e jobs; this proves
         # the image about to be published starts as uid 1000 without capabilities on a read-only root
         # filesystem and answers its health route.
         shell: bash

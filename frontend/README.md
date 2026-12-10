@@ -500,7 +500,11 @@ for every API key and signing secret the tests created (they append each to a st
 fails when the stack cannot be removed. Reports: `build/reports/playwright/<phase>/` (HTML report,
 JUnit, screenshots of failures, the axe summaries) and `evidence.txt` (memory, image size, the
 headers of `/organizations`); `--report-dir` is deleted first, so it must lie below `build/` or the temporary
-directory. CI runs it in the `frontend-e2e` job of `.github/workflows/verify.yml`.
+directory. `--project chromium` or `--project firefox` runs one browser (both by default); the
+Playwright run, its expected-test count, its JUnit check and the log scan then apply to the selected
+browser, while the paging seed and the test users still cover both projects (the global setup
+requires both). CI runs it in the `frontend-e2e` jobs of `.github/workflows/verify.yml`, one per
+browser, each with `--project` and its own stack.
 
 ## Rules (AGENTS.md section 15)
 

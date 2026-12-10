@@ -1002,7 +1002,7 @@ above) and is first used here.
   must equal the locked `@playwright/test` and `playwright-core` (`scripts/check-stack-versions.py`
   and `scripts/test_verify_dashboard_e2e.py`), because each Playwright release drives exactly its
   own browser builds. `docs/stack-versions.md` lists it.
-- Use: CI job `frontend-e2e` and local runs only. It runs the locked `@playwright/test` from the
+- Use: CI jobs `frontend-e2e` (one per browser) and local runs only. It runs the locked `@playwright/test` from the
   mounted, read-only `frontend/` as the invoking user, with all capabilities dropped,
   `no-new-privileges` and a 1 GiB `/tmp`, in the network namespace of the disposable stack's Caddy
   (it reaches only that Compose project and Caddy's internal-CA sites), with synthetic users and
@@ -1029,9 +1029,10 @@ above) and is first used here.
   MIT, the counterpart of the already pinned `actions/upload-artifact` v7.0.2.
 - Pin: commit `9000827ccba6bdab643e8b6fd33ac0654aef8333`, the `v8.0.2` tag, checked with
   `gh api repos/actions/download-artifact/git/ref/tags/v8.0.2` on 2026-12-07.
-- Use: job `frontend-e2e` downloads the artefact `e2e-images` (the four images the `image` job
-  built and scanned, kept for one day) instead of building them a second time; `contents: read`
-  only. Dependabot's `github-actions` ecosystem proposes its updates.
+- Use: jobs `image` and `frontend-e2e` (one per browser) download the artefact `e2e-images` (the
+  four images the `images` job built once, kept for one day) instead of building them again, and
+  `image` downloads `package-reports` (the jar's and the SBOM's reports of `images`);
+  `contents: read` only. Dependabot's `github-actions` ecosystem proposes its updates.
 
 ### The dashboard image's base and packages
 
