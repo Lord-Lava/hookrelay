@@ -474,6 +474,17 @@ export async function signOut(page: Page): Promise<void> {
   await page.waitForURL(`${DASHBOARD}/signed-out`);
 }
 
+/**
+ * Waits until the page's network is idle. A dashboard page's idle warning (F.9) reads the session's
+ * deadline right after hydration, as a Server Action POST to the page's own URL; a test that then
+ * listens for, captures or counts the page's own Server Action, or starts a network log whose
+ * bodies must all be readable, waits for that read first. The warning makes no other request until
+ * two minutes before the session ends or a wake.
+ */
+export async function waitForIdleRead(page: Page): Promise<void> {
+  await page.waitForLoadState('networkidle');
+}
+
 /** Creates an organization through /onboarding and returns its ID. */
 export async function createOrganization(page: Page, name: string): Promise<string> {
   await page.goto('/onboarding');

@@ -25,6 +25,7 @@ import {
   signOut,
   uniqueName,
   userFor,
+  waitForIdleRead,
 } from './support.ts';
 
 /**
@@ -129,6 +130,7 @@ test('givenAdmin_whenPromotingToOwnerViaCraftedServerActionInput_thenBackend403S
   // The table has hydrated (its timestamps turned relative) before the DOM is changed: an option
   // added to the server-rendered HTML before hydration would be discarded by React.
   await expect(adminPage.getByRole('table', { name: 'Members' }).locator('time').first()).toHaveText(/^(just now|\d+ min ago)$/);
+  await waitForIdleRead(adminPage);
 
   // When: the form is changed in the browser to send "owner", which the page never offers
   await select.evaluate((element) => {
@@ -470,6 +472,8 @@ interface CapturedAction {
  */
 async function captureRenameAction(page: Page, settingsPath: string, name: string): Promise<CapturedAction> {
   let captured: CapturedAction | undefined;
+  await page.goto(settingsPath);
+  await waitForIdleRead(page);
   await page.route(`${DASHBOARD}${settingsPath}`, async (route) => {
     const headers = route.request().headers();
     if (route.request().method() === 'POST' && headers['next-action'] !== undefined) {
@@ -484,7 +488,6 @@ async function captureRenameAction(page: Page, settingsPath: string, name: strin
     }
     await route.continue();
   });
-  await page.goto(settingsPath);
   await page.getByLabel('Organization name', { exact: true }).fill(name);
   await page.getByRole('button', { name: 'Save name' }).click();
   await expect.poll(() => captured !== undefined).toBe(true);

@@ -17,6 +17,7 @@ import {
   signIn,
   uniqueName,
   userFor,
+  waitForIdleRead,
 } from './support.ts';
 
 /**
@@ -165,6 +166,7 @@ test('givenOwnerCraftedCallWithoutOrWithStaleConfirmation_whenDeactivating_thenR
   await expect(field).toHaveAttribute('autocorrect', 'off');
 
   // When: a crafted call, the exact name typed but the field removed from the form before it is sent
+  await waitForIdleRead(page);
   await field.fill(name);
   await field.evaluate((element) => element.removeAttribute('name'));
   const [response] = await Promise.all([

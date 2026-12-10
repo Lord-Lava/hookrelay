@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 
-import { DASHBOARD } from './support.ts';
+import { DASHBOARD, waitForIdleRead } from './support.ts';
 
 /**
  * Helpers of the F.7 journeys (account deletion, organization deactivation): a Server Action request
@@ -22,6 +22,7 @@ export interface CapturedAction {
  */
 export async function captureAction(page: Page, path: string, submit: () => Promise<void>): Promise<CapturedAction> {
   let captured: CapturedAction | undefined;
+  await waitForIdleRead(page);
   await page.route(`${DASHBOARD}${path}`, async (route) => {
     const headers = route.request().headers();
     if (route.request().method() === 'POST' && headers['next-action'] !== undefined) {

@@ -27,6 +27,7 @@ import {
   submitSignIn,
   uniqueName,
   userFor,
+  waitForIdleRead,
 } from './support.ts';
 import type { TestUser } from './support.ts';
 
@@ -72,6 +73,7 @@ test('givenMemberOnlyUser_whenDeletingAccount_thenSignedOutAndCannotSignInAgain'
   // the phrase is typed exactly: no automatic capitals or corrections on a phone keyboard (review U2)
   await expect(deleterPage.getByLabel(PHRASE_LABEL)).toHaveAttribute('autocapitalize', 'none');
   await expect(deleterPage.getByLabel(PHRASE_LABEL)).toHaveAttribute('autocorrect', 'off');
+  await waitForIdleRead(deleterPage);
   await deleterPage.getByLabel(PHRASE_LABEL).fill('delete my account');
   const [deletion] = await Promise.all([
     deleterPage.waitForResponse((response) => response.request().method() === 'POST' && response.request().headers()['next-action'] !== undefined),
@@ -109,6 +111,8 @@ async function expectPendingDeletionEndsKeycloakSession(
   const id = await keycloakUserId(user);
   expect(id).not.toBeNull();
   expect(await keycloakSessionCount(id ?? '')).toBeGreaterThan(0);
+  // The landing page's idle-deadline read (F.9) answers before the log starts.
+  await waitForIdleRead(page);
   const log = networkLog(page.context());
   // The action's answer is fetched here and handed to the browser unchanged, so its body is read
   // before the browser navigates away to Keycloak (Chromium discards a body it had not handed out
@@ -127,6 +131,7 @@ async function expectPendingDeletionEndsKeycloakSession(
     await route.fulfill({ response: answer });
   });
   await page.goto('/account');
+  await waitForIdleRead(page);
   await page.getByLabel(PHRASE_LABEL).fill('delete my account');
 
   // When
@@ -243,6 +248,7 @@ test('givenWrongOrMissingConfirmation_whenDeletingAccount_thenRefusedAndAccountK
 
   // When: a crafted call, the exact phrase typed but the field removed from the form before it is sent
   await page.reload();
+  await waitForIdleRead(page);
   await page.getByLabel(PHRASE_LABEL).fill('delete my account');
   await page.getByLabel(PHRASE_LABEL).evaluate((element) => element.removeAttribute('name'));
   const [response] = await Promise.all([

@@ -17,6 +17,7 @@ import {
   signIn,
   uniqueName,
   userFor,
+  waitForIdleRead,
 } from './support.ts';
 
 /**
@@ -39,6 +40,9 @@ test('givenDeveloper_whenCreatingEndpointAndSubscribing_thenSecretShownOnceAndEn
   const developerPage = await developerContext.newPage();
   const violations = await recordCspViolations(developerPage);
   await acceptInvitation(developerPage, acceptUrl, developer);
+  // The organization page's idle-deadline read (F.9) answers before the log starts, so that leaving
+  // the page cannot discard a body the log is waiting for.
+  await waitForIdleRead(developerPage);
   const log = networkLog(developerContext);
   const url = `${receiver()}/hook/ok`;
 

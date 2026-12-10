@@ -23,6 +23,7 @@ import {
   signIn,
   uniqueName,
   userFor,
+  waitForIdleRead,
 } from './support.ts';
 import { expectNoElementHolds, expectNoMatch, expectSecretAbsent, expectShownExactly, expectTextPresent } from './leak-safe.ts';
 import { networkLog, secretCarriers } from './network-log.ts';
@@ -60,6 +61,9 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
   const developerPage = await developerContext.newPage();
   const violations = await recordCspViolations(developerPage);
   await acceptInvitation(developerPage, acceptUrl, developer);
+  // The organization page's idle-deadline read (F.9) answers before the log starts, so that leaving
+  // the page cannot discard a body the log is waiting for.
+  await waitForIdleRead(developerPage);
   const log = networkLog(developerContext);
 
   // When: the developer creates a key on the project's API keys page
@@ -236,6 +240,8 @@ test('givenViewer_whenOpeningApiKeys_thenNoCreateOrRevokeControls', async ({ pag
   // the owner's browser captures the action's real request without sending it
   let captured: { actionId: string; contentType: string; routerStateTree: string | undefined; body: Buffer } | undefined;
   const keysPath = `/projects/${projectId}/api-keys`;
+  await openApiKeys(page, projectId);
+  await waitForIdleRead(page);
   await page.route(`${DASHBOARD}${keysPath}`, async (route) => {
     const headers = route.request().headers();
     if (route.request().method() === 'POST' && headers['next-action'] !== undefined) {
@@ -250,7 +256,6 @@ test('givenViewer_whenOpeningApiKeys_thenNoCreateOrRevokeControls', async ({ pag
     }
     await route.continue();
   });
-  await openApiKeys(page, projectId);
   await openKeyForm(page);
   await page.getByLabel('Key name').fill('crafted by a viewer');
   await keyForm(page).getByRole('button', { name: 'Create key' }).click();
