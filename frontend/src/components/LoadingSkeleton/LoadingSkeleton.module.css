@@ -9,6 +9,11 @@
   background: var(--hr-color-surface-sunken);
 }
 
+.skeleton {
+  display: grid;
+  gap: var(--hr-space-3);
+}
+
 .crumbs {
   width: 12rem;
   max-width: 100%;
