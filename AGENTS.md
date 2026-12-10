@@ -48,7 +48,7 @@ The project currently targets the following baseline. Treat it as the **approved
 | CycloneDX Gradle plugin | 3.6.1 | Pinned in `backend/gradle/libs.versions.toml`; `scripts/check-stack-versions.py` keeps this table in step with the build. |
 | PostgreSQL | 18.7 | Latest 18.x security/bugfix patch on 2026-11-13. |
 | RabbitMQ | 4.4.1 | Latest 4.4.x RabbitMQ patch release. |
-| Node.js | 26.13.0 LTS | Pinned in `frontend/.nvmrc`, `engines` and `packageManager` (npm 11.20.0) since step F.1. |
+| Node.js | 26.15.0 LTS | Security release of 2026-12-09 (moved from 26.13.0 on 2026-12-10). Pinned in `frontend/.nvmrc`, `engines` and `packageManager` (npm 11.21.3), `verify.yml` and the Node.js base of `frontend/Dockerfile` and `postman/newman/Dockerfile`. |
 | Next.js | 16.5.0 | Newest stable release on 2026-12-07 (FRONTEND_PLAN D-F03); canaries/previews are not production baselines. |
 | Build DSL | Kotlin DSL | Keep build logic in `.gradle.kts`; do not introduce Groovy build files. |
 | JSON | Jackson 3 | Use `tools.jackson.*` APIs, with the annotation-package exception below. |

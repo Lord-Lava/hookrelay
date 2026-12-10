@@ -4,10 +4,11 @@
  * must not turn them into JavaScript numbers. `JSON.parse` with a reviver that returns
  * `JSON.rawJSON(context.source)` for every number keeps each literal's exact text (TC39 "JSON.parse
  * source text access"), and `JSON.stringify` emits a raw value unquoted with those digits: `0.10`
- * stays `0.10`, `1E+400` stays `1E+400`, `-0` stays `-0`. Verified on the pinned Node.js 26.13.0
- * (2026-12-09). The parse runs on the server only; browsers receive the formatted text: the event
- * page a preview of at most 64 KiB ({@link PREVIEW_BYTES}), "Show all" and "Download JSON" the
- * whole text from the event's data route, and only within {@link FORMAT_BUDGET_BYTES}.
+ * stays `0.10`, `1E+400` stays `1E+400`, `-0` stays `-0`. Verified on Node.js 26.13.0 (2026-12-09)
+ * and on the pinned 26.15.0 (2026-12-10). The parse runs on the server only; browsers receive the
+ * formatted text: the event page a preview of at most 64 KiB ({@link PREVIEW_BYTES}), "Show all"
+ * and "Download JSON" the whole text from the event's data route, and only within
+ * {@link FORMAT_BUDGET_BYTES}.
  *
  * There is no lossy fallback: a runtime without source text access fails the parse, which the
  * backend client reports as an answer it cannot use, never as data with changed digits. Pure; safe

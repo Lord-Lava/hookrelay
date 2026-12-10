@@ -68,7 +68,7 @@ Give customers a dashboard to sign in, manage organizations, members, projects, 
 
 | ID | Date | Source | Decision |
 |---|---|---|---|
-| D-F01 | 2026-12-03 | maintainer | Frontend in this repository under `frontend/`, Next.js, TypeScript strict; planned baseline Node.js 26.13.0 LTS and Next.js 16.4.6 (AGENTS.md section 2). |
+| D-F01 | 2026-12-03 | maintainer | Frontend in this repository under `frontend/`, Next.js, TypeScript strict; planned baseline Node.js 26.13.0 LTS and Next.js 16.4.6 (AGENTS.md section 2; Node.js baseline moved to 26.15.0 on 2026-12-10). |
 | D-F02 | 2026-12-04 | plan | The BFF pattern of `docs/AUTH_PLAN.md` Section 5.4 (D-A08): tokens only in the Next.js server's memory; the browser holds an opaque `__Host-hr_session` cookie. |
 | D-F03 | 2026-12-04, changed 2026-12-07 | maintainer | Pin **Next.js 16.5.0**, the newest stable patch (16.5.0 published 2026-12-02; the only stable 16.5 release on 2026-12-07), at F.1, with `eslint-config-next` pinned to the same version. Changed by the maintainer on 2026-12-07 from the PROPOSED 16.4.6; F.1 reviewed the release notes and security advisories and re-verified the peer ranges (`docs/dependency-review.md`, "Next.js 16.5.0"). |
 | D-F04 | 2026-12-04 | plan, APPROVED 2026-12-07 | npm as the only package manager (it ships with Node and is already used by `postman/newman`), `package-lock.json` committed, `npm ci --ignore-scripts` everywhere, exact versions only, `registry=https://registry.npmjs.org/` pinned in `frontend/.npmrc`; `legacy-peer-deps`, `force` and `overrides` are forbidden without an admission record, and `npm ls --all` must exit 0. |
@@ -1102,7 +1102,7 @@ Versions from the npm registry on 2026-12-04 unless stated; the implementer pins
 
 | Package | Use | Version seen | Licence | Notes |
 |---|---|---|---|---|
-| Node.js | runtime | 26.13.0 (AGENTS.md baseline; already pinned in `verify.yml` and `postman/newman/Dockerfile`) | MIT | **VERIFY AT IMPLEMENTATION** LTS status and bundled npm version at https://nodejs.org/en/about/previous-releases |
+| Node.js | runtime | 26.13.0 (AGENTS.md baseline; already pinned in `verify.yml` and `postman/newman/Dockerfile`; baseline moved to 26.15.0 on 2026-12-10) | MIT | **VERIFY AT IMPLEMENTATION** LTS status and bundled npm version at https://nodejs.org/en/about/previous-releases |
 | `next` | framework | **16.5.0 pinned** (D-F03 changed 2026-12-07; published 2026-12-02); 16.4.6 was the plan's baseline | MIT | peer `react ^18.2.0 \|\| ^19.0.0`; dependencies include `caniuse-lite` (below); 16.5.0 adds the optional `@next/safe-image-optimization` 0.0.5 (MIT, unused, excluded from the standalone output); optional `sharp ^0.35.6` and `@next/swc-*` binaries (no install scripts needed with `images.unoptimized`; verify with `--ignore-scripts` build) |
 | `react`, `react-dom` | UI | 19.3.1 latest | MIT | newest 19.x accepted by the Next peer range |
 | `openid-client` | OIDC client in the BFF | 6.9.1 | MIT | maintained by panva; dependencies `jose` ^6.2.18 and `oauth4webapi` ^3.8.9 (below); replaces a hand-written OIDC flow; Auth.js (`next-auth` 4.24.15 latest) rejected because its default stores session tokens in cookies |

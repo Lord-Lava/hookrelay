@@ -25,7 +25,7 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Micrometer | 1.17.2 line | Boot-managed; Prometheus registry is explicitly included. |
 | Spring Security | 7.1.2 | Boot-managed through `spring-boot-starter-security-oauth2-resource-server` (step A.2 of `docs/AUTH_PLAN.md`, ADR-029); `com.nimbusds:nimbus-jose-jwt` 10.9.1 comes from Spring Security's own module metadata (not the Boot BOM) and is locked; admission record in `docs/dependency-review.md`. |
 | Next.js | 16.5.0 | Dashboard framework (`frontend/`, step F.1 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md), ADR-038): newest stable release on 2026-12-07 (maintainer decision D-F03, changed from 16.4.6 on 2026-12-07); `eslint-config-next` is pinned to the same version. |
-| Node.js | 26.13.0 LTS | Active LTS ('Lithium', 2026-10-28). Pinned in `frontend/.nvmrc`, `frontend/package.json` `engines.node`, the `checks` job of `verify.yml`, the Newman image base and both stages of the dashboard image (`frontend/Dockerfile`, step F.3; npm CLI removed at run time). |
+| Node.js | 26.15.0 LTS | Active LTS ('Lithium'); security release of 2026-12-09 (4 High, 12 Medium and 1 Low CVE), adopted on 2026-12-10 in place of 26.13.0. Pinned in `frontend/.nvmrc`, `frontend/package.json` `engines.node`, the `checks` job of `verify.yml`, the Newman image base and both stages of the dashboard image (`frontend/Dockerfile`, step F.3; npm CLI removed at run time). |
 
 ## Explicitly pinned libraries (not managed by the Spring Boot BOM)
 
@@ -52,7 +52,7 @@ peer ranges accept: TypeScript 6 and 7 and ESLint 10 make `npm ls --all` fail.
 
 | Tool | Version | Control |
 |---|---:|---|
-| npm | 11.20.0 | The npm bundled with Node.js 26.13.0 (`deps/npm` of the `v26.13.0` tag); `engines.npm` and `packageManager`. |
+| npm | 11.21.3 | The npm bundled with Node.js 26.15.0 (`deps/npm` of the `v26.15.0` tag, and `npm --version` in the pinned image); `engines.npm` and `packageManager`. |
 | React | 19.3.1 | `react` and `react-dom`, newest 19.x; Next.js 16.5.0 peer range `^18.2.0 \|\| ^19.0.0`. |
 | TypeScript | 5.9.3 | Newest 5.x: `typescript-eslint` 8.74.0 accepts `>=4.8.4 <6.1.0`, `openapi-typescript` 7.13.0 `^5.x`. |
 | ESLint | 9.39.5 | Newest 9.x (npm marks it "no longer supported"): `eslint-plugin-react`, `eslint-plugin-import` and `eslint-plugin-jsx-a11y` of `eslint-config-next` 16.5.0 accept ESLint 9 at most; development only, never shipped. |
@@ -94,7 +94,7 @@ Node.js base must equal the Node.js version CI installs (`verify.yml`). Checked 
 | Tool | Version | Control |
 |---|---:|---|
 | Python (smoke receiver) | 3.13.18 | `python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5` in `scripts/verify-compose.py` (`RECEIVER_IMAGE`); runs `scripts/smoke-receiver.py` (standard library only) as a non-root user. |
-| Newman | 6.2.3 | Exact version in `postman/newman/package.json` and `package-lock.json` (sha512 integrity for all 147 packages, seven reviewed `overrides`), installed with `npm ci --ignore-scripts` into `node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216` by `postman/newman/Dockerfile`. |
+| Newman | 6.2.3 | Exact version in `postman/newman/package.json` and `package-lock.json` (sha512 integrity for all 147 packages, seven reviewed `overrides`), installed with `npm ci --ignore-scripts` into `node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392` by `postman/newman/Dockerfile` (base moved from 26.13.0 on 2026-12-10). |
 
 ## Beta deployment images (remediation step R8.3)
 
@@ -186,7 +186,7 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 - PostgreSQL 18.7 was released on 2026-11-12; the official PostgreSQL 18.7 Alpine image tag is available.
 - RabbitMQ 4.4.1 is the current RabbitMQ 4.4.x patch release.
 - Next.js 16.5.0 (published 2026-12-02, npm dist-tag `latest`) is the newest stable release on 2026-12-07; no GitHub security advisory affects it (every published Next.js 16 advisory is fixed in 16.4.5 or earlier). 16.6 canary builds are previews and are not used.
-- Node.js 26.13.0 bundles npm 11.20.0. Node.js 26.13.1 (2026-11-11) is a security release (HTTP/2 and TLS fixes rated High); moving the baseline is a separate foundational upgrade (AGENTS.md section 2.1), recorded for the maintainer in [dependency-review.md](dependency-review.md#nodejs-26130-and-npm-11200).
+- Node.js 26.15.0 'Lithium' (LTS, 2026-12-09) bundles npm 11.21.3 and contains the fixes of the security release 26.13.1 and of 26.14.0; nodejs.org lists it as the latest LTS (read on 2026-12-10). The Docker Official Image `node:26.15.0-alpine3.24` (Alpine 3.24.4, linux/amd64 and linux/arm64) is pinned by its index digest. Review record: [dependency-review.md](dependency-review.md#nodejs-26150-and-npm-11213---2026-12-10).
 
 ## Important reproducibility notes
 
@@ -209,7 +209,7 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 - [RabbitMQ release information](https://www.rabbitmq.com/release-information)
 - [pgJDBC current version](https://jdbc.postgresql.org/download/)
 - [Next.js releases](https://github.com/vercel/next.js/releases) ([16.5.0](https://github.com/vercel/next.js/releases/tag/v16.5.0))
-- [Node.js 26.13.0 LTS release](https://nodejs.org/en/blog/release/v26.13.0)
+- [Node.js 26.15.0 LTS release](https://github.com/nodejs/node/releases/tag/v26.15.0) ([nodejs.org](https://nodejs.org/en/blog/release/v26.15.0), [previous releases](https://nodejs.org/en/about/previous-releases))
 - [Spotless Gradle plugin](https://plugins.gradle.org/plugin/com.diffplug.spotless)
 - [OWASP Dependency-Check Gradle plugin](https://plugins.gradle.org/plugin/org.owasp.dependencycheck)
 - [CycloneDX Gradle plugin](https://plugins.gradle.org/plugin/org.cyclonedx.bom)

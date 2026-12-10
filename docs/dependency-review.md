@@ -177,6 +177,9 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
 
 ### Newman: `postman/newman/Dockerfile` (Newman 6.2.3 on `node:26.13.0-alpine3.24`)
 
+The base moved to `node:26.15.0-alpine3.24` on 2026-12-10 (section "Node.js 26.15.0 and npm
+11.21.3 - 2026-12-10" below); the admission record that follows is unchanged otherwise.
+
 - Image layout: two stages on the same pinned base. The install stage runs `npm ci`; the runtime
   stage copies only `/opt/newman`, removes the npm CLI (`/usr/local/lib/node_modules/npm`, `npm`,
   `npx`; Newman runs on `node` alone) and upgrades the Alpine packages the first scan flagged to
@@ -956,7 +959,8 @@ image), and the dashboard server F.3 will run speaks plain HTTP on the internal 
 Caddy, but the baseline should move to a patched Node.js before F.3 publishes an image. That is a
 foundational upgrade of its own (AGENTS.md section 2.1: `verify.yml`, the Newman base image,
 `frontend/.nvmrc`, `engines`, `packageManager`, AGENTS.md and `docs/stack-versions.md` together),
-**pending the maintainer's decision**. Step F.3 (2026-12-07) builds the image on 26.13.0 and does
+**pending the maintainer's decision** (decided on 2026-12-10: the baseline moved to 26.15.0, section
+"Node.js 26.15.0 and npm 11.21.3 - 2026-12-10" below). Step F.3 (2026-12-07) builds the image on 26.13.0 and does
 not publish it (publication needs a release tag); the dashboard's listener is Node's HTTP/1.1
 server behind Caddy and its outbound calls are plain HTTP on `edge`, which narrows but does not
 remove the exposure. The decision is needed before the first release that carries the dashboard.
@@ -1048,7 +1052,8 @@ components: Alpine 3.24.4 packages and the traced npm packages `next`, `react`, 
 the local build left out the `apk` upgrade (the workstation's proxy blocks it), so its package
 versions are the base's, and the vulnerability gate itself runs in CI only. The Node.js 26.13.0
 residual (section "Node.js 26.13.0 and npm 11.20.0" above) applies to this image: it ships on 26.13.0 as approved, and the move to a
-patched release stays the maintainer's decision.
+patched release stays the maintainer's decision. Closed on 2026-12-10: both stages use
+`node:26.15.0-alpine3.24` (section "Node.js 26.15.0 and npm 11.21.3 - 2026-12-10" below).
 
 ## Dashboard icons and font - 2026-12-09 (step F.4 of FRONTEND_PLAN.md)
 
@@ -1120,3 +1125,110 @@ deliberate: build-only packages that `next build` does not trace into the image 
 and fails when a runtime lock entry is missing from it or the generator reports a problem; CI runs
 it with `--require-installed`. `test/third-party-notices.test.ts` tests the generator and the
 route; the end-to-end suite follows the link and finds every runtime lock entry in the served file.
+
+## Node.js 26.15.0 and npm 11.21.3 - 2026-12-10
+
+A foundational upgrade (AGENTS.md sections 2.1, 2.2, 4 and 15) of the Node.js baseline from
+26.13.0 (npm 11.20.0) to **26.15.0 (npm 11.21.3)**, decided by the maintainer on 2026-12-10. It
+closes the residual of "Node.js 26.13.0 and npm 11.20.0" above and supersedes both the
+intermediate security release 26.13.1 and Dependabot PR #60, which proposed 26.14.0 for the two
+Dockerfiles only (not `.nvmrc`, `engines`, `packageManager` or `verify.yml`, so
+`scripts/check-stack-versions.py` would fail it). Every pin moves together: `frontend/.nvmrc`,
+`frontend/package.json` (`engines.node`, `engines.npm`, `packageManager`), the root entry's
+`engines` in `frontend/package-lock.json`, `node-version` of the `checks` job in `verify.yml` (the
+`frontend`, `frontend-e2e` and release jobs read `.nvmrc`), both stages of `frontend/Dockerfile`
+and of `postman/newman/Dockerfile`, AGENTS.md section 2 and [stack-versions.md](stack-versions.md).
+
+### Release facts (read on 2026-12-10)
+
+- Release: [v26.15.0 'Lithium' (LTS)](https://github.com/nodejs/node/releases/tag/v26.15.0),
+  2026-12-09, "a security release"; read with `gh api repos/nodejs/node/releases/tags/v26.15.0`
+  (published 2026-12-09T08:56:45Z, not a draft or pre-release). nodejs.org was reachable from
+  this workstation on 2026-12-10: https://nodejs.org/en/about/previous-releases lists v26.15.0 as
+  "Latest LTS" (status LTS, codename Lithium, npm 11.21.3, V8 14.6.202.34, the same upstream V8 as 26.13.0; Node's V8 patch level moved from `-node.40` to `-node.58`, with 19 V8 cherry-picks and backports in 26.14.0),
+  and https://nodejs.org/en/blog/release/v26.15.0 is the release post. That page's release-date
+  metadata (2026-12-07 for 26.15.0, 2026-11-10 for 26.13.1) differs from the GitHub releases
+  (2026-12-09 and 2026-11-11); this record uses GitHub's.
+- Fixed CVEs (release notes, with the project's own ratings):
+  - High (4): CVE-2026-143941 (http2: keep FileHandle alive during in-flight reads),
+    CVE-2026-143942 (tls: reset `authorized` when renegotiating), CVE-2026-143943 (tls: bracketed
+    IPv6 server identities), CVE-2026-143948 (crypto: no prompts when parsing a public PEM).
+  - Medium (12): CVE-2026-143884 (http2: termination after GOAWAY), CVE-2026-143936 (http2:
+    inbound DATA memory), CVE-2026-143937 (tls: resumption for PSK servers without a session id
+    context), CVE-2026-143938 (tls: explicit empty `ca` list), CVE-2026-143940 (tls: CRL of a
+    certificate-less context), CVE-2026-143946 (fs: one-round-trip read and write jobs),
+    CVE-2026-143947 (tls: external sessions bound to SNI), CVE-2026-143949 (net: `blockList` when
+    a server moves to a worker), CVE-2026-144275 (http: credentials in unparsable proxy URLs),
+    CVE-2026-144276 (https: per-request identity check reuse), CVE-2026-144277 (tls: resume only
+    authorized client sessions), CVE-2026-144283 (tls, http, http2: dispatch on destroyed sockets).
+  - Low (1): CVE-2026-123873 (permission: heap snapshot destination; also listed in 26.13.1).
+  - Bundled libraries: OpenSSL 3.5.10, undici 8.14.1, llhttp 9.5.0, zlib, simdjson 5.3.0, zstd
+    1.6.0, libffi 3.8.2, nbytes 0.1.5.
+- Includes 26.13.1 and 26.14.0: `gh api repos/nodejs/node/compare/v26.13.1...v26.15.0` is "ahead"
+  by 372 commits and behind by 0, `v26.14.0...v26.15.0` ahead by 40 and behind by 0. 26.13.1
+  (2026-11-11) was a security release (9 High, 6 Medium, 3 Low, among them CVE-2026-123863 to
+  CVE-2026-123866, CVE-2026-123872, CVE-2026-123874 and CVE-2026-126051); 26.14.0 (2026-11-30) a
+  minor release (`subprocess.timedOut`, `fs.mkstemp()`, `zlib.crc32c`, test-runner mock helpers,
+  `--experimental-strip-private-modules`) that upgraded npm to 11.21.3. None of the three releases
+  has a `SEMVER-MAJOR` commit, and none removes or deprecates an API the dashboard or Newman uses.
+- npm: 11.21.3, read from `deps/npm/package.json` at the `v26.15.0` tag
+  (`gh api 'repos/nodejs/node/contents/deps/npm/package.json?ref=v26.15.0'`; 11.20.0 at
+  `v26.13.0` and `v26.13.1`, 11.21.3 at `v26.14.0`) and from `npm --version` in the pinned image.
+  The npm 11.21.0 to 11.21.3 release notes (github.com/npm/cli) list OIDC for `dist-tag`, an
+  `allowScripts` key fix, prerelease Node.js acceptance, Windows shell fixes, 11.21.3's "skip disconnected orphans in install script checks" and the arborist 9.9.3 and 9.9.4 bumps (arborist writes the lock file, which 11.21.3 regenerated byte-for-byte unchanged); no breaking change.
+
+### Image `node:26.15.0-alpine3.24`
+
+- Pin: `node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392`,
+  the tag's OCI image index, resolved with `docker buildx imagetools inspect node:26.15.0-alpine3.24`
+  on 2026-12-10 (as for 26.13.0) and confirmed by Docker Hub's tag API
+  (`hub.docker.com/v2/repositories/library/node/tags/26.15.0-alpine3.24`: the same digest, last
+  updated 2026-12-09T20:05Z). Platforms linux/amd64
+  (`sha256:007310fd34dd6327735f5046fba16c6cd166f54452385c4723eb3dc119674a06`) and linux/arm64/v8
+  (`sha256:109899660b1d5ad9607f44eaa5ef7198f005e2af77fc23be0b9b2e97811b1865`), each with its
+  attestation manifest: the platform set of the 26.13.0 index. Created 2026-12-09 from
+  `nodejs/docker-node` commit `b2c4882ec26580c99b471818debd76e04aac40d7`, directory `26/alpine3.24`,
+  whose Dockerfile is `FROM alpine:3.24` with `NODE_VERSION=26.15.0`. The Alpine line is unchanged
+  (3.24); no other Alpine version was considered.
+- Contents (`docker run` by digest, linux/arm64): Node.js v26.15.0, npm 11.21.3, Alpine 3.24.4,
+  `process.versions.openssl` 3.5.10, user `node` (uid 1000). The Alpine packages are still
+  `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r31 and `libcrypto3` and `libssl3` 3.5.9-r0,
+  so the runtime stages' minimum-version `apk` upgrade stays as it is. The npm CLI's bundled `tar`
+  is still 7.5.22 (`undici` 6.29.1, `brace-expansion` 5.0.12); both runtime stages keep removing
+  the npm CLI, and only the dashboard's build stage, which is not shipped, runs npm.
+
+### Lock file and npm tree
+
+`package-lock.json` changes only in the root entry's `engines` (edited by hand). The regeneration
+check, `npm install --package-lock-only --ignore-scripts --offline` with npm 11.21.3 in the pinned
+image, left the file byte-for-byte unchanged, so no resolved version, URL or integrity changed.
+`postman/newman/package-lock.json` is unchanged.
+
+### Verification (2026-12-10, workstation of the earlier records: macOS, arm64, Docker Engine 29.9.3)
+
+This workstation's TLS-intercepting proxy blocks npm and Alpine's index inside containers
+(`npm view` in the new image: `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`; `apk add` resolves only the
+stale r31 packages), as recorded since F.1. The README's procedure applied: the locked tree was
+installed on the host from registry.npmjs.org with `NPM_CONFIG_USERCONFIG=/dev/null`
+(`npm ci --ignore-scripts --engine-strict=false --os=linux --cpu=arm64 --libc=musl`), and
+everything else ran in the pinned image by digest, without network.
+
+| Command | Result |
+|---|---|
+| In `node:26.15.0-alpine3.24@sha256:5ad993aa…`, offline: `npm ci --ignore-scripts --offline` (`engine-strict` from `.npmrc`) | exit 0: added 384 packages (offline, so npm runs no audit; the audit result is the `audit-gate.mjs` row) |
+| `npm ls --all`, `npm run lint`, `npm run typecheck` | exit 0 each |
+| Red check: the same `npm ci` in the previous `node:26.13.0-alpine3.24` image | refused, `EBADENGINE` (required node 26.15.0 and npm 11.21.3, actual v26.13.0 and 11.20.0) |
+| `npm test` | 806 of 806 passed (121 suites), among them `givenPinnedNode_whenSourceTextAccessUsed_thenRuntimeSupportsIt` |
+| `npm run build`, `npm run test:standalone` | exit 0; standalone 7 of 7 |
+| On the host, against registry.npmjs.org: `node scripts/audit-gate.mjs` | 0 findings (info, low, moderate, high, critical 0) |
+| `npm audit signatures --registry=https://registry.npmjs.org/` | 384 packages with verified registry signatures, 98 with verified attestations |
+| `docker build` of `frontend/Dockerfile` and `postman/newman/Dockerfile` | the committed files cannot build here (npm and `apk` blocked); built with the local substitute of the earlier records: `npm ci --offline` from the host's cache and without the runtime stage's `apk` upgrade, every other line committed. CI builds the committed files |
+| `node --version` in both images | v26.15.0; npm absent from both runtime images; Newman `--version` 6.2.3 |
+| `python3 scripts/verify-compose.py --expect-revision <HEAD> --fanout --e2e --newman-image` with the Newman image above | exit 0, 16 of 16 assertions; Newman on Node.js 26.15.0: run guard 1, smoke 87, API 184 and read-only 19 assertions, 0 failed |
+| `python3 scripts/verify-dashboard-e2e.py` (backend, PostgreSQL and Keycloak images built from this tree, the dashboard image above) | exit 0, 7 of 7 assertions: main phase 66 tests in each of Chromium and Firefox (JUnit 132, 0 failures, errors or skips), backend-401 phase 1 in each (2), none of the 120 secrets the tests created in any of the 17 log captures |
+
+Not verified locally: Trivy on the two images (the proxy blocks Trivy's database; the
+`image-scans` job of `Verify` gates both with HIGH/CRITICAL), the committed Dockerfiles' online
+`npm ci` and `apk` upgrade (CI), an OWASP Dependency-Check run (the Gradle tree is unchanged), and the dashboard's heap measurement of `frontend/src/server/config.ts` (made on 26.13.0; the V8 patch level changed, the headroom is about 190 MiB worst case against the 384 MiB limit). Follow-up for the CI Trivy result: both bases ship zlib 1.3.2-r1 while Alpine v3.24/main has had zlib 1.4-r0 (fixing CVE-2026-4738) since 2026-11-06; Node.js itself uses its bundled zlib, so only `apk` and `libcrypto3` use the system library; if Trivy reports it, add `zlib>=1.4-r0` to the runtime `apk` upgrade lines of both Dockerfiles.
+Dependabot PR #60 should be closed as superseded; its weekly `node` proposals continue for both
+Dockerfiles.

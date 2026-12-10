@@ -173,7 +173,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: needs.changes.outputs.docs_only != 'true'
         with:
-          node-version: '26.13.0'
+          node-version: '26.15.0'
       - name: Validate collection JSON and scripts
         if: needs.changes.outputs.docs_only != 'true'
         run: node postman/check-collections.mjs
