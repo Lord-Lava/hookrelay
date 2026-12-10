@@ -787,6 +787,13 @@ export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInf
     await page.waitForLoadState('networkidle');
   }
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  // A Server Action's answer can re-render the document head after the page has settled, leaving it
+  // briefly without its <title> (axe's serious `document-title`, seen once in CI in Chromium after
+  // creating an endpoint). Wait for a title, as a boolean so no page text is printed; a page that
+  // never gets one still fails here, by name.
+  await expect
+    .poll(() => page.evaluate(() => document.title.trim() !== ''), { message: `the document has a title before the axe scan of ${label}` })
+    .toBe(true);
   const exclude = options.exclude ?? [];
   if (scansACopy(testInfo.project.name)) {
     await expectDialogContrastMeasured(page, testInfo, label);

@@ -369,6 +369,16 @@ None of these is evidence for this record; each ran on a tree that was later reb
   browser's own close and started an extension; the handler now judges a close by the dialog the
   component showed. The third run, after both fixes and with the dashboard image rebuilt, is the
   run of section 2.
+- CI on the pull request, rebased onto `main` with the sharded e2e jobs of #77 (run
+  [48618016162](https://github.com/Lord-Lava/hookrelay/actions/runs/48618016162)): three of the four
+  browser-and-shard jobs passed; Chromium shard 2 failed 1 of 66 main-phase tests (its backend-401
+  phase did not run). `givenOperationsPages_whenScannedWithAxe_…` found axe's serious
+  `document-title` on "endpoints with the one-time signing secret": the scan taken straight after
+  the endpoint was created through a Server Action caught the document without its `<title>`.
+  The three local runs passed the same scan, so a Server Action's answer can re-render the head
+  briefly without a title. The shared scan entry point now waits until the document has a title
+  before scanning, as a boolean so no page text is printed; a page that never gets one still fails
+  there. The CI run after this fix is the evidence for it.
 
 ## 10. Review findings
 
