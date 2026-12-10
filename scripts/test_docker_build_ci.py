@@ -19,6 +19,10 @@ case "$outcome" in
        echo "ERROR: process \\"/bin/sh -c ./gradlew --no-daemon dependencies\\" did not complete successfully: exit code: 1"; exit 1 ;;
   stray429) echo "#9 0.512 notice: the test fixture logs: Received status code 429 from server: Too Many Requests"
             echo "ERROR: failed to solve: process \\"/bin/sh -c apt-get update\\" did not complete successfully: exit code: 100"; exit 4 ;;
+  orphan429) echo "#16 4.1    > Received status code 429 from server: Too Many Requests"
+             echo "#16 4.2 > Could not resolve all artifacts for configuration 'classpath'."
+             echo "#16 4.3    > Received status code 429 from server: Too Many Requests"
+             echo "ERROR: process \\"/bin/sh -c ./gradlew --no-daemon dependencies\\" did not complete successfully: exit code: 1"; exit 6 ;;
   verification) echo "#17 7.825 > Dependency verification failed for configuration 'classpath'"
                 echo "#17 7.825   One artifact failed verification: spring-core-7.0.10.jar"; exit 1 ;;
   verification429) echo "#16 4.1 > Could not GET 'https://repo.maven.apache.org/maven2/x/x/1/x-1.pom'."
@@ -135,6 +139,15 @@ class DockerBuildCiTest(unittest.TestCase):
         self.assertEqual(1, len(calls))
         self.assertEqual([], sleeps)
         self.assertNotIn('HTTP 429', result.stdout.replace('Received status code 429', ''))
+
+    def test_givenGradle429LineNotDirectlyAfterACouldNotGetLine_whenRun_thenFailsWithDockersStatusWithoutRetry(self):
+        # When: Gradle's exact 429 line, once as the log's first line and once after an unrelated line
+        result, calls, _, sleeps = self._run(['orphan429', 'ok'], 'image-test', 'backend')
+
+        # Then: only a 429 directly after a "Could not GET" line is a rate limit worth retrying
+        self.assertEqual(6, result.returncode)
+        self.assertEqual(1, len(calls))
+        self.assertEqual([], sleeps)
 
     # ==================== SCHEDULE TESTS ====================
 

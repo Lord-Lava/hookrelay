@@ -43,7 +43,8 @@ for ((attempt = 1; attempt <= attempts; attempt++)); do
     echo "The image build failed dependency verification (exit $status); not retried."
     exit "$status"
   fi
-  if ! awk '/> Could not GET .https:\/\/[^ ]+.\.$/ { get = NR; next }
+  if ! awk 'BEGIN { get = -1 }
+            /> Could not GET .https:\/\/[^ ]+.\.$/ { get = NR; next }
             get == NR - 1 && /> Received status code 429 from server: Too Many Requests$/ { found = 1 }
             END { exit !found }' "$log"; then
     exit "$status"

@@ -536,6 +536,9 @@ VERIFY_IMAGE_REUSE = (
     re.compile(r'actions/download-artifact@'),
     re.compile(r'gh\s+run\s+download\b'),
     re.compile(r'hookrelay-[a-z-]+:(?:local|ci)\b'),
+    re.compile(r'actions/artifacts'),
+    re.compile(r'\bskopeo\b'),
+    re.compile(r'docker-archive:'),
 )
 
 
@@ -824,6 +827,8 @@ class GradleSeedWorkflowTest(unittest.TestCase):
                                      '          IDS: ${{ needs.verify.outputs.image_ids }}\n'
                                      '        run: echo "$IDS"\n'),
             'gh run download': '      - name: Fetch\n        run: gh run download "$GITHUB_RUN_ID" -n release-candidate\n',
+            'artifact API': '      - name: Fetch\n        run: gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/1/zip" > images.zip\n',
+            'skopeo copy': '      - name: Push\n        run: skopeo copy docker-archive:images/backend.tar "docker://$IMAGE:$TAG"\n',
         }
         for label, step in steps.items():
             with self.subTest(label):
