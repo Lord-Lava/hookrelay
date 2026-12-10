@@ -375,8 +375,9 @@ None of these is evidence for this record; each ran on a tree that was later reb
   phase did not run). `givenOperationsPages_whenScannedWithAxe_…` found axe's serious
   `document-title` on "endpoints with the one-time signing secret": the scan taken straight after
   the endpoint was created through a Server Action caught the document without its `<title>`.
-  The three local runs passed the same scan, so a Server Action's answer can re-render the head
-  briefly without a title. The shared scan entry point now waits until the document has a title
+  The action's `refresh()` probably re-rendered the head while the scan ran (Next.js renders the
+  title inside a Suspense boundary); the same scan passed earlier in the same CI job, in Firefox,
+  and in the three local runs. The shared scan entry point now waits until the document has a title
   before scanning, as a boolean so no page text is printed; a page that never gets one still fails
   there. The CI run after this fix is the evidence for it.
 

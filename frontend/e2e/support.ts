@@ -781,8 +781,9 @@ async function scanWithAxe(target: Page, testInfo: TestInfo, label: string, excl
  * e2e/snapshot.ts), so no spec scans a live document in Firefox and the live page is unchanged.
  */
 export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInfo, label: string, options: AxeScanOptions = {}): Promise<void> {
-  // Settle first, in both browsers: the page's requests done and two frames painted, so neither the
-  // scan nor the copy catches a document that is still streaming or laying out.
+  // Settle first, in both browsers: the load state reached and two frames painted. `networkidle`
+  // returns at once when the document already reached it, so after an in-page Server Action it
+  // does not wait for the action's answer; the title wait below covers the one symptom seen so far.
   if (options.inFlight !== true) {
     await page.waitForLoadState('networkidle');
   }
