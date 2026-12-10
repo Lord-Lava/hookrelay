@@ -89,9 +89,12 @@ export function RelativeTime({ dateTime, variant = 'list', past = true }: Relati
     }
     const place = (): void => placeTooltip(element);
     place();
+    // Shown only once placed: before this effect the hover rule displays it at the viewport's corner.
+    element.dataset['placed'] = '';
     window.addEventListener('scroll', place, true);
     window.addEventListener('resize', place);
     return () => {
+      delete element.dataset['placed'];
       window.removeEventListener('scroll', place, true);
       window.removeEventListener('resize', place);
     };

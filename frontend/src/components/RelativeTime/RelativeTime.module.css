@@ -35,18 +35,24 @@
 }
 
 /* Bridges the gap between the time and the tooltip, so the pointer can move onto the tooltip
-   without leaving the wrapper's hover. */
+   without leaving the wrapper's hover; taller than the gap, since the placement rounds to whole
+   pixels and the time's box may move by a fraction after it. */
 .tooltip::after {
   content: '';
   position: absolute;
   top: 100%;
   right: 0;
   left: 0;
-  height: var(--hr-space-1);
+  height: var(--hr-space-3);
 }
 
 .wrapper:hover .tooltip {
   display: block;
+}
+
+/* Laid out for measuring, but not shown until the component has placed it (data-placed). */
+.tooltip:not([data-placed]) {
+  visibility: hidden;
 }
 
 .dismissed .tooltip,
