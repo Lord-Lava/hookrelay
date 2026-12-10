@@ -533,8 +533,11 @@ that condition; sections 1 to 15 are unchanged.
 | Field | Value |
 |---|---|
 | Commit | `main` at `576a5a3caa90650b89b71442e50afc2caca16ae5` (`576a5a3`, the merge of PR #76) |
-| CI run | [48603469754](https://github.com/Lord-Lava/hookrelay/actions/runs/48603469754) (`push`, 2026-12-10, 17:23 to 17:36 UTC): every job succeeded, `build` included |
-| Evidence read | The run's artifacts `frontend-e2e-reports-chromium` and `frontend-e2e-reports-firefox` (JUnit XML of both phases) and the `frontend` job's log, downloaded with `gh run download` and `gh run view --log` on 2026-12-10 |
+| CI run | [48603469754](https://github.com/Lord-Lava/hookrelay/actions/runs/48603469754) (`push`, attempt 1, 2026-12-10, 17:23 to 17:36 UTC): all 19 jobs succeeded, `build` included; the only run on that commit |
+| Evidence read | The run's artifacts `frontend-e2e-reports-chromium`, `frontend-e2e-reports-firefox` (JUnit XML of both phases) and `junit-xml-shard-3`, and the `frontend` job's log, downloaded with `gh run download` and `gh run view --log` on 2026-12-10 |
+
+**M.1, re-confirmed on this commit.** `junit-xml-shard-3` shows `ConsoleKeycloakE2ETest` 13 of 13
+passed (0 failures, errors or skips), in addition to CI run 47678878411 of section 9.
 
 **M.7: the Playwright sign-in journey, in CI.** Job `frontend-e2e` ran once per browser against the
 real Keycloak 26.8.2 image the `images` job built.
@@ -542,8 +545,15 @@ real Keycloak 26.8.2 image the `images` job built.
   0 skipped.
 - Backend-401 phase: 1 of 1 in each browser
   (`givenBackend401AfterFreshLogin_whenPageRequested_thenErrorPageAndNoRedirectLoop`).
-- Every test signs in through Keycloak's own pages. The sign-in tests of `e2e/auth.spec.ts` all
-  passed in both browsers:
+- **The sign-in journey test**, `givenTestUser_whenSigningIn_thenOrganizationsOrOnboardingShown`
+  (`e2e/organizations.spec.ts`), passed in both browsers. It is the successor of section 14's
+  `givenTestUser_whenSigningInToAuthCheck_thenAuthenticatedPlaceholderShown`: step F.4 removed the
+  `/auth-check` fixture and replaced that test with this one. Section 14's
+  `givenAuthCheckDashboardPage_whenHeadersInspected…` likewise became
+  `givenProtectedDashboardPage_whenHeadersInspected_thenCspNonceFrameAncestorsNoneNoStoreAndReferrerPolicySameOrigin`,
+  which also passed in both browsers.
+- Every signed-in test signs in through Keycloak's own pages (`signIn` in `e2e/support.ts`); no
+  session is injected. The sign-in tests of `e2e/auth.spec.ts` all passed in both browsers:
   - `givenSignedIn_whenSignOut_thenLandsOnSignedOutWithoutKeycloakError`
   - `givenJavaScriptDisabled_whenSignOutFormSubmitted_thenSignedOut`
   - `givenSignedIn_whenCookiesInspected_thenSessionCookieHttpOnlySecureLaxHostPrefixed`
@@ -552,38 +562,41 @@ real Keycloak 26.8.2 image the `images` job built.
   - `givenCallbackCompleted_whenCaddyAccessLogRead_thenNoCodeOrStateValue`
 
 **M.8: the BFF's CSRF and session-fixation tests, in CI.**
-- Job `frontend`'s unit tests: 806 of 806 in 121 suites, with 0 failures, 0 skipped and 0 todo.
-  They include:
-  - the Origin check of `test/origin.test.ts`:
-    - `givenMissingOrigin_whenAsserted_thenForbidden`
-    - `givenNullOrigin_whenAsserted_thenForbidden`
-    - `givenForeignOrigin_whenAsserted_thenForbidden`
-    - `givenSameSiteSiblingOrigin_whenAsserted_thenForbidden`
-    - `givenSameOriginButCrossSiteFetchMetadata_whenAsserted_thenForbidden`
-    - `givenSameOrigin_whenAsserted_thenAllowed`
-    - `givenSameOriginWithoutFetchMetadata_whenAsserted_thenAllowed`
-  - `givenNullOrigin_whenStashed_then403AndNothingStored`;
-  - the new session after sign-in, `givenValidCallback_whenHandled_thenNewSessionCookieAndRedirectToReturnTo`.
-- The same job's standalone built-server check passed 7 of 7.
+- Job `frontend`'s unit tests: 806 of 806 in 121 suites, with 0 failures, 0 cancelled, 0 skipped and
+  0 todo. **Every test that section 13's T5 tables name passed** (13 named tests, each found as
+  passed in the job's log). Section 13's tables cover:
+  - the exact Origin check in `proxy.ts`, which also covers Server Actions;
+  - the sign-out handler's repeated check (`origin.test.ts`);
+  - login CSRF and code injection (`oidc-flow.test.ts`);
+  - session fixation, `givenExistingSessionCookie_whenLoginCompletes_thenOldSessionDeletedAndNewIdIssued`;
+  - logout CSRF through `/auth/session-ended` (`session-ended.test.ts`).
+- The same job's standalone built-server check passed 7 of 7. That includes section 15's matcher
+  fix, `givenLookalikesOfExcludedPaths_whenRequested_thenProxyHeadersAndOriginCheckApply`.
 - In `frontend-e2e`, both browsers passed the browser-level proofs of section 15:
   - `givenPlantedSessionCookie_whenSignInCompletes_thenCookieValueChanged` (fixation)
   - `givenSameSiteForeignOriginForm_whenPostingLogout_thenSessionCookieSentButForbiddenAndStillSignedIn`
   - `givenCrossSiteOriginForm_whenPostingLogout_thenNoSessionCookieAndForbiddenAndStillSignedIn`
 
-**Items of sections 10, 14 and 15 that this run closes.**
+**Items of sections 10, 11, 14 and 15 that this run closes.**
 - **A CI run of the dashboard.** The `frontend` and `frontend-e2e` jobs above.
-- **The dashboard image built from the committed `frontend/Dockerfile`.** The `images` job built
-  it, and `frontend-e2e` and `image-scans` loaded it by its recorded image ID.
-- **The dashboard image's Trivy gate.** `image-scans` succeeded.
-- **The BFF half of threat T5** (section 5, criterion M.2). It is now proved in CI by the tests
-  named under M.8, so M.2 holds without exception.
-- **Game-day scenario G-A3.** Its dependency, a deployed dashboard with BFF sessions (F.2 and
-  F.3), now exists; the scenario itself runs in R9.2.
+- **Container images built and scanned in CI.**
+  - `images` ran `docker build backend` and built the dashboard image from the committed
+    `frontend/Dockerfile`; `frontend-e2e` and `image-scans` loaded it by its recorded image ID.
+  - `image-scans` ran the Trivy gates of the application, Keycloak, PostgreSQL and dashboard
+    images, and succeeded.
+  - `dependencies` ran OWASP Dependency-Check, and succeeded.
+- **The BFF half of threat T5** (section 5, criterion M.2). It is proved in CI by section 13's
+  tables above, so M.2 holds without exception. Section 11's open item, "T5's owner and due date are
+  proposed", is moot: T5 now maps to passing tests, not to an accepted risk.
+- **Game-day scenario G-A3.** Its dependency, the dashboard with BFF sessions (F.2 and F.3), is on
+  `main`. It is not yet deployed; the scenario runs in R9.2.
 
 **Gate.** Criteria M.1 to M.9 all hold:
-- M.1 in CI run 47678878411 (section 9);
-- M.2 to M.6 and M.9 as recorded in section 9;
-- M.7 and M.8 in CI run 48603469754.
+- M.1 in CI run 47678878411 (section 9), re-confirmed on this commit above;
+- M.2 without exception, as above;
+- M.3 to M.6 as recorded in section 9;
+- M.7 and M.8 in CI run 48603469754;
+- M.9 by section 12's APPROVE, and for this addendum by the independent review recorded below.
 
 By the plan's rule (`docs/AUTH_PLAN.md` A.9 M: PASS when criteria 1 to 9 hold), the Phase A gate is
 **PASS** as of `576a5a3`. Step R9.2's precondition that M.7 and M.8 pass before the game day is met.
@@ -592,4 +605,24 @@ By the plan's rule (`docs/AUTH_PLAN.md` A.9 M: PASS when criteria 1 to 9 hold), 
 - `deploy/egress/verify-egress.sh` on the beta host for a release that ships the dashboard. No such
   release has been deployed; it runs at that deployment and again in R9.2.
 - WebKit (Q-F08, F.9).
+- Still open from section 10:
+  - Keycloak's lockout duration and reset (T1);
+  - Keycloak's memory under load (the soak is A.1's; G-A4 repeats it in R9.2);
+  - the OIDC userinfo lookup for two tokens of the same second.
 - The identity scenarios S-A1 to S-A5 and G-A1 to G-A4 (Phase 9, section 8).
+
+**Independent review of this addendum (criterion M.9).** The first draft was reviewed on 2026-12-11
+by a reviewer who wrote none of it. The reviewer re-checked every number against run 48603469754's
+artifacts and logs, and the commit's code. Verdict: no Blocker, and the PASS decision is supported
+by the evidence. Its findings are all addressed above:
+- **1 High:** the renamed sign-in journey test was not named.
+- **4 Medium:**
+  - "every test signs in" was too broad;
+  - only a subset of T5's tests was named;
+  - a "deployed dashboard" was claimed;
+  - M.9 rested on older evidence, with section 11's T5 item left open.
+- **4 Low:**
+  - the README's dashboard sign-in row was stale;
+  - M.1 cited only the PR #48 run;
+  - section 10's remaining gaps were missing;
+  - one punctuation slip.
