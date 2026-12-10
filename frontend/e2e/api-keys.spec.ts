@@ -96,7 +96,7 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
   const second = await createApiKey(developerPage, 'billing job');
   expect(second !== secret, 'the second key has the first one\'s secret').toBe(true);
   await expect(developerPage.getByText(STORE_NOW)).toBeFocused();
-  await expectShownExactly(developerPage, secret, 0, 'the page after the second key was created');
+  await expectNoElementHolds(developerPage.locator('body'), secret, 'the page after the second key was created');
   await log.settled();
   await developerPage.reload();
   await expect(developerPage.getByRole('table', { name: 'API keys' }).getByRole('row')).toHaveCount(3);

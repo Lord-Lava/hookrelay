@@ -35,6 +35,7 @@ describe('e2e failure messages', () => {
     ['givenGetByTextSecret_whenScanned_thenFound', '  await expect(page.getByText(secret)).toHaveCount(0);'],
     ['givenNotToBeSecret_whenScanned_thenFound', '  expect(second).not.toBe(secret);'],
     ['givenNotToHaveTextShown_whenScanned_thenFound', '  await expect(oneTimeSecret(page)).not.toHaveText(shown);'],
+    ['givenZeroCountOfLeafElements_whenScanned_thenFound', "  await expectShownExactly(page, secret, 0, 'the page');"],
   ];
   for (const [name, source] of leaky) {
     test(name, () => {

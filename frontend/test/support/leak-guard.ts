@@ -11,6 +11,8 @@ const PATTERNS: readonly RegExp[] = [
   new RegExp(`\\bgetByText\\(${SECRET_VALUES}\\b`),
   /\.(?:not\.)?toHaveText\((?:shown|secret|token|firstLink)\b/,
   /\.not\.toMatch\(JWT_PATTERN\)/,
+  // a zero count of leaf elements misses a secret beside an icon: expectNoElementHolds on the body (CodeRabbit on #71)
+  /\bexpectShownExactly\([^\n]*,\s*0\s*,/,
 ];
 
 export function secretPrintingMatchers(source: string): number[] {

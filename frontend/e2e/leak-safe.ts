@@ -49,15 +49,30 @@ export async function expectNoElementHolds(scope: Locator, secret: string, what:
 }
 
 /**
- * The page shows `secret` as the whole text of exactly `times` elements without child elements (as
- * `getByText(secret, { exact: true })` finds it), retried as `toHaveCount` is.
+ * The page shows `secret` as the whole own text (its text nodes, child elements aside) of exactly
+ * `times` elements, as `getByText(secret, { exact: true })` finds it, retried as `toHaveCount` is: a
+ * secret beside an icon, `<span>SECRET<svg/></span>`, counts. `times` 0 asserts more: no element's
+ * text holds the secret at all ({@link expectNoElementHolds} on the body; CodeRabbit on #71, where
+ * counting leaf elements let a retained secret beside an icon pass).
  */
 export async function expectShownExactly(page: Page, secret: string, times: number, what: string): Promise<void> {
+  if (times === 0) {
+    await expectNoElementHolds(page.locator('body'), secret, what);
+    return;
+  }
   await expect
     .poll(
       () =>
         page.evaluate(
-          (value) => Array.from(document.body.querySelectorAll('*')).filter((element) => element.childElementCount === 0 && (element.textContent ?? '').trim() === value).length,
+          (value) =>
+            Array.from(document.body.querySelectorAll('*')).filter(
+              (element) =>
+                Array.from(element.childNodes)
+                  .filter((node) => node.nodeType === Node.TEXT_NODE)
+                  .map((node) => node.textContent ?? '')
+                  .join('')
+                  .trim() === value,
+            ).length,
           secret,
         ),
       { message: `${what}: the secret is not shown ${times} time(s)` },
