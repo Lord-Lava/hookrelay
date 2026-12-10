@@ -86,6 +86,20 @@ export async function tabTo(page: Page, target: Locator, options: { readonly bac
   throw new Error(`Tab did not reach the target within ${MAX_TAB_STOPS} presses`);
 }
 
+/**
+ * `target` has focus and shows the focus ring although the page, not Tab, moved focus there (a
+ * dialog's Cancel, a form's first field after its disclosure opened; F.9 review A9). Results the
+ * page focuses (`tabindex="-1"` status messages) are not controls and carry no ring by design.
+ */
+export async function expectFocusRing(target: Locator): Promise<void> {
+  await expect(target).toBeFocused();
+  const ring = await target.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) >= 2;
+  });
+  expect(ring, 'a visible focus ring on the programmatically focused control').toBe(true);
+}
+
 /** Tabs to a text field and types `text` into it, replacing what it held. */
 export async function typeInto(page: Page, field: Locator, text: string): Promise<void> {
   await tabTo(page, field);

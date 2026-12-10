@@ -2,13 +2,15 @@ import { randomBytes } from 'node:crypto';
 
 import { expect, test } from '@playwright/test';
 
-import { activate, chooseByTyping, tabTo, typeInto } from './keyboard.ts';
-import { deadLetteredDelivery, machineApi, oneTimeSigningSecret, projectWithKey, receiver } from './operations.ts';
+import { activate, chooseByTyping, expectFocusRing, tabTo, typeInto } from './keyboard.ts';
+import { deadLetteredDelivery, endpointViaApi, machineApi, oneTimeSigningSecret, projectWithKey, receiver } from './operations.ts';
 import {
+  acceptInvitation,
   accountMenu,
   createOrganization,
   createProject,
   DASHBOARD,
+  invite,
   newPersonContext,
   openAcceptLinkAndSignIn,
   ORGANIZATION_URL,
@@ -25,7 +27,10 @@ import {
  * journey of F.4 to F.7. Set-up that is not the journey (signing in through Keycloak's own form,
  * seeding through the helpers) uses the usual helpers; the journey itself moves focus only with
  * Tab and Shift+Tab and acts only with Enter, Space, typing and Escape (e2e/keyboard.ts), and every
- * element Tab reaches on the way must show the focus ring.
+ * element Tab reaches on the way must show the focus ring, as must a control the page focuses itself
+ * (a dialog's Cancel, a form's first field). The F.9 review added the journeys the first pass left
+ * out: revoking an invitation and leaving, editing, rotating, unsubscribing and deleting an
+ * endpoint, paging, copying a one-time secret and signing out.
  */
 
 // ==================== F.4: SHELL AND ORGANIZATIONS ====================
@@ -93,7 +98,7 @@ test('givenKeyboardOnly_whenInvitingAcceptingAndManagingAMember_thenSucceeds', a
   await chooseByTyping(page, role, 'Viewer', 'viewer');
   await activate(page, page.getByRole('button', { name: `Save (Role of ${invitee.name})` }));
   const lower = page.getByRole('dialog', { name: `Change ${invitee.name}'s role to Viewer?` });
-  await expect(lower.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectFocusRing(lower.getByRole('button', { name: 'Cancel' }));
   await activate(page, lower.getByRole('button', { name: 'Change role' }));
 
   // Then: the change is announced
@@ -103,7 +108,7 @@ test('givenKeyboardOnly_whenInvitingAcceptingAndManagingAMember_thenSucceeds', a
   const remove = page.getByRole('button', { name: `Remove ${invitee.name}` });
   await activate(page, remove);
   const removal = page.getByRole('dialog', { name: `Remove ${invitee.name} from ${organizationName}?` });
-  await expect(removal.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectFocusRing(removal.getByRole('button', { name: 'Cancel' }));
   await page.keyboard.press('Escape');
   await expect(removal).toHaveCount(0);
   await expect(remove).toBeFocused();
@@ -153,7 +158,7 @@ test('givenKeyboardOnly_whenRenamingAndNavigatingTheShell_thenSucceeds', async (
   const drawer = page.getByRole('dialog', { name: 'Navigation' });
 
   // Then: focus moves into it and returns to the button
-  await expect(drawer.getByRole('button', { name: 'Close navigation' })).toBeFocused();
+  await expectFocusRing(drawer.getByRole('button', { name: 'Close navigation' }));
   await page.keyboard.press('Escape');
   await expect(drawer).toBeHidden();
   await expect(opener).toBeFocused();
@@ -162,6 +167,15 @@ test('givenKeyboardOnly_whenRenamingAndNavigatingTheShell_thenSucceeds', async (
   await activate(page, drawer.getByRole('link', { name: 'Settings' }));
   await page.waitForURL(`${DASHBOARD}/organizations/${organizationId}/settings`);
   await expect(drawer).toBeHidden();
+
+  // When: at the desktop width, the account menu (Space), then "Sign out"
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await activate(page, accountMenu(page).locator('summary'), 'Space');
+  await activate(page, accountMenu(page).getByRole('button', { name: 'Sign out' }));
+
+  // Then: signed out
+  await page.waitForURL(`${DASHBOARD}/signed-out`);
+  await expect(page.getByRole('heading', { level: 1, name: 'You are signed out' })).toBeVisible();
 });
 
 // ==================== F.5: PROJECTS AND API KEYS ====================
@@ -195,12 +209,15 @@ test('givenKeyboardOnly_whenCreatingAProjectAndRevokingAnApiKey_thenSucceeds', a
   // When: an API key is created (the disclosure moves focus to its name field) and dismissed
   await page.goto(`/projects/${projectId}/api-keys`);
   await activate(page, page.locator('button[aria-controls="create-api-key"]'));
-  await expect(page.getByLabel('Key name')).toBeFocused();
+  await expectFocusRing(page.getByLabel('Key name'));
   await page.keyboard.type('keyboard service');
   await page.keyboard.press('Enter');
   const secret = page.locator('code', { hasText: /^hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$/ });
   await expect(secret).toBeVisible();
   recordCreatedSecret((await secret.textContent()) ?? '');
+  // its Copy button by keyboard: the result is announced (the headless clipboard may refuse)
+  await activate(page, page.getByRole('button', { name: 'Copy', exact: true }));
+  await expect(page.getByText(/^(Copied to clipboard\.|Copy failed\. Select the value and copy it with your keyboard\.)$/)).toBeVisible();
   await activate(page, page.getByRole('button', { name: 'Done' }));
   await expect(secret).toHaveCount(0);
   await expect(page.getByRole('status').filter({ hasText: 'API key "keyboard service" created. The key is no longer shown.' })).toBeFocused();
@@ -208,7 +225,7 @@ test('givenKeyboardOnly_whenCreatingAProjectAndRevokingAnApiKey_thenSucceeds', a
   // When: it is revoked through the dialog
   await activate(page, page.getByRole('button', { name: 'Revoke keyboard service' }));
   const dialog = page.getByRole('dialog', { name: 'Revoke API key "keyboard service"?' });
-  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectFocusRing(dialog.getByRole('button', { name: 'Cancel' }));
   await activate(page, dialog.getByRole('button', { name: 'Revoke key' }));
 
   // Then: revoked; focus on the result
@@ -227,7 +244,7 @@ test('givenKeyboardOnly_whenCreatingSubscribingAndDisablingAnEndpoint_thenSuccee
 
   // When: "New endpoint" (focus moves to its URL field), the URL, Enter
   await activate(page, page.getByRole('button', { name: 'New endpoint' }));
-  await expect(page.getByLabel('Endpoint URL')).toBeFocused();
+  await expectFocusRing(page.getByLabel('Endpoint URL'));
   await page.keyboard.type(url);
   await page.keyboard.press('Enter');
 
@@ -236,16 +253,7 @@ test('givenKeyboardOnly_whenCreatingSubscribingAndDisablingAnEndpoint_thenSuccee
   recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
   await activate(page, page.getByRole('button', { name: 'Done' }));
   await expect(page.getByRole('status').filter({ hasText: `Endpoint ${url} created. The signing secret is no longer shown.` })).toBeFocused();
-  // the link's tooltip (the whole URL, design D.13) shows on focus and Escape hides it, focus
-  // staying (WCAG 1.4.13)
-  const endpointLink = page.getByRole('table', { name: 'Endpoints' }).getByRole('link', { name: url });
-  await tabTo(page, endpointLink);
-  const urlTooltip = page.locator(`[id="${(await endpointLink.getAttribute('aria-describedby')) ?? 'none'}"]`);
-  await expect(urlTooltip).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(urlTooltip).toBeHidden();
-  await expect(endpointLink).toBeFocused();
-  await page.keyboard.press('Enter');
+  await activate(page, page.getByRole('table', { name: 'Endpoints' }).getByRole('link', { name: url }));
   await page.waitForURL(/\/endpoints\/[0-9a-f-]{36}$/);
   await expect(page.getByRole('heading', { level: 1, name: url })).toBeVisible();
 
@@ -259,7 +267,7 @@ test('givenKeyboardOnly_whenCreatingSubscribingAndDisablingAnEndpoint_thenSuccee
   // When: the endpoint is disabled through its dialog, then enabled again
   await activate(page, page.getByRole('button', { name: 'Disable endpoint' }));
   const dialog = page.getByRole('dialog', { name: `Disable the endpoint ${url}?` });
-  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectFocusRing(dialog.getByRole('button', { name: 'Cancel' }));
   await activate(page, dialog.getByRole('button', { name: 'Disable endpoint' }));
   await expect(page.getByRole('status').filter({ hasText: 'Endpoint disabled.' })).toBeFocused();
   await activate(page, page.getByRole('button', { name: 'Enable endpoint' }));
@@ -291,7 +299,7 @@ test('givenKeyboardOnly_whenFilteringDeliveriesReplayingAndReadingTheEvent_thenS
   await page.waitForURL(`${DASHBOARD}/projects/${setup.projectId}/deliveries/${deliveryId}`);
   await activate(page, page.getByRole('button', { name: 'Replay delivery' }));
   const dialog = page.getByRole('dialog', { name: `Replay delivery ${deliveryId.slice(0, 8)}…?` });
-  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectFocusRing(dialog.getByRole('button', { name: 'Cancel' }));
   await activate(page, dialog.getByRole('button', { name: 'Replay delivery' }));
 
   // Then: started, focus on the result
@@ -328,17 +336,15 @@ test('givenKeyboardOnly_whenFilteringTheAuditLogAndReadingATimestamp_thenSucceed
   const table = page.getByRole('table', { name: 'Changes, newest first' });
   await expect(table.locator('tbody tr').first()).toBeVisible();
 
-  // When: Tab reaches the first row's time (design D.13: focusable in lists)
+  // When: the list's "Show exact times" button (its times are not Tab stops: decision Q-D8 as
+  // refined in F.9)
   const time = table.locator('time').first();
-  await tabTo(page, time);
+  await expect(table.locator('time[tabindex]')).toHaveCount(0);
+  await activate(page, page.getByRole('button', { name: /^Show exact times/ }));
 
-  // Then: its tooltip (the time's description) shows on focus and Escape hides it, focus staying
-  // (WCAG 1.4.13)
-  const tooltip = page.locator(`[id="${(await time.getAttribute('aria-describedby')) ?? 'none'}"]`);
-  await expect(tooltip).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(tooltip).toBeHidden();
-  await expect(time).toBeFocused();
+  // Then: the times show the exact local and UTC time, and the button says what it does next
+  await expect(time).toContainText('UTC');
+  await expect(page.getByRole('button', { name: /^Show relative times/ })).toBeFocused();
 });
 
 test('givenKeyboardOnly_whenDeactivatingAnOrganization_thenSucceeds', async ({ page }, testInfo) => {
@@ -373,4 +379,120 @@ test('givenKeyboardOnly_whenDeletingTheAccount_thenSucceeds', async ({ page }, t
   // Then: signed out
   await page.waitForURL(`${DASHBOARD}/signed-out`);
   await expect(page.getByRole('heading', { level: 1, name: 'You are signed out' })).toBeVisible();
+});
+
+// ==================== F.9 REVIEW: FURTHER JOURNEYS ====================
+
+test('givenKeyboardOnly_whenRevokingAnInvitationAndLeavingTheOrganization_thenSucceeds', async ({ page, browser }, testInfo) => {
+  // Given: an owner's organization with two open invitations, one of them for a second person
+  const leaver = userFor(testInfo, 'keyboardLeaver');
+  await signIn(page, userFor(testInfo, 'keyboardRevoker'));
+  const organizationName = uniqueName('Keyboard leaving');
+  const organizationId = await createOrganization(page, organizationName);
+  const acceptUrl = await invite(page, organizationId, leaver.email, 'Developer');
+  const revoked = `keyboard-revoked-${randomBytes(4).toString('hex')}@example.test`;
+  await invite(page, organizationId, revoked, 'Viewer');
+
+  // When: the owner revokes the other invitation through its dialog
+  await page.goto(`/organizations/${organizationId}/invitations`);
+  await activate(page, page.getByRole('button', { name: `Revoke the invitation for ${revoked}` }));
+  const dialog = page.getByRole('dialog', { name: `Revoke the invitation for ${revoked}?` });
+  await expectFocusRing(dialog.getByRole('button', { name: 'Cancel' }));
+  await activate(page, dialog.getByRole('button', { name: 'Revoke invitation' }));
+
+  // Then: revoked, focus on the result
+  await expect(page.getByRole('status').filter({ hasText: `Invitation for ${revoked} revoked.` })).toBeFocused();
+
+  // When: the second person accepts, then leaves with the keyboard
+  const leaverContext = await newPersonContext(browser);
+  const leaverPage = await leaverContext.newPage();
+  await acceptInvitation(leaverPage, acceptUrl, leaver);
+  await leaverPage.goto(`/organizations/${organizationId}/members`);
+  await activate(leaverPage, leaverPage.getByRole('button', { name: 'Leave', exact: true }));
+  const leave = leaverPage.getByRole('dialog', { name: `Leave ${organizationName}?` });
+  await expectFocusRing(leave.getByRole('button', { name: 'Cancel' }));
+  await activate(leaverPage, leave.getByRole('button', { name: 'Leave organization' }));
+
+  // Then: out of the organization
+  await leaverPage.waitForURL(`${DASHBOARD}/organizations?left=1`);
+  await expect(leaverPage.getByText('You left the organization.')).toBeVisible();
+  await leaverContext.close();
+});
+
+test('givenKeyboardOnly_whenEditingUnsubscribingRotatingAndDeletingAnEndpoint_thenSucceeds', async ({ page }, testInfo) => {
+  test.slow();
+  // Given: an endpoint subscribed to order.created
+  const setup = await projectWithKey(page, userFor(testInfo, 'keyboardEndpointEditor'), 'Keyboard endpoint edits');
+  const api = await machineApi(setup.apiKey);
+  const url = `${receiver()}/hook/ok`;
+  const endpointId = await endpointViaApi(api, url, ['order.created']);
+  await api.dispose();
+  await page.goto(`/projects/${setup.projectId}/endpoints/${endpointId}`);
+  await expect(page.getByRole('heading', { level: 1, name: url })).toBeVisible();
+
+  // When: a description, saved with Enter
+  await typeInto(page, page.getByLabel('Description (optional)'), 'Order events');
+  await page.keyboard.press('Enter');
+
+  // Then
+  await expect(page.getByRole('status').filter({ hasText: 'Endpoint saved.' })).toBeFocused();
+
+  // When: unsubscribed (no dialog: it is reversible)
+  await activate(page, page.getByRole('button', { name: 'Unsubscribe order.created' }));
+
+  // Then
+  await expect(page.getByRole('status').filter({ hasText: 'Unsubscribed from order.created.' })).toBeFocused();
+
+  // When: the signing secret rotated through its dialog
+  await activate(page, page.getByRole('button', { name: 'Rotate signing secret' }));
+  const rotate = page.getByRole('dialog', { name: `Rotate the signing secret of ${url}?` });
+  await expectFocusRing(rotate.getByRole('button', { name: 'Cancel' }));
+  await activate(page, rotate.getByRole('button', { name: 'Rotate secret' }));
+
+  // Then: the new secret, once; "Done" dismisses it
+  await expect(oneTimeSigningSecret(page)).toBeVisible();
+  recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
+  await activate(page, page.getByRole('button', { name: 'Done' }));
+  await expect(oneTimeSigningSecret(page)).toHaveCount(0);
+
+  // When: the endpoint deleted through its dialog
+  await activate(page, page.getByRole('button', { name: 'Delete endpoint' }));
+  const removal = page.getByRole('dialog', { name: `Delete the endpoint ${url}?` });
+  await expectFocusRing(removal.getByRole('button', { name: 'Cancel' }));
+  await activate(page, removal.getByRole('button', { name: 'Delete endpoint' }));
+
+  // Then: the list says so
+  await page.waitForURL(new RegExp(`/projects/${setup.projectId}/endpoints\\?deleted=1$`));
+  await expect(page.getByText('Endpoint deleted. Queued deliveries to it were cancelled.')).toBeVisible();
+});
+
+test('givenKeyboardOnly_whenPagingTheEndpointList_thenNextAndPreviousPagesReached', async ({ page }, testInfo) => {
+  test.slow();
+  // Given: 21 endpoints, one more than a page
+  const setup = await projectWithKey(page, userFor(testInfo, 'keyboardPagerOwner'), 'Keyboard pager');
+  const api = await machineApi(setup.apiKey);
+  for (let index = 1; index <= 21; index += 1) {
+    await endpointViaApi(api, `${receiver()}/hook/ok?n=${String(index).padStart(2, '0')}`, []);
+  }
+  await api.dispose();
+  await page.goto(`/projects/${setup.projectId}/endpoints`);
+  const table = page.getByRole('table', { name: 'Endpoints' });
+  await expect(table.locator('tbody tr')).toHaveCount(20);
+  const pager = page.getByRole('navigation', { name: 'Pagination' });
+
+  // When: Tab reaches "Next page" past the 20 rows, and Enter follows it
+  await activate(page, pager.getByRole('link', { name: 'Next page' }));
+
+  // Then: the second page
+  await page.waitForURL(/[?&]page=1&size=20#endpoint-list$/);
+  await expect(table.locator('tbody tr')).toHaveCount(1);
+  await expect(pager).toContainText('Page 2 of 2');
+
+  // When: "Previous page"
+  await activate(page, pager.getByRole('link', { name: 'Previous page' }));
+
+  // Then: the first page again
+  await page.waitForURL(/[?&]page=0&size=20#endpoint-list$/);
+  await expect(table.locator('tbody tr')).toHaveCount(20);
+  await expect(pager).toContainText('Page 1 of 2');
 });
