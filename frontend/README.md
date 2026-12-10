@@ -20,8 +20,8 @@ pages" below).
 
 | Tool | Version | Pinned in |
 |---|---|---|
-| Node.js | 26.13.0 (LTS) | `.nvmrc`, `package.json` `engines.node` |
-| npm | 11.20.0 (bundled with Node.js 26.13.0) | `engines.npm`, `packageManager` |
+| Node.js | 26.15.0 (LTS) | `.nvmrc`, `package.json` `engines.node` |
+| npm | 11.21.3 (bundled with Node.js 26.15.0) | `engines.npm`, `packageManager` |
 | Next.js | 16.5.0 | `dependencies`; `eslint-config-next` 16.5.0 must equal it |
 | React | 19.3.1 | `react`, `react-dom` |
 | TypeScript | 5.9.3 | `devDependencies` |
@@ -298,7 +298,7 @@ a double submission) "This replay was already started: cycle N", 409 the backend
 seconds."
 
 **Event data.** The DAL reads the event as text and parses it with `JSON.parse` and a reviver that
-returns `JSON.rawJSON(context.source)` for every number (`src/lib/json-source.ts`; Node.js 26.13.0
+returns `JSON.rawJSON(context.source)` for every number (`src/lib/json-source.ts`; Node.js 26.15.0
 supports source text access), so `JSON.stringify(value, null, 2)` prints each number with its
 original digits (`0.10`, `1E+400` and `-0` stay as written; PostgreSQL stores the data as
 `numeric`, so an exponent comes back in plain notation). Indentation is bounded: deeply nested data
@@ -321,7 +321,7 @@ keeps the decisions and is tested with the real logger) and never in a URL or st
 ## Container image
 
 `Dockerfile` (step F.3, ADR-038 amendment) builds the standalone server in two stages on the pinned
-`node:26.13.0-alpine3.24` base:
+`node:26.15.0-alpine3.24` base:
 
 ```bash
 docker build -t hookrelay-frontend:local frontend        # from the repository root
@@ -662,13 +662,13 @@ pinned image, offline. Always disable the user-level npm configuration, so that 
 ```bash
 cd frontend
 # Install the locked tree on the host for the container's platform (linux, musl). Use --cpu=x64 on
-# an Intel or AMD host. Only the engine check is relaxed, because the host's Node.js is not 26.13.0.
+# an Intel or AMD host. Only the engine check is relaxed, because the host's Node.js is not 26.15.0.
 NPM_CONFIG_USERCONFIG=/dev/null npm ci --ignore-scripts --engine-strict=false \
   --os=linux --cpu=arm64 --libc=musl
 
-# Run a command in the pinned Node.js 26.13.0 image without network (the repository root is
+# Run a command in the pinned Node.js 26.15.0 image without network (the repository root is
 # mounted because gen:api reads ../docs/openapi.yaml).
-node_image='node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216'
+node_image='node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392'
 docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -e NEXT_TELEMETRY_DISABLED=1 \
   -v "$(git rev-parse --show-toplevel):/repo" -w /repo/frontend "$node_image" \
   sh -c 'npm ls --all && npm run lint && npm run typecheck && npm test && npm run build && npm run test:standalone'
@@ -679,7 +679,7 @@ To create or change the lock file, run `NPM_CONFIG_USERCONFIG=/dev/null npm inst
 The host-only commands (`node scripts/audit-gate.mjs`, `npm audit signatures`,
 `../scripts/frontend-sbom.sh`) work with the same `node_modules`, because they read the lock file
 or package metadata only; run them with `NPM_CONFIG_USERCONFIG=/dev/null` too. GitHub Actions uses
-Node.js 26.13.0 directly with `engine-strict`, so CI stays the authority for the version checks.
+Node.js 26.15.0 directly with `engine-strict`, so CI stays the authority for the version checks.
 
 ## Layout
 

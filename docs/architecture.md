@@ -5088,3 +5088,19 @@ session (ADR-037).
 
 
 That suite includes the F.7 base's last end-to-end regression (a delayed Keycloak lookup followed by a Keycloak `DELETE` 503, answered within the deletion's own deadline) and the three tests that the F.9 pull request's review added (a truncated value on a real list, and Escape on the idle warning's two dialogs).
+
+**Amendment (Node.js baseline, 2026-12-10).** The maintainer moved the dashboard's toolchain from
+Node.js 26.13.0 and npm 11.20.0 to **Node.js 26.15.0 'Lithium' (LTS) and its bundled npm 11.21.3**:
+the security release of 2026-12-09 (4 High, 12 Medium and 1 Low CVE in http2, tls, crypto, fs, net,
+http and https; OpenSSL 3.5.10), which contains 26.13.1 and 26.14.0. This closes the Node.js residual
+of the F.1 implementation notes (item 5) and the 26.13.0 statements of the Decision and of the F.3
+amendment (item 2), which stay as the record of what those steps shipped. Everything else in the
+decision holds: `.nvmrc`, `engines` and `packageManager` name the new versions and `engine-strict`
+still refuses any other; both stages of `frontend/Dockerfile` and of `postman/newman/Dockerfile` use
+`node:26.15.0-alpine3.24` pinned by its multi-platform index digest (Alpine 3.24 unchanged, so the
+runtime stages keep their minimum-version `apk` upgrade and still drop the npm CLI); the lock file
+changes only in the root entry's `engines`, and npm 11.21.3 regenerates it unchanged. V8 is the same
+14.6.202.34 as in 26.13.0; the heap measurement behind `HOOKRELAY_SESSION_MAX_ENTRIES` was not
+repeated, and the JSON source-text behaviour of `src/lib/json-source.ts` is asserted again by
+`test/json-source.test.ts` on 26.15.0. Dependabot PR #60 (26.14.0, Dockerfiles only) is superseded.
+Evidence and release facts: [dependency-review.md](dependency-review.md#nodejs-26150-and-npm-11213---2026-12-10).
