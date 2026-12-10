@@ -17,11 +17,12 @@ deduplicate by it ([`docs/receiving-webhooks.md`](docs/receiving-webhooks.md), s
 ([`docs/PRODUCTION_READINESS_AUDIT.md`](docs/PRODUCTION_READINESS_AUDIT.md), 2026-11-23) rated
 it NOT READY. The remediation programme
 ([`docs/PRODUCTION_REMEDIATION_MASTER_PLAN.md`](docs/PRODUCTION_REMEDIATION_MASTER_PLAN.md))
-has completed Phases 0 to 6 on `main` and Phase 7 (API contract and documentation) on the branch
-`remediation/phase7`; Phase 8 (deployment, secrets, backups, runbooks, dependency governance) and
-Phase 9 (verification gates and re-audit) are pending. The plan's gates, not this README, decide
-when HookRelay may take customer traffic. Each statement below names the test or CI step that
-proves it, or the step that will deliver it.
+has merged Phases 0 to 8 into `main`: Phase 7 (API contract and documentation) in PR #35 on
+2026-12-03 and Phase 8 (deployment, secrets, backups, runbooks, dependency governance) in PR #37 on
+2026-12-05, with its follow-up step R8.4b in PRs #51 and #52. Phase 9 (verification gates and
+re-audit) is pending: no result of its steps is recorded on `main`. The plan's gates, not this
+README, decide when HookRelay may take customer traffic. Each statement below names the test or CI
+step that proves it, or the step that will deliver it.
 
 ## Contents
 
@@ -42,13 +43,18 @@ proves it, or the step that will deliver it.
 `588a8e6` (PR #34 merged; `test` 2,054 tests and `e2eTest` 22 tests, 0 failures, 0 skipped, from
 its `junit-xml` artifact), or the nightly bench run
 [46956926980](https://github.com/Lord-Lava/hookrelay/actions/runs/46956926980) on `80496c8`.
-Phase 7 (R7.1 to R7.4) is not on `main` yet. Its CI evidence is the Verify run
+Phase 7 (R7.1 to R7.4) was merged into `main` by PR #35 (merge commit `db52615`, 2026-12-03). Its CI
+evidence is the Verify run
 [47152755915](https://github.com/Lord-Lava/hookrelay/actions/runs/47152755915) of PR #35 on
 `5f4ff83` (jobs `build`, `dependencies` and `static-analysis` green; `test` 2,276 tests and
 `e2eTest` 22 tests, 0 failures, 0 skipped, from its `junit-xml` artifact). Its local evidence is
 `./gradlew clean check` and `scripts/verify-compose.py` on commit `67ac548`, whose tree is
-identical to `5f4ff83`. Neither run covers a later commit; a commit that changes the tree needs
-its own run.
+identical to `5f4ff83`. Phase 8 (R8.1 to R8.7) was merged by PR #37 (merge commit `2bb58f0`,
+2026-12-05); its CI evidence is the Verify run
+[47514636575](https://github.com/Lord-Lava/hookrelay/actions/runs/47514636575) on `main` @
+`2bb58f0` (jobs `build`, `dependencies`, `static-analysis` and `osv-lockfile` green; `test` 2,517
+tests and `e2eTest` 22 tests, 0 failures, 0 errors, 0 skipped, from its `junit-xml` artifact). No
+run named in this paragraph covers a later commit; a commit that changes the tree needs its own run.
 
 | Capability | State | Evidence |
 |---|---|---|
@@ -59,9 +65,9 @@ its own run.
 | Webhook signing (Standard Webhooks compatible) | Implemented, verified in CI | `HmacSha256WebhookSignerTest` (known-answer vectors), `ReceivingWebhooksDocumentationTest`; ADR-015 |
 | Retry schedule (policy v2: 8 attempts, 24 h cycle) | Implemented, verified in CI | `RetrySchedulerTest`, `RetryPolicyBindingTest`; ADR-018 |
 | Dead letters and single-delivery replay | Implemented, verified in CI | `DeliveryReplayHttpIntegrationTest`, `DeliveryReplayIntegrationTest`; ADR-020 |
-| Delivery, attempt, cycle and event read API | Implemented on `remediation/phase7` (R7.1); verified in the PR #35 CI run | `DeliveryApiHttpIntegrationTest`, `DeliveryQueryRepositoryIntegrationTest`; ADR-023 |
-| API contract: every documented status proven by a named HTTP test | Implemented on `remediation/phase7` (R7.2); verified in the PR #35 CI run | `OpenApiContractTest`, `ApiStatusContractIntegrationTest` |
-| Compose end-to-end smoke with a TLS receiver, both Postman collections in Newman | Implemented on `remediation/phase7` (R7.3); verified in the PR #35 CI run (`build` job, end-to-end Compose and Newman step) | `scripts/verify-compose.py --e2e --newman-image`, [`postman/README.md`](postman/README.md) |
+| Delivery, attempt, cycle and event read API | Implemented (R7.1, merged in PR #35); verified in the PR #35 CI run | `DeliveryApiHttpIntegrationTest`, `DeliveryQueryRepositoryIntegrationTest`; ADR-023 |
+| API contract: every documented status proven by a named HTTP test | Implemented (R7.2, merged in PR #35); verified in the PR #35 CI run | `OpenApiContractTest`, `ApiStatusContractIntegrationTest` |
+| Compose end-to-end smoke with a TLS receiver, both Postman collections in Newman | Implemented (R7.3, merged in PR #35); verified in the PR #35 CI run (`build` job, end-to-end Compose and Newman step) | `scripts/verify-compose.py --e2e --newman-image`, [`postman/README.md`](postman/README.md) |
 | Endpoint management, subscriptions, signing-secret rotation | Implemented, verified in CI | `EndpointControllerIntegrationTest`, `EndpointLifecycleIntegrationTest`, `EndpointDeletionHttpIntegrationTest`; ADR-009, ADR-019 |
 | Default-deny admission, project rate limit, body and header caps | Implemented, verified in CI | `HttpSecurityIntegrationTest`, `AdmissionPathTest`; ADR-011, ADR-016 |
 | Metrics, health and info on a private management port (9090) | Implemented, verified in CI | `ManagementExposureIntegrationTest`, `HealthGroupsIntegrationTest`, the Compose smoke; ADR-022 |
@@ -69,23 +75,23 @@ its own run.
 | Structured ECS logs with correlation identifiers | Implemented, verified in CI | `StructuredLoggingIntegrationTest`, `RequestIdFilterIntegrationTest` |
 | Retention job | Implemented, **disabled by default** (`RETENTION_ENABLED`) | `RetentionStoreIntegrationTest`, `RetentionPlanIntegrationTest`; ADR-021 addendum |
 | Capacity targets (outbox drain, dispatch throughput and isolation) | Measured on the reference runner, approved targets met | nightly run 46956926980; [`docs/capacity/README.md`](docs/capacity/README.md) |
-| Configuration reference, fail-closed `prod` profile | Implemented on `remediation/phase8` (R8.1); local `check` only | `ProductionConfigurationGuardTest`, `ProdProfileStartupIntegrationTest`, `TomcatHardeningIntegrationTest`, `scripts/check-config-hygiene.py`; [`docs/configuration.md`](docs/configuration.md) |
-| Release pipeline with digest-pinned images, HEALTHCHECK, Trivy gate, signed image and attached SBOM | Implemented on `remediation/phase8` (R8.2); the release workflow has not run on GitHub yet | `.github/workflows/release.yml`, `scripts/check-image-pins.py`, the compose smoke's `image-contract` and `container-healthy` assertions; [`docs/release-process.md`](docs/release-process.md) |
-| Beta deployment (hardened Compose, Caddy TLS, egress policy) | Implemented on `remediation/phase8` (R8.3); verified locally, not yet on a beta host | `scripts/verify-compose-prod.py` (static and `--live`), `deploy/egress/verify-egress.sh`; [`deploy/README.md`](deploy/README.md), ADR-024 |
-| Secret store, file injection and rotation runbooks; KMS | Implemented on `remediation/phase8` (R8.4); rotation drilled locally, not yet on a beta host; KMS deferred (accepted beta risk) | `SigningPropertiesBindingTest`, `scripts/test_render_secrets.py`, `deploy/bin/render-secrets.sh`; [`docs/secrets.md`](docs/secrets.md), [rotation runbook](docs/runbooks/signing-master-key-rotation.md), ADR-025 |
-| Backups and restore drill | pgBackRest + nightly encrypted dump + drill scripts and CI drill implemented (step R8.5); host drill and first nightly run pending | [docs/operations/backup-restore.md](docs/operations/backup-restore.md) |
-| Dashboard identity provider (Keycloak 26.8.2: sign-in host, realm as code, own database, admin console by SSH tunnel only) | Implemented in Phase A (step A.1 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally, not yet on a beta host; the backend's console API uses it (steps A.2 to A.8), and the dashboard signs in through it (steps F.2 and F.3); SMTP deferred | `KeycloakRealmImportE2ETest` (`e2eTest`), `scripts/check-keycloak-realm.py`, `scripts/verify-compose-prod.py` (static and `--live`); [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), ADR-028 |
-| Console organizations, memberships, roles and organization audit log | Implemented in Phase A (step A.3 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet ([`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)); projects and keys added in A.5 | `ConsolePermissionMatrixHttpIntegrationTest`, `MembershipRepositoryIntegrationTest`, `RoleTest`, `RoleChangePolicyTest`; [`docs/identity-operations.md`](docs/identity-operations.md), ADR-030, ADR-031 |
-| Console invitations (email-bound, single-use, expiring links; no email is sent) | Implemented in Phase A (step A.4 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; acceptance and creation rate-limited (A.8) | `InvitationConsoleHttpIntegrationTest`, `InvitationServiceTest`, `InvitationTokensTest`; [`docs/identity-operations.md`](docs/identity-operations.md#revoking-every-open-invitation-of-an-organization-incident), ADR-030 amendment |
-| Console projects and API keys (a raw key shown once, only its SHA-256 stored; explicit API-key or user actor in the tenant context) | Implemented in Phase A (step A.5 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; key creation rate-limited (A.8) | `ProjectConsoleHttpIntegrationTest`, `ApiKeyConsoleHttpIntegrationTest`, `ApiKeyGeneratorTest`, `ActorTest`, `SchemaUpgradeIntegrationTest` (V30 to V34); [Creating API keys](#creating-api-keys), [key compromise runbook](docs/runbooks/api-key-compromise.md), ADR-031 amendment |
-| Console mirrors of the machine project routes (endpoints, subscriptions, events, deliveries, attempts, cycles, replay; the machine API's bodies, a role check and one organization audit row per change) | Implemented in Phase A (step A.6 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; console secret rotations rate-limited (A.8) | `ConsoleEndpointHttpIntegrationTest`, `ConsoleDeliveryHttpIntegrationTest`, `ConsoleEventHttpIntegrationTest`, `ConsoleAuditMutationListenersTest`, `ConsolePermissionMatrixHttpIntegrationTest`; [`docs/openapi.yaml`](docs/openapi.yaml) (operations `console...`), ADR-030 |
-| Console offboarding (account deletion with the Keycloak user, organization deactivation revoking every API key; operator reactivation) | Implemented in Phase A (step A.7 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally with a stub of Keycloak's Admin REST API and, since step A.9, against a real Keycloak (`ConsoleKeycloakE2ETest`); no dashboard uses it yet; rate-limited (A.8) | `AccountDeletionHttpIntegrationTest`, `OrganizationDeactivationHttpIntegrationTest`, `KeycloakAdminClientTest`, `UserOffboardingServiceTest`, `ConsoleKeycloakE2ETest`; [`docs/identity-operations.md`](docs/identity-operations.md#deleting-the-account-of-a-data-subject-who-cannot-sign-in), ADR-032 |
+| Configuration reference, fail-closed `prod` profile | Implemented (R8.1, merged in PR #37); verified in CI (Verify run 47514636575 on `main` @ `2bb58f0`) | `ProductionConfigurationGuardTest`, `ProdProfileStartupIntegrationTest`, `TomcatHardeningIntegrationTest`, `scripts/check-config-hygiene.py`; [`docs/configuration.md`](docs/configuration.md) |
+| Release pipeline with digest-pinned images, HEALTHCHECK, Trivy gate, signed image and attached SBOM | Implemented (R8.2, merged in PR #37); the Release workflow published the pre-releases v0.1.0, v0.1.1, v0.2.0 (superseded) and v0.2.1 (runs [47572188578](https://github.com/Lord-Lava/hookrelay/actions/runs/47572188578), [47652678898](https://github.com/Lord-Lava/hookrelay/actions/runs/47652678898), [48142285675](https://github.com/Lord-Lava/hookrelay/actions/runs/48142285675) and [48252452189](https://github.com/Lord-Lava/hookrelay/actions/runs/48252452189)) | `.github/workflows/release.yml`, `scripts/check-image-pins.py`, the compose smoke's `image-contract` and `container-healthy` assertions; [`docs/release-process.md`](docs/release-process.md) |
+| Beta deployment (hardened Compose, Caddy TLS, egress policy) | Implemented (R8.3, merged in PR #37); static and `--live` topology checks in CI (Verify run 47514636575); deployed on the Azure beta host `hr-beta`, v0.2.1 since 2026-12-09 ([deployment log](docs/operations/deployment-log.md)) | `scripts/verify-compose-prod.py` (static and `--live`), `deploy/egress/verify-egress.sh`; [`deploy/README.md`](deploy/README.md), ADR-024 |
+| Secret store, file injection and rotation runbooks; KMS | Implemented (R8.4, merged in PR #37; secrets in tmpfs with an unlock after every boot since R8.4b, PR #51); rotation drilled locally, and every secret of `hr-beta` rotated on 2026-12-09, the signing master key from `v1` to `v2` ([deployment log](docs/operations/deployment-log.md)); KMS deferred (accepted beta risk) | `SigningPropertiesBindingTest`, `scripts/test_render_secrets.py`, `deploy/bin/render-secrets.sh`; [`docs/secrets.md`](docs/secrets.md), [rotation runbook](docs/runbooks/signing-master-key-rotation.md), ADR-025 |
+| Backups and restore drill | pgBackRest + nightly encrypted dump + drill scripts and CI drill implemented (step R8.5, merged in PR #37); the nightly CI drill (`nightly.yml`, job `restore-drill`) passed, for example in run [48601632648](https://github.com/Lord-Lava/hookrelay/actions/runs/48601632648); the [deployment log](docs/operations/deployment-log.md) records a passing off-host drill (2026-12-06) and a passing `--latest` drill on `hr-beta` (2026-12-09); the monthly host drill starts with step R9.2 | [docs/operations/backup-restore.md](docs/operations/backup-restore.md) |
+| Dashboard identity provider (Keycloak 26.8.2: sign-in host, realm as code, own database, admin console by SSH tunnel only) | Implemented in Phase A (step A.1 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; on the beta host `hr-beta` since the v0.2.1 deployment of 2026-12-09 ([deployment log](docs/operations/deployment-log.md)); the backend's console API uses it (steps A.2 to A.8), and the dashboard signs in through it (steps F.2 and F.3); SMTP deferred | `KeycloakRealmImportE2ETest` (`e2eTest`), `scripts/check-keycloak-realm.py`, `scripts/verify-compose-prod.py` (static and `--live`); [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), ADR-028 |
+| Console organizations, memberships, roles and organization audit log | Implemented in Phase A (step A.3 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; the dashboard's organization and member pages use it (step F.4 of [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md), PR #62), and its audit log page (F.7, PR #71); projects and keys added in A.5 | `ConsolePermissionMatrixHttpIntegrationTest`, `MembershipRepositoryIntegrationTest`, `RoleTest`, `RoleChangePolicyTest`; [`docs/identity-operations.md`](docs/identity-operations.md), ADR-030, ADR-031 |
+| Console invitations (email-bound, single-use, expiring links; no email is sent) | Implemented in Phase A (step A.4 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; the dashboard's invitation pages use it (F.4, PR #62); acceptance and creation rate-limited (A.8) | `InvitationConsoleHttpIntegrationTest`, `InvitationServiceTest`, `InvitationTokensTest`; [`docs/identity-operations.md`](docs/identity-operations.md#revoking-every-open-invitation-of-an-organization-incident), ADR-030 amendment |
+| Console projects and API keys (a raw key shown once, only its SHA-256 stored; explicit API-key or user actor in the tenant context) | Implemented in Phase A (step A.5 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; the dashboard's project and API-key pages use it (F.5, PR #63); key creation rate-limited (A.8) | `ProjectConsoleHttpIntegrationTest`, `ApiKeyConsoleHttpIntegrationTest`, `ApiKeyGeneratorTest`, `ActorTest`, `SchemaUpgradeIntegrationTest` (V30 to V34); [Creating API keys](#creating-api-keys), [key compromise runbook](docs/runbooks/api-key-compromise.md), ADR-031 amendment |
+| Console mirrors of the machine project routes (endpoints, subscriptions, events, deliveries, attempts, cycles, replay; the machine API's bodies, a role check and one organization audit row per change) | Implemented in Phase A (step A.6 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; the dashboard's endpoint, event, delivery and replay pages use it (F.6, PR #67); console secret rotations rate-limited (A.8) | `ConsoleEndpointHttpIntegrationTest`, `ConsoleDeliveryHttpIntegrationTest`, `ConsoleEventHttpIntegrationTest`, `ConsoleAuditMutationListenersTest`, `ConsolePermissionMatrixHttpIntegrationTest`; [`docs/openapi.yaml`](docs/openapi.yaml) (operations `console...`), ADR-030 |
+| Console offboarding (account deletion with the Keycloak user, organization deactivation revoking every API key; operator reactivation) | Implemented in Phase A (step A.7 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally with a stub of Keycloak's Admin REST API and, since step A.9, against a real Keycloak (`ConsoleKeycloakE2ETest`); the dashboard's account deletion and organization deactivation use it (F.7, PR #71); rate-limited (A.8) | `AccountDeletionHttpIntegrationTest`, `OrganizationDeactivationHttpIntegrationTest`, `KeycloakAdminClientTest`, `UserOffboardingServiceTest`, `ConsoleKeycloakE2ETest`; [`docs/identity-operations.md`](docs/identity-operations.md#deleting-the-account-of-a-data-subject-who-cannot-sign-in), ADR-032 |
 | Console rate limits (a per-user request window and per-action quotas counted in PostgreSQL; 429 `console-rate-limited` with `Retry-After`) | Implemented in Phase A (step A.8 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; values approved 2026-12-05 and configuration-only | `ConsoleRateLimitHttpIntegrationTest`, `ConsoleActionQuotaHttpIntegrationTest`, `ConsoleRateLimitPropertiesTest`, `ConsoleActionLimiterTest`; [configuration](docs/configuration.md), [auth failure runbook](docs/runbooks/auth-failure-spike.md), ADR-030 amendment |
 | Dashboard identity end to end (real Keycloak tokens from the Authorization Code flow with PKCE through the console API, offboarding through the real Admin REST API, three identity alerts; the Phase A gate) | Implemented in Phase A (step A.9 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); end-to-end tests passed in CI run [47678878411](https://github.com/Lord-Lava/hookrelay/actions/runs/47678878411); independent review APPROVE (2026-12-06); gate PASS on 2026-12-10: its dashboard criteria M.8 and M.7 (steps F.2 and F.3) passed in CI run [48603469754](https://github.com/Lord-Lava/hookrelay/actions/runs/48603469754) on `main`. Phase 9 must also run S-A1 to S-A5 and G-A1 to G-A4, see `docs/verification/phase-a-identity.md` (hand-off added 2026-12-06) | `ConsoleKeycloakE2ETest` (`e2eTest`), the console alerts' `promtool` scenarios, `ConsolePermissionMatrixHttpIntegrationTest`; [evidence and gate record](docs/verification/phase-a-identity.md) |
 | Dashboard sign-in (Next.js backend-for-frontend with server-side sessions, Origin check and nonce CSP; its container image, Caddy site `app.`, host firewall rules, release signing and Playwright suite) | Implemented on `main` (steps F.1 to F.3 of [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)); Playwright in Chromium and Firefox against the real Keycloak passes in CI (for example run [48603469754](https://github.com/Lord-Lava/hookrelay/actions/runs/48603469754)); not yet deployed on a beta host; the product pages are steps F.4 to F.7 | `frontend/test/` (`npm test`), `frontend/e2e/` (`scripts/verify-dashboard-e2e.py`), `scripts/verify-compose-prod.py`; [`frontend/README.md`](frontend/README.md), [`deploy/README.md`](deploy/README.md#dashboard-step-f3), ADR-037, ADR-038 |
-| Complete runbooks and alert routing | Implemented: every alert's runbook completed in step R8.6, plus the secrets, host-unlock and Keycloak runbooks of R8.4, R8.4b and A.1; Alertmanager routing in `deploy/observability/alertmanager.yml` | [`docs/runbooks/README.md`](docs/runbooks/README.md); an operator who did not write them executes them in the R9.2 game day (not yet run) |
-| Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Implemented in step R8.7: the httpclient5 admission record in [`docs/dependency-review.md`](docs/dependency-review.md), `.github/CODEOWNERS` and Dependabot (`.github/dependabot.yml`) | [`docs/dependency-update-procedure.md`](docs/dependency-update-procedure.md); CODEOWNERS takes effect only with branch protection's "Require review from Code Owners", a maintainer setting (`CONTRIBUTING.md`) |
-| Dashboard product pages (organizations, members and invitations, projects and API keys, endpoints, deliveries, replay and event payloads, account deletion, organization deactivation and the audit log) | Implemented on `main` (steps F.4 to F.7 of [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)) | Playwright journeys in `frontend/e2e/`, run by the `frontend-e2e` jobs of `verify.yml` |
+| Complete runbooks and alert routing | Implemented: 26 runbooks, the 21 created by R6.3 and completed in step R8.6, the two secrets runbooks of R8.4, the host-unlock runbook of R8.4b and the two Keycloak runbooks of A.1; Alertmanager routing in `deploy/observability/alertmanager.yml` (critical to the `page` receiver, warning and info to `ticket`, four inhibition rules), which runs only in the opt-in local Compose `observability` profile: the beta host runs no Prometheus or Alertmanager yet, and what pages for it meanwhile is the scheduled workflow `.github/workflows/beta-host-check.yml` ([`docs/observability.md`](docs/observability.md#host-lock-state)) | [`docs/runbooks/README.md`](docs/runbooks/README.md); `scripts/check-runbooks.py`, `scripts/verify-observability.py`; an operator who did not write them executes them in the R9.2 game day (not yet run) |
+| Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Implemented in step R8.7: the httpclient5 admission record in [`docs/dependency-review.md`](docs/dependency-review.md) and `.github/CODEOWNERS`; Dependabot (`.github/dependabot.yml`, present since before the remediation) kept and extended with a group for routine Gradle updates; Renovate evaluated and not adopted ([`docs/dependency-update-procedure.md`](docs/dependency-update-procedure.md#renovate)) | [`docs/dependency-update-procedure.md`](docs/dependency-update-procedure.md); CODEOWNERS takes effect only with branch protection's "Require review from Code Owners", a maintainer setting (`CONTRIBUTING.md`) |
+| Dashboard product pages (organizations, members and invitations, projects and API keys, endpoints, deliveries, replay and event payloads, account deletion, organization deactivation and the audit log) | Implemented on `main` (steps F.4 to F.7 of [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md), PRs #62, #63, #67 and #71; the accessibility and hardening pass F.9 in PR #73, recorded in [`docs/verification/dashboard-accessibility.md`](docs/verification/dashboard-accessibility.md), not a conformance claim); not yet deployed on a beta host | Playwright journeys in `frontend/e2e/`, run by the `frontend-e2e` jobs of `verify.yml` |
 | Batch replay, billing (with the dashboard's usage and billing pages, step F.8) | Not implemented | not in the remediation plan; the dashboard and billing are planned in [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md) and [`docs/BILLING_PLAN.md`](docs/BILLING_PLAN.md); the dashboard's interface design (APPROVED 2026-12-09, for steps F.4 to F.7) is [`docs/design/dashboard.md`](docs/design/dashboard.md) |
 
 ## Quickstart
@@ -461,13 +467,13 @@ Operator documentation:
 |---|---|---|
 | Configuration reference and environment matrix | [`docs/configuration.md`](docs/configuration.md) | available; local variables in [`.env.example`](.env.example) |
 | Metrics catalogue, health probes, logs, dashboards, alerts | [`docs/observability.md`](docs/observability.md) | available |
-| Runbooks | [`docs/runbooks/README.md`](docs/runbooks/README.md) | index and stubs; completed by step R8.6 |
-| Deployment and rollback of migrations | [`docs/runbooks/deploy-rollback-rollforward.md`](docs/runbooks/deploy-rollback-rollforward.md), migration headers, ADR-027 | V13 to V16 rules; the rest pending step R8.6 |
-| Beta host deployment | [`deploy/README.md`](deploy/README.md) (R8.3); the Azure host: [`deploy/azure/README.md`](deploy/azure/README.md) (R8.3a) | available; the Azure setup (one Ubuntu 24.04 VM per environment, manual `az` steps and one cloud-init file, no infrastructure-as-code tool) is checked statically, no VM created yet |
-| Backups and restore | R8.5 | implemented on a branch (pgBackRest to Azure Blob, encrypted dumps, drill); the host drill is step R9.2 |
+| Runbooks | [`docs/runbooks/README.md`](docs/runbooks/README.md) | 26 runbooks, complete (R8.6; R8.4, R8.4b and A.1 wrote five of them) |
+| Deployment and rollback of migrations | [`docs/runbooks/deploy-rollback-rollforward.md`](docs/runbooks/deploy-rollback-rollforward.md), migration headers, ADR-027 | V13 to V16 rules and the general deployment, rollback and roll-forward procedure (R8.6) |
+| Beta host deployment | [`deploy/README.md`](deploy/README.md) (R8.3); the Azure host: [`deploy/azure/README.md`](deploy/azure/README.md) (R8.3a) | available; the Azure setup (one Ubuntu 24.04 VM per environment, manual `az` steps and one cloud-init file, no infrastructure-as-code tool) is checked statically; the beta VM `hr-beta` was created on 2026-12-05 ([deployment log](docs/operations/deployment-log.md)) |
+| Backups and restore | [`docs/operations/backup-restore.md`](docs/operations/backup-restore.md) (R8.5) | implemented (pgBackRest to Azure Blob, encrypted dumps, drill); the monthly host drill starts with step R9.2 |
 | Capacity | [`docs/capacity/README.md`](docs/capacity/README.md) | available |
-| Dashboard identity (Keycloak) | [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), [`keycloak-operations.md`](docs/runbooks/keycloak-operations.md), [`keycloak-outage.md`](docs/runbooks/keycloak-outage.md), ADR-028 | step A.1; verified locally, not yet on a beta host |
-| Dashboard (container `frontend`) | [`deploy/README.md`](deploy/README.md#dashboard-step-f3), [`frontend/README.md`](frontend/README.md), ADR-038 | step F.3; verified locally, not yet in CI or on a beta host |
+| Dashboard identity (Keycloak) | [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), [`keycloak-operations.md`](docs/runbooks/keycloak-operations.md), [`keycloak-outage.md`](docs/runbooks/keycloak-outage.md), ADR-028 | step A.1; verified locally; on `hr-beta` since 2026-12-09 ([deployment log](docs/operations/deployment-log.md)) |
+| Dashboard (container `frontend`) | [`deploy/README.md`](deploy/README.md#dashboard-step-f3), [`frontend/README.md`](frontend/README.md), ADR-038 | step F.3; Playwright suite in CI (for example run [48603469754](https://github.com/Lord-Lava/hookrelay/actions/runs/48603469754)); not yet on a beta host: the deployed release v0.2.1 predates the dashboard |
 
 **Deployment.** The private beta runs on one hardened host with Docker Compose
 ([`deploy/README.md`](deploy/README.md), ADR-024): Caddy terminates TLS for the API host and, since
@@ -476,7 +482,9 @@ and `app.` of one domain; the dashboard is the container `frontend`, reachable o
 role in the existing PostgreSQL cluster, has no published port and no Internet egress (SMTP is
 deferred), and the machine API runs whether it is up or not. The provisioning order, the secrets
 and the verification commands are in the deployment README; the operator procedures are the two
-Keycloak runbooks.
+Keycloak runbooks. The beta host `hr-beta` was upgraded to release v0.2.1 on 2026-12-09 (backend,
+PostgreSQL, RabbitMQ, Keycloak and Caddy; [deployment log](docs/operations/deployment-log.md)); that
+release predates the dashboard, so the `app.` site is not deployed yet.
 
 ### Operator switches
 
@@ -531,8 +539,8 @@ the instance runs a Phase 6 build again. `docker-compose.yml` defines no backend
 scraper (`deploy/observability/prometheus/prometheus.yml`) targets `backend:9090` (ADR-022,
 "Upgrade and rollback of probes").
 
-The opt-in observability profile adds Prometheus (scraping `backend:9090`), Alertmanager (a
-placeholder receiver) and Grafana with three dashboards, on loopback ports; alert rules are in
+The opt-in observability profile adds Prometheus (scraping `backend:9090`), Alertmanager (receivers
+`page` and `ticket`, routed by severity) and Grafana with three dashboards, on loopback ports; alert rules are in
 [`deploy/alerts/hookrelay.rules.yml`](deploy/alerts/hookrelay.rules.yml), each linking a runbook:
 
 ```bash
@@ -640,14 +648,15 @@ ORDER BY e.created_at, e.id LIMIT 100;
 
 Such an event can be fanned out again by returning its outbox row to the publisher
 (`UPDATE outbox_messages SET status = 'PENDING', available_at = now(), published_at = NULL WHERE project_id = '<project id>' AND aggregate_id = '<event id>' AND status = 'PUBLISHED'`);
-fan-out is idempotent. There is no automatic re-fan-out; the runbook is pending step R8.6.
+fan-out is idempotent. There is no automatic re-fan-out; the procedure after a broker outage is in
+[`docs/runbooks/broker-outage.md`](docs/runbooks/broker-outage.md#actions) (R8.6).
 
 ### Retention
 
 The retention job (ADR-021 addendum) deletes data past its age in bounded batches and is
 **disabled by default** (`RETENTION_ENABLED`; the local Compose stack enables it). The ages were
 approved by the maintainer on 2026-12-02; deletion is irreversible, so take a backup before the
-job runs anywhere with customer data (backups: pending step R8.5).
+job runs anywhere with customer data (backups: [`docs/operations/backup-restore.md`](docs/operations/backup-restore.md)).
 
 | Rule | Deletes | Default age | Never deletes |
 |---|---|---|---|
@@ -782,7 +791,9 @@ Risks accepted for the beta, with the decision that accepts them:
   in the beta topology it is never published and only Caddy's readiness probe reaches it (ADR-024).
 - **Per-instance project limits.** Per-project dispatch limits are approximate per instance (audit
   M-30, ADR-017); per-endpoint concurrency is exact fleet-wide.
-- **No Spring Security.** Admission is servlet filters until dashboard users exist (D-07, ADR-016).
+- **No Spring Security on the machine API.** Machine-API admission is servlet filters (D-07,
+  ADR-016); Spring Security's resource-server chain authenticates only the console API
+  `/v1/console/**` that the dashboard calls (ADR-029).
 
 Never expose the `local` profile, its seeded API key, or the PostgreSQL, RabbitMQ and management
 ports to a public network. Report vulnerabilities as described in
@@ -824,7 +835,7 @@ hookrelay/
 │       │   ├── organization/         # organizations, memberships, roles, invitations, organization audit log
 │       │   ├── project/              # console projects: service, store, controller
 │       │   └── billing/, dlq/        # placeholders (package-info only)
-│       ├── main/resources/           # application.yml, application-local.yml, application-prod.yml, db/migration (V1 to V34)
+│       ├── main/resources/           # application.yml, application-local.yml, application-prod.yml, db/migration (V1 to V35)
 │       └── test/                     # unit, store, Spring, HTTP, e2e and bench tests; testsupport harness
 ├── config/rabbitmq/                  # broker definitions (queue policies) and management config
 ├── deploy/
@@ -833,14 +844,15 @@ hookrelay/
 ├── docs/                             # architecture.md (ADRs), openapi.yaml, receiver contract, runbooks, audit, plan
 ├── postman/                          # API and smoke collections, environments, Newman image
 ├── scripts/                          # docs, stack and image-pin checks, Compose smoke, smoke receiver, scans, benchmarks
-├── frontend/                         # the dashboard: Next.js backend-for-frontend, image, Playwright suite (FRONTEND_PLAN F.1 to F.3)
+├── frontend/                         # the dashboard: Next.js backend-for-frontend, image, Playwright suite (FRONTEND_PLAN F.1 to F.7 and F.9)
 ├── infrastructure/README.md
-├── .github/workflows/                # verify.yml (build, dependencies, static analysis), release.yml (tagged releases), nightly.yml (bench), beta-host-check.yml (beta paging)
+├── .github/workflows/                # verify.yml (build, dependencies, static analysis), release.yml (tagged releases), nightly.yml (bench, restore drill and scheduled checks), nvd-refresh.yml (NVD cache), beta-host-check.yml (beta paging)
 ├── docker-compose.yml                # local stack; observability profile
 └── .env.example                      # local-only placeholders
 ```
 
-`docs/architecture.md` is the single ADR file (ADR-001 to ADR-027, ruling X-15). The engineering
+`docs/architecture.md` is the single ADR file (ADR-001 to ADR-032, ADR-037 and ADR-038; ADR-033 to
+ADR-036 are reserved for the billing steps; ruling X-15). The engineering
 rules are in [`AGENTS.md`](AGENTS.md); contribution and remediation conventions in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
