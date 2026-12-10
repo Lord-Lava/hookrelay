@@ -1,5 +1,5 @@
-import { single } from '#lib/paging.ts';
-import type { Checked, Query } from '#lib/paging.ts';
+import { parseKeysetPage, single } from '#lib/paging.ts';
+import type { Checked, KeysetPage, Query } from '#lib/paging.ts';
 
 /**
  * The filters of the deliveries page (docs/FRONTEND_PLAN.md F.6 D and H.1, design E.16): the six
@@ -222,4 +222,31 @@ export function sentInstant(local: string | null, current: string, timeZone: str
     return isInstant(current) ? current : '';
   }
   return local === '' ? '' : (localDateTimeToUtcIso(local, timeZone) ?? '');
+}
+
+/** The deliveries list's query, checked: the filters, the keyset page and what the page shows. */
+export interface DeliveriesQuery {
+  readonly filters: Checked<DeliveryFilters>;
+  readonly page: Checked<KeysetPage>;
+  /** The filters' errors only, each shown at its field with the error summary. */
+  readonly fieldErrors: Readonly<Record<string, string>>;
+  /**
+   * A malformed `cursor` or an out-of-range `limit`: no field holds them, so the page shows "This
+   * page link is no longer valid" with "First page" instead of an error summary (F.7 UI review).
+   */
+  readonly pageLinkInvalid: boolean;
+  /** The page size of the form and the links: the query's when valid, else the default. */
+  readonly limit: number;
+}
+
+export function checkDeliveriesQuery(query: Query, defaultLimit: number): DeliveriesQuery {
+  const filters = parseDeliveryFilters(query);
+  const page = parseKeysetPage(query, { defaultLimit });
+  return {
+    filters,
+    page,
+    fieldErrors: filters.ok ? {} : filters.errors,
+    pageLinkInvalid: !page.ok,
+    limit: page.ok ? page.value.limit : defaultLimit,
+  };
 }

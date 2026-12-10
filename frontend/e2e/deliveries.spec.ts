@@ -376,14 +376,27 @@ test('givenFiftyDeliveries_whenPaging_thenEachShownOnceInOrder', async ({ page }
       const next = pager.getByRole('link', { name: 'Next page' });
       const href = (await next.getAttribute('href')) ?? '';
       expect(new URL(href, DASHBOARD).searchParams.get('limit')).toBe('20');
-      await next.click();
+      // by keyboard; the link returns the view to the list (#delivery-list)
+      expect(href.endsWith('#delivery-list')).toBe(true);
+      await next.focus();
+      await page.keyboard.press('Enter');
       await page.waitForURL(`${DASHBOARD}${href}`);
+      await expect(page.locator('#delivery-list')).toBeInViewport();
     }
   }
 
   // Then: each delivery once, in the backend's order; the last page has no "Next page" but "First page"
   expect(shown).toEqual(expected);
   await expect(pager.getByRole('link', { name: 'Next page' })).toHaveCount(0);
-  await expect(pager.getByRole('link', { name: 'First page' })).toHaveAttribute('href', `${path}?limit=20`);
+  await expect(pager.getByRole('link', { name: 'First page' })).toHaveAttribute('href', `${path}?limit=20#delivery-list`);
+
+  // and a broken page link (a limit out of range, a malformed or 129-character cursor) offers the
+  // first page of the same filters instead of an error summary that points at no field
+  for (const broken of ['limit=500', 'limit=20&cursor=%25%25%25', `limit=20&cursor=${'a'.repeat(129)}`]) {
+    await page.goto(`${path}?status=DELIVERED&${broken}`);
+    await expect(page.getByRole('heading', { level: 2, name: 'This page link is no longer valid' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'First page' })).toHaveAttribute('href', `${path}?limit=20&status=DELIVERED`);
+    await expect(page.getByText('There is a problem')).toHaveCount(0);
+  }
   await api.dispose();
 });

@@ -10,9 +10,9 @@ import { KeysetPager } from '#components/KeysetPager/KeysetPager.tsx';
 import Link from '#components/Link/Link.tsx';
 import { PageHeader } from '#components/PageHeader/PageHeader.tsx';
 import { PageProblemView } from '#components/ProblemView/ProblemView.tsx';
-import { activeFilterCount, filterParams, parseDeliveryFilters } from '#lib/delivery-filters.ts';
+import { activeFilterCount, checkDeliveriesQuery, filterParams } from '#lib/delivery-filters.ts';
 import type { DeliveryFilters as Filters } from '#lib/delivery-filters.ts';
-import { PAGE_SIZES, parseKeysetPage, single } from '#lib/paging.ts';
+import { PAGE_SIZES } from '#lib/paging.ts';
 import type { Query } from '#lib/paging.ts';
 import { listDeliveries } from '#server/dal/deliveries.ts';
 import { listEndpoints } from '#server/dal/endpoints.ts';
@@ -58,10 +58,7 @@ export default async function DeliveriesPage({ params, searchParams }: Props) {
     { label: project.name, href: `/projects/${project.id}` },
     { label: 'Deliveries' },
   ];
-  const filters = parseDeliveryFilters(query);
-  const page = parseKeysetPage(query, { defaultLimit: PAGE_SIZES.deliveries });
-  const limit = page.ok ? page.value.limit : PAGE_SIZES.deliveries;
-  const errors = { ...(filters.ok ? {} : filters.errors), ...(page.ok ? {} : page.errors) };
+  const { filters, page, fieldErrors: errors, pageLinkInvalid, limit } = checkDeliveriesQuery(query, PAGE_SIZES.deliveries);
   const valid: Filters = filters.ok ? filters.value : {};
   const choices = await load((call) => listEndpoints(call, project.id, { page: 0, size: PAGE_SIZES.endpointChoices }));
   const endpoints: readonly EndpointChoice[] | null =
@@ -72,14 +69,13 @@ export default async function DeliveriesPage({ params, searchParams }: Props) {
   );
   const firstPageHref = `${path}?${new URLSearchParams({ limit: String(limit), ...filterParams(valid) }).toString()}`;
   if (!filters.ok || !page.ok) {
-    // Invalid values reach no backend query: the form shows them with their errors (H.1). A
-    // malformed cursor alone offers the first page of the same filters.
-    const cursorOnly = filters.ok && single(query, 'cursor') !== undefined && Object.keys(errors).every((name) => name === 'cursor');
+    // Invalid values reach no backend query (H.1): the filters' errors are field errors; a malformed
+    // cursor or an out-of-range limit belongs to no field and offers the first page of the valid filters.
     return (
       <>
         <PageHeader title={title} crumbs={crumbs} />
         {filterForm}
-        {cursorOnly ? <PageProblemView problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={firstPageHref} headingLevel={2} /> : null}
+        {pageLinkInvalid ? <PageProblemView problem={{ kind: 'invalid-cursor' }} requestId="" retryHref={path} firstPageHref={firstPageHref} headingLevel={2} /> : null}
       </>
     );
   }
@@ -90,7 +86,7 @@ export default async function DeliveriesPage({ params, searchParams }: Props) {
     <>
       <PageHeader title={title} crumbs={crumbs} />
       {filterForm}
-      <section aria-label="Delivery list" className={styles['section']}>
+      <section id="delivery-list" aria-label="Delivery list" className={styles['section']}>
         {loaded.kind === 'problem' ? (
           <PageProblemView problem={loaded.problem} requestId={loaded.requestId} retryHref={path} firstPageHref={firstPageHref} organizationName={organization.name} headingLevel={2} />
         ) : loaded.value.deliveries.length === 0 && cursor === undefined && !filtered ? (
@@ -132,6 +128,7 @@ export default async function DeliveriesPage({ params, searchParams }: Props) {
               cursor={cursor}
               nextCursor={loaded.value.nextCursor}
               filters={filterParams(valid)}
+              fragment="#delivery-list"
               summary={`Showing ${loaded.value.deliveries.length} ${loaded.value.deliveries.length === 1 ? 'delivery' : 'deliveries'}`}
             />
           </>

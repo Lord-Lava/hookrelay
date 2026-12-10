@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { activeFilterCount, isInstant, localDateTimeToUtcIso, parseDeliveryFilters, sentInstant, utcIsoToLocalDateTime } from '#lib/delivery-filters.ts';
+import { activeFilterCount, checkDeliveriesQuery, isInstant, localDateTimeToUtcIso, parseDeliveryFilters, sentInstant, utcIsoToLocalDateTime } from '#lib/delivery-filters.ts';
 
 // The deliveries filters of docs/FRONTEND_PLAN.md F.6 D and H.1 (design E.16): the status enum, an
 // endpoint UUID and a created range whose datetime-local values the browser converts to UTC ISO.
@@ -136,4 +136,39 @@ describe('created-range hidden field', () => {
       assert.equal(sentInstant(local, current, 'Asia/Kolkata'), expected);
     });
   }
+});
+
+// ==================== LIST QUERY TESTS ====================
+
+describe('deliveries list query', () => {
+  const brokenLinks: ReadonlyArray<readonly [name: string, query: Record<string, string>]> = [
+    ['givenLimitOver100_whenListQueryChecked_thenPageLinkInvalidAndNoFieldError', { limit: '500' }],
+    ['givenMalformedCursor_whenListQueryChecked_thenPageLinkInvalidAndNoFieldError', { cursor: '%%%' }],
+    ['givenCursorOf129Characters_whenListQueryChecked_thenPageLinkInvalidAndNoFieldError', { cursor: 'a'.repeat(129) }],
+  ];
+  for (const [name, query] of brokenLinks) {
+    test(name, () => {
+      // Given / When
+      const checked = checkDeliveriesQuery({ status: 'DEAD_LETTERED', ...query }, 20);
+
+      // Then: no field error (the summary would point at no field), the first page of the valid filters
+      assert.deepEqual([checked.pageLinkInvalid, checked.fieldErrors, checked.limit, checked.filters.ok], [true, {}, 20, true]);
+    });
+  }
+
+  test('givenInvalidStatusAndCursor_whenListQueryChecked_thenFieldErrorAndPageLinkInvalid', () => {
+    // Given / When
+    const checked = checkDeliveriesQuery({ status: 'GONE', cursor: '%%%', limit: '50' }, 20);
+
+    // Then: the status stays a field error; the links use the default page size
+    assert.deepEqual([checked.pageLinkInvalid, Object.keys(checked.fieldErrors), checked.limit], [true, ['status'], 20]);
+  });
+
+  test('givenValidQuery_whenListQueryChecked_thenNoProblem', () => {
+    // Given / When
+    const checked = checkDeliveriesQuery({ limit: '50', cursor: 'abc_DEF-123' }, 20);
+
+    // Then
+    assert.deepEqual([checked.pageLinkInvalid, checked.fieldErrors, checked.limit], [false, {}, 50]);
+  });
 });
