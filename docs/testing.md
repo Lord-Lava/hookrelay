@@ -570,7 +570,9 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
 The `checks` job runs these scripts from the repository root, their unit tests with
 `python3 -m unittest discover -s scripts -p 'test_*.py'`, the Postman collection lint, the
 cloud-init schema check and the Gradle verification tasks of `check` that are not tests
-(`spotlessCheck`, `verifyImportHygiene`). Each shard job uploads its JUnit XML as
+(`spotlessCheck`, `verifyImportHygiene`); it also validates the alert rules and the Prometheus and
+Alertmanager configuration with the pinned `promtool` and `amtool` (skipped for a
+documentation-only pull request, like the Gradle steps). Each shard job uploads its JUnit XML as
 `junit-xml-shard-1` to `junit-xml-shard-3` (shard 3's includes `e2eTest`) and its
 `backend/build/reports/` (test reports and the plan evidence of the EXPLAIN gates) as
 `test-reports-shard-1` to `test-reports-shard-3`, kept 14 days, so test totals in a verification
@@ -579,33 +581,46 @@ record can be checked against the artifacts: the three shards' totals add up to 
 ### Required checks and the build job
 
 Branch protection requires `build`, `dependencies` and `static-analysis`. `build` is an aggregator:
-it needs `changes`, `gradle-dependencies` (see [Caches](#caches)), `checks`, the three shard jobs,
-`images` (the jar and the application SBOM, the image built from source with strict dependency
-verification, the dashboard image `hookrelay-frontend:local` with its image contract and the
-build-context test `scripts/test_frontend_build_context.sh`, the PostgreSQL image and the Keycloak
-image: every image of the run is built once, here; it records their image IDs as a job output and
-saves them as the artifact `e2e-images`, and the jar's and SBOM's reports as `package-reports`),
-`image` (after `images`: it loads `e2e-images`, fails unless every image has the ID `images`
-recorded, and runs the Compose smoke tests with Newman (it builds the Newman test tool, which only
-it uses), the beta topology checks, the observability checks and every Trivy scan, the dashboard
-image's gate under the report name `frontend` and `scripts/check-frontend-sbom.py` included; it
-puts `package-reports` back into `build-and-image-reports`), `frontend-e2e` (step F.3: after
-`images` and in parallel with `image`, one job per browser of `frontend/playwright.config.ts`,
-Chromium and Firefox, each on its own runner with its own stack; each loads `e2e-images`, checks
-the same image IDs and runs `scripts/verify-dashboard-e2e.py --project <browser>`, the Playwright
-suite of `frontend/e2e/` from the digest-pinned Playwright image against the beta topology with
-the real Keycloak, so the expected-test count, the JUnit check and the log-secret scan apply per
-browser; fail-fast is off; reports in the artifacts `frontend-e2e-reports-chromium` and
-`frontend-e2e-reports-firefox`; for a matrix job `needs.frontend-e2e.result` is the result of the
-whole job, success only when both browsers' jobs succeeded), `frontend` (the dashboard's
-`npm ci --ignore-scripts`, `npm audit signatures`, `npm ls --all`, lint, type check, unit tests,
-build, the built standalone server against a fake realm and console API (`npm run test:standalone`),
-audit gate, lock-file inventory, `scripts/check-frontend.py` and generated-types freshness;
-[frontend/README.md](../frontend/README.md)) and `static-analysis-typescript` (CodeQL
-`javascript-typescript`; a job of its own because CodeQL's build mode is per job, and required
-through `build` so the required check names stay unchanged), runs even when one of them failed
-(`always()`), and fails unless each of them succeeded and the shards' results pass the check
-above. A cancelled or skipped part fails it too, except for a documentation-only pull request.
+it needs every part below, runs even when one of them failed (`always()`), and fails unless each
+of them succeeded and the shards' results pass the check above. A cancelled or skipped part fails
+it too, except for a documentation-only pull request. The parts:
+
+- `changes`, `gradle-dependencies` (see [Caches](#caches)), `checks` and the three shard jobs.
+- `images`: every image of the run is built once, here, and the five builds run at the same time,
+  each build's log printed in a group of its own: the image built from source with strict
+  dependency verification, the dashboard image `hookrelay-frontend:local`, the PostgreSQL image,
+  the Keycloak image and the Newman test tool. Meanwhile the application SBOM (`cyclonedxBom`) runs
+  on the runner; no jar is built there, because the image build's own `bootJar` is the jar that
+  ships. Then the dashboard image's contract and the build-context test
+  `scripts/test_frontend_build_context.sh`; `scripts/ci-images.py save` records the five image IDs
+  as a job output and saves the images as the artifact `e2e-images`; the SBOM's reports go to
+  `package-reports`.
+- Four jobs that need `images` and run in parallel. Each loads `e2e-images` with
+  `scripts/ci-images.py load`, which fails unless the artifact holds exactly the five recorded
+  images and every loaded image has its recorded ID:
+  - `image-smoke`: the Compose smoke tests with Newman and the observability profile; Newman's
+    JUnit XML is in the artifact `image-smoke-reports`.
+  - `image-topology`: the beta topology statically, the nftables parse, the PostgreSQL image's CA
+    bundle and pgBackRest TLS check, and the live topology.
+  - `image-scans`: every Trivy gate, with the Trivy database cache: the application image, the
+    Newman image and the repository's secrets, the PostgreSQL, Keycloak and dashboard images (the
+    dashboard's under the report name `frontend`, with `scripts/check-frontend-sbom.py`), and the
+    third-party deployment images. It puts `package-reports` back into `build-and-image-reports`.
+  - `frontend-e2e` (step F.3: one job per browser of `frontend/playwright.config.ts`,
+    Chromium and Firefox, each on its own runner with its own stack; each loads `e2e-images`, checks
+    the same image IDs and runs `scripts/verify-dashboard-e2e.py --project <browser>`, the Playwright
+    suite of `frontend/e2e/` from the digest-pinned Playwright image against the beta topology with
+    the real Keycloak, so the expected-test count, the JUnit check and the log-secret scan apply per
+    browser; fail-fast is off; reports in the artifacts `frontend-e2e-reports-chromium` and
+    `frontend-e2e-reports-firefox`; for a matrix job `needs.frontend-e2e.result` is the result of the
+    whole job, success only when both browsers' jobs succeeded).
+- `frontend` (the dashboard's
+  `npm ci --ignore-scripts`, `npm audit signatures`, `npm ls --all`, lint, type check, unit tests,
+  build, the built standalone server against a fake realm and console API (`npm run test:standalone`),
+  audit gate, lock-file inventory, `scripts/check-frontend.py` and generated-types freshness;
+  [frontend/README.md](../frontend/README.md)) and `static-analysis-typescript` (CodeQL
+  `javascript-typescript`; a job of its own because CodeQL's build mode is per job, and required
+  through `build` so the required check names stay unchanged).
 
 ### Documentation-only pull requests
 
@@ -615,7 +630,7 @@ whether every changed path is a Markdown file that no build, test, image, smoke 
 reads: a Markdown file at the repository root, under `docs/`, or `frontend/README.md` or
 `infrastructure/README.md`, except the Gradle test inputs `docs/receiving-webhooks.md`,
 `docs/observability.md`, `docs/identity-operations.md` and `docs/runbooks/`. For such a pull request the `gradle-dependencies`,
-shard, `images`, `image`, `frontend`, `frontend-e2e`, `static-analysis-typescript`, `dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their
+shard, `images`, `image-smoke`, `image-topology`, `image-scans`, `frontend`, `frontend-e2e`, `static-analysis-typescript`, `dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their
 conditions, which GitHub reports as successful for a required check, and `checks` runs only the documentation
 checks and the script tests (which read the real documents); `build` then requires exactly that.
 Every other path, an empty or failed classification, and every other event (`push` to `main`,
@@ -640,8 +655,9 @@ build cache that `backend/gradle.properties` enables (`~/.gradle/caches/build-ca
 cached, so no task output, test results included, comes from an earlier run; every job starts
 from a clean checkout. Docker layers are not cached: the BuildKit cache backend for GitHub Actions
 needs actions that the repository has not admitted, and every image is built from source on every
-run, once, in the `images` job; `image` and `frontend-e2e` load those images from the run's
-artifact `e2e-images` and check their image IDs instead of building them again.
+run, once, in the `images` job; `image-smoke`, `image-topology`, `image-scans` and `frontend-e2e`
+load those images from the run's artifact `e2e-images` and check their image IDs instead of
+building them again.
 
 `scripts/gradle-ci.sh` runs every CI Gradle invocation. It retries only a build that failed with
 HTTP 429 from a dependency repository or a transient NVD API error (`429`, `502`, `503`, `504` or

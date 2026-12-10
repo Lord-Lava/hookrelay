@@ -49,8 +49,9 @@ The `Verify` workflow keeps these three check names. Since the CI speed-up of 20
 aggregator job: it passes only when the dependency warm-up (`gradle-dependencies`), the
 repository checks (`checks`), the three test shards
 (`test-shard-1` to `test-shard-3`, with `e2eTest` in the third), the image builds (`images`), the
-smoke tests and scans of those images (`image`), the dashboard jobs (`frontend`, the per-browser
-`frontend-e2e` jobs) and `static-analysis-typescript` all succeeded and the shards ran every test
+smoke tests, topology checks and scans of those images (`image-smoke`, `image-topology`,
+`image-scans`), the dashboard jobs (`frontend`, the per-browser `frontend-e2e` jobs) and
+`static-analysis-typescript` all succeeded and the shards ran every test
 class exactly once
 ([`docs/testing.md`](docs/testing.md), "Required checks and the build job"). The protection
 therefore needs no change. A pull request that changes only Markdown files which no build, test or

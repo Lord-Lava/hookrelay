@@ -4836,11 +4836,12 @@ dashboard as a container of the beta topology and releases it with the backend i
    error entries of both hosts carry none of the synthetic values.
 6. **CI and release.** On every pull request the `images` job of `verify.yml` builds
    `hookrelay-frontend:local` once, asserts its user, health check, heap limit and revision label,
-   runs the build-context test and hands the image on with the stack's other images; the `image`
-   job runs the Trivy gate (HIGH/CRITICAL, no ignore file) under the report name `frontend` and
-   `check-frontend-sbom.py` on that image, while the `frontend-e2e` jobs (one per browser) run the
-   Playwright suite (`scripts/verify-dashboard-e2e.py --project <browser>`) against it; both load it
-   from the same artifact and check its image ID. `release.yml` builds, scans and smoke-runs
+   runs the build-context test and hands the image on with the stack's other images; the
+   `image-scans` job runs the Trivy gate (HIGH/CRITICAL, no ignore file) under the report name
+   `frontend` and `check-frontend-sbom.py` on that image, `image-topology` runs the live topology
+   with it, and the `frontend-e2e` jobs (one per browser) run the Playwright suite
+   (`scripts/verify-dashboard-e2e.py --project <browser>`) against it; every one of them loads it
+   from the same artifact with `scripts/ci-images.py load` and checks its image ID. `release.yml` builds, scans and smoke-runs
    the image before any push, pushes it, writes its digest reference to the release asset
    `frontend-image-digest.txt` (`image-digest.txt` keeps naming only the backend), checks the pin,
    signs it keyless by digest, attests the checked image SBOM and verifies both with the workflow's

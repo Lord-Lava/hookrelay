@@ -119,8 +119,8 @@ private temporary directory because it contains the environment) and leave the r
 `endpoints`, `endpoint_subscriptions` and `events` unchanged. It then runs the smoke, the
 comprehensive and the read-only collection once each, with `--bail`, `--timeout-request 15000` and
 `--delay-request 250`. Newman writes JUnit XML to `backend/build/reports/newman/newman-smoke.xml`,
-`newman-api.xml` and `newman-readonly.xml`; CI uploads them in the `build-and-image-reports`
-artifact. A failing request fails the build. The runner always removes its own containers, network
+`newman-api.xml` and `newman-readonly.xml`; CI (job `image-smoke` of `.github/workflows/verify.yml`)
+uploads them in the `image-smoke-reports` artifact. A failing request fails the build. The runner always removes its own containers, network
 and volumes; credentials live only in mode-0600 temporary files and the disposable containers'
 environment, and are removed on exit. It does not access the normal development Compose project.
 

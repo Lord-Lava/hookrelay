@@ -20,8 +20,9 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
    dashboard's Playwright suite). The
    gates run in parallel jobs after a dependency warm-up (`gradle-dependencies`; then `checks`,
    `test-shard-1` to `test-shard-3`, `images`, `frontend`, `static-analysis-typescript`,
-   `dependencies`, `osv-lockfile`, `static-analysis`; after `images`, `image` and the
-   `frontend-e2e` jobs (one per browser) in parallel on the images `images` built; `build` requires
+   `dependencies`, `osv-lockfile`, `static-analysis`; after `images`, `image-smoke`,
+   `image-topology`, `image-scans` and the `frontend-e2e` jobs (one per browser) in parallel on the
+   images `images` built; `build` requires
    all of its parts), and the documentation-only path filter applies to pull requests only, so a
    release runs every gate. The `images` job's images are test builds; the `release` job below
    builds the release images again from source. `release.yml` only calls `verify.yml` and needs its
