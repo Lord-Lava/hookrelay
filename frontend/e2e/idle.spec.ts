@@ -1,0 +1,443 @@
+import { expect, test } from '@playwright/test';
+import type { Page, Request, TestInfo } from '@playwright/test';
+
+import { expectNoSeriousAxeViolationsInState } from './axe-states.ts';
+import { endServerSession, ENDED, IdleActions, idleDialog, live, pageNow, recordIdleDialog, ServerSession } from './idle-actions.ts';
+import {
+  createOrganization,
+  DASHBOARD,
+  endKeycloakSessions,
+  PROTECTED_HEADING,
+  PROTECTED_PAGE,
+  reachSignIn,
+  SESSION_COOKIE,
+  signIn,
+  uniqueName,
+  userFor,
+} from './support.ts';
+import type { TestUser, UserLabel } from './support.ts';
+
+/**
+ * The session's time-limit warning (docs/FRONTEND_PLAN.md F.9 H and J; design D.20) in the real
+ * browsers against the real stack. The browser's clock is Playwright's fake clock (`page.clock`):
+ * `runFor` lets time pass on both its clocks, `pauseAt` with `setSystemTime` freezes
+ * `performance.now()` while the wall clock jumps (a device sleep), `install({ time })` sets the
+ * wall clock off the server's. The server's clock is the test's: the built image's cannot be
+ * moved, so its two Server Actions run for real and the test rewrites the duration in their
+ * answers (e2e/idle-actions.ts), or lets the real answer through. Where a test needs the server to
+ * say "ended", the BFF session really ends (a sign-out of its cookie from elsewhere), as it would
+ * at its idle or absolute timeout; the store's rules themselves (a read never touches, an extension
+ * never moves the absolute deadline) are proven by test/idle-deadline.test.ts, the standalone
+ * check and test/idle-session.test.ts.
+ */
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const WARNING_WINDOW = 2 * MINUTE;
+const WATCHDOG_INTERVAL = 15_000;
+const TITLE = 'Your session is about to end';
+const IDLE_TEXT = 'You will be signed out in 2 minutes because you have been inactive.';
+const ABSOLUTE_TEXT = 'Your session reaches its maximum length in 2 minutes. Sign in again to continue.';
+
+interface Setup {
+  readonly user: TestUser;
+  readonly actions: IdleActions;
+  /** Every opening and closing of the dialog ('open', 'closed'), across navigations. */
+  readonly openings: string[];
+  /** Every request to /auth/session-ended. */
+  readonly sessionEnded: Request[];
+}
+
+/**
+ * Signs in with the real clock, leaves the dashboard (so no earlier document answers a planned
+ * read), then installs the idle answers' rewriting and the fake clock, `offset` from the real time.
+ */
+async function signedInWithFakeClock(page: Page, testInfo: TestInfo, label: UserLabel, offset = 0): Promise<Setup> {
+  const user = userFor(testInfo, label);
+  await signIn(page, user);
+  await page.goto('about:blank');
+  const actions = await IdleActions.install(page);
+  const openings = await recordIdleDialog(page);
+  const sessionEnded: Request[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/auth/session-ended') {
+      sessionEnded.push(request);
+    }
+  });
+  await page.clock.install({ time: Date.now() + offset });
+  return { user, actions, openings, sessionEnded };
+}
+
+/** Opens the protected page (the users of these tests have no membership) and waits for its first read. */
+async function openProtectedPage(page: Page, actions: IdleActions): Promise<void> {
+  const reads = actions.count('read');
+  await page.goto(PROTECTED_PAGE);
+  await expect(page.getByRole('heading', { level: 1, name: PROTECTED_HEADING })).toBeVisible();
+  await actions.received('read', reads + 1);
+}
+
+function warning(page: Page): ReturnType<Page['getByRole']> {
+  return page.getByRole('dialog', { name: TITLE });
+}
+
+function toSessionEnded(page: Page): Promise<Request> {
+  return page.waitForRequest((request) => new URL(request.url()).pathname === '/auth/session-ended');
+}
+
+/** Freezes performance.now() and moves the wall clock on by `milliseconds`: a device sleep (macOS, Linux). */
+async function sleepDevice(page: Page, milliseconds: number): Promise<void> {
+  await page.clock.pauseAt((await pageNow(page)) + 1_000);
+  await page.clock.setSystemTime((await pageNow(page)) + milliseconds);
+}
+
+function reads(actions: IdleActions): IdleActions['seen'] {
+  return actions.seen.filter((action) => action.kind === 'read');
+}
+
+// ==================== WARNING AND EXTENSION ====================
+
+test('givenIdleSession_whenWarningShown_thenExtendKeepsSession', async ({ page }, testInfo) => {
+  // Given: the server says the session ends in 2 minutes 5 seconds, and 1 minute 50 seconds when
+  // it is asked again; focus is on the skip link
+  const { actions, openings } = await signedInWithFakeClock(page, testInfo, 'idleExtender');
+  actions.answer('read', live(WARNING_WINDOW + 5_000));
+  actions.answer('read', live(110_000));
+  await openProtectedPage(page, actions);
+  await page.keyboard.press('Tab');
+  const skipLink = page.getByRole('link', { name: 'Skip to main content' });
+  await expect(skipLink).toBeFocused();
+
+  // When: the fake clock reaches the warning (the countdown asks the server again)
+  await page.clock.runFor(6_000);
+
+  // Then: the dialog, announced by its name and description, "Stay signed in" focused, focus trapped
+  const dialog = warning(page);
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toHaveAccessibleDescription(IDLE_TEXT);
+  const stay = dialog.getByRole('button', { name: 'Stay signed in' });
+  await expect(stay).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(dialog.getByRole('button', { name: 'Sign out' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(stay).toBeFocused();
+  await page.evaluate(() => document.querySelector<HTMLElement>('main a')?.focus());
+  await expect(stay).toBeFocused();
+
+  // When: "Stay signed in", by keyboard; the real extendSession() runs and its answer passes as it is
+  await page.keyboard.press('Enter');
+
+  // Then: the dialog closes and focus returns to the skip link; the server touched the session
+  await expect(idleDialog(page)).toBeHidden();
+  await expect(skipLink).toBeFocused();
+  await actions.received('extend', 1);
+  const extension = actions.seen.find((action) => action.kind === 'extend');
+  expect(extension?.real.session === 'live' && extension.real.remainingMs > 29 * MINUTE, 'the real extension answered the full idle timeout').toBe(true);
+  // and the next page load succeeds without signing in
+  await page.reload();
+  await expect(page).toHaveURL(`${DASHBOARD}${PROTECTED_PAGE}`);
+  await expect(page.getByRole('heading', { level: 1, name: PROTECTED_HEADING })).toBeVisible();
+  expect(openings).toEqual(['open', 'closed']);
+});
+
+test('givenAbsoluteTimeoutReached_whenExtendClicked_thenSignedOut', async ({ page }, testInfo) => {
+  // Given: the warning is open (the server said 1 minute 40 seconds); then the server's session ends
+  // as at its absolute timeout (the BFF session signed out from elsewhere, Keycloak's SSO session
+  // with it), while the page keeps its cookie
+  const { user, actions } = await signedInWithFakeClock(page, testInfo, 'idleAbsolute');
+  actions.answer('read', live(100_000));
+  await openProtectedPage(page, actions);
+  const stay = warning(page).getByRole('button', { name: 'Stay signed in' });
+  await expect(stay).toBeFocused();
+  await endServerSession(page);
+  await endKeycloakSessions(user);
+
+  // When: "Stay signed in"; the real extendSession() answers ended
+  await reachSignIn(page, () => Promise.all([toSessionEnded(page), page.keyboard.press('Enter')]));
+
+  // Then: signed out: the extension's real answer was ended, the session cookie is cleared, and
+  // Keycloak asks for the password
+  expect(actions.seen.filter((action) => action.kind === 'extend').map((action) => action.real)).toEqual([ENDED]);
+  expect((await page.context().cookies(DASHBOARD)).some((cookie) => cookie.name === SESSION_COOKIE)).toBe(false);
+  await expect(page.locator('#username')).toBeVisible();
+});
+
+test('givenClientNavigationWithinIdleWindow_whenWarningDue_thenNoDialog', async ({ page }, testInfo) => {
+  // Given: an organization's overview; the server's session (the test's clock) has 30 minutes idle
+  const user = userFor(testInfo, 'idleNavigator');
+  await signIn(page, user);
+  const organizationId = await createOrganization(page, uniqueName('Idle navigation'));
+  await page.goto('about:blank');
+  const actions = await IdleActions.install(page);
+  const openings = await recordIdleDialog(page);
+  const server = new ServerSession();
+  actions.answerAlways('read', () => server.deadline());
+  await page.clock.install();
+  const overview = `/organizations/${organizationId}`;
+  await page.goto(overview);
+  await actions.received('read', 1);
+  const navigation = page.getByRole('navigation', { name: 'Main' });
+
+  // When: forty minutes pass; every five minutes the user follows a sidebar link (a soft navigation:
+  // a request the server counts as activity, without a new document)
+  for (let minute = 1; minute <= 40; minute += 1) {
+    server.advance(MINUTE);
+    await page.clock.runFor(MINUTE);
+    if (minute % 5 === 0) {
+      const members = minute % 10 === 5;
+      await navigation.getByRole('link', { name: members ? 'Members' : 'Overview' }).click();
+      await page.waitForURL(`${DASHBOARD}${overview}${members ? '/members' : ''}`);
+      server.request();
+    }
+  }
+
+  // Then: one more read when the countdown reached two minutes before the first deadline (and no
+  // other: the warning stayed mounted), its answer outside the window; the dialog never opened
+  expect(reads(actions).map((action) => action.sent.session === 'live' && action.sent.remainingMs > WARNING_WINDOW)).toEqual([true, true]);
+  expect(openings).toEqual([]);
+});
+
+test('givenIdleDeadlineBeyondAbsoluteExpiry_whenWarningDue_thenWarnAtAbsoluteDeadline', async ({ page }, testInfo) => {
+  // Given: a session created 11 hours 50 minutes ago and active a minute ago: its idle deadline (29
+  // minutes away) lies beyond its absolute one (10 minutes away)
+  const { actions, openings } = await signedInWithFakeClock(page, testInfo, 'idleBeyondAbsolute');
+  let server = new ServerSession({ createdAgoMs: 12 * HOUR - 10 * MINUTE, lastSeenAgoMs: MINUTE });
+  actions.answerAlways('read', () => server.deadline());
+  actions.answerAlways('extend', () => {
+    server.extend();
+    return server.deadline();
+  });
+  await openProtectedPage(page, actions);
+
+  // When: 7 minutes 50 seconds pass: no warning yet; then 20 seconds more
+  server.advance(7 * MINUTE + 50_000);
+  await page.clock.runFor(7 * MINUTE + 50_000);
+  expect(openings).toEqual([]);
+  server.advance(20_000);
+  await page.clock.runFor(20_000);
+
+  // Then: the warning two minutes before the absolute deadline, with its copy: "Close" focused,
+  // "Sign out now", and no "Stay signed in"
+  const dialog = warning(page);
+  await expect(dialog).toHaveAccessibleDescription(ABSOLUTE_TEXT);
+  await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
+  await expect(dialog.getByRole('button', { name: 'Sign out now' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Stay signed in' })).toHaveCount(0);
+  // and once closed (Escape) it stays closed: a resume asks the server, which still says the absolute limit
+  await page.keyboard.press('Escape');
+  await expect(idleDialog(page)).toBeHidden();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await actions.received('read', 3);
+  await expect(idleDialog(page)).toBeHidden();
+
+  // When: on a new page load the idle limit comes first, 1 minute 40 seconds away, the absolute
+  // one 1 minute 50 seconds away, and the user stays signed in
+  server = new ServerSession({ createdAgoMs: 12 * HOUR - 110_000, lastSeenAgoMs: 30 * MINUTE - 100_000 });
+  await openProtectedPage(page, actions);
+  await expect(dialog).toHaveAccessibleDescription(IDLE_TEXT);
+  await expect(dialog.getByRole('button', { name: 'Stay signed in' })).toBeFocused();
+  await page.keyboard.press('Enter');
+
+  // Then: the extension cannot pass the absolute deadline: the dialog stays, now with the absolute
+  // copy, and focus on "Close"
+  await actions.received('extend', 1);
+  await expect(dialog).toHaveAccessibleDescription(ABSOLUTE_TEXT);
+  await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
+});
+
+// ==================== BROWSER CLOCK SKEW ====================
+
+test('givenBrowserClockOneHourAhead_whenSessionActive_thenNoRedirectLoopAndWarningOnServerDuration', async ({ page }, testInfo) => {
+  // Given: the browser's clock an hour ahead of the server's; the server says 30 minutes, and 1
+  // minute 55 seconds when it is asked two minutes before that end
+  const { actions, openings, sessionEnded } = await signedInWithFakeClock(page, testInfo, 'idleClockAhead', HOUR);
+  actions.answer('read', live(30 * MINUTE));
+  actions.answer('read', live(115_000));
+  await openProtectedPage(page, actions);
+
+  // When: 28 minutes pass
+  await page.clock.runFor(28 * MINUTE);
+
+  // Then: no redirect and no loop of reads (the hydration read and the one at the warning), and the
+  // warning on the server's two minutes
+  await expect(warning(page)).toHaveAccessibleDescription(IDLE_TEXT);
+  expect(reads(actions).map((action) => action.sent)).toEqual([live(30 * MINUTE), live(115_000)]);
+  expect(sessionEnded).toEqual([]);
+  await expect(page).toHaveURL(`${DASHBOARD}${PROTECTED_PAGE}`);
+  expect(openings).toEqual(['open']);
+});
+
+test('givenBrowserClockOneHourBehind_whenSessionExpires_thenWarningAndServerConfirmedRedirect', async ({ page }, testInfo) => {
+  // Given: the browser's clock an hour behind the server's; the server says 30 minutes, then 1
+  // minute 55 seconds at the warning
+  const { actions, sessionEnded } = await signedInWithFakeClock(page, testInfo, 'idleClockBehind', -HOUR);
+  actions.answer('read', live(30 * MINUTE));
+  actions.answer('read', live(115_000));
+  await openProtectedPage(page, actions);
+
+  // When: 28 minutes pass
+  await page.clock.runFor(28 * MINUTE);
+
+  // Then: the warning on the server's duration, and no redirect yet
+  await expect(warning(page)).toHaveAccessibleDescription(IDLE_TEXT);
+  expect(sessionEnded).toEqual([]);
+
+  // When: the server's session ends (the real one, signed out from elsewhere) and the countdown
+  // reaches zero; the zero recheck's real answer passes unchanged
+  await endServerSession(page);
+  const redirected = toSessionEnded(page);
+  await page.clock.runFor(WARNING_WINDOW);
+  const request = await redirected;
+
+  // Then: the redirect followed the server's own "ended", the answer of the zero recheck
+  expect(reads(actions)[2]).toEqual({ kind: 'read', real: ENDED, sent: ENDED });
+  expect(new URL(request.url()).searchParams.get('returnTo')).toBe(PROTECTED_PAGE);
+});
+
+// ==================== LOCAL COUNTDOWN AT ZERO ====================
+
+test('givenLocalCountdownZeroAndPositiveServerDuration_whenRechecked_thenRearmedWithoutRedirect', async ({ page }, testInfo) => {
+  // Given: the warning is open (the server said 1 minute 50 seconds)
+  const { actions, openings, sessionEnded } = await signedInWithFakeClock(page, testInfo, 'idleRearm');
+  actions.answer('read', live(110_000));
+  await openProtectedPage(page, actions);
+  await expect(warning(page)).toBeVisible();
+
+  // When: the local countdown reaches zero, and the server says 20 minutes (activity elsewhere)
+  actions.answer('read', live(20 * MINUTE));
+  await page.clock.runFor(110_000);
+
+  // Then: re-armed: the dialog closed, no redirect
+  await actions.received('read', 2);
+  await expect(idleDialog(page)).toBeHidden();
+  expect(sessionEnded).toEqual([]);
+  await expect(page).toHaveURL(`${DASHBOARD}${PROTECTED_PAGE}`);
+  expect(openings).toEqual(['open', 'closed']);
+});
+
+// ==================== RESUME AFTER SLEEP ====================
+
+test('givenFrozenPerformanceNowAcrossSimulatedSleep_whenVisibilityChangesToVisible_thenDialogHiddenUntilPostResumeDeadlineAndExpiredRedirects', async ({ page }, testInfo) => {
+  // Given: the warning is open; its zero recheck is in flight (held) when the device sleeps an hour
+  const { actions, openings } = await signedInWithFakeClock(page, testInfo, 'idleSleeper');
+  actions.answer('read', live(110_000));
+  await openProtectedPage(page, actions);
+  await expect(warning(page)).toBeVisible();
+  const preResume = actions.hold('read');
+  await page.clock.runFor(110_000);
+  await preResume.arrived;
+  await sleepDevice(page, HOUR);
+  const postResume = actions.hold('read');
+
+  // When: the tab becomes visible
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+
+  // Then: the dialog is hidden at once; the pre-resume answer (1 minute left) arrives and is
+  // discarded; the dialog stays hidden until the post-resume answer, whose duration it then shows
+  await expect(idleDialog(page)).toBeHidden();
+  preResume.release(live(60_000));
+  await postResume.arrived;
+  await expect(idleDialog(page)).toBeHidden();
+  postResume.release(live(110_000));
+  await expect(warning(page)).toHaveAccessibleDescription(IDLE_TEXT);
+  expect(openings).toEqual(['open', 'closed', 'open']);
+
+  // When: the device sleeps again, the server's session ends meanwhile, and the tab becomes visible
+  await endServerSession(page);
+  await page.clock.setSystemTime((await pageNow(page)) + HOUR);
+  const redirected = toSessionEnded(page);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+
+  // Then: hidden at once, and the post-resume read's real answer, ended, sends the browser to /auth/session-ended
+  await redirected;
+  expect(reads(actions)[3]).toEqual({ kind: 'read', real: ENDED, sent: ENDED });
+  expect(openings).toEqual(['open', 'closed', 'open', 'closed']);
+});
+
+test('givenBfcacheRestore_whenPageshowPersistedFires_thenStaleDeadlineDiscardedAndFreshDeadlineChecked', async ({ page }, testInfo) => {
+  // Given: the check two minutes before the end is in flight (held) when the page is put in the
+  // back-forward cache
+  const { actions } = await signedInWithFakeClock(page, testInfo, 'idleBfcache');
+  actions.answer('read', live(10 * MINUTE));
+  await openProtectedPage(page, actions);
+  const stale = actions.hold('read');
+  await page.clock.runFor(8 * MINUTE);
+  await stale.arrived;
+  const fresh = actions.hold('read');
+
+  // When: the page is shown from the back-forward cache (pageshow with persisted)
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+
+  // Then: the stale answer (1 minute left) arrives first and is discarded; the fresh check decides
+  // (1 minute 50 seconds: the dialog says 2 minutes, not the stale 1)
+  stale.release(live(60_000));
+  await fresh.arrived;
+  await expect(idleDialog(page)).toBeHidden();
+  fresh.release(live(110_000));
+  await expect(warning(page)).toHaveAccessibleDescription(IDLE_TEXT);
+  // and a pageshow that is not a restore asks nothing
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false })));
+  await page.waitForLoadState('networkidle');
+  expect(reads(actions)).toHaveLength(3);
+});
+
+test('givenVisibleTabSleepWithoutVisibilityOrPageshowEvents_whenWallClockJumpsPastDeadline_thenWatchdogDetectsWakeHidesDialogAndRedirectsOnExpiredCheck', async ({ page }, testInfo) => {
+  // Given: the warning is open; its zero recheck is in flight (held) when the device sleeps 45
+  // minutes with the tab visible; the server's session ends meanwhile; performance.now() is frozen
+  const { actions, openings } = await signedInWithFakeClock(page, testInfo, 'idleWatchdog');
+  actions.answer('read', live(110_000));
+  await openProtectedPage(page, actions);
+  await expect(warning(page)).toBeVisible();
+  const preWake = actions.hold('read');
+  await page.clock.runFor(110_000);
+  await preWake.arrived;
+  await endServerSession(page);
+  await sleepDevice(page, 45 * MINUTE);
+  const redirected = toSessionEnded(page);
+
+  // When: the watchdog's next tick; no visibilitychange and no pageshow event
+  await page.clock.runFor(WATCHDOG_INTERVAL);
+
+  // Then: the wake is detected: the dialog is hidden; the pre-wake answer (1 minute left) is
+  // discarded, and the post-wake read's real answer, ended, sends the browser to /auth/session-ended
+  await expect(idleDialog(page)).toBeHidden();
+  preWake.release(live(60_000));
+  await redirected;
+  expect(reads(actions)[2]).toEqual({ kind: 'read', real: ENDED, sent: ENDED });
+  expect(openings).toEqual(['open', 'closed']);
+});
+
+// ==================== ACCESSIBILITY ====================
+
+test('givenIdleWarning_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', async ({ page }, testInfo) => {
+  // Given: its three forms, each opened by the server's answers (Chromium scans them live, Firefox
+  // in a fresh document: e2e/axe-states.ts)
+  const { actions } = await signedInWithFakeClock(page, testInfo, 'idleAxe');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+
+  // When / Then: at the idle limit
+  actions.answer('read', live(100_000));
+  await openProtectedPage(page, actions);
+  await expect(warning(page).getByRole('button', { name: 'Stay signed in' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'idle warning');
+  // at the absolute limit
+  actions.answer('read', live(100_000, 'absolute'));
+  await openProtectedPage(page, actions);
+  await expect(warning(page).getByRole('button', { name: 'Close' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'idle warning at the absolute limit');
+  // and when the server cannot be asked: the zero recheck fails; "Try again" asks again
+  actions.answer('read', live(100_000));
+  await openProtectedPage(page, actions);
+  actions.fail('read');
+  await page.clock.runFor(100_000);
+  const unconfirmed = page.getByRole('dialog', { name: 'We could not check your session' });
+  await expect(unconfirmed).toHaveAccessibleDescription('You may still be signed in. Check your connection, then try again.');
+  const tryAgain = unconfirmed.getByRole('button', { name: 'Try again' });
+  await expect(tryAgain).toBeFocused();
+  expect(actions.failed).toBe(1);
+  await page.keyboard.press('Enter');
+  await expect(idleDialog(page)).toBeHidden();
+  actions.fail('read');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(tryAgain).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'idle warning, session not confirmed');
+});
