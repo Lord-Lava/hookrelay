@@ -5070,3 +5070,6 @@ session limit and the pending manual screen-reader pass and second-person review
 [`docs/verification/dashboard-accessibility.md`](verification/dashboard-accessibility.md). No ADR
 changes: the step adds no dependency, and its two Server Actions read and touch the existing BFF
 session (ADR-037).
+
+
+After that run the F.7 base gained one more end-to-end regression (a delayed Keycloak lookup followed by a Keycloak `DELETE` 503, answered within the deletion's own deadline), so the suite now has (98 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox); that test was run with F.7 and is not part of the F.9 run above.
