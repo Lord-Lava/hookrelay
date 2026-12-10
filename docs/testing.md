@@ -718,7 +718,7 @@ a manual run of `nvd-refresh.yml` on `main` once NVD answers again (or the next 
 never raise `--max-age-hours`.
 
 Trivy's databases (`~/.cache/hookrelay/trivy`, prefix `trivy-Linux-0.76.2-`) are saved by the
-`image` job only on a push to `main`, still even when a scan fails; pull requests restore main's
+`image-scans` job only on a push to `main`, still even when a scan fails; pull requests restore main's
 newest entry and never save one (a merge-ref entry of about 1 GB would serve only re-runs of that
 pull request), and Release restores without saving. Trivy 0.76.2 decides freshness itself: it
 downloads the vulnerability database again when the restored one is past the `NextUpdate` in its
@@ -727,8 +727,9 @@ metadata, unless it was downloaded within the last hour, and the Java database w
 the v0.76.2 tag); a failed download fails the scan. So a pull request after a quiet day on `main`
 downloads instead of reusing the cache: slower, never staler than before.
 
-After the saves of a push to `main`, the `cache-prune` job of `verify.yml` (and the `prune` job of
-`nvd-refresh.yml` for its own save) runs
+After the saves of a push to `main`, the `cache-prune` job of `verify.yml` (which needs the two
+jobs that save, `dependencies` and `image-scans`; and the `prune` job of `nvd-refresh.yml` for its
+own save) runs
 [`scripts/ci-cache-prune.py`](../scripts/ci-cache-prune.py). For each prefix it lists main's
 entries, keeps the two newest (the one just saved included) and deletes older entries whose key is
 the prefix followed by `<run id>-<run attempt>`. It deletes nothing when the just-saved entry is not

@@ -6,16 +6,18 @@ name: Verify
 # at the same time, the image from source, the dashboard image (frontend/Dockerfile, step F.3 of
 # docs/FRONTEND_PLAN.md), the PostgreSQL image, the Keycloak image and the Newman test tool, and hands
 # the five images on as the artifact e2e-images with their image IDs as a job output; four jobs then
-# run in parallel on those images, each loading that artifact and checking those IDs: image-smoke
-# (the Compose smoke tests with Postman, the observability profile), image-topology (the beta
-# topology, static and live, and the PostgreSQL image's TLS trust), image-scans (every Trivy gate
-# and image SBOM) and frontend-e2e, the dashboard's Playwright tests against the full stack, one job
-# per browser (Chromium, Firefox; step F.3); checks also validates the alert rules and the
-# Prometheus and Alertmanager configuration, which need none of the run's images; frontend installs, lints, type-checks, tests, builds, runs the built server, audits and
+# run in parallel on those images, each checking the artifact against those IDs and loading the
+# images it uses: image-smoke (the Compose smoke tests with Postman, the observability profile),
+# image-topology (the beta topology, static and live, and the PostgreSQL image's TLS trust),
+# image-scans (every Trivy gate and image SBOM) and frontend-e2e, the dashboard's Playwright tests
+# against the full stack, one job per browser (Chromium, Firefox; step F.3); checks also validates
+# the alert rules and the Prometheus and Alertmanager configuration, which need none of the run's
+# images; frontend installs, lints, type-checks, tests, builds, runs the built server, audits and
 # inventories the dashboard (frontend/, steps F.1 and F.2); static-analysis-typescript runs CodeQL on
 # the TypeScript and JavaScript; build is the required check that passes only when every one of those
 # parts succeeded and the shards together ran every test class once. dependencies and static-analysis
-# are the other required checks. cache-prune runs after a push to main only and is hygiene, not a gate.
+# are the other required checks. cache-prune runs after a push to main only, after dependencies and
+# image-scans (the two jobs that save the database caches), and is hygiene, not a gate.
 #
 # Vulnerability-database caches (docs/testing.md, "NVD and Trivy database caches"): only a push to
 # main saves the nvd-db-v1- (Dependency-Check) and trivy- entries; pull requests restore main's
@@ -842,12 +844,6 @@ jobs:
           cat "$RUNNER_TEMP/playwright-pull.log"
           [ "$pulled" -eq 0 ] || { echo "::error::docker pull of the Playwright image exited $pulled"; exit 1; }
           exit "$loaded"
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        # Pinned like image-smoke's, so any keytool or Java the harness uses is Temurin 25.0.5+8 and
-        # never the runner's unpinned default JDK.
-        with:
-          distribution: temurin
-          java-version: '25.0.5+8'
       - name: Run the dashboard's end-to-end tests against the full stack (${{ matrix.browser }})
         env:
           BROWSER: ${{ matrix.browser }}
@@ -1035,8 +1031,9 @@ jobs:
     # included; it deletes nothing when this run's entry is not listed, and a failed request only
     # warns (scripts/ci-cache-prune.py). The only job of this file with actions: write; it runs no
     # build code. Release grants actions: write to its call of this file only because a called job
-    # may not request more than its caller grants; the job is skipped there (tag ref).
-    needs: [dependencies, image]
+    # may not request more than its caller grants; the job is skipped there (tag ref). It needs the
+    # two jobs that save those prefixes: dependencies (nvd-db-v1-) and image-scans (trivy-).
+    needs: [dependencies, image-scans]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
