@@ -6,7 +6,7 @@ import type { SyntheticEvent } from 'react';
 
 import { Banner } from '#components/Banner/Banner.tsx';
 import { button } from '#components/Button/Button.tsx';
-import { HIDDEN, IdleMonitor, sessionEndedUrl } from '#lib/idle-session.ts';
+import { browserClocks, escapeAction, HIDDEN, IdleMonitor, minutesText, sessionEndedUrl } from '#lib/idle-session.ts';
 import type { IdleDeadline, IdleView } from '#lib/idle-session.ts';
 
 import styles from './IdleWarning.module.css';
@@ -18,10 +18,6 @@ export interface IdleWarningProps {
   readonly readDeadline: () => Promise<IdleDeadline>;
   /** The `extendSession()` Server Action. */
   readonly extend: () => Promise<IdleDeadline>;
-}
-
-function minutesText(minutes: number): string {
-  return minutes === 1 ? '1 minute' : `${minutes} minutes`;
 }
 
 /** The sign-out form of the account menu (a plain POST, so it works whatever the dialog's state). */
@@ -42,8 +38,12 @@ function SignOutButton({ label, disabled }: { readonly label: string; readonly d
  * Escape does the same, since closing the warning means carrying on) and "Sign out". At the
  * absolute limit, which nothing can move: "Sign out now" and "Close" (focused; Escape closes). When
  * the server cannot be asked, "Try again" instead of treating the session as ended. The modal top
- * layer traps focus, the browser returns it to where it was when the dialog closes, and the title and
- * body are its accessible name and description, read when focus moves in. The timing is
+ * layer makes the page inert (Tab moves between the dialog's controls and the browser's own
+ * interface), the browser returns focus to where it was when the dialog closes, and the title and
+ * body are its accessible name and description, read when focus moves in. While a request runs the
+ * focused button stays focusable (`aria-disabled`), so focus never falls to the page; when the
+ * dialog changes form while open (the absolute limit after "Stay signed in", or a failed check) it
+ * is closed and opened again, so the new title and text are announced. The timing is
  * `IdleMonitor`'s (`#lib/idle-session.ts`).
  */
 export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps) {
@@ -57,8 +57,7 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
   // The first render's props: the layout's value and the two Server Action references.
   const startMonitor = useEffectEvent((): IdleMonitor => {
     const instance = new IdleMonitor({
-      monotonicNow: () => performance.now(),
-      wallNow: () => Date.now(),
+      ...browserClocks(),
       isVisible: () => document.visibilityState === 'visible',
       timers: {
         setTimeout: (callback, milliseconds) => window.setTimeout(callback, milliseconds),
@@ -99,18 +98,25 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
   }, []);
 
   const open = view.kind !== 'hidden';
+  const form = view.kind === 'hidden' ? null : view.kind === 'warning' ? `warning-${view.limit}` : 'unconfirmed';
+  const shownForm = useRef<string | null>(null);
   useEffect(() => {
     const element = dialog.current;
     if (element === null) {
       return;
     }
-    if (open && !element.open) {
-      element.showModal();
-      focusTarget.current?.focus();
-    } else if (!open && element.open) {
+    if (form !== null && element.open && shownForm.current !== form) {
+      // A new form while open: close and open again, so the title and text are announced anew.
       element.close();
     }
-  }, [open]);
+    if (form !== null && !element.open) {
+      element.showModal();
+      focusTarget.current?.focus();
+    } else if (form === null && element.open) {
+      element.close();
+    }
+    shownForm.current = form;
+  }, [form]);
 
   // A variant change while open (the absolute limit after "Stay signed in") or a button that was
   // disabled while pending can leave focus on nothing: put it back on the dialog's first choice.
@@ -124,12 +130,18 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
   const onCancel = (event: SyntheticEvent<HTMLDialogElement>): void => {
     event.preventDefault();
     const current = monitor.current;
-    if (view.kind === 'warning' && view.limit === 'idle') {
-      void current?.extend();
-    } else if (view.kind === 'warning') {
-      current?.dismissAbsolute();
-    } else {
-      current?.dismissUnconfirmed();
+    switch (escapeAction(view)) {
+      case 'extend':
+        void current?.extend();
+        break;
+      case 'dismiss-absolute':
+        current?.dismissAbsolute();
+        break;
+      case 'dismiss-unconfirmed':
+        current?.dismissUnconfirmed();
+        break;
+      case 'none':
+        break;
     }
   };
 
@@ -164,14 +176,14 @@ export function IdleWarning({ initial, readDeadline, extend }: IdleWarningProps)
             {view.kind === 'unconfirmed' ? (
               <>
                 <SignOutButton label="Sign out" disabled={view.pending} />
-                <button type="button" ref={focusTarget} className={button.primary} disabled={view.pending} onClick={() => monitor.current?.retry()}>
+                <button type="button" ref={focusTarget} className={button.primary} aria-disabled={view.pending} onClick={() => monitor.current?.retry()}>
                   {view.pending ? 'Checking…' : 'Try again'}
                 </button>
               </>
             ) : view.limit === 'idle' ? (
               <>
                 <SignOutButton label="Sign out" disabled={view.pending} />
-                <button type="button" ref={focusTarget} className={button.primary} disabled={view.pending} onClick={() => void monitor.current?.extend()}>
+                <button type="button" ref={focusTarget} className={button.primary} aria-disabled={view.pending} onClick={() => void monitor.current?.extend()}>
                   {view.pending ? 'Staying signed in…' : 'Stay signed in'}
                 </button>
               </>

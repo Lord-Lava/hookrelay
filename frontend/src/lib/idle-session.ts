@@ -11,7 +11,9 @@
  *   again: activity in this tab or another (a soft navigation, a form) moves the server's deadline,
  *   so only a server answer inside the warning window opens the dialog, and only a server answer of
  *   "ended" signs the browser out. A local countdown that reaches zero asks the server again too; a
- *   failed request shows "try again" and never counts as the session's end.
+ *   failed request shows "try again" and never counts as the session's end; the server is then
+ *   asked again on its own, backing off from 30 seconds to two minutes, also after the user closed
+ *   that dialog.
  * - **Resume.** Browsers on macOS and Linux do not advance `performance.now()` while the device
  *   sleeps, and waking a visible tab may fire neither `visibilitychange` nor a persisted `pageshow`.
  *   So besides those two events a watchdog compares the browser's own wall clock with its monotonic
@@ -34,6 +36,15 @@ export const WATCHDOG_INTERVAL_MS = 15_000;
 export const DRIFT_THRESHOLD_MS = 5_000;
 /** The shortest wait before a recheck, so an answer at or past the local estimate cannot loop at once. */
 export const MINIMUM_RECHECK_MS = 1_000;
+/**
+ * After a check that could not reach the server, the server is asked again on its own after this
+ * long, then after twice as long each time up to {@link RETRY_MAX_MS}, also when the user closed
+ * the "could not check" dialog, so the session cannot end without a warning once the connection
+ * is back (WCAG 2.2.1; F.9 accessibility review A1).
+ */
+export const RETRY_INITIAL_MS = 30_000;
+/** The longest wait between automatic retries: the warning window, so a returning connection finds the warning in time. */
+export const RETRY_MAX_MS = WARNING_WINDOW_MS;
 
 export type SessionLimit = 'idle' | 'absolute';
 
@@ -88,11 +99,45 @@ export interface IdleMonitorOptions {
 }
 
 /** Why a check runs; a failed check falls back to the local estimate only for the first two. */
-type CheckReason = 'hydration' | 'warning' | 'zero' | 'resume' | 'retry';
+type CheckReason = 'hydration' | 'warning' | 'zero' | 'resume' | 'retry' | 'automatic';
 
 /** `minutes` of a warning `remainingMs` before the end. */
 export function warningMinutes(remainingMs: number): number {
   return Math.max(1, Math.ceil(remainingMs / 60_000));
+}
+
+/** The dialog's "N minutes", singular for one. */
+export function minutesText(minutes: number): string {
+  return minutes === 1 ? '1 minute' : `${minutes} minutes`;
+}
+
+/**
+ * What Escape (the dialog's `cancel` event) does: "Stay signed in" at the idle limit, since closing
+ * the warning means carrying on; "Close" at the absolute limit; and closing the could-not-check
+ * dialog, whose automatic retries go on.
+ */
+export function escapeAction(view: IdleView): 'extend' | 'dismiss-absolute' | 'dismiss-unconfirmed' | 'none' {
+  if (view.kind === 'warning') {
+    return view.limit === 'idle' ? 'extend' : 'dismiss-absolute';
+  }
+  return view.kind === 'unconfirmed' ? 'dismiss-unconfirmed' : 'none';
+}
+
+/** Where the browser's two clocks come from: `globalThis` in the browser, a stub in tests. */
+export interface ClockSource {
+  readonly performance: { now(): number };
+  readonly Date: { now(): number };
+}
+
+/**
+ * The browser's clocks for {@link IdleMonitor}: the countdown on `performance.now()`, the watchdog's
+ * wall clock on `Date.now()`. Exported so a test pins the countdown to the monotonic clock.
+ */
+export function browserClocks(source: ClockSource = globalThis): Pick<IdleMonitorOptions, 'monotonicNow' | 'wallNow'> {
+  return {
+    monotonicNow: () => source.performance.now(),
+    wallNow: () => source.Date.now(),
+  };
 }
 
 /** The loop breaker's URL for the page being left (FRONTEND_PLAN F.2 H.9; the route validates `returnTo`). */
@@ -114,6 +159,10 @@ export class IdleMonitor {
   #view: IdleView = HIDDEN;
   /** The user closed the warning at the absolute limit, which nothing can move. */
   #absoluteDismissed = false;
+  /** The user closed the could-not-check dialog: automatic retries stay silent until one succeeds. */
+  #unconfirmedDismissed = false;
+  /** The wait before the next automatic retry after a failed check. */
+  #retryDelay = RETRY_INITIAL_MS;
   #stopped = false;
 
   constructor(options: IdleMonitorOptions) {
@@ -158,6 +207,7 @@ export class IdleMonitor {
     this.#epoch += 1;
     this.#clearCountdown();
     this.#endsAt = null;
+    this.#unconfirmedDismissed = false;
     this.#resetWatchdog();
     this.#show(HIDDEN);
     void this.#check('resume');
@@ -200,13 +250,18 @@ export class IdleMonitor {
     if (this.#stopped || this.#view.kind !== 'unconfirmed' || this.#view.pending) {
       return;
     }
+    this.#clearCountdown();
     this.#show({ kind: 'unconfirmed', pending: true });
     void this.#check('retry');
   }
 
-  /** Escape on the unconfirmed dialog: closed until the next resume asks the server again. */
+  /**
+   * Escape on the unconfirmed dialog: closed, while the automatic retries go on; a retry that
+   * reaches the server shows the warning again if the window has begun.
+   */
   dismissUnconfirmed(): void {
     if (this.#view.kind === 'unconfirmed') {
+      this.#unconfirmedDismissed = true;
       this.#show(HIDDEN);
     }
   }
@@ -237,6 +292,8 @@ export class IdleMonitor {
     if (answer.limit === 'idle') {
       this.#absoluteDismissed = false;
     }
+    this.#unconfirmedDismissed = false;
+    this.#retryDelay = RETRY_INITIAL_MS;
     this.#endsAt = started + answer.remainingMs;
     this.#limit = answer.limit;
     this.#follow();
@@ -267,7 +324,18 @@ export class IdleMonitor {
       return;
     }
     this.#clearCountdown();
-    this.#show({ kind: 'unconfirmed', pending: false });
+    this.#show(this.#unconfirmedDismissed ? HIDDEN : { kind: 'unconfirmed', pending: false });
+    this.#scheduleRetry();
+  }
+
+  /** The next automatic retry after a failed check, backing off up to {@link RETRY_MAX_MS}. */
+  #scheduleRetry(): void {
+    const delay = this.#retryDelay;
+    this.#retryDelay = Math.min(delay * 2, RETRY_MAX_MS);
+    this.#countdown = this.#options.timers.setTimeout(() => {
+      this.#countdown = undefined;
+      void this.#check('automatic');
+    }, delay);
   }
 
   #end(): void {

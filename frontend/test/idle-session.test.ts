@@ -2,15 +2,21 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
+  browserClocks,
   DRIFT_THRESHOLD_MS,
+  escapeAction,
+  HIDDEN,
   IdleMonitor,
   MINIMUM_RECHECK_MS,
+  minutesText,
+  RETRY_INITIAL_MS,
+  RETRY_MAX_MS,
   sessionEndedUrl,
   WARNING_WINDOW_MS,
   WATCHDOG_INTERVAL_MS,
   warningMinutes,
 } from '#lib/idle-session.ts';
-import type { IdleDeadline, IdleTimers, IdleView } from '#lib/idle-session.ts';
+import type { IdleDeadline, IdleMonitorOptions, IdleTimers, IdleView } from '#lib/idle-session.ts';
 
 // The idle warning's timing (docs/FRONTEND_PLAN.md F.9 H and J; design D.20) with a browser whose
 // monotonic clock (performance.now) and wall clock (Date.now) the test moves independently, timers
@@ -84,6 +90,25 @@ class Browser implements IdleTimers {
   sleep(milliseconds: number): void {
     this.wall += milliseconds;
   }
+
+  /**
+   * A sleep through which both clocks kept counting (performance.now() on Windows, for example):
+   * no timer fires meanwhile, then every overdue timer fires once, late, as a waking browser does.
+   */
+  async lateWake(milliseconds: number): Promise<void> {
+    this.monotonic += milliseconds;
+    this.wall += milliseconds;
+    const overdue = [...this.#timers.values()].filter((timer) => timer.at <= this.monotonic).sort((a, b) => a.at - b.at || a.id - b.id);
+    for (const timer of overdue) {
+      if (timer.every === null) {
+        this.#timers.delete(timer.id);
+      } else {
+        timer.at = this.monotonic + timer.every;
+      }
+      timer.callback();
+      await flush();
+    }
+  }
 }
 
 async function flush(): Promise<void> {
@@ -135,7 +160,10 @@ class Server {
   }
 }
 
-function fixture(initial: IdleDeadline = live(IDLE_MS)): {
+function fixture(
+  initial: IdleDeadline = live(IDLE_MS),
+  clocks?: (browser: Browser) => Pick<IdleMonitorOptions, 'monotonicNow' | 'wallNow'>,
+): {
   browser: Browser;
   server: Server;
   monitor: IdleMonitor;
@@ -148,8 +176,7 @@ function fixture(initial: IdleDeadline = live(IDLE_MS)): {
   const views: IdleView[] = [];
   let ended = 0;
   const monitor = new IdleMonitor({
-    monotonicNow: () => browser.monotonic,
-    wallNow: () => browser.wall,
+    ...(clocks?.(browser) ?? { monotonicNow: () => browser.monotonic, wallNow: () => browser.wall }),
     isVisible: () => browser.visible,
     timers: browser,
     readDeadline: server.readDeadline,
@@ -237,6 +264,17 @@ describe('warning window', () => {
 
     // Then
     assert.deepEqual(view(), shown);
+
+    // When: the zero recheck's answer renders the dialog again, still inside the window
+    await browser.advance(MINUTE);
+    await server.answer('read', live(30_000));
+
+    // Then: the minutes stay those the dialog opened with
+    assert.deepEqual(view(), shown);
+  });
+
+  test('givenOneOrSeveralMinutes_whenWritten_thenSingularForOne', () => {
+    assert.deepEqual([minutesText(1), minutesText(2), minutesText(10)], ['1 minute', '2 minutes', '10 minutes']);
   });
 
   test('givenRemainingTimes_whenRoundedToMinutes_thenUpAndAtLeastOne', () => {
@@ -287,8 +325,9 @@ describe('expiry', () => {
     await server.answer('read', new Error('network'));
     assert.deepEqual(view(), { kind: 'unconfirmed', pending: false });
     assert.equal(ended(), 0);
-    assert.equal(browser.countdownDueAt(), null, 'no automatic redirect is pending');
+    assert.equal(browser.countdownDueAt(), browser.monotonic + RETRY_INITIAL_MS, 'only an automatic retry is pending, no redirect');
     monitor.retry();
+    assert.equal(browser.countdownDueAt(), null, '"Try again" replaces the automatic retry');
     assert.deepEqual(view(), { kind: 'unconfirmed', pending: true });
     await server.answer('read', ENDED);
 
@@ -530,9 +569,9 @@ describe('resume', () => {
     assert.equal(view().kind, 'hidden');
     assert.equal(server.pending.length, 1);
     assert.equal(server.pending[0]?.kind, 'read');
-    preWake.resolve(live(IDLE_MS));
+    preWake.resolve(live(60_000));
     await flush();
-    assert.equal(view().kind, 'hidden');
+    assert.equal(view().kind, 'hidden', 'the pre-wake extension, inside the window, is discarded');
     await server.answer('read', ENDED);
     assert.equal(ended(), 1);
   });
@@ -620,10 +659,78 @@ describe('resume', () => {
     monitor.resume();
     await server.answer('read', new Error('network'));
 
-    // Then: the monotonic estimate is not trusted after a sleep
+    // Then: the monotonic estimate is not trusted after a sleep; only the automatic retry is due
     assert.deepEqual(view(), { kind: 'unconfirmed', pending: false });
-    assert.equal(browser.countdownDueAt(), null);
+    assert.equal(browser.countdownDueAt(), browser.monotonic + RETRY_INITIAL_MS);
     assert.equal(ended(), 0);
+  });
+
+  test('givenExtendInFlightAtWake_whenStaleExtendAnswersInsideWindow_thenDiscarded', async () => {
+    // Given: "Stay signed in" in flight when the tab wakes
+    const { browser, server, monitor, view } = fixture();
+    await server.answer('read', live(90_000));
+    void monitor.extend();
+    const staleExtend = server.hold();
+    browser.sleep(20 * MINUTE);
+    monitor.resume();
+    assert.equal(server.pending.length, 1, 'the post-wake read');
+
+    // When: the stale extension answers with a duration inside the window
+    staleExtend.resolve(live(60_000));
+    await flush();
+
+    // Then: discarded; the dialog stays closed until the post-wake read
+    assert.equal(view().kind, 'hidden');
+    await server.answer('read', live(25 * MINUTE));
+    assert.equal(view().kind, 'hidden');
+  });
+
+  test('givenReadInFlightAtWake_whenStaleReadFails_thenDialogStaysClosed', async () => {
+    // Given: the warning-time read in flight when the tab wakes
+    const { browser, server, monitor, view } = fixture();
+    await server.answer('read', live(10 * MINUTE));
+    await browser.advance(8 * MINUTE);
+    const staleRead = server.hold();
+    monitor.resume();
+
+    // When: the stale read fails
+    staleRead.reject(new Error('network'));
+    await flush();
+
+    // Then: no "could not check" dialog and no retry from it; the post-wake read decides
+    assert.equal(view().kind, 'hidden');
+    assert.equal(server.pending.length, 1);
+    await server.answer('read', live(20 * MINUTE));
+    assert.equal(view().kind, 'hidden');
+  });
+
+  test('givenArmedCountdown_whenWatchdogWakes_thenCountdownStopped', async () => {
+    // Given: the countdown armed for the warning-time check
+    const { browser, server } = fixture();
+    await server.answer('read', live(IDLE_MS));
+    assert.ok(browser.countdownDueAt() !== null);
+
+    // When: a sleep the watchdog detects
+    browser.sleep(10 * MINUTE);
+    await browser.advance(WATCHDOG_INTERVAL_MS);
+
+    // Then: no countdown until the post-wake read answers
+    assert.equal(browser.countdownDueAt(), null);
+    assert.equal(server.pending.length, 1);
+  });
+
+  test('givenBothClocksCountedThroughSleep_whenWatchdogTicksLate_thenWake', async () => {
+    // Given: a session an hour from its end
+    const { browser, server, view } = fixture(live(60 * MINUTE));
+    await server.answer('read', live(60 * MINUTE));
+    assert.equal(server.reads, 1);
+
+    // When: 45 minutes pass on both clocks without a timer firing, then the watchdog's tick comes late
+    await browser.lateWake(45 * MINUTE);
+
+    // Then: the late tick alone (both clocks agree) is a wake: the server is asked
+    assert.equal(server.reads, 2);
+    assert.equal(view().kind, 'hidden');
   });
 
   test('givenStoppedMonitor_whenAnswerArrives_thenIgnored', async () => {
@@ -638,6 +745,134 @@ describe('resume', () => {
     // Then
     assert.equal(ended(), 0);
     assert.equal(views.length, count);
+  });
+});
+
+// ==================== AUTOMATIC RETRY ====================
+
+describe('automatic retry', () => {
+  test('givenUnconfirmedDismissed_whenAutomaticRetriesReachTheServer_thenWarningShownAgain', async () => {
+    // Given: the zero recheck failed and the user closed the "could not check" dialog (Escape)
+    const { browser, server, monitor, view, ended } = fixture();
+    await server.answer('read', live(WARNING_WINDOW_MS - 1_000));
+    await browser.advance(WARNING_WINDOW_MS);
+    await server.answer('read', new Error('network'));
+    assert.equal(escapeAction(view()), 'dismiss-unconfirmed');
+    monitor.dismissUnconfirmed();
+    assert.equal(view().kind, 'hidden');
+
+    // When: the first automatic retry fails too, silently
+    await browser.advance(RETRY_INITIAL_MS);
+    assert.equal(server.pending.length, 1, 'the first automatic retry');
+    await server.answer('read', new Error('network'));
+    assert.equal(view().kind, 'hidden');
+    assert.equal(browser.countdownDueAt(), browser.monotonic + 2 * RETRY_INITIAL_MS, 'backed off');
+
+    // and the second reaches the server inside the warning window
+    await browser.advance(2 * RETRY_INITIAL_MS);
+    await server.answer('read', live(90_000));
+
+    // Then: the warning again, never an unconfirmed end
+    assert.deepEqual(view(), { kind: 'warning', limit: 'idle', minutes: 2, pending: false, failed: false });
+    assert.equal(ended(), 0);
+  });
+
+  test('givenRepeatedFailures_whenRetried_thenBackoffDoublesUpToTheCap', async () => {
+    // Given
+    const { browser, server } = fixture();
+    await server.answer('read', live(WARNING_WINDOW_MS - 1_000));
+    await browser.advance(WARNING_WINDOW_MS);
+
+    // When: every check fails
+    const waits: number[] = [];
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await server.answer('read', new Error('network'));
+      const due = browser.countdownDueAt() ?? 0;
+      waits.push(due - browser.monotonic);
+      await browser.advance(due - browser.monotonic);
+    }
+
+    // Then
+    assert.deepEqual(waits, [RETRY_INITIAL_MS, 2 * RETRY_INITIAL_MS, RETRY_MAX_MS, RETRY_MAX_MS, RETRY_MAX_MS]);
+  });
+
+  test('givenUnconfirmedShown_whenAutomaticRetryFindsTimeOutsideWindow_thenClosedAndRearmed', async () => {
+    // Given
+    const { browser, server, view } = fixture();
+    await server.answer('read', live(IDLE_MS));
+    browser.sleep(40 * MINUTE);
+    await browser.advance(WATCHDOG_INTERVAL_MS);
+    await server.answer('read', new Error('network'));
+    assert.deepEqual(view(), { kind: 'unconfirmed', pending: false });
+
+    // When
+    await browser.advance(RETRY_INITIAL_MS);
+    const askedAt = browser.monotonic;
+    await server.answer('read', live(20 * MINUTE));
+
+    // Then: closed, counting down again, and the backoff starts over
+    assert.equal(view().kind, 'hidden');
+    assert.equal(browser.countdownDueAt(), askedAt + 20 * MINUTE - WARNING_WINDOW_MS);
+  });
+});
+
+// ==================== ESCAPE ====================
+
+describe('escape', () => {
+  test('givenEachDialogForm_whenEscapePressed_thenItsAction', () => {
+    assert.deepEqual(
+      [
+        escapeAction({ kind: 'warning', limit: 'idle', minutes: 2, pending: false, failed: false }),
+        escapeAction({ kind: 'warning', limit: 'absolute', minutes: 2, pending: false, failed: false }),
+        escapeAction({ kind: 'unconfirmed', pending: false }),
+        escapeAction(HIDDEN),
+      ],
+      ['extend', 'dismiss-absolute', 'dismiss-unconfirmed', 'none'],
+    );
+  });
+
+  test('givenIdleWarning_whenEscapeMeansStaySignedIn_thenSessionExtended', async () => {
+    // Given
+    const { server, monitor, view } = fixture();
+    await server.answer('read', live(90_000));
+
+    // When: what IdleWarning does on Escape at the idle limit
+    assert.equal(escapeAction(view()), 'extend');
+    const extending = monitor.extend();
+    await server.answer('extend', live(IDLE_MS));
+    await extending;
+
+    // Then
+    assert.equal(server.extends, 1);
+    assert.equal(view().kind, 'hidden');
+  });
+});
+
+// ==================== BROWSER CLOCKS ====================
+
+describe('browser clocks', () => {
+  test('givenStubbedPerformanceAndDate_whenRead_thenCountdownOnPerformanceAndWatchdogOnDate', () => {
+    // Given
+    const clocks = browserClocks({ performance: { now: () => 1_234.5 }, Date: { now: () => 1_765_000_000_000 } });
+
+    // When / Then
+    assert.equal(clocks.monotonicNow(), 1_234.5);
+    assert.equal(clocks.wallNow(), 1_765_000_000_000);
+  });
+
+  test('givenDateNowJumpsDuringRead_whenAnswered_thenScheduleUnmoved', async () => {
+    // Given: a monitor on the browser clocks of a stubbed window
+    const { browser, server } = fixture(live(IDLE_MS), (fake) =>
+      browserClocks({ performance: { now: () => fake.monotonic }, Date: { now: () => fake.wall } }),
+    );
+    const sentAt = browser.monotonic;
+
+    // When: Date.now() jumps two hours ahead while the first read is in flight
+    browser.wall += 120 * MINUTE;
+    await server.answer('read', live(25 * MINUTE));
+
+    // Then: the countdown is the monotonic one, unmoved by the wall clock
+    assert.equal(browser.countdownDueAt(), sentAt + 25 * MINUTE - WARNING_WINDOW_MS);
   });
 });
 
