@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { Banner } from '#components/Banner/Banner.tsx';
 import { button } from '#components/Button/Button.tsx';
 
-import { dialogCloseOutcome } from './close-event.ts';
+import { handleDialogClose, syncDialogOpen } from './close-event.ts';
 import styles from './ConfirmDialog.module.css';
 
 export interface ConfirmDialogProps {
@@ -60,14 +60,8 @@ export function ConfirmDialog({
 
   useEffect(() => {
     const element = dialog.current;
-    if (element === null) {
-      return;
-    }
-    if (open && !element.open) {
-      element.showModal();
-      cancel.current?.focus();
-    } else if (!open && element.open) {
-      element.close();
+    if (element !== null) {
+      syncDialogOpen(open, element, () => cancel.current?.focus());
     }
   }, [open]);
 
@@ -83,21 +77,7 @@ export function ConfirmDialog({
           onCancel();
         }
       }}
-      onClose={(event) => {
-        switch (dialogCloseOutcome(open, event.currentTarget.open)) {
-          case 'stale':
-            // An earlier opening's close, delivered after the dialog was opened again: ignore it.
-            break;
-          case 'browser-closed':
-            // The browser closed it without a cancelable cancel event (a repeated close request, for
-            // example): follow it, or the dialog could never open again.
-            onCancel();
-            break;
-          case 'closed':
-            onClosed?.();
-            break;
-        }
-      }}
+      onClose={(event) => handleDialogClose(open, event.currentTarget, { onCancel, onClosed })}
     >
       <h3 id={titleId} className={styles['title']}>
         <TriangleExclamationPoint className={styles['icon']} />
