@@ -365,22 +365,28 @@ describe('standalone server', () => {
 
     // When: a read; a dashboard page rendered (as a soft navigation does); a read; then, a few
     // seconds later (inside the throttle the render restarted, so only the extension can move the
-    // deadline), an extension
+    // deadline), a read and an extension
     const read = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
     const page = await browser.get(PROTECTED_PATH);
     const afterRender = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
     await new Promise((resolve) => setTimeout(resolve, EXTENSION_WAIT_MS));
+    const beforeExtension = findIdleDeadline(await (await postAction(browser, actionId('getIdleDeadline'))).text());
     const extended = findIdleDeadline(await (await postAction(browser, actionId('extendSession'))).text());
 
     // Then: the read shows the minute gone; the render past the throttle touched the session, so the
     // next read has the minute back (the server half of the e2e navigation test, F.9 PR review 9);
-    // and the extension gives back the seconds waited since, leaving the full idle timeout (without
-    // its touch the deadline would have run down by those seconds)
+    // the wait ran the deadline down again, and the extension gives back the seconds waited,
+    // leaving the full idle timeout (without its touch the deadline would stay where the last read
+    // found it)
     assert.equal(page.status, 200);
-    assert.ok(read?.session === 'live' && afterRender?.session === 'live' && extended?.session === 'live', 'three live deadlines');
+    assert.ok(
+      read?.session === 'live' && afterRender?.session === 'live' && beforeExtension?.session === 'live' && extended?.session === 'live',
+      'four live deadlines',
+    );
     assert.ok(read.remainingMs <= IDLE_MS - 61_000, `read ${read.remainingMs}`);
     assert.ok(afterRender.remainingMs - read.remainingMs >= 55_000, `moved by the render ${afterRender.remainingMs - read.remainingMs}`);
-    assert.ok(extended.remainingMs - afterRender.remainingMs >= EXTENSION_WAIT_MS - 1_000, `moved by the extension ${extended.remainingMs - afterRender.remainingMs}`);
+    assert.ok(afterRender.remainingMs - beforeExtension.remainingMs >= EXTENSION_WAIT_MS - 1_000, `run down by the wait ${afterRender.remainingMs - beforeExtension.remainingMs}`);
+    assert.ok(extended.remainingMs - beforeExtension.remainingMs >= EXTENSION_WAIT_MS - 1_000, `moved by the extension ${extended.remainingMs - beforeExtension.remainingMs}`);
     assert.ok(extended.remainingMs > IDLE_MS - 1_000, `extended ${extended.remainingMs}`);
   });
 
