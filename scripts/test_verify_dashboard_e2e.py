@@ -119,9 +119,121 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                 self.assertIn('/l:/e2e-logs:ro', command)
                 self.assertIn(f'HOOKRELAY_E2E_OUTPUT_DIR=/e2e-output/{phase}', command)
                 self.assertIn('HOOKRELAY_E2E_ADMIN_PASSWORD_FILE=/e2e-state/admin-password', command)
+                self.assertIn('HOOKRELAY_E2E_PAGING_FILE=/e2e-state/paging.json', command)
+                self.assertIn('HOOKRELAY_E2E_SECRETS_FILE=/e2e-state/created-secrets.txt', command)
+                self.assertIn('/s/hosts:/etc/hosts:ro', command)
                 self.assertIn('ALL', command[command.index('--cap-drop') + 1])
                 self.assertEqual(f'run0123-playwright-{phase}', command[command.index('--name') + 1])
                 self.assertFalse([argument for argument in command if 'PASSWORD=' in argument])
+                self.assertIn('HOOKRELAY_E2E_RECEIVER_URL=https://receiver.smoke.test', command)
+
+    # ==================== WEBHOOK RECEIVER (F.6) ====================
+
+    def _helpers(self):
+        """scripts/verify-compose.py, whose R7.3 receiver, subnet and TLS helpers the override reuses."""
+        location = Path(__file__).with_name('verify-compose.py')
+        module_spec = importlib.util.spec_from_file_location('verify_compose_for_test', location)
+        module = importlib.util.module_from_spec(module_spec)
+        module_spec.loader.exec_module(module)
+        return module
+
+    def test_givenReceiverMaterial_whenOverrideRendered_thenHardenedReceiverOnItsOwnRoutableNetwork(self):
+        # Given
+        helpers = self._helpers()
+        subnet = helpers.smoke_network('11.111.42.0/24')
+        material = {'cert': Path('/t/tls/receiver.crt'), 'key': Path('/t/tls/receiver.key'), 'truststore': Path('/t/tls/truststore.p12')}
+
+        # When
+        override = json.loads(e2e.receiver_override(helpers, subnet, material, Path('/t/receiver-log'), '501:20'))
+
+        # Then: the receiver is the R7.3 script over HTTPS on 443, non-root, read-only, without
+        # capabilities, never published, reachable as receiver.smoke.test on an internal network
+        receiver = override['services']['receiver']
+        self.assertEqual(helpers.RECEIVER_IMAGE, receiver['image'])
+        self.assertEqual('501:20', receiver['user'])
+        self.assertTrue(receiver['read_only'])
+        self.assertEqual(['ALL'], receiver['cap_drop'])
+        self.assertEqual(['no-new-privileges:true'], receiver['security_opt'])
+        self.assertNotIn('ports', receiver)
+        self.assertEqual(['python3', '/opt/receiver/smoke-receiver.py', '--cert', '/run/e2e-receiver/receiver.crt',
+                          '--key', '/run/e2e-receiver/receiver.key', '--log-dir', '/var/log/receiver'], receiver['command'])
+        self.assertIn(f'{helpers.RECEIVER_SCRIPT}:/opt/receiver/smoke-receiver.py:ro', receiver['volumes'])
+        self.assertEqual({'ipv4_address': '11.111.42.10', 'aliases': ['receiver.smoke.test']}, receiver['networks']['webhooks'])
+        network = override['networks']['webhooks']
+        self.assertTrue(network['internal'])
+        self.assertFalse(network['enable_ipv6'])
+        self.assertEqual([{'subnet': '11.111.42.0/24', 'ip_range': '11.111.42.128/25'}], network['ipam']['config'])
+
+    def test_givenReceiverOverride_whenRendered_thenBackendTrustsTheRunsCaAndRunsTheDispatcherOnly(self):
+        # Given
+        helpers = self._helpers()
+        material = {'cert': Path('/t/c.crt'), 'key': Path('/t/c.key'), 'truststore': Path('/t/truststore.p12')}
+
+        # When
+        backend = json.loads(e2e.receiver_override(helpers, helpers.smoke_network('11.111.7.0/24'), material, Path('/t/l'), '1:1'))['services']['backend']
+
+        # Then: only the JVM's standard trust-store properties (the store holds the CA certificate and has
+        # no password) and the dispatcher switch; no application property is set or relaxed
+        self.assertEqual({'DELIVERY_DISPATCHER_ENABLED': 'true',
+                          'JAVA_TOOL_OPTIONS': '-Djavax.net.ssl.trustStore=/run/e2e-receiver/truststore.p12 -Djavax.net.ssl.trustStoreType=PKCS12'},
+                         backend['environment'])
+        self.assertNotIn('assword', backend['environment']['JAVA_TOOL_OPTIONS'])
+        self.assertEqual(['/t/truststore.p12:/run/e2e-receiver/truststore.p12:ro'], backend['volumes'])
+        self.assertEqual({'webhooks': {}}, backend['networks'])
+        self.assertEqual({'receiver': {'condition': 'service_healthy'}}, backend['depends_on'])
+
+    def test_givenReceiverHost_whenCompared_thenTheHostOfVerifyComposeAndItsCertificate(self):
+        # Given / When / Then: the tests' endpoint URLs use the name the leaf certificate is issued for
+        self.assertEqual(self._helpers().RECEIVER_HOST, e2e.RECEIVER_HOST)
+
+    def test_givenE2eHosts_whenHostsFileWritten_thenEveryHostOnTheLoopback(self):
+        # When
+        hosts = e2e.hosts_file()
+
+        # Then: the test runner's own HTTP client resolves the stack's names to Caddy's listener
+        self.assertEqual('127.0.0.1\tlocalhost app.localhost auth.localhost api.localhost evil.localhost\n::1\tlocalhost\n', hosts)
+
+    def test_givenProject_whenPagingSeeded_thenFiftyNineMembersAndAViewerInvitationForTheProjectsAddress(self):
+        # Given
+        seed = e2e.paging_seed('chromium')
+
+        # When
+        sql = e2e.paging_seed_sql(seed)
+
+        # Then: one transaction, the owner first, the members in join order, the token only as its hash
+        self.assertEqual(59, len(seed['members']))
+        self.assertEqual(59, len({member['email'] for member in seed['members']}))
+        self.assertEqual('Paging member 01', seed['members'][0]['name'])
+        self.assertRegex(seed['token'], r'^hri_[A-Za-z0-9_-]{43}$')
+        self.assertRegex(seed['email'], r'^e2e-paging-chromium-[0-9a-f]{8}@example\.test$')
+        self.assertTrue(sql.startswith('BEGIN;\n') and sql.endswith('COMMIT;\n'))
+        self.assertNotIn(seed['token'], sql)
+        self.assertIn(e2e.hashlib.sha256(seed['token'].encode()).hexdigest(), sql)
+        self.assertIn(f"'{seed['organizationId']}', '{seed['members'][0]['id']}', 'owner'", sql)
+        self.assertEqual(58, sql.count("'viewer', now() - interval '1 day'"))
+        self.assertIn("interval '1 second' * 58", sql)
+        literals = e2e.re.findall(r"'([^']*)'", sql)
+        self.assertEqual([], [literal for literal in literals if not e2e.re.fullmatch(r'[A-Za-z0-9 @._:-]*', literal)])
+
+    def test_givenUsersFile_whenPasswordsCollected_thenEveryUserOfEveryProject(self):
+        # Given
+        users = {'chromium': {'primary': {'email': 'a@x', 'password': 'p1'}, 'invitee': {'email': 'b@x', 'password': 'p2'}},
+                 'firefox': {'primary': {'email': 'c@x', 'password': 'p3'}, 'broken': 'x'}}
+
+        # When / Then
+        self.assertEqual({'test user chromium primary password': 'p1', 'test user chromium invitee password': 'p2',
+                          'test user firefox primary password': 'p3'}, e2e.user_passwords(users))
+        self.assertEqual({}, e2e.user_passwords({}))
+
+    def test_givenCreatedSecretsFile_whenCollected_thenEverySecretLineForTheLogScan(self):
+        # Given: the lines the tests appended, with a blank line and surrounding white space
+        text = 'hr_live_AAAAAAAAAAAA_one\n\n  hr_live_BBBBBBBBBBBB_two  \n'
+
+        # When / Then
+        self.assertEqual({'secret 1 created by a test (an API key or a signing secret)': 'hr_live_AAAAAAAAAAAA_one',
+                          'secret 3 created by a test (an API key or a signing secret)': 'hr_live_BBBBBBBBBBBB_two'},
+                         e2e.created_secrets(text))
+        self.assertEqual({}, e2e.created_secrets(''))
 
     def test_givenTimedOutPlaywrightRun_whenRun_thenNamedContainerRemovedAndTimeoutRaised(self):
         # Given: the docker CLI times out; killing it would leave the container running
@@ -274,12 +386,14 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: the counts the harness demands per browser, and the total the documentation states
         total = counts['main'] + counts['backend-401']
-        self.assertEqual({'main': 13, 'backend-401': 1}, counts)
+        self.assertEqual({'main': 50, 'backend-401': 1}, counts)
         readme = (REPOSITORY / 'frontend' / 'README.md').read_text(encoding='utf-8')
         self.assertIn(f'({total} tests, each in Chromium and Firefox)', readme)
         self.assertIn(f"`e2e/*.spec.ts`: {counts['main']} and {counts['backend-401']} per browser)", readme)
-        self.assertIn(f'({total} tests, Chromium and Firefox)',
-                      (REPOSITORY / 'docs' / 'architecture.md').read_text(encoding='utf-8'))
+        architecture = ' '.join((REPOSITORY / 'docs' / 'architecture.md').read_text(encoding='utf-8').split())
+        backend_401 = {1: 'one'}.get(counts['backend-401'], str(counts['backend-401']))
+        self.assertIn(f"({counts['main']} tests per browser in the main phase and {backend_401} in the backend-401 "
+                      f'phase, Chromium and Firefox)', architecture)
 
     def test_givenMainPhaseLogs_whenBackendRecreated_thenEveryServiceLogCapturedBeforeTheRecreate(self):
         # Given: the recreate discards the main phase's backend log
@@ -327,6 +441,37 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         # Then
         self.assertEqual([('test user first password', 'backend'), ('a token (JWS)', 'caddy')], leaks)
         self.assertEqual([], e2e.log_leaks({'frontend': 'ready'}, {'secret': 'absent'}))
+
+    def test_givenSigningSecretEncodedInAccessLogUri_whenScanned_thenLeakNamed(self):
+        # Given: a signing secret with '+', '/' and '=' that an access log, a form body and a redirect
+        # wrote percent-encoded, upper- and lower-case, or form-encoded
+        secret = 'whsec_AQ+DBAUG/wgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA='
+        texts = {'caddy': '{"uri":"/projects?s=whsec_AQ%2BDBAUG%2FwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA%3D"}',
+                 'frontend': 'location: /x?s=whsec_AQ%2bDBAUG%2fwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA%3d',
+                 'backend': 'started', 'receiver': 'POST /hook/ok 200'}
+
+        # When
+        leaks = e2e.log_leaks(texts, {'secret 1 created by a test': secret})
+
+        # Then
+        self.assertEqual([('secret 1 created by a test', 'caddy'), ('secret 1 created by a test', 'frontend')], leaks)
+        self.assertEqual([secret, 'whsec_AQ%2BDBAUG%2FwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA%3D',
+                          'whsec_AQ%2bDBAUG%2fwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA%3d'], e2e.encoded_forms(secret))
+
+    def test_givenSpaceInValue_whenFormsListed_thenFormEncodingWithPlusIncluded(self):
+        # Given / When / Then
+        self.assertIn('two+words%3D', e2e.encoded_forms('two words='))
+        self.assertIn('two%20words%3D', e2e.encoded_forms('two words='))
+
+    def test_givenReceiverRequestLogFiles_whenCollected_thenEachFileForTheLogScan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given
+            (Path(directory) / 'requests.log').write_text('POST /hook/ok\n')
+            (Path(directory) / 'nested').mkdir()
+
+            # When / Then: the files only; a missing directory gives nothing
+            self.assertEqual({'receiver request log requests.log': 'POST /hook/ok\n'}, e2e.request_log_texts(directory))
+            self.assertEqual({}, e2e.request_log_texts(Path(directory) / 'absent'))
 
     def test_givenRunningContainer_whenLogMirrored_thenFileHoldsTheWholeLogAndIsReplaced(self):
         with tempfile.TemporaryDirectory() as directory:

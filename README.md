@@ -85,7 +85,7 @@ its own run.
 | Dashboard sign-in (Next.js backend-for-frontend with server-side sessions, Origin check and nonce CSP; its container image, Caddy site `app.`, host firewall rules, release signing and Playwright suite) | Implemented on `feature/dashboard-foundation` (steps F.1 to F.3 of [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)); verified locally (Playwright in Chromium and Firefox against the real Keycloak, 2026-12-07), not yet in CI or on a beta host; the product pages start with F.4 | `frontend/test/` (`npm test`), `frontend/e2e/` (`scripts/verify-dashboard-e2e.py`), `scripts/verify-compose-prod.py`; [`frontend/README.md`](frontend/README.md), [`deploy/README.md`](deploy/README.md#dashboard-step-f3), ADR-037, ADR-038 |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Not implemented | pending step R8.7 |
-| Batch replay, dashboard product pages, billing | Not implemented | not in the remediation plan; the dashboard and billing are planned in [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md) and [`docs/BILLING_PLAN.md`](docs/BILLING_PLAN.md) |
+| Batch replay, dashboard product pages, billing | Not implemented | not in the remediation plan; the dashboard and billing are planned in [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md) and [`docs/BILLING_PLAN.md`](docs/BILLING_PLAN.md); the dashboard's interface design (APPROVED 2026-12-09, for steps F.4 to F.7) is [`docs/design/dashboard.md`](docs/design/dashboard.md) |
 
 ## Quickstart
 

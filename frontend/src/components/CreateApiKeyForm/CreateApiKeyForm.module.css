@@ -1,0 +1,38 @@
+/* The API key form of docs/design/dashboard.md E.12. */
+.section {
+  display: grid;
+  gap: var(--hr-space-3);
+  margin-bottom: var(--hr-space-6);
+}
+
+.section[hidden] {
+  display: none;
+}
+
+.form {
+  display: grid;
+  gap: var(--hr-space-4);
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--hr-space-4);
+}
+
+.fields > div:first-child {
+  flex: 1 1 20rem;
+  max-width: 32rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hr-space-3);
+}
+
+/* The one-time panel, outside every live region. */
+.result {
+  margin-bottom: var(--hr-space-6);
+}

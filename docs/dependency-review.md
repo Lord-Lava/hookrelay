@@ -861,6 +861,7 @@ binaries of other platforms. `scripts/check-frontend.py` enforces these properti
 | `next` | 16.5.0 | runtime | MIT | github.com/vercel/next.js, Vercel | 2026-12-02 | Framework and BFF server. npm provenance attestation. Decision D-F03 (changed 2026-12-07); review below. |
 | `react` | 19.3.1 | runtime | MIT | github.com/react/react, Meta | 2026-10-14 | UI; newest 19.x, within the Next.js peer range. No dependencies. Provenance. |
 | `react-dom` | 19.3.1 | runtime | MIT | same | 2026-10-14 | DOM renderer; one dependency (`scheduler` 0.28.0, MIT). Provenance. |
+| `lucide-react` | 1.89.0 | runtime | ISC (and MIT for the icons derived from Feather) | github.com/lucide-icons/lucide, Eric Fennis and the Lucide contributors | 2026-12-08 | The dashboard's icons (step F.4, decision D-UI4 of [design/dashboard.md](design/dashboard.md)); no dependencies, no install script; only the imported icons reach the bundles. Provenance. Admission: "Dashboard icons and font" below. |
 | `zod` | 4.6.7 | runtime | MIT | github.com/colinhacks/zod, Colin McDonnell | 2026-10-12 | Runtime validation at the BFF's trust boundaries (first used in F.2). No dependencies. Provenance. |
 | `openid-client` | 6.9.1 | runtime | MIT | github.com/panva/openid-client, Filip Skokan | 2026-11-20 | OIDC Authorization Code with PKCE (first used in F.2, D-F05). Dependencies `jose` 6.3.0 and `oauth4webapi` 3.8.9 (both MIT, same maintainer). Provenance. |
 | `server-only` | 0.0.1 | runtime | MIT | React team (Sebastian Markbåge) | 2022-09-03 | Build-time guard: every module under `src/server/` imports it, so a client bundle that reaches one fails (`test/resolution.test.ts`). No code beyond a throw and an empty file; no dependencies. |
@@ -872,7 +873,7 @@ binaries of other platforms. `scripts/check-frontend.py` enforces these properti
 | `eslint-config-next` | 16.5.0 | development | MIT | github.com/vercel/next.js, Vercel | 2026-12-02 | Next.js lint configuration; pinned to the Next.js version (`check-stack-versions.py` compares them). Provenance. |
 | `openapi-typescript` | 7.13.0 | development | MIT | github.com/openapi-ts/openapi-typescript | 2026-02-11 | Generates `src/server/backend/types.gen.ts` from `docs/openapi.yaml` offline; CI checks freshness. Provenance. |
 | `@playwright/test` | 1.65.2 | development | Apache-2.0 | github.com/microsoft/playwright, Microsoft | 2026-12-01 | End-to-end tests (F.3). An optional peer of `next`, so npm marks it `devOptional`. Browsers come from the pinned Playwright image, never from `npx playwright install`. Provenance. |
-| `@axe-core/playwright` | 4.14.1 | development | MPL-2.0 | github.com/dequelabs/axe-core-npm, Deque | 2026-11-24 | Accessibility assertions: admitted in F.3 with the Playwright suite, first used by F.4's axe scans (nothing in `frontend/e2e/` imports it in F.3). MPL-2.0 dev-only test tool, never shipped: accepted by the maintainer on 2026-12-07 (Q-F09). Provenance. |
+| `@axe-core/playwright` | 4.14.1 | development | MPL-2.0 | github.com/dequelabs/axe-core-npm, Deque | 2026-11-24 | Accessibility assertions: admitted in F.3 with the Playwright suite and first used in F.4, whose organization and invitation specs scan the F.4 states for serious and critical violations (`frontend/e2e/support.ts`, `expectNoSeriousAxeViolations`): every page, the revoke dialog, the drawer, the accept page's states and `/verify-email` in both browsers, and the two states reached by typing into a form (settings with its error summary, invitations with the one-time link) in Chromium only, because Playwright 1.65.2's Firefox crashed when a scan followed typing in the same document (docs/architecture.md, ADR-038, F.4 evidence). MPL-2.0 dev-only test tool, never shipped: accepted by the maintainer on 2026-12-07 (Q-F09). Provenance. |
 
 ### Checklist (AGENTS.md section 4.1)
 
@@ -1035,3 +1036,74 @@ the local build left out the `apk` upgrade (the workstation's proxy blocks it), 
 versions are the base's, and the vulnerability gate itself runs in CI only. The Node.js 26.13.0
 residual (section "Node.js 26.13.0 and npm 11.20.0" above) applies to this image: it ships on 26.13.0 as approved, and the move to a
 patched release stays the maintainer's decision.
+
+## Dashboard icons and font - 2026-12-09 (step F.4 of FRONTEND_PLAN.md)
+
+Two shipped additions of step F.4, decided by the maintainer on 2026-12-08 in
+[design/dashboard.md](design/dashboard.md) (D-UI3, D-UI4, Q-D1, Q-D2): the icon package
+`lucide-react` (a new runtime dependency, hence the dated amendment of ADR-038 in
+[architecture.md](architecture.md#adr-038-frontend-toolchain-supply-chain-and-release)) and the
+self-hosted Inter font (not an npm package, so neither the lock-file licence check nor the image SBOM
+covers it; this record and its checksum test do). Evidence was produced on 2026-12-09 on branch
+`feature/dashboard-f4`, every npm command with `NPM_CONFIG_USERCONFIG=/dev/null` and the project's
+`.npmrc`.
+
+### Admission review - lucide-react 1.89.0
+
+| Item (AGENTS.md 4.1, design H.4) | Record |
+|---|---|
+| Identity | npm `lucide-react`, repository `github.com/lucide-icons/lucide` (directory `packages/lucide-react`), site lucide.dev. npm maintainer `ericfennis`; the release is published by the repository's GitHub Actions workflow through npm trusted publishing (`_npmUser` is GitHub Actions' OIDC publisher). |
+| Version | 1.89.0, dist-tag `latest`, published 2026-12-08 (release tag `1.89.0`, 2026-12-08); pinned exactly. No pre-release (the `dev`, `beta` and `next` tags are older pre-releases). |
+| Maintainer health | Not archived; releases every one to three days (1.82.0 to 1.89.0 between 2026-11-27 and 2026-12-08); top contributors `ericfennis`, `karsa-mistmere`, `jguddas`, `danielbayley`. The repository has no `SECURITY.md`, but GitHub's private vulnerability reporting is enabled (`GET /repos/lucide-icons/lucide/private-vulnerability-reporting`: `enabled: true`), which is its security-reporting channel. |
+| Peer range | `react ^16.5.1 \|\| ^17.0.0 \|\| ^18.0.0 \|\| ^19.0.0` (19.3.1 satisfies it) and the optional `@types/react *`; `npm ls --all` exits 0 in the pinned Node.js 26.13.0 image, without `overrides`, `legacy-peer-deps` or `force`. |
+| Footprint | No dependencies, no `hasInstallScript`; 5,060 files, 37.1 MB unpacked (all icons, ESM and CommonJS). `next build` bundles only the imported icons (the client chunks of this build name 17 icons, all from section D, and no others); nothing is traced into `.next/standalone/node_modules`. The lock file gains one entry (442 besides the project); `@types/react` and `csstype` become `devOptional` (an optional peer of a runtime package). The lock file was rewritten by the pinned npm 11.20.0 (`npm install --package-lock-only --offline` in the pinned image): it also drops 13 `"peer": true` markers the earlier host npm 11.6.2 had written; no resolved version or integrity changed. |
+| Runtime fit | The icon base component `Icon` is a client component (`"use client"`: it reads a React context), so a Server Component that renders an icon renders it through a client boundary; the SVG is in the server-rendered HTML. Icons render `aria-hidden="true"` unless an `aria-*`, `role` or `title` prop is passed, and set no `style` attribute (`buildLucideIconNode`); `stroke` is `currentColor`, so forced colours keep them visible. Every icon name of design section D exists in 1.89.0 except `TriangleAlert` and `OctagonAlert`, which are now `TriangleExclamationPoint` and `OctagonExclamationPoint` (no aliases); section D of the design document is corrected (H.4 item 9). |
+| Licence | `license: ISC` (on the runtime allowlist of `scripts/check-frontend.py` rule 10). The package's `LICENSE` is ISC for Lucide and MIT (Cole Bemis) for the 115 icons derived from Feather. Eleven of the 21 icons the dashboard imports are among them: `check`, `chevron-left`, `chevron-right`, `chevron-up`, `info`, `lock`, `log-out`, `plus` and `x`, and `alert-triangle` and `alert-octagon` (the licence's names of `TriangleExclamationPoint` and `OctagonExclamationPoint`, which 1.89.0 exports from `triangle-exclamation-point` and `octagon-exclamation-point` with `AlertTriangle` and `AlertOctagon` as aliases); `menu` and the other ten are Lucide's own (corrected in the F.4 review, 2026-12-09). Both are permissive and compatible with proprietary hosted use. **Flagged for the maintainer's licence review:** both licences ask for their notice "in all copies"; `next build` minifies the icons into the client chunks and drops the `@license` comment, so the served JavaScript carries no notice. Resolved in the F.4 review (2026-12-09): the image carries `THIRD-PARTY-NOTICES.txt` with the package's full `LICENSE`, Feather's MIT part included, served at `/third-party-notices` ("Third-party notices" below). |
+| Advisories | GitHub Advisory Database `GET /advisories?ecosystem=npm&affects=lucide-react` (2026-12-09): none. OSV `POST /v1/query` for `lucide-react` (all versions and 1.89.0): none. No repository security advisory. `node scripts/audit-gate.mjs`: 0 findings. |
+| Provenance | `resolved` on `https://registry.npmjs.org/` with a sha512 `integrity` (`check-frontend.py` rules 3 and 4); the registry publishes a SLSA v1 provenance attestation for 1.89.0. `npm audit signatures` on 2026-12-09: 386 installed packages with verified registry signatures, 99 with verified attestations (97 before F.4). |
+| Alternatives | Copying the ~20 SVGs into the repository (ISC and MIT permit it with the notice), or no icons. Rejected by the maintainer's decision D-UI4; recorded as the fallback if the package fails a later review. |
+
+### Inter 4.1 (`InterVariable.woff2`, SIL OFL 1.1)
+
+| Item | Record |
+|---|---|
+| Source | The latest 4.x release of `github.com/rsms/inter`: tag `v4.1` (commit `e3a3d4c57d5ecc01453a575621882a384c1995a3`), published 2024-11-16; asset `Inter-4.1.zip` (33,707,794 bytes), downloaded with `gh release download v4.1 --repo rsms/inter --pattern Inter-4.1.zip`. 4.0 and 4.1 are the only stable 4.x releases. |
+| Digest | GitHub publishes **no digest** for this asset (`digest: null` in `GET /repos/rsms/inter/releases/tags/v4.1`; the asset predates GitHub's asset digests). Recorded instead: the archive's SHA-256 `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e` with the tag. Independent cross-check: the extracted `web/InterVariable.woff2` (352,240 bytes) and `LICENSE.txt` have the git blob IDs `5a8d3e72ad7ffb62af3b146e1b1f54ab5813a212` and `9b2ca37b3ffc77391d8b2ebef4a974ef32bf46ea`, equal to `docs/font-files/InterVariable.woff2` and `LICENSE.txt` of the repository at tag `v4.1` (`GET /repos/rsms/inter/contents/...?ref=v4.1`). |
+| Committed files | `frontend/src/styles/fonts/InterVariable.woff2` (SHA-256 `693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3`), unmodified (decision Q-D2: the release has no Latin subset; 344 KiB was not measured as a problem, so no subset), and its licence as `OFL.txt` (SHA-256 `262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a`). `SHA256SUMS` beside them records both with the tag and the archive digest; `test/font-checksum.test.ts` hashes the committed files on every test run. `next build` serves the file byte for byte (the same SHA-256) from `/_next/static/media/`. |
+| Licence | SIL Open Font License 1.1, "Copyright (c) 2016 The Inter Project Authors"; no Reserved Font Name is declared. Permits use, bundling and redistribution with software, including commercial, provided the font is not sold by itself and the licence accompanies redistributed copies. Since the F.4 review (2026-12-09) the image's `THIRD-PARTY-NOTICES.txt` carries `OFL.txt` in full next to the font ("Third-party notices" below). |
+| Loading and CSP | `next/font/local` (`src/styles/fonts.ts`; options `src`, `weight: '100 900'`, `style`, `display: 'swap'`, `variable: '--hr-font-inter'`, `fallback`, verified in Next.js 16.5.0's bundled documentation) writes the `@font-face` rule and a size-adjusted `local(Arial)` fallback into the bundled CSS; the CSP's `font-src 'self'` and `style-src 'self'` allow both, and the end-to-end suite asserts that no page reports a CSP violation. |
+| Licence allowlist | `scripts/check-frontend.py` applies its licence allowlist to npm lock entries only; there is no allowlist for shipped non-npm assets, so none was changed. This record and the checksum test are the font's controls. |
+
+
+### Third-party notices (F.4 review, finding U1, 2026-12-09)
+
+The minified bundles drop the `@license` comments of React, Next.js, lucide-react and the other
+runtime packages, and the image did not carry the Inter font's licence. The build stage of
+`frontend/Dockerfile` now runs `frontend/scripts/third-party-notices.mjs` after `next build`; it
+writes `THIRD-PARTY-NOTICES.txt`, which the runtime stage copies next to `server.js` and the
+public route `/third-party-notices` serves as plain text (linked as "Third-party notices" at the
+foot of every shell's main column). The file holds:
+
+- every runtime lock entry (neither `dev` nor `devOptional`) installed in the build stage: name,
+  version, the lock file's licence expression and the full text of each licence file the package
+  ships (`LICENSE`, `LICENCE`, `COPYING` or `NOTICE`, any case or extension); lucide-react's
+  `LICENSE` contains the MIT licence of its Feather-derived icons;
+- Inter 4.1 with its `OFL.txt`;
+- the runtime lock entries without text and why: not shipped (`sharp`, `@img/*` and
+  `@next/safe-image-optimization*`, which `next.config.ts` keeps out of `.next/standalone`), or
+  optional and not installed on the build platform.
+
+The build fails when a shipped entry is not installed, is installed at another version than the
+lock file's, or has no licence file and no reviewed source. Two packages are published without a
+licence file and take their text from a reviewed source, recorded in the generator's
+`LICENCE_TEXT_FROM`: `client-only` 0.0.1 and `server-only` 0.0.1 (MIT; published by the React team,
+`bugs` URL `github.com/facebook/react`), which take the MIT licence of that repository as the
+installed `react` ships it. **Flagged for the maintainer's licence review**: whether that
+attribution is acceptable or the React team should be asked for a licence file. Over-inclusion is
+deliberate: build-only packages that `next build` does not trace into the image (for example
+`@next/swc-*` and `caniuse-lite`) are listed with their text too.
+
+`scripts/check-frontend.py` rule 11 runs the generator's `--manifest` against the installed tree
+and fails when a runtime lock entry is missing from it or the generator reports a problem; CI runs
+it with `--require-installed`. `test/third-party-notices.test.ts` tests the generator and the
+route; the end-to-end suite follows the link and finds every runtime lock entry in the served file.

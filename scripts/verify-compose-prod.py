@@ -66,7 +66,8 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         Caddyfile shares the same site snippet
   caddy-dashboard-site  the dashboard site of F.3 (H.3): HSTS, nosniff and its own Referrer-Policy
                         same-origin (never no-referrer, so never hookrelay-site.caddy), no Server or Via,
-                        a body cap of at most 1MB, only frontend:3000 proxied with the /healthz health
+                        a body cap of at most 1MB and of at most 1KiB for /invitations/stash*, only
+                        frontend:3000 proxied with the /healthz health
                         check and the forwarded-header removal, and exactly one access log that deletes
                         the credential, cookie, Referer and Location headers and the callback's code,
                         state, session_state and iss query values; the snippet structure (edge-headers
@@ -140,6 +141,9 @@ with its volumes:
                               frame-ancestors 'none' and no Server or Via; favicon.ico (not seen by the
                               proxy) gets Caddy's same-origin and HSTS; /auth/login redirects to the sign-in
                               host's authorization endpoint; a sign-out POST from https://evil.localhost is 403
+  live-dashboard-stash-cap    a POST of 2 KB JSON to /invitations/stash is 413 from Caddy (F.4 review S1:
+                              Next.js buffers a body for the proxy before the stash's handler can bound it);
+                              a small malformed one reaches the handler (400)
   live-dashboard-log-redaction
                               a callback with synthetic code, state, session_state and iss values and the
                               login redirect's state and nonce: Caddy's access log records /auth/callback and
@@ -1128,6 +1132,8 @@ DASHBOARD_REDACTED_QUERY_KEYS = ('code', 'state', 'session_state', 'iss')
 # The default (error) logger of both Caddyfiles redacts the union of both sites' query values.
 ERROR_LOG_QUERY_KEYS = tuple(dict.fromkeys(DASHBOARD_REDACTED_QUERY_KEYS + REDACTED_QUERY_KEYS))
 DASHBOARD_FORWARDED_HEADERS = ('X-Forwarded-Prefix', 'X-Forwarded-Port', 'X-Forwarded-Ssl', 'X-Real-IP', 'Forwarded')
+# The invitation stash's body limit (frontend/src/server/invitations/stash.ts STASH_MAX_BODY_BYTES).
+STASH_MAX_BODY_BYTES = 1024
 
 
 def check_dashboard_site(lines):
@@ -1152,6 +1158,13 @@ def check_dashboard_site(lines):
     cap = re.search(r'request_body\s*\{[^}]*max_size\s+(\S+)', body)
     size = size_bytes(cap.group(1)) if cap else None
     require(size is not None and size <= 1024 ** 2, 'request_body max_size is missing or above 1MB')
+    # F.4 review S1: Next.js reads a request body for proxy.ts before any route handler, so the
+    # invitation stash's 1 KiB limit (F.4 H.2) holds only at the edge.
+    stash = re.search(r'^\s*request_body\s+/invitations/stash\*\s*\{[^}]*max_size\s+(\S+)', body, re.MULTILINE)
+    stash_size = size_bytes(stash.group(1)) if stash else None
+    require(stash_size is not None and stash_size <= STASH_MAX_BODY_BYTES,
+            f'no request_body /invitations/stash* with max_size at most 1KiB (the stash\'s limit; Next.js buffers a '
+            'body for the proxy before the route handler reads it)')
     upstreams = re.findall(r'reverse_proxy\s+([^\s{]+)', body)
     require(upstreams == ['frontend:3000'], f'reverse_proxy upstreams {upstreams}, expected only frontend:3000')
     require(re.search(r'^\s*health_uri\s+/healthz\s*$', body, re.MULTILINE),
@@ -1969,8 +1982,8 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-auth-hides-admin', 'live-auth-forwarded-headers', 'live-auth-log-redaction',
                    'live-keycloak-database', 'live-configure-realm', 'live-backend-keycloak-by-name',
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
-                   'live-dashboard-edge', 'live-dashboard-log-redaction', 'live-frontend-hardening',
-                   'live-error-log-redaction', 'live-no-secrets-in-logs')
+                   'live-dashboard-edge', 'live-dashboard-stash-cap', 'live-dashboard-log-redaction',
+                   'live-frontend-hardening', 'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
 AUTH_HOST = 'auth.localhost'
@@ -2526,7 +2539,7 @@ def dashboard_checks(live, helpers, report):
         raise RuntimeError(f'https://{DASHBOARD_HOST}/healthz did not answer 200 within 120 s')
     status, headers, body = live.https('GET', '/healthz', host=DASHBOARD_HOST)
     favicon_status, favicon_headers, _ = live.https('GET', '/favicon.ico', host=DASHBOARD_HOST)
-    login_status, login_headers, _ = live.https('GET', '/auth/login?returnTo=%2Fauth-check', host=DASHBOARD_HOST)
+    login_status, login_headers, _ = live.https('GET', '/auth/login?returnTo=%2Forganizations', host=DASHBOARD_HOST)
     location = login_headers.get('location', '')
     forged = live.https('POST', '/auth/logout', host=DASHBOARD_HOST, form={},
                         headers={'Origin': 'https://evil.localhost'})[0]
@@ -2550,6 +2563,17 @@ def dashboard_checks(live, helpers, report):
                  f'{favicon_status}, Referrer-Policy "{favicon_headers.get("referrer-policy")}"; /auth/login HTTP '
                  f'{login_status} to the sign-in host: {location.startswith(authorization)}; POST /auth/logout with '
                  f'Origin https://evil.localhost HTTP {forged}')
+
+    # F.4 review S1: Caddy refuses a stash body above 1 KiB before the dashboard reads it; a small one
+    # still reaches the stash's handler, whose own checks answer (a malformed token: 400).
+    dashboard_origin = {'Origin': f'https://{DASHBOARD_HOST}'}
+    oversized = live.https('POST', '/invitations/stash', headers=dashboard_origin, host=DASHBOARD_HOST,
+                           body={'token': 'x' * 2048})[0]
+    small = live.https('POST', '/invitations/stash', headers=dashboard_origin, host=DASHBOARD_HOST,
+                       body={'token': 'hri_short'})[0]
+    report.check('live-dashboard-stash-cap', oversized == 413 and small == 400,
+                 f'POST /invitations/stash with a 2 KB JSON body HTTP {oversized} (Caddy\'s request_body limit), with a '
+                 f'small malformed one HTTP {small} (the stash handler)')
 
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)
     login_state, login_nonce = query.get('state', [''])[0], query.get('nonce', [''])[0]

@@ -1,0 +1,14 @@
+/* The page's status region (docs/design/dashboard.md D.17): it stays in the accessibility tree
+   while empty, so a new message is announced. */
+.status:not(:empty) {
+  margin-bottom: var(--hr-space-4);
+}
+
+.status:focus {
+  outline: none;
+}
+
+/* A message names a resource ("API key "<name>" revoked."), which may be one long word. */
+.status p {
+  overflow-wrap: anywhere;
+}

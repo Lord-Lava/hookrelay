@@ -51,7 +51,7 @@ beforeEach(() => {
   bff = instrumentation.createBff(config, { write: () => undefined });
 });
 
-function renderRequest(jar: CookieJar, returnTo = '/auth-check'): RenderRequest {
+function renderRequest(jar: CookieJar, returnTo = '/onboarding'): RenderRequest {
   return { sessionCookie: jar.get(SESSION_COOKIE), requestId: 'req-cross-bundle', method: 'GET', returnTo };
 }
 
@@ -70,7 +70,7 @@ describe('a Bff created by another bundle', () => {
   test('givenBffFromAnotherBundle_whenConsoleAnswers401ToFreshSession_thenRenderRedirectsToSessionEndedWithFresh', async () => {
     // Given
     const jar = new CookieJar();
-    await signIn(bff, oidc, jar, '/auth-check');
+    await signIn(bff, oidc, jar, '/onboarding');
     consoleApi.meStatus = 401;
     const request = renderRequest(jar);
     const verified = await verifyForRender(bff, request);
@@ -80,7 +80,7 @@ describe('a Bff created by another bundle', () => {
     const rendered = verified.kind === 'ok' ? await loadCurrentUser(bff, request, verified.value) : verified;
 
     // Then
-    assert.deepEqual(rendered, { kind: 'redirect', location: '/auth/session-ended?returnTo=%2Fauth-check&fresh=1' });
+    assert.deepEqual(rendered, { kind: 'redirect', location: '/auth/session-ended?returnTo=%2Fonboarding&fresh=1' });
     assert.equal(bff.sessions.size, 0);
   });
 

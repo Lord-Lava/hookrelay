@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { formatInstant, formatPaise } from '#lib/format.ts';
+import { formatInstant, formatPaise, tryAgainIn } from '#lib/format.ts';
 
 // ==================== MONEY TESTS ====================
 
@@ -87,6 +87,23 @@ describe('formatInstant', () => {
     test(name, () => {
       // Given / When / Then
       assert.throws(() => formatInstant(instant), RangeError);
+    });
+  }
+});
+
+// ==================== WAIT TESTS ====================
+
+describe('tryAgainIn', () => {
+  const waits: ReadonlyArray<readonly [name: string, seconds: number, expected: string]> = [
+    ['givenOneSecond_whenWaitWritten_thenSingular', 1, 'Try again in 1 second.'],
+    ['givenThirtySeconds_whenWaitWritten_thenPlural', 30, 'Try again in 30 seconds.'],
+    ['givenZeroSeconds_whenWaitWritten_thenPlural', 0, 'Try again in 0 seconds.'],
+    ['givenThousandsOfSeconds_whenWaitWritten_thenGrouped', 3600, 'Try again in 3,600 seconds.'],
+  ];
+  for (const [name, seconds, expected] of waits) {
+    test(name, () => {
+      // Given / When / Then
+      assert.equal(tryAgainIn(seconds), expected);
     });
   }
 });

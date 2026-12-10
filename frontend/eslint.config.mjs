@@ -62,6 +62,9 @@ const noServerImportInClient = {
   },
 };
 
+const inlineStyleMessage =
+  "The nonce CSP refuses inline styles in production builds; use a CSS Module class or a data attribute.";
+
 const nextPublicMessage =
   'NEXT_PUBLIC_ variables are inlined into the browser bundle; the dashboard reads configuration on the server only.';
 
@@ -82,6 +85,12 @@ export default defineConfig([
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
       'react/no-danger': 'error',
+      // No inline styles (docs/design/dashboard.md section H.2): the production CSP allows styles
+      // from 'self' and the nonce only, so a style attribute or a <style> element would work in
+      // `next dev` (which allows 'unsafe-inline') and break in the built image.
+      'react/forbid-dom-props': ['error', { forbid: [{ propName: 'style', message: inlineStyleMessage }] }],
+      'react/forbid-component-props': ['error', { forbid: [{ propName: 'style', message: inlineStyleMessage }] }],
+      'react/forbid-elements': ['error', { forbid: [{ element: 'style', message: inlineStyleMessage }] }],
       'hookrelay/no-server-import-in-client': 'error',
       'no-restricted-syntax': [
         'error',
@@ -118,6 +127,20 @@ export default defineConfig([
       'src/server/security/**',
       'src/server/backend/**',
       'src/server/dal/render.ts',
+      'src/server/dal/organizations.ts',
+      'src/server/dal/members.ts',
+      'src/server/dal/invitations.ts',
+      'src/server/dal/endpoints.ts',
+      'src/server/dal/subscriptions.ts',
+      'src/server/dal/deliveries.ts',
+      'src/server/dal/events.ts',
+      'src/server/dal/endpoint-actions.ts',
+      'src/server/operations-forms.ts',
+      'src/server/event-data.ts',
+      'src/server/invitations/**',
+      'src/server/permissions.ts',
+      'src/server/forms.ts',
+      'src/server/shell.ts',
       'src/server/errors.ts',
       'src/lib/**',
     ],

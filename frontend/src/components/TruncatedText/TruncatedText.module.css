@@ -1,0 +1,62 @@
+/* TruncatedText of docs/design/dashboard.md F.4 ("long values truncate with an ellipsis in lists")
+   with the tooltip of D.13: on hover and on keyboard focus, kept while hovered, hidden by Escape. */
+/* A list sets --hr-truncate-width on the cell for its column (20rem by default). */
+.wrapper {
+  position: relative;
+  display: block;
+  max-width: var(--hr-truncate-width, 20rem);
+}
+
+.value {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mono {
+  font-family: var(--hr-font-mono);
+  font-weight: var(--hr-font-weight-regular);
+}
+
+.tooltip {
+  position: absolute;
+  bottom: calc(100% + var(--hr-space-1));
+  left: 0;
+  z-index: var(--hr-z-popover);
+  max-width: min(32rem, 80vw);
+  padding: var(--hr-space-1) var(--hr-space-2);
+  border-radius: var(--hr-radius-sm);
+  background: var(--hr-color-tooltip-bg);
+  color: var(--hr-color-tooltip-text);
+  box-shadow: var(--hr-shadow-popover);
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-font-size-xs);
+  line-height: var(--hr-line-height-xs);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  /* Out of the layout while hidden: a hidden but laid-out tooltip, absolutely positioned, still
+     widens the scrollable area of a table's region (F.7 UI review of F.6's lists). */
+  display: none;
+}
+
+/* Bridges the gap between the value and the tooltip for the pointer. */
+.tooltip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: var(--hr-space-1);
+}
+
+.wrapper:hover .tooltip,
+.value:focus-visible + .tooltip {
+  display: block;
+}
+
+.dismissed .tooltip,
+.dismissed:hover .tooltip {
+  display: none;
+}

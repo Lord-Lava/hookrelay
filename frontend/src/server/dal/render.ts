@@ -3,6 +3,7 @@ import 'server-only';
 import { consolePath } from '#server/backend/client.ts';
 import type { BackendCall, BackendResult } from '#server/backend/client.ts';
 import { isSessionEndedError } from '#server/backend/problems.ts';
+import type { BackendProblem } from '#server/backend/problems.ts';
 import { consoleMeSchema } from '#server/backend/schemas.ts';
 import type { Bff } from '#server/bff.ts';
 import { toCurrentUser } from '#server/dal/current-user.ts';
@@ -117,4 +118,76 @@ export async function loadCurrentUser(bff: Bff, request: RenderRequest, session:
     throw new Error(`The console API answered ${me.value.problem.status}`);
   }
   return { kind: 'ok', value: toCurrentUser(me.value.value) };
+}
+
+/** A console call bound to the request's session: the DAL modules take one, so they are unit-tested. */
+export type ConsoleCaller = <T>(call: ConsoleCall<T>) => Promise<BackendResult<T>>;
+
+/** The session's console calls for one render or Server Action; a 401 becomes a {@link RenderRedirect}. */
+export function consoleCallerFor(
+  bff: Bff,
+  request: RenderRequest,
+  session: Session,
+  onRedirect: (redirect: RenderRedirect) => never,
+): ConsoleCaller {
+  return async <T>(call: ConsoleCall<T>): Promise<BackendResult<T>> => {
+    const result = await callConsole(bff, request, session, call);
+    if (result.kind === 'redirect') {
+      return onRedirect(result);
+    }
+    return result.value;
+  };
+}
+
+/**
+ * Paths an unverified user may open (docs/FRONTEND_PLAN.md F.4 H.1 with decision Q-D4 of
+ * docs/design/dashboard.md): `/verify-email` itself and `/account`, where A.7 lets an unverified
+ * user delete the account (`DELETE /v1/console/me` is `@AllowUnverifiedEmail`; the page is step F.7).
+ */
+export const UNVERIFIED_ALLOWED_PATHS: ReadonlySet<string> = new Set(['/verify-email', '/account']);
+
+/** `/verify-email` for an unverified user on any other dashboard path, else `null`. */
+export function emailVerificationRedirect(path: string, emailVerified: boolean): string | null {
+  if (emailVerified) {
+    return null;
+  }
+  const pathname = path.split('?')[0] ?? path;
+  return UNVERIFIED_ALLOWED_PATHS.has(pathname) ? null : '/verify-email';
+}
+
+/** How a page shows a console problem (docs/design/dashboard.md sections D.19 and F.5). */
+export type PageProblem =
+  | { readonly kind: 'not-found' }
+  | { readonly kind: 'verify-email' }
+  | { readonly kind: 'forbidden' }
+  | { readonly kind: 'invalid-cursor' }
+  | { readonly kind: 'rate-limited'; readonly retryAfterSeconds: number | undefined }
+  | { readonly kind: 'unavailable'; readonly retryAfterSeconds: number | undefined }
+  | { readonly kind: 'error' };
+
+export const EMAIL_NOT_VERIFIED = 'urn:hookrelay:problem:email-not-verified';
+
+/**
+ * A console problem as a page decision: 404 is "not found" without a hint (another organization's
+ * ID included), an unverified email goes to `/verify-email`, any other 403 is the permission page,
+ * an invalid cursor offers the first page, 429 and 503 name the wait, everything else is the
+ * unexpected-error page with the request ID.
+ */
+export function pageProblem(problem: BackendProblem): PageProblem {
+  if (problem.status === 404) {
+    return { kind: 'not-found' };
+  }
+  if (problem.status === 403) {
+    return problem.type === EMAIL_NOT_VERIFIED ? { kind: 'verify-email' } : { kind: 'forbidden' };
+  }
+  if (problem.status === 400 && problem.detail === 'Invalid cursor') {
+    return { kind: 'invalid-cursor' };
+  }
+  if (problem.status === 429) {
+    return { kind: 'rate-limited', retryAfterSeconds: problem.retryAfterSeconds };
+  }
+  if (problem.status === 503) {
+    return { kind: 'unavailable', retryAfterSeconds: problem.retryAfterSeconds };
+  }
+  return { kind: 'error' };
 }

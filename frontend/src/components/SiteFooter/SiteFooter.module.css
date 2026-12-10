@@ -1,0 +1,8 @@
+/* SiteFooter: one small secondary line below the page content. */
+.footer {
+  margin-top: var(--hr-space-8);
+  padding-top: var(--hr-space-4);
+  border-top: var(--hr-border-width) solid var(--hr-color-border-subtle);
+  font-size: var(--hr-font-size-sm);
+  line-height: var(--hr-line-height-sm);
+}

@@ -115,7 +115,7 @@ describe('loadCurrentUser', () => {
       },
     });
     assert.deepEqual(consoleApi.requests, [
-      { method: 'GET', url: '/v1/console/me', authorization: `Bearer ${session.accessToken}`, cookie: undefined },
+      { method: 'GET', url: '/v1/console/me', authorization: `Bearer ${session.accessToken}`, cookie: undefined, body: '' },
     ]);
   });
 

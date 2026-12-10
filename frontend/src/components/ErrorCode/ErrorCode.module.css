@@ -1,0 +1,20 @@
+/* The error codes of docs/design/dashboard.md F.6. */
+.code {
+  overflow-wrap: anywhere;
+}
+
+.mono {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-font-size-sm);
+}
+
+.meaning {
+  color: var(--hr-color-text-secondary);
+}
+
+.listed {
+  --hr-truncate-width: 14rem;
+
+  display: block;
+  font-size: var(--hr-font-size-sm);
+}

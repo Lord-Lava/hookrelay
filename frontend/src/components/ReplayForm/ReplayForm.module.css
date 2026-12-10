@@ -1,0 +1,29 @@
+/* The replay of docs/design/dashboard.md E.17. */
+.status:not(:empty) {
+  margin-bottom: var(--hr-space-6);
+}
+
+.status:focus {
+  outline: none;
+}
+
+.status p {
+  overflow-wrap: anywhere;
+}
+
+.section {
+  display: grid;
+  gap: var(--hr-space-3);
+  margin-bottom: var(--hr-space-8);
+}
+
+.form {
+  display: grid;
+  gap: var(--hr-space-4);
+  max-width: 40rem;
+}
+
+.url {
+  font-family: var(--hr-font-mono);
+  overflow-wrap: anywhere;
+}

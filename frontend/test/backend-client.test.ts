@@ -4,6 +4,8 @@ import type { IncomingHttpHeaders, IncomingMessage, Server, ServerResponse } fro
 import type { AddressInfo } from 'node:net';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
+import { z } from 'zod';
+
 import { consolePath, createBackendClient, MAX_RESPONSE_BYTES } from '#server/backend/client.ts';
 import type { BackendClient } from '#server/backend/client.ts';
 import { isBackendError, isSessionEndedError } from '#server/backend/problems.ts';
@@ -79,6 +81,39 @@ describe('request', () => {
     assert.equal(request?.headers.accept, 'application/json');
     assert.equal(request?.headers['content-type'], 'application/json');
     assert.equal(request?.headers.cookie, undefined);
+  });
+
+  test('givenApiKeyCreated_whenNextCallSent_thenNoApiKeyHeaderAndNoSecretInAnyHeader', async () => {
+    // Given: a key creation answered with its secret (D-F11: the dashboard never holds or sends a
+    // project API key; its one sentence naming the header is copy for the user)
+    const secret = `hr_live_Q7mZx2Lk9pTb_${'V'.repeat(43)}`;
+    handler = (_request, response) => {
+      response.writeHead(201, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ secret }));
+    };
+    await client.call({
+      method: 'POST',
+      path: consolePath`/v1/console/projects/${'9b1e44d0-2c3a-4f5e-8d7c-6b5a4e3d2c1b'}/api-keys`,
+      accessToken: ACCESS_TOKEN,
+      requestId: 'req-backend-2',
+      body: { name: 'orders service' },
+      schema: z.object({ secret: z.string() }),
+    });
+    handler = (_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(ME));
+    };
+
+    // When
+    await getMe();
+
+    // Then: the user's token on both calls, never an X-Api-Key header or the secret
+    assert.equal(received.length, 2);
+    for (const request of received) {
+      assert.equal(request.headers['x-api-key'], undefined);
+      assert.equal(request.headers.authorization, `Bearer ${ACCESS_TOKEN}`);
+      assert.ok(Object.values(request.headers).every((value) => !String(value).includes('hr_live_')));
+    }
   });
 
   test('givenNonUuidPathValue_whenPathBuilt_thenRefused', () => {

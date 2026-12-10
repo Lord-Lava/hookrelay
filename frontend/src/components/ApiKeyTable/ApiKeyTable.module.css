@@ -1,0 +1,11 @@
+.table {
+  min-width: 52rem;
+}
+
+.name {
+  overflow-wrap: anywhere;
+}
+
+.prefix {
+  white-space: nowrap;
+}

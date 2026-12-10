@@ -1,0 +1,13 @@
+.form {
+  display: grid;
+  gap: var(--hr-space-4);
+  justify-items: stretch;
+  max-width: 32rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hr-space-4);
+}

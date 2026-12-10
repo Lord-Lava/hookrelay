@@ -1,0 +1,182 @@
+/* Sidebar of docs/design/dashboard.md section D.2 (decision D-UI1): static from 48em, a modal
+   drawer behind a menu button below it. */
+.header {
+  background: var(--hr-color-surface-subtle);
+}
+
+.topBar {
+  display: none;
+}
+
+.static {
+  position: sticky;
+  top: 0;
+  z-index: var(--hr-z-sidebar);
+  height: 100vh;
+  width: var(--hr-sidebar-width);
+  border-right: var(--hr-border-width) solid var(--hr-color-border-subtle);
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hr-space-4);
+  height: 100%;
+  padding: var(--hr-space-4);
+  overflow-y: auto;
+}
+
+.wordmark {
+  font-size: var(--hr-font-size-lg);
+  line-height: var(--hr-line-height-lg);
+  font-weight: var(--hr-font-weight-semibold);
+  color: var(--hr-color-text);
+  text-decoration: none;
+}
+
+.wordmark:hover {
+  color: var(--hr-color-text);
+}
+
+.nav {
+  flex: 1;
+}
+
+.nav ul {
+  display: grid;
+  gap: var(--hr-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A grid item is at least as wide as its content by default: a long project name that does not
+   wrap would widen the list past the sidebar instead of ending in an ellipsis. */
+.nav li {
+  min-width: 0;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--hr-space-2);
+  min-height: var(--hr-control-height-compact);
+  padding: var(--hr-space-1) var(--hr-space-3);
+  border-left: var(--hr-border-width-strong) solid transparent;
+  border-radius: var(--hr-radius-sm);
+  color: var(--hr-color-text-nav);
+  font-weight: var(--hr-font-weight-medium);
+  text-decoration: none;
+}
+
+.item:hover {
+  background: var(--hr-color-surface-sunken);
+  color: var(--hr-color-text-nav);
+}
+
+.item[aria-current='page'] {
+  background: var(--hr-color-nav-current-bg);
+  border-left-color: var(--hr-color-nav-current-bar);
+  color: var(--hr-color-nav-current-text);
+  font-weight: var(--hr-font-weight-semibold);
+}
+
+.icon {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.account {
+  margin-top: auto;
+  padding-top: var(--hr-space-4);
+  border-top: var(--hr-border-width) solid var(--hr-color-border-subtle);
+}
+
+.drawer {
+  width: min(20rem, 85vw);
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0 var(--hr-radius-lg) var(--hr-radius-lg) 0;
+  background: var(--hr-color-surface-subtle);
+  color: var(--hr-color-text);
+}
+
+.drawerHeader {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--hr-space-2) var(--hr-space-2) 0;
+}
+
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hr-control-height-compact);
+  height: var(--hr-control-height-compact);
+  border: none;
+  border-radius: var(--hr-radius-sm);
+  background: transparent;
+  color: var(--hr-color-text);
+  cursor: pointer;
+}
+
+.iconButton:hover {
+  background: var(--hr-color-surface-sunken);
+}
+
+@media (width < 48em) {
+  .static {
+    display: none;
+  }
+
+  .topBar {
+    display: flex;
+    align-items: center;
+    gap: var(--hr-space-2);
+    padding: var(--hr-space-2) var(--hr-space-4);
+    border-bottom: var(--hr-border-width) solid var(--hr-color-border-subtle);
+  }
+}
+
+/* The "Projects" group of section D.2 (step F.5): a text label and nested lists, indented. */
+.groupLabel,
+.project {
+  display: flex;
+  align-items: center;
+  gap: var(--hr-space-2);
+  min-height: var(--hr-control-height-compact);
+  padding: var(--hr-space-1) var(--hr-space-3);
+  color: var(--hr-color-text-secondary);
+  font-weight: var(--hr-font-weight-medium);
+}
+
+.project {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  min-width: 0;
+  color: var(--hr-color-text);
+}
+
+.projectName {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.environment {
+  color: var(--hr-color-text-secondary);
+  font-size: var(--hr-font-size-sm);
+  font-weight: var(--hr-font-weight-regular);
+}
+
+.nav ul.nested {
+  padding-left: var(--hr-space-4);
+}

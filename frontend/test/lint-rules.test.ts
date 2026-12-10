@@ -121,11 +121,57 @@ describe('values that would reach the browser', () => {
   }
 });
 
+// ==================== INLINE STYLE TESTS ====================
+
+describe('inline styles, which the production CSP refuses', () => {
+  const violations: ReadonlyArray<readonly [name: string, code: string, rule: string]> = [
+    [
+      'givenStyleAttributeOnDomElement_whenLinted_thenForbidDomPropsError',
+      "export function Box() {\n  return <div style={{ color: 'red' }} />;\n}\n",
+      'react/forbid-dom-props',
+    ],
+    [
+      'givenStylePropOnComponent_whenLinted_thenForbidComponentPropsError',
+      "import { Banner } from '#components/Banner/Banner.tsx';\nexport function Box() {\n  return <Banner tone=\"info\" style={{ color: 'red' }} />;\n}\n",
+      'react/forbid-component-props',
+    ],
+    [
+      'givenStyleElement_whenLinted_thenForbidElementsError',
+      "export function Box() {\n  return <style>{'p { color: red }'}</style>;\n}\n",
+      'react/forbid-elements',
+    ],
+  ];
+  for (const [name, code, rule] of violations) {
+    test(name, async () => {
+      // Given / When
+      const rules = await ruleIds('src/components/Box.tsx', code);
+
+      // Then
+      assert.deepEqual(rules, [rule]);
+    });
+  }
+
+  test('givenClassNameOnComponentAndElement_whenLinted_thenNoProblem', async () => {
+    // Given: classes stay allowed (forbid-component-props forbids className by default; the rule is narrowed)
+    const code =
+      "import { Banner } from '#components/Banner/Banner.tsx';\n" +
+      'export function Box() {\n  return <div className="a"><Banner tone="info" className="b" /></div>;\n}\n';
+
+    // When
+    const rules = await ruleIds('src/components/Box.tsx', code);
+
+    // Then
+    assert.deepEqual(rules, []);
+  });
+});
+
 // ==================== TESTABILITY RULE TESTS ====================
 
 describe('modules that must not import Next.js', () => {
   const testable = ['src/lib/clock.ts', 'src/server/session/store.ts', 'src/server/oidc/client.ts',
-    'src/server/security/origin.ts', 'src/server/backend/client.ts', 'src/server/dal/render.ts', 'src/server/errors.ts'];
+    'src/server/security/origin.ts', 'src/server/backend/client.ts', 'src/server/dal/render.ts', 'src/server/errors.ts',
+    'src/server/dal/organizations.ts', 'src/server/dal/members.ts', 'src/server/dal/invitations.ts',
+    'src/server/invitations/stash.ts', 'src/server/permissions.ts', 'src/server/forms.ts', 'src/server/shell.ts'];
   for (const file of testable) {
     test(`givenNextImportIn_${file.replaceAll(/[^A-Za-z0-9]/g, '_')}_whenLinted_thenRestrictedImportError`, async () => {
       // Given
@@ -144,7 +190,7 @@ describe('modules that must not import Next.js', () => {
     const code = "import { headers } from 'next/headers';\nexport const read = headers;\n";
 
     // When
-    const rules = await ruleIds('src/server/dal/organizations.ts', code);
+    const rules = await ruleIds('src/server/dal/pages.ts', code);
 
     // Then
     assert.deepEqual(rules, []);

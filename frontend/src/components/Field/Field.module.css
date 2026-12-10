@@ -1,0 +1,40 @@
+/* Form fields of docs/design/dashboard.md section D.9: label above, hint, control, error. */
+.field {
+  display: grid;
+  gap: var(--hr-space-1);
+  max-width: 28rem;
+}
+
+.label {
+  font-weight: var(--hr-font-weight-medium);
+}
+
+.hint {
+  color: var(--hr-color-text-secondary);
+  font-size: var(--hr-font-size-sm);
+  line-height: var(--hr-line-height-sm);
+}
+
+.error {
+  color: var(--hr-color-error-text);
+  font-size: var(--hr-font-size-sm);
+  line-height: var(--hr-line-height-sm);
+  font-weight: var(--hr-font-weight-medium);
+}
+
+.control {
+  width: 100%;
+  min-height: var(--hr-control-height);
+  padding: 0 var(--hr-space-3);
+  border: var(--hr-border-width) solid var(--hr-color-border-control);
+  border-radius: var(--hr-radius-sm);
+  background: var(--hr-color-page);
+}
+
+.control[aria-invalid='true'] {
+  border: var(--hr-border-width-strong) solid var(--hr-color-border-invalid);
+}
+
+select.control {
+  padding-right: var(--hr-space-8);
+}

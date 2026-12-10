@@ -629,8 +629,9 @@ jobs:
         run: node scripts/audit-gate.mjs
       - name: Write the lock-file dependency inventory (CycloneDX, pinned Trivy; not attested)
         run: mkdir -p build/reports && ../scripts/frontend-sbom.sh
-      - name: Check the lock-file policy, the source bans and the licence allowlist
-        run: python3 ../scripts/check-frontend.py --summary
+      - name: Check the lock-file policy, the source bans, the licence allowlist and the third-party notices
+        # --require-installed: rule 11 runs the notices generator against the tree npm ci installed above.
+        run: python3 ../scripts/check-frontend.py --summary --require-installed
       - name: Check that the generated OpenAPI types match docs/openapi.yaml
         run: npm run gen:api && git diff --exit-code src/server/backend/types.gen.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -644,7 +645,8 @@ jobs:
     # criterion M.7) in Chromium and Firefox, against deploy/compose.prod.yml with deploy/compose.smoke.yml
     # and the images the image job built and scanned: sign-in through Keycloak's pages, sign-out, cookie
     # and storage checks, session fixation, the Origin check, the CSP in the browser, the loop breaker
-    # with a backend that refuses every token, and Caddy's access-log redaction. The browsers come from
+    # with a backend that refuses every token, Caddy's access-log redaction, and since step F.6 the
+    # endpoint, delivery, replay and event pages with the dispatcher and the R7.3 receiver. The browsers come from
     # the digest-pinned Playwright image of the same version as @playwright/test; npm ci installs the
     # locked test tool without lifecycle scripts. Required through build.
     needs: [changes, image]
@@ -661,6 +663,12 @@ jobs:
         with:
           node-version-file: frontend/.nvmrc
           package-manager-cache: false
+      # keytool of the pinned JDK: scripts/verify-dashboard-e2e.py writes the trust store through which
+      # the backend trusts the run's ephemeral CA of the R7.3 receiver (step F.6).
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
       - name: Install the locked dependency tree (the Playwright test runner) without lifecycle scripts
         working-directory: frontend
         run: npm ci --ignore-scripts

@@ -5,6 +5,7 @@ import datetime
 import importlib.util
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -286,6 +287,46 @@ class CheckFrontendTest(unittest.TestCase):
         # When / Then
         self.assertViolation(6, 'X-Api-Key')
 
+    def test_givenApiKeyHeaderSentenceConstant_whenChecked_thenNoViolation(self):
+        # Given: the API key panel's one sentence that names the header (maintainer decision 2026-12-09)
+        self.files['frontend/src/components/CreateApiKeyForm/copy.ts'] = (
+            '/** The sentence of design E.12. */\n' + check_frontend.API_KEY_COPY_LINE + '\n')
+
+        # When
+        violations = self.violations()
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenApiKeyHeaderSentenceElsewhere_whenChecked_thenViolation(self):
+        cases = {
+            'the same line in another file': ('frontend/src/components/ApiKeyTable/copy.ts', check_frontend.API_KEY_COPY_LINE + '\n'),
+            'the line a second time in the copy file': ('frontend/src/components/CreateApiKeyForm/copy.ts',
+                                                        check_frontend.API_KEY_COPY_LINE + '\n' + check_frontend.API_KEY_COPY_LINE + '\n'),
+            'another line of the copy file': ('frontend/src/components/CreateApiKeyForm/copy.ts',
+                                              check_frontend.API_KEY_COPY_LINE + "\nexport const HEADER = 'x-api-key';\n"),
+            'the sentence under another name': ('frontend/src/components/CreateApiKeyForm/copy.ts',
+                                                "export const HINT = 'Send it in the X-Api-Key header of the machine API.';\n"),
+            'a request header in the copy file': ('frontend/src/components/CreateApiKeyForm/copy.ts',
+                                                  check_frontend.API_KEY_COPY_LINE + "\nexport const init = { headers: { 'X-Api-Key': key } };\n"),
+            'a request header in the backend client': ('frontend/src/server/backend/client.ts',
+                                                       "await fetch(url, { headers: { 'X-Api-Key': key } });\n"),
+        }
+        for case, (path, code) in cases.items():
+            with self.subTest(case):
+                # Given
+                self.files[path] = code
+                try:
+                    # When
+                    violations = [v for v in self.violations() if v.rule == 6]
+                finally:
+                    del self.files[path]
+                    (self.root / path).unlink()
+
+                # Then
+                self.assertEqual(1, len(violations), violations)
+                self.assertIn('X-Api-Key', violations[0].message)
+
     # ==================== RULE 7: NODE PIN ====================
 
     def test_givenNvmrcMismatch_whenChecked_thenViolation(self):
@@ -498,6 +539,154 @@ class CheckFrontendTest(unittest.TestCase):
 
         # Then
         self.assertEqual(1, status)
+
+
+class NoticesRuleTest(unittest.TestCase):
+    """Rule 11: the image's third-party notices cover every runtime lock entry (F.4 review, U1)."""
+
+    RUNTIME = ('node_modules/next', 'node_modules/react', 'node_modules/caniuse-lite',
+               'node_modules/@img/sharp-libvips-linuxmusl-x64', 'node_modules/@img/sharp-win32-x64')
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.frontend = self.root / 'frontend'
+        self.frontend.mkdir()
+        self.lock = copy.deepcopy(LOCK)
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def manifest(self):
+        def item(path, **extra):
+            return dict({'path': path, 'name': path.rsplit('node_modules/', 1)[-1], 'version': '1.0.0',
+                         'license': 'MIT'}, **extra)
+        return {
+            'included': [item(path, licenceFiles=[f'{path}/LICENSE']) for path in self.RUNTIME[:3]],
+            'notShipped': [item(self.RUNTIME[3], reason='not shipped')],
+            'notInstalled': [item(self.RUNTIME[4], reason='optional, not installed on this platform')],
+            'fonts': [{'name': 'Inter', 'version': '4.1', 'license': 'OFL-1.1'}],
+            'problems': [],
+        }
+
+    def rule_11(self, manifest=None, error=None, installed=True, require_installed=False):
+        if installed:
+            (self.frontend / 'node_modules').mkdir(exist_ok=True)
+        calls = []
+
+        def runner(directory):
+            calls.append(directory)
+            return (None, error) if error is not None else (manifest, None)
+        violations = [v for v in check_frontend.check(self.root, TODAY, require_installed, runner) if v.rule == 11]
+        self.assertEqual([self.frontend] if installed else [], calls)
+        return violations
+
+    def assertRule11(self, fragment, **kwargs):
+        violations = self.rule_11(**kwargs)
+        self.assertTrue(any(fragment in str(violation) for violation in violations),
+                        f'expected rule 11 with "{fragment}", got {violations}')
+
+    def write_lock(self):
+        (self.frontend / 'package-lock.json').write_text(json.dumps(self.lock), encoding='utf-8')
+        (self.frontend / 'package.json').write_text(json.dumps(PACKAGE), encoding='utf-8')
+
+    # ==================== RULE 11: NOTICES ====================
+
+    def test_givenEveryRuntimeEntryClassified_whenChecked_thenNoViolation(self):
+        # Given
+        self.write_lock()
+
+        # When
+        violations = self.rule_11(self.manifest())
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenRuntimeEntryLeftOut_whenChecked_thenViolation(self):
+        # Given: react is missing from the generator's output
+        self.write_lock()
+        manifest = self.manifest()
+        manifest['included'] = [item for item in manifest['included'] if item['path'] != 'node_modules/react']
+
+        # When / Then
+        self.assertRule11('runtime lock entry node_modules/react is missing from the notices', manifest=manifest)
+
+    def test_givenGeneratorProblem_whenChecked_thenViolation(self):
+        # Given: the generator found a shipped package without a licence file
+        self.write_lock()
+        manifest = self.manifest()
+        manifest['problems'] = ['node_modules/react has no licence file']
+
+        # When / Then
+        self.assertRule11('the generator reports: node_modules/react has no licence file', manifest=manifest)
+
+    def test_givenMisclassifiedEntries_whenChecked_thenViolation(self):
+        cases = {
+            'included without licence text': (lambda m: m['included'][0].update(licenceFiles=[]),
+                                              'node_modules/next is included without licence text'),
+            'not shipped but traced': (lambda m: m['notShipped'].append(m['included'].pop(1)),
+                                       'node_modules/react is listed as not shipped'),
+            'required called not installed': (lambda m: m['notInstalled'].append(m['included'].pop(1)),
+                                              'node_modules/react is listed as not installed'),
+            'listed twice': (lambda m: m['included'].append(dict(m['included'][0])),
+                             'node_modules/next is listed 2 times'),
+            'development package listed': (lambda m: m['included'].append(
+                {'path': 'node_modules/typescript', 'licenceFiles': ['LICENSE.txt']}),
+                'node_modules/typescript, which is not a runtime lock entry'),
+            'font missing': (lambda m: m.update(fonts=[]), 'the Inter font and its licence are missing'),
+        }
+        for label, (mutate, fragment) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.write_lock()
+                manifest = self.manifest()
+                mutate(manifest)
+
+                # When / Then
+                self.assertRule11(fragment, manifest=manifest)
+
+    def test_givenGeneratorCannotRun_whenChecked_thenViolation(self):
+        # Given
+        self.write_lock()
+
+        # When / Then
+        self.assertRule11('node is not installed', error='node is not installed')
+
+    def test_givenNodeModulesMissing_whenCheckedWithAndWithoutRequirement_thenOnlyRequiredFails(self):
+        # Given
+        self.write_lock()
+
+        # When
+        optional = self.rule_11(installed=False, require_installed=False)
+        required = self.rule_11(installed=False, require_installed=True)
+
+        # Then
+        self.assertEqual([], optional)
+        self.assertTrue(any('run npm ci first' in str(violation) for violation in required), required)
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node.js to run frontend/scripts/third-party-notices.mjs')
+    def test_givenRealGeneratorOnFixture_whenPackageHasNoLicenceFile_thenViolation(self):
+        # Given: the committed generator, a lock with one runtime package installed without a licence file
+        (self.frontend / 'scripts').mkdir()
+        shutil.copy(ROOT / 'frontend' / check_frontend.NOTICES_GENERATOR, self.frontend / 'scripts')
+        fonts = self.frontend / 'src' / 'styles' / 'fonts'
+        fonts.mkdir(parents=True)
+        (fonts / 'OFL.txt').write_text('SIL OPEN FONT LICENSE Version 1.1\n', encoding='utf-8')
+        self.lock['packages'] = {'': self.lock['packages'][''], 'node_modules/left-pad': registry_entry('left-pad', '1.3.0')}
+        self.write_lock()
+        package = self.frontend / 'node_modules' / 'left-pad'
+        package.mkdir(parents=True)
+        (package / 'package.json').write_text('{"version": "1.3.0"}', encoding='utf-8')
+
+        # When
+        violations = [v for v in check_frontend.check(self.root, TODAY) if v.rule == 11]
+
+        # Then
+        self.assertTrue(any('node_modules/left-pad has no licence file' in str(v) for v in violations), violations)
+
+        # and with its licence file the notices are complete
+        (package / 'LICENSE').write_text('MIT License\n', encoding='utf-8')
+        self.assertEqual([], [v for v in check_frontend.check(self.root, TODAY) if v.rule == 11])
 
 
 if __name__ == '__main__':

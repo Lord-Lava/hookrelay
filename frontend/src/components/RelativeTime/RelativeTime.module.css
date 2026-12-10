@@ -1,0 +1,52 @@
+/* RelativeTime of docs/design/dashboard.md section D.13: the tooltip appears on hover and on
+   keyboard focus, stays while the pointer is on the time or the tooltip, and Escape hides it
+   (WCAG 1.4.13). */
+.wrapper {
+  position: relative;
+  display: inline-block;
+}
+
+.time {
+  white-space: nowrap;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.2em;
+}
+
+.tooltip {
+  position: absolute;
+  bottom: calc(100% + var(--hr-space-1));
+  left: 0;
+  z-index: var(--hr-z-popover);
+  padding: var(--hr-space-1) var(--hr-space-2);
+  border-radius: var(--hr-radius-sm);
+  background: var(--hr-color-tooltip-bg);
+  color: var(--hr-color-tooltip-text);
+  box-shadow: var(--hr-shadow-popover);
+  font-size: var(--hr-font-size-xs);
+  line-height: var(--hr-line-height-xs);
+  white-space: nowrap;
+  /* Out of the layout while hidden: a hidden but laid-out tooltip, absolutely positioned, still
+     widens the scrollable area of a table's region (F.7 UI review of F.6's lists). */
+  display: none;
+}
+
+/* Bridges the gap between the time and the tooltip, so the pointer can move onto the tooltip
+   without leaving the wrapper's hover. */
+.tooltip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: var(--hr-space-1);
+}
+
+.wrapper:hover .tooltip,
+.time:focus-visible + .tooltip {
+  display: block;
+}
+
+.dismissed .tooltip,
+.dismissed:hover .tooltip {
+  display: none;
+}

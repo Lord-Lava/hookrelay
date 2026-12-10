@@ -1,0 +1,13 @@
+/* The cycles of docs/design/dashboard.md E.17. */
+.table {
+  min-width: 40rem;
+}
+
+.number {
+  font-variant-numeric: tabular-nums;
+}
+
+.policy {
+  font-family: var(--hr-font-mono);
+  overflow-wrap: anywhere;
+}

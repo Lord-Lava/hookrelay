@@ -23,9 +23,11 @@ export default defineConfig({
   globalSetup: './e2e/global-setup.ts',
   forbidOnly: true,
   retries: 0,
-  // At most two browsers at a time: every test signs in, and the dashboard allows 30 sign-in starts
-  // per minute per client address (FRONTEND_PLAN section 7); all tests share one address.
-  workers: 2,
+  // One browser at a time: every test signs in (the invitation journeys twice, and the stash counts
+  // too), and the dashboard allows 30 sign-in starts per minute per client address (FRONTEND_PLAN
+  // section 7); all tests share one address. Two workers, as in F.3, ran into the limit with F.4's
+  // journeys; e2e/support.ts still waits it out when it applies.
+  workers: 1,
   timeout: 60_000,
   expect: { timeout: 15_000 },
   outputDir: `${outputRoot}/test-results`,

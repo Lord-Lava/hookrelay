@@ -1,0 +1,29 @@
+/* The subscriptions of docs/design/dashboard.md E.15. */
+.form {
+  display: grid;
+  gap: var(--hr-space-3);
+  max-width: 40rem;
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--hr-space-3);
+}
+
+.fields > div:first-child {
+  flex: 1 1 16rem;
+}
+
+.table {
+  min-width: 28rem;
+}
+
+.eventType {
+  --hr-truncate-width: 24rem;
+}
+
+.empty {
+  color: var(--hr-color-text-secondary);
+}

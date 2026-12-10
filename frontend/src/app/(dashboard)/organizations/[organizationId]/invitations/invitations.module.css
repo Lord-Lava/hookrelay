@@ -1,0 +1,4 @@
+.section {
+  display: grid;
+  gap: var(--hr-space-4);
+}

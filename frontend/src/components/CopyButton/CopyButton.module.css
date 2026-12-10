@@ -1,0 +1,29 @@
+/* The copy button of an identifier (docs/design/dashboard.md sections D.5, D.8 and F.4). */
+.wrapper {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hr-space-2);
+}
+
+.button {
+  width: var(--hr-control-height-compact);
+  min-height: var(--hr-control-height-compact);
+  padding: 0;
+}
+
+.status {
+  font-size: var(--hr-font-size-sm);
+  color: var(--hr-color-text-secondary);
+}
+
+/* An empty live region stays in the accessibility tree (display: none would remove it, and a
+   region that appears with its message is not reliably announced); it takes no space until the
+   message arrives. */
+.status:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

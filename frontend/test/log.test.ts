@@ -9,7 +9,7 @@ import { createLogger, normaliseRequestId } from '#server/log.ts';
 
 const frontendRoot = fileURLToPath(new URL('..', import.meta.url));
 const REQUEST_FIELDS = ['durationMs', 'event', 'level', 'method', 'outcome', 'requestId', 'route', 'status', 'time', 'userSubject'];
-const STATS_FIELDS = ['event', 'level', 'liveSessions', 'loginTransactions', 'refreshFailures', 'time'];
+const STATS_FIELDS = ['event', 'invitationStashEntries', 'level', 'liveSessions', 'loginTransactions', 'refreshFailures', 'time'];
 
 // ==================== REDACTION TESTS ====================
 
@@ -32,7 +32,7 @@ describe('stdout', () => {
     // Then: every line is one JSON object of the fixed fields
     assert.ok(sensitive.length >= 20, `only ${sensitive.length} sensitive values captured`);
     const outcomes = new Set(entries.map((entry) => entry['outcome']));
-    for (const outcome of ['login_started', 'login_completed', 'login_expired', 'state_mismatch', 'refresh_ok', 'session_ended', 'signed_out', 'origin_rejected']) {
+    for (const outcome of ['login_started', 'login_completed', 'login_expired', 'state_mismatch', 'refresh_ok', 'session_ended', 'stashed', 'signed_out', 'origin_rejected']) {
       assert.ok(outcomes.has(outcome), `no ${outcome} line in:\n${probe.stdout}`);
     }
     for (const entry of entries) {

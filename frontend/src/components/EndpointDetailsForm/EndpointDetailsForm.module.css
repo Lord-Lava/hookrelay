@@ -1,0 +1,6 @@
+/* The endpoint details form of docs/design/dashboard.md E.15. */
+.form {
+  display: grid;
+  gap: var(--hr-space-4);
+  max-width: 40rem;
+}

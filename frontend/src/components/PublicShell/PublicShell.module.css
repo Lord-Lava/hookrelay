@@ -1,0 +1,47 @@
+/* The frame of public and context-free pages (design E.2, E.8, E.21): a wordmark header and one
+   centred column. */
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hr-space-4);
+  padding: var(--hr-space-3) var(--hr-space-6);
+  border-bottom: var(--hr-border-width) solid var(--hr-color-border-subtle);
+  background: var(--hr-color-surface-subtle);
+}
+
+.wordmark {
+  flex: none;
+  font-size: var(--hr-font-size-lg);
+  line-height: var(--hr-line-height-lg);
+  font-weight: var(--hr-font-weight-semibold);
+  color: var(--hr-color-text);
+  text-decoration: none;
+}
+
+/* Up to 14rem, narrower when the header is (a long address is cut with an ellipsis), so the
+   page reflows at 320 CSS px (design section G). */
+.account {
+  flex: 0 1 14rem;
+  min-width: 0;
+}
+
+.main {
+  display: grid;
+  gap: var(--hr-space-4);
+  /* A long address or link breaks anywhere rather than widening the page at 320 px (design G). */
+  overflow-wrap: anywhere;
+  max-width: var(--hr-measure);
+  margin: 0 auto;
+  padding: var(--hr-space-10) var(--hr-space-6);
+}
+
+@media (width < 48em) {
+  .header {
+    padding: var(--hr-space-2) var(--hr-space-4);
+  }
+
+  .main {
+    padding: var(--hr-space-6) var(--hr-space-4);
+  }
+}

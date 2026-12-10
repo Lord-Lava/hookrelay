@@ -1,0 +1,56 @@
+/* Banner (Alert) of docs/design/dashboard.md section D.15: a tinted surface, a 4 px left rule in
+   the status border colour, an icon, a title and body text; links inside use --hr-banner-link. */
+.banner {
+  display: flex;
+  gap: var(--hr-space-3);
+  padding: var(--hr-space-3) var(--hr-space-4);
+  border: var(--hr-border-width) solid transparent;
+  border-left-width: 4px;
+  border-radius: var(--hr-radius-md);
+  max-width: var(--hr-content-max-width);
+}
+
+.banner a {
+  color: var(--hr-banner-link);
+}
+
+.body {
+  display: grid;
+  gap: var(--hr-space-1);
+  min-width: 0;
+}
+
+.title {
+  font-weight: var(--hr-font-weight-semibold);
+}
+
+.icon {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-top: 0.125rem;
+}
+
+.info {
+  background: var(--hr-status-info-banner-bg);
+  border-left-color: var(--hr-status-info-border);
+  color: var(--hr-status-info-text);
+}
+
+.success {
+  background: var(--hr-status-success-banner-bg);
+  border-left-color: var(--hr-status-success-border);
+  color: var(--hr-status-success-text);
+}
+
+.warning {
+  background: var(--hr-status-warning-banner-bg);
+  border-left-color: var(--hr-status-warning-border);
+  color: var(--hr-status-warning-text);
+}
+
+.danger {
+  background: var(--hr-status-danger-banner-bg);
+  border-left-color: var(--hr-status-danger-border);
+  color: var(--hr-status-danger-text);
+}

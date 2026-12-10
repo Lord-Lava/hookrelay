@@ -1,0 +1,16 @@
+/* The endpoints table of docs/design/dashboard.md E.13 and the overview panel of E.10. */
+.table {
+  min-width: 44rem;
+}
+
+.compact {
+  min-width: 32rem;
+}
+
+.url {
+  --hr-truncate-width: 24rem;
+}
+
+.description {
+  overflow-wrap: anywhere;
+}

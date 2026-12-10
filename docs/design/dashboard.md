@@ -1,0 +1,1486 @@
+# HookRelay dashboard — interface design (steps F.4 to F.7)
+
+**Status:** APPROVED by the maintainer on 2026-12-09 (open to later changes); the open questions Q-D1 to Q-D8 were decided on 2026-12-08 (section I); F.4–F.7 implement it (F.9 verifies it) · **Date:** 2026-12-08 · **Baseline:** `feature/dashboard-foundation` @ `19cbf07` (F.1–F.3 scaffold) · **Nature:** design document; it changes no code, no route and no API.
+
+Companion documents: [FRONTEND_PLAN.md](../FRONTEND_PLAN.md) (routes §6, BFF §7, steps F.4–F.9), [AUTH_PLAN.md](../AUTH_PLAN.md) Section 6 (roles, rank rule), [openapi.yaml](../openapi.yaml) (field names, enums, paging), [AGENTS.md](../../AGENTS.md) §15. Where this document and the plan disagree, the plan wins until the maintainer decides the open question of section I.
+
+## Contents
+
+- A. Purpose, status, decisions and scope
+- B. Screen map
+- C. Design tokens and contrast
+- D. Components
+- E. Wireframes
+- F. Content and copy
+- G. Accessibility checklist (F.9 mapping)
+- H. Implementation notes for F.4
+- I. Open questions
+
+---
+
+## A. Purpose, status, decisions and scope
+
+**Purpose.** One concrete visual and interaction specification for the product pages of FRONTEND_PLAN §6, so that F.4–F.7 build the same shell, tokens, components and copy, and F.9 has a checklist to verify against. It refines decision Q-F11 of the plan (D-F15, 2026-12-07: neutral design, CSS Modules, a minimal palette and type scale as CSS variables, WCAG AA, text wordmark "HookRelay", no logo).
+
+**Maintainer decisions applied (2026-12-08).**
+
+| ID | Date | Decision |
+|---|---|---|
+| D-UI1 | 2026-12-08 | **Layout:** left sidebar: wordmark, organization switcher, sections (Overview; Projects with the current project's Endpoints, Deliveries, API keys, Settings nested; Members; Invitations; Audit log; Usage and Billing (F.8, later); Settings), account menu at the bottom (email, Account, Sign out). Below 768 px the sidebar collapses behind a menu button into a modal drawer with a focus trap. The selected organization lives in the URL path, never in a cookie or local storage (plan F.4 H.1). |
+| D-UI2 | 2026-12-08 | **Accent:** indigo (`#4338CA` family) for primary buttons, links and focus rings; everything else neutral greys; status colours red, amber, green and grey, always paired with text. |
+| D-UI3 | 2026-12-08 | **Font:** self-hosted Inter variable `woff2` (SIL OFL 1.1, the official `rsms/inter` release file unmodified per Q-D2, checksum recorded, `next/font/local`) for all text; `ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` for IDs, secrets, URLs and JSON. |
+| D-UI4 | 2026-12-08 | **Icons:** `lucide-react` (ISC), the exact icons listed in section D, after the AGENTS.md §4.1 admission review in F.4. Decorative icons next to text are `aria-hidden`; an icon alone has an accessible name. |
+| D-UI5 | 2026-12-08 | **Timestamps:** relative in lists, with exact local time and UTC on hover and keyboard focus (`<time dateTime>`); detail pages show exact local time with the UTC offset; no hydration mismatch. |
+| D-UI6 | 2026-12-08 | **Destructive actions:** a modal dialog naming the resource and the exact effect, a red button labelled with the action, Cancel focused by default, focus trapped and restored. Type-to-confirm only for account deletion (`delete my account`) and organization deactivation (the organization name). |
+| D-UI7 | 2026-12-08 | **Tables:** comfortable density (about 44 px rows), `<caption>` and `<th scope>`, horizontal scroll inside the table container at narrow widths, reflow at 320 CSS px without loss. |
+
+**What this document does not change.** No new route, BFF endpoint, Server Action contract, console API call shape or configuration variable; no change to any decision of FRONTEND_PLAN §3 or to `docs/openapi.yaml`. Components keep the names the plan gives them (`OrganizationSwitcher`, `MemberTable`, `RoleSelect`, `InvitationForm`, `KeysetPager`, `OffsetPager`, `OneTimeSecret`, `RevokeButton`, `DeliveryFilters`, `AttemptTimeline`, `CycleList`, `ReplayForm`, `JsonText`, `DangerZone`, `TypedConfirmation`, `AuditTable`, `IdleWarning`). Create forms that the plan places on list pages (invitations, API keys, endpoints) stay on those pages; only project creation has its own route.
+
+**Interpretations (not plan changes).**
+- "Usage and Billing (F.8, shown as later)": their sidebar positions are reserved in this document; F.4–F.7 render no link for them (no dead links, no "coming soon" items).
+- Project routes (`/projects/[projectId]/…`) carry no organization segment (plan §6). The shell takes the organization from the project's `organizationId` (`GET /v1/console/projects/{id}`), so the organization is still never read from a cookie or browser storage.
+- Role-dependent controls are not rendered for roles that lack the permission (plan F.4 H.1); the backend's 403 is still handled.
+
+**Conflicts found with the plan** (each was an open question of section I, decided by the maintainer on 2026-12-08; the plan itself is not edited here, and F.4 records the plan-side wording where a decision changes it):
+1. ADR-038 (F.1) states "Runtime dependencies are limited to Next.js, React, `openid-client`, `zod` and `server-only`"; D-UI4 adds `lucide-react`, which needs a dated ADR-038 amendment and an admission record in F.4 (Q-D1).
+2. D-UI3 asks for a Latin subset "from the official release"; to the author's knowledge the Inter 4.x release ships only the full `InterVariable.woff2` (no unicode-range subsets), so a subset would be a derived file with its own checksum (Q-D2; VERIFY AT IMPLEMENTATION).
+3. FRONTEND_PLAN §5.2 describes `lib/format.ts` as "dates in the user's locale"; this document fixes English (en-GB) patterns rendered in the user's time zone (section F.4) (Q-D3).
+4. F.4 H.1 sends unverified users to `/verify-email` "for every dashboard route", but A.7 allows an unverified user to delete the account (`DELETE /v1/console/me` is `@AllowUnverifiedEmail`), so `/account` would be unreachable for them (Q-D4).
+5. D-UI7 / the brief ask for keyset "Next/Previous"; the API returns only `nextCursor` and the plan's `KeysetPager` is a next-page link (Q-D5).
+6. The deliveries endpoint filter and the audit-log project filter need choice lists (`GET …/endpoints`, `GET …/projects`) that §6 does not list for those routes (Q-D6).
+7. F.6 H.2 asks for "a fixed legend from the OpenAPI enums" of attempt error codes, but `errorCode` and `lastErrorCode` are free strings (`maxLength: 80`) in `docs/openapi.yaml`; the legend of section F comes from the backend constants (Q-D7).
+
+---
+
+## B. Screen map
+
+Every route of FRONTEND_PLAN §6 for F.2–F.7, with its step, the role it needs (AUTH_PLAN §6.2; "all" = owner, admin, developer, viewer) and how a user reaches it. F.8 routes are listed as later.
+
+```
+/                                F.2  session or none  redirect: /organizations, else /auth/login
+├─ signed-out                    F.2  public           after Sign out; Keycloak post-logout redirect
+├─ verify-email                  F.4  session, unverified  automatic when emailVerified is false
+├─ onboarding                    F.4  session          automatic with no membership;
+│                                                      Switcher > Create organization
+├─ invitations/accept#token=…    F.4  public, then session  the link the inviter sends
+├─ account                       F.7  session          Account menu > Account
+├─ organizations                 F.4  session          wordmark; Switcher > All organizations
+│  └─ [organizationId]           F.4  all              Switcher > <organization>; Sidebar > Overview
+│     │                          F.5  (projects panel)
+│     ├─ settings                F.4  owner, admin     Sidebar > Settings
+│     │                          F.7  danger zone: owner
+│     ├─ members                 F.4  all; manage: owner, admin (rank rule); leave: any member
+│     │                                                Sidebar > Members
+│     ├─ invitations             F.4  owner, admin     Sidebar > Invitations
+│     ├─ audit                   F.7  owner, admin     Sidebar > Audit log
+│     ├─ projects/new            F.5  owner, admin     Overview > New project
+│     ├─ usage                   F.8  later (all)      Sidebar > Usage
+│     └─ billing, billing/statements[/[statementId]]
+│                                F.8  later (owner, admin; manage: owner)   Sidebar > Billing
+└─ projects/[projectId]          F.5  all              Overview > project row; Sidebar > <project>
+   │                             F.6  (endpoints panel, recent dead letters)
+   ├─ settings                   F.5  owner, admin     Sidebar > <project> > Settings
+   ├─ api-keys                   F.5  all; create, revoke: owner, admin, developer
+   │                                                   Sidebar > <project> > API keys
+   ├─ endpoints                  F.6  all; create: owner, admin, developer
+   │  │                                                Sidebar > <project> > Endpoints
+   │  └─ [endpointId]            F.6  all; change: owner, admin, developer   Endpoints > row
+   ├─ deliveries                 F.6  all              Sidebar > <project> > Deliveries;
+   │  │                                                Overview > View all dead letters
+   │  └─ [deliveryId]            F.6  all; replay: owner, admin, developer   Deliveries > row
+   └─ events/[eventId]           F.6  all              Delivery detail > Event
+```
+
+Shared states, not routes: `not-found.tsx` (404 and unknown routes), the 403 error component ("You do not have permission"), `error.tsx` (unexpected error with the request ID only), the loop-breaker page of F.2 H.9, the `IdleWarning` dialog (F.9).
+
+---
+
+## C. Design tokens and contrast
+
+### C.1 `tokens.css`
+
+Exactly as it will appear in `frontend/src/styles/tokens.css`. Light theme only (FRONTEND_PLAN §1.3: no dark mode). Custom properties cannot be used inside `@media` conditions, so the breakpoints are reference values and media queries repeat the literal `em` values (section H).
+
+```css
+/* HookRelay dashboard design tokens. Source: docs/design/dashboard.md, section C.
+   Contrast ratios of every pair are in section C.3; do not add a pair without measuring it. */
+:root {
+  color-scheme: light;
+
+  /* Neutral scale */
+  --hr-gray-0: #ffffff;
+  --hr-gray-50: #f8f9fa;
+  --hr-gray-100: #f1f3f5;
+  --hr-gray-200: #e5e7eb;
+  --hr-gray-300: #d1d5db;
+  --hr-gray-400: #9ca3af;
+  --hr-gray-500: #6b7280;
+  --hr-gray-600: #4b5563;
+  --hr-gray-700: #374151;
+  --hr-gray-800: #1f2937;
+  --hr-gray-900: #111827;
+
+  /* Accent scale (indigo) */
+  --hr-indigo-50: #eef2ff;
+  --hr-indigo-100: #e0e7ff;
+  --hr-indigo-200: #c7d2fe;
+  --hr-indigo-600: #4f46e5;
+  --hr-indigo-700: #4338ca;
+  --hr-indigo-800: #3730a3;
+  --hr-indigo-900: #312e81;
+
+  /* Status scales */
+  --hr-green-50: #ecfdf3;
+  --hr-green-700: #15803d;
+  --hr-green-800: #166534;
+  --hr-amber-50: #fffbeb;
+  --hr-amber-100: #fef3c7;
+  --hr-amber-700: #b45309;
+  --hr-amber-800: #92400e;
+  --hr-red-50: #fef2f2;
+  --hr-red-100: #fee2e2;
+  --hr-red-700: #b91c1c;
+  --hr-red-800: #991b1b;
+
+  /* Surfaces and text */
+  --hr-color-page: var(--hr-gray-0);
+  --hr-color-surface-subtle: var(--hr-gray-50);   /* sidebar, table header, hovered row */
+  --hr-color-surface-sunken: var(--hr-gray-100);  /* code, JSON, skeleton, ghost hover */
+  --hr-color-text: var(--hr-gray-900);
+  --hr-color-text-secondary: var(--hr-gray-600);  /* hints, captions, metadata */
+  --hr-color-text-nav: var(--hr-gray-700);
+  --hr-color-link: var(--hr-indigo-700);
+  --hr-color-link-hover: var(--hr-indigo-800);
+  --hr-color-error-text: var(--hr-red-700);
+  /* gray-400 and gray-500 are never text colours (C.4) */
+
+  /* Borders */
+  --hr-color-border-subtle: var(--hr-gray-200);   /* decorative dividers only */
+  --hr-color-border-control: var(--hr-gray-500);  /* inputs, selects, secondary buttons */
+  --hr-color-border-invalid: var(--hr-red-700);
+  --hr-border-width: 1px;
+  --hr-border-width-strong: 2px;                  /* invalid fields, current nav bar */
+
+  /* Actions */
+  --hr-color-accent: var(--hr-indigo-700);
+  --hr-color-accent-hover: var(--hr-indigo-800);
+  --hr-color-on-accent: var(--hr-gray-0);
+  --hr-color-danger: var(--hr-red-700);
+  --hr-color-danger-hover: var(--hr-red-800);
+  --hr-color-on-danger: var(--hr-gray-0);
+  --hr-color-disabled-bg: var(--hr-gray-100);
+  --hr-color-disabled-text: var(--hr-gray-600);
+  --hr-color-disabled-border: var(--hr-gray-300);
+  --hr-color-nav-current-bg: var(--hr-indigo-50);
+  --hr-color-nav-current-text: var(--hr-indigo-800);
+  --hr-color-nav-current-bar: var(--hr-indigo-700);
+  --hr-color-tooltip-bg: var(--hr-gray-900);
+  --hr-color-tooltip-text: var(--hr-gray-0);
+  --hr-color-backdrop: rgb(17 24 39 / 0.5);
+
+  /* Status pairs: background, text, border (badges), banner background */
+  --hr-status-success-bg: var(--hr-green-50);
+  --hr-status-success-text: var(--hr-green-800);
+  --hr-status-success-border: var(--hr-green-700);
+  --hr-status-success-banner-bg: var(--hr-green-50);
+  --hr-status-warning-bg: var(--hr-amber-100);
+  --hr-status-warning-text: var(--hr-amber-800);
+  --hr-status-warning-border: var(--hr-amber-700);
+  --hr-status-warning-banner-bg: var(--hr-amber-50);
+  --hr-status-danger-bg: var(--hr-red-100);
+  --hr-status-danger-text: var(--hr-red-800);
+  --hr-status-danger-border: var(--hr-red-700);
+  --hr-status-danger-banner-bg: var(--hr-red-50);
+  --hr-status-info-bg: var(--hr-indigo-50);
+  --hr-status-info-text: var(--hr-indigo-800);
+  --hr-status-info-border: var(--hr-indigo-700);
+  --hr-status-info-banner-bg: var(--hr-indigo-50);
+  --hr-status-neutral-bg: var(--hr-gray-100);
+  --hr-status-neutral-text: var(--hr-gray-700);
+  --hr-status-neutral-border: var(--hr-gray-500);
+  --hr-banner-link: var(--hr-indigo-800);          /* links inside any banner */
+
+  /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
+  --hr-focus-ring-color: var(--hr-indigo-700);
+  --hr-focus-ring-width: 2px;
+  --hr-focus-ring-offset: 2px;
+
+  /* Type */
+  --hr-font-sans: var(--hr-font-inter, system-ui), system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --hr-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --hr-font-size-xs: 0.8125rem;   /* 13 px: badges, table captions' secondary line */
+  --hr-line-height-xs: 1.125rem;
+  --hr-font-size-sm: 0.875rem;    /* 14 px: tables, hints, secondary text */
+  --hr-line-height-sm: 1.25rem;
+  --hr-font-size-md: 1rem;        /* 16 px: body, inputs, buttons */
+  --hr-line-height-md: 1.5rem;
+  --hr-font-size-lg: 1.125rem;    /* 18 px: h3 */
+  --hr-line-height-lg: 1.75rem;
+  --hr-font-size-xl: 1.25rem;     /* 20 px: h2 */
+  --hr-line-height-xl: 1.75rem;
+  --hr-font-size-2xl: 1.5rem;     /* 24 px: h1 */
+  --hr-line-height-2xl: 2rem;
+  --hr-font-weight-regular: 400;
+  --hr-font-weight-medium: 500;   /* buttons, nav items, table headers */
+  --hr-font-weight-semibold: 600; /* headings, wordmark, current nav item */
+
+  /* Spacing (4 px base) */
+  --hr-space-0: 0;
+  --hr-space-1: 0.25rem;  /* 4 */
+  --hr-space-2: 0.5rem;   /* 8 */
+  --hr-space-3: 0.75rem;  /* 12 */
+  --hr-space-4: 1rem;     /* 16 */
+  --hr-space-5: 1.25rem;  /* 20 */
+  --hr-space-6: 1.5rem;   /* 24 */
+  --hr-space-8: 2rem;     /* 32 */
+  --hr-space-10: 2.5rem;  /* 40 */
+  --hr-space-12: 3rem;    /* 48 */
+  --hr-space-16: 4rem;    /* 64 */
+
+  /* Radii */
+  --hr-radius-sm: 0.25rem;   /* inputs, buttons, code */
+  --hr-radius-md: 0.375rem;  /* panels, banners, table container */
+  --hr-radius-lg: 0.5rem;    /* dialogs, drawer edge */
+  --hr-radius-full: 9999px;  /* badges */
+
+  /* Shadows (only floating layers have one) */
+  --hr-shadow-popover: 0 4px 12px rgb(17 24 39 / 0.12);
+  --hr-shadow-dialog: 0 8px 24px rgb(17 24 39 / 0.18);
+
+  /* Z-index layers (dialogs and the drawer use the native top layer and need none) */
+  --hr-z-base: 0;
+  --hr-z-sticky: 10;     /* sticky table header inside its scroll container */
+  --hr-z-sidebar: 20;
+  --hr-z-popover: 30;    /* organization switcher and account menu lists, tooltips */
+  --hr-z-skip-link: 40;
+
+  /* Sizes */
+  --hr-sidebar-width: 15rem;        /* 240 px */
+  --hr-content-max-width: 72rem;    /* 1152 px */
+  --hr-control-height: 2.5rem;      /* 40 px: inputs, buttons */
+  --hr-control-height-compact: 2.25rem; /* 36 px: row buttons, icon-only buttons */
+  --hr-table-row-min-height: 2.75rem;   /* 44 px */
+  --hr-measure: 40rem;              /* longest line of running text */
+
+  /* Breakpoints: reference values; media queries use the literals (section H) */
+  --hr-breakpoint-md: 48em;   /* 768 px: below it the sidebar becomes a drawer */
+  --hr-breakpoint-lg: 64em;   /* 1024 px: two-column detail layouts */
+  --hr-breakpoint-xl: 80em;   /* 1280 px */
+
+  /* Motion: none unless the user allows it; colour and opacity only, never movement */
+  --hr-duration-fast: 0ms;
+  --hr-easing: ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    --hr-duration-fast: 120ms;
+  }
+}
+```
+
+### C.2 Type and layout rules
+
+| Element | Size / line height | Weight | Notes |
+|---|---|---|---|
+| Wordmark "HookRelay" | `lg` | semibold | text only, a link to `/organizations`; never an image |
+| `h1` (one per page) | `2xl` | semibold | in `PageHeader` |
+| `h2` | `xl` | semibold | page sections, visible table captions |
+| `h3` | `lg` | semibold | sub-sections (danger zone, dialog titles) |
+| Body, inputs, buttons | `md` | regular; buttons medium | |
+| Tables, hints, metadata | `sm` | regular; headers medium | numeric columns `font-variant-numeric: tabular-nums` |
+| Badges | `xs` | medium | always text, optional dot |
+| IDs, secrets, URLs, JSON, event types, error codes | `sm` in `--hr-font-mono` | regular | `overflow-wrap: anywhere` on detail pages |
+
+No italic anywhere (only the upright Inter file is shipped). Running text is limited to `--hr-measure`. Minimum target size: 24 × 24 CSS px (WCAG 2.5.8); controls are 36 or 40 px high, table rows 44 px.
+
+### C.3 Contrast ratios (computed)
+
+Computed on 2026-12-08 with the script of C.5 (WCAG 2.x relative luminance in sRGB, Python 3.14.7). Requirements: text 4.5:1 (every text pair below meets 4.5:1, so the large-text allowance of 3:1 is never relied on); non-text UI components, focus rings and control borders 3:1 against adjacent colours (WCAG 1.4.11). Token names without the `--hr-` prefix; `white` is `gray-0`.
+
+| # | Kind | Use | Foreground | Background | Ratio | Required |
+|---|---|---|---|---|---|---|
+| 1 | text | Body text on page | `gray-900` | `white` | 17.74:1 | 4.5:1 |
+| 2 | text | Body text on subtle surface (sidebar, table header) | `gray-900` | `gray-50` | 16.83:1 | 4.5:1 |
+| 3 | text | Body text on code and skeleton surface | `gray-900` | `gray-100` | 15.95:1 | 4.5:1 |
+| 4 | text | Secondary text on page | `gray-600` | `white` | 7.56:1 | 4.5:1 |
+| 5 | text | Secondary text on subtle surface | `gray-600` | `gray-50` | 7.17:1 | 4.5:1 |
+| 6 | text | Secondary text on code surface | `gray-600` | `gray-100` | 6.79:1 | 4.5:1 |
+| 7 | text | Link on page | `indigo-700` | `white` | 7.90:1 | 4.5:1 |
+| 8 | text | Link on subtle surface | `indigo-700` | `gray-50` | 7.50:1 | 4.5:1 |
+| 9 | text | Link on code surface | `indigo-700` | `gray-100` | 7.10:1 | 4.5:1 |
+| 10 | text | Link hover on page | `indigo-800` | `white` | 9.93:1 | 4.5:1 |
+| 11 | text | Current nav item text on its highlight | `indigo-800` | `indigo-50` | 8.88:1 | 4.5:1 |
+| 12 | text | Primary button label | `white` | `indigo-700` | 7.90:1 | 4.5:1 |
+| 13 | text | Primary button label, hover | `white` | `indigo-800` | 9.93:1 | 4.5:1 |
+| 14 | text | Danger button label | `white` | `red-700` | 6.47:1 | 4.5:1 |
+| 15 | text | Danger button label, hover | `white` | `red-800` | 8.31:1 | 4.5:1 |
+| 16 | text | Secondary/ghost button label on page | `gray-900` | `white` | 17.74:1 | 4.5:1 |
+| 17 | text | Ghost button label on hover surface | `gray-900` | `gray-100` | 15.95:1 | 4.5:1 |
+| 18 | text | Field error message | `red-700` | `white` | 6.47:1 | 4.5:1 |
+| 19 | text | Success badge/banner text | `green-800` | `green-50` | 6.76:1 | 4.5:1 |
+| 20 | text | Warning badge/banner text | `amber-800` | `amber-100` | 6.37:1 | 4.5:1 |
+| 21 | text | Warning banner text on light amber | `amber-800` | `amber-50` | 6.84:1 | 4.5:1 |
+| 22 | text | Danger badge/banner text | `red-800` | `red-100` | 6.80:1 | 4.5:1 |
+| 23 | text | Danger banner text on light red | `red-800` | `red-50` | 7.60:1 | 4.5:1 |
+| 24 | text | Info badge/banner text | `indigo-800` | `indigo-50` | 8.88:1 | 4.5:1 |
+| 25 | text | Neutral badge text | `gray-700` | `gray-100` | 9.27:1 | 4.5:1 |
+| 26 | text | Link inside warning banner | `indigo-800` | `amber-50` | 9.58:1 | 4.5:1 |
+| 27 | text | Link inside danger banner | `indigo-800` | `red-50` | 9.08:1 | 4.5:1 |
+| 28 | text | Link inside success banner | `indigo-800` | `green-50` | 9.42:1 | 4.5:1 |
+| 29 | text | Link inside info banner | `indigo-800` | `indigo-50` | 8.88:1 | 4.5:1 |
+| 30 | text | Disabled control label (exempt, informative) | `gray-600` | `gray-100` | 6.79:1 | 4.5:1 |
+| 31 | text | Sidebar item text | `gray-700` | `gray-50` | 9.78:1 | 4.5:1 |
+| 32 | text | Sidebar item text, hover | `gray-700` | `gray-100` | 9.27:1 | 4.5:1 |
+| 33 | text | Tooltip text (RelativeTime) | `white` | `gray-900` | 17.74:1 | 4.5:1 |
+| 34 | text | Skip link | `white` | `indigo-700` | 7.90:1 | 4.5:1 |
+| 35 | text | Danger zone heading on page | `red-800` | `white` | 8.31:1 | 4.5:1 |
+| 60 | text | Ghost danger button label (Remove, Leave) in a hovered table row | `red-700` | `gray-50` | 6.14:1 | 4.5:1 |
+| 61 | text | Ghost danger button label, hover | `red-800` | `gray-100` | 7.47:1 | 4.5:1 |
+| 36 | non-text | Focus ring against page | `indigo-700` | `white` | 7.90:1 | 3:1 |
+| 37 | non-text | Focus ring against subtle surface | `indigo-700` | `gray-50` | 7.50:1 | 3:1 |
+| 38 | non-text | Focus ring against code surface | `indigo-700` | `gray-100` | 7.10:1 | 3:1 |
+| 39 | non-text | Focus ring against warning banner | `indigo-700` | `amber-50` | 7.62:1 | 3:1 |
+| 40 | non-text | Focus ring against danger banner | `indigo-700` | `red-50` | 7.22:1 | 3:1 |
+| 41 | non-text | Focus ring against success banner | `indigo-700` | `green-50` | 7.49:1 | 3:1 |
+| 42 | non-text | Focus ring against info banner | `indigo-700` | `indigo-50` | 7.07:1 | 3:1 |
+| 43 | non-text | Focus ring against dialog backdrop-covered page (dialog surface is white) | `indigo-700` | `white` | 7.90:1 | 3:1 |
+| 44 | non-text | Input/select/checkbox border on page | `gray-500` | `white` | 4.83:1 | 3:1 |
+| 45 | non-text | Input border on subtle surface | `gray-500` | `gray-50` | 4.59:1 | 3:1 |
+| 46 | non-text | Secondary button border on page | `gray-500` | `white` | 4.83:1 | 3:1 |
+| 47 | non-text | Primary button fill against page | `indigo-700` | `white` | 7.90:1 | 3:1 |
+| 48 | non-text | Primary button fill against subtle surface | `indigo-700` | `gray-50` | 7.50:1 | 3:1 |
+| 49 | non-text | Danger button fill against page | `red-700` | `white` | 6.47:1 | 3:1 |
+| 50 | non-text | Invalid field border on page | `red-700` | `white` | 6.47:1 | 3:1 |
+| 51 | non-text | Current nav item bar against sidebar | `indigo-700` | `gray-50` | 7.50:1 | 3:1 |
+| 52 | non-text | Status badge border, success | `green-700` | `green-50` | 4.76:1 | 3:1 |
+| 53 | non-text | Status badge border, warning | `amber-700` | `amber-100` | 4.51:1 | 3:1 |
+| 54 | non-text | Status badge border, danger | `red-700` | `red-100` | 5.30:1 | 3:1 |
+| 55 | non-text | Status badge border, neutral | `gray-500` | `gray-100` | 4.35:1 | 3:1 |
+| 56 | non-text | Banner left rule, warning, against page | `amber-700` | `white` | 5.02:1 | 3:1 |
+| 57 | non-text | Banner left rule, danger, against page | `red-700` | `white` | 6.47:1 | 3:1 |
+| 58 | non-text | Banner left rule, success, against page | `green-700` | `white` | 5.02:1 | 3:1 |
+| 59 | non-text | Banner left rule, info, against page | `indigo-700` | `white` | 7.90:1 | 3:1 |
+
+Minimum per category: text 6.37:1 (warning text on `amber-100`); focus ring 7.07:1 (on `indigo-50`); control borders 4.59:1 (`gray-500` input border on `gray-50`); other non-text 4.35:1 (neutral badge border). Decorative elements without a requirement: dividers `gray-200` and skeleton blocks `gray-200` on white (1.24:1), which carry no information.
+
+### C.4 Combinations measured and rejected
+
+| Pair | Ratio | Rule that follows |
+|---|---|---|
+| `gray-500` text on `gray-100` | 4.35:1 | `gray-500` is never a text colour (it passes on white, 4.83:1, but text moves between surfaces) |
+| `gray-400` input border on white | 2.54:1 | control borders are `gray-500` |
+| focus ring `indigo-700` directly on the `indigo-700` primary fill | 1.00:1 | the ring is always drawn with a 2 px offset, so it sits on the page or surface colour |
+| focus ring `indigo-700` directly on the `red-700` danger fill | 1.22:1 | same rule |
+| disabled border `gray-300` on `gray-100` | 1.32:1 | allowed only because disabled controls are exempt (WCAG 1.4.3, 1.4.11); disabled is used only while pending (D.8) |
+
+### C.5 How the ratios were computed
+
+```python
+def lum(hex_colour):
+    r, g, b = (int(hex_colour[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    f = lambda c: c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+
+def ratio(a, b):
+    high, low = sorted((lum(a), lum(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+print(f"{ratio('#92400E', '#FEF3C7'):.2f}")  # 6.37
+```
+
+F.9 repeats the check in the browser with axe's `color-contrast` rule; a new token pair needs a row in C.3 first.
+
+---
+
+## D. Components
+
+All components live in `frontend/src/components/<Name>/` (section H). Server Components unless marked **client**. Every icon is from `lucide-react` (names as exported by 1.89.0, the version admitted in F.4 on 2026-12-09, which renamed `TriangleAlert` and `OctagonAlert` to `TriangleExclamationPoint` and `OctagonExclamationPoint`; verified against its export list): decorative icons get `aria-hidden="true"` and sit next to visible text; an icon-only control has an accessible name.
+
+### D.1 AppShell
+
+- **Purpose:** the authenticated frame of every `(dashboard)` page.
+- **Anatomy:** skip link "Skip to main content" (first focusable element) → `<header>` (banner) holding the `Sidebar` on wide screens or a top bar (wordmark + menu button) below 768 px → `<main id="main" tabindex="-1">` with the page. Max content width `--hr-content-max-width`, padding `space-6` (`space-4` below 768 px).
+- **States:** with organization context (organization and project layouts), without (`/organizations`, `/onboarding`, `/account`, `/verify-email`: sidebar shows wordmark, switcher with "Choose an organization" and the account menu only).
+- **Accessibility:** landmarks banner, navigation "Main", main; the skip link becomes visible on focus; the document title is "<Page> · <Organization> · HookRelay" so Next.js's route announcer reads a meaningful title (VERIFY AT IMPLEMENTATION the announcer in Next.js 16.5).
+- **Icons:** `Menu` (menu button, accessible name "Open navigation"), `X` (drawer close, "Close navigation").
+
+### D.2 Sidebar (**client** for the drawer and current-item detection)
+
+- **Purpose:** primary navigation (D-UI1).
+- **Anatomy:** wordmark; `OrganizationSwitcher`; `<nav aria-label="Main">` with a list: Overview · Projects (group label; the current project, if any, with its environment, expanded into Overview, Endpoints, Deliveries, API keys, Settings; then "All projects") · Members · Invitations · Audit log · [Usage, Billing: F.8] · Settings; account menu pinned at the bottom.
+- **States:** current item (`aria-current="page"`, `nav-current-bg`, `nav-current-text`, semibold, a 2 px left bar in `nav-current-bar`: shape and weight, not colour alone); hover (`surface-sunken`); role-filtered (items the role cannot open are not rendered: Invitations, Audit log and organization Settings need owner or admin; project Settings needs owner or admin). Below 768 px: hidden; the menu button opens it in a native `<dialog>` opened with `showModal()` (the rest of the page becomes inert, so focus stays inside), left aligned, full height, width `min(20rem, 85vw)`; Escape, the close button and a backdrop click close it; focus returns to the menu button; following a link closes it.
+- **Accessibility:** one list, nested list for the project; the group label "Projects" is plain text that labels its nested list (`aria-labelledby`), not a link; drawer `aria-label="Navigation"`.
+- **Icons:** `LayoutDashboard` (Overview), `Folder` (Projects and the current project), `Webhook` (Endpoints), `Send` (Deliveries), `KeyRound` (API keys), `Settings` (both Settings), `Users` (Members), `MailPlus` (Invitations), `ScrollText` (Audit log), F.8: `ChartColumn` (Usage), `CreditCard` (Billing).
+
+### D.3 OrganizationSwitcher (**client**)
+
+- **Purpose:** show and change the organization (path segment only).
+- **Anatomy:** a disclosure button (current organization name, the user's role in secondary text, chevron) controlling a list of links: each membership of `GET /v1/console/me` (`organizationName`, `role`; at most 100), then "All organizations" (`/organizations`) and "Create organization" (`/onboarding`).
+- **States:** closed, open (popover layer, `shadow-popover`), no organization selected ("Choose an organization"), long names (truncate with ellipsis, full name in the list and as the link text).
+- **Accessibility:** `<button aria-expanded aria-controls>`; links, not an ARIA menu (no roving focus needed); Escape closes and returns focus to the button; the current organization's link has `aria-current="true"`.
+- **Icons:** `ChevronsUpDown` (button), `Check` (current organization, decorative), `Plus` (Create organization).
+
+### D.4 Account menu (**client**)
+
+- **Anatomy:** disclosure button with the email (`ConsoleMe.email`, else `displayName`, else "Your account") → "Account" link (`/account`) and "Sign out" (a plain `<form method="post" action="/auth/logout">` button, as today, so it works before hydration).
+- **Accessibility:** as D.3. **Icons:** `CircleUser`, `ChevronUp`, `LogOut`.
+
+### D.5 PageHeader
+
+- **Anatomy:** breadcrumb `<nav aria-label="Breadcrumb"><ol>` (organization › project › section › item; the last item has `aria-current="page"` and is not a link) → `h1` → optional metadata line (badges, ID with copy) → at most one primary action on the right (wraps below the title under 768 px).
+- **States:** with or without primary action (absent when the role lacks the permission).
+- **Icons:** `ChevronRight` (separators, decorative), the primary action's icon (`Plus` for create).
+
+### D.6 DataTable (and `KeysetPager`, `OffsetPager`)
+
+- **Purpose:** every list (members, invitations, projects, keys, endpoints, subscriptions, deliveries, attempts, cycles, event deliveries, audit).
+- **Anatomy:** a container `<div role="region" aria-labelledby="<caption id>" tabindex="0">` with `overflow-x: auto` → `<table>` with `<caption>` (visible `h2` style, or visually hidden when the page `h1` already names the list), `<th scope="col">` headers on `surface-subtle`, the identifying cell of each row as `<th scope="row">`, rows at least 44 px, dividers `border-subtle`, the table's `min-width` set per table so that columns never crush (it scrolls instead) → pager below.
+- **States:**
+  - *loading*: five skeleton rows of static `surface-sunken` blocks with `aria-busy="true"` on the region and a visually hidden "Loading <list>…" in a `role="status"` element;
+  - *empty, first use*: the table is replaced by `EmptyState` (D.16);
+  - *empty, filtered*: one row "No <items> match these filters." with "Clear filters";
+  - *error*: `Banner` danger "We could not load <list>. Try again." with a "Try again" link to the same URL and the request ID;
+  - *populated*.
+- **Keyset paging** (`KeysetPager`; members, invitations, keys, deliveries, attempts, cycles, event deliveries, audit): `<nav aria-label="Pagination">` with "Next page" (a link carrying `nextCursor` unchanged, the same filters and an explicit `limit`) and "First page" when a cursor is present (Q-D5: no "Previous page"; every page is its own URL, so the browser's Back returns to the previous page); text "Showing N <items>" (no totals; plan F.6 H.1).
+- **Offset paging** (`OffsetPager`; endpoints, subscriptions): "Page N of M" (M = ceil(`total`/`size`), at least 1), "Previous page", "Next page", and "<total> endpoints"; a `page` beyond the last renders a link to the last page (plan F.6 H.1).
+- **Accessibility:** the region is focusable only so keyboard users can scroll it; pager links are real links (`<a>`), disabled ends are plain text, not disabled buttons.
+- **Icons:** `ChevronLeft`, `ChevronRight` (pager, decorative), `ListFilter` (filters toggle below 768 px).
+
+### D.7 StatusBadge
+
+Text always present; colour is redundant. Shape: pill, `xs` medium text, 1 px border in the status border colour.
+
+| Source (openapi.yaml) | Value | Label | Status colour |
+|---|---|---|---|
+| `Delivery.status` | `PENDING` | Pending | neutral |
+| | `IN_PROGRESS` | In progress | neutral |
+| | `RETRY_SCHEDULED` | Retry scheduled | warning |
+| | `DELIVERED` | Delivered | success |
+| | `DEAD_LETTERED` | Dead-lettered | danger |
+| | `CANCELLED` | Cancelled | neutral |
+| `WebhookEndpoint.enabled` | `true` | Enabled | success |
+| | `false` | Disabled | warning |
+| `DeliveryAttempt.outcome` | `STARTED` | Started | neutral |
+| | `SUCCEEDED` | Succeeded | success |
+| | `RETRYABLE_FAILURE` | Failed, will retry | warning |
+| | `PERMANENT_FAILURE` | Failed permanently | danger |
+| | `UNKNOWN` | Result unknown | warning |
+| | `ABORTED` | Aborted | neutral |
+| `DeliveryCycle.terminalStatus` | absent | Open | neutral |
+| | `DELIVERED` / `DEAD_LETTERED` / `CANCELLED` | as `Delivery.status` | as above |
+| `Invitation.status` | `PENDING` / `EXPIRED` | Pending / Expired | neutral / warning |
+| `ApiKey.revokedAt` | null / set | Active / Revoked | success / neutral |
+| `Environment` | `development` / `staging` / `production` | Development / Staging / Production | neutral (no colour meaning) |
+| `MemberRole` | `owner` … `viewer` | Owner, Admin, Developer, Viewer | plain text, no badge |
+
+An unknown enum value (a newer backend) renders its raw value as a neutral badge. Icons: none (the text carries the meaning).
+
+### D.8 Button
+
+| Variant | Fill / text / border | Use |
+|---|---|---|
+| primary | `accent` / `on-accent` / none; hover `accent-hover` | the one main action of a page or form |
+| secondary | page / `text` / `border-control` | other actions, Cancel |
+| danger | `danger` / `on-danger` / none; hover `danger-hover` | the confirm button of destructive dialogs only |
+| ghost | transparent / `text`; hover `surface-sunken` | row actions, disclosure buttons, icon buttons |
+
+- **States:** focus (`outline: var(--hr-focus-ring-width) solid var(--hr-focus-ring-color); outline-offset: var(--hr-focus-ring-offset)` on `:focus-visible`), pending (`disabled`, label changes to the present participle, for example "Revoking…", width kept; React `useFormStatus`), disabled (only while pending; permissions hide controls instead of disabling them). No spinner animation; with motion allowed, a static `LoaderCircle` icon may precede the pending label.
+- **Accessibility:** `<button type="submit|button">`; links that look like buttons stay `<a>`; icon-only buttons are 36 × 36 px with `aria-label`.
+
+### D.9 Form fields
+
+- **Anatomy:** `<label>` above the control → hint (`--hr-color-text-secondary`, `id="<field>-hint"`) → control (40 px, `border-control`, `radius-sm`) → error (`error-text`, preceded by "Error:" visually hidden, `id="<field>-error"`). The control has `aria-describedby="<field>-hint <field>-error"` and, when invalid, `aria-invalid="true"` and a 2 px `border-invalid`.
+- **Error summary:** after a failed submission, a danger banner at the top of the form titled "There is a problem" listing each error as a link to its field; it receives focus (`tabindex="-1"`) and is announced because focus moves (no `role="alert"`, to avoid double announcement). Errors come from the Server Action's zod validation or from the problem `errors` map (plan F.4 H.1).
+- **Controls used:** text, email, `select` (native), `datetime-local` (F.6 filters), checkbox ("Show revoked keys" is a link instead), textarea (none). Required fields carry `required` and "(required)" is not shown; optional fields say "(optional)" in the label.
+- **Icons:** none.
+
+### D.10 ConfirmDialog (**client**)
+
+- **Purpose:** every destructive action of D-UI6 (copy in section F.3).
+- **Anatomy:** native `<dialog>` with `showModal()`: `h3` title naming the resource, one or two sentences of effect, optional consequence list, buttons right-aligned: Cancel (secondary, `autoFocus`) then the danger button labelled with the action. Width `min(32rem, 100vw - 2rem)`, `radius-lg`, `shadow-dialog`, backdrop `--hr-color-backdrop`.
+- **States:** open; pending (danger button "Revoking…", Cancel disabled); failed (danger banner inside the dialog with the message, dialog stays open); done (dialog closes; result in the page's status region).
+- **Accessibility:** `aria-labelledby` (title) and `aria-describedby` (effect text); Escape cancels; focus is trapped by the modal top layer and restored to the trigger on close; when the trigger no longer exists (the revoked row), focus moves to the page's status message (`tabindex="-1"`). Without JavaScript the trigger does nothing; every destructive action needs JavaScript (the Server Action validates again regardless).
+- **Icons:** `TriangleExclamationPoint` (decorative, beside the title).
+
+### D.11 TypedConfirmation (**client**, F.7)
+
+- Account deletion and organization deactivation only. A text field labelled with the exact phrase ("Type delete my account to confirm" / "Type the organization name, <name>, to confirm"), `autocomplete="off"`, `spellcheck="false"`. The danger button stays enabled; a mismatch on submit gives the field error "Type the text exactly as shown." The Server Action and the backend check again (`X-Confirm-Delete: delete-my-account`, `confirmName` compared after trimming).
+
+### D.12 OneTimeSecret (**client**)
+
+- **Purpose:** the reveal-once panel for an API key secret (`CreatedApiKey.secret`), an endpoint signing secret (`CreatedEndpointResult.signingSecret`, `RotateSecretResult.signingSecret`) and an invitation link (`CreatedInvitation.acceptUrl`).
+- **Anatomy:** warning banner (warning colours) with the sentence of section F.2 → label ("API key", "Signing secret", "Invitation link") → the value in `--hr-font-mono` inside a `surface-sunken` box, wrapped with `overflow-wrap: anywhere`, `user-select: all` → "Copy" button → `role="status"` line → "Done" button.
+- **States:** shown; copied ("Copied to clipboard."); copy failed ("Copy failed. Select the value and copy it with your keyboard."); dismissed (value removed from state).
+- **Rules:** the value exists only in the Server Action's result and this component's state (plan §5.4); never in a URL, storage, log or `<input>`; the panel clears its state on `pagehide` so a back-forward-cache restore shows nothing (VERIFY AT IMPLEMENTATION whether Chromium restores `no-store` pages from the bfcache); reloading or returning to the page never shows it again.
+- **Icons:** `Copy`, `Check` (after copying), `TriangleExclamationPoint` (warning).
+
+### D.13 RelativeTime (**client**)
+
+- **Rendering (no hydration mismatch):** the server renders `<time dateTime="<ISO instant>">` whose text is the exact UTC time ("8 Dec 2026, 10:15:30 UTC"); the first client render repeats that text, and an effect after mount replaces it with the relative or local text. Server and first client render are identical, so there is no mismatch and no `suppressHydrationWarning`. This is the "run on the client only with `useEffect`" approach of Next.js's hydration-error guidance (VERIFY AT IMPLEMENTATION that the Next.js 16.5 documentation still recommends it). Without JavaScript the UTC text remains.
+- **Lists:** relative text (thresholds in section F.4); the `<time>` element is focusable (`tabindex="0"`) and shows a tooltip on hover and on `:focus-visible` with "<local exact> · <UTC exact>"; the tooltip is `role="tooltip"`, referenced by `aria-describedby`, stays while hovered, and Escape hides it (WCAG 1.4.13). Screen readers read the relative text and the description.
+- **Detail pages:** exact local time with the UTC offset ("8 Dec 2026, 15:45:30 GMT+5:30"), no tooltip, not focusable.
+- **Updates:** one shared 30-second ticker updates values younger than one hour; updates are not announced.
+- **Icons:** none.
+
+### D.14 JsonText (**client** toggle; plan F.6 H.2, H.3)
+
+- `<pre><code>` text child only, `--hr-font-mono`, `surface-sunken`, `max-height: 40rem` with its own scroll, `tabindex="0"` and `aria-label="Event data"`. Data larger than 64 KiB (UTF-8 bytes of the formatted text, cut at a code-point boundary) shows the first 64 KiB, the note "Showing the first 64 KiB of N KiB.", "Show all" (toggle) and "Download JSON". The page carries only those first 64 KiB: "Show all" reads the whole text from the event's data route and "Download JSON" links to that route's attachment (F.6 security review S1, 2026-12-09; no Blob URL). Text that would pass 4 MiB indented is shown compact with the note "Shown without indentation: indented, this data would be larger than 4 MiB." Numbers keep every digit (H.3 of the plan). No syntax highlighting, no links, no HTML.
+- **Icons:** `ChevronDown` / `ChevronUp` (Show all / Show less), `Download`.
+
+### D.15 Banner (Alert)
+
+- **Variants:** info, success, warning, danger: `*-banner-bg`, 4 px left rule in the status border colour, an icon, a short title in semibold and body text; links inside use `--hr-banner-link`.
+- **Live behaviour:** a banner present when the page loads has no live role; a banner that appears after an action is inside a `role="status"` region (success, info) or uses `role="alert"` (failures that need attention).
+- **Icons:** `Info`, `CircleCheck`, `TriangleExclamationPoint`, `OctagonExclamationPoint`.
+
+### D.16 EmptyState
+
+- Title (`h2`), one sentence, the one action that helps (primary button or link), or, when the role cannot act, a sentence naming who can. Copy in section F.2. **Icons:** the section's sidebar icon, 24 px, decorative.
+
+### D.17 Inline status instead of toasts
+
+Results are shown inline, in a `role="status"` region next to (or at the top of) the section that changed, and stay until the next action or navigation. Toasts are not used: they disappear on a timer (WCAG 2.2.1), appear far from the control (a problem at 200 % zoom and with screen magnifiers) and need a global live region that competes with the route announcer. **Icons:** `CircleCheck`.
+
+### D.18 Skeleton and loading
+
+`loading.tsx` per route segment renders the `PageHeader` text that is already known plus static skeleton blocks (`surface-sunken`, `radius-sm`, no shimmer), `aria-busy="true"` on `<main>` and a visually hidden "Loading…" status. **Icons:** none.
+
+### D.19 Error pages
+
+| Page | Title (`h1`) | Body | Actions | Icon |
+|---|---|---|---|---|
+| 404 (`not-found.tsx`; also another organization's or project's ID) | Page not found | "This page does not exist, or you do not have access to it." | "Go to your organizations" | `SearchX` |
+| 403 (shared error component) | You do not have permission | "Your role in <organization> does not allow this. Ask an owner or admin of the organization." (the organization is named only when known from the path) | "Go back to <section>" | `Lock` |
+| Unexpected error (`error.tsx`, 5xx, response validation failure) | Something went wrong | "Try again. If it keeps happening, contact support with this request ID." then "Request ID: <id>" in mono with copy | "Try again" (`reset()`), "Go to your organizations" | `TriangleExclamationPoint` |
+| 429 | Too many requests | "Try again in N seconds." (from `Retry-After`) | "Try again" | `TriangleExclamationPoint` |
+
+No exception text, problem `type`, stack or backend detail beyond the fixed messages of section F.5 is shown.
+
+### D.20 IdleWarning (**client**, F.9)
+
+- Modal `<dialog>` (as D.10, not destructive): title "Your session is about to end", body "You will be signed out in 2 minutes because you have been inactive." (the minutes come from the server-calculated duration of plan F.9; the text is set when the dialog opens and is not updated live), buttons "Stay signed in" (primary, `autoFocus`) and "Sign out" (secondary, the logout form). Absolute expiry: "Your session reaches its maximum length in 2 minutes. Sign in again to continue." with "Sign out now" and "Close". **Icons:** `Clock`.
+
+---
+
+## E. Wireframes
+
+Desktop at about 1280 px unless stated. Legend: `[ Label ]` button (`[! Label ]` danger), `[____]` text field, `[ v ]` select, `( )` radio, `<Label>` link, `>` current navigation item, `#` the page's `h1`, `##` an `h2` or visible caption, `[c]` copy button, `{badge}` status badge, `~` relative time with tooltip. The shell is drawn once in full (E.1); later wireframes show only `<main>` and name the current sidebar item.
+
+### E.1 Shell — organization overview (F.4, projects panel F.5), owner
+
+```
++----------------------+-------------------------------------------------------+
+| HookRelay            | Organizations / Acme Payments                         |
+|                      |                                                       |
+| [Acme Payments    ^v]| # Acme Payments                     [ + New project ] |
+|  Owner               | Your role: Owner                                      |
+|                      |                                                       |
+| > Overview           | ## Projects                                           |
+|   Projects           | +---------------------------------------------------+ |
+|     <All projects>   | | Name            | Environment   | Created         | |
+|   Members            | |-----------------+---------------+-----------------| |
+|   Invitations        | | <checkout-api>  | {Production}  | ~2 days ago     | |
+|   Audit log          | | <checkout-api>  | {Staging}     | ~3 Dec          | |
+|   Settings           | | <ledger-sync>   | {Development} | ~12 Nov 2026    | |
+|                      | +---------------------------------------------------+ |
+|  (F.8: Usage,        |                                                       |
+|   Billing here)      | ## Organization                                       |
+|                      | <Members>       People and their roles                |
+|                      | <Invitations>   Invite people by link                 |
+|                      | <Audit log>     Every change, newest first            |
+|----------------------|                                                       |
+| [ana@acme.example ^] |                                                       |
+|   <Account>          |                                                       |
+|   [ Sign out ]       |                                                       |
++----------------------+-------------------------------------------------------+
+```
+
+Roles: admin as owner. Developer and viewer: no "New project", no Invitations, Audit log or Settings in the sidebar or the Organization panel. F.4 ships the page without the Projects panel (name, role, links only); F.5 adds it. No member count (plan §6).
+
+Empty state (first use, no projects):
+
+```
+| ## Projects                                                                  |
+|   (Folder icon)                                                              |
+|   No projects yet                                                            |
+|   A project holds endpoints, API keys and deliveries for one environment.    |
+|   [ + Create a project ]                                                     |
+```
+
+Developer and viewer see instead: "No projects yet. An owner or admin of Acme Payments can create one."
+
+### E.2 Verify email (F.4) — `/verify-email`, no sidebar sections
+
+```
++------------------------------------------------------------------------------+
+| HookRelay                                               [ana@acme.example ^] |
++------------------------------------------------------------------------------+
+|                                                                              |
+|   # Verify your email address                                               |
+|                                                                              |
+|   We sent a verification link to ana@acme.example. Open it, then sign in     |
+|   again to continue.                                                         |
+|                                                                              |
+|   [ Sign in again ]   <Use a different account> (signs out)                  |
+|                                                                              |
+|   Did not get the email? Sign in again and choose "Resend" on the sign-in    |
+|   page.                                                                      |
+|                                                                              |
+|   Signed up with the wrong address? <Delete account>                         |
++------------------------------------------------------------------------------+
+```
+
+"Sign in again" is `/auth/login?returnTo=/organizations`. Same for every role (no membership is needed). "Delete account" links to `/account`, which is exempt from the verification redirect (Q-D4); the account page then shows only the profile and account deletion for an unverified user.
+
+### E.3 Onboarding — first organization (F.4) — `/onboarding`
+
+```
+| # Create your organization                                                   |
+|                                                                              |
+| An organization holds your projects and the people who work on them. You    |
+| become its owner.                                                            |
+|                                                                              |
+| Organization name                                                            |
+| The name your team will recognise. You can change it later.                  |
+| [Acme Payments_______________________________]                               |
+|                                                                              |
+| [ Create organization ]                                                      |
+|                                                                              |
+| Were you invited? Open the invitation link you received instead.             |
+```
+
+Error (409 `organization-limit-reached`): error summary "You cannot create more organizations. Organization limit reached." Shown to every signed-in, verified user; a user who already has organizations reaches it from the switcher.
+
+### E.4 Organizations list (F.4) — `/organizations`, no organization selected
+
+```
+| # Your organizations                              [ + Create organization ]  |
+|                                                                              |
+| +--------------------------------------------------------------------------+ |
+| | Organization (caption hidden: "Your organizations")| Your role | Created | |
+| |----------------------------------------------------+-----------+---------| |
+| | <Acme Payments>                                    | Owner     | ~3 Dec  | |
+| | <Globex Billing>                                   | Viewer    | ~1 Oct  | |
+| +--------------------------------------------------------------------------+ |
+```
+
+Bounded list (at most 100), no pager. With no membership the user is redirected to `/onboarding` (plan F.4 H.1). Same for every role.
+
+### E.5 Organization settings with danger zone (F.4 rename, F.7 deactivate) — Sidebar > Settings
+
+```
+| Acme Payments / Settings                                                     |
+| # Organization settings                                                      |
+|                                                                              |
+| ## Name                                                                      |
+| Organization name                                                            |
+| [Acme Payments_______________________________]                               |
+| [ Save name ]                       (status: "Organization name saved.")     |
+|                                                                              |
+| +-- ### Danger zone (red border) ------------------------------------------+ |
+| | Deactivate this organization                                             | |
+| | Every API key of its projects and every open invitation is revoked at    | |
+| | once, and no member can open the organization any more. Deliveries of    | |
+| | events already accepted still complete. Only HookRelay support can       | |
+| | reactivate it.                                                           | |
+| |                                                                          | |
+| | Type the organization name, Acme Payments, to confirm                    | |
+| | [_______________________________]                                        | |
+| | [! Deactivate organization ]                                             | |
+| +--------------------------------------------------------------------------+ |
+```
+
+After success the panel is replaced by: success banner "Acme Payments is deactivated. 3 API keys and 1 invitation were revoked. Deliveries already queued still complete." with "Go to your organizations" (`OrganizationDeactivation.revokedApiKeys`, `revokedInvitations`; the organization's pages answer 404 from then on). Roles: owner sees both sections; admin sees Name only; developer and viewer never reach the page (no sidebar item; a typed URL shows the 403 page).
+
+### E.6 Members (F.4) — Sidebar > Members, admin signed in
+
+```
+| Acme Payments / Members                                                      |
+| # Members                                                                    |
+| (status region)                                                              |
+| +--------------------------------------------------------------------------+ |
+| | Member                 | Role                  | Joined  | Actions       | |
+| |------------------------+-----------------------+---------+---------------| |
+| | Ana Rao                | Owner                 | ~3 Dec  |               | |
+| | ana@acme.example       |                       |         |               | |
+| | Ben Ito (you)          | [Admin     v] [ Save ]| ~4 Dec  | [ Leave ]     | |
+| | ben@acme.example       |                       |         |               | |
+| | Chen Wu                | [Developer v] [ Save ]| ~5 Dec  | [ Remove ]    | |
+| | chen@acme.example      |                       |         |               | |
+| | Deleted user           | Viewer                | ~6 Dec  | [ Remove ]    | |
+| +--------------------------------------------------------------------------+ |
+| Showing 4 members                                   <First page> <Next page> |
+```
+
+- Role options follow the rank rule (AUTH_PLAN §6.2): an owner may set any role on anyone; an admin changes only developers and viewers, and only to developer or viewer; on the own row only lower roles are offered ("Admin, Developer, Viewer" for an admin). Rows the actor may not change show the role as text.
+- Save with a lower role opens the "Change role" confirm dialog (section F.3); a higher role saves at once with the status "Chen Wu is now Admin."
+- "Remove" (ghost, danger text) only on rows the rank rule allows; "Leave" only on the own row; a sole owner who leaves or lowers the own role gets 409 `last-owner` (section F.5).
+- `Member.email` null renders "Deleted user" (pending or completed deletion).
+- Viewer and developer: no selects, no Remove; only "Leave" on their own row.
+
+### E.7 Invitations (F.4) — Sidebar > Invitations, owner signed in
+
+```
+| Acme Payments / Invitations                                                  |
+| # Invitations                                                                |
+|                                                                              |
+| ## Invite someone                                                            |
+| Email address                     Role                                       |
+| [chen@acme.example__________]     [Developer v]      [ Create invitation ]   |
+| Inviting an address again replaces its open invitation.                      |
+|                                                                              |
+| +-- (warning) Copy this link now; it cannot be shown again. ---------------+ |
+| | Invitation link for chen@acme.example (Developer), valid until           | |
+| | 15 Dec 2026, 15:45:30 GMT+5:30. HookRelay does not email it; send it     | |
+| | yourself. It works once, for that address only.                          | |
+| | https://app.example.in/invitations/accept#token=hri_V8tqf3J6m9aGkZx0q1Wl | |
+| | 2bN4cYp7rS5uE_hDiK-oLwA                                         [ Copy ] | |
+| | Copied to clipboard.                                            [ Done ] | |
+| +--------------------------------------------------------------------------+ |
+|                                                                              |
+| ## Open invitations                                                          |
+| Email             | Role      | Status    | By      | Expires     |          |
+| ------------------+-----------+-----------+---------+-------------+--------- |
+| chen@acme.example | Developer | {Pending} | ana@... | ~in 7 days  | [Revoke] |
+| dan@acme.example  | Viewer    | {Expired} | ana@... | ~2 days ago | [Revoke] |
+| Showing 2 invitations                                           <Next page>  |
+```
+
+Admin: role select offers Developer and Viewer only; Revoke only on developer and viewer invitations. Developer and viewer: no sidebar item; a typed URL shows the 403 page. Errors: 409 `already-member` ("chen@acme.example is already a member."), `invitation-address-unavailable` ("An invitation cannot be created for this address."), "Too many pending invitations" (about:blank 409), 403 when replacing an invitation whose role the admin may not revoke. Empty list: "No open invitations. Invite someone above."
+
+### E.8 Invitation accept (F.4) — `/invitations/accept#token=…`, public page without sidebar
+
+Every state of plan F.4 H.3, in one centred column under the wordmark.
+
+```
+ (a) reading the link (fragment removed from the address bar at once)
+     # Opening your invitation
+     Opening your invitation…                       (role=status)
+
+ (b) signed out: token stashed, then the page navigates to sign-in
+     # Sign in to accept your invitation
+     Sign in or create an account with the email address the invitation
+     was sent to.                                  [ Sign in ]
+
+ (c) signed in, token stashed
+     # Join this organization?
+     You have an invitation to join an organization on HookRelay.
+     You are signed in as chen@acme.example.
+     [ Accept invitation ]   <Not now>
+
+ (d) success -> organization overview with the banner
+     "You joined Globex Billing as Developer."
+
+ (e) errors (danger banner, title = h1)
+     invitation-invalid (404)
+       # This invitation is not valid
+       It may have expired, been revoked or been used already. Ask the
+       person who invited you for a new link.  <Go to your organizations>
+     invitation-email-mismatch (403)
+       # This invitation is for a different email address
+       You are signed in as chen@acme.example. Sign out and sign in with
+       the invited address, or ask for a new invitation.  [ Sign out ]
+     already-member (409)
+       # You are already a member
+       <Go to your organizations>
+     email-not-verified (403)
+       # Verify your email address first        <Verify your email>
+     Membership limit reached (409, organization-limit-reached type)
+       # You cannot join more organizations
+       Leave an organization you no longer need, then open the link again.
+     no stashed token (expired in this browser, or used)
+       # This invitation link has expired in this browser; open it again
+     malformed link (stash refused with 400, or no #token)
+       # This invitation link is incomplete
+       Open the full link you received.
+     429 (stash bucket or invitation-accept quota)
+       # Too many attempts
+       Try again in 40 seconds.
+     no JavaScript (<noscript>)
+       Turn on JavaScript to accept this invitation.
+```
+
+The organization's name is unknown before acceptance (the API has no preview), so (c) does not name it. Same for every role (the role is granted by the invitation).
+
+### E.9 Project create (F.5) — `/organizations/[organizationId]/projects/new`
+
+```
+| Acme Payments / Projects / New project                                       |
+| # Create a project                                                           |
+|                                                                              |
+| Project name                                                                 |
+| Unique within the organization for each environment. 1 to 120 characters.  |
+| [checkout-api________________________________]                               |
+|                                                                              |
+| Environment                                                                  |
+| It cannot be changed later.                                                  |
+| [Choose an environment      v]   (Development / Staging / Production)        |
+|                                                                              |
+| [ Create project ]   <Cancel>                                                |
+```
+
+No environment is preselected (plan F.5 H). Errors: "Choose an environment." (empty), 409 "A project with this name and environment already exists", 409 "Project limit reached". Owner and admin only; developer and viewer never see the "New project" action, and a typed URL shows the 403 page.
+
+### E.10 Project overview (F.5; endpoints panel and dead letters F.6) — Sidebar > checkout-api > Overview
+
+```
++----------------------+-------------------------------------------------------+
+| HookRelay            | Acme Payments / checkout-api                          |
+| [Acme Payments    ^v]|                                                       |
+|  Owner               | # checkout-api  {Production}                          |
+| > Overview           | Project ID 3f2a9c1e… [c]                              |
+|   Projects           |                                                       |
+|     checkout-api     | ## Endpoints                          [ + Endpoint ]  |
+|     Production       | URL                                | State     | Since|
+|     > Overview       | https://hooks.globex.example/in    | {Enabled} | ~2 d |
+|       Endpoints      | https://old.globex.example/hook    | {Disabled}| ~9 d |
+|       Deliveries     | <View all 2 endpoints>                                |
+|       API keys       |                                                       |
+|       Settings       | ## Recent dead letters                                |
+|     <All projects>   | Delivery    | Destination        | Last error | When  |
+|   Members            | <9b1e44d0…> | https://hooks.g... | HTTP_4XX   | ~5 min|
+|   Invitations        | <c2d07a91…> | https://hooks.g... | RETRY_EXH… | ~2 hr |
+|   Audit log          | <View all dead letters>                               |
+|   Settings           |                                                       |
+|                      | ## API keys                                           |
+|                      | <Manage API keys>  Keys authenticate the machine API. |
++----------------------+-------------------------------------------------------+
+```
+
+The endpoints panel is the first offset page (`size=20`); dead letters are `status=DEAD_LETTERED&limit=5`. Endpoint URLs are text, never links (plan §5.4). Developer: as owner except Settings in the sidebar. Viewer: no "+ Endpoint". Empty states: no endpoints: "No endpoints yet. An endpoint is the HTTPS URL HookRelay delivers your events to. [ + Add an endpoint ]" (viewer: "…An owner, admin or developer can add one."); no dead letters: "No dead letters. Deliveries that fail permanently or run out of retries appear here."
+
+### E.11 Project settings (F.5) — Sidebar > checkout-api > Settings
+
+```
+| Acme Payments / checkout-api / Settings                                      |
+| # Project settings                                                           |
+|                                                                              |
+| Project name                                                                 |
+| [checkout-api________________________________]                               |
+| [ Save name ]                                                                |
+|                                                                              |
+| Environment                                                                  |
+| Production. The environment of a project cannot be changed; create another  |
+| project for another environment.                                             |
+|                                                                              |
+| Project ID                                                                   |
+| 3f2a9c1e-5b7d-4e61-9a0c-2d8f6b1e7a44  [c]                                    |
+```
+
+Owner and admin only (PROJECT_MANAGE); others have no sidebar item and get the 403 page on a typed URL. There is no project deletion in the API.
+
+### E.12 API keys (F.5) — Sidebar > checkout-api > API keys, developer signed in
+
+```
+| Acme Payments / checkout-api / API keys                                      |
+| # API keys                                                 [ + Create key ]  |
+|                                                                              |
+| ## Create an API key            (revealed by "+ Create key")                 |
+| Key name                                                                     |
+| Where the key is used, for example "orders service". 1 to 80 characters.    |
+| [orders service______________________]   [ Create key ]   <Cancel>          |
+|                                                                              |
+| +-- (warning) Store this key now; it cannot be shown again. ---------------+ |
+| | API key "orders service"                                                 | |
+| | hr_live_Q7mZx2Lk9pTb_V8tqf3J6m9aGkZx0q1Wl2bN4cYp7rS5uE_hDiK-oLwA [ Copy ]| |
+| | Send it in the X-Api-Key header of the machine API.                      | |
+| |                                                                 [ Done ] | |
+| +--------------------------------------------------------------------------+ |
+|                                                                              |
+| Keys (caption hidden)                              <Show revoked keys>       |
+| Name           | Key                    | Created by    | Last used | Status |
+| orders service | hr_live_Q7mZx2Lk9pTb_… | chen@acme...  | Never     |{Active}|
+|                |                        | ~just now     |           |[Revoke]|
+| billing job    | hr_live_K2pW9sLm4qRt_… | ana@acme...   | ~3 min ago|{Active}|
+|                |                        | ~2 days ago   |           |[Revoke]|
+| Last used is accurate to about a minute.                       <Next page>  |
+```
+
+The key column shows `hr_live_<keyPrefix>_…` (the public prefix only). `createdBy` null renders "Operator"; a revoked key shows `{Revoked}`, "Revoked ~1 day ago by <email>" ("by" omitted when `revokedBy` is null: an operator or a deactivation revoked it) and no action. "Show revoked keys" toggles `includeRevoked=true` (a link, keyset `limit=50`). Viewer: no "+ Create key", no Revoke. 409 `api-key-limit-reached`: "This project has the most active API keys allowed. Revoke a key you no longer use, then try again." Empty state (no keys): "No API keys yet. A key lets your services send events to this project. [ + Create a key ]" (viewer: "…An owner, admin or developer can create one.").
+
+The panel's sentence "Send it in the X-Api-Key header of the machine API." is the dashboard's only text that names the header: `scripts/check-frontend.py` rule 6, which bans the header name in `frontend/src/` (D-F11), exempts exactly that one constant line (`API_KEY_HEADER_SENTENCE` in `frontend/src/components/CreateApiKeyForm/copy.ts`), once (maintainer decision, 2026-12-09).
+
+Revoke dialog (D.10, copy in F.3):
+
+```
++----------------------------------------------------------------+
+| ### (!) Revoke API key "billing job"?                          |
+|                                                                |
+| Requests that use this key are refused from the next request   |
+| on. This cannot be undone; create a new key if a service still |
+| needs access.                                                  |
+|                                                                |
+|                           [ Cancel ]   [! Revoke key ]         |
++----------------------------------------------------------------+
+  Cancel has focus when the dialog opens; Escape closes it.
+```
+
+### E.13 Endpoints list (F.6) — Sidebar > checkout-api > Endpoints
+
+```
+| Acme Payments / checkout-api / Endpoints                                     |
+| # Endpoints                                               [ + New endpoint ] |
+|                                                                              |
+| Endpoints (caption hidden)                                                   |
+| URL                              | Description        | State      | Created |
+| <https://hooks.globex.example/in>| Order events       | {Enabled}  | ~2 days |
+| <https://old.globex.example/hook>| -                  | {Disabled} | ~9 days |
+|   (the link text is the URL, the target is the endpoint's detail page)      |
+|                                                                              |
+| 25 endpoints          Page 1 of 2          <Previous page>  <Next page>     |
+```
+
+The row link targets `/projects/[projectId]/endpoints/[endpointId]` (a validated UUID); the URL is only its text. Offset paging `size=20`. Viewer: no "New endpoint". Empty state: "No endpoints yet. An endpoint is the HTTPS URL HookRelay delivers your events to. [ + Add an endpoint ]".
+
+### E.14 Endpoint create with one-time signing secret (F.6) — same page, form revealed
+
+```
+| ## New endpoint                                                              |
+| Endpoint URL                                                                 |
+| HTTPS only, port 443. Redirects are never followed.                          |
+| [https://hooks.globex.example/in_____________________________]               |
+| Description (optional)                                                       |
+| Up to 160 characters, shown only in this dashboard.                          |
+| [Order events_________________________]                                      |
+| [ Create endpoint ]   <Cancel>                                               |
+|                                                                              |
+|   after 201:                                                                 |
+| +-- (warning) Store this signing secret now; it cannot be shown again. ----+ |
+| | Signing secret of https://hooks.globex.example/in                        | |
+| | whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=              [ Copy ] | |
+| | Your receiver uses it to verify the webhook-signature header.            | |
+| | The endpoint receives nothing until it subscribes to event types.        | |
+| | <Add subscriptions>                                             [ Done ] | |
+| +--------------------------------------------------------------------------+ |
+```
+
+Errors: 400 field errors from the backend's URL validation (shown as "Enter an HTTPS URL that HookRelay may call."), 409 "Endpoint URL already exists for this project", 503 signing unavailable ("HookRelay cannot create signing secrets right now. Try again in 5 seconds."). Owner, admin, developer only.
+
+### E.15 Endpoint detail (F.6) — Endpoints > row
+
+```
+| Acme Payments / checkout-api / Endpoints / Order events                      |
+| # Order events                        {Enabled}       [ Disable endpoint ]   |
+| https://hooks.globex.example/in                                              |
+| Endpoint ID 7c4d2e10-8a3b-4f5c-9e61-0b2d4a6c8e1f [c]                         |
+| Created 1 Dec 2026, 09:12:04 GMT+5:30 · Updated 6 Dec 2026, 18:00:41 GMT+5:30|
+| <View deliveries to this endpoint>                                           |
+|                                                                              |
+| ## Details                                                                   |
+| Endpoint URL                                                                 |
+| [https://hooks.globex.example/in_____________________________]               |
+| Description (optional)                                                       |
+| [Order events_________________________]                                      |
+| [ Save changes ]                                                             |
+|                                                                              |
+| ## Subscriptions                                                             |
+| Event type                                                                   |
+| Lower case, dot separated, for example order.created.                        |
+| [order.refunded______________]   [ Subscribe ]                               |
+| Event type         | Subscribed since            |                           |
+| order.created      | ~2 days ago                 | [ Unsubscribe ]           |
+| order.paid         | ~2 days ago                 | [ Unsubscribe ]           |
+| 2 subscriptions        Page 1 of 1                                           |
+|                                                                              |
+| ## Signing secret                                                            |
+| The secret is shown only when it is created or rotated.                      |
+| [ Rotate signing secret ]                                                    |
+|                                                                              |
+| +-- ### Danger zone -------------------------------------------------------+ |
+| | Delete this endpoint                          [! Delete endpoint ]       | |
+| +--------------------------------------------------------------------------+ |
+```
+
+"Disable endpoint" opens the confirm dialog; on a disabled endpoint the header shows `{Disabled}` and "[ Enable endpoint ]" (no dialog; status "Endpoint enabled. Queued deliveries resume."). Rotate opens its dialog, then `OneTimeSecret` replaces the "Signing secret" section's text. Unsubscribe needs no dialog (reversible; status "Unsubscribed from order.paid."). Subscriptions are offset pages of 50; 409 "Endpoint subscription limit of 100 reached" (the backend's detail). After delete: the endpoints list with the status "Endpoint deleted. Queued deliveries to it were cancelled." Viewer: read-only (Details as text, no forms, no Subscribe, Rotate, Disable or Danger zone).
+
+### E.16 Deliveries with filters and keyset paging (F.6) — Sidebar > checkout-api > Deliveries
+
+```
+| Acme Payments / checkout-api / Deliveries                                    |
+| # Deliveries                                                                 |
+|                                                                              |
+| Status           Endpoint                     Created from    Created before |
+| [All statuses v] [All endpoints           v]  [__________]    [__________]   |
+| Times are in your time zone (GMT+5:30).      [ Apply filters ] <Clear>       |
+|                                                                              |
+| Deliveries, newest first (caption hidden)                                    |
+| Delivery    | Status          | Destination         | Attempts | Created     |
+| <9b1e44d0…> | {Dead-lettered} | https://hooks.glo…  | 3        | ~5 min ago  |
+|             | HTTP_4XX        |                     |          |             |
+| <5a0c3f72…> | {Retry sched.}  | https://hooks.glo…  | 2        | ~8 min ago  |
+|             | next ~in 3 min  |                     |          |             |
+| <e17b9d24…> | {Delivered}     | https://hooks.glo…  | 1        | ~9 min ago  |
+| Showing 20 deliveries                            <First page>  <Next page>  |
+```
+
+The filter form is a GET form (bookmarkable); `status` uses the six `Delivery.status` values ("Dead-lettered" is the dead-letter view, plan F.6 H.1); the dates are `datetime-local` converted to UTC ISO for `createdAfter` / `createdBefore`; the endpoint choice list comes from `GET …/endpoints?size=100` (Q-D6). The status cell shows `lastErrorCode` (mono) or the next attempt time. Keyset `limit=20`; "Next page" and "First page" (Q-D5). Same for every role. Empty states: no deliveries at all: "No deliveries yet. Deliveries appear when an event arrives for a subscribed endpoint. <Go to endpoints>"; filtered: "No deliveries match these filters. <Clear filters>". Invalid filter values show field errors without a backend call (plan F.6 H.1).
+
+### E.17 Delivery detail with attempts, cycles and replay (F.6) — Deliveries > row
+
+```
+| … / Deliveries / 9b1e44d0                                                    |
+| # Delivery 9b1e44d0…   {Dead-lettered}                                       |
+| Delivery ID 9b1e44d0-2c6a-4b8e-a1f3-6d5c7e9a0b42 [c]                         |
+|                                                                              |
+| Destination     https://hooks.globex.example/in                              |
+| Event           <order.created 41c7aa08…>                                    |
+| Cycle           1 (cycle 0 is the original delivery; each replay adds one)   |
+| Attempts        3 in this cycle of at most 8 · 5 in total                    |
+| Last error      HTTP_4XX: the receiver answered 4XX, a permanent failure     |
+| Finished        8 Dec 2026, 15:40:02 GMT+5:30                                |
+| Cycle deadline  9 Dec 2026, 15:20:00 GMT+5:30                                |
+|                                                                              |
+| ## Replay                                                                    |
+| Reason (optional)                                                            |
+| Stored with the new cycle and in the audit log. Up to 160 characters.        |
+| [ops-ticket-4711_______________]    [ Replay delivery ]                      |
+| (status region: replay outcomes, below)                                      |
+|                                                                              |
+| ## Attempts                                                                  |
+| # | Cycle | Outcome              | HTTP | Error code | Duration | Started    |
+| 5 | 1     | {Failed permanently} | 410  | HTTP_4XX   | 212 ms   | ~6 min ago |
+| 4 | 1     | {Failed, will retry} | 503  | HTTP_5XX   | 1,018 ms | ~9 min ago |
+| 3 | 1     | {Failed, will retry} | -    | TIMEOUT    | 10,000 ms| ~10 min ago|
+| 2 | 0     | {Failed permanently} | 410  | HTTP_4XX   | 198 ms   | ~2 days ago|
+| 1 | 0     | {Failed, will retry} | 503  | HTTP_5XX   | 305 ms   | ~2 days ago|
+| Showing 5 attempts                                                           |
+|                                                                              |
+| ## Cycles                                                                    |
+| Cycle | Started      | Deadline    | Budget | Policy | Result                |
+| 0     | ~2 days ago  | ~1 day ago  | 8      | v2     | {Dead-lettered}       |
+| 1     | ~10 min ago  | ~in 1 day   | 8      | v2     | {Dead-lettered}       |
+```
+
+Replay outcomes (plan F.6 H.4), all in the status region with focus moved to it:
+- 202 success banner "Replay started: cycle 2." (the page re-renders with `{Pending}`);
+- 200 info banner "This replay was already started: cycle 2.";
+- 409 danger banner with the backend detail; for the disabled endpoint: "The delivery's endpoint is disabled; enable it before replaying." plus "<Open the endpoint>"; the other 409s: not dead-lettered, outside the 30-day retention window, Idempotency-Key reused with another reason;
+- 429 warning banner "Too many replays for this project. Try again in 40 seconds.";
+- 503 "HookRelay cannot sign deliveries right now. Try again in 5 seconds.".
+
+The replay section is rendered only for `DEAD_LETTERED` deliveries and only for owner, admin and developer; viewers see the page without it. The attempts list is `AttemptTimeline` drawn as a table (keyset `limit=50`), cycles are `CycleList` (keyset `limit=50`). Error codes link to nothing; their meaning is the legend sentence of section F.6.
+
+### E.18 Event detail with JsonText (F.6) — Delivery detail > Event
+
+```
+| … / Events / 41c7aa08                                                        |
+| # Event order.created                                                        |
+| Event ID 41c7aa08-0d1e-4c2b-8f3a-5e6d7c8b9a01 [c]                            |
+| Accepted 8 Dec 2026, 15:39:58 GMT+5:30 · Idempotency key order-88412 [c]     |
+|                                                                              |
+| ## Data                                                                      |
+| +--------------------------------------------------------------------------+ |
+| | {                                                                        | |
+| |   "orderId": "88412",                                                    | |
+| |   "amount": 1499.10,                                                     | |
+| |   "note": "<script>alert(1)</script>"      (shown as text, inert)        | |
+| | }                                                                        | |
+| +--------------------------------------------------------------------------+ |
+| Showing the first 64 KiB of 212 KiB.    [ Show all ]   [ Download JSON ]     |
+|   (this line appears only above 64 KiB)                                      |
+|                                                                              |
+| ## Deliveries of this event                                                  |
+| Delivery    | Status          | Destination          | Created               |
+| <9b1e44d0…> | {Dead-lettered} | https://hooks.glo…   | ~5 min ago            |
+| Showing 1 delivery                                                           |
+```
+
+Numbers keep every digit (`1499.10` stays `1499.10`, plan F.6 H.3). Same for every role.
+
+### E.19 Audit log (F.7) — Sidebar > Audit log
+
+```
+| Acme Payments / Audit log                                                    |
+| # Audit log                                                                  |
+| Every change made in this organization, newest first. Kept for 400 days.     |
+|                                                                              |
+| Project                                                                      |
+| [All projects            v]   [ Apply ]                                      |
+|                                                                              |
+| When        | Actor             | Action                   | Target          |
+| ~2 min ago  | ana@acme.example  | Changed a member's role  | Member 5d1c…    |
+|             |                   | from admin to developer  |                 |
+| ~1 hr ago   | HookRelay         | Revoked an invitation    | Invitation 8e…  |
+|             |                   | reason creator-removed   |                 |
+| ~3 hr ago   | chen@acme.example | Replayed a delivery      | Delivery 9b1e…  |
+|             | (checkout-api)    | cycleNumber 2            |                 |
+| ~1 day ago  | Deleted user      | Created an API key       | API key 0f3a…   |
+| ~2 days ago | Operator          | Renamed the organization | Organization    |
+| Request ID per row: shown in the row's details (mono, copy).                 |
+| Showing 5 events                                              <Next page>    |
+```
+
+Actor: `USER` with email → the email; `USER` with null email → "Deleted user"; `SYSTEM` → "HookRelay"; `OPERATOR` → "Operator" (plan F.7 H). `details` render as "key value" text pairs (allowlisted, never free text). Unknown `action` codes render as the raw code. Keyset `limit=50`, optional `projectId` (choice list from `GET …/projects`, Q-D6). Owner and admin only; developer and viewer get the 403 page (plan F.7 J). Empty state: "No changes recorded yet."
+
+### E.20 Account (F.7) — Account menu > Account
+
+```
+| # Account                                                                    |
+|                                                                              |
+| ## Profile                                                                   |
+| Name            Ana Rao                                                      |
+| Email           ana@acme.example  (verified)                                 |
+| <Manage your password, two-factor authentication and sessions> (ext. icon)   |
+|   Opens your HookRelay sign-in account.                                      |
+|                                                                              |
+| +-- ### Danger zone (red border) ------------------------------------------+ |
+| | Delete your account                                                      | |
+| | Your memberships end at once and you are signed out everywhere. This     | |
+| | cannot be undone. Organizations you are the only owner of must get      | |
+| | another owner, or be deactivated, first.                                 | |
+| |                                                                          | |
+| | Type delete my account to confirm                                        | |
+| | [_______________________________]                                        | |
+| | [! Delete my account ]                                                   | |
+| +--------------------------------------------------------------------------+ |
+|                                                                              |
+|   409 last-owner (the session stays):                                        |
+| +-- (danger) You are the only owner of these organizations ----------------+ |
+| | Make another member an owner of each, or deactivate it, then try again.  | |
+| |   <Acme Payments>  (links to its Members page)                           | |
+| |   <Ledger Labs>                                                          | |
+| +--------------------------------------------------------------------------+ |
+```
+
+The 409 list names come from `GET /v1/console/me` memberships matched to `organizationIds`; an ID without a matching membership renders "An organization you own" (no ID guessing). 204 → `/signed-out`; 202 (`DELETION_PENDING`) → Keycloak end-session → `/signed-out` (plan F.7 H). The link is the configured `HOOKRELAY_KEYCLOAK_ACCOUNT_URL`. Same for every user.
+
+### E.21 Signed out (F.2, restyled in F.4) — `/signed-out`, public
+
+```
++------------------------------------------------------------------------------+
+| HookRelay                                                                    |
++------------------------------------------------------------------------------+
+|                                                                              |
+|   # You are signed out                                                       |
+|   Your HookRelay session has ended.                                          |
+|   [ Sign in again ]                                                          |
+|                                                                              |
++------------------------------------------------------------------------------+
+```
+
+The copy is the existing page's; F.4 only applies tokens and the wordmark header. The post-logout URI is registered exactly, so no query-string variants (for example "account deleted") are added.
+
+### E.22 Not found, forbidden and unexpected error
+
+```
+ 404 (inside the shell when signed in)       403 (inside the shell)
+ # Page not found                            # You do not have permission
+ This page does not exist, or you do not     Your role in Acme Payments does
+ have access to it.                          not allow this. Ask an owner or
+ [ Go to your organizations ]                admin of the organization.
+                                             <Go back to Members>
+
+ Unexpected error                            429
+ # Something went wrong                      # Too many requests
+ Try again. If it keeps happening,           Try again in 40 seconds.
+ contact support with this request ID.       [ Try again ]
+ Request ID  2f6c1a9e-77d0-4c1b-…  [c]
+ [ Try again ]  <Go to your organizations>
+```
+
+### E.23 Mobile (375 px): shell with the drawer open
+
+```
++-------------------------------------+
+| [=] HookRelay                       |  <- top bar: menu button
++------------------------------+------+
+| HookRelay              [ X ] |######|  <- drawer: native modal <dialog>,
+| [Acme Payments          ^v]  |######|     page behind is inert and dimmed
+|  Owner                       |######|
+|                              |######|
+| > Overview                   |######|
+|   Projects                   |######|
+|     checkout-api             |######|
+|     Production               |######|
+|       Overview               |######|
+|       Endpoints              |######|
+|       Deliveries             |######|
+|       API keys               |######|
+|       Settings               |######|
+|     <All projects>           |######|
+|   Members                    |######|
+|   Invitations                |######|
+|   Audit log                  |######|
+|   Settings                   |######|
+|------------------------------|######|
+| [ana@acme.example        ^]  |######|
++------------------------------+------+
+```
+
+Focus starts on the close button; Tab and Shift+Tab stay inside the drawer; Escape, the close button, a backdrop tap or following a link closes it, and focus returns to the menu button.
+
+### E.24 Mobile (375 px): a table page (deliveries)
+
+```
++-------------------------------------+
+| [=] HookRelay                       |
++-------------------------------------+
+| checkout-api / Deliveries           |
+| # Deliveries                        |
+|                                     |
+| [ Filters (2 active) v ]            |  <- disclosure; fields stack vertically
+|                                     |
+| +---------------------------------+ |
+| | Delivery    | Status         |>>| |  <- table region scrolls sideways
+| | <9b1e44d0…> | {Dead-lettered}|>>| |     (focusable, labelled by caption)
+| | <5a0c3f72…> | {Retry sched.} |>>| |
+| | <e17b9d24…> | {Delivered}    |>>| |
+| +---------------------------------+ |
+| Showing 20 deliveries               |
+| <First page>         <Next page>    |
++-------------------------------------+
+```
+
+The page itself reflows at 320 CSS px (no page-level horizontal scroll); only the table region scrolls, which WCAG 1.4.10 permits for data tables. The first column is `<th scope="row">`, so the delivery link stays readable while scrolling (no sticky column, to keep the CSS simple).
+
+---
+
+## F. Content and copy
+
+### F.1 Voice
+
+- Plain, short, sentence case ("Create API key", not "Create API Key"); English only (plan Q-F04), strings kept in the component or a per-feature `copy.ts` so they can be extracted later.
+- Say what happened and what to do next; name the resource ("Revoke API key "billing job"?"); never blame the user; no exclamation marks, no "Oops", no marketing words.
+- Buttons are verbs naming the action ("Revoke key", "Replay delivery"); a confirm button repeats the action of its dialog title; "OK" and "Yes" are not used.
+- Use the API's nouns: organization, project, endpoint, subscription, event, delivery, attempt, cycle, dead letter, API key, signing secret, invitation, member, role.
+- Never show stack traces, exception names, problem `type` URIs, SQL, internal host names or token values. Backend `detail` text is shown only where section F.5 says so (fixed sentences of the API).
+
+### F.2 Shared states
+
+| State | Exact string |
+|---|---|
+| Loading (visually hidden status) | "Loading <list or page name>…" |
+| List failed to load | "We could not load <list>. Try again." + "Request ID: <id>" |
+| Saved | "<Thing> saved." (for example "Organization name saved.") |
+| Copy succeeded / failed | "Copied to clipboard." / "Copy failed. Select the value and copy it with your keyboard." |
+| One-time API key | "Store this key now; it cannot be shown again." (plan F.5 H) |
+| One-time signing secret | "Store this signing secret now; it cannot be shown again." |
+| One-time invitation link | "Copy this link now; it cannot be shown again." |
+| Error summary title | "There is a problem" |
+| Filtered list empty | "No <items> match these filters." + "Clear filters" |
+| Forbidden action (403 `insufficient-role` after a crafted or stale form) | "You do not have permission" + "Your role does not allow this action." |
+| Empty: no projects | "No projects yet" · "A project holds endpoints, API keys and deliveries for one environment." · action "Create a project" (others: "An owner or admin of <organization> can create one.") |
+| Empty: no endpoints | "No endpoints yet" · "An endpoint is the HTTPS URL HookRelay delivers your events to." · "Add an endpoint" (viewer: "An owner, admin or developer can add one.") |
+| Empty: no deliveries | "No deliveries yet" · "Deliveries appear when an event arrives for a subscribed endpoint." · "Go to endpoints" |
+| Empty: no API keys | "No API keys yet" · "A key lets your services send events to this project." · "Create a key" (viewer: "An owner, admin or developer can create one.") |
+| Empty: no dead letters | "No dead letters. Deliveries that fail permanently or run out of retries appear here." |
+| Empty: no invitations | "No open invitations. Invite someone above." |
+| Empty: audit log | "No changes recorded yet." |
+| Session warning | see D.20 |
+
+### F.3 Confirm dialogs (D-UI6)
+
+Every dialog: title as below, body as below, buttons "Cancel" (focused) and the danger button; pending label in brackets; the result appears in the page's status region.
+
+| Action | Title | Body | Danger button (pending) | Result status |
+|---|---|---|---|---|
+| Revoke API key | Revoke API key "<name>"? | Requests that use this key are refused from the next request on. This cannot be undone; create a new key if a service still needs access. | Revoke key (Revoking…) | API key "<name>" revoked. |
+| Remove member | Remove <name or email> from <organization>? | They lose access to <organization> at once. Open invitations they created are revoked too. | Remove member (Removing…) | <name> was removed. |
+| Leave organization | Leave <organization>? | You lose access to <organization> at once. To come back, an owner or admin must invite you again. Open invitations you created are revoked. | Leave organization (Leaving…) | redirect to `/organizations` with "You left <organization>." |
+| Change role downwards (another member) | Change <name>'s role to <new role>? | <name> changes from <old role> to <new role> and will no longer be able to: <list, from the role matrix below>. | Change role (Changing…) | <name> is now <new role>. |
+| Change role downwards (self) | Change your role to <new role>? | You change from <old role> to <new role> and will no longer be able to: <list>. You cannot raise your own role again; another owner or admin must do it. | Change my role (Changing…) | Your role is now <new role>. |
+| Revoke invitation | Revoke the invitation for <email>? | The invitation link stops working at once. You can invite this address again later. | Revoke invitation (Revoking…) | Invitation for <email> revoked. |
+| Delete endpoint | Delete the endpoint <url>? | Queued deliveries to this endpoint are cancelled and new events are no longer sent to it. A request already being sent may still arrive. Delivery history is kept. This cannot be undone. | Delete endpoint (Deleting…) | Endpoint deleted. Queued deliveries to it were cancelled. |
+| Disable endpoint | Disable the endpoint <url>? | New events create no deliveries for it and queued deliveries pause. A queued delivery whose retry window ends while the endpoint is disabled is dead-lettered. An attempt already in flight completes. | Disable endpoint (Disabling…) | Endpoint disabled. |
+| Rotate signing secret | Rotate the signing secret of <url>? | The current secret stops working at once: deliveries signed after the rotation use the new secret, and your receiver rejects them until you update it. The new secret is shown once. | Rotate secret (Rotating…) | the `OneTimeSecret` panel |
+| Replay delivery | Replay delivery <id prefix>…? | HookRelay sends the event to <destination URL> again in a new delivery cycle. Your receiver may get it more than once; deduplicate by the webhook-id header. | Replay delivery (Replaying…) | the replay outcomes of E.17 |
+
+Capabilities lost when a role is lowered (from AUTH_PLAN §6.2; the dialog lists the difference between the old and the new role):
+
+| Change | No longer able to |
+|---|---|
+| owner → admin | deactivate the organization; change or remove owners and admins; invite owners and admins; manage billing (F.8) |
+| admin → developer | rename the organization; manage members and invitations; read the audit log; create and rename projects; read billing (F.8) |
+| developer → viewer | create and revoke API keys; change endpoints and subscriptions; replay deliveries |
+| any longer step | the union of the rows it spans |
+
+Typed confirmations (D.11): account deletion "Type delete my account to confirm", button "Delete my account" (Deleting…); organization deactivation "Type the organization name, <name>, to confirm", button "Deactivate organization" (Deactivating…). Mismatch: "Type the text exactly as shown."
+
+### F.4 Dates, numbers and identifiers
+
+**Locale choice.** Dates use `en-GB` patterns with a 24-hour clock in the browser's time zone: day-month-year order is unambiguous for the plan's Indian audience as well as others, the 24-hour clock matches the UTC timestamps operators see in logs, and the output does not depend on the browser's locale (English only, Q-F04). Money stays `en-IN` (plan F.8 H.3); counts and other numbers use `en-IN` grouping too, so that event counts and rupee amounts shown side by side in F.8 group digits the same way ("12,34,567"). Checked with Node.js 24.12.0's ICU on 2026-12-08; browsers ship their own ICU, so the unit tests pin the Node output and F.9 checks Chromium and Firefox (VERIFY AT IMPLEMENTATION).
+
+| Use | Format | Example (instant `2026-12-08T10:15:30Z`, browser in Asia/Kolkata) |
+|---|---|---|
+| Server-rendered and no-JavaScript text | `Intl.DateTimeFormat('en-GB', {day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23', timeZone:'UTC'})` + " UTC" | 8 Dec 2026, 10:15:30 UTC |
+| Detail pages (exact local) | the same options without `timeZone`, with `timeZoneName:'shortOffset'` | 8 Dec 2026, 15:45:30 GMT+5:30 |
+| Tooltip in lists | "<exact local> · <exact UTC>" | 8 Dec 2026, 15:45:30 GMT+5:30 · 8 Dec 2026, 10:15:30 UTC |
+| Lists (relative) | thresholds below; `Intl.RelativeTimeFormat('en-GB', {numeric:'always', style:'short'})` | 3 min ago |
+
+| Absolute difference from now | Past | Future |
+|---|---|---|
+| under 60 s (and up to 60 s in the future for past events, to absorb clock skew) | just now | in under a minute |
+| 1 to 59 min (floored) | 3 min ago | in 3 min |
+| 1 to 23 h | 5 hr ago | in 5 hr |
+| 1 to 6 days | 1 day ago, 2 days ago | in 2 days |
+| 7 days or more, same year | 3 Dec | 3 Dec |
+| 7 days or more, other year | 3 Dec 2025 | 3 Dec 2027 |
+
+Durations: `durationMs` in milliseconds with `en-IN` grouping ("212 ms", "1,018 ms", "10,000 ms"). Counts: "1 delivery" / "2 deliveries" (singular and plural forms, no "(s)").
+
+**Identifiers.** UUIDs in lists show the first 8 characters and "…" in mono (`9b1e44d0…`), with a copy button whose accessible name names the full kind ("Copy delivery ID"); the full value is copied. Detail pages show the full UUID in mono with a copy button. API keys show only `hr_live_<keyPrefix>_…`; signing secrets and invitation tokens are never shown outside `OneTimeSecret`. URLs, event types, idempotency keys and error codes are mono text, never links (plan §5.4); long values wrap anywhere on detail pages and truncate with an ellipsis in lists, with the full value as the cell's accessible description and focus tooltip (as in D.13).
+
+### F.5 Messages for the problem types of `docs/openapi.yaml`
+
+| Problem (type or status) | Where | Message shown |
+|---|---|---|
+| `urn:hookrelay:problem:console-authentication-required` (401) | any | none: the session ends (plan F.2 H.9) |
+| `urn:hookrelay:problem:email-not-verified` (403) | any | redirect to `/verify-email` |
+| `urn:hookrelay:problem:insufficient-role` (403) | page | the 403 page (D.19); in a form: "You do not have permission. Your role does not allow this action." |
+| `urn:hookrelay:problem:console-rate-limited` (429) | any | "Too many requests. Try again in N seconds." (`Retry-After`) |
+| `urn:hookrelay:problem:last-owner` (409) | members, leave | "An organization must keep at least one owner. Make another member an owner first." |
+| `urn:hookrelay:problem:last-owner` (409, account) | account | the list of E.20 |
+| `urn:hookrelay:problem:organization-limit-reached` (409) | onboarding, accept | "You cannot create or join more organizations." + the backend detail ("Organization limit reached" or "Membership limit reached") |
+| `urn:hookrelay:problem:already-member` (409) | invitations, accept | "<email> is already a member." / "You are already a member of this organization." |
+| `urn:hookrelay:problem:invitation-address-unavailable` (409) | invitations | "An invitation cannot be created for this address." |
+| `urn:hookrelay:problem:invitation-invalid` (404) | accept | E.8 (e) |
+| `urn:hookrelay:problem:invitation-email-mismatch` (403) | accept | E.8 (e) |
+| `urn:hookrelay:problem:api-key-limit-reached` (409) | API keys | "This project has the most active API keys allowed. Revoke a key you no longer use, then try again." |
+| `about:blank` 409 (projects, invitations limit, endpoint URL, subscription limit, replay) | forms, replay | the backend `detail` (fixed sentences such as "A project with this name and environment already exists", "Too many pending invitations", "Endpoint URL already exists for this project") |
+| `about:blank` 400 with `errors` | forms | field errors from `errors`; otherwise "Check the highlighted fields." |
+| `about:blank` 400 "Invalid cursor" | lists | "This page link is no longer valid." + "First page" |
+| `about:blank` 404 | pages | the 404 page |
+| `about:blank` 413 | forms | "This request is too large." |
+| `about:blank` 429 "Project replay limit exceeded" | replay | "Too many replays for this project. Try again in N seconds." |
+| `about:blank` 503 (database, `Retry-After`) | any | "HookRelay is temporarily unavailable. Try again in N seconds." |
+| `about:blank` 503 signing unavailable | endpoint create, rotate, replay | "HookRelay cannot sign right now. Try again in N seconds." |
+| 500, timeout, response validation failure | any | the unexpected-error page with the request ID |
+
+### F.6 Error-code legend (attempts and deliveries)
+
+Shown as one sentence after the mono code in delivery detail and as the cell's description in lists. The list comes from the backend (`DeliveryErrorCodes`, `TransportException`), not from an OpenAPI enum (Q-D7); an unknown code is shown as is with "Unrecognised code". `TOTAL_DEADLINE_EXCEEDED` and `RESPONSE_READ_FAILED` can also appear on a delivered delivery, because the outcome follows the receiver's status.
+
+| Code | Sentence |
+|---|---|
+| `HTTP_3XX` | The receiver answered with a redirect; redirects are not followed (permanent). |
+| `HTTP_4XX` | The receiver answered 4XX (permanent). |
+| `HTTP_408` | The receiver answered 408 Request Timeout (retried). |
+| `HTTP_429` | The receiver answered 429 Too Many Requests (retried, honouring Retry-After). |
+| `HTTP_5XX` | The receiver answered 5XX (retried). |
+| `TIMEOUT` | Connecting, the TLS handshake or reading the response timed out (retried). |
+| `TOTAL_DEADLINE_EXCEEDED` | The attempt ran past its total time limit (retried); when the limit passed while the response body was being read, the outcome follows the status. |
+| `RESPONSE_READ_FAILED` | The receiver's status arrived but its response body could not be read (the outcome follows the status). |
+| `TLS_FAILURE` | The receiver's certificate or TLS handshake was rejected (permanent). |
+| `DNS_FAILURE`, `DNS_TIMEOUT`, `DNS_INTERRUPTED`, `DNS_CAPACITY_UNAVAILABLE` | The host name could not be resolved (retried). |
+| `TRANSPORT_FAILURE` | The connection was refused, reset or returned no valid response (retried). |
+| `SSRF_REJECTED` | The URL or its address is not allowed by HookRelay's outbound policy (permanent). |
+| `RETRY_EXHAUSTED` | Every attempt of the cycle failed. |
+| `RETRY_HORIZON_EXPIRED` | No retry fitted before the cycle deadline. |
+| `ENDPOINT_DISABLED_HORIZON_EXPIRED` | The cycle deadline passed while the endpoint was disabled. |
+| `ENDPOINT_DELETED` | The endpoint was deleted. |
+| `LEASE_EXPIRED`, `LEASE_BUDGET_EXHAUSTED`, `WORKER_SATURATED` | HookRelay retried internally before the attempt could finish or start. |
+| `SIGNING_UNAVAILABLE`, `PREFLIGHT_FAILED` | HookRelay could not prepare the request (retried after about 60 seconds). |
+| `FANOUT_BODY_MISSING` | HookRelay could not prepare the request because the delivery's stored body is missing (permanent). |
+
+### F.7 Audit action labels
+
+`ORGANIZATION_CREATED` Created the organization · `ORGANIZATION_RENAMED` Renamed the organization · `ORGANIZATION_DEACTIVATED` Deactivated the organization · `MEMBERSHIP_ADDED` Added a member · `MEMBERSHIP_ROLE_CHANGED` Changed a member's role · `MEMBERSHIP_REMOVED` Removed a member · `MEMBERSHIP_LEFT` Left the organization · `USER_DELETED` Deleted their account · `INVITATION_CREATED` Invited someone · `INVITATION_REVOKED` Revoked an invitation · `INVITATION_ACCEPTED` Accepted an invitation · `PROJECT_CREATED` Created a project · `PROJECT_RENAMED` Renamed a project · `API_KEY_CREATED` Created an API key · `API_KEY_REVOKED` Revoked an API key · `ENDPOINT_CREATED` Created an endpoint · `ENDPOINT_UPDATED` Changed an endpoint · `ENDPOINT_ENABLED` Enabled an endpoint · `ENDPOINT_DISABLED` Disabled an endpoint · `ENDPOINT_DELETED` Deleted an endpoint · `ENDPOINT_SECRET_ROTATED` Rotated a signing secret · `SUBSCRIPTION_ADDED` Subscribed an endpoint · `SUBSCRIPTION_REMOVED` Unsubscribed an endpoint · `DELIVERY_REPLAYED` Replayed a delivery. Any other code: shown raw.
+
+---
+
+## G. Accessibility checklist (FRONTEND_PLAN F.9)
+
+Target WCAG 2.2 AA (plan §1.2). This is a design checklist, not a conformance claim; F.9 records the results in `docs/verification/dashboard-accessibility.md`.
+
+| F.9 item | How the design meets it | Components | Evidence planned (F.4–F.9) |
+|---|---|---|---|
+| Skip link | First focusable element "Skip to main content" → `#main` (`tabindex="-1"`), visible on focus | AppShell | keyboard spec: first Tab shows it, Enter moves focus to main |
+| Landmarks | `header` (banner, holds the sidebar), `nav` "Main", `nav` "Breadcrumb", `nav` "Pagination", `main`; public pages: `header` + `main` | AppShell, Sidebar, PageHeader, pagers | axe `landmark-*` rules |
+| One `h1`, ordered headings | `h1` only in PageHeader; sections `h2`, sub-sections and dialog titles `h3` | PageHeader, Banner, ConfirmDialog | axe `page-has-heading-one`, `heading-order` |
+| Every control labelled | visible `<label>`; icon-only buttons have `aria-label`; row actions include the row name ("Revoke billing job" via visually hidden text) | Form fields, Button, DataTable | axe `label`, `button-name` |
+| Errors announced, focus to summary | error summary focused after a failed submit; `aria-invalid` + `aria-describedby`; async results in `role="status"` | Form fields, D.17, OneTimeSecret | Playwright: focus lands on the summary; status text present |
+| Visible focus | 2 px `indigo-700` outline, 2 px offset, ≥ 7.07:1 against every surface (C.3); never removed | all | axe; manual check in both browsers |
+| Focus order | DOM order = visual order; sidebar before main; dialogs move focus in and restore it | AppShell, ConfirmDialog, drawer | keyboard spec per journey |
+| Keyboard-only journeys (F.4–F.8) | every action is a native `button`, `a`, `select` or `input`; disclosures toggle with Enter and Space; no hover-only content; the time tooltip also appears on focus | all | `givenKeyboardOnly_whenCompletingEachJourney_thenSucceeds` |
+| Tables | `<caption>`, `<th scope="col">`, row headers `<th scope="row">`, scroll region labelled by the caption | DataTable | axe `th-has-data-cells`, `table-*` |
+| No information by colour alone | badges always carry text; current nav item has weight, a bar and `aria-current`; invalid fields have an error message and a thicker border | StatusBadge, Sidebar, Form fields | review; forced-colours check |
+| Contrast | every pair measured (C.3): text ≥ 6.37:1, focus ≥ 7.07:1, control borders ≥ 4.59:1 | tokens | axe `color-contrast` |
+| Reflow at 320 CSS px | single column below 768 px; only data tables scroll inside their region; long IDs and URLs wrap | AppShell, DataTable | Playwright at 320 × 640: `scrollWidth` of the page equals the viewport |
+| 200 % zoom | 1280 px at 200 % is 640 CSS px, so the drawer layout applies; no fixed heights on text containers | AppShell | Playwright with device scale and manual zoom |
+| Reduced motion | no animation; colour and opacity transitions of 120 ms only with `prefers-reduced-motion: no-preference`; no smooth scrolling; no spinner rotation | tokens | `emulateMedia({ reducedMotion: 'reduce' })` check |
+| Dialogs trap and restore focus | native modal `<dialog>` (inert background), Cancel focused, Escape closes, focus restored to the trigger or to the status message | ConfirmDialog, drawer, IdleWarning | keyboard spec |
+| Time limits warn | `IdleWarning` two minutes before the earlier of idle and absolute expiry (plan F.9) | IdleWarning | the F.9 idle tests |
+| Content on hover or focus (1.4.13) | time tooltips are dismissible (Escape), hoverable and persistent | RelativeTime | Playwright |
+| Target size (2.5.8) | controls 36–40 px, rows 44 px, icon buttons 36 × 36 px | Button, DataTable | review |
+| Forced colours | focus uses `outline` (kept in forced-colours mode); badges and banners have borders; icons use `currentColor` | tokens, StatusBadge, Banner | manual check with forced colours |
+
+---
+
+## H. Implementation notes for F.4
+
+### H.1 File locations (fit FRONTEND_PLAN §5.2 and the existing tree)
+
+```
+frontend/src/
+  styles/tokens.css            section C.1, imported once by app/layout.tsx
+  styles/globals.css           reset, element defaults (body font and colour, links,
+                               :focus-visible), .visuallyHidden, skip link, @media rules
+  styles/fonts/InterVariable.woff2   the font file (H.3)
+  styles/fonts/OFL.txt         the font's licence, shipped with it
+  styles/fonts/SHA256SUMS      the recorded checksum (H.3)
+  styles/fonts.ts              the next/font/local instance (variable --hr-font-inter)
+  app/layout.tsx               imports globals.css and fonts.ts; <html lang="en"
+                               className={inter.variable}>
+  app/(dashboard)/layout.tsx   session check and current user only
+  app/(dashboard)/organizations/[organizationId]/layout.tsx   AppShell with the
+                               organization from the path
+  app/(dashboard)/projects/[projectId]/layout.tsx   AppShell with the project and its
+                               organizationId
+  components/<Name>/<Name>.tsx + <Name>.module.css   one folder per component of D
+  lib/time.ts                  relative and exact time formatting (pure, unit-tested)
+  lib/labels.ts                status, outcome, error-code and audit-action labels (pure)
+  lib/format.ts                existing (formatPaise, formatInstant)
+```
+
+`public/` keeps only `favicon.ico` (plan §5.2): the font is imported through the bundler and served from `/_next/static/media/`. Components import nothing from `#server/*` (the existing lint rule); data reaches them as display DTOs. Layout nesting: the `(dashboard)` layout cannot read child segment params, so the shell is rendered by the organization and project layouts (and by a small layout for the context-free pages); a parallel `@sidebar` route is the alternative if the shell must survive navigation between organization and project pages (VERIFY AT IMPLEMENTATION which keeps the drawer state simpler).
+
+### H.2 Styling rules
+
+- CSS Modules for components, two global files (`tokens.css`, `globals.css`); no CSS-in-JS, no Tailwind, no component library (plan D-F07, §12).
+- **No inline styles.** The production CSP is `style-src 'self' 'nonce-<n>'` (`src/server/security/csp.ts`, checked on this branch): without `'unsafe-inline'`, every `style="…"` attribute (the React `style` prop) and every `<style>` element without the nonce is blocked. Development uses `style-src 'self' 'unsafe-inline'`, so an inline style works in `npm run dev` and fails in the built image. F.4 therefore adds ESLint `react/forbid-dom-props` and `react/forbid-component-props` for `style` and `react/forbid-elements` for `<style>` (rules of `eslint-plugin-react`, already in the tree through `eslint-config-next`; VERIFY AT IMPLEMENTATION the rule options), and the e2e suite asserts zero CSP violations on every page with the existing `recordCspViolations` helper (`e2e/support.ts`). Dynamic visual values use classes, data attributes or native elements (`<progress>`, `<meter>`); setting a property through the CSSOM from JavaScript is not governed by `style-src` but is not needed by any component of D.
+- Media queries use literal `em` values: `@media (width < 48em)` for the drawer layout, `@media (width >= 64em)` for two-column detail pages (range syntax; supported by the browsers of plan Q-F08, VERIFY AT IMPLEMENTATION).
+- Only `--hr-*` tokens in component CSS; a literal colour in a module is a review finding.
+
+### H.3 Inter font
+
+- Source: the latest Inter 4.x release of `github.com/rsms/inter` at F.4 (`InterVariable.woff2` from the release archive's `web/` directory and `LICENSE.txt` as `OFL.txt`; VERIFY AT IMPLEMENTATION the version, the archive layout and whether the licence names a Reserved Font Name). The file ships unmodified (Q-D2); subset it only if its size is measured as a problem, recording the command and both digests.
+- Checksum: verify the downloaded archive against the SHA-256 digest GitHub publishes for the release asset, then record `sha256sum InterVariable.woff2` in `src/styles/fonts/SHA256SUMS` together with the release tag and the archive's digest; a unit test `test/font-checksum.test.ts` (`givenCommittedFont_whenHashed_thenMatchesRecordedChecksum`) hashes the committed file with `node:crypto` so a changed binary fails CI. Record the font in `docs/dependency-review.md` (it is not an npm package, so the lock-file licence check and the image SBOM do not cover it).
+- Loading: `localFont({ src: './fonts/InterVariable.woff2', weight: '100 900', style: 'normal', display: 'swap', variable: '--hr-font-inter', fallback: ['system-ui', 'Segoe UI', 'Roboto', 'Arial', 'sans-serif'] })` in `src/styles/fonts.ts` (VERIFY AT IMPLEMENTATION the option names in Next.js 16.5's `next/font/local`).
+- CSP: the production policy already has `font-src 'self'`; the file is served from `/_next/static/media/` on the dashboard origin, so no change is needed. `next/font` emits its `@font-face` rules into the bundled CSS file and a `<link rel="preload" as="font">`, both allowed by `style-src 'self'` and `font-src 'self'`; VERIFY AT IMPLEMENTATION in the built image that it injects no `<style>` element without the nonce (the zero-violation e2e check of H.2 proves it).
+
+### H.4 `lucide-react` admission checklist (AGENTS.md §4.1, plan §12)
+
+Before F.4 adds it, record in `docs/dependency-review.md` (row format of "Direct dependencies"; `scripts/check-dependency-records.py` requires a row with the package and its exact version) and, because ADR-038 lists the runtime dependencies, append "Amendment (step F.4, YYYY-MM-DD)" to ADR-038 (Q-D1):
+
+1. Identity: npm `lucide-react`, repository `github.com/lucide-icons/lucide`, site lucide.dev; publisher and maintainers on npm.
+2. Version: the newest stable release on the admission date, pinned exactly; no pre-release.
+3. Peer range: `react` accepts 19.3.1 (`npm ls --all` exits 0, no `overrides`, no `legacy-peer-deps`).
+4. Runtime fit: icons render in Server Components without `'use client'`, emit no `style` attribute, and set `aria-hidden="true"` on decorative icons (or the wrapper sets it); verify in a build.
+5. Footprint: dependencies (expected none), `hasInstallScript` absent, unpacked size noted, only the named icons are imported (tree-shaken; the bundle grows by the icons of D only).
+6. Licence: ISC (on the runtime allowlist of `scripts/check-frontend.py` rule 10); its notice ships with the package.
+7. Advisories: OSV, GitHub Security Advisories and the project's security policy; `node scripts/audit-gate.mjs` passes.
+8. Provenance: `npm audit signatures` verifies its registry signature (and provenance attestation, if published); `resolved` on `https://registry.npmjs.org/` with a `sha512` integrity (`scripts/check-frontend.py`).
+9. Icon names: every name in section D exists in that version (several were renamed in past releases); fix the list in this document if not.
+10. Alternative recorded: copy the few SVGs (ISC permits it with the notice) if the package fails any item.
+
+### H.5 Tests that F.4–F.7 add for this design
+
+- Unit (`node:test`): `lib/time.ts` (`givenInstantFiftyNineSecondsAgo_whenFormattedRelative_thenJustNow`, `givenInstantTwoDaysAgo_whenFormattedRelative_thenTwoDaysAgo`, `givenInstantEightDaysAgoSameYear_whenFormattedRelative_thenDayAndMonth`, `givenUtcInstant_whenFormattedForServer_thenExactUtcText`); `lib/labels.ts` (`givenEveryDeliveryStatus_whenLabelled_thenTextAndStatusColour`, `givenUnknownErrorCode_whenLabelled_thenRawCodeAndUnrecognised`); the font checksum test of H.3; `permissions.ts` capability-loss lists (`givenAdminLoweredToDeveloper_whenLostCapabilitiesListed_thenMatchesRoleMatrix`).
+- Playwright: zero CSP violations per page (H.2), axe per page (plan), the drawer and dialog focus tests, the 320 px reflow test (G).
+
+---
+
+## I. Open questions for the maintainer (decided 2026-12-08)
+
+| # | Question | Decision (maintainer, 2026-12-08) |
+|---|---|---|
+| Q-D1 | ADR-038 limits runtime dependencies to five packages; D-UI4 adds `lucide-react`. | Amend ADR-038 in F.4 with a dated amendment, in the same PR as the H.4 admission record. |
+| Q-D2 | Inter's official 4.x release appears to ship only the full `InterVariable.woff2`, not a Latin subset (VERIFY AT IMPLEMENTATION); a subset is a derived file whose checksum is no longer the release's. | Ship the official file unmodified (checksum traceable to the release; cached immutably by `/_next/static`). Subset only if its size is measured as a problem, recording the command, the source digest and the output digest. |
+| Q-D3 | Plan §5.2 says `lib/format.ts` formats "dates in the user's locale"; this document fixes `en-GB` patterns in the user's time zone (section F.4). | Fixed `en-GB` patterns in the user's time zone. F.4 updates the §5.2 wording. |
+| Q-D4 | Unverified users are sent to `/verify-email` from every dashboard route (F.4 H.1), yet A.7 lets them delete their account. | Exempt `/account` from the redirect; `/verify-email` links to it ("Delete account", E.2). F.4 updates the F.4 H.1 wording. |
+| Q-D5 | Keyset lists have only `nextCursor`; a "Previous page" needs a cursor trail in the URL, which can exceed the 512-character `returnTo` limit (plan §5.4). | No "Previous page": keyset lists show "Next page" and "First page"; the browser's Back returns to the previous page. Offset lists (endpoints, subscriptions) keep "Previous page". |
+| Q-D6 | The deliveries endpoint filter and the audit project filter need choice lists from `GET …/endpoints?size=100` and `GET …/projects`, calls §6 does not list for those routes. | Allow the two extra reads (no API change); a project with more than 100 endpoints falls back to a UUID text field. F.6 and F.7 add the calls to the §6 rows. |
+| Q-D7 | `errorCode` and `lastErrorCode` are free strings in `docs/openapi.yaml`, so F.6 H.2's "legend from the OpenAPI enums" has no enum to use. | A separate backend contract PR documents the code list in `docs/openapi.yaml` from the backend's constants; until it lands, F.6 uses the legend of section F and shows unknown codes raw. |
+| Q-D8 | D-UI5 makes every list timestamp focusable for its tooltip: up to 100 extra tab stops on a full page. | Keep as decided; the F.9 keyboard review measures it (alternative then: exact time only on detail pages, visually hidden in lists). |

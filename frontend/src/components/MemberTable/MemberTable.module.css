@@ -1,0 +1,18 @@
+.table {
+  min-width: 44rem;
+}
+
+/* An empty live region stays in the accessibility tree (display: none would remove it, and a
+   region that appears with its message is not reliably announced); it takes no space until the
+   message arrives. */
+.status:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.status:focus {
+  outline: none;
+}

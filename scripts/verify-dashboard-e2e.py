@@ -4,14 +4,24 @@
   python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:local \\
       --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local
 
-Starts deploy/compose.prod.yml with deploy/compose.smoke.yml as a uniquely named project: Caddy with
+Starts deploy/compose.prod.yml with deploy/compose.smoke.yml and a generated receiver override as a
+uniquely named project: Caddy with
 its internal CA (tls internal) for api.localhost, auth.localhost and app.localhost on an ephemeral
 loopback port, secrets generated per run and rendered by deploy/bin/render-secrets.sh, the realm
 rendered by deploy/keycloak/bin/render-realm.py and configured by configure-realm.sh with a temporary
 bootstrap administrator (the procedure of docs/runbooks/keycloak-operations.md). It then runs the
 tests of frontend/e2e in the digest-pinned Playwright image of the same version as @playwright/test,
 in Caddy's network namespace, so the browsers reach every *.localhost site on 127.0.0.1:443, and
-Keycloak's Admin REST API on the internal edge network for the global setup's two test users:
+Keycloak's Admin REST API on the internal edge network for the global setup's test users (a set per
+browser project), with a hosts file that maps the *.localhost names to that loopback for the test
+runner's own HTTP client. The override adds the webhook receiver of the delivery journeys
+(FRONTEND_PLAN F.6 L; the R7.3 mechanism of scripts/verify-compose.py --e2e): scripts/smoke-receiver.py
+serves HTTPS on 443 as receiver.smoke.test (/hook/ok 200, /hook/gone 410, ...) on its own internal
+network with a globally routable /24 that no Docker network on the host overlaps, the backend joins that
+network, trusts the run's ephemeral CA through the JVM's standard trust-store properties and runs the
+dispatcher, so the backend's SSRF and TLS rules apply unchanged. Before the tests it inserts each
+project's sixty-member paging organization (59 synthetic members and an invitation for that project's
+paging user) with psql:
   phase main          every test except @backend-401, in Chromium and Firefox
   phase backend-401   the backend recreated with an OIDC audience no dashboard token carries, so every
                       console call answers 401: the loop-breaker test (@backend-401)
@@ -19,8 +29,9 @@ A phase passes only when Playwright exits 0 and its JUnit report has exactly the
 (chromium, firefox), each with the phase's number of tests (counted from the test declarations of
 frontend/e2e/*.spec.ts), and no failure, error or skipped test. Caddy's output is streamed into a
 file the tests read (the access-log test). Afterwards it records evidence (the frontend's memory
-from docker stats, the image size, the response headers of /auth-check) and asserts that no
-generated secret, test password or token reached a container log: every service's log is captured
+from docker stats, the image size, the response headers of /organizations) and asserts that no
+generated secret, test password, token or API key secret a test created (the tests append each to a
+state file) reached a container log: every service's log is captured
 before the backend-401 phase recreates the backend (which discards the main phase's backend log)
 and again at the end, and both captures are scanned. Each Playwright container is named after the
 project and removed after its phase, also when the docker CLI timed out. The project is always
@@ -35,6 +46,7 @@ must equal the Playwright image's. Standard library only. Exit status 0 when eve
 on a failure, 2 when a prerequisite is missing or --report-dir is outside those bounds.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -44,7 +56,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import threading
+import uuid
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
@@ -55,20 +69,99 @@ FRONTEND = ROOT / 'frontend'
 # (scripts/check-stack-versions.py). Resolved 2026-12-07 (docs/dependency-review.md).
 PLAYWRIGHT_IMAGE = 'mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5'
 PLAYWRIGHT_CLI = 'node_modules/@playwright/test/cli.js'
+# The state file the tests append each API key secret they create to (frontend/e2e/support.ts
+# recordCreatedSecret): the log scan looks for every one, so a secret in any container log fails the run.
+CREATED_SECRETS_FILE = 'created-secrets.txt'
 BACKEND_401_TAG = '@backend-401'
 # The audience the backend demands in the backend-401 phase; the dashboard's tokens carry hookrelay-api.
 MISMATCHED_AUDIENCE = 'hookrelay-api-e2e-mismatch'
 ADMIN_USER = 'e2e-admin'
+# The receiver of the delivery journeys (FRONTEND_PLAN F.6 L): its Compose service and network, and
+# where the backend reads the run's trust store (the ephemeral CA's certificate only, no password).
+RECEIVER_SERVICE = 'receiver'
+RECEIVER_NETWORK = 'webhooks'
+RECEIVER_TRUSTSTORE = '/run/e2e-receiver/truststore.p12'
 # Keycloak's HTTP listener on edge, by the alias the backend and the frontend use.
 KEYCLOAK_EDGE_URL = 'http://keycloak-edge:8080'
-ASSERTIONS = ('e2e-stack-healthy', 'e2e-realm-configured', 'e2e-playwright-main', 'e2e-backend-401-recreated',
-              'e2e-playwright-backend-401', 'e2e-no-secrets-in-logs')
+# The receiver's host name (scripts/verify-compose.py RECEIVER_HOST), which endpoints of the tests use.
+RECEIVER_HOST = 'receiver.smoke.test'
+ASSERTIONS = ('e2e-stack-healthy', 'e2e-realm-configured', 'e2e-paging-seeded', 'e2e-playwright-main',
+              'e2e-backend-401-recreated', 'e2e-playwright-backend-401', 'e2e-no-secrets-in-logs')
 JWT = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+')
 # The browser projects of frontend/playwright.config.ts; each runs every test of a phase.
 PROJECTS = ('chromium', 'firefox')
 # A test declaration of a spec file: test('<name>', [{ tag: '@backend-401' },] async ...). The
 # suite's names are plain given_when_then literals; a declaration this misses makes the phase fail.
 TEST_DECLARATION = re.compile(r"(?<![.\w])test\(\s*'(given\w+)'\s*,\s*(\{\s*tag:\s*'([^']+)'\s*\})?")
+# Members seeded into each project's paging organization; the test user who accepts the seeded
+# invitation is the sixtieth (FRONTEND_PLAN F.4 J, givenSixtyMembers_whenPaging_thenEachShownOnceInOrder).
+PAGING_SEEDED_MEMBERS = 59
+# The host names of the end-to-end stack, which the Playwright container resolves to Caddy's loopback
+# listener: the browsers map them themselves (playwright.config.ts), the test runner's own HTTP client
+# (APIRequestContext) reads this hosts file. Docker accepts a user-provided /etc/hosts for a container
+# that joins another's network namespace (it refuses --add-host there).
+E2E_HOSTS = ('app.localhost', 'auth.localhost', 'api.localhost', 'evil.localhost')
+
+
+def hosts_file():
+    """The /etc/hosts of the Playwright container: localhost and the e2e hosts on the loopback."""
+    return f'127.0.0.1\tlocalhost {" ".join(E2E_HOSTS)}\n::1\tlocalhost\n'
+
+
+def paging_seed(project, random=secrets):
+    """One project's paging organization: 59 synthetic members (the first an owner) with distinct join
+    times, and an open viewer invitation for the address the global setup gives that project's paging
+    user. IDs, names and the token come from random hex and UUIDs only, so the SQL needs no quoting."""
+    suffix = random.token_hex(4)
+    members = [{'id': str(uuid.uuid4()), 'name': f'Paging member {index:02d}',
+                'email': f'paging-{index:02d}-{suffix}@example.test'} for index in range(1, PAGING_SEEDED_MEMBERS + 1)]
+    token = 'hri_' + random.token_urlsafe(32)[:43].ljust(43, 'A')
+    return {'project': project, 'organizationId': str(uuid.uuid4()), 'organizationName': f'E2E paging {project} {suffix}',
+            'invitationId': str(uuid.uuid4()), 'email': f'e2e-paging-{project}-{suffix}@example.test', 'token': token,
+            'members': members}
+
+
+def paging_seed_sql(seed):
+    """One transaction that inserts a seed's users, organization, memberships and invitation (the token
+    is stored as its lower-case SHA-256 hex, as the backend stores it)."""
+    owner = seed['members'][0]['id']
+    users = ',\n'.join(
+        f"('{member['id']}', 'e2e-seed-{member['id']}', '{member['email']}', '{member['email']}', TRUE, "
+        f"'{member['name']}', 'ACTIVE', now() - interval '2 days')" for member in seed['members'])
+    memberships = ',\n'.join(
+        f"('{seed['organizationId']}', '{member['id']}', '{'owner' if index == 0 else 'viewer'}', "
+        f"now() - interval '1 day' + interval '1 second' * {index}, now() - interval '1 day' + interval '1 second' * {index})"
+        for index, member in enumerate(seed['members']))
+    token_hash = hashlib.sha256(seed['token'].encode('ascii')).hexdigest()
+    return ('BEGIN;\n'
+            'INSERT INTO users (id, subject, email, email_normalized, email_verified, display_name, status, created_at) VALUES\n'
+            f'{users};\n'
+            'INSERT INTO organizations (id, name, created_at, created_by_user_id) VALUES '
+            f"('{seed['organizationId']}', '{seed['organizationName']}', now() - interval '2 days', '{owner}');\n"
+            'INSERT INTO organization_memberships (organization_id, user_id, role, created_at, updated_at) VALUES\n'
+            f'{memberships};\n'
+            'INSERT INTO organization_invitations (id, organization_id, email_normalized, role, token_hash, created_by_user_id, '
+            'created_at, expires_at) VALUES '
+            f"('{seed['invitationId']}', '{seed['organizationId']}', '{seed['email']}', 'viewer', '{token_hash}', '{owner}', "
+            "now(), now() + interval '1 day');\n"
+            'COMMIT;\n')
+
+
+def user_passwords(users):
+    """{label: password} of every test user of the global setup's users file (both browser projects)."""
+    found = {}
+    for project, labels in (users or {}).items():
+        for label, user in (labels or {}).items():
+            if isinstance(user, dict) and user.get('password'):
+                found[f'test user {project} {label} password'] = user['password']
+    return found
+
+
+def created_secrets(text):
+    """{label: secret} of the secrets the tests created and recorded, API keys and endpoint signing
+    secrets (the state file the tests append to, one per line), so the log scan looks for each."""
+    return {f'secret {index} created by a test (an API key or a signing secret)': line.strip()
+            for index, line in enumerate((text or '').splitlines(), start=1) if line.strip()}
 
 
 def load_verify_compose_prod():
@@ -100,6 +193,66 @@ def backend_override(audience=MISMATCHED_AUDIENCE):
     return json.dumps({'services': {'backend': {'environment': {'HOOKRELAY_OIDC_AUDIENCE': audience}}}}, indent=2) + '\n'
 
 
+def receiver_override(helpers, subnet, material, log_dir, uid_gid):
+    """The Compose override (a temporary file, never committed) that adds the R7.3 receiver to the
+    stack: scripts/smoke-receiver.py over HTTPS on 443 as receiver.smoke.test, non-root, read-only and
+    without capabilities, on an internal network whose globally routable block the backend's address
+    policy accepts unchanged; the backend joins it, trusts the run's ephemeral CA through the JVM's
+    standard trust-store properties (no application property is set or relaxed) and runs the
+    dispatcher. subnet is (block, receiver address, dynamic range) from verify-compose.py's
+    smoke_network."""
+    network, receiver_address, ip_range = subnet
+    return json.dumps({
+        'services': {
+            'backend': {
+                'environment': {
+                    'DELIVERY_DISPATCHER_ENABLED': 'true',
+                    'JAVA_TOOL_OPTIONS': f'-Djavax.net.ssl.trustStore={RECEIVER_TRUSTSTORE} -Djavax.net.ssl.trustStoreType=PKCS12',
+                },
+                'volumes': [f'{material["truststore"]}:{RECEIVER_TRUSTSTORE}:ro'],
+                'networks': {RECEIVER_NETWORK: {}},
+                'depends_on': {RECEIVER_SERVICE: {'condition': 'service_healthy'}},
+            },
+            RECEIVER_SERVICE: {
+                'image': helpers.RECEIVER_IMAGE,
+                'user': uid_gid,
+                'command': ['python3', '/opt/receiver/smoke-receiver.py', '--cert', '/run/e2e-receiver/receiver.crt',
+                            '--key', '/run/e2e-receiver/receiver.key', '--log-dir', '/var/log/receiver'],
+                'volumes': [f'{helpers.RECEIVER_SCRIPT}:/opt/receiver/smoke-receiver.py:ro',
+                            f'{material["cert"]}:/run/e2e-receiver/receiver.crt:ro',
+                            f'{material["key"]}:/run/e2e-receiver/receiver.key:ro',
+                            f'{log_dir}:/var/log/receiver'],
+                'environment': {'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1'},
+                'read_only': True,
+                'cap_drop': ['ALL'],
+                'security_opt': ['no-new-privileges:true'],
+                'sysctls': {'net.ipv4.ip_unprivileged_port_start': '443'},
+                'networks': {RECEIVER_NETWORK: {'ipv4_address': receiver_address, 'aliases': [helpers.RECEIVER_HOST]}},
+                'healthcheck': {'test': ['CMD', 'python3', '-c',
+                                         "import socket; socket.create_connection(('127.0.0.1', 443), 2).close()"],
+                                'interval': '1s', 'timeout': '3s', 'retries': 30},
+                'deploy': {'resources': {'limits': {'memory': '128m', 'pids': 128}}},
+            },
+        },
+        'networks': {RECEIVER_NETWORK: {'driver': 'bridge', 'internal': True, 'enable_ipv6': False,
+                                        'ipam': {'config': [{'subnet': network, 'ip_range': ip_range}]}}},
+    }, indent=2) + '\n'
+
+
+def prepare_receiver(helpers, temp):
+    """Writes the receiver override of this run into temp and returns its path: a free /24 of
+    verify-compose.py's globally routable pool (so an earlier or concurrent run's network never
+    blocks this one), the ephemeral CA and leaf for receiver.smoke.test, and the request log
+    directory, owned by the invoking user like the receiver's process."""
+    subnet = helpers.smoke_network(helpers.choose_smoke_subnet(None, helpers.docker_network_subnets()))
+    log_dir = temp / 'receiver-log'
+    log_dir.mkdir(mode=0o700)
+    override = temp / 'compose.receiver.yml'
+    override.write_text(receiver_override(helpers, subnet, helpers.generate_tls_material(temp / 'tls'), log_dir,
+                                          f'{os.getuid() or 65534}:{os.getgid() or 65534}'))
+    return override
+
+
 def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, phase, image=PLAYWRIGHT_IMAGE, *,
                        name):
     """docker run of the Playwright CLI in Caddy's network namespace, as container `name` (so it can
@@ -113,11 +266,15 @@ def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, 
             '--tmpfs', '/tmp:rw,exec,size=1g', '--shm-size', '1g', '--cap-drop', 'ALL',
             '--security-opt', 'no-new-privileges:true',
             '-v', f'{frontend}:/work:ro', '-v', f'{state}:/e2e-state', '-v', f'{logs}:/e2e-logs:ro',
+            '-v', f'{state}/hosts:/etc/hosts:ro',
             '-v', f'{output}:/e2e-output', '-w', '/work',
             '-e', 'HOME=/tmp', '-e', 'CI=1', '-e', f'HOOKRELAY_E2E_OUTPUT_DIR=/e2e-output/{phase}',
-            '-e', 'HOOKRELAY_E2E_USERS_FILE=/e2e-state/users.json', '-e', f'HOOKRELAY_E2E_ADMIN_USER={ADMIN_USER}',
+            '-e', 'HOOKRELAY_E2E_USERS_FILE=/e2e-state/users.json', '-e', 'HOOKRELAY_E2E_PAGING_FILE=/e2e-state/paging.json',
+            '-e', f'HOOKRELAY_E2E_SECRETS_FILE=/e2e-state/{CREATED_SECRETS_FILE}',
+            '-e', f'HOOKRELAY_E2E_ADMIN_USER={ADMIN_USER}',
             '-e', 'HOOKRELAY_E2E_ADMIN_PASSWORD_FILE=/e2e-state/admin-password',
             '-e', f'HOOKRELAY_E2E_KEYCLOAK_URL={KEYCLOAK_EDGE_URL}', '-e', 'HOOKRELAY_E2E_CADDY_LOG=/e2e-logs/caddy.log',
+            '-e', f'HOOKRELAY_E2E_RECEIVER_URL=https://{RECEIVER_HOST}',
             image, 'node', PLAYWRIGHT_CLI, 'test', '--config', 'playwright.config.ts', *selection]
 
 
@@ -176,6 +333,14 @@ def capture_logs(live, services, moment):
     return {f'{service} ({moment})': live.compose('logs', '--no-color', service).stdout for service in services}
 
 
+def request_log_texts(directory):
+    """{'receiver request log <file>': its text} of the receiver's request log directory, so the
+    log scan covers what the receiver wrote besides its container log."""
+    root = Path(directory)
+    return {f'receiver request log {path.name}': path.read_text(encoding='utf-8', errors='replace')
+            for path in sorted(root.iterdir()) if path.is_file()} if root.is_dir() else {}
+
+
 def recreate_backend(live, override, services, captured):
     """Recreates the backend with the backend-401 override. The recreate discards the backend's log
     of the main phase, so every service's log is captured into `captured` first."""
@@ -205,10 +370,21 @@ def report_dir_allowed(path):
     return any(resolved != bound.resolve() and resolved.is_relative_to(bound.resolve()) for bound in bounds)
 
 
+def encoded_forms(value):
+    """The forms a value can take in a log (F.6 tests review T1): as written, percent-encoded as in
+    a URL or a Location or Set-Cookie header (upper- and lower-case hex), and form-encoded. A
+    signing secret ends in '=' and may hold '+' and '/', which an access log's URI writes encoded."""
+    percent = urllib.parse.quote(value, safe='')
+    plus = urllib.parse.quote_plus(value, safe='')
+    lower = lambda text: re.sub('%[0-9A-F]{2}', lambda escape: escape.group(0).lower(), text)
+    return list(dict.fromkeys([value, percent, lower(percent), plus, lower(plus)]))
+
+
 def log_leaks(texts, values):
-    """[(label, service)] for every sensitive value or token that occurs in a container log."""
+    """[(label, service)] for every sensitive value (in any of its encoded forms) or token that
+    occurs in a container log."""
     found = [(label, service) for label, value in values.items() if value
-             for service, text in texts.items() if value in text]
+             for service, text in texts.items() if any(form in text for form in encoded_forms(value))]
     found += [('a token (JWS)', service) for service, text in texts.items() if JWT.search(text)]
     return found
 
@@ -289,9 +465,17 @@ def run(args):
         logs.mkdir(mode=0o700)
         (state / 'admin-password').write_text(admin_password + '\n')
         (state / 'admin-password').chmod(0o600)
+        (state / 'hosts').write_text(hosts_file())
+        (state / 'hosts').chmod(0o644)
         override = temp / 'compose.backend-401.yml'
         override.write_text(backend_override())
+        try:
+            receiver = prepare_receiver(helpers, temp)
+        except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            print(f'[FAIL] e2e-receiver: {str(error)[:300]}', flush=True)
+            return 1
         live = vcp.Live(project, env_file)
+        live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, receiver], env_file, project)
         sensitive = dict(values, **{'Keycloak bootstrap administrator password': admin_password})
         try:
             rendered = subprocess.run([sys.executable, str(vcp.RENDER_REALM), '--env-file', str(env_file)],
@@ -300,7 +484,7 @@ def run(args):
                 raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
             require_containers(started, live, report)
-            states = {service: live.inspect(service)['State'] for service in vcp.ADDRESSES}
+            states = {service: live.inspect(service)['State'] for service in (*vcp.ADDRESSES, RECEIVER_SERVICE)}
             report.check('e2e-stack-healthy',
                          started.returncode == 0 and all(state_['Status'] == 'running' for state_ in states.values()),
                          ', '.join(f'{name} {state_["Status"]}/{(state_.get("Health") or {}).get("Status", "no healthcheck")}'
@@ -329,12 +513,28 @@ def run(args):
                          f'configure-realm.sh exit {configured.returncode}'
                          + ('' if configured.returncode == 0 else f': {configured.stderr.strip()[-300:]}'))
 
+            # The sixty-member paging organization of each browser project (FRONTEND_PLAN F.4 J): the
+            # console's invitation quota (30 per organization and hour) rules out building it through
+            # the API, so its synthetic members are inserted directly; the test user joins through the
+            # seeded invitation like any invitee.
+            seeds = {project: paging_seed(project) for project in PROJECTS}
+            for seed in seeds.values():
+                live.psql(paging_seed_sql(seed), timeout=120)
+            counted = live.psql('SELECT count(*) FROM organization_memberships WHERE organization_id IN ('
+                                + ', '.join(f"'{seed['organizationId']}'" for seed in seeds.values()) + ');', timeout=60)
+            (state / 'paging.json').write_text(json.dumps({project: {
+                'email': seed['email'], 'token': seed['token'], 'organizationName': seed['organizationName'],
+                'members': [member['name'] for member in seed['members']]} for project, seed in seeds.items()}))
+            sensitive.update({f'paging invitation token {project}': seed['token'] for project, seed in seeds.items()})
+            report.check('e2e-paging-seeded', counted.strip() == str(PAGING_SEEDED_MEMBERS * len(PROJECTS)),
+                         f'{counted.strip()} seeded memberships in {len(seeds)} paging organizations')
+
             caddy = live.container('caddy')
             streamer = LogMirror(caddy, logs / 'caddy.log')
             streamer.start()
             for phase in ('main', 'backend-401'):
                 if phase == 'backend-401':
-                    recreated = recreate_backend(live, override, vcp.ADDRESSES, captured)
+                    recreated = recreate_backend(live, override, (*vcp.ADDRESSES, RECEIVER_SERVICE), captured)
                     audience = dict(item.split('=', 1) for item in live.inspect('backend')['Config']['Env']
                                     if '=' in item).get('HOOKRELAY_OIDC_AUDIENCE')
                     report.check('e2e-backend-401-recreated', recreated.returncode == 0 and audience == MISMATCHED_AUDIENCE,
@@ -350,7 +550,7 @@ def run(args):
                 report.check(f'e2e-playwright-{phase}', passed,
                              f'{verdict}; exit {status}; JUnit {overall or "missing"}; per project {per_project}')
 
-            # Evidence (FRONTEND_PLAN F.3 L): the frontend's memory, the image size, the headers of /auth-check.
+            # Evidence (FRONTEND_PLAN F.3 L): the frontend's memory, the image size, the headers of /organizations.
             stats = subprocess.run(['docker', 'stats', '--no-stream', '--format',
                                     '{{.Name}} {{.MemUsage}} {{.MemPerc}} {{.CPUPerc}} {{.PIDs}}', live.container('frontend')],
                                    text=True, capture_output=True, check=False).stdout.strip()
@@ -364,8 +564,8 @@ def run(args):
             live.port = int(bindings[0][2])
             live.cafile = temp / 'caddy-root.crt'
             live.cafile.write_text(live.exec('caddy', 'cat', '/data/caddy/pki/authorities/local/root.crt').stdout)
-            status, headers, _ = live.https('HEAD', '/auth-check', host=vcp.DASHBOARD_HOST)
-            dump = [f'HEAD https://{vcp.DASHBOARD_HOST}/auth-check (no session) -> HTTP {status}']
+            status, headers, _ = live.https('HEAD', '/organizations', host=vcp.DASHBOARD_HOST)
+            dump = [f'HEAD https://{vcp.DASHBOARD_HOST}/organizations (no session) -> HTTP {status}']
             dump += [f'{name}: {value}' for name, value in sorted(headers.items())]
             limit = f'memory limit {limits[0] if limits else "?"} bytes, pids limit {limits[1] if len(limits) > 1 else "?"}'
             (report_dir / 'evidence.txt').write_text('\n'.join([f'docker stats (frontend): {stats}', f'frontend {limit}',
@@ -374,13 +574,19 @@ def run(args):
             print(f'docker stats (frontend): {stats}; {limit}; image size {size} bytes', flush=True)
 
             users = json.loads((state / 'users.json').read_text()) if (state / 'users.json').is_file() else {}
-            for label in ('first', 'second'):
-                sensitive[f'test user {label} password'] = (users.get(label) or {}).get('password', '')
-            captured.update(capture_logs(live, vcp.ADDRESSES, 'end of run'))
+            sensitive.update(user_passwords(users))
+            created = state / CREATED_SECRETS_FILE
+            keys = created_secrets(created.read_text() if created.is_file() else '')
+            sensitive.update(keys)
+            captured.update(capture_logs(live, (*vcp.ADDRESSES, RECEIVER_SERVICE), 'end of run'))
+            captured.update(request_log_texts(temp / 'receiver-log'))
             leaks = log_leaks(captured, sensitive)
             report.check('e2e-no-secrets-in-logs', not leaks,
-                         'no generated secret, test password, administrator password or token in any container log '
-                         f'({len(captured)} captures: every service before the backend recreate and at the end)'
+                         'no generated secret, test password, administrator password, token, created API key or '
+                         'signing secret, as written or encoded, in any container log or the receiver\'s request log '
+                         f'({len(captured)} captures: every service and the receiver before the backend recreate and '
+                         f'at the end, and the receiver\'s request log files; '
+                         f'{len(keys)} secrets created by the tests, API keys and signing secrets)'
                          + (f'; leaked: {leaks}' if leaks else ''))
         except helpers.SmokeFailure:
             failed = True

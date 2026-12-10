@@ -2,6 +2,7 @@ import 'server-only';
 
 import type { z } from 'zod';
 
+import { isEventType } from '#lib/event-types.ts';
 import {
   BackendError,
   isBackendError,
@@ -40,6 +41,78 @@ export function consolePath(segments: TemplateStringsArray, ...ids: readonly str
   return path as BackendPath;
 }
 
+/** An opaque keyset cursor as the console writes it (docs/openapi.yaml `consoleCursor`). */
+export const CURSOR_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** A keyset page request: `limit` 1..100, always sent (FRONTEND_PLAN F.4 F), and the cursor unchanged. */
+export interface KeysetPage {
+  readonly limit: number;
+  readonly cursor?: string | undefined;
+}
+
+const FLAG_NAME = /^[a-z][A-Za-z]{0,31}$/;
+
+/**
+ * Appends a keyset page's query to a console path. Every value is validated here, so no unchecked
+ * input reaches a backend URL: `limit` must be an integer from 1 to 100, the cursor must match
+ * {@link CURSOR_PATTERN}, and a boolean filter (such as `includeRevoked`) is sent as `true` or
+ * `false` under a fixed name. A cursor is bound to its filters, so they are sent on every page.
+ */
+export function withKeysetPage(path: BackendPath, page: KeysetPage, flags: Readonly<Record<string, boolean>> = {}): BackendPath {
+  if (!Number.isInteger(page.limit) || page.limit < 1 || page.limit > 100) {
+    throw new TypeError('withKeysetPage: limit outside 1..100');
+  }
+  if (page.cursor !== undefined && !CURSOR_PATTERN.test(page.cursor)) {
+    throw new TypeError('withKeysetPage: malformed cursor');
+  }
+  const query = new URLSearchParams({ limit: String(page.limit) });
+  if (page.cursor !== undefined) {
+    query.set('cursor', page.cursor);
+  }
+  for (const [name, value] of Object.entries(flags)) {
+    if (!FLAG_NAME.test(name) || typeof value !== 'boolean') {
+      throw new TypeError('withKeysetPage: malformed filter');
+    }
+    query.set(name, String(value));
+  }
+  return `${path}?${query.toString()}` as BackendPath;
+}
+
+const QUERY_NAME = /^[a-z][A-Za-z]{0,31}$/;
+
+/**
+ * Appends a query to a console path. The values were validated by the caller (`#lib/paging.ts`,
+ * `#lib/delivery-filters.ts`) and are encoded here by `URLSearchParams`; a parameter name outside
+ * the console's camel-case form, or a path that already has a query, is refused.
+ */
+export function withQuery(path: BackendPath, query: URLSearchParams): BackendPath {
+  if (path.includes('?')) {
+    throw new TypeError('withQuery: the path already has a query');
+  }
+  for (const name of query.keys()) {
+    if (!QUERY_NAME.test(name)) {
+      throw new TypeError('withQuery: malformed parameter name');
+    }
+  }
+  const text = query.toString();
+  return (text === '' ? path : `${path}?${text}`) as BackendPath;
+}
+
+/**
+ * Appends an event type as the last path segment (the subscription routes). Only a value of the
+ * console's `eventType` pattern passes (lower-case letters, digits and single `.`, `_` or `-`
+ * separators, at most 128 characters), so no other character reaches the URL's path.
+ */
+export function withEventType(path: BackendPath, eventType: string): BackendPath {
+  if (path.includes('?') || !isEventType(eventType)) {
+    throw new TypeError('withEventType: not an event type');
+  }
+  return `${path}/${eventType}` as BackendPath;
+}
+
+/** The console's `Idempotency-Key` (docs/openapi.yaml, replay): 1 to 128 of `[A-Za-z0-9._:-]`. */
+export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
 export type BackendResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly problem: BackendProblem };
 
 export interface BackendCall<T> {
@@ -50,6 +123,13 @@ export interface BackendCall<T> {
   readonly body?: unknown;
   /** Validates a successful JSON answer; `null` for an answer without a body (204). */
   readonly schema: z.ZodType<T> | null;
+  /** Sent as `Idempotency-Key` (replay); refused unless it matches {@link IDEMPOTENCY_KEY_PATTERN}. */
+  readonly idempotencyKey?: string;
+  /**
+   * Parses a successful answer's text instead of `JSON.parse` (the event's data keeps every number's
+   * digits, `#lib/json-source.ts`); a parse error is an answer outside the contract.
+   */
+  readonly parse?: (text: string) => unknown;
 }
 
 export interface BackendClient {
@@ -98,9 +178,9 @@ async function readLimited(response: Response): Promise<string> {
   }
 }
 
-function parseJson(text: string): unknown {
+function parseJson(text: string, parse: (text: string) => unknown = JSON.parse): unknown {
   try {
-    return JSON.parse(text) as unknown;
+    return parse(text);
   } catch (error) {
     throw new BackendError('invalid_response', { cause: error });
   }
@@ -117,6 +197,9 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
   const send = options.fetch ?? fetch;
   return {
     async call<T>(request: BackendCall<T>): Promise<BackendResult<T>> {
+      if (request.idempotencyKey !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(request.idempotencyKey)) {
+        throw new TypeError('BackendClient: malformed Idempotency-Key');
+      }
       let response: Response;
       let text: string;
       try {
@@ -127,6 +210,7 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
             'Content-Type': 'application/json',
             Accept: 'application/json',
             'X-Request-Id': request.requestId,
+            ...(request.idempotencyKey === undefined ? {} : { 'Idempotency-Key': request.idempotencyKey }),
           },
           ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
           cache: 'no-store',
@@ -153,7 +237,7 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
         if (type !== 'application/json') {
           throw new BackendError('invalid_response');
         }
-        const parsed = request.schema.safeParse(parseJson(text));
+        const parsed = request.schema.safeParse(parseJson(text, request.parse));
         if (!parsed.success) {
           throw new BackendError('invalid_response');
         }

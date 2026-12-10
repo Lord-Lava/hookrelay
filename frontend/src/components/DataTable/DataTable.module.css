@@ -1,0 +1,57 @@
+/* DataTable of docs/design/dashboard.md section D.6 and D-UI7: comfortable rows, a caption, header
+   cells with scope, and horizontal scroll inside the labelled region at narrow widths. */
+.region {
+  /* The containing block of the visually hidden texts in the cells (absolutely positioned), so the
+     region's scrolling clips them too: otherwise one sits at the table's far edge and makes the
+     whole page scroll sideways at 320 px (design section G). */
+  position: relative;
+  max-width: 100%;
+  overflow-x: auto;
+  border: var(--hr-border-width) solid var(--hr-color-border-subtle);
+  border-radius: var(--hr-radius-md);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--hr-font-size-sm);
+  line-height: var(--hr-line-height-sm);
+}
+
+.caption {
+  padding: var(--hr-space-3) var(--hr-space-4);
+  text-align: left;
+  font-size: var(--hr-font-size-xl);
+  line-height: var(--hr-line-height-xl);
+  font-weight: var(--hr-font-weight-semibold);
+}
+
+.table th,
+.table td {
+  min-height: var(--hr-table-row-min-height);
+  height: var(--hr-table-row-min-height);
+  padding: var(--hr-space-2) var(--hr-space-4);
+  border-top: var(--hr-border-width) solid var(--hr-color-border-subtle);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.table thead th {
+  background: var(--hr-color-surface-subtle);
+  font-weight: var(--hr-font-weight-medium);
+  white-space: nowrap;
+}
+
+.table tbody th {
+  font-weight: var(--hr-font-weight-medium);
+}
+
+.table tbody tr:hover {
+  background: var(--hr-color-surface-subtle);
+}
+
+.secondary {
+  display: block;
+  color: var(--hr-color-text-secondary);
+  font-weight: var(--hr-font-weight-regular);
+}

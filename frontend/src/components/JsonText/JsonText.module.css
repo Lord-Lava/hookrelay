@@ -1,0 +1,32 @@
+/* JsonText of docs/design/dashboard.md D.14: text only, its own scroll. */
+.json {
+  display: grid;
+  gap: var(--hr-space-3);
+  min-width: 0;
+}
+
+.pre {
+  max-height: 40rem;
+  margin: 0;
+  padding: var(--hr-space-4);
+  overflow: auto;
+  border-radius: var(--hr-radius-md);
+  background: var(--hr-color-surface-sunken);
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-font-size-sm);
+  line-height: var(--hr-line-height-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hr-space-3);
+}
+
+.note {
+  color: var(--hr-color-text-secondary);
+  font-size: var(--hr-font-size-sm);
+}

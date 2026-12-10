@@ -4761,7 +4761,10 @@ licence summary and audit results become release artefacts.
 3. **Generated types.** `src/server/backend/types.gen.ts` repeats the descriptions of
    `docs/openapi.yaml`, two of which name the machine API's `X-Api-Key` header. `check-frontend.py`
    exempts only the comment lines of that one generated file from the `X-Api-Key` ban; CI regenerates
-   it and fails on any difference.
+   it and fails on any difference. A second, narrow exemption (maintainer decision, 2026-12-09; D-F11
+   amended): the exact line of the API key panel's sentence "Send it in the X-Api-Key header of the
+   machine API." (`API_KEY_HEADER_SENTENCE` in `src/components/CreateApiKeyForm/copy.ts`, design
+   E.12), once; the same text anywhere else, and every other line of that file, still fail.
 4. **Standalone output.** Next.js 16.5.0 still traces `sharp` and its `@img/*` binaries into
    `.next/standalone` with `images.unoptimized`; `outputFileTracingExcludes` removes them (and the
    new optional `@next/safe-image-optimization` packages, which 16.5.0 does not trace). The traced
@@ -4875,3 +4878,90 @@ Keycloak; `scripts/test_check_frontend_sbom.py`, `scripts/test_verify_compose_pr
 (`FrontendPolicyTest`), `scripts/test_deploy_script.py`, `scripts/test_verify_dashboard_e2e.py` and
 `scripts/test_frontend_build_context.sh`; the Phase A gate record's addendum for criterion M.7
 ([verification/phase-a-identity.md](verification/phase-a-identity.md#14-addendum-step-f3-2026-12-07-criterion-m7)).
+
+**Amendment (step F.4, 2026-12-09).** Decision Q-D1 of [design/dashboard.md](design/dashboard.md)
+(maintainer, 2026-12-08) adds one runtime dependency: the dashboard's runtime dependencies are
+Next.js, React, `openid-client`, `zod`, `server-only` and **`lucide-react` 1.89.0** (ISC; MIT for the
+icons derived from Feather), the icon set of decision D-UI4. It was admitted under AGENTS.md
+section 4.1 on 2026-12-09 ([dependency-review.md](dependency-review.md#admission-review---lucide-react-1890)):
+pinned exactly, no dependencies and no install script, a SLSA provenance attestation and a verified
+registry signature, no advisory, React 19 within its peer range. Icons are imported one by one
+from the package root and only those reach the bundles; they render `aria-hidden` unless given an
+accessible name and set no `style` attribute, so the nonce CSP is unaffected. The same step ships
+the first non-npm runtime asset, the unmodified `InterVariable.woff2` of Inter 4.1 (SIL OFL 1.1):
+its checksum is committed with the release tag and tested on every run, because no lock file or
+image SBOM records it. The minified bundles carry no licence notices, so (F.4 review, 2026-12-09)
+the image's build stage writes `THIRD-PARTY-NOTICES.txt` (every runtime package's licence text,
+lucide-react's Feather MIT part included, and Inter's OFL) with
+`frontend/scripts/third-party-notices.mjs`, the image serves it at the public route
+`/third-party-notices`, linked from every shell, and `scripts/check-frontend.py` rule 11 fails when
+a runtime lock entry is missing from it ([dependency-review.md](dependency-review.md#third-party-notices-f4-review-finding-u1-2026-12-09)).
+Open for the maintainer's licence review: `client-only` and `server-only` ship no licence file and
+take the MIT text of facebook/react.
+
+**Evidence (step F.4).** The Playwright suite (28 tests per browser in the main phase and one in
+the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend, with axe scans
+(no serious or critical violation) of these states in both browsers: onboarding, the overview, the
+organizations list, the settings page before any typing, the members page and an invalid members
+page link, the empty invitations page, the revoke dialog, not found, the navigation drawer at
+375 px, the invitation accept page with an incomplete link, signed in at "Join this
+organization?", after an email mismatch and after the link was used, the verify-email page, and
+signed out. Two states are scanned in Chromium only: the settings page with its error summary and
+the invitations page with the one-time link. In both, Playwright 1.65.2's Firefox crashed its
+content process whenever an axe-core scan followed typing in the same document (every run on
+2026-12-09); their behaviour is still asserted in Firefox, without the scan. Also
+`test/font-checksum.test.ts`, `test/tokens.test.ts` and `test/lint-rules.test.ts` (the
+inline-style rules).
+
+**Evidence (step F.5).** The Playwright suite (36 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) against the real
+Keycloak and backend: a console-created API key shown once and accepted by `POST /v1/events`, its
+secret in exactly one HTTP response body of the browser's network log (the Server Action's,
+`no-store`) and in no response or request header and no request URL or body, a revoked key refused with 401, a viewer's crafted key creation refused by the
+backend, and axe scans (no serious or critical violation) of these states in both browsers: the
+overview without and with a project, the new project form, the project overview and settings, the
+API keys page empty, with one key and with a revoked key, the revoke dialog, and the drawer at 375 px
+on a project page. Three states are scanned in Chromium only: the new project form with its error
+summary, the API keys page with the key form open, and with the one-time secret; Playwright 1.65.2's
+Firefox crashed its content process when a scan followed typing into, or focusing, a form field in
+the same document (2026-12-09), and Firefox still runs those steps without the scan.
+`scripts/verify-dashboard-e2e.py` adds every key secret
+the tests create to its container-log scan. Run on 2026-12-09 on commit 5271280 (the F.5 review
+fixes), with images built from that tree locally (the backend's runtime stage around a host-built
+jar; the dashboard's Dockerfile with `npm ci` offline from the host's npm cache and without the
+runtime stage's `apk` upgrade; CI builds the committed Dockerfiles): the main phase passed 36 tests
+in each browser (72) and the backend-401 phase one in each (2), with no failure, error or skip, and
+none of the 16 API key secrets the tests created was in any container log. No ADR changes: the step
+adds no dependency and no BFF endpoint.
+
+**Evidence (step F.6).** The Playwright suite (50 tests per browser in the main phase and one in
+the backend-401 phase, Chromium and Firefox) against the real Keycloak, backend, dispatcher and the
+R7.3 receiver, which `scripts/verify-dashboard-e2e.py` adds to the stack with a Compose override per
+run (the receiver over HTTPS on 443 as `receiver.smoke.test` on an internal network of a free /24 of
+the globally routable `11.111.0.0/16`, the run's ephemeral CA trusted by the backend through the
+JVM's standard trust-store properties; the backend's address policy, TLS and hostname checks
+unchanged): an endpoint's signing secret shown once, in exactly one HTTP response body and in no
+header, request or live region (as written, percent-encoded or form-encoded); offset and keyset
+paging; event data and endpoint descriptions with script, markup and `javascript:` payloads
+rendered inert; numbers shown digit for digit, the whole indented text compared (the BFF parses the
+event with `JSON.parse` source text access and `JSON.rawJSON`, Node.js 26.13.0); a large payload
+whose tail is in neither the page's HTML nor its RSC payload, shown in full and downloaded from the
+event data route (`no-store`, `nosniff`); replay (202, the same form twice, a disabled endpoint's
+409 with the reason kept, a reason over 160 characters refused with a focused error summary, no
+control for a delivered delivery or a viewer); axe on every F.6 page and dialog; reflow at 320,
+768, 1024 and 1280 CSS px. Four states are scanned in Chromium only: the endpoint form with a typed
+URL, the one-time signing secret after it, the rotated signing secret and the delivery after a
+replay, because Playwright 1.65.2's Firefox crashed its content process when axe met typing or the
+re-render of a Server Action in the same document (also with the rotation started in a fresh
+document, in the first run after the F.6 review). One region is scanned in Chromium only: on the
+page of an event above 64 KiB, Firefox's scan excludes the data region (`pre[role="region"]`
+"Event data"), because Firefox crashed in that scan of a freshly loaded page in CI run 48387584654;
+the rest of that page, its note and its "Show all" and "Download JSON" controls stay scanned in
+Firefox, and the small event's data region is scanned in both browsers. Run on 2026-12-10 on commit cff1476, with images
+built from that tree locally as in F.5: the main phase passed 50 tests in each browser (100) and the
+backend-401 phase one in each (2), with no failure, error or skip, and none of the 118 secrets the
+tests recorded (API keys and endpoint signing secrets) was in any of the 15 log captures (every
+service and the receiver before the backend recreate and at the end, and the receiver's request
+log), as written or encoded. Before the review the red-first journey failed in both browsers
+against the dashboard image of the parent commit dc6655c (no endpoints page). No ADR changes: the
+step adds no dependency, and its one BFF route (`GET /projects/{projectId}/events/{eventId}/data`)
+reads the event through the existing DAL with the session's token.

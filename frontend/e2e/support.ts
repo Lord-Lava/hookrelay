@@ -1,7 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, readFileSync } from 'node:fs';
 
+import AxeBuilder from '@axe-core/playwright';
 import { expect } from '@playwright/test';
-import type { Page, TestInfo } from '@playwright/test';
+import type { APIRequestContext, APIResponse, Browser, BrowserContext, Locator, Page, Response, TestInfo } from '@playwright/test';
 
 /** The hosts of the end-to-end stack (deploy/compose.smoke.yml, Caddyfile.smoke). */
 export const DASHBOARD = 'https://app.localhost';
@@ -18,29 +20,193 @@ export const SAME_SITE_ORIGIN = 'https://app.localhost:8443';
 export const CROSS_SITE_ORIGIN = 'https://evil.localhost';
 export const AUTHORIZATION_ENDPOINT = `${SIGN_IN_HOST}/realms/hookrelay/protocol/openid-connect/auth`;
 export const SESSION_COOKIE = '__Host-hr_session';
-/** The protected, non-mutating placeholder of the (dashboard) layout (F.2; F.4 deletes it). */
-export const AUTH_CHECK = '/auth-check';
-export const SIGNED_IN_HEADING = 'You are signed in';
+/**
+ * A protected page every signed-in user can open whatever their memberships: `/onboarding` (step
+ * F.4; it replaced F.3's `/auth-check` placeholder). The `primary` users never create an
+ * organization, so `/organizations` sends them here and the heading is the first-use one.
+ */
+export const PROTECTED_PAGE = '/onboarding';
+export const PROTECTED_HEADING = 'Create your organization';
 /** A compact JWS (header.payload.signature): an access, refresh or ID token. */
 export const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/;
+export const ORGANIZATION_URL = /\/organizations\/([0-9a-f-]{36})(?:\?joined=1)?$/;
+export const PROJECT_URL = /\/projects\/([0-9a-f-]{36})$/;
+
+/** The browser projects of playwright.config.ts; each has its own set of users. */
+export const PROJECTS = ['chromium', 'firefox'] as const;
+
+/**
+ * The users of one browser project (e2e/global-setup.ts). `primary` signs in for the F.3 journeys
+ * and never joins an organization; `newcomer` has no membership until its onboarding test; the
+ * others are the roles of the F.4 journeys, each test with its own owner, because one user may
+ * create at most five organizations a day (docs/AUTH_PLAN.md A.8). The F.5 journeys add the owners
+ * and members of the project and API-key tests, the F.6 journeys those of the endpoint, delivery and
+ * event tests (each owner creates at most four organizations).
+ */
+export const USER_LABELS = [
+  'primary',
+  'newcomer',
+  'inviter',
+  'invitee',
+  'stranger',
+  'viewerOwner',
+  'viewer',
+  'adminOwner',
+  'admin',
+  'paging',
+  'auditor',
+  'originOwner',
+  'clockOwner',
+  'unverified',
+  'narrowOwner',
+  'keysOwner',
+  'developer',
+  'revoker',
+  'keysViewerOwner',
+  'keysViewer',
+  'projectOwner',
+  'keysAuditor',
+  'keysNarrowOwner',
+  'endpointsOwner',
+  'endpointsDeveloper',
+  'endpointsPagingOwner',
+  'payloadOwner',
+  'replayOwner',
+  'deliveriesViewerOwner',
+  'deliveriesViewer',
+  'deliveriesPagingOwner',
+  'operationsAuditor',
+  'operationsNarrowOwner',
+] as const;
+
+export type UserLabel = (typeof USER_LABELS)[number];
 
 export interface TestUser {
   readonly email: string;
   readonly password: string;
+  /** Keycloak's `name` claim, which the backend stores as the display name. */
+  readonly name: string;
 }
 
-export interface TestUsers {
-  readonly first: TestUser;
-  readonly second: TestUser;
+export type TestUsers = Readonly<Record<string, Readonly<Record<UserLabel, TestUser>>>>;
+
+/** A setting that scripts/verify-dashboard-e2e.py passes to the Playwright run; never printed. */
+export function requiredEnvironment(name: string): string {
+  const value = process.env[name];
+  if (value === undefined || value === '') {
+    throw new Error(`${name} is not set (scripts/verify-dashboard-e2e.py sets it)`);
+  }
+  return value;
 }
 
 /** The file that global-setup.ts writes, outside the repository (HOOKRELAY_E2E_USERS_FILE). */
 export function usersFile(): string {
-  const path = process.env['HOOKRELAY_E2E_USERS_FILE'];
-  if (path === undefined || path === '') {
-    throw new Error('HOOKRELAY_E2E_USERS_FILE is not set (scripts/verify-dashboard-e2e.py sets it)');
+  return requiredEnvironment('HOOKRELAY_E2E_USERS_FILE');
+}
+
+/** The harness's paging seed (HOOKRELAY_E2E_PAGING_FILE): address, token and member names per project. */
+export function pagingFile(): string {
+  return requiredEnvironment('HOOKRELAY_E2E_PAGING_FILE');
+}
+
+/**
+ * An access token of the temporary master-realm administrator that verify-dashboard-e2e.py
+ * creates (its password is read from a file, never from the environment or an argument), for the
+ * Keycloak Admin REST API on the internal edge network (HOOKRELAY_E2E_KEYCLOAK_URL).
+ */
+export async function adminToken(keycloak: string): Promise<string> {
+  const password = readFileSync(requiredEnvironment('HOOKRELAY_E2E_ADMIN_PASSWORD_FILE'), 'utf8').trim();
+  const response = await fetch(`${keycloak}/realms/master/protocol/openid-connect/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'password',
+      client_id: 'admin-cli',
+      username: requiredEnvironment('HOOKRELAY_E2E_ADMIN_USER'),
+      password,
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const body: unknown = await response.json();
+  const token = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['access_token'] : undefined;
+  if (response.status !== 200 || typeof token !== 'string') {
+    throw new Error(`the master-realm administrator could not sign in (HTTP ${response.status})`);
   }
-  return path;
+  return token;
+}
+
+/** A call of the hookrelay realm's Admin REST API; fails the test on any status other than `expected`. */
+async function adminCall(path: string, init: RequestInit, expected: number): Promise<unknown> {
+  const keycloak = requiredEnvironment('HOOKRELAY_E2E_KEYCLOAK_URL');
+  const token = await adminToken(keycloak);
+  const response = await fetch(`${keycloak}/admin/realms/hookrelay${path}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status !== expected) {
+    throw new Error(`Keycloak Admin REST API ${init.method ?? 'GET'} ${path.split('?')[0]} answered HTTP ${response.status}`);
+  }
+  return expected === 200 ? ((await response.json()) as unknown) : undefined;
+}
+
+function idOf(list: unknown, what: string): string {
+  const first: unknown = Array.isArray(list) ? list[0] : undefined;
+  const id = typeof first === 'object' && first !== null ? (first as Record<string, unknown>)['id'] : undefined;
+  if (typeof id !== 'string') {
+    throw new Error(`Keycloak has no ${what}`);
+  }
+  return id;
+}
+
+/** Sets a test user's `emailVerified` in Keycloak; the next token issued for the user carries it. */
+export async function setEmailVerified(user: TestUser, verified: boolean): Promise<void> {
+  const users = await adminCall(`/users?exact=true&email=${encodeURIComponent(user.email)}`, { method: 'GET' }, 200);
+  const id = idOf(users, 'user with the test address');
+  // The whole representation goes back: the realm's user profile validates every attribute of an update.
+  const representation = (await adminCall(`/users/${id}`, { method: 'GET' }, 200)) as Record<string, unknown>;
+  await adminCall(`/users/${id}`, { method: 'PUT', body: JSON.stringify({ ...representation, emailVerified: verified }) }, 204);
+}
+
+const DASHBOARD_CLIENT = 'hookrelay-dashboard';
+const ACCESS_TOKEN_LIFESPAN = 'access.token.lifespan';
+
+/**
+ * Sets the dashboard client's access-token lifespan (seconds) and returns the function that puts
+ * the previous value back. Below the dashboard's 30-second refresh window, every render refreshes
+ * the session's access token, so a change of the user in Keycloak reaches the backend at once
+ * instead of after the realm's 5 minutes. Tests run one at a time (playwright.config.ts), so no
+ * other test sees the change while it lasts.
+ */
+export async function setDashboardAccessTokenLifespan(seconds: number): Promise<() => Promise<void>> {
+  const clients = await adminCall(`/clients?clientId=${DASHBOARD_CLIENT}`, { method: 'GET' }, 200);
+  const id = idOf(clients, `client ${DASHBOARD_CLIENT}`);
+  const client = (await adminCall(`/clients/${id}`, { method: 'GET' }, 200)) as { attributes?: Record<string, string> };
+  const attributes = client.attributes ?? {};
+  const previous = attributes[ACCESS_TOKEN_LIFESPAN];
+  const put = (value: string | undefined): Promise<unknown> => {
+    const next = { ...attributes };
+    if (value === undefined) {
+      delete next[ACCESS_TOKEN_LIFESPAN];
+    } else {
+      next[ACCESS_TOKEN_LIFESPAN] = value;
+    }
+    return adminCall(`/clients/${id}`, { method: 'PUT', body: JSON.stringify({ ...client, attributes: next }) }, 204);
+  };
+  await put(String(seconds));
+  const current = async (): Promise<string | undefined> =>
+    ((await adminCall(`/clients/${id}`, { method: 'GET' }, 200)) as { attributes?: Record<string, string> }).attributes?.[ACCESS_TOKEN_LIFESPAN];
+  return async () => {
+    // An empty lifespan is Keycloak's "not set": the realm's default applies again. Should Keycloak
+    // keep the shortened value instead, the realm's own lifespan is set explicitly (the same
+    // behaviour); a lifespan that is still short fails the test rather than the tests after it.
+    await put(previous ?? '');
+    if ((await current()) === String(seconds)) {
+      const realm = (await adminCall('', { method: 'GET' }, 200)) as { accessTokenLifespan?: number };
+      await put(String(realm.accessTokenLifespan ?? 300));
+    }
+    expect(await current(), 'the dashboard client\'s access-token lifespan was not restored').not.toBe(String(seconds));
+  };
 }
 
 function isUser(value: unknown): value is TestUser {
@@ -48,44 +214,262 @@ function isUser(value: unknown): value is TestUser {
     return false;
   }
   const record = value as Record<string, unknown>;
-  return typeof record['email'] === 'string' && typeof record['password'] === 'string';
+  return typeof record['email'] === 'string' && typeof record['password'] === 'string' && typeof record['name'] === 'string';
 }
 
-export function readUsers(): TestUsers {
+/** The user `label` of the test's browser project, so the two projects' Keycloak sessions never meet. */
+export function userFor(testInfo: TestInfo, label: UserLabel = 'primary'): TestUser {
   const parsed: unknown = JSON.parse(readFileSync(usersFile(), 'utf8'));
-  const record = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
-  const first = record['first'];
-  const second = record['second'];
-  if (!isUser(first) || !isUser(second)) {
-    throw new Error(`${usersFile()} does not hold the two test users`);
+  const set = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>)[testInfo.project.name] : undefined;
+  const user = typeof set === 'object' && set !== null ? (set as Record<string, unknown>)[label] : undefined;
+  if (!isUser(user)) {
+    throw new Error(`${usersFile()} has no ${label} user for ${testInfo.project.name}`);
   }
-  return { first, second };
+  return user;
 }
 
-/** Each browser project signs in as its own user, so their Keycloak sessions never meet. */
-export function userFor(testInfo: TestInfo): TestUser {
-  const users = readUsers();
-  return testInfo.project.name === 'firefox' ? users.second : users.first;
+export interface PagingSeed {
+  readonly email: string;
+  readonly token: string;
+  readonly organizationName: string;
+  /** The seeded members' display names in join order. */
+  readonly members: readonly string[];
 }
 
-/** Starts at /auth/login, fills Keycloak's own sign-in form and waits for the callback's redirect. */
-export async function signIn(page: Page, user: TestUser, returnTo: string = AUTH_CHECK): Promise<void> {
-  await submitSignIn(page, user, returnTo);
-  await page.waitForURL(`${DASHBOARD}${returnTo}`);
+export function pagingSeedFor(testInfo: TestInfo): PagingSeed {
+  const parsed = JSON.parse(readFileSync(pagingFile(), 'utf8')) as Record<string, PagingSeed | undefined>;
+  const seed = parsed[testInfo.project.name];
+  if (seed === undefined) {
+    throw new Error(`${pagingFile()} has no seed for ${testInfo.project.name}`);
+  }
+  return seed;
 }
 
-/** The sign-in up to the submission of Keycloak's form, for journeys that do not end at returnTo. */
-export async function submitSignIn(page: Page, user: TestUser, returnTo: string = AUTH_CHECK): Promise<void> {
-  await page.goto(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
-  await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
+/**
+ * Records a secret a test created, an API key or an endpoint's signing secret (HOOKRELAY_E2E_SECRETS_FILE,
+ * a file of the harness's state directory), so that scripts/verify-dashboard-e2e.py checks that no
+ * container log holds it.
+ */
+export function recordCreatedSecret(secret: string): void {
+  appendFileSync(requiredEnvironment('HOOKRELAY_E2E_SECRETS_FILE'), `${secret}\n`, { mode: 0o600 });
+}
+
+/** A unique, recognisable name for an organization a test creates. */
+export function uniqueName(prefix: string): string {
+  return `${prefix} ${randomBytes(3).toString('hex')}`;
+}
+
+/** A second browser context (another person) with the options of the project's own context. */
+export function newPersonContext(browser: Browser): Promise<BrowserContext> {
+  return browser.newContext({ baseURL: DASHBOARD, ignoreHTTPSErrors: true });
+}
+
+/**
+ * At most this many refusals by the sign-in limit per sign-in: a refused attempt waits for the
+ * bucket's next token, and a flow takes at most two (the stash, then `/auth/login`).
+ */
+const SIGN_IN_ATTEMPTS = 6;
+/** The longest Retry-After the dashboard's sign-in bucket can answer (one token at 30 per minute is 2 s). */
+const RETRY_AFTER_MAX_SECONDS = 60;
+/** The dashboard's answers when the sign-in limit is reached: `/auth/login`'s 429 page, the accept page's stash 429. */
+const SIGN_IN_LIMITED = /^Too many (requests|attempts)$/;
+const LIMITED_PATHS: ReadonlySet<string> = new Set(['/auth/login', '/invitations/stash']);
+
+type SignInState = 'sign-in' | 'limited' | 'pending';
+
+async function signInState(page: Page): Promise<SignInState> {
+  if (page.url().startsWith(AUTHORIZATION_ENDPOINT)) {
+    return 'sign-in';
+  }
+  try {
+    return (await page.getByText(SIGN_IN_LIMITED).count()) > 0 ? 'limited' : 'pending';
+  } catch {
+    // The page navigated while it was read.
+    return 'pending';
+  }
+}
+
+/**
+ * Runs `open` until the browser shows Keycloak's sign-in form, waiting out the dashboard's sign-in
+ * limit (30 starts per minute per client address, FRONTEND_PLAN section 7, shared by `/auth/login`
+ * and `/invitations/stash`; every test of both browsers comes from one address). When the page
+ * shows the limit's answer, the test waits exactly the `Retry-After` of that 429 (the time until the
+ * bucket's next token; bounded, never a guessed pause) and `retry` (by default a reload of that
+ * page) tries again, as a user would.
+ */
+export async function reachSignIn(page: Page, open: () => Promise<unknown>, retry: () => Promise<unknown> = () => page.reload()): Promise<void> {
+  let retryAfterSeconds: number | undefined;
+  const onResponse = (response: Response): void => {
+    if (response.status() === 429 && LIMITED_PATHS.has(new URL(response.url()).pathname)) {
+      retryAfterSeconds = Number(response.headers()['retry-after']);
+    }
+  };
+  page.on('response', onResponse);
+  try {
+    await open();
+    for (let attempt = 1; ; attempt += 1) {
+      await expect.poll(() => signInState(page), { timeout: 15_000 }).not.toBe('pending');
+      // Neither state changes by itself: Keycloak's form waits for the user, the limit's page for a retry.
+      if ((await signInState(page)) === 'sign-in') {
+        return;
+      }
+      expect(attempt, 'the sign-in limit did not let the test through').toBeLessThan(SIGN_IN_ATTEMPTS);
+      const seconds = retryAfterSeconds;
+      expect(Number.isInteger(seconds) && (seconds ?? 0) >= 1 && (seconds ?? 0) <= RETRY_AFTER_MAX_SECONDS, 'the 429 carried a Retry-After in seconds').toBe(true);
+      retryAfterSeconds = undefined;
+      await page.waitForTimeout((seconds ?? RETRY_AFTER_MAX_SECONDS) * 1000);
+      await retry();
+    }
+  } finally {
+    page.off('response', onResponse);
+  }
+}
+
+/** Opens `/auth/login` with `returnTo` and waits for Keycloak's own sign-in form. */
+async function openSignIn(page: Page, returnTo: string): Promise<void> {
+  await reachSignIn(page, () => page.goto(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`));
+}
+
+/** Fills Keycloak's own sign-in form, which the browser shows now. */
+export async function submitKeycloakForm(page: Page, user: TestUser): Promise<void> {
   await page.locator('#username').fill(user.email);
   await page.locator('#password').fill(user.password);
   await page.locator('#kc-login').click();
 }
 
+/** The sign-in up to the submission of Keycloak's form, for journeys that do not end at a page. */
+export async function submitSignIn(page: Page, user: TestUser, returnTo = '/organizations'): Promise<void> {
+  await openSignIn(page, returnTo);
+  await submitKeycloakForm(page, user);
+}
+
+/** Signs in and waits until a dashboard page (not a sign-in route) is shown. */
+export async function signIn(page: Page, user: TestUser, returnTo = '/organizations'): Promise<void> {
+  await submitSignIn(page, user, returnTo);
+  await page.waitForURL((url) => url.origin === DASHBOARD && !url.pathname.startsWith('/auth/'));
+}
+
+/** The visible account menu (the sidebar's on wide screens, the public pages' header otherwise). */
+export function accountMenu(page: Page): Locator {
+  return page.locator('[data-account-menu]:visible');
+}
+
+/** Opens the account menu (a native disclosure, so this works without JavaScript) and signs out. */
 export async function signOut(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  await accountMenu(page).locator('summary').click();
+  await accountMenu(page).getByRole('button', { name: 'Sign out' }).click();
   await page.waitForURL(`${DASHBOARD}/signed-out`);
+}
+
+/** Creates an organization through /onboarding and returns its ID. */
+export async function createOrganization(page: Page, name: string): Promise<string> {
+  await page.goto('/onboarding');
+  await page.getByLabel('Organization name').fill(name);
+  await page.getByRole('button', { name: 'Create organization' }).click();
+  await page.waitForURL(ORGANIZATION_URL);
+  await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+  return ORGANIZATION_URL.exec(new URL(page.url()).pathname)?.[1] ?? '';
+}
+
+/** Creates a project through `/organizations/[id]/projects/new` and returns its ID. */
+export async function createProject(page: Page, organizationId: string, name: string, environment: 'Development' | 'Staging' | 'Production'): Promise<string> {
+  await page.goto(`/organizations/${organizationId}/projects/new`);
+  await page.getByLabel('Project name').fill(name);
+  await page.getByLabel('Environment').selectOption({ label: environment });
+  await page.getByRole('button', { name: 'Create project' }).click();
+  await page.waitForURL(PROJECT_URL);
+  await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+  return PROJECT_URL.exec(new URL(page.url()).pathname)?.[1] ?? '';
+}
+
+/** The header's "Create key", which reveals the key form (a disclosure button with aria-expanded). */
+export function keyFormToggle(page: Page): Locator {
+  return page.locator('button[aria-controls="create-api-key"]');
+}
+
+/** The "Create an API key" section of the API keys page. */
+export function keyForm(page: Page): Locator {
+  return page.getByRole('region', { name: 'Create an API key' });
+}
+
+/** Opens the key form unless it is open; opening it moves focus to its name field. */
+export async function openKeyForm(page: Page): Promise<void> {
+  if ((await keyFormToggle(page).getAttribute('aria-expanded')) !== 'true') {
+    await keyFormToggle(page).click();
+    await expect(page.getByLabel('Key name')).toBeFocused();
+  }
+}
+
+/** The value of the one-time secret panel of the API keys page (design D.12): a whole key, never the list's prefix. */
+export function oneTimeSecret(page: Page): Locator {
+  return page.locator('code', { hasText: /^hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$/ });
+}
+
+/**
+ * Creates an API key on the project's API keys page (the page must be open) and returns the secret
+ * it shows once; the secret is recorded for the harness's log scan.
+ */
+export async function createApiKey(page: Page, name: string): Promise<string> {
+  await openKeyForm(page);
+  const shown = (await oneTimeSecret(page).count()) > 0 ? await oneTimeSecret(page).textContent() : null;
+  await page.getByLabel('Key name').fill(name);
+  await keyForm(page).getByRole('button', { name: 'Create key' }).click();
+  await expect(oneTimeSecret(page)).toBeVisible();
+  if (shown !== null) {
+    // The panel still shows the previous key until the new one replaces it.
+    await expect(oneTimeSecret(page)).not.toHaveText(shown);
+  }
+  await expect(page.getByText(`API key "${name}"`, { exact: true })).toBeVisible();
+  const secret = (await oneTimeSecret(page).textContent()) ?? '';
+  recordCreatedSecret(secret);
+  return secret;
+}
+
+/** Sends one event to the machine API of the end-to-end stack with an API key. */
+export async function postEvent(request: APIRequestContext, apiKey: string): Promise<APIResponse> {
+  return request.post(`${API_HOST}/v1/events`, {
+    headers: { 'X-Api-Key': apiKey, 'Idempotency-Key': `e2e-${randomBytes(8).toString('hex')}` },
+    data: { eventType: 'e2e.key.check', data: { check: randomBytes(4).toString('hex') } },
+    maxRedirects: 0,
+  });
+}
+
+/** Creates an invitation on the organization's invitations page and returns the accept link it shows once. */
+export async function invite(page: Page, organizationId: string, email: string, role: 'Owner' | 'Admin' | 'Developer' | 'Viewer'): Promise<string> {
+  await page.goto(`/organizations/${organizationId}/invitations`);
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Role', { exact: true }).selectOption({ label: role });
+  await page.getByRole('button', { name: 'Create invitation' }).click();
+  const link = page.locator('code', { hasText: '/invitations/accept#token=' });
+  await expect(link).toBeVisible();
+  return (await link.textContent()) ?? '';
+}
+
+/**
+ * Opens an accept link signed out (the page stashes the token and sends the browser to sign-in) and
+ * signs in as `user`, up to "Join this organization?". When the sign-in limit refuses the stash or
+ * the sign-in, the link is opened again in a new document (a fragment change alone would not
+ * reload the page).
+ */
+export async function openAcceptLinkAndSignIn(page: Page, acceptUrl: string, user: TestUser): Promise<void> {
+  const open = async (): Promise<void> => {
+    await page.goto('about:blank');
+    await page.goto(acceptUrl);
+  };
+  // A refused sign-in start is retried by itself (the token is stashed by then); a refused stash by
+  // opening the link again.
+  const retry = async (): Promise<unknown> => (new URL(page.url()).pathname === '/auth/login' ? page.reload() : open());
+  await reachSignIn(page, open, retry);
+  await submitKeycloakForm(page, user);
+  await page.waitForURL(`${DASHBOARD}/invitations/accept`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Join this organization?' })).toBeVisible();
+}
+
+/** Opens an accept link signed out, signs in as `user`, accepts and waits for the organization's page. */
+export async function acceptInvitation(page: Page, acceptUrl: string, user: TestUser): Promise<void> {
+  await openAcceptLinkAndSignIn(page, acceptUrl, user);
+  await page.getByRole('button', { name: 'Accept invitation' }).click();
+  await page.waitForURL(ORGANIZATION_URL);
 }
 
 /**
@@ -111,6 +495,60 @@ export async function recordCspViolations(page: Page): Promise<string[]> {
     });
   });
   return violations;
+}
+
+/** The WCAG 2.2 A and AA rules of axe-core (plan section 1.2 targets WCAG 2.2 AA). */
+const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+
+export interface AxeScanOptions {
+  /**
+   * CSS selectors axe leaves out of this scan. Use it only for a documented browser defect, never to
+   * hide a violation: the F.6 event page's data region above 64 KiB in Firefox (see its caller).
+   */
+  readonly exclude?: readonly string[];
+}
+
+/**
+ * Scans the page as it is now with axe-core and fails on any serious or critical violation (plan F.4
+ * M.2). Every scan's counts are attached to the test and printed, the axe summary of the evidence;
+ * excluded selectors are named in it.
+ */
+export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInfo, label: string, options: AxeScanOptions = {}): Promise<void> {
+  // Playwright 1.65.2's Firefox has crashed its content process during analyze() (F.4 to F.6, and in
+  // CI run 48387584654 on a freshly loaded 70 KB event page): the scan starts only once the page's
+  // requests are done and two frames have been painted, so it never runs over a document that is
+  // still streaming or laying out.
+  await page.waitForLoadState('networkidle');
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const builder = new AxeBuilder({ page }).withTags(AXE_TAGS);
+  for (const selector of options.exclude ?? []) {
+    builder.exclude(selector);
+  }
+  const results = await builder.analyze();
+  const serious = results.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical');
+  const summary = {
+    page: label,
+    url: new URL(page.url()).pathname,
+    excluded: options.exclude ?? [],
+    passes: results.passes.length,
+    violations: results.violations.map((violation) => ({ id: violation.id, impact: violation.impact, nodes: violation.nodes.length })),
+    incomplete: results.incomplete.length,
+  };
+  console.log(`axe ${testInfo.project.name} ${JSON.stringify(summary)}`);
+  await testInfo.attach(`axe-${label}`, { body: JSON.stringify(summary, null, 2), contentType: 'application/json' });
+  expect(
+    serious.map((violation) => ({ id: violation.id, impact: violation.impact, help: violation.help, targets: violation.nodes.map((node) => node.target) })),
+    `serious or critical axe violations on ${label}`,
+  ).toEqual([]);
+}
+
+/**
+ * The reflow check of docs/design/dashboard.md section G (WCAG 1.4.10): at the page's current
+ * viewport the document does not scroll sideways; only a data table's own region may.
+ */
+export async function expectNoPageScroll(page: Page, label: string): Promise<void> {
+  const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: window.innerWidth }));
+  expect(widths.scroll, `the page scrolls sideways on ${label}`).toBeLessThanOrEqual(widths.viewport);
 }
 
 /** Fails the test when the page shows Keycloak's error page. */

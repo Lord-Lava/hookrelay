@@ -1,0 +1,24 @@
+.form {
+  display: grid;
+  gap: var(--hr-space-4);
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--hr-space-4);
+}
+
+.fields > div:first-child {
+  flex: 1 1 18rem;
+}
+
+.fields > div:nth-child(2) {
+  flex: 0 1 12rem;
+}
+
+.note {
+  color: var(--hr-color-text-secondary);
+  font-size: var(--hr-font-size-sm);
+}
