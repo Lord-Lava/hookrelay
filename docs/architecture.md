@@ -5038,28 +5038,36 @@ bringing the Playwright suite to (66 tests per browser in the main phase and one
 phase, Chromium and Firefox) for CI (`Verify/frontend-e2e`) verification on PR #71.
 
 
-**Evidence (step F.9).** The Playwright suite (91 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend adds
+**Evidence (step F.9).** The Playwright suite (97 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend adds
 every route of FRONTEND_PLAN section 6 that exists before F.8, scanned with axe in a freshly loaded
-document in both browsers, with one `h1`, no skipped heading level and no page-level horizontal
-scroll at 320 and 640 CSS px; the 13 states F.4 to F.7 scanned in Chromium only, now also scanned in
-Firefox as a snapshot of the same DOM in a fresh document; reduced motion and emulated forced
-colours; one keyboard-only test per F.4 to F.7 journey, with the focus ring checked at every Tab
-stop; the security headers of every page, route handler and error response, a fresh nonce on each,
-and no request outside the dashboard's origin while the non-billing routes load; and eleven idle
-warning journeys driven by Playwright's clock (the warning, its extension, the absolute limit, soft
-navigations, browser clocks an hour ahead and behind, a local countdown at zero, a simulated sleep,
-a bfcache restore, a visible-tab wake found by the watchdog, and the dialog's three forms under
-axe). The keyboard journeys found two gaps, fixed in their own commits: Escape did not hide a
-timestamp's or truncated value's tooltip that keyboard focus had opened (WCAG 1.4.13), and a date
-field lost the focus ring while its picker button had focus in Chromium. Run on 2026-12-10 on commit
-0b3a81e (the third run; the first two, on earlier commits of the branch, failed and are described in
-the record), with images built from that tree locally as in F.5: the main phase passed 91 tests in
-each browser (182) and the backend-401 phase one in each (2), with no failure, error or skip; the
-106 axe scans in Chromium and 93 in Firefox reported no violation of any impact; none of the 150
+document in both browsers, with no page-level horizontal scroll at 320 and 640 CSS px; one h1 and no
+skipped heading level on every scan of the suite; the colour contrast inside every open dialog,
+measured in a copy of the dialog alone; the 13 states F.4 to F.7 scanned in Chromium only, now also
+scanned in Firefox as a copy of the same DOM in a fresh document; the open switcher and account
+menu, a time's tooltip at 320 px inside the viewport, the in-page problem of a broken page link on
+four pages, the members role-change and leave dialogs and two permission pages; reduced motion and
+emulated forced colours (the focus ring, the current sidebar item's bar, the drawer's edge); twelve
+keyboard-only journeys covering F.4 to F.7, with the focus ring checked at every Tab stop and on
+every control the page focuses itself; the security headers of every page, route handler, error
+response, a Server Action's answer, the invitation stash and sign-out, a fresh nonce on each, and no
+request outside the dashboard's origin while the non-billing and public pages load; and eleven idle
+warning journeys driven by Playwright's clock, the warning's five forms scanned. The first pass's
+keyboard journeys found two gaps and the three independent reviews (no Blocker or High) seven more,
+each fixed in its own commit: Escape on a focus-opened tooltip, a date field's focus ring, a second
+h1 on two problem states, forced colours' nav bar and dialog edges, the time tooltip cut off at
+320 px, list timestamps as Tab stops (decision Q-D8 refined: one "Show exact times" button per list),
+the loading states' titles, and, in the idle warning, automatic retries after a failed check (WCAG
+2.2.1) and focus kept in the dialog while a request runs. Run on 2026-12-10 on commit 518338f (the
+branch rebased onto F.7's 90c1a06; the second run on that tree, the first failed two tests by a
+miscounted failure in the idle axe test), with images built from that tree locally as in F.5: the
+main phase passed 96 tests in each browser (192) and the backend-401 phase one in each (2), with no
+failure, error or skip; the 118 axe scans in Chromium and 105 in Firefox reported no violation of
+any impact, and the 30 dialog-contrast measurements none and nothing incomplete; none of the 204
 secrets the tests recorded was in any of the 17 log captures, and the run's log and JUnit reports
 hold no JWS. `scripts/verify-compose-prod.py --live` passed with the same images (27 static rules
-and 29 runtime assertions). The checklist's results, the accepted gaps and the pending manual
-screen-reader pass and second-person review are in
+and 29 runtime assertions). The Python suite and the repository checks ran on the branch's final
+commit; their results, the checklist, the accepted gaps, the WCAG 2.2.1 exception of the absolute
+session limit and the pending manual screen-reader pass and second-person review are in
 [`docs/verification/dashboard-accessibility.md`](verification/dashboard-accessibility.md). No ADR
 changes: the step adds no dependency, and its two Server Actions read and touch the existing BFF
 session (ADR-037).

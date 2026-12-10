@@ -5,19 +5,21 @@ on every route, locks in regression tests for the security headers and for acces
 the session-expiry warning. This record follows
 [`docs/VERIFICATION_POLICY.md`](../VERIFICATION_POLICY.md): every result names the command or test
 that produced it, against the commit below, and everything that did not run is listed under
-[NOT VERIFIED](#9-not-verified). It is not a conformance claim: the design's checklist
+[NOT VERIFIED](#11-not-verified). It is not a conformance claim: the design's checklist
 ([`docs/design/dashboard.md`](../design/dashboard.md), section G) is the list of items, and each is
 marked passed with its test or accepted as a gap with an owner and a date. A formal third-party
-audit is out of scope (plan decision Q-F12).
+audit is out of scope (plan decision Q-F12). The record covers the step after its three independent
+reviews (session and idle security, accessibility, tests and documentation; no Blocker or High),
+whose findings were fixed as new commits on the branch rebased onto F.7's `90c1a06`.
 
 ## 1. Record
 
 | Field | Value |
 |---|---|
-| Step | F.9 of [`FRONTEND_PLAN.md`](../FRONTEND_PLAN.md), branch `feature/dashboard-f9`, on F.7's `e600a3d` |
-| Commit verified | `0b3a81e84536f644fdc6c070227ddd6e21700b43` (`0b3a81e`), the last commit that changed code or tests. The commits after it change documentation only (the plan's F.9 record, this file, `docs/architecture.md`); the Python suite and the repository checks of section 2 ran on the final commit, because some of them read those documents |
+| Step | F.9 of [`FRONTEND_PLAN.md`](../FRONTEND_PLAN.md), branch `feature/dashboard-f9`, on F.7's `90c1a06` |
+| Commit verified | `518338f6268b4b4c769ee6be67bf43072892be3b` (`518338f`), the last commit that changed code or tests. The commits after it change documentation only (this file, `docs/architecture.md`, the plan's F.9 record, `frontend/README.md`); the Python suite and the repository checks of section 2 ran on the branch's final commit, because some of them read those documents |
 | Date | 2026-12-10 (UTC) |
-| Environment | macOS 27.2.1 (Darwin 27.2.0, arm64); Docker Engine 29.9.3 (Docker Desktop); Python 3.14.7; OpenJDK 25.0.2 (Homebrew build) for the host `bootJar`; Node.js 26.13.0 and npm 11.20.0 in the pinned `node:26.13.0-alpine3.24` image for the frontend checks; host Node.js 24.12.0 for the audit gate and `npm audit signatures`; Playwright 1.65.2 in `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` (the image `scripts/verify-dashboard-e2e.py` pins), Chromium and Firefox; axe-core 4.14.1 through `@axe-core/playwright` |
+| Environment | macOS 27.2.1 (Darwin 27.2.0, arm64); Docker Engine 29.9.3 (Docker Desktop); Python 3.14.7; OpenJDK 25.0.2 (Homebrew build) and Gradle 9.9.3 (the committed Wrapper) for the host `bootJar`; Node.js 26.13.0 and npm 11.20.0 in the pinned `node:26.13.0-alpine3.24` image for the frontend checks; host Node.js 24.12.0 for the audit gate and `npm audit signatures`; Playwright 1.65.2 in `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` (the image `scripts/verify-dashboard-e2e.py` pins), Chromium and Firefox; axe-core 4.14.1 through `@axe-core/playwright` |
 | Images | Built locally from the verified tree as in F.4 to F.7, tag `:f9`: the backend's runtime stage around a host `bootJar` (a local substitute for `docker build backend`, which cannot download Gradle dependencies through this workstation's TLS-intercepting proxy), PostgreSQL from `deploy/postgres`, Keycloak from `deploy/keycloak`, the dashboard through the F.4 local substitute of `frontend/Dockerfile` (offline npm cache, no `apk upgrade`) |
 | CI run | None. The branch is not pushed (pushing needs the maintainer's authorization), so no GitHub Actions run covers this commit |
 
@@ -32,46 +34,61 @@ repository root unless a directory is named.
 | `npm ls --all` (frontend, Node.js image) | 0 | 932 lines, no missing, invalid or extraneous package |
 | `npm run lint` (frontend, Node.js image) | 0 | ESLint with `--max-warnings=0`: no finding |
 | `npm run typecheck` (frontend, Node.js image) | 0 | `tsc --noEmit`: no error |
-| `npm test` (frontend, Node.js image) | 0 | 825 tests in 126 suites, 825 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo |
+| `npm test` (frontend, Node.js image) | 0 | 843 tests in 130 suites, 843 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo |
 | `npm run build` (frontend, Node.js image) | 0 | Next.js 16.5.0 production build, compiled successfully |
-| `npm run test:standalone` (frontend, Node.js image, after the build) | 0 | 9 tests in 2 suites, 9 passed, 0 failed, 0 skipped |
+| `npm run test:standalone` (frontend, Node.js image, after the build) | 0 | 12 tests in 2 suites, 12 passed, 0 failed, 0 skipped (the review added the aged-session extension, the Server Action answer's headers and the 500 page's headers) |
 | `node scripts/audit-gate.mjs` (frontend, host) | 0 | npm audit: 0 info, 0 low, 0 moderate, 0 high, 0 critical; 0 HIGH/CRITICAL findings without a valid exception, 0 exception problems |
 | `npm audit signatures` (frontend, host) | 0 | 386 packages with verified registry signatures, 99 with verified attestations |
-| `python3 scripts/check-frontend.py --require-installed` | 0 | 0 frontend supply-chain violations; `package.json` and `package-lock.json` are unchanged since `e600a3d`, and every `resolved` URL of the lock file starts with `https://registry.npmjs.org/` |
-| `python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:f9 --postgres-image hookrelay-postgres:f9 --keycloak-image hookrelay-keycloak:f9 --frontend-image hookrelay-frontend:f9 --report-dir frontend/build/reports/playwright` | 0 | Third run (section 8 lists the first two). Main phase: 91 tests in each browser, JUnit 182 tests, 0 failures, 0 errors, 0 skipped; backend-401 phase: 1 test in each browser, JUnit 2 tests, 0 failures, 0 errors, 0 skipped; none of the 150 secrets the tests created was in any of the 17 log captures, as written or encoded; 106 axe scans in Chromium and 93 in Firefox, each with an empty violation list (no violation of any impact); no JWS-shaped string in the run's output or either JUnit report |
-| `python3 scripts/verify-compose-prod.py --live --image hookrelay-review:f9 --postgres-image hookrelay-postgres:f9 --keycloak-image hookrelay-keycloak:f9 --frontend-image hookrelay-frontend:f9` | 0 | 27 of 27 static rules and 29 of 29 live assertions passed with the same images, among them `live-dashboard-edge` (the dashboard's headers at the edge), `live-frontend-hardening` and `live-no-secrets-in-logs`; `Production topology live smoke passed.` |
+| `python3 scripts/check-frontend.py --require-installed` | 0 | 0 frontend supply-chain violations; `package.json` and `package-lock.json` are unchanged since `90c1a06`, and every `resolved` URL of the lock file starts with `https://registry.npmjs.org/` |
+| `python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:f9 --postgres-image hookrelay-postgres:f9 --keycloak-image hookrelay-keycloak:f9 --frontend-image hookrelay-frontend:f9 --report-dir frontend/build/reports/playwright` | 0 | Second run on the rebased tree (section 9). Main phase: 96 tests in each browser, JUnit 192 tests, 0 failures, 0 errors, 0 skipped; backend-401 phase: 1 test in each browser, JUnit 2 tests, 0 failures, 0 errors, 0 skipped; 118 axe scans in Chromium and 105 in Firefox (20 of them copies), each with an empty violation list (no violation of any impact); 30 dialog-contrast measurements (15 per browser), each with no violation and nothing incomplete; forced colours "emulated and checked" in both browsers; none of the 204 secrets the tests created was in any of the 17 log captures, as written or encoded; no JWS-shaped string in the run's output or either JUnit report |
+| `python3 scripts/verify-compose-prod.py --live --image hookrelay-review:f9 --postgres-image hookrelay-postgres:f9 --keycloak-image hookrelay-keycloak:f9 --frontend-image hookrelay-frontend:f9` | 0 | 27 of 27 static rules and 29 of 29 live assertions passed with the same images, among them `live-dashboard-edge`, `live-frontend-hardening` and `live-no-secrets-in-logs`; `Production topology live smoke passed.` |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | 884 tests, `OK` (`test_verify_dashboard_e2e.py` expects 96 and 1 tests per browser and the counts in `frontend/README.md` and `docs/architecture.md`) |
+| `python3 scripts/check-<name>.py` for every check except `check-frontend-sbom.py` and `check-beta-host.py`: `check-azure-host`, `check-config-hygiene`, `check-dependency-records`, `check-docs-placeholders`, `check-frontend`, `check-image-pins`, `check-keycloak-realm`, `check-runbooks`, `check-stack-versions`, `check-suppression-expiry`, `check-test-shards` | 0 | every check passed; `check-docs-placeholders.py`: 0 documentation findings |
 
-The Python suite and the repository checks are listed with their results in the step's completion
-report and in `docs/architecture.md`; they do not test accessibility.
+Unit mutation runs (cheap red-green checks of the review fixes, the source restored after each):
+removing `IdleMonitor`'s epoch check of an extension's answer failed
+`givenExtendInFlightAtWake_whenStaleExtendAnswersInsideWindow_thenDiscarded` and the watchdog test;
+removing the epoch check of a failed read failed
+`givenReadInFlightAtWake_whenStaleReadFails_thenDialogStaysClosed`; keeping the countdown on resume
+failed `givenArmedCountdown_whenWatchdogWakes_thenCountdownStopped`; removing the watchdog's late-tick
+condition failed `givenBothClocksCountedThroughSleep_whenWatchdogTicksLate_thenWake`; binding the
+countdown to `Date.now()` in `browserClocks` failed both browser-clock tests; recalculating the
+minutes on every answer failed `givenWarningShown_whenMinutesPass_thenTextNotUpdatedLive`; removing the
+automatic retry failed five tests; a tie between the deadlines going to the idle limit failed
+`givenIdleAndAbsoluteDeadlinesEqual_whenDeadlineRead_thenAbsoluteLimit`; and skipping the extension's
+verification failed three tests of `test/idle-deadline.test.ts`, among them
+`givenAccessTokenDue_whenExtended_thenSessionVerifiedWithARefreshGrant`. The heading-level source test
+failed on the API keys page before its fix.
 
 ## 3. Checklist results (design section G, plan F.9 H)
 
 "Both browsers" means the Chromium and Firefox projects of the e2e suite in the run of section 2.
 axe runs the rules tagged `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa` and `wcag22aa`
-(`e2e/support.ts`, `AXE_TAGS`) and fails a test on any serious or critical violation; in the
-verified run no scan reported a violation of any impact.
+(`e2e/support.ts`, `AXE_TAGS`) and fails a test on any serious or critical violation. Every scan
+also checks the headings (exactly one visible h1 outside dialogs, no skipped level), and a scan
+with an open dialog also measures the dialog's colour contrast (section 4).
 
 | Item | Result | Evidence |
 |---|---|---|
 | Skip link | Passed | `keyboard.spec.ts` `givenKeyboardOnly_whenCreatingTheFirstOrganization_thenSucceeds`: the first Tab focuses "Skip to main content", it is in the viewport, Enter moves focus to `main` and the next Tab lands on the page's first field; axe `bypass` (wcag2a) on every route in both browsers |
-| Landmarks | Passed, with a gap | The journeys find the sidebar's `navigation` "Main" by role in both browsers, and the skip link's target is `main`. Gap: axe's `landmark-*` and `region` rules are tagged best-practice and are outside the run's tags, so no automated rule checks landmark uniqueness (owner: maintainer, 2026-12-10; covered by the screen-reader pass of section 6) |
-| One `h1`, ordered headings | Passed | `a11y.spec.ts` `givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations` and `givenUnverifiedEmail_whenVerifyEmailAndAccountOpened_thenNoSeriousOrCriticalViolations`: exactly one visible `h1` and no skipped level on every scanned document, in both browsers (axe's `page-has-heading-one` and `heading-order` are best-practice rules, so the test checks the rendered headings itself) |
+| Landmarks | Passed, with a gap | The journeys find the sidebar's `navigation` "Main" by role in both browsers, and the skip link's target is `main`. Gap: axe's `landmark-*` and `region` rules are tagged best-practice and are outside the run's tags, so no automated rule checks landmark uniqueness (owner: maintainer, 2026-12-10; step 2 of the screen-reader pass, section 7) |
+| One `h1`, ordered headings | Passed | Every axe scan in both browsers checks the rendered headings (`expectHeadingStructure` of `e2e/support.ts`), the problem states and the Firefox snapshots included. Fixed in F.9 (review A2): the API keys page and the organization overview showed an in-page problem's title as a second h1; `test/problem-headings.test.ts` now requires `headingLevel={2}` of every in-page `PageProblemView` |
 | Every control labelled | Passed | axe `label`, `button-name`, `select-name`, `link-name` (WCAG tags) on every route and state of section 4 in both browsers |
 | Errors announced, focus to summary | Passed, with a gap | `a11y.spec.ts` `givenOrganizationAndAccountStatesAfterAnAction_…` and `givenProjectAndOperationsStatesAfterAnAction_…`: after each refused submission the error summary ("There is a problem") or the result has focus, then the state is scanned; the F.4 to F.7 journeys assert the error summaries and the `role="status"` texts; `test/live-regions.test.ts` checks that no stylesheet hides an empty live region. Gap: the checkout status of F.8 does not exist yet (owner: maintainer, with step F.8) |
-| Visible focus | Passed | Every element Tab reaches in the nine keyboard journeys must have the design's outline of at least 2 px (`e2e/keyboard.ts`, `expectVisibleFocus`), in both browsers. Fixed in F.9 (`31910b6`): while the picker button inside a `datetime-local` field has focus, Chromium matches neither `:focus` nor `:focus-visible` on the field, which then showed only the browser's small ring around the icon; the field now keeps the ring through `:focus-within`, and the deliveries journey tabs through both date fields |
-| Focus order | Passed | The nine keyboard journeys complete with Tab and Shift+Tab only, the sidebar before `main`; the dialogs move focus in (Cancel, "Stay signed in" or "Close" focused) and restore it to the trigger or to the result's status |
-| Keyboard-only journeys | Passed for F.4 to F.7, gap for F.8 | `keyboard.spec.ts`, one test per journey, in both browsers: first organization; invitation, acceptance, role change and removal; rename, organization switcher and navigation drawer; project, API key creation and revocation; endpoint creation, subscription, disable and enable; delivery filters, replay and the event's data region; audit filter and a timestamp's tooltip; deactivation; account deletion. Gap: F.8's billing journeys (owner: maintainer, with step F.8) |
+| Visible focus | Passed | Every element Tab reaches in the twelve keyboard journeys must have the design's outline of at least 2 px (`e2e/keyboard.ts`, `expectVisibleFocus`), in both browsers, and so must every control the page focuses itself (a dialog's Cancel, a form's first field, "Close navigation"; `expectFocusRing`). Result messages the page focuses (`tabindex="-1"` status regions) are not controls and carry no ring by design (D.17). Fixed in F.9: while the picker button inside a `datetime-local` field has focus, Chromium matches neither `:focus` nor `:focus-visible` on the field, which now keeps the ring through `:focus-within` |
+| Focus order | Passed | The twelve keyboard journeys complete with Tab and Shift+Tab only, the sidebar before `main`; the dialogs move focus in (Cancel, "Stay signed in" or "Close" focused) and restore it to the trigger or to the result's status |
+| Keyboard-only journeys | Passed for F.4 to F.7, gap for F.8 | `keyboard.spec.ts`, in both browsers: first organization; invitation, acceptance, role change and removal; rename, organization switcher, navigation drawer and sign-out; project, API key creation, its secret's Copy and revocation; endpoint creation, subscription, disable and enable; delivery filters, replay and the event's data region; audit filter and its "Show exact times"; deactivation; account deletion; and, added by the review (A9), revoking an invitation and leaving the organization; editing, unsubscribing, rotating and deleting an endpoint; paging the endpoint list. Gap: F.8's billing journeys (owner: maintainer, with step F.8) |
 | Tables | Passed | Every table is `DataTable` (`<caption>`, `<th scope="col">`, row headers `<th scope="row">`); the journeys find each table by the name its caption gives it (`Members`, `Endpoints`, `Deliveries, newest first`, `Changes, newest first`); axe `th-has-data-cells` and `td-headers-attr` (wcag2a) on every list route in both browsers |
-| No information by colour alone | Passed, with a gap | `test/labels.test.ts`: every invitation, delivery, attempt, cycle, endpoint and API key status has a text label; the deliveries journeys read the statuses as text ("Dead-lettered", "Delivered"); axe `link-in-text-block` (wcag2a). Gap: the visual review of badges and banners in forced-colours mode is manual (owner: maintainer, 2026-12-10; section 6) |
-| Contrast | Passed | axe `color-contrast` (wcag2aa) on every route and state of section 4 in both browsers; the F.9 scans emulate reduced motion, so the 120 ms colour transitions are measured at their final colours |
-| Reflow at 320 CSS px | Passed | `a11y.spec.ts`: no page-level horizontal scroll at 320 × 640 on every scanned document, in both browsers (`expectNoPageScroll`); the F.6 and F.7 specs keep the table-width checks |
-| 200 % zoom | Passed, with a gap | `a11y.spec.ts`: no page-level horizontal scroll at 640 CSS px (1280 px at 200 %) on every scanned document, in both browsers. Gap: real browser zoom (rather than a 640 px viewport) is part of the manual pass (owner: maintainer, 2026-12-10; section 6) |
+| No information by colour alone | Passed, with a gap | `test/labels.test.ts`: every invitation, delivery, attempt, cycle, endpoint and API key status has a text label; the deliveries journeys read the statuses as text ("Dead-lettered", "Delivered"); the "Show exact times" button says its state in words ("Show relative times" once pressed); axe `link-in-text-block` (wcag2a). Gap: badges and banners in a real forced-colours theme are reviewed manually (owner: maintainer, 2026-12-10; step 11 of section 7) |
+| Contrast | Passed | axe `color-contrast` (wcag2aa) on every route and state of section 4 in both browsers; the F.9 scans emulate reduced motion, so the 120 ms colour transitions are measured at their final colours. Inside an open dialog the live scan may leave the text unmeasured (`incomplete`, the top layer overlaps everything), so since the review (A3) every scan with an open dialog copies the dialog alone into a fresh page and requires `color-contrast` to pass there with nothing incomplete (`expectDialogContrastMeasured`): the confirmation dialogs and the idle warning's five forms in both browsers. Before that fix no scan had measured contrast inside a dialog |
+| Reflow at 320 CSS px | Passed | `a11y.spec.ts`: no page-level horizontal scroll at 320 × 640 on every scanned document, in both browsers (`expectNoPageScroll`); the F.6 and F.7 specs keep the table-width checks; a time's tooltip at 320 px fits inside the viewport (review A7: it wraps, is at most 20rem or the viewport minus 2rem wide, and is placed with fixed coordinates inside the viewport) |
+| 200 % zoom | Passed, with a gap | `a11y.spec.ts`: no page-level horizontal scroll at 640 CSS px (1280 px at 200 %) on every scanned document, in both browsers. Gap: real browser zoom (rather than a 640 px viewport) is part of the manual pass (owner: maintainer, 2026-12-10; step 10 of section 7) |
 | Reduced motion | Passed | `a11y.spec.ts` `givenReducedMotionAndForcedColours_whenShellRendered_thenNoTransitionAndFocusRingKept`: with `no-preference` the button transition is 120 ms, with `reduce` it is 0 s, and scrolling is not smooth, in both browsers |
-| Dialogs trap and restore focus | Passed | `idle.spec.ts` `givenIdleSession_whenWarningShown_thenExtendKeepsSession`: Tab and Shift+Tab stay inside the warning, a programmatic focus outside it returns to "Stay signed in", and focus returns to the previously focused skip link when it closes; `keyboard.spec.ts`: the confirmation dialogs focus Cancel, Escape closes them and focus returns to the trigger; the drawer moves focus to "Close navigation" and back to "Open navigation" |
-| Time limits warn | Passed | `idle.spec.ts` (11 tests) and the unit tests of section 5, in both browsers |
-| Content on hover or focus (1.4.13) | Passed | `organizations.spec.ts` `givenMembersPageInKolkata_whenJoinedTimeHovered_thenIcuTooltipStaysOnTheTooltipAndEscapeHidesIt` (hover); `keyboard.spec.ts` audit and endpoints journeys (focus: the tooltip shows, Escape hides it, focus stays). Fixed in F.9 (`e1abd91`): the rule that shows a timestamp's or a truncated value's tooltip on `:focus-visible` outranked the dismissed rule, so Escape did not hide a tooltip opened by keyboard focus; a browser probe against the previous stylesheet showed the tooltip still visible after Escape in both engines, and the journeys failed on it in Chromium before the fix |
+| Dialogs trap and restore focus | Passed | The dialogs are native modal `<dialog>` elements: the page behind them is inert, and Tab moves between the dialog's controls and the browser's own interface (a native dialog lets Tab leave for the browser's toolbar, never for the page). `idle.spec.ts` `givenIdleSession_whenWarningShown_thenExtendKeepsSession`: Shift+Tab and Tab move between the warning's two buttons, a programmatic focus on the page behind returns to "Stay signed in", and focus returns to the previously focused skip link when it closes; while "Stay signed in" runs, focus stays on its `aria-disabled` button (review A8, `givenIdleWarning_whenScannedWithAxe_…`); `keyboard.spec.ts`: the confirmation dialogs focus Cancel, Escape closes them and focus returns to the trigger; the drawer moves focus to "Close navigation" and back to "Open navigation" |
+| Time limits warn | Passed, with the exception of section 6 | `idle.spec.ts` (11 tests) and the unit tests of section 5, in both browsers. The absolute session limit cannot be extended; the maintainer's essential-exception decision is section 6 |
+| Content on hover or focus (1.4.13) | Passed | `organizations.spec.ts` `givenMembersPageInKolkata_whenJoinedTimeHovered_thenIcuTooltipStaysOnTheTooltipAndEscapeHidesIt` (a time's tooltip on hover stays while the pointer moves onto it, and Escape hides it); `a11y.spec.ts` `givenFocusOpenedTooltip_whenEscapePressed_thenHiddenByTheStylesheet` (a truncated value's tooltip opened by keyboard focus hides on Escape, focus staying, with `TruncatedText`'s own stylesheet, in both engines). Fixed in F.9: the rule that shows a tooltip on `:focus-visible` outranked the dismissed rule, so Escape did not hide a tooltip opened by focus; a browser probe against the earlier stylesheet showed the tooltip still visible after Escape in Chromium and Firefox. The review (T6) found that the Firefox journey had passed before the fix, so the direct stylesheet test now guards both engines |
 | Target size (2.5.8) | Passed | axe `target-size` (wcag22aa) on every route and state of section 4 in both browsers |
-| Forced colours | Passed, with a gap | `a11y.spec.ts` `givenReducedMotionAndForcedColours_…`: with forced colours emulated (the JUnit report records "emulated and checked" for both browsers) the focused button keeps an outline of at least 2 px. Gap: badges, banners and icons in a real forced-colours theme are reviewed manually (owner: maintainer, 2026-12-10; section 6) |
+| Forced colours | Passed, with a gap | `a11y.spec.ts` `givenReducedMotionAndForcedColours_…`, with forced colours emulated in both browsers: the focused button keeps an outline of at least 2 px; exactly one sidebar item (the current one) has a visible bar, every other item's bar is the page colour; the navigation drawer has a solid 1 px edge that differs from the page colour. Fixed in F.9 (review A4): forced colours painted every item's transparent bar, so the current item lost its own; the items now use `Canvas` and the current one `Highlight`, and the dialogs and the drawer have a transparent 1 px border that forced colours paint. Gap: a real forced-colours theme (badges, banners, icons) is reviewed manually (owner: maintainer, 2026-12-10; step 11 of section 7) |
 
 ## 4. axe coverage and the Chromium-only states
 
@@ -80,11 +97,15 @@ with seeded data, in both browsers (`e2e/routes.ts`, 19 documents: organizations
 organization's overview, settings, members, invitations, audit log and new project, the project's
 overview, settings, API keys, endpoints, an endpoint, deliveries, a delivery and an event, the
 account page, a not-found page, and the incomplete invitation link), then the signed-in invitation
-page, a permission page, `/signed-out`, the expired sign-in, the loop breaker, `/verify-email` and
-the unverified account page. The idle warning is scanned in its three forms (`idle.spec.ts`
-`givenIdleWarning_whenScannedWithAxe_thenNoSeriousOrCriticalViolations`).
+page, two permission pages, `/signed-out`, the expired sign-in, the loop breaker, `/verify-email`
+and the unverified account page. The review (A9) added
+`givenMenusDialogsTooltipAndProblemViews_whenScannedWithAxe_thenNoSeriousOrCriticalViolations`: the
+open organization switcher and account menu, a time's hover tooltip at 320 px, the in-page problem
+of a broken page link on the API keys, endpoints, deliveries and event pages, the members
+role-change dialog and the leave dialog. The idle warning is scanned in five forms (idle limit,
+absolute limit, "Staying signed in…", a failed extension, the could-not-check dialog).
 
-Before F.9 (on `e600a3d`), these 13 states were scanned in Chromium only, because Playwright
+Before F.9 (on F.7's tree), these 13 states were scanned in Chromium only, because Playwright
 1.65.2's Firefox crashes its content process when a full axe scan follows typing or a Server
 Action's re-render in the same document:
 
@@ -106,109 +127,189 @@ One more state was scanned in Firefox only in part: the event above 64 KiB, whos
 excluded in Firefox (a crash in CI run 48387584654).
 
 After F.9, all 13 states are scanned in Firefox too: `e2e/axe-states.ts` scans them live in
-Chromium and, in Firefox, as a snapshot of the same DOM served at the page's own URL in a fresh
-document (every field's current value written into the markup, scripts removed, so the page's own
-stylesheets apply). The verified run's Firefox log lists all 13 snapshot scans and the idle
-warning's three, each without a violation. The F.4 to F.7 specs keep their own Chromium-only scans
-unchanged. The event above 64 KiB keeps its Firefox exclusion (section 7).
+Chromium and, in Firefox, as a copy of the same DOM served at the page's own URL in a fresh
+document (`e2e/snapshot.ts`: every field's current value written into the markup, scripts removed,
+so the page's own stylesheets apply). The F.4 to F.7 specs keep their own Chromium-only scans
+unchanged. The event above 64 KiB keeps its Firefox exclusion (section 8).
 
-A snapshot is not the live document: it has no script, no focus and no `:focus-visible` state, and
-a native `<dialog>` keeps its `open` attribute but not the top layer. Contrast, names, roles and
-structure are what it checks.
+A copy is not the live document: it has no script, no focus and no `:focus-visible` state; a
+native `<dialog>` keeps its `open` attribute but not the top layer (its contrast is measured
+separately, section 3); and the serialization drops shadow DOM, Next.js's route announcer
+(`next-route-announcer`, whose live region announces soft navigations) included, so a copy cannot
+show whether that announcer is accessible. Contrast, names, roles, headings and structure are what
+it checks.
 
 ## 5. The session-expiry warning (criterion M.3)
 
-| Behaviour | Evidence |
-|---|---|
-| The earlier of the idle and absolute expiries, as a server-calculated duration | `test/session-store.test.ts` (`givenPeek_whenDeadlineRead_thenLastSeenUnchanged`, `givenDeadlineEqualToNow_whenRead_thenSessionEnded`, `givenTouchNearAbsoluteDeadline_whenDeadlineRead_thenAbsoluteLimitAndNotPostponed`); `test/idle-deadline.test.ts` (7 tests on a real BFF with a test clock) |
-| Reading the deadline never touches the session | `givenPeek_whenDeadlineRead_thenLastSeenUnchanged` (unit, the store's last activity and LRU order unchanged); the standalone check `givenSignedIn_whenIdleDeadlineReadThenExtended_thenReadLeavesTheSessionAndExtendTouchesIt` against the built server (no deadline moved, no console call, no token refresh) |
-| Extending is an Origin-checked Server Action that cannot postpone the absolute expiry | standalone check `givenIdleActions_whenPostedCrossOriginOrForAnUnknownSession_thenForbiddenOrEnded` (cross-origin 403); `test/idle-deadline.test.ts` (six minutes left before and after an extension near the absolute deadline); `idle.spec.ts` `givenIdleDeadlineBeyondAbsoluteExpiry_whenWarningDue_thenWarnAtAbsoluteDeadline` and `givenAbsoluteTimeoutReached_whenExtendClicked_thenSignedOut` |
-| A monotonic browser countdown; browser clock skew changes nothing | `idle.spec.ts` `givenBrowserClockOneHourAhead_whenSessionActive_thenNoRedirectLoopAndWarningOnServerDuration`, `givenBrowserClockOneHourBehind_whenSessionExpires_thenWarningAndServerConfirmedRedirect`, `givenLocalCountdownZeroAndPositiveServerDuration_whenRechecked_thenRearmedWithoutRedirect`, `givenClientNavigationWithinIdleWindow_whenWarningDue_thenNoDialog`; the unit tests of `test/idle-session.test.ts` (28 tests with independently moved monotonic and wall clocks) |
-| On `visibilitychange`, persisted `pageshow` and a watchdog wake, stale answers are discarded and the dialog stays closed until the post-resume check | `idle.spec.ts` `givenFrozenPerformanceNowAcrossSimulatedSleep_whenVisibilityChangesToVisible_thenDialogHiddenUntilPostResumeDeadlineAndExpiredRedirects`, `givenBfcacheRestore_whenPageshowPersistedFires_thenStaleDeadlineDiscardedAndFreshDeadlineChecked`, `givenVisibleTabSleepWithoutVisibilityOrPageshowEvents_whenWallClockJumpsPastDeadline_thenWatchdogDetectsWakeHidesDialogAndRedirectsOnExpiredCheck`, each holding a pre-resume answer and releasing it after the resume |
-| Red first | The e2e red-first runs were not made against the parent commit's image (it has no idle warning to fail on). Their unit analogues were: removing `IdleMonitor`'s epoch guard made the frozen-sleep and bfcache unit tests fail, and disabling its drift watchdog made the watchdog, wall-clock-set-back and post-wake unit tests fail; the source was restored before the verified run. No mutation was made for the skew tests |
-
 The e2e stack's server clock cannot be moved, so `e2e/idle-actions.ts` runs the two actions for
 real and rewrites the duration in their answers (a wire form the standalone check proves on the
-build); where the server must answer "ended", the BFF session is ended for real. The plan's F.9
-implementation record describes this.
+build). The e2e tests therefore prove the browser half (timing, discarding, the dialog) against
+answers the test controls, and the server half only where the real answer passes through; the
+unit tests on a real BFF with a test clock and the standalone checks on the built server prove the
+server half.
 
-## 6. Manual checks: PENDING
+| Behaviour | Browser half (e2e, both browsers) | Server half |
+|---|---|---|
+| The earlier of the idle and absolute expiries, as a server-calculated duration | `idle.spec.ts` `givenIdleDeadlineBeyondAbsoluteExpiry_whenWarningDue_thenWarnAtAbsoluteDeadline` (copy and timing from rewritten answers) | `test/session-store.test.ts` (`givenPeek_whenDeadlineRead_thenLastSeenUnchanged`, `givenDeadlineEqualToNow_whenRead_thenSessionEnded`, `givenTouchNearAbsoluteDeadline_whenDeadlineRead_thenAbsoluteLimitAndNotPostponed`, `givenIdleAndAbsoluteDeadlinesEqual_whenDeadlineRead_thenAbsoluteLimit`); `test/idle-deadline.test.ts` (8 tests on a real BFF with a test clock) |
+| Reading the deadline never touches the session | the first read's real answer runs down from sign-in in `givenIdleSession_whenWarningShown_thenExtendKeepsSession` | `givenPeek_whenDeadlineRead_thenLastSeenUnchanged` (the store's last activity and LRU order unchanged); the standalone check `givenSignedIn_whenIdleDeadlineReadThenExtended_thenReadLeavesTheSessionAndExtendTouchesIt` (no deadline moved, no console call, no token refresh) |
+| Extending touches the session and verifies it | `givenIdleSession_whenWarningShown_thenExtendKeepsSession`: the real extension's answer is the full idle timeout and later than the first read's (review S4) | the standalone check `givenSessionOlderThanTheThrottle_whenReadThenExtended_thenTheExtensionMovesTheDeadline` (a session aged 61 seconds: the read shows the minute gone, the extension gives it back); `givenAccessTokenDue_whenExtended_thenSessionVerifiedWithARefreshGrant` |
+| Extending is an Origin-checked Server Action that cannot postpone the absolute expiry | `givenAbsoluteTimeoutReached_whenExtendClicked_thenSignedOut` (an ended session at "Stay signed in"); `givenIdleDeadlineBeyondAbsoluteExpiry_…` (the dialog stays with the absolute copy) | standalone `givenIdleActions_whenPostedCrossOriginOrForAnUnknownSession_thenForbiddenOrEnded` (cross-origin 403); `test/idle-deadline.test.ts` (six minutes left before and after an extension near the absolute deadline) |
+| A monotonic browser countdown; browser clock skew changes nothing | `givenBrowserClockOneHourAhead_whenSessionActive_thenNoRedirectLoopAndWarningOnServerDuration`, `givenBrowserClockOneHourBehind_whenSessionExpires_thenWarningAndServerConfirmedRedirect`, `givenLocalCountdownZeroAndPositiveServerDuration_whenRechecked_thenRearmedWithoutRedirect`, `givenClientNavigationWithinIdleWindow_whenWarningDue_thenNoDialog` | `test/idle-session.test.ts` (43 tests with independently moved monotonic and wall clocks; `givenDateNowJumpsDuringRead_whenAnswered_thenScheduleUnmoved` pins the countdown to `performance.now()` through `browserClocks`, review S3) |
+| On `visibilitychange`, persisted `pageshow` and a watchdog wake, stale answers are discarded and the dialog stays closed until the post-resume check | `givenFrozenPerformanceNowAcrossSimulatedSleep_whenVisibilityChangesToVisible_thenDialogHiddenUntilPostResumeDeadlineAndExpiredRedirects`, `givenBfcacheRestore_whenPageshowPersistedFires_thenStaleDeadlineDiscardedAndFreshDeadlineChecked`, `givenVisibleTabSleepWithoutVisibilityOrPageshowEvents_whenWallClockJumpsPastDeadline_thenWatchdogDetectsWakeHidesDialogAndRedirectsOnExpiredCheck`, each holding a pre-resume answer and releasing it after the resume | `test/idle-session.test.ts`: the review's (S1, S2) `givenExtendInFlightAtWake_whenStaleExtendAnswersInsideWindow_thenDiscarded`, `givenReadInFlightAtWake_whenStaleReadFails_thenDialogStaysClosed`, `givenArmedCountdown_whenWatchdogWakes_thenCountdownStopped`, `givenBothClocksCountedThroughSleep_whenWatchdogTicksLate_thenWake` |
+| A failed check never ends the session and the server is asked again | the could-not-check dialog in `givenIdleWarning_whenScannedWithAxe_…` | `givenUnconfirmedDismissed_whenAutomaticRetriesReachTheServer_thenWarningShownAgain`, `givenRepeatedFailures_whenRetried_thenBackoffDoublesUpToTheCap` (review A1: 30 seconds, doubling up to two minutes, also once the dialog is closed) |
+| Red first | Not made against the parent commit's image (it has no idle warning to fail on) | The unit analogues and the review's mutation runs (section 2) |
 
-**Screen-reader pass: PENDING, owned by the maintainer.** An agent cannot operate NVDA or
-VoiceOver, so no screen-reader result exists for this commit. Script (NVDA with Firefox on
-Windows, or VoiceOver with Safari on macOS), on the e2e stack or the beta host with a test user:
+## 6. WCAG 2.2.1 and the absolute session limit: essential exception
 
-1. Sign in, then press Tab once: "Skip to main content" is announced; Enter moves the reading
-   position to the page's heading.
-2. List the landmarks (NVDA: D; VoiceOver rotor: Landmarks): banner, navigation "Main",
-   navigation "Breadcrumb", main, and on list pages navigation "Pagination"; each exactly once.
-3. List the headings (NVDA: H; rotor: Headings) on the organization overview, a project, the
-   deliveries list and a delivery: one level 1 heading, then levels 2 and 3 in order.
-4. On the invitations page, submit the form empty: the error summary is read and focused, each link
-   moves to its field, and the field reads its label, its error and its invalid state.
-5. Create an API key: the one-time secret's warning is read; after "Done" the status "API key …
-   created. The key is no longer shown." is read once, and the secret is never read from a live
-   region.
-6. Open a list with timestamps (members, deliveries, audit log): Tab to a time; its relative text
-   and its exact time (the description) are read; Escape hides the tooltip and focus stays.
-7. Open a table (deliveries): the caption is read as the table's name; moving between cells reads
-   the column and row headers.
-8. Open a confirmation dialog (revoke a key, remove a member): its title and description are read,
-   Cancel is focused, Tab stays inside, Escape closes it and focus returns to the trigger.
-9. Leave a page open until two minutes before the idle limit (or shorten the idle timeout on a
-   test stack): the warning is announced with its title and text, "Stay signed in" is focused,
-   and after it focus returns to where it was.
-10. Switch the operating system to a forced-colours theme (Windows High Contrast, or macOS
-    "Increase contrast"): badges, banners, icons and the focus ring stay visible; then zoom the
-    browser to 200 % at 1280 px and repeat step 3 without horizontal scrolling.
+**Decision (maintainer, 2026-12-10):** keep the absolute session limit (default 12 hours,
+`HOOKRELAY_SESSION_ABSOLUTE_SECONDS`, at least one hour) without an extension, as the "essential"
+exception of WCAG 2.2.1 (Timing Adjustable), and record it here.
 
-Record the assistive technology, browser, operating system and versions, the commit, and each
-step's outcome as an addendum below this record.
+- **Why the bounded lifetime is a security control.** The dashboard's session gives access to an
+  organization's API keys, endpoint signing secrets, deliveries and members. A session that could
+  be extended for ever would let a stolen or forgotten session cookie (a shared computer, a
+  compromised device) act indefinitely, and would keep a signed-in browser authorized after a
+  membership, a password or a Keycloak session has changed elsewhere. The absolute limit bounds
+  every session, whatever its activity, so that the user signs in again through Keycloak at least
+  once per limit (ADR-037; FRONTEND_PLAN F.2 H.4). Extending it would remove the control, so the
+  time limit is essential to the activity in the sense of WCAG 2.2.1.
+- **The warning.** Two minutes before the absolute limit the dialog says "Your session reaches its
+  maximum length in 2 minutes. Sign in again to continue." with "Sign out now" and "Close"
+  (`IdleWarning`, design D.20); the idle limit, which "Stay signed in" extends, has its own warning.
+  Both are announced as a modal dialog with focus moved in (section 3).
+- **Signing in again restores the user's place.** When the session ends, the browser goes to
+  `/auth/session-ended?returnTo=<the page's path and query>` (`sessionEndedUrl`), which starts a
+  sign-in with that `returnTo`; after it, the user lands on the same page (F.2 H.9). The URL is
+  unit-tested (`givenPageWithQuery_whenSessionEnds_thenReturnToEncoded` of
+  `test/idle-session.test.ts`), the loop breaker and the return path are F.2's
+  (`test/session-ended.test.ts`, `test/return-to.test.ts`), and the e2e test
+  `givenAbsoluteTimeoutReached_whenExtendClicked_thenSignedOut` shows the browser sent to
+  `/auth/session-ended`. Unsaved form input of that page is lost, which the two-minute warning gives
+  time to avoid.
+- **Owner and review.** Owner: the maintainer. Review date: 2027-06-10, or earlier if the session
+  limits or the warning change.
 
-**Accessibility review by a second person: PENDING, owned by the maintainer.** The plan's
-review by a second person has not taken place; the reviewer reads this record against the
-Playwright report of the run in section 2 and adds the outcome as a dated addendum.
+## 7. Manual checks: PENDING
 
-## 7. Accepted gaps
+**Screen-reader pass: PENDING, owned by the maintainer.** An agent cannot operate VoiceOver or
+NVDA, so no screen-reader result exists for this commit. Script (VoiceOver with Safari on macOS;
+the reviewer's script of the F.9 accessibility review, adapted to this commit's UI), on the e2e
+stack or a local stack with test users:
+
+- **Setup.** Safari → Settings → Advanced → "Press Tab to highlight each item on a webpage". System
+  Settings → Keyboard → "Keyboard navigation" on. VoiceOver Utility → Verbosity → Hints on. Start
+  VoiceOver with Cmd+F5; "VO" is Control+Option. Record the macOS, Safari and VoiceOver versions
+  and the commit.
+
+1. **Skip link.** On an organization page, Tab once: "Skip to main content, link". Enter, then Tab:
+   the first control in main. FAIL otherwise.
+2. **Landmarks.** VO+U, Landmarks: exactly one each of banner, "Main" navigation, "Breadcrumb"
+   navigation and main, plus "Pagination" on paged lists. FAIL on a duplicate or a missing one.
+3. **Headings.** VO+U, Headings, on the organization overview, a project, Deliveries, a delivery,
+   and API keys with `?cursor=x`: exactly one level 1, and no skipped level.
+4. **Errors.** On Invitations, submit an empty "Create invitation": "There is a problem…" is read
+   at once. VO+Right reads each error link; activating one moves to its field, which reads its
+   label, "invalid data" and the error.
+5. **One-time secret.** Create an API key: the warning is read. "Done": "API key … created. The key
+   is no longer shown." is read once. FAIL if the secret is spoken without navigating to it.
+6. **Timestamps.** On Members, read a "… ago" time with VO+Right: the relative time, then the exact
+   local and UTC time in parentheses. The times are not Tab stops; "Show exact times in Members"
+   (Tab) switches the list's times to exact local and UTC text, and its name becomes "Show
+   relative times". With the pointer on a time, its tooltip shows; Escape hides it.
+7. **Tables.** On Deliveries, VO+Cmd+T: "Deliveries, newest first, table, N rows, M columns".
+   VO+Shift+Down, then VO+arrows: the column and row headers are read.
+8. **Confirmation dialog.** "Revoke" on a key: the title, "web dialog", the effect sentence, focus
+   on "Cancel". Tab cycles "Cancel" and "Revoke key"; one stop in the toolbar is acceptable.
+   Escape closes it and returns to the Revoke button. FAIL if the page behind is readable with
+   VO+arrows while it is open.
+9. **Idle warning.** On a test stack with `HOOKRELAY_SESSION_IDLE_SECONDS=300`, sign in and wait
+   about three minutes: "Your session is about to end, web dialog", the body, focus on "Stay signed
+   in". No speech for 30 seconds without input. Enter: "Staying signed in…" keeps focus, then the
+   dialog closes and focus returns to where it was.
+10. **Zoom.** At 200 % zoom in a 1280 px window, Deliveries and Audit log have no page-level
+    sideways scroll (tables scroll in their frame), and step 3 still works.
+11. **Forced colours.** macOS has none: use a Windows Contrast theme in Edge or Firefox, or Chrome
+    DevTools' forced-colors emulation. FAIL if the current sidebar item cannot be told apart, a
+    dialog has no visible edge, or a badge, banner or focus ring disappears.
+
+Record each step's outcome, with the versions and the commit, as a dated addendum below this record.
+
+**Accessibility review by a second person: PENDING, owned by the maintainer.** The plan's review by
+a second person is the maintainer's; the three independent F.9 reviews (agents) are not it. The
+reviewer reads this record against the Playwright report of the run in section 2 and adds the
+outcome as a dated addendum.
+
+## 8. Accepted gaps
 
 | Gap | Owner | Date | Condition to close it |
 |---|---|---|---|
 | F.8's billing and usage routes, their keyboard journeys and the checkout status's live region are not covered (F.8 does not exist yet) | maintainer | 2026-12-10 | step F.8 adds them to `e2e/routes.ts`, `a11y.spec.ts` and `keyboard.spec.ts` |
-| `app/error.tsx` and `app/global-error.tsx` are not scanned: the stack offers no way to make a render throw without a fault injected into the image | maintainer | 2026-12-10 | a test-only fault route, or the screen-reader pass with a stopped backend |
+| `app/error.tsx` and `app/global-error.tsx` are not scanned: the stack offers no way to make a render throw without a fault injected into the image (their 500 response's headers are checked by the standalone check `givenMalformedConsoleAnswer_whenPageRendered_thenServerErrorPageWithSecurityHeaders`) | maintainer | 2026-12-10 | a test-only fault route, or the screen-reader pass with a stopped backend |
+| The in-page "Something went wrong" and the 429 and 503 waits are not scanned: the e2e stack's console never answers them on demand (the broken page link's problem is scanned on four pages; the organization and project overviews have no page link to break) | maintainer | 2026-12-10 | a fault switch in the e2e stack's backend, or the manual pass |
+| The loading states are not scanned: links do not prefetch and the console answers at once, so no test can hold a page in its `loading.tsx` state deterministically. Their content is fixed: the known title as the h1 (`test/loading-states.test.ts`, fixed in F.9 for design D.18), decorative blocks hidden from assistive technology, and a visually hidden "Loading…" status | maintainer | 2026-12-10 | a test hook that delays the console, or the manual pass |
 | The event above 64 KiB keeps its data region excluded from the Firefox scan (Playwright 1.65.2's content-process crash) | maintainer | 2026-12-10 | a Playwright release whose Firefox scans it without crashing |
 | Real bfcache restores and real device sleep are not exercised: the tests dispatch `pageshow` with `persisted` and freeze `performance.now()` with Playwright's clock | maintainer | 2026-12-10 | the manual pass on a laptop that sleeps with the dashboard open |
-| WebKit (Safari) is not a project of the suite | maintainer | 2026-12-10 | adding a WebKit project, or the VoiceOver and Safari pass of section 6 |
-| The effect of decision Q-D8 (every list timestamp is a Tab stop) on the number of Tab presses in long lists is not measured; the journeys allow up to 120 presses to one control | maintainer | 2026-12-10 | the second-person review decides whether lists need a skip mechanism |
-| Landmark rules and the manual forced-colours and 200 % zoom checks (section 3) | maintainer | 2026-12-10 | the screen-reader pass of section 6 |
+| WebKit (Safari) is not a project of the suite | maintainer | 2026-12-10 | adding a WebKit project, or the VoiceOver and Safari pass of section 7 |
+| Landmark rules and the manual forced-colours and 200 % zoom checks (section 3) | maintainer | 2026-12-10 | the screen-reader pass of section 7 |
 
-## 8. Earlier e2e runs on this branch
+Decision Q-D8 (every list timestamp a Tab stop) is no longer a gap: the review (A10) found a full
+list's times between the keyboard user and the pager, so F.9 refined it (design section I): list
+times are not Tab stops, screen readers read their exact time from visually hidden text, and each
+list has one "Show exact times" button; a `TruncatedText` value is a Tab stop only when it is cut.
+The paging journey reaches "Next page" past 20 rows.
 
-The verified run is the third. The first two ran on earlier commits of the branch and failed; their
-failures were fixed by the commits between them:
+## 9. Earlier e2e runs on this branch
 
-- First run: 13 failures in 182 main-phase tests (the backend-401 phase did not run). The idle
-  warning's hydration read, a Server Action POST to the page's own URL, was caught by tests that
-  capture, await or count the page's own action and by two network logs whose bodies it left
-  unreadable; the event data route answers `application/json`, not text; the keyboard helper
-  tabbed while a route's streamed segment was still hidden (it is revealed only once input
-  pauses) and held a stale element handle; a status the page focused itself failed the focus-ring
-  check. Fixed in `83c968b`, `e86526f`, `a74bbaa` and `43b69e3` (tests only).
-- Second run: 5 failures in 182 main-phase tests (the backend-401 phase did not run). Two were
-  product gaps, fixed in `31910b6` (the date field's focus ring) and `e1abd91` (Escape on a
-  focus-opened tooltip); three were Playwright 1.65.2's Firefox not wrapping Tab past the last
-  element, fixed in `0b3a81e` (Shift+Tab to a control before the focus).
+- Before the rebase (on `e600a3d`'s tree): three runs, the first two failed (13 and 5 failures in
+  182 main-phase tests, fixed in test commits and in the two component fixes of section 3), the
+  third passed (91 main-phase tests in each browser). Those commits were rebased onto `90c1a06`
+  unchanged, so that run is not evidence for this record.
+- On the rebased tree, after the review fixes: the first run failed 2 of 192 main-phase tests (the
+  backend-401 phase did not run): `givenIdleWarning_whenScannedWithAxe_…` in both browsers counted
+  one failed request where the test, newly, fails two (the extension and the read). The test's
+  count was corrected (`518338f`), and the run of section 2 is the second.
 
-## 9. NOT VERIFIED
+## 10. Review findings
 
-- The manual screen-reader pass (NVDA with Firefox or VoiceOver with Safari): not done, PENDING
-  with the maintainer (section 6).
-- The accessibility review by a second person: not done, PENDING with the maintainer (section 6).
+The three F.9 reviews' findings and their outcome; the commits are on the branch after `2d7cad8`.
+
+| Finding | Outcome |
+|---|---|
+| A1 no retry after "could not check" | FIXED: automatic retries from 30 seconds doubling to two minutes, also once the dialog is closed |
+| A2 two h1 on problem states | FIXED: `headingLevel={2}`, the source test, and the heading check on every axe scan |
+| A3 dialog contrast never measured | FIXED: the dialog-only copy and `expectDialogContrastMeasured`; the Contrast row corrected |
+| A4 forced colours | FIXED: `Canvas`/`Highlight` bars, transparent dialog and drawer edges, the e2e check of both |
+| A6 screen-reader script | FIXED: section 7 |
+| A7 tooltip cut off at 320 px | FIXED: wrapping, fixed placement inside the viewport, the e2e check |
+| A8 idle dialog focus and announcements | FIXED: `aria-disabled` while pending; the dialog closes and opens again when its form changes |
+| A9 coverage gaps | FIXED in part: the scans and journeys listed in sections 3 and 4, the D.18 titles of the loading states; not done: the loading states', the unexpected error's and the 429/503 waits' scans (section 8, not reachable on the e2e stack) |
+| A10 Tab stops in long lists | FIXED: Q-D8 refined (design section I, the plan's F.9 record); the optional "Skip to pagination" link was not added, since the paging journey reaches the pager within the journeys' 120 presses |
+| A11 record wording | FIXED: sections 3 and 4 |
+| Optional copy ("you may need to sign in again"; the end as a clock time) | REJECTED for this step: design D.20 has no copy for these states and its copy rules are the maintainer's; recorded for the design's next revision |
+| S1/T2 stale-answer and countdown tests | FIXED: the release inside the window and the three tests |
+| S2 the watchdog's late tick | FIXED: `givenBothClocksCountedThroughSleep_whenWatchdogTicksLate_thenWake` |
+| S3/T4 the countdown's clock | FIXED: `browserClocks` and its tests |
+| S4/T3 e2e proves the browser half | FIXED: the e2e assertion, the standalone check of an aged session, section 5 |
+| S5/T9 header and third-party gaps | FIXED: section 2's run and the standalone checks; the forbidden page and the unverified `/verify-email` in `a11y.spec.ts` |
+| T1 evidence for a tree that no longer exists | FIXED: this record and `docs/architecture.md` cite the rebased tree |
+| T5 survivors | FIXED: the minutes, tie and verification mutations are killed; the singular, Escape at the idle limit and on the could-not-check dialog are tested |
+| T6 the Escape fix guarded in Chromium only | FIXED: the direct stylesheet test in both engines |
+| T7 documentation inaccuracies | FIXED: the counts, the environment's Gradle version, the plan's Firefox wording; section 2 lists the Python suite and the checks |
+| T8 `waitForIdleRead` on network idle | FIXED: it waits for the dialog's `data-deadline-read="done"` |
+| WCAG 2.2.1 and the absolute limit | RECORDED: section 6, the maintainer's decision |
+
+## 11. NOT VERIFIED
+
+- The manual screen-reader pass (VoiceOver with Safari, or NVDA with Firefox): not done, PENDING
+  with the maintainer (section 7).
+- The accessibility review by a second person: not done, PENDING with the maintainer (section 7).
 - Real browser zoom at 200 %, a real forced-colours theme, real bfcache restores and real device
-  sleep: emulated only (sections 3 and 7).
+  sleep: emulated only (sections 3 and 8).
 - WebKit and Safari: not run.
-- `app/error.tsx` and `app/global-error.tsx`: not scanned.
+- `app/error.tsx` and `app/global-error.tsx`, the in-page unexpected error and 429/503 waits, the
+  loading states: not scanned (section 8).
 - F.8's routes and journeys: not implemented yet.
 - CI: no GitHub Actions run covers this commit (the branch is not pushed).
 - The red-first e2e runs against the parent commit's image: not made; the unit mutation runs of
-  section 5 stand in for them, and no mutation covered the skew tests.
+  section 2 stand in for them.
 - Image vulnerability scans (Trivy) and the OWASP dependency check: not run for this step.
