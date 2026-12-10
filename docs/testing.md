@@ -699,28 +699,49 @@ part of the dependency lock state"; its re-run passed.
   inside the image from the copied sources; anything the seed lacks (an older entry restored by
   `restore-keys`) is downloaded as before. The seed is about 150 MB (1,458 files in a seed built
   locally on 2026-12-11; the CI cache entry was 119 MB compressed) and goes from the runner's disk
-  to its own Docker daemon; nothing is uploaded.
+  to its own Docker daemon; nothing is uploaded. A seed holding anything but regular files and
+  directories (a symlink, for example) fails the image build before anything is copied, and
+  `scripts/gradle-seed.sh` refuses to write one.
 - **What still checks it.** Gradle verifies every artifact file it resolves, jars and the POM or
   Gradle module file it reads, against `gradle/verification-metadata.xml`, whether the file came
   from the network or from the cache: a seeded jar or `.module` file with one changed byte fails
   the image build with "Dependency verification failed" (shown locally on 2026-12-11, see below).
-  Gradle does not re-verify its parsed descriptor store (`metadata-2.107`) against those files, so
-  a tampered descriptor can change a dependency request; the lock state (every locked version is
-  added as a `strictly` constraint, and a version mismatch, a missing module or an extra module
-  fails resolution: https://docs.gradle.org/9.9.3/userguide/dependency_locking.html) and the
-  artifact checksums still decide which verified files reach the build. A
-  locally tampered descriptor that asked for another `commons-compress` version still resolved the
-  locked 1.27.1. This is the same trust every other Gradle job of the run already places in the
-  restored cache.
-- **Who can write it.** Only `gradle-dependencies` saves the Gradle cache; a pull request's entry is
-  scoped to its merge ref, so a pull request can seed only its own runs, never `main`'s or a tag's.
+  `verification-metadata.xml` has no trusted-artifact, also-trust or trusted-key rule, so every
+  file needs its own checksum entry.
+- **Residual risk: the parsed descriptor store.** Gradle does not re-verify its parsed descriptors
+  (`metadata-2.107`) against the POM and module files on later builds; a locally tampered
+  descriptor that asked for another `commons-compress` version was used, and the lock still
+  resolved the locked 1.27.1. A tampered descriptor in the seed therefore cannot add a module or
+  version that is not locked (locking adds every locked version as a `strictly` constraint and
+  fails on a version mismatch, a missing module or an extra one:
+  https://docs.gradle.org/9.9.3/userguide/dependency_locking.html), and cannot bring in a file
+  without its own checksum entry (verification fails). It can, however, choose which
+  already-verified files of a locked module reach the build, because locking checks module
+  versions, not files: drop a locked module's jar, swap in another verified file of the same module
+  (its sources jar or another classifier), or point a module at another locked module. That could
+  silently change Spring Boot's class-presence auto-configuration in the CI image. The plugin
+  classpath is bounded the same way (the buildscript classpath is locked; settings apply no
+  plugins); the one unlocked resolution, the Spotless formatter's detached configuration, runs only
+  on runners and predates this change. The risk is accepted because seeded images are only tested
+  and scanned in CI and never shipped (the release image is built unseeded, below), and only a
+  trusted ref (`main`, a tag) or the same pull request can write the entry a run seeds from. The
+  rest of the run's Gradle jobs already place the same trust in the restored cache.
+- **Who can write it.** Only `gradle-dependencies` saves the Gradle cache, on any event (pull
+  requests included) whose key was not restored exactly; a pull request's entry is scoped to its
+  merge ref, so a pull request can seed only its own runs, never `main`'s or a tag's.
   No step of `images` other than the copy touches the seed, nothing downloads it as an artifact,
   and no job gains `actions: write`.
 - **Not seeded.** The release image (`release.yml`) is built from an empty Gradle home with no
   cache, so the shipped jar depends on no CI cache entry; there
-  [`scripts/docker-build-ci.sh`](../scripts/docker-build-ci.sh) retries only a build that a
-  repository answered with HTTP 429, three attempts after 30 and 60 s with a quarter's jitter (at
-  most 112 s), never one whose log reports a dependency verification failure. The nightly restore
+  [`scripts/docker-build-ci.sh`](../scripts/docker-build-ci.sh) retries only a build whose Gradle
+  dependency resolution failed with HTTP 429 (a "Could not GET" line followed by Gradle's "Received
+  status code 429 from server: Too Many Requests"), three attempts after 30 and 60 s with a quarter's jitter (at
+  most 112 s), never one whose log reports a dependency verification failure, and every other
+  failure exits with docker's own status. The release's own Verify run is a normal run, so its
+  Postman, Playwright and Trivy evidence comes from the seeded images of its `images` job (seeded
+  from the tag's or `main`'s cache entry); the `release` job then rebuilds the backend image
+  unseeded and runs its own Trivy gate and `scripts/verify-compose.py --e2e` on that image, and no
+  job of `release.yml` may load, retag or reuse Verify's images or outputs. The nightly restore
   drill also builds unseeded, so CI keeps proving that a plain `docker build backend` works.
 - **Why not only a retry.** Gradle 9.9.3 already retries a 429 itself (three attempts, 1 s and
   2 s back-off, read from the distribution's `NetworkOperationBackOffAndRetry`; its
@@ -731,12 +752,17 @@ part of the dependency lock state"; its re-run passed.
 - **Pinned by tests.** `scripts/test_ci_cache_workflows.py` (`GradleSeedWorkflowTest`,
   `GradleSeedDockerfileTest`, `DependencyVerificationTest`) fails when the seed comes from another
   key, an artifact or a second writer, when Gradle runs before the copy, when a job other than the
-  warm-up saves the Gradle cache, when the release takes a cache or seed, when the Dockerfile
-  takes more than `modules-2` or the jar from anywhere but its own `bootJar`, and when any build
-  file or workflow weakens verification or locking (`--dependency-verification off|lenient`,
-  `-F`, `org.gradle.dependency.verification`, `--offline`, `--write-verification-metadata`,
-  `--write-locks`, `--update-locks`, `LockMode.LENIENT`, `ignoredDependencies`,
-  `<verify-metadata>false`, the metadata kept out of the build context). `scripts/test_gradle_seed.py` and `scripts/test_docker_build_ci.py` test the two
+  warm-up saves the Gradle cache, when the release takes a cache or seed, when any job of
+  `release.yml` besides the call of `verify.yml` reuses what Verify built (`e2e-images`,
+  `ci-images.py`, `docker load`/`import`, a `download-artifact` or `gh run download`, a
+  `hookrelay-*:local` tag, `needs.*.outputs`), when the Dockerfile takes more than `modules-2`,
+  accepts a symlink in the seed or takes the jar from anywhere but its own `bootJar`, and when a
+  build file, workflow or the verification metadata weakens verification or locking
+  (`--dependency-verification off|lenient`, `-F`, `org.gradle.dependency.verification`,
+  `--offline`, `--write-verification-metadata`, `--write-locks`, `--update-locks`,
+  `LockMode.LENIENT`, `ignoredDependencies`, `<verify-metadata>false`, a `<trusted-artifacts>`,
+  `<trust>`, `<also-trust>`, `<trusted-key>` or `<ignored-key>` rule, the metadata kept out of the
+  build context). `scripts/test_gradle_seed.py` and `scripts/test_docker_build_ci.py` test the two
   scripts.
 
 Verified locally (2026-12-11, Docker 29.9.3, BuildKit 0.34.2, arm64): with a seed written by
@@ -745,7 +771,9 @@ build stage built with `docker build --network none --target build` (the Wrapper
 supplied from the host by a test-only copy of the Dockerfile, because this workstation's builder
 cannot download through the TLS-inspecting proxy), so every dependency came from the seed; a seed
 with one changed byte in `spring-core-7.0.10.jar`, in `spring-boot-gradle-plugin-4.1.2.module` or
-in `jsr305-3.0.2.pom` failed it with "Dependency verification failed". Only CI shows the seeded
+in `jsr305-3.0.2.pom` failed it with "Dependency verification failed", and a seed with a symlink
+inside `modules-2`, or with `modules-2` itself a symlink, failed it with "is not a regular file or
+directory; refusing the seed". Only CI shows the seeded
 build on the runner, its timing and its log line `gradle-seed: N files copied`.
 
 `scripts/gradle-ci.sh` runs every CI Gradle invocation. It retries only a build that failed with
