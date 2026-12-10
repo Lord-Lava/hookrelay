@@ -3,10 +3,13 @@ import type { Page, Request, TestInfo } from '@playwright/test';
 
 import { expectNoSeriousAxeViolationsInState } from './axe-states.ts';
 import { endServerSession, ENDED, IdleActions, idleDialog, live, pageNow, recordIdleDialog, ServerSession } from './idle-actions.ts';
+import { serveOnce, snapshotDocument, snapshotUrl } from './snapshot.ts';
 import {
   createOrganization,
   DASHBOARD,
   endKeycloakSessions,
+  expectDialogContrastMeasured,
+  expectNoSeriousAxeViolations,
   PROTECTED_HEADING,
   PROTECTED_PAGE,
   reachSignIn,
@@ -132,6 +135,14 @@ test('givenIdleSession_whenWarningShown_thenExtendKeepsSession', async ({ page }
   await actions.received('extend', 1);
   const extension = actions.seen.find((action) => action.kind === 'extend');
   expect(extension?.real.session === 'live' && extension.real.remainingMs > 29 * MINUTE, 'the real extension answered the full idle timeout').toBe(true);
+  // the real deadline moved: the extension's real answer is later than the first read's, which ran
+  // down from sign-in (inside the 60-second throttle no page load touches the session, so only the
+  // extension can have moved it; the standalone check proves the same on a session aged past it)
+  const firstRead = reads(actions)[0];
+  expect(
+    firstRead?.real.session === 'live' && extension?.real.session === 'live' && extension.real.remainingMs > firstRead.real.remainingMs,
+    'the extension moved the real deadline past the first read\'s',
+  ).toBe(true);
   // and the next page load succeeds without signing in
   await page.reload();
   await expect(page).toHaveURL(`${DASHBOARD}${PROTECTED_PAGE}`);
@@ -424,6 +435,41 @@ test('givenIdleWarning_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', as
   await openProtectedPage(page, actions);
   await expect(warning(page).getByRole('button', { name: 'Close' })).toBeFocused();
   await expectNoSeriousAxeViolationsInState(page, testInfo, 'idle warning at the absolute limit');
+  // while "Stay signed in" runs: focus stays on its button, which is aria-disabled, never on the
+  // page (F.9 review A8); its answer is held during the scan (no network-idle wait for it; Firefox
+  // copies the document first and lets the answer go before loading the copy)
+  actions.answer('read', live(100_000));
+  await openProtectedPage(page, actions);
+  await expect(warning(page).getByRole('button', { name: 'Stay signed in' })).toBeFocused();
+  const held = actions.hold('extend');
+  await page.keyboard.press('Enter');
+  await held.arrived;
+  const staying = warning(page).getByRole('button', { name: 'Staying signed in…' });
+  await expect(staying).toBeFocused();
+  await expect(staying).toHaveAttribute('aria-disabled', 'true');
+  if (testInfo.project.name === 'firefox') {
+    await expectDialogContrastMeasured(page, testInfo, 'idle warning, staying signed in');
+    const html = await snapshotDocument(page);
+    held.release(live(100_000));
+    await actions.received('extend', 1);
+    const url = snapshotUrl(page);
+    await serveOnce(page, url, html);
+    await page.goto(url);
+    await expectNoSeriousAxeViolations(page, testInfo, 'idle warning, staying signed in (snapshot)', { snapshot: true });
+  } else {
+    await expectNoSeriousAxeViolations(page, testInfo, 'idle warning, staying signed in', { inFlight: true });
+    held.release(live(100_000));
+    await actions.received('extend', 1);
+  }
+  // after a failed "Stay signed in": its alert, focus back on the button
+  actions.answer('read', live(100_000));
+  await openProtectedPage(page, actions);
+  await expect(warning(page).getByRole('button', { name: 'Stay signed in' })).toBeFocused();
+  actions.fail('extend');
+  await page.keyboard.press('Enter');
+  await expect(warning(page).getByRole('alert')).toHaveText('We could not keep you signed in. Check your connection, then try again.');
+  await expect(warning(page).getByRole('button', { name: 'Stay signed in' })).toBeFocused();
+  await expectNoSeriousAxeViolationsInState(page, testInfo, 'idle warning, extension failed');
   // and when the server cannot be asked: the zero recheck fails; "Try again" asks again
   actions.answer('read', live(100_000));
   await openProtectedPage(page, actions);
