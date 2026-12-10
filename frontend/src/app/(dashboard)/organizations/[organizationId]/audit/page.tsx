@@ -18,6 +18,8 @@ import { load, loadOrganization, organizationParam } from '#server/dal/pages.ts'
 import { listProjects } from '#server/dal/projects.ts';
 import { can } from '#server/permissions.ts';
 
+import styles from './audit.module.css';
+
 type Props = {
   readonly params: Promise<{ organizationId: string }>;
   readonly searchParams: Promise<Query>;
@@ -92,7 +94,7 @@ export default async function AuditLogPage({ params, searchParams }: Props) {
     <>
       {header}
       {filterForm}
-      <section aria-label="Audit events">
+      <section aria-label="Audit events" className={styles['events']}>
         {loaded.kind === 'problem' ? (
           <PageProblemView
             problem={loaded.problem}
