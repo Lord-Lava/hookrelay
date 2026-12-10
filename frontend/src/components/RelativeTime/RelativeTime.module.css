@@ -47,6 +47,7 @@
 }
 
 .dismissed .tooltip,
-.dismissed:hover .tooltip {
+.dismissed:hover .tooltip,
+.dismissed .time:focus-visible + .tooltip {
   display: none;
 }

@@ -236,7 +236,16 @@ test('givenKeyboardOnly_whenCreatingSubscribingAndDisablingAnEndpoint_thenSuccee
   recordCreatedSecret((await oneTimeSigningSecret(page).textContent()) ?? '');
   await activate(page, page.getByRole('button', { name: 'Done' }));
   await expect(page.getByRole('status').filter({ hasText: `Endpoint ${url} created. The signing secret is no longer shown.` })).toBeFocused();
-  await activate(page, page.getByRole('table', { name: 'Endpoints' }).getByRole('link', { name: url }));
+  // the link's tooltip (the whole URL, design D.13) shows on focus and Escape hides it, focus
+  // staying (WCAG 1.4.13)
+  const endpointLink = page.getByRole('table', { name: 'Endpoints' }).getByRole('link', { name: url });
+  await tabTo(page, endpointLink);
+  const urlTooltip = page.locator(`[id="${(await endpointLink.getAttribute('aria-describedby')) ?? 'none'}"]`);
+  await expect(urlTooltip).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(urlTooltip).toBeHidden();
+  await expect(endpointLink).toBeFocused();
+  await page.keyboard.press('Enter');
   await page.waitForURL(/\/endpoints\/[0-9a-f-]{36}$/);
   await expect(page.getByRole('heading', { level: 1, name: url })).toBeVisible();
 
