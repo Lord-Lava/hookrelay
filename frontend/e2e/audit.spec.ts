@@ -61,6 +61,8 @@ test('givenAdmin_whenOpeningAuditLog_thenRecentActionsListedNewestFirst', async 
   // Then: newest first; the joining (one transaction, so either order) before the invitation, then
   // the project, the rename and the creation, each with its actor
   await expect(adminPage.getByRole('heading', { level: 1, name: 'Audit log' })).toBeVisible();
+  // A fresh document for the scans: the invitation's Server Action re-rendered the one the link opened in.
+  await adminPage.reload();
   const labels = await actionLabels(adminPage);
   const at = (label: string): number => labels.indexOf(label);
   for (const label of ['Accepted an invitation', 'Added a member', 'Invited someone', 'Created a project', 'Renamed the organization', 'Created the organization']) {

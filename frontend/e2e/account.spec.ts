@@ -58,6 +58,8 @@ test('givenMemberOnlyUser_whenDeletingAccount_thenSignedOutAndCannotSignInAgain'
   await deleterPage.waitForURL(`${DASHBOARD}/account`);
   await expect(deleterPage.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
   await expect(deleterPage.getByText(deleter.email, { exact: true })).toBeVisible();
+  // A fresh document for the scan: the invitation's Server Action re-rendered the one the link opened in.
+  await deleterPage.reload();
   await expectNoSeriousAxeViolations(deleterPage, testInfo, 'account');
   await deleterPage.getByLabel(PHRASE_LABEL).fill('delete my account');
   await deleterPage.getByRole('button', { name: 'Delete my account' }).click();
@@ -212,6 +214,7 @@ test('givenUnverifiedUser_whenOpeningDeleteAccountFromVerifyEmail_thenProfileAnd
     // When: design E.2's link
     await page.getByRole('link', { name: 'Delete account' }).click();
     await page.waitForURL(`${DASHBOARD}/account`);
+    await page.reload();
 
     // Then: the profile and the deletion, without the organization navigation (decision Q-D4)
     await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
