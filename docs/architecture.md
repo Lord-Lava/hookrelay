@@ -5065,15 +5065,21 @@ announced, the warning's focus straight to its choice, and a confirmation dialog
 that cancelled a reopened dialog in Chromium were fixed; Firefox's content-process crash during a
 live route scan in CI, which also failed a live scan on main, is mitigated by scanning every Firefox
 document as a copy (the suite's one scan helper decides it for every spec), which CI runs have yet
-to confirm. Run on 2026-12-10 on the tree after those fixes (the F.9 commits on the head of F.7's pull
-request #71, which contains main; commits are named by content because they are applied again onto
-the pull request), with images built from that tree locally as in F.5: the main phase passed 101
-tests in each browser (202) and the backend-401 phase one in each (2), with no failure, error or
-skip; the 118 axe scans in Chromium and 105 in Firefox (46 of them copies) reported no violation of
-any impact, and the 30 dialog-contrast measurements none and nothing incomplete; none of the 210
-secrets the tests recorded was in any of the 17 log captures, and the run's log and JUnit reports
-hold no JWS. `scripts/verify-compose-prod.py --live` passed with the same images (27 static rules
-and 29 runtime assertions). The Python suite and the repository checks ran on the same tree; their
+to confirm. An independent review of those fixes added more, each in its own commit: the aged
+session's standalone check isolates the extension's touch, a hidden tooltip is not placed from an
+empty box, ConfirmDialog's wiring and the idle warning's browser events are tested, the idle
+warning treats the browser's own close of its dialog as closing it (judged by the dialog the
+component showed), the focus recorder keeps element text out of failure messages, and every
+Firefox scan of every spec runs on a copy. Run on 2026-12-10 on the tree after those fixes (the
+F.9 commits on the head of F.7's pull request #71, which contains main; commits are named by
+content because they are applied again onto the pull request), with images built from that tree
+locally as in F.5: the main phase passed 101 tests in each browser (202) and the backend-401 phase
+one in each (2), with no failure, error or skip; the 118 axe scans in each browser (all of
+Firefox's on copies) reported no violation of any impact, and the 30 dialog-contrast measurements
+none and nothing incomplete; none of the 210 secrets the tests recorded was in any of the 17 log
+captures, and the run's log and JUnit reports hold no JWS. `scripts/verify-compose-prod.py --live`
+passed (27 static rules and 29 runtime assertions) with the images of the tree before that review,
+and was not run again. The Python suite and the repository checks ran on the same tree; their
 results, the checklist, the accepted gaps, the WCAG 2.2.1 exception of the absolute session limit
 and the pending manual screen-reader pass and second-person review are in
 [`docs/verification/dashboard-accessibility.md`](verification/dashboard-accessibility.md). No ADR
