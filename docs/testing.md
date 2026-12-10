@@ -589,31 +589,44 @@ it too, except for a documentation-only pull request. The parts:
 - `images`: every image of the run is built once, here, and the five builds run at the same time,
   each build's log printed in a group of its own: the image built from source with strict
   dependency verification, the dashboard image `hookrelay-frontend:local`, the PostgreSQL image,
-  the Keycloak image and the Newman test tool. Meanwhile the application SBOM (`cyclonedxBom`) runs
+  the Keycloak image and the Newman test tool, under a 20-minute step deadline (below the job's 30),
+  so the `always()` upload of the build logs as `image-build-logs` (7 days) still runs after a hung
+  build. Meanwhile the application SBOM (`cyclonedxBom`) runs
   on the runner; no jar is built there, because the image build's own `bootJar` is the jar that
   ships. Then the dashboard image's contract and the build-context test
   `scripts/test_frontend_build_context.sh`; `scripts/ci-images.py save` records the five image IDs
   as a job output and saves the images as the artifact `e2e-images`; the SBOM's reports go to
   `package-reports`.
-- Four jobs that need `images` and run in parallel. Each loads `e2e-images` with
-  `scripts/ci-images.py load`, which fails unless the artifact holds exactly the five recorded
-  images and every loaded image has its recorded ID:
-  - `image-smoke`: the Compose smoke tests with Newman and the observability profile; Newman's
-    JUnit XML is in the artifact `image-smoke-reports`.
-  - `image-topology`: the beta topology statically, the nftables parse, the PostgreSQL image's CA
-    bundle and pgBackRest TLS check, and the live topology.
-  - `image-scans`: every Trivy gate, with the Trivy database cache: the application image, the
-    Newman image and the repository's secrets, the PostgreSQL, Keycloak and dashboard images (the
-    dashboard's under the report name `frontend`, with `scripts/check-frontend-sbom.py`), and the
-    third-party deployment images. It puts `package-reports` back into `build-and-image-reports`.
-  - `frontend-e2e` (step F.3: one job per browser of `frontend/playwright.config.ts`,
-    Chromium and Firefox, each on its own runner with its own stack; each loads `e2e-images`, checks
-    the same image IDs and runs `scripts/verify-dashboard-e2e.py --project <browser>`, the Playwright
+- Four jobs that need `images` and run in parallel. Each downloads `e2e-images` and runs
+  `scripts/ci-images.py load` with the images it uses (`--image`). The script fails unless the
+  artifact holds exactly the five recorded images with their recorded archive names and IDs, and
+  every image the job names is one of them. It then loads only those images, refusing an archive
+  that holds no data and failing on any gunzip or docker load error, and requires each loaded
+  image to have its recorded ID:
+  - `image-smoke` (backend and Newman images, with the pinned Temurin 25.0.5+8 for the `keytool`
+    of `verify-compose.py --e2e`): the Compose smoke tests with Newman and the observability
+    profile. Newman's JUnit XML is in the artifact `image-smoke-reports`.
+  - `image-topology` (the four stack images): the beta topology statically, the nftables parse,
+    the PostgreSQL image's CA bundle and pgBackRest TLS check, and the live topology.
+  - `image-scans` (all five images): every Trivy gate, with the Trivy database cache: the
+    application image, the Newman image and the repository's secrets, the PostgreSQL, Keycloak and
+    dashboard images (the dashboard's under the report name `frontend`, with
+    `scripts/check-frontend-sbom.py`), and the third-party deployment images. It puts
+    `package-reports` back into `build-and-image-reports`. When `images` fails, `image-scans` is
+    skipped and `build-and-image-reports` is not uploaded at all; `package-reports` (uploaded by
+    `images` with `if: always()`) and `image-build-logs` (each image build's log, also after a
+    failure, timeout or cancellation) are then the evidence.
+  - `frontend-e2e` (the four stack images, with the same pinned Temurin; step F.3: one job per
+    browser of `frontend/playwright.config.ts`, Chromium and Firefox, each on its own runner with
+    its own stack; each loads `e2e-images`, checks the same image IDs and runs `scripts/verify-dashboard-e2e.py --project <browser>`, the Playwright
     suite of `frontend/e2e/` from the digest-pinned Playwright image against the beta topology with
     the real Keycloak, so the expected-test count, the JUnit check and the log-secret scan apply per
     browser; fail-fast is off; reports in the artifacts `frontend-e2e-reports-chromium` and
-    `frontend-e2e-reports-firefox`; for a matrix job `needs.frontend-e2e.result` is the result of the
-    whole job, success only when both browsers' jobs succeeded).
+    `frontend-e2e-reports-firefox`). For a matrix job, GitHub's contexts reference says only that
+    `needs.<job_id>.result` "returns the result for the whole job, not individual matrix
+    configurations"; that the whole job is `success` only when every browser's job succeeded is
+    GitHub's observed behaviour, not a documented rule. `build` fails closed either way: it
+    requires exactly `success`, so any other aggregate (`failure`, `cancelled`, `skipped`) fails it.
 - `frontend` (the dashboard's
   `npm ci --ignore-scripts`, `npm audit signatures`, `npm ls --all`, lint, type check, unit tests,
   build, the built standalone server against a fake realm and console API (`npm run test:standalone`),
