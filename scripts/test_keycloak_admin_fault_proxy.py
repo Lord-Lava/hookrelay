@@ -99,6 +99,20 @@ class KeycloakAdminFaultProxyTest(unittest.TestCase):
         self.assertTrue(faults.should_fail('GET', path, 200, document))
         self.assertFalse(faults.should_fail('GET', path, 200, document))
 
+    def test_givenSecondMarkedUser_whenDecided_thenItsFirstLookupFailsOnceToo(self):
+        # Given: one marked user per browser project; the state is per user ID, not one flag
+        faults = proxy.FailOnce(MARKED)
+        second_id = '22222222-3333-4444-8555-666666666666'
+        lookups = {PENDING_ID: USERS[PENDING_ID], second_id: 'e2e-firefox-deletionpending-0123456789ab@example.test'}
+
+        # When
+        decisions = {user: [faults.should_fail('GET', f'/admin/realms/hookrelay/users/{user}', 200,
+                                               json.dumps({'id': user, 'email': email}).encode()) for _ in range(3)]
+                     for user, email in lookups.items()}
+
+        # Then: exactly one 503 for each, on its first lookup
+        self.assertEqual({PENDING_ID: [True, False, False], second_id: [True, False, False]}, decisions)
+
     def test_givenUnmarkedOrMalformedDocument_whenDecided_thenForwarded(self):
         # Given
         faults = proxy.FailOnce(MARKED)
