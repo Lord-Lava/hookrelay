@@ -351,7 +351,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (67 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (94 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -451,10 +451,44 @@ Assertions on a token, secret, log, page or network answer go through `e2e/leak-
 failure messages never quote the value (F.7 tests review T9; `test/e2e-leak-guard.test.ts` keeps
 the suite that way), and the harness prints Playwright's output and rewrites its JUnit report
 without anything of the form of a token or secret.
-No e2e test exercises the back-forward cache: Playwright launches Chromium with
-`--disable-back-forward-cache`, and Firefox's behaviour with these `no-store` pages is not verified.
-`OneTimeSecret` discards its value in a synchronous commit on `pagehide` and again on a `pageshow`
-from the cache; `test/one-time-secret.test.ts` proves those listeners, not a browser's cache.
+`idle.spec.ts`, `a11y.spec.ts`, `keyboard.spec.ts` and `headers-all-routes.spec.ts` (step F.9;
+helpers in `idle-actions.ts`, `axe-states.ts`, `keyboard.ts` and `routes.ts`): the session's
+time-limit warning with Playwright's fake clock (`page.clock`) for the browser and the test's own
+clock for the server: the built image's clock cannot be moved, so the idle warning's two Server
+Actions run for real and the test rewrites the duration in their answers
+(`test/support/idle-wire.ts` holds their form, which the standalone check proves on the build) or
+lets the real answer through; where the server must say "ended", the BFF session really ends (its
+cookie signed out from a separate request context). Covered: the warning at two minutes and "Stay
+signed in" (focus trapped and returned, the next load needs no sign-in), an ended session at "Stay
+signed in" (signed out to Keycloak's form), soft navigations that keep the dialog closed, the
+warning at the absolute limit and an extension that cannot pass it, a browser clock an hour ahead
+or behind, a zero recheck that re-arms, a simulated sleep with `performance.now()` frozen followed
+by `visibilitychange`, a synthetic persisted `pageshow`, and a sleep that only the wall-clock
+watchdog sees, each discarding the answer of a request from before; axe on the dialog's three
+forms. Every route of FRONTEND_PLAN section 6 (before F.8) is scanned with axe in a fresh document
+in both browsers, with one `h1`, no skipped heading level and no page-level horizontal scroll at 320
+and 640 CSS px; `/verify-email` and the unverified `/account`, the signed-in invitation page, the
+forbidden page, the signed-out page and the route handlers' sign-in-expired and loop-breaker pages
+too. The states that F.4 to F.7 scanned in Chromium only (after typing or a Server Action) are
+scanned live in Chromium and, in Firefox, as a snapshot of the same DOM (every field's value kept,
+scripts removed) in a fresh document, where the crash does not occur; the event above 64 KiB keeps
+its Firefox exclusion. Reduced motion removes the 120 ms colour transitions, and forced colours
+keep the focus ring where the browser emulates them. One keyboard-only test per journey of F.4 to
+F.7 (onboarding with the skip link; inviting, accepting, lowering a role and removing a member; the
+rename, the switcher and the drawer; a project, its rename and an API key's revocation; an
+endpoint's creation, subscription, disabling and enabling; filtering deliveries, a replay and the
+event's data region; the audit filter and a timestamp's tooltip; deactivation; account deletion)
+moves only with Tab and acts only with Enter, Space, typing and Escape, and fails when any element
+Tab reaches lacks the focus ring. The security headers (the full nonce CSP with a fresh nonce,
+`frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`, the Permissions-Policy, COOP,
+CORP, HSTS, `no-store`, no Server or Via) of every page route, the public pages, the route
+handlers and the proxy's 403; and no request outside the dashboard's origin while every
+non-billing route loads (the browser's network log).
+Playwright launches Chromium with `--disable-back-forward-cache`, so no e2e test uses the real
+back-forward cache: the idle tests dispatch a persisted `pageshow` themselves, and Firefox's
+behaviour with these `no-store` pages is not verified. `OneTimeSecret` discards its value in a
+synchronous commit on `pagehide` and again on a `pageshow` from the cache;
+`test/one-time-secret.test.ts` proves those listeners, not a browser's cache.
 
 They run against the beta topology (`deploy/compose.prod.yml` with `deploy/compose.smoke.yml`:
 Caddy's internal CA at `https://app.localhost`, `https://auth.localhost`, `https://api.localhost`)
@@ -491,7 +525,7 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when every selected browser project ran every test of the phase
-(the count of test declarations in `e2e/*.spec.ts`: 66 and 1 per browser) without a failure, error or
+(the count of test declarations in `e2e/*.spec.ts`: 93 and 1 per browser) without a failure, error or
 skip. It captures the log of every container, the R7.3 receiver's and the fault proxy's included, before the backend is
 recreated (the recreate discards the main phase's backend log) and again at the end, plus the
 receiver's request log files, and scans them for the generated secrets, passwords and tokens and
