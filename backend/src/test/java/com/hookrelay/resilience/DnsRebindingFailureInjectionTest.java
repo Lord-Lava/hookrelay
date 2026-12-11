@@ -92,11 +92,23 @@ class DnsRebindingFailureInjectionTest {
 
   @AfterEach
   void stopReceiversAndTransport() {
-    if (transport != null) {
-      transport.destroy();
+    // Each close runs even if an earlier one fails, and a listener that never started (for
+    // example a failed IPv6 bind in @BeforeEach) is skipped
+    try {
+      if (transport != null) {
+        transport.destroy();
+      }
+    } finally {
+      try {
+        if (forbiddenListener != null) {
+          forbiddenListener.close();
+        }
+      } finally {
+        if (receiver != null) {
+          receiver.close();
+        }
+      }
     }
-    forbiddenListener.close();
-    receiver.close();
   }
 
   // ==================== REBINDING AFTER THE FIRST ANSWER ====================
