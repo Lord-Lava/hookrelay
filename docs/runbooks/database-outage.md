@@ -58,7 +58,14 @@ SELECT setting AS max_connections FROM pg_settings WHERE name = 'max_connections
    readiness returns to 200 and the fan-out consumer resumes. A hung PostgreSQL (`pg_isready`
    does not answer, `docker compose ps` shows it running or paused) is the same case: make it
    answer again or restart it; the backend needs no restart, because no thread waits longer than
-   the socket timeout. Do not set `DB_SOCKET_TIMEOUT_SECONDS=0`: it disables the bound.
+   the socket timeout. Do not set `DB_SOCKET_TIMEOUT_SECONDS=0`: it disables the bound
+   (production refuses it, rule CFG-17).
+   On a slow but alive database, a request whose client side gave up after the socket timeout
+   leaves its server session running, with its locks and connection slot, until PostgreSQL notices
+   the closed socket. Look for old `active` sessions of the application role in `pg_stat_activity`
+   (query above); they end when their statement finishes or its own timeout fires. A role-level
+   `statement_timeout` and `client_connection_check_interval` are the recorded follow-up
+   (docs/PHASE_3_DELIVERY_ENGINE.md, "Database hang behaviour").
 2. A long transaction or lock holder outside HookRelay (a manual session): end that session with
    `SELECT pg_cancel_backend(12345);` for the pid found above, then `pg_terminate_backend` if it does
    not stop. Never terminate HookRelay's own sessions blindly; restart the instance instead.

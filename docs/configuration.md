@@ -84,6 +84,7 @@ rule rejects a legitimate production configuration, change the rule and its test
 | CFG-14 | `hookrelay.console.oidc.*`, only when `hookrelay.console.enabled=true` (the plan's symbolic rule CFG-AUTH-OIDC, step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md)) | `issuer` an `https://` URI; `jwks-uri` set, `https://`, or `http://` only to an internal service name: one label of letters, digits and hyphens starting with a letter (such as the edge-network alias `keycloak-edge`), never `localhost` or an IP literal (IPv4, an integer form or bracketed IPv6); `audience` and `authorized-party` not blank; `jwks-cache-ttl` at least `1m`; `jwks-min-refetch-interval` at least `5s` |
 | CFG-15 | `hookrelay.console.dashboard-base-url`, only when `hookrelay.console.enabled=true` (the plan's symbolic rule CFG-AUTH-DASHBOARD-URL, step A.4 of [AUTH_PLAN.md](AUTH_PLAN.md)) | an `https://` URI with a host (the base default `http://localhost:3001` is refused, so production sets `HOOKRELAY_DASHBOARD_BASE_URL`) |
 | CFG-16 | `hookrelay.console.keycloak-admin.client-secret` and `hookrelay.console.keycloak-admin.base-url`, only when `hookrelay.console.enabled=true` (the plan's symbolic rule CFG-AUTH-KEYCLOAK-ADMIN, step A.7 of [AUTH_PLAN.md](AUTH_PLAN.md)) | the secret set and not blank (the file secret `/run/secrets/hookrelay.console.keycloak-admin.client-secret`); the base URL `https://`, or `http://` only to an internal service name as for CFG-14 (decision D-A18), never `localhost` or an IP literal |
+| CFG-17 | `spring.datasource.hikari.data-source-properties.socketTimeout` (`DB_SOCKET_TIMEOUT_SECONDS`), and a `socketTimeout` parameter of `spring.datasource.url`, which wins in pgjdbc | a whole number of seconds from 1 to 2147483 (0 disables the read bound of defect R9.1-D1; a negative value is ignored by pgjdbc, a larger one overflows) |
 
 A value that still contains an unresolved `${...}` placeholder counts as not set. The guard reads
 values through Spring Boot's relaxed binding, so a key set as a YAML key, an environment variable
@@ -153,7 +154,7 @@ with `sslmode=verify-full` for PostgreSQL and AMQPS for RabbitMQ.
 | `spring.datasource.hikari.minimum-idle` | `DB_POOL_MIN_IDLE` | `2` | = | `1` | = | = | = | internal | R3.4 |
 | `spring.datasource.hikari.connection-timeout` | `DB_CONNECTION_TIMEOUT_MS` | `2000` (ms) | = | = | = | = | = | internal | R3.4 |
 | `spring.datasource.hikari.validation-timeout` | none (`application.yml`) | `3000` (ms) | = | = | = | = | = | internal | pre-remediation; documented in v0.1.1 |
-| `spring.datasource.hikari.data-source-properties.socketTimeout` | `DB_SOCKET_TIMEOUT_SECONDS` | `60` (s; pgjdbc `socketTimeout`, longest wait for any read on a pooled connection) | = | = (`3` in `DatabaseSocketTimeoutIntegrationTest`) | = (never `0`, which disables it) | = | = | internal | R3.4 follow-up (R9.1-D1) |
+| `spring.datasource.hikari.data-source-properties.socketTimeout` | `DB_SOCKET_TIMEOUT_SECONDS` | `60` (s; pgjdbc `socketTimeout`, longest wait for any read on a pooled connection) | = | = (`3` in `DatabaseSocketTimeoutIntegrationTest` and `DatabaseHangHttpIntegrationTest`) | = (CFG-17: 1 to 2147483; not forwarded by `deploy/compose.prod.yml`, so the default applies) | = | = | internal | R3.4 follow-up (R9.1-D1) |
 | `hookrelay.database.migration-socket-timeout-seconds` | `DB_MIGRATION_SOCKET_TIMEOUT_SECONDS` | `0` (s; no bound) | = | = | = | = | = | internal | R3.4 follow-up (R9.1-D1) |
 | `spring.rabbitmq.host` | `SPRING_RABBITMQ_HOST` | `localhost` | Compose service `rabbitmq` | Testcontainers broker | container on the internal network, plaintext (accepted risk below) | managed broker over AMQPS (`spring.rabbitmq.ssl.enabled=true`) | as paid production | internal | pre-remediation; R8.3 |
 | `spring.rabbitmq.port` | `SPRING_RABBITMQ_PORT` | `5672` | = | Testcontainers port | = | `5671` (AMQPS) | `5671` (AMQPS) | internal | pre-remediation; R8.3 |
@@ -176,17 +177,6 @@ v0.1.0 on the Azure host failed this way and Docker restarted the backend (v0.1.
   not supported.` and every `getConnection()` times out after `connection-timeout` (observed with
   HikariCP 7.0.2 and pgjdbc 42.7.14). Only a new process recovers, which is what Docker's restart gives.
 
-`socketTimeout` (defect R9.1-D1) bounds every read on a pooled connection, so a database that stops
-answering without closing its connections (a frozen host or container, a network partition) fails
-the statement after 60 s with `08006` instead of blocking the thread until the database answers: the
-fan-out consumer pauses, HTTP requests are answered 503 with `Retry-After`, background loops retry
-on their next run. 60 s is twice the longest legitimate wait for one reply (docs/PHASE_3_DELIVERY_ENGINE.md,
-"Database hang behaviour"). It is a pgjdbc connection property passed through HikariCP, in whole
-seconds; a `socketTimeout` in `SPRING_DATASOURCE_URL` takes precedence over it. Flyway's migration
-connections get `hookrelay.database.migration-socket-timeout-seconds` instead (0, no bound), because
-a migration's length grows with the data; a value from 0 to 2147483 is accepted, anything else
-fails startup.
-
 Raising the value would hide a stalled database and lengthen every borrow-time check; investigate the
 stall instead. `ConnectionPoolFirstConnectionStallIntegrationTest` pins the startup behaviour with the
 packaged settings: a first `SHOW TRANSACTION ISOLATION LEVEL` held back for a third of the timeout
@@ -194,6 +184,21 @@ starts the pool; held back for twice the timeout plus 200 ms (6.2 s today) it fa
 with that signature and one connection attempt, also with `initialization-fail-timeout` at 30 s (the
 negative case is not tested). If this test starts failing after a HikariCP or pgjdbc upgrade, the
 v0.1.1 decision needs a new look.
+
+`socketTimeout` (defect R9.1-D1) bounds every read on a pooled connection, so a database that stops
+answering without closing its connections (a frozen host or container, a network partition) fails
+the statement after 60 s with `08006` instead of blocking the thread until the database answers:
+the fan-out consumer pauses, HTTP requests are answered 503 with `Retry-After` (a lost `COMMIT`
+stays 500, its outcome being unknown), background loops retry on their next run. 60 s is twice the
+longest legitimate wait for one reply (docs/PHASE_3_DELIVERY_ENGINE.md, "Database hang behaviour").
+It is a pgjdbc connection property passed through HikariCP, in whole seconds; a `socketTimeout` in
+`SPRING_DATASOURCE_URL` takes precedence over it. Startup refuses a value that is not a whole number
+from 0 to 2147483 (`DatabaseSocketTimeoutValidator`; pgjdbc 42.7.14 would ignore a negative value
+and overflow a larger one), and production rule CFG-17 also refuses 0, which disables the bound.
+`deploy/compose.prod.yml` does not forward `DB_SOCKET_TIMEOUT_SECONDS`, so production runs with the
+default of 60 s; this is deliberate and fails safe. Flyway's migration connections get
+`hookrelay.database.migration-socket-timeout-seconds` instead (0, no bound), because a migration's
+length grows with the data; a value from 0 to 2147483 is accepted, anything else fails startup.
 
 ### HTTP server and Tomcat
 

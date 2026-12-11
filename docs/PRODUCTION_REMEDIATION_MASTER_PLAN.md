@@ -2446,6 +2446,16 @@ Config changes, validator, handler/filter 503 path, OpenAPI component, docs tabl
 ##### N. Completion gate
 PASS: H1–H6 PASS. CONDITIONAL PASS: H5 docs incomplete with follow-up. FAIL: H1, H2 or H4 fails.
 
+##### O. Follow-up: database hang (defect R9.1-D1, 2026-12-11)
+R9.1's failure injection found the fan-out consumer blocked without limit while PostgreSQL was
+paused; the maintainer assigned the fix to this step. The pool now passes pgjdbc `socketTimeout`
+(`DB_SOCKET_TIMEOUT_SECONDS`, 60 s; startup range check, production rule CFG-17 refuses 0), Flyway
+migrates with its own bound (`DB_MIGRATION_SOCKET_TIMEOUT_SECONDS`, default none), and a connection
+lost while a statement runs is answered with this step's 503 (a lost `COMMIT` stays 500). Evidence:
+`DatabaseSocketTimeoutIntegrationTest`, `DatabaseHangHttpIntegrationTest`; behaviour and the
+server-side follow-up (role-level `statement_timeout`, `client_connection_check_interval`) are in
+`docs/PHASE_3_DELIVERY_ENGINE.md`, "Database hang behaviour".
+
 
 #### Step R3.5 — Execution-layer verification suite: slow-tenant isolation, total deadline, crash/fencing windows, duplicate-send accounting, two-instance claim exclusivity, graceful drain
 
