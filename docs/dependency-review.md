@@ -1884,3 +1884,101 @@ maintainer; it is reviewed on 2027-03-13; and the fallback below applies when it
 | Alternatives | Lighthouse CI (`@lhci/cli` 0.17.0, 2026-12-09) was measured in a scratch copy and **not admitted**: it adds 333 entries instead of 153 (180 more than Lighthouse alone, which it pins exactly), among them `proxy-agent` with `pac-proxy-agent`, `pac-resolver` and `socks-proxy-agent`, `express`, `inquirer` and `argparse` (PSF-2.0, not on the allowlist), and its value over the Node API is the upload and server workflow that the plan does not want (no result leaves the job). The Node API with a 150-line runner gives the scores, the per-page byte budget and the reports without them. For ESLint, the dashboard's 9.39.5 would keep one line in the repository, but every `eslint-plugin-astro` release since 2.0 requires `eslint >=10.0.0`; the last one that accepts ESLint 9 is 1.7.0 (2026-04-07), which no longer receives fixes. |
 | Install scripts | None among the new entries; `fsevents` stays the only allowlisted entry. Scripts never run (`ignore-scripts`). |
 | Provenance | sha512 `integrity` for every entry; `npm audit signatures` (host npm against the public registry, 2026-12-13): 590 installed packages with verified registry signatures, 193 with verified provenance attestations, among them `lighthouse`, `typescript-eslint` and `eslint-plugin-astro`. No `overrides`, `legacy-peer-deps` or `force`. |
+
+## Keycloak SMTP through Resend — 2026-12-12 (question Q-A03)
+
+The maintainer chose Resend for all of HookRelay's email on 2026-12-12 ([AUTH_PLAN.md](AUTH_PLAN.md)
+D-A19). This change wires Keycloak's identity emails to Resend's SMTP relay and changes the Keycloak
+image's Java trust store; no library, package or image is added, and the backend's later use of
+Resend's HTTPS API (invitations, security notifications) is a separate step with its own review.
+
+### Resend (external service and data processor, new)
+
+- Identity: Resend, https://resend.com; SMTP relay `smtp.resend.com` (ports 465 and 2465 implicit
+  TLS; 25, 587 and 2587 STARTTLS; user `resend`, password an API key), read on 2026-12-12 at
+  https://resend.com/docs/send-with-smtp. HookRelay uses port 465 only; the host policy allows 465
+  and 587 and nothing else.
+- What it receives: every recipient's address, the sender `no-reply@notify.staging.hook-relay.dev`
+  (staging), and the full message, which carries a verification or password-reset link valid for
+  300 s (Keycloak's user-initiated action lifespan). Resend's Emails page lists sent messages; how
+  long Resend keeps their content was not checked. Resend is therefore a **data processor** of
+  end-user personal data.
+- Legal (**flagged for the maintainer's review**, not decided here): the data-processing agreement
+  https://resend.com/legal/dpa, the subprocessor list https://resend.com/legal/subprocessors, the
+  terms https://resend.com/legal/terms-of-service and the privacy policy
+  https://resend.com/legal/privacy-policy (all answered HTTP 200 on 2026-12-12; their content was not
+  reviewed). Open points for that review: the sending region chosen for the domain
+  (https://resend.com/docs/dashboard/domains/regions), international transfer terms, retention of
+  message content, and the obligations of AUTH_PLAN Q-A08 (India's Digital Personal Data Protection
+  Act, 2023).
+- Security posture: Resend publishes a security page (https://resend.com/security, HTTP 200 on
+  2026-12-12, content not reviewed). Credentials are API keys; each sending component gets its own
+  "Sending access" key restricted to its sending domain (D-A19), so one key can be revoked without
+  touching the others. Whether Resend enforces a key's domain restriction on SMTP is not stated in
+  its documentation: not verified.
+- Sending path: `smtp.resend.com` is an AWS load balancer; its certificate (2026-09-08 to
+  2027-03-24) is issued by Amazon Trust Services (Certificate Transparency,
+  https://api.certspotter.com/v1/issuances?domain=smtp.resend.com, read 2026-12-12). The SPF include
+  of a Resend domain names Amazon SES, which relays the mail.
+- Alternatives: another transactional provider with an SMTP relay (the plan's Q-A03 criteria: DKIM
+  and SPF on HookRelay's domain and a DPA), or a self-hosted MTA (deliverability and abuse handling
+  would become HookRelay's). The maintainer's decision settles the choice.
+- Rate limit: 10 requests per second per team, SMTP included
+  (https://resend.com/docs/api-reference/introduction); Keycloak itself has no per-address limit on
+  verification or reset emails (AUTH_PLAN A.1 notes, follow-up).
+
+### Keycloak image: Java trust store without eMudhra (CVE-2026-91403 re-review)
+
+- Exposure with SMTP on: Keycloak opens TLS to `smtp.resend.com:465` through `kc-egress`. Keycloak
+  26.8.2's SMTP client uses the socket factory of Keycloak's trust store and verifies the host name
+  (`mail.smtp.ssl.checkserveridentity=true` unless `tls-hostname-verifier` is `ANY`; read from the
+  bytecode of `org.keycloak.email.DefaultEmailSenderProvider` in `keycloak-services-26.8.2.jar` of
+  the pinned image). That store always includes the JDK's default store
+  (https://www.keycloak.org/server/keycloak-truststore). With the JDK still trusting eMudhra
+  intermediates that should be distrusted (Red Hat: will_not_fix), a mis-issued certificate for the
+  relay would let an on-path attacker read verification and reset links and the API key, so the
+  finding is reachable once SMTP is on.
+- Options considered: (1) pin the SMTP connection's trust with `truststore-paths`: not possible,
+  that option only adds certificates; (2) remove eMudhra's roots from the image's Java trust store:
+  within the existing image build, keeps every other CA, no runtime option; (3) accept the risk with
+  a narrower statement: leaves the interception path open. **Recommended and implemented: (2)**,
+  plus the rewritten exception (Trivy matches the package version, so the finding stays).
+- Implementation: the `truststore` stage of `deploy/keycloak/Dockerfile` (same pinned base) deletes
+  every entry whose owner names eMudhra or emSign from `/etc/pki/ca-trust/extracted/java/cacerts`
+  (the target of `$JAVA_HOME/lib/security/cacerts`) with `keytool`, fails if one remains or if any
+  other entry was lost, and the runtime stage copies the file back (root-owned, 0444). On
+  2026-12-12 the store held 118 roots; one was eMudhra's (`emsignrootca-g1`); 117 remain, Amazon
+  Root CA 1 to 4 and Starfield Services Root CA G2 among them. `scripts/verify-compose-prod.py`
+  (rule `smtp-overlay`) requires the stage and the copy, and rule `keycloak-service` refuses
+  `KC_TLS_HOSTNAME_VERIFIER`, `KC_TRUSTSTORE_*`, `KC_SPI_TRUSTSTORE_*` and Java options that change
+  trust in Keycloak's environment.
+- Residual risk: an eMudhra intermediate cross-certified by a root that stays trusted (none known;
+  not verified), and the OpenSSL/PEM bundles of the image, which still include eMudhra but which
+  Keycloak does not use for its connections.
+- The other Keycloak exceptions, re-reviewed for SMTP: CVE-2026-102554 (Guava deserialization) is
+  unchanged, because Keycloak's mail client deserializes nothing and SMTP adds no Java
+  deserialization of remote input; CVE-2026-136270 (glibc `gettext` in setuid programs) is unchanged,
+  because SMTP adds no local user or privileged program. Neither statement mentions SMTP or egress.
+- **Status of the rewritten CVE-2026-91403 statement: PROPOSED, pending the maintainer's approval**
+  (AGENTS.md section 4.5: advisory, component `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9,
+  reason, compensating controls, owner the maintainer, review date 2026-12-12, expiry 2027-01-04,
+  removal when a Keycloak image's JDK distrusts the intermediates). `deploy/bin/deploy.sh` refuses
+  `KEYCLOAK_SMTP_ENABLED=true` while the statement says "pending maintainer approval"; the approval
+  replaces that phrase with "APPROVED by the maintainer on <date>".
+
+### Verification (2026-12-12, macOS arm64, Docker Engine 29.9.3)
+
+| Command | Result |
+|---|---|
+| `docker build deploy/keycloak` (BuildKit) and the same with `DOCKER_BUILDKIT=0` (the legacy builder that Testcontainers' `ImageFromDockerfile` uses) | exit 0 both; the `truststore` stage logs `truststore: removed emsignrootca-g1` |
+| `keytool -list -cacerts` in the built image | 117 entries, 0 owned by eMudhra or emSign, the store root-owned and 0444 |
+| `kc.sh start-dev` of the built image (no database, no network egress) | started, `/health/ready` 200 on 9000: the changed store loads |
+| `scripts/scan-containers.sh` with `HOOKRELAY_IMAGE=hookrelay-keycloak:<local>` and `deploy/keycloak/trivyignore.yaml` | exit 1, **not verified**: Trivy could not download its Java database through the development proxy (x509 error); the secret scan of the tracked files passed (0 findings) |
+| Trivy 0.76.2 offline with the cached database of 2026-12-11 (`--pkg-types os --skip-dirs /opt/keycloak --offline-scan`, same ignore file) | exit 0: 0 unsuppressed HIGH/CRITICAL, 4 suppressed (CVE-2026-136270 on three glibc packages, CVE-2026-91403). The Java libraries under `/opt/keycloak` were not scanned (no Java database): CI's `image-scans` gate covers them |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 1023 tests, OK |
+| `python3 scripts/verify-compose-prod.py` | 27 of 27 rules pass (with and without `compose.smtp.yml`) |
+| every other `scripts/check-*.py` (`check-frontend-sbom.py` needs an SBOM argument; `check-beta-host.py` probes the live beta host and was not run) | exit 0 each |
+
+Not verified: a TLS handshake with `smtp.resend.com` (outbound 465 and 587 are blocked on the
+development network), any email actually sent, the linux/amd64 build of the image, shellcheck (not
+installed), `verify-egress.sh` on a host, and the live smoke of `scripts/verify-compose-prod.py`.

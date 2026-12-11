@@ -24,7 +24,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `caddy/snippets/edge-hardening.caddy`, `caddy/keycloak-site.caddy` | the shared edge snippets (headers, forwarded-header removal, redacted access log) and the sign-in site (step A.1) |
 | `caddy/dashboard-site.caddy` | the dashboard site (step F.3): the shared headers with `Referrer-Policy: same-origin`, the body cap (1 KiB on `/invitations/stash*`, F.4), the proxy to `frontend:3000` with its `/healthz` health check, and its own redacted access log |
 | `keycloak/` | Keycloak (step A.1, ADR-028): the optimized image's `Dockerfile`, the realm import template `realm/hookrelay-realm.json`, `bin/render-realm.py`, `bin/configure-realm.sh`, and the rule for later realm changes (`changes/README.md`) |
-| `compose.smtp.yml` | overlay for `KEYCLOAK_SMTP_ENABLED=true` only: network `kc-egress` for Keycloak's SMTP (deferred, question Q-A03) |
+| `compose.smtp.yml` | overlay for `KEYCLOAK_SMTP_ENABLED=true` only: network `kc-egress` for Keycloak's SMTP to Resend's relay (question Q-A03; staging, the beta keeps SMTP off) |
 | `postgres/initdb/20-keycloak-database.sh`, `postgres/bin/ensure-keycloak-database.sh` | Keycloak's database and least-privilege role, on a new and on an existing data directory |
 | `postgres/initdb/10-application-role.sh` | creates the non-superuser application role on a new data directory |
 | `rabbitmq/20-hookrelay-application-user.conf` | the broker's application user: no management tag, permissions on `hookrelay.*` only |
@@ -534,8 +534,9 @@ authorization stays in HookRelay's database. It has no published port and no Int
 only through the opt-in overlay), and the machine API neither waits for it nor needs it.
 
 - **Image**: `hookrelay-keycloak`, built by the release workflow from `keycloak/Dockerfile` (the
-  pinned official image, optimized build), Trivy-scanned before push and signed. `deploy.sh`
-  refuses a `KEYCLOAK_IMAGE` other than the one in `keycloak-image-digest.txt`.
+  pinned official image, optimized build, its Java trust store without eMudhra's root: decision
+  D-A21, CVE-2026-91403), Trivy-scanned before push and signed. `deploy.sh` refuses a
+  `KEYCLOAK_IMAGE` other than the one in `keycloak-image-digest.txt`.
 - **Container**: user 1000, read-only root file system with three tmpfs mounts, no capability,
   `no-new-privileges`, 1,024 MiB (PROPOSED, question Q-A05; 1,000 scripted logins measured about
   600 MiB), 512 processes. PostgreSQL's limit grows to 1,280 MiB for the second database.
@@ -553,9 +554,13 @@ only through the opt-in overlay), and the machine API neither waits for it nor n
 - **Realm**: `keycloak/realm/hookrelay-realm.json` is rendered with the two origins by
   `keycloak/bin/render-realm.py` into `HOOKRELAY_RUNTIME_DIR/keycloak-import/` and imported on the
   first start only; later changes follow `keycloak/changes/README.md`.
-- **SMTP is deferred** (question Q-A03): with `KEYCLOAK_SMTP_ENABLED=false` registration stops at
-  email verification and password reset cannot complete. The runbook has a PROPOSED procedure for
-  marking a known user's email as verified in staging and the beta.
+- **SMTP** (question Q-A03, decisions D-A19 to D-A21): Resend's relay `smtp.resend.com` on port 465
+  (implicit TLS), user `resend`, Keycloak's own API key as `keycloak-smtp-password`, sender on the
+  environment's notify domain (`notify.staging.hook-relay.dev` on staging). Staging enables it with
+  the procedure of [keycloak-operations.md, SMTP settings](../docs/runbooks/keycloak-operations.md#smtp-settings-resend-question-q-a03);
+  `deploy.sh` refuses it until the maintainer approves the re-reviewed Trivy exception. The beta keeps
+  `KEYCLOAK_SMTP_ENABLED=false`: registration stops at email verification, "Forgot password" is off,
+  and the runbook has a PROPOSED procedure for marking a known user's email as verified.
 
 Provisioning order (after steps 1 to 4 of the [provisioning order](#provisioning-order)):
 

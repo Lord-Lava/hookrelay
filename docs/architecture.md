@@ -3958,12 +3958,15 @@ Keycloak's OAuth 2.1 confidential-client profile not applied). Procedures:
    backend (and the frontend, F.3) call it `keycloak-edge`, an alias on `edge` only (the service
    name resolves to the `data` address, which `from_data` drops for the backend; Deployment item 3).
    `from_edge` admits Caddy, the backend and the frontend address to port 8080 only (9000 stays
-   closed); `from_data` admits Keycloak to PostgreSQL 5432 only. SMTP is deferred (question Q-A03):
-   the overlay `deploy/compose.smtp.yml` adds network `kc-egress` (`172.32.0.0/24`, `hr-kc-egress`,
-   Keycloak `172.32.0.30`; `172.31.0.0/24` is the backup network of R8.5) only when
-   `KEYCLOAK_SMTP_ENABLED=true`, and `from_kc_egress` allows TCP 465 and 587 to public addresses.
-   Until then email verification and password reset cannot complete; the runbook's procedure for
-   marking a known user's email as verified is a PROPOSED maintainer decision.
+   closed); `from_data` admits Keycloak to PostgreSQL 5432 only. SMTP goes to Resend's relay
+   (question Q-A03, AUTH_PLAN D-A19 to D-A21, 2026-12-12: `smtp.resend.com:465`, implicit TLS, on
+   staging; the beta keeps it off): the overlay `deploy/compose.smtp.yml` adds network `kc-egress`
+   (`172.32.0.0/24`, `hr-kc-egress`, Keycloak `172.32.0.30`; `172.31.0.0/24` is the backup network of
+   R8.5) only when `KEYCLOAK_SMTP_ENABLED=true`, and `from_kc_egress` allows TCP 465 and 587 to
+   public addresses. Keycloak's image trusts no eMudhra root (D-A21), and `deploy.sh` refuses SMTP
+   until the maintainer approves the re-reviewed Trivy exception. Without SMTP (the beta) email
+   verification and password reset cannot complete, "Forgot password" is off, and the runbook's
+   procedure for marking a known user's email as verified is a PROPOSED maintainer decision.
 6. **Local stack.** `docker-compose.yml` runs the same image with the local realm file
    (`config/keycloak/hookrelay-realm.local.json`, `verifyEmail` false, `http://localhost:3001`)
    on `127.0.0.1:8180`, issuer `http://localhost:8180/realms/hookrelay`.
