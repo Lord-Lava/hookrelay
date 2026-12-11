@@ -136,13 +136,14 @@ class PublisherCrashFailureInjectionTest extends AbstractHookRelayIntegrationTes
     Future<Integer> poll;
     try (ContainerPause _ = ContainerPause.pause(SharedContainers.rabbitmq())) {
       poll = pollThread.submit(publisher::publishPendingMessages);
+      // A's expired rows are still IN_FLIGHT under A until B's lease recovery runs, so the probe
+      // waits for an owner other than A
       String ownerB =
           Poll.untilPresent(
               Duration.ofSeconds(3),
               Duration.ofMillis(10),
               "the crashed owner's rows claimed by the context's publisher",
-              () -> inFlightOwner(rows));
-      assertThat(ownerB).isNotEqualTo(CRASHED_OWNER);
+              () -> inFlightOwner(rows).filter(owner -> !owner.equals(CRASHED_OWNER)));
 
       // Then: A's mark while B holds the rows is fenced on the lease owner and changes nothing
       assertThat(outboxStore.markPublished(rows, CRASHED_OWNER)).isEmpty();
