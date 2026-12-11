@@ -1199,11 +1199,14 @@ Sources: [`ConsoleKeycloakE2ETest`](../../backend/src/test/java/com/hookrelay/id
 
 ## 7.23 Which key validates a console token
 
-The backend keeps the realm's key set in memory (one cache per instance, no background refresh) and
-fetches it from the JWKS URI on the request thread, before any controller and outside any
-transaction. A new realm key (a rotation: add an active RS256 key with a higher priority than the
-current one) gives new tokens an unknown `kid`, which triggers one fetch; the old key stays
-published, so tokens it signed stay valid until they expire. Keycloak keeps its keys in its
+The backend keeps the realm's key set in memory (one cache per instance, no scheduled refresh) and
+fetches it from the JWKS URI before any controller and outside any transaction: the first fetch
+and the refetch after the cache TTL on the request thread, the refetch for an unknown `kid` on one
+shared virtual thread, which the request waits for at most 100 ms (`jwks-unknown-kid-wait`,
+finding R9.1-D3). A new realm key (a rotation: add an active RS256 key with a higher priority than
+the current one) gives new tokens an unknown `kid`, which triggers one fetch; if it takes longer
+than the wait, the request is refused and the fetch carries on, so a retry validates. The old key
+stays published, so tokens it signed stay valid until they expire. Keycloak keeps its keys in its
 database, so a restart publishes the same set.
 
 ```mermaid
@@ -1223,7 +1226,7 @@ flowchart TB
     cached -->|"yes"| verify
     cached -->|"no: an unknown kid, or the set is older"| allowed
     allowed -->|"no"| reject
-    allowed -->|"yes"| fetch
+    allowed -->|"yes (for an unknown kid: one shared<br/>refetch, awaited at most 100 ms)"| fetch
     fetch -->|"200"| fresh
     fresh -->|"yes"| verify
     fresh -->|"no"| reject
@@ -1237,13 +1240,16 @@ flowchart TB
 
 The values are the defaults of `hookrelay.console.oidc.*` (`jwks-cache-ttl` 5m,
 `jwks-min-refetch-interval` 30s, `jwks-outage-tolerance` 1h, `jwks-connect-timeout` and
-`jwks-read-timeout` 2s). Sources:
+`jwks-read-timeout` 2s, `jwks-unknown-kid-wait` 100ms; past the wait the request takes the 401 and
+the refetch's result serves the retry). Sources:
 [`ConsoleJwtDecoderFactory`](../../backend/src/main/java/com/hookrelay/auth/console/ConsoleJwtDecoderFactory.java),
 [`ConsoleProperties`](../../backend/src/main/java/com/hookrelay/console/ConsoleProperties.java),
 [`ConsoleKeycloakE2ETest`](../../backend/src/test/java/com/hookrelay/identity/ConsoleKeycloakE2ETest.java)
 (rotation and restart), `ConsoleAuthenticationHttpIntegrationTest` (an unknown-kid flood costs at
 most two fetches per interval; an unreachable JWKS with a cached key answers 200, with an unknown
-kid 401). Decision:
+kid 401), `ConsoleJwksSlowEndpointHttpIntegrationTest` and
+`ConsoleJwksKeyRotationHttpIntegrationTest` (a slow JWKS: the unknown-kid wait, the rotation
+retry). Decision:
 [ADR-029](../architecture.md#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission).
 
 ## 7.24 A dashboard request: the proxy, the session and the loop breaker

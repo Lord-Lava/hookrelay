@@ -11,9 +11,17 @@ Keycloak and the machine API have no start-up dependency in either direction: wi
 sign-in host, every token refresh, and therefore console use (step A.2) within one access-token
 lifetime (5 minutes): the backend keeps validating unexpired tokens against its cached key set for
 at most `hookrelay.console.oidc.jwks-outage-tolerance` (1 hour), and refuses a token signed with a
-key it has not cached. A restart on the same database is safe: the realm's signing keys and the
-user sessions live in database `keycloak`, so tokens and refresh tokens issued before the restart
-stay valid (`ConsoleKeycloakE2ETest`, step A.9).
+key it has not cached. Such a token starts (or joins) one refetch of the key set that runs off the
+request thread, and waits for it at most `hookrelay.console.oidc.jwks-unknown-kid-wait` (100 ms):
+while Keycloak is slow, a flood of unknown-`kid` tokens holds each request thread, which the
+machine API shares, for about 100 ms instead of the 2-second JWKS timeout (finding R9.1-D3), and is
+answered with the console's ordinary 401. The refetch carries on within the JWKS timeouts, so a key
+Keycloak rotated in during a slowdown validates once it completes; until then a token of the new
+key is refused, and the dashboard ends that session (the user signs in again). The first fetch
+after a backend start and the refetch after the 5-minute cache still run on a request thread,
+bounded by the JWKS timeouts. A restart on the same database is safe: the realm's signing keys and
+the user sessions live in database `keycloak`, so tokens and refresh tokens issued before the
+restart stay valid (`ConsoleKeycloakE2ETest`, step A.9).
 
 ## Trigger
 

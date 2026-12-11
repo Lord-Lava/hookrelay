@@ -279,6 +279,9 @@ encoded separators and control characters).
   every-operation proofs with a valid token from `testsupport.oidc.TestOidcProvider`, a loopback
   identity provider that serves a JWKS and userinfo and mints Keycloak-shaped and deliberately
   broken tokens (`ConsoleAuthenticationHttpIntegrationTest`, `ConsoleFailureHttpIntegrationTest`).
+  It can hold its JWKS answers until released (a slow Keycloak, without a sleep) and publish a
+  second, rotated key (`ConsoleJwksSlowEndpointHttpIntegrationTest`,
+  `ConsoleJwksKeyRotationHttpIntegrationTest`, finding R9.1-D3).
   The console authorization tests (step A.3) seed users, organizations and memberships with
   `testsupport.console.ConsoleFixtures` and call the console through `testsupport.console.ConsoleHttp`;
   `ConsolePermissionMatrixHttpIntegrationTest` restates Section 6.3 of the plan as one case per
