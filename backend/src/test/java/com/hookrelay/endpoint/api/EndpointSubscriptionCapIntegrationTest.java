@@ -188,7 +188,7 @@ class EndpointSubscriptionCapIntegrationTest extends AbstractHookRelayIntegratio
     return client.send(
         HttpRequest.newBuilder(
                 URI.create(
-                    "http://localhost:"
+                    "http://127.0.0.1:"
                         + port
                         + "/v1/endpoints/"
                         + endpoint
