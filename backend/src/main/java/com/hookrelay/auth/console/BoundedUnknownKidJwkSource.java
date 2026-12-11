@@ -11,6 +11,7 @@ import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -18,6 +19,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.MDC;
 
 /**
  * The console's {@link JWKSource}: the lookup of Nimbus's {@code JWKSetBasedJWKSource}, except that
@@ -37,8 +39,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * flight, so the fetches stay those the rate-limited source allows (at most two per refetch
  * interval) and at most one refresh thread exists. A request the refresh has not answered within
  * the wait fails with {@link JWKSetUnavailableException}, which the console chain answers with its
- * 401. The refresh carries on and caches what it fetched, so a key Keycloak rotated in validates on
- * the client's retry.
+ * 401, and counts {@code hookrelay.console.jwks_unknown_kid_wait_expiries}. The refresh carries on
+ * and caches what it fetched, so a key Keycloak rotated in validates on the client's retry. It runs
+ * with a copy of the starting request's MDC (its {@code requestId}), so a failed fetch's warning is
+ * correlated, and clears the MDC when it ends.
+ *
+ * <p>An {@link Error} of the refresh (for example {@link OutOfMemoryError}) is rethrown, never
+ * turned into a 401.
  */
 final class BoundedUnknownKidJwkSource implements JWKSource<SecurityContext> {
 
@@ -47,15 +54,19 @@ final class BoundedUnknownKidJwkSource implements JWKSource<SecurityContext> {
 
   private final JWKSetSource<SecurityContext> keys;
   private final long waitNanos;
+  private final Runnable waitExpired;
   private final AtomicReference<FutureTask<JWKSet>> refresh = new AtomicReference<>();
 
   /**
    * @param keys the caching, rate-limited and outage-tolerant source {@code JWKSourceBuilder} built
    * @param unknownKidWait the longest a request waits for the refresh; zero never waits
+   * @param waitExpired called once for each request whose wait expired
    */
-  BoundedUnknownKidJwkSource(JWKSetSource<SecurityContext> keys, Duration unknownKidWait) {
+  BoundedUnknownKidJwkSource(
+      JWKSetSource<SecurityContext> keys, Duration unknownKidWait, Runnable waitExpired) {
     this.keys = Objects.requireNonNull(keys, "keys");
     this.waitNanos = unknownKidWait.toNanos();
+    this.waitExpired = Objects.requireNonNull(waitExpired, "waitExpired");
   }
 
   @Override
@@ -75,9 +86,13 @@ final class BoundedUnknownKidJwkSource implements JWKSource<SecurityContext> {
     try {
       return running.get(waitNanos, TimeUnit.NANOSECONDS);
     } catch (TimeoutException stillRunning) {
+      waitExpired.run();
       throw new JWKSetUnavailableException(
           "JWK set refresh still running after the unknown-kid wait", stillRunning);
     } catch (ExecutionException failed) {
+      if (failed.getCause() instanceof Error error) {
+        throw error;
+      }
       throw new KeySourceException("JWK set refresh failed", failed.getCause());
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
@@ -93,12 +108,21 @@ final class BoundedUnknownKidJwkSource implements JWKSource<SecurityContext> {
       if (current != null && !current.isDone()) {
         return current;
       }
+      Map<String, String> logContext = MDC.getCopyOfContextMap();
       FutureTask<JWKSet> next =
-          new FutureTask<>(() ->
-              keys.getJWKSet(
+          new FutureTask<>(() -> {
+            if (logContext != null) {
+              MDC.setContextMap(logContext);
+            }
+            try {
+              return keys.getJWKSet(
                   JWKSetCacheRefreshEvaluator.referenceComparison(outdated),
                   System.currentTimeMillis(),
-                  context));
+                  context);
+            } finally {
+              MDC.clear();
+            }
+          });
       if (refresh.compareAndSet(current, next)) {
         start(next);
         return next;

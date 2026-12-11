@@ -6,8 +6,9 @@ import io.micrometer.core.instrument.MeterRegistry;
 
 /**
  * The console's meters (step A.2 of {@code docs/AUTH_PLAN.md}, H.7; {@code docs/observability.md}):
- * {@code hookrelay.console.requests{outcome}} and {@code hookrelay.console.jwks_fetch_failures}.
- * Tags are bounded: no user, organization or path.
+ * {@code hookrelay.console.requests{outcome}}, {@code hookrelay.console.jwks_fetch_failures} and
+ * {@code hookrelay.console.jwks_unknown_kid_wait_expiries}. Tags are bounded: no user, organization
+ * or path.
  *
  * <p>The outcomes are decisions, not requests: {@code authenticated}, {@code unauthenticated} and
  * {@code email_unverified} are the user checks (step A.2); {@code forbidden} and {@code not_found}
@@ -25,6 +26,7 @@ public class ConsoleRequestMetrics {
   private final Counter notFound;
   private final Counter rateLimited;
   private final Counter jwksFetchFailures;
+  private final Counter jwksUnknownKidWaitExpiries;
 
   public ConsoleRequestMetrics(MeterRegistry registry) {
     authenticated = outcome(registry, "authenticated");
@@ -36,6 +38,11 @@ public class ConsoleRequestMetrics {
     jwksFetchFailures =
         Counter.builder(HookRelayMeters.CONSOLE_JWKS_FETCH_FAILURES)
             .description("JWKS retrievals from the identity provider that failed")
+            .register(registry);
+    jwksUnknownKidWaitExpiries =
+        Counter.builder(HookRelayMeters.CONSOLE_JWKS_UNKNOWN_KID_WAIT_EXPIRIES)
+            .description(
+                "Unknown-kid console requests refused because the key refetch was too slow")
             .register(registry);
   }
 
@@ -81,5 +88,13 @@ public class ConsoleRequestMetrics {
   /** A JWKS request failed (connection, timeout, non-2xx status, oversized body). */
   public void jwksFetchFailed() {
     jwksFetchFailures.increment();
+  }
+
+  /**
+   * An unknown-{@code kid} request's wait for the key set refetch expired; it was refused while the
+   * refetch carried on (finding R9.1-D3).
+   */
+  public void jwksUnknownKidWaitExpired() {
+    jwksUnknownKidWaitExpiries.increment();
   }
 }

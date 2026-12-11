@@ -87,7 +87,8 @@ public class ConsoleJwtDecoderFactory {
             .retrying(false)
             .build();
     JWKSource<SecurityContext> keys =
-        new BoundedUnknownKidJwkSource(keySetSource(built), oidc.jwksUnknownKidWait());
+        new BoundedUnknownKidJwkSource(
+            keySetSource(built), oidc.jwksUnknownKidWait(), metrics::jwksUnknownKidWaitExpired);
     NimbusJwtDecoder decoder =
         NimbusJwtDecoder.withJwkSource(keys)
             .jwsAlgorithm(SignatureAlgorithm.RS256)

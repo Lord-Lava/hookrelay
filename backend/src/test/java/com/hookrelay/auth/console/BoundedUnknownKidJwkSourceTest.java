@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
 
 /**
  * The bounded unknown-{@code kid} wait of the console's key source ({@link
@@ -43,6 +44,7 @@ class BoundedUnknownKidJwkSourceTest {
   private JWK current;
   private JWK rotated;
   private ScriptedKeys keys;
+  private final AtomicInteger expiries = new AtomicInteger();
 
   @BeforeEach
   void keys() throws JOSEException {
@@ -62,7 +64,8 @@ class BoundedUnknownKidJwkSourceTest {
   void givenKidInCachedSet_whenGet_thenCachedKeyWithoutRefresh() throws Exception {
     // Given
     keys.hold();
-    BoundedUnknownKidJwkSource source = new BoundedUnknownKidJwkSource(keys, WAIT);
+    BoundedUnknownKidJwkSource source =
+        new BoundedUnknownKidJwkSource(keys, WAIT, expiries::incrementAndGet);
 
     // When
     List<JWK> found = source.get(selector("current"), null);
@@ -78,7 +81,8 @@ class BoundedUnknownKidJwkSourceTest {
   void givenSlowRefresh_whenUnknownKid_thenUnavailableAfterTheWaitAndRefreshOffRequestThread() {
     // Given: the refresh does not answer
     keys.hold();
-    BoundedUnknownKidJwkSource source = new BoundedUnknownKidJwkSource(keys, WAIT);
+    BoundedUnknownKidJwkSource source =
+        new BoundedUnknownKidJwkSource(keys, WAIT, expiries::incrementAndGet);
 
     // When
     long started = System.nanoTime();
@@ -97,13 +101,15 @@ class BoundedUnknownKidJwkSourceTest {
     assertThat(keys.refreshThread().getName()).isEqualTo("hookrelay-jwks-refresh");
     assertThat(keys.refreshThread().isVirtual()).isTrue();
     assertThat(keys.refreshThread().isAlive()).isTrue();
+    assertThat(expiries).hasValue(1);
   }
 
   @Test
   void givenZeroWait_whenUnknownKidAndSlowRefresh_thenUnavailableWithoutWaiting() {
     // Given
     keys.hold();
-    BoundedUnknownKidJwkSource source = new BoundedUnknownKidJwkSource(keys, Duration.ZERO);
+    BoundedUnknownKidJwkSource source =
+        new BoundedUnknownKidJwkSource(keys, Duration.ZERO, expiries::incrementAndGet);
 
     // When
     long started = System.nanoTime();
@@ -121,7 +127,8 @@ class BoundedUnknownKidJwkSourceTest {
       throws Exception {
     // Given
     keys.hold();
-    BoundedUnknownKidJwkSource source = new BoundedUnknownKidJwkSource(keys, WAIT);
+    BoundedUnknownKidJwkSource source =
+        new BoundedUnknownKidJwkSource(keys, WAIT, expiries::incrementAndGet);
 
     // When: 16 requests at once, each with a key ID the cached set lacks
     List<String> outcomes =
@@ -138,6 +145,7 @@ class BoundedUnknownKidJwkSourceTest {
     // Then: each was refused after the wait, and only one refresh reached the source
     assertThat(outcomes).hasSize(16).containsOnly("JWKSetUnavailableException");
     assertThat(keys.refreshes()).isEqualTo(1);
+    assertThat(expiries).hasValue(16);
   }
 
   @Test
@@ -145,7 +153,7 @@ class BoundedUnknownKidJwkSourceTest {
       throws Exception {
     // Given: a prompt refresh, a generous wait
     BoundedUnknownKidJwkSource source =
-        new BoundedUnknownKidJwkSource(keys, Duration.ofSeconds(10));
+        new BoundedUnknownKidJwkSource(keys, Duration.ofSeconds(10), expiries::incrementAndGet);
 
     // When
     List<JWK> found = source.get(selector("rotated"), null);
@@ -153,6 +161,7 @@ class BoundedUnknownKidJwkSourceTest {
     // Then
     assertThat(found).containsExactly(rotated);
     assertThat(keys.refreshes()).isEqualTo(1);
+    assertThat(expiries).hasValue(0);
   }
 
   @Test
@@ -160,7 +169,8 @@ class BoundedUnknownKidJwkSourceTest {
       throws Exception {
     // Given: the first request gave up waiting for a held refresh
     keys.hold();
-    BoundedUnknownKidJwkSource source = new BoundedUnknownKidJwkSource(keys, WAIT);
+    BoundedUnknownKidJwkSource source =
+        new BoundedUnknownKidJwkSource(keys, WAIT, expiries::incrementAndGet);
     assertThatThrownBy(() -> source.get(selector("rotated"), null))
         .isInstanceOf(JWKSetUnavailableException.class);
 
@@ -178,7 +188,7 @@ class BoundedUnknownKidJwkSourceTest {
   void givenRefreshStillMissingTheKid_whenUnknownKid_thenNoKeyAndNoError() throws Exception {
     // Given
     BoundedUnknownKidJwkSource source =
-        new BoundedUnknownKidJwkSource(keys, Duration.ofSeconds(10));
+        new BoundedUnknownKidJwkSource(keys, Duration.ofSeconds(10), expiries::incrementAndGet);
 
     // When
     List<JWK> found = source.get(selector("never-published"), null);
@@ -196,7 +206,7 @@ class BoundedUnknownKidJwkSourceTest {
     // Given: the rate-limited source refuses the first refresh
     keys.failNextRefresh(new RateLimitReachedException());
     BoundedUnknownKidJwkSource source =
-        new BoundedUnknownKidJwkSource(keys, Duration.ofSeconds(10));
+        new BoundedUnknownKidJwkSource(keys, Duration.ofSeconds(10), expiries::incrementAndGet);
 
     // When
     assertThatThrownBy(() -> source.get(selector("rotated"), null))
@@ -210,10 +220,43 @@ class BoundedUnknownKidJwkSourceTest {
   }
 
   @Test
+  void givenRefreshThrowsError_whenUnknownKid_thenErrorRethrownNotMappedToKeySourceException() {
+    // Given: the refresh fails with an Error, not an exception of the key source
+    StackOverflowError fatal = new StackOverflowError("scripted");
+    keys.failNextRefreshWith(fatal);
+    BoundedUnknownKidJwkSource source =
+        new BoundedUnknownKidJwkSource(keys, Duration.ofSeconds(10), expiries::incrementAndGet);
+
+    // When / Then: the Error propagates as itself, so it is never answered as an ordinary 401
+    assertThatThrownBy(() -> source.get(selector("rotated"), null)).isSameAs(fatal);
+    assertThat(expiries).hasValue(0);
+  }
+
+  @Test
+  void givenRequestMdc_whenRefreshRuns_thenRefreshThreadCarriesCopyAndRequestMdcUnchanged()
+      throws Exception {
+    // Given: the request thread's correlation identifier
+    BoundedUnknownKidJwkSource source =
+        new BoundedUnknownKidJwkSource(keys, Duration.ofSeconds(10), expiries::incrementAndGet);
+    MDC.put("requestId", "req-r91-d3");
+    try {
+      // When
+      source.get(selector("rotated"), null);
+
+      // Then: the refresh logged under the same requestId; the request's MDC is untouched
+      assertThat(keys.refreshRequestId()).isEqualTo("req-r91-d3");
+      assertThat(MDC.get("requestId")).isEqualTo("req-r91-d3");
+    } finally {
+      MDC.remove("requestId");
+    }
+  }
+
+  @Test
   void givenInterruptedRequestThread_whenWaitingForRefresh_thenUnavailableAndInterruptKept() {
     // Given
     keys.hold();
-    BoundedUnknownKidJwkSource source = new BoundedUnknownKidJwkSource(keys, WELL_ABOVE_WAIT);
+    BoundedUnknownKidJwkSource source =
+        new BoundedUnknownKidJwkSource(keys, WELL_ABOVE_WAIT, expiries::incrementAndGet);
 
     // When
     Thread.currentThread().interrupt();
@@ -247,6 +290,8 @@ class BoundedUnknownKidJwkSourceTest {
     private final AtomicInteger refreshes = new AtomicInteger();
     private final AtomicReference<Thread> refreshThread = new AtomicReference<>();
     private final AtomicReference<KeySourceException> nextFailure = new AtomicReference<>();
+    private final AtomicReference<Error> nextError = new AtomicReference<>();
+    private final AtomicReference<String> refreshRequestId = new AtomicReference<>();
     private volatile CountDownLatch gate = new CountDownLatch(0);
 
     ScriptedKeys(JWKSet initial, JWKSet refreshedSet) {
@@ -264,6 +309,14 @@ class BoundedUnknownKidJwkSourceTest {
 
     void failNextRefresh(KeySourceException failure) {
       nextFailure.set(failure);
+    }
+
+    void failNextRefreshWith(Error error) {
+      nextError.set(error);
+    }
+
+    String refreshRequestId() {
+      return refreshRequestId.get();
     }
 
     int refreshes() {
@@ -288,6 +341,7 @@ class BoundedUnknownKidJwkSourceTest {
       }
       refreshes.incrementAndGet();
       refreshThread.set(Thread.currentThread());
+      refreshRequestId.set(MDC.get("requestId"));
       try {
         if (!gate.await(30, TimeUnit.SECONDS)) {
           throw new JWKSetUnavailableException("held refresh never released");
@@ -295,6 +349,10 @@ class BoundedUnknownKidJwkSourceTest {
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
         throw new JWKSetUnavailableException("interrupted", interrupted);
+      }
+      Error error = nextError.getAndSet(null);
+      if (error != null) {
+        throw error;
       }
       KeySourceException failure = nextFailure.getAndSet(null);
       if (failure != null) {
