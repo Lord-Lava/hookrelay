@@ -34,14 +34,14 @@ RUN set -eu; \
     chmod 0644 "$store"; \
     count() { keytool -list -keystore "$store" -storepass changeit | grep -c 'trustedCertEntry'; }; \
     before=$(count); \
-    aliases=$(keytool -list -v -keystore "$store" -storepass changeit | \
-        sed -n -e '/^Alias name: /h' -e '/^Owner: .*\(eMudhra\|emSign\)/I{x;s/^Alias name: //p}'); \
+    keytool -list -v -keystore "$store" -storepass changeit | \
+        sed -n -e '/^Alias name: /h' -e '/^Owner: .*\(eMudhra\|emSign\)/I{x;s/^Alias name: //p}' >/opt/truststore/remove; \
     removed=0; \
-    for alias in $aliases; do \
-        keytool -delete -noprompt -alias "$alias" -keystore "$store" -storepass changeit; \
+    while IFS= read -r alias; do \
+        keytool -delete -noprompt -alias "$alias" -keystore "$store" -storepass changeit </dev/null; \
         echo "truststore: removed $alias"; \
         removed=$((removed + 1)); \
-    done; \
+    done </opt/truststore/remove; \
     if keytool -list -v -keystore "$store" -storepass changeit | grep -i -E '^(Owner|Issuer): .*(emudhra|emsign)'; then \
         echo "truststore: an eMudhra certificate is still trusted" >&2; exit 1; \
     fi; \

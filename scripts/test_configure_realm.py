@@ -28,6 +28,10 @@ while [ $# -gt 0 ] && [ "$1" != keycloak ]; do shift; done
 shift
 case "$1" in
 rm) exit 0 ;;
+keytool)
+  [ "${FAKE_KEYTOOL_FAIL:-}" = 1 ] && { echo "keytool error" >&2; exit 1; }
+  printf '%b' "${FAKE_TRUSTSTORE:-Alias name: amazonrootca1\\nEntry type: trustedCertEntry\\nOwner: CN=Amazon Root CA 1, O=Amazon, C=US\\nIssuer: CN=Amazon Root CA 1, O=Amazon, C=US\\n}"
+  exit 0 ;;
 /opt/keycloak/bin/kcadm.sh) shift ;;
 *) echo "fake compose: unexpected $*" >&2; exit 99 ;;
 esac
@@ -148,10 +152,11 @@ class ConfigureRealmTest(unittest.TestCase):
         self.assertNotIn('grants no offline_access', result.stdout)
         self.assertNotIn('realm hookrelay configured', result.stdout)
 
-
     # ==================== SMTP (RESEND) ====================
 
     def test_givenSmtpOff_whenConfigured_thenSmtpClearedAndForgotPasswordOff(self):
+        # Given: the environment of setUp, KEYCLOAK_SMTP_ENABLED=false
+
         # When
         result = self.configure()
 
@@ -181,6 +186,7 @@ class ConfigureRealmTest(unittest.TestCase):
                                  update['smtpServer'])
                 self.assertIn(f'smtp.resend.com:{port}, {label}', result.stdout)
                 self.assertIn('forgot password on', result.stdout)
+                self.assertIn('trusts no eMudhra root', result.stdout)
 
     def test_givenReplyTo_whenConfigured_thenRealmSendsReplyTo(self):
         # Given
@@ -212,6 +218,27 @@ class ConfigureRealmTest(unittest.TestCase):
 
                 # When
                 result = self.configure()
+
+                # Then
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(message, result.stderr)
+                self.assertEqual([], self.realm_updates())
+
+    def test_givenRunningImageStillTrustsEmudhra_whenConfigured_thenRefusedWithoutWritingSmtp(self):
+        cases = {
+            'an eMudhra root': ({'FAKE_TRUSTSTORE': 'Entry type: trustedCertEntry\\nOwner: CN=emSign Root CA - G1, '
+                                                    'O=eMudhra Technologies Limited, OU=emSign PKI, C=IN\\n'}, 'still trusts eMudhra'),
+            'the listing fails': ({'FAKE_KEYTOOL_FAIL': '1'}, 'cannot list the Java trust store'),
+            'an empty listing': ({'FAKE_TRUSTSTORE': 'Keystore type: JKS\\n'}, 'lists no certificate'),
+        }
+        for label, (fake, message) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.realm_log.write_text('')
+                self.smtp_settings()
+
+                # When
+                result = self.configure(**fake)
 
                 # Then
                 self.assertNotEqual(0, result.returncode)

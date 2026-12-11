@@ -44,7 +44,7 @@ boot). No other runbook file is added without updating this list and the check.
 | [`api-key-compromise.md`](api-key-compromise.md) | a leaked project API key | no | complete (R8.6) |
 | [`signing-master-key-rotation.md`](signing-master-key-rotation.md) | rotation of the signing master key with the re-encryption job, escrow and rollback | no | written by R8.4 (drilled 2026-12-04) |
 | [`secret-compromise.md`](secret-compromise.md) | a leaked signing master key (alone or with the database), database, broker, age, API, ACME or backup credential; L-19 checklist | no | written by R8.4 |
-| [`keycloak-operations.md`](keycloak-operations.md) | Keycloak procedures: temporary administrator, admin console tunnel, realm changes, client-secret and database-password rotation, SMTP, upgrade, verified email while SMTP is deferred, stuck account deletions (step A.7) | yes (step A.9) | written by A.1 |
+| [`keycloak-operations.md`](keycloak-operations.md) | Keycloak procedures: temporary administrator, admin console tunnel, realm changes, client-secret and database-password rotation, SMTP, upgrade, verified email where SMTP is off, stuck account deletions (step A.7) | yes (step A.9) | written by A.1 |
 | [`host-unlock.md`](host-unlock.md) | the beta host locked after a boot (secrets in tmpfs, ADR-025): the unlock over SSH, its refusals, overdue jobs, locking again | yes | written by R8.4b |
 | [`keycloak-outage.md`](keycloak-outage.md) | Keycloak down, unhealthy or unreachable through Caddy or from the backend; its database lost (restore) | yes (step A.9) | written by A.1 |
 

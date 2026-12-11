@@ -381,7 +381,11 @@ KEYCLOAK_IMPORT = '/opt/keycloak/data/import'
 # deploy/keycloak/Dockerfile removes (CVE-2026-91403, deploy/keycloak/trivyignore.yaml).
 KEYCLOAK_TRUST_ENVIRONMENT = re.compile(r'^(KC_TLS_HOSTNAME_VERIFIER|KC_TRUSTSTORE_.*|KC_SPI_TRUSTSTORE_.*)$')
 KEYCLOAK_JAVA_OPTIONS = ('JAVA_OPTS', 'JAVA_OPTS_APPEND', 'JAVA_OPTS_KC_HEAP', 'JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS')
-KEYCLOAK_JAVA_TRUST_OPTION = re.compile(r'javax\.net\.ssl\.|jdk\.security\.caDistrustPolicies|truststore', re.IGNORECASE)
+KEYCLOAK_JAVA_TRUST_OPTION = re.compile(r'javax\.net\.ssl\.|jdk\.security\.caDistrustPolicies|java\.security\.properties|truststore',
+                                       re.IGNORECASE)
+# Mounts that would add certificates (conf/truststores, which Keycloak reads by default) or replace
+# the trust store or the JDK's security files.
+KEYCLOAK_TRUST_PATHS = ('/opt/keycloak/conf', '/etc/pki', '/usr/lib/jvm')
 # The stage of deploy/keycloak/Dockerfile that removes eMudhra from the Java trust store, and the copy
 # of its result into the runtime image.
 KEYCLOAK_TRUSTSTORE_STAGE = re.compile(r'^FROM \S+ AS truststore$', re.MULTILINE)
@@ -802,6 +806,10 @@ def check_keycloak(config):
             problem(f'keycloak sets {variable}: its trust store and host-name verification stay the image defaults')
         elif variable in KEYCLOAK_JAVA_OPTIONS and KEYCLOAK_JAVA_TRUST_OPTION.search(str(value or '')):
             problem(f'keycloak {variable} changes the Java trust settings')
+    for volume in keycloak.get('volumes') or []:
+        target = str(volume.get('target') or '') if isinstance(volume, dict) else ''
+        if any(target == path or target.startswith(path + '/') for path in KEYCLOAK_TRUST_PATHS):
+            problem(f'keycloak mounts {target}: it would change the trust store of the image')
     imports = [volume for volume in keycloak.get('volumes') or [] if volume.get('target') == KEYCLOAK_IMPORT]
     if len(imports) != 1 or not imports[0].get('read_only'):
         problem(f'keycloak does not mount the realm import read-only at {KEYCLOAK_IMPORT}')

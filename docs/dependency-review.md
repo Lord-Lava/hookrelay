@@ -1963,8 +1963,12 @@ Resend's HTTPS API (invitations, security notifications) is a separate step with
   (AGENTS.md section 4.5: advisory, component `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9,
   reason, compensating controls, owner the maintainer, review date 2026-12-12, expiry 2027-01-04,
   removal when a Keycloak image's JDK distrusts the intermediates). `deploy/bin/deploy.sh` refuses
-  `KEYCLOAK_SMTP_ENABLED=true` while the statement says "pending maintainer approval"; the approval
-  replaces that phrase with "APPROVED by the maintainer on <date>".
+  `KEYCLOAK_SMTP_ENABLED=true`, failing closed, while the ignore file is missing, a statement says
+  "Re-review before SMTP", "pending" or "proposed" (any case), or a statement that mentions SMTP lacks
+  "APPROVED by the maintainer on <YYYY-MM-DD>"; the approval replaces "PROPOSED 2026-12-12, pending
+  maintainer approval." with that phrase and updates the test of the committed state in
+  `scripts/test_deploy_script.py`. `configure-realm.sh` also refuses to write the SMTP settings while
+  the running Keycloak's trust store lists an eMudhra certificate (an image older than this change).
 
 ### Verification (2026-12-12, macOS arm64, Docker Engine 29.9.3)
 
@@ -1975,7 +1979,7 @@ Resend's HTTPS API (invitations, security notifications) is a separate step with
 | `kc.sh start-dev` of the built image (no database, no network egress) | started, `/health/ready` 200 on 9000: the changed store loads |
 | `scripts/scan-containers.sh` with `HOOKRELAY_IMAGE=hookrelay-keycloak:<local>` and `deploy/keycloak/trivyignore.yaml` | exit 1, **not verified**: Trivy could not download its Java database through the development proxy (x509 error); the secret scan of the tracked files passed (0 findings) |
 | Trivy 0.76.2 offline with the cached database of 2026-12-11 (`--pkg-types os --skip-dirs /opt/keycloak --offline-scan`, same ignore file) | exit 0: 0 unsuppressed HIGH/CRITICAL, 4 suppressed (CVE-2026-136270 on three glibc packages, CVE-2026-91403). The Java libraries under `/opt/keycloak` were not scanned (no Java database): CI's `image-scans` gate covers them |
-| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 1023 tests, OK |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 1027 tests, OK |
 | `python3 scripts/verify-compose-prod.py` | 27 of 27 rules pass (with and without `compose.smtp.yml`) |
 | every other `scripts/check-*.py` (`check-frontend-sbom.py` needs an SBOM argument; `check-beta-host.py` probes the live beta host and was not run) | exit 0 each |
 

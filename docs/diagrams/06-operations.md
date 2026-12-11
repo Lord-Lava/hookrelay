@@ -44,7 +44,7 @@ flowchart LR
         frontend["frontend (dashboard)<br/>edge 172.30.0.40 :3000 only"]:::container
         volumes[("volumes caddy_data,<br/>postgres_data, rabbitmq_data")]:::store
     end
-    smtp["SMTP provider<br/>deferred (Q-A03)"]:::planned
+    smtp["Resend SMTP relay smtp.resend.com:465<br/>(Q-A03; staging only, off on the beta)"]:::planned
 
     internet -->|"80, 443 to hr-ingress 172.27.0.0/24"| caddy
     caddy -->|"edge 172.30.0.0/24, internal:<br/>:8080 API, :9090 readiness probe"| backend

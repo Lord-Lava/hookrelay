@@ -171,6 +171,16 @@ if [ "$smtp_enabled" = true ]; then
 	fi
 	[ -n "$smtp_user" ] || fail "KEYCLOAK_SMTP_USER is not set"
 	[ -s "$secrets_dir/keycloak-smtp-password" ] || fail "secret file keycloak-smtp-password is missing"
+	# The running image must trust no eMudhra root (decision D-A21, CVE-2026-91403, the truststore stage
+	# of deploy/keycloak/Dockerfile): checked inside the container, so an older image never receives
+	# the relay's credentials. A listing that fails or holds no entry stops the script.
+	truststore=$("${compose[@]}" exec -T keycloak keytool -list -v -cacerts -storepass changeit </dev/null) ||
+		fail "cannot list the Java trust store of the running Keycloak"
+	grep -q 'trustedCertEntry' <<<"$truststore" || fail "the Java trust store of the running Keycloak lists no certificate"
+	if grep -q -i -E '^(Owner|Issuer): .*(emudhra|emsign)' <<<"$truststore"; then
+		fail "the running Keycloak image still trusts eMudhra (CVE-2026-91403): deploy a release built with the truststore stage of deploy/keycloak/Dockerfile before SMTP"
+	fi
+	note "the running Keycloak trusts no eMudhra root"
 	python3 - "$secrets_dir/keycloak-smtp-password" "$realm_template" "$smtp_host" "$smtp_port" "$smtp_from" \
 		"$smtp_user" "$smtp_reply_to" <<'PY' |
 import json, sys

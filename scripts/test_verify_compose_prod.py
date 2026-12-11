@@ -1957,8 +1957,9 @@ class KeycloakPolicyTest(unittest.TestCase):
             'host-name verifier named at all': ('KC_TLS_HOSTNAME_VERIFIER', 'DEFAULT'),
             'extra trust store': ('KC_TRUSTSTORE_PATHS', '/opt/keycloak/conf/truststores/extra.pem'),
             'trust store SPI option': ('KC_SPI_TRUSTSTORE__FILE__HOSTNAME_VERIFICATION_POLICY', 'ANY'),
-            'javax.net.ssl trust store': ('JAVA_OPTS_APPEND', '-Djavax.net.ssl.trustStore=/tmp/cacerts'),
+            'javax.net.ssl trust store': ('JAVA_OPTS_APPEND', '-Djavax.net.ssl.trustStore=/run/cacerts'),
             'distrust policies cleared': ('JAVA_TOOL_OPTIONS', '-Djdk.security.caDistrustPolicies='),
+            'security properties replaced': ('JAVA_OPTS_APPEND', '-Djava.security.properties==/run/extra.security'),
         }
         for label, (name, value) in mutations.items():
             for checked in ('base', 'overlay'):
@@ -1973,6 +1974,22 @@ class KeycloakPolicyTest(unittest.TestCase):
 
                     # Then
                     self.assertIn('keycloak-service' if checked == 'base' else 'smtp-overlay', rules(violations))
+
+    def test_givenTrustStoreMountedIntoKeycloak_whenChecked_thenViolation(self):
+        for target in ('/opt/keycloak/conf/truststores', '/etc/pki/ca-trust/extracted/java/cacerts',
+                       '/etc/pki/java', '/usr/lib/jvm/jre/lib/security/cacerts'):
+            with self.subTest(target=target):
+                # Given
+                config = compliant()
+                config['services']['keycloak']['volumes'].append(
+                    {'type': 'bind', 'source': '/srv/extra-trust', 'target': target, 'read_only': True})
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(verify.Violation('keycloak-service', f'keycloak mounts {target}: it would change '
+                                                                   'the trust store of the image'), violations)
 
     def test_givenCommittedSmtpPremises_whenChecked_thenNoViolation(self):
         # When

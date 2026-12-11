@@ -157,15 +157,28 @@ class DeployScriptTest(unittest.TestCase):
 
     # ==================== SMTP AND THE TRIVY EXCEPTION (comment 25) ====================
 
-    def ignore_file_copy(self, text):
+    def ignore_file_copy(self, *statements):
+        """A deploy directory whose trivyignore.yaml holds one entry per statement (CVE-2099-0001, ...)
+        plus comments that quote every marker, which the check must not read as statements."""
         deploy_copy = self.work / 'deploy'
         (deploy_copy / 'keycloak').mkdir(parents=True, exist_ok=True)
-        (deploy_copy / 'keycloak' / 'trivyignore.yaml').write_text(text)
+        entries = ''.join(f'  - id: CVE-2099-000{number}\n    purls:\n      - pkg:rpm/redhat/example@1.0\n'
+                          f'    statement: >-\n      {statement}\n    expired_at: 2099-01-01\n'
+                          for number, statement in enumerate(statements, 1))
+        (deploy_copy / 'keycloak' / 'trivyignore.yaml').write_text(
+            '# A comment that quotes "Re-review before SMTP is enabled", "pending maintainer approval"\n'
+            '# and "PROPOSED" is no statement.\nvulnerabilities:\n' + entries
+            + '  # Neither is an indented comment that says pending.\n')
         return deploy_copy
 
-    def test_givenSmtpEnabledWhileTheReReviewAwaitsApproval_whenChecked_thenRefusedNamingTheEntry(self):
-        # Given: the committed exception, re-reviewed for Resend on 2026-12-12 and still PROPOSED
-        self.assertIn('pending maintainer approval', TRIVY_IGNORE.read_text(encoding='utf-8'))
+    def premises(self, *statements):
+        self.settings(KEYCLOAK_SMTP_ENABLED='true')
+        return self.run_function('check_smtp_premises', f'deploy_dir={self.ignore_file_copy(*statements)}')
+
+    def test_givenTheCommittedReReviewAwaitingApproval_whenChecked_thenSmtpRefusedNamingTheEntry(self):
+        # Given: the committed file, whose CVE-2026-91403 statement was re-reviewed for Resend on
+        # 2026-12-12 and is still PROPOSED (the maintainer's approval updates this test)
+        self.assertIn('PROPOSED 2026-12-12, pending maintainer approval.', TRIVY_IGNORE.read_text(encoding='utf-8'))
         self.settings(KEYCLOAK_SMTP_ENABLED='true')
 
         # When
@@ -174,13 +187,44 @@ class DeployScriptTest(unittest.TestCase):
         # Then
         self.assertEqual(1, result.returncode)
         self.assertIn('CVE-2026-91403', result.stderr)
+        self.assertNotIn('CVE-2026-102554', result.stderr)
         self.assertIn('deploy/keycloak/trivyignore.yaml', result.stderr)
         self.assertIn("await the maintainer's approval", result.stderr)
 
-    def test_givenSmtpEnabledWhileTheNoEgressExceptionExists_whenChecked_thenRefusedNamingTheEntry(self):
-        # Given: an exception that still rests on "SMTP is off" (the statement before the re-review)
-        deploy_copy = self.ignore_file_copy(TRIVY_IGNORE.read_text(encoding='utf-8').replace(
-            'PROPOSED 2026-12-12, pending maintainer approval.', 'Re-review before SMTP is enabled.'))
+    def test_givenAnUnapprovedOrNoEgressStatement_whenChecked_thenSmtpRefusedNamingTheEntry(self):
+        cases = {
+            'no egress': 'HIGH, matters only once Keycloak has egress. Re-review before SMTP is enabled.',
+            'proposed re-review': 'HIGH, mitigated for SMTP. PROPOSED 2026-12-12, pending maintainer approval.',
+            'reworded marker': "HIGH, mitigated for SMTP. Proposed, pending the maintainer's approval.",
+            'lower-case marker': 'HIGH, mitigated for smtp; pending maintainer approval.',
+            'SMTP review without an approval': 'HIGH, mitigated for SMTP by the trust store. Owner: maintainer.',
+            'approval without a date': 'HIGH, mitigated for SMTP. APPROVED by the maintainer on <date>.',
+        }
+        for label, statement in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.premises('HIGH, unrelated to egress. Reviewed 2026-12-09.', statement)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('CVE-2099-0002', result.stderr)
+                self.assertNotIn('CVE-2099-0001', result.stderr)
+
+    def test_givenAMarkerWrappedOverTwoLines_whenChecked_thenSmtpRefused(self):
+        # Given: a folded statement whose marker is split by a line break
+        statement = 'HIGH, mitigated for SMTP by the trust store, still\n      pending maintainer approval.'
+
+        # When
+        result = self.premises(statement)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('CVE-2099-0001', result.stderr)
+
+    def test_givenSmtpEnabledWithoutTheIgnoreFile_whenChecked_thenRefused(self):
+        # Given
+        deploy_copy = self.work / 'deploy-without-ignore-file'
+        (deploy_copy / 'keycloak').mkdir(parents=True)
         self.settings(KEYCLOAK_SMTP_ENABLED='true')
 
         # When
@@ -188,8 +232,7 @@ class DeployScriptTest(unittest.TestCase):
 
         # Then
         self.assertEqual(1, result.returncode)
-        self.assertIn('CVE-2026-91403', result.stderr)
-        self.assertIn('re-review', result.stderr)
+        self.assertIn('trivyignore.yaml is missing', result.stderr)
 
     def test_givenSmtpDisabled_whenChecked_thenTheExceptionDoesNotMatter(self):
         # When
@@ -199,16 +242,11 @@ class DeployScriptTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
 
     def test_givenSmtpEnabledAfterTheMaintainerApprovedTheReReview_whenChecked_thenAccepted(self):
-        # Given: a checkout whose re-reviewed exception the maintainer approved
-        deploy_copy = self.ignore_file_copy(
-            TRIVY_IGNORE.read_text(encoding='utf-8').replace(
-                'PROPOSED 2026-12-12, pending maintainer approval.', 'APPROVED by the maintainer on 2026-12-13.')
-            + '  # A comment that quotes "Re-review before SMTP is enabled" is no statement,\n'
-            + '  # and neither is one that says "pending maintainer approval".\n')
-        self.settings(KEYCLOAK_SMTP_ENABLED='true')
+        # Given: an SMTP re-review the maintainer approved, and an entry unrelated to egress
+        approved = 'HIGH, mitigated for SMTP by the trust store. APPROVED by the maintainer on 2026-12-13.'
 
         # When
-        result = self.run_function('check_smtp_premises', f'deploy_dir={deploy_copy}')
+        result = self.premises('HIGH, unrelated to egress. Reviewed 2026-12-09.', approved)
 
         # Then
         self.assertEqual(0, result.returncode, result.stderr)
@@ -246,6 +284,8 @@ class DeployScriptTest(unittest.TestCase):
             'port 2587': ({'KEYCLOAK_SMTP_PORT': '2587'}, 'KEYCLOAK_SMTP_PORT must be 465 or 587'),
             'port 25': ({'KEYCLOAK_SMTP_PORT': '25'}, 'KEYCLOAK_SMTP_PORT must be 465 or 587'),
             'no host': ({'KEYCLOAK_SMTP_HOST': ''}, 'requires KEYCLOAK_SMTP_HOST'),
+            'host with a scheme': ({'KEYCLOAK_SMTP_HOST': 'smtps://smtp.resend.com'}, 'KEYCLOAK_SMTP_HOST must be a DNS name'),
+            'host with a port': ({'KEYCLOAK_SMTP_HOST': 'smtp.resend.com:465'}, 'KEYCLOAK_SMTP_HOST must be a DNS name'),
             'no user': ({'KEYCLOAK_SMTP_USER': ''}, 'requires KEYCLOAK_SMTP_USER'),
             'no sender': ({'KEYCLOAK_SMTP_FROM': ''}, 'requires KEYCLOAK_SMTP_FROM'),
             'placeholder sender': ({'KEYCLOAK_SMTP_FROM': 'no-reply@notify.example.com'}, 'KEYCLOAK_SMTP_FROM is still a placeholder'),

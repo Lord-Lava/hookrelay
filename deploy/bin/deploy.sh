@@ -387,6 +387,8 @@ check_smtp_settings() {
 	for name in KEYCLOAK_SMTP_HOST KEYCLOAK_SMTP_PORT KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_USER; do
 		[ -n "$(setting "$name")" ] || fail "KEYCLOAK_SMTP_ENABLED=true requires $name"
 	done
+	[[ $(setting KEYCLOAK_SMTP_HOST) =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] ||
+		fail "KEYCLOAK_SMTP_HOST must be a DNS name (no scheme or port), for example smtp.resend.com"
 	[[ $(setting KEYCLOAK_SMTP_PORT) =~ ^(465|587)$ ]] || fail "KEYCLOAK_SMTP_PORT must be 465 or 587 (the host policy allows no other)"
 	for name in KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_REPLY_TO; do
 		address=$(setting "$name")
@@ -401,17 +403,28 @@ check_smtp_settings() {
 
 # A Trivy exception of the Keycloak image whose statement says "Re-review before SMTP is enabled" rests
 # on Keycloak having no Internet egress (PR #48 review, comment 25; CVE-2026-91403, the JDK's eMudhra
-# trust, until its SMTP re-review of 2026-12-12). A statement that says "pending maintainer approval"
-# is a re-review the maintainer has not approved yet (AGENTS.md section 4.5). SMTP stays refused while
-# either remains: the maintainer's approval rewrites the marker, never this check.
+# trust, until its SMTP re-review of 2026-12-12). A re-review stays refused until the maintainer
+# approves it (AGENTS.md section 4.5). Fail closed: SMTP is refused when the file is missing, when any
+# statement says "Re-review before SMTP", "pending" or "proposed" (any case, on any line of the entry,
+# so a reworded or wrapped marker cannot slip through), and when a statement that mentions SMTP lacks
+# "APPROVED by the maintainer on <YYYY-MM-DD>". The maintainer's approval rewrites the statement,
+# never this check.
 check_smtp_premises() {
 	local ignore_file=$deploy_dir/keycloak/trivyignore.yaml entries
 	[ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ] || return 0
-	[ -f "$ignore_file" ] || return 0
-	entries=$(awk '/^[[:space:]]*#/ { next } /^[[:space:]]*- id:/ { id = $3 }
-		/Re-review before SMTP is enabled|pending maintainer approval/ && id != "" { print id }' "$ignore_file" | sort -u | xargs)
+	[ -f "$ignore_file" ] ||
+		fail "KEYCLOAK_SMTP_ENABLED=true, but deploy/keycloak/trivyignore.yaml is missing: the SMTP re-review of the Keycloak image cannot be checked"
+	entries=$(awk '
+		function verdict() { if (id != "" && (unreviewed || (smtp && !approved))) print id }
+		/^[[:space:]]*#/ { next }
+		/^[[:space:]]*- id:/ { verdict(); id = $3; unreviewed = 0; smtp = 0; approved = 0; next }
+		{ line = tolower($0) }
+		line ~ /re-review before smtp|pending|proposed/ { unreviewed = 1 }
+		line ~ /smtp/ { smtp = 1 }
+		/APPROVED by the maintainer on [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ { approved = 1 }
+		END { verdict() }' "$ignore_file" | sort -u | xargs)
 	[ -z "$entries" ] ||
-		fail "KEYCLOAK_SMTP_ENABLED=true, but the Trivy exception(s) $entries of deploy/keycloak/trivyignore.yaml rest on Keycloak having no Internet egress (\"Re-review before SMTP is enabled\") or await the maintainer's approval of their re-review (\"pending maintainer approval\"): re-review them and have the maintainer approve the rewritten statement first (docs/dependency-review.md, AGENTS.md section 4.5; docs/runbooks/keycloak-operations.md, SMTP settings)"
+		fail "KEYCLOAK_SMTP_ENABLED=true, but the Trivy exception(s) $entries of deploy/keycloak/trivyignore.yaml rest on Keycloak having no Internet egress or await the maintainer's approval of their SMTP re-review (a statement that says \"Re-review before SMTP\", \"pending\" or \"proposed\", or mentions SMTP without \"APPROVED by the maintainer on <date>\"): re-review them and have the maintainer approve the rewritten statement first (docs/dependency-review.md, AGENTS.md section 4.5; docs/runbooks/keycloak-operations.md, SMTP settings)"
 }
 
 # The nightly logical dump (deploy/systemd, step R8.4b) needs its age recipient. Without it the job

@@ -366,7 +366,7 @@ if [ -n "$backend" ]; then
 		if [ "$(keycloak_reach 172.29.0.10 5432)" = open ]; then pass "Keycloak reaches PostgreSQL 172.29.0.10:5432"; else failed "Keycloak cannot reach PostgreSQL"; fi
 		if [ "$(keycloak_reach 172.29.0.11 5672)" = closed ]; then pass "Keycloak cannot open AMQP 172.29.0.11:5672"; else failed "Keycloak reached 172.29.0.11:5672"; fi
 		expect_growth data_denied "$data_before" 1
-		if [ "$(keycloak_reach 1.1.1.1 443)" = closed ]; then pass "Keycloak has no route to the Internet on 443"; else failed "Keycloak reached 1.1.1.1:443"; fi
+		if [ "$(keycloak_reach 1.1.1.1 443)" = closed ]; then pass "Keycloak cannot reach the Internet on 443"; else failed "Keycloak reached 1.1.1.1:443"; fi
 		if docker network inspect "${project}_kc-egress" >/dev/null 2>&1; then
 			kc_before=$(counter kc_egress_denied)
 			kc_output=$(probe_from "${project}_kc-egress" 172.32.0.99 1.1.1.1:587 1.1.1.1:465)
@@ -394,8 +394,8 @@ if [ -n "$backend" ]; then
 			expect_growth kc_egress_denied "$kc_before" 6
 			smtp_host=$(sed -n -E 's/^KEYCLOAK_SMTP_HOST=(.*)$/\1/p' "$env_file" 2>/dev/null | tail -n 1)
 			smtp_port=$(sed -n -E 's/^KEYCLOAK_SMTP_PORT=(.*)$/\1/p' "$env_file" 2>/dev/null | tail -n 1)
-			if [ -z "$smtp_host" ] || ! [[ $smtp_port =~ ^(465|587)$ ]]; then
-				echo "[NOT VERIFIED] Keycloak's SMTP relay: no KEYCLOAK_SMTP_HOST and port 465 or 587 in $env_file"
+			if ! [[ $smtp_host =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || ! [[ $smtp_port =~ ^(465|587)$ ]]; then
+				echo "[NOT VERIFIED] Keycloak's SMTP relay: no KEYCLOAK_SMTP_HOST DNS name and port 465 or 587 in $env_file"
 			elif [ "$(keycloak_reach "$smtp_host" "$smtp_port")" = open ]; then
 				pass "Keycloak reaches its SMTP relay $smtp_host:$smtp_port through kc-egress"
 			else
