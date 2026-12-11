@@ -3,6 +3,7 @@ package com.hookrelay.testsupport.oidc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.hookrelay.testsupport.time.Poll;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSObject;
 import com.nimbusds.jose.crypto.RSASSAVerifier;
@@ -17,6 +18,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,8 +30,8 @@ import tools.jackson.databind.json.JsonMapper;
  * The test identity provider itself ({@link TestOidcProvider}, step A.2 of {@code
  * docs/AUTH_PLAN.md}, H.6), so that a console test failing against it points at the backend: the
  * published key verifies the tokens it signs, the broken tokens are broken as named, the counters
- * count, userinfo answers live claims, and an unreachable provider refuses connections and comes
- * back on the same port.
+ * count, userinfo answers live claims, an unreachable provider refuses connections and comes back
+ * on the same port, a held JWKS answers only once released, and a rotation publishes a second key.
  */
 class TestOidcProviderTest {
 
@@ -131,6 +134,57 @@ class TestOidcProviderTest {
     provider.reachable();
     assertThat(provider.jwksUri()).isEqualTo(jwksUri);
     assertThat(get(jwksUri, null).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  void givenHeldJwks_whenFetched_thenCountedAtOnceAndAnsweredOnlyAfterRelease() throws Exception {
+    // Given
+    provider.holdJwks();
+
+    // When: a JWKS request arrives while the answer is held, and userinfo is asked meanwhile
+    CompletableFuture<HttpResponse<String>> held =
+        client.sendAsync(
+            HttpRequest.newBuilder(URI.create(provider.jwksUri()))
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build(),
+            HttpResponse.BodyHandlers.ofString());
+    Poll.until(
+        Duration.ofSeconds(5), "the held JWKS request counted", () -> provider.jwksRequests() == 1);
+    int userInfo = get(provider.userInfoUri(), null).statusCode();
+    boolean answeredBeforeRelease = held.isDone();
+    provider.releaseJwks();
+
+    // Then: other endpoints answer while the JWKS is held; the JWKS answers once released
+    assertThat(userInfo).isEqualTo(401);
+    assertThat(answeredBeforeRelease).isFalse();
+    HttpResponse<String> released = held.get(5, TimeUnit.SECONDS);
+    assertThat(released.statusCode()).isEqualTo(200);
+    assertThat(JWKSet.parse(released.body()).getKeyByKeyId(TestOidcProvider.KEY_ID)).isNotNull();
+  }
+
+  @Test
+  void givenRotatedKeyPublished_whenJwksFetched_thenBothKeysServedAndRotatedTokenVerifies()
+      throws Exception {
+    // Given
+    String before = get(provider.jwksUri(), null).body();
+    provider.publishRotatedKey();
+
+    // When
+    JWKSet after = JWKSet.parse(get(provider.jwksUri(), null).body());
+    SignedJWT rotated = SignedJWT.parse(provider.token().signWithRotatedKey());
+
+    // Then
+    assertThat(JWKSet.parse(before).getKeyByKeyId(TestOidcProvider.ROTATED_KEY_ID)).isNull();
+    assertThat(after.getKeys()).hasSize(2);
+    assertThat(after.getKeyByKeyId(TestOidcProvider.KEY_ID)).isNotNull();
+    assertThat(rotated.getHeader().getKeyID()).isEqualTo(TestOidcProvider.ROTATED_KEY_ID);
+    assertThat(
+            rotated.verify(
+                new RSASSAVerifier(
+                    after.getKeyByKeyId(TestOidcProvider.ROTATED_KEY_ID).toRSAKey())))
+        .isTrue();
+    assertThat(rotated.verify(new RSASSAVerifier(TestOidcProvider.publicKey()))).isFalse();
   }
 
   // ==================== TOKEN TESTS ====================

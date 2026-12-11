@@ -1,5 +1,6 @@
 package com.hookrelay.testsupport.oidc;
 
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -40,6 +41,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import tools.jackson.databind.json.JsonMapper;
@@ -61,7 +66,13 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>It counts the JWKS and userinfo requests and keeps the JWKS request times, and can be made
  *       unreachable ({@link #unreachable()}: the listener is closed, so connections are refused)
  *       and reachable again on the same port.
+ *   <li>A slow JWKS endpoint: {@link #holdJwks()} holds every JWKS answer until {@link
+ *       #releaseJwks()} (at most {@link #MAX_HOLD}; a bounded latch wait, not a sleep). A key
+ *       rotation: {@link #publishRotatedKey()} adds a second key, {@value #ROTATED_KEY_ID}, to the
+ *       published set; {@link TokenBuilder#signWithRotatedKey()} signs with it.
  * </ul>
+ *
+ * <p>Requests are handled on virtual threads, so a held JWKS answer delays no other endpoint.
  */
 public final class TestOidcProvider implements AutoCloseable {
 
@@ -74,19 +85,32 @@ public final class TestOidcProvider implements AutoCloseable {
   /** The key ID of the published signing key. */
   public static final String KEY_ID = "test-signing-key";
 
+  /** The key ID of the key {@link #publishRotatedKey()} publishes. */
+  public static final String ROTATED_KEY_ID = "test-rotated-key";
+
+  /** The longest a held JWKS answer waits for {@link #releaseJwks()}. */
+  public static final Duration MAX_HOLD = Duration.ofSeconds(30);
+
   private static final KeyPair KEYS = rsaKeyPair();
+
+  /** A key pair published only after {@link #publishRotatedKey()}. */
+  private static final KeyPair ROTATED_KEYS = rsaKeyPair();
 
   /** A second key pair, never published: tokens signed with it carry an unknown key ID. */
   private static final KeyPair UNKNOWN_KEYS = rsaKeyPair();
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final Duration REBIND_TIMEOUT = Duration.ofSeconds(10);
+  private static final Duration SHUTDOWN_BOUND = Duration.ofSeconds(5);
 
   private final AtomicInteger jwksRequests = new AtomicInteger();
   private final AtomicInteger userInfoRequests = new AtomicInteger();
   private final List<Instant> jwksRequestTimes = new CopyOnWriteArrayList<>();
   private final Map<String, Map<String, Object>> userInfo = new ConcurrentHashMap<>();
   private volatile boolean userInfoFailing;
+  private volatile boolean rotatedKeyPublished;
+  private volatile CountDownLatch jwksHold = new CountDownLatch(0);
+  private final ExecutorService handlers = Executors.newVirtualThreadPerTaskExecutor();
   private volatile HttpServer server;
   private final int port;
 
@@ -179,9 +203,28 @@ public final class TestOidcProvider implements AutoCloseable {
     return server != null;
   }
 
+  /**
+   * Holds every JWKS answer from now on until {@link #releaseJwks()}; requests are still counted.
+   */
+  public void holdJwks() {
+    jwksHold = new CountDownLatch(1);
+  }
+
+  /** Answers the held JWKS requests and every later one at once. */
+  public void releaseJwks() {
+    jwksHold.countDown();
+  }
+
+  /** Publishes {@value #ROTATED_KEY_ID} beside the current key, as a Keycloak key rotation does. */
+  public void publishRotatedKey() {
+    rotatedKeyPublished = true;
+  }
+
   @Override
   public synchronized void close() {
+    releaseJwks();
     unreachable();
+    BoundedShutdown.stopOrFail(handlers, SHUTDOWN_BOUND);
   }
 
   // ==================== TOKENS ====================
@@ -291,6 +334,15 @@ public final class TestOidcProvider implements AutoCloseable {
       return sign((RSAPrivateKey) KEYS.getPrivate());
     }
 
+    /**
+     * RS256 with the key of {@link TestOidcProvider#publishRotatedKey()}, under {@value
+     * TestOidcProvider#ROTATED_KEY_ID}.
+     */
+    public String signWithRotatedKey() {
+      keyId = ROTATED_KEY_ID;
+      return sign((RSAPrivateKey) ROTATED_KEYS.getPrivate());
+    }
+
     /** RS256 with a key the JWKS does not contain, under a random key ID unless one was set. */
     public String signWithUnknownKey() {
       if (KEY_ID.equals(keyId)) {
@@ -357,6 +409,7 @@ public final class TestOidcProvider implements AutoCloseable {
         HttpServer created =
             HttpServer.create(
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), requestedPort), 0);
+        created.setExecutor(handlers);
         created.createContext("/jwks", this::jwks);
         created.createContext("/userinfo", this::userInfo);
         created.createContext("/realms/test/.well-known/openid-configuration", this::discovery);
@@ -376,7 +429,34 @@ public final class TestOidcProvider implements AutoCloseable {
   private void jwks(HttpExchange exchange) throws IOException {
     jwksRequests.incrementAndGet();
     jwksRequestTimes.add(Instant.now());
-    respond(exchange, 200, jwkSet().toString(true));
+    try {
+      if (!jwksHold.await(MAX_HOLD.toMillis(), TimeUnit.MILLISECONDS)) {
+        exchange.sendResponseHeaders(503, -1);
+        exchange.close();
+        return;
+      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      exchange.close();
+      return;
+    }
+    JWKSet published =
+        rotatedKeyPublished
+            ? new JWKSet(List.of(jwkSet().getKeys().getFirst(), rotatedKey()))
+            : jwkSet();
+    try {
+      respond(exchange, 200, published.toString(true));
+    } catch (IOException clientGone) {
+      // The backend gave up (its read timeout) before a held answer: expected for a slow JWKS.
+    }
+  }
+
+  private static RSAKey rotatedKey() {
+    return new RSAKey.Builder((RSAPublicKey) ROTATED_KEYS.getPublic())
+        .keyID(ROTATED_KEY_ID)
+        .keyUse(KeyUse.SIGNATURE)
+        .algorithm(JWSAlgorithm.RS256)
+        .build();
   }
 
   private void userInfo(HttpExchange exchange) throws IOException {

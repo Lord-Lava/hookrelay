@@ -109,6 +109,7 @@ class ConsolePropertiesTest {
           assertThat(oidc.jwksCacheTtl()).isEqualTo(Duration.ofMinutes(5));
           assertThat(oidc.jwksMinRefetchInterval()).isEqualTo(Duration.ofSeconds(30));
           assertThat(oidc.jwksOutageTolerance()).isEqualTo(Duration.ofHours(1));
+          assertThat(oidc.jwksUnknownKidWait()).isEqualTo(Duration.ofMillis(100));
           assertThat(oidc.userinfoLocation())
               .isEqualTo(
                   URI.create(
@@ -141,6 +142,8 @@ class ConsolePropertiesTest {
         "oidc.jwks-cache-ttl=2h              | jwks-cache-ttl must be between 1s and 1h",
         "oidc.jwks-min-refetch-interval=499ms | jwks-min-refetch-interval must be between 500ms and 5m",
         "oidc.jwks-outage-tolerance=7h       | jwks-outage-tolerance must be between 1m and 6h",
+        "oidc.jwks-unknown-kid-wait=-1ms     | jwks-unknown-kid-wait must be between 0s and 1s",
+        "oidc.jwks-unknown-kid-wait=1001ms   | jwks-unknown-kid-wait must be between 0s and 1s",
         "oidc.audience=                      | audience and hookrelay.console.oidc.authorized-party",
         "oidc.authorized-party=              | audience and hookrelay.console.oidc.authorized-party",
         "oidc.issuer=ftp://auth.example.com  | issuer must be an absolute http:// or https:// URI",
@@ -200,12 +203,14 @@ class ConsolePropertiesTest {
             "oidc.jwks-outage-tolerance=1m",
             "oidc.clock-skew=0s",
             "oidc.jwks-connect-timeout=100ms",
-            "oidc.jwks-read-timeout=10s")
+            "oidc.jwks-read-timeout=10s",
+            "oidc.jwks-unknown-kid-wait=0ms")
         .run(context -> {
           // Then
           assertThat(context).hasNotFailed();
           assertThat(context.getBean(ConsoleProperties.class).oidc().jwksCacheTtl())
               .isEqualTo(Duration.ofSeconds(2));
+          assertThat(context.getBean(ConsoleProperties.class).oidc().jwksUnknownKidWait()).isZero();
         });
   }
 
@@ -434,6 +439,7 @@ class ConsolePropertiesTest {
             "oidc.jwks-cache-ttl",
             "oidc.jwks-min-refetch-interval",
             "oidc.jwks-outage-tolerance",
+            "oidc.jwks-unknown-kid-wait",
             "organizations.max-owned-per-user",
             "memberships.max-per-user",
             "invitations.ttl",
