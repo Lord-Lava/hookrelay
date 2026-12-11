@@ -457,7 +457,8 @@ invitation cookies; an admin reads the audit log newest first and by project, an
 value is a field error; the harness's seeded audit log (below) pages by 50 with the filter kept by
 both links, shows the system and operator actors, keeps its widest row inside the table's region at
 1280 and 320 px (at 320 px as wide with the server's time text before hydration), keeps an unlisted
-project selected, and offers the first page for a broken page link; the member's deletion shows "Deleted user" in the owner's audit log; a developer gets the
+project selected, and offers the first page for a broken page link; the member's deletion shows
+"Deleted user" in the owner's audit log; a developer gets the
 permission page. axe scans every new page and state in both browsers; those reached by typing in
 the document (the sole owner's refusal, the mistyped phrase, the wrong organization name and the
 deactivated organization) were scanned in Chromium only until F.9, because typing then scanning
