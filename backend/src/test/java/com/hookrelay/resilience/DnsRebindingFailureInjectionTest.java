@@ -20,6 +20,7 @@ import com.hookrelay.testsupport.tls.ScriptedResponse;
 import com.hookrelay.testsupport.tls.TestCertificates;
 import com.hookrelay.testsupport.tls.TlsReceiver;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -43,11 +44,19 @@ import org.springframework.boot.ssl.jks.JksSslStoreDetails;
  * <p>The {@link SsrfSafeWebhookTransport} is built through its public constructor with a real
  * Apache HttpClient, real sockets and real TLS to the loopback {@link TlsReceiver}. Its connection
  * resolver is a rebinding resolver written here (an implementation of the production {@link
- * DnsResolver} interface, no mock): it can answer the receiver's address first and the cloud
- * metadata address {@code 169.254.169.254} on every later lookup, as an attacker's name server
- * would after a short TTL. The URL validator keeps its own static resolver, as at registration. The
- * assertions are on what reached the receiver's socket and on the resolver's lookup count, not on
- * an {@code HttpHost} handed to a mocked client.
+ * DnsResolver} interface, no mock): it can answer the receiver's address first and a forbidden
+ * address on every later lookup, as an attacker's name server would after a short TTL. The URL
+ * validator keeps its own static resolver, as at registration.
+ *
+ * <p>The forbidden address is IPv6 loopback {@code ::1}, which the production address policy
+ * refuses (the test policy admits only {@code 127.0.0.1}), and a second receiver listens on it at
+ * the same port. A transport that connected to the rebound address would therefore reach a real
+ * listener, and its handshake and request would be recorded; the assertions that the forbidden
+ * listener saw nothing are meaningful. (The cloud metadata address cannot be used for this: nothing
+ * listens on it on a test host, so a connection attempt would fail and look the same as a
+ * rejection. The policy's refusal of metadata and other reserved ranges is covered by the address
+ * policy's own unit tests.) The assertions are on what reached each receiver's socket and on the
+ * resolver's lookup count, not on an {@code HttpHost} handed to a mocked client.
  */
 @Tag(Tags.FAILURE_INJECTION)
 class DnsRebindingFailureInjectionTest {
@@ -55,7 +64,7 @@ class DnsRebindingFailureInjectionTest {
   private static final String BUNDLE = "webhook-test";
   private static final String PATH = "/r91/row12";
   private static final InetAddress LOOPBACK = InetAddress.ofLiteral("127.0.0.1");
-  private static final InetAddress METADATA = InetAddress.ofLiteral("169.254.169.254");
+  private static final InetAddress FORBIDDEN = InetAddress.ofLiteral("::1");
   private static final byte[] BODY = "{\"rebinding\":true}".getBytes(StandardCharsets.UTF_8);
   private static final Map<String, String> HEADERS =
       Map.of(
@@ -66,19 +75,27 @@ class DnsRebindingFailureInjectionTest {
   private final SsrfAddressPolicy policy =
       new LoopbackReceiverAddressPolicy(new PublicInternetAddressPolicy());
   private TlsReceiver receiver;
+  private TlsReceiver forbiddenListener;
   private SsrfSafeWebhookTransport transport;
 
   @BeforeEach
-  void startReceiver() {
+  void startReceivers() {
     receiver = TlsReceiver.start();
     receiver.script().defaultResponse(ScriptedResponse.status(200));
+    forbiddenListener =
+        TlsReceiver.start(
+            TestCertificates.receiverKeyStore(),
+            TestCertificates.keyStorePassword(),
+            new InetSocketAddress(FORBIDDEN, receiver.port()));
+    forbiddenListener.script().defaultResponse(ScriptedResponse.status(200));
   }
 
   @AfterEach
-  void stopReceiverAndTransport() {
+  void stopReceiversAndTransport() {
     if (transport != null) {
       transport.destroy();
     }
+    forbiddenListener.close();
     receiver.close();
   }
 
@@ -86,10 +103,10 @@ class DnsRebindingFailureInjectionTest {
 
   @Test
   void
-      givenNameRebindsToMetadataAfterFirstAnswer_whenSend_thenOneLookupAndOnlyTheValidatedAddressReceivesTheRequest()
+      givenNameRebindsToForbiddenAddressAfterFirstAnswer_whenSend_thenOneLookupAndOnlyTheValidatedAddressReceivesTheRequest()
           throws Exception {
-    // Given: the connection resolver answers the receiver first, the metadata address afterwards
-    RebindingResolver rebinding = new RebindingResolver(LOOPBACK, METADATA);
+    // Given: the connection resolver answers the receiver first, the forbidden address afterwards
+    RebindingResolver rebinding = new RebindingResolver(LOOPBACK, FORBIDDEN);
     transport = transport(rebinding);
 
     // When
@@ -104,28 +121,33 @@ class DnsRebindingFailureInjectionTest {
     assertThat(requests.getFirst().remoteAddress().getAddress()).isEqualTo(LOOPBACK);
     assertThat(requests.getFirst().sniNames()).containsExactly(TlsReceiver.HOSTNAME);
     assertThat(requests.getFirst().firstHeader("Host")).contains(TlsReceiver.HOSTNAME);
+    assertThat(forbiddenListener.requests()).isEmpty();
+    assertThat(forbiddenListener.handshakeServerNames()).isEmpty();
   }
 
   // ==================== REBINDING BETWEEN REGISTRATION AND DELIVERY ====================
 
   @Test
   void
-      givenNameRebindsToMetadataAfterRegistration_whenSend_thenRejectedPermanentlyBeforeAnyConnection() {
+      givenNameRebindsToForbiddenAddressAfterRegistration_whenSend_thenRejectedPermanentlyAndTheListeningForbiddenAddressIsNeverReached() {
     // Given: the URL validated against the receiver's address (registration), while at delivery
-    // time the name already resolves to the metadata address
-    RebindingResolver rebinding = new RebindingResolver(METADATA, METADATA);
+    // time the name already resolves to the forbidden address, where a receiver listens
+    RebindingResolver rebinding = new RebindingResolver(FORBIDDEN, FORBIDDEN);
     transport = transport(rebinding);
 
     // When
     Throwable thrown =
         catchThrowable(() -> transport.send(receiver.deliveryUrl(PATH), BODY, HEADERS));
 
-    // Then: refused by the address policy as a permanent SSRF rejection; nothing reached a socket
+    // Then: refused by the address policy as a permanent SSRF rejection; neither listener saw a
+    // handshake or a request
     assertThat(thrown).isInstanceOf(TransportException.class);
     TransportException rejection = (TransportException) thrown;
     assertThat(rejection.failureCategory()).isEqualTo(TransportException.SSRF_REJECTED);
     assertThat(rejection.isPermanent()).isTrue();
     assertThat(rebinding.lookups()).isEqualTo(1);
+    assertThat(forbiddenListener.requests()).isEmpty();
+    assertThat(forbiddenListener.handshakeServerNames()).isEmpty();
     assertThat(receiver.requests()).isEmpty();
     assertThat(receiver.handshakeServerNames()).isEmpty();
   }
