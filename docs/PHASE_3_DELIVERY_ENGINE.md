@@ -815,7 +815,7 @@ from controllers (a `@Transactional` method reports the timeout as
 database failures (query timeouts, lock timeouts, deadlocks) and connections lost while a statement
 runs (below) get the same 503. Integrity violations and other non-transient failures stay 500. The
 response never contains SQL, SQL states, host names or exception messages. Ingestion durability is
-unchanged: a 503 means nothing of the request's transaction was committed, and the client retries.
+unchanged: a 503 means nothing of the failed transaction was committed, and the client retries.
 The signing-unavailable 503 now also carries `Retry-After: 5` and `Cache-Control: no-store`.
 
 The maintainer approved these numbers on 2026-12-02 as the private-beta budget; the capacity
@@ -842,7 +842,8 @@ dispatcher and workers and every scheduler loop alike.
   Statements without a server bound (claims, `FOR UPDATE` and `pg_advisory_xact_lock` waits, HTTP
   handlers) wait only for those transactions.
 - Startup refuses a value that is not a whole number of seconds from 0 to 2147483
-  (`DatabaseSocketTimeoutValidator`): pgjdbc 42.7.14 ignores a negative value and overflows a larger
+  (`DatabaseSocketTimeoutValidator`, a bean post-processor on the `HikariDataSource`, so before the
+  pool connects or Flyway migrates): pgjdbc 42.7.14 ignores a negative value and overflows a larger
   one. Production rule CFG-17 also refuses 0, which disables the bound. A `socketTimeout` parameter
   in `SPRING_DATASOURCE_URL` wins over the property, in pgjdbc and in both checks.
   `deploy/compose.prod.yml` does not forward the variable, so production runs with the default.
@@ -853,18 +854,28 @@ dispatcher and workers and every scheduler loop alike.
   both as infrastructure: it pauses with backoff and leaves the notification unacknowledged, so
   nothing is rejected or dead-lettered, and the event fans out once after the database answers.
   `DatabaseUnavailability` classifies the lost-connection SQLSTATEs (`08000`, `08001`, `08003`,
-  `08004`, `08006`, `08S01`; not `08P01` protocol violation or `08007` transaction resolution
-  unknown), and a failed rollback after a temporary failure, as temporary, so HTTP requests get the
-  503 above. Background loops log the failure and retry on their next run.
+  `08004`, `08006`; not `08P01` protocol violation, `08007` transaction resolution unknown, or
+  pgjdbc's `08S01`, which reports an oversized result, an unexpected end-of-stream message or a
+  failed network-timeout change and repeats on retry), and a failed rollback after a temporary
+  failure, as temporary, so HTTP requests get the 503 above. Background loops log the failure and
+  retry on their next run.
 - A connection lost during `COMMIT` stays a 500: the rollback after the failed commit fails on the
   closed connection, and Spring raises a `TransactionSystemException` without an application
   exception ("Commit exception overridden by rollback exception"), which is not temporary, because
-  the server may have applied the `COMMIT`. A client that retries an ingestion with the same
-  `Idempotency-Key` gets the original event if it was committed (`Idempotent-Replayed: true`). The
-  fan-out consumer pauses on it as on any `TransactionSystemException`. The one 503 whose effect may
-  persist is a statement outside a transaction (autocommit) whose reply is lost after the server
-  applied it; on HTTP paths those are bookkeeping writes such as the rate-limit counters and the
-  sampled `api_keys.last_used_at` write, which a retry merely repeats.
+  the server may have applied the `COMMIT` (the review's probe found the row committed once the
+  paused server resumed). A client that retries an ingestion with the same `Idempotency-Key` gets
+  the original event if it was committed (`Idempotent-Replayed: true`). The fan-out consumer pauses
+  on it as on any `TransactionSystemException`.
+- A 503 therefore means that nothing of the failed transaction was committed, not that nothing of
+  the request was. A request that runs several transactions can be answered 503 after an earlier
+  one committed (account deletion's first transaction, as with the pool-timeout 503 above). A
+  statement outside a transaction (autocommit) whose reply is lost after the server applied it is a
+  503 although its effect persists. On HTTP paths those are bookkeeping writes that a retry repeats:
+  the machine API's rate-limit counter (`ProjectRateLimiter`), the console's charge-on-attempt quota
+  charges (`ConsoleActionLimiter`), the replay quota charge (`ReplayAdmissionLimiter`) and the
+  console user upsert (`UserProvisioningService.resolve`, `UserRepository.upsertFromToken`). The
+  sampled `api_keys.last_used_at` write never produces a 503: `ApiKeyAuthService` logs and swallows
+  its failure.
 - PostgreSQL itself is not told. The server-side session of a timed-out connection keeps running,
   with its locks and its connection slot, until it notices the closed socket: when it next writes
   to the client, or when its own timeout fires once the server runs again. On a slow but alive
@@ -898,7 +909,8 @@ lost `COMMIT` is not temporary and is answered 500; Flyway migrates through the 
 while pool connections keep the runtime bound. `DatabaseHangHttpIntegrationTest` proves the 503
 over HTTP: a request waiting in the admission filter's rate-limit statement when PostgreSQL freezes
 is answered 503 with `Retry-After` after the bound. Without the setting the hang tests block until
-the database answers.
+the database answers. `DatabaseSocketTimeoutStartupIntegrationTest` proves that a refused value
+stops startup before any session to the database and before Flyway.
 
 Saturation behaviour. With every worker busy, the poller claims nothing until a worker is free;
 due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant holds at most

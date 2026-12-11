@@ -16,7 +16,11 @@ because the symptoms overlap.
   partition): statements already in flight fail after the pgjdbc `socketTimeout`
   (`DB_SOCKET_TIMEOUT_SECONDS`, default 60 s) with `08006`, logged by HikariCP as `marked as broken
   because of SQLSTATE(08006)`; new connections then time out after `DB_CONNECTION_TIMEOUT_MS`.
-  Requests in flight take up to the socket timeout to be answered 503 (defect R9.1-D1).
+  Each statement in flight waits up to the socket timeout, so a request can take a multiple of it:
+  admission alone can take about twice (the sampled `last_used_at` write times out and is
+  swallowed, then the rate-limit statement times out on another connection) before the 503
+  (defect R9.1-D1). A request whose `COMMIT` reply was lost is answered 500, not 503: its outcome is
+  unknown and the commit may have been applied.
 
 ## Severity
 

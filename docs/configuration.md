@@ -192,9 +192,10 @@ the fan-out consumer pauses, HTTP requests are answered 503 with `Retry-After` (
 stays 500, its outcome being unknown), background loops retry on their next run. 60 s is twice the
 longest legitimate wait for one reply (docs/PHASE_3_DELIVERY_ENGINE.md, "Database hang behaviour").
 It is a pgjdbc connection property passed through HikariCP, in whole seconds; a `socketTimeout` in
-`SPRING_DATASOURCE_URL` takes precedence over it. Startup refuses a value that is not a whole number
-from 0 to 2147483 (`DatabaseSocketTimeoutValidator`; pgjdbc 42.7.14 would ignore a negative value
-and overflow a larger one), and production rule CFG-17 also refuses 0, which disables the bound.
+`SPRING_DATASOURCE_URL` takes precedence over it. Before the pool connects, startup refuses a value
+that is not a whole number from 0 to 2147483 (`DatabaseSocketTimeoutValidator`; pgjdbc 42.7.14
+would ignore a negative value and overflow a larger one), and production rule CFG-17 also refuses
+0, which disables the bound.
 `deploy/compose.prod.yml` does not forward `DB_SOCKET_TIMEOUT_SECONDS`, so production runs with the
 default of 60 s; this is deliberate and fails safe. Flyway's migration connections get
 `hookrelay.database.migration-socket-timeout-seconds` instead (0, no bound), because a migration's
