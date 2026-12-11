@@ -10,15 +10,14 @@ every result names the test or command that produced it, and everything that did
 listed under [NOT VERIFIED](#11-not-verified). It is never rewritten after merge; corrections are
 dated addenda.
 
-**Gate B: not passed yet.** Every row, S-A1 to S-A5 included, now has an executed test that
-asserts its full bound and passed, on a local integration base that contains the fixes of the
-three product defects this step found (R9.1-D1, R9.1-D2 and R9.1-D3, section 5). Four open items
-keep the gate from PASS, which the plan grants only when all ten criteria hold as written:
-criterion 5 (`backend/test-shards.txt` is outside the allowed paths) needs the maintainer's
-approval; the fixes are not merged (pull requests #84 and #86 are open, the R9.1-D3 pull request is
-not raised yet), so this branch must be rebased onto `main` once they merge and re-run; no CI run
-covers it; and criterion 3 has three green runs of four, not three in a row (one failed on a local
-port collision). Section 10 gives the assessment per criterion.
+**Gate B: not passed yet.** On a local integration base that contains the fixes of the three
+product defects this step found (R9.1-D1, R9.1-D2 and R9.1-D3, section 5), all ten criteria are met
+as written (criterion 5 by the maintainer's approval of 2026-12-11) and no row is blocked: every
+row, S-A1 to S-A5 included, has an executed test that asserts its full bound and passed. The gate is
+not PASS because those results depend on fixes that have not merged: pull requests #84, #86 and #88
+are open. Once they merge, this branch is rebased onto `main`, the resilience series and the final
+`clean check` are repeated there and recorded with the CI run, and only then can the gate be
+assessed as PASS. Section 10 gives the assessment per criterion.
 
 **History.** The branch was first verified on `321988f1` and, after the independent review, on
 `6af7b06f`, where rows 5 and 9 and S-A3 were blocked by the three defects and their tests asserted
@@ -31,12 +30,12 @@ the full bounds. Sections 5, 7 and 8 keep the earlier results as history.
 | Field | Value |
 |---|---|
 | Step | R9.1, branch `remediation/R9.1-failure-injection-suite` |
-| Integration base | a local, throwaway merge of `main` `1f8cb00b5a0f4dcca001ddc6847aaf90f9af38c8` (`1f8cb00b`, pull request #83 merged) with three fix branches, in this order: R9.1-D2 `fix/retry-after-never-early` (pull request #84), R9.1-D1 the socket-timeout fix (pull request #86, head branch `fix/pgjdbc-socket-timeout`), R9.1-D3 `fix/jwks-unknown-kid-bounded-wait` (head `9e398733`; its pull request is not raised yet). The local fix branches were `576ffcec` and `49dde022`; the tree of the merge, `e6efe940`, is identical to that of `main` merged with the pull requests' heads `e54951ff` (#84) and `38c4e3f7` (#86) and with `9e398733`. The merge commits are local only; when the fixes merge, the branch is rebased onto `main` and this record is re-run. Section 2, section 3, series 7 of section 8 and the final `clean check` are from this base. The branch was first verified on `321988f1` (series 1 to 5), then on `6af7b06f` (series 6, the kill checks of section 7) |
+| Integration base | a local, throwaway merge (`r91-base`, tree `e6794fbc662bf0742170c35ce6cd92e5514fe47c`) of `main` `1f8cb00b5a0f4dcca001ddc6847aaf90f9af38c8` (pull request #83 merged) with the heads of the three fix pull requests, merged in this order: R9.1-D2 pull request #84 (`fix/retry-after-never-early`, head `e54951ffd1b9f0d0b977892f51def32197fcc828`), R9.1-D1 pull request #86 (`fix/pgjdbc-socket-timeout`, head `23242f426cca9757875a2574c0682b7d169f0a35`), R9.1-D3 pull request #88 (`fix/auth-jwks-unknown-kid-bounded-wait`, head `07ef7ee8f686963b6c112c65daeef54ed5bec8cc`). The merge commits exist only locally; when the fixes merge, the branch is rebased onto `main` and this record is re-run. Section 2, section 3, series 8 of section 8 and the final `clean check` are from this base. Earlier rounds: `321988f1` (series 1 to 5), `6af7b06f` (series 6, the kill checks of section 7), and a first integration base with the fix branches' earlier heads (series 7) |
 | What ran | the integration base's production code unchanged, with this branch's test and documentation changes applied (`git diff --stat r91-base...HEAD` lists only `backend/src/test/**`, `docs/**` and `backend/test-shards.txt`; section 2) |
-| Date | 2026-12-10 and 2026-12-11 (UTC); the runs on the integration base on 2026-12-11 |
+| Date | 2026-12-10 and 2026-12-11 (UTC); the runs on the integration base on 2026-12-11 (series 8 and the final `clean check` after the second review) |
 | Environment | macOS 27.2.1 (Darwin 27.2.0, arm64); OpenJDK 25.0.2 (Homebrew build; CI uses the baseline's Temurin 25.0.5+8); Gradle 9.9.3 (the committed Wrapper, `--no-build-cache`, a Gradle daemon; the plan writes the commands with `--no-daemon`); Docker Engine 29.9.3 (Docker Desktop, linux/arm64); Python 3.14.7 |
 | Images | `postgres:18.7-alpine` and `rabbitmq:4.4.1-management` of `SharedContainers`; Keycloak `hookrelay-keycloak-test:8f13cf7e15d6257e`, built by `KeycloakTestContainer` from `deploy/keycloak/Dockerfile` (unchanged since `6af7b06f`; `quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43`; series 1 to 5 used `hookrelay-keycloak-test:d2aa1a98f8034160` from the earlier digest `sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3`) |
-| Concurrent load | another session ran the dashboard end-to-end Compose stack (`hookrelay-dashboard-e2e-*`, with its own Keycloak, PostgreSQL and RabbitMQ) on the same Docker daemon during the stability runs and the final `clean check`, before and after the rebase, and other sessions' Gradle builds may have run on the same daemon; the Cisco Secure Client listens on many ephemeral `127.0.0.1` ports of this machine (O6). Sections 2 and 8 record the runs these disturbed |
+| Concurrent load | another session ran the dashboard end-to-end Compose stack (`hookrelay-dashboard-e2e-*`, with its own Keycloak, PostgreSQL and RabbitMQ) on the same Docker daemon during the stability runs and the final `clean check`, before and after the rebase, and other sessions' Gradle builds may have run on the same daemon; the Cisco Secure Client listens on many ephemeral `127.0.0.1` ports of this machine (O6; test servers now bind to `127.0.0.1`). Sections 2 and 8 record the runs these disturbed |
 | CI run | none yet: the branch is not pushed. Add the Verify run URL here, as a dated addendum, when CI has run this pull request |
 
 ## 2. Commands and results
@@ -47,13 +46,17 @@ Gradle commands ran from `backend/`, the other commands from the repository root
 |---|---|---|
 | `./gradlew clean check` on `321988f1` before any change (task F.1 pre-flight) | 0 | `test`: 209 JUnit XML files, 4,129 tests, 0 failures, 0 errors, 0 skipped; `e2eTest`: 13 files, 43 tests, 0 failures, 0 errors, 0 skipped; `BUILD SUCCESSFUL in 13m 5s` |
 | `git rebase origin/main` (onto `6af7b06f`, after the review) | 0 | no conflicts; the review fixes are new commits on top |
-| `git checkout -b r91-base origin/main` (`1f8cb00b`), then `git merge --no-ff` of `fix/retry-after-never-early`, `fix/jdbc-socket-timeout` and `fix/jwks-unknown-kid-bounded-wait`, in that order; `git rebase r91-base` | 0 | no conflicts. `ContainerPause.java`, byte-identical in the R9.1-D1 fix, dropped out of this branch's diff. `git merge-tree --write-tree` of `main` with the pull requests' heads gives the same tree (`e6efe940`) |
+| `git checkout -b r91-base origin/main` (`1f8cb00b`), then `git merge --no-ff` of `fix/retry-after-never-early`, `fix/jdbc-socket-timeout` and `fix/jwks-unknown-kid-bounded-wait` (local heads `576ffcec`, `49dde022`, `9e398733`), in that order; `git rebase r91-base` (first integration base, series 7) | 0 | no conflicts. `ContainerPause.java`, byte-identical in the R9.1-D1 fix, dropped out of this branch's diff. Its tree, `e6efe940`, equalled `git merge-tree --write-tree` of `main` with the pull requests' heads at that time, `e54951ff` (#84) and `38c4e3f7` (#86), and `9e398733` |
+| `git fetch origin`; `git checkout -B r91-base origin/main` (`1f8cb00b`), then `git merge --no-ff` of `e54951ff` (#84), `23242f42` (#86) and `07ef7ee8` (#88), in that order; `git rebase --onto r91-base <first base>` (after the second review) | 0 | no conflicts; tree `e6794fbc`; the current integration base (section 1) |
 | `./gradlew spotlessApply compileTestJava`, then `spotlessApply` after each fix | 0 | `BUILD SUCCESSFUL` |
 | `./gradlew clean check bootJar` on `6af7b06f` (review round), first attempt | 1 | `4145 tests completed, 59 failed`, all in four classes that ran after the Docker daemon restarted at about 12:43 local time (`RetentionStoreIntegrationTest` 29, `RetentionPlanIntegrationTest` 16, `HarnessContextIntegrationTest` 11, `SharedContainersTest` 3): `CannotGetJdbcConnectionException`, `Could not create test database`, `container … is not running`. Docker's event log shows the long-running Compose containers of another session starting again at that moment; the restart was not caused by this run. Repeated in full |
 | `./gradlew clean check bootJar` on `6af7b06f` (review round), repeated | 0 | `test`: 216 files, 4,144 tests; `e2eTest`: 16 files, 49 tests; 0 failures, 0 errors, 0 skipped; `BUILD SUCCESSFUL in 15m 9s` |
-| `./gradlew test --tests '…DatabaseOutageFailureInjectionTest' --tests '…DeliveryOutcomeFailureInjectionTest' e2eTest --tests '…SlowJwksFailureInjectionTest' --rerun-tasks` on the integration base, after restoring the full bounds | 0 | 7 of 7 passed |
-| `./gradlew clean check bootJar` on the integration base (final, test code as committed) | 0 | `test`: 224 files, 4,235 tests, 0 failures, 0 errors, 0 skipped (15 in the seven `test` classes of `com.hookrelay.resilience`); `e2eTest`: 16 files, 49 tests, 0 failures, 0 errors, 0 skipped (6 in the three identity classes); `spotlessCheck` and `verifyImportHygiene` passed; boot jar built; `BUILD SUCCESSFUL in 14m 49s`. Counts summed from `backend/build/test-results/<task>/TEST-*.xml` |
-| `./gradlew test --tests 'com.hookrelay.resilience.*' e2eTest --tests 'com.hookrelay.resilience.*' --rerun-tasks`, twenty-two times | see section 8 | five series of three runs on `321988f1`; series 6, 3 of 3 green, on `6af7b06f`; series 7, four runs on the integration base: three green and one failed by a port collision with a local process (O6) |
+| `./gradlew test --tests '…DatabaseOutageFailureInjectionTest' --tests '…DeliveryOutcomeFailureInjectionTest' e2eTest --tests '…SlowJwksFailureInjectionTest' --rerun-tasks` on the first integration base, after restoring the full bounds | 0 | 7 of 7 passed |
+| `./gradlew clean check bootJar` on the first integration base | 0 | `test`: 224 files, 4,235 tests, 0 failures, 0 errors, 0 skipped (15 in the seven `test` classes of `com.hookrelay.resilience`); `e2eTest`: 16 files, 49 tests, 0 failures, 0 errors, 0 skipped (6 in the three identity classes); `spotlessCheck` and `verifyImportHygiene` passed; boot jar built; `BUILD SUCCESSFUL in 14m 49s` |
+| `./gradlew test --tests '…DatabaseOutageFailureInjectionTest' --tests '…ConsumerCrashFailureInjectionTest' --tests '…RestartDuringBackoffFailureInjectionTest' --rerun-tasks` on the current base, after the second review's fixes | 0 | 3 of 3 passed |
+| `./gradlew test --tests '…DatabaseOutageFailureInjectionTest' --rerun-tasks` in a scratch worktree with the R9.1-D1 merge reverted, without and with a 700 ms wait before `consumer.start()`, then with the wait and the fix present | 1, 1, 0 | the row 5 checks of section 7 |
+| `./gradlew clean check bootJar` on the current integration base (final, test code as committed) | 0 | `test`: 224 files, 4,236 tests, 0 failures, 0 errors, 0 skipped (15 in the seven `test` classes of `com.hookrelay.resilience`); `e2eTest`: 16 files, 49 tests, 0 failures, 0 errors, 0 skipped (6 in the three identity classes); with every test context bound to `127.0.0.1`; `spotlessCheck` and `verifyImportHygiene` passed; boot jar built; `BUILD SUCCESSFUL in 15m 24s`. Counts summed from `backend/build/test-results/<task>/TEST-*.xml` |
+| `./gradlew test --tests 'com.hookrelay.resilience.*' e2eTest --tests 'com.hookrelay.resilience.*' --rerun-tasks`, twenty-five times | see section 8 | five series of three runs on `321988f1`; series 6, 3 of 3 green, on `6af7b06f`; series 7, four runs on the first integration base: three green and one failed by a port collision with a local process (O6); series 8, 3 of 3 consecutive green on the current base |
 | `./gradlew test --tests 'com.hookrelay.resilience.*' --rerun-tasks` with a scratch `backend/src/test/resources/junit-platform.properties` (not committed): `MethodOrderer$Random` (seed 9104), then `MethodOrderer$MethodName` | 0, 0 | 15 of 15 passed each time (review H1, section 7) |
 | the same with `MethodOrderer$MethodName`, `--tests '…OutboxBrokerOutageFailureInjectionTest'`, in a scratch worktree of the pre-review test code | 1 | `givenBrokerUnpaused_…` failed on the other test's leftover rows (section 7) |
 | `./gradlew test --tests '<regression test>'` in a scratch worktree of the `6af7b06f` round, ten times | 1 nine times, 0 once | the kill checks of section 7 (the plan's six, G7 in three forms, rows 12 and 18) |
@@ -62,10 +65,10 @@ Gradle commands ran from `backend/`, the other commands from the repository root
 | `grep -rn "mock(\|Thread.sleep" backend/src/test/java/com/hookrelay/resilience/` | 1 | no output (criteria 6 and 7) |
 | `grep -rn -A1 "@Test" backend/src/test/java/com/hookrelay/resilience/ \| grep "void " \| grep -v "void given"` | 1 | no output (criterion 8). The grep sees only test methods whose `void` and name share a line; a parse of every `@Test` method of the package (21) confirmed each name is `given…_when…_then…` |
 | `python3 scripts/check-test-shards.py` | 0 | `testShard1`: 12 classes, `testShard2`: 21, `testShard3`: 189; `e2eTest`: 14 e2e-only classes; every one of the 222 other test classes in exactly one shard |
-| `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'`, twice on the integration base | 1, 1 | 997 tests, 1 failure both times: `test_unlock.UnlockFailureTest.test_givenSessionHangsUpDuringTheRender_whenUnlockEnds_thenNoIdentityOrDecryptedStoreIsLeft` (`AssertionError: 0 == 0`, the process exited 0 after its SIGINT). The same test passed 3 of 3 times alone and `python3 -m unittest test_unlock` passed 32 of 32 (O7). This branch changes nothing under `scripts/`; in the `6af7b06f` round the suite ran 963 tests, `OK` |
+| `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'`, twice on the first integration base and once on the current one | 1, 1, 1 | 997 tests, 1 failure each time: `test_unlock.UnlockFailureTest.test_givenSessionHangsUpDuringTheRender_whenUnlockEnds_thenNoIdentityOrDecryptedStoreIsLeft` (`AssertionError: 0 == 0`, the process exited 0 after its SIGINT). The same test passed 3 of 3 times alone and `python3 -m unittest test_unlock` passed 32 of 32 (O7). This branch changes nothing under `scripts/`; in the `6af7b06f` round the suite ran 963 tests, `OK` |
 | `python3 scripts/check-docs-placeholders.py` | 0 | every documentation check passed (with this record in place) |
 | `python3 scripts/check-azure-host.py`, `check-beta-host.py`, `check-config-hygiene.py`, `check-dependency-records.py`, `check-frontend.py`, `check-image-pins.py`, `check-keycloak-realm.py`, `check-runbooks.py`, `check-stack-versions.py`, `check-suppression-expiry.py` | 0 | every check passed |
-| `git diff --stat r91-base...HEAD` | 0 | only `backend/src/test/java/com/hookrelay/resilience/` (12 files: 10 test classes, 2 package-private helpers), `backend/src/test/java/com/hookrelay/testsupport/` (`Tags.java`, `containers/ContainerPause.java`, `containers/BrokerConnections.java`, `keycloak/KeycloakSessions.java`, `keycloak/DelayedJwksProxy.java`, `keycloak/KeycloakTestContainer.java`; `containers/ContainerPause.java` now comes from the R9.1-D1 fix), `backend/test-shards.txt`, `docs/testing.md` and this record. `backend/test-shards.txt` is outside the plan's allowed paths (criterion 5). CI does not require the change: unassigned, the seven new `test` classes would run in shard 3, which `check-test-shards.py` accepts. It assigns them to shards 1 and 2 as a balance choice (about 58 s of class time, 23 s of it row 5's held outage), because shard 3 also runs `e2eTest` with the three identity classes; it needs the maintainer's approval as an out-of-scope path |
+| `git diff --stat r91-base...HEAD` | 0 | 47 files, all under `backend/src/test/**` and `docs/**` except `backend/test-shards.txt`: `backend/src/test/java/com/hookrelay/resilience/` (13 files: 10 test classes and the package-private helpers `ResilienceFixtures`, `DeliveryScenario` and `FanoutGate`); `backend/src/test/java/com/hookrelay/testsupport/` (`Tags.java`, `containers/BrokerConnections.java`, `keycloak/KeycloakSessions.java`, `keycloak/DelayedJwksProxy.java`, `keycloak/KeycloakTestContainer.java`, `console/ConsoleHttp.java`, `console/MachineHttp.java`; `containers/ContainerPause.java` comes from the R9.1-D1 fix); `backend/src/test/resources/application-test.yml` (`server.address`, O6); 22 HTTP integration tests whose clients now connect to `127.0.0.1` instead of `localhost` (O6; one of them, `DatabaseHangHttpIntegrationTest`, comes from the R9.1-D1 fix); `backend/test-shards.txt`; `docs/testing.md` and this record. `backend/test-shards.txt` is outside the plan's allowed paths (criterion 5); the maintainer approved it on 2026-12-11 as a balance choice. CI does not require it: unassigned, the seven new `test` classes would run in shard 3, which `check-test-shards.py` accepts. It assigns them to shards 1 and 2 (about 58 s of class time, 23 s of it row 5's held outage), because shard 3 also runs `e2eTest` with the three identity classes |
 
 `scripts/check-frontend-sbom.py` was not run: it takes the dashboard image's SBOM, which only the CI
 `images` job produces, and this change touches neither the dashboard nor an image.
@@ -82,84 +85,84 @@ is relative to the repository root.
 
 | Row | Scenario | Test (owner) | Infra | Gradle task | Result (cases) | Duration | JUnit XML |
 |---|---|---|---|---|---|---|---|
-| 1 | Crash before outbox publication | `PublisherCrashFailureInjectionTest#givenBatchClaimedByCrashedOwner_whenLeaseExpires_thenOtherOwnerPublishesAndStaleMarkPublishedIsFenced` (new) | PG+RMQ | test | passed (1) | 0.29 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.PublisherCrashFailureInjectionTest.xml` |
+| 1 | Crash before outbox publication | `PublisherCrashFailureInjectionTest#givenBatchClaimedByCrashedOwner_whenLeaseExpires_thenOtherOwnerPublishesAndStaleMarkPublishedIsFenced` (new) | PG+RMQ | test | passed (1) | 0.28 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.PublisherCrashFailureInjectionTest.xml` |
 | 1 | Crash before outbox publication | `OutboxIntegrationTest#givenExpiredInFlightLease_whenRecoverExpiredLeases_thenRowPendingWithLeaseExpiredReasonAndClaimable` (R5.1a) | PG+RMQ | test | passed (1) | 0.01 s | `backend/build/test-results/test/TEST-com.hookrelay.outbox.OutboxIntegrationTest.xml` |
-| 1 | Crash before outbox publication | `OutboxStoreIntegrationTest#givenLeaseStolenForOneRow_whenMarkPublishedBatch_thenOnlyOwnedRowsPublishedAndLossReported` (R5.1a) | PG | test | passed (1) | 0.37 s | `backend/build/test-results/test/TEST-com.hookrelay.outbox.OutboxStoreIntegrationTest.xml` |
-| 2 | Crash after broker accept, before mark | `PublisherCrashFailureInjectionTest#givenConfirmedMessageNeverMarked_whenLeaseExpiresAndRepublished_thenQueueHoldsTwoCopiesAndConsumerMaterializesOneDelivery` (new) | PG+RMQ | test | passed (1) | 0.28 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.PublisherCrashFailureInjectionTest.xml` |
+| 1 | Crash before outbox publication | `OutboxStoreIntegrationTest#givenLeaseStolenForOneRow_whenMarkPublishedBatch_thenOnlyOwnedRowsPublishedAndLossReported` (R5.1a) | PG | test | passed (1) | 0.40 s | `backend/build/test-results/test/TEST-com.hookrelay.outbox.OutboxStoreIntegrationTest.xml` |
+| 2 | Crash after broker accept, before mark | `PublisherCrashFailureInjectionTest#givenConfirmedMessageNeverMarked_whenLeaseExpiresAndRepublished_thenQueueHoldsTwoCopiesAndConsumerMaterializesOneDelivery` (new) | PG+RMQ | test | passed (1) | 0.29 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.PublisherCrashFailureInjectionTest.xml` |
 | 2 | Crash after broker accept, before mark | `FanoutIntegrationTest#publisherAndConcurrentConsumersMaterializeOnlyOneInitialDelivery` (main) | PG+RMQ | test | passed (1) | 0.29 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
 | 3 | Duplicate RabbitMQ delivery | `FanoutIntegrationTest#zeroRecipientCommitRemainsFinalOnBrokerRedelivery` (main) | PG+RMQ | test | passed (1) | 0.38 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
 | 3 | Duplicate RabbitMQ delivery | `FanoutIntegrationTest#committedFanoutSurvivesChannelCrashBeforeAcknowledgement` (main) | PG+RMQ | test | passed (1) | 0.39 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
-| 4 | Consumer crash during fan-out | `ConsumerCrashFailureInjectionTest#givenListenerConnectionLostAfterCommitBeforeAck_whenListenerRecovers_thenRedeliveryIsCountedDuplicateAndNoDeliveryIsLost` (new) | PG+RMQ | test | passed (1) | 3.42 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.ConsumerCrashFailureInjectionTest.xml` |
-| 4 | Consumer crash during fan-out | `FanoutIntegrationTest#failedMaterializationRollsBackDeliveriesCyclesAndMarker` (main) | PG | test | passed (1) | 0.02 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
-| 4 | Consumer crash during fan-out | `FanoutIntegrationTest#acknowledgementObservesCommitOnIndependentConnection` (main) | PG+RMQ | test | passed (1) | 0.39 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
-| 5 | DB outage during fan-out | `DatabaseOutageFailureInjectionTest#givenPostgresPaused_whenNotificationArrives_thenConsumerPausesWithoutRejectAndFansOutOnceAfterUnpause` (new) | PG+RMQ+DOCKER | test | passed (1) | 29.53 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DatabaseOutageFailureInjectionTest.xml` |
-| 5 | DB outage during fan-out | `FanoutIntegrationTest#givenDatabaseUnreachable_whenOnMessage_thenConsumerPausesAndMessageStaysUnacked` (R5.5) | RMQ, closed database port | test | passed (1) | 0.34 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
-| 5 | DB outage during fan-out | `FanoutIntegrationTest#givenEventRowLockHeldBeyondLockTimeout_whenOnMessage_thenRequeuedWithoutPausingAndProcessedAfterRelease` (R5.5) | PG+RMQ | test | passed (1) | 2.56 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
+| 4 | Consumer crash during fan-out | `ConsumerCrashFailureInjectionTest#givenListenerConnectionLostAfterCommitBeforeAck_whenListenerRecovers_thenRedeliveryIsCountedDuplicateAndNoDeliveryIsLost` (new) | PG+RMQ | test | passed (1) | 1.06 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.ConsumerCrashFailureInjectionTest.xml` |
+| 4 | Consumer crash during fan-out | `FanoutIntegrationTest#failedMaterializationRollsBackDeliveriesCyclesAndMarker` (main) | PG | test | passed (1) | 0.03 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
+| 4 | Consumer crash during fan-out | `FanoutIntegrationTest#acknowledgementObservesCommitOnIndependentConnection` (main) | PG+RMQ | test | passed (1) | 0.38 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
+| 5 | DB outage during fan-out | `DatabaseOutageFailureInjectionTest#givenFanoutBlockedInStatement_whenPostgresPaused_thenSocketTimeoutPausesConsumerWithoutRejectAndFansOutOnceAfterUnpause` (new) | PG+RMQ+DOCKER | test | passed (1) | 27.70 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DatabaseOutageFailureInjectionTest.xml` |
+| 5 | DB outage during fan-out | `FanoutIntegrationTest#givenDatabaseUnreachable_whenOnMessage_thenConsumerPausesAndMessageStaysUnacked` (R5.5) | RMQ, closed database port | test | passed (1) | 0.33 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
+| 5 | DB outage during fan-out | `FanoutIntegrationTest#givenEventRowLockHeldBeyondLockTimeout_whenOnMessage_thenRequeuedWithoutPausingAndProcessedAfterRelease` (R5.5) | PG+RMQ | test | passed (1) | 2.57 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.messaging.FanoutIntegrationTest.xml` |
 | 6 | Worker crash before HTTP | `CrashAndFencingWindowsIntegrationTest#givenClaimWithoutStart_whenLeaseExpiresAndOtherInstanceRecovers_thenNoAttemptConsumedAndDeliveredOnce` (R3.5) | PG+TLS | e2eTest | passed (1) | 1.46 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.execution.CrashAndFencingWindowsIntegrationTest.xml` |
-| 6 | Worker crash before HTTP | `DeliveryStoreIntegrationTest#abandonedClaimBeforeStartConsumesNoAttempt` (main) | PG | test | passed (1) | 0.41 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
-| 6 | Worker crash before HTTP | `DeliveryStoreIntegrationTest#expiredWorkerCannotStartOrCompleteAndRecoveryFencesItsToken` (main) | PG | test | passed (1) | 0.49 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
-| 7 | Worker crash after HTTP, before persistence | `CrashAndFencingWindowsIntegrationTest#givenCrashAfterHttpBeforeFinish_whenOtherInstanceRecoversAndRedelivers_thenExactlyOneDuplicateAndUnknownAttemptRecorded` (R3.5) | PG+TLS | e2eTest | passed (1) | 2.45 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.execution.CrashAndFencingWindowsIntegrationTest.xml` |
+| 6 | Worker crash before HTTP | `DeliveryStoreIntegrationTest#abandonedClaimBeforeStartConsumesNoAttempt` (main) | PG | test | passed (1) | 0.48 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
+| 6 | Worker crash before HTTP | `DeliveryStoreIntegrationTest#expiredWorkerCannotStartOrCompleteAndRecoveryFencesItsToken` (main) | PG | test | passed (1) | 0.52 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
+| 7 | Worker crash after HTTP, before persistence | `CrashAndFencingWindowsIntegrationTest#givenCrashAfterHttpBeforeFinish_whenOtherInstanceRecoversAndRedelivers_thenExactlyOneDuplicateAndUnknownAttemptRecorded` (R3.5) | PG+TLS | e2eTest | passed (1) | 1.46 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.execution.CrashAndFencingWindowsIntegrationTest.xml` |
 | 8 | Lease expiry during slow request | `CrashAndFencingWindowsIntegrationTest#givenLeaseExpiredDuringBlockedRequest_whenStaleWorkerFinishes_thenResultFencedAndSecondInstanceOutcomeKept` (R3.5) | PG+TLS | e2eTest | passed (1) | 1.46 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.execution.CrashAndFencingWindowsIntegrationTest.xml` |
-| 8 | Lease expiry during slow request | `TotalDeadlineIntegrationTest#givenSlowDripReceiver_whenDispatched_thenAttemptSucceededWithTotalDeadlineExceededWithinBudget` (R3.5) | PG+TLS | e2eTest | passed (1) | 3.45 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.execution.TotalDeadlineIntegrationTest.xml` |
-| 8 | Lease expiry during slow request | `TotalDeadlineIntegrationTest#givenReceiverNeverSendsStatus_whenDispatched_thenRetryScheduledWithTotalDeadlineExceeded` (R3.5) | PG+TLS | e2eTest | passed (1) | 3.43 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.execution.TotalDeadlineIntegrationTest.xml` |
-| 8 | Lease expiry during slow request | `SsrfSafeWebhookTransportDeadlineIntegrationTest#givenSlowDripBody_whenSend_thenAbortedWithinTotalTimeoutPlusGrace` (R3.1) | TLS | test | passed (1) | 3.03 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.transport.SsrfSafeWebhookTransportDeadlineIntegrationTest.xml` |
-| 8 | Lease expiry during slow request | `DispatcherEnabledContextIntegrationTest#givenLeaseBelowAttemptBudgetPlusPreparationMargin_whenContextStarts_thenFailsFast` (R3.1) | PG+RMQ | test | passed (2) | 2.79 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.application.DispatcherEnabledContextIntegrationTest.xml` |
+| 8 | Lease expiry during slow request | `TotalDeadlineIntegrationTest#givenSlowDripReceiver_whenDispatched_thenAttemptSucceededWithTotalDeadlineExceededWithinBudget` (R3.5) | PG+TLS | e2eTest | passed (1) | 3.46 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.execution.TotalDeadlineIntegrationTest.xml` |
+| 8 | Lease expiry during slow request | `TotalDeadlineIntegrationTest#givenReceiverNeverSendsStatus_whenDispatched_thenRetryScheduledWithTotalDeadlineExceeded` (R3.5) | PG+TLS | e2eTest | passed (1) | 3.44 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.execution.TotalDeadlineIntegrationTest.xml` |
+| 8 | Lease expiry during slow request | `SsrfSafeWebhookTransportDeadlineIntegrationTest#givenSlowDripBody_whenSend_thenAbortedWithinTotalTimeoutPlusGrace` (R3.1) | TLS | test | passed (1) | 3.01 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.transport.SsrfSafeWebhookTransportDeadlineIntegrationTest.xml` |
+| 8 | Lease expiry during slow request | `DispatcherEnabledContextIntegrationTest#givenLeaseBelowAttemptBudgetPlusPreparationMargin_whenContextStarts_thenFailsFast` (R3.1) | PG+RMQ | test | passed (2) | 2.65 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.application.DispatcherEnabledContextIntegrationTest.xml` |
 | 8 | Lease expiry during slow request | `DeliveryTimingInvariantsTest#givenTransportTimeouts_whenAttemptBudget_thenConnectPlusHandshakePlusTotalPlusMargin` (R3.1) | unit | test | passed (1) | 0.00 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.application.DeliveryTimingInvariantsTest.xml` |
-| 9 | HTTP 429 | `DeliveryOutcomeFailureInjectionTest#givenReceiverAnswers429WithRetryAfter_whenEventDelivered_thenRetryScheduledByRetryAfterNotBySchedule` (new) | PG+RMQ+TLS | test | passed (1) | 0.11 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest.xml` |
-| 9 | HTTP 429 | `SsrfSafeWebhookTransportTlsIntegrationTest#givenRetryAfterLongMaxOn429_whenSend_thenStatus429AndRetryAtClampedTo24Hours` (R2.2) | TLS | test | passed (1) | 0.01 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.transport.SsrfSafeWebhookTransportTlsIntegrationTest.xml` |
+| 9 | HTTP 429 | `DeliveryOutcomeFailureInjectionTest#givenReceiverAnswers429WithRetryAfter_whenEventDelivered_thenRetryScheduledByRetryAfterNotBySchedule` (new) | PG+RMQ+TLS | test | passed (1) | 0.22 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest.xml` |
+| 9 | HTTP 429 | `SsrfSafeWebhookTransportTlsIntegrationTest#givenRetryAfterLongMaxOn429_whenSend_thenStatus429AndRetryAtClampedTo24Hours` (R2.2) | TLS | test | passed (1) | 0.02 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.transport.SsrfSafeWebhookTransportTlsIntegrationTest.xml` |
 | 9 | HTTP 429 | `RetryAfterParserTest#givenRfc1123FutureDate_whenParsed_thenInstant` (R2.2) | unit | test | passed (1) | 0.00 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.transport.RetryAfterParserTest.xml` |
 | 9 | HTTP 429 | `RetryAfterParserTest#givenRfc1123DateBeyondBound_whenParsed_thenClampedTo24Hours` (R2.2) | unit | test | passed (1) | 0.00 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.transport.RetryAfterParserTest.xml` |
-| 9 | HTTP 429 | `DeliveryWorkerIntegrationTest#givenHttp429ThenHttp200_whenProcess_thenRetriesAndDelivers` (main) | PG, mocked transport | test | passed (1) | 0.61 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.application.DeliveryWorkerIntegrationTest.xml` |
-| 10 | HTTP 500 | `DeliveryOutcomeFailureInjectionTest#givenReceiverAnswers500Once_whenEventDelivered_thenRetriedAsHttp5xxAndDelivered` (new) | PG+RMQ+TLS | test | passed (1) | 1.26 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest.xml` |
-| 10 | HTTP 500 | `EndToEndDeliveryIntegrationTest#givenReceiverReturning503Once_whenEventIngested_thenRetryScheduledWithHttp5xxThenDelivered` (R1.4) | PG+RMQ+TLS+HTTP | e2eTest | passed (1) | 1.08 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.EndToEndDeliveryIntegrationTest.xml` |
-| 11 | Permanent HTTP 400 | `DeliveryOutcomeFailureInjectionTest#givenReceiverAnswers400_whenEventDelivered_thenDeadLetteredAsHttp4xxAfterOneAttempt` (new) | PG+RMQ+TLS | test | passed (1) | 0.11 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest.xml` |
-| 11 | Permanent HTTP 400 | `EndToEndDeliveryIntegrationTest#givenReceiverReturning410_whenEventIngested_thenDeadLetteredWithHttp4xxAfterExactlyOneAttempt` (R1.4) | PG+RMQ+TLS+HTTP | e2eTest | passed (1) | 0.43 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.EndToEndDeliveryIntegrationTest.xml` |
+| 9 | HTTP 429 | `DeliveryWorkerIntegrationTest#givenHttp429ThenHttp200_whenProcess_thenRetriesAndDelivers` (main) | PG, mocked transport | test | passed (1) | 0.52 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.application.DeliveryWorkerIntegrationTest.xml` |
+| 10 | HTTP 500 | `DeliveryOutcomeFailureInjectionTest#givenReceiverAnswers500Once_whenEventDelivered_thenRetriedAsHttp5xxAndDelivered` (new) | PG+RMQ+TLS | test | passed (1) | 1.46 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest.xml` |
+| 10 | HTTP 500 | `EndToEndDeliveryIntegrationTest#givenReceiverReturning503Once_whenEventIngested_thenRetryScheduledWithHttp5xxThenDelivered` (R1.4) | PG+RMQ+TLS+HTTP | e2eTest | passed (1) | 1.32 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.EndToEndDeliveryIntegrationTest.xml` |
+| 11 | Permanent HTTP 400 | `DeliveryOutcomeFailureInjectionTest#givenReceiverAnswers400_whenEventDelivered_thenDeadLetteredAsHttp4xxAfterOneAttempt` (new) | PG+RMQ+TLS | test | passed (1) | 0.32 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest.xml` |
+| 11 | Permanent HTTP 400 | `EndToEndDeliveryIntegrationTest#givenReceiverReturning410_whenEventIngested_thenDeadLetteredWithHttp4xxAfterExactlyOneAttempt` (R1.4) | PG+RMQ+TLS+HTTP | e2eTest | passed (1) | 0.22 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.EndToEndDeliveryIntegrationTest.xml` |
 | 12 | DNS rebinding | `DnsRebindingFailureInjectionTest#givenNameRebindsToForbiddenAddressAfterFirstAnswer_whenSend_thenOneLookupAndOnlyTheValidatedAddressReceivesTheRequest` (new) | TLS | test | passed (1) | 0.01 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DnsRebindingFailureInjectionTest.xml` |
 | 12 | DNS rebinding | `DnsRebindingFailureInjectionTest#givenNameRebindsToForbiddenAddressAfterRegistration_whenSend_thenRejectedPermanentlyAndTheListeningForbiddenAddressIsNeverReached` (new) | TLS | test | passed (1) | 0.01 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DnsRebindingFailureInjectionTest.xml` |
 | 12 | DNS rebinding | `SsrfSafeWebhookTransportTlsIntegrationTest#givenReceiver_whenSend_thenSniAndHostHeaderAreOriginalHostnameAndSocketPeerIsResolvedAddress` (R1.2) | TLS | test | passed (1) | 0.01 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.transport.SsrfSafeWebhookTransportTlsIntegrationTest.xml` |
-| 13 | TLS hostname mismatch | `DeliveryOutcomeFailureInjectionTest#givenCertificateNotNamingEndpointHost_whenEventDelivered_thenDeadLetteredAsTlsFailureWithNothingReceived` (new) | PG+RMQ+TLS | test | passed (1) | 0.31 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest.xml` |
-| 13 | TLS hostname mismatch | `SsrfSafeWebhookTransportTlsIntegrationTest#givenValidCertificateForOriginalHost_whenSendToPinnedIp_thenReturns2xx` (R1.2) | TLS | test | passed (1) | 0.01 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.transport.SsrfSafeWebhookTransportTlsIntegrationTest.xml` |
+| 13 | TLS hostname mismatch | `DeliveryOutcomeFailureInjectionTest#givenCertificateNotNamingEndpointHost_whenEventDelivered_thenDeadLetteredAsTlsFailureWithNothingReceived` (new) | PG+RMQ+TLS | test | passed (1) | 0.21 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest.xml` |
+| 13 | TLS hostname mismatch | `SsrfSafeWebhookTransportTlsIntegrationTest#givenValidCertificateForOriginalHost_whenSendToPinnedIp_thenReturns2xx` (R1.2) | TLS | test | passed (1) | 0.02 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.transport.SsrfSafeWebhookTransportTlsIntegrationTest.xml` |
 | 13 | TLS hostname mismatch | `SsrfSafeWebhookTransportTlsIntegrationTest#givenCertificateForOtherHost_whenSend_thenTlsFailurePermanentAndNoRequestLineReceived` (R1.2) | TLS | test | passed (1) | 0.02 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.transport.SsrfSafeWebhookTransportTlsIntegrationTest.xml` |
-| 14 | Signing-secret rotation | `DeliveryOutcomeFailureInjectionTest#givenSigningSecretRotatedAfterDeadLetter_whenReplayed_thenReplaySignedWithNewSecretOnly` (new) | PG+RMQ+TLS | test | passed (1) | 0.56 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest.xml` |
+| 14 | Signing-secret rotation | `DeliveryOutcomeFailureInjectionTest#givenSigningSecretRotatedAfterDeadLetter_whenReplayed_thenReplaySignedWithNewSecretOnly` (new) | PG+RMQ+TLS | test | passed (1) | 0.44 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest.xml` |
 | 14 | Signing-secret rotation | `EndpointControllerIntegrationTest#rotateSecretOldSecretNoLongerDecrypts` (main) | PG | test | passed (1) | 0.01 s | `backend/build/test-results/test/TEST-com.hookrelay.endpoint.api.EndpointControllerIntegrationTest.xml` |
 | 14 | Signing-secret rotation | `SigningSecretReencryptionServiceIntegrationTest#givenFormatTwoRowUnderOldKey_whenReencryptPending_thenCurrentKeyAndSamePlaintext` (R2.3) | PG | test | passed (1) | 0.05 s | `backend/build/test-results/test/TEST-com.hookrelay.endpoint.application.SigningSecretReencryptionServiceIntegrationTest.xml` |
 | 14 | Signing-secret rotation | `EndToEndDeliveryIntegrationTest#givenTwoDeliveriesToDifferentEndpoints_whenProcessed_thenEachBodyIsSignedWithItsOwnSecret` (R1.4) | PG+RMQ+TLS+HTTP | e2eTest | passed (1) | 0.23 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.delivery.EndToEndDeliveryIntegrationTest.xml` |
 | 15 | Endpoint deletion during active delivery | `EndpointDeletionIntegrationTest#givenEndpointDeletedWhileAttemptInFlight_whenFinishAttemptRetryable_thenDeliveryCancelledAndRealOutcomeRecorded` (R4.4) | PG | test | passed (1) | 0.04 s | `backend/build/test-results/test/TEST-com.hookrelay.endpoint.application.EndpointDeletionIntegrationTest.xml` |
-| 15 | Endpoint deletion during active delivery | `EndpointDeletionIntegrationTest#givenEndpointDeletedWhileAttemptInFlight_whenFinishAttemptSucceeds_thenDelivered` (R4.4) | PG | test | passed (1) | 0.03 s | `backend/build/test-results/test/TEST-com.hookrelay.endpoint.application.EndpointDeletionIntegrationTest.xml` |
-| 15 | Endpoint deletion during active delivery | `EndpointDeletionIntegrationTest#givenQueuedDeliveries_whenDeleteEndpoint_thenPendingAndRetryScheduledCancelledWithEndpointDeletedAndCyclesClosed` (R4.4) | PG | test | passed (1) | 0.05 s | `backend/build/test-results/test/TEST-com.hookrelay.endpoint.application.EndpointDeletionIntegrationTest.xml` |
-| 15 | Endpoint deletion during active delivery | `EndpointDeletionLockOrderIntegrationTest#givenClaimTransactionHoldsEndpointControlRow_whenDeleteEndpoint_thenDeleteWaitsThenCompletesWithoutDeadlock` (R4.4) | PG | test | passed (1) | 0.62 s | `backend/build/test-results/test/TEST-com.hookrelay.endpoint.application.EndpointDeletionLockOrderIntegrationTest.xml` |
-| 15 | Endpoint deletion during active delivery | `DeliveryStoreIntegrationTest#cancellationWinsOverLateCompletionAndRetainsDeletedEndpointHistory` (main) | PG | test | passed (1) | 0.40 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
+| 15 | Endpoint deletion during active delivery | `EndpointDeletionIntegrationTest#givenEndpointDeletedWhileAttemptInFlight_whenFinishAttemptSucceeds_thenDelivered` (R4.4) | PG | test | passed (1) | 0.04 s | `backend/build/test-results/test/TEST-com.hookrelay.endpoint.application.EndpointDeletionIntegrationTest.xml` |
+| 15 | Endpoint deletion during active delivery | `EndpointDeletionIntegrationTest#givenQueuedDeliveries_whenDeleteEndpoint_thenPendingAndRetryScheduledCancelledWithEndpointDeletedAndCyclesClosed` (R4.4) | PG | test | passed (1) | 0.06 s | `backend/build/test-results/test/TEST-com.hookrelay.endpoint.application.EndpointDeletionIntegrationTest.xml` |
+| 15 | Endpoint deletion during active delivery | `EndpointDeletionLockOrderIntegrationTest#givenClaimTransactionHoldsEndpointControlRow_whenDeleteEndpoint_thenDeleteWaitsThenCompletesWithoutDeadlock` (R4.4) | PG | test | passed (1) | 0.60 s | `backend/build/test-results/test/TEST-com.hookrelay.endpoint.application.EndpointDeletionLockOrderIntegrationTest.xml` |
+| 15 | Endpoint deletion during active delivery | `DeliveryStoreIntegrationTest#cancellationWinsOverLateCompletionAndRetainsDeletedEndpointHistory` (main) | PG | test | passed (1) | 0.44 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
 | 16 | Duplicate concurrent replay | `DeliveryReplayIntegrationTest#givenEightConcurrentReplaysWithSameKey_whenRaced_thenOneCycleOneAuditRowAndConsistentResponses` (R4.3) | PG | test | passed (1) | 0.07 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.application.DeliveryReplayIntegrationTest.xml` |
 | 16 | Duplicate concurrent replay | `DeliveryReplayIntegrationTest#givenEightConcurrentReplaysWithDistinctKeys_whenRaced_thenOneSucceedsAndOthersConflict409` (R4.3) | PG | test | passed (1) | 0.07 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.application.DeliveryReplayIntegrationTest.xml` |
-| 17 | Retry horizon expiration | `DeliveryStoreIntegrationTest#givenEnabledDisabledAndDeletedEndpointsPastDeadline_whenExpireHorizons_thenReasonsDistinct` (R3.3) | PG | test | passed (4) | 1.76 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
-| 17 | Retry horizon expiration | `DeliveryStoreIntegrationTest#retryHorizonExceededDeadLettersWithoutAttempt` (main) | PG | test | passed (1) | 0.40 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
-| 17 | Retry horizon expiration | `DeliveryStoreIntegrationTest#expiresDisabledPendingWorkWithoutInventingAttempts` (main) | PG | test | passed (1) | 0.41 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
-| 18 | Restart during retry backoff | `RestartDuringBackoffFailureInjectionTest#givenRetryScheduledDelivery_whenDispatcherStoppedAndRestarted_thenDeliveredOnceDueAndNotBefore` (new) | PG+RMQ+TLS | test | passed (1) | 2.53 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.RestartDuringBackoffFailureInjectionTest.xml` |
-| 18 | Restart during retry backoff | `DeliveryStoreIntegrationTest#retryableFailureReschedulesAndRestartRecoveryResumes` (main) | PG | test | passed (1) | 0.47 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
-| 19 | DB connection exhaustion | `PoolExhaustionHttpIntegrationTest#givenPoolExhaustedDuringAuthentication_whenRequest_then503WithRetryAfterProblem` (R3.4) | PG+HTTP | test | passed (1) | 0.28 s | `backend/build/test-results/test/TEST-com.hookrelay.http.PoolExhaustionHttpIntegrationTest.xml` |
-| 19 | DB connection exhaustion | `PoolExhaustionHttpIntegrationTest#givenPoolReleasedAfterExhaustion_whenSameRequestRetried_thenAccepted` (R3.4) | PG+HTTP | test | passed (1) | 0.54 s | `backend/build/test-results/test/TEST-com.hookrelay.http.PoolExhaustionHttpIntegrationTest.xml` |
-| 19 | DB connection exhaustion | `PoolExhaustionHttpIntegrationTest#givenPoolExhausted_whenCallingEveryOperation_then503ServiceUnavailableDocumented` (R3.4) | PG+HTTP | test | passed (1) | 4.95 s | `backend/build/test-results/test/TEST-com.hookrelay.http.PoolExhaustionHttpIntegrationTest.xml` |
-| 20 | RabbitMQ unavailability and recovery | `OutboxBrokerOutageFailureInjectionTest#givenBrokerPaused_whenPublishing_thenRowsReturnToPendingWithPublisherErrorAndNoneMarkedPublished` (new) | PG+RMQ+DOCKER | test | passed (1) | 2.07 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.OutboxBrokerOutageFailureInjectionTest.xml` |
-| 20 | RabbitMQ unavailability and recovery | `OutboxBrokerOutageFailureInjectionTest#givenBrokerUnpaused_whenPublishing_thenBacklogDrainsAndEveryEventIsPublished` (new) | PG+RMQ+DOCKER | test | passed (1) | 3.12 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.OutboxBrokerOutageFailureInjectionTest.xml` |
-| 20 | RabbitMQ unavailability and recovery | `OutboxBrokerOutageFailureInjectionTest#givenBrokerPausedDuringConsumption_whenUnpaused_thenConsumerResumesWithoutLoss` (new) | PG+RMQ+DOCKER | test | passed (1) | 1.84 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.OutboxBrokerOutageFailureInjectionTest.xml` |
+| 17 | Retry horizon expiration | `DeliveryStoreIntegrationTest#givenEnabledDisabledAndDeletedEndpointsPastDeadline_whenExpireHorizons_thenReasonsDistinct` (R3.3) | PG | test | passed (4) | 1.85 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
+| 17 | Retry horizon expiration | `DeliveryStoreIntegrationTest#retryHorizonExceededDeadLettersWithoutAttempt` (main) | PG | test | passed (1) | 0.54 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
+| 17 | Retry horizon expiration | `DeliveryStoreIntegrationTest#expiresDisabledPendingWorkWithoutInventingAttempts` (main) | PG | test | passed (1) | 0.56 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
+| 18 | Restart during retry backoff | `RestartDuringBackoffFailureInjectionTest#givenRetryScheduledDelivery_whenDispatcherStoppedAndRestarted_thenDeliveredOnceDueAndNotBefore` (new) | PG+RMQ+TLS | test | passed (1) | 2.64 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.RestartDuringBackoffFailureInjectionTest.xml` |
+| 18 | Restart during retry backoff | `DeliveryStoreIntegrationTest#retryableFailureReschedulesAndRestartRecoveryResumes` (main) | PG | test | passed (1) | 0.59 s | `backend/build/test-results/test/TEST-com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest.xml` |
+| 19 | DB connection exhaustion | `PoolExhaustionHttpIntegrationTest#givenPoolExhaustedDuringAuthentication_whenRequest_then503WithRetryAfterProblem` (R3.4) | PG+HTTP | test | passed (1) | 0.26 s | `backend/build/test-results/test/TEST-com.hookrelay.http.PoolExhaustionHttpIntegrationTest.xml` |
+| 19 | DB connection exhaustion | `PoolExhaustionHttpIntegrationTest#givenPoolReleasedAfterExhaustion_whenSameRequestRetried_thenAccepted` (R3.4) | PG+HTTP | test | passed (1) | 0.53 s | `backend/build/test-results/test/TEST-com.hookrelay.http.PoolExhaustionHttpIntegrationTest.xml` |
+| 19 | DB connection exhaustion | `PoolExhaustionHttpIntegrationTest#givenPoolExhausted_whenCallingEveryOperation_then503ServiceUnavailableDocumented` (R3.4) | PG+HTTP | test | passed (1) | 4.87 s | `backend/build/test-results/test/TEST-com.hookrelay.http.PoolExhaustionHttpIntegrationTest.xml` |
+| 20 | RabbitMQ unavailability and recovery | `OutboxBrokerOutageFailureInjectionTest#givenBrokerPaused_whenPublishing_thenRowsReturnToPendingWithPublisherErrorAndNoneMarkedPublished` (new) | PG+RMQ+DOCKER | test | passed (1) | 2.05 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.OutboxBrokerOutageFailureInjectionTest.xml` |
+| 20 | RabbitMQ unavailability and recovery | `OutboxBrokerOutageFailureInjectionTest#givenBrokerUnpaused_whenPublishing_thenBacklogDrainsAndEveryEventIsPublished` (new) | PG+RMQ+DOCKER | test | passed (1) | 3.08 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.OutboxBrokerOutageFailureInjectionTest.xml` |
+| 20 | RabbitMQ unavailability and recovery | `OutboxBrokerOutageFailureInjectionTest#givenBrokerPausedDuringConsumption_whenUnpaused_thenConsumerResumesWithoutLoss` (new) | PG+RMQ+DOCKER | test | passed (1) | 1.83 s | `backend/build/test-results/test/TEST-com.hookrelay.resilience.OutboxBrokerOutageFailureInjectionTest.xml` |
 | 20 | RabbitMQ unavailability and recovery | `OutboxIntegrationTest#givenBrokerPaused_whenBacklogFailsToPublish_thenAgeGrowsFromCreationOneWarnLineAndDrainedAfterResume` (R5.4b) | PG+RMQ+DOCKER | test | passed (1) | 2.14 s | `backend/build/test-results/test/TEST-com.hookrelay.outbox.OutboxIntegrationTest.xml` |
 | 20 | RabbitMQ unavailability and recovery | `OutboxIntegrationTest#givenBrokerConnectionRefused_whenPublishPendingMessages_thenRowsReleasedWithSendFailedAndNoSecondBatchClaimed` (R5.1a) | PG, closed broker port | test | passed (1) | 0.06 s | `backend/build/test-results/test/TEST-com.hookrelay.outbox.OutboxIntegrationTest.xml` |
-| S-A1 | Keycloak stopped | `KeycloakOutageFailureInjectionTest#givenKeycloakStopped_whenMachineAndConsoleRequestsContinue_thenMachineUnaffectedCachedKeysServeAndBackendRecoversWithoutRestart` (new) | KC+PG+RMQ+TLS+HTTP+DOCKER | e2eTest | passed (1) | 11.88 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.KeycloakOutageFailureInjectionTest.xml` |
-| S-A2 | Keycloak's database connection lost | `KeycloakOutageFailureInjectionTest#givenKeycloakDatabaseRefused_whenSignInAttempted_thenSignInFailsCachedKeysServeAndSignInRecoversAfterReconnect` (new) | KC+PG+RMQ+TLS+HTTP | e2eTest | passed (1) | 0.55 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.KeycloakOutageFailureInjectionTest.xml` |
-| S-A3 | JWKS endpoint slow (5 s) | `SlowJwksFailureInjectionTest#givenJwksAnswersFiveSecondsLate_whenUnknownKidWaveExceedsRequestThreads_thenEachFailsWithinTheWaitFetchesStayRateLimitedAndOthersUnaffected` (new) | KC+PG+HTTP+stub | e2eTest | passed (1) | 0.64 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.SlowJwksFailureInjectionTest.xml` |
-| S-A4 | Membership removed or role lowered mid-session | `ConsoleMembershipFailureInjectionTest#givenMemberRemovedMidSession_whenSameTokenUsed_then404AndOrganizationGoneFromMe` (new) | KC+PG+HTTP | e2eTest | passed (1) | 0.31 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.ConsoleMembershipFailureInjectionTest.xml` |
-| S-A4 | Membership removed or role lowered mid-session | `ConsoleMembershipFailureInjectionTest#givenRoleLoweredMidSession_whenSameTokenUsed_then403InsufficientRoleAndReadsStillAllowed` (new) | KC+PG+HTTP | e2eTest | passed (1) | 0.31 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.ConsoleMembershipFailureInjectionTest.xml` |
-| S-A5 | Organization deactivated during ingestion | `ConsoleMembershipFailureInjectionTest#givenOrganizationDeactivatedDuringIngestion_whenLoadContinues_thenAcceptedEventsDeliveredAndLaterRequestsRefused` (new) | KC+PG+RMQ+TLS+HTTP | e2eTest | passed (1) | 0.99 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.ConsoleMembershipFailureInjectionTest.xml` |
+| S-A1 | Keycloak stopped | `KeycloakOutageFailureInjectionTest#givenKeycloakStopped_whenMachineAndConsoleRequestsContinue_thenMachineUnaffectedCachedKeysServeAndBackendRecoversWithoutRestart` (new) | KC+PG+RMQ+TLS+HTTP+DOCKER | e2eTest | passed (1) | 12.11 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.KeycloakOutageFailureInjectionTest.xml` |
+| S-A2 | Keycloak's database connection lost | `KeycloakOutageFailureInjectionTest#givenKeycloakDatabaseRefused_whenSignInAttempted_thenSignInFailsCachedKeysServeAndSignInRecoversAfterReconnect` (new) | KC+PG+RMQ+TLS+HTTP | e2eTest | passed (1) | 0.70 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.KeycloakOutageFailureInjectionTest.xml` |
+| S-A3 | JWKS endpoint slow (5 s) | `SlowJwksFailureInjectionTest#givenJwksAnswersFiveSecondsLate_whenUnknownKidWaveExceedsRequestThreads_thenEachFailsWithinTheWaitFetchesStayRateLimitedAndOthersUnaffected` (new) | KC+PG+HTTP+stub | e2eTest | passed (1) | 0.62 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.SlowJwksFailureInjectionTest.xml` |
+| S-A4 | Membership removed or role lowered mid-session | `ConsoleMembershipFailureInjectionTest#givenMemberRemovedMidSession_whenSameTokenUsed_then404AndOrganizationGoneFromMe` (new) | KC+PG+HTTP | e2eTest | passed (1) | 0.30 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.ConsoleMembershipFailureInjectionTest.xml` |
+| S-A4 | Membership removed or role lowered mid-session | `ConsoleMembershipFailureInjectionTest#givenRoleLoweredMidSession_whenSameTokenUsed_then403InsufficientRoleAndReadsStillAllowed` (new) | KC+PG+HTTP | e2eTest | passed (1) | 0.34 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.ConsoleMembershipFailureInjectionTest.xml` |
+| S-A5 | Organization deactivated during ingestion | `ConsoleMembershipFailureInjectionTest#givenOrganizationDeactivatedDuringIngestion_whenLoadContinues_thenAcceptedEventsDeliveredAndLaterRequestsRefused` (new) | KC+PG+RMQ+TLS+HTTP | e2eTest | passed (1) | 0.98 s | `backend/build/test-results/e2eTest/TEST-com.hookrelay.resilience.ConsoleMembershipFailureInjectionTest.xml` |
 
 Row verdicts:
 
 | Row | Verdict | Note |
 |---|---|---|
 | 1 to 4, 6 to 8, 10 to 20 | covered, passed | the infrastructure of the plan's matrix, with the tests named in the table |
-| 5 | covered, passed with the plan's bound (fix of R9.1-D1, pull request #86) | with the pgjdbc socket timeout at 3 s, the consumer paused 3.3 s after it started (bound: socket timeout 3 s + Hikari `connection-timeout` 2 s + `validation-timeout` 3 s + 5 s = 13 s), through the `Fan-out paused` line, `hookrelay.fanout.paused` = 1 and `outcome=transient_failure`; during the 23 s hold nothing was rejected, fanned out or dead-lettered; afterwards exactly one fan-out |
+| 5 | covered, passed with the plan's bound (fix of R9.1-D1, pull request #86) | with the listener's fan-out transaction blocked inside a statement (`FanoutGate`) and the pgjdbc socket timeout at 3 s, the consumer paused 3.3 s after it started (bound: socket timeout 3 s + Hikari `connection-timeout` 2 s + `validation-timeout` 3 s + 5 s = 13 s; at least the socket timeout), through the `Fan-out paused` line, `hookrelay.fanout.paused` = 1 and `outcome=transient_failure`, and the first infrastructure line named `TransactionSystemException, SQLSTATE none` (the socket timeout's signature, not the pool's `08003`); during the 23 s hold nothing was rejected, fanned out or dead-lettered; afterwards exactly one fan-out. With the fix reverted the test fails (section 7) |
 | 9 | covered, passed with the plan's bound (fix of R9.1-D2, pull request #84) | 429 is retryable, `Retry-After` replaces the schedule, and the retry is due at least the full 120 s after the receiver read the request (120,000 to 120,001 ms in every run) |
 | S-A1, S-A2, S-A4, S-A5 | covered in process, passed | the differences from the staging procedure are in section 6, "In-process equivalents" |
-| S-A3 | covered in process, passed with the amended criterion (fix of R9.1-D3, branch `fix/jwks-unknown-kid-bounded-wait`, pull request not raised yet) | with six request threads and a first wave of 18 unknown-kid requests, the pool filled, every unknown-kid request answered 401 in under 1 s (about the 100 ms wait per round), each first-wave request counted as an expired wait, one JWKS fetch, and cached-kid and machine requests sent while the pool was full answered in under 1 s |
+| S-A3 | covered in process, passed with the amended criterion (fix of R9.1-D3, pull request #88) | with six request threads and a first wave of 18 unknown-kid requests, the pool filled, every unknown-kid request answered 401 in under 1 s (about the 100 ms wait per round), each first-wave request counted as an expired wait, one JWKS fetch, and cached-kid and machine requests sent while the pool was full answered in under 1 s |
 
 Divergences between the plan's expected names and the tree (plan section C was written against
 `main` `6c31087`):
@@ -220,7 +223,7 @@ At-least-once delivery produces duplicates; these are the numbers the tests asse
 | 20, publisher | `OutboxBrokerOutageFailureInjectionTest#givenBrokerUnpaused_…` | 10 rows; queue depth 20 after the outage; 10 duplicates: each row once from the send the paused broker accepted without a confirm, once from the republication (asserted: every row 1 or 2 times, 0 to 10 duplicates; logged 10 in every run of section 8) |
 | 20, consumer | `OutboxBrokerOutageFailureInjectionTest#givenBrokerPausedDuringConsumption_…` | 100 events; 100 fan-outs created, 0 duplicates (logged in every run; the pause came after 6 to 8 messages had been handled, and the listener worked off its prefetched messages, 24 to 26 handled in all, during it) |
 | 4 | `ConsumerCrashFailureInjectionTest#givenListenerConnectionLostAfterCommitBeforeAck_…` | 1 redelivery, counted `outcome=duplicate`; 1 fan-out, 1 delivery (asserted) |
-| S-A5 | `ConsoleMembershipFailureInjectionTest#givenOrganizationDeactivatedDuringIngestion_…` | final `clean check`: 26 requests, 16 answered 202 and all 16 delivered, 10 answered 401, no 5xx (asserted in every run; the numbers vary with timing) |
+| S-A5 | `ConsoleMembershipFailureInjectionTest#givenOrganizationDeactivatedDuringIngestion_…` | final `clean check`: 24 requests, 16 answered 202 and all 16 delivered, 8 answered 401, no 5xx (asserted in every run; the numbers vary with timing) |
 
 ## 5. Product defects found
 
@@ -258,15 +261,27 @@ step's red-before-fix evidence for the fixes (section 9).
   dispatcher, HTTP requests); only the fan-out consumer was measured.
 - **Owning step and fix.** R3.4 follow-up, pull request #86: pgjdbc `socketTimeout`
   (`DB_SOCKET_TIMEOUT_SECONDS`, 60 s by default), validated at startup. Closed for this record.
+- **Two hang paths, and why the test blocks inside a statement (second review, M1).** A
+  connection the pool hands out within 500 ms of its last use is not validated (Hikari 7.0.2), so
+  a hang on it is a read on a connection in use, and only pgjdbc's socket timeout ends it. A
+  connection idle for longer is validated first; on a hung server Hikari's `validation-timeout`
+  (3 s) fails the validation, and the transaction begin fails with
+  `CannotCreateTransactionException, SQLSTATE 08003` and pauses the consumer without any socket
+  timeout. The first version of the fixed row 5 test reached the second path when the listener
+  started more than 500 ms after the publisher last used its connection: the review showed it
+  passing with the fix reverted and a 700 ms wait before `consumer.start()`. The test now holds the
+  listener's fan-out transaction at a `FanoutGate` (a test-only trigger on `event_fanouts` waiting
+  for an advisory lock, the same mechanism as row 4) until `pg_stat_activity` shows it waiting
+  inside its insert, and only then pauses PostgreSQL, so the hang is always on a connection in use.
 - **Assertion after the fix (row 5).** `DatabaseOutageFailureInjectionTest` sets
-  `DB_SOCKET_TIMEOUT_SECONDS` to 3 and, inside the outage, asserts the pause within
-  `pauseBound()` = socket timeout + `connection-timeout` + `validation-timeout` + 5 s (13 s here),
-  then holds the outage to `outageHold()` = `pauseBound()` + the 10 s fan-out transaction timeout
-  (23 s) with the no-reject probes, then the exactly-once recovery and the gauge back to 0:
+  `DB_SOCKET_TIMEOUT_SECONDS` to 3 and, with the fan-out blocked at the gate and PostgreSQL paused,
+  asserts the pause within `pauseBound()` = socket timeout + `connection-timeout` +
+  `validation-timeout` + 5 s (13 s here) but not before the socket timeout, and the socket
+  timeout's signature in the first infrastructure line; then holds the outage to `outageHold()` =
+  `pauseBound()` + the 10 s fan-out transaction timeout (23 s) with the no-reject probes, opens the
+  gate after the unpause, and checks the exactly-once recovery and the gauge back to 0:
 
   ```java
-  consumer.start();
-  AtomicBoolean pausedGaugeSeen = new AtomicBoolean();
   Poll.until(
       pauseBound(),
       Poll.DEFAULT_INTERVAL,
@@ -277,19 +292,29 @@ step's red-before-fix evidence for the fixes (section 9).
         }
         return pausedGaugeSeen.get() && linesStartingWith(PAUSED_LINE) >= 1;
       });
+  pausedAfterMillis = Duration.ofNanos(System.nanoTime() - started).toMillis();
   assertThat(fanoutOutcome(meters, "transient_failure") - transientBefore)
       .isGreaterThanOrEqualTo(1.0);
   assertThat(fanoutOutcome(meters, "rejected")).isEqualTo(rejectedBefore);
   assertThat(fanoutOutcome(meters, "created")).isEqualTo(createdBefore);
   assertThat(fixtures.ready(DLQ)).isZero();
+  assertThat(Duration.ofMillis(pausedAfterMillis))
+      .as("pause after the consumer started")
+      .isGreaterThanOrEqualTo(SOCKET_TIMEOUT);
+  firstInfrastructureLine = firstLineStartingWith(INFRASTRUCTURE_LINE);
+  assertThat(firstInfrastructureLine)
+      .as("first infrastructure-failure line")
+      .doesNotContain("SQLSTATE 08003")
+      .containsAnyOf("SQLSTATE 08006", "TransactionSystemException");
   ```
 
-  In series 7 and the final `clean check` the consumer paused 3,269 to 3,319 ms after it
-  started. The first infrastructure line was `Fan-out infrastructure failure
-  (CannotCreateTransactionException, SQLSTATE 08006)` in every run: the read timed out while the
-  transaction began. When the timeout hits a statement instead, the failed rollback replaces the
-  `08006` and the line reads `TransactionSystemException, SQLSTATE none` (the fix's own tests); the
-  consumer classifies both as infrastructure.
+  In series 8 and the final `clean check` the consumer paused 3,281 to 3,321 ms after it
+  started, and the first infrastructure line was `Fan-out infrastructure failure
+  (TransactionSystemException, SQLSTATE none)` every time: the read timed out inside the insert
+  and the failed rollback replaced pgjdbc's `08006`. (Before the gate, series 7 logged
+  `CannotCreateTransactionException, SQLSTATE 08006`: the read had timed out while the transaction
+  began.) With the R9.1-D1 merge reverted the test fails, with and without a 700 ms wait before
+  the consumer starts (section 7).
 
 ### R9.1-D2: `Retry-After` is honoured up to one second early (row 9)
 
@@ -310,8 +335,8 @@ step's red-before-fix evidence for the fixes (section 9).
 - **Owning step and fix.** R2.2 (`Retry-After` handling, finding H-10), pull request #84: the
   retry is never due before the receiver's instant. Closed for this record: the committed lower
   bound is the full `Retry-After`, measured from the receiver's receipt of the request, and the
-  retry was due 120,000 to 120,001 ms after it in every run of series 7 and the final `clean
-  check`.
+  retry was due 120,000 to 120,001 ms after it in every run of series 7 and 8 and in both final
+  `clean check` runs on the integration bases.
 
 ### R9.1-D3: unknown-kid requests can hold every request thread while the JWKS is slow (S-A3)
 
@@ -335,16 +360,16 @@ step's red-before-fix evidence for the fixes (section 9).
   criteria "`tomcat_threads_busy_threads` below its maximum" and "machine API latency unchanged"
   for a large enough wave; section 8 of `phase-a-identity.md` does not state the wave's size.
 - **Decision, owning step and fix.** The maintainer decided on 2026-12-11 that R9.1-D3 blocked S-A3
-  and Gate B. Owner: Phase A step A.2; fix branch `fix/jwks-unknown-kid-bounded-wait` (head
-  `9e398733`; its pull request is not raised yet): an unknown-`kid` request waits at most
+  and Gate B. Owner: Phase A step A.2; fix: pull request #88
+  (`fix/auth-jwks-unknown-kid-bounded-wait`, head `07ef7ee8`): an unknown-`kid` request waits at most
   `hookrelay.console.oidc.jwks-unknown-kid-wait` (100 ms) for the shared refetch, which runs off
   the request thread, and expired waits are counted (`hookrelay.console.jwks_unknown_kid_wait_expiries`).
   The fix also restates S-A3's criterion in `phase-a-identity.md` (this record, section 3). Closed for this
   record: `SlowJwksFailureInjectionTest` runs the strong form, six request threads and a first
-  wave of 18; in series 7 and the final `clean check` the pool filled (6 of 6 busy), all 22
-  unknown-kid requests answered 401 after at most 353 ms, the 18 first-wave requests counted
-  18 expired waits, one JWKS fetch was made, and cached-kid and machine requests sent while the
-  pool was full answered in 212 to 321 ms.
+  wave of 18; in series 7 and 8 and both final `clean check` runs the pool filled (6 of 6 busy),
+  all 22 unknown-kid requests answered 401 after at most 353 ms, the 18 first-wave requests
+  counted 18 expired waits, one JWKS fetch was made, and cached-kid and machine requests sent while
+  the pool was full answered in 212 to 321 ms.
 
 ## 6. Other findings (not blocking)
 
@@ -355,8 +380,8 @@ step's red-before-fix evidence for the fixes (section 9).
 | O3 | `DeliveryStoreIntegrationTest#givenStaleTokenTransition_whenFinishAttempt_thenDeliveryRowUnchanged` passed with every lease-token check of `finishAttempt` removed, the transition's included (kill check G7, section 7): the stale attempt is already `UNKNOWN`, so the `outcome = 'STARTED'` predicate refuses it first. The token fence itself is proven by `EndpointDeletionIntegrationTest#givenStaleWorker_…` (case "foreign token") | R3.2 |
 | O4 | Test harness: `KeycloakTestContainer` reaches the shared PostgreSQL through Testcontainers' host-port forwarding (an `sshd` container). In stability series 2, run 2, the forwarding broke (`java.io.IOException: There was a problem while connecting to localhost:<port>`, caused by `java.net.SocketException: Broken pipe`); Keycloak's log then shows `Connection to host.testcontainers.internal:<port> refused` and it exited with code 1, so the three identity classes failed in `@BeforeAll` before any scenario ran (section 8). Putting Keycloak and PostgreSQL on a Testcontainers network would remove the forward | test harness (A.1 owner) |
 | O5 | Test harness: the Keycloak test container's HTTP listener uses the fixed host port 18180 (its issuer URL). Docker releases the port while S-A1 has the container stopped, so another process (another session's test JVM, for example) can take it and the restart fails. `KeycloakSessions.startContainer()` now checks the port first and fails with `IllegalStateException: Keycloak was stopped and cannot start again: Keycloak's test issuer http://localhost:18180 needs host port 18180 on the loopback interface, which is in use; stop the process holding it` (shown once in a scratch run that held the port during the restart), and names the port again if `docker start` fails. No clash occurred in the recorded runs. A per-JVM issuer port would remove the risk | test harness (A.1 owner) |
-| O6 | Environment: the Cisco Secure Client on this machine listens on many ephemeral ports of `127.0.0.1` (for example `127.0.0.1:51967`, seen with `lsof -nP -iTCP -sTCP:LISTEN`). Spring Boot's random server port binds the wildcard address, so Tomcat can start on a port that a loopback-bound process already holds, and the test's client then reaches that process. In series 7, run 2, the S-A1/S-A2 context's Tomcat started on port 51967, held by the Cisco client: both tests' first console request failed (`HttpTimeoutException: request timed out`; `IOException: HTTP/1.1 header parser received no bytes`, caused by `SocketException: Connection reset`) before any fault was injected. The R9.1-D3 fix hit the same kind of collision. Not a product defect; a harness that binds the server to `127.0.0.1` with a port it reserved first would avoid it | test harness |
-| O7 | Not this step's code: in two runs of the whole `scripts` unit-test discovery on the integration base, `test_unlock.UnlockFailureTest.test_givenSessionHangsUpDuringTheRender_whenUnlockEnds_thenNoIdentityOrDecryptedStoreIsLeft` failed (`AssertionError: 0 == 0`), while it passed alone (3 of 3) and in its own module (32 of 32). It looks order- or load-dependent; `main` added 34 script tests since `6af7b06f` (pull request #83). Not investigated further | owner of the host unlock script (`scripts/test_unlock.py`) |
+| O6 | Environment, fixed in the test harness: the Cisco Secure Client on this machine listens on many ephemeral ports of `127.0.0.1` (for example `127.0.0.1:51967`, seen with `lsof -nP -iTCP -sTCP:LISTEN`). Spring Boot's random server port bound the wildcard address, so Tomcat could start on a port that a loopback-bound process already held, and the test's client then reached that process. In series 7, run 2, the S-A1/S-A2 context's Tomcat started on port 51967, held by the Cisco client: both tests' first console request failed (`HttpTimeoutException: request timed out`; `IOException: HTTP/1.1 header parser received no bytes`, caused by `SocketException: Connection reset`) before any fault was injected. The R9.1-D3 fix hit the same kind of collision. After the second review, `application-test.yml` sets `server.address: 127.0.0.1` for every test context (the system then assigns a random port that is free on loopback), and `ConsoleHttp`, `MachineHttp` and the tests' own HTTP clients connect to `http://127.0.0.1:<port>`; series 8 and the final `clean check` ran with it. Not a product defect | test harness (this step) |
+| O7 | Not this step's code: in three runs of the whole `scripts` unit-test discovery on the integration bases, `test_unlock.UnlockFailureTest.test_givenSessionHangsUpDuringTheRender_whenUnlockEnds_thenNoIdentityOrDecryptedStoreIsLeft` failed (`AssertionError: 0 == 0`), while it passed alone (3 of 3) and in its own module (32 of 32). It looks order- or load-dependent; `main` added 34 script tests since `6af7b06f` (pull request #83). Not investigated further | owner of the host unlock script (`scripts/test_unlock.py`) |
 
 **In-process equivalents of the identity scenarios** (section 8 of `phase-a-identity.md` allows
 them where it names them):
@@ -392,7 +417,8 @@ Nothing of it is committed. The first round, on `321988f1`, gave the same verdic
 plan checks; this table is the round on `6af7b06f`. The kill checks were not repeated on the
 integration base: none of the three fixes changes the code they mutate (`SsrfSafeWebhookTransport`,
 `ApiKeyAuthenticationFilter`, `EndpointService`, `OutboxStore`, `DeliveryStore`,
-`DeliveryDispatcher`).
+`DeliveryDispatcher`; `git diff --name-only 6af7b06f r91-base` on those files prints nothing). The
+last rows, the R9.1-D1 revert for row 5, ran on the integration base after the second review.
 
 | Check | Re-introduced defect | Regression test run | Result | Failing assertion (excerpt) |
 |---|---|---|---|---|
@@ -406,6 +432,8 @@ integration base: none of the three fixes changes the code they mutate (`SsrfSaf
 | G7, plan's literal form | only the attempt update's `lease_token = ?` neutralised | the same two tests | survived | expected: `finishAttempt` is still fenced on the token by its ownership test (`owns`) and by the transition's token predicate, so the defect is not re-introduced by this edit alone |
 | Row 12 (review L2) | `SsrfSafeWebhookTransport`: the address-policy check of every resolved address replaced by a null check | `DnsRebindingFailureInjectionTest` (both) | killed (1 of 2) | `givenNameRebindsToForbiddenAddressAfterRegistration_…`: `Expecting actual not to be null`: no rejection was thrown, the send to the listener on `::1` succeeded. The first-answer test passed, as expected: it proves the single resolution and the pinned address, not the policy |
 | Row 18 (review L3) | `DeliveryDispatcher.pollAndDispatch` without its `if (!running) return;` | `RestartDuringBackoffFailureInjectionTest` | killed | `AssertionFailedError: [dispatch ticks while stopped] expected: 9L but was: 10L` |
+| Row 5 (second review M1), integration base | the R9.1-D1 merge reverted (`git revert --no-commit -m 1` of the merge of #86's head; `ContainerPause.java` kept for the tests) | `DatabaseOutageFailureInjectionTest` | killed | `AssertionError: fan-out consumer paused on the database outage not satisfied after PT13.00171125S` |
+| Row 5, the same with a 700 ms wait before `consumer.start()` | as above, plus the review's delay (the connection would be validated if the test took it from the pool) | the same | killed | `… not satisfied after PT13.000046083S`. Control: the same delay with the fix present passed (pause after 3,351 ms, `TransactionSystemException, SQLSTATE none`) |
 
 Order dependence of row 20 (review H1), not a product kill check: before the fix, the
 pre-review test code with `junit.jupiter.testmethod.order.default=org.junit.jupiter.api.MethodOrderer$MethodName`
@@ -422,7 +450,8 @@ Command, from `backend/`, each time:
 `./gradlew test --tests 'com.hookrelay.resilience.*' e2eTest --tests 'com.hookrelay.resilience.*' --rerun-tasks`
 (15 tests in `test`, 6 in `e2eTest`). Every run is listed, the failed ones included. Series 1 to
 5 ran on `321988f1` before the review; series 6 ran on `6af7b06f` with the review fixes; series 7
-ran on the integration base with the full-strength bounds of rows 5 and 9 and S-A3.
+ran on a first integration base with the full-strength bounds of rows 5 and 9 and S-A3; series 8
+ran on the current integration base after the second review's fixes.
 
 | Series | Test code | Run | Result | Duration | Note |
 |---|---|---|---|---|---|
@@ -440,10 +469,13 @@ ran on the integration base with the full-strength bounds of rows 5 and 9 and S-
 | 6 | rebased onto `6af7b06f`, with the review fixes | 1 | 21 of 21 passed | 2m 9s | row 5 holds its outage for about 20 s |
 | 6 | | 2 | 21 of 21 passed | 2m 12s | |
 | 6 | | 3 | 21 of 21 passed | 2m 6s | |
-| 7 | integration base, full-strength bounds of rows 5 and 9 and S-A3 (final) | 1 | 21 of 21 passed | 2m 3s | row 5 paused 3,271 ms after start; S-A3 cached-kid 285 ms, machine 212 ms |
+| 7 | first integration base, full-strength bounds of rows 5 and 9 and S-A3 | 1 | 21 of 21 passed | 2m 3s | row 5 paused 3,271 ms after start; S-A3 cached-kid 285 ms, machine 212 ms |
 | 7 | | 2 | **failed**: `KeycloakOutageFailureInjectionTest`, both tests | 2m 8s | environment (O6): that context's Tomcat started on port 51967, which the Cisco Secure Client held on `127.0.0.1`; the first console request of each test failed before any fault was injected. The other 19 passed |
 | 7 | | 3 | 21 of 21 passed | 2m 2s | |
 | 7 | | 4 | 21 of 21 passed | 2m 0s | run because run 2 failed |
+| 8 | current integration base, second review's fixes (final) | 1 | 21 of 21 passed | 2m 8s | row 5 paused 3,321 ms after start, `TransactionSystemException`; S-A3 cached-kid and machine 308 ms |
+| 8 | | 2 | 21 of 21 passed | 2m 12s | |
+| 8 | | 3 | 21 of 21 passed | 2m 19s | |
 
 Investigation of the failures and the fixes (all three in this pull request):
 
@@ -468,11 +500,11 @@ Investigation of the failures and the fixes (all three in this pull request):
   port (fix 3).
 
 Series 6 needed no fix, and series 7 none in the code: run 2's failure is the port collision of
-O6, identified with `lsof` while the Cisco client still held the port, and run 4 replaced it.
-Criterion 3 asks for three green runs: series 7 has three green runs of four on the final test
-code (runs 1, 3 and 4), followed by the green final `clean check` (section 2); they are not three
-consecutive green runs. The earlier series are recorded above
-with their causes.
+O6, identified with `lsof` while the Cisco client still held the port, and run 4 replaced it, so
+series 7 had three green runs of four, not three in a row. After the second review the test
+servers bind to `127.0.0.1` (O6), and series 8 is 3 of 3 consecutive green runs on the final test
+code, followed by the green final `clean check` (section 2): criterion 3 is met as written by
+series 8. The earlier series are recorded above with their causes.
 
 ## 9. Red-before-fix evidence (criterion 10)
 
@@ -495,7 +527,7 @@ that the regression test failed before the fix.
 | M-23 | R4.3 | not verified |
 | R9.1-D1 | R3.4 follow-up, pull request #86 | this record, section 5: the plan-form row 5 test failed twice on 2026-12-10 (`fan-out consumer paused on the database outage not satisfied after PT10.0…S`), with a thread dump; the same assertion passes on the integration base |
 | R9.1-D2 | R2.2, pull request #84 | this record, section 5: the strict row 9 bound failed twice (`Expecting actual: 1M58.999733S to be greater than or equal to: 1M59S`); the full bound passes on the integration base |
-| R9.1-D3 | A.2, branch `fix/jwks-unknown-kid-bounded-wait` | this record, section 5: the strong S-A3 form failed three times on 2026-12-11 (`Expecting actual: 2.005882416S to be less than: 1S`); it passes on the integration base |
+| R9.1-D3 | A.2, pull request #88 | this record, section 5: the strong S-A3 form failed three times on 2026-12-11 (`Expecting actual: 2.005882416S to be less than: 1S`); it passes on the integration base |
 
 The kill checks of section 7 are this step's own evidence that the regression tests for C-01, H-02,
 H-04 and H-07 fail with their defect present; they are not red-before-fix records of the owning
@@ -505,11 +537,11 @@ steps.
 
 | # | Criterion | Status |
 |---|---|---|
-| 1 | Every row has an executed test with the matrix infra | met on the integration base (section 3): every row and S-A1 to S-A5 executed and passed, rows 5 and 9 and S-A3 with their full bounds. Rows 5 and 9 and S-A3 depend on fixes that are not merged yet (#84, #86 and the R9.1-D3 branch) |
+| 1 | Every row has an executed test with the matrix infra | met on the integration base (section 3): every row and S-A1 to S-A5 executed and passed, rows 5 and 9 and S-A3 with their full bounds. Rows 5 and 9 and S-A3 depend on fixes that are not merged yet (#86, #84, #88) |
 | 2 | `clean check` green, 0 failed, 0 skipped | met locally on the integration base (section 2); no CI run yet (section 1) |
-| 3 | Resilience package 3 of 3 green with `--rerun-tasks` | met with a stated deviation: series 7 has three green runs of four on the final test code; run 2 failed by a port collision with a local process before any fault was injected (O6), and was replaced by run 4 (section 8) |
-| 4 | All six kill checks fail with their defect | met in the `6af7b06f` round: C-01, H-02, H-04, H-07, G3 and G7 killed, G7 in its complete form; the plan's single-predicate form of G7 survives because the defect is not re-introduced by it (section 7). Not repeated on the integration base, whose fixes do not touch the mutated code |
-| 5 | Only `backend/src/test/**` and `docs/**` changed | **not met as written**: `backend/test-shards.txt` is changed too, an exception that needs the maintainer's approval. CI does not require it (unassigned, the classes would run in shard 3, which `check-test-shards.py` accepts); it places the six context-starting classes in shard 2 for balance (section 2) |
+| 3 | Resilience package 3 of 3 green with `--rerun-tasks` | met as written by series 8: 3 of 3 consecutive green runs on the final test code (section 8). The earlier series 7 had three of four (run 2 failed on the port collision of O6, before any fault was injected) |
+| 4 | All six kill checks fail with their defect | met in the `6af7b06f` round: C-01, H-02, H-04, H-07, G3 and G7 killed, G7 in its complete form; the plan's single-predicate form of G7 survives because the defect is not re-introduced by it (section 7). Not repeated on the integration base, whose fixes do not touch the mutated code. Row 5 additionally fails with the R9.1-D1 fix reverted, with and without the review's 700 ms delay |
+| 5 | Only `backend/src/test/**` and `docs/**` changed | met by the maintainer's approval (2026-12-11): `backend/test-shards.txt` is changed too, approved as a balance choice outside the plan's paths. CI does not require it (unassigned, the classes would run in shard 3, which `check-test-shards.py` accepts); it places the six context-starting classes in shard 2 (section 2) |
 | 6 | No Mockito in `com.hookrelay.resilience` | met (grep: no output) |
 | 7 | No `Thread.sleep` in the new tests | met (grep: no output; waits use `Poll`, latches and `ScheduledExecutorService`) |
 | 8 | Every `@Test` named `given…_when…_then…` | met (grep and a parse of all 21) |
@@ -517,16 +549,14 @@ steps.
 | 10 | Red-before-fix links or "not verified" | met (section 9) |
 
 **Decision: not PASS yet.** The plan grants PASS only when all ten criteria hold and no row is
-blocked. No row is blocked on the integration base, but criterion 5 is not met as written, and the
-results depend on three fixes that have not merged. The gate can become PASS when:
+blocked. On the integration base all ten hold as written and no row is blocked, but rows 5 and 9
+and S-A3 hold only with three fixes that have not merged; on `main` today they would be blocked.
+The gate can become PASS when:
 
-1. the maintainer approves the `backend/test-shards.txt` exception, or the shard assignment is
-   dropped from this branch (the classes then run in shard 3);
-2. pull requests #84 and #86 and the R9.1-D3 pull request merge, this branch is rebased onto
-   `main`, and the resilience runs and the final `clean check` are repeated there and recorded;
-3. CI's Verify run on this pull request is green and its URL is recorded (section 1);
-4. the maintainer accepts criterion 3's deviation (three green runs of four, the failure
-   environmental), or a further series gives three consecutive green runs.
+1. pull requests #84, #86 and #88 merge;
+2. this branch is rebased onto that `main`, and the resilience series and the final `clean check`
+   are repeated there and recorded;
+3. CI's Verify run on this pull request is green and its URL is recorded (section 1).
 
 No production code was changed in this step.
 
@@ -547,9 +577,9 @@ No production code was changed in this step.
   that must open a channel on a connection whose broker hangs waits for the channel RPC timeout
   (`spring.rabbitmq.channel-rpc-timeout`, not set in `application.yml`; Boot's default is 10
   minutes); not exercised.
-- **The fixes on `main`.** Every result of the integration base is from a local merge of the three
-  fix branches (section 1); none of them is merged yet, and the record must be re-run on `main`
-  after they are.
+- **The fixes on `main`.** Every result of the integration base is from a local merge of the heads
+  of pull requests #84, #86 and #88 (section 1); none of them is merged yet, and the record must be
+  re-run on `main` after they are.
 - **Kill checks on the integration base.** Not repeated (section 7).
 - **S-A3 at 48 threads.** The strong form runs with six request threads and a wave of 18; a wave
   of more than 48 against the default pool was not run.
