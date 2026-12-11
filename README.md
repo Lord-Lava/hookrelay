@@ -93,6 +93,7 @@ run named in this paragraph covers a later commit; a commit that changes the tre
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Implemented in step R8.7: the httpclient5 admission record in [`docs/dependency-review.md`](docs/dependency-review.md) and `.github/CODEOWNERS`; Dependabot (`.github/dependabot.yml`, present since before the remediation) kept and extended with a group for routine Gradle updates; Renovate evaluated and not adopted ([`docs/dependency-update-procedure.md`](docs/dependency-update-procedure.md#renovate)) | [`docs/dependency-update-procedure.md`](docs/dependency-update-procedure.md); CODEOWNERS takes effect only with branch protection's "Require review from Code Owners", a maintainer setting (`CONTRIBUTING.md`) |
 | Dashboard product pages (organizations, members and invitations, projects and API keys, endpoints, deliveries, replay and event payloads, account deletion, organization deactivation and the audit log) | Implemented on `main` (steps F.4 to F.7 of [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md), PRs #62, #63, #67 and #71; the accessibility and hardening pass F.9 in PR #73, recorded in [`docs/verification/dashboard-accessibility.md`](docs/verification/dashboard-accessibility.md), not a conformance claim); not yet deployed on a beta host | Playwright journeys in `frontend/e2e/`, run by the `frontend-e2e` jobs of `verify.yml` |
 | Batch replay, billing (with the dashboard's usage and billing pages, step F.8) | Not implemented | not in the remediation plan; the dashboard and billing are planned in [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md) and [`docs/BILLING_PLAN.md`](docs/BILLING_PLAN.md); the dashboard's interface design (APPROVED 2026-12-09, for steps F.4 to F.7) is [`docs/design/dashboard.md`](docs/design/dashboard.md) |
+| Public developer documentation (`docs.hook-relay.dev`: quickstart, concepts, guides, API reference, errors, changelog) | Not implemented; planned in [`docs/DEVELOPER_DOCS_PLAN.md`](docs/DEVELOPER_DOCS_PLAN.md) (steps DD.1 to DD.7, starting after release v0.3.0); a prerequisite for external customer onboarding (maintainer decision D-DD17, 2026-12-11) | — |
 
 ## Quickstart
 
@@ -782,6 +783,10 @@ Risks accepted for the beta, with the decision that accepts them:
   ADR-011, ADR-016, ruling X-19). The deployment supports it (`deploy/README.md`, "Edge rate
   limiting"); the provider is an open maintainer decision, and the beta takes no customer traffic
   before it is made.
+- **No public developer documentation yet.** Public documentation is a prerequisite for onboarding
+  any external customer (decision D-DD17); no external customer is onboarded before the launch step
+  DD.6 of [`docs/DEVELOPER_DOCS_PLAN.md`](docs/DEVELOPER_DOCS_PLAN.md) has passed or the maintainer
+  has recorded an exception for each open launch criterion (that plan's Section 12).
 - **KMS deferral.** The signing master key is a file rendered from the SOPS store, not held in a
   KMS (ADR-025, decision D-13): whoever controls the beta host can decrypt every endpoint secret.
   After a master-key compromise, rotating the master key does not end the exposure: every endpoint
@@ -854,7 +859,8 @@ hookrelay/
 ```
 
 `docs/architecture.md` is the single ADR file (ADR-001 to ADR-032, ADR-037 and ADR-038; ADR-033 to
-ADR-036 are reserved for the billing steps; ruling X-15). The engineering
+ADR-036 are reserved for the billing steps, ADR-039 for the developer documentation site of
+`docs/DEVELOPER_DOCS_PLAN.md`; ruling X-15). The engineering
 rules are in [`AGENTS.md`](AGENTS.md); contribution and remediation conventions in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
