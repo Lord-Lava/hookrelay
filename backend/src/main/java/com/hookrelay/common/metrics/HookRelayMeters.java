@@ -46,6 +46,13 @@ public final class HookRelayMeters {
   public static final String CONSOLE_JWKS_FETCH_FAILURES = "hookrelay.console.jwks_fetch_failures";
 
   /**
+   * Counter, no tags: unknown-{@code kid} console requests refused because the JWKS refetch did not
+   * answer within {@code jwks-unknown-kid-wait} (finding R9.1-D3).
+   */
+  public static final String CONSOLE_JWKS_UNKNOWN_KID_WAIT_EXPIRIES =
+      "hookrelay.console.jwks_unknown_kid_wait_expiries";
+
+  /**
    * Counter, {@code outcome} = success, not_found, failure: Keycloak Admin REST API requests of
    * account deletion (step A.7).
    */
@@ -188,6 +195,7 @@ public final class HookRelayMeters {
           AUTH_LAST_USED_WRITE_FAILURES,
           CONSOLE_REQUESTS,
           CONSOLE_JWKS_FETCH_FAILURES,
+          CONSOLE_JWKS_UNKNOWN_KID_WAIT_EXPIRIES,
           CONSOLE_KEYCLOAK_ADMIN_REQUESTS,
           CONSOLE_OFFBOARDING_STUCK,
           OUTBOX_BACKLOG,

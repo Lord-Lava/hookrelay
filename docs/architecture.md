@@ -3975,7 +3975,11 @@ meters: [observability.md](observability.md#console-authentication).
    .rateLimited(interval).outageTolerant(tolerance).retrying(false)`; all values in milliseconds;
    `build()` throws when the TTL is not greater than the interval, which the binding refuses first.
    The retriever (`DefaultResourceRetriever`: connect and read timeouts, 64 KiB, no proxy, no
-   redirect) also accepts `file:` URLs, so the binding allows only `http` and `https`.
+   redirect) also accepts `file:` URLs, so the binding allows only `http` and `https`. Since
+   2026-12-11 (finding R9.1-D3) `BoundedUnknownKidJwkSource` replaces the builder's outer
+   `JWKSetBasedJWKSource` around that chain: the refetch for an unknown `kid` runs as one shared
+   task on a virtual thread, and the request waits for it at most `jwks-unknown-kid-wait` (100 ms)
+   before the console's 401; the first fetch and the post-TTL refresh stay on the request thread.
 6. **Caddy.** Caddy 2.11.9 matches `path_regexp` against the unescaped, cleaned path: with the
    pinned image `/v1;x/console/me`, `/v1/console;x/me`, `/v1/%63onsole/me`, `/v1%3Bx/console/me`,
    `/v1/./console/me` and doubled slashes all answered 404, so the expression needs no

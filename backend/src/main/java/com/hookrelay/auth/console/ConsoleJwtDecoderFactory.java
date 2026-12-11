@@ -2,6 +2,8 @@ package com.hookrelay.auth.console;
 
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.console.ConsoleProperties.Oidc;
+import com.nimbusds.jose.jwk.source.JWKSetBasedJWKSource;
+import com.nimbusds.jose.jwk.source.JWKSetSource;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.jwk.source.JWKSourceBuilder;
 import com.nimbusds.jose.proc.SecurityContext;
@@ -44,8 +46,10 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
  * jwks-outage-tolerance} (the last good set keeps validating while the endpoint fails), no retry.
  * Fetches use the JDK's {@code HttpURLConnection} through {@link DefaultResourceRetriever} with the
  * configured timeouts, a 64 KiB size limit, no proxy and no redirect; every failed fetch counts
- * {@code hookrelay.console.jwks_fetch_failures}. A fetch runs on the request thread inside the
- * security filter chain, before any controller and outside any database transaction.
+ * {@code hookrelay.console.jwks_fetch_failures}. The first fetch and the fetch after the cache TTL
+ * run on the request thread inside the security filter chain, before any controller and outside any
+ * database transaction; the refetch for an unknown {@code kid} runs off it, and the request waits
+ * for it at most {@code jwks-unknown-kid-wait} ({@link BoundedUnknownKidJwkSource}, R9.1-D3).
  *
  * <p>Tokens. Only RS256 ({@code none}, HMAC and key-confusion tokens fail signature selection), a
  * raw {@code iat} claim ({@link #requireIssueTime}), and the claims of {@link #validator}: lifetime
@@ -74,7 +78,7 @@ public class ConsoleJwtDecoderFactory {
 
   /** A new decoder with its own key cache; the console chain builds one. */
   public JwtDecoder create() {
-    JWKSource<SecurityContext> keys =
+    JWKSource<SecurityContext> built =
         JWKSourceBuilder.<SecurityContext>create(jwksUrl(oidc), new JwksRetriever(oidc, metrics))
             .cache(oidc.jwksCacheTtl().toMillis(), oidc.jwksReadTimeout().toMillis())
             .refreshAheadCache(false)
@@ -82,6 +86,9 @@ public class ConsoleJwtDecoderFactory {
             .outageTolerant(oidc.jwksOutageTolerance().toMillis())
             .retrying(false)
             .build();
+    JWKSource<SecurityContext> keys =
+        new BoundedUnknownKidJwkSource(
+            keySetSource(built), oidc.jwksUnknownKidWait(), metrics::jwksUnknownKidWaitExpired);
     NimbusJwtDecoder decoder =
         NimbusJwtDecoder.withJwkSource(keys)
             .jwsAlgorithm(SignatureAlgorithm.RS256)
@@ -141,6 +148,19 @@ public class ConsoleJwtDecoderFactory {
     if (claims.getIssueTime() == null) {
       throw new BadJWTException("JWT iat claim is missing");
     }
+  }
+
+  /**
+   * The caching chain inside the builder's {@link JWKSetBasedJWKSource}: without a failover source,
+   * {@code JWKSourceBuilder.build()} (nimbus-jose-jwt 10.9.1) wraps its outermost {@link
+   * JWKSetSource} in one.
+   */
+  private static JWKSetSource<SecurityContext> keySetSource(JWKSource<SecurityContext> built) {
+    if (built instanceof JWKSetBasedJWKSource<SecurityContext> setBased) {
+      return setBased.getJWKSetSource();
+    }
+    throw new IllegalStateException(
+        "JWKSourceBuilder built an unexpected " + built.getClass().getSimpleName());
   }
 
   private static URL jwksUrl(Oidc oidc) {

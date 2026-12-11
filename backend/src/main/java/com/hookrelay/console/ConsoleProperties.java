@@ -413,6 +413,9 @@ public record ConsoleProperties(
    *     min; Nimbus allows at most two fetches per period (one spare for a key rotation)
    * @param jwksOutageTolerance how long the last good key set is served while the JWKS endpoint
    *     fails (default 1 h), 1 min to 6 h; always on
+   * @param jwksUnknownKidWait how long a request whose token names a key ID the cached set lacks
+   *     waits for the key set refresh it shares (default 100 ms), 0 to 1 s; the refresh runs off
+   *     the request thread and carries on after the wait, so a rotated key validates on a retry
    */
   public record Oidc(
       String issuer,
@@ -424,7 +427,8 @@ public record ConsoleProperties(
       Duration jwksReadTimeout,
       Duration jwksCacheTtl,
       Duration jwksMinRefetchInterval,
-      Duration jwksOutageTolerance) {
+      Duration jwksOutageTolerance,
+      Duration jwksUnknownKidWait) {
 
     public Oidc {
       issuer = issuer == null || issuer.isBlank() ? null : issuer.trim();
@@ -438,6 +442,7 @@ public record ConsoleProperties(
       jwksMinRefetchInterval =
           jwksMinRefetchInterval == null ? Duration.ofSeconds(30) : jwksMinRefetchInterval;
       jwksOutageTolerance = jwksOutageTolerance == null ? Duration.ofHours(1) : jwksOutageTolerance;
+      jwksUnknownKidWait = jwksUnknownKidWait == null ? Duration.ofMillis(100) : jwksUnknownKidWait;
 
       if (audience.isBlank() || authorizedParty.isBlank()) {
         throw new IllegalArgumentException(
@@ -461,6 +466,8 @@ public record ConsoleProperties(
           "jwks-min-refetch-interval");
       requireRange(
           jwksOutageTolerance, Duration.ofMinutes(1), Duration.ofHours(6), "jwks-outage-tolerance");
+      requireRange(
+          jwksUnknownKidWait, Duration.ZERO, Duration.ofSeconds(1), "jwks-unknown-kid-wait");
       // Nimbus JWKSourceBuilder.build() refuses a refetch interval that is not below the cache TTL.
       if (jwksMinRefetchInterval.compareTo(jwksCacheTtl) >= 0) {
         throw new IllegalArgumentException(
@@ -470,7 +477,7 @@ public record ConsoleProperties(
 
     /** Every default; issuer and JWKS URI unset. */
     public static Oidc defaults() {
-      return new Oidc(null, null, null, null, null, null, null, null, null, null);
+      return new Oidc(null, null, null, null, null, null, null, null, null, null, null);
     }
 
     /** {@link #jwksUri()} as a URI, or null when unset. */

@@ -49,6 +49,7 @@ class ConsoleJwtValidatorsTest {
           null,
           null,
           null,
+          null,
           null);
 
   private final OAuth2TokenValidator<Jwt> validator =

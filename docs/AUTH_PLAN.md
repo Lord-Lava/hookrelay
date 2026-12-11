@@ -1229,6 +1229,60 @@ details.
   while the console's own lifetime check keeps its skew and required `exp`. The claim-level
   `typ == "Bearer"` check stays. Tests: `ConsoleJwtValidatorsTest` (other `typ` headers, no `typ`
   header, a `cnf` claim), red against the previous validator.
+- Follow-up (2026-12-11, finding R9.1-D3 of `docs/verification/FAILURE_INJECTION_EVIDENCE.md`;
+  the maintainer decided the same day that it blocks S-A3 and Gate B and assigned it to A.2): the
+  refetch for an unknown `kid` ran on the request thread. Nimbus's `JWKSetBasedJWKSource` asks
+  `CachingJWKSetSource` for a newer set, which fetches on the calling thread while every other
+  caller waits for its lock up to the cache-refresh timeout (the 2 s read timeout), so while the
+  JWKS was slow a wave of such tokens at least `server.tomcat.threads.max` strong held every
+  request thread for about 2 s and delayed cached-kid console and machine requests alike.
+  Configuring Nimbus alone cannot fix it in 10.9.1: the refresh timeout of `cache(ttl, timeout)`
+  also bounds the waiters for the first fetch and the post-TTL refresh, so lowering it would refuse
+  valid cached-key tokens while Keycloak is slow, and the thread that wins the lock still fetches
+  on its own thread; refresh-ahead refreshes only ahead of TTL expiry. `BoundedUnknownKidJwkSource`
+  therefore replaces only the builder's outer `JWKSetBasedJWKSource` around the unchanged chain
+  (cache, rate limit, outage tolerance, retriever): the cached-set read is unchanged, and the
+  unknown-`kid` refresh runs as one shared task on a virtual thread (at most one in flight, no
+  executor or queue); the request waits at most `hookrelay.console.oidc.jwks-unknown-kid-wait`
+  (new, default 100 ms, 0 to 1 s), then fails with `JWKSetUnavailableException`, the console's
+  existing 401. The refresh carries on and caches its result, so a rotated key validates on a
+  retry; the fetch bound is still the rate limit's two per interval. 100 ms: a healthy JWKS fetch
+  on the internal network takes milliseconds, so a rotation's first token still validates at once
+  (`ConsoleKeycloakE2ETest`), while the request-thread time an unknown-`kid` token costs while a
+  refetch is in flight drops twentyfold (48 threads then need about 480 such requests a second to
+  stay saturated, against 24). That window exists only while one of the at most two refetches per
+  30 s interval runs, each bounded by the connect and read timeouts; outside it an unknown-`kid`
+  request fails on the rate limit at once, before and after the fix.
+  Tests: `BoundedUnknownKidJwkSourceTest`, `ConsoleJwksSlowEndpointHttpIntegrationTest` (S-A3's
+  strong form: 6 request threads, a wave of 10, a held JWKS; red before the fix with the cached-kid
+  request at 2.004 s), `ConsoleJwksKeyRotationHttpIntegrationTest`. No API response changes.
+- Independent review of the R9.1-D3 fix (2026-12-11, approved, no blocker or high finding) and
+  the maintainer's decisions of the same day:
+  - S-A3's pass criterion in `docs/verification/phase-a-identity.md` section 8 is restated to
+    what the fix guarantees: each unknown-`kid` request holds a request thread for at most
+    `jwks-unknown-kid-wait`, and cached-`kid` console and machine API latency stay below 1 s while
+    a wave larger than `server.tomcat.threads.max` runs. "`tomcat_threads_busy_threads` below its
+    maximum" is dropped: such a wave fills the pool for about the wait per round.
+  - Accepted: a key rotation during a Keycloak slowdown longer than the wait signs the users whose
+    token carries the new key out once, because the BFF ends the session on a console 401 (H.9).
+    No BFF retry is added, since it would weaken that rule; the default stays 100 ms.
+  - Not a defect on nimbus-jose-jwt 10.9.1 (raised in the first report): an unknown-`kid` flood
+    cannot make the post-TTL refresh fail for a whole refetch interval, because every fetch that
+    passes the rate limit and returns re-caches the set and resets its TTL (a 6 s flood against
+    the real chain in the review had no failed cached-`kid` request). Do not raise it again.
+  - Review fixes: an `Error` of the refetch is rethrown, not turned into a 401; the refetch runs
+    with a copy of the starting request's MDC (its `requestId`) and clears it; the new untagged
+    counter `hookrelay.console.jwks_unknown_kid_wait_expiries` counts expired waits
+    (`docs/observability.md`); the S-A3 regression test sends a wave of 18 (three times the
+    pool), so the full pool stays observable for about 300 ms, and its cached-`kid` and machine
+    requests answer in about 300 ms; `ConsoleKeycloakE2ETest` runs with a 1 s wait, so its
+    first-request rotation assertion depends on the console, not on the CI runner's Keycloak
+    latency.
+  - Follow-ups: the JWKS fetch has no total deadline (the read timeout applies per read, so an
+    endpoint that trickles bytes keeps the refetch, and now only its virtual thread, alive);
+    pre-existing, the fix makes it strictly better; add one with the next retriever change. The
+    first fetch after start-up and the refresh after the cache TTL still run on a request thread,
+    bounded by the JWKS timeouts as before.
 ---
 
 ### Step A.3 — Organizations, memberships, roles and permissions; last-owner invariant; organization audit log; organization and member console API

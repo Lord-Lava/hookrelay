@@ -286,6 +286,11 @@ hookrelay:
       # The last good key set keeps validating tokens for this long while the JWKS endpoint fails
       # (1 min to 6 h). Beyond it, and for a key it never held, a console request fails closed (401).
       jwks-outage-tolerance: 1h
+      # A token whose kid the cached set lacks starts (or joins) one refetch off the request thread
+      # and waits at most this long for it (0 to 1 s); past it the request fails closed (401) while
+      # the refetch carries on, so a rotated key validates on a retry. Bounds the request-thread
+      # time an unknown-kid flood costs while Keycloak is slow (finding R9.1-D3).
+      jwks-unknown-kid-wait: 100ms
     organizations:
       # Active organizations one user may own (1 to 100; step A.3, approved 2026-12-05). Creating
       # one more is a 409 organization-limit-reached.
