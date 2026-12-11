@@ -481,12 +481,14 @@ with the server's text and 813 px hydrated (Created column 212 and 88 px), the a
 1103 px and 972 px (its limit 992 px, so 140 of its 160 px slack were already used with "just
 now").
 
-Fix: a list time has one width whatever its text (12ch, 14ch for a future time, tabular figures;
-design D.13), the server's text on two lines. The width check's slack grows by the 54 px the
-stable time adds over "just now" (160 to 214 px). New check (`expectTableWidthIndependentOfTimeText`
-in `e2e/support.ts`): the page again with its scripts withheld keeps the server's text, and its
-table must be as wide as the live page's; on main's tree it failed for both lists (by 124 and
-131 px).
+Fix: a list time in relative mode has one width whatever its text (12ch, 14ch for a future time,
+tabular figures; design D.13), the server's text on two lines. Two cases keep their text's width:
+a time inside running text (`inline`, such as an API key's "Revoked … by …"), and every time of a
+list with "Show exact times" on, which shows the full exact text the user asked for. The width
+check's slack grows by the 54 px the stable time adds over "just now" (160 to 214 px). New check
+(`expectTableWidthIndependentOfTimeText` in `e2e/support.ts`): the page again with its scripts
+withheld keeps the server's text, and its table must be as wide as the live page's; on main's tree
+it failed for both lists (by 124 and 131 px).
 
 | Command | Exit | Result |
 |---|---|---|

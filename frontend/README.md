@@ -421,9 +421,10 @@ paged once each in the backend's order, "Next page" by keyboard returning the vi
 a broken page link (limit out of range, malformed or 129-character cursor) answered with "This page
 link is no longer valid" and "First page"; no page-level horizontal scroll at 320 CSS px with a URL
 and an event type at the contract's maximum (2048 and 128 characters, cut with an ellipsis in the
-lists, whose tables stay near their designed width and, with the server's time text before
-hydration, as wide as with relative times), nor at 768, 1024 and 1280 px, where the
-filters' disclosure button is hidden; and axe scans of every F.6 page
+lists, whose tables stay near their designed width), nor at 768, 1024 and 1280 px, where the
+filters' disclosure button is hidden; the deliveries table at 768 and 1024 px is as wide, column by
+column, with the server's time text before hydration as with relative times (the endpoints list is
+not compared); and axe scans of every F.6 page
 and dialog (disable, rotate, delete, replay). Four states were scanned in Chromium only until F.9,
 which scans every Firefox state as a copy of the document (below): the
 endpoint form with a typed URL and the one-time signing secret after it (F.4's and F.5's crash of
