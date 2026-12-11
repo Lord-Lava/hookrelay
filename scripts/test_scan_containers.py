@@ -3,8 +3,11 @@
 The script runs in a throwaway Git repository with a fake `docker` first on PATH, which records
 every call and answers `image save` and `run` without Docker or Trivy. The tests prove which images
 are scanned, under which report names and with which gate, and that a finding or an image that
-cannot be exported fails the scan. No Docker.
+cannot be exported fails the scan. Like Trivy, the fake writes each --format json report: an empty
+one, or FAKE_DOCKER_REPORT for the run that FAKE_DOCKER_FINDING selects, so the tests also prove the
+log summary of scripts/trivy-summary.py. No Docker.
 """
+import json
 import os
 import re
 import shutil
@@ -14,6 +17,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name('scan-containers.sh')
+SUMMARY_SCRIPT = Path(__file__).with_name('trivy-summary.py')
 REPOSITORY = Path(__file__).resolve().parent.parent
 NEWMAN_IGNORE_FILE = 'postman/newman/trivyignore.yaml'
 # `$*` joins the arguments with spaces, so the empty --ignorefile argument shows as two spaces.
@@ -25,19 +29,34 @@ if [ "$1 $2" = "image save" ]; then
   : > "$5"
   exit 0
 fi
-case "$*" in *"${FAKE_DOCKER_FINDING:-no-finding}"*) exit 1 ;; esac
-case "$*" in *"--format cyclonedx"*)
-  reports='' output=''
-  previous=''
-  for argument in "$@"; do
-    case "$argument" in *:/reports) reports=${argument%:/reports} ;; esac
-    [ "$previous" = --output ] && output=${argument#/reports/}
-    previous=$argument
-  done
-  printf '{}' > "$reports/$output" ;;
+reports='' output='' format='' previous=''
+for argument in "$@"; do
+  case "$argument" in *:/reports) reports=${argument%:/reports} ;; esac
+  [ "$previous" = --output ] && output=${argument#/reports/}
+  [ "$previous" = --format ] && format=$argument
+  previous=$argument
+done
+case "$*" in *"${FAKE_DOCKER_FINDING:-no-finding}"*)
+  [ "$format" = json ] && printf '%s' "$FAKE_DOCKER_REPORT" > "$reports/$output"
+  exit 1 ;;
+esac
+# A scanner that ends without writing its report (FAKE_DOCKER_NO_REPORT selects the run).
+case "$*" in *"${FAKE_DOCKER_NO_REPORT:-no-such-run}"*) exit 0 ;; esac
+case "$format" in
+  cyclonedx) printf '{}' > "$reports/$output" ;;
+  json) printf '{"SchemaVersion": 2, "Results": []}' > "$reports/$output" ;;
 esac
 exit 0
 '''
+FINDING_REPORT = json.dumps({'SchemaVersion': 2, 'Results': [{
+    'Target': 'usr/bin/caddy', 'Class': 'lang-pkgs',
+    'Vulnerabilities': [{'VulnerabilityID': 'CVE-2026-116591', 'PkgName': 'github.com/klauspost/compress',
+                         'InstalledVersion': 'v1.20.1', 'FixedVersion': '1.20.2', 'Severity': 'HIGH'}]}]})
+SYNTHETIC_SECRET = 'synthetic-value-not-a-credential-0123456789'
+SECRET_REPORT = json.dumps({'SchemaVersion': 2, 'Results': [{
+    'Target': 'deploy/example.yml', 'Class': 'secret',
+    'Secrets': [{'RuleID': 'github-pat', 'Severity': 'CRITICAL', 'Title': 'GitHub Personal Access Token',
+                 'Match': f'token: {SYNTHETIC_SECRET}', 'StartLine': 1, 'EndLine': 1}]}]})
 
 
 class ScanContainersTest(unittest.TestCase):
@@ -48,6 +67,7 @@ class ScanContainersTest(unittest.TestCase):
         self.repo = root / 'repo'
         (self.repo / 'scripts').mkdir(parents=True)
         shutil.copy(SCRIPT, self.repo / 'scripts' / 'scan-containers.sh')
+        shutil.copy(SUMMARY_SCRIPT, self.repo / 'scripts' / 'trivy-summary.py')
         (self.repo / 'README.md').write_text('tracked\n')
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
         subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
@@ -57,7 +77,7 @@ class ScanContainersTest(unittest.TestCase):
         (bin_dir / 'docker').chmod(0o755)
         self.log = root / 'docker.log'
         self.environment = dict(os.environ, PATH=f'{bin_dir}{os.pathsep}{os.environ["PATH"]}',
-                                FAKE_DOCKER_LOG=str(self.log),
+                                FAKE_DOCKER_LOG=str(self.log), FAKE_DOCKER_REPORT=FINDING_REPORT,
                                 HOOKRELAY_TRIVY_CACHE_DIR=str(root / 'cache'))
 
     def tearDown(self):
@@ -68,6 +88,7 @@ class ScanContainersTest(unittest.TestCase):
         result = subprocess.run(['bash', str(self.repo / 'scripts' / 'scan-containers.sh'), *images],
                                 env=environment, capture_output=True, text=True, timeout=60)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
+        self.stdout = result.stdout
         return result.returncode, calls, result.stderr
 
     @staticmethod
@@ -202,6 +223,53 @@ class ScanContainersTest(unittest.TestCase):
                          [call.split()[2] for call in calls if call.startswith('image save')])
         self.assertIn(f'ignore file {NEWMAN_IGNORE_FILE} for hookrelay-newman:ci is not a tracked file',
                       stderr)
+
+    # ==================== LOG SUMMARY TESTS ====================
+
+    def test_given_clean_scans_when_scanning_then_log_counts_each_report_and_scan_passes(self):
+        # When
+        status, _, _ = self.scan()
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertIn('trivy-summary: tracked files: 0 unsuppressed finding(s), 0 suppressed '
+                      '(listed in trivy-secrets.json)', self.stdout)
+        self.assertIn('trivy-summary: hookrelay-review:local: 0 unsuppressed finding(s), 0 suppressed '
+                      '(listed in trivy-image.json)', self.stdout)
+        self.assertNotIn('FINDING', self.stdout)
+
+    def test_given_vulnerability_in_deploy_image_when_scanning_then_log_names_image_advisory_and_versions(self):
+        # Given
+        image = 'caddy:2.11.9-alpine@sha256:' + 'a' * 64
+
+        # When
+        status, _, _ = self.scan(HOOKRELAY_IMAGE=image, HOOKRELAY_SCAN_REPORT_NAME='deploy-caddy',
+                                 FAKE_DOCKER_FINDING='--output /reports/trivy-deploy-caddy.json')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn(f'FINDING {image} usr/bin/caddy CVE-2026-116591 HIGH github.com/klauspost/compress '
+                      'v1.20.1 -> 1.20.2\n', self.stdout)
+
+    def test_given_secret_finding_when_scanning_then_log_shows_rule_and_path_but_no_secret(self):
+        # When
+        status, _, stderr = self.scan(FAKE_DOCKER_FINDING='--output /reports/trivy-secrets.json',
+                                      FAKE_DOCKER_REPORT=SECRET_REPORT)
+
+        # Then: the image scans still ran, and the log names the rule and the file only
+        self.assertEqual(1, status)
+        self.assertIn('FINDING tracked files deploy/example.yml secret rule github-pat\n', self.stdout)
+        self.assertIn('trivy-summary: hookrelay-review:local: 0 unsuppressed finding(s)', self.stdout)
+        self.assertNotIn(SYNTHETIC_SECRET, self.stdout + stderr)
+
+    def test_given_scanner_writes_no_report_when_scanning_then_scan_fails_as_not_verified(self):
+        # When: the vulnerability scan of the image ends with status 0 but without its report
+        status, _, stderr = self.scan(FAKE_DOCKER_NO_REPORT='--output /reports/trivy-image.json')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('trivy-summary: hookrelay-review:local: cannot read the report trivy-image.json', stderr)
+        self.assertIn('not verified', stderr)
 
 
 class NewmanIgnoreFileTest(unittest.TestCase):

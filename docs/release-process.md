@@ -213,7 +213,11 @@ cosign verify-attestation --type cyclonedx \
 
 - **Gated**: the backend image, on every `Verify` run and again in `Release` before publication
   (HIGH/CRITICAL, scanner errors fail; a database that cannot be downloaded is "not verified", not
-  clean). The repository's tracked files are scanned for secrets in the same script. The backend
+  clean). The repository's tracked files are scanned for secrets in the same script. After each
+  gate, `scripts/trivy-summary.py` prints one log line per unsuppressed finding (image, target,
+  advisory, severity, package, installed -> fixed version; for a secret only its rule ID and file
+  path) and the number of suppressed ones, so a failed job names its finding without the report
+  artifact; a report the scanner did not write fails the scan as not verified. The backend
   image is always scanned with ignore files disabled: the script refuses
   `HOOKRELAY_TRIVY_IGNORE_FILE` for a HookRelay image. The one exception is `hookrelay-postgres`
   (the official Debian PostgreSQL base plus pgBackRest): `Verify` and `Release` scan it with the
