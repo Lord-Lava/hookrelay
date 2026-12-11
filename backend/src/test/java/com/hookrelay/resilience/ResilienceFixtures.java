@@ -50,13 +50,15 @@ final class ResilienceFixtures {
 
   /**
    * Deletes every unpublished ({@code PENDING} or {@code IN_FLIGHT}) outbox row of the context's
-   * database, declares the broker topology (the context may not have published yet) and empties
-   * queue and DLQ. No table references {@code outbox_messages}, and a published row is never
-   * claimed again, so the remaining rows cannot reach a later test's poll.
+   * database and empties queue and DLQ. No table references {@code outbox_messages}, and a
+   * published row is never claimed again, so the remaining rows cannot reach a later test's poll.
+   *
+   * <p>The purge relies on the topology the context declares: the admin here is created outside
+   * Spring and declares nothing itself, but opening its connection runs the Spring-managed {@code
+   * RabbitAdmin}'s connection listener, which declares the context's exchanges and queues first.
    */
   void reset() {
     jdbc.update("DELETE FROM outbox_messages WHERE status <> 'PUBLISHED'");
-    admin.initialize();
     admin.purgeQueue(QUEUE);
     admin.purgeQueue(DLQ);
   }
