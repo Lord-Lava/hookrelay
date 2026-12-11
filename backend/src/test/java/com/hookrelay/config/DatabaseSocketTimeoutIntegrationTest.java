@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import com.hookrelay.api.ApiExceptionHandler;
 import com.hookrelay.common.DatabaseUnavailability;
 import com.hookrelay.delivery.messaging.FanoutConsumer;
 import com.hookrelay.event.api.CreateEventRequest;
@@ -25,6 +26,7 @@ import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,12 +35,17 @@ import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.context.request.ServletWebRequest;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -90,6 +97,8 @@ class DatabaseSocketTimeoutIntegrationTest extends AbstractHookRelayIntegrationT
   @Autowired private OutboxPublisher publisher;
   @Autowired private FanoutConsumer consumer;
   @Autowired private MeterRegistry meters;
+  @Autowired private Flyway flyway;
+  @Autowired private ApiExceptionHandler exceptionHandler;
 
   @Value("${spring.datasource.url}")
   private String databaseUrl;
@@ -134,6 +143,29 @@ class DatabaseSocketTimeoutIntegrationTest extends AbstractHookRelayIntegrationT
     assertThat(pool.getDataSourceProperties().getProperty("socketTimeout"))
         .isEqualTo(Long.toString(SOCKET_TIMEOUT.toSeconds()));
     assertThat(networkTimeoutMillis).isEqualTo(SOCKET_TIMEOUT.toMillis());
+  }
+
+  @Test
+  void givenStartedContext_whenFlywayAndPoolConnect_thenOnlyMigrationConnectionsAreUnbounded()
+      throws SQLException {
+    // Given: Flyway's data source after the context migrated the database
+    DataSource migrations = flyway.getConfiguration().getDataSource();
+
+    // When: a migration connection is taken and returned, then a pool connection is borrowed
+    int migrationTimeoutMillis;
+    try (Connection connection = migrations.getConnection()) {
+      migrationTimeoutMillis = connection.getNetworkTimeout();
+    }
+    int poolTimeoutMillis;
+    try (Connection connection = dataSource.getConnection()) {
+      poolTimeoutMillis = connection.getNetworkTimeout();
+    }
+
+    // Then: Flyway migrates through the wrapper with the migration bound (0, none), and the pool
+    // restores the runtime bound when the migration connection is returned
+    assertThat(migrations).isInstanceOf(FlywayMigrationSocketTimeout.MigrationDataSource.class);
+    assertThat(migrationTimeoutMillis).isZero();
+    assertThat(poolTimeoutMillis).isEqualTo(SOCKET_TIMEOUT.toMillis());
   }
 
   // ==================== DATABASE HANG TESTS ====================
@@ -181,6 +213,57 @@ class DatabaseSocketTimeoutIntegrationTest extends AbstractHookRelayIntegrationT
   }
 
   @Test
+  void givenPostgresPausedBeforeCommit_whenCommitReplyIsLost_thenFailureIsNotTemporaryAnd500() {
+    // Given: a transaction with a write, whose commit runs after PostgreSQL stops answering
+    TransactionTemplate transactions = new TransactionTemplate(transactionManager);
+    AtomicReference<ContainerPause> outage = new AtomicReference<>();
+    RuntimeException failure;
+    try {
+      // When: the COMMIT is sent to the frozen server and its reply never arrives
+      failure =
+          assertTimeoutPreemptively(
+              SOCKET_TIMEOUT.plus(MARGIN),
+              () ->
+                  assertThrows(
+                      RuntimeException.class,
+                      () ->
+                          transactions.executeWithoutResult(status -> {
+                            jdbc.update(
+                                "INSERT INTO organizations (id, name) VALUES (?, ?)",
+                                UUID.randomUUID(),
+                                "lost-commit");
+                            TransactionSynchronizationManager.registerSynchronization(
+                                new TransactionSynchronization() {
+                                  @Override
+                                  public void beforeCommit(boolean readOnly) {
+                                    outage.set(ContainerPause.pause(SharedContainers.postgres()));
+                                  }
+                                });
+                          })),
+              "commit on a hung database not failed within the socket timeout");
+    } finally {
+      ContainerPause pause = outage.get();
+      if (pause != null) {
+        pause.close();
+      }
+    }
+
+    // Then: the rollback after the failed commit fails on the closed connection and replaces the
+    // commit failure without keeping it; the outcome is unknown (the server may have applied the
+    // COMMIT), so it is not a temporary unavailability and HTTP answers 500, never 503. The fan-out
+    // consumer pauses on it (TransactionSystemException is infrastructure,
+    // EventNotificationParserTest)
+    assertThat(failure).as(causeClasses(failure)).isInstanceOf(TransactionSystemException.class);
+    assertThat(((TransactionSystemException) failure).getApplicationException()).isNull();
+    assertThat(DatabaseUnavailability.isTemporary(failure)).isFalse();
+    ResponseEntity<?> response =
+        exceptionHandler.handleConnectionLost(
+            failure, new ServletWebRequest(new MockHttpServletRequest()));
+    assertThat(response.getStatusCode().value()).isEqualTo(500);
+    assertThat(jdbc.queryForObject("SELECT 1", Integer.class)).isEqualTo(1);
+  }
+
+  @Test
   void
       givenPostgresPausedWhileFanoutWaitsInStatement_whenSocketTimeoutExpires_thenConsumerPausesWithoutRejectAndFansOutOnce()
           throws SQLException {
@@ -203,6 +286,7 @@ class DatabaseSocketTimeoutIntegrationTest extends AbstractHookRelayIntegrationT
         () -> ready(QUEUE));
     double transientBefore = fanoutOutcome("transient_failure");
     double rejectedBefore = fanoutOutcome("rejected");
+    double requeuedBefore = fanoutOutcome("contention_requeued");
     double createdBefore = fanoutOutcome("created");
 
     try (Connection lockHolder =
@@ -230,6 +314,9 @@ class DatabaseSocketTimeoutIntegrationTest extends AbstractHookRelayIntegrationT
             () -> fanoutOutcome("transient_failure") > transientBefore);
         assertThat(fanoutOutcome("rejected")).isEqualTo(rejectedBefore);
         assertThat(fanoutOutcome("created")).isEqualTo(createdBefore);
+        // Not the lock_timeout path: had it fired before the pause, the message would have been
+        // requeued as contention instead of pausing the consumer
+        assertThat(fanoutOutcome("contention_requeued")).isEqualTo(requeuedBefore);
         assertThat(ready(DLQ)).isZero();
       } finally {
         // The database answers again (the pause is closed first); release the row lock at once
