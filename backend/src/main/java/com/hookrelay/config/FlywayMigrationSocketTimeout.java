@@ -26,7 +26,7 @@ import org.springframework.stereotype.Component;
 public class FlywayMigrationSocketTimeout implements FlywayConfigurationCustomizer {
 
   /** Largest bound {@link Connection#setNetworkTimeout} can take, in whole seconds. */
-  static final int MAX_SECONDS = Integer.MAX_VALUE / 1000;
+  static final int MAX_SECONDS = DatabaseSocketTimeout.MAX_SECONDS;
 
   /** pgjdbc and HikariCP set the socket timeout on the calling thread; the executor is unused. */
   private static final Executor CALLING_THREAD = Runnable::run;

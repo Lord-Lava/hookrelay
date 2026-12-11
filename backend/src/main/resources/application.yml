@@ -31,13 +31,15 @@ spring:
         # of a JDBC query timeout is not answered either. Hikari validates only a connection idle
         # for more than 500 ms, so a recently used one is handed out unchecked. On expiry pgjdbc
         # closes the connection with SQLSTATE 08006: Hikari evicts it, the fan-out consumer pauses,
-        # HTTP requests are answered 503 with Retry-After, loops retry on their next run.
+        # HTTP requests are answered 503 with Retry-After (a lost COMMIT stays 500, its outcome
+        # unknown), loops retry on their next run.
         # 60 s is twice the longest legitimate wait for one reply: statements with a server bound
         # take at most 10 s (statement_timeout of fan-out, retention and endpoint deletion), Spring
         # transaction timeouts end at most 30 s after the transaction began (retention batch), and
         # unbounded statements (claims, FOR UPDATE and advisory-lock waits) wait only for those
         # transactions. Flyway's migrations do not use this bound (FlywayMigrationSocketTimeout).
-        # 0 disables it; never in production. A socketTimeout in SPRING_DATASOURCE_URL wins.
+        # Whole seconds from 0 to 2147483 (DatabaseSocketTimeoutValidator); 0 disables it and
+        # production rule CFG-17 refuses it. A socketTimeout in SPRING_DATASOURCE_URL wins.
         socketTimeout: ${DB_SOCKET_TIMEOUT_SECONDS:60}
   flyway:
     enabled: true

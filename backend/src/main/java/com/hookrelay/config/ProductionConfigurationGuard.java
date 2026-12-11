@@ -115,12 +115,38 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     checkConsoleOidc(settings, violations);
     checkDashboardBaseUrl(settings, violations);
     checkKeycloakAdmin(settings, violations);
+    checkDatabaseSocketTimeout(settings, violations);
     if (!violations.isEmpty()) {
       throw new IllegalStateException(FAILURE_PREFIX + String.join("; ", violations));
     }
   }
 
   // ==================== RULES ====================
+
+  /**
+   * CFG-17 (defect R9.1-D1): the pool's pgjdbc {@code socketTimeout} bounds every database read, so
+   * a database that stops answering cannot block request threads, the fan-out consumer or the
+   * background loops without limit. It must be a whole number of seconds from 1 to {@value
+   * DatabaseSocketTimeout#MAX_SECONDS}: 0 disables it, a negative value is silently ignored by
+   * pgjdbc and a larger one overflows. A {@code socketTimeout} in the JDBC URL wins over the pool
+   * property, as in pgjdbc.
+   */
+  private static void checkDatabaseSocketTimeout(Settings settings, List<String> violations) {
+    boolean bounded =
+        DatabaseSocketTimeout.configured(
+                settings.text("spring.datasource.url").orElse(null),
+                settings.map(DatabaseSocketTimeout.POOL_PROPERTIES))
+            .filter(value -> DatabaseSocketTimeout.seconds(value, 1).isPresent())
+            .isPresent();
+    if (!bounded) {
+      violations.add(
+          "CFG-17 "
+              + DatabaseSocketTimeout.KEY
+              + " (and socketTimeout in spring.datasource.url) must be a whole number of seconds"
+              + " from 1 to "
+              + DatabaseSocketTimeout.MAX_SECONDS);
+    }
+  }
 
   private static void checkSigningKey(Settings settings, List<String> violations) {
     if (settings.text("hookrelay.signing.encryption-key").isEmpty()) {
