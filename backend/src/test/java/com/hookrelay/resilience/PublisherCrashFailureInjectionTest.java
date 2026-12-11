@@ -14,6 +14,9 @@ import com.hookrelay.outbox.OutboxPublisher;
 import com.hookrelay.outbox.OutboxStore;
 import com.hookrelay.outbox.PublishFailure;
 import com.hookrelay.testsupport.Tags;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
+import com.hookrelay.testsupport.containers.ContainerPause;
+import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.hookrelay.testsupport.time.Poll;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -22,8 +25,12 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,9 +58,11 @@ import tools.jackson.databind.ObjectMapper;
  * {@link OutboxStore} (and, for row 2, publishes them with a confirmed send exactly as the
  * publisher does) and then neither marks nor releases them. Its lease is expired with the database
  * clock ({@code locked_until = now() - 1 s}), never by waiting. Owner B is the context's own {@link
- * OutboxPublisher}; the queue is the real RabbitMQ queue of the context's virtual host; the fan-out
- * listener is the context's {@link FanoutConsumer}, stopped while a test inspects the queue and
- * started to consume it. Publishing runs with scheduling off, so only the test drives it.
+ * OutboxPublisher}; in row 1 the broker is frozen while B waits for its confirms, so A's late mark
+ * arrives while B holds the rows {@code IN_FLIGHT} and must be refused on the lease owner alone;
+ * the queue is the real RabbitMQ queue of the context's virtual host; the fan-out listener is the
+ * context's {@link FanoutConsumer}, stopped while a test inspects the queue and started to consume
+ * it. Publishing runs with scheduling off, so only the test drives it.
  */
 @Tag(Tags.FAILURE_INJECTION)
 class PublisherCrashFailureInjectionTest extends AbstractHookRelayIntegrationTest {
@@ -85,17 +94,20 @@ class PublisherCrashFailureInjectionTest extends AbstractHookRelayIntegrationTes
   @Autowired private MeterRegistry meters;
 
   private ResilienceFixtures fixtures;
+  private ExecutorService pollThread;
 
   @BeforeEach
   void stopListenerAndEmptyQueues() {
     consumer.stop();
     fixtures = new ResilienceFixtures(jdbc, ingestion, mapper, rabbit);
     fixtures.reset();
+    pollThread = Executors.newSingleThreadExecutor();
   }
 
   @AfterEach
   void stopListenerAndDiscardLeftovers() {
     consumer.stop();
+    BoundedShutdown.stopOrFail(pollThread, Duration.ofSeconds(10));
     fixtures.reset();
   }
 
@@ -103,7 +115,8 @@ class PublisherCrashFailureInjectionTest extends AbstractHookRelayIntegrationTes
 
   @Test
   void
-      givenBatchClaimedByCrashedOwner_whenLeaseExpires_thenOtherOwnerPublishesAndStaleMarkPublishedIsFenced() {
+      givenBatchClaimedByCrashedOwner_whenLeaseExpires_thenOtherOwnerPublishesAndStaleMarkPublishedIsFenced()
+          throws Exception {
     // Given: five outbox rows claimed by owner A, which crashes before sending anything
     UUID project = fixtures.project("r91-row1");
     for (int event = 0; event < 5; event++) {
@@ -115,10 +128,30 @@ class PublisherCrashFailureInjectionTest extends AbstractHookRelayIntegrationTes
     assertThat(fixtures.outboxRows(project, "IN_FLIGHT")).isEqualTo(5);
     expireLeases(rows);
 
-    // When: owner B, the context's publisher, polls (lease recovery, claim, send, confirm, mark)
-    int published = publisher.publishPendingMessages();
+    // When: owner B, the context's publisher, polls (lease recovery, claim, send, confirm, mark);
+    // the broker is frozen meanwhile, so B holds the rows IN_FLIGHT while it waits for its
+    // confirms (5 s deadline), and A's late markPublished arrives in that window
+    Boolean open = rabbit.execute(channel -> channel.isOpen());
+    assertThat(open).isTrue();
+    Future<Integer> poll;
+    try (ContainerPause _ = ContainerPause.pause(SharedContainers.rabbitmq())) {
+      poll = pollThread.submit(publisher::publishPendingMessages);
+      String ownerB =
+          Poll.untilPresent(
+              Duration.ofSeconds(3),
+              Duration.ofMillis(10),
+              "the crashed owner's rows claimed by the context's publisher",
+              () -> inFlightOwner(rows));
+      assertThat(ownerB).isNotEqualTo(CRASHED_OWNER);
 
-    // Then: B published all five, each exactly once, under its own message-id
+      // Then: A's mark while B holds the rows is fenced on the lease owner and changes nothing
+      assertThat(outboxStore.markPublished(rows, CRASHED_OWNER)).isEmpty();
+      assertThat(inFlightOwner(rows)).contains(ownerB);
+    }
+    int published = poll.get(CONFIRM_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+
+    // Then: B still published all five once the broker answered, each exactly once, under its own
+    // message-id
     assertThat(published).isEqualTo(5);
     assertThat(fixtures.outboxRows(project, "PUBLISHED")).isEqualTo(5);
     assertThat(
@@ -144,7 +177,7 @@ class PublisherCrashFailureInjectionTest extends AbstractHookRelayIntegrationTes
         .containsExactlyInAnyOrderElementsOf(rows.stream().map(UUID::toString).toList());
     Map<UUID, Timestamp> publishedAt = publishedAt(rows);
 
-    // Then: A's late follow-up calls are fenced on the lease owner and change nothing
+    // Then: A's late follow-up calls after B published are fenced too and change nothing
     assertThat(outboxStore.markPublished(rows, CRASHED_OWNER)).isEmpty();
     for (UUID row : rows) {
       assertThat(outboxStore.releaseForRetry(row, CRASHED_OWNER, 0, PublishFailure.SEND_FAILED))
@@ -243,6 +276,24 @@ class PublisherCrashFailureInjectionTest extends AbstractHookRelayIntegrationTes
   }
 
   // ==================== HELPERS ====================
+
+  /** The lease owner if every one of {@code rows} is {@code IN_FLIGHT} under the same owner. */
+  private Optional<String> inFlightOwner(List<UUID> rows) {
+    List<String> owners =
+        jdbc.queryForList(
+            "SELECT DISTINCT locked_by FROM outbox_messages WHERE id = ANY (?) AND status ="
+                + " 'IN_FLIGHT'",
+            String.class,
+            new SqlArrayValue("uuid", rows.toArray()));
+    long inFlight =
+        jdbc.queryForObject(
+            "SELECT count(*) FROM outbox_messages WHERE id = ANY (?) AND status = 'IN_FLIGHT'",
+            Long.class,
+            new SqlArrayValue("uuid", rows.toArray()));
+    return inFlight == rows.size() && owners.size() == 1
+        ? Optional.ofNullable(owners.getFirst())
+        : Optional.empty();
+  }
 
   /** Moves the leases of {@code rows} one second into the past on the database clock. */
   private void expireLeases(List<UUID> rows) {
