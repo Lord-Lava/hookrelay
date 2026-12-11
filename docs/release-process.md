@@ -213,7 +213,11 @@ cosign verify-attestation --type cyclonedx \
 
 - **Gated**: the backend image, on every `Verify` run and again in `Release` before publication
   (HIGH/CRITICAL, scanner errors fail; a database that cannot be downloaded is "not verified", not
-  clean). The repository's tracked files are scanned for secrets in the same script. The backend
+  clean). The repository's tracked files are scanned for secrets in the same script. After each
+  gate, `scripts/trivy-summary.py` prints one log line per unsuppressed finding (image, target,
+  advisory, severity, package, installed -> fixed version; for a secret only its rule ID and file
+  path) and the number of suppressed ones, so a failed job names its finding without the report
+  artifact; a report the scanner did not write fails the scan as not verified. The backend
   image is always scanned with ignore files disabled: the script refuses
   `HOOKRELAY_TRIVY_IGNORE_FILE` for a HookRelay image. The one exception is `hookrelay-postgres`
   (the official Debian PostgreSQL base plus pgBackRest): `Verify` and `Release` scan it with the
@@ -248,6 +252,10 @@ cosign verify-attestation --type cyclonedx \
   reviewed glibc exception since 2026-12-09 (`CVE-2026-136270`), and the Python image moved to a
   rebuilt Alpine 3.25 digest that day
   ([dependency-review.md](dependency-review.md#image-security-remediation--2026-12-09-cve-2026-136270-and-python-base-refresh)).
+  On 2026-12-11 the Caddy binary's klauspost/compress v1.20.1 gained a HIGH zstd-decoder advisory
+  (`CVE-2026-116591`) with no Caddy release to fix it; its short-lived exception was approved by the
+  maintainer on 2026-12-11
+  ([dependency-review.md](dependency-review.md#caddy-zstd-advisory--2026-12-11-cve-2026-116591)).
   The observability images are not part of the beta topology yet and are not scanned.
 - **CI test-tool image, gated in `Verify`**: the Newman image built from `postman/newman/Dockerfile`
   (CodeRabbit PR #35 X1), with the same HIGH/CRITICAL threshold and its own reviewed, expiring

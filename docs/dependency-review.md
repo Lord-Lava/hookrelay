@@ -1258,3 +1258,125 @@ Not verified locally: Trivy on the two images (the proxy blocks Trivy's database
 `npm ci` and `apk` upgrade (CI), an OWASP Dependency-Check run (the Gradle tree is unchanged), and the dashboard's heap measurement of `frontend/src/server/config.ts` (made on 26.13.0; the V8 patch level changed, the headroom is about 190 MiB worst case against the 384 MiB limit). Follow-up for the CI Trivy result: both bases ship zlib 1.3.2-r1 while Alpine v3.24/main has had zlib 1.4-r0 (fixing CVE-2026-4738) since 2026-11-06; Node.js itself uses its bundled zlib, so only `apk` and `libcrypto3` use the system library; if Trivy reports it, add `zlib>=1.4-r0` to the runtime `apk` upgrade lines of both Dockerfiles.
 Dependabot PR #60 should be closed as superseded; its weekly `node` proposals continue for both
 Dockerfiles.
+
+## Caddy zstd advisory — 2026-12-11 (CVE-2026-116591)
+
+Triggered by the `image-scans` job of `Verify`, which failed on every pull request whose CI ran from
+about 15:00 UTC on 2026-12-11 (run 48807544428 for PR #86, run 48807817905 for PR #85); the scan of
+`main` at `1f8cb00b` had passed at 05:57 UTC. The `build-and-image-reports` artifact of run
+48807544428 (`trivy-deploy-caddy.json`, Trivy 0.76.2, created 15:01:47 UTC) has exactly one
+unsuppressed HIGH/CRITICAL finding; every other image was clean or covered by the reviewed exceptions.
+
+**Status: approved by the maintainer on 2026-12-11** (proposed the same day; AGENTS.md section 4.5),
+on the condition that an independent review confirm the flaw unreachable, which it did the same day.
+Owner: the maintainer. Expires 2026-12-30.
+
+### Advisory
+
+- `CVE-2026-116591` = [GHSA-fpmh-frq8-7rj8](https://github.com/advisories/GHSA-fpmh-frq8-7rj8) =
+  [GO-2026-6865](https://pkg.go.dev/vuln/GO-2026-6865) ([OSV](https://osv.dev/vulnerability/CVE-2026-116591)),
+  `github.com/klauspost/compress` < 1.20.2, fixed in
+  [v1.20.2](https://github.com/klauspost/compress/releases/tag/v1.20.2) (released 2026-10-12; fix
+  commit `7f5d8528`). CVE published 2026-10-26, GHSA 2026-10-27. GHSA severity high, CVSS 4.0 8.7
+  (`AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H`); Red Hat rates CVSS 3.1 7.5. CWE-190.
+- Flaw: `fse` `readNCount` stored a normalised count of 32768 as int16 -32768, so a crafted
+  two-block zstd frame reaching `huff0.ReadTable` reused stale decode-table state and panicked in
+  `DecodeAll` or the streaming decoder (a denial of service). The fix rejects that count in
+  `readNCount`, limits the Huffman-weight table log in `ReadTable` (both decoder side), and corrects
+  the count in `fse` `validateNorm`, which checks the encoder's own normalised counts.
+- The GHSA record was last modified on 2026-12-10 at 21:06 UTC (read through the GitHub API); which
+  change made Trivy's database rate it HIGH for this image on 2026-12-11 was not established.
+
+### Fix availability (re-pinning Caddy is not possible yet)
+
+Read on 2026-12-11:
+
+- [Caddy releases](https://github.com/caddyserver/caddy/releases): the newest release and tag is
+  still v2.11.9 (2026-11-05). Its
+  [go.mod](https://github.com/caddyserver/caddy/blob/v2.11.9/go.mod) requires compress v1.20.1. The
+  `master` branch requires v1.20.3 (commit `31f9f0cb99`, "update vulnerable deps (#8368)",
+  2026-11-06, which also takes go-jose v4.1.9 and x/net v0.62.0), but no release contains it.
+- [Docker Hub `caddy`](https://hub.docker.com/_/caddy): `2.11.9-alpine` and `2.11-alpine` still
+  resolve to the pinned index `sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0`
+  (last updated 2026-11-13). The Windows tags of 2.11.9 were re-pushed on 2026-12-11; they are not a
+  new Caddy release, and HookRelay deploys only the Linux `-alpine` index.
+- The pinned binary itself (linux/arm64 member, offline: `docker run --network none`):
+  `caddy build-info`, and `go version -m` in `golang:1.26-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd`
+  (Go 1.26.12) report a go1.27.3 `-trimpath` build with `github.com/klauspost/compress v1.20.1`,
+  `github.com/go-jose/go-jose/v3 v3.0.5` and `golang.org/x/net v0.60.0`. The CI report names the same
+  package URL and path for the linux/amd64 member.
+
+### Reachability in the HookRelay edge
+
+- **The vulnerable parsing paths are not in the binary.** The binary is stripped, so `go tool nm`
+  has no symbols; its runtime function table (`.gopclntab`, read with the standard library's
+  `debug/elf` and `debug/gosym` in the Go image above, offline) lists 59,863 functions on linux/arm64,
+  332 of them in `klauspost/compress`, and 59,983 on linux/amd64, 348 of them in
+  `klauspost/compress` (amd64 counted by the independent review), with the same result on both:
+  there is no zstd frame or block decoder (`zstd.(*Decoder)`, `zstd.NewReader`, `zstd.(*frameDec)`,
+  `zstd.(*blockDec)`) and no `huff0.ReadTable`, `fse.(*Scratch).readNCount` or
+  `zstd.(*fseDecoder).readNCount`, the only paths that parse an attacker-supplied table. Some decoder
+  code is linked: the huff0 decoder methods (`Decompress1X`, `Decompress4X`, `(*Scratch).Decoder`
+  and their assembly loops) stay because the linker keeps exported methods that reflection could
+  reach, and `zstd.(*fseDecoder).buildDtable` and `transform` serve zstd's `initPredefined`, which
+  builds the encoder's predefined tables. None of them reads a table from input: without
+  `ReadTable` no Huffman table can be built from attacker bytes. The encoder is present
+  (`zstd.NewWriter`, `zstd.(*Encoder)`).
+- **Caddy's source at v2.11.9** (tag commit `0d98caea`) imports klauspost/compress only in
+  `modules/caddyhttp/encode/zstd` (`zstd.NewWriter`, compression of responses) and
+  `modules/caddyhttp/encode/gzip`. `request_body` (`modules/caddyhttp/requestbody`) has only
+  `max_size` and `set` and decodes nothing. The `http` transport of `reverse_proxy` uses Go's
+  `net/http` transport, whose transparent decompression handles only gzip (the `compression`
+  option, which no HookRelay Caddyfile sets, toggles exactly that).
+- **The Caddyfiles** (`deploy/caddy/Caddyfile`, `Caddyfile.smoke`, `hookrelay-site.caddy`,
+  `dashboard-site.caddy`, `keycloak-site.caddy`, `snippets/edge-hardening.caddy`,
+  `deploy/staging-receiver/Caddyfile`) use `encode zstd gzip`, `request_body`, `header`, `respond`,
+  `handle`, `reverse_proxy` and `log` with standard modules only. No directive decodes zstd input.
+- **Controls.** The advisory's impact is availability only, and the real control is that the
+  vulnerable decoder is not in the binary. The container hardening (`10002:10002`, read-only root, no
+  capabilities, `no-new-privileges`) limits what a compromised process could do but does nothing for
+  availability. If the code were reachable, a panic in `DecodeAll` on a request goroutine would be
+  recovered by `net/http`, but a panic on a streaming decoder's worker goroutine would end the
+  process; `restart: unless-stopped` restarts Caddy with Docker's backoff, which shortens each outage
+  but does not prevent repeated crashes.
+
+### Exception
+
+`deploy/trivyignore.yaml` entry `CVE-2026-116591`: `paths: [usr/bin/caddy]`, purl
+`pkg:golang/github.com/klauspost/compress@v1.20.1`, `expired_at: 2026-12-30`, reviewed 2026-12-11, owner the
+maintainer. Removal condition: pin the first Caddy release whose binary carries compress 1.20.2 or later, and
+delete this entry in that pull request. The go-jose (`CVE-2026-116587`) and x/net (`CVE-2026-78661`)
+entries stay, because no Caddy release carries their fixes either.
+
+### Independent review (2026-12-11)
+
+An independent review of the branch returned APPROVE, with no blocker and no high finding. It
+re-checked reachability on both the linux/amd64 and the linux/arm64 member of the pinned index
+(`go version -m`, the function table and a scan of every `.gopclntab` name, and Caddy's v2.11.9
+source). It also confirmed that Trivy 0.76.2 honours the entry's `paths`, its purl version and its
+`expired_at`: changing any of them brings the finding back. Its low findings (the wording on linked
+decoder code and on the controls, the amd64 counts, the log sanitiser and malformed reports, tests
+of the ignore file) are addressed in the same pull request.
+
+### Verification (2026-12-11, macOS arm64, Docker Engine 29.9.3)
+
+Trivy cannot download its database through this workstation's TLS-intercepting proxy, as recorded on
+2026-12-04. As then, the database layer was fetched on the host from `mirror.gcr.io/aquasec/trivy-db:2`
+(manifest created 2026-12-11 14:07 UTC, `UpdatedAt` 13:30 UTC) and used only because its SHA-256
+equals the manifest's layer digest `sha256:469d05cb5ceef7b636c2cf97f495e1e80f04a6cb6c36fd2cb22072bf7a43d12a`.
+The manifest came through the same proxy, so the check proves integrity against the manifest, not
+independent provenance.
+
+| Command | Result |
+|---|---|
+| `scripts/scan-deploy-images.sh` on `origin/main` (`1f8cb00b`) | exit 1: Caddy 1 unsuppressed finding (`CVE-2026-116591`, usr/bin/caddy, v1.20.1, fixed 1.20.2) with 9 suppressed; Python 0 (5 suppressed); RabbitMQ 0 (3 suppressed). The log did not name the finding |
+| the same with this change | exit 0: Caddy 0 unsuppressed, 10 suppressed; Python and RabbitMQ unchanged; every report's count printed by `trivy-summary.py` |
+| red check: the entry's purl version changed to v1.20.0, then its `expired_at` set to 2026-12-10 (Caddy only) | exit 1 both times, with the log line `FINDING caddy:2.11.9-alpine@sha256:003a9780… usr/bin/caddy CVE-2026-116591 HIGH github.com/klauspost/compress v1.20.1 -> 1.20.2` |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 1007 tests, OK (with the new `test_trivy_summary.py` and the log-summary tests of `test_scan_containers.py`) |
+| `check-image-pins.py`, `check-stack-versions.py`, `check-suppression-expiry.py`, `check-docs-placeholders.py`, `check-dependency-records.py` | exit 0 each |
+
+Not verified locally: the linux/amd64 scan (the `image-scans` job of this pull request runs it; the CI
+report of run 48807544428 already shows the same package URL and path on amd64); shellcheck (not
+installed here, and CI does not lint this script). `check-suppression-expiry.py` covers the
+dependency-check and OSV files only, so this entry's expiry is enforced by Trivy itself, which reports the
+finding again from 2026-12-30 00:00 UTC. No Caddy image changed, so no Caddyfile needed re-validation.

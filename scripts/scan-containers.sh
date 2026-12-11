@@ -18,7 +18,10 @@
 # and the workflows pass deploy/postgres/trivyignore.yaml and deploy/keycloak/trivyignore.yaml for the
 # re-packaged database and sign-in images. A HookRelay application image is always scanned with
 # ignore files disabled. Suppressed findings
-# stay in the JSON reports (--show-suppressed).
+# stay in the JSON reports (--show-suppressed). After each gate, scripts/trivy-summary.py prints one
+# line per unsuppressed finding to the log (image, target, advisory, severity, package, installed ->
+# fixed; for a secret only its rule ID and file path) and a count of the suppressed ones; a report the
+# scanner did not write fails the scan as not verified.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Official multi-platform Trivy 0.76.2 image, pinned by digest.
@@ -78,10 +81,16 @@ run_scanner() {
     -v "$scan_cache:/cache" -v "$scan_temp:/input:ro" -v "$report_dir:/reports" \
     "$scanner" "$@"
 }
+summarise() {
+  # $1: what was scanned; $2: report file name under backend/build/reports. Prints the report's
+  # unsuppressed findings; a finding or a missing or unreadable report makes the script fail.
+  python3 scripts/trivy-summary.py --subject "$1" "$report_dir/$2" || scan_status=1
+}
 # Every check runs; a finding, a scanner failure or a missing SBOM makes the script fail.
 scan_status=0
 run_scanner fs --scanners secret --timeout 5m --exit-code 1 \
   --format json --output /reports/trivy-secrets.json /input/source || scan_status=1
+summarise 'tracked files' trivy-secrets.json
 scan_image() {
   # $1: image reference; $2: report file name under backend/build/reports;
   # $3 (optional): tracked ignore file relative to the repository root, already checked for the
@@ -106,6 +115,7 @@ scan_image() {
       --severity HIGH,CRITICAL --exit-code 1 --ignorefile "$ignore_file" --show-suppressed \
       --format json --output "/reports/$2" \
       || scan_status=1
+    summarise "$1" "$2"
   else
     echo "scan-containers: image $1 could not be exported; not scanned" >&2
     scan_status=1
