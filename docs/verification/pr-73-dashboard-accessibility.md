@@ -79,7 +79,7 @@ Record the date, Windows version, Firefox version, NVDA version, the tree verifi
 
 ## Maintainer's browser run of 2026-12-11
 
-The maintainer ran the eleven checks of the checklist above in Firefox 159.0 with Playwright 1.65.2. The run recorded no screen-reader results. The stack was the local seeded stack (the production Compose topology with seeded test data) with a five-minute idle session (`HOOKRELAY_SESSION_IDLE_SECONDS=300`). The dashboard was main at commit fdef78b4. Results are for that revision and these checks only.
+The maintainer ran the eleven checks of the checklist above in Firefox 159.0 with Playwright 1.65.2; the repeated Escape and Enter cycles of item 8 ran in Playwright's Chromium, as the maintainer reported them. The run recorded no screen-reader results. The stack was the local seeded stack (the production Compose topology with seeded test data) with a five-minute idle session (`HOOKRELAY_SESSION_IDLE_SECONDS=300`). The dashboard was main at commit fdef78b4. Results are for that revision and these checks only.
 
 | # | Check | Result |
 | --- | --- | --- |
@@ -90,7 +90,7 @@ The maintainer ran the eleven checks of the checklist above in Firefox 159.0 wit
 | 5 | One-time API key | Passed in the browser. |
 | 6 | Timestamps | Passed in the browser. |
 | 7 | Deliveries table | Passed in the browser. |
-| 8 | Confirmation dialog | Passed in the browser, including 30 cycles of Escape followed at once by Enter in Chromium. |
+| 8 | Confirmation dialog | Passed in Firefox, and 30 cycles of Escape followed at once by Enter passed in Chromium (the browser of the earlier regression). |
 | 9 | Idle warning | Passed in the browser. The warning appeared after about 180 seconds, kept focus while its request ran, and returned focus when it closed. |
 | 10 | 200 % zoom | Passed as a surrogate only: Deliveries and Audit log reflowed at 640 CSS px. Automation could not set Firefox's native 200 % zoom, which stays pending. |
 | 11 | Forced colours | Passed with emulated forced colours. A native Windows Contrast theme stays pending. |
@@ -99,9 +99,9 @@ The maintainer ran the eleven checks of the checklist above in Firefox 159.0 wit
 
 The page arrives one console call after the shell, behind its loading skeleton (`loading.tsx`). React's streaming runtime reveals a Suspense boundary that completes after the first paint no sooner than 300 ms after that paint. So when Firefox painted between the shell and the page, the page stayed hidden for those 300 ms although it had been received. In that window `main` held no control but the footer. A later probe saw the same late reveal once in Chromium.
 
-The fix is in the shell (design D.1). A plain Tab on `main` itself while a loading skeleton is in it waits for the page and then focuses the page's first control. A second Tab during the wait or Shift+Tab is the browser's own at once, and focus that moved elsewhere meanwhile stays where it is. With the page shown, Tab is always the browser's own. The skip link, its target and what it announces are unchanged.
+The fix is in the shell (design D.1). A plain Tab on `main` itself, while a loading skeleton is in it and the browser's next stop would leave the page's content, waits for the page and then focuses the page's first control. The wait lasts at most 1 s; then the browser's own move is made (the footer while the skeleton stays). A second Tab during the wait or Shift+Tab is the browser's own at once, focus that moved elsewhere meanwhile stays where it is, and with a control of the page before the skeleton nothing waits. With the page shown, Tab is always the browser's own. The skip link, its target and what it announces are unchanged. Known limit: the binding exists only once the shell has hydrated, so a Tab before that is the browser's own and can still reach the footer.
 
-With the fix, the same probe missed in 0 of 40 rounds in each browser, one round in each through the wait. `keyboard.spec.ts` now loads the overview 30 times with the skip link and an immediate Tab, and every round must reach the breadcrumb's first link. On the unfixed image that test failed in Firefox (one round reached the footer), and with the fix it passed in both browsers. The fix is verified by the e2e suite only; the manual re-check of item 1 belongs to the NVDA pass.
+With the fix, the same probe missed in 0 of 40 rounds in each browser, one round in each through the wait. In `keyboard.spec.ts`, one test holds the page behind a skeleton in the document and proves the wait, a second Tab, a header before the skeleton, and the 1 s limit (Playwright's clock). Another loads the overview 10 times with the skip link and an immediate Tab, each round once the shell is bound, and every round must reach the breadcrumb's first link. The first version of that loop (30 rounds) failed on the unfixed image in Firefox (one round reached the footer) and passed with the fix. The suite's runs on this tree are recorded in section 2 of the [F.9 record](dashboard-accessibility.md#2-commands-and-results). The fix is verified by the e2e suite only; the manual re-check of item 1 belongs to the NVDA pass.
 
 **Still pending:** native Firefox 200 % zoom, a Windows Contrast theme, NVDA speech and virtual cursor (the NVDA column of every row above), and the second-person review.
 
