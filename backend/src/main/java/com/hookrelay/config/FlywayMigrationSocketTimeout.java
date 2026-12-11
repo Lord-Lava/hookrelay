@@ -42,8 +42,8 @@ public class FlywayMigrationSocketTimeout implements FlywayConfigurationCustomiz
     if (timeoutSeconds < 0 || timeoutSeconds > MAX_SECONDS) {
       throw new IllegalStateException(
           "hookrelay.database.migration-socket-timeout-seconds"
-              + " (DB_MIGRATION_SOCKET_TIMEOUT_SECONDS) is %d but must be 0 to %d"
-                  .formatted(timeoutSeconds, MAX_SECONDS));
+              + " (DB_MIGRATION_SOCKET_TIMEOUT_SECONDS) must be a whole number of seconds from 0 to "
+              + MAX_SECONDS);
     }
     timeoutMillis = Math.toIntExact(TimeUnit.SECONDS.toMillis(timeoutSeconds));
   }

@@ -90,6 +90,8 @@ class FlywayMigrationSocketTimeoutTest {
     assertThatThrownBy(() -> new FlywayMigrationSocketTimeout(seconds))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("hookrelay.database.migration-socket-timeout-seconds")
-        .hasMessageContaining("DB_MIGRATION_SOCKET_TIMEOUT_SECONDS");
+        .hasMessageContaining("DB_MIGRATION_SOCKET_TIMEOUT_SECONDS")
+        .message()
+        .doesNotContain(Integer.toString(seconds));
   }
 }
