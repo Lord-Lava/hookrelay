@@ -15,18 +15,24 @@ import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.hookrelay.testsupport.time.Poll;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -49,10 +55,16 @@ import tools.jackson.databind.ObjectMapper;
  * already written to the socket gets no confirm. The publisher and the consumer are the context's
  * own beans with the production connection factory settings ({@code application.yml}: 5 s
  * connection timeout, correlated confirms, mandatory returns); only the confirm deadline is
- * shortened to 2 s. Each poll during the outage runs on a separate thread under a 60 s bound, so a
- * publisher that blocked would fail the test instead of hanging the build. Delivery is at least
- * once: messages that reached the broker during the outage without a confirm are published again
- * after it, and the tests count those duplicates instead of hiding them.
+ * shortened to 2 s. Every publisher poll runs on a separate thread under a bound (60 s, or the time
+ * left of the loop it belongs to) and is cancelled if it overruns, so a publisher that blocked
+ * would fail the test instead of hanging the build. Delivery is at least once: messages that
+ * reached the broker during the outage without a confirm are published again after it, and the
+ * tests count those duplicates instead of hiding them.
+ *
+ * <p>For the consumer, the listener is first held inside a fan-out at a {@link FanoutGate}, so it
+ * cannot work off its prefetched messages and finish the stream while the broker is frozen; the
+ * test checks that part of the stream is still not fanned out immediately before the unpause, and
+ * then that the listener finishes it after the recovery.
  */
 @Tag(Tags.FAILURE_INJECTION)
 class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegrationTest {
@@ -63,6 +75,9 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
   private static final int STREAM = 100;
   private static final Duration POLL_BOUND = Duration.ofSeconds(60);
   private static final Duration DRAIN_TIMEOUT = Duration.ofSeconds(60);
+
+  /** Advisory-lock key of the fan-out gate; advisory locks are scoped to the context's database. */
+  private static final long GATE_KEY = 91_020L;
 
   @DynamicPropertySource
   static void properties(DynamicPropertyRegistry registry) {
@@ -77,6 +92,7 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
   }
 
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private DataSource dataSource;
   @Autowired private EventIngestionService ingestion;
   @Autowired private ObjectMapper mapper;
   @Autowired private RabbitTemplate rabbit;
@@ -85,6 +101,7 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
   @Autowired private MeterRegistry meters;
 
   private ResilienceFixtures fixtures;
+  private FanoutGate gate;
   private ExecutorService pollThread;
 
   @BeforeEach
@@ -92,6 +109,8 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
     consumer.stop();
     fixtures = new ResilienceFixtures(jdbc, ingestion, mapper, rabbit);
     fixtures.reset();
+    gate = new FanoutGate(jdbc, dataSource, GATE_KEY);
+    gate.install();
     pollThread = Executors.newSingleThreadExecutor();
   }
 
@@ -99,6 +118,7 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
   void stopListenerAndPollThread() {
     consumer.stop();
     BoundedShutdown.stopOrFail(pollThread, Duration.ofSeconds(5));
+    gate.remove();
     // The outage test leaves its rows PENDING; the publisher would claim them in the next test
     fixtures.reset();
   }
@@ -107,8 +127,7 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
 
   @Test
   void
-      givenBrokerPaused_whenPublishing_thenRowsReturnToPendingWithPublisherErrorAndNoneMarkedPublished()
-          throws Exception {
+      givenBrokerPaused_whenPublishing_thenRowsReturnToPendingWithPublisherErrorAndNoneMarkedPublished() {
     // Given: ten due outbox rows and a publisher whose channel to the broker is open
     UUID project = fixtures.project("r91-row20-outage");
     seedEvents(project, ROWS);
@@ -142,8 +161,7 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
   // ==================== PUBLISHER AFTER THE OUTAGE ====================
 
   @Test
-  void givenBrokerUnpaused_whenPublishing_thenBacklogDrainsAndEveryEventIsPublished()
-      throws Exception {
+  void givenBrokerUnpaused_whenPublishing_thenBacklogDrainsAndEveryEventIsPublished() {
     // Given: ten rows whose first publication failed during an outage that has ended
     UUID project = fixtures.project("r91-row20-recovery");
     List<UUID> rows = seedEvents(project, ROWS);
@@ -154,14 +172,10 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
     assertThat(fixtures.outboxRows(project, "PENDING")).isEqualTo(ROWS);
 
     // When: the publisher polls until its backoff has passed and the backlog is drained
-    Poll.until(
+    publishUntil(
         DRAIN_TIMEOUT,
-        Duration.ofMillis(250),
         "every outbox row of the project published after the outage",
-        () -> {
-          publisher.publishPendingMessages();
-          return fixtures.outboxRows(project, "PUBLISHED") == ROWS;
-        });
+        () -> fixtures.outboxRows(project, "PUBLISHED") == ROWS);
 
     // Then: every event is published; the queue holds each at least once, and the copies the
     // broker accepted during the outage without a confirm are duplicates, counted here
@@ -184,19 +198,16 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
   // ==================== CONSUMER DURING AND AFTER THE OUTAGE ====================
 
   @Test
-  void givenBrokerPausedDuringConsumption_whenUnpaused_thenConsumerResumesWithoutLoss() {
+  void givenBrokerPausedDuringConsumption_whenUnpaused_thenConsumerResumesWithoutLoss()
+      throws SQLException {
     // Given: a stream of one hundred published events, each with one recipient
     UUID project = fixtures.project("r91-row20-consumer");
     fixtures.subscribedEndpoint(project);
     seedEvents(project, STREAM);
-    Poll.until(
+    publishUntil(
         Duration.ofSeconds(30),
-        Duration.ofMillis(100),
         "every event of the stream published",
-        () -> {
-          publisher.publishPendingMessages();
-          return fixtures.outboxRows(project, "PUBLISHED") == STREAM;
-        });
+        () -> fixtures.outboxRows(project, "PUBLISHED") == STREAM);
     Poll.untilEquals(
         Duration.ofSeconds(10),
         Poll.DEFAULT_INTERVAL,
@@ -212,22 +223,35 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
         "first fan-out of the stream",
         () -> handled(createdBefore, duplicateBefore) >= 1);
 
-    // When: the broker freezes mid-stream, the listener works off what it holds, and the broker
-    // comes back
+    // When: the listener is held inside a fan-out at the gate, so it cannot drain the stream
+    // during the outage; the broker freezes mid-stream and comes back; then the gate opens
     long handledAtPause;
     long handledDuringPause;
-    try (ContainerPause _ = ContainerPause.pause(SharedContainers.rabbitmq())) {
-      handledAtPause = handled(createdBefore, duplicateBefore);
-      AtomicLong previous = new AtomicLong(-1);
+    long fannedOutBeforeUnpause;
+    try (Connection blocking = gate.close()) {
       Poll.until(
-          Duration.ofSeconds(20),
-          Duration.ofMillis(500),
-          "listener idle on its prefetched messages during the outage",
-          () ->
-              previous.getAndSet(handled(createdBefore, duplicateBefore))
-                  == handled(createdBefore, duplicateBefore));
-      handledDuringPause = handled(createdBefore, duplicateBefore);
-      assertThat(consumer.isRunning()).isTrue();
+          Duration.ofSeconds(10),
+          Duration.ofMillis(10),
+          "listener's fan-out transaction waiting at the gate",
+          () -> gate.waiting() >= 1);
+      try (ContainerPause _ = ContainerPause.pause(SharedContainers.rabbitmq())) {
+        handledAtPause = handled(createdBefore, duplicateBefore);
+        AtomicLong previous = new AtomicLong(-1);
+        Poll.until(
+            Duration.ofSeconds(5),
+            Duration.ofMillis(500),
+            "listener idle during the outage",
+            () ->
+                previous.getAndSet(handled(createdBefore, duplicateBefore))
+                    == handled(createdBefore, duplicateBefore));
+        handledDuringPause = handled(createdBefore, duplicateBefore);
+        assertThat(consumer.isRunning()).isTrue();
+        // Then: immediately before the broker answers again, part of the stream is not fanned
+        // out yet, so the recovery below has work left to prove
+        fannedOutBeforeUnpause = fixtures.rows("event_fanouts", project);
+        assertThat(fannedOutBeforeUnpause).isLessThan(STREAM);
+      }
+      blocking.commit();
     }
     assertThat(handledAtPause).isLessThan(STREAM);
 
@@ -250,11 +274,12 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
     double duplicate = fanoutOutcome(meters, "duplicate") - duplicateBefore;
     assertThat(created).isEqualTo(STREAM);
     LOG.info(
-        "R9.1 row 20 consumer: stream={} handledAtPause={} handledDuringPause={} created={}"
-            + " duplicates={}",
+        "R9.1 row 20 consumer: stream={} handledAtPause={} handledDuringPause={}"
+            + " fannedOutBeforeUnpause={} created={} duplicates={}",
         STREAM,
         handledAtPause,
         handledDuringPause,
+        fannedOutBeforeUnpause,
         (long) created,
         (long) duplicate);
   }
@@ -277,9 +302,48 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
   }
 
   /** One publisher poll on the poll thread, failing the test if it runs longer than the bound. */
-  private int boundedPoll() throws Exception {
+  private int boundedPoll() {
+    return boundedPoll(POLL_BOUND);
+  }
+
+  /**
+   * One publisher poll on the poll thread, failing the test if it runs longer than {@code bound}. A
+   * poll that overruns is cancelled (its thread interrupted) before the failure is thrown, so it
+   * cannot run on into the next test's fixture cleanup.
+   */
+  private int boundedPoll(Duration bound) {
     Future<Integer> poll = pollThread.submit(publisher::publishPendingMessages);
-    return poll.get(POLL_BOUND.toSeconds(), TimeUnit.SECONDS);
+    try {
+      return poll.get(bound.toNanos(), TimeUnit.NANOSECONDS);
+    } catch (TimeoutException overrun) {
+      poll.cancel(true);
+      throw new AssertionError("publisher poll did not return within " + bound, overrun);
+    } catch (ExecutionException failed) {
+      throw new AssertionError("publisher poll failed", failed.getCause());
+    } catch (InterruptedException interrupted) {
+      poll.cancel(true);
+      Thread.currentThread().interrupt();
+      throw new AssertionError("interrupted waiting for a publisher poll", interrupted);
+    }
+  }
+
+  /**
+   * Polls the publisher on the poll thread until {@code done} holds, each poll bounded by the time
+   * left of {@code timeout}, so a poll that blocks cannot carry the loop past its deadline.
+   */
+  private void publishUntil(Duration timeout, String what, BooleanSupplier done) {
+    long deadline = System.nanoTime() + timeout.toNanos();
+    Poll.until(
+        timeout,
+        Duration.ofMillis(100),
+        what,
+        () -> {
+          long remaining = deadline - System.nanoTime();
+          if (remaining > 0) {
+            boundedPoll(Duration.ofNanos(remaining));
+          }
+          return done.getAsBoolean();
+        });
   }
 
   private Map<String, Long> pendingReasons(UUID project) {
