@@ -15,10 +15,12 @@ import com.hookrelay.testsupport.tls.RecordedRequest;
 import com.hookrelay.testsupport.tls.ScriptedResponse;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -108,6 +110,17 @@ class RestartDuringBackoffFailureInjectionTest extends AbstractDispatcherEnabled
     // When: the dispatcher stops
     dispatcher.stop();
     assertThat(dispatcher.isRunning()).isFalse();
+    // stop() does not wait for a round that already passed its running check, so wait until the
+    // tick count holds still across probes spaced wider than the 100 ms polling interval
+    AtomicLong lastTicks = new AtomicLong(-1);
+    Poll.until(
+        Duration.ofSeconds(5),
+        Duration.ofMillis(250),
+        "dispatch ticks stable after the stop",
+        () -> {
+          long now = dispatchTicks();
+          return lastTicks.getAndSet(now) == now;
+        });
 
     // Then: stopped, it does no work even for a due retry, also when a claim is driven directly
     jdbc.update(
