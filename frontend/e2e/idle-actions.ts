@@ -20,6 +20,9 @@ import { DASHBOARD, SESSION_COOKIE } from './support.ts';
 
 export type IdleActionKind = 'read' | 'extend';
 
+/** The request header that marks a request of a document loaded after `IdleActions.install`. */
+const DOCUMENT_MARKER = 'x-hookrelay-e2e-document';
+
 /** What a test does with the next answer of a kind: a deadline, the real one, or a held answer. */
 type Plan =
   | { readonly kind: 'answer'; readonly deadline: WireDeadline | ((real: WireDeadline) => WireDeadline) }
@@ -57,9 +60,23 @@ export class IdleActions {
   readonly #arrivals: Record<IdleActionKind, Array<() => void>> = { read: [], extend: [] };
   #readId: string | undefined;
 
-  /** Starts rewriting the page's idle answers; call it before the page loads. */
+  /**
+   * Starts rewriting the page's idle answers; call it before the page loads. Only documents loaded
+   * from now on are rewritten: an init script marks their requests (`DOCUMENT_MARKER`), and a
+   * Server Action without the mark, such as the sign-in page's own deadline read still in flight
+   * when the test left that page (main's Verify run 48668934286), passes untouched and is not
+   * counted. The mark is removed before the request reaches the server.
+   */
   static async install(page: Page): Promise<IdleActions> {
     const actions = new IdleActions();
+    await page.addInitScript((marker) => {
+      const original = window.fetch.bind(window);
+      window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        headers.set(marker, '1');
+        return original(input, { ...init, headers });
+      };
+    }, DOCUMENT_MARKER);
     await page.route(
       (url) => url.origin === DASHBOARD,
       (route, request) => actions.#handle(route, request),
@@ -109,8 +126,10 @@ export class IdleActions {
 
   async #handle(route: Route, request: Request): Promise<void> {
     const actionId = request.headers()['next-action'];
-    if (request.method() !== 'POST' || actionId === undefined) {
-      await route.fallback();
+    const marked = request.headers()[DOCUMENT_MARKER] !== undefined;
+    const headers = Object.fromEntries(Object.entries(request.headers()).filter(([name]) => name !== DOCUMENT_MARKER));
+    if (request.method() !== 'POST' || actionId === undefined || !marked) {
+      await route.fallback(marked ? { headers } : undefined);
       return;
     }
     const known: IdleActionKind | undefined = this.#readId === undefined ? undefined : actionId === this.#readId ? 'read' : 'extend';
@@ -120,7 +139,7 @@ export class IdleActions {
       await route.abort('failed');
       return;
     }
-    const response = await route.fetch();
+    const response = await route.fetch({ headers });
     const body = await response.text();
     const real = findIdleDeadline(body);
     if (real === null) {
@@ -141,8 +160,8 @@ export class IdleActions {
       sent = (await plan.release) ?? real;
     }
     this.seen.push({ kind, real, sent });
-    const headers = Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !['content-length', 'content-encoding', 'transfer-encoding'].includes(name)));
-    await route.fulfill({ status: response.status(), headers, body: sent === real ? body : replaceIdleDeadline(body, sent) });
+    const answerHeaders = Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !['content-length', 'content-encoding', 'transfer-encoding'].includes(name)));
+    await route.fulfill({ status: response.status(), headers: answerHeaders, body: sent === real ? body : replaceIdleDeadline(body, sent) });
   }
 }
 

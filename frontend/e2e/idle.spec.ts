@@ -14,6 +14,7 @@ import {
   signIn,
   uniqueName,
   userFor,
+  waitForIdleRead,
 } from './support.ts';
 import type { TestUser, UserLabel } from './support.ts';
 
@@ -49,12 +50,17 @@ interface Setup {
 }
 
 /**
- * Signs in with the real clock, leaves the dashboard (so no earlier document answers a planned
- * read), then installs the idle answers' rewriting and the fake clock, `offset` from the real time.
+ * Signs in with the real clock, waits for the landing page's own hydration read to be answered,
+ * leaves the dashboard (so no earlier document answers a planned read), then installs the idle
+ * answers' rewriting and the fake clock, `offset` from the real time. Without the wait, the landing
+ * page's read could still be in flight when the rewriting starts, and it took the place of the
+ * protected page's first read in Firefox (main's Verify run 48668934286: four reads where the
+ * bfcache test counts three, the first of them the sign-in page's real answer).
  */
 async function signedInWithFakeClock(page: Page, testInfo: TestInfo, label: UserLabel, offset = 0): Promise<Setup> {
   const user = userFor(testInfo, label);
   await signIn(page, user);
+  await waitForIdleRead(page);
   await page.goto('about:blank');
   const actions = await IdleActions.install(page);
   const openings = await recordIdleDialog(page);
@@ -199,6 +205,8 @@ test('givenClientNavigationWithinIdleWindow_whenWarningDue_thenNoDialog', async 
   const user = userFor(testInfo, 'idleNavigator');
   await signIn(page, user);
   const organizationId = await createOrganization(page, uniqueName('Idle navigation'));
+  // no read of an earlier document may reach the rewriting (signedInWithFakeClock)
+  await waitForIdleRead(page);
   await page.goto('about:blank');
   const actions = await IdleActions.install(page);
   const openings = await recordIdleDialog(page);
@@ -500,10 +508,11 @@ test('givenBfcacheRestore_whenPageshowPersistedFires_thenStaleDeadlineDiscardedA
   await expect(idleDialog(page)).toBeHidden();
   fresh.release(live(110_000));
   await expect(warning(page)).toHaveAccessibleDescription(IDLE_TEXT);
-  // and a pageshow that is not a restore asks nothing
+  // and a pageshow that is not a restore asks nothing: the page's reads are, in order, its
+  // hydration read, the stale check and the fresh one, and no other
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false })));
   await page.waitForLoadState('networkidle');
-  expect(reads(actions)).toHaveLength(3);
+  expect(reads(actions).map((read) => read.sent)).toEqual([live(10 * MINUTE), live(60_000), live(110_000)]);
 });
 
 test('givenVisibleTabSleepWithoutVisibilityOrPageshowEvents_whenWallClockJumpsPastDeadline_thenWatchdogDetectsWakeHidesDialogAndRedirectsOnExpiredCheck', async ({ page }, testInfo) => {

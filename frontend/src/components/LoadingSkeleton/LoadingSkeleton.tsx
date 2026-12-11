@@ -19,7 +19,8 @@ export interface LoadingSkeletonProps {
  * skeleton blocks (`surface-sunken`, `radius-sm`, no shimmer) for the breadcrumb and five rows, a
  * visually hidden "Loading…" status, and `aria-busy="true"` on the shell's `<main>` while it is
  * shown (set from the browser, because `<main>` belongs to the layout; without JavaScript the
- * status text remains).
+ * status text remains). Its root carries `data-loading-skeleton`, in the server's HTML too: while
+ * it is in `<main>`, a Tab from `<main>` waits for the page (`PendingContentFocus`, design D.1).
  */
 export function LoadingSkeleton({ title }: LoadingSkeletonProps = {}) {
   useEffect(() => {
@@ -28,7 +29,7 @@ export function LoadingSkeleton({ title }: LoadingSkeletonProps = {}) {
     return () => main?.removeAttribute('aria-busy');
   }, []);
   return (
-    <div className={styles['skeleton']}>
+    <div className={styles['skeleton']} data-loading-skeleton="">
       <p role="status" className="visuallyHidden">
         Loading…
       </p>

@@ -55,6 +55,29 @@ repository root unless a directory is named.
 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | 927 tests, `OK` (`test_verify_dashboard_e2e.py` expects 101 and 1 tests per browser and the counts in `frontend/README.md` and `docs/architecture.md`); run again after the record commit, with the same result |
 | `python3 scripts/check-<name>.py` for every check except `check-frontend-sbom.py` and `check-beta-host.py`: `check-azure-host`, `check-config-hygiene`, `check-dependency-records`, `check-docs-placeholders`, `check-frontend`, `check-image-pins`, `check-keycloak-realm`, `check-runbooks`, `check-stack-versions`, `check-suppression-expiry`, `check-test-shards` | 0 | every check passed; `check-docs-placeholders.py`: 0 documentation findings (run again after the record commit) |
 
+**Follow-up of 2026-12-11 (the skip link's Tab while the page loads, the idle tests' answer
+rewriting, and the independent review of those fixes).** Run on that branch's tree, with images
+built from it as above (the backend and dashboard images by the same local substitutes). The
+frontend commands ran in the pinned `node:26.15.0-alpine3.24` image without network.
+
+| Command | Exit | Result |
+|---|---|---|
+| `npm run lint`, `npm run typecheck` (frontend, Node.js image) | 0 | no finding, no error |
+| `npm test` (frontend, Node.js image) | 0 | 939 tests in 146 suites, 939 passed, 0 failed, 0 skipped; `AppShell/pending-content.ts` 100 % lines, branches and functions |
+| `python3 -m unittest scripts.test_verify_dashboard_e2e` | 0 | 53 tests, `OK` (103 and 1 tests per browser) |
+| `python3 scripts/verify-dashboard-e2e.py --check-shards` | 0 | 15 spec files, 103 main and 1 backend-401 tests, each in exactly one of 2 shards |
+| `python3 scripts/verify-dashboard-e2e.py` (both browsers) | 1 | Not a test failure: the Docker daemon apparently restarted during the run (indirect evidence: other services' long-running containers restarted at the same time) and killed the Playwright container (exit 137) after 103 Chromium and 80 Firefox main-phase tests had passed, none failed; the harness removed the stack |
+| `python3 scripts/verify-dashboard-e2e.py --project firefox` | 0 | main phase 103 tests, backend-401 phase 1, 0 failures, errors or skips; no created secret in any of the 17 log captures |
+| `python3 scripts/verify-dashboard-e2e.py --project chromium` | 0 | main phase 103 tests, backend-401 phase 1, 0 failures, errors or skips; no created secret in any of the 17 log captures |
+| Second independent review, focused `keyboard.spec.ts` and `idle.spec.ts` runs (both browsers; the reviewer's runs) | 1, 1, 0 | Red before the fix: with the Tab handler a no-op, the deterministic skeleton test failed at its first `expect(main).toBeFocused()` (focus not on `main`) in both browsers, and with `pageshow` resuming on every event the bfcache test failed with a fourth read. With `HOLD_LIMIT_MS = 5_000` the skeleton test failed at the 1 s limit (`expect(footerLink).toBeFocused()`). Unmutated: 54 of 54 passed |
+
+Before the review, the same tree without its fixes passed the whole suite in both browsers in one
+run (102 main and 1 backend-401 tests per browser). The red runs of the skip-link test were made
+with a focused copy of the suite holding only that test: the 30-round loop failed on an image of
+main in Firefox, with one round on the footer, and passed on the fixed image in both browsers.
+Not run for this follow-up: `verify-compose-prod.py --live`, the npm audit gate, and image or
+dependency scans.
+
 Unit mutation runs (cheap red-green checks of the review fixes, the source restored after each):
 removing `IdleMonitor`'s epoch check of an extension's answer failed
 `givenExtendInFlightAtWake_whenStaleExtendAnswersInsideWindow_thenDiscarded` and the watchdog test;
@@ -110,7 +133,7 @@ with an open dialog also measures the dialog's colour contrast (section 4).
 
 | Item | Result | Evidence |
 |---|---|---|
-| Skip link | Passed | `keyboard.spec.ts` `givenKeyboardOnly_whenCreatingTheFirstOrganization_thenSucceeds`: the first Tab focuses "Skip to main content", it is in the viewport, Enter moves focus to `main` and the next Tab lands on the page's first field; axe `bypass` (wcag2a) on every route in both browsers |
+| Skip link | Passed | `keyboard.spec.ts` `givenKeyboardOnly_whenCreatingTheFirstOrganization_thenSucceeds`: the first Tab focuses "Skip to main content", it is in the viewport, Enter moves focus to `main` and the next Tab lands on the page's first field; axe `bypass` (wcag2a) on every route in both browsers. **2026-12-11:** the maintainer's Firefox run found the Tab right after the skip link on the footer in about one fresh load in twelve, while the page was still behind its loading skeleton; fixed (design D.1), with `givenPageBehindItsLoadingSkeleton_whenSkipLinkActivatedAndTabPressed_thenTabWaitsForThePageOrItsTimeLimit` (the wait, a second Tab, a header before the skeleton, the 1 s limit) and `givenFreshlyLoadedOrganizationOverview_whenSkipLinkActivatedAndTabPressedAtOnce_thenFirstControlInMainFocused` (10 fresh loads per browser; [`pr-73-dashboard-accessibility.md`](pr-73-dashboard-accessibility.md#maintainers-browser-run-of-2026-12-11)). Known limit: a Tab before the shell hydrates is the browser's own and can still reach the footer; both tests start their key sequences once the shell is bound |
 | Landmarks | Passed, with a gap | The journeys find the sidebar's `navigation` "Main" by role in both browsers, and the skip link's target is `main`. Gap: axe's `landmark-*` and `region` rules are tagged best-practice and are outside the run's tags, so no automated rule checks landmark uniqueness (owner: maintainer, 2026-12-10; step 2 of the screen-reader pass, section 7) |
 | One `h1`, ordered headings | Passed | Every axe scan in both browsers checks the rendered headings (`expectHeadingStructure` of `e2e/support.ts`), the problem states and the Firefox snapshots included. Fixed in F.9 (review A2): the API keys page and the organization overview showed an in-page problem's title as a second h1; `test/problem-headings.test.ts` now requires `headingLevel={2}` of every in-page `PageProblemView` |
 | Every control labelled | Passed | axe `label`, `button-name`, `select-name`, `link-name` (WCAG tags) on every route and state of section 4 in both browsers |
@@ -310,6 +333,16 @@ The same eleven steps for NVDA with Firefox on Windows are the checklist of
 [`pr-73-dashboard-accessibility.md`](pr-73-dashboard-accessibility.md); either pass, or both, may
 stand as the manual screen-reader pass.
 
+**Addendum, 2026-12-11.** The maintainer ran the eleven steps in Firefox 159.0 with Playwright
+1.65.2 against the local seeded stack with a five-minute idle session, on main at commit fdef78b4,
+with no screen-reader results. Steps 2 to 9 passed in the browser. Step 10 passed as a 640 CSS px reflow
+surrogate, and step 11 with emulated forced colours. Step 1 found the Tab after the skip link on the
+footer on some fresh loads, which is fixed. The results, the cause and the fix are in
+[`pr-73-dashboard-accessibility.md`](pr-73-dashboard-accessibility.md#maintainers-browser-run-of-2026-12-11).
+The fix holds a Tab from `main` for at most 1 s and only once the shell has hydrated; a Tab before
+that is the browser's own (a known limit, design D.1). Native 200 % zoom, a real Windows Contrast
+theme, screen-reader speech and the virtual cursor remain PENDING.
+
 **Accessibility review by a second person: PENDING, owned by the maintainer.** The plan's review by
 a second person is the maintainer's; the three independent F.9 reviews (agents) are not it. The
 reviewer reads this record against the Playwright report of the run in section 2 and adds the
@@ -456,7 +489,8 @@ its own commit.
   with the maintainer (section 7).
 - The accessibility review by a second person: not done, PENDING with the maintainer (section 7).
 - Real browser zoom at 200 %, a real forced-colours theme, real bfcache restores and real device
-  sleep: emulated only (sections 3 and 8).
+  sleep: emulated only (sections 3 and 8); the maintainer's browser run of 2026-12-11 also covered
+  zoom and forced colours by surrogates only (section 7).
 - WebKit and Safari: not run.
 - `app/error.tsx` and `app/global-error.tsx`, the in-page unexpected error and 429/503 waits, the
   loading states: not scanned (section 8).
