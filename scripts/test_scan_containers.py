@@ -7,6 +7,7 @@ cannot be exported fails the scan. Like Trivy, the fake writes each --format jso
 one, or FAKE_DOCKER_REPORT for the run that FAKE_DOCKER_FINDING selects, so the tests also prove the
 log summary of scripts/trivy-summary.py. No Docker.
 """
+import datetime
 import json
 import os
 import re
@@ -301,6 +302,9 @@ DEPLOY_IGNORE_FILE = REPOSITORY / 'deploy' / 'trivyignore.yaml'
 POSTGRES_IGNORE_FILE = REPOSITORY / 'deploy' / 'postgres' / 'trivyignore.yaml'
 KEYCLOAK_IGNORE_FILE = REPOSITORY / 'deploy' / 'keycloak' / 'trivyignore.yaml'
 DOCKER_STUB_EXIT = 97
+# Longest time an entry of deploy/trivyignore.yaml may run before its next review (about a quarter;
+# pip's vendored-package entries, reviewed on 2026-12-04, expire on 2027-03-04).
+MAX_EXCEPTION_DAYS = 92
 
 
 def run_scan(image, ignore_file):
@@ -388,6 +392,33 @@ class ScanIgnoreFileTest(unittest.TestCase):
             self.assertRegex(package_url, r'^pkg:[a-z]+/[^@*?]+@[0-9A-Za-z][^*?]*$')
         for paths in path_lists:
             self.assertNotRegex(paths, r'[*?]')
+
+    def test_given_deploy_ignore_file_when_read_then_every_entry_expires_within_the_bounded_window(self):
+        # Given every entry of the deploy ignore file, block (`- id:`) and flow (`- {id: ...}`) form
+        body = '\n'.join(line for line in DEPLOY_IGNORE_FILE.read_text(encoding='utf-8').splitlines()
+                         if not line.lstrip().startswith('#'))
+        entries = re.split(r'(?m)^  - ', body)[1:]
+        latest = datetime.date.today() + datetime.timedelta(days=MAX_EXCEPTION_DAYS)
+
+        # Then each names its own expiry, no further ahead than the window (an upper bound only:
+        # the time left only shrinks, and Trivy reports an expired entry's finding again)
+        self.assertTrue(entries)
+        for entry in entries:
+            advisory = re.match(r'\{?id:\s*([^\s,}]+)', entry).group(1)
+            with self.subTest(advisory=advisory):
+                expiry = re.findall(r'expired_at:\s*(\d{4}-\d{2}-\d{2})\b', entry)
+                self.assertEqual(1, len(expiry))
+                self.assertLessEqual(datetime.date.fromisoformat(expiry[0]), latest)
+
+    def test_given_caddy_compress_entry_when_read_then_it_stays_scoped_to_the_caddy_binary(self):
+        # Given the CVE-2026-116591 entry (docs/dependency-review.md, "Caddy zstd advisory")
+        text = DEPLOY_IGNORE_FILE.read_text(encoding='utf-8')
+        entry = re.search(r'(?ms)^  - id: CVE-2026-116591\n(.*?)(?=^  - |\Z)', text)
+
+        # Then it still names the binary and the exact package version it was reviewed against
+        self.assertIsNotNone(entry)
+        self.assertRegex(entry.group(1), r'(?m)^    paths: \[usr/bin/caddy\]$')
+        self.assertRegex(entry.group(1), r'(?m)^      - pkg:golang/github\.com/klauspost/compress@v1\.20\.1$')
 
 
 if __name__ == '__main__':
