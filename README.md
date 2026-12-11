@@ -785,8 +785,7 @@ Risks accepted for the beta, with the decision that accepts them:
   before it is made.
 - **No public developer documentation yet.** Public documentation is a prerequisite for onboarding
   any external customer (decision D-DD17); no external customer is onboarded before the launch step
-  DD.6 of [`docs/DEVELOPER_DOCS_PLAN.md`](docs/DEVELOPER_DOCS_PLAN.md) has passed or the maintainer
-  has recorded an exception for each open launch criterion (that plan's Section 12).
+  DD.6 of [`docs/DEVELOPER_DOCS_PLAN.md`](docs/DEVELOPER_DOCS_PLAN.md) has passed.
 - **KMS deferral.** The signing master key is a file rendered from the SOPS store, not held in a
   KMS (ADR-025, decision D-13): whoever controls the beta host can decrypt every endpoint secret.
   After a master-key compromise, rotating the master key does not end the exposure: every endpoint
