@@ -183,7 +183,7 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
 
   private HttpResponse<String> post(String data, String idempotencyKey) throws Exception {
     var request =
-        HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/events"))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/events"))
             .timeout(Duration.ofSeconds(20))
             .header("X-Api-Key", rawKey)
             .header("Content-Type", "application/json");

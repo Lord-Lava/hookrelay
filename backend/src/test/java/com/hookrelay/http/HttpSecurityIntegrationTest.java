@@ -74,7 +74,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
   @BeforeEach
   void seed() {
     client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    rawClient = new RawHttpClient("localhost", port);
+    rawClient = new RawHttpClient("127.0.0.1", port);
     UUID org = UUID.randomUUID();
     projectA = UUID.randomUUID();
     UUID projectB = UUID.randomUUID();
@@ -118,7 +118,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
   private HttpResponse<String> request(
       String method, String path, String key, HttpRequest.BodyPublisher body) throws Exception {
     var builder =
-        HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/relay" + path))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/relay" + path))
             .timeout(Duration.ofSeconds(15))
             .header("Content-Type", "application/json");
     if (key != null) builder.header("X-Api-Key", key);

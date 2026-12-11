@@ -72,7 +72,7 @@ class TomcatHardeningIntegrationTest extends AbstractHookRelayIntegrationTest {
   void givenEncodedSolidusPath_whenRequested_then400() throws Exception {
     // Given: a valid key and an encoded '/' in the path
     HttpRequest request =
-        HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/endpoints%2Fx"))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/endpoints%2Fx"))
             .timeout(TIMEOUT)
             .header("X-Api-Key", KEY)
             .GET()
@@ -90,7 +90,7 @@ class TomcatHardeningIntegrationTest extends AbstractHookRelayIntegrationTest {
   void givenTraceMethod_whenRequested_then405() throws Exception {
     // Given
     HttpRequest request =
-        HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/events"))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/events"))
             .timeout(TIMEOUT)
             .header("X-Api-Key", KEY)
             .method("TRACE", HttpRequest.BodyPublishers.noBody())

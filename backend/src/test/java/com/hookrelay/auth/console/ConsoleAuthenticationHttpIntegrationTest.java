@@ -102,8 +102,8 @@ class ConsoleAuthenticationHttpIntegrationTest extends AbstractHookRelayIntegrat
   @BeforeEach
   void openClients() {
     client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    rawClient = new RawHttpClient("localhost", port);
-    base = URI.create("http://localhost:" + port + "/");
+    rawClient = new RawHttpClient("127.0.0.1", port);
+    base = URI.create("http://127.0.0.1:" + port + "/");
   }
 
   @AfterEach

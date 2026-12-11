@@ -94,7 +94,7 @@ class UnexpectedFaultHttpIntegrationTest extends AbstractHookRelayIntegrationTes
     for (String table : TABLES) {
       jdbc.execute("ALTER TABLE " + table + " RENAME TO " + table + SUFFIX);
     }
-    URI base = URI.create("http://localhost:" + port + "/");
+    URI base = URI.create("http://127.0.0.1:" + port + "/");
     List<Operation> operations = OpenApiContract.operations(SecurityScheme.API_KEY);
 
     // When / Then: every operation answers the documented InternalError example

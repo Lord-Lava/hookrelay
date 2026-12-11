@@ -18,6 +18,14 @@ spring:
       maximum-pool-size: 20
       minimum-idle: 1
 
+server:
+  # Remediation step R9.1 (finding O6 of docs/verification/FAILURE_INJECTION_EVIDENCE.md): bind
+  # RANDOM_PORT servers to loopback only. A wildcard bind can land on a port that a local process
+  # already holds on 127.0.0.1 (seen with a VPN client), and the test client then reaches that
+  # process. With a specific loopback bind, the random port the system assigns is free on
+  # 127.0.0.1, so no such process can hold it. The test clients connect to http://127.0.0.1:<port>.
+  address: 127.0.0.1
+
 hookrelay:
   signing:
     # TEST-ONLY synthetic AES-256-GCM key (32 zero bytes, base64). It protects nothing and must

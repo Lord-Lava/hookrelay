@@ -966,7 +966,7 @@ class ConsoleEndpointHttpIntegrationTest extends AbstractHookRelayIntegrationTes
   private HttpResponse<String> sendText(String method, String path, String token) throws Exception {
     try (HttpClient client = HttpClient.newHttpClient()) {
       HttpRequest request =
-          HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+          HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
               .timeout(Duration.ofSeconds(20))
               .header("Authorization", "Bearer " + token)
               .header("Content-Type", "text/plain")

@@ -192,7 +192,7 @@ class EndpointDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTe
 
   private HttpResponse<String> delete(Tenant tenant, UUID endpoint) throws Exception {
     return client.send(
-        HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/endpoints/" + endpoint))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/endpoints/" + endpoint))
             .timeout(Duration.ofSeconds(20))
             .header("X-Api-Key", tenant.rawKey())
             .DELETE()

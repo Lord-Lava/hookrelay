@@ -160,7 +160,7 @@ class RetentionHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   private HttpResponse<String> postEvent(Tenant tenant, String idempotencyKey) throws Exception {
     return client.send(
-        HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/events"))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/events"))
             .timeout(Duration.ofSeconds(20))
             .header("X-Api-Key", tenant.rawKey())
             .header("Idempotency-Key", idempotencyKey)

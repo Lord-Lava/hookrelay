@@ -209,7 +209,7 @@ class SigningUnavailableHttpIntegrationTest extends AbstractHookRelayIntegration
   }
 
   private HttpRequest.Builder request(String path) {
-    return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+    return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
         .timeout(Duration.ofSeconds(20))
         .header("X-Api-Key", rawKey);
   }
