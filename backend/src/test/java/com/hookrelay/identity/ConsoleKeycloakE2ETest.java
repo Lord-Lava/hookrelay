@@ -128,6 +128,13 @@ class ConsoleKeycloakE2ETest extends AbstractHookRelayIntegrationTest {
     registry.add(
         "hookrelay.console.keycloak-admin.base-url", () -> KeycloakTestContainer.BACKCHANNEL);
     registry.add("hookrelay.console.keycloak-admin.client-secret", () -> BACKEND_ADMIN_SECRET);
+    // The rotation case asserts that a new key's token validates on its first request, so the
+    // real Keycloak JWKS fetch it starts must finish within jwks-unknown-kid-wait. That is a
+    // property of Keycloak's latency on the CI runner, not of the console, so the wait is the
+    // binding's maximum (1 s) here instead of the 100 ms default, which keeps the first-request
+    // assertion (a retry would hide a rotation that never validates at once). The bounded wait
+    // itself is proven by ConsoleJwksSlowEndpointHttpIntegrationTest at the default.
+    registry.add("hookrelay.console.oidc.jwks-unknown-kid-wait", () -> "1s");
   }
 
   @BeforeAll

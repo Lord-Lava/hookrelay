@@ -2,6 +2,7 @@ package com.hookrelay.auth.console;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.console.ConsoleFixtures;
@@ -10,6 +11,7 @@ import com.hookrelay.testsupport.console.MachineHttp;
 import com.hookrelay.testsupport.oidc.TestOidcProvider;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.hookrelay.testsupport.time.Poll;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.lang.management.ManagementFactory;
 import java.net.http.HttpResponse;
 import java.time.Duration;
@@ -48,13 +50,13 @@ import tools.jackson.databind.json.JsonMapper;
  * stay fast, each unknown-kid request is refused with the console 401 well before the read timeout,
  * and the wave costs at most the two fetches per refetch interval of the rate limit.
  *
- * <p>Tomcat runs {@value #REQUEST_THREADS} request threads; every console setting is the {@code
- * application.yml} default (2 s connect and read timeouts, a 5-minute cache, two fetches per 30 s,
- * {@code jwks-unknown-kid-wait} 100 ms). The test provider holds its JWKS answers ({@link
- * TestOidcProvider#holdJwks()}), so the backend's fetch ends only at its own read timeout: the
- * in-process equivalent of Keycloak answering late. Before the fix every unknown-kid request waited
- * for that fetch on its request thread, and the cached-kid and machine requests waited about 2 s
- * for a free thread.
+ * <p>Tomcat runs {@value #REQUEST_THREADS} request threads and the wave is {@value
+ * #UNKNOWN_KID_WAVE} requests; every console setting is the {@code application.yml} default (2 s
+ * connect and read timeouts, a 5-minute cache, two fetches per 30 s, {@code jwks-unknown-kid-wait}
+ * 100 ms). The test provider holds its JWKS answers ({@link TestOidcProvider#holdJwks()}), so the
+ * backend's fetch ends only at its own read timeout: the in-process equivalent of Keycloak
+ * answering late. Before the fix every unknown-kid request waited for that fetch on its request
+ * thread, and the cached-kid and machine requests waited about 2 s for a free thread.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ConsoleJwksSlowEndpointHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
@@ -63,7 +65,14 @@ class ConsoleJwksSlowEndpointHttpIntegrationTest extends AbstractHookRelayIntegr
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   private static final int REQUEST_THREADS = 6;
-  private static final int UNKNOWN_KID_WAVE = 10;
+
+  /**
+   * Three times the request threads: each unknown-kid request holds its thread for the 100 ms wait,
+   * so the pool stays full for about 300 ms, long enough for the 5 ms poll below to see it under CI
+   * load, while the cached-kid and machine requests queue behind at most two rounds of the wave and
+   * answer in about 300 ms (measured 304 to 318 ms), well inside the 1 s bound.
+   */
+  private static final int UNKNOWN_KID_WAVE = 18;
 
   /** Half the default 2 s JWKS read timeout, which bounded every request of the wave before. */
   private static final Duration BOUND = Duration.ofSeconds(1);
@@ -87,6 +96,7 @@ class ConsoleJwksSlowEndpointHttpIntegrationTest extends AbstractHookRelayIntegr
 
   @LocalServerPort private int port;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private MeterRegistry meters;
 
   private ConsoleHttp console;
   private MachineHttp machine;
@@ -132,6 +142,7 @@ class ConsoleJwksSlowEndpointHttpIntegrationTest extends AbstractHookRelayIntegr
     // once, and while they fill every thread a cached-kid console request and a machine request
     OIDC.holdJwks();
     int fetchesBefore = OIDC.jwksRequests();
+    double expiriesBefore = waitExpiries();
     Instant slowSince = Instant.now();
     List<Future<Timed>> wave = new ArrayList<>();
     for (int request = 0; request < UNKNOWN_KID_WAVE; request++) {
@@ -178,12 +189,18 @@ class ConsoleJwksSlowEndpointHttpIntegrationTest extends AbstractHookRelayIntegr
           .isEqualTo(UNAUTHENTICATED);
       assertThat(timed.latency()).as("unknown-kid latency").isLessThan(BOUND);
     }
+    // Then: each unknown-kid request was refused because its wait expired, the refetch running
+    assertThat(waitExpiries() - expiriesBefore).isEqualTo(UNKNOWN_KID_WAVE);
     // Then: the wave cost at most the two fetches per refetch interval
     assertThat(slowPhase).isLessThan(REFETCH_INTERVAL);
     assertThat(slowFetches).isBetween(1, 2);
   }
 
   // ==================== HELPERS ====================
+
+  private double waitExpiries() {
+    return meters.get(HookRelayMeters.CONSOLE_JWKS_UNKNOWN_KID_WAIT_EXPIRIES).counter().count();
+  }
 
   /** One timed request: what it was, its response, how long it took. */
   private record Timed(String kind, HttpResponse<String> response, Duration latency) {
