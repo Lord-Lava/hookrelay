@@ -21,6 +21,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -145,10 +146,15 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
     OpenApiContract.expect(console.get(ME, tokens.accessToken()), 200);
     String apiKey = machineApiKey();
     OpenApiContract.expect(ingest(apiKey), 202);
+    // Every connector's busy-thread gauge (the application's and the management listener's): the
+    // registry holds one per connector, so the sum is the request threads in use
     AtomicLong busyThreads = new AtomicLong();
-    Gauge busy = meters.get("tomcat.threads.busy").gauge();
+    Collection<Gauge> busy = meters.find("tomcat.threads.busy").gauges();
+    assertThat(busy).isNotEmpty();
     sampler.scheduleAtFixedRate(
-        () -> busyThreads.accumulateAndGet(Math.round(busy.value()), Math::max),
+        () ->
+            busyThreads.accumulateAndGet(
+                busy.stream().mapToLong(gauge -> Math.round(gauge.value())).sum(), Math::max),
         0,
         20,
         TimeUnit.MILLISECONDS);
@@ -209,8 +215,8 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
         results.stream().filter(timed -> timed.kind().equals("machine")).findFirst().orElseThrow();
     OpenApiContract.expect(machineRequest.response(), 202);
     assertThat(machineRequest.latency()).isLessThan(UNAFFECTED_BOUND);
-    // Then: Tomcat's request threads stayed below their maximum
-    assertThat(busyThreads.get()).isLessThan(tomcatThreads);
+    // Then: the requests in flight held request threads, and Tomcat's stayed below their maximum
+    assertThat(busyThreads.get()).isPositive().isLessThan(tomcatThreads);
     long p99 = unknown.stream().mapToLong(timed -> timed.latency().toMillis()).max().orElseThrow();
     LoggerFactory.getLogger(SlowJwksFailureInjectionTest.class)
         .info(
