@@ -1,10 +1,9 @@
 package com.hookrelay.config;
 
 import com.zaxxer.hikari.HikariDataSource;
-import javax.sql.DataSource;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.InitializingBean;
+import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.core.Ordered;
+import org.springframework.core.PriorityOrdered;
 import org.springframework.stereotype.Component;
 
 /**
@@ -12,26 +11,33 @@ import org.springframework.stereotype.Component;
  * from 0 to {@value DatabaseSocketTimeout#MAX_SECONDS} (defect R9.1-D1): pgjdbc would silently
  * ignore a negative value and overflow a larger one ({@link DatabaseSocketTimeout}). 0, no bound,
  * is legal here for local experiments; production rule CFG-17 refuses it. The message names keys
- * only. The check is skipped, with a WARN, when the {@link DataSource} is not a {@link
- * HikariDataSource}.
+ * only.
+ *
+ * <p>The check runs on the {@link HikariDataSource} bean right after Spring Boot has bound {@code
+ * spring.datasource.hikari.*} to it, and before the bean is handed to anyone: HikariCP opens no
+ * connection until its first {@code getConnection()}, so a refused value stops startup before the
+ * pool connects and before Flyway migrates. A bean post-processor checks the values the pool really
+ * uses (including a {@code socketTimeout} in the JDBC URL); it is {@link PriorityOrdered} and has
+ * no dependencies, so it is registered before any other post-processor could create the data
+ * source.
  */
 @Component
-public class DatabaseSocketTimeoutValidator implements InitializingBean {
+public class DatabaseSocketTimeoutValidator implements BeanPostProcessor, PriorityOrdered {
 
-  private static final Logger LOG = LoggerFactory.getLogger(DatabaseSocketTimeoutValidator.class);
-
-  private final DataSource dataSource;
-
-  public DatabaseSocketTimeoutValidator(DataSource dataSource) {
-    this.dataSource = dataSource;
+  @Override
+  public Object postProcessAfterInitialization(Object bean, String beanName) {
+    if (bean instanceof HikariDataSource hikari) {
+      validate(hikari);
+    }
+    return bean;
   }
 
   @Override
-  public void afterPropertiesSet() {
-    if (!(dataSource instanceof HikariDataSource hikari)) {
-      LOG.warn("Database socket timeout not checked: the DataSource is not a HikariDataSource");
-      return;
-    }
+  public int getOrder() {
+    return Ordered.LOWEST_PRECEDENCE;
+  }
+
+  private static void validate(HikariDataSource hikari) {
     DatabaseSocketTimeout.configured(hikari.getJdbcUrl(), hikari.getDataSourceProperties())
         .filter(value -> DatabaseSocketTimeout.seconds(value, 0).isEmpty())
         .ifPresent(invalid -> {

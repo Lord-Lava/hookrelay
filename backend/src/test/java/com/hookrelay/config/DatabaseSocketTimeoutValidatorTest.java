@@ -27,6 +27,8 @@ class DatabaseSocketTimeoutValidatorTest {
 
   @Mock private DataSource otherDataSource;
 
+  private final DatabaseSocketTimeoutValidator validator = new DatabaseSocketTimeoutValidator();
+
   // ==================== CONFIGURED VALUE TESTS ====================
 
   @ParameterizedTest
@@ -79,7 +81,7 @@ class DatabaseSocketTimeoutValidatorTest {
     HikariDataSource pool = pool(URL, value);
 
     // When / Then
-    assertThatCode(new DatabaseSocketTimeoutValidator(pool)::afterPropertiesSet)
+    assertThatCode(() -> validator.postProcessAfterInitialization(pool, "dataSource"))
         .doesNotThrowAnyException();
   }
 
@@ -90,7 +92,7 @@ class DatabaseSocketTimeoutValidatorTest {
     HikariDataSource pool = pool(URL, value);
 
     // When / Then
-    assertThatThrownBy(new DatabaseSocketTimeoutValidator(pool)::afterPropertiesSet)
+    assertThatThrownBy(() -> validator.postProcessAfterInitialization(pool, "dataSource"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining(DatabaseSocketTimeout.KEY)
         .hasMessageContaining(DatabaseSocketTimeout.VARIABLE)
@@ -104,7 +106,7 @@ class DatabaseSocketTimeoutValidatorTest {
     HikariDataSource pool = pool(URL + "?socketTimeout=-5", "60");
 
     // When / Then
-    assertThatThrownBy(new DatabaseSocketTimeoutValidator(pool)::afterPropertiesSet)
+    assertThatThrownBy(() -> validator.postProcessAfterInitialization(pool, "dataSource"))
         .isInstanceOf(IllegalStateException.class);
   }
 
@@ -115,15 +117,17 @@ class DatabaseSocketTimeoutValidatorTest {
     pool.setJdbcUrl(URL);
 
     // When / Then
-    assertThatCode(new DatabaseSocketTimeoutValidator(pool)::afterPropertiesSet)
+    assertThatCode(() -> validator.postProcessAfterInitialization(pool, "dataSource"))
         .doesNotThrowAnyException();
   }
 
   @Test
-  void givenNonHikariDataSource_whenValidated_thenSkipped() {
-    // When / Then
-    assertThatCode(new DatabaseSocketTimeoutValidator(otherDataSource)::afterPropertiesSet)
-        .doesNotThrowAnyException();
+  void givenOtherBean_whenPostProcessed_thenReturnedUnchecked() {
+    // When
+    Object processed = validator.postProcessAfterInitialization(otherDataSource, "other");
+
+    // Then
+    assertThat(processed).isSameAs(otherDataSource);
   }
 
   private static HikariDataSource pool(String url, String socketTimeout) {
