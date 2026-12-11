@@ -6,7 +6,7 @@ import { useExactTimes } from '#components/ExactTimes/ExactTimes.tsx';
 import { useFixedTooltip } from '#components/Tooltip/useFixedTooltip.ts';
 
 import { createSharedClock } from '#lib/shared-clock.ts';
-import { formatLocalExact, formatRelative, formatTooltip, formatUtcExact } from '#lib/time.ts';
+import { formatLocalExact, formatRelative, formatTooltip, formatUtcExact, formatUtcExactLines } from '#lib/time.ts';
 
 import styles from './RelativeTime.module.css';
 
@@ -32,6 +32,25 @@ export interface RelativeTimeProps {
   readonly variant?: 'list' | 'detail';
   /** False for deadlines such as an invitation's expiry. */
   readonly past?: boolean;
+  /**
+   * A list's time inside a sentence ("Revoked 2 days ago by …"): it takes its text's width.
+   * Otherwise a list's time has one width whatever its text (see the stylesheet).
+   */
+  readonly inline?: boolean;
+}
+
+/**
+ * The server's exact UTC text of a list's time (design D.13), which stays without JavaScript, in two
+ * parts that never break inside, the date and the time: two lines in a fixed-width time, and a
+ * break opportunity between them in a sentence (`inline`).
+ */
+function ServerText({ dateTime }: { readonly dateTime: string }) {
+  const [date, time] = formatUtcExactLines(dateTime);
+  return (
+    <>
+      <span className={styles['line']}>{date}</span> <span className={styles['line']}>{time}</span>
+    </>
+  );
 }
 
 /**
@@ -40,9 +59,11 @@ export interface RelativeTimeProps {
  * Tab stops): screen readers read the exact local and UTC time after it from visually hidden text,
  * pointer users see it in a tooltip on hover (kept while hovered, hidden by Escape, WCAG 1.4.13),
  * and keyboard users switch the list to exact times with its "Show exact times" button
- * (`ExactTimes`).
+ * (`ExactTimes`). Unless `inline`, the time has a fixed width that holds its widest relative text
+ * and each line of the server's UTC text, so its column keeps its width at hydration, as the clock
+ * moves and whatever its digits (main's Verify run 48651153833).
  */
-export function RelativeTime({ dateTime, variant = 'list', past = true }: RelativeTimeProps) {
+export function RelativeTime({ dateTime, variant = 'list', past = true, inline = false }: RelativeTimeProps) {
   const now = useSyncExternalStore(clock.subscribe, clock.snapshot, serverNow);
   const exact = useExactTimes();
   const tooltip = useRef<HTMLSpanElement>(null);
@@ -70,6 +91,8 @@ export function RelativeTime({ dateTime, variant = 'list', past = true }: Relati
   if (exact) {
     return <time dateTime={dateTime}>{now === 0 ? utc : formatTooltip(dateTime)}</time>;
   }
+  const width = inline ? '' : (past ? styles['fixed'] : styles['fixedFuture']);
+  const timeClass = `${styles['time'] ?? ''} ${width ?? ''} ${now === 0 ? (styles['server'] ?? '') : ''}`;
   return (
     <span
       className={`${styles['wrapper'] ?? ''} ${dismissed ? (styles['dismissed'] ?? '') : ''}`}
@@ -79,8 +102,8 @@ export function RelativeTime({ dateTime, variant = 'list', past = true }: Relati
         setDismissed(false);
       }}
     >
-      <time dateTime={dateTime} className={styles['time']}>
-        {now === 0 ? utc : formatRelative(dateTime, now, { past })}
+      <time dateTime={dateTime} className={timeClass}>
+        {now === 0 ? <ServerText dateTime={dateTime} /> : formatRelative(dateTime, now, { past })}
       </time>
       {now === 0 ? null : <span className="visuallyHidden">{` (${formatTooltip(dateTime)})`}</span>}
       <span ref={tooltip} role="tooltip" aria-hidden="true" className={styles['tooltip']}>

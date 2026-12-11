@@ -11,6 +11,7 @@ import {
   DASHBOARD,
   expectNoPageScroll,
   expectNoSeriousAxeViolations,
+  expectTableWidthIndependentOfTimeText,
   expectTableWithinItsWidth,
   invite,
   newPersonContext,
@@ -198,6 +199,8 @@ test('givenSeededAuditLog_whenPagingWithAndWithoutTheProjectFilter_thenPagesOfFi
   await page.setViewportSize({ width: 320, height: 640 });
   await expectNoPageScroll(page, 'audit log with the widest row at 320 px');
   await expectTableWithinItsWidth(page, CAPTION, 'audit log at 320 px');
+  // and its width does not depend on its time text (the server's exact UTC text before hydration)
+  await expectTableWidthIndependentOfTimeText(page, CAPTION, 'audit log at 320 px');
   await page.setViewportSize({ width: 1280, height: 720 });
 
   // When: "Next page" from the keyboard

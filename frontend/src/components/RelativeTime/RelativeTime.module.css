@@ -13,6 +13,41 @@
   text-underline-offset: 0.2em;
 }
 
+/* A list's time has one width whatever its text, so its column does not change width when the text
+   does: from the server's UTC text (two lines) to the relative text at hydration, as the clock
+   moves, and between digits (tabular figures). Before, a check that ran before hydration measured the
+   server's "10 Dec 2026, 21:38:55 UTC" (177 px in Chromium; 152 to 188 px with other digits) where
+   the hydrated list shows "just now" (54 px), which made the deliveries table 934 px wide in main's
+   Verify run 48651153833 (813 px once hydrated). 12ch holds the widest past text and server line,
+   "28 Sept 2026," (100 px in Chromium and 96 px in Firefox at 14 px Inter, where 12ch is 108 and
+   106 px); 14ch the widest future text, "in under a minute" (113 and 114 px; 126 and 124 px).
+   min-content keeps a wider text (in a fallback font) from overflowing. */
+.fixed,
+.fixedFuture {
+  display: inline-block;
+  width: 12ch;
+  min-width: min-content;
+  font-variant-numeric: tabular-nums;
+}
+
+.fixedFuture {
+  width: 14ch;
+}
+
+/* The server's text breaks only between its date and its time: two lines in a fixed-width time. */
+.server {
+  white-space: normal;
+}
+
+.line {
+  white-space: nowrap;
+}
+
+.fixed .line,
+.fixedFuture .line {
+  display: block;
+}
+
 .tooltip {
   position: fixed;
   top: 0;

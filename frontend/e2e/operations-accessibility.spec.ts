@@ -12,7 +12,7 @@ import {
   projectWithKey,
   receiver,
 } from './operations.ts';
-import { DASHBOARD, expectNoPageScroll, expectNoSeriousAxeViolations, expectTableWithinItsWidth, recordCreatedSecret, recordCspViolations, userFor } from './support.ts';
+import { DASHBOARD, expectNoPageScroll, expectNoSeriousAxeViolations, expectTableWidthIndependentOfTimeText, expectTableWithinItsWidth, recordCreatedSecret, recordCspViolations, userFor } from './support.ts';
 
 /**
  * Accessibility and reflow of the F.6 pages (docs/FRONTEND_PLAN.md F.6 J and M.5, design G): axe on
@@ -212,5 +212,13 @@ test('givenLongEndpointUrlAndEventType_whenOperationsPagesOpenedAt320_thenNoPage
   }
   await page.goto(`${base}/endpoints`);
   await expectTableWithinItsWidth(page, 'Endpoints', 'endpoints at 1280 px');
+
+  // and the deliveries table's width does not depend on its time text: with the server's exact UTC
+  // times, before hydration, it is as wide as with relative times, at 1024 px, where the table is
+  // wider than its region (main's Verify run 48651153833)
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await page.goto(`${base}/deliveries`);
+  await expectTableWidthIndependentOfTimeText(page, 'Deliveries, newest first', 'deliveries at 1024 px');
+  await expectTableWithinItsWidth(page, 'Deliveries, newest first', 'deliveries at 1024 px');
   await api.dispose();
 });

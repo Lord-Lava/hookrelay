@@ -71,7 +71,7 @@ export function ApiKeyTable({ rows, canRevoke, revoke }: ApiKeyTableProps) {
               <StatusBadge status={apiKeyStatusLabel(row.revokedAt !== null)} />
               {row.revokedAt === null ? null : (
                 <CellSecondary>
-                  Revoked <RelativeTime dateTime={row.revokedAt} />
+                  Revoked <RelativeTime dateTime={row.revokedAt} inline />
                   {row.revokedBy === null ? null : ` by ${userText(row.revokedBy)}`}
                 </CellSecondary>
               )}

@@ -421,7 +421,8 @@ paged once each in the backend's order, "Next page" by keyboard returning the vi
 a broken page link (limit out of range, malformed or 129-character cursor) answered with "This page
 link is no longer valid" and "First page"; no page-level horizontal scroll at 320 CSS px with a URL
 and an event type at the contract's maximum (2048 and 128 characters, cut with an ellipsis in the
-lists, whose tables stay near their designed width), nor at 768, 1024 and 1280 px, where the
+lists, whose tables stay near their designed width and, with the server's time text before
+hydration, as wide as with relative times), nor at 768, 1024 and 1280 px, where the
 filters' disclosure button is hidden; and axe scans of every F.6 page
 and dialog (disable, rotate, delete, replay). Four states were scanned in Chromium only until F.9,
 which scans every Firefox state as a copy of the document (below): the
@@ -455,7 +456,7 @@ rename, is refused with the organization still active; both deletions clear the 
 invitation cookies; an admin reads the audit log newest first and by project, an invalid project
 value is a field error; the harness's seeded audit log (below) pages by 50 with the filter kept by
 both links, shows the system and operator actors, keeps its widest row inside the table's region at
-1280 and 320 px, keeps an unlisted project selected, and offers the first page for a broken page
+1280 and 320 px (at 320 px as wide with the server's time text before hydration), keeps an unlisted project selected, and offers the first page for a broken page
 link; the member's deletion shows "Deleted user" in the owner's audit log; a developer gets the
 permission page. axe scans every new page and state in both browsers; those reached by typing in
 the document (the sole owner's refusal, the mistyped phrase, the wrong organization name and the
