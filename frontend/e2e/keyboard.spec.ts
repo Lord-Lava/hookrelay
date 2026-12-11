@@ -578,15 +578,25 @@ async function skipLinkThenTab(page: Page): Promise<void> {
 }
 
 test('givenPageBehindItsLoadingSkeleton_whenSkipLinkActivatedAndTabPressed_thenTabWaitsForThePageOrItsTimeLimit', async ({ page }, testInfo) => {
-  // Given: an organization's overview with the shell bound
+  // Given: an organization's overview. Playwright's clock runs while each load renders and is paused
+  // before each key sequence, so the 1 s limit passes only when the test lets it (a slow CI runner
+  // between the Tab and the page's return cannot end the wait)
   await signIn(page, userFor(testInfo, 'keyboardSkeleton'));
   const organizationId = await createOrganization(page, uniqueName('Keyboard skeleton'));
   const overview = `/organizations/${organizationId}`;
   const main = page.locator('#main');
   const skeleton = page.locator('#main [data-loading-skeleton]');
   const footerLink = page.locator('#main > footer').getByRole('link', { name: 'Third-party notices' });
-  await page.goto(overview);
-  await waitForShellBinding(page);
+  await page.clock.install();
+  /** A fresh load, shown and bound, then the clock paused. */
+  const loadThenPauseClock = async (): Promise<void> => {
+    await page.clock.resume();
+    await page.goto(overview);
+    await waitForShellBinding(page);
+    await expect(breadcrumbStart(page)).toBeVisible();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+  };
+  await loadThenPauseClock();
   await showSkeleton(page);
 
   // When: the skip link, Enter and Tab while the page is behind the skeleton
@@ -599,8 +609,7 @@ test('givenPageBehindItsLoadingSkeleton_whenSkipLinkActivatedAndTabPressed_thenT
   await expectFocusRing(breadcrumbStart(page));
 
   // When / Then: a second Tab during the wait is the browser's own, onto the footer past the skeleton
-  await page.goto(overview);
-  await waitForShellBinding(page);
+  await loadThenPauseClock();
   await showSkeleton(page);
   await skipLinkThenTab(page);
   await expect(main).toBeFocused();
@@ -608,18 +617,14 @@ test('givenPageBehindItsLoadingSkeleton_whenSkipLinkActivatedAndTabPressed_thenT
   await expect(footerLink).toBeFocused();
 
   // When / Then: with a control of the page before the skeleton (its header), nothing waits
-  await page.goto(overview);
-  await waitForShellBinding(page);
+  await loadThenPauseClock();
   await showSkeleton(page, { keepHeader: true });
   await skipLinkThenTab(page);
   await expect(breadcrumbStart(page)).toBeFocused();
 
-  // When / Then: a page that takes longer than the time limit (1 s, Playwright's clock, paused):
-  // main keeps focus until then, and the Tab then makes the browser's own move, onto the footer
-  await page.clock.install();
-  await page.goto(overview);
-  await waitForShellBinding(page);
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+  // When / Then: a page that takes longer than the time limit (1 s): main keeps focus until then,
+  // and the first control in main, the footer's link past the skeleton, then has it
+  await loadThenPauseClock();
   await showSkeleton(page);
   await skipLinkThenTab(page);
   await page.clock.runFor(999);

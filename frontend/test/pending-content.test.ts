@@ -194,6 +194,24 @@ describe('Tab from main while its page is loading', () => {
     assert.equal(page.observers.size, 1);
   });
 
+  test('givenTabHeld_whenAControlOfThePageComesBeforeTheSkeletonThatStays_thenItIsFocusedWithoutWaitingForTheLimit', () => {
+    // Given: a nested segment: its parent's header arrives while its own skeleton stays
+    const page = shell({ focused: true, loading: true });
+    holdTabUntilContentShown(page.targets);
+    page.main.dispatchEvent(keydown('Tab'));
+
+    // When
+    page.leaves = false;
+    for (const callback of [...page.observers]) {
+      callback();
+    }
+
+    // Then
+    assert.equal(page.focusMoves, 1);
+    assert.equal(page.observers.size, 0);
+    assert.equal(page.timers.size, 0);
+  });
+
   test('givenPageShown_whenTabPressedOnMain_thenBrowsersOwnTab', () => {
     // Given
     const page = shell({ focused: true, loading: false });

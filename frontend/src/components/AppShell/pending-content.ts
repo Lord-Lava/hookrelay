@@ -10,9 +10,12 @@
  *
  * So a plain Tab on `<main>` itself, while a loading skeleton is in it and the browser's next stop
  * would leave the page's content (the footer, or nothing), waits for the page and then focuses its
- * first control, where the Tab would have gone. The wait is bounded ({@link HOLD_LIMIT_MS}): when
- * the page takes longer (a slow console call, a stalled stream), the move the browser would have
- * made is made then (the footer while the skeleton stays), so a Tab is never lost. A second Tab
+ * first control, where the Tab would have gone; it also ends as soon as a control of the page comes
+ * before the skeleton (a nested segment still loading below its parent's header). The wait is
+ * bounded ({@link HOLD_LIMIT_MS}): when the page takes longer (a slow console call, a stalled
+ * stream), the first control in `<main>` is focused then, which is where Chromium and Firefox would
+ * have sent the Tab (the footer's link while the skeleton stays; with no stop in `<main>` at all,
+ * focus would stay on it, which the shell's footer link rules out today). A second Tab
  * during the wait or Shift+Tab is the browser's own at once, and focus moved elsewhere meanwhile
  * stays where it is. With the page shown, or a control of the page before the skeleton, Tab is
  * always the browser's own. Before the shell hydrates nothing listens, so a Tab that early is the
@@ -110,11 +113,12 @@ export function holdTabUntilContentShown(targets: PendingContentTargets): () => 
     }
     event.preventDefault();
     const stopObserving = targets.observe(() => {
-      if (!targets.isLoading()) {
+      // The page is shown, or a control of it now comes before the skeleton that remains.
+      if (!targets.isLoading() || !targets.nextStopLeavesContent()) {
         finish();
       }
     });
-    // The page took too long: the move the browser would have made, now.
+    // The page took too long: the first control in main (the footer's link while the skeleton stays), now.
     holding = { stopObserving, timer: targets.timers.setTimeout(finish, HOLD_LIMIT_MS) };
   };
   targets.main.addEventListener('keydown', onKeyDown);
@@ -132,7 +136,10 @@ export interface ControlCandidate {
   readonly checked?: boolean;
   matches(selector: string): boolean;
   closest(selector: string): unknown;
-  /** Missing before Safari 17.4; then a rendered element is one with a layout box. */
+  /**
+   * Missing before Safari 17.4; then a rendered element is one with a layout box, which also counts
+   * a `visibility: hidden` element as a stop.
+   */
   readonly checkVisibility?: (options?: { readonly visibilityProperty?: boolean }) => boolean;
   getClientRects(): { readonly length: number };
 }
@@ -148,8 +155,10 @@ function isTabStop(candidate: ControlCandidate): boolean {
 /**
  * The first element in `root`, in document order, that Tab stops on: a link, button, field,
  * summary or explicit tab stop with a tab index of 0 or more, enabled, not inert and rendered. A
- * radio group is one stop, on its checked button, or its first when none is checked, as the
- * browsers' Tab order has it.
+ * radio group (radio buttons of one name in `root`) is one stop, on its checked button, or its first
+ * when none is checked: close to the browsers' Tab order, not the same in every case (they group by
+ * form owner and treat a disabled checked button differently); the dashboard has no radio buttons
+ * today. Safari's default Tab order also skips links, which this does not model.
  */
 export function firstControl<T extends ControlCandidate>(root: { querySelectorAll(selector: string): Iterable<T> }): T | null {
   const stops = [...root.querySelectorAll(CONTROL_SELECTOR)].filter(isTabStop);
