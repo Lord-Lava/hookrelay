@@ -2,6 +2,7 @@ package com.hookrelay.resilience;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.application.DeliveryDispatcher;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.endpoint.application.EndpointSubscriptionService;
@@ -12,6 +13,7 @@ import com.hookrelay.testsupport.spring.AbstractDispatcherEnabledIntegrationTest
 import com.hookrelay.testsupport.time.Poll;
 import com.hookrelay.testsupport.tls.RecordedRequest;
 import com.hookrelay.testsupport.tls.ScriptedResponse;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -35,9 +37,10 @@ import tools.jackson.databind.ObjectMapper;
  * publisher, RabbitMQ fan-out, dispatcher, worker and transport) against the loopback TLS receiver.
  * The retry schedule has one step of 30 minutes, so a failed first attempt stays {@code
  * RETRY_SCHEDULED}; with the dispatcher stopped through its {@code SmartLifecycle} ({@link
- * DeliveryDispatcher#stop()}, the graceful-shutdown path) the test moves {@code next_attempt_at}
- * two seconds ahead on the database clock, then starts the dispatcher again. Only the wait is
- * shortened; the dispatcher claims the retry on its own.
+ * DeliveryDispatcher#stop()}, the graceful-shutdown path) the test first makes the retry due now
+ * and drives a claim directly, proving the stopped dispatcher claims, ticks and sends nothing, then
+ * moves {@code next_attempt_at} two seconds ahead on the database clock and starts the dispatcher
+ * again. Only the wait is shortened; the dispatcher claims the retry on its own.
  */
 @Tag(Tags.FAILURE_INJECTION)
 class RestartDuringBackoffFailureInjectionTest extends AbstractDispatcherEnabledIntegrationTest {
@@ -53,6 +56,7 @@ class RestartDuringBackoffFailureInjectionTest extends AbstractDispatcherEnabled
   @Autowired private EndpointSubscriptionService subscriptions;
   @Autowired private EventIngestionService ingestion;
   @Autowired private DeliveryDispatcher dispatcher;
+  @Autowired private MeterRegistry meters;
 
   private DeliveryScenario scenario;
 
@@ -67,6 +71,19 @@ class RestartDuringBackoffFailureInjectionTest extends AbstractDispatcherEnabled
     if (!dispatcher.isRunning()) {
       dispatcher.start();
     }
+  }
+
+  /** Ticks of the dispatch loop; a running dispatcher records one per claim round. */
+  private long dispatchTicks() {
+    return meters
+        .get(HookRelayMeters.SCHEDULER_LOOP_DURATION)
+        .tag(HookRelayMeters.LOOP, HookRelayMeters.LOOP_DISPATCH)
+        .timer()
+        .count();
+  }
+
+  private double claimed() {
+    return meters.get(HookRelayMeters.DISPATCHER_CLAIMED).counter().count();
   }
 
   // ==================== RESTART DURING RETRY BACKOFF ====================
@@ -88,9 +105,30 @@ class RestartDuringBackoffFailureInjectionTest extends AbstractDispatcherEnabled
         .containsEntry("attempt_count", 1)
         .containsEntry("last_error_code", "HTTP_5XX");
 
-    // When: the dispatcher stops, the retry is made due two seconds from now, and it starts again
+    // When: the dispatcher stops
     dispatcher.stop();
     assertThat(dispatcher.isRunning()).isFalse();
+
+    // Then: stopped, it does no work even for a due retry, also when a claim is driven directly
+    jdbc.update(
+        """
+        UPDATE deliveries SET next_attempt_at = clock_timestamp()
+        WHERE project_id = ? AND id = ? AND status = 'RETRY_SCHEDULED'
+        """,
+        tenant.project(),
+        delivery);
+    long ticksBefore = dispatchTicks();
+    double claimedBefore = claimed();
+    dispatcher.pollAndDispatch();
+    assertThat(dispatchTicks()).as("dispatch ticks while stopped").isEqualTo(ticksBefore);
+    assertThat(claimed()).as("deliveries claimed while stopped").isEqualTo(claimedBefore);
+    assertThat(scenario.delivery(tenant.project(), delivery))
+        .containsEntry("status", "RETRY_SCHEDULED")
+        .containsEntry("lease_owner", null)
+        .containsEntry("attempt_count", 1);
+    assertThat(scenario.requests(path)).hasSize(1);
+
+    // When: the retry is made due two seconds from now, and the dispatcher starts again
     Instant due =
         jdbc.queryForObject(
                 """
