@@ -15,12 +15,10 @@ import com.hookrelay.testsupport.tls.RecordedRequest;
 import com.hookrelay.testsupport.tls.ScriptedResponse;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Timestamp;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -40,9 +38,9 @@ import tools.jackson.databind.ObjectMapper;
  * The retry schedule has one step of 30 minutes, so a failed first attempt stays {@code
  * RETRY_SCHEDULED}; with the dispatcher stopped through its {@code SmartLifecycle} ({@link
  * DeliveryDispatcher#stop()}, the graceful-shutdown path) the test first makes the retry due now
- * and drives a claim directly, proving the stopped dispatcher claims, ticks and sends nothing, then
- * moves {@code next_attempt_at} two seconds ahead on the database clock and starts the dispatcher
- * again. Only the wait is shortened; the dispatcher claims the retry on its own.
+ * and drives a claim directly, proving the stopped dispatcher claims and sends nothing, then moves
+ * {@code next_attempt_at} two seconds ahead on the database clock and starts the dispatcher again.
+ * Only the wait is shortened; the dispatcher claims the retry on its own.
  */
 @Tag(Tags.FAILURE_INJECTION)
 class RestartDuringBackoffFailureInjectionTest extends AbstractDispatcherEnabledIntegrationTest {
@@ -75,15 +73,6 @@ class RestartDuringBackoffFailureInjectionTest extends AbstractDispatcherEnabled
     }
   }
 
-  /** Ticks of the dispatch loop; a running dispatcher records one per claim round. */
-  private long dispatchTicks() {
-    return meters
-        .get(HookRelayMeters.SCHEDULER_LOOP_DURATION)
-        .tag(HookRelayMeters.LOOP, HookRelayMeters.LOOP_DISPATCH)
-        .timer()
-        .count();
-  }
-
   private double claimed() {
     return meters.get(HookRelayMeters.DISPATCHER_CLAIMED).counter().count();
   }
@@ -110,19 +99,12 @@ class RestartDuringBackoffFailureInjectionTest extends AbstractDispatcherEnabled
     // When: the dispatcher stops
     dispatcher.stop();
     assertThat(dispatcher.isRunning()).isFalse();
-    // stop() does not wait for a round that already passed its running check, so wait until the
-    // tick count holds still across probes spaced wider than the 100 ms polling interval
-    AtomicLong lastTicks = new AtomicLong(-1);
-    Poll.until(
-        Duration.ofSeconds(5),
-        Duration.ofMillis(250),
-        "dispatch ticks stable after the stop",
-        () -> {
-          long now = dispatchTicks();
-          return lastTicks.getAndSet(now) == now;
-        });
 
-    // Then: stopped, it does no work even for a due retry, also when a claim is driven directly
+    // Then: stopped, it claims and sends nothing even for a due retry, also when a claim is driven
+    // directly. (The dispatch loop's tick count is not asserted: stop() waits for reserved
+    // workers, not for a round's metric, so a round that released its reservations can still
+    // record its tick afterwards. The claim count is incremented only while workers are reserved,
+    // so stop() has waited for it.)
     jdbc.update(
         """
         UPDATE deliveries SET next_attempt_at = clock_timestamp()
@@ -130,10 +112,8 @@ class RestartDuringBackoffFailureInjectionTest extends AbstractDispatcherEnabled
         """,
         tenant.project(),
         delivery);
-    long ticksBefore = dispatchTicks();
     double claimedBefore = claimed();
     dispatcher.pollAndDispatch();
-    assertThat(dispatchTicks()).as("dispatch ticks while stopped").isEqualTo(ticksBefore);
     assertThat(claimed()).as("deliveries claimed while stopped").isEqualTo(claimedBefore);
     assertThat(scenario.delivery(tenant.project(), delivery))
         .containsEntry("status", "RETRY_SCHEDULED")
