@@ -2,6 +2,18 @@
 # Base images are pinned by tag (readability, Dependabot) and by multi-platform index digest
 # (immutability); scripts/check-image-pins.py rejects a FROM line without the digest. Refresh both
 # together (docs/stack-versions.md, note 4; docs/release-process.md).
+#
+# Optional dependency seed. By default an empty stage, so `docker build backend` (a developer's
+# build, the release build and the nightly drill) resolves every dependency online from an empty
+# Gradle home as before. Verify's images job replaces it with --build-context gradle-seed=<dir>,
+# where <dir>/modules-2 is a copy of the Gradle module cache that the job restored (downloaded
+# modules and their metadata, no lock files; scripts/gradle-seed.sh, docs/testing.md "Caches").
+# Gradle checks every artifact file it resolves (jars, POMs, Gradle module files) against
+# gradle/verification-metadata.xml whether it came from the network or from the seed, so a tampered
+# file fails the build; anything missing from the seed is downloaded. Only modules-2 is taken: no
+# build cache, transform or compiled-script output, so the jar below is still built here from source.
+FROM scratch AS gradle-seed
+
 FROM eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e AS build
 # Release version: the release workflow passes the tag without its leading v; every other build
 # keeps the development version (build.gradle.kts validates the value).
@@ -14,7 +26,25 @@ COPY --chown=gradle:gradle gradlew ./gradlew
 COPY --chown=gradle:gradle gradle ./gradle
 COPY --chown=gradle:gradle settings.gradle.kts build.gradle.kts gradle.properties gradle.lockfile settings-gradle.lockfile buildscript-gradle.lockfile ./
 RUN ./gradlew --no-daemon --version
-RUN ./gradlew --no-daemon dependencies
+# Copies the seed's modules-2, when there is one, into the build user's Gradle home (the documented
+# way to reuse a dependency cache: https://docs.gradle.org/9.9.3/userguide/dependency_caching.html,
+# "Copying and reusing the cache"; *.lock and gc.properties are never taken). A seed holding anything
+# but regular files and directories (a symlink, for example) fails the build before anything is copied.
+RUN --mount=type=bind,from=gradle-seed,target=/tmp/gradle-seed \
+    set -eu; \
+    if [ -e /tmp/gradle-seed/modules-2 ] || [ -L /tmp/gradle-seed/modules-2 ]; then \
+        odd=$(find /tmp/gradle-seed/modules-2 ! -type f ! -type d -print -quit); \
+        if [ -n "$odd" ]; then echo "gradle-seed: $odd is not a regular file or directory; refusing the seed" >&2; exit 1; fi; \
+    fi; \
+    if [ -d /tmp/gradle-seed/modules-2 ]; then \
+        mkdir -p "$HOME/.gradle/caches/modules-2"; \
+        cp -R /tmp/gradle-seed/modules-2/. "$HOME/.gradle/caches/modules-2/"; \
+        find "$HOME/.gradle/caches/modules-2" \( -name '*.lock' -o -name gc.properties \) -type f -delete; \
+        echo "gradle-seed: $(find "$HOME/.gradle/caches/modules-2" -type f | wc -l) files copied"; \
+    else \
+        echo "gradle-seed: none; every dependency is downloaded"; \
+    fi; \
+    ./gradlew --no-daemon dependencies
 
 COPY --chown=gradle:gradle src ./src
 # CI runs clean check with access to Docker before building this image.

@@ -341,6 +341,30 @@ class CheckStackVersionsTest(unittest.TestCase):
         self.assertEqual(1, len(failures))
         self.assertIn('Java: machine sources disagree', failures[0])
 
+    def test_given_backend_scratch_seed_stage_when_compared_then_not_counted_as_an_unpinned_stage(self):
+        # Given: the empty gradle-seed stage of backend/Dockerfile pulls no image
+        self.write({'backend/Dockerfile': ('FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n',
+                                           'FROM scratch AS gradle-seed\n\n'
+                                           'FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual([], failures)
+
+    def test_given_backend_stage_of_another_image_when_compared_then_fails(self):
+        # Given: only scratch is exempt from the count, not any other base image
+        self.write({'backend/Dockerfile': ('FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n',
+                                           'FROM gradle:9.9.3-jdk25 AS gradle-seed\n'
+                                           'FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(['backend/Dockerfile: no Java version found'], failures)
+
     def test_given_nightly_workflow_java_differs_when_compared_then_fails(self):
         # Given: the benchmark workflow (remediation step R5.4) pins an older JDK than the build
         self.write({'.github/workflows/nightly.yml': ("'25.0.5+8'", "'25.0.4+7'")})

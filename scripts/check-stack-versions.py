@@ -273,10 +273,11 @@ def machine_observations(root):
             continue
         matches = [(text.count('\n', 0, m.start()) + 1, m.group(1))
                    for m in re.finditer(pattern, text, re.MULTILINE)]
-        # Every FROM stage in a checked Dockerfile must match its pinned base-image pattern.
+        # Every FROM stage in a checked Dockerfile must match its pinned base-image pattern. FROM
+        # scratch pulls no image (backend/Dockerfile's empty gradle-seed stage), so it is not counted.
         stage_mismatch = (
             relative.endswith('Dockerfile')
-            and len(matches) != len(re.findall(r'^\s*FROM\b', text, re.MULTILINE | re.IGNORECASE))
+            and len(matches) != len(re.findall(r'^\s*FROM\s+(?!scratch\b)', text, re.MULTILINE | re.IGNORECASE))
         )
         if not matches or stage_mismatch:
             errors.append(f'{relative}: no {label} version found')

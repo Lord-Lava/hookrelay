@@ -48,7 +48,13 @@ name: Verify
 # enables the local build cache (~/.gradle/caches/build-cache-1), so the rest of ~/.gradle/caches
 # (what setup-java's cache: gradle saves) is deliberately not cached: no task output, test results
 # included, is ever restored from an earlier run. The Gradle distribution is not cached either; the
-# Wrapper downloads and checks it against distributionSha256Sum. Docker layers are not cached.
+# Wrapper downloads and checks it against distributionSha256Sum. Docker layers are not cached. A
+# docker build cannot see the runner's ~/.gradle, so the images job copies the restored modules-2
+# (scripts/gradle-seed.sh) and hands it to the backend image build as --build-context gradle-seed;
+# backend/Dockerfile copies it into the build stage's Gradle home, where Gradle checks every artifact
+# file it uses against gradle/verification-metadata.xml as for any cache, so the image build no
+# longer downloads every dependency again. Without that context (a developer's docker build backend,
+# the release image, the nightly drill) the stage is empty and every dependency is downloaded.
 on:
   push:
     branches: [main]
@@ -440,12 +446,19 @@ jobs:
           path: ~/.gradle/caches/modules-2
           key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
           restore-keys: gradle-dependencies-${{ runner.os }}-
+      - name: Copy the restored module cache as the backend image build's dependency seed
+        # Before any Gradle run on this runner can write to ~/.gradle; the backend build takes it with
+        # --build-context gradle-seed and its own Gradle checks every seeded artifact against
+        # gradle/verification-metadata.xml (docs/testing.md, "Caches"). Without the seed the image
+        # build sent every dependency request to Maven Central again (run 48635295532: HTTP 429).
+        run: scripts/gradle-seed.sh "$RUNNER_TEMP/gradle-seed"
       - name: Build the five images and the CycloneDX SBOM at the same time
         # A step deadline below the job's, so the always() upload of the build logs below still runs
         # when a build hangs; each log is also printed as soon as its build has been waited for.
         timeout-minutes: 20
         # The backend image from source with strict dependency verification (backend/Dockerfile runs
-        # Gradle with gradle/verification-metadata.xml inside its build stage); the dashboard image
+        # Gradle with gradle/verification-metadata.xml inside its build stage, seeded with the copy of
+        # the restored module cache above); the dashboard image
         # from frontend/ with its deny-all .dockerignore (npm ci of the lock file without lifecycle
         # scripts; the build fails when sharp or @img is traced into the standalone output); the
         # PostgreSQL image of the beta deployment (pgBackRest, step R8.5); the Keycloak image
@@ -464,7 +477,8 @@ jobs:
             docker build --progress=plain "$@" > "$logs/$name.log" 2>&1 &
             pids[$name]=$!
           }
-          build hookrelay-review --build-arg VCS_REF="$GITHUB_SHA" -t hookrelay-review:local backend
+          build hookrelay-review --build-arg VCS_REF="$GITHUB_SHA" --build-context gradle-seed="$RUNNER_TEMP/gradle-seed" \
+            -t hookrelay-review:local backend
           build hookrelay-frontend --build-arg VCS_REF="$GITHUB_SHA" -t hookrelay-frontend:local frontend
           build hookrelay-postgres -t hookrelay-postgres:local deploy/postgres
           build hookrelay-keycloak -t hookrelay-keycloak:local deploy/keycloak
