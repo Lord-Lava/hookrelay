@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 import { expect, test } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { activate, chooseByTyping, expectFocusRing, tabTo, typeInto } from './keyboard.ts';
 import { deadLetteredDelivery, endpointViaApi, machineApi, oneTimeSigningSecret, projectWithKey, receiver } from './operations.ts';
@@ -516,10 +517,126 @@ test('givenKeyboardOnly_whenPagingTheEndpointList_thenNextAndPreviousPagesReache
   await expect(pager).toContainText('Page 1 of 2');
 });
 
+// ==================== SKIP LINK WHILE THE PAGE LOADS ====================
+
+/**
+ * The shell's binding of a Tab from main is in place (`data-pending-content-focus`, set once the
+ * shell has hydrated). A Tab before that is the browser's own, a known limit (design D.1), so every
+ * key sequence below starts after it.
+ */
+async function waitForShellBinding(page: Page): Promise<void> {
+  await expect(page.locator('#main[data-pending-content-focus="bound"]')).toBeAttached();
+}
+
+/**
+ * Puts the page behind a loading skeleton, as `loading.tsx` shows it while React's streaming
+ * runtime holds a page back (design D.1): the page's nodes leave main's content column (all of
+ * them, or all but its header with `keepHeader`) and an element with `data-loading-skeleton`, which
+ * holds no control, takes their place. `showPage` puts them back, as React's reveal does. Links do
+ * not prefetch, so a held navigation keeps the previous page rather than showing the skeleton, and
+ * the console answers at once: the state is made in the document itself so it lasts as long as the
+ * test needs.
+ */
+async function showSkeleton(page: Page, options: { readonly keepHeader?: boolean } = {}): Promise<void> {
+  await page.evaluate((keepHeader) => {
+    const column = document.querySelector('#main > div');
+    if (column === null) {
+      throw new Error('no content column in main');
+    }
+    // the page's header is the column's first element (React's boundary comments may precede it)
+    const header = column.firstElementChild;
+    const moved = Array.from(column.childNodes).filter((node) => !keepHeader || node !== header);
+    for (const node of moved) {
+      node.remove();
+    }
+    const skeleton = document.createElement('div');
+    skeleton.setAttribute('data-loading-skeleton', '');
+    column.append(skeleton);
+    Object.assign(window, { hookRelayHeldPage: { column, moved, skeleton } });
+  }, options.keepHeader === true);
+}
+
+async function showPage(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const { column, moved, skeleton } = (window as unknown as { hookRelayHeldPage: { column: Element; moved: Node[]; skeleton: Element } }).hookRelayHeldPage;
+    skeleton.remove();
+    column.append(...moved);
+  });
+}
+
+function breadcrumbStart(page: Page): Locator {
+  return page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Organizations' });
+}
+
+/** From a freshly loaded page: Tab to the skip link, Enter (focus on main), Tab. */
+async function skipLinkThenTab(page: Page): Promise<void> {
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Skip to main content' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#main')).toBeFocused();
+  await page.keyboard.press('Tab');
+}
+
+test('givenPageBehindItsLoadingSkeleton_whenSkipLinkActivatedAndTabPressed_thenTabWaitsForThePageOrItsTimeLimit', async ({ page }, testInfo) => {
+  // Given: an organization's overview with the shell bound
+  await signIn(page, userFor(testInfo, 'keyboardSkeleton'));
+  const organizationId = await createOrganization(page, uniqueName('Keyboard skeleton'));
+  const overview = `/organizations/${organizationId}`;
+  const main = page.locator('#main');
+  const skeleton = page.locator('#main [data-loading-skeleton]');
+  const footerLink = page.locator('#main > footer').getByRole('link', { name: 'Third-party notices' });
+  await page.goto(overview);
+  await waitForShellBinding(page);
+  await showSkeleton(page);
+
+  // When: the skip link, Enter and Tab while the page is behind the skeleton
+  await skipLinkThenTab(page);
+
+  // Then: the Tab waits on main; once the page is shown, its first control has focus
+  await expect(main).toBeFocused();
+  await expect(skeleton).toHaveCount(1);
+  await showPage(page);
+  await expectFocusRing(breadcrumbStart(page));
+
+  // When / Then: a second Tab during the wait is the browser's own, onto the footer past the skeleton
+  await page.goto(overview);
+  await waitForShellBinding(page);
+  await showSkeleton(page);
+  await skipLinkThenTab(page);
+  await expect(main).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(footerLink).toBeFocused();
+
+  // When / Then: with a control of the page before the skeleton (its header), nothing waits
+  await page.goto(overview);
+  await waitForShellBinding(page);
+  await showSkeleton(page, { keepHeader: true });
+  await skipLinkThenTab(page);
+  await expect(breadcrumbStart(page)).toBeFocused();
+
+  // When / Then: a page that takes longer than the time limit (1 s, Playwright's clock, paused):
+  // main keeps focus until then, and the Tab then makes the browser's own move, onto the footer
+  await page.clock.install();
+  await page.goto(overview);
+  await waitForShellBinding(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+  await showSkeleton(page);
+  await skipLinkThenTab(page);
+  await page.clock.runFor(999);
+  await expect(main).toBeFocused();
+  await page.clock.runFor(1);
+  await expect(footerLink).toBeFocused();
+  await expect(skeleton).toHaveCount(1);
+});
+
 // ==================== SKIP LINK ON A FRESH LOAD ====================
 
-/** Rounds of the skip link and an immediate Tab: Firefox missed about one fresh load in twelve to fifteen before the fix. */
-const SKIP_LINK_ROUNDS = 30;
+/**
+ * Rounds of fresh loads with the skip link and an immediate Tab. Before the fix about one Firefox
+ * load in twelve to fifteen showed the page late; the test above proves the wait itself, so these
+ * rounds check the real streamed loads end to end, whether a round needs the wait or not.
+ */
+const SKIP_LINK_ROUNDS = 10;
 
 test('givenFreshlyLoadedOrganizationOverview_whenSkipLinkActivatedAndTabPressedAtOnce_thenFirstControlInMainFocused', async ({ page }, testInfo) => {
   // Given: an organization's overview, loaded afresh in every round, and a recorder of where focus
@@ -554,10 +671,12 @@ test('givenFreshlyLoadedOrganizationOverview_whenSkipLinkActivatedAndTabPressedA
     document.addEventListener('keyup', () => afterKeys.push(focusLabel()), true);
   });
 
-  // When: in each round, Tab to the skip link, Enter and Tab, without a pause
+  // When: in each round, once the shell is bound (a Tab before that is the browser's own, design
+  // D.1), Tab to the skip link, Enter and Tab, without a pause
   const rounds: string[] = [];
   for (let round = 0; round < SKIP_LINK_ROUNDS; round += 1) {
     await page.goto(`/organizations/${organizationId}`);
+    await waitForShellBinding(page);
     await page.keyboard.press('Tab');
     await page.keyboard.press('Enter');
     await page.keyboard.press('Tab');
@@ -574,5 +693,5 @@ test('givenFreshlyLoadedOrganizationOverview_whenSkipLinkActivatedAndTabPressedA
   // Then: every round went from the skip link to main (the address ending in #main) and then to
   // the first control in main, the breadcrumb's "Organizations"
   expect(rounds).toEqual(Array.from({ length: SKIP_LINK_ROUNDS }, () => 'skip-link > main > first-control #main'));
-  await expectFocusRing(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Organizations' }));
+  await expectFocusRing(breadcrumbStart(page));
 });

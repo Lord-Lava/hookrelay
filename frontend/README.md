@@ -363,7 +363,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (103 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (104 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -503,9 +503,14 @@ rename, the switcher and the drawer; a project, its rename and an API key's revo
 endpoint's creation, subscription, disabling and enabling; filtering deliveries, a replay and the
 event's data region; the audit filter and its "Show exact times" button; deactivation; account
 deletion) moves only with Tab and acts only with Enter, Space, typing and Escape, and fails when any
-element Tab reaches lacks the focus ring; thirty fresh loads of an organization's overview with the
-skip link and an immediate Tab must each reach the breadcrumb's first link (2026-12-11: the page can
-still be behind its loading skeleton then, design D.1). The security headers (the full nonce CSP with a fresh nonce,
+element Tab reaches lacks the focus ring. The skip link followed by Tab while the page is held
+behind a loading skeleton (made in the document, since links do not prefetch and a held navigation
+keeps the previous page) waits on main and reaches the breadcrumb's first link once the page is
+shown, reaches the footer on a second Tab or at the 1 s limit (Playwright's clock), and does not wait
+when the page's header precedes the skeleton; ten fresh loads with the skip link and an immediate
+Tab must each reach the breadcrumb's first link (2026-12-11, design D.1). Each of these key
+sequences starts once the shell is bound (`data-pending-content-focus`), because a Tab before the
+shell hydrates is the browser's own. The security headers (the full nonce CSP with a fresh nonce,
 `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`, the Permissions-Policy, COOP,
 CORP, HSTS, `no-store`, no Server or Via) of every page route, the public pages, the route
 handlers and the proxy's 403; and no request outside the dashboard's origin while every
@@ -551,7 +556,7 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when every selected browser project ran every test of the phase
-(the count of test declarations in `e2e/*.spec.ts`: 102 and 1 per browser) without a failure, error or
+(the count of test declarations in `e2e/*.spec.ts`: 103 and 1 per browser) without a failure, error or
 skip. It captures the log of every container, the R7.3 receiver's and the fault proxy's included, before the backend is
 recreated (the recreate discards the main phase's backend log) and again at the end, plus the
 receiver's request log files, and scans them for the generated secrets, passwords and tokens and
