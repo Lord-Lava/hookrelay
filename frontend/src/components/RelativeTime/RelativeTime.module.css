@@ -28,6 +28,8 @@
   width: 12ch;
   min-width: min-content;
   font-variant-numeric: tabular-nums;
+  /* A label before the time ("Next") aligns with the server text's first line, the date. */
+  vertical-align: top;
 }
 
 .fixedFuture {

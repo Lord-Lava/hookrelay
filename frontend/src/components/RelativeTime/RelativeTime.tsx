@@ -33,8 +33,9 @@ export interface RelativeTimeProps {
   /** False for deadlines such as an invitation's expiry. */
   readonly past?: boolean;
   /**
-   * A list's time inside a sentence ("Revoked 2 days ago by …"): it takes its text's width.
-   * Otherwise a list's time has one width whatever its text (see the stylesheet).
+   * A list's time inside running text ("Revoked 2 days ago by …"; not a list cell's secondary line
+   * such as "Next in 5 min"): it takes its text's width, so its column can still widen until
+   * hydration. Otherwise a list's time has one width whatever its text (see the stylesheet).
    */
   readonly inline?: boolean;
 }
