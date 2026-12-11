@@ -110,7 +110,7 @@ with an open dialog also measures the dialog's colour contrast (section 4).
 
 | Item | Result | Evidence |
 |---|---|---|
-| Skip link | Passed | `keyboard.spec.ts` `givenKeyboardOnly_whenCreatingTheFirstOrganization_thenSucceeds`: the first Tab focuses "Skip to main content", it is in the viewport, Enter moves focus to `main` and the next Tab lands on the page's first field; axe `bypass` (wcag2a) on every route in both browsers |
+| Skip link | Passed | `keyboard.spec.ts` `givenKeyboardOnly_whenCreatingTheFirstOrganization_thenSucceeds`: the first Tab focuses "Skip to main content", it is in the viewport, Enter moves focus to `main` and the next Tab lands on the page's first field; axe `bypass` (wcag2a) on every route in both browsers. **2026-12-11:** the maintainer's Firefox run found the Tab right after the skip link on the footer in about one fresh load in twelve, while the page was still behind its loading skeleton; fixed (design D.1), with `givenFreshlyLoadedOrganizationOverview_whenSkipLinkActivatedAndTabPressedAtOnce_thenFirstControlInMainFocused` (30 fresh loads per browser; [`pr-73-dashboard-accessibility.md`](pr-73-dashboard-accessibility.md#maintainers-browser-run-of-2026-12-11)) |
 | Landmarks | Passed, with a gap | The journeys find the sidebar's `navigation` "Main" by role in both browsers, and the skip link's target is `main`. Gap: axe's `landmark-*` and `region` rules are tagged best-practice and are outside the run's tags, so no automated rule checks landmark uniqueness (owner: maintainer, 2026-12-10; step 2 of the screen-reader pass, section 7) |
 | One `h1`, ordered headings | Passed | Every axe scan in both browsers checks the rendered headings (`expectHeadingStructure` of `e2e/support.ts`), the problem states and the Firefox snapshots included. Fixed in F.9 (review A2): the API keys page and the organization overview showed an in-page problem's title as a second h1; `test/problem-headings.test.ts` now requires `headingLevel={2}` of every in-page `PageProblemView` |
 | Every control labelled | Passed | axe `label`, `button-name`, `select-name`, `link-name` (WCAG tags) on every route and state of section 4 in both browsers |
@@ -310,6 +310,15 @@ The same eleven steps for NVDA with Firefox on Windows are the checklist of
 [`pr-73-dashboard-accessibility.md`](pr-73-dashboard-accessibility.md); either pass, or both, may
 stand as the manual screen-reader pass.
 
+**Addendum, 2026-12-11.** The maintainer ran the eleven steps in Firefox 159.0 with Playwright
+1.65.2 against the local seeded stack with a five-minute idle session, on main at commit fdef78b4,
+with no screen-reader results. Steps 2 to 9 passed in the browser. Step 10 passed as a 640 CSS px reflow
+surrogate, and step 11 with emulated forced colours. Step 1 found the Tab after the skip link on the
+footer on some fresh loads, which is fixed. The results, the cause and the fix are in
+[`pr-73-dashboard-accessibility.md`](pr-73-dashboard-accessibility.md#maintainers-browser-run-of-2026-12-11).
+Native 200 % zoom, a real Windows Contrast theme, screen-reader speech and the virtual cursor remain
+PENDING.
+
 **Accessibility review by a second person: PENDING, owned by the maintainer.** The plan's review by
 a second person is the maintainer's; the three independent F.9 reviews (agents) are not it. The
 reviewer reads this record against the Playwright report of the run in section 2 and adds the
@@ -456,7 +465,8 @@ its own commit.
   with the maintainer (section 7).
 - The accessibility review by a second person: not done, PENDING with the maintainer (section 7).
 - Real browser zoom at 200 %, a real forced-colours theme, real bfcache restores and real device
-  sleep: emulated only (sections 3 and 8).
+  sleep: emulated only (sections 3 and 8); the maintainer's browser run of 2026-12-11 also covered
+  zoom and forced colours by surrogates only (section 7).
 - WebKit and Safari: not run.
 - `app/error.tsx` and `app/global-error.tsx`, the in-page unexpected error and 429/503 waits, the
   loading states: not scanned (section 8).
