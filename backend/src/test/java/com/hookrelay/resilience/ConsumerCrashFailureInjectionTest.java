@@ -101,6 +101,13 @@ class ConsumerCrashFailureInjectionTest extends AbstractHookRelayIntegrationTest
         "notification queued",
         1,
         () -> fixtures.ready(QUEUE));
+    // The connection that delivers the message is the one the publisher just opened; the
+    // management API lists it only after the broker's next statistics emission
+    Poll.until(
+        Duration.ofSeconds(15),
+        Duration.ofMillis(200),
+        "the context's broker connection listed by the management API",
+        () -> BrokerConnections.listed(connectionFactory.getVirtualHost()) >= 1);
     double createdBefore = fanoutOutcome(meters, "created");
     double duplicateBefore = fanoutOutcome(meters, "duplicate");
     double rejectedBefore = fanoutOutcome(meters, "rejected");
