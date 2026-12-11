@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
-import { firstControl, holdTabUntilContentShown, LOADING_SKELETON_ATTRIBUTE } from '#components/AppShell/pending-content.ts';
+import { BOUND_ATTRIBUTE, firstControl, HOLD_LIMIT_MS, holdTabUntilContentShown, LOADING_SKELETON_ATTRIBUTE } from '#components/AppShell/pending-content.ts';
 import type { ControlCandidate, PendingContentTargets } from '#components/AppShell/pending-content.ts';
 
 // A Tab from the shell's <main> while its page is behind the loading skeleton (design D.1 and G,
@@ -16,27 +16,38 @@ interface Shell {
   readonly main: EventTarget;
   focused: boolean;
   loading: boolean;
+  /** The browser's next stop from main is the footer's link (or none), not a control of the page. */
+  leaves: boolean;
   /** The observer callbacks registered and not stopped. */
   readonly observers: Set<() => void>;
+  /** The pending timers, by handle: delay and callback. */
+  readonly timers: Map<number, { readonly milliseconds: number; readonly callback: () => void }>;
   focusMoves: number;
   readonly targets: PendingContentTargets;
   /** The page is shown (the skeleton leaves <main>): every observer runs. */
   show(): void;
+  /** Every pending timer fires. */
+  expire(): void;
 }
 
-function shell(state: { readonly focused: boolean; readonly loading: boolean }): Shell {
+function shell(state: { readonly focused: boolean; readonly loading: boolean; readonly leaves?: boolean }): Shell {
   const observers = new Set<() => void>();
+  const timers = new Map<number, { readonly milliseconds: number; readonly callback: () => void }>();
+  let nextHandle = 1;
   const main = new EventTarget();
   const self: Shell = {
     main,
     focused: state.focused,
     loading: state.loading,
+    leaves: state.leaves ?? true,
     observers,
+    timers,
     focusMoves: 0,
     targets: {
       main,
       isFocused: () => self.focused,
       isLoading: () => self.loading,
+      nextStopLeavesContent: () => self.leaves,
       observe: (callback) => {
         observers.add(callback);
         return () => observers.delete(callback);
@@ -44,11 +55,26 @@ function shell(state: { readonly focused: boolean; readonly loading: boolean }):
       focusFirstControl: () => {
         self.focusMoves += 1;
       },
+      timers: {
+        setTimeout: (callback, milliseconds) => {
+          const handle = nextHandle;
+          nextHandle += 1;
+          timers.set(handle, { milliseconds, callback });
+          return handle;
+        },
+        clearTimeout: (handle) => void timers.delete(handle as number),
+      },
     },
     show: () => {
       self.loading = false;
       for (const callback of [...observers]) {
         callback();
+      }
+    },
+    expire: () => {
+      for (const [handle, timer] of [...timers]) {
+        timers.delete(handle);
+        timer.callback();
       }
     },
   };
@@ -59,14 +85,28 @@ function keydown(key: string, modifiers: { readonly shiftKey?: boolean; readonly
   return Object.assign(new Event('keydown', { cancelable: true }), { key, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...modifiers });
 }
 
+interface CandidateState {
+  readonly tabIndex?: number;
+  readonly disabled?: boolean;
+  readonly inert?: boolean;
+  readonly visible?: boolean;
+  /** A radio button of group `name`. */
+  readonly radio?: { readonly name: string; readonly checked: boolean };
+  /** Without `checkVisibility` (Safari before 17.4): only `getClientRects` tells. */
+  readonly legacy?: boolean;
+}
+
 /** A candidate element: a tab index and its state, as `firstControl` reads them. */
-function candidate(name: string, state: { readonly tabIndex?: number; readonly disabled?: boolean; readonly inert?: boolean; readonly visible?: boolean } = {}): ControlCandidate & { readonly name: string } {
+function candidate(name: string, state: CandidateState = {}): ControlCandidate & { readonly label: string } {
+  const visible = state.visible !== false;
   return {
-    name,
+    label: name,
     tabIndex: state.tabIndex ?? 0,
-    matches: (selector) => selector === ':disabled' && state.disabled === true,
+    ...(state.radio === undefined ? {} : { name: state.radio.name, checked: state.radio.checked }),
+    matches: (selector) => (selector === ':disabled' && state.disabled === true) || (selector === 'input[type="radio"]' && state.radio !== undefined),
     closest: (selector) => (selector === '[inert]' && state.inert === true ? {} : null),
-    checkVisibility: () => state.visible !== false,
+    ...(state.legacy === true ? {} : { checkVisibility: () => visible }),
+    getClientRects: () => ({ length: visible ? 1 : 0 }),
   };
 }
 
@@ -88,6 +128,54 @@ describe('Tab from main while its page is loading', () => {
     page.show();
     assert.equal(page.focusMoves, 1);
     assert.equal(page.observers.size, 0, 'the wait ends with the page shown');
+    assert.equal(page.timers.size, 0, 'the time limit is cleared');
+  });
+
+  test('givenTabHeld_whenPageTakesLongerThanTheLimit_thenTheBrowsersMoveIsMadeThenAndTheWaitEnds', () => {
+    // Given: a slow console call or a stalled stream keeps the skeleton
+    const page = shell({ focused: true, loading: true });
+    holdTabUntilContentShown(page.targets);
+    page.main.dispatchEvent(keydown('Tab'));
+    assert.deepEqual([...page.timers.values()].map((timer) => timer.milliseconds), [HOLD_LIMIT_MS]);
+
+    // When
+    page.expire();
+    page.show();
+
+    // Then: one move, at the limit (the footer's link while the skeleton stays), none at the reveal
+    assert.equal(page.focusMoves, 1);
+    assert.equal(page.observers.size, 0);
+    assert.ok(HOLD_LIMIT_MS >= 300 && HOLD_LIMIT_MS <= 1_000, 'the limit leaves room for React\'s 300 ms and stays short');
+  });
+
+  test('givenTabHeld_whenLimitReachedAfterFocusMovedElsewhere_thenFocusLeftWhereItIs', () => {
+    // Given
+    const page = shell({ focused: true, loading: true });
+    holdTabUntilContentShown(page.targets);
+    page.main.dispatchEvent(keydown('Tab'));
+    page.focused = false;
+
+    // When
+    page.expire();
+
+    // Then
+    assert.equal(page.focusMoves, 0);
+    assert.equal(page.observers.size, 0);
+  });
+
+  test('givenAControlOfThePageBeforeTheSkeleton_whenTabPressedOnMain_thenBrowsersOwnTab', () => {
+    // Given: a nested segment loading below the page's own header
+    const page = shell({ focused: true, loading: true, leaves: false });
+    holdTabUntilContentShown(page.targets);
+    const tab = keydown('Tab');
+
+    // When
+    page.main.dispatchEvent(tab);
+
+    // Then
+    assert.equal(tab.defaultPrevented, false);
+    assert.equal(page.observers.size, 0);
+    assert.equal(page.timers.size, 0);
   });
 
   test('givenTabHeld_whenMainChangesButSkeletonStays_thenStillWaiting', () => {
@@ -230,6 +318,7 @@ describe('Tab from main while its page is loading', () => {
 
     // Then
     assert.equal(page.observers.size, 0);
+    assert.equal(page.timers.size, 0);
     assert.equal(later.defaultPrevented, false);
   });
 });
@@ -252,7 +341,53 @@ describe('the first control in main', () => {
     const found = firstControl({ querySelectorAll: () => candidates });
 
     // Then
-    assert.equal(found?.name, 'breadcrumb');
+    assert.equal(found?.label, 'breadcrumb');
+  });
+
+  const legacy: ReadonlyArray<readonly [string, boolean, string | undefined]> = [
+    ['Rendered', true, 'legacy'],
+    ['NotRendered', false, undefined],
+  ];
+  for (const [name, visible, expected] of legacy) {
+    test(`givenNoCheckVisibility${name}_whenFirstControlSought_thenLayoutBoxesDecide`, () => {
+      // Given: Safari before 17.4 has no checkVisibility
+      const candidates = [candidate('legacy', { legacy: true, visible })];
+
+      // When
+      const found = firstControl({ querySelectorAll: () => candidates });
+
+      // Then
+      assert.equal(found?.label, expected);
+    });
+  }
+
+  test('givenARadioGroupWithACheckedButton_whenFirstControlSought_thenTheCheckedButton', () => {
+    // Given: Tab enters a radio group on its checked button
+    const candidates = [
+      candidate('first', { radio: { name: 'environment', checked: false } }),
+      candidate('other-group', { radio: { name: 'role', checked: true } }),
+      candidate('checked', { radio: { name: 'environment', checked: true } }),
+    ];
+
+    // When
+    const found = firstControl({ querySelectorAll: () => candidates });
+
+    // Then
+    assert.equal(found?.label, 'checked');
+  });
+
+  test('givenARadioGroupWithoutACheckedButton_whenFirstControlSought_thenItsFirstButton', () => {
+    // Given
+    const candidates = [
+      candidate('first', { radio: { name: 'environment', checked: false } }),
+      candidate('second', { radio: { name: 'environment', checked: false } }),
+    ];
+
+    // When
+    const found = firstControl({ querySelectorAll: () => candidates });
+
+    // Then
+    assert.equal(found?.label, 'first');
   });
 
   test('givenNoTabStop_whenFirstControlSought_thenNull', () => {
@@ -315,5 +450,20 @@ describe('the shell binding', () => {
     assert.match(source, /document\.activeElement === main/);
     assert.match(source, /main\.querySelector\(`\[\$\{LOADING_SKELETON_ATTRIBUTE\}\]`\) !== null/);
     assert.match(source, /observer\.observe\(main, \{ childList: true, subtree: true \}\)/);
+    assert.match(source, /const FOOTER_SELECTOR = '#main > footer';/);
+    assert.match(source, /stop === null \|\| stop\.closest\(FOOTER_SELECTOR\) !== null/);
+    assert.match(source, /setTimeout: \(callback, milliseconds\) => window\.setTimeout\(callback, milliseconds\)/);
+    assert.match(source, /main\.setAttribute\(BOUND_ATTRIBUTE, 'bound'\)/);
+    assert.equal(BOUND_ATTRIBUTE, 'data-pending-content-focus');
+  });
+
+  test('givenSiteFooterSource_whenRead_thenItIsTheFooterElementTheBindingTakesForTheEndOfThePage', () => {
+    // Given / When
+    const shellSource = read('AppShell/AppShell.tsx');
+    const footerSource = read('SiteFooter/SiteFooter.tsx');
+
+    // Then: SiteFooter is <main>'s last child and renders a <footer>
+    assert.match(shellSource, /<SiteFooter \/>\s*<\/main>/);
+    assert.match(footerSource, /<footer className=/);
   });
 });
