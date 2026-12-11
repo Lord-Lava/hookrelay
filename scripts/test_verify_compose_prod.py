@@ -1951,6 +1951,61 @@ class KeycloakPolicyTest(unittest.TestCase):
                 # Then
                 self.assertIn('smtp-overlay', rules(violations))
 
+    def test_givenTrustWeakenedForKeycloakSmtp_whenChecked_thenViolation(self):
+        mutations = {
+            'host-name verification off': ('KC_TLS_HOSTNAME_VERIFIER', 'ANY'),
+            'host-name verifier named at all': ('KC_TLS_HOSTNAME_VERIFIER', 'DEFAULT'),
+            'extra trust store': ('KC_TRUSTSTORE_PATHS', '/opt/keycloak/conf/truststores/extra.pem'),
+            'trust store SPI option': ('KC_SPI_TRUSTSTORE__FILE__HOSTNAME_VERIFICATION_POLICY', 'ANY'),
+            'javax.net.ssl trust store': ('JAVA_OPTS_APPEND', '-Djavax.net.ssl.trustStore=/tmp/cacerts'),
+            'distrust policies cleared': ('JAVA_TOOL_OPTIONS', '-Djdk.security.caDistrustPolicies='),
+        }
+        for label, (name, value) in mutations.items():
+            for checked in ('base', 'overlay'):
+                with self.subTest(label, file=checked):
+                    # Given: with and without compose.smtp.yml (the overlay must not add it either)
+                    config = compliant() if checked == 'base' else compliant_smtp()
+                    config['services']['keycloak']['environment'][name] = value
+
+                    # When
+                    violations = (verify.check_config(config) if checked == 'base'
+                                  else verify.check_smtp_overlay(config))
+
+                    # Then
+                    self.assertIn('keycloak-service' if checked == 'base' else 'smtp-overlay', rules(violations))
+
+    def test_givenCommittedSmtpPremises_whenChecked_thenNoViolation(self):
+        # When
+        violations = verify.check_smtp_settings(verify.ENV_EXAMPLE.read_text(encoding='utf-8'),
+                                                verify.KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'))
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenSmtpPremiseDeviation_whenChecked_thenViolation(self):
+        env_example = verify.ENV_EXAMPLE.read_text(encoding='utf-8')
+        dockerfile = verify.KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8')
+        mutations = {
+            'SMTP on by default': (env_example.replace('KEYCLOAK_SMTP_ENABLED=false', 'KEYCLOAK_SMTP_ENABLED=true'),
+                                   dockerfile),
+            'Resend port 2465': (env_example.replace('KEYCLOAK_SMTP_PORT=465', 'KEYCLOAK_SMTP_PORT=2465'), dockerfile),
+            'Resend port 25': (env_example.replace('KEYCLOAK_SMTP_PORT=465', 'KEYCLOAK_SMTP_PORT=25'), dockerfile),
+            'password variable': (env_example + 'KEYCLOAK_SMTP_PASSWORD=\n', dockerfile),
+            'API key variable': (env_example + 'KEYCLOAK_SMTP_API_KEY=\n', dockerfile),
+            'trust store not copied': (env_example, dockerfile.replace(verify.KEYCLOAK_TRUSTSTORE_COPY + '\n', '')),
+            'no truststore stage': (env_example, dockerfile.replace(' AS truststore', ' AS certificates')),
+        }
+        for label, (env_text, dockerfile_text) in mutations.items():
+            with self.subTest(label):
+                # Given
+                self.assertNotEqual((env_example, dockerfile), (env_text, dockerfile_text))
+
+                # When
+                violations = verify.check_smtp_settings(env_text, dockerfile_text)
+
+                # Then
+                self.assertIn('smtp-overlay', rules(violations))
+
     def test_givenKcEgressInTheBaseFile_whenChecked_thenViolation(self):
         # Given: without SMTP (the beta default) Keycloak has no network with a gateway at all
         config = compliant_smtp()

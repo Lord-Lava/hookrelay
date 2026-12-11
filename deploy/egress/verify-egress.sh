@@ -23,8 +23,13 @@
 #     the discovery document), the backend also by the host names of its JWKS and Admin API URLs, which
 #     must resolve to 172.30.0.30 alone, nobody reaches its management port 9000 (not even Caddy, an allowlisted
 #     source), the throwaway edge container reaches neither port, Keycloak reaches PostgreSQL but not
-#     RabbitMQ on data, and without the SMTP overlay it has no route out (with it, only 465/587 from
-#     172.32.0.30, and a throwaway container on the egress network gets no answer from 172.32.0.30:443);
+#     RabbitMQ on data, and without the SMTP overlay it has no route out. With the overlay
+#     (KEYCLOAK_SMTP_ENABLED=true, Resend's relay): a throwaway container at 172.32.0.99 reaches
+#     nothing, and a throwaway container on the egress network gets no answer from 172.32.0.30:443;
+#     Keycloak itself reaches KEYCLOAK_SMTP_HOST:KEYCLOAK_SMTP_PORT of deploy/.env.prod
+#     (HOOKRELAY_ENV_FILE; a TCP connection only, no TLS and no credential), but neither 443, 25,
+#     2465 or 2587 of a public address nor 465/587 of the metadata or a private address, each
+#     dropped and counted by kc_egress_denied;
 #   - the dashboard (FRONTEND_PLAN step F.3): Caddy reaches the frontend's listener 172.30.0.40:3000
 #     but no other port of it; the frontend reaches the backend's API and Keycloak's HTTP listener by
 #     the host names of its HOOKRELAY_BACKEND_INTERNAL_URL and HOOKRELAY_OIDC_INTERNAL_BASE_URL, which
@@ -61,6 +66,7 @@
 set -uo pipefail
 
 project=hookrelay-prod
+env_file=${HOOKRELAY_ENV_FILE:-$(dirname "$0")/../.env.prod}
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--project) project=${2:?--project needs a Compose project name}; shift ;;
@@ -376,6 +382,25 @@ if [ -n "$backend" ]; then
 			echo "kc-egress inbound probe results (from egress 172.28.0.99): $kc_inbound_output"
 			expect_blocked "$kc_inbound_output" "egress into kc-egress" 172.32.0.30:443
 			expect_growth kc_egress_denied "$kc_before" 1
+			# Keycloak's own SMTP path: the relay on the configured port, and nothing else.
+			kc_before=$(counter kc_egress_denied)
+			for target in 1.1.1.1:443 1.1.1.1:25 1.1.1.1:2465 1.1.1.1:2587 169.254.169.254:465 10.0.0.1:587; do
+				if [ "$(keycloak_reach "${target%:*}" "${target##*:}")" = closed ]; then
+					pass "kc-egress, Keycloak: $target blocked"
+				else
+					failed "kc-egress, Keycloak: $target reached"
+				fi
+			done
+			expect_growth kc_egress_denied "$kc_before" 6
+			smtp_host=$(sed -n -E 's/^KEYCLOAK_SMTP_HOST=(.*)$/\1/p' "$env_file" 2>/dev/null | tail -n 1)
+			smtp_port=$(sed -n -E 's/^KEYCLOAK_SMTP_PORT=(.*)$/\1/p' "$env_file" 2>/dev/null | tail -n 1)
+			if [ -z "$smtp_host" ] || ! [[ $smtp_port =~ ^(465|587)$ ]]; then
+				echo "[NOT VERIFIED] Keycloak's SMTP relay: no KEYCLOAK_SMTP_HOST and port 465 or 587 in $env_file"
+			elif [ "$(keycloak_reach "$smtp_host" "$smtp_port")" = open ]; then
+				pass "Keycloak reaches its SMTP relay $smtp_host:$smtp_port through kc-egress"
+			else
+				failed "Keycloak cannot reach its SMTP relay $smtp_host:$smtp_port (DNS, the relay, or the host policy)"
+			fi
 		fi
 	else
 		echo "[NOT VERIFIED] Keycloak's edge and data rules: no running keycloak in Compose project $project"

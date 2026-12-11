@@ -226,6 +226,7 @@ EGRESS_POLICY = DEPLOY / 'egress' / 'hookrelay-egress.nft'
 RESTORE_NETWORK_HELPER = ROOT / 'scripts' / 'backup' / 'restore-network.sh'
 EGRESS_LOADER = DEPLOY / 'egress' / 'load-egress-policy.sh'
 RESTORE_NETWORK = {'network': 'hookrelay-restore', 'bridge': 'hr-restore', 'subnet': '172.35.0.0/24'}
+KEYCLOAK_DOCKERFILE = DEPLOY / 'keycloak' / 'Dockerfile'
 STAGING_COMPOSE = DEPLOY / 'staging-receiver' / 'compose.yml'
 STAGING_ENV_EXAMPLE = DEPLOY / 'staging-receiver' / '.env.example'
 
@@ -373,6 +374,21 @@ KEYCLOAK_ENVIRONMENT = {'KC_DB_URL': 'jdbc:postgresql://postgres:5432/keycloak',
                         'KC_PROXY_TRUSTED_ADDRESSES': f'{ADDRESSES["caddy"]["edge"]}/32',
                         'KC_LOG_CONSOLE_OUTPUT': 'json'}
 KEYCLOAK_IMPORT = '/opt/keycloak/data/import'
+# Keycloak's outbound TLS (its SMTP client; AUTH_PLAN Q-A03): no variable may change the trust store
+# or host-name verification (https://www.keycloak.org/server/keycloak-truststore). tls-hostname-verifier
+# ANY disables the SMTP client's host-name check (mail.smtp.ssl.checkserveridentity=false); a trust
+# store option or javax.net.ssl property could bring back the eMudhra roots that
+# deploy/keycloak/Dockerfile removes (CVE-2026-91403, deploy/keycloak/trivyignore.yaml).
+KEYCLOAK_TRUST_ENVIRONMENT = re.compile(r'^(KC_TLS_HOSTNAME_VERIFIER|KC_TRUSTSTORE_.*|KC_SPI_TRUSTSTORE_.*)$')
+KEYCLOAK_JAVA_OPTIONS = ('JAVA_OPTS', 'JAVA_OPTS_APPEND', 'JAVA_OPTS_KC_HEAP', 'JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS')
+KEYCLOAK_JAVA_TRUST_OPTION = re.compile(r'javax\.net\.ssl\.|jdk\.security\.caDistrustPolicies|truststore', re.IGNORECASE)
+# The stage of deploy/keycloak/Dockerfile that removes eMudhra from the Java trust store, and the copy
+# of its result into the runtime image.
+KEYCLOAK_TRUSTSTORE_STAGE = re.compile(r'^FROM \S+ AS truststore$', re.MULTILINE)
+KEYCLOAK_TRUSTSTORE_COPY = 'COPY --from=truststore /opt/truststore/cacerts /etc/pki/ca-trust/extracted/java/cacerts'
+# The SMTP block of deploy/.env.prod.example (Resend, https://resend.com/docs/send-with-smtp): off by
+# default, and a port the host policy allows (465 implicit TLS or 587 STARTTLS).
+SMTP_PORTS = ('465', '587')
 PINNED_IMAGE = re.compile(r'^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$')
 APPLICATION_BODY_CAP = 270_336
 BOGONS_V4 = ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
@@ -781,6 +797,11 @@ def check_keycloak(config):
         problem(f'keycloak KC_DB_POOL_MAX_SIZE is {pool}, above the role\'s CONNECTION LIMIT 20')
     if 'password' in (environment.get('KC_DB_URL') or '').lower():
         problem('keycloak KC_DB_URL carries a password')
+    for variable, value in sorted(environment.items()):
+        if KEYCLOAK_TRUST_ENVIRONMENT.match(variable):
+            problem(f'keycloak sets {variable}: its trust store and host-name verification stay the image defaults')
+        elif variable in KEYCLOAK_JAVA_OPTIONS and KEYCLOAK_JAVA_TRUST_OPTION.search(str(value or '')):
+            problem(f'keycloak {variable} changes the Java trust settings')
     imports = [volume for volume in keycloak.get('volumes') or [] if volume.get('target') == KEYCLOAK_IMPORT]
     if len(imports) != 1 or not imports[0].get('read_only'):
         problem(f'keycloak does not mount the realm import read-only at {KEYCLOAK_IMPORT}')
@@ -1316,6 +1337,35 @@ def check_smtp_overlay(config):
     attachment = ((config.get('services', {}).get('keycloak') or {}).get('networks') or {}).get('kc-egress') or {}
     if attachment.get('gw_priority') != 1:
         found.append(Violation('smtp-overlay', 'kc-egress is not keycloak\'s gateway network (gw_priority 1)'))
+    return found
+
+
+def check_smtp_settings(env_example, dockerfile):
+    """The premises of Keycloak's SMTP (AUTH_PLAN Q-A03, D-A19): deploy/.env.prod.example keeps SMTP
+    off, names a port the host policy allows and no secret (the relay's API key is the secret file
+    keycloak-smtp-password only); deploy/keycloak/Dockerfile copies the trust store without eMudhra
+    into the runtime image (CVE-2026-91403)."""
+    found = []
+    settings = {}
+    for line in env_example.splitlines():
+        if line and not line.startswith('#') and '=' in line:
+            key, value = line.split('=', 1)
+            settings[key] = value
+    if settings.get('KEYCLOAK_SMTP_ENABLED') != 'false':
+        found.append(Violation('smtp-overlay', f'.env.prod.example KEYCLOAK_SMTP_ENABLED is '
+                                               f'{settings.get("KEYCLOAK_SMTP_ENABLED")!r}, expected false'))
+    if settings.get('KEYCLOAK_SMTP_PORT') not in SMTP_PORTS:
+        found.append(Violation('smtp-overlay', f'.env.prod.example KEYCLOAK_SMTP_PORT is '
+                                               f'{settings.get("KEYCLOAK_SMTP_PORT")!r}, expected one of {SMTP_PORTS}'))
+    for key in sorted(settings):
+        if key.startswith('KEYCLOAK_SMTP_') and SECRET_NAME.search(key):
+            found.append(Violation('smtp-overlay', f'.env.prod.example sets {key}: the SMTP password is the '
+                                                   'secret file keycloak-smtp-password'))
+    if not KEYCLOAK_TRUSTSTORE_STAGE.search(dockerfile) or 'keytool -delete' not in dockerfile:
+        found.append(Violation('smtp-overlay', 'deploy/keycloak/Dockerfile has no truststore stage that deletes '
+                                               'the eMudhra roots'))
+    if KEYCLOAK_TRUSTSTORE_COPY not in dockerfile.splitlines():
+        found.append(Violation('smtp-overlay', f'deploy/keycloak/Dockerfile lacks "{KEYCLOAK_TRUSTSTORE_COPY}"'))
     return found
 
 
@@ -2832,7 +2882,9 @@ def run_static():
     services = config['services']
     groups = {
         'compose': check_config(config) + check_host_guards(COMPOSE_FILE.read_text(encoding='utf-8')),
-        'smtp': check_smtp_overlay(smtp_config),
+        'smtp': (check_smtp_overlay(smtp_config)
+                 + check_smtp_settings(ENV_EXAMPLE.read_text(encoding='utf-8'),
+                                       KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'))),
         'postgres-volume': (check_postgres_volume(config, DEFAULT_POSTGRES_VOLUME)
                             + check_postgres_volume(override_config, OVERRIDE_POSTGRES_VOLUME)),
         'monitoring': (check_monitoring(config, runtime_dir) + check_memory_budget(config)
