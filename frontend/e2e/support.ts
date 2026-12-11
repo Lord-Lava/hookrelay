@@ -141,6 +141,8 @@ export const USER_LABELS = [
   'a11yTruncationOwner',
   'idleEscape',
   'idleUnconfirmedEscape',
+  // 2026-12-11: the skip link followed at once by Tab on freshly loaded pages
+  'keyboardSkipper',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];

@@ -515,3 +515,64 @@ test('givenKeyboardOnly_whenPagingTheEndpointList_thenNextAndPreviousPagesReache
   await expect(table.locator('tbody tr')).toHaveCount(20);
   await expect(pager).toContainText('Page 1 of 2');
 });
+
+// ==================== SKIP LINK ON A FRESH LOAD ====================
+
+/** Rounds of the skip link and an immediate Tab: Firefox missed about one fresh load in twelve to fifteen before the fix. */
+const SKIP_LINK_ROUNDS = 30;
+
+test('givenFreshlyLoadedOrganizationOverview_whenSkipLinkActivatedAndTabPressedAtOnce_thenFirstControlInMainFocused', async ({ page }, testInfo) => {
+  // Given: an organization's overview, loaded afresh in every round, and a recorder of where focus
+  // is after each key (on keyup, after the key's own focus move: a focusin recorder missed some
+  // moves in Chromium). The page arrives behind its loading skeleton on some
+  // loads, which React's streaming runtime then shows for at least 300 ms (design D.1): the
+  // 2026-12-11 manual Firefox run found the Tab after the skip link on the footer's "Third-party
+  // notices" then, the last control in main
+  await signIn(page, userFor(testInfo, 'keyboardSkipper'));
+  const organizationId = await createOrganization(page, uniqueName('Keyboard skip link'));
+  await page.addInitScript(() => {
+    // where focus is, as a fixed label (never an element's text)
+    const focusLabel = (): string => {
+      const focused = document.activeElement;
+      const main = document.getElementById('main');
+      if (focused === null || main === null) {
+        return 'other';
+      }
+      if (focused.matches('a.skipLink')) {
+        return 'skip-link';
+      }
+      if (focused === main) {
+        return 'main';
+      }
+      if (focused === main.querySelector('nav[aria-label="Breadcrumb"] a[href]')) {
+        return 'first-control';
+      }
+      return focused.closest('#main footer') !== null ? 'footer' : 'other';
+    };
+    const afterKeys: string[] = [];
+    Object.assign(window, { hookRelayAfterKeys: afterKeys, hookRelayFocusLabel: focusLabel });
+    document.addEventListener('keyup', () => afterKeys.push(focusLabel()), true);
+  });
+
+  // When: in each round, Tab to the skip link, Enter and Tab, without a pause
+  const rounds: string[] = [];
+  for (let round = 0; round < SKIP_LINK_ROUNDS; round += 1) {
+    await page.goto(`/organizations/${organizationId}`);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Tab');
+    // the Tab may wait for the page; the round ends when focus has left main
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id === 'main'), { message: 'focus left main after the Tab' }).toBe(false);
+    const [afterTab, afterEnter, afterSecondTab] = await page.evaluate(() => (window as unknown as { hookRelayAfterKeys: string[] }).hookRelayAfterKeys);
+    const final = await page.evaluate(() => (window as unknown as { hookRelayFocusLabel: () => string }).hookRelayFocusLabel());
+    // right after the second Tab, focus is on the first control, or still on main while the Tab
+    // waits for the page; never on the footer past it
+    const held = afterSecondTab === 'main' || afterSecondTab === final ? '' : ` (after the Tab: ${afterSecondTab ?? 'none'})`;
+    rounds.push(`${afterTab ?? 'none'} > ${afterEnter ?? 'none'} > ${final}${held} ${new URL(page.url()).hash}`);
+  }
+
+  // Then: every round went from the skip link to main (the address ending in #main) and then to
+  // the first control in main, the breadcrumb's "Organizations"
+  expect(rounds).toEqual(Array.from({ length: SKIP_LINK_ROUNDS }, () => 'skip-link > main > first-control #main'));
+  await expectFocusRing(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Organizations' }));
+});

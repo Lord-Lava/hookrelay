@@ -38,7 +38,7 @@ shards 2
 
 # Shard 2 (catch-all): about 255.74 s main + ~12.4 s backend-401 = ~268 s Firefox (~199 s Chromium main)
 # Holds operations-accessibility.spec.ts (53.77 s, 2 tests), api-keys.spec.ts (48.17 s, 8 tests),
-# idle.spec.ts (41.83 s, 13 tests), keyboard.spec.ts (38.06 s, 12 tests), headers-all-routes.spec.ts
+# idle.spec.ts (41.83 s, 13 tests), keyboard.spec.ts (38.06 s, 12 tests; 13 since 2026-12-11), headers-all-routes.spec.ts
 # (21.81 s, 2 tests), audit.spec.ts (21.59 s, 4 tests), invitations.spec.ts (10.69 s, 4 tests),
 # auth.spec.ts (9.30 s + ~12.4 s backend-401, 9 + 1 tests), endpoints.spec.ts (7.66 s, 2 tests),
-# security-headers.spec.ts (2.86 s, 4 tests): 60 main + 1 @backend-401.
+# security-headers.spec.ts (2.86 s, 4 tests): 60 main + 1 @backend-401 in that run, 61 main since 2026-12-11.
