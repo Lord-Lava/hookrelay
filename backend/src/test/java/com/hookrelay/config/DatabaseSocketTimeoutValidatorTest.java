@@ -59,14 +59,14 @@ class DatabaseSocketTimeoutValidatorTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"0, 0, 0", "60, 1, 60", "' 60 ', 1, 60", "2147483, 1, 2147483"})
+  @CsvSource({"0, 0, 0", "60, 1, 60", "2147483, 1, 2147483"})
   void givenValueInRange_whenParsed_thenSeconds(String text, int minimum, int expected) {
     // When / Then
     assertThat(DatabaseSocketTimeout.seconds(text, minimum)).isEqualTo(OptionalInt.of(expected));
   }
 
   @ParameterizedTest
-  @CsvSource({"0, 1", "-1, 0", "2147484, 0", "60s, 0", "'', 0", "1.5, 0"})
+  @CsvSource({"0, 1", "-1, 0", "2147484, 0", "60s, 0", "'', 0", "1.5, 0", "' 60 ', 0"})
   void givenValueOutOfRange_whenParsed_thenEmpty(String text, int minimum) {
     // When / Then
     assertThat(DatabaseSocketTimeout.seconds(text, minimum)).isEmpty();
@@ -100,10 +100,11 @@ class DatabaseSocketTimeoutValidatorTest {
         .doesNotContain(value);
   }
 
-  @Test
-  void givenInvalidUrlParameter_whenValidated_thenFails() {
+  @ParameterizedTest
+  @ValueSource(strings = {"-5", "%2060%20"})
+  void givenInvalidUrlParameter_whenValidated_thenFails(String value) {
     // Given: the URL's parameter wins over a valid pool property
-    HikariDataSource pool = pool(URL + "?socketTimeout=-5", "60");
+    HikariDataSource pool = pool(URL + "?socketTimeout=" + value, "60");
 
     // When / Then
     assertThatThrownBy(() -> validator.postProcessAfterInitialization(pool, "dataSource"))

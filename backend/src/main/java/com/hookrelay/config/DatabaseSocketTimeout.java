@@ -51,7 +51,7 @@ final class DatabaseSocketTimeout {
   }
 
   /**
-   * Parses a configured value.
+   * Parses the same text pgjdbc receives, without trimming it.
    *
    * @param text the configured value
    * @param minimum the smallest accepted value (0 accepts "no bound")
@@ -60,7 +60,7 @@ final class DatabaseSocketTimeout {
    */
   static OptionalInt seconds(String text, int minimum) {
     try {
-      int seconds = Integer.parseInt(text.trim());
+      int seconds = Integer.parseInt(text);
       return seconds >= minimum && seconds <= MAX_SECONDS
           ? OptionalInt.of(seconds)
           : OptionalInt.empty();

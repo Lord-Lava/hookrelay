@@ -342,7 +342,12 @@ class DatabaseSocketTimeoutIntegrationTest extends AbstractHookRelayIntegrationT
     Poll.untilEquals(
         Duration.ofSeconds(10), Poll.DEFAULT_INTERVAL, "queue drained", 0, () -> ready(QUEUE));
     assertThat(ready(DLQ)).isZero();
-    assertThat(fanoutOutcome("created") - createdBefore).isEqualTo(1.0);
+    Poll.untilEquals(
+        RECOVERY_TIMEOUT,
+        Poll.DEFAULT_INTERVAL,
+        "one fan-out creation recorded after recovery",
+        1.0,
+        () -> fanoutOutcome("created") - createdBefore);
     assertThat(fanoutOutcome("rejected")).isEqualTo(rejectedBefore);
   }
 

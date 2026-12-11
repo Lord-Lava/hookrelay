@@ -3471,7 +3471,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The database is temporarily unavailable (no pooled connection within the configured connection timeout, a transient database failure such as a lock that could not be acquired in time, or a database that stopped answering until the driver's read timeout expired); retry after Retry-After seconds (2). The detail is fixed and carries no internal information. */
+        /** @description The database is temporarily unavailable (no pooled connection within the configured connection timeout, a transient database failure such as a lock that could not be acquired in time, or a driver read timeout waiting for a non-COMMIT statement reply). For a 503, retry after Retry-After seconds (2). The detail is fixed and carries no internal information. A lost COMMIT reply returns 500 because the transaction outcome is unknown. */
         ServiceUnavailable: {
             headers: {
                 "Retry-After": number;
