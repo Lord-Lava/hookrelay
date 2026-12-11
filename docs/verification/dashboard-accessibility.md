@@ -497,3 +497,33 @@ table must be as wide as the live page's; on main's tree it failed for both list
 
 Not verified: CI (nothing was pushed). The other lists, whose times also take the fixed width, have
 no width check of their own; their pages ran in the suite's existing tests only.
+
+After the independent review of this fix (2026-12-11): main's Verify run 48668934286 and PR #82's run
+48668983211 failed the same check at 768 px (935 against 928 px), so the time-text check now runs at
+768 and 1024 px (not 1280 px, where the region is wider than the table); it waits for the web fonts
+on both pages, requires the same number of timestamps on both, and compares every column within a
+pixel. Recorded, not changed:
+
+- **Vertical shift before hydration (accepted, design D.13).** The two-line server text makes rows
+  taller until hydration, as the review measured: a row with only a time 56 px before and 44 px
+  after, a row with "Next <time>" 76 px and 56 px, so a 50-row audit page moves the content below the
+  list up by about 600 px at hydration. A one-line server text would bring the horizontal widening
+  back, and two lines' height reserved in every state would waste a line in every row. A shorter
+  one-line server text is possible but changes the no-JavaScript text of design F.4 and was not
+  measured.
+- **"Next <time>"** in the deliveries' status cell keeps the fixed width and is now top-aligned, so
+  "Next" sits on the date line before hydration. The API keys' status column uses the `inline`
+  time ("Revoked … by …"), which can still widen it until hydration; that list has no width check.
+- **Copying and assistive technology before hydration:** copying the two-line server text gives
+  "28 Sept 2026,", a line break and "23:59:59 UTC" in Chromium and one line with a space in Firefox
+  (measured with Playwright's browsers on the component's markup); the `time` element keeps its
+  `dateTime` attribute and its accessible text ("28 Sept 2026, 23:59:59 UTC") in both.
+- **Tooltip hover area:** the tooltip appears over the whole 12ch box of a list time, also where
+  its text is shorter.
+
+| Command | Exit | Result |
+|---|---|---|
+| `npm ls --all`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run test:standalone` (frontend, pinned `node:26.15.0-alpine3.24` image, no network) | 0 | 932 lines; no lint finding; no type error; 913 of 913 tests passed; build compiled; 12 of 12 standalone tests passed |
+| `python3 scripts/verify-dashboard-e2e.py` (both shards, both browsers) with images built from the tree after the review fixes | 0 | 101 main-phase and 1 backend-401 test in each browser, JUnit 202 and 2 tests, 0 failures, errors or skips; no secret in any of the 17 log captures. Widths, live and with the server's text, equal in every column: deliveries at 768 and at 1024 px 865 px (Chromium) and 861 px (Firefox); audit log at 320 px 1020 px (Chromium) and 997 px (Firefox) |
+| `python3 scripts/verify-dashboard-e2e.py --check-shards` | 0 | 15 spec files in 2 shards (101 main, 1 backend-401 tests) |
+| `python3 -m unittest scripts.test_verify_dashboard_e2e` | 0 | 52 tests, `OK` |
