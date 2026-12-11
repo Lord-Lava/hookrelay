@@ -474,8 +474,10 @@ time-limit warning with Playwright's fake clock (`page.clock`) for the browser a
 clock for the server: the built image's clock cannot be moved, so the idle warning's two Server
 Actions run for real and the test rewrites the duration in their answers
 (`test/support/idle-wire.ts` holds their form, which the standalone check proves on the build) or
-lets the real answer through, and starts only after the sign-in page's own read has been answered,
-so no earlier document's read takes a planned answer (main's Verify run 48668934286); where the server must say "ended", the BFF session really ends (its
+lets the real answer through. Only documents loaded after the rewriting starts are rewritten (an
+init script marks their requests with a header that is removed before the server sees them), and
+the tests also wait for the sign-in page's own read to be answered before leaving it, so no
+earlier document's read takes a planned answer (main's Verify run 48668934286); where the server must say "ended", the BFF session really ends (its
 cookie signed out from a separate request context). Covered: the warning at two minutes and "Stay
 signed in" (focus trapped and returned, the next load needs no sign-in), an ended session at "Stay
 signed in" (signed out to Keycloak's form), soft navigations that keep the dialog closed, the
