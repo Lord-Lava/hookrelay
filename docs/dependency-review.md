@@ -1308,15 +1308,20 @@ Read on 2026-12-11:
 
 ### Reachability in the HookRelay edge
 
-- **The binary contains no zstd decoder.** The binary is stripped, so `go tool nm` has no symbols;
-  its runtime function table (`.gopclntab`, read with the standard library's `debug/elf` and
-  `debug/gosym` in the Go image above, offline) lists 59,863 functions, 332 of them in
-  `klauspost/compress`. None is `zstd.(*Decoder)`, `zstd.NewReader`, `zstd.(*frameDec)`,
-  `zstd.(*blockDec)`, `huff0.ReadTable`, `fse.(*Scratch).readNCount` or
-  `zstd.(*fseDecoder).readNCount`. The encoder is present (`zstd.NewWriter`, `zstd.(*Encoder)`), and
-  `zstd.(*fseDecoder).buildDtable` and `transform` are there because zstd's `initPredefined` builds
-  the encoder's predefined tables with them. The Go linker drops functions that nothing calls, so no
-  path in this binary reaches the vulnerable decoder.
+- **The vulnerable parsing paths are not in the binary.** The binary is stripped, so `go tool nm`
+  has no symbols; its runtime function table (`.gopclntab`, read with the standard library's
+  `debug/elf` and `debug/gosym` in the Go image above, offline) lists 59,863 functions on linux/arm64,
+  332 of them in `klauspost/compress`, and 59,983 on linux/amd64, 348 of them in
+  `klauspost/compress` (amd64 counted by the independent review), with the same result on both:
+  there is no zstd frame or block decoder (`zstd.(*Decoder)`, `zstd.NewReader`, `zstd.(*frameDec)`,
+  `zstd.(*blockDec)`) and no `huff0.ReadTable`, `fse.(*Scratch).readNCount` or
+  `zstd.(*fseDecoder).readNCount`, the only paths that parse an attacker-supplied table. Some decoder
+  code is linked: the huff0 decoder methods (`Decompress1X`, `Decompress4X`, `(*Scratch).Decoder`
+  and their assembly loops) stay because the linker keeps exported methods that reflection could
+  reach, and `zstd.(*fseDecoder).buildDtable` and `transform` serve zstd's `initPredefined`, which
+  builds the encoder's predefined tables. None of them reads a table from input: without
+  `ReadTable` no Huffman table can be built from attacker bytes. The encoder is present
+  (`zstd.NewWriter`, `zstd.(*Encoder)`).
 - **Caddy's source at v2.11.9** (tag commit `0d98caea`) imports klauspost/compress only in
   `modules/caddyhttp/encode/zstd` (`zstd.NewWriter`, compression of responses) and
   `modules/caddyhttp/encode/gzip`. `request_body` (`modules/caddyhttp/requestbody`) has only
@@ -1327,9 +1332,13 @@ Read on 2026-12-11:
   `dashboard-site.caddy`, `keycloak-site.caddy`, `snippets/edge-hardening.caddy`,
   `deploy/staging-receiver/Caddyfile`) use `encode zstd gzip`, `request_body`, `header`, `respond`,
   `handle`, `reverse_proxy` and `log` with standard modules only. No directive decodes zstd input.
-- **Compensating controls** (`deploy/compose.prod.yml`): Caddy runs as `10002:10002` with a read-only
-  root, no capabilities, `no-new-privileges`, a 256 MiB and 256-PID limit and `restart:
-  unless-stopped`. The advisory's impact is availability only.
+- **Controls.** The advisory's impact is availability only, and the real control is that the
+  vulnerable decoder is not in the binary. The container hardening (`10002:10002`, read-only root, no
+  capabilities, `no-new-privileges`) limits what a compromised process could do but does nothing for
+  availability. If the code were reachable, a panic in `DecodeAll` on a request goroutine would be
+  recovered by `net/http`, but a panic on a streaming decoder's worker goroutine would end the
+  process; `restart: unless-stopped` restarts Caddy with Docker's backoff, which shortens each outage
+  but does not prevent repeated crashes.
 
 ### Exception
 
@@ -1338,6 +1347,16 @@ Read on 2026-12-11:
 maintainer. Removal condition: pin the first Caddy release whose binary carries compress 1.20.2 or later, and
 delete this entry in that pull request. The go-jose (`CVE-2026-116587`) and x/net (`CVE-2026-78661`)
 entries stay, because no Caddy release carries their fixes either.
+
+### Independent review (2026-12-11)
+
+An independent review of the branch returned APPROVE, with no blocker and no high finding. It
+re-checked reachability on both the linux/amd64 and the linux/arm64 member of the pinned index
+(`go version -m`, the function table and a scan of every `.gopclntab` name, and Caddy's v2.11.9
+source). It also confirmed that Trivy 0.76.2 honours the entry's `paths`, its purl version and its
+`expired_at`: changing any of them brings the finding back. Its low findings (the wording on linked
+decoder code and on the controls, the amd64 counts, the log sanitiser and malformed reports, tests
+of the ignore file) are addressed in the same pull request.
 
 ### Verification (2026-12-11, macOS arm64, Docker Engine 29.9.3)
 

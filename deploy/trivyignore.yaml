@@ -76,15 +76,17 @@ vulnerabilities:
       - pkg:golang/github.com/klauspost/compress@v1.20.1
     statement: >-
       HIGH (GHSA-fpmh-frq8-7rj8, GO-2026-6865): a crafted two-block zstd frame makes the zstd
-      decoder panic (fse readNCount via huff0.ReadTable; fixed in 1.20.2). Not reachable: the pinned
-      binary contains no zstd decoder; its function table (.gopclntab) has no zstd.(*Decoder),
-      zstd.NewReader, frame or block decoder, huff0.ReadTable or readNCount, only the encoder of
-      `encode zstd gzip`, which compresses responses. request_body only caps the size, and
-      reverse_proxy decodes no zstd (Go's transport decodes only gzip). Caddy's master branch has
-      compress v1.20.3, but no Caddy release after 2.11.9 exists and the 2.11.9-alpine digest is
-      unchanged. Controls: non-root, read-only, no capabilities, 256 MiB limit, restart
-      unless-stopped. Reviewed 2026-12-11; APPROVED by the maintainer on 2026-12-11 (owner: maintainer). Removal condition: pin the first
-      Caddy release whose binary carries compress 1.20.2 or later, and delete this entry in that PR.
+      decoder panic (fse readNCount via huff0.ReadTable; fixed in 1.20.2). Not reachable: the
+      function table (.gopclntab) of the pinned binary, amd64 and arm64, has no zstd frame or block
+      decoder (zstd.(*Decoder), zstd.NewReader) and no huff0.ReadTable or fse readNCount, the only
+      paths that parse an attacker-supplied table; Caddy uses compress only for the encoder of
+      `encode zstd gzip`. request_body only caps the size, and reverse_proxy decodes no zstd (Go's
+      transport decodes only gzip). Caddy's master branch has compress v1.20.3, but no Caddy release
+      after 2.11.9 exists and the 2.11.9-alpine digest is unchanged. Were it reachable, a
+      streaming-decoder panic would end the process and restart: unless-stopped would only restart
+      it; the container hardening does not protect availability. Reviewed 2026-12-11; APPROVED by
+      the maintainer on 2026-12-11 (owner: maintainer). Removal condition: pin the first Caddy
+      release whose binary carries compress 1.20.2 or later, and delete this entry in that PR.
     expired_at: 2026-12-30
 
   # ---- Python 3.13.18 (staging receiver, verify-egress.sh probe): pip 26.2.2's vendored packages ----
