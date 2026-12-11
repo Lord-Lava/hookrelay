@@ -91,7 +91,7 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
   void stopListenerAndEmptyQueues() {
     consumer.stop();
     fixtures = new ResilienceFixtures(jdbc, ingestion, mapper, rabbit);
-    fixtures.resetBroker();
+    fixtures.reset();
     pollThread = Executors.newSingleThreadExecutor();
   }
 
@@ -99,6 +99,8 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
   void stopListenerAndPollThread() {
     consumer.stop();
     BoundedShutdown.stopOrFail(pollThread, Duration.ofSeconds(5));
+    // The outage test leaves its rows PENDING; the publisher would claim them in the next test
+    fixtures.reset();
   }
 
   // ==================== PUBLISHER DURING THE OUTAGE ====================
@@ -113,7 +115,7 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
     warmUpChannel();
 
     int published;
-    try (ContainerPause outage = ContainerPause.pause(SharedContainers.rabbitmq())) {
+    try (ContainerPause _ = ContainerPause.pause(SharedContainers.rabbitmq())) {
       // When: one poll while the broker does not answer
       published = boundedPoll();
     }
@@ -146,7 +148,7 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
     UUID project = fixtures.project("r91-row20-recovery");
     List<UUID> rows = seedEvents(project, ROWS);
     warmUpChannel();
-    try (ContainerPause outage = ContainerPause.pause(SharedContainers.rabbitmq())) {
+    try (ContainerPause _ = ContainerPause.pause(SharedContainers.rabbitmq())) {
       assertThat(boundedPoll()).isZero();
     }
     assertThat(fixtures.outboxRows(project, "PENDING")).isEqualTo(ROWS);
@@ -214,7 +216,7 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
     // comes back
     long handledAtPause;
     long handledDuringPause;
-    try (ContainerPause outage = ContainerPause.pause(SharedContainers.rabbitmq())) {
+    try (ContainerPause _ = ContainerPause.pause(SharedContainers.rabbitmq())) {
       handledAtPause = handled(createdBefore, duplicateBefore);
       AtomicLong previous = new AtomicLong(-1);
       Poll.until(

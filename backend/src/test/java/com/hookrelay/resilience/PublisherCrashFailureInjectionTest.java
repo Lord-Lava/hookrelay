@@ -90,12 +90,13 @@ class PublisherCrashFailureInjectionTest extends AbstractHookRelayIntegrationTes
   void stopListenerAndEmptyQueues() {
     consumer.stop();
     fixtures = new ResilienceFixtures(jdbc, ingestion, mapper, rabbit);
-    fixtures.resetBroker();
+    fixtures.reset();
   }
 
   @AfterEach
-  void stopListener() {
+  void stopListenerAndDiscardLeftovers() {
     consumer.stop();
+    fixtures.reset();
   }
 
   // ==================== ROW 1: CRASH BEFORE PUBLICATION ====================

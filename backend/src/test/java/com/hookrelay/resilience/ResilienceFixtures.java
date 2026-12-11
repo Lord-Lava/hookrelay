@@ -16,8 +16,11 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Seeding and probing shared by the failure-injection tests of {@code com.hookrelay.resilience}
  * (remediation step R9.1). Every scenario seeds its own organization and project with random IDs
- * and asserts on that project's rows only, so the tests of a class (one context, one database) do
- * not see each other's rows. Queue and DLQ are purged before each test.
+ * and asserts on that project's rows. That alone does not isolate the tests of a class (one
+ * context, one database): the outbox publisher claims due rows of every project, so a row a test
+ * leaves unpublished would be published by the next test's poll and change its counts and its
+ * queue. {@link #reset()} therefore deletes every unpublished outbox row and purges queue and DLQ;
+ * the classes call it before and after each test, so the order JUnit runs them in does not matter.
  */
 final class ResilienceFixtures {
 
@@ -45,8 +48,14 @@ final class ResilienceFixtures {
     this.admin = new RabbitAdmin(rabbit);
   }
 
-  /** Declares the topology (the context may not have published yet) and empties queue and DLQ. */
-  void resetBroker() {
+  /**
+   * Deletes every unpublished ({@code PENDING} or {@code IN_FLIGHT}) outbox row of the context's
+   * database, declares the broker topology (the context may not have published yet) and empties
+   * queue and DLQ. No table references {@code outbox_messages}, and a published row is never
+   * claimed again, so the remaining rows cannot reach a later test's poll.
+   */
+  void reset() {
+    jdbc.update("DELETE FROM outbox_messages WHERE status <> 'PUBLISHED'");
     admin.initialize();
     admin.purgeQueue(QUEUE);
     admin.purgeQueue(DLQ);
