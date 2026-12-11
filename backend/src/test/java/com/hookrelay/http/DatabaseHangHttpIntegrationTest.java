@@ -143,7 +143,7 @@ class DatabaseHangHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   private HttpRequest eventRequest() {
-    return HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/events"))
+    return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/events"))
         .timeout(Duration.ofSeconds(30))
         .header("Content-Type", "application/json")
         .header("X-Api-Key", KEY)
