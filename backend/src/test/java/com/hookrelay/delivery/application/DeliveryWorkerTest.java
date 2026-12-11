@@ -39,11 +39,18 @@ import com.hookrelay.security.ssrf.SsrfValidationException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.Serial;
 import java.net.UnknownHostException;
 import java.security.cert.CertificateException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
@@ -52,6 +59,7 @@ import javax.net.ssl.SSLPeerUnverifiedException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -89,6 +97,22 @@ class DeliveryWorkerTest {
       new WebhookTransportProperties(null, null, null, 0, 0, 0, null, null);
 
   private static final Duration ATTEMPT_BUDGET = Duration.ofSeconds(21);
+
+  /** When the receiver's response arrived in the Retry-After tests: 0.4 s past a whole second. */
+  private static final Instant RESPONSE_RECEIVED_AT = Instant.parse("2026-12-11T10:00:00.400Z");
+
+  /**
+   * The policy of the Retry-After tests: a one-second step, whose jitter ({@link LowestJitter}: 0
+   * s) never reaches the hints, the default 1 h {@code max-retry-after} and the default 60 s
+   * deadline margin.
+   */
+  private static final RetryPolicyProperties RETRY_AFTER_POLICY =
+      new RetryPolicyProperties(
+          List.of(Duration.ofSeconds(1)),
+          Duration.ofHours(24),
+          Duration.ofHours(1),
+          Duration.ofSeconds(60),
+          "v2");
 
   private final DeliveryStore deliveryStore = mock(DeliveryStore.class);
   private final FanoutStore fanoutStore = mock(FanoutStore.class);
@@ -156,16 +180,17 @@ class DeliveryWorkerTest {
     assertThat(errorCode.getValue()).isEqualTo("HTTP_5XX");
     assertThat(savedRetryAt.getValue()).isEqualTo(retryAt);
     // Then: the Retry-After hint passed to the scheduler is the remaining delay in whole seconds,
-    // measured from the instant the worker hands the scheduler (not from the test's own clock)
+    // rounded up and measured from the instant the worker hands the scheduler (not from the
+    // test's own clock), so that instant plus the hint never falls before the receiver's instant
     var retryAfterHint = ArgumentCaptor.forClass(Integer.class);
     var schedulerNow = ArgumentCaptor.forClass(Instant.class);
     verify(retryScheduler)
         .nextAttemptAt(eq(1), retryAfterHint.capture(), schedulerNow.capture(), eq(cycleDeadline));
     assertThat(schedulerNow.getValue()).isBefore(retryAfter);
-    assertThat(retryAfterHint.getValue())
-        .isEqualTo(
-            Math.toIntExact(Duration.between(schedulerNow.getValue(), retryAfter).getSeconds()))
-        .isBetween(0, 60);
+    assertThat(retryAfterHint.getValue()).isBetween(1, 60);
+    assertThat(schedulerNow.getValue().plusSeconds(retryAfterHint.getValue()))
+        .isAfterOrEqualTo(retryAfter)
+        .isBefore(retryAfter.plusSeconds(1));
   }
 
   @Test
@@ -398,6 +423,78 @@ class DeliveryWorkerTest {
             eq(5L),
             eq("HTTP_5XX"),
             isNull());
+  }
+
+  // ==================== RETRY-AFTER ANCHORING TESTS ====================
+
+  /**
+   * Regression for R9.1-D2: the worker reads its clock after the response arrived, so the seconds
+   * left until the receiver's instant (response receipt plus delta-seconds, or the HTTP date) have
+   * a fraction. Rounding them down scheduled the retry up to one second before that instant; the
+   * R9.1 failure-injection suite observed {@code 1M58.999733S} for {@code Retry-After: 120}.
+   *
+   * <p>The retry is due at the later of the requested instant and the worker's clock reading, and
+   * less than one second after it: a gap of 600000 us puts the clock on a whole second, so the time
+   * left until the HTTP date is whole and must not gain a second; with {@code Retry-After: 1} and a
+   * gap of 1.5 s the hint has already passed, is ignored, and the lowest jitter makes the retry due
+   * at the clock reading.
+   */
+  @ParameterizedTest(name = "Retry-After {0}, scheduled {1} us after the response")
+  @CsvSource({
+    "120, 267",
+    "120, 999999",
+    "120, 0",
+    "'Fri, 11 Dec 2026 10:02:00 GMT', 267",
+    "'Fri, 11 Dec 2026 10:02:00 GMT', 999999",
+    "'Fri, 11 Dec 2026 10:02:00 GMT', 600000",
+    "1, 1500000"
+  })
+  void
+      givenRetryAfterAndLaterSchedulingClock_whenRetryableFailure_thenRetryNeverBeforeRequestedTime(
+          String retryAfterHeader, long gapMicros) throws Exception {
+    // Given: a 429 whose Retry-After names an instant, and a worker whose clock reads gapMicros
+    // after the response arrived
+    Instant requested = transportHint(retryAfterHeader);
+    Instant schedulingTime = RESPONSE_RECEIVED_AT.plus(gapMicros, ChronoUnit.MICROS);
+    stubRetryAfterResponse(RESPONSE_RECEIVED_AT.plus(Duration.ofHours(24)), requested);
+    DeliveryWorker anchoredWorker = workerAt(schedulingTime);
+
+    // When
+    anchoredWorker.process(projectId, deliveryId, leaseToken);
+
+    // Then: never before the requested instant (nor the clock reading), less than a second after
+    Instant earliest = requested.isAfter(schedulingTime) ? requested : schedulingTime;
+    assertThat(finishedRetryAt()).isAfterOrEqualTo(earliest).isBefore(earliest.plusSeconds(1));
+  }
+
+  @Test
+  void givenRetryAfterBeyondMaxRetryAfter_whenRetryableFailure_thenShortenedToMaxRetryAfter()
+      throws Exception {
+    // Given: Retry-After of two hours under a max-retry-after of one hour
+    Instant schedulingTime = RESPONSE_RECEIVED_AT.plus(267, ChronoUnit.MICROS);
+    stubRetryAfterResponse(RESPONSE_RECEIVED_AT.plus(Duration.ofHours(24)), transportHint("7200"));
+
+    // When
+    workerAt(schedulingTime).process(projectId, deliveryId, leaseToken);
+
+    // Then: the hint is shortened to max-retry-after, counted from the scheduling time
+    assertThat(finishedRetryAt())
+        .isEqualTo(schedulingTime.plus(RETRY_AFTER_POLICY.maxRetryAfter()));
+  }
+
+  @Test
+  void givenRetryAfterPastCycleDeadlineMargin_whenRetryableFailure_thenClampedToDeadlineMargin()
+      throws Exception {
+    // Given: Retry-After 120 s, but the cycle deadline is only 100 s after the response
+    Instant cycleEnd = RESPONSE_RECEIVED_AT.plusSeconds(100);
+    stubRetryAfterResponse(cycleEnd, transportHint("120"));
+
+    // When
+    workerAt(RESPONSE_RECEIVED_AT.plus(267, ChronoUnit.MICROS))
+        .process(projectId, deliveryId, leaseToken);
+
+    // Then: the deadline clamp wins over the hint, so the cycle keeps its attempt
+    assertThat(finishedRetryAt()).isEqualTo(cycleEnd.minus(RETRY_AFTER_POLICY.deadlineMargin()));
   }
 
   // ==================== RETURN VALUE AND FENCING TESTS ====================
@@ -733,6 +830,80 @@ class DeliveryWorkerTest {
   // ==================== HELPERS ====================
 
   /**
+   * The transport's retry instant for a {@code Retry-After} value received at {@link
+   * #RESPONSE_RECEIVED_AT}: delta-seconds count from the receipt, an HTTP date is absolute.
+   */
+  private static Instant transportHint(String retryAfterHeader) {
+    return retryAfterHeader.chars().allMatch(Character::isDigit)
+        ? RESPONSE_RECEIVED_AT.plusSeconds(Long.parseLong(retryAfterHeader))
+        : Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(retryAfterHeader));
+  }
+
+  /** Always the lowest delay of the requested jitter range: 0 s for the one-second step. */
+  private static final class LowestJitter extends Random {
+    @Serial private static final long serialVersionUID = 1L;
+
+    @Override
+    public long nextLong(long origin, long bound) {
+      return origin;
+    }
+  }
+
+  /** A worker with a real scheduler under {@link #RETRY_AFTER_POLICY} and a fixed clock. */
+  private DeliveryWorker workerAt(Instant schedulingTime) {
+    return new DeliveryWorker(
+        deliveryStore,
+        fanoutStore,
+        transport,
+        signer,
+        endpointService,
+        new RetryScheduler(RETRY_AFTER_POLICY, new LowestJitter()),
+        transactionManager,
+        meters,
+        TRANSPORT_PROPERTIES,
+        Clock.fixed(schedulingTime, ZoneOffset.UTC));
+  }
+
+  /** The attempt starts and the receiver answers 429 with the transport's retry instant. */
+  private void stubRetryAfterResponse(Instant deliveryCycleDeadline, Instant hint)
+      throws TransportException {
+    when(deliveryStore.find(projectId, deliveryId))
+        .thenReturn(
+            Optional.of(pendingDelivery("https://8.8.8.8/hook", 0, 0, 0, deliveryCycleDeadline)));
+    stubPreflightAndStart();
+    when(deliveryStore.finishAttempt(
+            any(), any(), any(), any(), any(), any(), anyLong(), any(), any()))
+        .thenReturn(true);
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                429,
+                null,
+                RESPONSE_RECEIVED_AT.minusMillis(150),
+                AttemptOutcome.RETRYABLE_FAILURE,
+                150L,
+                "HTTP_429",
+                hint));
+  }
+
+  /** The retry time the worker handed to {@code finishAttempt}. */
+  private Instant finishedRetryAt() {
+    var retryAt = ArgumentCaptor.forClass(Instant.class);
+    verify(deliveryStore)
+        .finishAttempt(
+            eq(projectId),
+            eq(deliveryId),
+            eq(leaseToken),
+            eq(attemptId),
+            eq(AttemptOutcome.RETRYABLE_FAILURE),
+            eq(429),
+            eq(150L),
+            eq("HTTP_429"),
+            retryAt.capture());
+    return retryAt.getValue();
+  }
+
+  /**
    * Preflight fails and the release commits. The status read afterwards is not asserted by the
    * release tests: it would only echo this stub.
    */
@@ -876,6 +1047,17 @@ class DeliveryWorkerTest {
    */
   private Delivery pendingDelivery(
       String destinationUrl, int attemptCount, int cycleNumber, int cycleAttemptCount) {
+    return pendingDelivery(
+        destinationUrl, attemptCount, cycleNumber, cycleAttemptCount, cycleDeadline);
+  }
+
+  /** A claimed delivery with the given counters and cycle deadline. */
+  private Delivery pendingDelivery(
+      String destinationUrl,
+      int attemptCount,
+      int cycleNumber,
+      int cycleAttemptCount,
+      Instant deliveryCycleDeadline) {
     return Delivery.builder()
         .id(deliveryId)
         .projectId(projectId)
@@ -891,7 +1073,7 @@ class DeliveryWorkerTest {
         .leaseToken(leaseToken)
         .leaseExpiresAt(Instant.now().plusSeconds(60))
         .cycleStartedAt(Instant.now())
-        .cycleDeadline(cycleDeadline)
+        .cycleDeadline(deliveryCycleDeadline)
         .policyVersion("v1")
         .maxAttempts(8)
         .terminalAt(null)

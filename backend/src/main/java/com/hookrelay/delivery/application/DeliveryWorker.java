@@ -22,6 +22,7 @@ import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.security.SigningUnavailableException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
@@ -29,6 +30,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -86,6 +88,7 @@ public class DeliveryWorker {
   private final RetryScheduler retryScheduler;
   private final TransactionTemplate transactions;
   private final MeterRegistry metrics;
+  private final Clock clock;
   private final Counter fencedStart;
   private final Counter fencedFinish;
   private final Counter fencedRelease;
@@ -98,6 +101,8 @@ public class DeliveryWorker {
   private final LogThrottle handBackWarnings =
       new LogThrottle(HAND_BACK_WARN_INTERVAL, System::nanoTime);
 
+  /** The production worker, on the system clock. */
+  @Autowired
   public DeliveryWorker(
       DeliveryStore deliveryStore,
       FanoutStore fanoutStore,
@@ -108,6 +113,31 @@ public class DeliveryWorker {
       PlatformTransactionManager transactionManager,
       MeterRegistry metrics,
       WebhookTransportProperties transportProperties) {
+    this(
+        deliveryStore,
+        fanoutStore,
+        transport,
+        signer,
+        endpointService,
+        retryScheduler,
+        transactionManager,
+        metrics,
+        transportProperties,
+        Clock.systemUTC());
+  }
+
+  /** A worker on another wall clock, for tests; durations still use the monotonic clock. */
+  DeliveryWorker(
+      DeliveryStore deliveryStore,
+      FanoutStore fanoutStore,
+      WebhookTransport transport,
+      WebhookSigner signer,
+      EndpointService endpointService,
+      RetryScheduler retryScheduler,
+      PlatformTransactionManager transactionManager,
+      MeterRegistry metrics,
+      WebhookTransportProperties transportProperties,
+      Clock clock) {
     this.deliveryStore = deliveryStore;
     this.fanoutStore = fanoutStore;
     this.transport = transport;
@@ -119,6 +149,7 @@ public class DeliveryWorker {
     this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     this.transactions.setTimeout(10);
     this.metrics = metrics;
+    this.clock = clock;
     this.attemptBudget = DeliveryTimingInvariants.attemptBudget(transportProperties);
     fencedStart = fenced(metrics, HookRelayMeters.OPERATION_START_ATTEMPT);
     fencedFinish = fenced(metrics, HookRelayMeters.OPERATION_FINISH_ATTEMPT);
@@ -202,7 +233,7 @@ public class DeliveryWorker {
     try {
       String secretPlaintext =
           endpointService.getSigningSecret(delivery.endpointId(), delivery.projectId());
-      timestampSeconds = Instant.now().getEpochSecond();
+      timestampSeconds = clock.instant().getEpochSecond();
       signature = signer.sign(delivery.id(), timestampSeconds, bodyBytes, secretPlaintext);
     } catch (SigningUnavailableException | IllegalStateException | IllegalArgumentException e) {
       return releaseRetryable(delivery, leaseToken, SIGNING_UNAVAILABLE, e);
@@ -251,7 +282,7 @@ public class DeliveryWorker {
     UUID projectId = delivery.projectId();
     UUID deliveryId = delivery.id();
     TransportResult result;
-    final Instant transportStartedAt = Instant.now();
+    final Instant transportStartedAt = clock.instant();
     final long transportStartNanos = System.nanoTime();
     try {
       result = transport.send(delivery.destinationUrl(), bodyBytes, headers);
@@ -262,7 +293,7 @@ public class DeliveryWorker {
 
     Instant retryAt = result.retryAt();
     if (result.outcome() == AttemptOutcome.RETRYABLE_FAILURE) {
-      Instant now2 = Instant.now();
+      Instant now2 = clock.instant();
       retryAt =
           retryScheduler.nextAttemptAt(
               cycleAttemptNumber, retryAfterSeconds(retryAt, now2), now2, delivery.cycleDeadline());
@@ -432,7 +463,7 @@ public class DeliveryWorker {
         delivery.id(),
         delivery.endpointId(),
         failure.getClass().getName());
-    return release(delivery, leaseToken, reason, Instant.now().plus(PREFLIGHT_RETRY_DELAY));
+    return release(delivery, leaseToken, reason, clock.instant().plus(PREFLIGHT_RETRY_DELAY));
   }
 
   /**
@@ -478,12 +509,18 @@ public class DeliveryWorker {
   private record Released(boolean applied, Delivery delivery) {}
 
   /**
-   * The receiver's Retry-After as whole seconds from {@code now} (0 when it lies in the past), or
-   * null when the response carried none.
+   * The receiver's Retry-After as whole seconds from {@code now}, rounded up (0 when it lies in the
+   * past), or null when the response carried none.
+   *
+   * <p>{@code now} is read after the response arrived, so the time left until {@code retryAfter}
+   * usually has a fraction of a second. Rounding it up keeps {@code now + seconds} at or after
+   * {@code retryAfter}: the retry is never due before the instant the receiver asked for (defect
+   * R9.1-D2, where rounding down made it up to one second early).
    */
   private static Integer retryAfterSeconds(Instant retryAfter, Instant now) {
     if (retryAfter == null) return null;
-    long delaySeconds = Math.max(0L, Duration.between(now, retryAfter).getSeconds());
+    Duration delay = Duration.between(now, retryAfter);
+    long delaySeconds = Math.max(0L, delay.getSeconds() + (delay.getNano() == 0 ? 0 : 1));
     return (int) Math.min(delaySeconds, Integer.MAX_VALUE);
   }
 
