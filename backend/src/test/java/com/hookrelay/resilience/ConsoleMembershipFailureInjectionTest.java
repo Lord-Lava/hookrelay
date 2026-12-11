@@ -215,15 +215,26 @@ class ConsoleMembershipFailureInjectionTest extends AbstractDispatcherEnabledInt
     AtomicLong deactivatedAt = new AtomicLong(Long.MAX_VALUE);
     AtomicLong accepted = new AtomicLong();
     CountDownLatch enoughAccepted = new CountDownLatch(ACCEPTED_BEFORE_DEACTIVATION);
+    // Each generator must have had a request accepted before the deactivation, so that each one's
+    // sequence starts with a 202 and the per-generator ordering below is meaningful
+    CountDownLatch everyGeneratorAccepted = new CountDownLatch(LOAD_THREADS);
     List<Future<List<Sent>>> generators = new ArrayList<>();
     for (int thread = 0; thread < LOAD_THREADS; thread++) {
       int generator = thread;
       generators.add(
-          load.submit(() -> generate(generator, apiKey, deactivatedAt, accepted, enoughAccepted)));
+          load.submit(() ->
+              generate(
+                  generator,
+                  apiKey,
+                  deactivatedAt,
+                  accepted,
+                  enoughAccepted,
+                  everyGeneratorAccepted)));
     }
 
     // When: the owner deactivates the organization while the load runs
     assertThat(enoughAccepted.await(LOAD_BOUND.toSeconds(), TimeUnit.SECONDS)).isTrue();
+    assertThat(everyGeneratorAccepted.await(LOAD_BOUND.toSeconds(), TimeUnit.SECONDS)).isTrue();
     HttpResponse<String> deactivation =
         console.send(
             "POST",
@@ -398,9 +409,11 @@ class ConsoleMembershipFailureInjectionTest extends AbstractDispatcherEnabledInt
       String apiKey,
       AtomicLong deactivatedAt,
       AtomicLong accepted,
-      CountDownLatch enoughAccepted)
+      CountDownLatch enoughAccepted,
+      CountDownLatch everyGeneratorAccepted)
       throws IOException, InterruptedException {
     List<Sent> sent = new ArrayList<>();
+    boolean firstAccept = true;
     long deadline = System.nanoTime() + LOAD_BOUND.toNanos();
     int refusedAfter = 0;
     while (refusedAfter < REFUSED_PER_THREAD_AFTER && System.nanoTime() < deadline) {
@@ -420,6 +433,10 @@ class ConsoleMembershipFailureInjectionTest extends AbstractDispatcherEnabledInt
       if (response.statusCode() == 202) {
         accepted.incrementAndGet();
         enoughAccepted.countDown();
+        if (firstAccept) {
+          firstAccept = false;
+          everyGeneratorAccepted.countDown();
+        }
       }
       if (sentAt > deactivatedAt.get()) {
         refusedAfter++;
