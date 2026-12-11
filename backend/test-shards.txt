@@ -63,13 +63,15 @@ floor total 2500
 2 com.hookrelay.http.PoolExhaustionHttpIntegrationTest  # 7.2 s, 4 tests
 2 com.hookrelay.outbox.OutboxIntegrationTest  # 6.9 s, 15 tests
 2 com.hookrelay.endpoint.api.EndpointDeletionHttpIntegrationTest  # 6.5 s, 2 tests
-# Remediation step R9.1 (no CI time yet; local class times on Docker Desktop, about 34 s with
-# their contexts; the e2e-tagged identity classes of com.hookrelay.resilience run in e2eTest):
-2 com.hookrelay.resilience.ConsumerCrashFailureInjectionTest  # local 10.2 s, 1 test
+# Remediation step R9.1 (no CI time yet; local class times on Docker Desktop, about 51 s with
+# their contexts, 20 s of it row 5's held outage). Placed here for balance only: unassigned, they
+# would run in shard 3, which also runs e2eTest with the e2e-tagged identity classes of
+# com.hookrelay.resilience (about 48 s more):
+2 com.hookrelay.resilience.DatabaseOutageFailureInjectionTest  # local 22.5 s, 1 test
+2 com.hookrelay.resilience.ConsumerCrashFailureInjectionTest  # local 10.0 s, 1 test
 2 com.hookrelay.resilience.OutboxBrokerOutageFailureInjectionTest  # local 8.5 s, 3 tests
+2 com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest  # local 4.4 s, 5 tests
 2 com.hookrelay.resilience.RestartDuringBackoffFailureInjectionTest  # local 3.9 s, 1 test
-2 com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest  # local 3.4 s, 5 tests
-2 com.hookrelay.resilience.DatabaseOutageFailureInjectionTest  # local 2.2 s, 1 test
 2 com.hookrelay.resilience.PublisherCrashFailureInjectionTest  # local 2.0 s, 2 tests
 
 # Shard 3: every other test class (about 184 s, 3,293 tests), then e2eTest (about 128 s, 43 tests)
