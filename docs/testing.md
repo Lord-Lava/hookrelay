@@ -446,8 +446,9 @@ Rules of the suite, on top of the rules for new tests:
   validation-timeout (3 s) plus the fan-out transaction timeout (10 s) plus a 5-second margin. The
   timeouts that end the wait or could turn the outage into a reject are enforced by pgjdbc, Hikari
   and Spring's transaction manager on real time, so no injected `Clock` can move them; the test
-  asserts that the consumer paused within the first four of them plus the margin, and every probe
-  during the hold asserts that nothing was rejected or dead-lettered.
+  asserts that the consumer paused at or after the socket timeout and within the first three of
+  them plus the margin (13 s), and every probe during the hold asserts that nothing was rejected
+  or dead-lettered.
 
 ## Tags
 

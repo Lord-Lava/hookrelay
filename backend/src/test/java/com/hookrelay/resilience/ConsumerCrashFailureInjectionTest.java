@@ -14,7 +14,6 @@ import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.hookrelay.testsupport.time.Poll;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.UUID;
@@ -38,13 +37,13 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>The listener is the context's own {@link FanoutConsumer} on its container thread. To place the
  * crash exactly between commit and acknowledgement, the test holds the listener's fan-out
- * transaction open: a test-only trigger on {@code event_fanouts} (created in this context's own
- * database and dropped after each test) takes a shared advisory lock that a second session holds
- * exclusively. The trigger function runs with {@code lock_timeout} disabled, so the wait is bounded
- * by the fan-out's 10 s statement and transaction timeouts rather than its 2 s {@code
- * lock_timeout}; detecting the wait and closing connections through the management API fit well
- * inside that. While the transaction waits, the broker closes the listener's connection ({@link
- * BrokerConnections}, as a broker restart or network failure would), which requeues the
+ * transaction open at a {@link FanoutGate}: a test-only trigger on {@code event_fanouts} (created
+ * in this context's own database and dropped after each test) takes a shared advisory lock that a
+ * second session holds exclusively. The trigger function runs with {@code lock_timeout} disabled,
+ * so the wait is bounded by the fan-out's 10 s statement and transaction timeouts rather than its 2
+ * s {@code lock_timeout}; detecting the wait and closing connections through the management API fit
+ * well inside that. While the transaction waits, the broker closes the listener's connection
+ * ({@link BrokerConnections}, as a broker restart or network failure would), which requeues the
  * unacknowledged message at once; then the lock is released. The listener's transaction commits and
  * its {@code basic.ack} meets a closed channel. The container reconnects by itself and receives the
  * redelivery, which must be recognised as a duplicate (it never reaches the trigger) and
@@ -79,20 +78,21 @@ class ConsumerCrashFailureInjectionTest extends AbstractHookRelayIntegrationTest
   @Autowired private MeterRegistry meters;
 
   private ResilienceFixtures fixtures;
+  private FanoutGate gate;
 
   @BeforeEach
   void stopListenerAndEmptyQueues() {
     consumer.stop();
     fixtures = new ResilienceFixtures(jdbc, ingestion, mapper, rabbit);
     fixtures.reset();
-    installFanoutGate();
+    gate = new FanoutGate(jdbc, dataSource, GATE_KEY);
+    gate.install();
   }
 
   @AfterEach
   void stopListenerAndDiscardLeftovers() {
     consumer.stop();
-    jdbc.execute("DROP TRIGGER IF EXISTS r91_fanout_gate ON event_fanouts");
-    jdbc.execute("DROP FUNCTION IF EXISTS r91_fanout_gate()");
+    gate.remove();
     fixtures.reset();
   }
 
@@ -125,7 +125,7 @@ class ConsumerCrashFailureInjectionTest extends AbstractHookRelayIntegrationTest
     double rejectedBefore = fanoutOutcome(meters, "rejected");
 
     int closedConnections;
-    try (Connection blocking = closeFanoutGate()) {
+    try (Connection blocking = gate.close()) {
       // When: the listener takes the notification and waits at the gate inside its fan-out
       // transaction; the broker closes the listener's connection meanwhile
       consumer.start();
@@ -133,7 +133,7 @@ class ConsumerCrashFailureInjectionTest extends AbstractHookRelayIntegrationTest
           Duration.ofSeconds(5),
           Duration.ofMillis(10),
           "listener's fan-out transaction waiting at the gate",
-          () -> sessionsWaitingAtTheGate() >= 1);
+          () -> gate.waiting() >= 1);
       closedConnections = BrokerConnections.closeAll(connectionFactory.getVirtualHost());
       // and the lock is released: the transaction commits, its acknowledgement cannot be sent
       blocking.commit();
@@ -172,61 +172,5 @@ class ConsumerCrashFailureInjectionTest extends AbstractHookRelayIntegrationTest
             closedConnections,
             (long) (fanoutOutcome(meters, "created") - createdBefore),
             (long) (fanoutOutcome(meters, "duplicate") - duplicateBefore));
-  }
-
-  // ==================== HELPERS ====================
-
-  /**
-   * A trigger that makes every fan-out insert wait for the gate's advisory lock. The function's own
-   * {@code SET lock_timeout = 0} applies while it runs, so the fan-out's {@code SET LOCAL
-   * lock_timeout = '2s'} does not bound the wait; its 10 s statement timeout still does.
-   */
-  private void installFanoutGate() {
-    jdbc.execute(
-        """
-        CREATE OR REPLACE FUNCTION r91_fanout_gate() RETURNS trigger LANGUAGE plpgsql
-        SET lock_timeout = 0 AS $$
-        BEGIN
-          PERFORM pg_advisory_xact_lock_shared(%d);
-          RETURN NEW;
-        END
-        $$
-        """
-            .formatted(GATE_KEY));
-    jdbc.execute(
-        """
-        CREATE TRIGGER r91_fanout_gate BEFORE INSERT ON event_fanouts
-        FOR EACH ROW EXECUTE FUNCTION r91_fanout_gate()
-        """);
-  }
-
-  /** A second session holding the gate's lock exclusively; commit or close to open the gate. */
-  private Connection closeFanoutGate() throws SQLException {
-    Connection blocking = dataSource.getConnection();
-    try {
-      blocking.setAutoCommit(false);
-      try (PreparedStatement lock = blocking.prepareStatement("SELECT pg_advisory_xact_lock(?)")) {
-        lock.setLong(1, GATE_KEY);
-        lock.executeQuery().close();
-      }
-    } catch (SQLException | RuntimeException failure) {
-      try {
-        blocking.close();
-      } catch (SQLException closeFailure) {
-        failure.addSuppressed(closeFailure);
-      }
-      throw failure;
-    }
-    return blocking;
-  }
-
-  private long sessionsWaitingAtTheGate() {
-    return jdbc.queryForObject(
-        """
-        SELECT count(*) FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock'
-          AND wait_event = 'advisory' AND pid <> pg_backend_pid()
-        """,
-        Long.class);
   }
 }

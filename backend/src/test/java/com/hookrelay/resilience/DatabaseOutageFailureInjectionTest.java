@@ -18,10 +18,13 @@ import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.hookrelay.testsupport.time.Poll;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -45,6 +48,16 @@ import tools.jackson.databind.ObjectMapper;
  * the context's {@link FanoutConsumer}; the pgjdbc socket timeout ({@code
  * DB_SOCKET_TIMEOUT_SECONDS}, the fix of defect R9.1-D1) is 3 s here instead of 60 s.
  *
+ * <p>The hang must hit a connection that is in use, inside a statement: only the socket timeout
+ * ends that wait. A connection taken from the pool more than 500 ms after its last use is validated
+ * first, and Hikari's own validation-timeout (3 s) fails it with {@code SQLSTATE 08003} without any
+ * socket timeout, which would let the test pass without the fix. So the listener's fan-out
+ * transaction is first held at a {@link FanoutGate} (its insert into {@code event_fanouts} waits
+ * for an advisory lock), the test sees it waiting in {@code pg_stat_activity}, and only then pauses
+ * the database. The pause must come at or after the socket timeout, and the first
+ * infrastructure-failure line must carry the socket timeout's signature: {@code SQLSTATE 08006}, or
+ * {@code TransactionSystemException} when the failed rollback replaced it, never {@code 08003}.
+ *
  * <p>The test proves the audit's oracle ("transient: container pause/restart with backoff"):
  *
  * <ul>
@@ -58,12 +71,7 @@ import tools.jackson.databind.ObjectMapper;
  *       exactly once.
  * </ul>
  *
- * <p>Which exception the infrastructure-failure line names depends on where the read timed out:
- * {@code CannotCreateTransactionException} with {@code SQLSTATE 08006} while the transaction began,
- * or {@code TransactionSystemException} with {@code SQLSTATE none} when the rollback after a
- * timed-out statement failed too and replaced pgjdbc's {@code 08006}. The consumer classifies both
- * as infrastructure; the test logs the first line. The hold reads the wall clock through {@link
- * Poll}; docs/testing.md lists it as an exception.
+ * <p>The hold reads the wall clock through {@link Poll}; docs/testing.md lists it as an exception.
  */
 @Tag(Tags.FAILURE_INJECTION)
 class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTest {
@@ -80,6 +88,9 @@ class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTes
   private static final String PAUSED_LINE = "Fan-out paused; retrying consumer in";
   private static final String INFRASTRUCTURE_LINE = "Fan-out infrastructure failure";
 
+  /** Advisory-lock key of the fan-out gate; advisory locks are scoped to the context's database. */
+  private static final long GATE_KEY = 91_005L;
+
   @DynamicPropertySource
   static void properties(DynamicPropertyRegistry registry) {
     registry.add("hookrelay.outbox.enabled", () -> "true");
@@ -92,6 +103,7 @@ class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTes
   }
 
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private DataSource dataSource;
   @Autowired private EventIngestionService ingestion;
   @Autowired private ObjectMapper mapper;
   @Autowired private RabbitTemplate rabbit;
@@ -106,6 +118,7 @@ class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTes
   private long validationTimeoutMs;
 
   private ResilienceFixtures fixtures;
+  private FanoutGate gate;
   private ListAppender<ILoggingEvent> consumerLog;
 
   @BeforeEach
@@ -113,6 +126,8 @@ class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTes
     consumer.stop();
     fixtures = new ResilienceFixtures(jdbc, ingestion, mapper, rabbit);
     fixtures.reset();
+    gate = new FanoutGate(jdbc, dataSource, GATE_KEY);
+    gate.install();
     consumerLog = new ListAppender<>();
     consumerLog.start();
     ((Logger) LoggerFactory.getLogger(FanoutConsumer.class)).addAppender(consumerLog);
@@ -123,6 +138,7 @@ class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTes
     consumer.stop();
     ((Logger) LoggerFactory.getLogger(FanoutConsumer.class)).detachAppender(consumerLog);
     consumerLog.stop();
+    gate.remove();
     fixtures.reset();
   }
 
@@ -149,7 +165,8 @@ class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTes
 
   @Test
   void
-      givenPostgresPaused_whenNotificationArrives_thenConsumerPausesWithoutRejectAndFansOutOnceAfterUnpause() {
+      givenFanoutBlockedInStatement_whenPostgresPaused_thenSocketTimeoutPausesConsumerWithoutRejectAndFansOutOnceAfterUnpause()
+          throws SQLException {
     // Given: a published notification of an event with one recipient, waiting in the queue
     UUID project = fixtures.project("r91-row5");
     fixtures.subscribedEndpoint(project);
@@ -166,48 +183,71 @@ class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTes
     double createdBefore = fanoutOutcome(meters, "created");
 
     long pausedAfterMillis;
-    try (ContainerPause _ = ContainerPause.pause(SharedContainers.postgres())) {
-      // When: the listener starts and receives the notification while PostgreSQL does not answer
+    String firstInfrastructureLine;
+    try (Connection blocking = gate.close()) {
+      // Given: the listener's fan-out transaction is blocked inside a statement at the gate, on a
+      // connection in use
       long started = System.nanoTime();
       long holdEnd = started + outageHold().toNanos();
       consumer.start();
-
-      // Then: the consumer pauses within the socket, connection and validation timeouts plus a
-      // margin, as an infrastructure failure, without rejecting the message
-      AtomicBoolean pausedGaugeSeen = new AtomicBoolean();
       Poll.until(
-          pauseBound(),
-          Poll.DEFAULT_INTERVAL,
-          "fan-out consumer paused on the database outage",
-          () -> {
-            if (pausedGauge() == 1.0) {
-              pausedGaugeSeen.set(true);
-            }
-            return pausedGaugeSeen.get() && linesStartingWith(PAUSED_LINE) >= 1;
-          });
-      pausedAfterMillis = Duration.ofNanos(System.nanoTime() - started).toMillis();
-      assertThat(fanoutOutcome(meters, "transient_failure") - transientBefore)
-          .isGreaterThanOrEqualTo(1.0);
-      assertThat(fanoutOutcome(meters, "rejected")).isEqualTo(rejectedBefore);
-      assertThat(fanoutOutcome(meters, "created")).isEqualTo(createdBefore);
-      assertThat(fixtures.ready(DLQ)).isZero();
+          Duration.ofSeconds(10),
+          Duration.ofMillis(10),
+          "listener's fan-out transaction waiting at the gate",
+          () -> gate.waiting() >= 1);
 
-      // Then: for the rest of the hold, past every timeout that could turn the outage into a
-      // failure, nothing is rejected, dead-lettered or fanned out
-      Poll.until(
-          outageHold().plus(MARGIN),
-          Duration.ofMillis(250),
-          "outage held past every failure timeout",
-          () -> {
-            assertThat(fanoutOutcome(meters, "rejected"))
-                .as("rejected fan-outs during the outage")
-                .isEqualTo(rejectedBefore);
-            assertThat(fanoutOutcome(meters, "created"))
-                .as("created fan-outs during the outage")
-                .isEqualTo(createdBefore);
-            assertThat(fixtures.ready(DLQ)).as("dead-lettered notifications").isZero();
-            return System.nanoTime() - holdEnd >= 0;
-          });
+      try (ContainerPause _ = ContainerPause.pause(SharedContainers.postgres())) {
+        // When: PostgreSQL stops answering while that statement waits for its reply
+        // Then: the consumer pauses within the socket, connection and validation timeouts plus a
+        // margin, as an infrastructure failure, without rejecting the message
+        AtomicBoolean pausedGaugeSeen = new AtomicBoolean();
+        Poll.until(
+            pauseBound(),
+            Poll.DEFAULT_INTERVAL,
+            "fan-out consumer paused on the database outage",
+            () -> {
+              if (pausedGauge() == 1.0) {
+                pausedGaugeSeen.set(true);
+              }
+              return pausedGaugeSeen.get() && linesStartingWith(PAUSED_LINE) >= 1;
+            });
+        pausedAfterMillis = Duration.ofNanos(System.nanoTime() - started).toMillis();
+        assertThat(fanoutOutcome(meters, "transient_failure") - transientBefore)
+            .isGreaterThanOrEqualTo(1.0);
+        assertThat(fanoutOutcome(meters, "rejected")).isEqualTo(rejectedBefore);
+        assertThat(fanoutOutcome(meters, "created")).isEqualTo(createdBefore);
+        assertThat(fixtures.ready(DLQ)).isZero();
+
+        // Then: it was the socket timeout that ended the wait: not before it, and with its
+        // signature rather than the pool's validation failure (08003)
+        assertThat(Duration.ofMillis(pausedAfterMillis))
+            .as("pause after the consumer started")
+            .isGreaterThanOrEqualTo(SOCKET_TIMEOUT);
+        firstInfrastructureLine = firstLineStartingWith(INFRASTRUCTURE_LINE);
+        assertThat(firstInfrastructureLine)
+            .as("first infrastructure-failure line")
+            .doesNotContain("SQLSTATE 08003")
+            .containsAnyOf("SQLSTATE 08006", "TransactionSystemException");
+
+        // Then: for the rest of the hold, past every timeout that could turn the outage into a
+        // failure, nothing is rejected, dead-lettered or fanned out
+        Poll.until(
+            outageHold().plus(MARGIN),
+            Duration.ofMillis(250),
+            "outage held past every failure timeout",
+            () -> {
+              assertThat(fanoutOutcome(meters, "rejected"))
+                  .as("rejected fan-outs during the outage")
+                  .isEqualTo(rejectedBefore);
+              assertThat(fanoutOutcome(meters, "created"))
+                  .as("created fan-outs during the outage")
+                  .isEqualTo(createdBefore);
+              assertThat(fixtures.ready(DLQ)).as("dead-lettered notifications").isZero();
+              return System.nanoTime() - holdEnd >= 0;
+            });
+      }
+      // The database answers again (the pause is closed first); open the gate at once
+      blocking.commit();
     }
 
     // When: PostgreSQL answers again
@@ -246,7 +286,7 @@ class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTes
             pausedAfterMillis,
             pauseBound().toMillis(),
             outageHold().toMillis(),
-            firstLineStartingWith(INFRASTRUCTURE_LINE));
+            firstInfrastructureLine);
   }
 
   // ==================== HELPERS ====================
