@@ -70,7 +70,8 @@
 # file (deploy/keycloak/bin/render-realm.py, into HOOKRELAY_RUNTIME_DIR), starts PostgreSQL and runs
 # deploy/postgres/bin/ensure-keycloak-database.sh (role and database keycloak; a rotated password takes
 # effect). With KEYCLOAK_SMTP_ENABLED=true it adds deploy/compose.smtp.yml, unless a Trivy exception of
-# deploy/keycloak/trivyignore.yaml still rests on Keycloak having no Internet egress. The smoke also
+# deploy/keycloak/trivyignore.yaml still rests on Keycloak having no Internet egress or its SMTP
+# re-review still awaits the maintainer's approval. The smoke also
 # checks the sign-in host's discovery document and its 404 for the admin console.
 #
 # The dashboard (FRONTEND_PLAN step F.3): HOOKRELAY_FRONTEND_IMAGE must equal the release asset
@@ -349,7 +350,7 @@ check_repository_path() {
 # Keycloak's deployment settings (step A.1): the release's hookrelay-keycloak digest, recorded like the
 # PostgreSQL image's in a root-owned file; the runtime directory for the realm import; SMTP on or off.
 check_keycloak_settings() {
-	local keycloak_image runtime smtp_name
+	local keycloak_image runtime
 	keycloak_image=$(setting KEYCLOAK_IMAGE)
 	if [[ $keycloak_image =~ @sha256:0{64}$ ]]; then
 		fail "KEYCLOAK_IMAGE is still the placeholder digest (use the release's keycloak-image-digest.txt)"
@@ -370,27 +371,47 @@ check_keycloak_settings() {
 		[ "$(owner_of "$runtime")" = 0 ] || fail "$runtime must be owned by root"
 		[ $((8#$(mode_of "$runtime") & 8#022)) -eq 0 ] || fail "$runtime must not be writable by group or others"
 	fi
-	[[ $(setting KEYCLOAK_SMTP_ENABLED) =~ ^(true|false)$ ]] || fail "KEYCLOAK_SMTP_ENABLED must be true or false"
-	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
-		for smtp_name in KEYCLOAK_SMTP_HOST KEYCLOAK_SMTP_PORT KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_USER; do
-			[ -n "$(setting "$smtp_name")" ] || fail "KEYCLOAK_SMTP_ENABLED=true requires $smtp_name"
-		done
-		[[ $(setting KEYCLOAK_SMTP_PORT) =~ ^(465|587)$ ]] || fail "KEYCLOAK_SMTP_PORT must be 465 or 587 (the host policy allows no other)"
-	fi
+	check_smtp_settings
 	check_smtp_premises
 }
 
+# The SMTP settings that configure-realm.sh writes into the realm (AUTH_PLAN Q-A03: Resend's relay,
+# smtp.resend.com, port 465, user resend): the four required values, a port the host policy allows,
+# and a sender and optional reply-to that are addresses on no placeholder domain of
+# deploy/.env.prod.example. The sender's domain is the environment's notify domain verified at the
+# relay (notify.staging.hook-relay.dev for staging).
+check_smtp_settings() {
+	local name address
+	[[ $(setting KEYCLOAK_SMTP_ENABLED) =~ ^(true|false)$ ]] || fail "KEYCLOAK_SMTP_ENABLED must be true or false"
+	[ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ] || return 0
+	for name in KEYCLOAK_SMTP_HOST KEYCLOAK_SMTP_PORT KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_USER; do
+		[ -n "$(setting "$name")" ] || fail "KEYCLOAK_SMTP_ENABLED=true requires $name"
+	done
+	[[ $(setting KEYCLOAK_SMTP_PORT) =~ ^(465|587)$ ]] || fail "KEYCLOAK_SMTP_PORT must be 465 or 587 (the host policy allows no other)"
+	for name in KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_REPLY_TO; do
+		address=$(setting "$name")
+		[ -n "$address" ] || continue # the reply-to is optional
+		[[ $address =~ ^[A-Za-z0-9._%+-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] ||
+			fail "$name is not an email address"
+		if [[ ${address#*@} =~ (^|\.)(example\.(com|net|org)|invalid|example|localhost|test)$ ]]; then
+			fail "$name is still a placeholder"
+		fi
+	done
+}
+
 # A Trivy exception of the Keycloak image whose statement says "Re-review before SMTP is enabled" rests
-# on Keycloak having no Internet egress (PR #48 review, comment 25; today CVE-2026-91403, the JDK's
-# eMudhra trust): SMTP stays refused until that exception is re-reviewed and rewritten or removed.
+# on Keycloak having no Internet egress (PR #48 review, comment 25; CVE-2026-91403, the JDK's eMudhra
+# trust, until its SMTP re-review of 2026-12-12). A statement that says "pending maintainer approval"
+# is a re-review the maintainer has not approved yet (AGENTS.md section 4.5). SMTP stays refused while
+# either remains: the maintainer's approval rewrites the marker, never this check.
 check_smtp_premises() {
 	local ignore_file=$deploy_dir/keycloak/trivyignore.yaml entries
 	[ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ] || return 0
 	[ -f "$ignore_file" ] || return 0
 	entries=$(awk '/^[[:space:]]*#/ { next } /^[[:space:]]*- id:/ { id = $3 }
-		/Re-review before SMTP is enabled/ && id != "" { print id }' "$ignore_file" | sort -u | xargs)
+		/Re-review before SMTP is enabled|pending maintainer approval/ && id != "" { print id }' "$ignore_file" | sort -u | xargs)
 	[ -z "$entries" ] ||
-		fail "KEYCLOAK_SMTP_ENABLED=true, but the Trivy exception(s) $entries of deploy/keycloak/trivyignore.yaml rest on Keycloak having no Internet egress (\"Re-review before SMTP is enabled\"): re-review them first (docs/dependency-review.md, AGENTS.md section 4.5) and rewrite or remove them (docs/runbooks/keycloak-operations.md, SMTP settings)"
+		fail "KEYCLOAK_SMTP_ENABLED=true, but the Trivy exception(s) $entries of deploy/keycloak/trivyignore.yaml rest on Keycloak having no Internet egress (\"Re-review before SMTP is enabled\") or await the maintainer's approval of their re-review (\"pending maintainer approval\"): re-review them and have the maintainer approve the rewritten statement first (docs/dependency-review.md, AGENTS.md section 4.5; docs/runbooks/keycloak-operations.md, SMTP settings)"
 }
 
 # The nightly logical dump (deploy/systemd, step R8.4b) needs its age recipient. Without it the job

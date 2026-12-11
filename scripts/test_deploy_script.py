@@ -157,9 +157,15 @@ class DeployScriptTest(unittest.TestCase):
 
     # ==================== SMTP AND THE TRIVY EXCEPTION (comment 25) ====================
 
-    def test_givenSmtpEnabledWhileTheNoEgressExceptionExists_whenChecked_thenRefusedNamingTheEntry(self):
-        # Given
-        self.assertIn('Re-review before SMTP is enabled', TRIVY_IGNORE.read_text(encoding='utf-8'))
+    def ignore_file_copy(self, text):
+        deploy_copy = self.work / 'deploy'
+        (deploy_copy / 'keycloak').mkdir(parents=True, exist_ok=True)
+        (deploy_copy / 'keycloak' / 'trivyignore.yaml').write_text(text)
+        return deploy_copy
+
+    def test_givenSmtpEnabledWhileTheReReviewAwaitsApproval_whenChecked_thenRefusedNamingTheEntry(self):
+        # Given: the committed exception, re-reviewed for Resend on 2026-12-12 and still PROPOSED
+        self.assertIn('pending maintainer approval', TRIVY_IGNORE.read_text(encoding='utf-8'))
         self.settings(KEYCLOAK_SMTP_ENABLED='true')
 
         # When
@@ -169,6 +175,20 @@ class DeployScriptTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn('CVE-2026-91403', result.stderr)
         self.assertIn('deploy/keycloak/trivyignore.yaml', result.stderr)
+        self.assertIn("await the maintainer's approval", result.stderr)
+
+    def test_givenSmtpEnabledWhileTheNoEgressExceptionExists_whenChecked_thenRefusedNamingTheEntry(self):
+        # Given: an exception that still rests on "SMTP is off" (the statement before the re-review)
+        deploy_copy = self.ignore_file_copy(TRIVY_IGNORE.read_text(encoding='utf-8').replace(
+            'PROPOSED 2026-12-12, pending maintainer approval.', 'Re-review before SMTP is enabled.'))
+        self.settings(KEYCLOAK_SMTP_ENABLED='true')
+
+        # When
+        result = self.run_function('check_smtp_premises', f'deploy_dir={deploy_copy}')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('CVE-2026-91403', result.stderr)
         self.assertIn('re-review', result.stderr)
 
     def test_givenSmtpDisabled_whenChecked_thenTheExceptionDoesNotMatter(self):
@@ -178,13 +198,13 @@ class DeployScriptTest(unittest.TestCase):
         # Then
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def test_givenSmtpEnabledAfterTheExceptionWasReReviewed_whenChecked_thenAccepted(self):
-        # Given: a checkout whose exception no longer rests on "SMTP is off"
-        deploy_copy = self.work / 'deploy'
-        (deploy_copy / 'keycloak').mkdir(parents=True)
-        (deploy_copy / 'keycloak' / 'trivyignore.yaml').write_text(
-            TRIVY_IGNORE.read_text(encoding='utf-8').replace(' Re-review before SMTP is enabled.', '')
-            + '  # A comment that quotes "Re-review before SMTP is enabled" is no statement.\n')
+    def test_givenSmtpEnabledAfterTheMaintainerApprovedTheReReview_whenChecked_thenAccepted(self):
+        # Given: a checkout whose re-reviewed exception the maintainer approved
+        deploy_copy = self.ignore_file_copy(
+            TRIVY_IGNORE.read_text(encoding='utf-8').replace(
+                'PROPOSED 2026-12-12, pending maintainer approval.', 'APPROVED by the maintainer on 2026-12-13.')
+            + '  # A comment that quotes "Re-review before SMTP is enabled" is no statement,\n'
+            + '  # and neither is one that says "pending maintainer approval".\n')
         self.settings(KEYCLOAK_SMTP_ENABLED='true')
 
         # When
@@ -192,6 +212,58 @@ class DeployScriptTest(unittest.TestCase):
 
         # Then
         self.assertEqual(0, result.returncode, result.stderr)
+
+    # ==================== SMTP SETTINGS (RESEND, Q-A03) ====================
+
+    def resend(self, **values):
+        """Resend's documented relay settings (https://resend.com/docs/send-with-smtp) for staging."""
+        self.settings(**{'KEYCLOAK_SMTP_ENABLED': 'true', 'KEYCLOAK_SMTP_HOST': 'smtp.resend.com',
+                         'KEYCLOAK_SMTP_PORT': '465', 'KEYCLOAK_SMTP_USER': 'resend',
+                         'KEYCLOAK_SMTP_FROM': 'no-reply@notify.staging.hook-relay.dev', **values})
+
+    def test_givenResendSettings_whenChecked_thenAccepted(self):
+        for values in ({}, {'KEYCLOAK_SMTP_PORT': '587'}, {'KEYCLOAK_SMTP_REPLY_TO': 'support@hook-relay.dev'}):
+            with self.subTest(values):
+                # Given
+                self.resend(**values)
+
+                # When
+                result = self.run_function('check_smtp_settings')
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenSmtpOff_whenChecked_thenNoSmtpValueIsRequired(self):
+        # When
+        result = self.run_function('check_smtp_settings')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenInvalidSmtpSettings_whenChecked_thenRefused(self):
+        cases = {
+            'port 2465': ({'KEYCLOAK_SMTP_PORT': '2465'}, 'KEYCLOAK_SMTP_PORT must be 465 or 587'),
+            'port 2587': ({'KEYCLOAK_SMTP_PORT': '2587'}, 'KEYCLOAK_SMTP_PORT must be 465 or 587'),
+            'port 25': ({'KEYCLOAK_SMTP_PORT': '25'}, 'KEYCLOAK_SMTP_PORT must be 465 or 587'),
+            'no host': ({'KEYCLOAK_SMTP_HOST': ''}, 'requires KEYCLOAK_SMTP_HOST'),
+            'no user': ({'KEYCLOAK_SMTP_USER': ''}, 'requires KEYCLOAK_SMTP_USER'),
+            'no sender': ({'KEYCLOAK_SMTP_FROM': ''}, 'requires KEYCLOAK_SMTP_FROM'),
+            'placeholder sender': ({'KEYCLOAK_SMTP_FROM': 'no-reply@notify.example.com'}, 'KEYCLOAK_SMTP_FROM is still a placeholder'),
+            'sender is no address': ({'KEYCLOAK_SMTP_FROM': 'HookRelay'}, 'KEYCLOAK_SMTP_FROM is not an email address'),
+            'placeholder reply-to': ({'KEYCLOAK_SMTP_REPLY_TO': 'support@example.invalid'}, 'KEYCLOAK_SMTP_REPLY_TO is still a placeholder'),
+            'not a boolean': ({'KEYCLOAK_SMTP_ENABLED': 'yes'}, 'KEYCLOAK_SMTP_ENABLED must be true or false'),
+        }
+        for label, (values, message) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.resend(**values)
+
+                # When
+                result = self.run_function('check_smtp_settings')
+
+                # Then
+                self.assertEqual(1, result.returncode)
+                self.assertIn(message, result.stderr)
 
     # ==================== KEYCLOAK DATABASE PASSWORD ROTATION (comment 13) ====================
 
