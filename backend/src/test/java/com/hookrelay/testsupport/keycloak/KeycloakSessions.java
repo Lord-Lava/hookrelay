@@ -156,12 +156,31 @@ public final class KeycloakSessions {
         .exec();
   }
 
-  /** Starts the stopped shared Keycloak container again ({@code docker start}). */
+  /**
+   * Starts the stopped shared Keycloak container again ({@code docker start}). Docker releases the
+   * fixed host port {@value KeycloakTestContainer#HOST_PORT} while the container is stopped, so
+   * another process can take it meanwhile; this checks the port first and fails with a message
+   * naming the clash rather than an opaque Docker error, and names it again if the start fails.
+   */
   public void startContainer() {
-    DockerClientFactory.instance()
-        .client()
-        .startContainerCmd(keycloak.container().getContainerId())
-        .exec();
+    try {
+      KeycloakTestContainer.requireFreePort(KeycloakTestContainer.HOST_PORT);
+    } catch (IllegalStateException clash) {
+      throw new IllegalStateException(
+          "Keycloak was stopped and cannot start again: " + clash.getMessage(), clash);
+    }
+    try {
+      DockerClientFactory.instance()
+          .client()
+          .startContainerCmd(keycloak.container().getContainerId())
+          .exec();
+    } catch (RuntimeException failure) {
+      throw new IllegalStateException(
+          "docker start of the stopped Keycloak failed; check whether host port "
+              + KeycloakTestContainer.HOST_PORT
+              + " was taken while it was stopped",
+          failure);
+    }
   }
 
   /** Whether Docker reports the shared Keycloak container running. */

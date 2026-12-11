@@ -237,7 +237,11 @@ public final class KeycloakTestContainer {
     command.getHostConfig().withPortBindings(ports);
   }
 
-  private static void requireFreePort(int port) {
+  /**
+   * Fails with a clear message when {@code port} cannot be bound on the loopback interface, as
+   * happens when another process takes it (for example while the container is stopped).
+   */
+  static void requireFreePort(int port) {
     try (ServerSocket socket = new ServerSocket(port, 1, InetAddress.getLoopbackAddress())) {
       socket.setReuseAddress(true);
     } catch (IOException exception) {

@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.net.http.HttpResponse;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -354,24 +355,37 @@ class KeycloakOutageFailureInjectionTest extends AbstractDispatcherEnabledIntegr
   /**
    * Refuses ({@code true}) or admits ({@code false}) every connection to Keycloak's database on the
    * shared server; refusing also terminates the sessions Keycloak holds. The database name is the
-   * generated test name of {@link KeycloakTestContainer#database()}, never external input.
+   * generated test name of {@link KeycloakTestContainer#database()}; it is still quoted as an
+   * identifier for {@code ALTER DATABASE} (identifiers cannot be bound) and bound as a parameter
+   * where a value is expected.
    */
   private static void refuseKeycloakDatabase(boolean refuse) throws SQLException {
     PostgreSQLContainer server = SharedContainers.postgres();
     String database = keycloak.database().name();
     try (Connection administrator =
-            DriverManager.getConnection(
-                server.getJdbcUrl(), server.getUsername(), server.getPassword());
-        Statement statement = administrator.createStatement()) {
-      statement.execute(
-          "ALTER DATABASE " + database + " ALLOW_CONNECTIONS " + (refuse ? "false" : "true"));
-      if (refuse) {
+        DriverManager.getConnection(
+            server.getJdbcUrl(), server.getUsername(), server.getPassword())) {
+      try (Statement statement = administrator.createStatement()) {
         statement.execute(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '"
-                + database
-                + "'");
+            "ALTER DATABASE "
+                + quotedIdentifier(database)
+                + " ALLOW_CONNECTIONS "
+                + (refuse ? "false" : "true"));
+      }
+      if (refuse) {
+        try (PreparedStatement terminate =
+            administrator.prepareStatement(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = ?")) {
+          terminate.setString(1, database);
+          terminate.executeQuery().close();
+        }
       }
     }
+  }
+
+  /** A PostgreSQL quoted identifier: double quotes around the name, embedded quotes doubled. */
+  private static String quotedIdentifier(String name) {
+    return '"' + name.replace("\"", "\"\"") + '"';
   }
 
   /** The status of Keycloak's readiness endpoint on its current management port, or -1. */
