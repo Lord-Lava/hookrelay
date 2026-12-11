@@ -18,9 +18,10 @@
 # Balance: seconds are the class times of the JUnit XML artifacts of Verify run 48335048627 (PR #53's
 # final run) on the ubuntu-24.04 runner. In that run the shards' tests took 265 s, 216 s and 335 s,
 # and e2eTest 128 s after shard 3's, so shard 3's job ran 9m16s against 5m04s and 5m56s. Shards 1
-# and 2 now hold about 312 s and 318 s; shard 3 holds the remaining 184 s plus e2eTest (128 s and
-# the 4 s between the tasks), about 316 s. Shard 1 keeps only classes without a Spring context or a
-# RabbitMQ broker (JDBC and in-process tests), so it starts neither; shard 2 already starts both.
+# and 2 now hold about 312 s and 376 s (318 s before the R9.1 classes); shard 3 holds the remaining
+# 184 s plus e2eTest (128 s and the 4 s between the tasks), about 316 s, before e2eTest's R9.1
+# identity classes. Shard 1 keeps only classes without a Spring context or a RabbitMQ broker (JDBC
+# and in-process tests), so it starts neither; shard 2 already starts both.
 # A class's time includes its own setup (its isolated database, its Spring context), which moves
 # with it; the first Spring class of a job also pays the broker's and the first context's start
 # (about 12 s), so that class stays where it is. Rebalance from the junit-xml-* artifacts when a
@@ -47,7 +48,8 @@ floor total 2500
 # Remediation step R9.1 (no CI time yet; local class time on Docker Desktop):
 1 com.hookrelay.resilience.DnsRebindingFailureInjectionTest  # local 0.03 s, 2 tests
 
-# Shard 2: about 318 s, 515 tests
+# Shard 2: about 376 s, 528 tests (318 s and 515 tests in that run, plus the R9.1 classes below),
+# the longest shard until CI times replace the local ones
 2 com.hookrelay.auth.console.ConsoleJwksOutageHttpIntegrationTest  # 69.6 s, 2 tests
 2 com.hookrelay.migration.SchemaUpgradeIntegrationTest  # 47.7 s, 54 tests
 2 com.hookrelay.delivery.messaging.FanoutIntegrationTest  # 37.6 s, 37 tests
