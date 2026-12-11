@@ -46,11 +46,16 @@ import org.springframework.transaction.TransactionSystemException;
  * <p>A connection lost during {@code COMMIT} is not temporary: Spring's rollback after the failed
  * commit fails on the closed connection and raises a {@link TransactionSystemException} without an
  * application exception, which stays a 500, because the commit may have been applied. So a 503
- * still means that nothing of the request's transaction was committed. The one exception is a
- * statement outside a transaction (autocommit) whose reply is lost after the server applied it: it
- * is a 503 although its effect may persist. On HTTP paths those are bookkeeping writes such as the
- * rate-limit counters (machine and console API) and the sampled {@code last_used_at} write of the
- * admission filter, which a retry merely repeats.
+ * means that nothing of the failed transaction was committed. It does not mean that nothing of the
+ * request was: a request that runs several transactions can be answered 503 after an earlier one
+ * committed (account deletion's first transaction, as with R3.4's pool-timeout 503). And a
+ * statement outside a transaction (autocommit) whose reply is lost after the server applied it is a
+ * 503 although its effect persists. On HTTP paths those are bookkeeping writes that a retry
+ * repeats: the machine API's rate-limit counter ({@code ProjectRateLimiter}), the console's
+ * charge-on-attempt quota charges ({@code ConsoleActionLimiter}), the replay quota charge ({@code
+ * ReplayAdmissionLimiter}) and the console user upsert ({@code UserProvisioningService.resolve},
+ * {@code UserRepository.upsertFromToken}). The sampled {@code api_keys.last_used_at} write never
+ * produces a 503: {@code ApiKeyAuthService} logs and swallows its failure.
  *
  * <p>Integrity violations, bad SQL and every other non-transient failure are server or client
  * faults and are not classified here.
@@ -67,11 +72,12 @@ public final class DatabaseUnavailability {
    * Connection-exception SQLSTATEs (class {@code 08}) that mean the connection was lost or could
    * not be opened: {@code 08000} connection exception, {@code 08001} unable to connect, {@code
    * 08003} connection does not exist, {@code 08004} connection rejected, {@code 08006} connection
-   * failure (pgjdbc's I/O errors, including an expired {@code socketTimeout}), {@code 08S01}
-   * communication error.
+   * failure (pgjdbc's I/O errors, including an expired {@code socketTimeout}). pgjdbc 42.7.14's
+   * {@code 08S01} is not one: it reports a result larger than {@code maxResultBuffer}, an
+   * unexpected end-of-stream message or a failed network-timeout change, which a retry repeats.
    */
   static final Set<String> CONNECTION_LOST_STATES =
-      Set.of("08000", "08001", "08003", "08004", "08006", "08S01");
+      Set.of("08000", "08001", "08003", "08004", "08006");
 
   /** Bounds the cause walk, so a cyclic cause chain cannot loop forever. */
   private static final int MAX_CAUSE_DEPTH = 16;
