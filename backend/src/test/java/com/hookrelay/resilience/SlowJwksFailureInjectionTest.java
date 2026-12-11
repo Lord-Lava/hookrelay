@@ -2,6 +2,7 @@ package com.hookrelay.resilience;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.Tags;
 import com.hookrelay.testsupport.concurrency.BoundedShutdown;
@@ -16,6 +17,7 @@ import com.hookrelay.testsupport.keycloak.KeycloakSessions.Tokens;
 import com.hookrelay.testsupport.keycloak.KeycloakTestContainer;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.hookrelay.testsupport.time.Poll;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.lang.management.ManagementFactory;
 import java.net.http.HttpResponse;
 import java.time.Duration;
@@ -56,19 +58,20 @@ import org.springframework.test.context.DynamicPropertySource;
  * <p>In-process equivalent of {@code tc qdisc ... netem delay 5s} on Keycloak's interface, which
  * section 8 allows: the backend's JWKS URI is a {@link DelayedJwksProxy} in front of the real
  * Keycloak test container, which forwards the real key set and can hold its answer. Every other
- * console setting is the {@code application.yml} default (2 s connect and read timeouts, a 5-minute
- * cache, at most two fetches per 30 s refetch interval). Tokens are real Keycloak tokens from the
- * code flow with PKCE; an unknown key ID is the real token with a header naming a key the realm
- * never published ({@link KeycloakSessions#withUnknownKid}).
+ * console setting is the {@code application.yml} default (2 s connect and read timeouts, a 100 ms
+ * {@code jwks-unknown-kid-wait}, a 5-minute cache, at most two fetches per 30 s refetch interval).
+ * Tokens are real Keycloak tokens from the code flow with PKCE; an unknown key ID is the real token
+ * with a header naming a key the realm never published ({@link KeycloakSessions#withUnknownKid}).
  *
- * <p>Not asserted: section 8's "{@code tomcat_threads_busy_threads} below its maximum". Every
- * unknown-kid request waits for the one in-flight fetch, holding its request thread for the 2 s
- * read timeout, so a wave at least as large as {@code server.tomcat.threads.max} holds every thread
- * and cached-kid console and machine requests wait about 2 s for one (finding R9.1-D3 in {@code
- * docs/verification/FAILURE_INJECTION_EVIDENCE.md}, measured with the maximum lowered to 6). The
- * wave here is smaller than the default 48 threads, so the bound could not fail and is not claimed;
- * the test asserts that the wave held its threads and that the other requests, sent while it did,
- * were unaffected.
+ * <p>The criterion is section 8's, as amended for finding R9.1-D3: each unknown-kid request holds a
+ * request thread for at most the configured wait while the refetch it shares is in flight, and
+ * everyone else's latency stays bounded, also while a wave larger than {@code
+ * server.tomcat.threads.max} runs. Tomcat therefore runs {@value #REQUEST_THREADS} request threads
+ * here and the first wave is {@value #FIRST_WAVE} unknown-kid requests, three times the pool, so
+ * the pool stays full for about 300 ms; once every thread is busy, a cached-kid console request and
+ * a machine request are sent. Before the fix (R9.1-D3 in {@code
+ * docs/verification/FAILURE_INJECTION_EVIDENCE.md}) each unknown-kid request held its thread for
+ * the 2 s read timeout and both other requests waited about 2 s for a thread.
  */
 @Tag(Tags.E2E)
 @Tag(Tags.FAILURE_INJECTION)
@@ -78,11 +81,18 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
   private static final DelayedJwksProxy JWKS =
       DelayedJwksProxy.start(KeycloakTestContainer.BACKCHANNEL + KeycloakSessions.CERTS_PATH);
   private static final Duration JWKS_DELAY = Duration.ofSeconds(5);
-  private static final Duration FETCH_FAILURE_BOUND = Duration.ofSeconds(4);
-  private static final Duration UNAFFECTED_BOUND = Duration.ofSeconds(1);
+
+  /** Half the 2 s JWKS read timeout, which bounded every unknown-kid request before the fix. */
+  private static final Duration BOUND = Duration.ofSeconds(1);
+
   private static final Duration REFETCH_INTERVAL = Duration.ofSeconds(30);
 
-  private static final int FIRST_WAVE = 6;
+  /** Request threads of this context's Tomcat, lowered from 48 so the first wave exceeds them. */
+  private static final int REQUEST_THREADS = 6;
+
+  /** Three times the request threads: each holds its thread for the 100 ms wait. */
+  private static final int FIRST_WAVE = 18;
+
   private static final int SECOND_WAVE = 4;
   private static final String ME = "/v1/console/me";
   private static final String UNAUTHENTICATED =
@@ -101,6 +111,8 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
     registry.add(
         "hookrelay.console.keycloak-admin.base-url", () -> KeycloakTestContainer.BACKCHANNEL);
     registry.add("hookrelay.console.keycloak-admin.client-secret", () -> BACKEND_ADMIN_SECRET);
+    registry.add("server.tomcat.threads.max", () -> REQUEST_THREADS);
+    registry.add("server.tomcat.threads.min-spare", () -> REQUEST_THREADS);
   }
 
   @BeforeAll
@@ -118,6 +130,7 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
 
   @LocalServerPort private int port;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private MeterRegistry meters;
 
   private ConsoleHttp console;
   private MachineHttp machine;
@@ -145,7 +158,7 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
 
   @Test
   void
-      givenJwksAnswersFiveSecondsLate_whenUnknownKidRequestsArrive_thenEachFailsWithinTimeoutsFetchesStayRateLimitedAndOthersUnaffected()
+      givenJwksAnswersFiveSecondsLate_whenUnknownKidWaveExceedsRequestThreads_thenEachFailsWithinTheWaitFetchesStayRateLimitedAndOthersUnaffected()
           throws Exception {
     // Given: a signed-in user whose key the backend fetched while the JWKS answered at once, and
     // a machine tenant
@@ -161,12 +174,13 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
     sampler.scheduleAtFixedRate(
         () -> busyThreads.accumulateAndGet(busyThreads(threadPool), Math::max),
         0,
-        20,
+        5,
         TimeUnit.MILLISECONDS);
 
-    // When: the JWKS answers five seconds late; a wave of unknown-kid requests arrives, and while
-    // it holds its request threads a cached-kid console request and a machine request, then a
-    // second wave
+    // When: the JWKS answers five seconds late; a wave of unknown-kid requests three times the
+    // request threads arrives, and while it fills every thread a cached-kid console request and a
+    // machine request, then a second wave
+    double expiriesBefore = waitExpiries();
     JWKS.delay(JWKS_DELAY);
     Instant slowSince = Instant.now();
     List<Future<Timed>> firstWave = new ArrayList<>();
@@ -178,10 +192,10 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
                   () -> console.get(ME, KeycloakSessions.withUnknownKid(tokens.accessToken())))));
     }
     Poll.until(
-        FETCH_FAILURE_BOUND,
-        Duration.ofMillis(10),
-        "the unknown-kid wave holding its request threads",
-        () -> busyThreads(threadPool) >= FIRST_WAVE);
+        Duration.ofSeconds(5),
+        Duration.ofMillis(5),
+        "the unknown-kid wave filling every request thread",
+        () -> busyThreads(threadPool) >= REQUEST_THREADS);
     Future<Timed> cachedKid =
         requests.submit(() -> timed("cached-kid", () -> console.get(ME, tokens.accessToken())));
     Future<Timed> machineCall = requests.submit(() -> timed("machine", () -> ingest(apiKey)));
@@ -191,6 +205,7 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
     for (Future<Timed> result : firstWave) {
       results.add(result.get(30, TimeUnit.SECONDS));
     }
+    double firstWaveExpiries = waitExpiries() - expiriesBefore;
     List<Callable<Timed>> secondWave = new ArrayList<>();
     for (int request = 0; request < SECOND_WAVE; request++) {
       secondWave.add(() ->
@@ -210,8 +225,10 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
             slowFetches,
             busyThreads.get());
 
-    // Then: every unknown-kid request is refused with 401 within the JWKS timeouts, not after the
-    // five-second delay, and never with 5xx
+    // Then: the first wave really filled the pool
+    assertThat(busyThreads.get()).isEqualTo(REQUEST_THREADS);
+    // Then: every unknown-kid request is the console 401 well before the 2 s read timeout, not
+    // after the five-second delay, and never 5xx
     List<Timed> unknown =
         results.stream().filter(timed -> timed.kind().equals("unknown-kid")).toList();
     assertThat(unknown).hasSize(FIRST_WAVE + SECOND_WAVE);
@@ -219,41 +236,48 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
       OpenApiContract.expect(timed.response(), 401);
       assertThat(KeycloakHttp.JSON.readTree(timed.response().body()).path("type").asString())
           .isEqualTo(UNAUTHENTICATED);
-      assertThat(timed.latency()).isLessThan(FETCH_FAILURE_BOUND);
+      assertThat(timed.latency()).as("unknown-kid latency").isLessThan(BOUND);
     }
+    // Then: each request of the first wave was refused because its wait expired, the refetch
+    // running off the request thread
+    assertThat(firstWaveExpiries).isEqualTo(FIRST_WAVE);
     // Then: at most two fetches reached the JWKS within the refetch interval
     assertThat(slowPhase).isLessThan(REFETCH_INTERVAL);
     assertThat(slowFetches).isBetween(1L, 2L);
-    // Then: the cached key and the machine API are unaffected
+    // Then: the cached key and the machine API, sent while the wave filled the pool, are unaffected
     Timed cached =
         results.stream()
             .filter(timed -> timed.kind().equals("cached-kid"))
             .findFirst()
             .orElseThrow();
     OpenApiContract.expect(cached.response(), 200);
-    assertThat(cached.latency()).isLessThan(UNAFFECTED_BOUND);
+    assertThat(cached.latency()).as("cached-kid latency").isLessThan(BOUND);
     Timed machineRequest =
         results.stream().filter(timed -> timed.kind().equals("machine")).findFirst().orElseThrow();
     OpenApiContract.expect(machineRequest.response(), 202);
-    assertThat(machineRequest.latency()).isLessThan(UNAFFECTED_BOUND);
-    // Then: each unknown-kid request of the wave held a request thread while it waited for the
-    // fetch (the threads' upper bound is not asserted: see the class comment)
-    assertThat(busyThreads.get()).isGreaterThanOrEqualTo(FIRST_WAVE);
+    assertThat(machineRequest.latency()).as("machine latency").isLessThan(BOUND);
     long p99 = unknown.stream().mapToLong(timed -> timed.latency().toMillis()).max().orElseThrow();
     LoggerFactory.getLogger(SlowJwksFailureInjectionTest.class)
         .info(
             "R9.1 S-A3: {} unknown-kid requests all 401, slowest {} ms; JWKS fetches during the {}"
-                + " ms slow phase={}; cached kid {} ms; machine {} ms; busy Tomcat threads max {}",
+                + " ms slow phase={}; cached kid {} ms; machine {} ms; busy Tomcat threads max {} of"
+                + " {}; first-wave wait expiries {}",
             unknown.size(),
             p99,
             slowPhase.toMillis(),
             slowFetches,
             cached.latency().toMillis(),
             machineRequest.latency().toMillis(),
-            busyThreads.get());
+            busyThreads.get(),
+            REQUEST_THREADS,
+            (long) firstWaveExpiries);
   }
 
   // ==================== HELPERS ====================
+
+  private double waitExpiries() {
+    return meters.get(HookRelayMeters.CONSOLE_JWKS_UNKNOWN_KID_WAIT_EXPIRIES).counter().count();
+  }
 
   /** One timed request: what it was, its response, how long it took. */
   private record Timed(String kind, HttpResponse<String> response, Duration latency) {
