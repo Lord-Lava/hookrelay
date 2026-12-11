@@ -37,6 +37,17 @@ export function formatUtcExact(instant: string): string {
   return `${text} UTC`;
 }
 
+/**
+ * `formatUtcExact` as the two lines a list shows it in: the date with its comma and the time with
+ * " UTC" ("8 Dec 2026," and "10:15:30 UTC"), so the server's text fits the width of a list's
+ * relative times. Joined with a space they are `formatUtcExact`'s text.
+ */
+export function formatUtcExactLines(instant: string): readonly [date: string, time: string] {
+  const text = formatUtcExact(instant);
+  const comma = text.indexOf(', ');
+  return comma < 0 ? [text, ''] : [text.slice(0, comma + 1), text.slice(comma + 2)];
+}
+
 /** "8 Dec 2026, 15:45:30 GMT+5:30": the exact local time with its UTC offset (detail pages). */
 export function formatLocalExact(instant: string, timeZone?: string): string {
   return new Intl.DateTimeFormat('en-GB', {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { formatLocalExact, formatRelative, formatTooltip, formatUtcExact, parseInstant } from '#lib/time.ts';
+import { formatLocalExact, formatRelative, formatTooltip, formatUtcExact, formatUtcExactLines, parseInstant } from '#lib/time.ts';
 
 // docs/design/dashboard.md section F.4 (D-UI5, Q-D3): fixed en-GB patterns, 24-hour clock, the
 // browser's time zone; the expected strings are Node.js's ICU output. The end-to-end test
@@ -33,6 +33,15 @@ describe('exact times', () => {
 
     // Then
     assert.equal(text, '8 Dec 2026, 10:15:30 UTC');
+  });
+
+  test('givenUtcInstant_whenFormattedAsListLines_thenDateLineAndTimeLineOfTheServerText', () => {
+    // Given / When
+    const lines = formatUtcExactLines('2026-09-28T23:59:59Z');
+
+    // Then: the widest date line of a month (RelativeTime.module.css sizes a list's time for it)
+    assert.deepEqual(lines, ['28 Sept 2026,', '23:59:59 UTC']);
+    assert.equal(lines.join(' '), formatUtcExact('2026-09-28T23:59:59Z'));
   });
 
   test('givenKolkataTimeZone_whenFormattedForDetailPage_thenLocalTimeWithOffset', () => {

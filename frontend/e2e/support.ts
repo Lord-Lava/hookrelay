@@ -805,12 +805,22 @@ export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInf
   await expectDialogContrastMeasured(page, testInfo, label);
 }
 
+/** How far a list's table may scroll beyond its designed width ({@link expectTableWithinItsWidth}). */
+const TABLE_WIDTH_SLACK_PX = 214;
+
 /**
  * A list's table stays near its designed width with values at the contract's maximum (F.7 UI
  * review): a cut value caps its column, so the table's region scrolls by at most a little more than
  * the designed width, the wider of the region and the table's own minimum width. Before the fix a
  * 128-character event type made its column 979 px wide and the region scrolled to 2185 px. Moved here
  * from operations-accessibility.spec.ts in F.7, unchanged, so the audit log uses the same check.
+ *
+ * "A little more" is {@link TABLE_WIDTH_SLACK_PX}: F.7's 160 px, measured while every list time read
+ * "just now" (54 px at 14 px Inter in Chromium), plus the 54 px by which a list's time is now wider
+ * in every state, since it has one width whatever its text (12ch, 108 px: RelativeTime.module.css,
+ * after main's Verify run 48651153833). With 160 px the audit log's widest contract row at 320 px
+ * (designed 832 px) measured 972 px of its 992 px limit with "just now", so a relative time such as
+ * "28 Sept 2025" (96 px) already exceeded it, and the stable time makes that row 1020 px.
  */
 export async function expectTableWithinItsWidth(page: Page, caption: string, label: string): Promise<void> {
   const region = page.getByRole('region', { name: caption, exact: true });
@@ -819,7 +829,67 @@ export async function expectTableWithinItsWidth(page: Page, caption: string, lab
     const minimum = table === null ? 0 : Number.parseFloat(getComputedStyle(table).minWidth) || 0;
     return { scroll: element.scrollWidth, designed: Math.max(element.clientWidth, minimum) };
   });
-  expect(scroll, `the ${caption} table's width on ${label} (designed ${designed} px)`).toBeLessThanOrEqual(designed + 160);
+  expect(scroll, `the ${caption} table's width on ${label} (designed ${designed} px)`).toBeLessThanOrEqual(designed + TABLE_WIDTH_SLACK_PX);
+}
+
+/**
+ * A list region's scroll width, its header cells' widths (to the tenth of a pixel) and its number of
+ * timestamps, and whether every one of them shows the server's exact UTC text, once the page's web
+ * fonts have loaded (Inter uses `display: swap`; in the fallback font 12ch is 100.7 instead of
+ * 108 px). " UTC" ends the exact-times text of "Show exact times" too, which these checks never
+ * press.
+ */
+async function tableWidthAndTimes(page: Page, caption: string): Promise<{ scroll: number; columns: number[]; times: number; serverText: boolean }> {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  return page.getByRole('region', { name: caption, exact: true }).evaluate((element) => {
+    const times = [...element.querySelectorAll('time')];
+    return {
+      scroll: element.scrollWidth,
+      columns: [...element.querySelectorAll('thead th')].map((cell) => Math.round(cell.getBoundingClientRect().width * 10) / 10),
+      times: times.length,
+      serverText: times.every((time) => (time.textContent ?? '').endsWith(' UTC')),
+    };
+  });
+}
+
+/**
+ * A list's width does not depend on the text of its timestamps (main's Verify run 48651153833: a
+ * check that ran before hydration measured the server's exact UTC text, "10 Dec 2026, 21:38:55 UTC",
+ * and the deliveries table was 934 px wide; before the fix this check measured 937 px with the
+ * server's text and 813 px hydrated at 1024 px, and the audit log 1103 px and 972 px at 320 px). The page is opened again in a second page of the same
+ * context with its script files withheld, so React never hydrates it and its times keep the server's
+ * text (the inline scripts that reveal the streamed content still run; without JavaScript the page
+ * would keep its loading skeleton); its table must be as wide as the live page's, whose times show
+ * relative text, within a pixel of rounding, and so must each column. Both pages must hold the same
+ * number of timestamps, at least one.
+ */
+export async function expectTableWidthIndependentOfTimeText(page: Page, caption: string, label: string): Promise<void> {
+  await expect
+    .poll(async () => (await tableWidthAndTimes(page, caption)).serverText, { message: `the ${caption} table's times show relative text on ${label}` })
+    .toBe(false);
+  const live = await tableWidthAndTimes(page, caption);
+  const served = await page.context().newPage();
+  try {
+    await served.setViewportSize(page.viewportSize() ?? { width: 1280, height: 720 });
+    await served.route(/\/_next\/static\/.*\.js(\?|$)/, (route) => route.abort());
+    await served.goto(page.url());
+    await expect(served.getByRole('region', { name: caption, exact: true })).toBeVisible();
+    const unhydrated = await tableWidthAndTimes(served, caption);
+    expect(unhydrated.times, `the ${caption} table's timestamps before hydration on ${label}`).toBe(live.times);
+    expect(unhydrated.serverText, `the ${caption} table shows the server's time text before hydration on ${label}`).toBe(true);
+    // The widths are the evidence of the run (numbers only), printed as the axe summaries are.
+    console.log(`table width ${JSON.stringify({ table: caption, page: label, live: live.scroll, liveColumns: live.columns, serverText: unhydrated.scroll, serverTextColumns: unhydrated.columns })}`);
+    expect(Math.abs(unhydrated.scroll - live.scroll), `the ${caption} table's width on ${label}: ${unhydrated.scroll} px with the server's time text, ${live.scroll} px live`).toBeLessThanOrEqual(1);
+    expect(unhydrated.columns.length, `the ${caption} table's columns before hydration on ${label}`).toBe(live.columns.length);
+    unhydrated.columns.forEach((width, column) => {
+      const liveWidth = live.columns[column] ?? 0;
+      expect(Math.abs(width - liveWidth), `column ${column + 1} of the ${caption} table on ${label}: ${width} px with the server's time text, ${liveWidth} px live`).toBeLessThanOrEqual(1);
+    });
+  } finally {
+    await served.close();
+  }
 }
 
 /**

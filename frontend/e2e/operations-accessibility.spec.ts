@@ -12,7 +12,7 @@ import {
   projectWithKey,
   receiver,
 } from './operations.ts';
-import { DASHBOARD, expectNoPageScroll, expectNoSeriousAxeViolations, expectTableWithinItsWidth, recordCreatedSecret, recordCspViolations, userFor } from './support.ts';
+import { DASHBOARD, expectNoPageScroll, expectNoSeriousAxeViolations, expectTableWidthIndependentOfTimeText, expectTableWithinItsWidth, recordCreatedSecret, recordCspViolations, userFor } from './support.ts';
 
 /**
  * Accessibility and reflow of the F.6 pages (docs/FRONTEND_PLAN.md F.6 J and M.5, design G): axe on
@@ -209,6 +209,12 @@ test('givenLongEndpointUrlAndEventType_whenOperationsPagesOpenedAt320_thenNoPage
     await expect(page.getByRole('button', { name: /^Filters/ })).toBeHidden();
     await expectNoPageScroll(page, `deliveries with the filters at ${width} px`);
     await expectTableWithinItsWidth(page, 'Deliveries, newest first', `deliveries at ${width} px`);
+    // and its width does not depend on its time text: with the server's exact UTC times, before
+    // hydration, it is as wide as with relative times (main's Verify runs 48651153833 at 1024 px and
+    // 48668934286 at 768 px). Not at 1280 px, where the region is wider than the table.
+    if (width < 1280) {
+      await expectTableWidthIndependentOfTimeText(page, 'Deliveries, newest first', `deliveries at ${width} px`);
+    }
   }
   await page.goto(`${base}/endpoints`);
   await expectTableWithinItsWidth(page, 'Endpoints', 'endpoints at 1280 px');
