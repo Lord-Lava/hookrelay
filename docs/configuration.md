@@ -153,6 +153,8 @@ with `sslmode=verify-full` for PostgreSQL and AMQPS for RabbitMQ.
 | `spring.datasource.hikari.minimum-idle` | `DB_POOL_MIN_IDLE` | `2` | = | `1` | = | = | = | internal | R3.4 |
 | `spring.datasource.hikari.connection-timeout` | `DB_CONNECTION_TIMEOUT_MS` | `2000` (ms) | = | = | = | = | = | internal | R3.4 |
 | `spring.datasource.hikari.validation-timeout` | none (`application.yml`) | `3000` (ms) | = | = | = | = | = | internal | pre-remediation; documented in v0.1.1 |
+| `spring.datasource.hikari.data-source-properties.socketTimeout` | `DB_SOCKET_TIMEOUT_SECONDS` | `60` (s; pgjdbc `socketTimeout`, longest wait for any read on a pooled connection) | = | = (`3` in `DatabaseSocketTimeoutIntegrationTest`) | = (never `0`, which disables it) | = | = | internal | R3.4 follow-up (R9.1-D1) |
+| `hookrelay.database.migration-socket-timeout-seconds` | `DB_MIGRATION_SOCKET_TIMEOUT_SECONDS` | `0` (s; no bound) | = | = | = | = | = | internal | R3.4 follow-up (R9.1-D1) |
 | `spring.rabbitmq.host` | `SPRING_RABBITMQ_HOST` | `localhost` | Compose service `rabbitmq` | Testcontainers broker | container on the internal network, plaintext (accepted risk below) | managed broker over AMQPS (`spring.rabbitmq.ssl.enabled=true`) | as paid production | internal | pre-remediation; R8.3 |
 | `spring.rabbitmq.port` | `SPRING_RABBITMQ_PORT` | `5672` | = | Testcontainers port | = | `5671` (AMQPS) | `5671` (AMQPS) | internal | pre-remediation; R8.3 |
 | `spring.rabbitmq.username` | `SPRING_RABBITMQ_USERNAME` | `hookrelay` | = | Testcontainers admin, or a generated per-test user | `hookrelay`, the only broker user: no management tag, permissions on `^hookrelay\.` (`deploy/rabbitmq/20-hookrelay-application-user.conf`) | as beta | as beta | internal | pre-remediation; R8.3 |
@@ -173,6 +175,17 @@ v0.1.0 on the Azure host failed this way and Docker restarted the backend (v0.1.
   level, so every later setup, on a healthy server too, fails with `Transaction isolation level -1
   not supported.` and every `getConnection()` times out after `connection-timeout` (observed with
   HikariCP 7.0.2 and pgjdbc 42.7.14). Only a new process recovers, which is what Docker's restart gives.
+
+`socketTimeout` (defect R9.1-D1) bounds every read on a pooled connection, so a database that stops
+answering without closing its connections (a frozen host or container, a network partition) fails
+the statement after 60 s with `08006` instead of blocking the thread until the database answers: the
+fan-out consumer pauses, HTTP requests are answered 503 with `Retry-After`, background loops retry
+on their next run. 60 s is twice the longest legitimate wait for one reply (docs/PHASE_3_DELIVERY_ENGINE.md,
+"Database hang behaviour"). It is a pgjdbc connection property passed through HikariCP, in whole
+seconds; a `socketTimeout` in `SPRING_DATASOURCE_URL` takes precedence over it. Flyway's migration
+connections get `hookrelay.database.migration-socket-timeout-seconds` instead (0, no bound), because
+a migration's length grows with the data; a value from 0 to 2147483 is accepted, anything else
+fails startup.
 
 Raising the value would hide a stalled database and lengthen every borrow-time check; investigate the
 stall instead. `ConnectionPoolFirstConnectionStallIntegrationTest` pins the startup behaviour with the

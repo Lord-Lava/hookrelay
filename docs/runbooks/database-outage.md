@@ -12,6 +12,11 @@ because the symptoms overlap.
   15 minutes (the table is not writable; authentication still works).
 - Symptoms: readiness (`/actuator/health/readiness` on port 9090) answers 503 with `db` `DOWN`;
   `HookRelayApi5xxRatio`; fan-out paused.
+- A database that hangs instead of refusing connections (a frozen host or container, a network
+  partition): statements already in flight fail after the pgjdbc `socketTimeout`
+  (`DB_SOCKET_TIMEOUT_SECONDS`, default 60 s) with `08006`, logged by HikariCP as `marked as broken
+  because of SQLSTATE(08006)`; new connections then time out after `DB_CONNECTION_TIMEOUT_MS`.
+  Requests in flight take up to the socket timeout to be answered 503 (defect R9.1-D1).
 
 ## Severity
 
@@ -50,7 +55,10 @@ SELECT setting AS max_connections FROM pg_settings WHERE name = 'max_connections
 ## Actions
 
 1. PostgreSQL down: start it (`docker compose up -d postgres`); the backend reconnects on its own,
-   readiness returns to 200 and the fan-out consumer resumes.
+   readiness returns to 200 and the fan-out consumer resumes. A hung PostgreSQL (`pg_isready`
+   does not answer, `docker compose ps` shows it running or paused) is the same case: make it
+   answer again or restart it; the backend needs no restart, because no thread waits longer than
+   the socket timeout. Do not set `DB_SOCKET_TIMEOUT_SECONDS=0`: it disables the bound.
 2. A long transaction or lock holder outside HookRelay (a manual session): end that session with
    `SELECT pg_cancel_backend(12345);` for the pid found above, then `pg_terminate_backend` if it does
    not stop. Never terminate HookRelay's own sessions blindly; restart the instance instead.

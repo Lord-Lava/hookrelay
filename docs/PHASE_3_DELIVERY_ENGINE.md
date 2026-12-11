@@ -797,6 +797,8 @@ delivery workers. Each component reserves connections as follows:
 | `spring.datasource.hikari.minimum-idle` | `2` | `DB_POOL_MIN_IDLE` | Idle connections kept open |
 | `spring.datasource.hikari.connection-timeout` | `2000` (ms) | `DB_CONNECTION_TIMEOUT_MS` | Longest wait for a pooled connection (Hikari minimum 250 ms) |
 | `server.tomcat.threads.max` | `48` | `HTTP_MAX_THREADS` | Tomcat request threads |
+| `spring.datasource.hikari.data-source-properties.socketTimeout` | `60` (s) | `DB_SOCKET_TIMEOUT_SECONDS` | pgjdbc read timeout of every pooled connection; `0` disables it (never in production) |
+| `hookrelay.database.migration-socket-timeout-seconds` | `0` (s, no bound) | `DB_MIGRATION_SOCKET_TIMEOUT_SECONDS` | Read timeout of Flyway's migration connections, replacing `socketTimeout` while Flyway holds them |
 
 Startup rule (fail fast). `ConnectionBudgetValidator` aborts startup with an
 `IllegalStateException` when `maximum-pool-size < spring.task.scheduling.pool.size +
@@ -810,16 +812,67 @@ at once with `503 Service Unavailable`, `application/problem+json` detail "Datab
 unavailable", `Retry-After: 2` and `Cache-Control: no-store`, both from the admission filter and
 from controllers (a `@Transactional` method reports the timeout as
 `CannotCreateTransactionException`, which is mapped only when a pool timeout caused it). Transient
-database failures (query timeouts, lock timeouts, deadlocks) get the same 503. Integrity violations
-and other non-transient failures stay 500. The response never contains SQL, SQL states, host names
-or exception messages. Ingestion durability is unchanged: a 503 means nothing was committed, and the
-client retries. The signing-unavailable 503 now also carries `Retry-After: 5` and `Cache-Control:
+database failures (query timeouts, lock timeouts, deadlocks) and connections lost while in use
+(SQLSTATE class `08`, below) get the same 503. Integrity violations and other non-transient failures
+stay 500. The response never contains SQL, SQL states, host names or exception messages. Ingestion
+durability is unchanged: a 503 means nothing was committed, and the client retries. The one
+exception is a connection lost while its `COMMIT` is in flight: the outcome is then unknown, as for
+any 5xx, and a client that retries with the same `Idempotency-Key` gets the original event if it
+was committed (`Idempotent-Replayed: true`). The signing-unavailable 503 now also carries `Retry-After: 5` and `Cache-Control:
 no-store`.
 
 The maintainer approved these numbers on 2026-12-02 as the private-beta budget; the capacity
 benchmarks (remediation steps R5.4 and R5.4b, docs/capacity/README.md) did not require a change,
 and the completion-triggered claim of R5.4b still holds one connection at a time on the dispatch
 thread. Environment variables change them without a rebuild.
+
+Database hang behaviour (defect R9.1-D1, a follow-up of this step). A database that stops
+answering without closing its connections (a frozen host or container, a network partition) used to
+block every thread that had a statement in flight, without limit: PostgreSQL's `statement_timeout`
+and `lock_timeout` cannot fire on a frozen server, the cancel request of a JDBC query timeout is
+not answered either, and HikariCP validates a borrowed connection only after 500 ms of idleness, so
+a recently used one is handed out unchecked. R9.1's failure injection (`docker pause` of PostgreSQL)
+reproduced it on the fan-out listener, blocked in `PgConnection.getTransactionIsolation` under
+`EventFanoutService.fanOut`. pgjdbc's `socketTimeout` now bounds every read on a pooled connection
+(`DB_SOCKET_TIMEOUT_SECONDS`, default 60 s); it is a driver property, so it covers HTTP request
+threads, the fan-out listeners, the outbox publisher, the dispatcher and workers and every scheduler
+loop alike.
+
+- The bound is twice the longest legitimate wait for one reply. Statements with a server-side bound
+  take at most 10 s (`statement_timeout` of fan-out, retention batches and endpoint deletion; the
+  metrics sampler 2 s). Spring transaction timeouts (fan-out and delivery worker 10 s, rejection
+  record 5 s, retention batch 30 s) end a transaction's statements at most 30 s after it began.
+  Statements without a server bound (claims, `FOR UPDATE` and `pg_advisory_xact_lock` waits, HTTP
+  handlers) wait only for those transactions.
+- On expiry pgjdbc closes the connection (`08006`, "An I/O error occurred while sending to the
+  backend"), and HikariCP evicts it. In a transaction the rollback then fails on the closed
+  connection (`Connection is closed`, no SQLSTATE) and Spring reports that `TransactionSystemException`
+  with the original failure as its application exception. The fan-out consumer classifies both as
+  infrastructure: it pauses with backoff and leaves the notification unacknowledged, so nothing is
+  rejected or dead-lettered, and the event fans out once after the database answers.
+  `DatabaseUnavailability` classifies SQLSTATE class `08`, and a failed rollback after a temporary
+  failure, as temporary, so HTTP requests get the 503 above. Background loops log the failure and
+  retry on their next run.
+- PostgreSQL itself is not told: the server-side session of a timed-out connection keeps its locks
+  until it notices the closed socket (when it next writes, or when its own timeout fires after the
+  server resumes). It never commits, because the client never sends `COMMIT`.
+- A write waiting behind a long lock holder, such as a transactional index build of a migration run
+  by another instance during a rolling deploy, fails after 60 s as a connection failure and is
+  retried, instead of waiting for the migration.
+- Flyway's migrations do not use the runtime bound (`FlywayMigrationSocketTimeout` sets
+  `DB_MIGRATION_SOCKET_TIMEOUT_SECONDS`, default 0, no bound, on each connection Flyway takes; HikariCP
+  restores `socketTimeout` when Flyway returns it). A migration's index builds and backfills grow
+  with the data, and a migration cut off by the runtime bound would fail every start. A start that
+  hangs on a frozen database is visible: readiness never turns UP.
+- `tcpKeepAlive`, `keepalive-time` and `max-lifetime` are unchanged: they detect dead idle
+  connections, which HikariCP's validation on borrow already covers, and do not bound a read in
+  progress.
+
+`DatabaseSocketTimeoutIntegrationTest` proves it with a 3 s bound: with PostgreSQL paused while the
+fan-out waits inside a statement, the consumer pauses within the bound plus 5 s, rejects nothing,
+and fans the event out exactly once after the pause ends; a statement on a recently used connection
+fails within the bound as a temporary unavailability. Without the setting both hang until the
+database answers.
 
 Saturation behaviour. With every worker busy, the poller claims nothing until a worker is free;
 due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant holds at most

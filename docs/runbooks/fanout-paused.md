@@ -11,8 +11,8 @@ First-response runbook for a paused fan-out consumer (remediation steps R6.3 and
 ## Severity
 
 Warning. The consumer pauses after an infrastructure failure (the database cannot be reached, is
-shutting down or out of resources, an acknowledgement failed, or a rejection could not be
-recorded) and retries itself with a backoff of 1 to 60 seconds. Notifications stay in the queue;
+shutting down or out of resources, or stopped answering for longer than `DB_SOCKET_TIMEOUT_SECONDS`,
+an acknowledgement failed, or a rejection could not be recorded) and retries itself with a backoff of 1 to 60 seconds. Notifications stay in the queue;
 nothing is lost, delivery is delayed.
 
 ## Diagnosis
