@@ -2,6 +2,7 @@ package com.hookrelay.common;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.net.SocketTimeoutException;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.util.stream.Stream;
@@ -28,6 +29,17 @@ class DatabaseUnavailabilityTest {
   private static final SQLTransientConnectionException POOL_TIMEOUT =
       new SQLTransientConnectionException("Connection is not available, request timed out");
 
+  /** pgjdbc's failure when {@code socketTimeout} expires during a read (defect R9.1-D1). */
+  private static final SQLException SOCKET_TIMEOUT =
+      new SQLException(
+          "An I/O error occurred while sending to the backend.",
+          "08006",
+          new SocketTimeoutException("Read timed out"));
+
+  /** pgjdbc's failure on a connection it has already closed. */
+  private static final SQLException CONNECTION_CLOSED =
+      new SQLException("This connection has been closed.", "08003");
+
   // ==================== CLASSIFICATION TESTS ====================
 
   static Stream<Arguments> temporaryFailures() {
@@ -39,7 +51,28 @@ class DatabaseUnavailabilityTest {
         Arguments.of(new CannotCreateTransactionException("Could not open", POOL_TIMEOUT)),
         Arguments.of(
             new CannotCreateTransactionException(
-                "Could not open", new IllegalStateException("wrapped", POOL_TIMEOUT))));
+                "Could not open", new IllegalStateException("wrapped", POOL_TIMEOUT))),
+        Arguments.of(new DataAccessResourceFailureException("I/O error", SOCKET_TIMEOUT)),
+        Arguments.of(new DataAccessResourceFailureException("closed", CONNECTION_CLOSED)),
+        Arguments.of(
+            new DataAccessResourceFailureException(
+                "JDBC rollback", new IllegalStateException("wrapped", CONNECTION_CLOSED))),
+        Arguments.of(new CannotCreateTransactionException("Could not open", SOCKET_TIMEOUT)),
+        Arguments.of(
+            rollbackFailure(new DataAccessResourceFailureException("I/O error", SOCKET_TIMEOUT))),
+        Arguments.of(rollbackFailure(new CannotAcquireLockException("lock timeout"))));
+  }
+
+  /**
+   * The exception a transaction raises when its rollback fails after {@code application} on a
+   * connection HikariCP has closed: the rollback failure carries no SQLSTATE.
+   */
+  private static TransactionSystemException rollbackFailure(RuntimeException application) {
+    TransactionSystemException rollback =
+        new TransactionSystemException(
+            "JDBC rollback failed", new SQLException("Connection is closed"));
+    rollback.initApplicationException(application);
+    return rollback;
   }
 
   @ParameterizedTest
@@ -59,6 +92,14 @@ class DatabaseUnavailabilityTest {
         Arguments.of(new DataIntegrityViolationException("constraint")),
         Arguments.of(new DuplicateKeyException("duplicate")),
         Arguments.of(new DataAccessResourceFailureException("resource")),
+        Arguments.of(
+            new DataAccessResourceFailureException(
+                "too many connections", new SQLException("x", "53300"))),
+        Arguments.of(
+            new DataAccessResourceFailureException(
+                "no state", new SQLException("x", (String) null))),
+        Arguments.of(
+            rollbackFailure(new DataIntegrityViolationException("constraint, then rollback"))),
         Arguments.of(new RecoverableDataAccessException("recoverable")),
         Arguments.of(new CannotCreateTransactionException("Could not open", new SQLException("x"))),
         Arguments.of(new CannotCreateTransactionException("Could not open")),
