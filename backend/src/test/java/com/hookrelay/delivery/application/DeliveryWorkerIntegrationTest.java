@@ -629,13 +629,12 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     // When
     DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
 
-    // Then: due when the receiver asked (whole seconds, so up to 1 s earlier), never later
+    // Then: never before the receiver's instant (R9.1-D2), and never more than max-retry-after
+    // (one hour) after the worker's own clock reading
     Instant after = Instant.now();
     assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     Delivery scheduled = deliveries.find(project, claimed.id()).orElseThrow();
-    assertThat(scheduled.nextAttemptAt())
-        .isBetween(retryAfter.minusSeconds(2), retryAfter)
-        .isBeforeOrEqualTo(after.plusSeconds(3600));
+    assertThat(scheduled.nextAttemptAt()).isBetween(retryAfter, after.plusSeconds(3600));
     assertThat(scheduled.lastErrorCode()).isEqualTo("HTTP_429");
   }
 

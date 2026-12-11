@@ -139,7 +139,9 @@ Given the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers and 
 - Retries follow an explicit schedule with jitter: by default 8 attempts per delivery cycle, the
   retries about 10 s, 1 min, 5 min, 30 min, 2 h, 5 h and 10 h apart (each within +/-50 %), the
   last one about 17.6 hours after the first and always within 24 hours of the cycle's start. A
-  `Retry-After` up to 1 hour is honoured. Operators can change the schedule. The schedule,
+  `Retry-After` up to 1 hour is honoured: the next attempt is not made before the time it asks
+  for (delay-seconds count from when HookRelay received the response), unless the cycle's 24-hour
+  limit comes first. Operators can change the schedule. The schedule,
   classification table and limits are documented in
   [`PHASE_3_DELIVERY_ENGINE.md`](PHASE_3_DELIVERY_ENGINE.md) (sections 3 and 4).
 - Deliveries may arrive out of order. Use `createdAt` and your own state to order events.

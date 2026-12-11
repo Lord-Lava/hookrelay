@@ -183,7 +183,10 @@ documented 24 h retry window was never reached (audit M-05).
   delays (remediation step R1.4 finding); `RetryJitterSourceTest` now compares two JVMs.
 - **Retry-After.** A positive hint on a retryable response is honoured when it is longer than the
   jittered delay, up to `max-retry-after` (1 h); a longer hint is shortened to 1 h. Zero, negative
-  or past hints are ignored.
+  or past hints are ignored. The worker reads its clock after the response arrived and rounds the
+  time left until the hinted instant (receipt plus delta-seconds, or the HTTP date) up to whole
+  seconds, so an honoured hint is never due early; it is due less than one second late. Only
+  `max-retry-after` and the deadline clamp below can make it earlier.
 - **Deadline clamp.** No retry is scheduled later than `cycle_deadline - deadline-margin` (60 s
   before the deadline), which leaves the dispatcher time to claim it. A delay that would cross that
   instant, including a long Retry-After, is clamped to it instead of losing the attempt. When that
