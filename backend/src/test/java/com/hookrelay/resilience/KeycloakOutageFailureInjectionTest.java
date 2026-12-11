@@ -231,6 +231,7 @@ class KeycloakOutageFailureInjectionTest extends AbstractDispatcherEnabledIntegr
 
     Duration readyLost;
     Instant restoredAt;
+    Throwable failure = null;
     try {
       // When: Keycloak's database refuses every connection and its sessions are terminated
       Instant cutAt = Instant.now();
@@ -248,10 +249,16 @@ class KeycloakOutageFailureInjectionTest extends AbstractDispatcherEnabledIntegr
       OpenApiContract.expect(console.get(ME, tokens.accessToken()), 200);
       UUID event = ingest(tenant);
       scenario.awaitStatus(tenant.project(), event, "DELIVERED");
+    } catch (Throwable thrown) {
+      failure = thrown;
+      throw thrown;
     } finally {
       // When: the database accepts Keycloak again
       refuseKeycloakDatabase(false);
       restoredAt = Instant.now();
+      if (failure != null) {
+        awaitReadyAfterFailure(failure);
+      }
     }
 
     // Then: Keycloak serves sign-in again by itself, without a restart
@@ -386,6 +393,23 @@ class KeycloakOutageFailureInjectionTest extends AbstractDispatcherEnabledIntegr
   /** A PostgreSQL quoted identifier: double quotes around the name, embedded quotes doubled. */
   private static String quotedIdentifier(String name) {
     return '"' + name.replace("\"", "\"\"") + '"';
+  }
+
+  /**
+   * After a failed assertion during the database cut, waits (bounded) until Keycloak is ready
+   * again, so that the next test does not meet a Keycloak still reconnecting to its database; a
+   * timeout here is added to the original failure instead of replacing it.
+   */
+  private static void awaitReadyAfterFailure(Throwable failure) {
+    try {
+      Poll.until(
+          KeycloakSessions.startTimeout(),
+          Duration.ofSeconds(1),
+          "Keycloak ready again after a failed database-cut test",
+          () -> readiness() == 200);
+    } catch (AssertionError | RuntimeException notReady) {
+      failure.addSuppressed(notReady);
+    }
   }
 
   /** The status of Keycloak's readiness endpoint on its current management port, or -1. */
