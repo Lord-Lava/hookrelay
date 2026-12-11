@@ -188,7 +188,6 @@ class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTes
       // Given: the listener's fan-out transaction is blocked inside a statement at the gate, on a
       // connection in use
       long started = System.nanoTime();
-      long holdEnd = started + outageHold().toNanos();
       consumer.start();
       Poll.until(
           Duration.ofSeconds(10),
@@ -197,6 +196,8 @@ class DatabaseOutageFailureInjectionTest extends AbstractHookRelayIntegrationTes
           () -> gate.waiting() >= 1);
 
       try (ContainerPause _ = ContainerPause.pause(SharedContainers.postgres())) {
+        // The hold is measured from the pause itself; started (above) times the consumer
+        long holdEnd = System.nanoTime() + outageHold().toNanos();
         // When: PostgreSQL stops answering while that statement waits for its reply
         // Then: the consumer pauses within the socket, connection and validation timeouts plus a
         // margin, as an infrastructure failure, without rejecting the message
