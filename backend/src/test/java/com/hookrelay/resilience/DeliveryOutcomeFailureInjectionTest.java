@@ -159,12 +159,11 @@ class DeliveryOutcomeFailureInjectionTest extends AbstractDispatcherEnabledInteg
             requests.getFirst().receivedAt(),
             ((Timestamp) scheduled.get("next_attempt_at")).toInstant());
     // Both instants come from this JVM's clock (the receiver's receipt of the request, the
-    // worker's due time). The lower bound is one second short of Retry-After because of defect
-    // R9.1-D2 (docs/verification/FAILURE_INJECTION_EVIDENCE.md): the worker floors the seconds
-    // left until the transport's retryAt (response receipt + Retry-After) and adds them to its own
-    // later clock, so the retry is due up to one second before the time the receiver asked for.
-    // Tighten it to Retry-After when the fix merges.
-    assertThat(wait).isGreaterThanOrEqualTo(Duration.ofSeconds(RETRY_AFTER_SECONDS - 1));
+    // worker's due time). The receiver read the request before HookRelay received its 429, and
+    // the retry is never due before that response's receipt plus Retry-After (the fix of defect
+    // R9.1-D2, docs/verification/FAILURE_INJECTION_EVIDENCE.md), so it is never due before
+    // Retry-After has passed since the receiver read the request.
+    assertThat(wait).isGreaterThanOrEqualTo(Duration.ofSeconds(RETRY_AFTER_SECONDS));
     assertThat(wait).isLessThanOrEqualTo(Duration.ofSeconds(RETRY_AFTER_SECONDS + 5));
     LoggerFactory.getLogger(DeliveryOutcomeFailureInjectionTest.class)
         .info(
