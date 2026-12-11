@@ -60,7 +60,10 @@ class DatabaseUnavailabilityTest {
         Arguments.of(new CannotCreateTransactionException("Could not open", SOCKET_TIMEOUT)),
         Arguments.of(
             rollbackFailure(new DataAccessResourceFailureException("I/O error", SOCKET_TIMEOUT))),
-        Arguments.of(rollbackFailure(new CannotAcquireLockException("lock timeout"))));
+        Arguments.of(rollbackFailure(new CannotAcquireLockException("lock timeout"))),
+        Arguments.of(
+            new DataAccessResourceFailureException(
+                "communication", new SQLException("x", "08S01"))));
   }
 
   /**
@@ -98,6 +101,16 @@ class DatabaseUnavailabilityTest {
         Arguments.of(
             new DataAccessResourceFailureException(
                 "no state", new SQLException("x", (String) null))),
+        Arguments.of(
+            new DataAccessResourceFailureException(
+                "protocol violation", new SQLException("x", "08P01"))),
+        Arguments.of(
+            new DataAccessResourceFailureException(
+                "transaction resolution unknown", new SQLException("x", "08007"))),
+        Arguments.of(
+            new TransactionSystemException(
+                "JDBC rollback failed after a lost commit",
+                new SQLException("Connection is closed"))),
         Arguments.of(
             rollbackFailure(new DataIntegrityViolationException("constraint, then rollback"))),
         Arguments.of(new RecoverableDataAccessException("recoverable")),
