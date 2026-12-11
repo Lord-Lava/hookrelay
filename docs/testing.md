@@ -441,11 +441,13 @@ Rules of the suite, on top of the rules for new tests:
   for the same Nimbus reason: scenario S-A1 must show the cached key set serving tokens after the
   cache expired, and the failure counter staying flat once Keycloak is back.
 - Third exception (remediation step R9.1): `resilience.DatabaseOutageFailureInjectionTest` holds
-  PostgreSQL paused for about 20 seconds, measured on `System.nanoTime()` through `Poll`: Hikari's
-  connection-timeout (2 s) plus validation-timeout (3 s) plus the fan-out transaction timeout
-  (10 s) plus a 5-second margin. The timeouts that could turn the outage into a reject are
-  enforced by Hikari, pgjdbc and Spring's transaction manager on real time, so no injected `Clock`
-  can move them; every probe during the hold asserts that nothing was rejected or dead-lettered.
+  PostgreSQL paused for about 23 seconds, measured on `System.nanoTime()` through `Poll`: the
+  pgjdbc socket timeout (3 s in that test) plus Hikari's connection-timeout (2 s) plus
+  validation-timeout (3 s) plus the fan-out transaction timeout (10 s) plus a 5-second margin. The
+  timeouts that end the wait or could turn the outage into a reject are enforced by pgjdbc, Hikari
+  and Spring's transaction manager on real time, so no injected `Clock` can move them; the test
+  asserts that the consumer paused within the first four of them plus the margin, and every probe
+  during the hold asserts that nothing was rejected or dead-lettered.
 
 ## Tags
 
