@@ -833,15 +833,25 @@ export async function expectTableWithinItsWidth(page: Page, caption: string, lab
 }
 
 /**
- * A list region's scroll width and its header cells' widths (to the tenth of a pixel), and whether
- * every timestamp in it shows the server's exact UTC text.
+ * A list region's scroll width, its header cells' widths (to the tenth of a pixel) and its number of
+ * timestamps, and whether every one of them shows the server's exact UTC text, once the page's web
+ * fonts have loaded (Inter uses `display: swap`; in the fallback font 12ch is 100.7 instead of
+ * 108 px). " UTC" ends the exact-times text of "Show exact times" too, which these checks never
+ * press.
  */
-async function tableWidthAndTimes(page: Page, caption: string): Promise<{ scroll: number; columns: number[]; serverText: boolean }> {
-  return page.getByRole('region', { name: caption, exact: true }).evaluate((element) => ({
-    scroll: element.scrollWidth,
-    columns: [...element.querySelectorAll('thead th')].map((cell) => Math.round(cell.getBoundingClientRect().width * 10) / 10),
-    serverText: [...element.querySelectorAll('time')].every((time) => (time.textContent ?? '').endsWith(' UTC')),
-  }));
+async function tableWidthAndTimes(page: Page, caption: string): Promise<{ scroll: number; columns: number[]; times: number; serverText: boolean }> {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  return page.getByRole('region', { name: caption, exact: true }).evaluate((element) => {
+    const times = [...element.querySelectorAll('time')];
+    return {
+      scroll: element.scrollWidth,
+      columns: [...element.querySelectorAll('thead th')].map((cell) => Math.round(cell.getBoundingClientRect().width * 10) / 10),
+      times: times.length,
+      serverText: times.every((time) => (time.textContent ?? '').endsWith(' UTC')),
+    };
+  });
 }
 
 /**
@@ -852,7 +862,8 @@ async function tableWidthAndTimes(page: Page, caption: string): Promise<{ scroll
  * context with its script files withheld, so React never hydrates it and its times keep the server's
  * text (the inline scripts that reveal the streamed content still run; without JavaScript the page
  * would keep its loading skeleton); its table must be as wide as the live page's, whose times show
- * relative text, within a pixel of rounding. The live page must hold at least one timestamp.
+ * relative text, within a pixel of rounding, and so must each column. Both pages must hold the same
+ * number of timestamps, at least one.
  */
 export async function expectTableWidthIndependentOfTimeText(page: Page, caption: string, label: string): Promise<void> {
   await expect
@@ -866,10 +877,16 @@ export async function expectTableWidthIndependentOfTimeText(page: Page, caption:
     await served.goto(page.url());
     await expect(served.getByRole('region', { name: caption, exact: true })).toBeVisible();
     const unhydrated = await tableWidthAndTimes(served, caption);
+    expect(unhydrated.times, `the ${caption} table's timestamps before hydration on ${label}`).toBe(live.times);
     expect(unhydrated.serverText, `the ${caption} table shows the server's time text before hydration on ${label}`).toBe(true);
     // The widths are the evidence of the run (numbers only), printed as the axe summaries are.
     console.log(`table width ${JSON.stringify({ table: caption, page: label, live: live.scroll, liveColumns: live.columns, serverText: unhydrated.scroll, serverTextColumns: unhydrated.columns })}`);
     expect(Math.abs(unhydrated.scroll - live.scroll), `the ${caption} table's width on ${label}: ${unhydrated.scroll} px with the server's time text, ${live.scroll} px live`).toBeLessThanOrEqual(1);
+    expect(unhydrated.columns.length, `the ${caption} table's columns before hydration on ${label}`).toBe(live.columns.length);
+    unhydrated.columns.forEach((width, column) => {
+      const liveWidth = live.columns[column] ?? 0;
+      expect(Math.abs(width - liveWidth), `column ${column + 1} of the ${caption} table on ${label}: ${width} px with the server's time text, ${liveWidth} px live`).toBeLessThanOrEqual(1);
+    });
   } finally {
     await served.close();
   }
