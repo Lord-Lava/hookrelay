@@ -66,9 +66,10 @@ frontend commands ran in the pinned `node:26.15.0-alpine3.24` image without netw
 | `npm test` (frontend, Node.js image) | 0 | 939 tests in 146 suites, 939 passed, 0 failed, 0 skipped; `AppShell/pending-content.ts` 100 % lines, branches and functions |
 | `python3 -m unittest scripts.test_verify_dashboard_e2e` | 0 | 53 tests, `OK` (103 and 1 tests per browser) |
 | `python3 scripts/verify-dashboard-e2e.py --check-shards` | 0 | 15 spec files, 103 main and 1 backend-401 tests, each in exactly one of 2 shards |
-| `python3 scripts/verify-dashboard-e2e.py` (both browsers) | 1 | Not a test failure: the Docker daemon restarted during the run (other services' containers restarted at the same time) and killed the Playwright container (exit 137) after 103 Chromium and 80 Firefox main-phase tests had passed, none failed; the harness removed the stack |
+| `python3 scripts/verify-dashboard-e2e.py` (both browsers) | 1 | Not a test failure: the Docker daemon apparently restarted during the run (indirect evidence: other services' long-running containers restarted at the same time) and killed the Playwright container (exit 137) after 103 Chromium and 80 Firefox main-phase tests had passed, none failed; the harness removed the stack |
 | `python3 scripts/verify-dashboard-e2e.py --project firefox` | 0 | main phase 103 tests, backend-401 phase 1, 0 failures, errors or skips; no created secret in any of the 17 log captures |
 | `python3 scripts/verify-dashboard-e2e.py --project chromium` | 0 | main phase 103 tests, backend-401 phase 1, 0 failures, errors or skips; no created secret in any of the 17 log captures |
+| Second independent review, focused `keyboard.spec.ts` and `idle.spec.ts` runs (both browsers; the reviewer's runs) | 1, 1, 0 | Red before the fix: with the Tab handler a no-op, the deterministic skeleton test failed at its first `expect(main).toBeFocused()` (focus not on `main`) in both browsers, and with `pageshow` resuming on every event the bfcache test failed with a fourth read. With `HOLD_LIMIT_MS = 5_000` the skeleton test failed at the 1 s limit (`expect(footerLink).toBeFocused()`). Unmutated: 54 of 54 passed |
 
 Before the review, the same tree without its fixes passed the whole suite in both browsers in one
 run (102 main and 1 backend-401 tests per browser). The red runs of the skip-link test were made
