@@ -15,13 +15,11 @@ import com.hookrelay.testsupport.keycloak.KeycloakSessions;
 import com.hookrelay.testsupport.keycloak.KeycloakSessions.Tokens;
 import com.hookrelay.testsupport.keycloak.KeycloakTestContainer;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
-import io.micrometer.core.instrument.Gauge;
-import io.micrometer.core.instrument.MeterRegistry;
+import java.lang.management.ManagementFactory;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -32,6 +30,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import javax.management.JMException;
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -107,7 +108,6 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
 
   @LocalServerPort private int port;
   @Autowired private JdbcTemplate jdbc;
-  @Autowired private MeterRegistry meters;
 
   @Value("${server.tomcat.threads.max}")
   private int tomcatThreads;
@@ -146,15 +146,13 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
     OpenApiContract.expect(console.get(ME, tokens.accessToken()), 200);
     String apiKey = machineApiKey();
     OpenApiContract.expect(ingest(apiKey), 202);
-    // Every connector's busy-thread gauge (the application's and the management listener's): the
-    // registry holds one per connector, so the sum is the request threads in use
+    // The busy request threads of this application's own connector, read from Tomcat's thread
+    // pool MBean for the local port: the tomcat.threads.busy meter can be bound to an earlier
+    // embedded Tomcat of the same test JVM (e2eTest starts several) and then reads 0
+    ObjectName threadPool = threadPoolOf(port);
     AtomicLong busyThreads = new AtomicLong();
-    Collection<Gauge> busy = meters.find("tomcat.threads.busy").gauges();
-    assertThat(busy).isNotEmpty();
     sampler.scheduleAtFixedRate(
-        () ->
-            busyThreads.accumulateAndGet(
-                busy.stream().mapToLong(gauge -> Math.round(gauge.value())).sum(), Math::max),
+        () -> busyThreads.accumulateAndGet(busyThreads(threadPool), Math::max),
         0,
         20,
         TimeUnit.MILLISECONDS);
@@ -261,6 +259,29 @@ class SlowJwksFailureInjectionTest extends AbstractHookRelayIntegrationTest {
         apiKey,
         "{\"eventType\":\"resilience.jwks\",\"data\":{\"r91\":true}}",
         Map.of());
+  }
+
+  /** Tomcat's {@code ThreadPool} MBean of the connector listening on {@code localPort}. */
+  private static ObjectName threadPoolOf(int localPort) throws JMException {
+    MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+    for (ObjectName name :
+        server.queryNames(new ObjectName("Tomcat:type=ThreadPool,name=*"), null)) {
+      if (Integer.valueOf(localPort).equals(server.getAttribute(name, "localPort"))) {
+        return name;
+      }
+    }
+    throw new IllegalStateException("No Tomcat thread pool MBean for port " + localPort);
+  }
+
+  private static long busyThreads(ObjectName threadPool) {
+    try {
+      return ((Number)
+              ManagementFactory.getPlatformMBeanServer()
+                  .getAttribute(threadPool, "currentThreadsBusy"))
+          .longValue();
+    } catch (JMException unreadable) {
+      throw new IllegalStateException("Tomcat thread pool MBean not readable", unreadable);
+    }
   }
 
   /** A project with a usable API key; the key is never printed. */
