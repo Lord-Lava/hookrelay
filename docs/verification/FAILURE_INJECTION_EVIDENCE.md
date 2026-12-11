@@ -11,16 +11,20 @@ listed under [NOT VERIFIED](#11-not-verified). It is never rewritten after merge
 dated addenda.
 
 **Gate B: not passed (FAIL by the plan's rule).** Every row has an executed test, but rows 5 and 9
-are blocked by two product defects found here (R9.1-D1 and R9.1-D2, section 5) and no fix pull
-request under their owning steps is open yet. Section 10 gives the assessment per criterion.
+are blocked by two product defects found here (R9.1-D1 and R9.1-D2, section 5), S-A3 is blocked by
+a third (R9.1-D3: blocks; owner A.2; fix branch `fix/jwks-unknown-kid-bounded-wait`; maintainer
+decision of 2026-12-11), and no fix pull request under their owning steps is open yet. Section 10
+gives the assessment per criterion.
 
-**This branch is not raised with the current bounds of rows 5 and 9.** The maintainer decided
+**This branch is not raised with the current bounds of rows 5 and 9 and S-A3.** The maintainer decided
 (2026-12-11, after the independent review of this step) that the weakened assertions are not
 shipped: row 5 asserts only the safety half of its oracle and row 9 accepts a retry one second
 early. Both defects are being fixed on their own branches (`fix/jdbc-socket-timeout` for
-R9.1-D1, `fix/retry-after-never-early` for R9.1-D2). This branch will be rebased onto both fixes,
-rows 5 and 9 will assert the plan's full bounds (the intended row 5 assertion is in section 5),
-and the pull request is raised after them. The results below are those of the current bounds.
+R9.1-D1, `fix/retry-after-never-early` for R9.1-D2). The same decision applies to S-A3, whose
+thread bound is not asserted until R9.1-D3 is fixed on `fix/jwks-unknown-kid-bounded-wait`. This
+branch will be rebased onto the three fixes, rows 5 and 9 and S-A3 will assert their full bounds
+(the intended row 5 assertion and S-A3's strong form are in section 5), and the pull request is
+raised after them. The results below are those of the current bounds.
 
 ## 1. Record
 
@@ -152,7 +156,7 @@ Row verdicts:
 | 5 | **blocked by defect R9.1-D1** | the safety half passes: the outage is held for about 20 s (Hikari's `connection-timeout` 2 s + `validation-timeout` 3 s + the fan-out transaction timeout 10 s + 5 s), every probe during the hold found no reject, no fan-out and no broker DLQ message, and the event fans out exactly once after the outage; the plan's bound, a consumer pause within `connection-timeout` + 5 s, fails (section 5). Not raised with this bound (header) |
 | 9 | **blocked by defect R9.1-D2** | 429 is retryable and `Retry-After` replaces the schedule, but the retry is due 119 s after the receiver read the request when it asked for 120 s (section 5). The committed lower bound is `Retry-After` minus 1 s; not raised with it (header) |
 | S-A1, S-A2, S-A4, S-A5 | covered in process, passed | the differences from the staging procedure are in section 6, "In-process equivalents" |
-| S-A3 | covered in process, passed; **one pass criterion not asserted (R9.1-D3)** | "`tomcat_threads_busy_threads` below its maximum" and "machine API latency unchanged" fail once the unknown-kid wave reaches `server.tomcat.threads.max` (section 5); the committed test sends a wave smaller than the 48 threads and does not claim the bound |
+| S-A3 | **blocked by defect R9.1-D3** | "`tomcat_threads_busy_threads` below its maximum" and "machine API latency unchanged" fail once the unknown-kid wave reaches `server.tomcat.threads.max` (section 5). The maintainer decided on 2026-12-11 that this blocks S-A3 and Gate B; owner A.2, fix branch `fix/jwks-unknown-kid-bounded-wait`. The committed test sends a wave smaller than the 48 threads and does not claim the bound; not raised with it (header) |
 
 Divergences between the plan's expected names and the tree (plan section C was written against
 `main` `6c31087`):
@@ -212,7 +216,8 @@ At-least-once delivery produces duplicates; these are the numbers the tests asse
 ## 5. Product defects found
 
 No defect is fixed here (test-and-docs step). R9.1-D1 and R9.1-D2 block Gate B until their fixes
-merge and the rows are re-run with the full bounds (header); R9.1-D3 needs a maintainer decision.
+merge and the rows are re-run with the full bounds (header); R9.1-D3 blocks S-A3 and Gate B in the
+same way (maintainer decision of 2026-12-11).
 
 ### R9.1-D1: the fan-out consumer blocks without a bound on a database that stops answering (row 5)
 
@@ -326,12 +331,15 @@ merge and the rows are re-run with the full bounds (header); R9.1-D3 needs a mai
   (two per 30 s) makes later unknown-kid requests fail in milliseconds. It contradicts S-A3's pass
   criteria "`tomcat_threads_busy_threads` below its maximum" and "machine API latency unchanged"
   for a large enough wave; section 8 of `phase-a-identity.md` does not state the wave's size.
-- **Owning step.** Phase A step A.2 (console OIDC and JWKS settings); possible remedies are
-  a bound on concurrent JWKS waiters with fail-fast beyond it, or a shorter wait for requests that
-  did not start the fetch. The maintainer decides whether S-A3 is blocked. The committed test
-  sends six unknown-kid requests (below the default 48 threads), asserts that they held their
-  threads and that cached-kid and machine requests sent while they did were unaffected, and does
-  not claim the thread bound.
+- **Decision and owning step.** The maintainer decided on 2026-12-11 that R9.1-D3 blocks S-A3 and
+  Gate B. Owner: Phase A step A.2 (console OIDC and JWKS settings); fix branch
+  `fix/jwks-unknown-kid-bounded-wait`. Possible remedies are a bound on concurrent JWKS waiters
+  with fail-fast beyond it, or a shorter wait for requests that did not start the fetch. The
+  committed test sends six unknown-kid requests (below the default 48 threads), asserts that they
+  held their threads and that cached-kid and machine requests sent while they did were unaffected,
+  and does not claim the thread bound. When this branch is rebased onto the fix, S-A3 asserts the
+  strong form (reproduction above: `server.tomcat.threads.max` 6, a wave of ten, cached-kid and
+  machine requests unaffected).
 
 ## 6. Other findings (not blocking)
 
@@ -478,7 +486,7 @@ steps.
 
 | # | Criterion | Status |
 |---|---|---|
-| 1 | Every row has an executed test with the matrix infra | met (section 3; rows 5 and 9 executed but blocked by defects) |
+| 1 | Every row has an executed test with the matrix infra | met (section 3; rows 5 and 9 and S-A3 executed but blocked by defects) |
 | 2 | `clean check` green, 0 failed, 0 skipped | met locally (section 2); the CI run is still to come (section 1) |
 | 3 | Resilience package 3 of 3 green with `--rerun-tasks` | met by series 6 on the final test code of the rebased branch (section 8); series 1 and 2 had failures (a test defect fixed here, and the harness, O4), and fixes 2 and 3 corrected a vacuous S-A3 check |
 | 4 | All six kill checks fail with their defect | met: C-01, H-02, H-04, H-07, G3 and G7 killed, G7 in its complete form (no lease-token check left in `finishAttempt`); the plan's single-predicate form of G7 survives because the defect is not re-introduced by it (section 7) |
@@ -492,11 +500,12 @@ steps.
 **Decision: FAIL by the plan's rule** (section N and the step prompt: PASS only when all ten
 criteria hold and no row is blocked; CONDITIONAL PASS only when at most two rows are blocked by a
 defect whose fix pull request under the owning step is already open and linked, with a re-run
-date). Rows 5 and 9 are blocked by R9.1-D1 and R9.1-D2 and no fix pull request exists yet. By the
-maintainer's decision this branch is rebased onto both fixes and rows 5 and 9 assert the plan's
-bounds before its pull request is raised (header), so the record that pull request carries is to
-be re-run on that base. R9.1-D3 needs a maintainer decision on whether S-A3 is blocked;
-criterion 5 needs approval of the `backend/test-shards.txt` exception. No production code was
+date). Rows 5 and 9 are blocked by R9.1-D1 and R9.1-D2, and S-A3 by R9.1-D3 (blocks; owner A.2;
+fix branch `fix/jwks-unknown-kid-bounded-wait`; maintainer decision of 2026-12-11), and no fix pull
+request exists yet. By the maintainer's decision this branch is rebased onto the three fixes, and
+rows 5 and 9 and S-A3 assert their full bounds, before its pull request is raised (header), so the
+record that pull request carries is to be re-run on that base. Criterion 5 needs approval of the
+`backend/test-shards.txt` exception. No production code was
 changed in this step.
 
 ## 11. NOT VERIFIED
