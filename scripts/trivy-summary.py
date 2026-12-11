@@ -12,9 +12,11 @@ For a secret, only the rule ID and the path are printed, never the match, the co
 title, so no secret material reaches the log. The report holds only what the gate selected: the image
 scans pass --severity HIGH,CRITICAL. Findings that an ignore file suppressed (with --show-suppressed
 Trivy lists them under ExperimentalModifiedFindings) are counted in the closing line, not listed.
-Control characters in report values are replaced, so a crafted package name cannot forge log lines.
-Standard library only. Exit status 0 without unsuppressed findings, 1 with at least one, and 2 when
-the report is missing or is not a Trivy JSON report (the scan did not complete: not verified).
+C0 and C1 control characters, the Unicode line and paragraph separators and the bidirectional
+marks, embeddings, overrides and isolates in report values are replaced, so a crafted package name
+can neither forge log lines nor reorder the text a reader sees. Standard library only. Exit status
+0 without unsuppressed findings, 1 with at least one, and 2 when the report is missing, is not a
+Trivy JSON report or has a malformed structure or text (the scan did not complete: not verified).
 """
 import argparse
 import json
@@ -22,11 +24,14 @@ import re
 import sys
 from pathlib import Path
 
-CONTROL = re.compile(r'[\x00-\x1f\x7f]')
+# C0 and C1 controls; U+2028 and U+2029 (line and paragraph separators); U+200E, U+200F and
+# U+202A-U+202E, U+2066-U+2069 (bidirectional marks, embeddings, overrides and isolates).
+CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 
 
 def clean(value, missing='?'):
-    """A report value as printable text: control characters replaced, empty values marked."""
+    """A report value as printable text: control and bidirectional characters replaced, empty
+    values marked."""
     text = CONTROL.sub('?', str(value if value is not None else ''))
     return text if text else missing
 
@@ -67,7 +72,14 @@ def main(argv=None):
         print(f'trivy-summary: {subject}: {args.report.name} is not a Trivy JSON report (not verified)',
               file=sys.stderr)
         return 2
-    lines, suppressed = findings(report, subject)
+    try:
+        lines, suppressed = findings(report, subject)
+        for line in lines:
+            line.encode('utf-8')  # a lone surrogate from the JSON cannot be written to the log
+    except (AttributeError, TypeError, UnicodeEncodeError) as error:
+        print(f'trivy-summary: {subject}: {args.report.name} has a malformed structure or text '
+              f'({type(error).__name__}); not verified', file=sys.stderr)
+        return 2
     for line in lines:
         print(line)
     print(f'trivy-summary: {subject}: {len(lines)} unsuppressed finding(s), {suppressed} suppressed '

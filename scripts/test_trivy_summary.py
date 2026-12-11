@@ -108,6 +108,23 @@ class TrivySummaryTest(unittest.TestCase):
         self.assertEqual(2, len(lines))
         self.assertIn(' evil?::error::forged? ', lines[0])
 
+    def test_given_c1_separator_or_bidi_characters_when_summarised_then_each_is_replaced(self):
+        cases = {'C1 next line U+0085': '\x85', 'C1 control sequence introducer U+009B': '\x9b',
+                 'line separator U+2028': '\u2028', 'right-to-left override U+202E': '\u202e'}
+        for label, character in cases.items():
+            with self.subTest(label):
+                # Given a package name that would split the log line or reverse the text shown
+                crafted = dict(COMPRESS, PkgName=f'compress{character}::error::forged')
+
+                # When
+                status, lines, _ = self.summarise(report({'Target': 'usr/bin/caddy', 'Vulnerabilities': [crafted]}))
+
+                # Then
+                self.assertEqual(1, status)
+                self.assertEqual(2, len(lines))
+                self.assertIn(' compress?::error::forged ', lines[0])
+                self.assertNotIn(character, '\n'.join(lines))
+
     # ==================== SECRET TESTS ====================
 
     def test_given_secret_finding_when_summarised_then_only_rule_and_path_are_printed(self):
@@ -141,6 +158,27 @@ class TrivySummaryTest(unittest.TestCase):
                 self.assertEqual([], lines)
                 self.assertIn('not verified', stderr)
                 self.assertIn(IMAGE, stderr)
+
+    def test_given_malformed_report_structure_or_text_when_summarised_then_not_verified_and_status_is_2(self):
+        cases = {'Results as an object': {'SchemaVersion': 2, 'Results': {'Target': 'usr/bin/caddy'}},
+                 'a result that is not an object': report('usr/bin/caddy'),
+                 'Vulnerabilities as a number': report({'Target': 'usr/bin/caddy', 'Vulnerabilities': 7}),
+                 'a vulnerability that is not an object': report({'Target': 'usr/bin/caddy',
+                                                                  'Vulnerabilities': ['CVE-2026-116591']}),
+                 # json.dumps writes the lone surrogate as the escape \\ud800, which json.loads accepts
+                 'a lone surrogate in a package name': report({'Target': 'usr/bin/caddy', 'Vulnerabilities': [
+                     dict(COMPRESS, PkgName='compress\ud800')]})}
+        for label, document in cases.items():
+            with self.subTest(label):
+                # When
+                status, lines, stderr = self.summarise(document)
+
+                # Then: no traceback, nothing printed as a finding, and the scan counts as not verified
+                self.assertEqual(2, status)
+                self.assertEqual([], lines)
+                self.assertIn('malformed structure or text', stderr)
+                self.assertIn('not verified', stderr)
+                self.assertNotIn('Traceback', stderr)
 
 
 if __name__ == '__main__':
