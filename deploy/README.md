@@ -541,10 +541,16 @@ binary) of the pinned digests, with the reason it is not reachable in this topol
 `hookrelay-postgres` entry expires on 2027-01-04). The records and the evidence are in
 [dependency-review.md](../docs/dependency-review.md#scan-results-and-exceptions-2026-12-04).
 
-**Status: approved by the maintainer on 2026-12-05.** The fallback, if an exception is withdrawn,
-is a derivative image with the fixes applied, built and pinned by the release workflow. When
-Dependabot proposes a rebuilt digest, delete the entries it makes obsolete; Trivy reports every
-finding again after its expiry.
+Later entries carry their own review: RabbitMQ's glibc entry (2026-12-09, expires 2026-12-23) and
+Caddy's `CVE-2026-116591` (klauspost/compress v1.20.1, a zstd-decoder panic; the pinned binary links
+no zstd decoder), **proposed on 2026-12-11 and awaiting the maintainer's approval**, expiring
+2026-12-30 ([record](../docs/dependency-review.md#caddy-zstd-advisory--2026-12-11-cve-2026-116591)).
+A failed scan prints each unsuppressed finding to the log (`FINDING <image> <target> <advisory> ...`).
+
+**Status of the 2026-12-04 entries: approved by the maintainer on 2026-12-05.** The fallback, if an
+exception is withdrawn, is a derivative image with the fixes applied, built and pinned by the
+release workflow. When Dependabot proposes a rebuilt digest, delete the entries it makes obsolete;
+Trivy reports every finding again after its expiry.
 
 ## What is verified
 
