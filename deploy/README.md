@@ -543,7 +543,7 @@ binary) of the pinned digests, with the reason it is not reachable in this topol
 
 Later entries carry their own review: RabbitMQ's glibc entry (2026-12-09, expires 2026-12-23) and
 Caddy's `CVE-2026-116591` (klauspost/compress v1.20.1, a zstd-decoder panic; the pinned binary links
-no zstd decoder), **proposed on 2026-12-11 and awaiting the maintainer's approval**, expiring
+no zstd decoder), **approved by the maintainer on 2026-12-11**, expiring
 2026-12-30 ([record](../docs/dependency-review.md#caddy-zstd-advisory--2026-12-11-cve-2026-116591)).
 A failed scan prints each unsuppressed finding to the log (`FINDING <image> <target> <advisory> ...`).
 

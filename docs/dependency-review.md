@@ -1267,8 +1267,9 @@ about 15:00 UTC on 2026-12-11 (run 48807544428 for PR #86, run 48807817905 for P
 48807544428 (`trivy-deploy-caddy.json`, Trivy 0.76.2, created 15:01:47 UTC) has exactly one
 unsuppressed HIGH/CRITICAL finding; every other image was clean or covered by the reviewed exceptions.
 
-**Status: proposed on 2026-12-11, awaiting the maintainer's approval** (AGENTS.md section 4.5). Owner:
-the maintainer. Expires 2026-12-30.
+**Status: approved by the maintainer on 2026-12-11** (proposed the same day; AGENTS.md section 4.5),
+on the condition that an independent review confirm the flaw unreachable, which it did the same day.
+Owner: the maintainer. Expires 2026-12-30.
 
 ### Advisory
 

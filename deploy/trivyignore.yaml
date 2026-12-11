@@ -3,7 +3,7 @@
 #
 # STATUS: APPROVED by the maintainer on 2026-12-05 (proposed on 2026-12-04 in remediation step R8.3;
 # AGENTS.md section 4.5). Owner: the maintainer. Later entries state their own review date; the
-# CVE-2026-116591 entry (Caddy, 2026-12-11) is PROPOSED and awaits the maintainer's approval
+# CVE-2026-116591 entry (Caddy, proposed 2026-12-11) is APPROVED by the maintainer on 2026-12-11
 # (docs/dependency-review.md, "Caddy zstd advisory").
 #
 # Scope. Only scripts/scan-deploy-images.sh loads this file. scripts/scan-containers.sh refuses an
@@ -83,7 +83,7 @@ vulnerabilities:
       reverse_proxy decodes no zstd (Go's transport decodes only gzip). Caddy's master branch has
       compress v1.20.3, but no Caddy release after 2.11.9 exists and the 2.11.9-alpine digest is
       unchanged. Controls: non-root, read-only, no capabilities, 256 MiB limit, restart
-      unless-stopped. Reviewed 2026-12-11 (owner: maintainer). Removal condition: pin the first
+      unless-stopped. Reviewed 2026-12-11; APPROVED by the maintainer on 2026-12-11 (owner: maintainer). Removal condition: pin the first
       Caddy release whose binary carries compress 1.20.2 or later, and delete this entry in that PR.
     expired_at: 2026-12-30
 
