@@ -1213,6 +1213,7 @@ database, so a restart publishes the same set.
 flowchart TB
     token["console request: Bearer token whose header names a kid"]
     cached{"key set fetched less than<br/>5 minutes ago, and kid in it?"}
+    shared["one shared refetch off the request thread;<br/>the request waits for it at most 100 ms"]
     allowed{"fewer than two fetches<br/>in the last 30 seconds?"}
     fetch["GET the JWKS URI: 2 s connect and read timeouts,<br/>at most 64 KiB, no proxy, no redirect"]
     fresh{"kid in the fetched set?"}
@@ -1224,9 +1225,12 @@ flowchart TB
 
     token --> cached
     cached -->|"yes"| verify
-    cached -->|"no: an unknown kid, or the set is older"| allowed
+    cached -->|"no: the set is older than the cache TTL<br/>(on the request thread)"| allowed
+    cached -->|"no: an unknown kid"| shared
+    shared -->|"the refetch: rate limit, fetch, outage tolerance"| allowed
+    shared -->|"wait expired (100 ms):<br/>the refetch carries on for a retry"| reject
     allowed -->|"no"| reject
-    allowed -->|"yes (for an unknown kid: one shared<br/>refetch, awaited at most 100 ms)"| fetch
+    allowed -->|"yes"| fetch
     fetch -->|"200"| fresh
     fresh -->|"yes"| verify
     fresh -->|"no"| reject
