@@ -39,6 +39,7 @@ import com.hookrelay.security.ssrf.SsrfValidationException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.Serial;
 import java.net.UnknownHostException;
 import java.security.cert.CertificateException;
 import java.time.Clock;
@@ -101,8 +102,9 @@ class DeliveryWorkerTest {
   private static final Instant RESPONSE_RECEIVED_AT = Instant.parse("2026-12-11T10:00:00.400Z");
 
   /**
-   * The policy of the Retry-After tests: a one-second step, whose jitter (0 to 1 s) never reaches
-   * the hints, the default 1 h {@code max-retry-after} and the default 60 s deadline margin.
+   * The policy of the Retry-After tests: a one-second step, whose jitter ({@link LowestJitter}: 0
+   * s) never reaches the hints, the default 1 h {@code max-retry-after} and the default 60 s
+   * deadline margin.
    */
   private static final RetryPolicyProperties RETRY_AFTER_POLICY =
       new RetryPolicyProperties(
@@ -430,6 +432,12 @@ class DeliveryWorkerTest {
    * left until the receiver's instant (response receipt plus delta-seconds, or the HTTP date) have
    * a fraction. Rounding them down scheduled the retry up to one second before that instant; the
    * R9.1 failure-injection suite observed {@code 1M58.999733S} for {@code Retry-After: 120}.
+   *
+   * <p>The retry is due at the later of the requested instant and the worker's clock reading, and
+   * less than one second after it: a gap of 600000 us puts the clock on a whole second, so the time
+   * left until the HTTP date is whole and must not gain a second; with {@code Retry-After: 1} and a
+   * gap of 1.5 s the hint has already passed, is ignored, and the lowest jitter makes the retry due
+   * at the clock reading.
    */
   @ParameterizedTest(name = "Retry-After {0}, scheduled {1} us after the response")
   @CsvSource({
@@ -437,7 +445,9 @@ class DeliveryWorkerTest {
     "120, 999999",
     "120, 0",
     "'Fri, 11 Dec 2026 10:02:00 GMT', 267",
-    "'Fri, 11 Dec 2026 10:02:00 GMT', 999999"
+    "'Fri, 11 Dec 2026 10:02:00 GMT', 999999",
+    "'Fri, 11 Dec 2026 10:02:00 GMT', 600000",
+    "1, 1500000"
   })
   void
       givenRetryAfterAndLaterSchedulingClock_whenRetryableFailure_thenRetryNeverBeforeRequestedTime(
@@ -445,15 +455,16 @@ class DeliveryWorkerTest {
     // Given: a 429 whose Retry-After names an instant, and a worker whose clock reads gapMicros
     // after the response arrived
     Instant requested = transportHint(retryAfterHeader);
+    Instant schedulingTime = RESPONSE_RECEIVED_AT.plus(gapMicros, ChronoUnit.MICROS);
     stubRetryAfterResponse(RESPONSE_RECEIVED_AT.plus(Duration.ofHours(24)), requested);
-    DeliveryWorker anchoredWorker =
-        workerAt(RESPONSE_RECEIVED_AT.plus(gapMicros, ChronoUnit.MICROS));
+    DeliveryWorker anchoredWorker = workerAt(schedulingTime);
 
     // When
     anchoredWorker.process(projectId, deliveryId, leaseToken);
 
-    // Then: never before the requested instant, and less than one second after it
-    assertThat(finishedRetryAt()).isAfterOrEqualTo(requested).isBefore(requested.plusSeconds(1));
+    // Then: never before the requested instant (nor the clock reading), less than a second after
+    Instant earliest = requested.isAfter(schedulingTime) ? requested : schedulingTime;
+    assertThat(finishedRetryAt()).isAfterOrEqualTo(earliest).isBefore(earliest.plusSeconds(1));
   }
 
   @Test
@@ -828,6 +839,16 @@ class DeliveryWorkerTest {
         : Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(retryAfterHeader));
   }
 
+  /** Always the lowest delay of the requested jitter range: 0 s for the one-second step. */
+  private static final class LowestJitter extends Random {
+    @Serial private static final long serialVersionUID = 1L;
+
+    @Override
+    public long nextLong(long origin, long bound) {
+      return origin;
+    }
+  }
+
   /** A worker with a real scheduler under {@link #RETRY_AFTER_POLICY} and a fixed clock. */
   private DeliveryWorker workerAt(Instant schedulingTime) {
     return new DeliveryWorker(
@@ -836,7 +857,7 @@ class DeliveryWorkerTest {
         transport,
         signer,
         endpointService,
-        new RetryScheduler(RETRY_AFTER_POLICY, new Random(0)),
+        new RetryScheduler(RETRY_AFTER_POLICY, new LowestJitter()),
         transactionManager,
         meters,
         TRANSPORT_PROPERTIES,

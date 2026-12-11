@@ -607,13 +607,15 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
   }
 
   @Test
-  void givenRetryAfter3600OnStep1_whenWorkerFinishes_thenDueInOneHourNotLater() throws Exception {
-    // Given: the receiver asks for one hour, far above step 1's jitter range
+  void givenRetryAfter1800OnStep1_whenWorkerFinishes_thenDueWithinOneSecondAfterIt()
+      throws Exception {
+    // Given: the receiver asks for 30 minutes, far above step 1's jitter range and below the
+    // one-hour max-retry-after, so neither the jitter nor the cap decides the due time
     Delivery claimed = createDeliveryAndClaim();
     whenFanout(claimed.eventId());
     whenSecret();
     whenSigner(claimed.id());
-    Instant retryAfter = Instant.now().plusSeconds(3600);
+    Instant retryAfter = Instant.now().plusSeconds(1800);
     when(transport.send(any(String.class), any(byte[].class), anyMap()))
         .thenReturn(
             new TransportResult(
@@ -629,12 +631,14 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     // When
     DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
 
-    // Then: never before the receiver's instant (R9.1-D2), and never more than max-retry-after
-    // (one hour) after the worker's own clock reading
-    Instant after = Instant.now();
+    // Then: the worker reads its clock after retryAfter was fixed and rounds the time left up to
+    // whole seconds, so the retry is due never before the receiver's instant (R9.1-D2) and less
+    // than one second after it, however long the worker took to read its clock
     assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     Delivery scheduled = deliveries.find(project, claimed.id()).orElseThrow();
-    assertThat(scheduled.nextAttemptAt()).isBetween(retryAfter, after.plusSeconds(3600));
+    assertThat(scheduled.nextAttemptAt())
+        .isAfterOrEqualTo(retryAfter)
+        .isBefore(retryAfter.plusSeconds(1));
     assertThat(scheduled.lastErrorCode()).isEqualTo("HTTP_429");
   }
 
