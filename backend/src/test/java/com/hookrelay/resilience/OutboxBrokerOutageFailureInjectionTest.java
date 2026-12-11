@@ -61,10 +61,11 @@ import tools.jackson.databind.ObjectMapper;
  * reached the broker during the outage without a confirm are published again after it, and the
  * tests count those duplicates instead of hiding them.
  *
- * <p>For the consumer, the listener is first held inside a fan-out at a {@link FanoutGate}, so it
- * cannot work off its prefetched messages and finish the stream while the broker is frozen; the
- * test checks that part of the stream is still not fanned out immediately before the unpause, and
- * then that the listener finishes it after the recovery.
+ * <p>For the consumer, a {@link FanoutGate} is closed before the listener starts, so the listener
+ * is held inside its first fan-outs and cannot finish the stream before the broker is frozen or
+ * work off its prefetched messages while it is; the test checks that part of the stream is still
+ * not fanned out immediately before the unpause, and then that the listener finishes it after the
+ * recovery.
  */
 @Tag(Tags.FAILURE_INJECTION)
 class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegrationTest {
@@ -216,19 +217,16 @@ class OutboxBrokerOutageFailureInjectionTest extends AbstractHookRelayIntegratio
         () -> fixtures.ready(QUEUE));
     double createdBefore = fanoutOutcome(meters, "created");
     double duplicateBefore = fanoutOutcome(meters, "duplicate");
-    consumer.start();
-    Poll.until(
-        Duration.ofSeconds(20),
-        Duration.ofMillis(5),
-        "first fan-out of the stream",
-        () -> handled(createdBefore, duplicateBefore) >= 1);
 
-    // When: the listener is held inside a fan-out at the gate, so it cannot drain the stream
-    // during the outage; the broker freezes mid-stream and comes back; then the gate opens
+    // When: the gate is closed before the listener starts, so the listener's first fan-outs wait
+    // inside their insert and it cannot drain the stream before or during the outage; the broker
+    // freezes while they wait with the rest of the stream delivered or queued, and comes back;
+    // then the gate opens
     long handledAtPause;
     long handledDuringPause;
     long fannedOutBeforeUnpause;
     try (Connection blocking = gate.close()) {
+      consumer.start();
       Poll.until(
           Duration.ofSeconds(10),
           Duration.ofMillis(10),
