@@ -15,8 +15,18 @@
 #   - removes offline_access from the default role default-roles-hookrelay (Keycloak's import adds
 #     it back while it creates the built-in offline_access client scope, so the realm file cannot);
 #   - with KEYCLOAK_SMTP_ENABLED=true sets the realm's SMTP server from KEYCLOAK_SMTP_HOST, _PORT,
-#     _FROM and _USER of deploy/.env.prod and the secret file keycloak-smtp-password; with false it
-#     clears it (SMTP is deferred for the beta, question Q-A03).
+#     _FROM, _USER and the optional _REPLY_TO of deploy/.env.prod and the secret file
+#     keycloak-smtp-password, and turns "Forgot password" on; with false it clears the SMTP server and
+#     turns "Forgot password" off, because a reset email could not be sent (question Q-A03: Resend's
+#     SMTP relay for staging, decision D-A19; SMTP stays off on the beta).
+#
+# SMTP settings (Keycloak 26.8.2 smtpServer). Port 465 is implicit TLS (ssl=true, starttls=false),
+# 587 is STARTTLS (starttls=true, which Keycloak sends as mail.smtp.starttls.required, so a server
+# that does not offer STARTTLS is refused rather than used in clear text); authentication is always
+# on. Keycloak's SMTP client takes its TLS socket factory from Keycloak's trust store and verifies the
+# server's host name unless the server option tls-hostname-verifier is ANY, which HookRelay never sets
+# (scripts/verify-compose-prod.py refuses it). The sender's display name is the realm's displayName in
+# deploy/keycloak/realm/hookrelay-realm.json, the one place the product name lives for Keycloak.
 #
 # Every kcadm.sh call passes --config /tmp/kcadm.config: the container's root file system is read-only
 # and /tmp is its tmpfs. The file holds the administrator's tokens and is deleted on exit.
@@ -37,6 +47,7 @@ env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file $env_file -f $deploy_dir/compose.prod.yml}"
 config=/tmp/kcadm.config
 realm=hookrelay
+realm_template=$deploy_dir/keycloak/realm/hookrelay-realm.json
 admin_user=
 
 fail() {
@@ -147,24 +158,38 @@ if [ "$smtp_enabled" = true ]; then
 	smtp_port=$(setting KEYCLOAK_SMTP_PORT)
 	smtp_from=$(setting KEYCLOAK_SMTP_FROM)
 	smtp_user=$(setting KEYCLOAK_SMTP_USER)
+	smtp_reply_to=$(setting KEYCLOAK_SMTP_REPLY_TO)
+	address='^[A-Za-z0-9._%+-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+	placeholder='(^|\.)(example\.(com|net|org)|invalid|example|localhost|test)$'
 	[[ $smtp_host =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || fail "KEYCLOAK_SMTP_HOST must be a DNS name"
 	[[ $smtp_port =~ ^(465|587)$ ]] || fail "KEYCLOAK_SMTP_PORT must be 465 (implicit TLS) or 587 (STARTTLS): the host policy allows no other"
-	[[ $smtp_from =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || fail "KEYCLOAK_SMTP_FROM is not an email address"
+	[[ $smtp_from =~ $address ]] || fail "KEYCLOAK_SMTP_FROM is not an email address"
+	[[ ! ${smtp_from#*@} =~ $placeholder ]] || fail "KEYCLOAK_SMTP_FROM is still a placeholder"
+	if [ -n "$smtp_reply_to" ]; then
+		[[ $smtp_reply_to =~ $address ]] || fail "KEYCLOAK_SMTP_REPLY_TO is not an email address"
+		[[ ! ${smtp_reply_to#*@} =~ $placeholder ]] || fail "KEYCLOAK_SMTP_REPLY_TO is still a placeholder"
+	fi
 	[ -n "$smtp_user" ] || fail "KEYCLOAK_SMTP_USER is not set"
 	[ -s "$secrets_dir/keycloak-smtp-password" ] || fail "secret file keycloak-smtp-password is missing"
-	python3 - "$secrets_dir/keycloak-smtp-password" "$smtp_host" "$smtp_port" "$smtp_from" "$smtp_user" <<'PY' |
+	python3 - "$secrets_dir/keycloak-smtp-password" "$realm_template" "$smtp_host" "$smtp_port" "$smtp_from" \
+		"$smtp_user" "$smtp_reply_to" <<'PY' |
 import json, sys
-password_file, host, port, sender, user = sys.argv[1:]
+password_file, template, host, port, sender, user, reply_to = sys.argv[1:]
+display_name = json.load(open(template, encoding='utf-8')).get('displayName') or ''
+if not display_name.strip():
+    sys.exit('configure-realm: the realm template has no displayName for the sender')
 implicit_tls = port == '465'
-print(json.dumps({'smtpServer': {
-    'host': host, 'port': port, 'from': sender, 'auth': 'true', 'user': user,
-    'password': open(password_file, encoding='utf-8').read().rstrip('\n'),
-    'ssl': 'true' if implicit_tls else 'false', 'starttls': 'false' if implicit_tls else 'true'}}))
+server = {'host': host, 'port': port, 'from': sender, 'fromDisplayName': display_name, 'auth': 'true',
+          'user': user, 'password': open(password_file, encoding='utf-8').read().rstrip('\n'),
+          'ssl': 'true' if implicit_tls else 'false', 'starttls': 'false' if implicit_tls else 'true'}
+if reply_to:
+    server['replyTo'] = reply_to
+print(json.dumps({'smtpServer': server, 'resetPasswordAllowed': True}))
 PY
 		kcadm update "realms/$realm" -f -
-	note "SMTP server of realm $realm set to $smtp_host:$smtp_port (password from keycloak-smtp-password)"
+	note "SMTP server of realm $realm set to $smtp_host:$smtp_port, $([ "$smtp_port" = 465 ] && echo 'implicit TLS' || echo 'STARTTLS required') (password from keycloak-smtp-password); forgot password on"
 else
-	printf '%s\n' '{"smtpServer": {}}' | kcadm update "realms/$realm" -f -
-	note "SMTP is off (KEYCLOAK_SMTP_ENABLED=false): realm $realm sends no email"
+	printf '%s\n' '{"smtpServer": {}, "resetPasswordAllowed": false}' | kcadm update "realms/$realm" -f -
+	note "SMTP is off (KEYCLOAK_SMTP_ENABLED=false): realm $realm sends no email; forgot password off"
 fi
 note "realm $realm configured"

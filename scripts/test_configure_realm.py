@@ -1,10 +1,16 @@
 """Tests of deploy/keycloak/bin/configure-realm.sh against a fake `docker compose` (PR #48 review,
-comment 23): a failing kcadm.sh call must stop the script, never be read as "no roles".
+comment 23): a failing kcadm.sh call must stop the script, never be read as "no roles"; and the
+realm's SMTP settings for Resend (AUTH_PLAN Q-A03, D-A19): port 465 is implicit TLS, 587 STARTTLS,
+authentication always on, the sender's display name from the realm template, "Forgot password" only
+with SMTP.
 
 HOOKRELAY_COMPOSE names the fake, which plays kcadm.sh inside the keycloak container: it signs in,
 finds the three clients, accepts updates, lists roles from FAKE_* variables and records every role
-change in a log. The live smoke of scripts/verify-compose-prod.py runs the script against Keycloak.
+change in a log. A realm update's document is recorded with the SMTP password replaced by whether
+one was sent, so no test reads or asserts a secret value. The live smoke of
+scripts/verify-compose-prod.py runs the script against Keycloak.
 """
+import json
 import os
 import secrets
 import subprocess
@@ -29,6 +35,14 @@ command=$1
 case " $* " in
 *" config credentials "*) exit 0 ;;
 *" get clients "*) echo "0f0e0d0c-0b0a-4909-8807-060504030201" ;;
+*" update realms/hookrelay "*)
+  python3 -c '
+import json, sys
+document = json.load(sys.stdin)
+server = document.get("smtpServer") or {}
+if "password" in server:
+    server["password"] = bool(server["password"])
+print(json.dumps(document, sort_keys=True))' >>"${FAKE_REALM_LOG:?}" ;;
 *" update "*) cat >/dev/null; exit 0 ;;
 *" get-roles "*" --uusername "*)
   [ "${FAKE_SERVICE_ROLES_FAIL:-}" = 1 ] && { echo "HTTP 503 Service Unavailable" >&2; exit 1; }
@@ -59,10 +73,13 @@ class ConfigureRealmTest(unittest.TestCase):
         fake = self.work / 'compose'
         fake.write_text(FAKE_COMPOSE)
         fake.chmod(0o755)
+        self.secrets_dir = secrets_dir
         self.log = self.work / 'role-changes.log'
         self.log.write_text('')
+        self.realm_log = self.work / 'realm-updates.log'
+        self.realm_log.write_text('')
         self.environment = dict(os.environ, HOOKRELAY_ENV_FILE=str(self.env_file), HOOKRELAY_COMPOSE=str(fake),
-                                FAKE_LOG=str(self.log))
+                                FAKE_LOG=str(self.log), FAKE_REALM_LOG=str(self.realm_log))
 
     def tearDown(self):
         subprocess.run(['rm', '-rf', str(self.work)], check=True)
@@ -74,6 +91,19 @@ class ConfigureRealmTest(unittest.TestCase):
 
     def role_changes(self):
         return self.log.read_text().splitlines()
+
+    def realm_updates(self):
+        return [json.loads(line) for line in self.realm_log.read_text().splitlines()]
+
+    def smtp_settings(self, with_password=True, **values):
+        """Resend's documented relay settings (https://resend.com/docs/send-with-smtp) for staging."""
+        settings = {'KEYCLOAK_SMTP_ENABLED': 'true', 'KEYCLOAK_SMTP_HOST': 'smtp.resend.com',
+                    'KEYCLOAK_SMTP_PORT': '465', 'KEYCLOAK_SMTP_FROM': 'no-reply@notify.staging.hook-relay.dev',
+                    'KEYCLOAK_SMTP_USER': 'resend', **values}
+        self.env_file.write_text(f'HOOKRELAY_SECRETS_DIR={self.secrets_dir}\n'
+                                 + ''.join(f'{key}={value}\n' for key, value in settings.items()))
+        if with_password:
+            (self.secrets_dir / 'keycloak-smtp-password').write_text('re_' + secrets.token_urlsafe(24) + '\n')
 
     # ==================== SERVICE-ACCOUNT ROLES ====================
 
@@ -117,6 +147,88 @@ class ConfigureRealmTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertNotIn('grants no offline_access', result.stdout)
         self.assertNotIn('realm hookrelay configured', result.stdout)
+
+
+    # ==================== SMTP (RESEND) ====================
+
+    def test_givenSmtpOff_whenConfigured_thenSmtpClearedAndForgotPasswordOff(self):
+        # When
+        result = self.configure()
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([{'resetPasswordAllowed': False, 'smtpServer': {}}], self.realm_updates())
+        self.assertIn('forgot password off', result.stdout)
+
+    def test_givenResendOnEitherPort_whenConfigured_thenTlsModeFollowsThePort(self):
+        cases = {'465': ('true', 'false', 'implicit TLS'), '587': ('false', 'true', 'STARTTLS required')}
+        for port, (ssl, starttls, label) in cases.items():
+            with self.subTest(port=port):
+                # Given
+                self.realm_log.write_text('')
+                self.smtp_settings(KEYCLOAK_SMTP_PORT=port)
+
+                # When
+                result = self.configure()
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                [update] = self.realm_updates()
+                self.assertTrue(update['resetPasswordAllowed'])
+                self.assertEqual({'host': 'smtp.resend.com', 'port': port, 'ssl': ssl, 'starttls': starttls,
+                                  'auth': 'true', 'user': 'resend', 'password': True,
+                                  'from': 'no-reply@notify.staging.hook-relay.dev', 'fromDisplayName': 'HookRelay'},
+                                 update['smtpServer'])
+                self.assertIn(f'smtp.resend.com:{port}, {label}', result.stdout)
+                self.assertIn('forgot password on', result.stdout)
+
+    def test_givenReplyTo_whenConfigured_thenRealmSendsReplyTo(self):
+        # Given
+        self.smtp_settings(KEYCLOAK_SMTP_REPLY_TO='support@hook-relay.dev')
+
+        # When
+        result = self.configure()
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        [update] = self.realm_updates()
+        self.assertEqual('support@hook-relay.dev', update['smtpServer']['replyTo'])
+
+    def test_givenInvalidSmtpSettings_whenConfigured_thenRefusedWithoutWritingSmtp(self):
+        cases = {
+            'port 2465 (the host policy allows 465 and 587 only)': ({'KEYCLOAK_SMTP_PORT': '2465'}, 'KEYCLOAK_SMTP_PORT'),
+            'port 25': ({'KEYCLOAK_SMTP_PORT': '25'}, 'KEYCLOAK_SMTP_PORT'),
+            'placeholder sender': ({'KEYCLOAK_SMTP_FROM': 'no-reply@notify.example.com'}, 'placeholder'),
+            'sender without domain': ({'KEYCLOAK_SMTP_FROM': 'no-reply'}, 'KEYCLOAK_SMTP_FROM'),
+            'placeholder reply-to': ({'KEYCLOAK_SMTP_REPLY_TO': 'support@example.org'}, 'placeholder'),
+            'host with a scheme': ({'KEYCLOAK_SMTP_HOST': 'smtps://smtp.resend.com'}, 'KEYCLOAK_SMTP_HOST'),
+            'no user': ({'KEYCLOAK_SMTP_USER': ''}, 'KEYCLOAK_SMTP_USER'),
+        }
+        for label, (values, message) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.realm_log.write_text('')
+                self.smtp_settings(**values)
+
+                # When
+                result = self.configure()
+
+                # Then
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(message, result.stderr)
+                self.assertEqual([], self.realm_updates())
+
+    def test_givenSmtpOnWithoutPasswordFile_whenConfigured_thenRefused(self):
+        # Given
+        self.smtp_settings(with_password=False)
+
+        # When
+        result = self.configure()
+
+        # Then
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('keycloak-smtp-password is missing', result.stderr)
+        self.assertEqual([], self.realm_updates())
 
 
 if __name__ == '__main__':
