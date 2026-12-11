@@ -118,6 +118,11 @@ class EventNotificationParserTest {
             new TransactionSystemException("synthetic"),
             FailureClass.INFRASTRUCTURE),
         Arguments.of(
+            "commit lost: the rollback on the closed connection failed (R9.1-D1)",
+            new TransactionSystemException(
+                "JDBC rollback failed", new SQLException("Connection is closed")),
+            FailureClass.INFRASTRUCTURE),
+        Arguments.of(
             "I/O failure in the chain",
             new UncheckedIOException(new IOException("synthetic")),
             FailureClass.INFRASTRUCTURE),

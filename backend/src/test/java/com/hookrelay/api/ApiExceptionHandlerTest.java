@@ -38,6 +38,7 @@ import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
@@ -67,6 +68,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -311,6 +313,25 @@ class ApiExceptionHandlerTest {
     assertDatabaseUnavailable(result);
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "connection-lost",
+        "cannot-create-transaction-connection-lost",
+        "rollback-after-connection-lost"
+      })
+  void givenConnectionLostWhileInUse_whenHandled_then503WithRetryAfter(String kind)
+      throws Exception {
+    // Given: pgjdbc's socketTimeout expired on a database that stopped answering (SQLSTATE 08006)
+    String path = "/test/database/" + kind;
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertDatabaseUnavailable(result);
+  }
+
   @Test
   void givenDataIntegrityViolation_whenHandled_thenNotMappedTo503() throws Exception {
     // Given
@@ -329,7 +350,8 @@ class ApiExceptionHandlerTest {
         "duplicate-key",
         "bad-sql-grammar",
         "resource-failure",
-        "cannot-create-transaction-other-cause"
+        "cannot-create-transaction-other-cause",
+        "rollback-failed"
       })
   void givenOtherNonTransientDatabaseFailure_whenHandled_thenGeneric500(String kind)
       throws Exception {
@@ -642,7 +664,21 @@ class ApiExceptionHandlerTest {
           new SQLTransientConnectionException(
               "HikariPool-1 - Connection is not available, request timed out after 2000ms"
                   + " (jdbc:postgresql://db.internal:5432/hookrelay)");
+      SQLException connectionLost =
+          new SQLException(
+              "An I/O error occurred while sending to the backend. " + INTERNAL_MESSAGE,
+              "08006",
+              new SocketTimeoutException("Read timed out"));
       throw switch (kind) {
+        case "connection-lost" ->
+            new DataAccessResourceFailureException(INTERNAL_MESSAGE, connectionLost);
+        case "cannot-create-transaction-connection-lost" ->
+            new CannotCreateTransactionException(
+                "Could not open JDBC Connection for transaction", connectionLost);
+        case "rollback-after-connection-lost" ->
+            rollbackFailure(
+                new DataAccessResourceFailureException(INTERNAL_MESSAGE, connectionLost));
+        case "rollback-failed" -> rollbackFailure(null);
         case "cannot-get-connection" ->
             new CannotGetJdbcConnectionException("Failed to obtain JDBC Connection", poolTimeout);
         case "query-timeout" -> new QueryTimeoutException(INTERNAL_MESSAGE);
@@ -681,6 +717,17 @@ class ApiExceptionHandlerTest {
         default -> new IllegalStateException("unknown kind");
       };
     }
+  }
+
+  /** A failed rollback on a connection HikariCP closed, after {@code application} if not null. */
+  private static TransactionSystemException rollbackFailure(RuntimeException application) {
+    TransactionSystemException rollback =
+        new TransactionSystemException(
+            "JDBC rollback failed", new SQLException("Connection is closed " + INTERNAL_MESSAGE));
+    if (application != null) {
+      rollback.initApplicationException(application);
+    }
+    return rollback;
   }
 
   record NamedRequest(@NotBlank(message = "name is required") String name) {}

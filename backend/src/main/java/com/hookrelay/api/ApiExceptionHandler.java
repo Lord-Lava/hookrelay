@@ -55,6 +55,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.CacheControl;
@@ -68,6 +69,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -600,12 +602,32 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   /**
    * A {@code @Transactional} method that cannot open its transaction: {@code
    * DataSourceTransactionManager} reports a pool timeout as {@link
-   * CannotCreateTransactionException}, not as a {@code DataAccessException}. Only that cause is a
-   * 503; any other failure to begin a transaction is handled as unexpected.
+   * CannotCreateTransactionException}, not as a {@code DataAccessException}. Only that cause, or a
+   * connection lost while the transaction began (a lost-connection SQLSTATE, {@code
+   * DatabaseUnavailability}), is a 503; any other failure to begin a transaction is handled as
+   * unexpected.
    */
   @ExceptionHandler(CannotCreateTransactionException.class)
   public ResponseEntity<?> handleCannotCreateTransaction(
       CannotCreateTransactionException exception, WebRequest request) {
+    if (!DatabaseUnavailability.isTemporary(exception)) {
+      return handleUnexpected(exception, request);
+    }
+    logDatabaseUnavailable(exception);
+    return databaseUnavailable();
+  }
+
+  /**
+   * A connection lost while in use (defect R9.1-D1), for example because pgjdbc's {@code
+   * socketTimeout} expired on a database that stopped answering: the statement fails with a {@link
+   * DataAccessResourceFailureException} with a lost-connection SQLSTATE such as {@code 08006}, and
+   * in a transaction the rollback on the lost connection fails too and replaces it with a {@link
+   * TransactionSystemException}. Both are a 503 only when {@link DatabaseUnavailability} classifies
+   * them as temporary; every other resource or transaction failure is handled as unexpected,
+   * including a {@code COMMIT} whose reply was lost (its outcome is unknown).
+   */
+  @ExceptionHandler({DataAccessResourceFailureException.class, TransactionSystemException.class})
+  public ResponseEntity<?> handleConnectionLost(RuntimeException exception, WebRequest request) {
     if (!DatabaseUnavailability.isTemporary(exception)) {
       return handleUnexpected(exception, request);
     }

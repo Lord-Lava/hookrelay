@@ -125,7 +125,13 @@ class ProductionConfigurationGuardTest {
         "hookrelay.http.tomcat.allow-trace               | true          | CFG-12 hookrelay.http.tomcat.allow-trace must be false",
         "server.tomcat.max-swallow-size                  | 64KB          | CFG-12 server.tomcat.max-swallow-size must be set and at least hookrelay.http.max-request-bytes",
         "server.tomcat.max-swallow-size                  | <removed>     | CFG-12 server.tomcat.max-swallow-size must be set and at least hookrelay.http.max-request-bytes",
-        "logging.structured.format.console               | ''            | CFG-13 logging.structured.format.console must be set (structured logs)"
+        "logging.structured.format.console               | ''            | CFG-13 logging.structured.format.console must be set (structured logs)",
+        "spring.datasource.hikari.data-source-properties.socketTimeout | 0       | CFG-17 spring.datasource.hikari.data-source-properties.socketTimeout (and socketTimeout in spring.datasource.url) must be a whole number of seconds from 1 to 2147483",
+        "spring.datasource.hikari.data-source-properties.socketTimeout | -60     | CFG-17 spring.datasource.hikari.data-source-properties.socketTimeout (and socketTimeout in spring.datasource.url) must be a whole number of seconds from 1 to 2147483",
+        "spring.datasource.hikari.data-source-properties.socketTimeout | 2147484 | CFG-17 spring.datasource.hikari.data-source-properties.socketTimeout (and socketTimeout in spring.datasource.url) must be a whole number of seconds from 1 to 2147483",
+        "spring.datasource.hikari.data-source-properties.socketTimeout | 60s     | CFG-17 spring.datasource.hikari.data-source-properties.socketTimeout (and socketTimeout in spring.datasource.url) must be a whole number of seconds from 1 to 2147483",
+        "spring.datasource.hikari.data-source-properties.socketTimeout | <removed> | CFG-17 spring.datasource.hikari.data-source-properties.socketTimeout (and socketTimeout in spring.datasource.url) must be a whole number of seconds from 1 to 2147483",
+        "spring.datasource.url                           | jdbc:postgresql://postgres:5432/hookrelay?socketTimeout=0 | CFG-17 spring.datasource.hikari.data-source-properties.socketTimeout (and socketTimeout in spring.datasource.url) must be a whole number of seconds from 1 to 2147483"
       })
   void givenSingleViolation_whenPostProcessEnvironment_thenReportsThatRule(
       String property, String value, String expectedViolation) {
@@ -482,13 +488,15 @@ class ProductionConfigurationGuardTest {
     properties.put("hookrelay.console.dashboard-base-url", "http://" + FAKE_PASSWORD + ".example");
     properties.put(
         "hookrelay.console.keycloak-admin.base-url", "http://" + FAKE_PASSWORD + ".example");
+    properties.put("spring.datasource.hikari.data-source-properties.socketTimeout", "0");
 
     // When / Then
     assertThatThrownBy(() -> run("prod", "local"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContainingAll(
             "CFG-01", "CFG-02", "CFG-03", "CFG-04", "CFG-05", "CFG-06", "CFG-07", "CFG-08",
-            "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13", "CFG-14", "CFG-15", "CFG-16")
+            "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13", "CFG-14", "CFG-15", "CFG-16",
+            "CFG-17")
         .message()
         .doesNotContain(FAKE_PASSWORD)
         .doesNotContain("guest")
@@ -605,6 +613,8 @@ class ProductionConfigurationGuardTest {
     map.put("server.tomcat.max-swallow-size", "1MB");
     map.put("logging.structured.format.console", "ecs");
     map.put("hookrelay.console.enabled", "false");
+    map.put("spring.datasource.url", "jdbc:postgresql://postgres:5432/hookrelay");
+    map.put("spring.datasource.hikari.data-source-properties.socketTimeout", "60");
     return map;
   }
 

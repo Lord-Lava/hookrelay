@@ -12,6 +12,15 @@ because the symptoms overlap.
   15 minutes (the table is not writable; authentication still works).
 - Symptoms: readiness (`/actuator/health/readiness` on port 9090) answers 503 with `db` `DOWN`;
   `HookRelayApi5xxRatio`; fan-out paused.
+- A database that hangs instead of refusing connections (a frozen host or container, a network
+  partition): statements already in flight fail after the pgjdbc `socketTimeout`
+  (`DB_SOCKET_TIMEOUT_SECONDS`, default 60 s) with `08006`, logged by HikariCP as `marked as broken
+  because of SQLSTATE(08006)`; new connections then time out after `DB_CONNECTION_TIMEOUT_MS`.
+  Each statement in flight waits up to the socket timeout, so a request can take a multiple of it:
+  admission alone can take about twice (the sampled `last_used_at` write times out and is
+  swallowed, then the rate-limit statement times out on another connection) before the 503
+  (defect R9.1-D1). A request whose `COMMIT` reply was lost is answered 500, not 503: its outcome is
+  unknown and the commit may have been applied.
 
 ## Severity
 
@@ -50,7 +59,17 @@ SELECT setting AS max_connections FROM pg_settings WHERE name = 'max_connections
 ## Actions
 
 1. PostgreSQL down: start it (`docker compose up -d postgres`); the backend reconnects on its own,
-   readiness returns to 200 and the fan-out consumer resumes.
+   readiness returns to 200 and the fan-out consumer resumes. A hung PostgreSQL (`pg_isready`
+   does not answer, `docker compose ps` shows it running or paused) is the same case: make it
+   answer again or restart it; the backend needs no restart, because no thread waits longer than
+   the socket timeout. Do not set `DB_SOCKET_TIMEOUT_SECONDS=0`: it disables the bound
+   (production refuses it, rule CFG-17).
+   On a slow but alive database, a request whose client side gave up after the socket timeout
+   leaves its server session running, with its locks and connection slot, until PostgreSQL notices
+   the closed socket. Look for old `active` sessions of the application role in `pg_stat_activity`
+   (query above); they end when their statement finishes or its own timeout fires. A role-level
+   `statement_timeout` and `client_connection_check_interval` are the recorded follow-up
+   (docs/PHASE_3_DELIVERY_ENGINE.md, "Database hang behaviour").
 2. A long transaction or lock holder outside HookRelay (a manual session): end that session with
    `SELECT pg_cancel_backend(12345);` for the pid found above, then `pg_terminate_backend` if it does
    not stop. Never terminate HookRelay's own sessions blindly; restart the instance instead.
