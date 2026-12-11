@@ -424,9 +424,14 @@ docker compose --profile observability up --build
   reporting, update checks, the news feed and plugin downloads at startup are off; the minimum
   dashboard refresh is 15 s. Dashboards are provisioned read-only (`allowUiUpdates: false`): change
   the JSON in Git.
-- Alertmanager has exactly one receiver, `placeholder`, without integrations, and no inhibition
-  rules: alerts are visible in Prometheus (http://localhost:9091/alerts) and in Alertmanager, and
-  page nobody. Remediation step R8.6 adds receivers, routes by the `severity` label and inhibition.
+- Alertmanager (`deploy/observability/alertmanager.yml`, remediation step R8.6) routes by the
+  `severity` label: `critical` to the receiver `page`, `warning` and `info` to the receiver
+  `ticket`, both generic webhooks that read their URL from a git-ignored file at send time
+  (`deploy/observability/alert-secrets/`), and four inhibition rules silence the symptoms of a
+  locked host, a scrape target down, a lost broker connection and database pool timeouts. Without
+  the URL files the notification fails and Alertmanager logs it; the alerts stay visible in
+  Prometheus (http://localhost:9091/alerts) and in Alertmanager. The profile is local: the beta
+  host runs no Alertmanager yet ([Host lock state](#host-lock-state) names what pages for it).
   Gossip is off (`--cluster.listen-address=`; a single instance).
 - Prometheus's lifecycle API is off (`--no-web.enable-lifecycle`; `POST /-/reload` answers 403).
   After changing a rule or the configuration run
@@ -586,9 +591,9 @@ python3 scripts/verify-observability.py --image hookrelay-review:local
 `scripts/verify-observability.py` resolves `docker-compose.yml` with the profile, runs it as a
 disposable project (generated credentials, project-scoped volumes, ephemeral loopback ports, the
 image under test), ingests one event and checks the scrape targets, the ingest sample, every rule
-(loaded, evaluated, severity, existing runbook), Alertmanager (ready, only the placeholder receiver,
-active in Prometheus), the three provisioned dashboards, every panel expression and every PromQL
-line of the runbooks. It always tears the project down.
+(loaded, evaluated, severity, existing runbook), Alertmanager (ready, exactly the receivers `page`
+and `ticket`, active in Prometheus), the three provisioned dashboards, every panel expression and
+every PromQL line of the runbooks. It always tears the project down.
 
 ## Host lock state
 
