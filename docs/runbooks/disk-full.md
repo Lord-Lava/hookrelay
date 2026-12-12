@@ -39,10 +39,14 @@ SELECT count(*) FROM outbox_messages WHERE status = 'PUBLISHED';
 
 1. Free space that is not product data first: old container images and build cache
    (`docker image prune`), rotated logs. Never delete files inside the PostgreSQL data directory.
-   Never run `docker volume prune`: a real restore keeps the data directory it replaced in an
-   unused volume (`docker volume ls --filter label=com.hookrelay.restore.role=kept`, as large as
-   the database), which the maintainer must confirm before it is removed
-   ([restore-from-backup.md](restore-from-backup.md#actions), step 6).
+   Never run `docker volume prune`: a real restore keeps the data directory it replaced in the
+   previous, now unused volume (as large as the database), which the maintainer must confirm
+   before it is removed ([restore-from-backup.md](restore-from-backup.md#actions), step 6). The
+   restored volumes carry the label `com.hookrelay.restore.previous=<the volume they replaced>`
+   (`docker volume ls --filter label=com.hookrelay.restore.created-by=restore-host.sh` lists them,
+   `docker volume inspect <name>` shows the label), and `HOOKRELAY_PG_VOLUME` in
+   `deploy/.env.prod` names the one in use. A restore needs room for the backup's size plus 10 % and 1 GiB next to the current
+   volume and refuses otherwise.
 2. Before retention is enabled on any instance with customer data, take a backup: retention
    deletes irreversibly, and application.yml and the README ([Retention](../../README.md#retention))
    require a backup before the job runs on customer data (the backup tooling is R8.5). Keep your

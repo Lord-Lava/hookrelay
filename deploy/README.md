@@ -109,6 +109,7 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 | `hr-egress` (backend) | replies; TCP 443 to public addresses | dropped and counted: special-purpose IPv4 ranges (private, loopback, link-local and the 169.254.169.254 metadata service, CGNAT, documentation, multicast, reserved), the Azure platform address 168.63.129.16, other ports, all IPv6 |
 | `hr-data` | backend to PostgreSQL 5432 and AMQP 5672; Keycloak (`.12`) to PostgreSQL 5432; replies | dropped: PostgreSQL and RabbitMQ open nothing; the backend reaches nothing else (15672 included); Keycloak reaches nothing else |
 | `hr-backup` | replies; PostgreSQL (`172.31.0.10`) outbound TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned) | dropped and counted (`backup_denied`): bogons/metadata, platform `168.63.129.16`, other ports, IPv6, any non-PostgreSQL source, and every new inbound connection into `hr-backup` |
+| `hr-restore` (`172.35.0.0/24`, the network `hookrelay-restore`, only while `scripts/backup/restore-host.sh` or `restore-drill.sh` runs) | replies; the containers of that restore among themselves; TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned), as from `hr-backup`: these containers hold the backup secrets and read WAL from the repository | dropped and counted (`restore_denied`): bogons/metadata, platform `168.63.129.16`, other ports, IPv6, any source outside the subnet, and every new inbound connection into `hr-restore` |
 | `hr-edge` | Caddy to backend 8080 and 9090; Caddy, backend and frontend (`.40`) to Keycloak 8080 (the backend and the dashboard by the edge-only alias `keycloak-edge`: the service name `keycloak` resolves to Keycloak's `data` address, which `hr-data` drops); Caddy to the dashboard 3000; the dashboard to backend 8080 (never 9090); replies | dropped and counted (`edge_denied`), Keycloak's management port 9000 and the backend's 9090 from the dashboard included |
 | `hr-kc-egress` (with `compose.smtp.yml`) | replies; Keycloak (`172.32.0.30`) TCP 465 and 587 to public addresses | dropped and counted (`kc_egress_denied`): bogons/metadata, platform address, other ports, IPv6, other sources, every new inbound connection |
 | `hr-ingress` (Caddy) | replies; TCP 80 and 443 to public addresses (ACME) | dropped |
@@ -149,7 +150,11 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 - The forward chain ends with a drop for every other `hr-*` bridge (counter
   `unknown_bridge_denied`): a network added to the stack before its chain is added here has no way
   out. The stack's bridges are the six above; the smoke override adds none, and the staging
-  receiver's network keeps Docker's default `br-*` name.
+  receiver's network keeps Docker's default `br-*` name. The seventh, `hr-restore`, is not part of
+  the stack: `scripts/backup/restore-network.sh` creates it for one restore or drill and removes it
+  afterwards (a second restore refuses while it exists). Its two rules come first in the forward
+  chain: `172.35.0.0/24` lies outside RFC 1918, so the other chains' drops of special-purpose
+  destinations do not keep their bridges out of it.
 
 ### Upgrades
 
@@ -166,6 +171,45 @@ Without the reload `deploy.sh` stops before any container changes: "the loaded h
 this checkout's deploy/egress/hookrelay-egress.nft". The reload is one `nft -f` transaction, so the
 old table stays in force until the new one replaces it. Checking out an older release in
 `/opt/hookrelay` needs the same reload; `deploy.sh --rollback` changes images only, not the checkout.
+
+### Mandatory upgrade: `HOOKRELAY_PG_VOLUME`
+
+**PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation.** From this release
+on, `compose.prod.yml` mounts PostgreSQL's data directory as an external volume whose name
+`HOOKRELAY_PG_VOLUME` in `deploy/.env.prod` sets, instead of the volume that Compose created and
+managed itself. The real restore (`scripts/backup/restore-host.sh`,
+[restore-from-backup.md](../docs/runbooks/restore-from-backup.md)) needs this: it restores into a
+new volume and then rewrites this one line atomically, so the database it replaces stays untouched in
+the previous volume and going back is setting the line back. Compose itself never creates or deletes
+an external volume (`docker compose down --volumes` leaves it alone). The alternative considered,
+renaming the volume's directory under Docker's data root, edits Docker's state behind the daemon.
+
+Every host deployed before this release uses the volume Compose created,
+`hookrelay-prod_postgres_data`. Upgrade it in this order, without a pause between steps 1 and 2:
+a scheduled job that runs between them fails with Compose's message "required variable
+HOOKRELAY_PG_VOLUME is missing a value" (it runs again on its schedule, or now with
+`host-state.py run-overdue`).
+
+```bash
+cd /opt/hookrelay
+git fetch --tags && git checkout vX.Y.Z                    # 1. this release (then the firewall reload above)
+echo 'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data' >> deploy/.env.prod   # 2. the volume it already has
+docker volume inspect hookrelay-prod_postgres_data --format '{{.Name}}'       # 3. prints the name
+deploy/bin/deploy.sh                                       # 4. postgres keeps its data directory
+```
+
+Without step 2, `deploy.sh` stops before any container changes: "HOOKRELAY_PG_VOLUME is not set in
+deploy/.env.prod: this release mounts PostgreSQL's data volume by name (deploy/README.md, Mandatory
+upgrade: ...)". With a name that has no volume it stops too ("the PostgreSQL volume ... does not
+exist"): Compose would otherwise fail, and the earlier Compose-managed declaration would have started
+an empty database on a new volume. Nothing is copied or moved; the container is recreated on the
+same volume.
+
+**Going back to a release before this one** needs the line removed first (that release's `deploy.sh`
+refuses keys its example lacks), and it mounts `hookrelay-prod_postgres_data` again. That volume holds
+the current database only while `HOOKRELAY_PG_VOLUME` still names it: after a real restore it is the
+pre-restore copy, so do not go back past this release after a restore without first moving the
+database (dump and restore).
 
 ## Host prerequisites
 
@@ -267,13 +311,18 @@ on the host's disks: it stays on the operator's workstation or in the password m
    refuses a directory that is not on tmpfs), `HOOKRELAY_DUMP_RECIPIENT` (the classic X25519 age
    recipient of the logical dumps, whose identity lives off the host:
    [backup-restore.md](../docs/operations/backup-restore.md#first-setup-on-the-host), step 2), `HOOKRELAY_HOST_NAME` (the
-   host's `uname -n`, which the real restore checks), `HOOKRELAY_RUNTIME_DIR`, `KEYCLOAK_SMTP_ENABLED=false`, the ACME
+   host's `uname -n`, which the real restore checks), `HOOKRELAY_PG_VOLUME` (as the example,
+   `hookrelay-prod_postgres_data`: PostgreSQL's external data volume, [Mandatory upgrade](#mandatory-upgrade-hookrelay_pg_volume)),
+   `HOOKRELAY_RUNTIME_DIR`, `KEYCLOAK_SMTP_ENABLED=false`, the ACME
    contact, the operator switches (`FANOUT_ENABLED`, `DELIVERY_DISPATCHER_ENABLED`) and
    `RETENTION_ENABLED=false` until backups exist. Download `postgres-image-digest.txt` from the
    GitHub Release for the database image and install the asset on the host:
    `sudo install -o root -g root -m 0644 postgres-image-digest.txt /opt/hookrelay/deploy/postgres-image-digest.txt`.
    Keep the reference in `.env.prod` and this file in sync when changing the PostgreSQL image.
    Keep the environment file's format: comments and plain `KEY=VALUE` lines only (see Operating).
+   Create the PostgreSQL volume it names, once: `docker volume create hookrelay-prod_postgres_data`
+   (Compose does not create an external volume, and `deploy.sh` refuses a missing one). It stays
+   empty until the first deployment initialises it.
 5. **Unlock and deploy.** From the workstation, the first time with `--defer-overdue`:
    `ssh <host> 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < hr-beta-host.agekey`
    ([Unlock after every boot](#unlock-after-every-boot)). On a new host no job has a success
