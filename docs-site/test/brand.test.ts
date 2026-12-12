@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { applyBrand, applyBrandTokens, brand, wireContract } from '../src/brand.ts';
-import { BRAND_PATTERN, check } from '../scripts/check-brand.ts';
+import { brandNames, check, findings } from '../scripts/check-brand.ts';
 import { tree } from './support.ts';
 
 const NAME = ['Hook', 'Relay'].join('');
@@ -23,12 +23,60 @@ describe('brand check', () => {
   });
 
   test('givenEverySpelling_whenMatched_thenCaught', () => {
-    const spellings = [NAME, NAME.toLowerCase(), ['hook', 'relay'].join('-'), ['Hook', 'Relay'].join(' '),
-      ['HOOK', 'RELAY'].join('_'), `api.${brand.domain}`];
+    // Given: the two words of the name, joined every way a page or component can join them
+    const [first, second] = ['Hook', 'Relay'];
+    const spellings = [
+      first + second, (first + second).toLowerCase(), [first, second].join('-'), [first, second].join(' '),
+      [first.toUpperCase(), second.toUpperCase()].join('_'), `api.${brand.domain}`,
+      `${first}\u00a0${second}`, `${first}&nbsp;${second}`, `${first}{' '}${second}`, `${first}{" "}${second}`,
+      `${first}&#x52;elay`, `${first}&#82;elay`, `${first}&shy;${second}`, `${first}\u00ad${second}`,
+      `${first}\u200b${second}`, `${first}\n  ${second}`,
+    ];
     for (const spelling of spellings) {
-      assert.ok(spelling.match(BRAND_PATTERN), spelling);
+      // When / Then
+      assert.equal(findings(spelling).length, 1, JSON.stringify(spelling));
     }
-    assert.equal(['web', 'hook', ' ', 'relay'].join('').match(BRAND_PATTERN), null);
+    assert.deepEqual(findings(['web', 'hook', ' ', 'relay'].join('')), []);
+  });
+
+  test('givenNameSplitAcrossLines_whenChecked_thenReportedOnItsFirstLine', () => {
+    // Given
+    const root = tree({ 'src/brand.ts': '', 'src/content/docs/a.mdx': `Intro\nWelcome to Hook\n  Relay today.\n` });
+
+    // When
+    const violations = check(root, { 'src/brand.ts': 'the module' });
+
+    // Then
+    assert.equal(violations.length, 1);
+    assert.match(violations[0]!, /a\.mdx:2/);
+  });
+
+  test('givenSentinelBrand_whenBrandChecked_thenNewNameAndContractSourceNameAreGuarded', () => {
+    // Given: the check under a rebrand: product Acme Widget on acme-widget.example, contract sources unchanged
+    const sentinel = { ...brand, productName: 'AcmeWidget', shortName: 'Acme', domain: 'acme-widget.example' };
+    const names = brandNames(sentinel);
+    const root = tree({
+      'src/brand.ts': '',
+      'src/content/docs/new.mdx': 'Welcome to Acme Widget.\n',
+      'src/content/docs/short.mdx': 'Acme sends events.\n',
+      'src/content/docs/domain.mdx': 'See api.acme-widget.example.\n',
+      'src/content/docs/old.mdx': `Formerly ${NAME}.\n`,
+      'src/content/docs/clean.mdx': 'Acmes and widgets are unrelated words.\n',
+    });
+
+    // When
+    const violations = check(root, { 'src/brand.ts': 'the module' }, names);
+
+    // Then
+    const files = violations.map((violation) => violation.split(':')[1]!.trim()).sort();
+    assert.deepEqual(files, ['docs-site/src/content/docs/domain.mdx', 'docs-site/src/content/docs/new.mdx',
+      'docs-site/src/content/docs/old.mdx', 'docs-site/src/content/docs/short.mdx']);
+  });
+
+  test('givenCurrentBrand_whenNamesRead_thenTheyComeFromTheBrandModule', () => {
+    const names = brandNames();
+    assert.ok(names.names.includes(brand.productName) && names.names.includes(brand.contractSources.productName));
+    assert.ok(names.domains.includes(brand.domain));
   });
 
   test('givenBrandOnlyInBrandModuleAndLockFiles_whenBrandChecked_thenPasses', () => {
@@ -76,6 +124,22 @@ describe('brand module', () => {
 
     // Then
     assert.equal(branded, `${wireContract.problemTypePrefix}conflict from New`);
+  });
+
+  test('givenChallengeRealms_whenAppliedWithTheirSpelling_thenUnchanged', () => {
+    // Given: the source name spelled as in the realms (docs/openapi.yaml's WWW-Authenticate examples)
+    // (built at run time, so this file does not spell the name)
+    const namespace = wireContract.problemTypePrefix.split(':')[1]!;
+    const realms = `ApiKey realm="${namespace}"; Bearer realm="${namespace}-console"`;
+    const text = `WWW-Authenticate: ${realms}; product ${namespace}`;
+
+    // When
+    const branded = applyBrand(text, { productName: namespace, domain: 'x.example' }, { productName: 'acme', domain: 'y.example' });
+
+    // Then: both realms are wire contracts and keep their spelling; the product name is rebranded
+    assert.equal(wireContract.apiKeyRealm, `realm="${namespace}"`);
+    assert.equal(wireContract.consoleRealm, `realm="${namespace}-console"`);
+    assert.equal(branded, `WWW-Authenticate: ${realms}; product acme`);
   });
 
   test('givenUnchangedBrand_whenContractTextApplied_thenIdentical', () => {
