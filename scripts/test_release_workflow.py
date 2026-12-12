@@ -280,6 +280,10 @@ class ReleaseNotesGateTest(unittest.TestCase):
                          'HOOKRELAY_ALERT_RECEIVER=email',
                          "echo 'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data' >> deploy/.env.prod",
                          'echo "HOOKRELAY_HOST_NAME=$(uname -n)" >> deploy/.env.prod',
+                         # The dashboard's first deployment (step F.3) and the way back to v0.2.1 (review of PR #95)
+                         'echo "HOOKRELAY_FRONTEND_IMAGE=$(cat deploy/frontend-image-digest.txt)" >> deploy/.env.prod',
+                         'HOOKRELAY_CONSOLE_ENABLED=true', 'HOOKRELAY_CONSOLE_ENABLED=false',
+                         'Reload the firewall from the older checkout',
                          # The checks: production simple, beta on a schedule (maintainer, 2026-12-12)
                          'period 5 minutes, grace 10 minutes', '`*/5 4-18 * * *`'):
             self.assertIn(required, text)

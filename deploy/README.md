@@ -189,8 +189,8 @@ old table stays in force until the new one replaces it. Checking out an older re
 `/opt/hookrelay` needs the same reload; `deploy.sh --rollback` changes images only, not the checkout.
 
 **Mandatory upgrade: the release that adds monitoring (ADR-040).** Its `deploy.sh` refuses until all
-of these are done, so do them in this order right after checking the release out, before the reload
-and the deployment above. Have the Resend API key for Alertmanager, an address for the alerts and
+of these are done, so do them in this order right after checking the release out. Step 2 is the
+firewall reload above, done once for the whole upgrade, and step 4 the deployment. Have the Resend API key for Alertmanager, an address for the alerts and
 the Healthchecks.io ping URL of the host's check at hand (maintainer actions in
 [Monitoring](#monitoring-adr-040)). The text for the release notes is
 [docs/release-notes/v0.3.0.md](../docs/release-notes/v0.3.0.md), which the release workflow puts in
@@ -198,7 +198,8 @@ front of the generated notes ([docs/release-process.md](../docs/release-process.
 v0.3.0 also carries the [`HOOKRELAY_PG_VOLUME` upgrade](#mandatory-upgrade-hookrelay_pg_volume)
 below and the dashboard's first deployment (`HOOKRELAY_FRONTEND_IMAGE` and the release asset
 `frontend-image-digest.txt`, [Dashboard](#dashboard-step-f3)); its notes give one order for all
-three, with the `HOOKRELAY_PG_VOLUME` lines first:
+three: the dashboard's asset before the checkout, the `HOOKRELAY_PG_VOLUME`, `HOOKRELAY_HOST_NAME`
+and `HOOKRELAY_FRONTEND_IMAGE` lines right after it, then these steps:
 
 1. *Secret store.* `sops edit hookrelay.prod.enc.yaml` on the maintainer's machine: add
    `grafana-admin-password` (`openssl rand -hex 32`) and, on the beta host and in production,
@@ -211,8 +212,8 @@ three, with the `HOOKRELAY_PG_VOLUME` lines first:
 2. *Firewall.* In `/etc/hookrelay/egress.conf` set `HOOKRELAY_ALERT_SMTP_PORT=465` (one line; no
    address: Resend's addresses belong to a load balancer and may change) and
    `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` (TCP 443 to public addresses, for the dead man's switch),
-   then run `systemctl reload hookrelay-egress` (the reload above). Leave both empty on the staging
-   host.
+   then run `systemctl reload hookrelay-egress` (the reload above, the upgrade's only one). Leave both
+   empty on the staging host.
 3. *Environment file.* Add `HOOKRELAY_ALERT_RECEIVER=email`, `HOOKRELAY_ALERT_SMTP_HOST`,
    `HOOKRELAY_ALERT_SMTP_PORT`, `HOOKRELAY_ALERT_SMTP_FROM`, `HOOKRELAY_ALERT_SMTP_TO` and
    `HOOKRELAY_ALERT_SMTP_USERNAME` to `deploy/.env.prod` (Resend's values are in `.env.prod.example`).
@@ -243,14 +244,17 @@ variable of deploy/.env.prod.example"). Before such a checkout:
    the pings stop.
 3. Copy the store to the host.
 4. Delete the `HOOKRELAY_ALERT_*` lines from `deploy/.env.prod` (keep a copy for the roll-forward).
-   Going back to v0.2.1 also needs `HOOKRELAY_FRONTEND_IMAGE` deleted (that release has no
-   dashboard) and the two lines of
+5. Check out the older release. Going back to v0.2.1, right after the checkout also delete
+   `HOOKRELAY_FRONTEND_IMAGE` (that release has no dashboard) and the two lines of
    [Mandatory upgrade: `HOOKRELAY_PG_VOLUME`](#mandatory-upgrade-hookrelay_pg_volume), with its
-   warning about a restored database.
-5. Reload the firewall from the old checkout.
-6. Deploy. `--remove-orphans` stops the monitoring containers; their volumes stay.
+   warning about a restored database, and set `HOOKRELAY_CONSOLE_ENABLED=false` again (v0.2.1 keeps
+   the key, with nothing that calls the console).
+6. Reload the firewall from the old checkout (`systemctl reload hookrelay-egress`): its `deploy.sh`
+   refuses a loaded policy other than its own file.
+7. Deploy. `--remove-orphans` stops the monitoring containers (and on v0.2.1 the dashboard); their
+   volumes stay.
 
-Rolling forward again repeats steps 1 to 4 of the upgrade with the kept values and lines. Grafana
+Rolling forward again repeats the upgrade with the kept values and lines. Grafana
 keeps its database, so the kept `grafana-admin-password` still signs in.
 
 ### Mandatory upgrade: `HOOKRELAY_PG_VOLUME`
@@ -269,16 +273,20 @@ Every host deployed before this release uses the volume Compose created,
 `hookrelay-prod_postgres_data`. Upgrade it in this order, without a pause between steps 1 and 2:
 a scheduled job that runs between them fails with Compose's message "required variable
 HOOKRELAY_PG_VOLUME is missing a value" (it runs again on its schedule, or now with
-`host-state.py run-overdue`).
+`host-state.py run-overdue`). A host on v0.2.1 adds `HOOKRELAY_FRONTEND_IMAGE` in the same step 2,
+which `compose.prod.yml` requires as well (the v0.3.0 notes install its asset before step 1).
 
 ```bash
 cd /opt/hookrelay
-git fetch --tags && git checkout vX.Y.Z                    # 1. this release (then the firewall reload above)
+git fetch --tags && git checkout vX.Y.Z                    # 1. this release
 echo 'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data' >> deploy/.env.prod   # 2. the volume it already has
 echo "HOOKRELAY_HOST_NAME=$(uname -n)" >> deploy/.env.prod                     #    and the name a restore checks
 docker volume inspect hookrelay-prod_postgres_data --format '{{.Name}}'       # 3. prints the name
 deploy/bin/deploy.sh                                       # 4. postgres keeps its data directory
 ```
+
+The firewall reload of [Upgrades](#upgrades) comes between steps 3 and 4; in v0.3.0 it is step 2 of
+the monitoring upgrade above.
 
 `HOOKRELAY_HOST_NAME` is new in this release too: `deploy.sh` accepts the host without it, but
 `restore-host.sh` refuses to restore until it names the host (`uname -n`).
