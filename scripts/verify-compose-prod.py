@@ -892,6 +892,10 @@ MONITORING_VOLUMES = {'prometheus': ('prometheus_data', '/prometheus'),
                       'alertmanager': ('alertmanager_data', '/alertmanager'),
                       'grafana': ('grafana_data', '/var/lib/grafana')}
 MAX_RETENTION_DAYS = 15
+# The documented cap of Prometheus's blocks (docs/observability.md: 15 days or 2 GB). Prometheus reads
+# the size's units as binary, so 2GB is 2 GiB.
+MAX_RETENTION_BYTES = 2 * 1024 ** 3
+RETENTION_UNITS = {'B': 1, 'KB': 1024, 'MB': 1024 ** 2, 'GB': 1024 ** 3, 'TB': 1024 ** 4}
 PROMETHEUS_FORBIDDEN_FLAGS = ('--web.enable-lifecycle', '--web.enable-admin-api',
                               '--web.enable-remote-write-receiver', '--web.enable-otlp-receiver')
 GRAFANA_ENVIRONMENT = {'GF_SECURITY_ADMIN_PASSWORD__FILE': '/run/secrets/grafana-admin-password',
@@ -974,11 +978,14 @@ def check_monitoring(config, runtime_dir):
             problem('has no process limit')
         expected = MONITORING_MOUNTS[name]
         mounted = set()
+        data_mounted = False
         for volume in service.get('volumes') or []:
             target = volume.get('target')
             if volume.get('type') == 'volume':
                 if (volume.get('source'), target) != MONITORING_VOLUMES[name]:
                     problem(f'mounts volume {volume.get("source")} at {target}, expected {MONITORING_VOLUMES[name]}')
+                else:
+                    data_mounted = True
                 continue
             source = str(volume.get('source') or '')
             if volume.get('type') != 'bind' or target not in expected:
@@ -993,6 +1000,11 @@ def check_monitoring(config, runtime_dir):
             mounted.add(target)
         for target in sorted(set(expected) - mounted):
             problem(f'does not mount {target}')
+        # Its data on its named volume (CodeRabbit review of PR #95, comment 4897865871): without it the
+        # data would land on the read-only root file system, or in an anonymous volume.
+        if not data_mounted:
+            source, target = MONITORING_VOLUMES[name]
+            problem(f'does not mount its data volume {source} at {target}')
         if any('docker.sock' in str(volume.get('source') or '') for volume in service.get('volumes') or []):
             problem('mounts the Docker socket')
 
@@ -1002,8 +1014,12 @@ def check_monitoring(config, runtime_dir):
     if days is None or days > MAX_RETENTION_DAYS:
         found.append(Violation('monitoring-services', f'prometheus retention time is {flags.get("--storage.tsdb.retention.time")!r}, '
                                                       f'expected at most {MAX_RETENTION_DAYS} days'))
-    if not re.fullmatch(r'\d+(MB|GB)', flags.get('--storage.tsdb.retention.size') or ''):
-        found.append(Violation('monitoring-services', 'prometheus has no retention size cap (--storage.tsdb.retention.size)'))
+    size = re.fullmatch(r'(\d+)(B|KB|MB|GB|TB)', flags.get('--storage.tsdb.retention.size') or '')
+    size_bytes = int(size.group(1)) * RETENTION_UNITS[size.group(2)] if size else 0
+    if not 0 < size_bytes <= MAX_RETENTION_BYTES:
+        # CodeRabbit review of PR #95, comment 4897865873: the cap itself, not only its presence.
+        found.append(Violation('monitoring-services', f'prometheus retention size is {flags.get("--storage.tsdb.retention.size")!r}, '
+                                                      'expected a positive size of at most 2GB (--storage.tsdb.retention.size)'))
     if '--no-web.enable-lifecycle' not in flags:
         found.append(Violation('monitoring-services', 'prometheus does not turn its lifecycle API off'))
     for flag in PROMETHEUS_FORBIDDEN_FLAGS:

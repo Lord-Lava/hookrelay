@@ -3344,6 +3344,14 @@ class MonitoringPolicyTest(unittest.TestCase):
         def flags(config, name):
             return service(config, name)['command']
 
+        def retention(config, size):
+            command = flags(config, 'prometheus')
+            command[command.index('--storage.tsdb.retention.size=2GB')] = f'--storage.tsdb.retention.size={size}'
+
+        def without_data(config, name):
+            service(config, name)['volumes'] = [volume for volume in service(config, name)['volumes']
+                                                if volume.get('type') != 'volume']
+
         cases = {
             'Prometheus publishes 9090': (lambda c: service(c, 'prometheus').update(
                 ports=[{'target': 9090, 'published': '9091', 'host_ip': '127.0.0.1'}]), 'prometheus sets ports'),
@@ -3364,7 +3372,18 @@ class MonitoringPolicyTest(unittest.TestCase):
             '30 days of retention': (lambda c: flags(c, 'prometheus').__setitem__(2, '--storage.tsdb.retention.time=30d'),
                                      'prometheus retention time is \'30d\''),
             'no size cap': (lambda c: flags(c, 'prometheus').remove('--storage.tsdb.retention.size=2GB'),
-                            'prometheus has no retention size cap'),
+                            'prometheus retention size is None'),
+            # CodeRabbit review of PR #95, comment 4897865873: the documented 2 GB cap, not only a size
+            '10 GB of blocks': (lambda c: retention(c, '10GB'), "prometheus retention size is '10GB'"),
+            'just above 2 GiB': (lambda c: retention(c, '2049MB'), "prometheus retention size is '2049MB'"),
+            'a size of zero': (lambda c: retention(c, '0GB'), "prometheus retention size is '0GB'"),
+            # CodeRabbit review of PR #95, comment 4897865871: each service's named data volume is required
+            'Prometheus without its data volume': (lambda c: without_data(c, 'prometheus'),
+                                                   'prometheus does not mount its data volume prometheus_data at /prometheus'),
+            'Alertmanager without its data volume': (lambda c: without_data(c, 'alertmanager'),
+                                                     'alertmanager does not mount its data volume alertmanager_data at /alertmanager'),
+            'Grafana without its data volume': (lambda c: without_data(c, 'grafana'),
+                                                'grafana does not mount its data volume grafana_data at /var/lib/grafana'),
             'lifecycle API on': (lambda c: flags(c, 'prometheus').__setitem__(4, '--web.enable-lifecycle'),
                                  'prometheus enables --web.enable-lifecycle'),
             'admin API on': (lambda c: flags(c, 'prometheus').append('--web.enable-admin-api'),
@@ -3406,6 +3425,20 @@ class MonitoringPolicyTest(unittest.TestCase):
                 self.assertIn('monitoring-services', rules(violations), label)
                 self.assertTrue(any(detail in violation.detail for violation in violations),
                                 f'{label}: {[violation.detail for violation in violations]}')
+
+    def test_givenRetentionSizeUpToTwoGibibytes_whenChecked_thenNoRetentionViolation(self):
+        for size in ('2GB', '2048MB', '512MB', '1GB'):
+            with self.subTest(size):
+                # Given
+                config = compliant()
+                command = config['services']['prometheus']['command']
+                command[command.index('--storage.tsdb.retention.size=2GB')] = f'--storage.tsdb.retention.size={size}'
+
+                # When
+                violations = verify.check_monitoring(config, RUNTIME_DIR)
+
+                # Then
+                self.assertEqual([], violations, size)
 
     def test_givenGrafanaPasswordAsVariable_whenChecked_thenSecretViolation(self):
         # Given: the value itself in the environment instead of the __FILE reference
