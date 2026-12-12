@@ -51,6 +51,11 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
   postgres-readiness    PostgreSQL's health check connects over TCP to 127.0.0.1:5432 (never the Unix
                         socket, on which the entrypoint's temporary initialisation server also
                         answers) and the backend starts only once that check passes (service_healthy)
+  postgres-volume       PostgreSQL's data directory is the external volume that HOOKRELAY_PG_VOLUME of the
+                        environment file names (Compose never creates or deletes it; restore-host.sh
+                        switches the setting after a restore): hookrelay-prod_postgres_data with
+                        deploy/.env.prod.example, and the file's value once it names another (resolved
+                        again with a restore's name)
   backup-repository     PostgreSQL gets HOOKRELAY_PGBACKREST_REPO_PATH of the environment file: /hookrelay
                         with deploy/.env.prod.example (empty: the repository of every host deployed
                         before the setting), and the file's value once it sets one (resolved again
@@ -167,6 +172,7 @@ import argparse
 import base64
 import hashlib
 import http.client
+import ipaddress
 import importlib.util
 import json
 import os
@@ -208,6 +214,9 @@ CADDY_IMAGE_LINE = re.compile(r'^\s*image:\s*(caddy:[^\s@]+@sha256:[0-9a-f]{64})
 KEYCLOAK_DB_SCRIPTS = (DEPLOY / 'postgres' / 'initdb' / '20-keycloak-database.sh',
                        DEPLOY / 'postgres' / 'bin' / 'ensure-keycloak-database.sh')
 EGRESS_POLICY = DEPLOY / 'egress' / 'hookrelay-egress.nft'
+# The network of repository restores and drills, outside Compose (scripts/backup/restore-network.sh).
+RESTORE_NETWORK_HELPER = ROOT / 'scripts' / 'backup' / 'restore-network.sh'
+RESTORE_NETWORK = {'network': 'hookrelay-restore', 'bridge': 'hr-restore', 'subnet': '172.35.0.0/24'}
 STAGING_COMPOSE = DEPLOY / 'staging-receiver' / 'compose.yml'
 STAGING_ENV_EXAMPLE = DEPLOY / 'staging-receiver' / '.env.example'
 
@@ -215,7 +224,7 @@ Violation = namedtuple('Violation', 'rule detail')
 
 RULES = ('published-ports', 'internal-networks', 'static-addresses', 'service-networks',
          'secret-in-environment', 'secret-files', 'backend-hardening', 'container-hardening',
-         'image-digest', 'postgres-logging', 'postgres-readiness', 'backup-repository', 'keycloak-service',
+         'image-digest', 'postgres-logging', 'postgres-readiness', 'postgres-volume', 'backup-repository', 'keycloak-service',
          'frontend-service', 'host-guards', 'smtp-overlay', 'caddy-edge', 'caddy-auth-site', 'caddy-dashboard-site',
          'caddy-structure', 'caddy-validate', 'egress-policy', 'keycloak-database',
          'render-secrets', 'staging-receiver', 'deploy-scripts', 'secret-storage')
@@ -667,6 +676,31 @@ def check_backup_repository(config, expected):
         return []
     return [Violation('backup-repository', f'postgres gets {REPOSITORY_PATH_SETTING}={actual!r}, expected '
                       f'{expected!r}: the host would write to another pgBackRest repository than its environment file names')]
+
+
+POSTGRES_VOLUME_SETTING = 'HOOKRELAY_PG_VOLUME'
+DEFAULT_POSTGRES_VOLUME = 'hookrelay-prod_postgres_data'
+OVERRIDE_POSTGRES_VOLUME = 'hookrelay-prod_postgres_data-20261212T101500Z'
+
+
+def check_postgres_volume(config, expected):
+    """The data volume of postgres (/var/lib/postgresql) is declared external with the name
+    HOOKRELAY_PG_VOLUME resolves to (expected): Compose must neither create nor delete it, and a
+    restore switches to a new volume by changing the setting only."""
+    postgres = (config.get('services', {}).get('postgres') or {})
+    mounts = [mount for mount in postgres.get('volumes') or [] if mount.get('target') == '/var/lib/postgresql']
+    if len(mounts) != 1 or mounts[0].get('type') != 'volume':
+        return [Violation('postgres-volume', 'postgres does not mount exactly one named volume at /var/lib/postgresql')]
+    declared = (config.get('volumes') or {}).get(mounts[0].get('source')) or {}
+    if not declared.get('external') or declared.get('name') != expected:
+        return [Violation('postgres-volume', f'the PostgreSQL volume is {declared}, expected external: true with the name '
+                          f'{expected!r} from {POSTGRES_VOLUME_SETTING}')]
+    return []
+
+
+def with_postgres_volume(env_text, name):
+    """deploy/.env.prod.example's text with HOOKRELAY_PG_VOLUME set to name."""
+    return re.sub(rf'^{POSTGRES_VOLUME_SETTING}=.*$', f'{POSTGRES_VOLUME_SETTING}={name}', env_text, flags=re.MULTILINE)
 
 
 def with_repository_path(env_text, path):
@@ -1494,6 +1528,56 @@ def check_edge_admission(text):
     return found
 
 
+def check_restore_policy(text, helper):
+    """The restore network (remediation steps R8.5/R8.6 review, finding M1): restore-host.sh and
+    restore-drill.sh run their containers, which hold the backup SAS and the cipher passphrase, on the
+    network of scripts/backup/restore-network.sh (helper's text). Its name, bridge and subnet must be
+    those of RESTORE_NETWORK, the subnet must overlap no network of compose.prod.yml or the SMTP
+    overlay, and the host policy (text) must filter the bridge like hr-backup: chain from_restore drops
+    IPv6 and every source outside the subnet, accepts replies, the restore's own containers, name
+    resolution and TCP 443 after the special-purpose, platform and backup-target rules, and drops the
+    rest; no new connection may enter the bridge."""
+    found = []
+
+    def require(condition, detail):
+        if not condition:
+            found.append(Violation('egress-policy', detail))
+
+    values = dict(re.findall(r'^restore_(network|bridge|subnet)=(\S+)$', helper, re.MULTILINE))
+    require(values == RESTORE_NETWORK, f'restore-network.sh defines {values}, expected {RESTORE_NETWORK}')
+    subnet = ipaddress.ip_network(RESTORE_NETWORK['subnet'])
+    overlapping = sorted(name for name, network in SMTP_NETWORKS.items()
+                         if ipaddress.ip_network(network['subnet']).overlaps(subnet))
+    require(not overlapping, f'the restore subnet {subnet} overlaps the networks {overlapping}')
+    forward = chain_rules(text, 'forward')
+    bridge, network = RESTORE_NETWORK['bridge'], RESTORE_NETWORK['subnet']
+    require(f'iifname "{bridge}" jump from_restore' in forward, f'{bridge} egress is not filtered (no jump to from_restore)')
+    require(f'oifname "{bridge}" ct state new counter name "restore_denied" drop' in forward,
+            f'new inbound connections into {bridge} are not dropped')
+    # The subnet is outside RFC 1918, so the other chains' bogon drops do not keep their bridges out:
+    # both rules come before every other bridge's chain (from_egress accepts TCP 443 to public space).
+    statements = [rule for rule in forward if not rule.startswith('type ')]
+    require(statements[:2] == [f'iifname "{bridge}" jump from_restore',
+                               f'oifname "{bridge}" ct state new counter name "restore_denied" drop'],
+            f'the {bridge} rules must be the first two of the forward chain: {subnet} is not special-purpose '
+            'space, so another bridge\'s chain would accept connections into it first')
+    rules = chain_rules(text, 'from_restore')
+    require(rules[:2] == ['meta nfproto ipv6 counter name "restore_denied" drop',
+                          f'ip saddr != {network} counter name "restore_denied" drop'],
+            f'from_restore does not first drop IPv6 and every source outside {network}')
+    accepted = [rule for rule in rules if rule.endswith('accept')]
+    expected = ['ct state established,related accept', f'oifname "{bridge}" ip daddr {network} accept',
+                'ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept', 'tcp dport 443 accept']
+    require(accepted == expected, f'from_restore accepts {accepted}, expected exactly {expected}')
+    ordered = ['ip daddr @bogons_v4 counter name "restore_denied" drop',
+               'ip daddr @platform_v4 counter name "restore_denied" drop', 'jump backup_targets', 'tcp dport 443 accept']
+    positions = [rules.index(rule) if rule in rules else -1 for rule in ordered]
+    require(-1 not in positions and positions == sorted(positions),
+            'from_restore must drop special-purpose and platform destinations and jump to backup_targets before it accepts TCP 443')
+    require(bool(rules) and rules[-1] == 'counter name "restore_denied" drop', 'the restore chain does not end with a drop')
+    return found
+
+
 def check_all(config, caddyfile, egress_policy):
     return check_config(config) + check_caddyfile(caddyfile) + check_egress_policy(egress_policy)
 
@@ -1908,8 +1992,9 @@ def run_static():
         config = resolved_config([COMPOSE_FILE], ENV_EXAMPLE, secrets_dir)
         smtp_config = resolved_config([COMPOSE_FILE, SMTP_FILE], ENV_EXAMPLE, secrets_dir)
         override_env = Path(scratch) / 'env-repository-path'
-        override_env.write_text(with_repository_path(ENV_EXAMPLE.read_text(encoding='utf-8'),
-                                                     OVERRIDE_REPOSITORY_PATH), encoding='utf-8')
+        override_env.write_text(with_postgres_volume(with_repository_path(ENV_EXAMPLE.read_text(encoding='utf-8'),
+                                                                          OVERRIDE_REPOSITORY_PATH),
+                                                     OVERRIDE_POSTGRES_VOLUME), encoding='utf-8')
         override_config = resolved_config([COMPOSE_FILE], override_env, secrets_dir)
     staging = json.loads(subprocess.run(
         compose_command([STAGING_COMPOSE], STAGING_ENV_EXAMPLE) + ['config', '--format', 'json'],
@@ -1937,10 +2022,14 @@ def run_static():
     groups = {
         'compose': check_config(config) + check_host_guards(COMPOSE_FILE.read_text(encoding='utf-8')),
         'smtp': check_smtp_overlay(smtp_config),
+        'postgres-volume': (check_postgres_volume(config, DEFAULT_POSTGRES_VOLUME)
+                            + check_postgres_volume(override_config, OVERRIDE_POSTGRES_VOLUME)),
         'backup-repository': (check_backup_repository(config, DEFAULT_REPOSITORY_PATH)
                               + check_backup_repository(override_config, OVERRIDE_REPOSITORY_PATH)),
         'caddy': caddy,
-        'egress': check_egress_policy(EGRESS_POLICY.read_text(encoding='utf-8')),
+        'egress': (check_egress_policy(EGRESS_POLICY.read_text(encoding='utf-8'))
+                   + check_restore_policy(EGRESS_POLICY.read_text(encoding='utf-8'),
+                                          RESTORE_NETWORK_HELPER.read_text(encoding='utf-8'))),
         'keycloak': (check_keycloak_sql({path.name: path.read_text(encoding='utf-8') for path in KEYCLOAK_DB_SCRIPTS})
                      + check_render_secrets(RENDER_SECRETS.read_text(encoding='utf-8'))),
         'staging': check_staging_receiver(staging),
@@ -2069,8 +2158,12 @@ ALPHANUMERIC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 
 
 def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hookrelay-keycloak:local',
-                   runtime_dir='/nonexistent', frontend_image='hookrelay-frontend:local'):
+                   runtime_dir='/nonexistent', frontend_image='hookrelay-frontend:local',
+                   postgres_volume='hookrelay-prod-smoke_postgres_data'):
+    # The smoke project's own external PostgreSQL volume (run_live creates and removes it), never the
+    # production name of deploy/.env.prod.example.
     overrides = {'HOOKRELAY_IMAGE': image, 'HOOKRELAY_POSTGRES_IMAGE': postgres_image,
+                 POSTGRES_VOLUME_SETTING: postgres_volume,
                  'HOOKRELAY_FRONTEND_IMAGE': frontend_image,
                  'HOOKRELAY_BACKUP_AZURE_ACCOUNT': 'smokebackups', 'HOOKRELAY_ARCHIVE': 'off', 'HOOKRELAY_PUBLIC_HOST': API_HOST,
                  'HOOKRELAY_AUTH_HOST': AUTH_HOST, 'HOOKRELAY_DASHBOARD_HOST': DASHBOARD_HOST,
@@ -2630,8 +2723,12 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', f
                                     'bearer token': bearer, 'cookie': cookie})
         env_file = temp / 'env'
         runtime = temp / 'runtime'
-        smoke_env_file(env_file, image, temp / 'secrets', postgres_image, keycloak_image, runtime, frontend_image)
+        postgres_volume = project + '_postgres_data'
+        smoke_env_file(env_file, image, temp / 'secrets', postgres_image, keycloak_image, runtime, frontend_image,
+                       postgres_volume)
         live = Live(project, env_file)
+        # compose.prod.yml mounts an external volume: created here as on a new host, removed below.
+        subprocess.run(['docker', 'volume', 'create', postgres_volume], check=True, capture_output=True)
         try:
             health_test = json.loads(live.compose('config', '--format', 'json').stdout)['services']['postgres']['healthcheck']['test']
             socket_during, health_during, health_after = probe_init_readiness(
@@ -2856,6 +2953,7 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
                     print('log: ' + helpers.redact(line, list(sensitive.values()))[:300], flush=True)
                 report.not_verified()
             live.compose('down', '--volumes', '--remove-orphans', '--timeout', '30', check=False)
+            subprocess.run(['docker', 'volume', 'rm', '-f', postgres_volume], check=False, capture_output=True)
     if failed:
         return 1
     print('Production topology live smoke passed.', flush=True)

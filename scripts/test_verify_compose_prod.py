@@ -1227,6 +1227,82 @@ class ComposePolicyTest(unittest.TestCase):
                 self.assertNotEqual(COMPLIANT_POLICY, policy)
                 self.assertIn('egress-policy', rules(verify.check_egress_policy(policy)))
 
+    # ==================== RESTORE NETWORK (restore review, finding M1) ====================
+
+    def test_givenCheckoutPolicyAndHelper_whenRestoreNetworkChecked_thenNoViolation(self):
+        # Given the host policy and the restore-network helper of this checkout
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        helper = verify.RESTORE_NETWORK_HELPER.read_text(encoding='utf-8')
+
+        # When
+        violations = verify.check_restore_policy(policy, helper)
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenRestoreFilterWeakened_whenChecked_thenViolation(self):
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        helper = verify.RESTORE_NETWORK_HELPER.read_text(encoding='utf-8')
+        accept_443 = '\t\ttcp dport 443 accept\n\t\tlimit rate 10/second burst 20 packets log prefix "hookrelay-restore-deny port: "'
+        policy_mutations = {
+            'no jump to from_restore': lambda p: p.replace('\t\tiifname "hr-restore" jump from_restore\n', ''),
+            'no inbound drop': lambda p: p.replace(
+                '\t\toifname "hr-restore" ct state new counter name "restore_denied" drop\n', ''),
+            'any source': lambda p: p.replace('\t\tip saddr != 172.35.0.0/24 counter name "restore_denied" drop\n', ''),
+            'port 80 allowed': lambda p: p.replace(accept_443, '\t\ttcp dport 80 accept\n' + accept_443),
+            'platform reachable': lambda p: p.replace(
+                '\t\tip daddr @platform_v4 counter name "restore_denied" drop\n', ''),
+            '443 before the bogon drop': lambda p: p.replace(
+                '\t\tip daddr @bogons_v4 counter name "restore_denied" drop\n', '').replace(
+                accept_443, '\t\tip daddr @bogons_v4 counter name "restore_denied" drop\n' + accept_443).replace(
+                '\t\tjump backup_targets\n\t\ttcp dport 443 accept\n',
+                '\t\ttcp dport 443 accept\n\t\tjump backup_targets\n', 1),
+            'no final drop': lambda p: p.replace('\t\tcounter name "restore_denied" drop\n\t}', '\t}'),
+            # from_egress would accept the backend's TCP 443 into hr-restore (public space) before the drop
+            'inbound drop after another bridge': lambda p: p.replace(
+                '\t\toifname "hr-restore" ct state new counter name "restore_denied" drop\n\t\tiifname "hr-egress" jump from_egress\n',
+                '\t\tiifname "hr-egress" jump from_egress\n\t\toifname "hr-restore" ct state new counter name "restore_denied" drop\n'),
+        }
+        for label, mutate in policy_mutations.items():
+            with self.subTest(label):
+                # Given a weakened chain
+                mutated = mutate(policy)
+                self.assertNotEqual(policy, mutated)
+
+                # When / Then
+                self.assertIn('egress-policy', rules(verify.check_restore_policy(mutated, helper)))
+        helper_mutations = {
+            'subnet of hr-backup': helper.replace('restore_subnet=172.35.0.0/24', 'restore_subnet=172.31.0.0/24'),
+            'unfiltered bridge name': helper.replace('restore_bridge=hr-restore', 'restore_bridge=br-restore'),
+        }
+        for label, mutated in helper_mutations.items():
+            with self.subTest(label):
+                # Given a helper that no longer matches the policy
+                self.assertNotEqual(helper, mutated)
+
+                # When / Then
+                self.assertIn('egress-policy', rules(verify.check_restore_policy(policy, mutated)))
+
+    # ==================== POSTGRES VOLUME (restore review, finding M2) ====================
+
+    def test_givenPostgresVolumeDeclarations_whenChecked_thenOnlyTheExternalNamedOnePasses(self):
+        mount = {'type': 'volume', 'source': 'postgres_data', 'target': '/var/lib/postgresql'}
+        cases = {
+            'external, named by the setting': ({'name': 'hookrelay-prod_postgres_data', 'external': True}, True),
+            'managed by Compose': ({'name': 'hookrelay-prod_postgres_data'}, False),
+            'another name': ({'name': 'hookrelay-prod_pgdata', 'external': True}, False),
+        }
+        for label, (declared, compliant) in cases.items():
+            with self.subTest(label):
+                # Given
+                config = {'services': {'postgres': {'volumes': [mount]}}, 'volumes': {'postgres_data': declared}}
+
+                # When
+                violations = verify.check_postgres_volume(config, 'hookrelay-prod_postgres_data')
+
+                # Then
+                self.assertEqual(set() if compliant else {'postgres-volume'}, rules(violations))
+
     # ==================== EDGE ADMISSION (decision D-07) ====================
 
     def test_givenPolicyWithoutVersionMarkerOrBridgeCatchAll_whenChecked_thenViolation(self):

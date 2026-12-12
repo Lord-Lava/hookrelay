@@ -33,6 +33,11 @@
 #     neither the backend nor the throwaway edge container reaches the frontend;
 #   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
 #     Docker listener on IPv6, the path that would bypass Docker's DNAT);
+#   - the restore network (scripts/backup/restore-network.sh, bridge hr-restore, 172.35.0.0/24): a
+#     throwaway network of the same name and subnet, joined by a container at 172.35.0.99, must reach
+#     neither the metadata address, a private address, the platform address nor a public address on a
+#     port other than 443, and restore_denied must grow; skipped (NOT VERIFIED) while a restore or drill
+#     has the network;
 #   - edge admission (HOOKRELAY_EDGE_SOURCES_V4): when the edge source set is filled, chain
 #     edge_admission must jump to edge_sources_only, and a client outside the set (a throwaway
 #     container on Docker's default bridge, connecting to this host's IPv4 address on 443 and 80)
@@ -452,6 +457,23 @@ print(' '.join(answered))")
 	fi
 else
 	echo "[NOT VERIFIED] Caddy's published ports: no running caddy in Compose project $project"
+fi
+
+# The restore network: what a repository restore or drill holds (the backup SAS, the cipher passphrase)
+# leaves the host on TCP 443 to the backup targets only, like PostgreSQL's backups.
+# shellcheck source=scripts/backup/restore-network.sh
+. "$(dirname "$0")/../../scripts/backup/restore-network.sh"
+if docker network inspect "$restore_network" >/dev/null 2>&1; then
+	echo "[NOT VERIFIED] $restore_bridge: the network $restore_network exists (a restore or drill runs, or a killed one left it)"
+elif create_restore_network; then
+	restore_before=$(counter restore_denied)
+	restore_output=$(probe_from "$restore_network" 172.35.0.99 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80)
+	echo "restore network probe results (from 172.35.0.99): $restore_output"
+	expect_blocked "$restore_output" "restore network" 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80
+	expect_growth restore_denied "$restore_before" 4
+	remove_restore_network
+else
+	failed "cannot create the restore network $restore_network to probe $restore_bridge"
 fi
 
 # Edge admission (decision D-07): with the edge provider's ranges loaded, a client outside them

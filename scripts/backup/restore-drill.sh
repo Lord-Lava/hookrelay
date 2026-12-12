@@ -7,7 +7,7 @@
 #       [--identity AGE_IDENTITY_FILE] [--report FILE] [--max-rto SECONDS] \
 #       [--keycloak-dump FILE] [--expect-keycloak-realm]
 #
-# Starts a FRESH container of the same PostgreSQL image on a private network and a new volume, restores
+# Starts a FRESH container of the same PostgreSQL image on the network hookrelay-restore and a new volume, restores
 #   --dump: pg_restore of a pg_dump -Fc file (an .age file is decrypted with --identity first), or
 #   --pitr: pgbackrest restore --type=time --target=<UTC> --target-action=promote from the repository
 #           (posix volume --repo-volume for CI; for the Azure repository export the
@@ -40,6 +40,11 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+# The network of every container of the drill: bridge hr-restore, 172.35.0.0/24, filtered on the host
+# by chain from_restore of deploy/egress/hookrelay-egress.nft (TCP 443 to the backup targets, the
+# drill's containers among themselves). One drill or restore at a time.
+# shellcheck source=scripts/backup/restore-network.sh
+. "$here/restore-network.sh"
 
 image='' dump='' pitr='' latest=0 expected='' lower='' upper='' exact_tables='' app_image='' secrets_dir='' repo_volume=''
 identity='' report=./drill-report.json max_rto='' keycloak_dump='' expect_realm=0
@@ -109,7 +114,7 @@ app_role=hookrelay
 teardown() {
 	docker rm -f "$name-app" "$name-rabbit" "$name-db" >/dev/null 2>&1 || true
 	docker volume rm -f "$name-data" >/dev/null 2>&1 || true
-	docker network rm "$name" >/dev/null 2>&1 || true
+	remove_restore_network
 	rm -rf "$work"
 }
 finished=''
@@ -169,14 +174,14 @@ abort() { problem "$*"; finish; }
 # http_status <container network> <host> <port> <path>: the status code of a plain HTTP GET, using
 # bash's /dev/tcp inside the PostgreSQL image (no HTTP client is needed in any image).
 http_status() {
-	docker run --rm --network "$name" --entrypoint bash "$image" -c \
+	docker run --rm --network "$restore_network" --entrypoint bash "$image" -c \
 		'exec 3<>"/dev/tcp/$0/$1" && printf "GET %s HTTP/1.0\r\nHost: x\r\n\r\n" "$2" >&3 && head -n1 <&3 | cut -d" " -f2' \
 		"$1" "$2" "$3" 2>/dev/null || true
 }
 
 random_secret() { python3 -c 'import secrets; print(secrets.token_hex(24))'; }
 
-docker network create "$name" >/dev/null
+create_restore_network || abort "cannot create the network $restore_network"
 docker volume create "$name-data" >/dev/null
 
 # The host's secrets directory is root-owned 0700, which the container's uid 999 cannot traverse
@@ -236,7 +241,7 @@ if [ "$mode" != dump ]; then
 	else
 		restore_options=(--type=default)
 	fi
-	docker run --rm --name "$name-restore" --user 999:999 "${volumes[@]}" "${tmpfs[@]}" "${db_environment[@]}" \
+	docker run --rm --name "$name-restore" --network "$restore_network" --user 999:999 "${volumes[@]}" "${tmpfs[@]}" "${db_environment[@]}" \
 		--entrypoint bash "$image" -c 'render-pgbackrest.sh && exec pgbackrest --stanza=hookrelay "$@" restore' \
 		restore "${restore_options[@]}" >"$work/restore.log" 2>&1 || {
 		tail -n 5 "$work/restore.log" >&2
@@ -244,7 +249,7 @@ if [ "$mode" != dump ]; then
 	}
 fi
 
-docker run -d --name "$name-db" --network "$name" --user 999:999 "${volumes[@]}" "${tmpfs[@]}" "${db_environment[@]}" \
+docker run -d --name "$name-db" --network "$restore_network" --user 999:999 "${volumes[@]}" "${tmpfs[@]}" "${db_environment[@]}" \
 	-v "$repo/deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro" "$image" postgres >/dev/null
 psql_db() { docker exec -i "$name-db" psql -h 127.0.0.1 -U postgres -d hookrelay -At -v ON_ERROR_STOP=1 "$@"; }
 ready=0
@@ -360,9 +365,9 @@ SQL
 		>"$app_secrets/hookrelay.signing.encryption-key"
 	find "$app_secrets" -type f -exec chmod 0644 {} +
 	rabbit_image=$(sed -n -E 's/^[[:space:]]*image:[[:space:]]*(rabbitmq:[^[:space:]]+).*$/\1/p' "$repo/deploy/compose.prod.yml" | head -n1)
-	docker run -d --name "$name-rabbit" --network "$name" -e RABBITMQ_DEFAULT_USER=hookrelay -e "RABBITMQ_DEFAULT_PASS=$rabbit_password" \
+	docker run -d --name "$name-rabbit" --network "$restore_network" -e RABBITMQ_DEFAULT_USER=hookrelay -e "RABBITMQ_DEFAULT_PASS=$rabbit_password" \
 		"$rabbit_image" >/dev/null
-	docker run -d --name "$name-app" --network "$name" --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+	docker run -d --name "$name-app" --network "$restore_network" --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
 		--cap-drop ALL --security-opt no-new-privileges:true -v "$app_secrets:/run/secrets:ro" \
 		-e SPRING_PROFILES_ACTIVE=prod -e "SPRING_DATASOURCE_URL=jdbc:postgresql://$name-db:5432/hookrelay" \
 		-e "SPRING_DATASOURCE_USERNAME=$app_role" -e "SPRING_RABBITMQ_HOST=$name-rabbit" -e SPRING_RABBITMQ_USERNAME=hookrelay \

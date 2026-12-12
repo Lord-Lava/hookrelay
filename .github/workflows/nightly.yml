@@ -62,10 +62,11 @@ jobs:
     # Backup and restore drill of remediation step R8.5 (docs/operations/backup-restore.md): the
     # custom PostgreSQL image with a posix pgBackRest repository, RabbitMQ and the backend in a
     # disposable Compose project; a dump drill with application readiness, a point-in-time drill and a
-    # latest drill, each ending in a drill-report.json, then the real restore (restore-host.sh) of the
-    # project's own volume to a restore point taken under load, ending in restore-report-name.json
-    # (counts only). A failing drill means restores cannot be trusted and blocks the beta host until
-    # explained.
+    # latest drill, each ending in a drill-report.json, then two real restores (restore-host.sh) of the
+    # project's own external volume to a restore point taken under load: the second from the first
+    # backup on timeline 1, which must promote to timeline 3 (the first restore archived its history
+    # file); restore-report-name.json and restore-report-timeline.json (counts only). A failing drill
+    # means restores cannot be trusted and blocks the beta host until explained.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -80,7 +81,7 @@ jobs:
         run: docker build --progress=plain -t hookrelay-keycloak:local deploy/keycloak
       - name: Unit-test the drill's comparison and encryption rules and the real restore's guards
         run: python3 -m unittest scripts/test_compare_manifest.py scripts/test_pg_dump_script.py scripts/test_restore_point.py scripts/test_restore_host.py
-      - name: Run the restore drills (dump and latest with application readiness, point in time, Keycloak's realm) and the real restore to a named restore point
+      - name: Run the restore drills (dump and latest with application readiness, point in time, Keycloak's realm) and two real restores to a named restore point
         run: |
           scripts/backup/drill-ci.sh --app-image hookrelay-review:local --postgres-image hookrelay-postgres:local \
             --keycloak-image hookrelay-keycloak:local --report-dir "$RUNNER_TEMP/drill-reports"
@@ -94,7 +95,7 @@ jobs:
           done
           for report in "$RUNNER_TEMP"/drill-reports/restore-report-*.json; do
             [ -f "$report" ] || continue
-            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("real restore (%s): %s, recovery_target=%s, backup=%s, rto_seconds=%s, flyway=%s, events=%s, readiness=%s, flyway_validated=%s, kept=%s" % (d["mode"], d["status"], d.get("recovery_target"), d.get("backup_label"), d["rto_seconds"], d["flyway_version"], d["counts"].get("events"), d.get("app_readiness_http_status"), d.get("flyway_validated"), d.get("kept_volume")))' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("real restore (%s, %s): %s, recovery_target=%s, backup=%s, timeline=%s, history_archived=%s, rto_seconds=%s, flyway=%s, events=%s, readiness=%s, flyway_validated=%s, previous_volume=%s" % (sys.argv[1].rsplit("/", 1)[-1], d["mode"], d["status"], d.get("recovery_target"), d.get("backup_label"), d.get("timeline"), d.get("history_archived"), d["rto_seconds"], d["flyway_version"], d["counts"].get("events"), d.get("app_readiness_http_status"), d.get("flyway_validated"), d.get("previous_volume")))' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Upload the drill reports
         if: always()

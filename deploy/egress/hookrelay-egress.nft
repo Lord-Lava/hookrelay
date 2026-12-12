@@ -33,6 +33,14 @@
 #   - host input: loopback, replies, essential ICMP, DHCP, SSH from the operator allowlist only, and
 #     80/443 after the edge admission. The application, management, database and broker ports are
 #     never published anyway.
+#   - restore (hr-restore, 172.35.0.0/24, the network hookrelay-restore of
+#     scripts/backup/restore-network.sh): the containers of a repository restore or drill
+#     (restore-host.sh, restore-drill.sh), which hold the backup SAS and the cipher passphrase and read
+#     the repository with archive-get. Like hr-backup: TCP 443 to public addresses (the backup targets
+#     when HOOKRELAY_BACKUP_EGRESS_V4 pins them), name resolution, and traffic between the containers
+#     of the same restore; nothing else, no IPv6, and no new connection enters the bridge. Its rules
+#     come first in the forward chain: the subnet is outside RFC 1918, so the other chains' drops of
+#     special-purpose destinations do not cover it.
 #   - any other bridge named hr-* (a network added to the stack without its chain here): nothing
 #     leaves it (counter unknown_bridge_denied). The smoke override and the SMTP overlay use only
 #     the bridge names above; the staging receiver's network is Docker's default br-* name.
@@ -152,6 +160,9 @@ table inet hookrelay_egress {
 	counter backup_denied {
 	}
 
+	counter restore_denied {
+	}
+
 	counter kc_egress_denied {
 	}
 
@@ -172,6 +183,10 @@ table inet hookrelay_egress {
 
 	chain forward {
 		type filter hook forward priority -10; policy accept;
+		# First: 172.35.0.0/24 is not special-purpose space, so the bogon drops of the other chains do
+		# not keep their bridges out of hr-restore (from_egress would accept TCP 443 to it).
+		iifname "hr-restore" jump from_restore
+		oifname "hr-restore" ct state new counter name "restore_denied" drop
 		iifname "hr-egress" jump from_egress
 		iifname "hr-data" jump from_data
 		iifname "hr-backup" jump from_backup
@@ -245,6 +260,27 @@ table inet hookrelay_egress {
 		tcp dport 443 accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-backup-deny port: " level warn
 		counter name "backup_denied" drop
+	}
+
+	# The containers of one restore or drill on hr-restore: the repository over TCP 443 as from_backup
+	# allows it (the same special-purpose and platform drops, the same backup_targets restriction), and
+	# each other (the drill's application check). Any other source address, IPv6 and every other
+	# destination or port are dropped.
+	chain from_restore {
+		meta nfproto ipv6 counter name "restore_denied" drop
+		ip saddr != 172.35.0.0/24 counter name "restore_denied" drop
+		ct state established,related accept
+		ct state invalid drop
+		oifname "hr-restore" ip daddr 172.35.0.0/24 accept
+		ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @bogons_v4 limit rate 10/second burst 20 packets log prefix "hookrelay-restore-deny special: " level warn
+		ip daddr @bogons_v4 counter name "restore_denied" drop
+		ip daddr @platform_v4 limit rate 10/second burst 20 packets log prefix "hookrelay-restore-deny special: " level warn
+		ip daddr @platform_v4 counter name "restore_denied" drop
+		jump backup_targets
+		tcp dport 443 accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-restore-deny port: " level warn
+		counter name "restore_denied" drop
 	}
 
 	# Caddy reaches the backend's API listener and its readiness probe on the management port, Keycloak's

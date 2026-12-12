@@ -1,8 +1,8 @@
 """Tests for scripts/backup/restore-drill.sh: its argument rules and the containers it starts.
 
 A fake `docker` first on PATH records every call: its arguments, its standard input and, for a
-`run` that mounts /run/secrets, the files of the mounted directory at that moment. `network`,
-`volume`, `rm` and `run --rm` (the pgBackRest restore) succeed and `run -d` (the PostgreSQL server)
+`run` that mounts /run/secrets, the files of the mounted directory at that moment. `network inspect`
+finds no network, `network`, `volume`, `rm` and `run --rm` (the pgBackRest restore) succeed and `run -d` (the PostgreSQL server)
 fails, so the drill stops at its server container and writes a FAIL report. The tests read the
 recorded calls: which restore type pgBackRest gets, and which password files the entrypoint of the
 server is told to read. With server_up=True the fake plays a healthy server and backend instead
@@ -32,6 +32,8 @@ with open(os.environ['FAKE_DOCKER_LOG'], 'a') as log:
     log.write(json.dumps({'arguments': arguments, 'stdin': stdin, 'secrets': secrets}) + '\\n')
 server_up = os.environ.get('FAKE_DOCKER_SERVER') == 'up'
 command = arguments[0]
+if arguments[:2] == ['network', 'inspect']:
+    sys.exit(1)  # no restore network exists yet
 if command == 'run' and '-d' in arguments[:2] and not server_up:
     sys.exit(1)
 if command == 'run' and any('/dev/tcp/' in argument for argument in arguments):
@@ -326,6 +328,25 @@ class RestoreDrillArgumentTest(unittest.TestCase):
     @staticmethod
     def docker_calls_of(result, command):
         return [call for call in result.docker_calls if call['arguments'][0] == command]
+
+    # ==================== THE RESTORE NETWORK ====================
+
+    def test_givenRepositoryDrill_whenContainersRun_thenAllUseTheFilteredRestoreNetwork(self):
+        # Given / When: a repository drill with the application check, run to its end
+        result = run_drill(['--latest', '--secrets-dir', '{secrets}', '--app-check', 'hookrelay:local'],
+                           ['pgbackrest-repo1-cipher-pass'], server_up=True)
+
+        # Then the network is the one of the host firewall's chain from_restore
+        self.assertEqual('PASS', result.report['status'], result.report['problems'])
+        created = [call['arguments'] for call in result.docker_calls if call['arguments'][:2] == ['network', 'create']]
+        self.assertEqual([['network', 'create', '--driver', 'bridge', '--subnet', '172.35.0.0/24', '--opt',
+                           'com.docker.network.bridge.name=hr-restore', '--label', 'com.hookrelay.restore.network=true',
+                           'hookrelay-restore']], created)
+        # and every container joins it, the pgBackRest restore included (it reads the repository)
+        for call in result.runs():
+            arguments = call['arguments']
+            self.assertEqual('hookrelay-restore', arguments[arguments.index('--network') + 1], arguments[:4])
+        self.assertIn(['network', 'rm', 'hookrelay-restore'], [call['arguments'] for call in result.docker_calls])
 
     # ==================== DUMP DRILL ====================
 

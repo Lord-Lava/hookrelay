@@ -526,26 +526,30 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                          e2e.playwright_container_name('hookrelay-dashboard-e2e-0123abcd', 'backend-401'))
 
     def test_givenTeardownOutcome_whenStackRemoved_thenFailureReportedWithTheProject(self):
-        for code, expected in ((0, True), (1, False)):
-            with self.subTest(code=code):
+        for code, volume_code, expected in ((0, 0, True), (1, 0, False), (0, 1, False)):
+            with self.subTest(code=code, volume_code=volume_code):
                 # Given
                 live = mock.Mock()
                 live.compose.return_value = subprocess.CompletedProcess([], code, '', 'network is in use')
                 out = io.StringIO()
 
                 # When
-                with contextlib.redirect_stdout(out):
+                with contextlib.redirect_stdout(out), mock.patch.object(
+                        e2e.subprocess, 'run', return_value=subprocess.CompletedProcess([], volume_code, '', '')) as run:
                     removed = e2e.teardown(live, 'hookrelay-dashboard-e2e-0123abcd')
 
-                # Then
+                # Then the project and its external PostgreSQL volume are removed
                 self.assertIs(expected, removed)
                 self.assertEqual(('down', '--volumes', '--remove-orphans', '--timeout', '30'), live.compose.call_args.args)
+                self.assertEqual(['docker', 'volume', 'rm', '-f', 'hookrelay-dashboard-e2e-0123abcd_postgres_data'],
+                                 run.call_args.args[0])
                 if expected:
                     self.assertEqual('', out.getvalue())
                 else:
                     self.assertIn('[FAIL] e2e-teardown', out.getvalue())
                     self.assertIn('hookrelay-dashboard-e2e-0123abcd', out.getvalue())
-                    self.assertIn('network is in use', out.getvalue())
+                    if code:
+                        self.assertIn('network is in use', out.getvalue())
 
     def test_givenReportDirectories_whenChecked_thenOnlyBelowFrontendBuildOrTheTempDirectory(self):
         temp = Path(tempfile.gettempdir())

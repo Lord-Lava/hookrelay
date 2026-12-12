@@ -33,11 +33,13 @@ exit 1
 """
 # docker compose ... ps --status running --quiet keycloak: an id when state/keycloak-running exists;
 # docker compose ... exec -T keycloak cat /run/secrets/keycloak.conf: the mounted file the running
-# Keycloak started with (state/mounted-keycloak.conf), or a failure when it is absent.
+# Keycloak started with (state/mounted-keycloak.conf), or a failure when it is absent;
+# docker volume inspect NAME: success when state/volume-NAME exists.
 FAKE_DOCKER = """#!/usr/bin/env bash
 state=$(dirname "$0")/state
 printf '%s\\n' "$*" >>"$state/docker-calls"
 case " $* " in
+" volume inspect "*) [ -e "$state/volume-$3" ]; exit $? ;;
 *" ps --status running --quiet keycloak "*) [ -f "$state/keycloak-running" ] && echo 0123456789ab; exit 0 ;;
 *" exec -T keycloak cat /run/secrets/keycloak.conf "*)
   [ -f "$state/mounted-keycloak.conf" ] || { echo "service keycloak is not running" >&2; exit 1; }
@@ -616,6 +618,81 @@ class DeployScriptTest(unittest.TestCase):
         # Then
         self.assertIn('\tcheck_repository_path\n', body + '\n')
         self.assertLess(checked, first_docker)
+
+    # ==================== POSTGRESQL VOLUME (review finding M2 of the scripted restore) ====================
+
+    def test_givenNoPostgresVolumeSetting_whenChecked_thenRefusedNamingTheMandatoryUpgrade(self):
+        # Given an environment file of a host deployed before HOOKRELAY_PG_VOLUME
+        self.settings(KEYCLOAK_SMTP_ENABLED='false')
+
+        # When
+        result = self.run_function('check_postgres_volume_setting')
+
+        # Then it refuses and names the value an upgraded host sets
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('HOOKRELAY_PG_VOLUME is not set', result.stderr)
+        self.assertIn('deploy/README.md, Mandatory upgrade', result.stderr)
+        self.assertIn('HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data', result.stderr)
+        self.assertEqual([], self.docker_calls())
+
+    def test_givenPostgresVolumeName_whenChecked_thenOnlyADockerVolumeNameIsAccepted(self):
+        for volume, status in (('hookrelay-prod_postgres_data', 0), ('hookrelay-prod_postgres_data-20261212T101500Z', 0),
+                               ('pg.data_1', 0), ('../escape', 1), ('-leading-dash', 1), ('_leading', 1),
+                               ('a' * 129, 1), ('$(id)', 1), ('pg/data', 1)):
+            with self.subTest(volume=volume):
+                # Given
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_PG_VOLUME=volume)
+
+                # When
+                result = self.run_function('check_postgres_volume_setting')
+
+                # Then
+                self.assertEqual(status, result.returncode, result.stderr)
+                if status:
+                    self.assertIn('HOOKRELAY_PG_VOLUME must be a Docker volume name', result.stderr)
+                self.assertEqual([], self.docker_calls())
+
+    def test_givenMissingPostgresVolume_whenChecked_thenRefusedNamingWhatCreatesIt(self):
+        # Given a volume name that Docker does not have (Compose would not create an external volume)
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_PG_VOLUME='hookrelay-prod_postgres_data')
+
+        # When
+        result = self.run_function('check_postgres_volume')
+
+        # Then it refuses before Compose starts anything, naming the new host's, the upgrade's and the restore's case
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('the PostgreSQL volume hookrelay-prod_postgres_data (HOOKRELAY_PG_VOLUME) does not exist', result.stderr)
+        self.assertIn('docker volume create hookrelay-prod_postgres_data', result.stderr)
+        self.assertIn('Mandatory upgrade', result.stderr)
+        self.assertIn('restore-host.sh', result.stderr)
+        self.assertEqual(['volume inspect hookrelay-prod_postgres_data'], self.docker_calls())
+
+    def test_givenExistingPostgresVolume_whenChecked_thenAccepted(self):
+        # Given
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_PG_VOLUME='hookrelay-prod_postgres_data-20261212T101500Z')
+        (self.state / 'volume-hookrelay-prod_postgres_data-20261212T101500Z').touch()
+
+        # When
+        result = self.run_function('check_postgres_volume')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenDeployScript_whenItsMainFlowRuns_thenThePostgresVolumeIsCheckedBeforeComposeStartsAnything(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+        body = text.split('\ncheck_environment_file() {\n', 1)[1].split('\n}\n', 1)[0]
+        main = text.split('if [ "${BASH_SOURCE[0]}" != "$0" ]; then\n\treturn 0\nfi\n', 1)[1].splitlines()
+
+        # When
+        checked = main.index('check_postgres_volume')
+        first_compose = next(index for index, line in enumerate(main) if line.startswith('compose '))
+
+        # Then the setting is part of the environment file check, and the volume is checked before Compose
+        self.assertIn('\tcheck_postgres_volume_setting\n', body + '\n')
+        self.assertLess(body.index('check_environment_syntax'), body.index('check_postgres_volume_setting'))
+        self.assertLess(checked, first_compose)
+        self.assertIn('HOOKRELAY_PG_VOLUME', text.split('required_settings=(', 1)[1].split(')', 1)[0])
 
     # ==================== UNLOCK RECORD (PR #51 review, comment 1) ====================
 
