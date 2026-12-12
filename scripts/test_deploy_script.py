@@ -176,21 +176,48 @@ class DeployScriptTest(unittest.TestCase):
         self.settings(KEYCLOAK_SMTP_ENABLED='true')
         return self.run_function('check_smtp_premises', f'deploy_dir={self.ignore_file_copy(*statements)}')
 
-    def test_givenTheCommittedReReviewAwaitingApproval_whenChecked_thenSmtpRefusedNamingTheEntry(self):
-        # Given: the committed file, whose CVE-2026-91403 statement was re-reviewed for Resend on
-        # 2026-12-12 and is still PROPOSED (the maintainer's approval updates this test)
-        self.assertIn('PROPOSED 2026-12-12, pending maintainer approval.', TRIVY_IGNORE.read_text(encoding='utf-8'))
+    APPROVAL = 'APPROVED by the maintainer on 2026-12-12.'
+
+    def committed_ignore_file_copy(self, replacement):
+        """A deploy directory holding the committed trivyignore.yaml with the CVE-2026-91403 approval
+        sentence replaced (the sentence must be there: the committed statement is the one under test)."""
+        text = TRIVY_IGNORE.read_text(encoding='utf-8')
+        self.assertEqual(1, text.count(self.APPROVAL), 'the committed CVE-2026-91403 statement carries the approval')
+        deploy_copy = self.work / 'deploy-committed'
+        (deploy_copy / 'keycloak').mkdir(parents=True, exist_ok=True)
+        (deploy_copy / 'keycloak' / 'trivyignore.yaml').write_text(text.replace(self.APPROVAL, replacement))
+        return deploy_copy
+
+    def test_givenTheCommittedReReviewApprovedByTheMaintainer_whenChecked_thenSmtpAccepted(self):
+        # Given: the committed file, whose CVE-2026-91403 statement was re-reviewed for Resend and
+        # approved by the maintainer on 2026-12-12 (the CCADB condition was met)
         self.settings(KEYCLOAK_SMTP_ENABLED='true')
 
         # When
         result = self.run_function('check_smtp_premises')
 
         # Then
-        self.assertEqual(1, result.returncode)
-        self.assertIn('CVE-2026-91403', result.stderr)
-        self.assertNotIn('CVE-2026-102554', result.stderr)
-        self.assertIn('deploy/keycloak/trivyignore.yaml', result.stderr)
-        self.assertIn("await the maintainer's approval", result.stderr)
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenTheCommittedStatementWithoutItsApproval_whenChecked_thenSmtpRefusedNamingTheEntry(self):
+        cases = {
+            'a proposal again': 'PROPOSED 2026-12-12, pending maintainer approval.',
+            'the approval withdrawn': 'Owner: maintainer.',
+            'not approved': 'NOT APPROVED by the maintainer on 2026-12-12.',
+        }
+        for label, replacement in cases.items():
+            with self.subTest(label):
+                # Given
+                self.settings(KEYCLOAK_SMTP_ENABLED='true')
+
+                # When
+                result = self.run_function('check_smtp_premises', f'deploy_dir={self.committed_ignore_file_copy(replacement)}')
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('CVE-2026-91403', result.stderr)
+                self.assertNotIn('CVE-2026-102554', result.stderr)
+                self.assertIn("await the maintainer's approval", result.stderr)
 
     def test_givenAnUnapprovedOrNoEgressStatement_whenChecked_thenSmtpRefusedNamingTheEntry(self):
         cases = {
@@ -233,6 +260,13 @@ class DeployScriptTest(unittest.TestCase):
             'NOT APPROVED': 'HIGH, mitigated for SMTP. NOT APPROVED by the maintainer on 2026-12-01.',
             'an impossible date': 'HIGH, mitigated for SMTP. APPROVED by the maintainer on 2026-99-99.',
             'a future date': 'HIGH, mitigated for SMTP. APPROVED by the maintainer on 2099-01-01.',
+            'upper-case MAIL wording': 'HIGH, reachable only through outbound MAIL.',
+            'e-mail wording': 'HIGH, only the E-Mail path is affected.',
+            # The glibc renewal of deps/glibc-image-refresh: no egress wording, but still proposed, so SMTP
+            # waits for the maintainer's confirmation of that renewal too (intended).
+            "the glibc renewal's proposal": "HIGH, glibc gettext in setuid programs; no privileged local program "
+                                            "is reachable. PROPOSED (lead's recommendation, 2026-12-12), pending "
+                                            "maintainer confirmation.",
         }
         for label, statement in cases.items():
             with self.subTest(label):

@@ -7,7 +7,9 @@ in the store certify. This check runs on the image that was actually built (veri
 image builds) and on the running container of the live smoke (scripts/verify-compose-prod.py):
 
   trust store   `keytool -list -v -cacerts` lists 100 or more entries, one Owner line per entry (the
-                listing parsed), and no Owner or Issuer of eMudhra or emSign (any case);
+                listing parsed), no Owner or Issuer of eMudhra or emSign (any case), and not the root
+                AAA Certificate Services, to which the 32 revoked eMudhra intermediates of the CCADB
+                chain (a store that trusts it again needs the CCADB check repeated);
   blocked.certs starts with "Algorithm=SHA-256" and holds every 64-hex fingerprint of the
                 Dockerfile's final stage.
 
@@ -26,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = ROOT / 'deploy' / 'keycloak' / 'Dockerfile'
 FINGERPRINT = re.compile(r'\b[0-9A-F]{64}\b')
 EMUDHRA = re.compile(r'^(Owner|Issuer): .*(emudhra|emsign)', re.IGNORECASE | re.MULTILINE)
+AAA_ROOT = re.compile(r'^Owner: .*AAA Certificate Services', re.MULTILINE)
 MINIMUM_ENTRIES = 100
 # The JDK's blocked.certs, found through the java binary (lib/security resolves to /etc/java/... on UBI 9).
 BLOCKED_CERTS = 'cat "$(readlink -f "$(dirname "$(readlink -f "$(command -v java)")")/../lib/security/blocked.certs")"'
@@ -50,6 +53,8 @@ def trust_problems(listing, blocked, expected):
         problems.append(f'the listing did not parse: {owners} Owner lines for {entries} entries')
     for match in EMUDHRA.finditer(listing):
         problems.append(f'the trust store still trusts eMudhra: {match.group(0)[:120]}')
+    for match in AAA_ROOT.finditer(listing):
+        problems.append(f'the trust store holds the root AAA Certificate Services again (CCADB re-check): {match.group(0)[:120]}')
     lines = blocked.splitlines()
     if not lines or lines[0].strip() != 'Algorithm=SHA-256':
         problems.append('blocked.certs does not start with Algorithm=SHA-256')

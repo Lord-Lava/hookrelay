@@ -38,7 +38,10 @@ COPY --from=builder /opt/keycloak/ /opt/keycloak/
 #     ships another, stops the build for a re-review;
 #   - the seven eMudhra-branded intermediates that Sectigo's USERTrust RSA and ECC roots certify, and
 #     which those roots, still in the store, would otherwise keep valid, are blocked by fingerprint
-#     (CCADB AllCertificateRecordsCSVFormatv4, read 2026-12-12: not revoked, valid to 2029-05-13).
+#     (CCADB AllCertificateRecordsCSVFormatv4, read 2026-12-12: not revoked, valid to 2029-05-13);
+#   - the 32 other eMudhra intermediates certified by a non-eMudhra root chain to AAA Certificate Services,
+#     which this store does not hold (all 32 are revoked in the CCADB); the stage fails if a base image
+#     trusts that root again, so the CCADB check is repeated.
 # The listing is checked to have parsed (one Owner line per entry), and the stage fails if an eMudhra
 # certificate is still trusted. The image has no awk; sed, grep and keytool are part of it. Only the
 # Java files change: Keycloak opens no TLS connection through OpenSSL or the PEM bundles.
@@ -68,6 +71,7 @@ RUN set -eu; \
     [ "$removed" -eq 1 ] && [ "$after" -eq $((before - 1)) ] || \
         die "$before entries before, $after after removing $removed: exactly one eMudhra root was expected"; \
     if listing | grep -i -E '^(Owner|Issuer): .*(emudhra|emsign)'; then die "an eMudhra certificate is still trusted"; fi; \
+    if listing | grep -E '^Owner: .*AAA Certificate Services'; then die "AAA Certificate Services is trusted again: re-run the CCADB check (its 32 revoked eMudhra intermediates chain to it)"; fi; \
     chmod 0444 "$store"; \
     [ -z "$(tail -c 1 "$blocked")" ] || echo >>"$blocked"; \
     for fingerprint in \

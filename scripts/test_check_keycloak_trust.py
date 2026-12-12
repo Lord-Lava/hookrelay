@@ -69,6 +69,9 @@ class CheckKeycloakTrustTest(unittest.TestCase):
             'an eMudhra issuer': (listing(AMAZON.replace('Issuer: CN=Amazon Root CA 1, O=Amazon',
                                                          'Issuer: CN=emSign Root CA - G1, O=eMudhra')),
                                   self.blocked, 'eMudhra'),
+            'the AAA root, whose revoked eMudhra intermediates the CCADB lists': (
+                listing(AMAZON.replace('CN=Amazon Root CA 1, O=Amazon, C=US', 'CN=AAA Certificate Services, O=Comodo CA Limited', 1)),
+                self.blocked, 'AAA Certificate Services'),
             'a lower-case owner': (listing(EMUDHRA_ROOT.lower()), self.blocked, 'eMudhra'),
             'an intermediate not blocked': (listing(), self.blocked.replace(self.expected[0] + '\n', ''),
                                             self.expected[0]),
