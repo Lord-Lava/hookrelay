@@ -31,7 +31,9 @@ Step F.1 of docs/FRONTEND_PLAN.md (H.2, ADR-038; AGENTS.md sections 4 and 15). R
                        node_modules the rule is reported as not checked, and --require-installed
                        (CI) makes that a violation
 
-The root entry packages[""] is the project itself (no resolved, integrity or licence of a published
+Rules 1 to 5 and 7 to 10 come from scripts/npm_lock_policy.py, which the documentation site's check
+(scripts/check-docs-site.py) shares; this script supplies the dashboard's allowlists and rules 6 and
+11. The root entry packages[""] is the project itself (no resolved, integrity or licence of a published
 package) and is exempt from rules 3, 4, 10 and 11. --summary writes
 frontend/build/reports/frontend-licences.json (count per licence expression and the non-MIT
 packages, runtime and development separately) as pull-request evidence. Run from any directory;
@@ -44,19 +46,13 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import Path
+
+import npm_lock_policy
+from npm_lock_policy import LicencePolicy, PackageLicences, Violation, is_development, read_json
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND = 'frontend'
-REGISTRY = 'https://registry.npmjs.org/'
-DEPENDENCY_SECTIONS = ('dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies')
-EXACT_VERSION = re.compile(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)')
-SHA512 = re.compile(r'sha512-[A-Za-z0-9+/]{86}==')
-GHSA_ID = re.compile(r'GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}')
-EXCEPTION_FIELDS = ('advisory', 'package', 'version', 'reason', 'compensatingControls', 'owner',
-                    'reviewBy', 'expires')
-MAXIMUM_EXCEPTION_DAYS = 90
 
 # Packages allowed to declare an install script. They never run (ignore-scripts in .npmrc, CI and
 # the image); an entry documents that the package was reviewed and works without its script.
@@ -111,6 +107,14 @@ OPTIONAL_IMAGE_LICENCES = {
 OPTIONAL_IMAGE_PACKAGE = re.compile(r'@img/sharp-[a-z0-9-]+')
 # (licence, exception) pairs allowed with WITH. Initially empty: every WITH expression fails.
 LICENCE_EXCEPTIONS: dict[tuple[str, str], str] = {}
+LICENCE_POLICY = LicencePolicy(
+    runtime=RUNTIME_LICENCES,
+    development=DEVELOPMENT_ONLY_LICENCES,
+    packages=(PackageLicences(OPTIONAL_IMAGE_PACKAGE, OPTIONAL_IMAGE_LICENCES),),
+    with_exceptions=LICENCE_EXCEPTIONS,
+)
+OVERRIDES_REASON = 'forbidden without an admission record, D-F04'
+PEER_REASON = 'forbidden, D-F04'
 
 # Rule 11. The generator of the image's notices file (frontend/Dockerfile) and the lock paths that
 # frontend/next.config.ts keeps out of .next/standalone (outputFileTracingExcludes), which may be
@@ -120,167 +124,12 @@ NOT_SHIPPED_PATH = re.compile(r'node_modules/(?:sharp|@img/[^/]+|@next/safe-imag
 NOTICES_FONTS = ('Inter',)
 
 
-@dataclass(frozen=True)
-class Violation:
-    rule: int
-    path: str
-    message: str
-
-    def __str__(self):
-        return f'{self.path}: rule {self.rule}: {self.message}'
-
-
-class LicenceExpressionError(ValueError):
-    """An SPDX expression that cannot be parsed."""
-
-
-def tokenize(expression):
-    tokens = re.findall(r'\(|\)|[^\s()]+', expression)
-    if not tokens or ''.join(tokens) != re.sub(r'\s+', '', expression):
-        raise LicenceExpressionError(f'cannot parse "{expression}"')
-    return tokens
-
-
-def licence_allowed(expression, allowed):
-    """Evaluates an SPDX licence expression: OR passes when any operand passes, AND only when all pass.
-
-    `allowed` is a predicate on one licence identifier. AND binds tighter than OR; WITH passes only
-    for a listed (licence, exception) pair. Raises LicenceExpressionError when the text is not a
-    complete expression (operators are upper case, as SPDX writes them).
-    """
-    tokens = tokenize(expression)
-    position = 0
-
-    def peek():
-        return tokens[position] if position < len(tokens) else None
-
-    def take():
-        nonlocal position
-        token = peek()
-        if token is None:
-            raise LicenceExpressionError(f'"{expression}" ends early')
-        position += 1
-        return token
-
-    def operand():
-        token = take()
-        if token == '(':
-            value = disjunction()
-            if take() != ')':
-                raise LicenceExpressionError(f'unbalanced parenthesis in "{expression}"')
-            return value
-        if token in {')', 'AND', 'OR', 'WITH'} or not re.fullmatch(r'[A-Za-z0-9.+-]+', token):
-            raise LicenceExpressionError(f'unexpected "{token}" in "{expression}"')
-        if peek() == 'WITH':
-            take()
-            exception = take()
-            return (token.removesuffix('+'), exception) in LICENCE_EXCEPTIONS
-        return allowed(token)
-
-    def conjunction():
-        value = operand()
-        while peek() == 'AND':
-            take()
-            value = operand() and value
-        return value
-
-    def disjunction():
-        value = conjunction()
-        while peek() == 'OR':
-            take()
-            value = conjunction() or value
-        return value
-
-    result = disjunction()
-    if peek() is not None:
-        raise LicenceExpressionError(f'unexpected "{peek()}" in "{expression}"')
-    return result
-
-
-def package_name(lock_path, entry):
-    return entry.get('name') or lock_path.rsplit('node_modules/', 1)[-1]
-
-
-def is_development(entry):
-    return bool(entry.get('dev') or entry.get('devOptional'))
-
-
-def licence_problem(lock_path, entry):
-    """Returns why a lock entry's licence is not allowed, or None."""
-    licence = entry.get('license')
-    if not isinstance(licence, str) or not licence.strip():
-        return 'has no license field'
-    development = is_development(entry)
-    optional_image = (entry.get('optional') is True and not development
-                      and OPTIONAL_IMAGE_PACKAGE.fullmatch(package_name(lock_path, entry)) is not None)
-
-    def allowed(identifier):
-        return (identifier in RUNTIME_LICENCES
-                or (development and identifier in DEVELOPMENT_ONLY_LICENCES)
-                or (optional_image and identifier in OPTIONAL_IMAGE_LICENCES))
-
-    try:
-        passes = licence_allowed(licence, allowed)
-    except LicenceExpressionError as error:
-        return f'licence expression is not valid SPDX: {error}'
-    if passes:
-        return None
-    scope = 'development' if development else 'runtime'
-    return f'licence "{licence}" is not on the reviewed {scope} allowlist'
-
-
-def read_json(root, relative, violations, rule):
-    path = root / relative
-    try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        violations.append(Violation(rule, relative, 'file is missing'))
-    except json.JSONDecodeError as error:
-        violations.append(Violation(rule, relative, f'not valid JSON: {error}'))
-    return None
-
-
-def parse_date(value):
-    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
-        return None
-    try:
-        return datetime.date.fromisoformat(value)
-    except ValueError:
-        return None
-
-
 def check_manifest(package, violations):
-    relative = f'{FRONTEND}/package.json'
-    for section in DEPENDENCY_SECTIONS:
-        for name, specification in (package.get(section) or {}).items():
-            if not isinstance(specification, str) or not EXACT_VERSION.fullmatch(specification):
-                violations.append(Violation(1, relative, f'{section}.{name} "{specification}" is not an '
-                                                         'exact stable x.y.z version'))
-    if 'overrides' in package:
-        violations.append(Violation(8, relative, 'has an "overrides" key (forbidden without an '
-                                                 'admission record, D-F04)'))
+    npm_lock_policy.check_manifest(FRONTEND, package, violations, OVERRIDES_REASON)
 
 
 def check_lock(lock, violations):
-    relative = f'{FRONTEND}/package-lock.json'
-    if lock.get('lockfileVersion') != 3:
-        violations.append(Violation(2, relative, f'lockfileVersion is {lock.get("lockfileVersion")}, '
-                                                 'expected 3'))
-    for lock_path, entry in sorted((lock.get('packages') or {}).items()):
-        if lock_path == '':
-            continue
-        label = f'{relative}: {lock_path}'
-        resolved = entry.get('resolved')
-        if not isinstance(resolved, str) or not resolved.startswith(REGISTRY):
-            violations.append(Violation(3, label, f'resolved "{resolved}" is not on {REGISTRY}'))
-        if not isinstance(entry.get('integrity'), str) or not SHA512.fullmatch(entry['integrity']):
-            violations.append(Violation(4, label, 'has no single sha512- integrity'))
-        if entry.get('hasInstallScript') and lock_path not in INSTALL_SCRIPT_ALLOWLIST:
-            violations.append(Violation(5, label, 'declares an install script that is not on the '
-                                                  'reviewed allowlist'))
-        problem = licence_problem(lock_path, entry)
-        if problem:
-            violations.append(Violation(10, label, problem))
+    npm_lock_policy.check_lock(FRONTEND, lock, LICENCE_POLICY, INSTALL_SCRIPT_ALLOWLIST, violations)
 
 
 def check_sources(frontend, violations):
@@ -304,53 +153,11 @@ def check_sources(frontend, violations):
 
 
 def check_settings(frontend, package, violations):
-    node = (package.get('engines') or {}).get('node')
-    nvmrc_path = frontend / '.nvmrc'
-    nvmrc = nvmrc_path.read_text(encoding='utf-8').strip() if nvmrc_path.is_file() else None
-    if not isinstance(node, str) or not EXACT_VERSION.fullmatch(node) or nvmrc != node:
-        violations.append(Violation(7, f'{FRONTEND}/.nvmrc', f'.nvmrc "{nvmrc}" differs from the exact '
-                                                             f'engines.node "{node}"'))
-    npmrc_path = frontend / '.npmrc'
-    lines = npmrc_path.read_text(encoding='utf-8').splitlines() if npmrc_path.is_file() else []
-    for number, line in enumerate(lines, start=1):
-        key = line.split('=', 1)[0].strip().lower()
-        if not line.strip().startswith(('#', ';')) and key in {'legacy-peer-deps', 'force'}:
-            violations.append(Violation(8, f'{FRONTEND}/.npmrc:{number}', f'sets {key} (forbidden, D-F04)'))
+    npm_lock_policy.check_settings(FRONTEND, frontend, package, violations, PEER_REASON)
 
 
 def check_exceptions(root, today, violations):
-    relative = f'{FRONTEND}/audit-exceptions.json'
-    entries = read_json(root, relative, violations, 9)
-    if entries is None:
-        return
-    if not isinstance(entries, list):
-        violations.append(Violation(9, relative, 'must be a JSON array'))
-        return
-    for index, entry in enumerate(entries):
-        label = f'{relative}: entry {index}'
-        if not isinstance(entry, dict):
-            violations.append(Violation(9, label, 'is not an object'))
-            continue
-        problems = [f'{field} is missing or empty' for field in EXCEPTION_FIELDS
-                    if not isinstance(entry.get(field), str) or not entry[field].strip()]
-        problems += [f'unknown field {field}' for field in entry if field not in EXCEPTION_FIELDS]
-        if not problems:
-            expires, review_by = parse_date(entry['expires']), parse_date(entry['reviewBy'])
-            if not GHSA_ID.fullmatch(entry['advisory']):
-                problems.append(f'advisory {entry["advisory"]} is not a GHSA ID')
-            if not EXACT_VERSION.fullmatch(entry['version']):
-                problems.append(f'version {entry["version"]} is not an exact version')
-            if expires is None or review_by is None:
-                problems.append('expires and reviewBy must be valid YYYY-MM-DD dates')
-            else:
-                if expires < today:
-                    problems.append(f'expired on {entry["expires"]}')
-                if expires > today + datetime.timedelta(days=MAXIMUM_EXCEPTION_DAYS):
-                    problems.append(f'expires {entry["expires"]} is more than {MAXIMUM_EXCEPTION_DAYS} '
-                                    'days ahead')
-                if review_by > expires:
-                    problems.append('reviewBy is after expires')
-        violations.extend(Violation(9, label, problem) for problem in problems)
+    npm_lock_policy.check_exceptions(root, FRONTEND, today, violations)
 
 
 def run_notices_generator(frontend):
@@ -438,21 +245,7 @@ def notices_checkable(root):
 
 def licence_summary(lock):
     """The --summary report: count per licence expression and the non-MIT packages, per scope."""
-    scopes = {'runtime': [], 'development': []}
-    for lock_path, entry in sorted((lock.get('packages') or {}).items()):
-        if lock_path:
-            scopes['development' if is_development(entry) else 'runtime'].append((lock_path, entry))
-    report = {'source': f'{FRONTEND}/package-lock.json',
-              'packages': sum(len(entries) for entries in scopes.values())}
-    for scope, entries in scopes.items():
-        report[scope] = {
-            'counts': dict(Counter(str(entry.get('license')) for _, entry in entries).most_common()),
-            'nonMit': sorted(({'name': package_name(path, entry), 'version': entry.get('version'),
-                               'license': entry.get('license'), 'optional': bool(entry.get('optional'))}
-                              for path, entry in entries if entry.get('license') != 'MIT'),
-                             key=lambda item: (item['name'], str(item['version']))),
-        }
-    return report
+    return npm_lock_policy.licence_summary(FRONTEND, lock)
 
 
 def main(argv=None):
