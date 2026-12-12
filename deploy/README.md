@@ -194,7 +194,11 @@ and the deployment above. Have the Resend API key for Alertmanager, an address f
 the Healthchecks.io ping URL of the host's check at hand (maintainer actions in
 [Monitoring](#monitoring-adr-040)). The text for the release notes is
 [docs/release-notes/v0.3.0.md](../docs/release-notes/v0.3.0.md), which the release workflow puts in
-front of the generated notes ([docs/release-process.md](../docs/release-process.md#release-notes)):
+front of the generated notes ([docs/release-process.md](../docs/release-process.md#release-notes)).
+v0.3.0 also carries the [`HOOKRELAY_PG_VOLUME` upgrade](#mandatory-upgrade-hookrelay_pg_volume)
+below and the dashboard's first deployment (`HOOKRELAY_FRONTEND_IMAGE` and the release asset
+`frontend-image-digest.txt`, [Dashboard](#dashboard-step-f3)); its notes give one order for all
+three, with the `HOOKRELAY_PG_VOLUME` lines first:
 
 1. *Secret store.* `sops edit hookrelay.prod.enc.yaml` on the maintainer's machine: add
    `grafana-admin-password` (`openssl rand -hex 32`) and, on the beta host and in production,
@@ -239,6 +243,10 @@ variable of deploy/.env.prod.example"). Before such a checkout:
    the pings stop.
 3. Copy the store to the host.
 4. Delete the `HOOKRELAY_ALERT_*` lines from `deploy/.env.prod` (keep a copy for the roll-forward).
+   Going back to v0.2.1 also needs `HOOKRELAY_FRONTEND_IMAGE` deleted (that release has no
+   dashboard) and the two lines of
+   [Mandatory upgrade: `HOOKRELAY_PG_VOLUME`](#mandatory-upgrade-hookrelay_pg_volume), with its
+   warning about a restored database.
 5. Reload the firewall from the old checkout.
 6. Deploy. `--remove-orphans` stops the monitoring containers; their volumes stay.
 

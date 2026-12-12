@@ -154,7 +154,7 @@ costs one line either way.
 
 | Release | Notes | Mandatory upgrade steps |
 |---|---|---|
-| v0.3.0 | [docs/release-notes/v0.3.0.md](release-notes/v0.3.0.md) | PostgreSQL's external data volume (`HOOKRELAY_PG_VOLUME`, `HOOKRELAY_HOST_NAME`; the scripted restore); on-host monitoring (ADR-040): secrets, `egress.conf`, settings, the Healthchecks.io checks |
+| v0.3.0 | [docs/release-notes/v0.3.0.md](release-notes/v0.3.0.md) | PostgreSQL's external data volume (`HOOKRELAY_PG_VOLUME`, `HOOKRELAY_HOST_NAME`; the scripted restore); the dashboard's first deployment (`HOOKRELAY_FRONTEND_IMAGE`, `frontend-image-digest.txt`, `HOOKRELAY_CONSOLE_ENABLED=true`); on-host monitoring (ADR-040): secrets, `egress.conf`, settings, the Healthchecks.io checks |
 
 ## Dry run
 
@@ -214,10 +214,12 @@ refuses to deploy while the loaded policy's digest differs from the checkout's
 A release that adds a secret, a setting or an `egress.conf` entry lists the mandatory upgrade steps
 in its release notes ([Release notes](#release-notes), at the top of the GitHub release body) and in
 [deploy/README.md, Upgrades](../deploy/README.md#upgrades); `deploy.sh` refuses until they are done.
-The first such release is the one with on-host monitoring (ADR-040): the secrets
-`grafana-admin-password` and, on the beta host and in production, `alertmanager-smtp-password` and
-`alertmanager-heartbeat-url`; the `HOOKRELAY_ALERT_*` settings; and in `egress.conf` the SMTP
-relay's port and `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true`.
+The first such release is v0.3.0 ([its notes](release-notes/v0.3.0.md)): the external PostgreSQL
+volume of the scripted restore (below); the dashboard's `HOOKRELAY_FRONTEND_IMAGE` and its asset;
+and on-host monitoring (ADR-040), with the secrets `grafana-admin-password` and, on the beta host
+and in production, `alertmanager-smtp-password` and `alertmanager-heartbeat-url`, the
+`HOOKRELAY_ALERT_*` settings, and in `egress.conf` the SMTP relay's port and
+`HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true`.
 
 For PostgreSQL, set `HOOKRELAY_POSTGRES_IMAGE` from `postgres-image-digest.txt` and install that
 asset on the host as described in [the deployment procedure](../deploy/README.md#provisioning-order).
@@ -227,7 +229,7 @@ asset installed as `deploy/keycloak-image-digest.txt`, and `deploy.sh` refuses a
 reference. So does the dashboard (step F.3): `HOOKRELAY_FRONTEND_IMAGE` from
 `frontend-image-digest.txt`, installed as `deploy/frontend-image-digest.txt`.
 
-**Mandatory upgrade, the release with the scripted restore** (accepted by the maintainer on
+**Mandatory upgrade, the release with the scripted restore** (v0.3.0; accepted by the maintainer on
 2026-12-12): `deploy/compose.prod.yml` mounts PostgreSQL's data directory as the external volume
 that `HOOKRELAY_PG_VOLUME` names. Right after checking that release out, a host deployed earlier adds
 `HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data` (the volume Compose created) and
