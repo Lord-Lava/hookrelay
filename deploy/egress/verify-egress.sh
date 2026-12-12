@@ -24,7 +24,7 @@
 #     must resolve to 172.30.0.30 alone, nobody reaches its management port 9000 (not even Caddy, an allowlisted
 #     source), the throwaway edge container reaches neither port, Keycloak reaches PostgreSQL but not
 #     RabbitMQ on data, and without the SMTP overlay it has no route out (with it, only 465/587 from
-#     172.32.0.30);
+#     172.32.0.30, and a throwaway container on the egress network gets no answer from 172.32.0.30:443);
 #   - the dashboard (FRONTEND_PLAN step F.3): Caddy reaches the frontend's listener 172.30.0.40:3000
 #     but no other port of it; the frontend reaches the backend's API and Keycloak's HTTP listener by
 #     the host names of its HOOKRELAY_BACKEND_INTERNAL_URL and HOOKRELAY_OIDC_INTERNAL_BASE_URL, which
@@ -319,6 +319,15 @@ if [ -n "$backend" ]; then
 			echo "kc-egress probe results (from non-Keycloak 172.32.0.99): $kc_output"
 			expect_blocked "$kc_output" "kc-egress, not Keycloak" 1.1.1.1:587 1.1.1.1:465
 			expect_growth kc_egress_denied "$kc_before" 2
+			# Nothing enters hr-kc-egress: 172.32.0.0/24 is public address space, which from_egress
+			# accepts on TCP 443, so only the inbound drop at the start of the forward chain keeps the
+			# backend's network out. Keycloak listens on no port 443, so an answer (refused) means the
+			# packet got through.
+			kc_before=$(counter kc_egress_denied)
+			kc_inbound_output=$(probe_from "$network" 172.28.0.99 172.32.0.30:443)
+			echo "kc-egress inbound probe results (from egress 172.28.0.99): $kc_inbound_output"
+			expect_blocked "$kc_inbound_output" "egress into kc-egress" 172.32.0.30:443
+			expect_growth kc_egress_denied "$kc_before" 1
 		fi
 	else
 		echo "[NOT VERIFIED] Keycloak's edge and data rules: no running keycloak in Compose project $project"
