@@ -51,6 +51,18 @@ describe('allowlist', () => {
     assert.ok(violations.some((violation) => violation.includes('internal.md is not listed')), violations.join('\n'));
   });
 
+  test('givenFileInPublicOtherThanTheFavicon_whenAllowlistChecked_thenFails', () => {
+    // Given: a first-party script under public/ named like Pagefind's output, and the favicon
+    const root = repository({ 'docs-site/public/pagefind/x.js': 'console.log(1)', 'docs-site/public/favicon.svg': '<svg/>' });
+
+    // When
+    const violations = run(root);
+
+    // Then: only the script is refused
+    assert.deepEqual(violations.filter((violation) => violation.includes('public/')),
+      ['allowlist: docs-site/public/pagefind/x.js is in public/, which may hold only docs-site/public/favicon.svg']);
+  });
+
   test('givenListedFileMissing_whenAllowlistChecked_thenFails', () => {
     // When
     const violations = run(repository(), { published: ['docs/receiving-webhooks.md', 'docs-site/samples/node/missing.mjs'] });

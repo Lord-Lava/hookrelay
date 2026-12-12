@@ -172,6 +172,9 @@ export function provenance(records: readonly BundleRecord[]): Map<string, 'first
 // Files that other tools emit outside the module graph and whose code is third-party only (the
 // asset rules of scripts/third-party-notices.ts): Expressive Code's assets, Starlight's print
 // stylesheet, Pagefind's UI. Everything else that the graph does not explain gets every rule.
+// Names of third-party files the module graph does not report. A first-party file cannot take one
+// of these names: dist/ gets nothing from docs-site/public/ but the favicon (scripts/check-allowlist.ts,
+// PUBLIC_FILES), and every first-party chunk is in the module graph.
 const THIRD_PARTY_ASSETS = [/^_astro\/ec\.[\w-]+\.(?:js|css)$/, /^_astro\/print\.[\w-]+\.css$/, /^pagefind\/[^/]+\.(?:js|css)$/];
 
 /**
