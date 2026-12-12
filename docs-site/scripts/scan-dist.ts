@@ -12,10 +12,13 @@
 // documented placeholder, signing secrets other than the published test vectors, PEM blocks, JWTs,
 // cloud keys); template residue ({{...}} and TODO markers).
 //
-// Content files (HTML, JSON, XML, text, Pagefind data) get every rule. Third-party assets (the
-// bundled JavaScript and CSS, Pagefind's UI and the third-party notices) contain authors' addresses,
-// version numbers and template syntax of their own, so only the secret, workstation-path and
-// internal-host rules apply to them; Pagefind's compiled WebAssembly gets the secret rules only.
+// Content files (HTML, JSON, XML, text, Pagefind data) and every first-party bundle get every rule;
+// which bundles are first-party comes from the build's module graph (build/reports/bundle-modules.json),
+// and a bundle nothing explains counts as first-party. Third-party bundles (only node_modules code),
+// Pagefind's UI and the third-party notices contain authors' addresses, version numbers and template
+// syntax of their own, so only the secret, workstation-path and internal-host rules apply to them;
+// Pagefind's compiled WebAssembly gets the secret rules only. The site's own code (src/ outside the
+// pages, astro.config.mjs) is scanned too, with its comments and import lines removed.
 // Of claims.json only the claims' texts are scanned (they are what pages publish).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -129,22 +132,79 @@ export function fileText(bytes: Buffer): string {
   return data.toString('utf8');
 }
 
-/** Whether a built file is a third-party asset (see the header comment). */
-export function kindOf(relative: string): Kind {
-  if (/^_astro\/.+\.(?:js|css)$/.test(relative) || relative === 'third-party-notices.txt') {
-    return 'third-party';
+export interface BundleRecord {
+  environment: string;
+  fileName: string;
+  modules: string[];
+  importedCss: string[];
+}
+
+/** A module the site itself wrote: a path in docs-site/ outside node_modules (not a virtual module). */
+export function isFirstPartyModule(id: string): boolean {
+  const normalised = id.replaceAll('\\', '/');
+  return !normalised.startsWith('\0') && !normalised.includes('/node_modules/') && /(?:^|\/)docs-site\//.test(normalised);
+}
+
+const STYLE_MODULE = /(?:\.css$|[?&]type=style\b|\.css\?)/;
+
+/**
+ * The provenance of each emitted JavaScript and CSS file, from the build's module graph
+ * (build/reports/bundle-modules.json): a client chunk is first-party when any of its modules is
+ * the site's own, and a stylesheet when any style module of a chunk that imports it is.
+ */
+export function provenance(records: readonly BundleRecord[]): Map<string, 'first-party' | 'third-party'> {
+  const result = new Map<string, 'first-party' | 'third-party'>();
+  const mark = (file: string, firstParty: boolean) => {
+    if (firstParty) result.set(file, 'first-party');
+    else if (!result.has(file)) result.set(file, 'third-party');
+  };
+  for (const record of records) {
+    if (record.environment === 'client') {
+      mark(record.fileName, record.modules.some(isFirstPartyModule));
+    }
+    for (const css of record.importedCss) {
+      mark(css, record.modules.some((module) => STYLE_MODULE.test(module) && isFirstPartyModule(module)));
+    }
   }
-  if (/^pagefind\/wasm\.[\w-]+\.pagefind$/.test(relative)) {
-    return 'binary';
-  }
-  if (/^pagefind\/.+\.(?:js|css)$/.test(relative)) {
-    return 'third-party';
+  return result;
+}
+
+// Files that other tools emit outside the module graph and whose code is third-party only (the
+// asset rules of scripts/third-party-notices.ts): Expressive Code's assets, Starlight's print
+// stylesheet, Pagefind's UI. Everything else that the graph does not explain gets every rule.
+const THIRD_PARTY_ASSETS = [/^_astro\/ec\.[\w-]+\.(?:js|css)$/, /^_astro\/print\.[\w-]+\.css$/, /^pagefind\/[^/]+\.(?:js|css)$/];
+
+/**
+ * The rules a built file gets (see the header comment). A JavaScript or CSS file is third-party only
+ * when the module graph says so or a THIRD_PARTY_ASSETS pattern names it; a first-party chunk, and
+ * any file nothing explains, is content.
+ */
+export function kindOf(relative: string, origins: Map<string, 'first-party' | 'third-party'> = new Map()): Kind {
+  if (relative === 'third-party-notices.txt') return 'third-party';
+  if (/^pagefind\/wasm\.[\w-]+\.pagefind$/.test(relative)) return 'binary';
+  if (/\.(?:js|css)$/.test(relative)) {
+    const origin = origins.get(relative);
+    if (origin === 'third-party' || (origin === undefined && THIRD_PARTY_ASSETS.some((pattern) => pattern.test(relative)))) {
+      return 'third-party';
+    }
   }
   return 'content';
 }
 
-export function scanFiles(files: { name: string; bytes: Buffer; kind?: Kind }[], context: ScanContext): string[] {
-  return files.flatMap((file) => scanText(file.name, fileText(file.bytes), file.kind ?? kindOf(file.name), context));
+/**
+ * Source code without what never reaches the output: whole-line and block comments, import and
+ * re-export lines (build-time module paths) and the "#" comments of headers.template.
+ */
+export function publishableCode(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
+    .split('\n').filter((line) => !/^\s*(?:\/\/|#|import\s|export\s+\{[^}]*\}\s+from\s|export\s+\*\s+from\s)/.test(line)
+      && !/^\s*\}?\s*from\s+['"][^'"]+['"];?\s*$/.test(line))
+    .join('\n');
+}
+
+export function scanFiles(files: { name: string; bytes: Buffer; kind?: Kind }[], context: ScanContext,
+  origins: Map<string, 'first-party' | 'third-party'> = new Map()): string[] {
+  return files.flatMap((file) => scanText(file.name, fileText(file.bytes), file.kind ?? kindOf(file.name, origins), context));
 }
 
 function walk(directory: string): string[] {
@@ -185,9 +245,20 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   if (built.length === 0) {
     return report('scanner', [`scanner: no files under ${values.dist}; build the site first`]);
   }
-  const files = built.map((file) => ({ name: path.relative(values.dist, file).split(path.sep).join('/'),
-    bytes: readFileSync(file) }));
+  const files: { name: string; bytes: Buffer; kind?: Kind }[] = built.map((file) => ({
+    name: path.relative(values.dist, file).split(path.sep).join('/'), bytes: readFileSync(file) }));
+  const reportFile = path.join(SITE_ROOT, 'build', 'reports', 'bundle-modules.json');
+  if (!existsSync(reportFile)) {
+    return report('scanner', [`scanner: ${reportFile} is missing; build the site first (it decides which bundles are first-party)`]);
+  }
+  const origins = provenance(JSON.parse(readFileSync(reportFile, 'utf8')) as BundleRecord[]);
   if (!values['no-sources']) {
+    // The site's own code: its strings can reach the pages and the bundles, so every rule applies.
+    const code = [...walk(path.join(SITE_ROOT, 'src')).filter((file) => !file.includes(`${path.sep}content${path.sep}`)),
+      path.join(SITE_ROOT, 'astro.config.mjs')];
+    for (const file of code) {
+      files.push({ name: path.relative(REPO_ROOT, file), bytes: Buffer.from(publishableCode(readFileSync(file, 'utf8'))), kind: 'content' });
+    }
     for (const directory of ['src/content', 'samples']) {
       for (const file of walk(path.join(SITE_ROOT, directory))) {
         files.push({ name: path.relative(REPO_ROOT, file), bytes: readFileSync(file) });
@@ -197,7 +268,7 @@ export function main(argv: string[] = process.argv.slice(2)): number {
     const register = JSON.parse(readFileSync(path.join(SITE_ROOT, 'claims.json'), 'utf8')) as { claims: { text: string }[] };
     files.push({ name: 'docs-site/claims.json (texts)', bytes: Buffer.from(register.claims.map((claim) => claim.text).join('\n')) });
   }
-  const problems = scanFiles(files, context());
+  const problems = scanFiles(files, context(), origins);
   console.log(`scanner: ${files.length} files (${built.length} built)`);
   return report('scanner', problems);
 }
