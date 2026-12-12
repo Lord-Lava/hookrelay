@@ -593,9 +593,10 @@ check_alert_egress() {
 	if ! alert_email; then
 		# The staging host (private) has no dead man's switch and no alert-egress network: its egress.conf
 		# leaves HOOKRELAY_ALERT_HEARTBEAT_EGRESS empty, so no HTTPS rule for Alertmanager is loaded.
+		# Any rule in the chain counts, not only the loader's own "tcp dport 443 accept".
 		heartbeat=$(nft list chain inet hookrelay_egress alert_heartbeat_targets 2>/dev/null || true)
-		! grep -Eq '^[[:space:]]*tcp dport 443 accept$' <<<"$heartbeat" ||
-			fail "HOOKRELAY_ALERT_RECEIVER=private (the staging host) has no dead man's switch, but the loaded firewall admits Alertmanager's HTTPS: leave HOOKRELAY_ALERT_HEARTBEAT_EGRESS empty in /etc/hookrelay/egress.conf and run 'systemctl reload hookrelay-egress' (deploy/README.md, Monitoring)"
+		! grep -Evq '^[[:space:]]*((table|chain)[[:space:]].*\{|\})?[[:space:]]*$' <<<"$heartbeat" ||
+			fail "HOOKRELAY_ALERT_RECEIVER=private (the staging host) has no dead man's switch, but the loaded firewall's chain alert_heartbeat_targets is not empty: leave HOOKRELAY_ALERT_HEARTBEAT_EGRESS empty in /etc/hookrelay/egress.conf and run 'systemctl reload hookrelay-egress' (deploy/README.md, Monitoring)"
 		return 0
 	fi
 	port=$(setting HOOKRELAY_ALERT_SMTP_PORT)

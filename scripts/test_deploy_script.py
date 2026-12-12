@@ -1134,20 +1134,39 @@ class MonitoringDeployTest(unittest.TestCase):
         # Then
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def test_givenPrivateReceiversWithHeartbeatHttps_whenEgressChecked_thenDeployRefused(self):
-        # Given: the staging host's firewall admits the dead man's switch's HTTPS (egress.conf
-        # HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true), although it pings nothing
+    def test_givenPrivateReceiversWithAnyHeartbeatRule_whenEgressChecked_thenDeployRefused(self):
+        # Given: the staging host's chain alert_heartbeat_targets holds a rule, the loader's (egress.conf
+        # HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true) or any other, although it pings nothing
+        cases = {'the loader\'s HTTPS rule': HEARTBEAT_ADMITTED,
+                 'HTTPS to one address': '\t\tip daddr 203.0.113.7 tcp dport 443 accept\n',
+                 'another port': '\t\ttcp dport 8443 accept\n',
+                 'a counter only': '\t\tcounter packets 0 bytes 0\n'}
+        for label, rule in cases.items():
+            with self.subTest(label):
+                self.fake('nft', FAKE_RELAY_NFT)
+                (self.state / 'heartbeat-chain').write_text(HEARTBEAT_CHAIN.format(rule=rule))
+                self.settings(**STAGING_PRIVATE)
+
+                # When
+                result = self.run_function('check_alert_egress')
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn("has no dead man's switch, but the loaded firewall's chain alert_heartbeat_targets is not empty",
+                              result.stderr)
+                self.assertIn('leave HOOKRELAY_ALERT_HEARTBEAT_EGRESS empty', result.stderr)
+
+    def test_givenPrivateReceiversWithAnEmptyHeartbeatChain_whenEgressChecked_thenAccepted(self):
+        # Given: the chain as nft lists it when it holds no rule
         self.fake('nft', FAKE_RELAY_NFT)
-        (self.state / 'heartbeat-chain').write_text(HEARTBEAT_CHAIN.format(rule=HEARTBEAT_ADMITTED))
+        (self.state / 'heartbeat-chain').write_text(HEARTBEAT_CHAIN.format(rule=''))
         self.settings(**STAGING_PRIVATE)
 
         # When
         result = self.run_function('check_alert_egress')
 
         # Then
-        self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn('has no dead man\'s switch, but the loaded firewall admits Alertmanager\'s HTTPS', result.stderr)
-        self.assertIn('leave HOOKRELAY_ALERT_HEARTBEAT_EGRESS empty', result.stderr)
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def alert_secrets(self, heartbeat, **settings):
         """A secrets directory that passes every check of check_keycloak_secrets except possibly the
