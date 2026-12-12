@@ -13,7 +13,8 @@ A catalog library without an entry in LIBRARY_TOKENS fails, so a new pin must be
 together with its record. Every direct dependency of the dashboard (frontend/package.json
 dependencies and devDependencies, step F.1 of docs/FRONTEND_PLAN.md) needs an admission table row
 in docs/dependency-review.md whose first two cells are the package name in backticks and its exact
-version, so a version bump cannot merge without its review. Standard library only (Python 3.11+);
+version, so a version bump cannot merge without its review; so does every direct dependency of the
+developer documentation site (docs-site/package.json, step DD.1 of docs/DEVELOPER_DOCS_PLAN.md). Standard library only (Python 3.11+);
 exit status 1 on any problem.
 """
 import json
@@ -27,6 +28,7 @@ CATALOG = 'backend/gradle/libs.versions.toml'
 REVIEW = 'docs/dependency-review.md'
 STACK_VERSIONS = 'docs/stack-versions.md'
 FRONTEND_PACKAGE = 'frontend/package.json'
+DOCS_SITE_PACKAGE = 'docs-site/package.json'
 FRONTEND_SECTIONS = ('dependencies', 'devDependencies')
 
 # Catalog version key -> lowercase token that must appear in a review heading and in stack-versions.
@@ -57,19 +59,20 @@ def review_headings(review_text: str) -> list[str]:
     return [line.lower() for line in review_text.splitlines() if re.match(r'#{2,4} ', line)]
 
 
-def frontend_problems(root: Path, review_text: str) -> list[str]:
-    """Direct dashboard dependencies without a '| `name` | version |' row in the review."""
+def frontend_problems(root: Path, review_text: str, manifest: str = FRONTEND_PACKAGE,
+                      project: str = 'dashboard') -> list[str]:
+    """Direct dependencies of an npm project without a '| `name` | version |' row in the review."""
     try:
-        package = json.loads((root / FRONTEND_PACKAGE).read_text(encoding='utf-8'))
+        package = json.loads((root / manifest).read_text(encoding='utf-8'))
     except (FileNotFoundError, json.JSONDecodeError) as error:
-        return [f'{FRONTEND_PACKAGE}: cannot be read ({error})']
+        return [f'{manifest}: cannot be read ({error})']
     problems = []
     for section in FRONTEND_SECTIONS:
         for name, version in sorted((package.get(section) or {}).items()):
             row = re.compile(rf'^\|\s*`{re.escape(name)}`\s*\|\s*{re.escape(str(version))}\s*\|', re.MULTILINE)
             if not row.search(review_text):
-                problems.append(f'{REVIEW}: no admission row "| `{name}` | {version} |" for the dashboard '
-                                f'dependency ({FRONTEND_PACKAGE} {section})')
+                problems.append(f'{REVIEW}: no admission row "| `{name}` | {version} |" for the {project} '
+                                f'dependency ({manifest} {section})')
     return problems
 
 
@@ -93,6 +96,7 @@ def check(root: Path) -> list[str]:
     if not any('netty decision' in heading for heading in headings):
         problems.append(f'{REVIEW}: no "Netty decision" heading (L-26 decision record required)')
     problems.extend(frontend_problems(root, review_text))
+    problems.extend(frontend_problems(root, review_text, DOCS_SITE_PACKAGE, 'documentation site'))
     return problems
 
 
@@ -103,7 +107,8 @@ def main() -> int:
     if problems:
         return 1
     print('Dependency records: every catalog library has a review record and a stack-versions row; '
-          'the Netty decision is recorded; every direct dashboard dependency has an admission row')
+          'the Netty decision is recorded; every direct dashboard and documentation-site dependency has an '
+          'admission row')
     return 0
 
 
