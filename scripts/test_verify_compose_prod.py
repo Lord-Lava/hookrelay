@@ -1531,6 +1531,49 @@ class ComposePolicyTest(unittest.TestCase):
         # Then
         self.assertTrue(any('new connections into hr-obs' in violation.detail for violation in violations), violations)
 
+    def test_givenPolicyStructureChanged_whenChecked_thenViolation(self):
+        # Given the shapes of the re-review's finding L5: packets that never reach the forward chain's drops
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        forward = '\tchain forward {\n\t\ttype filter hook forward priority -10; policy accept;\n'
+        self.assertIn(forward, policy)
+        start = policy.index(forward)
+        forward_block = policy[start:policy.index('\n\t}\n', start) + 4]
+        cases = {
+            'a raw chain with notrack': (policy.replace(forward, '\tchain prerouting_raw {\n\t\ttype filter hook prerouting '
+                                                        'priority -300; policy accept;\n\t\tip daddr { 172.33.0.0/24, '
+                                                        '172.34.0.0/24 } notrack\n\t}\n\n' + forward), 'base chains'),
+            'notrack in a regular chain': (policy.replace('\tchain edge_admission {\n\t}',
+                                                          '\tchain edge_admission {\n\t\tnotrack\n\t}'), 'notrack'),
+            'an earlier forward base chain': (policy.replace(forward, '\tchain forward_early {\n\t\ttype filter hook forward '
+                                                             'priority -20; policy accept;\n\t\tip daddr 172.33.0.0/24 '
+                                                             'accept\n\t}\n\n' + forward), 'base chains'),
+            'the forward chain at another priority': (policy.replace('hook forward priority -10;', 'hook forward priority 10;'),
+                                                      'base chains'),
+            'the input chain open': (policy.replace('hook input priority 0; policy drop;', 'hook input priority 0; policy accept;'),
+                                     'base chains'),
+            'a second table first': ('table inet decoy {\n' + forward_block + '}\n\n' + policy, 'exactly one table block'),
+            'a second forward chain': (policy.replace('\tchain edge_admission {\n\t}', '\tchain edge_admission {\n\t}\n\n'
+                                                      + forward_block.rstrip('\n')), 'more than once'),
+            'a flowtable': (policy.replace('\tchain edge_admission {\n\t}', '\tflowtable ft {\n\t\thook ingress priority 0;'
+                                           '\n\t\tdevices = { eth0 }\n\t}\n\n\tchain edge_admission {\n\t}'), 'flowtable'),
+        }
+        for label, (mutated, detail) in cases.items():
+            with self.subTest(label):
+                self.assertNotEqual(policy, mutated)
+
+                # When
+                violations = verify.check_policy_structure(mutated)
+
+                # Then
+                self.assertTrue(any(detail in violation.detail for violation in violations), violations)
+
+    def test_givenCheckoutPolicy_whenStructureChecked_thenNoViolation(self):
+        # When
+        violations = verify.check_policy_structure(verify.EGRESS_POLICY.read_text(encoding='utf-8'))
+
+        # Then
+        self.assertEqual([], violations)
+
     # ==================== POSTGRES VOLUME (restore review, finding M2) ====================
 
     def test_givenPostgresVolumeDeclarations_whenChecked_thenOnlyTheExternalNamedOnePasses(self):

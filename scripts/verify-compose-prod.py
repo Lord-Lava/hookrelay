@@ -1765,10 +1765,52 @@ def check_egress_policy(text):
             f'the forward chain does not end with "{UNKNOWN_BRIDGE_RULE}" (a bridge without a chain would be unfiltered)')
     require(not [rule for rule in rules[:-1] if rule.startswith('iifname "hr-*"') and not rule.startswith('iifname "hr-*" limit ')],
             'a catch-all for hr-* bridges precedes the forward chain\'s last rule')
+    found.extend(check_policy_structure(text))
     found.extend(check_edge_admission(text))
     found.extend(check_keycloak_policy(text))
     found.extend(check_frontend_policy(text))
     found.extend(check_monitoring_policy(text))
+    return found
+
+
+# The policy's only base chains (re-review of the rebased PR #95, finding L5): any other hook, an earlier
+# priority, a second table or chain of the same name, untracked traffic or a flowtable would let packets
+# pass around the forward chain's drops (an untracked packet never matches "ct state new").
+BASE_CHAINS = {'forward': ('filter', 'forward', '-10', 'accept'), 'input': ('filter', 'input', '0', 'drop')}
+POLICY_TABLE = ('inet', 'hookrelay_egress')
+
+
+def check_policy_structure(text):
+    """The file holds exactly one table block, inet hookrelay_egress (besides its create and delete
+    statements); every chain name occurs once; the base chains are exactly forward (filter, priority -10,
+    policy accept) and input (filter, priority 0, policy drop); and nothing anywhere uses notrack or a
+    flowtable."""
+    found = []
+    body = strip_comments(text)
+    statements = re.findall(r'^\s*(?:(add|create|delete)\s+)?table\s+(\S+)\s+([^\s{]+)\s*(\{)?', body, re.MULTILINE)
+    blocks = [(family, name) for _, family, name, brace in statements if brace]
+    if blocks != [POLICY_TABLE]:
+        found.append(Violation('egress-policy', f'the file must hold exactly one table block, {" ".join(POLICY_TABLE)}; it holds {blocks}'))
+    others = sorted({(family, name) for _, family, name, _ in statements} - {POLICY_TABLE})
+    if others:
+        found.append(Violation('egress-policy', f'the file names other tables: {others}'))
+    chains = re.findall(r'^\s*chain\s+(\S+)\s*\{', body, re.MULTILINE)
+    repeated = sorted({name for name in chains if chains.count(name) > 1})
+    if repeated:
+        found.append(Violation('egress-policy', f'chains defined more than once: {repeated}'))
+    bases = {}
+    for name in dict.fromkeys(chains):
+        for rule in chain_rules(text, name):
+            if re.search(r'\bhook\b', rule) or rule.startswith('type '):
+                hook = re.fullmatch(r'type (\S+) hook (\S+) priority (-?\w+); policy (\w+);', rule)
+                bases.setdefault(name, []).append(hook.groups() if hook else rule)
+    expected = {name: [spec] for name, spec in BASE_CHAINS.items()}
+    if bases != expected:
+        found.append(Violation('egress-policy', f'the base chains are {bases}, expected exactly {expected}'))
+    if re.search(r'\bnotrack\b', body):
+        found.append(Violation('egress-policy', 'the policy uses notrack: untracked packets never match the "ct state new" drops'))
+    if re.search(r'\bflowtable\b', body):
+        found.append(Violation('egress-policy', 'the policy defines a flowtable: offloaded connections bypass the forward chain'))
     return found
 
 
