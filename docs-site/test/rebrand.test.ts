@@ -32,4 +32,13 @@ describe('rebrand test', () => {
     assert.deepEqual(leftovers(text), [brand.productName]);
     assert.deepEqual(leftovers(`${wireContract.problemTypePrefix}x ${wireContract.consoleRealm}`), []);
   });
+
+  test('givenOldBrandInsideIdentifiersOrMarkup_whenScanned_thenReported', () => {
+    // Given: a bundle's camelCase identifier and an HTML split, next to the protected contracts
+    const split = ['Hook', 'Relay'].join('<wbr>');
+    const text = `var use${brand.productName}Client=1; <b>${split}</b> ${wireContract.problemTypePrefix}gone`;
+
+    // When / Then
+    assert.deepEqual(leftovers(text), [brand.productName, split]);
+  });
 });

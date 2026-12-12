@@ -6,11 +6,17 @@
 // The names it looks for come from the brand module itself, so the check keeps guarding whatever
 // the brand is: the current product name, short name and domain, and the name and domain that the
 // contract sources still use (brand.contractSources), which must not leak into docs-site/ either.
-// A name of several words (split at capitals, spaces or hyphens) matches in any letter case with the
-// words joined directly or by a hyphen, underscore, dot, space, non-breaking space, soft hyphen,
-// zero-width character or line break; the text is normalised first, so HTML entities (&nbsp;,
-// &shy;, &#x52;), JSX spacers ({' '}) and names split across lines are caught too. A name is not
-// matched inside a longer word.
+// Two passes, both derived from the brand module:
+//   1. A name of several words (split at capitals, spaces or hyphens) matches in any letter case
+//      with the words joined directly or by a hyphen, underscore, dot, asterisk, space,
+//      non-breaking space, soft hyphen, zero-width character, line break, <wbr>, an empty inline
+//      element (<span></span>) or any named HTML entity (&ZeroWidthSpace;, &NoBreak;); the text
+//      is normalised first, so numeric entities (&#x52;), JSX spacers ({' '}) and names split
+//      across lines are caught too. Here a name is not matched inside a longer word.
+//   2. The canonical joined forms (PascalCase, camelCase, all lower case, all upper case) match
+//      case-sensitively inside identifiers, at a camelCase boundary: for a product AcmeWidget,
+//      useAcmeWidget, AcmeWidgetClient and acmewidgetSdk are caught; a form followed by a
+//      lower-case letter is not (a longer word).
 //
 // Fails on a match in any docs-site/ file other than src/brand.ts, the lock files and ALLOWLIST.
 // Generated and installed trees (node_modules/, dist/, build/, .astro/, the Playwright reports) are
@@ -51,7 +57,8 @@ export const ALLOWLIST: Readonly<Record<string, string>> = {
 };
 
 const SKIPPED_DIRECTORIES = new Set(['node_modules', 'dist', 'build', '.astro', 'test-results', 'playwright-report']);
-const JOINER = String.raw`(?:[-_.\s\u00a0\u00ad\u200b-\u200d\u2060]*)`;
+// Between two words of a name: separators, <wbr>, empty inline elements and named entities.
+const JOINER = String.raw`(?:[-_.*\s\u00a0\u00ad\u200b-\u200d\u2060]|<wbr\s*/?>|<[a-z][a-z0-9]*\b[^<>]*>\s*</[a-z][a-z0-9]*\s*>|&[A-Za-z][A-Za-z0-9]*;)*`;
 
 function escape(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -61,13 +68,33 @@ function words(name: string): string[] {
   return name.split(/[\s-]+|(?<=[a-z0-9])(?=[A-Z])/).filter(Boolean);
 }
 
-/** One case-insensitive pattern for every spelling of every name and domain. */
-export function brandPattern(names: BrandNames = brandNames()): RegExp {
+/** The canonical joined forms of a name: PascalCase, camelCase, lower case and upper case. */
+export function canonicalForms(name: string): string[] {
+  const parts = words(name);
+  const pascal = parts.map((part) => part[0]!.toUpperCase() + part.slice(1)).join('');
+  const camel = pascal[0]!.toLowerCase() + pascal.slice(1);
+  return [...new Set([pascal, camel, pascal.toLowerCase(), pascal.toUpperCase()])];
+}
+
+/**
+ * The patterns of both passes: one case-insensitive pattern for every spelling of every name and
+ * domain at word boundaries, and one case-sensitive pattern for the canonical forms of every name
+ * inside identifiers.
+ */
+export function brandPatterns(names: BrandNames = brandNames()): RegExp[] {
   const alternatives = [
     ...names.domains.map((domain) => domain.split('.').map((label) => words(label).map(escape).join(JOINER)).join(String.raw`\s*\.\s*`)),
     ...names.names.map((name) => words(name).map(escape).join(JOINER)),
   ];
-  return new RegExp(`(?<![\\p{L}\\p{N}])(?:${alternatives.join('|')})(?![\\p{L}\\p{N}])`, 'giu');
+  // A form that starts with a capital may follow anything (useAcmeWidget); one that starts with a
+  // lower-case letter must not follow a letter (myacmewidget). Neither may run on into a
+  // lower-case letter (a longer word), but may into a capital or a digit (AcmeWidgetClient).
+  const forms = names.names.flatMap(canonicalForms).map((form) =>
+    (/^\p{Lu}/u.test(form) ? '' : '(?<!\\p{L})') + escape(form));
+  return [
+    new RegExp(`(?<![\\p{L}\\p{N}])(?:${alternatives.join('|')})(?![\\p{L}\\p{N}])`, 'giu'),
+    new RegExp(`(?:${forms.join('|')})(?!\\p{Ll})`, 'gu'),
+  ];
 }
 
 const ENTITIES: Record<string, string> = { nbsp: '\u00a0', shy: '\u00ad', amp: '&', zwsp: '\u200b', zwj: '\u200d', zwnj: '\u200c' };
@@ -100,10 +127,17 @@ export function sourceFiles(root: string): string[] {
   return files.sort();
 }
 
-/** Every match of the brand in a text, with its line number. */
-export function findings(text: string, pattern: RegExp = brandPattern()): { line: number; match: string }[] {
+/** Every match of the brand in a text, with its line number; overlapping matches count once. */
+export function findings(text: string, patterns: readonly RegExp[] = brandPatterns()): { line: number; match: string }[] {
   const normalised = normalise(text);
-  return [...normalised.matchAll(pattern)].map((match) => ({
+  const matches = patterns.flatMap((pattern) => [...normalised.matchAll(pattern)])
+    .sort((left, right) => left.index - right.index || right[0].length - left[0].length);
+  const kept: RegExpExecArray[] = [];
+  for (const match of matches) {
+    const previous = kept.at(-1);
+    if (!previous || match.index >= previous.index + previous[0].length) kept.push(match as RegExpExecArray);
+  }
+  return kept.map((match) => ({
     line: normalised.slice(0, match.index).split('\n').length,
     match: match[0].replace(/\s+/g, ' '),
   }));
@@ -112,13 +146,13 @@ export function findings(text: string, pattern: RegExp = brandPattern()): { line
 /** Every non-allowlisted source file's matches. */
 export function check(root: string = SITE_ROOT, allowlist: Readonly<Record<string, string>> = ALLOWLIST,
   names: BrandNames = brandNames()): string[] {
-  const pattern = brandPattern(names);
+  const patterns = brandPatterns(names);
   const violations: string[] = [];
   for (const file of sourceFiles(root)) {
     if (file in allowlist || /(?:^|\/)package-lock\.json$/.test(file)) {
       continue;
     }
-    for (const found of findings(readFileSync(path.join(root, file), 'utf8'), pattern)) {
+    for (const found of findings(readFileSync(path.join(root, file), 'utf8'), patterns)) {
       violations.push(`brand: docs-site/${file}:${found.line}: "${found.match}" outside src/brand.ts (import the brand module instead)`);
     }
   }

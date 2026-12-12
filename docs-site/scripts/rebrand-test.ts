@@ -5,17 +5,18 @@
 // Usage (from docs-site/, after npm ci): node scripts/rebrand-test.ts
 //
 // It copies docs-site/ (without its installed and generated trees) into a throwaway repository
-// layout in the temporary directory, hard-links node_modules, links the repository inputs the build reads, rewrites the
-// copy's src/brand.ts to the sentinel values (everything before `contractSources`, which keeps the
-// contract files' spelling), runs `astro build` there and scans the result with the brand check's
-// own pattern (scripts/check-brand.ts). It fails when the old brand appears, when the sentinel does
-// not, or when the rewrite changed nothing.
+// layout under build/, hard-links node_modules, links the repository inputs the build reads,
+// rewrites the copy's src/brand.ts to the sentinel values (everything before `contractSources`,
+// which keeps the contract files' spelling), runs the steps of `npm run build` there (astro build,
+// the third-party notices, the CSP step that writes _headers) and scans the result with both passes
+// of the brand check (scripts/check-brand.ts). It fails when the old brand appears, when the
+// sentinel does not, when _headers or the notices are missing, or when the rewrite changed nothing.
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import { brand, wireContract } from '../src/brand.ts';
-import { brandPattern, findings } from './check-brand.ts';
+import { findings } from './check-brand.ts';
 import { REPO_ROOT, SITE_ROOT, report } from './lib/paths.ts';
 
 export const SENTINEL = {
@@ -50,7 +51,7 @@ export function leftovers(text: string): string[] {
   const protectedTokens = [wireContract.problemTypePrefix, wireContract.apiKeyRealm, wireContract.consoleRealm];
   let stripped = text;
   for (const token of protectedTokens) stripped = stripped.split(token).join('');
-  return findings(stripped, brandPattern()).map((found) => found.match);
+  return findings(stripped).map((found) => found.match);
 }
 
 function walk(directory: string): string[] {
@@ -74,11 +75,24 @@ export function main(): number {
   for (const input of REPOSITORY_INPUTS) symlinkSync(path.join(REPO_ROOT, input), path.join(work, input));
   const brandFile = path.join(site, 'src', 'brand.ts');
   writeFileSync(brandFile, rewriteBrand(readFileSync(brandFile, 'utf8')));
-  const build = spawnSync(process.execPath, [path.join('node_modules', 'astro', 'bin', 'astro.mjs'), 'build'],
-    { cwd: site, encoding: 'utf8', env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' }, timeout: 300_000 });
+  // The whole `npm run build`: astro build, then the third-party notices and the CSP step, which
+  // writes _headers. The copy's csp-inline.json is rewritten first (--write-expected): a sentinel
+  // name may change an inline script's hash, which is a review matter, not a leftover brand.
+  const steps: [string, string[]][] = [
+    ['astro build', [path.join('node_modules', 'astro', 'bin', 'astro.mjs'), 'build']],
+    ['third-party notices', [path.join('scripts', 'third-party-notices.ts')]],
+    ['CSP and _headers', [path.join('scripts', 'csp.ts'), '--write-expected']],
+  ];
   const problems: string[] = [];
-  if (build.status !== 0) {
-    problems.push(`rebrand: the sentinel build failed (exit status ${build.status}): ${(build.stderr || build.stdout).slice(-2000)}`);
+  let built = true;
+  for (const [label, args] of steps) {
+    const step = spawnSync(process.execPath, args,
+      { cwd: site, encoding: 'utf8', env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' }, timeout: 300_000 });
+    if (step.status !== 0) {
+      problems.push(`rebrand: ${label} failed in the sentinel copy (exit status ${step.status}): ${(step.stderr || step.stdout).slice(-2000)}`);
+      built = false;
+      break;
+    }
   }
   const dist = path.join(site, 'dist');
   let sentinelSeen = false;
@@ -90,7 +104,10 @@ export function main(): number {
       problems.push(`rebrand: ${path.relative(dist, file)} still names "${match}" under the sentinel brand`);
     }
   }
-  if (build.status === 0 && !sentinelSeen) {
+  for (const required of ['_headers', 'third-party-notices.txt']) {
+    if (built && !existsSync(path.join(dist, required))) problems.push(`rebrand: the sentinel build wrote no ${required}`);
+  }
+  if (built && !sentinelSeen) {
     problems.push('rebrand: the sentinel name appears nowhere in the build');
   }
   console.log(`rebrand: ${walk(dist).length} built files scanned under the sentinel brand`);
