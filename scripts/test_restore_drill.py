@@ -66,6 +66,13 @@ class DrillRun:
         self.docker_calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         report = directory / 'report.json'
         self.report = json.loads(report.read_text()) if report.exists() else None
+        self.directory = directory
+        # what is left next to the secrets directory once the drill ended
+        self.leftovers = sorted(path.name for path in directory.iterdir() if path.name.startswith('.drill.'))
+
+    def secret_mounts(self):
+        return [argument[:-len(':/run/secrets:ro')] for call in self.runs() for argument in call['arguments']
+                if argument.endswith(':/run/secrets:ro')]
 
     def runs(self):
         return [call for call in self.docker_calls if call['arguments'][0] == 'run']
@@ -266,6 +273,23 @@ class RestoreDrillArgumentTest(unittest.TestCase):
                 self.assertEqual([], password_file_settings(server['arguments']))
                 # and the mounted application password is a throwaway one
                 self.assertRegex(server['secrets']['spring.datasource.password'], THROWAWAY)
+
+    def test_givenSecretsDir_whenDrillRuns_thenCopiesLiveNextToItAndAreRemoved(self):
+        for arguments in (['--latest'], ['--latest', '--app-check', 'hookrelay:local']):
+            with self.subTest(arguments=arguments):
+                # Given a secrets directory (on the host the tmpfs /run/hookrelay/drill-secrets)
+                # When a repository drill runs
+                result = run_drill(arguments + ['--secrets-dir', '{secrets}'],
+                                   ['pgbackrest-repo1-cipher-pass', 'pgbackrest-repo1-azure-key'], server_up=True)
+
+                # Then every mounted copy lives in a .drill.XXXXXXXX next to it (the same file system,
+                # never the work directory under /tmp), and none is left afterwards
+                mounts = result.secret_mounts()
+                self.assertTrue(mounts)
+                for mount in mounts:
+                    self.assertEqual(result.directory.resolve(), Path(mount).resolve().parent.parent, mount)
+                    self.assertRegex(Path(mount).parent.name, r'^\.drill\.[A-Za-z0-9]{8}$')
+                self.assertEqual([], result.leftovers)
 
     def test_givenRealAppPasswordInSecretsDir_whenRepositoryRestoreWithAppCheck_thenNeverCopied(self):
         # Given a secrets directory that also holds the production application and superuser passwords

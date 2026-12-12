@@ -111,10 +111,12 @@ keycloak_realm_rows=''
 # The application's login role: HOOKRELAY_DB_APP_ROLE and SPRING_DATASOURCE_USERNAME of deploy/compose.prod.yml.
 app_role=hookrelay
 
+secrets_work=''
 teardown() {
 	docker rm -f "$name-app" "$name-rabbit" "$name-db" >/dev/null 2>&1 || true
 	docker volume rm -f "$name-data" >/dev/null 2>&1 || true
 	remove_restore_network
+	[ -z "$secrets_work" ] || rm -rf "$secrets_work"
 	rm -rf "$work"
 }
 finished=''
@@ -185,10 +187,18 @@ create_restore_network || abort "cannot create the network $restore_network"
 docker volume create "$name-data" >/dev/null
 
 # The host's secrets directory is root-owned 0700, which the container's uid 999 cannot traverse
-# through a directory bind mount. Copy only the files this container needs into the drill's work
-# directory with Compose's secret modes (0755 directory, 0444 files); rm -rf "$work" removes them.
-# A repository drill copies no password: the restored cluster keeps its own.
-secrets_mount="$work/secrets"
+# through a directory bind mount. Copy only the files this container needs, with Compose's secret
+# modes (0755 directory, 0444 files), into a 0700 directory .drill.XXXXXXXX next to --secrets-dir:
+# on the host that is the tmpfs of the rendered secrets (ADR-025), never the work directory under
+# /tmp, which is on disk on Ubuntu 24.04. Without --secrets-dir the drill holds throwaway values
+# only. The teardown removes the copies. A repository drill copies no password: the restored
+# cluster keeps its own.
+secrets_work=$work
+if [ -n "$secrets_dir" ]; then
+	secrets_work=$(mktemp -d "$(dirname "${secrets_dir%/}")/.drill.XXXXXXXX") ||
+		abort "cannot create the directory for the copies of the secrets next to $secrets_dir"
+fi
+secrets_mount="$secrets_work/secrets"
 mkdir -m 0755 "$secrets_mount"
 copied=(pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key)
 [ "$mode" != dump ] || copied+=(postgres-superuser-password spring.datasource.password keycloak-db-password)
@@ -356,7 +366,7 @@ ALTER ROLE :"app_role" WITH PASSWORD :'app_password';
 SQL
 			abort "cannot set a throwaway password on the restored application role $app_role"
 	fi
-	app_secrets="$work/app-secrets"
+	app_secrets="$secrets_work/app-secrets"
 	mkdir -m 0755 "$app_secrets" "$app_secrets/hookrelay.signing.decryption-keys"
 	rabbit_password=$(random_secret)
 	cp "$secrets_mount/spring.datasource.password" "$app_secrets/spring.datasource.password"
