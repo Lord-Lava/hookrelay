@@ -9,8 +9,10 @@ firewall.
 """
 import fcntl
 import hashlib
+import json
 import os
 import secrets
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -35,6 +37,8 @@ exit 1
 # docker compose ... exec -T keycloak cat /run/secrets/keycloak.conf: the mounted file the running
 # Keycloak started with (state/mounted-keycloak.conf), or a failure when it is absent;
 # docker volume inspect NAME: success when state/volume-NAME exists.
+# docker compose ... ps --status running --quiet alertmanager: an id when state/alertmanager-running exists;
+# docker compose ... exec -T alertmanager cat /run/secrets/NAME: state/mounted-NAME, or a failure.
 FAKE_DOCKER = """#!/usr/bin/env bash
 state=$(dirname "$0")/state
 printf '%s\\n' "$*" >>"$state/docker-calls"
@@ -44,6 +48,11 @@ case " $* " in
 *" exec -T keycloak cat /run/secrets/keycloak.conf "*)
   [ -f "$state/mounted-keycloak.conf" ] || { echo "service keycloak is not running" >&2; exit 1; }
   cat "$state/mounted-keycloak.conf" ;;
+*" ps --status running --quiet alertmanager "*) [ -f "$state/alertmanager-running" ] && echo 0123456789cd; exit 0 ;;
+*" exec -T alertmanager cat /run/secrets/"*)
+  name=${!#}; name=${name##*/}
+  [ -f "$state/mounted-$name" ] || { echo "no such file" >&2; exit 1; }
+  cat "$state/mounted-$name" ;;
 *) echo "fake docker: unexpected $*" >&2; exit 99 ;;
 esac
 """
@@ -248,6 +257,115 @@ class DeployScriptTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn('could not be read', result.stderr)
 
+    # ==================== ALERTMANAGER SECRET ROTATION (CodeRabbit 4897865838) ====================
+
+    def running_alertmanager(self, mounted, current):
+        """A running Alertmanager whose mounted secret files are mounted (name -> content, None for an
+        unreadable one) and whose secrets directory holds current (name -> content)."""
+        (self.state / 'alertmanager-running').write_text('')
+        for name, content in mounted.items():
+            if content is not None:
+                (self.state / f'mounted-{name}').write_text(content)
+        for name, content in current.items():
+            (self.secrets_dir / name).write_text(content)
+
+    def alertmanager_rotation(self, **settings):
+        self.settings(**dict(VALID_EMAIL, **settings))
+        return self.run_function('check_alertmanager_secret_rotation; echo "changed=$alertmanager_secrets_changed"')
+
+    def test_givenRotatedAlertmanagerSecret_whenChecked_thenItIsRecreatedWithoutPrintingTheSecret(self):
+        smtp, url = 're_' + secrets.token_hex(16), 'https://hc-ping.example.test/' + secrets.token_hex(8)
+        cases = {
+            'the SMTP password': ({'alertmanager-smtp-password': 're_' + secrets.token_hex(16), 'alertmanager-heartbeat-url': url},
+                                  {'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url}),
+            'the ping URL': ({'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url + 'x'},
+                             {'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url}),
+            'an unreadable mounted file': ({'alertmanager-smtp-password': None, 'alertmanager-heartbeat-url': url},
+                                           {'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url}),
+        }
+        for label, (mounted, current) in cases.items():
+            with self.subTest(label):
+                # Given
+                for path in self.state.glob('mounted-alertmanager-*'):
+                    path.unlink()
+                self.running_alertmanager(mounted, current)
+
+                # When
+                result = self.alertmanager_rotation()
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn('changed=true', result.stdout)
+                self.assertIn('it is recreated after the stack starts', result.stdout)
+                for value in list(mounted.values()) + list(current.values()):
+                    if value:
+                        self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_givenUnchangedAlertmanagerSecrets_whenChecked_thenNotRecreated(self):
+        # Given: render-secrets.sh renamed files with the same content over the host paths
+        current = {'alertmanager-smtp-password': 're_' + secrets.token_hex(16),
+                   'alertmanager-heartbeat-url': 'https://hc-ping.example.test/' + secrets.token_hex(8)}
+        self.running_alertmanager(dict(current), current)
+
+        # When
+        result = self.alertmanager_rotation()
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('changed=false\n', result.stdout)
+
+    def test_givenNoRunningAlertmanagerOrPrivateMode_whenChecked_thenNotRecreated(self):
+        for label, settings, running in (('not running', {}, False), ('private mode', STAGING_PRIVATE, True)):
+            with self.subTest(label):
+                # Given: a stopped Alertmanager starts with the new files; private mode mounts none
+                (self.state / 'alertmanager-running').unlink(missing_ok=True)
+                if running:
+                    self.running_alertmanager({}, {'alertmanager-smtp-password': 'new'})
+
+                # When
+                result = self.alertmanager_rotation(**settings)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual('changed=false\n', result.stdout)
+
+    def test_givenRotatedAlertmanagerSecrets_whenTheStackStarts_thenAlertmanagerIsRecreatedBeforeTheReload(self):
+        # Given
+        self.recording_docker()
+
+        # When
+        result = self.run_function('start_stack', 'alertmanager_secrets_changed=true')
+
+        # Then: the whole stack, Alertmanager recreated (Compose sees no change of its configuration), then
+        # SIGHUP for the configuration files
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = (self.state / 'docker.log').read_text().splitlines()
+        self.assertEqual(3, len(calls), calls)
+        self.assertTrue(calls[0].endswith('up --detach --wait --wait-timeout 300 --remove-orphans'), calls)
+        self.assertTrue(calls[1].endswith('up --detach --wait --wait-timeout 300 --no-deps --force-recreate alertmanager'), calls)
+        self.assertTrue(calls[2].endswith('kill -s SIGHUP prometheus alertmanager'), calls)
+
+    def test_givenRotatedAlertmanagerSecretsInARecreateMode_whenTheStackStarts_thenOnlyThatServiceIsRecreated(self):
+        # Given
+        self.recording_docker()
+
+        # When
+        result = self.run_function('start_stack', 'alertmanager_secrets_changed=true', 'recreate_backend=true')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = (self.state / 'docker.log').read_text().splitlines()
+        self.assertFalse(any('force-recreate alertmanager' in call for call in calls), calls)
+        self.assertIn('the next deployment without a --recreate-* option recreates it', result.stdout)
+
+    def test_givenDeployScript_whenRead_thenTheRotationCheckRunsBeforeAnyChange(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+
+        # Then: next to Keycloak's, before the --check exit and the pull
+        main = text.split('\ncheck_environment_file\n', 1)[1]
+        self.assertLess(main.index('check_alertmanager_secret_rotation'), main.index('if $check_only; then'))
+
     # ==================== THE DASHBOARD IMAGE (FRONTEND_PLAN F.3) ====================
 
     FRONTEND = 'ghcr.io/lord-lava/hookrelay-frontend@sha256:' + 'b' * 64
@@ -410,11 +528,12 @@ class DeployScriptTest(unittest.TestCase):
         # When
         result = self.run_function('start_stack', 'recreate_frontend=true', exported)
 
-        # Then: one force-recreate of frontend that waits for its /healthz health check, and Compose
-        # never sees the exported reference
+        # Then: one force-recreate of frontend that waits for its /healthz health check, then the reload
+        # signal of the monitoring (ADR-040), and Compose never sees the exported reference
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([f'compose --env-file {self.env_file} -f {REPOSITORY}/deploy/compose.prod.yml up --detach '
-                          '--wait --wait-timeout 300 --no-deps --force-recreate frontend'],
+        compose = f'compose --env-file {self.env_file} -f {REPOSITORY}/deploy/compose.prod.yml'
+        self.assertEqual([f'{compose} up --detach --wait --wait-timeout 300 --no-deps --force-recreate frontend',
+                          f'{compose} kill -s SIGHUP prometheus alertmanager'],
                          (self.state / 'docker.log').read_text().splitlines())
         names = set((self.state / 'docker.env-names').read_text().split()) - {'PWD', 'OLDPWD', 'SHLVL', '_'}
         self.assertEqual({'PATH', 'HOME', 'HOOKRELAY_IMAGE'}, names)
@@ -438,10 +557,13 @@ class DeployScriptTest(unittest.TestCase):
         # When
         result = self.run_function('start_stack')
 
-        # Then
+        # Then: the whole stack, then SIGHUP so Prometheus and Alertmanager load the checkout's and the
+        # rendered files (ADR-040)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertTrue((self.state / 'docker.log').read_text().strip().endswith(
-            'up --detach --wait --wait-timeout 300 --remove-orphans'))
+        calls = (self.state / 'docker.log').read_text().splitlines()
+        self.assertEqual(2, len(calls), calls)
+        self.assertTrue(calls[0].endswith('up --detach --wait --wait-timeout 300 --remove-orphans'))
+        self.assertTrue(calls[1].endswith('kill -s SIGHUP prometheus alertmanager'))
 
     # ==================== DUMP RECIPIENT (PR #51 review, maintainer comment 9) ====================
 
@@ -789,6 +911,574 @@ class DeployScriptTest(unittest.TestCase):
         # Then
         self.assertEqual(1, result.returncode)
         self.assertIn('another deployment is running', result.stderr)
+
+
+# The monitoring of ADR-040: the receiver mode, the overlays, the SMTP relay egress and the smoke.
+VALID_EMAIL = {'HOOKRELAY_ALERT_RECEIVER': 'email', 'HOOKRELAY_ENVIRONMENT': 'beta',
+               'HOOKRELAY_PUBLIC_HOST': 'api.hook-relay.dev',
+               'HOOKRELAY_ALERT_SMTP_HOST': 'smtp.resend.com', 'HOOKRELAY_ALERT_SMTP_PORT': '465',
+               'HOOKRELAY_ALERT_SMTP_FROM': 'alerts@notify.beta.hook-relay.dev',
+               'HOOKRELAY_ALERT_SMTP_TO': 'operations@hook-relay.dev', 'HOOKRELAY_ALERT_SMTP_USERNAME': 'resend'}
+STAGING_PRIVATE = {'HOOKRELAY_ALERT_RECEIVER': 'private', 'HOOKRELAY_ENVIRONMENT': 'staging',
+                   'HOOKRELAY_PUBLIC_HOST': 'api.staging.hook-relay.dev'}
+# nft list chain as nftables 1.0.9 prints it; {rule} is filled per test.
+RELAY_CHAIN = 'table inet hookrelay_egress {{\n\tchain alert_smtp_targets {{\n{rule}\t}}\n}}\n'
+# The dead man's switch's chain (HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true fills it with this rule).
+HEARTBEAT_CHAIN = 'table inet hookrelay_egress {{\n\tchain alert_heartbeat_targets {{\n{rule}\t}}\n}}\n'
+HEARTBEAT_ADMITTED = '\t\ttcp dport 443 accept\n'
+FAKE_RELAY_NFT = """#!/usr/bin/env bash
+state=$(dirname "$0")/state
+case "$*" in
+"list chain inet hookrelay_egress alert_smtp_targets") [ -f "$state/relay-chain" ] && cat "$state/relay-chain" ;;
+"list chain inet hookrelay_egress alert_heartbeat_targets") [ -f "$state/heartbeat-chain" ] && cat "$state/heartbeat-chain" ;;
+*) exit 1 ;;
+esac
+"""
+# Records any name resolution: the relay check must never resolve or compare addresses (review M1).
+FAKE_GETENT = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$(dirname "$0")/state/getent.log"
+exit 2
+"""
+# A renderer that accepts every setting, so only deploy.sh's own receiver rules can refuse (review L1).
+ACCEPTING_RENDERER = """#!/usr/bin/env python3
+import pathlib, sys
+pathlib.Path(__file__).with_name('render-calls').open('a').write(' '.join(sys.argv[1:]) + '\\n')
+"""
+
+
+class MonitoringDeployTest(unittest.TestCase):
+    """ADR-040: deploy.sh refuses a host without alert email unless it is the staging host, selects
+    compose.alert-private.yml only for private receivers, requires the loaded firewall to admit the
+    relay's port (never resolving its addresses), signals a reload in every start mode, and its smoke
+    requires successful reloads, the monitoring services and the routed heartbeat."""
+
+    # The fakes and helpers of DeployScriptTest, without inheriting its tests.
+    setUp = DeployScriptTest.setUp
+    tearDown = DeployScriptTest.tearDown
+    settings = DeployScriptTest.settings
+    run_function = DeployScriptTest.run_function
+    fake = DeployScriptTest.fake
+    docker_calls = DeployScriptTest.docker_calls
+    recording_docker = DeployScriptTest.recording_docker
+
+    def check_receiver(self, **settings):
+        self.settings(**settings)
+        return self.run_function('check_alert_receiver')
+
+    # ==================== ENVIRONMENT NAME ====================
+
+    def test_givenKnownEnvironmentName_whenChecked_thenAccepted(self):
+        for name in ('beta', 'staging', 'production'):
+            with self.subTest(name):
+                # Given
+                self.settings(HOOKRELAY_ENVIRONMENT=name)
+
+                # When
+                result = self.run_function('check_environment_name')
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenUnknownEnvironmentName_whenChecked_thenDeployRefused(self):
+        for name in ('', 'smoke', 'Beta', 'beta-1', 'stagingx', 'prod'):
+            with self.subTest(name=name):
+                # Given
+                self.settings(HOOKRELAY_ENVIRONMENT=name)
+
+                # When
+                result = self.run_function('check_environment_name')
+
+                # Then
+                self.assertEqual(1, result.returncode)
+                self.assertIn('HOOKRELAY_ENVIRONMENT must be beta, staging or production', result.stderr)
+
+    # ==================== RECEIVER MODE ====================
+
+    def test_givenEmailOrStagingPrivate_whenChecked_thenAccepted(self):
+        for label, settings in (('email on the beta host', VALID_EMAIL), ('private on staging', STAGING_PRIVATE)):
+            with self.subTest(label):
+                # When
+                result = self.check_receiver(**settings)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenNoEmailOutsideStaging_whenChecked_thenDeployRefused(self):
+        cases = {
+            'private on the beta host': (dict(VALID_EMAIL, HOOKRELAY_ALERT_RECEIVER='private'), 'staging host only'),
+            'private in production': (dict(VALID_EMAIL, HOOKRELAY_ALERT_RECEIVER='private', HOOKRELAY_ENVIRONMENT='production'),
+                                      'staging host only'),
+            'no receiver mode': ({key: value for key, value in VALID_EMAIL.items() if key != 'HOOKRELAY_ALERT_RECEIVER'},
+                                 'must be email'),
+            'webhook': (dict(VALID_EMAIL, HOOKRELAY_ALERT_RECEIVER='webhook'), 'must be email'),
+            'placeholder relay': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_HOST='smtp.example.com'),
+                                  'alert receiver settings are invalid'),
+            'port 25': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_PORT='25'), 'alert receiver settings are invalid'),
+        }
+        for label, (settings, message) in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.check_receiver(**settings)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn(message, result.stderr)
+                self.assertEqual([], self.docker_calls())
+
+    def isolated_receiver_check(self, **settings):
+        """check_alert_receiver of a copy of deploy.sh whose renderer accepts everything, so that a
+        refusal can come only from the shell's own rules."""
+        deploy = self.work / 'repo' / 'deploy'
+        (deploy / 'bin').mkdir(parents=True)
+        (deploy / 'observability' / 'bin').mkdir(parents=True)
+        shutil.copy2(DEPLOY_SCRIPT, deploy / 'bin' / 'deploy.sh')
+        renderer = deploy / 'observability' / 'bin' / 'render-alertmanager.py'
+        renderer.write_text(ACCEPTING_RENDERER)
+        renderer.chmod(0o755)
+        self.settings(**settings)
+        script = 'set -euo pipefail; deploy=$1; settings=$2; set --; source "$deploy"; env_file=$settings; check_alert_receiver'
+        result = subprocess.run(['bash', '-c', script, 'test', str(deploy / 'bin' / 'deploy.sh'), str(self.env_file)],
+                                capture_output=True, text=True, timeout=60, check=False,
+                                env=dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}'))
+        calls = renderer.with_name('render-calls')
+        return result, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_givenPrivateWithoutBothStagingFacts_whenTheShellGateAloneDecides_thenDeployRefused(self):
+        cases = {
+            'the beta host': (dict(STAGING_PRIVATE, HOOKRELAY_ENVIRONMENT='beta', HOOKRELAY_PUBLIC_HOST='api.hook-relay.dev'),
+                              'staging host only'),
+            'staging name on the beta host name': (dict(STAGING_PRIVATE, HOOKRELAY_PUBLIC_HOST='api.hook-relay.dev'),
+                                                   'must be one label under staging.hook-relay.dev'),
+            'a host name that only contains staging': (dict(STAGING_PRIVATE, HOOKRELAY_PUBLIC_HOST='api.mystaging.hook-relay.dev'),
+                                                       'must be one label under staging.hook-relay.dev'),
+            # Re-review L-a: a "staging" label anywhere but under the project's own staging zone.
+            'staging as a label of another domain': (dict(STAGING_PRIVATE,
+                                                          HOOKRELAY_PUBLIC_HOST='api.hook-relay.dev.staging.acme-corp.com'),
+                                                     'must be one label under staging.hook-relay.dev'),
+            'the staging zone as a prefix of another domain': (dict(STAGING_PRIVATE,
+                                                                    HOOKRELAY_PUBLIC_HOST='api.staging.hook-relay.dev.evil.com'),
+                                                               'must be one label under staging.hook-relay.dev'),
+            'two labels under the staging zone': (dict(STAGING_PRIVATE, HOOKRELAY_PUBLIC_HOST='a.api.staging.hook-relay.dev'),
+                                                  'must be one label under staging.hook-relay.dev'),
+            'the staging zone itself': (dict(STAGING_PRIVATE, HOOKRELAY_PUBLIC_HOST='staging.hook-relay.dev'),
+                                        'must be one label under staging.hook-relay.dev'),
+            'production with a staging host name': (dict(STAGING_PRIVATE, HOOKRELAY_ENVIRONMENT='production'),
+                                                    'staging host only'),
+        }
+        for label, (settings, message) in cases.items():
+            with self.subTest(label):
+                # When
+                result, calls = self.isolated_receiver_check(**settings)
+                subprocess.run(['rm', '-rf', str(self.work / 'repo')], check=True)
+
+                # Then: refused before the renderer is asked
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn(message, result.stderr)
+                self.assertEqual([], calls)
+
+    def test_givenPrivateOnTheStagingHost_whenTheShellGateAloneDecides_thenTheRendererChecksNext(self):
+        # When
+        result, calls = self.isolated_receiver_check(**STAGING_PRIVATE)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([f'--env-file {self.env_file} --check'], calls)
+
+    # ==================== ALERT SENDER DOMAIN (maintainer, 2026-12-12) ====================
+
+    def test_givenSenderOnTheEnvironmentsNotifyDomain_whenTheShellGateAloneDecides_thenTheRendererChecksNext(self):
+        cases = {
+            'beta on notify.beta': dict(VALID_EMAIL),
+            'production on notify': dict(VALID_EMAIL, HOOKRELAY_ENVIRONMENT='production',
+                                         HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.hook-relay.dev'),
+            'mixed case': dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_FROM='Alerts@Notify.Beta.Hook-Relay.Dev'),
+            # the staging host sends no mail, so its sender is not looked at
+            'staging in private mode': dict(STAGING_PRIVATE, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.hook-relay.dev'),
+        }
+        for label, settings in cases.items():
+            with self.subTest(label):
+                # When
+                result, calls = self.isolated_receiver_check(**settings)
+                subprocess.run(['rm', '-rf', str(self.work / 'repo')], check=True)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([f'--env-file {self.env_file} --check'], calls)
+
+    def test_givenSenderOffTheEnvironmentsNotifyDomain_whenTheShellGateAloneDecides_thenDeployRefused(self):
+        production = dict(VALID_EMAIL, HOOKRELAY_ENVIRONMENT='production')
+        cases = {
+            'beta on the production domain': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.hook-relay.dev'),
+                                              'notify.beta.<domain>'),
+            'production on the beta domain': (dict(production, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.beta.hook-relay.dev'),
+                                              'never notify.beta.<domain> or notify.staging.<domain>'),
+            'production on the staging domain': (dict(production, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.staging.hook-relay.dev'),
+                                                 'never notify.beta.<domain> or notify.staging.<domain>'),
+            'production on the beta domain in upper case': (
+                dict(production, HOOKRELAY_ALERT_SMTP_FROM='alerts@NOTIFY.BETA.hook-relay.dev'), 'never notify.beta.<domain>'),
+            'production without the notify subdomain': (dict(production, HOOKRELAY_ALERT_SMTP_FROM='alerts@hook-relay.dev'),
+                                                        'notify.<domain> (such as notify.hook-relay.dev)'),
+            'a look-alike beta domain': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify-beta.hook-relay.dev'),
+                                         'notify.beta.<domain>'),
+            'a placeholder domain': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.beta.example.com'),
+                                     'HOOKRELAY_ALERT_SMTP_FROM is still a placeholder'),
+            'a .test domain': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.beta.hookrelay.test'),
+                               'HOOKRELAY_ALERT_SMTP_FROM is still a placeholder'),
+        }
+        for label, (settings, message) in cases.items():
+            with self.subTest(label):
+                # When
+                result, calls = self.isolated_receiver_check(**settings)
+                subprocess.run(['rm', '-rf', str(self.work / 'repo')], check=True)
+
+                # Then: refused by the shell before the renderer is asked
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn(message, result.stderr)
+                self.assertIn('HOOKRELAY_ALERT_SMTP_FROM', result.stderr)
+                self.assertEqual([], calls)
+
+    def test_givenEmailModeOnTheStagingHost_whenTheShellGateAloneDecides_thenDeployRefused(self):
+        # Given: staging with email and a sender on its own notify domain, which would pass the sender gate
+        settings = dict(VALID_EMAIL, HOOKRELAY_ENVIRONMENT='staging', HOOKRELAY_PUBLIC_HOST='api.staging.hook-relay.dev',
+                        HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.staging.hook-relay.dev')
+
+        # When
+        result, calls = self.isolated_receiver_check(**settings)
+
+        # Then: refused before the renderer is asked, pointing to private mode
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('HOOKRELAY_ALERT_RECEIVER=email is refused on the staging host', result.stderr)
+        self.assertIn('set HOOKRELAY_ALERT_RECEIVER=private', result.stderr)
+        self.assertEqual([], calls)
+
+    def test_givenDeployScript_whenTheEnvironmentFileIsChecked_thenTheNameAndTheReceiverModeAreChecked(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+
+        # When
+        body = text.split('\ncheck_environment_file() {\n', 1)[1].split('\n}\n', 1)[0]
+
+        # Then: before the first container changes, like every other setting
+        self.assertIn('\tcheck_environment_name\n\tcheck_alert_receiver\n', body + '\n')
+        self.assertIn('HOOKRELAY_ALERT_RECEIVER', text.split('required_settings=(', 1)[1].split(')', 1)[0])
+
+    # ==================== OVERLAYS ====================
+
+    def overlays(self, **settings):
+        self.settings(**settings)
+        return self.run_function('add_compose_overlays; printf "%s\\n" "${compose_files[@]}"')
+
+    def test_givenReceiverMode_whenOverlaysSelected_thenOnlyPrivateAddsTheStagingOverlay(self):
+        cases = {'email': (VALID_EMAIL, []),
+                 'private': (STAGING_PRIVATE, ['-f', f'{REPOSITORY}/deploy/compose.alert-private.yml']),
+                 'email with Keycloak SMTP': (dict(VALID_EMAIL, KEYCLOAK_SMTP_ENABLED='true'),
+                                              ['-f', f'{REPOSITORY}/deploy/compose.smtp.yml'])}
+        for label, (settings, expected) in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.overlays(**dict({'KEYCLOAK_SMTP_ENABLED': 'false'}, **settings))
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(['-f', f'{REPOSITORY}/deploy/compose.prod.yml', *expected], result.stdout.split())
+
+    # ==================== SMTP RELAY EGRESS (review M1) ====================
+
+    def relay(self, rule, heartbeat_rule=HEARTBEAT_ADMITTED, **settings):
+        self.fake('nft', FAKE_RELAY_NFT)
+        self.fake('getent', FAKE_GETENT)
+        if rule is not None:
+            (self.state / 'relay-chain').write_text(RELAY_CHAIN.format(rule=rule))
+        if heartbeat_rule is not None:
+            (self.state / 'heartbeat-chain').write_text(HEARTBEAT_CHAIN.format(rule=heartbeat_rule))
+        self.settings(**dict(VALID_EMAIL, **settings))
+        return self.run_function('check_alert_egress')
+
+    def test_givenRelayPortAdmitted_whenChecked_thenAcceptedWithoutResolvingTheRelay(self):
+        cases = {'public addresses on the port (the default)': '\t\ttcp dport 465 accept\n',
+                 'pinned static addresses (optional)': '\t\tip daddr @alert_smtp_v4 tcp dport 465 accept\n'}
+        for label, rule in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.relay(rule)
+
+                # Then: nothing is resolved, so a changed relay address never blocks a deploy or a rollback
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertFalse((self.state / 'getent.log').exists())
+
+    def test_givenRelayPortNotAdmitted_whenChecked_thenDeployRefused(self):
+        cases = {
+            'no relay rule (egress.conf without the port)': (None, {}),
+            'an empty chain': ('', {}),
+            'another port': ('\t\ttcp dport 587 accept\n', {}),
+            'a port that only starts with it': ('\t\ttcp dport 4650 accept\n', {}),
+            'the environment file on 587': ('\t\ttcp dport 465 accept\n', {'HOOKRELAY_ALERT_SMTP_PORT': '587'}),
+        }
+        for label, (rule, settings) in cases.items():
+            with self.subTest(label):
+                (self.state / 'relay-chain').unlink(missing_ok=True)
+
+                # When
+                result = self.relay(rule, **settings)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn("does not admit the SMTP relay's port", result.stderr)
+
+    # ==================== DEAD MAN'S SWITCH EGRESS AND SECRET (ADR-040) ====================
+
+    def test_givenHeartbeatHttpsNotAdmitted_whenChecked_thenDeployRefused(self):
+        cases = {
+            'no heartbeat rule (egress.conf without HOOKRELAY_ALERT_HEARTBEAT_EGRESS)': None,
+            'an empty chain': '',
+            'another port': '\t\ttcp dport 8443 accept\n',
+            'a port that only starts with 443': '\t\ttcp dport 4430 accept\n',
+        }
+        for label, rule in cases.items():
+            with self.subTest(label):
+                (self.state / 'heartbeat-chain').unlink(missing_ok=True)
+
+                # When: the SMTP relay's port is admitted, only the dead man's switch is not
+                result = self.relay('\t\ttcp dport 465 accept\n', heartbeat_rule=rule)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn("does not admit Alertmanager's HTTPS to Healthchecks.io", result.stderr)
+                self.assertIn('HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true', result.stderr)
+
+    def test_givenHeartbeatHttpsAdmitted_whenChecked_thenAccepted(self):
+        # When
+        result = self.relay('\t\ttcp dport 465 accept\n', heartbeat_rule=HEARTBEAT_ADMITTED)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenPrivateReceivers_whenHeartbeatEgressChecked_thenNoneIsRequired(self):
+        # Given: the staging host has no relay and no dead man's switch in its firewall
+        self.fake('nft', FAKE_RELAY_NFT)
+        self.settings(**STAGING_PRIVATE)
+
+        # When
+        result = self.run_function('check_alert_egress')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenPrivateReceiversWithAnyHeartbeatRule_whenEgressChecked_thenDeployRefused(self):
+        # Given: the staging host's chain alert_heartbeat_targets holds a rule, the loader's (egress.conf
+        # HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true) or any other, although it pings nothing
+        cases = {'the loader\'s HTTPS rule': HEARTBEAT_ADMITTED,
+                 'HTTPS to one address': '\t\tip daddr 203.0.113.7 tcp dport 443 accept\n',
+                 'another port': '\t\ttcp dport 8443 accept\n',
+                 'a counter only': '\t\tcounter packets 0 bytes 0\n'}
+        for label, rule in cases.items():
+            with self.subTest(label):
+                self.fake('nft', FAKE_RELAY_NFT)
+                (self.state / 'heartbeat-chain').write_text(HEARTBEAT_CHAIN.format(rule=rule))
+                self.settings(**STAGING_PRIVATE)
+
+                # When
+                result = self.run_function('check_alert_egress')
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn("has no dead man's switch, but the loaded firewall's chain alert_heartbeat_targets is not empty",
+                              result.stderr)
+                self.assertIn('leave HOOKRELAY_ALERT_HEARTBEAT_EGRESS empty', result.stderr)
+
+    def test_givenPrivateReceiversWithAnEmptyHeartbeatChain_whenEgressChecked_thenAccepted(self):
+        # Given: the chain as nft lists it when it holds no rule
+        self.fake('nft', FAKE_RELAY_NFT)
+        (self.state / 'heartbeat-chain').write_text(HEARTBEAT_CHAIN.format(rule=''))
+        self.settings(**STAGING_PRIVATE)
+
+        # When
+        result = self.run_function('check_alert_egress')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def alert_secrets(self, heartbeat, **settings):
+        """A secrets directory that passes every check of check_keycloak_secrets except possibly the
+        monitoring ones; heartbeat is the ping URL's content, or None for no file."""
+        directory = self.work / 'alert-secrets'
+        subprocess.run(['rm', '-rf', str(directory)], check=True)
+        directory.mkdir(mode=0o700)
+        database = 'k' * 40
+        files = {'keycloak-db-password': database, 'spring.datasource.password': 'd' * 40,
+                 'postgres-superuser-password': 's' * 40, 'keycloak.conf': f'db-password={database}',
+                 'keycloak-dashboard-client-secret': 'c' * 43,
+                 'hookrelay.console.keycloak-admin.client-secret': 'a' * 43,
+                 'alertmanager-smtp-password': 'smtp-password-of-the-test'}
+        if heartbeat is not None:
+            files['alertmanager-heartbeat-url'] = heartbeat
+        for name, content in files.items():
+            (directory / name).write_text(content + '\n')
+        self.settings(**dict(VALID_EMAIL, KEYCLOAK_SMTP_ENABLED='false', **settings))
+        return self.run_function(f'check_keycloak_secrets {directory}')
+
+    def test_givenEmailModeWithoutAValidHeartbeatUrl_whenSecretsChecked_thenDeployRefusedWithoutPrintingIt(self):
+        uuid_path = '4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10'
+        cases = {
+            'no secret file': None,
+            'an empty file': '',
+            'plain HTTP': f'http://hc-ping.example.test/{uuid_path}',
+            'another port': f'https://hc-ping.example.test:8443/{uuid_path}',
+            'credentials': f'https://user:pass@hc-ping.example.test/{uuid_path}',
+            'a query': f'https://hc-ping.example.test/{uuid_path}?create=1',
+            'a template': 'https://hc-ping.example.test/{{ .GroupLabels }}',
+            'two lines': f'https://hc-ping.example.test/{uuid_path}\nhttps://hc-ping.example.test/{uuid_path}',
+        }
+        for label, content in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.alert_secrets(content)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('requires the secret file alertmanager-heartbeat-url', result.stderr)
+                self.assertNotIn(uuid_path, result.stdout + result.stderr)
+
+    def test_givenEmailModeWithAHeartbeatUrl_whenSecretsChecked_thenAccepted(self):
+        for label, content in (('the default port', 'https://hc-ping.example.test/4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10'),
+                               ('port 443 spelled out', 'https://hc-ping.example.test:443/4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10')):
+            with self.subTest(label):
+                # When
+                result = self.alert_secrets(content)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenPrivateModeWithoutAHeartbeatUrl_whenSecretsChecked_thenAccepted(self):
+        # When: the staging host has neither the SMTP password nor the ping URL
+        result = self.alert_secrets(None, **STAGING_PRIVATE)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenPrivateModeWithAHeartbeatUrl_whenSecretsChecked_thenDeployRefusedWithoutPrintingIt(self):
+        # Given: a ping URL in the staging host's store (it pings nothing)
+        uuid_path = '4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10'
+
+        # When
+        result = self.alert_secrets(f'https://hc-ping.example.test/{uuid_path}', **STAGING_PRIVATE)
+
+        # Then
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('has no dead man\'s switch: remove alertmanager-heartbeat-url', result.stderr)
+        self.assertNotIn(uuid_path, result.stdout + result.stderr)
+
+    def test_givenPrivateReceivers_whenEgressChecked_thenNoRelayIsRequired(self):
+        # Given: the staging host without any relay in its firewall
+        self.fake('nft', FAKE_RELAY_NFT)
+        self.settings(**STAGING_PRIVATE)
+
+        # When
+        result = self.run_function('check_alert_egress')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenDeployScript_whenRead_thenTheRelayCheckResolvesNoName(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+
+        # When
+        body = text.split('\ncheck_alert_egress() {\n', 1)[1].split('\n}\n', 1)[0]
+
+        # Then
+        self.assertNotIn('getent', body)
+        self.assertNotIn('alert_smtp_v4 ', body.replace('@alert_smtp_v4 )', ''))
+
+    # ==================== RELOAD (review L2) ====================
+
+    def test_givenAnyStartMode_whenTheStackStarts_thenPrometheusAndAlertmanagerAreSignalledLast(self):
+        for mode in ('', 'recreate_backend=true', 'recreate_frontend=true', 'recreate_keycloak=true'):
+            with self.subTest(mode=mode or 'whole stack'):
+                # Given
+                self.recording_docker()
+                (self.state / 'docker.log').unlink(missing_ok=True)
+
+                # When
+                result = self.run_function('start_stack', *([mode] if mode else []))
+
+                # Then: the re-rendered Alertmanager configuration and new rule files are loaded
+                self.assertEqual(0, result.returncode, result.stderr)
+                calls = (self.state / 'docker.log').read_text().splitlines()
+                self.assertTrue(calls[-1].endswith('kill -s SIGHUP prometheus alertmanager'), calls)
+                self.assertEqual(1, sum('kill -s SIGHUP' in call for call in calls), calls)
+
+    # ==================== MONITORING SMOKE ====================
+
+    def monitoring_docker(self, receivers_with_email, prometheus_reload=(1, 2000000000), alertmanager_reload=(1, 2000000000),
+                          heartbeat_receivers=('heartbeat',)):
+        original = ('route: {}\\nreceivers:\\n- name: page\\n  email_configs: []\\n' if receivers_with_email
+                    else 'route: {}\\nreceivers:\\n- name: page\\n')
+        alerts = json.dumps([{'labels': {'alertname': 'HookRelayAlertingHeartbeat', 'severity': 'info'},
+                              'status': {'state': 'active'},
+                              'receivers': [{'name': name} for name in heartbeat_receivers]}] if heartbeat_receivers else [])
+        metrics = {
+            'prometheus': ('prometheus_config_last_reload_success_timestamp_seconds {1:.6e}\\n'
+                           'prometheus_config_last_reload_successful {0}\\n').format(*prometheus_reload),
+            'alertmanager': ('alertmanager_config_last_reload_success_timestamp_seconds {1:.6e}\\n'
+                             'alertmanager_config_last_reload_successful {0}\\n').format(*alertmanager_reload),
+        }
+        self.fake('docker', f"""#!/usr/bin/env bash
+case "$*" in
+*"exec -T prometheus wget"*"/api/v1/targets"*) echo '{{"data": {{"activeTargets": [{{"labels": {{"job": "hookrelay-backend"}}, "health": "up"}}, {{"labels": {{"job": "rabbitmq"}}, "health": "up"}}]}}}}' ;;
+*"exec -T prometheus wget"*"/api/v1/alertmanagers"*) echo '{{"data": {{"activeAlertmanagers": [{{"url": "http://172.33.0.20:9093/api/v2/alerts"}}]}}}}' ;;
+*"exec -T prometheus wget"*"9090/metrics"*) printf '{metrics['prometheus']}' ;;
+*"exec -T alertmanager wget"*"/api/v2/status"*) echo '{{"config": {{"original": "{original}"}}}}' ;;
+*"exec -T alertmanager wget"*"/api/v2/alerts"*) echo '{alerts}' ;;
+*"exec -T alertmanager wget"*"9093/metrics"*) printf '{metrics['alertmanager']}' ;;
+*"exec -T grafana wget"*) exit 0 ;;
+*) echo "fake docker: unexpected $*" >&2; exit 99 ;;
+esac
+""")
+
+    def test_givenMonitoringOfTheSelectedMode_whenSmoked_thenPassed(self):
+        for mode, with_email in (('email', True), ('private', False)):
+            with self.subTest(mode):
+                # Given: both reloads succeeded after the signal (1.9e9 < 2.0e9)
+                self.monitoring_docker(with_email)
+                self.settings(HOOKRELAY_ALERT_RECEIVER=mode)
+
+                # When
+                result = self.run_function('smoke_monitoring', 'monitoring_reloaded_after=1900000000')
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn(f'Alertmanager routes to the {mode} receivers (HookRelayAlertingHeartbeat active for heartbeat)',
+                              result.stdout)
+                self.assertIn('Prometheus and Alertmanager reloaded their configuration', result.stdout)
+
+    def test_givenMonitoringNotProven_whenSmoked_thenRefused(self):
+        cases = {
+            'Alertmanager without email on the beta host': dict(receivers_with_email=False),
+            'Prometheus refused its new configuration': dict(prometheus_reload=(0, 2000000000)),
+            'Alertmanager refused its new configuration': dict(alertmanager_reload=(0, 2000000000)),
+            'Prometheus last reloaded before the signal': dict(prometheus_reload=(1, 1800000000)),
+            'Alertmanager last reloaded before the signal': dict(alertmanager_reload=(1, 1800000000)),
+            'no heartbeat in Alertmanager': dict(heartbeat_receivers=()),
+            'the heartbeat routed to page': dict(heartbeat_receivers=('page',)),
+            # ADR-040: the heartbeat must no longer be mailed, so ticket, alone or besides heartbeat, fails.
+            'the heartbeat routed to ticket (mailed)': dict(heartbeat_receivers=('ticket',)),
+            'the heartbeat routed to both ticket and heartbeat': dict(heartbeat_receivers=('ticket', 'heartbeat')),
+        }
+        for label, overrides in cases.items():
+            with self.subTest(label):
+                # Given
+                self.monitoring_docker(**dict({'receivers_with_email': True}, **overrides))
+                self.settings(HOOKRELAY_ALERT_RECEIVER='email')
+
+                # When
+                result = self.run_function('smoke_monitoring', 'monitoring_reloaded_after=1900000000',
+                                           'sleep() { SECONDS=$((SECONDS + 200)); }')
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('did not reload its configuration after the deployment', result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

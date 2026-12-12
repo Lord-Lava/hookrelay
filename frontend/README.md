@@ -523,7 +523,9 @@ synchronous commit on `pagehide` and again on a `pageshow` from the cache;
 
 They run against the beta topology (`deploy/compose.prod.yml` with `deploy/compose.smoke.yml`:
 Caddy's internal CA at `https://app.localhost`, `https://auth.localhost`, `https://api.localhost`)
-and the real Keycloak, never against `next dev`. The browsers come from the digest-pinned
+and the real Keycloak, never against `next dev`. The monitoring services run as on a host, with
+Alertmanager's private receivers (`deploy/compose.alert-private.yml`, rendered as `deploy.sh` does
+before `up`), so the run sends no alert email and pings no dead man's switch. The browsers come from the digest-pinned
 Playwright image, whose version must equal `@playwright/test` in the lock file; never run
 `npx playwright install`. From the repository root, after building the images and running
 `npm ci --ignore-scripts` here:

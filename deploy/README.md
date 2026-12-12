@@ -41,7 +41,9 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `compose.smoke.yml`, `caddy/Caddyfile.smoke` | CI only: loopback port and Caddy's internal CA instead of ACME |
 | `staging-receiver/` | the publicly trusted HTTPS webhook receiver for staging and the R9.2 game day ([README](staging-receiver/README.md)) |
 | `azure/` | the Azure host: manual setup with `az` commands and the VM's cloud-init file (remediation step R8.3a, [README](azure/README.md)) |
-| `alerts/`, `observability/` | alert rules and dashboards (remediation step R6.3); not part of the beta topology yet |
+| `alerts/`, `observability/` | alert rules, Prometheus's configurations (`prometheus.yml` local, `prometheus.prod.yml` on the hosts), Alertmanager's routing (`alertmanager.yml`), Grafana's provisioning and dashboards (remediation step R6.3); on every host since ADR-040 ([Monitoring](#monitoring-adr-040)) |
+| `observability/bin/render-alertmanager.py` | renders Alertmanager's configuration for the receiver mode of `.env.prod` (email, or private on staging) into `HOOKRELAY_RUNTIME_DIR` (ADR-040); `deploy.sh` runs it |
+| `compose.alert-private.yml` | overlay for `HOOKRELAY_ALERT_RECEIVER=private`, the staging host only: Alertmanager without the email network and the SMTP secret (ADR-040) |
 
 ## Topology
 
@@ -53,6 +55,8 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `egress` | bridge, IPv6 off | `172.28.0.0/24`, `hr-egress` | backend `.20` only: outbound webhooks |
 | `backup` | bridge, IPv6 off | `172.31.0.0/24`, `hr-backup` | PostgreSQL `.10` only: Azure Blob Storage backups over TCP 443 |
 | `kc-egress` | bridge, IPv6 off; only with `compose.smtp.yml` | `172.32.0.0/24`, `hr-kc-egress` | Keycloak `.30` only: SMTP submission (TCP 465 or 587) |
+| `obs` | internal | `172.33.0.0/24`, `hr-obs` | Prometheus `.10`, Alertmanager `.20`, Grafana `.30` (ADR-040); Prometheus also on `edge` `.50` and `data` `.50` for its two scrapes |
+| `alert-egress` | bridge, IPv6 off; not with `compose.alert-private.yml` | `172.34.0.0/24`, `hr-alert-egress` | Alertmanager `.20` only: the configured SMTP relay of the alert email, and the dead man's switch's HTTPS (Healthchecks.io) |
 
 - Nothing but Caddy publishes a port, and Caddy publishes on IPv4 only (`host_ip: 0.0.0.0`):
   otherwise Docker would also listen on `[::]` through `docker-proxy`, a path into Caddy that
@@ -66,8 +70,9 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
   container after a crash, but not after a boot: the secrets are gone until the unlock, see
   [Unlock after every boot](#unlock-after-every-boot)), as a non-root user:
   backend `10001` (the image), Caddy `10002` (binding 80/443 through the namespaced sysctl
-  `net.ipv4.ip_unprivileged_port_start`), PostgreSQL `70`, RabbitMQ `999`, Keycloak `1000` and the
-  dashboard `1000` (the images' own users, so their entrypoints need no capability).
+  `net.ipv4.ip_unprivileged_port_start`), PostgreSQL `70`, RabbitMQ `999`, Keycloak `1000`, the
+  dashboard `1000`, Prometheus and Alertmanager `65534` and Grafana `472` (the images' own users, so
+  their entrypoints need no capability). The monitoring services also have CPU limits (ADR-040).
 - The backend runs the `prod` profile (`docs/configuration.md`); its production configuration guard
   refuses unsafe settings before it touches the database. `stop_grace_period` is 30 s, above the
   20 s shutdown phase.
@@ -107,11 +112,13 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 | From | Allowed | Everything else |
 |---|---|---|
 | `hr-egress` (backend) | replies; TCP 443 to public addresses | dropped and counted: special-purpose IPv4 ranges (private, loopback, link-local and the 169.254.169.254 metadata service, CGNAT, documentation, multicast, reserved), the Azure platform address 168.63.129.16, other ports, all IPv6 |
-| `hr-data` | backend to PostgreSQL 5432 and AMQP 5672; Keycloak (`.12`) to PostgreSQL 5432; replies | dropped: PostgreSQL and RabbitMQ open nothing; the backend reaches nothing else (15672 included); Keycloak reaches nothing else |
+| `hr-data` | backend to PostgreSQL 5432 and AMQP 5672; Keycloak (`.12`) to PostgreSQL 5432; Prometheus (`.50`) to RabbitMQ's metrics 15692; replies | dropped: PostgreSQL and RabbitMQ open nothing; the backend reaches nothing else (15672 included); Keycloak and Prometheus reach nothing else |
 | `hr-backup` | replies; PostgreSQL (`172.31.0.10`) outbound TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned) | dropped and counted (`backup_denied`): bogons/metadata, platform `168.63.129.16`, other ports, IPv6, any non-PostgreSQL source, and every new inbound connection into `hr-backup` |
 | `hr-restore` (`172.35.0.0/24`, the network `hookrelay-restore`, only while `scripts/backup/restore-host.sh` or `restore-drill.sh` runs) | replies; the containers of that restore among themselves; TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned), as from `hr-backup`: these containers hold the backup secrets and read WAL from the repository | dropped and counted (`restore_denied`): bogons/metadata, platform `168.63.129.16`, other ports, IPv6, any source outside the subnet, and every new inbound connection into `hr-restore` |
-| `hr-edge` | Caddy to backend 8080 and 9090; Caddy, backend and frontend (`.40`) to Keycloak 8080 (the backend and the dashboard by the edge-only alias `keycloak-edge`: the service name `keycloak` resolves to Keycloak's `data` address, which `hr-data` drops); Caddy to the dashboard 3000; the dashboard to backend 8080 (never 9090); replies | dropped and counted (`edge_denied`), Keycloak's management port 9000 and the backend's 9090 from the dashboard included |
+| `hr-edge` | Caddy to backend 8080 and 9090; Prometheus (`.50`) to backend 9090 only; Caddy, backend and frontend (`.40`) to Keycloak 8080 (the backend and the dashboard by the edge-only alias `keycloak-edge`: the service name `keycloak` resolves to Keycloak's `data` address, which `hr-data` drops); Caddy to the dashboard 3000; the dashboard to backend 8080 (never 9090); replies | dropped and counted (`edge_denied`), Keycloak's management port 9000 and the backend's 9090 from the dashboard included |
 | `hr-kc-egress` (with `compose.smtp.yml`) | replies; Keycloak (`172.32.0.30`) TCP 465 and 587 to public addresses | dropped and counted (`kc_egress_denied`): bogons/metadata, platform address, other ports, IPv6, other sources, every new inbound connection |
+| `hr-obs` (ADR-040) | Prometheus (`.10`) to Alertmanager 9093; Grafana (`.30`) to Prometheus 9090; replies | dropped and counted (`obs_denied`), IPv6 included, and every new connection into `hr-obs` from another bridge; nothing reaches the Internet (internal network) |
+| `hr-alert-egress` (ADR-040) | replies; Alertmanager (`172.34.0.20`) to public addresses on the one SMTP port of `HOOKRELAY_ALERT_SMTP_PORT` (465 or 587), like Keycloak on `hr-kc-egress`; with the optional `HOOKRELAY_ALERT_SMTP_V4`, only those addresses; with `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` also TCP 443 to public addresses (the dead man's switch); both filled by the loader from `egress.conf` | dropped and counted (`alert_egress_denied`): everything without the port or the setting, bogons/metadata (also on the SMTP port and on 443), the platform address, other ports (the other SMTP port included), IPv6, other sources, every new inbound connection |
 | `hr-ingress` (Caddy) | replies; TCP 80 and 443 to public addresses (ACME) | dropped |
 | new connections to Caddy, on the forward and on the input path (edge admission) | every client; with `HOOKRELAY_EDGE_SOURCES_V4` set, only those IPv4 ranges | dropped and counted (`edge_admission_denied`), every IPv6 client included |
 | host input | loopback, replies, essential ICMP/ICMPv6, DHCP replies, SSH from `HOOKRELAY_SSH_ALLOW_V4/_V6`, 80 and 443 after the edge admission | dropped and counted |
@@ -149,18 +156,21 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
   [Upgrades](#upgrades).
 - The forward chain ends with a drop for every other `hr-*` bridge (counter
   `unknown_bridge_denied`): a network added to the stack before its chain is added here has no way
-  out. The stack's bridges are the six above; the smoke override adds none, and the staging
-  receiver's network keeps Docker's default `br-*` name. The seventh, `hr-restore`, is not part of
-  the stack: `scripts/backup/restore-network.sh` creates it for one restore or drill and removes it
-  afterwards (a second restore refuses while it exists).
-- `hr-kc-egress` (`172.32.0.0/24`) and `hr-restore` (`172.35.0.0/24`) lie outside RFC 1918's
-  `172.16.0.0/12`, in public address space, so the other chains' drops of special-purpose
-  destinations do not keep their bridges out, and `from_egress`, `from_backup` and `from_restore`
-  accept TCP 443 to public addresses. Their inbound drops therefore come first in the forward chain,
-  before every other bridge's chain (`hr-restore`'s own chain comes before its drop: its containers
-  talk to each other); `scripts/verify-compose-prod.py` checks the order. While such a network
-  exists the host routes its subnet into it, so neither the host nor its containers can reach
-  public addresses in that range (for `hr-restore` only while a restore or drill runs).
+  out. The stack's bridges are the eight above besides `hr-restore`; the smoke and private-alert
+  overlays add none, and the staging receiver's network keeps Docker's default `br-*` name. The
+  ninth, `hr-restore`, is not part of the stack: `scripts/backup/restore-network.sh` creates it for
+  one restore or drill and removes it afterwards (a second restore refuses while it exists).
+- `hr-kc-egress` (`172.32.0.0/24`), `hr-obs` (`172.33.0.0/24`), `hr-alert-egress` (`172.34.0.0/24`)
+  and `hr-restore` (`172.35.0.0/24`) lie outside RFC 1918's `172.16.0.0/12`, in public address
+  space, so the other chains' drops of special-purpose destinations do not keep their bridges out,
+  and `from_egress`, `from_backup` and `from_restore` accept TCP 443 to public addresses. Their
+  inbound drops therefore come first in the forward chain, before every other bridge's chain. The
+  containers of `hr-obs` and of `hr-restore` talk to each other, and with `br_netfilter` that traffic
+  passes the forward chain with the bridge as both interfaces: `hr-obs`'s drop exempts its own bridge
+  (`from_obs` filters it), and `hr-restore`'s own chain comes before its drop.
+  `scripts/verify-compose-prod.py` checks that every such bridge has the drop, and its order. While
+  such a network exists the host routes its subnet into it, so neither the host nor its containers
+  can reach public addresses in that range (for `hr-restore` only while a restore or drill runs).
 
 ### Upgrades
 
@@ -178,6 +188,75 @@ this checkout's deploy/egress/hookrelay-egress.nft". The reload is one `nft -f` 
 old table stays in force until the new one replaces it. Checking out an older release in
 `/opt/hookrelay` needs the same reload; `deploy.sh --rollback` changes images only, not the checkout.
 
+**Mandatory upgrade: the release that adds monitoring (ADR-040).** Its `deploy.sh` refuses until all
+of these are done, so do them in this order right after checking the release out. Step 2 is the
+firewall reload above, done once for the whole upgrade, and step 4 the deployment. Have the Resend API key for Alertmanager, an address for the alerts and
+the Healthchecks.io ping URL of the host's check at hand (maintainer actions in
+[Monitoring](#monitoring-adr-040)). The text for the release notes is
+[docs/release-notes/v0.3.0.md](../docs/release-notes/v0.3.0.md), which the release workflow puts in
+front of the generated notes ([docs/release-process.md](../docs/release-process.md#release-notes)).
+v0.3.0 also carries the [`HOOKRELAY_PG_VOLUME` upgrade](#mandatory-upgrade-hookrelay_pg_volume)
+below and the dashboard's first deployment (`HOOKRELAY_FRONTEND_IMAGE` and the release asset
+`frontend-image-digest.txt`, [Dashboard](#dashboard-step-f3)); its notes give one order for all
+three: the dashboard's asset before the checkout, the `HOOKRELAY_PG_VOLUME`, `HOOKRELAY_HOST_NAME`
+and `HOOKRELAY_FRONTEND_IMAGE` lines right after it, then these steps:
+
+1. *Secret store.* `sops edit hookrelay.prod.enc.yaml` on the maintainer's machine: add
+   `grafana-admin-password` (`openssl rand -hex 32`) and, on the beta host and in production,
+   `alertmanager-smtp-password` (the Resend API key created for Alertmanager; one line, 8 or more
+   printable characters) and `alertmanager-heartbeat-url` (the ping URL of this host's Healthchecks.io
+   check: one line, `https://` on port 443, no query; it holds the check's secret, so never paste it
+   anywhere but the store).
+   Copy the store to `/etc/hookrelay/hookrelay.prod.enc.yaml`. The previous checkout's
+   `render-secrets.sh` refuses unknown names, so do this only after checking out the new release.
+2. *Firewall.* In `/etc/hookrelay/egress.conf` set `HOOKRELAY_ALERT_SMTP_PORT=465` (one line; no
+   address: Resend's addresses belong to a load balancer and may change) and
+   `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` (TCP 443 to public addresses, for the dead man's switch),
+   then run `systemctl reload hookrelay-egress` (the reload above, the upgrade's only one). Leave both
+   empty on the staging host.
+3. *Environment file.* Add `HOOKRELAY_ALERT_RECEIVER=email`, `HOOKRELAY_ALERT_SMTP_HOST`,
+   `HOOKRELAY_ALERT_SMTP_PORT`, `HOOKRELAY_ALERT_SMTP_FROM`, `HOOKRELAY_ALERT_SMTP_TO` and
+   `HOOKRELAY_ALERT_SMTP_USERNAME` to `deploy/.env.prod` (Resend's values are in `.env.prod.example`).
+   On the staging host only, `HOOKRELAY_ALERT_RECEIVER=private` instead, which `deploy.sh` accepts
+   only with `HOOKRELAY_ENVIRONMENT=staging` and a `HOOKRELAY_PUBLIC_HOST` that is exactly one label
+   under `staging.hook-relay.dev` (`api.staging.hook-relay.dev`). `HOOKRELAY_ENVIRONMENT` must now be
+   exactly `beta`, `staging` or `production`.
+4. *Render and deploy.* `deploy/bin/unlock.sh` (it renders the secrets and runs `deploy.sh`), or
+   `deploy/bin/render-secrets.sh` followed by `deploy/bin/deploy.sh` on a host that is already
+   unlocked. The smoke then prints "Prometheus and Alertmanager reloaded their configuration,
+   Prometheus scrapes hookrelay-backend and rabbitmq, Alertmanager routes to the email receivers
+   (HookRelayAlertingHeartbeat active for heartbeat), Grafana is healthy". Run
+   `deploy/egress/verify-egress.sh`, which now also proves the monitoring flows and connects to the
+   relay and to a public HTTPS port, and send one test alert (Monitoring, "Test the email path"). The
+   first ping reaches Healthchecks.io about 10 seconds after Alertmanager starts, then every 4 to 5
+   minutes: the check turns "up" within the first minutes. (Before this deployment the check is
+   "new" and alerts nothing.)
+
+**Rolling back across this release.** `deploy.sh --rollback` changes the backend image only and keeps
+the checkout, so the monitoring and its secrets stay, and nothing else is needed. Checking out a
+release from before monitoring in `/opt/hookrelay` is different: its `render-secrets.sh` refuses the
+store's new names ("unknown name in the store: grafana-admin-password"), so the next unlock after a
+reboot fails. Its `deploy.sh` also refuses the new settings ("HOOKRELAY_ALERT_RECEIVER is not a
+variable of deploy/.env.prod.example"). Before such a checkout:
+1. Keep the three values: copy them to the password manager, or leave them in the escrow store.
+2. Remove the entries from the live store (`sops edit hookrelay.prod.enc.yaml` on the maintainer's
+   machine, delete the three lines). Pause the host's Healthchecks.io check first, or it alerts when
+   the pings stop.
+3. Copy the store to the host.
+4. Delete the `HOOKRELAY_ALERT_*` lines from `deploy/.env.prod` (keep a copy for the roll-forward).
+5. Check out the older release. Going back to v0.2.1, right after the checkout also delete
+   `HOOKRELAY_FRONTEND_IMAGE` (that release has no dashboard) and the two lines of
+   [Mandatory upgrade: `HOOKRELAY_PG_VOLUME`](#mandatory-upgrade-hookrelay_pg_volume), with its
+   warning about a restored database, and set `HOOKRELAY_CONSOLE_ENABLED=false` again (v0.2.1 keeps
+   the key, with nothing that calls the console).
+6. Reload the firewall from the old checkout (`systemctl reload hookrelay-egress`): its `deploy.sh`
+   refuses a loaded policy other than its own file.
+7. Deploy. `--remove-orphans` stops the monitoring containers (and on v0.2.1 the dashboard); their
+   volumes stay.
+
+Rolling forward again repeats the upgrade with the kept values and lines. Grafana
+keeps its database, so the kept `grafana-admin-password` still signs in.
+
 ### Mandatory upgrade: `HOOKRELAY_PG_VOLUME`
 
 **Accepted (maintainer, 2026-12-12).** From this release
@@ -194,16 +273,20 @@ Every host deployed before this release uses the volume Compose created,
 `hookrelay-prod_postgres_data`. Upgrade it in this order, without a pause between steps 1 and 2:
 a scheduled job that runs between them fails with Compose's message "required variable
 HOOKRELAY_PG_VOLUME is missing a value" (it runs again on its schedule, or now with
-`host-state.py run-overdue`).
+`host-state.py run-overdue`). A host on v0.2.1 adds `HOOKRELAY_FRONTEND_IMAGE` in the same step 2,
+which `compose.prod.yml` requires as well (the v0.3.0 notes install its asset before step 1).
 
 ```bash
 cd /opt/hookrelay
-git fetch --tags && git checkout vX.Y.Z                    # 1. this release (then the firewall reload above)
+git fetch --tags && git checkout vX.Y.Z                    # 1. this release
 echo 'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data' >> deploy/.env.prod   # 2. the volume it already has
 echo "HOOKRELAY_HOST_NAME=$(uname -n)" >> deploy/.env.prod                     #    and the name a restore checks
 docker volume inspect hookrelay-prod_postgres_data --format '{{.Name}}'       # 3. prints the name
 deploy/bin/deploy.sh                                       # 4. postgres keeps its data directory
 ```
+
+The firewall reload of [Upgrades](#upgrades) comes between steps 3 and 4; in v0.3.0 it is step 2 of
+the monitoring upgrade above.
 
 `HOOKRELAY_HOST_NAME` is new in this release too: `deploy.sh` accepts the host without it, but
 `restore-host.sh` refuses to restore until it names the host (`uname -n`).
@@ -254,7 +337,9 @@ on the host's disks: it stays on the operator's workstation or in the password m
    ```bash
    install -d -m 0755 /etc/hookrelay
    install -m 0644 /opt/hookrelay/deploy/egress/egress.conf.example /etc/hookrelay/egress.conf
-   editor /etc/hookrelay/egress.conf            # the operator SSH addresses (keep the cloud rule in step)
+   editor /etc/hookrelay/egress.conf            # the operator SSH addresses (keep the cloud rule in step);
+                                                # the alert email's SMTP relay and the dead man's switch's
+                                                # HTTPS (ADR-040; neither on staging)
    /opt/hookrelay/deploy/egress/load-egress-policy.sh --check
    install -m 0644 /opt/hookrelay/deploy/egress/hookrelay-egress.service /etc/systemd/system/
    install -D -m 0644 /opt/hookrelay/deploy/egress/docker-requires-egress.conf \
@@ -289,7 +374,10 @@ on the host's disks: it stays on the operator's workstation or in the password m
    `spring.rabbitmq.password` and `postgres-superuser-password` (`openssl rand -hex 32` each), and
    for Keycloak (step A.1) `keycloak-db-password` (`openssl rand -hex 32`),
    `keycloak-dashboard-client-secret` and `hookrelay.console.keycloak-admin.client-secret`
-   (`openssl rand -base64 48 | tr '+/' '-_' | tr -d '='` each), generated inside `sops edit`. Copy the encrypted file to
+   (`openssl rand -base64 48 | tr '+/' '-_' | tr -d '='` each), and for monitoring (ADR-040)
+   `grafana-admin-password` (`openssl rand -hex 32`) and, except on the staging host,
+   `alertmanager-smtp-password` (the SMTP relay's password) and `alertmanager-heartbeat-url` (the
+   Healthchecks.io ping URL of this host's check), the first generated inside `sops edit`. Copy the encrypted file to
    `/etc/hookrelay/hookrelay.prod.enc.yaml` (`install -m 0600`). The first render is the first
    unlock of step 5: `deploy/bin/unlock.sh` reads the identity from standard input and runs
    `deploy/bin/render-secrets.sh --provider sops` with it.
@@ -539,9 +627,7 @@ release's asset and run `deploy.sh`.
   on the data network, and remember the firewall drops new connections on `hr-data` that are not
   the backend's own.
 - Management port: `... exec backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET /actuator/health/readiness HTTP/1.0\r\n\r\n" >&3; cat <&3'`.
-- Observability (Prometheus, Alertmanager, Grafana of remediation step R6.3) is not part of the beta
-  topology yet. When added, it attaches to an internal network, publishes no port, and needs a rule
-  in `from_data` or `from_edge` for its scrape of 9090 and 15692.
+- Monitoring (Prometheus, Alertmanager, Grafana): [Monitoring](#monitoring-adr-040).
 - Rollback (never move a tag; schema compatibility rules:
   `docs/runbooks/deploy-rollback-rollforward.md`). `deploy.sh` records a release only when it
   successfully deploys a backend image. `--recreate-postgres` preserves both backend release
@@ -565,6 +651,181 @@ release's asset and run `deploy.sh`.
   - Before anything changes, Compose's interpolation environment (`docker compose config
     --environment`) must equal every checked value, the image reference and the project name
     `hookrelay-prod`.
+
+## Monitoring (ADR-040)
+
+Prometheus, Alertmanager and Grafana run on every host (beta, staging, production) as services of
+`compose.prod.yml` ([ADR-040](../docs/architecture.md#adr-040-on-host-monitoring-in-every-environment-with-email-alerting);
+details in [docs/observability.md](../docs/observability.md#monitoring-on-the-deployment-hosts)).
+Prometheus scrapes the backend's management listener (`172.30.0.20:9090`) and RabbitMQ's metrics
+(`172.29.0.11:15692`) over the private networks and evaluates `alerts/hookrelay.rules.yml`. Alertmanager
+routes `critical` alerts to `page` and the rest to `ticket`, except the always-firing
+`HookRelayAlertingHeartbeat`, which goes only to the `heartbeat` receiver, the dead man's switch
+([below](#dead-mans-switch-healthchecksio)). Grafana shows the three dashboards.
+Nothing is published, nothing goes through Caddy, and none of them has a DNS name.
+
+**Access** (from the operator's machine; the tunnel binds the operator's loopback). Docker publishes
+no port of a container that joins only internal networks, so the tunnel ends at the container's
+address on `obs`:
+
+```shell
+ssh -N -L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093 deploy@<host>
+```
+
+Then open Grafana at `http://localhost:3000` (user `admin`, the `grafana-admin-password` of the
+store), Prometheus at `http://localhost:9091` and Alertmanager at `http://localhost:9093`. Keep these
+local ports: Prometheus and Alertmanager run with them as `--web.external-url`, so the links in an
+alert email (the alert's source in Prometheus, the alert in Alertmanager) open through this tunnel
+(decision 11 of ADR-040). Without a
+tunnel, read the APIs inside the containers: `docker compose ... exec -T prometheus wget -qO-
+http://127.0.0.1:9090/api/v1/alerts` (and `alertmanager` with `127.0.0.1:9093/api/v2/alerts`). The
+tunnel to an address on an internal network has not been exercised on a host yet. It is the same
+path as Keycloak's admin console (docs/runbooks/keycloak-operations.md). If it fails, the `exec`
+commands still work.
+
+**Receivers** (`HOOKRELAY_ALERT_RECEIVER` of `.env.prod`, checked by `deploy.sh` and
+`observability/bin/render-alertmanager.py`):
+
+| Mode | Where | What Alertmanager does | Needs |
+|---|---|---|---|
+| `email` | required on the beta host and in production | `page` and `ticket` mail `HOOKRELAY_ALERT_SMTP_TO` through `HOOKRELAY_ALERT_SMTP_HOST:HOOKRELAY_ALERT_SMTP_PORT` (465 or 587; Resend: `smtp.resend.com:465`), TLS required, subject `[HookRelay page]` or `[HookRelay ticket]`, resolved alerts too; `heartbeat` pings the dead man's switch and never mails | the secrets `alertmanager-smtp-password` and `alertmanager-heartbeat-url`; `HOOKRELAY_ALERT_SMTP_PORT` in `egress.conf`, the same port, and `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` (`deploy.sh` checks the loaded rules; it resolves nothing) |
+| `private` | the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and a `HOOKRELAY_PUBLIC_HOST` exactly one label under `staging.hook-relay.dev`; adds `compose.alert-private.yml`) | routes, groups and inhibits exactly as in email mode and shows each alert with its receiver in `/api/v2/alerts` (the heartbeat for `heartbeat`, the staging host's positive check), but sends and pings nothing: the R9.2 game day's routing evidence | nothing: no SMTP secret, no ping URL, no egress network |
+
+Placeholders, another mode, a missing setting or secret, `private` outside staging, `email` on staging, or a relay port
+the loaded firewall does not admit stop `deploy.sh` before any container changes. Alertmanager's
+egress is the model of Keycloak's: public addresses on one SMTP port, from Alertmanager only. The
+relay's addresses are not pinned by default, because a provider's address change would then silently
+drop alert email between deployments and block emergency rollbacks. That pinning adds no
+authenticity either: Alertmanager verifies the relay's certificate against `HOOKRELAY_ALERT_SMTP_HOST`.
+For a provider that publishes static addresses, `HOOKRELAY_ALERT_SMTP_V4` in `egress.conf` restricts
+the port to them (keep that list current; nothing reports a stale list, so send a test alert after
+each change). The dead man's switch needs TCP 443 to public addresses as well
+(`HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true`), from Alertmanager only: Healthchecks.io sits behind
+addresses that may change, so it is not pinned either. Alertmanager could therefore reach any public
+HTTPS address (ADR-040 records this exposure).
+
+### Dead man's switch (Healthchecks.io)
+
+The always-firing `HookRelayAlertingHeartbeat` goes only to the `heartbeat` receiver. On the beta host
+and in production, that receiver POSTs Alertmanager's default webhook message (the heartbeat alert's
+labels and annotations, ADR-040) to the host's Healthchecks.io ping URL, 10 seconds after the alert first arrives and then every 4 to 5 minutes
+(routing: `group_wait` 10 s, `group_interval` 1 m, `repeat_interval` 4 m). The URL is the secret
+`alertmanager-heartbeat-url`, rendered to tmpfs like every secret (ADR-025) and read by Alertmanager at
+send time (`url_file`), so it is in no configuration file, no log (Alertmanager redacts it in errors),
+no test and no pull request. Resolved alerts send nothing. When the pings stop, Healthchecks.io
+notifies the maintainer from outside the host, which covers the failures the host cannot report: it is
+off, locked, or cut off, Prometheus or Alertmanager is down, or the path between them is broken
+([incident-response.md, Dead man's switch](../docs/runbooks/incident-response.md#dead-mans-switch-healthchecksio)).
+The heartbeat is never mailed. It does not prove the email path: send a test alert for that.
+Healthchecks.io's notification emails are sent by Healthchecks.io itself, not by Resend, so the
+notification address should not be a mailbox that depends on anything HookRelay operates.
+
+Create one check per host (beta and production), with these settings:
+
+| Setting | Production (`hookrelay-production`) | Beta host (`hookrelay-beta`) |
+|---|---|---|
+| Schedule | Simple: period **5 minutes** | Cron: **`*/5 4-18 * * *`**, time zone **UTC** (04:00 to 18:59 UTC, 09:30 to 00:29 IST) |
+| Grace time | **10 minutes** (an alert 15 minutes after the last ping) | **10 minutes** (an alert 10 minutes after a missed cron time) |
+| Notification | email to the maintainer (add a second channel when a second person is on call) | the same |
+| Tags | `hookrelay`, `production` | `hookrelay`, `beta` |
+
+The beta host shuts down every day at 19:00 UTC and is started by hand, so its check follows a
+schedule (maintainer decision 2026-12-12): Healthchecks.io expects a ping at every cron time from
+04:00 to 18:55 UTC and stays quiet from 19:00 until the next morning. If the host is not pinging by
+04:10 UTC (the first cron time plus the grace time), the check goes down and notifies. A host
+started outside the window simply keeps the check green. If you usually start the beta host later
+than 04:00 UTC, move the cron's start hour in Healthchecks.io (for example `*/5 6-18 * * *`).
+Production runs all day and keeps the simple check. Two cases need the check paused by hand in the
+Healthchecks.io UI; a paused check resumes with the first ping after the next start:
+
+- On a day the VM stays off, pause the check, or it goes down and notifies at 04:10 UTC.
+- A manual deallocation inside 04:00 to 18:59 UTC makes the check go down as well, unless the check
+  is paused right after the VM is off. Pausing it before the deallocation is undone by the next ping.
+
+The staging host has no check: it sends nothing (`private` mode), and `deploy.sh` refuses a ping URL
+(`alertmanager-heartbeat-url`) in its store and the heartbeat's HTTPS rule in its firewall.
+
+**Provider: Resend** (maintainer decision 2026-12-12; the settings stay provider-agnostic). On the
+beta host and in production set `HOOKRELAY_ALERT_SMTP_HOST=smtp.resend.com`,
+`HOOKRELAY_ALERT_SMTP_PORT=465` (implicit TLS), `HOOKRELAY_ALERT_SMTP_USERNAME=resend` and
+`HOOKRELAY_ALERT_SMTP_FROM` to an address on the environment's notify domain, verified in Resend
+(maintainer decision 2026-12-12: `alerts@notify.beta.hook-relay.dev` on the beta host,
+`alerts@notify.hook-relay.dev` in production; the code is domain-agnostic). `deploy.sh` refuses
+another sender domain (compared in lower case): the beta host's must be `notify.beta.<domain>`, and
+production's `notify.<domain>` and never `notify.beta.` or `notify.staging.`, so an environment file
+copied between hosts cannot send as the other one; placeholders are refused too. The secret `alertmanager-smtp-password` is a Resend API key created
+for Alertmanager only (sending access, restricted to that domain); Keycloak and the backend get keys
+of their own, so each can be revoked alone. In `egress.conf` set `HOOKRELAY_ALERT_SMTP_PORT=465` and
+leave `HOOKRELAY_ALERT_SMTP_V4` empty: `smtp.resend.com` is a CNAME to an AWS load balancer (two
+addresses on 2026-12-12) whose addresses Resend does not promise to keep.
+
+**Maintainer actions before the first deployment with monitoring.**
+
+1. Resend: create the API key for Alertmanager, and verify the notify domain of each environment with
+   its DNS records: `notify.beta.hook-relay.dev` for the beta host and `notify.hook-relay.dev` for
+   production.
+2. Healthchecks.io: create an account and one check per host with the settings above (production:
+   simple, period 5 minutes, grace 10 minutes; beta: cron `*/5 4-18 * * *` in UTC, grace 10
+   minutes; email notification to the maintainer, at an address that depends on nothing HookRelay
+   operates), and copy each check's ping URL.
+3. Record the settings above in `.env.prod`, and `HOOKRELAY_ALERT_SMTP_PORT=465` and
+   `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf`.
+4. Add `alertmanager-smtp-password`, `alertmanager-heartbeat-url` (the host's own check) and a Grafana
+   administrator password (`grafana-admin-password`, 32 or more letters and digits) to the SOPS
+   store. Confirm that Healthchecks.io's terms are acceptable for alert pings (docs/dependency-review.md
+   flags them).
+5. After the deployment, check that the Healthchecks.io check turns "up", and send a test alert for
+   the email path.
+
+(The Trivy exceptions of the monitoring images were approved by the maintainer on 2026-12-12;
+docs/dependency-review.md.)
+
+**Test the email path** after a deployment, through the tunnel or inside the container. This posts a
+synthetic alert that expires after 5 minutes:
+
+```shell
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml exec -T alertmanager \
+  amtool alert add HookRelayEmailTest severity=warning --annotation='summary="email path test"' \
+  --end="$(date -u -d '+5 minutes' +%Y-%m-%dT%H:%M:%SZ)" --alertmanager.url=http://127.0.0.1:9093
+```
+
+The `ticket` mail arrives after the 30-second group wait. `alertmanager_notifications_failed_total`
+(Alertmanager's `/metrics`) counts failed deliveries, and Alertmanager's log names the cause.
+
+**Operations.**
+
+- *Configuration changes.* `deploy.sh` sends SIGHUP to Prometheus and Alertmanager after each
+  deployment, `--recreate-*` modes included, so a changed rule file, `prometheus.prod.yml` or
+  receiver setting is loaded. Its smoke then requires `prometheus_config_last_reload_successful` and
+  `alertmanager_config_last_reload_successful` to be 1, with a success timestamp after the signal, so
+  a broken file fails the deployment instead of running the old configuration. The lifecycle APIs
+  stay off. Grafana re-reads the dashboard files every minute. A changed data
+  source needs `docker compose ... restart grafana`.
+- *Alertmanager secret rotation.* `alertmanager-smtp-password` and `alertmanager-heartbeat-url` are
+  file secrets, bind-mounted single files: `render-secrets.sh` renames a new file over the host path,
+  and a running Alertmanager keeps the file it was created with, which neither SIGHUP nor `up` (its
+  Compose configuration is unchanged) replaces. So update the store and run `deploy/bin/unlock.sh`
+  (or `render-secrets.sh`, then `deploy.sh`): `deploy.sh` compares the running container's mounted
+  files with the rendered ones through a pipe, without printing them, and recreates Alertmanager when
+  they differ ("alertmanager recreated with the rotated secret files"). Then revoke the old Resend key,
+  and send a test alert. A `--recreate-*` mode recreates only its own service; the next deployment
+  without one recreates Alertmanager.
+- *Grafana password rotation.* Grafana reads `grafana-admin-password` only when it creates its
+  database. After changing the secret in the store and rendering it, recreate Grafana so it mounts
+  the new file (`docker compose ... up -d --no-deps --force-recreate grafana`), then run
+  `docker compose ... exec -T grafana sh -c 'grafana cli admin reset-admin-password --password-from-stdin < /run/secrets/grafana-admin-password'`.
+  The value is read inside the container, from the file; it is never a command-line argument.
+- *Data.* The volumes `prometheus_data` (15 days or 2 GB), `alertmanager_data` and `grafana_data`
+  hold no product data and can be dropped. The memory and CPU limits are in
+  docs/AUTH_PLAN.md 5.10.
+- *Limits of on-host monitoring.* It dies with its host. A host that is off, locked (after a boot,
+  until the unlock) or out of disk does not report itself. While a host is locked, Alertmanager in
+  email mode and Grafana cannot start, because their secret files are missing. The external beta host
+  check (`.github/workflows/beta-host-check.yml`) stays for that reason. No node exporter or
+  cAdvisor runs, so the host's memory, disk and CPU are not monitored and `HookRelayHostLocked` and
+  `HookRelayHostStateMissing` cannot fire: a follow-up of the R9.2 game day (G-A4), not part of
+  ADR-040. Prometheus reaches the backend and RabbitMQ by joining their `edge` and `data` networks
+  (each flow pinned by the firewall). A dedicated internal scrape network is a possible follow-up.
 
 ## Edge rate limiting (decision D-07, ruling X-19)
 
@@ -636,6 +897,7 @@ Trivy reports every finding again after its expiry.
 | `bin/deploy.sh --check` positive and negative cases | locally in the same Docker-in-Docker host (Compose 5.8) | as expected, including environment files that Compose would read differently (`export`, indentation, `KEY: value`, quotes, `$`, inline comments, CRLF, duplicates, unknown and `COMPOSE_*` keys); a full `deploy.sh` run needs a published release and public DNS |
 | `scripts/scan-deploy-images.sh` (Trivy 0.76.2, database of 2026-12-03) | CI step; locally with a database fetched on the host and checked against its OCI digest | without exceptions: Caddy 9 HIGH, PostgreSQL 1 CRITICAL and 39 HIGH, Python 12 HIGH, RabbitMQ none; with `trivyignore.yaml` all four pass, the suppressed findings listed in the reports |
 | Staging receiver end to end with a publicly trusted certificate | staging host | not run (no staging host or DNS yet; mandatory in R9.2) |
+| Monitoring (ADR-040): `verify-compose-prod.py` rules `monitoring-services`, `monitoring-config`, `monitoring-validate`, `alert-receivers`, `memory-budget` and the monitoring part of `egress-policy`; `--live` assertions `live-monitoring`, `live-grafana`, `live-alert-routed`; `nft -c` of the policy and of the loader's batch with an SMTP relay | CI steps and locally (Docker Desktop with Engine 29.9.3, nftables 1.0.9 in `ubuntu:24.04`) | passed (2026-12-12); the monitoring probes of `verify-egress.sh`, the SSH tunnel to `obs` and a real email delivery have not run on a host. The inbound probes into `hr-obs` and `hr-alert-egress` (from the egress and restore networks) assume that the host routes `172.33.0.0/24` and `172.34.0.0/24` into those bridges; the script checks it with `ip route get` and reports a target without the route as inconclusive (`[NOT VERIFIED]`) instead of probing it. The first staging run confirms the route |
 
 `verify-egress.sh` prints one line per expectation and ends with `verify-egress: every expectation
 met`: the metadata service, a private address, the data network, the platform address, port 80 and

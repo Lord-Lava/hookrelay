@@ -31,13 +31,27 @@
 #     must resolve to their edge addresses alone, is dropped at the backend's management port 9090 and
 #     Keycloak's 9000, and reaches neither PostgreSQL, RabbitMQ nor the Internet (it joins edge only);
 #     neither the backend nor the throwaway edge container reaches the frontend;
+#   - monitoring (ADR-040): from Prometheus's own network namespace (its three addresses) the backend's
+#     172.30.0.20:9090, RabbitMQ's 172.29.0.11:15692 and Alertmanager's 172.33.0.20:9093 answer, and
+#     the backend's API, Keycloak, PostgreSQL, AMQP, the broker's management port and the Internet do
+#     not; Grafana reaches Prometheus's 9090 only; Alertmanager reaches neither Prometheus nor a
+#     special-purpose or platform address (not even on the relay's port), another port or the other
+#     SMTP port, and, when egress.conf sets HOOKRELAY_ALERT_SMTP_PORT, reaches the relay
+#     (HOOKRELAY_ALERT_SMTP_HOST of the environment file, or the first pinned address of
+#     HOOKRELAY_ALERT_SMTP_V4, where any other address is dropped too); with
+#     HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true it reaches a public address's 443 (no ping is sent), and
+#     without it no HTTPS at all; a throwaway container on obs (172.33.0.99) and on
+#     edge reaches none of the three, and one on the egress network (172.28.0.99) gets no answer from
+#     Prometheus's 172.33.0.10:443 nor (when the network exists) Alertmanager's 172.34.0.20:443; the
+#     counters obs_denied, alert_egress_denied, edge_denied and data_denied grow;
 #   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
 #     Docker listener on IPv6, the path that would bypass Docker's DNAT);
 #   - the restore network (scripts/backup/restore-network.sh, bridge hr-restore, 172.35.0.0/24): a
 #     throwaway network of the same name and subnet, joined by a container at 172.35.0.99, must reach
 #     neither the metadata address, a private address, the platform address nor a public address on a
-#     port other than 443, and restore_denied must grow; skipped (NOT VERIFIED) while a restore or drill
-#     has the network;
+#     port other than 443, and restore_denied must grow; nor, while the monitoring runs, Prometheus's
+#     172.33.0.10:443 or Alertmanager's 172.34.0.20:443 (obs_denied and alert_egress_denied grow);
+#     skipped (NOT VERIFIED) while a restore or drill has the network;
 #   - edge admission (HOOKRELAY_EDGE_SOURCES_V4): when the edge source set is filled, chain
 #     edge_admission must jump to edge_sources_only, and a client outside the set (a throwaway
 #     container on Docker's default bridge, connecting to this host's IPv4 address on 443 and 80)
@@ -201,7 +215,7 @@ caddy=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filt
 
 # TCP probes "address:port ..." from a throwaway container; prints {"address:port": outcome}.
 read -r -d '' tcp_probe <<'PY'
-import json, socket, sys
+import errno, json, socket, sys
 
 def tcp(host, port, timeout=4.0):
     try:
@@ -212,6 +226,9 @@ def tcp(host, port, timeout=4.0):
     except ConnectionRefusedError:
         return 'refused'
     except OSError as error:
+        # No route out of the container's namespace: the kernel refuses before any packet leaves.
+        if error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+            return 'unreachable'
         return 'error:' + type(error).__name__
 
 print(json.dumps({target: tcp(*target.rsplit(':', 1)) for target in sys.argv[1:]}))
@@ -231,6 +248,37 @@ expect_blocked() { # JSON, label, targets...
 	for target in "$@"; do
 		outcome=$(outcome_of "$json" "$target")
 		if [ "$outcome" = timeout ]; then pass "$label: $target blocked (no answer)"; else failed "$label: $target not blocked: $outcome"; fi
+	done
+}
+route_into() { # address bridge -> 0 routed into the bridge, 1 routed elsewhere or no route, 2 ip failed
+	local route status
+	route=$(ip route get "$1" 2>&1)
+	status=$?
+	if [ "$status" -ne 0 ]; then
+		case $route in *"Network is unreachable"* | *"No route to host"*) return 1 ;; esac
+		return 2
+	fi
+	grep -Eq "(^| )dev $2( |\$)" <<<"$route" && return 0
+	return 1
+}
+# The inbound probes into hr-obs and hr-alert-egress assume the host routes their subnets into the
+# bridges (Docker gives an internal network's bridge its gateway address too). A target the host routes
+# elsewhere, or not at all, would leave by another interface, so it is reported as inconclusive
+# (NOT VERIFIED) rather than probed; the first staging run confirms the route (deploy/README.md,
+# Verification). An error of ip route get itself (no ip binary, an unexpected failure) is a FAIL.
+monitoring_inbound_targets() { # candidate targets (address:port) -> the array routed_targets
+	local target address bridge status
+	routed_targets=()
+	for target in "$@"; do
+		address=${target%:*}
+		case $address in 172.33.0.*) bridge=hr-obs ;; 172.34.0.*) bridge=hr-alert-egress ;; *) continue ;; esac
+		route_into "$address" "$bridge"
+		status=$?
+		case $status in
+		0) routed_targets+=("$target") ;;
+		1) echo "[NOT VERIFIED] inconclusive: the host routes $address elsewhere or not at all, not into $bridge (ip route get), so $target is not probed" ;;
+		*) failed "cannot read the host's route to $address (ip route get failed), so $target is not probed" ;;
+		esac
 	done
 }
 expect_growth() { # counter, before, minimum
@@ -436,6 +484,161 @@ else
 	echo "[NOT VERIFIED] the dashboard's edge rules (FRONTEND_PLAN F.3): no running frontend in Compose project $project"
 fi
 
+# Monitoring (ADR-040): probes run in each service's own network namespace (docker run --network
+# container:<id>, the probe image's Python), so they leave from the service's real addresses.
+probe_in() { # container id, targets... -> JSON
+	local container=$1
+	shift
+	docker run --rm --network "container:$container" --cap-drop ALL --security-opt no-new-privileges:true \
+		--user 65534:65534 "$probe_image" python3 -c "$tcp_probe" "$@" 2>&1
+}
+expect_connected() { # JSON, label, targets...
+	local json=$1 label=$2 target outcome
+	shift 2
+	for target in "$@"; do
+		outcome=$(outcome_of "$json" "$target")
+		if [ "$outcome" = connected ]; then pass "$label: $target answers"; else failed "$label: $target does not answer: $outcome"; fi
+	done
+}
+expect_no_route() { # JSON, label, targets...: dropped (no answer) or no route at all, nothing else
+	local json=$1 label=$2 target outcome
+	shift 2
+	for target in "$@"; do
+		outcome=$(outcome_of "$json" "$target")
+		# A refusal is a TCP reset from the destination: the packets got there (CodeRabbit review of
+		# PR #95, comment 4897865855). Another error proves nothing either.
+		case $outcome in
+		timeout | unreachable) pass "$label: no route to $target ($outcome)" ;;
+		*) failed "$label: $target reached, answered or not probed: $outcome" ;;
+		esac
+	done
+}
+# The targets of the Alertmanager probes (sets other_ports, blocked, reached and https_reached): the
+# relay's port as admitted by the loaded rule, whether the rule is restricted to pinned addresses
+# (HOOKRELAY_ALERT_SMTP_V4), the relay's host name from the environment file, and whether the dead
+# man's switch's HTTPS is admitted. The positive probe is the configured relay in both modes: a pinned
+# set may hold CIDRs whose base address serves nothing (CodeRabbit review of PR #95, comment
+# 4897865861). With pinned addresses, a public address outside them on the relay's port is dropped.
+alert_probe_targets() { # relay_port pinned(true|false) relay_host heartbeat_https(true|false)
+	local relay_port=$1 pinned=$2 relay_host=$3 heartbeat_https=$4 port
+	other_ports=()
+	for port in 465 587; do
+		[ "$port" = "$relay_port" ] || other_ports+=("1.1.1.1:$port")
+	done
+	# Dropped on alert-egress whatever the settings: special-purpose (also on the relay port and on
+	# 443), platform (also on 443), another port, the other SMTP port, with pinned addresses any other
+	# address on the relay port, and without the dead man's switch any HTTPS.
+	blocked=(169.254.169.254:80 168.63.129.16:80 1.1.1.1:80 "${other_ports[@]}" "10.0.0.1:${relay_port:-465}"
+		"169.254.169.254:${relay_port:-465}" 10.0.0.1:443 169.254.169.254:443 168.63.129.16:443)
+	[ "$pinned" != true ] || [ -z "$relay_port" ] || blocked+=("1.1.1.1:$relay_port")
+	reached=()
+	if [ -n "$relay_port" ] && [ -n "$relay_host" ]; then
+		reached=("$relay_host:$relay_port")
+	fi
+	if [ "$heartbeat_https" = true ]; then
+		# A TLS port of a public address answers; no ping is sent to Healthchecks.io.
+		https_reached=(1.1.1.1:443)
+	else
+		https_reached=()
+		blocked+=(1.1.1.1:443)
+	fi
+}
+prometheus=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=prometheus)
+alertmanager=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=alertmanager)
+grafana=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=grafana)
+if [ -n "$prometheus" ]; then
+	edge_before=$(counter edge_denied)
+	data_before=$(counter data_denied)
+	prometheus_output=$(probe_in "$prometheus" 172.30.0.20:9090 172.29.0.11:15692 172.33.0.20:9093 \
+		172.30.0.20:8080 172.30.0.30:8080 172.29.0.10:5432 172.29.0.11:5672 172.29.0.11:15672 1.1.1.1:443)
+	echo "Prometheus probe results (from 172.30.0.50, 172.29.0.50 and 172.33.0.10): $prometheus_output"
+	expect_connected "$prometheus_output" "Prometheus" 172.30.0.20:9090 172.29.0.11:15692 172.33.0.20:9093
+	expect_blocked "$prometheus_output" "Prometheus, not a scrape target" 172.30.0.20:8080 172.30.0.30:8080 \
+		172.29.0.10:5432 172.29.0.11:5672 172.29.0.11:15672
+	expect_no_route "$prometheus_output" "Prometheus" 1.1.1.1:443
+	expect_growth edge_denied "$edge_before" 2
+	expect_growth data_denied "$data_before" 3
+	edge_before=$(counter edge_denied)
+	monitoring_edge=$(probe_from "${project}_edge" 172.30.0.99 172.30.0.50:9090)
+	echo "edge probe results to Prometheus (from 172.30.0.99): $monitoring_edge"
+	expect_blocked "$monitoring_edge" "edge, to Prometheus" 172.30.0.50:9090
+	expect_growth edge_denied "$edge_before" 1
+	obs_before=$(counter obs_denied)
+	obs_output=$(probe_from "${project}_obs" 172.33.0.99 172.33.0.10:9090 172.33.0.20:9093 172.33.0.30:3000)
+	echo "obs probe results (from 172.33.0.99): $obs_output"
+	expect_blocked "$obs_output" "obs, not a monitoring flow" 172.33.0.10:9090 172.33.0.20:9093 172.33.0.30:3000
+	expect_growth obs_denied "$obs_before" 3
+	# Nothing enters hr-obs or hr-alert-egress from another bridge: 172.33.0.0/24 and 172.34.0.0/24 are
+	# public address space, which from_egress accepts on TCP 443, so only the inbound drops at the
+	# start of the forward chain keep the backend's network out. No monitoring service listens on 443,
+	# so an answer (refused) means the packet got through.
+	obs_before=$(counter obs_denied)
+	alert_before=$(counter alert_egress_denied)
+	candidates=(172.33.0.10:443)
+	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then candidates+=(172.34.0.20:443); fi
+	monitoring_inbound_targets "${candidates[@]}"
+	inbound_targets=("${routed_targets[@]}")
+	if [ "${#inbound_targets[@]}" -gt 0 ]; then
+		monitoring_inbound=$(probe_from "$network" 172.28.0.99 "${inbound_targets[@]}")
+		echo "obs and alert-egress inbound probe results (from egress 172.28.0.99): $monitoring_inbound"
+		expect_blocked "$monitoring_inbound" "egress into the monitoring networks" "${inbound_targets[@]}"
+	fi
+	case " ${inbound_targets[*]} " in *" 172.33.0.10:443 "*) expect_growth obs_denied "$obs_before" 1 ;; esac
+	case " ${inbound_targets[*]} " in *" 172.34.0.20:443 "*) expect_growth alert_egress_denied "$alert_before" 1 ;; esac
+else
+	echo "[NOT VERIFIED] the monitoring rules (ADR-040): no running prometheus in Compose project $project"
+fi
+if [ -n "$grafana" ]; then
+	obs_before=$(counter obs_denied)
+	grafana_output=$(probe_in "$grafana" 172.33.0.10:9090 172.33.0.20:9093 172.30.0.20:9090 1.1.1.1:443)
+	echo "Grafana probe results (from 172.33.0.30): $grafana_output"
+	expect_connected "$grafana_output" "Grafana" 172.33.0.10:9090
+	expect_blocked "$grafana_output" "Grafana, not Prometheus" 172.33.0.20:9093
+	expect_no_route "$grafana_output" "Grafana" 172.30.0.20:9090 1.1.1.1:443
+	expect_growth obs_denied "$obs_before" 1
+fi
+if [ -n "$alertmanager" ]; then
+	obs_before=$(counter obs_denied)
+	alert_before=$(counter alert_egress_denied)
+	# The loader's one rule: "tcp dport <port> accept" (public addresses) or, with the optional pinned
+	# addresses, "ip daddr @alert_smtp_v4 tcp dport <port> accept".
+	relay_rule=$(nft list chain inet hookrelay_egress alert_smtp_targets 2>/dev/null |
+		sed -n -E 's/^[[:space:]]*((ip daddr @alert_smtp_v4 )?tcp dport [0-9]+ accept)[[:space:]]*$/\1/p' | head -n 1)
+	relay_port=$(sed -n -E 's/.*tcp dport ([0-9]+) accept/\1/p' <<<"$relay_rule")
+	relay_pinned=false
+	case "$relay_rule" in *@alert_smtp_v4*) relay_pinned=true ;; esac
+	# The relay's name (not a secret) from the environment file deploy.sh uses.
+	env_file=${HOOKRELAY_ENV_FILE:-$(cd "$(dirname "$0")/.." && pwd)/.env.prod}
+	relay_host=$(sed -n 's/^HOOKRELAY_ALERT_SMTP_HOST=//p' "$env_file" 2>/dev/null | tail -n 1)
+	# The dead man's switch (HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true): HTTPS to public addresses.
+	heartbeat_https=false
+	heartbeat_rules=$(nft list chain inet hookrelay_egress alert_heartbeat_targets 2>/dev/null || true)
+	grep -Eq '^[[:space:]]*tcp dport 443 accept[[:space:]]*$' <<<"$heartbeat_rules" && heartbeat_https=true
+	alert_probe_targets "$relay_port" "$relay_pinned" "$relay_host" "$heartbeat_https"
+	alert_output=$(probe_in "$alertmanager" 172.33.0.10:9090 "${blocked[@]}" "${reached[@]}" "${https_reached[@]}")
+	echo "Alertmanager probe results (from 172.33.0.20 and 172.34.0.20): $alert_output"
+	expect_blocked "$alert_output" "Alertmanager, not the relay" 172.33.0.10:9090
+	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then
+		expect_blocked "$alert_output" "Alertmanager, not the relay" "${blocked[@]}"
+		expect_growth alert_egress_denied "$alert_before" "${#blocked[@]}"
+		if [ "${#reached[@]}" -gt 0 ]; then
+			expect_connected "$alert_output" "Alertmanager, the SMTP relay $relay_host (egress.conf port ${relay_port}$([ "$relay_pinned" != true ] || echo ', pinned addresses'))" "${reached[@]}"
+		elif [ -n "$relay_port" ]; then
+			echo "[NOT VERIFIED] alert email: port $relay_port is admitted, but $env_file names no HOOKRELAY_ALERT_SMTP_HOST to probe"
+		else
+			echo "[NOT CONFIGURED] alert email: no HOOKRELAY_ALERT_SMTP_PORT in egress.conf; Alertmanager reaches nothing"
+		fi
+		if [ "$heartbeat_https" = true ]; then
+			expect_connected "$alert_output" "Alertmanager, HTTPS of the dead man's switch (egress.conf HOOKRELAY_ALERT_HEARTBEAT_EGRESS)" "${https_reached[@]}"
+		else
+			echo "[NOT CONFIGURED] dead man's switch: no HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true in egress.conf; Alertmanager reaches no HTTPS"
+		fi
+	else
+		expect_no_route "$alert_output" "Alertmanager (private receivers, no email network)" 1.1.1.1:443 "${other_ports[@]}"
+	fi
+	expect_growth obs_denied "$obs_before" 1
+fi
+
 # Caddy's published ports are IPv4 only: a Docker listener on [::] (docker-proxy) would relay IPv6
 # clients to Caddy past Docker's DNAT and the forward chain.
 if [ -n "$caddy" ]; then
@@ -476,10 +679,26 @@ if docker network inspect "$restore_network" >/dev/null 2>&1; then
 	echo "[NOT VERIFIED] $restore_bridge: the network $restore_network exists (a restore or drill runs, or a killed one left it)"
 elif create_restore_network; then
 	restore_before=$(counter restore_denied)
-	restore_output=$(probe_from "$restore_network" 172.35.0.99 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80)
+	# The monitoring networks' addresses are public space too, which from_restore accepts on 443: only
+	# their inbound drops keep a restore out (counted there, not as restore_denied).
+	candidates=()
+	if [ -n "$prometheus" ]; then candidates+=(172.33.0.10:443); fi
+	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then candidates+=(172.34.0.20:443); fi
+	restore_inbound=()
+	if [ "${#candidates[@]}" -gt 0 ]; then
+		monitoring_inbound_targets "${candidates[@]}"
+		restore_inbound=("${routed_targets[@]}")
+	fi
+	obs_before=$(counter obs_denied)
+	alert_before=$(counter alert_egress_denied)
+	restore_output=$(probe_from "$restore_network" 172.35.0.99 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80 \
+		"${restore_inbound[@]}")
 	echo "restore network probe results (from 172.35.0.99): $restore_output"
-	expect_blocked "$restore_output" "restore network" 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80
+	expect_blocked "$restore_output" "restore network" 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80 \
+		"${restore_inbound[@]}"
 	expect_growth restore_denied "$restore_before" 4
+	case " ${restore_inbound[*]} " in *" 172.33.0.10:443 "*) expect_growth obs_denied "$obs_before" 1 ;; esac
+	case " ${restore_inbound[*]} " in *" 172.34.0.20:443 "*) expect_growth alert_egress_denied "$alert_before" 1 ;; esac
 	remove_restore_network
 else
 	failed "cannot create the restore network $restore_network to probe $restore_bridge"

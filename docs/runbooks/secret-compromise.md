@@ -246,6 +246,19 @@ every request. Preserve evidence before restarting anything
      `scripts/verify-compose-prod.py --live` assert that no API key, password or signing key
      appears in any container log.
    - [ ] Record the outcome (environments found, keys revoked) in the incident log.
+10. **Monitoring secrets** (ADR-040). The Alertmanager SMTP password (`alertmanager-smtp-password`, a
+    Resend API key) sends mail as the notify domain: create a new key in Resend, put it into the
+    store, and run `unlock.sh` (or `render-secrets.sh`, then `deploy.sh`). `deploy.sh` recreates
+    Alertmanager when its mounted secret files differ from the rendered ones ("alertmanager recreated
+    with the rotated secret files"), because a bind-mounted file secret keeps the old file and SIGHUP
+    does not reload it. Then revoke the old key in Resend and send a test alert (deploy/README.md,
+    Monitoring, "Test the email path"). The ping URL (`alertmanager-heartbeat-url`) can only keep the
+    host's check "up" or raise a false alarm: regenerate it in Healthchecks.io and deploy the same way.
+    The Grafana administrator password is applied only when Grafana creates its database, so a
+    recreate alone does not change it, and without one the container still mounts the old file:
+    after rendering, recreate Grafana so it mounts the new file, then run `grafana cli admin
+    reset-admin-password --password-from-stdin` inside the container with that file as standard
+    input (deploy/README.md, Monitoring, "Grafana password rotation").
 
 ## Verification
 

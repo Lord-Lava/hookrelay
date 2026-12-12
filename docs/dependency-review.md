@@ -150,6 +150,9 @@ the Prometheus and Alertmanager images for `promtool` and `amtool`.
   update checks, usage reporting, the news feed, sign-up and anonymous access disabled.
 - Updates: digests are refreshed by hand (the directory is not listed in `.github/dependabot.yml`,
   reviewed in remediation step R8.7); re-check release notes and re-run the observability smoke with every change.
+- Superseded in part on 2026-12-12 by ADR-040: the same three images (Grafana moved to 13.3.3) now
+  also run on every deployment host, so `scripts/scan-deploy-images.sh` scans them with the
+  HIGH/CRITICAL gate ([Monitoring images on the deployment hosts](#monitoring-images-on-the-deployment-hosts-2026-12-12-adr-040)).
 
 ## CI test-harness images — 2026-12-03 (remediation step R7.3)
 
@@ -1699,3 +1702,102 @@ from the site's own contract at build time and never ships), licence decisions f
 `docs-site/package.json` contains neither candidate. **Decision D-DD18 (maintainer, 2026-12-12): no
 renderer.** DD.2 renders the reference from the public projection with Starlight's own components;
 neither Scalar nor starlight-openapi is admitted, for the reasons of this evaluation.
+
+## Monitoring images on the deployment hosts (2026-12-12, ADR-040)
+
+ADR-040 makes Prometheus, Alertmanager and Grafana standard services of `deploy/compose.prod.yml`.
+No new image identity is admitted: they are the images of the local `observability` profile
+(section "Operator tooling images" above), now deployed, so the R8.2 rule applies and
+`scripts/scan-deploy-images.sh` scans them. It picks every digest-pinned `image:` line of
+`compose.prod.yml`, so the `image-scans` job of `Verify` covers them without a script change
+(`scan-deploy-images.sh --list` prints six images). No Gradle dependency, lockfile entry or
+verification-metadata entry changed.
+
+| Image | Reference | Change |
+|---|---|---|
+| Prometheus | `prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06` | unchanged; v3.17.0 (2026-12-11) is not adopted in this change (see below) |
+| Alertmanager | `prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36` | unchanged; the newest release |
+| Grafana | `grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64` | 13.3.2 to 13.3.3, the newest 13.3 patch, in `compose.prod.yml` and `docker-compose.yml` |
+
+**Status: approved by the maintainer on 2026-12-12**, after the independent review of the branch
+agreed with each of the four exceptions below (AGENTS.md section 4.5). Each names the exact package
+version and path, expires on 2027-01-12, and is owned by the maintainer. The existing Alpine entries
+(approved on 2026-12-05) also match Grafana's Alpine 3.24.4 base, which has the same package versions
+as Caddy's. That extension of their scope, with their statements extended for Grafana (BusyBox
+without httpd, no OpenSSL QUIC user), was approved by the maintainer on 2026-12-12. The alternative
+was separate entries scoped to Grafana's paths.
+
+### Findings and reachability
+
+- *Grafana 13.3.2* had 18 HIGH/CRITICAL findings; 13.3.3 fixes 15 of them. That is the reason for the bump.
+- *`CVE-2026-78661`* (golang.org/x/net v0.61.0, quadratic time in the HTML parser, fixed in 0.62.0)
+  in `bin/prometheus`, `bin/promtool`, `bin/alertmanager` and `bin/amtool`. We read the function
+  tables (`.gopclntab`) of all four binaries on linux/amd64 and linux/arm64. Prometheus and promtool
+  link no `x/net/html` function, and Alertmanager and amtool link only its Tokenizer. None of the four
+  has `html.Parse` or any `html.(*parser)` function, so the vulnerable code is not in the binaries.
+  The inputs are not HTML either: Prometheus reads the exposition format of two targets on internal
+  networks, and Alertmanager reads alerts from Prometheus. Prometheus v3.17.0 carries x/net v0.63.0,
+  but no Alertmanager release has the fix yet. We kept v3.16.0 so that this change does not include
+  a Prometheus minor upgrade. Moving to v3.17.x is a separate, reviewable follow-up, due before the
+  entry expires on 2027-01-12; it removes the Prometheus half of the entry.
+- *`CVE-2026-137181`* (OpenFGA v1.18.3 in `usr/share/grafana/bin/grafana`, wrong authorization
+  results when a deadline expires, fixed in 1.23.0). Grafana uses OpenFGA only for Zanzana, which no
+  feature toggle enables (Grafana logs "Zanzana is not enabled", and the `live-grafana` rule of
+  `scripts/verify-compose-prod.py --live` checks that no Zanzana toggle is on). The deployed Grafana
+  has one identity, the administrator; sign-up and anonymous access are off, and it can only be
+  reached through an SSH tunnel.
+- *`CVE-2026-21728` and `CVE-2026-28377`* (Tempo packages vendored by the bundled Tempo data-source
+  plugin, both architectures). Neither is reachable: `GF_PLUGINS_DISABLE_PLUGINS` disables the
+  plugin, so its binary never starts. With the deployment's settings, the only plugin process is the
+  Prometheus data source; `live-grafana` checks that the loaded plugin set is exactly `prometheus`.
+  No Tempo server runs anywhere in HookRelay.
+
+Removal conditions are in each entry of `deploy/trivyignore.yaml`: delete an entry in the pull
+request that pins a release without the finding.
+
+### Verification (2026-12-11 21:10 UTC, macOS arm64, Docker Engine 29.9.3, Trivy 0.76.2)
+
+The Trivy database came from the same digest-checked `mirror.gcr.io/aquasec/trivy-db:2` layer as
+the Caddy record above (`UpdatedAt` 2026-12-11 13:30 UTC). The same caveat applies: integrity is
+proved against the manifest, not independent provenance.
+
+| Command | Result |
+|---|---|
+| Trivy on Grafana 13.3.2, without new exceptions | 18 HIGH/CRITICAL |
+| Trivy on Grafana 13.3.3, without new exceptions | 3 (the OpenFGA and the two Tempo findings) |
+| the per-image gate of `scan-deploy-images.sh` with `deploy/trivyignore.yaml` | exit 0 each: Prometheus 0 unsuppressed (2 suppressed), Alertmanager 0 (2), Grafana 0 (10) |
+| red check: the x/net entry's purl version changed (Prometheus) | exit 1, `FINDING ... bin/prometheus CVE-2026-78661 HIGH golang.org/x/net v0.61.0 -> 0.62.0` (and `bin/promtool`) |
+| `.gopclntab` function names of the four binaries, amd64 and arm64 | no `x/net/html` parser function |
+| Grafana with the deployment's settings (live smoke) | one plugin process (Prometheus), "Zanzana is not enabled", 156 to 284 MiB in two samples |
+
+Not verified locally: the linux/amd64 scan, which the `image-scans` job of the pull request runs.
+`check-suppression-expiry.py` does not read the Trivy file, so the expiry is enforced by Trivy
+itself, which reports the findings again from 2027-01-12.
+
+## Healthchecks.io dead man's switch (2026-12-12, ADR-040)
+
+An external service, not a library or image: nothing is added to a build, lockfile, image or
+verification metadata. ADR-040 decision 9 (maintainer decision 2026-12-12) has Alertmanager on the
+beta host and in production POST to one Healthchecks.io check per host every 4 to 5 minutes, and
+Healthchecks.io notifies the maintainer when the pings stop. Healthchecks.io's notification emails are sent by Healthchecks.io itself, not by Resend, so the
+notification address should not be a mailbox that depends on anything HookRelay operates.
+
+| Item | Finding (checked 2026-12-12) |
+|---|---|
+| Identity | the hosted service `https://healthchecks.io`, ping host `hc-ping.com`, operated by SIA Monkey See Monkey Do (Latvia); the software is `github.com/healthchecks/healthchecks` |
+| License of the software | BSD-3-Clause (GitHub's license detection on the repository); self-hostable, so a move off the hosted service changes only the ping URL |
+| Maintenance | not archived; last push 2026-12-11; latest release v5.0.3 (2026-10-27); the repository has a `SECURITY.md` |
+| What it receives | per ping, one HTTPS `POST` (captured 2026-12-12 from the pinned Prometheus v3.16.0 and Alertmanager v0.35.1 with a local receiver): the headers `User-Agent: Alertmanager/0.35.1`, `Content-Type: application/json`, `Content-Length` (about 1.9 kB) and `Host`; Alertmanager's default webhook message (maintainer decision 2026-12-12, no custom `payload`): `receiver` (`heartbeat`), `status`, `alerts` with the one heartbeat alert (labels `alertname`, `environment` (`beta` or `production`) and `severity` (`info`); the annotations `summary`, `description` and `runbook_url`, fixed text of `deploy/alerts/hookrelay.rules.yml`; `startsAt`, `endsAt`, `fingerprint`, and `generatorURL`, Prometheus's external URL `http://localhost:9091` with the rule's expression), `groupLabels`, `commonLabels`, `commonAnnotations`, `routeLabels`, `externalURL` (Alertmanager's external URL `http://localhost:9093`; both are the operator's ends of the SSH tunnel, set by decision 11 of ADR-040 on 2026-12-12, both URLs captured again that day from the pinned images; before it, both carried Docker's short container IDs), `notification_reason`, `version`, `groupKey` and `truncatedAlerts`; Healthchecks.io stores the first 100 kB of a ping body. Also the host's public source address and the time. Never tenant data, a credential or the ping URL's secret (checked in the capture) |
+| Credential | the ping URL, whose path is the check's UUID: the secret `alertmanager-heartbeat-url` (docs/secrets.md). A leaked URL lets someone keep the check "up" or trigger a false alarm; it grants nothing on the host |
+| Ping API | `HEAD`, `GET` and `POST` over HTTPS, IPv4 and IPv6; success is `200 OK` with the body `OK`; a check pinged more than 5 times a minute may be rate-limited (Healthchecks.io's "Pinging API" documentation). No stable address list for `hc-ping.com` is published there (four IPv4 addresses on 2026-12-12), so the host policy admits TCP 443 to public addresses (ADR-040, Consequences) |
+| Availability | no SLA in the terms; an outage raises a false "down" or misses one, and never blocks a deployment (the smoke check does not contact it) |
+
+**Terms, flagged for the maintainer (not a legal assessment).** The Terms of Service
+(`https://healthchecks.io/terms/`) are governed by the laws of Latvia, disclaim warranties ("as is"
+service, no promise that it "will meet your requirements") and limit the operator's liability. The
+privacy policy and any data-processing terms were not reviewed. Whether these terms are acceptable
+for HookRelay's alert pings, and which plan to use, is the maintainer's decision; it is a maintainer
+action of deploy/README.md, Monitoring.
+
+Not verified: a ping from a deployment host (no host has run this release), and the hosted service's
+own security posture beyond its public repository.

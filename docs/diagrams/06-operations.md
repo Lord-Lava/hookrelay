@@ -261,7 +261,7 @@ flowchart LR
     end
     dockerhc["Docker HEALTHCHECK"] -->|"127.0.0.1:9090"| live
     caddyhc["Caddy health_uri, every 5 s"] --> ready
-    subgraph obs["observability profile, not on the beta host yet"]
+    subgraph obs["monitoring: every host (ADR-040) and the local observability profile"]
         prometheus["Prometheus, scrape every 15 s<br/>rules deploy/alerts/hookrelay.rules.yml"]
         alertmanager["Alertmanager"]
         grafana["Grafana dashboards: pipeline,<br/>delivery engine, runtime"]
@@ -269,8 +269,8 @@ flowchart LR
     prometheus --> prom
     grafana --> prometheus
     prometheus --> alertmanager
-    alertmanager -->|"severity critical, repeat 4 h"| page["receiver page: webhook URL file"]
-    alertmanager -->|"severity warning or info, repeat 24 h"| ticket["receiver ticket: webhook URL file"]
+    alertmanager -->|"severity critical, repeat 4 h"| page["receiver page: e-mail on the hosts<br/>(nothing on staging), webhook URL file locally"]
+    alertmanager -->|"severity warning or info, repeat 24 h"| ticket["receiver ticket: e-mail on the hosts<br/>(nothing on staging), webhook URL file locally"]
 ```
 
 The three console alerts of step A.9 (`HookRelayConsoleJwksFetchFailing`,

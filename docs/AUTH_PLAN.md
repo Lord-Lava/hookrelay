@@ -286,18 +286,42 @@ Today an operator inserts `api_keys` rows by SQL. After A.5, a user with `API_KE
 
 Every problem keeps the existing shape (`type`, `title`, `status`, `detail`, `timestamp`; `docs/openapi.yaml` header) and is built by the existing `Problems`/`ProblemResponseWriter` helpers extended with a `type` parameter (A.2). Details are fixed sentences; they never echo request content.
 
-### 5.10 Containers, networks and the memory budget on Standard_B2ms (8 GiB)
+### 5.10 Containers, networks and the memory budget on Standard_B2s_v2 (8 GiB)
 
-| Service | Networks (fixed IPv4) | Memory limit | Source |
-|---|---|---|---|
-| caddy | ingress .10 (172.27.0.0/24), edge .10 (172.30.0.0/24) | 256 MiB | R8.3 |
-| backend | edge .20, data .20 (172.29.0.0/24), egress .20 (172.28.0.0/24) | 1,536 MiB | R8.3 |
-| postgres | data .10 | 1 GiB (PROPOSED raise to 1,280 MiB in A.1 for the second database) | R8.3, A.1 |
-| rabbitmq | data .11 | 1 GiB | R8.3 |
-| keycloak | edge .30, data .12, kc-egress .30 (172.32.0.0/24, only when SMTP is configured; 172.31.0.0/24 is R8.5's backup network) | 1,024 MiB (PROPOSED; see Q-A05) | A.1 |
-| frontend | edge .40 | 512 MiB (PROPOSED) | F.3 |
-| prometheus, alertmanager, grafana (R6.3 profile, if run on the VM) | observability network | about 1 GiB together | R6.3 |
-| **Sum** | | **about 6.5 GiB** of 8 GiB (256 + 1,536 + 1,280 + 1,024 + 1,024 + 512 MiB = 5.5 GiB of container limits plus about 1 GiB of observability), leaving about 1.5 GiB for the kernel, page cache, Docker and JVM memory outside the limits' accounting; the limits are ceilings, not measured use (A.1 and G-A4 measure) | |
+Updated 2026-12-12 for ADR-040 (monitoring on every host). The beta and the staging host are both
+`Standard_B2s_v2` (2 vCPU, 8 GiB = 8,192 MiB; R8.3a replaced the end-of-life `Standard_B2ms` of the
+first version of this table), and both run the same `deploy/compose.prod.yml`, so the two columns
+differ only in the staging host's Alertmanager mode (`compose.alert-private.yml`: no email network,
+no SMTP secret, the same limit). `scripts/verify-compose-prod.py` (rule `memory-budget`) fails when
+the limits exceed 8,192 minus 1,536 MiB.
+
+| Service | Networks (fixed IPv4) | Memory limit, beta | Memory limit, staging | CPU limit | Source |
+|---|---|---|---|---|---|
+| caddy | ingress .10 (172.27.0.0/24), edge .10 (172.30.0.0/24) | 256 MiB | 256 MiB | none | R8.3 |
+| backend | edge .20, data .20 (172.29.0.0/24), egress .20 (172.28.0.0/24) | 1,536 MiB | 1,536 MiB | none | R8.3 |
+| postgres | data .10, backup .10 (172.31.0.0/24) | 1,280 MiB (raised for the keycloak database in A.1) | 1,280 MiB | none | R8.3, A.1 |
+| rabbitmq | data .11 | 1,024 MiB | 1,024 MiB | none | R8.3 |
+| keycloak | edge .30, data .12, kc-egress .30 (172.32.0.0/24, only with SMTP; off) | 1,024 MiB (PROPOSED; see Q-A05) | 1,024 MiB | none | A.1 |
+| frontend | edge .40 | 512 MiB | 512 MiB | none | F.3 |
+| prometheus | edge .50, data .50, obs .10 (172.33.0.0/24) | 384 MiB | 384 MiB | 0.50 | ADR-040 |
+| alertmanager | obs .20; alert-egress .20 (172.34.0.0/24) on the beta host only | 128 MiB | 128 MiB | 0.25 | ADR-040 |
+| grafana | obs .30 | 384 MiB | 384 MiB | 0.50 | ADR-040 |
+| **Sum of limits** | | **6,528 MiB** | **6,528 MiB** | 1.25 of 2 vCPU (monitoring only) | |
+| **Left outside the limits** | | **1,664 MiB** for the kernel, page cache, Docker, containerd shims, sshd and the JVMs' memory outside their limits' accounting (at least 1,536 MiB is required) | **1,664 MiB** | | |
+
+Arithmetic: 256 + 1,536 + 1,280 + 1,024 + 1,024 + 512 = 5,632 MiB before ADR-040, plus 384 + 128 +
+384 = 896 MiB of monitoring, gives 6,528 MiB; 8,192 - 6,528 = 1,664 MiB. The limits are ceilings,
+not measured use. Samples on 2026-12-12 (local Docker Engine 29.9.3, two live smoke runs, one
+`docker stats` sample each, which the smoke prints together with the limits the engine applied):
+Prometheus 49 to 118 MiB, Alertmanager 19 to 31 MiB, Grafana 156 to 284 MiB (every data source but
+Prometheus disabled), so Grafana's 384 MiB has the least room. G-A4 of the R9.2 game day measures the real headroom under load (at least 512 MiB
+`available`). The CPU limits apply to the monitoring services only: on a burstable host
+with a 40 % base, they keep Prometheus's compaction, Grafana's queries and Alertmanager's
+notifications from spending the credits the application needs. If G-A4 finds less than 512 MiB of
+headroom, reduce in this order: follow Q-A05 for Keycloak (1,024 MiB is above its measured use);
+Prometheus to 256 MiB, keeping 15 days but measuring its head memory first; Grafana only after
+measuring it under use (284 MiB was sampled during the smoke's queries). Moving the monitoring off the host, or to `Standard_B4s_v2`,
+is the step after that (quota: deploy/azure/README.md).
 
 Keycloak's own sizing guide (verified 2026-12-04, https://www.keycloak.org/high-availability/single-cluster/concepts-memory-and-cpu-sizing) states a base of 1,250 MB with realm caches and 10,000 cached sessions, a recommended limit of 1,360 MB, 70 % of the container limit as heap and about 300 MB non-heap. A beta with far fewer sessions should fit 1,024 MiB; A.1 measures resident memory after a 1,000-login soak and A.9 records it. Q-A05 asks the maintainer to accept the budget or move to Standard_B4ms (R8.3a already names B4ms for measurement windows) or to run the observability profile elsewhere.
 

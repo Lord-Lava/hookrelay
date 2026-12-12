@@ -104,21 +104,48 @@ class RepositoryRulesTest(unittest.TestCase):
             'givenDispatchLagAboveThreeHundredSeconds_whenEvaluated_thenCriticalFires',
             'givenWorkerRejectionIncrease_whenEvaluated_thenCriticalFiresImmediately',
             'givenHikariTimeoutIncrease_whenEvaluated_thenCriticalFires',
-            'givenHealthySeries_whenEvaluated_thenNoAlertFires',
+            'givenHealthySeries_whenEvaluated_thenOnlyTheHeartbeatFires',
+            'givenNoSeries_whenEvaluatedAtAnyTime_thenHookRelayAlertingHeartbeatFiresAsInfo',
         }, names)
 
-    def test_given_healthy_scenario_when_inspected_then_asserts_every_alert_silent(self):
+    def test_given_healthy_scenario_when_inspected_then_asserts_every_alert_silent_but_the_heartbeat(self):
         # Given
         document = observability.parse_yaml(read(observability.RULES_TEST_FILE))
         healthy = next(test for test in document['tests']
-                       if test['name'] == 'givenHealthySeries_whenEvaluated_thenNoAlertFires')
+                       if test['name'] == 'givenHealthySeries_whenEvaluated_thenOnlyTheHeartbeatFires')
 
         # When
         silent = {case['alertname'] for case in healthy['alert_rule_test']
                   if case.get('exp_alerts') == []}
+        firing = {case['alertname'] for case in healthy['alert_rule_test'] if case.get('exp_alerts')}
 
-        # Then
-        self.assertEqual({item['alert'] for item in repository_rules()}, silent)
+        # Then: a healthy system fires exactly the always-firing heartbeat (ADR-040)
+        alerts = {item['alert'] for item in repository_rules()}
+        self.assertEqual({'HookRelayAlertingHeartbeat'}, observability.ALWAYS_FIRING)
+        self.assertLessEqual(observability.ALWAYS_FIRING, alerts)
+        self.assertEqual(alerts - observability.ALWAYS_FIRING, silent)
+        self.assertEqual(observability.ALWAYS_FIRING, firing)
+
+    def test_given_heartbeat_rule_when_inspected_then_always_fires_as_info_and_no_inhibition_targets_it(self):
+        # Given
+        rule = next(item for item in repository_rules() if item['alert'] == 'HookRelayAlertingHeartbeat')
+        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+
+        # When
+        targets = [item['target_matchers'] for item in config['inhibit_rules']]
+
+        # Then: the ticket receiver mails it every repeat_interval (24 h); no rule silences it. A
+        # target list with the catch-all HookRelay.+ must exclude it, and no other list may name it.
+        self.assertEqual('vector(1)', rule['expr'].strip())
+        self.assertNotIn('for', rule)
+        self.assertEqual('info', rule['labels']['severity'])
+        for matchers in targets:
+            with self.subTest(matchers=matchers):
+                if 'alertname=~"HookRelay.+"' in matchers:
+                    self.assertTrue(any(matcher.startswith('alertname!~"') and 'HookRelayAlertingHeartbeat' in matcher
+                                        for matcher in matchers))
+                else:
+                    self.assertFalse(any('HookRelayAlertingHeartbeat' in matcher for matcher in matchers))
 
     # ==================== RUNBOOK TESTS ====================
 
@@ -298,6 +325,20 @@ class RepositoryRulesTest(unittest.TestCase):
         self.assertNotIn('9090:9090', text)
         self.assertNotIn(':9090"', '\n'.join(observability.compose_service_block(text, 'backend')))
 
+    def test_givenAlertmanagerStatus_whenHeartbeatReceiverRead_thenOnlyANoIntegrationReceiverIsEmpty(self):
+        # Given: config.original of /api/v2/status as Alertmanager reports it
+        cases = {
+            'no integration': ('route:\n  receiver: ticket\nreceivers:\n- name: page\n  webhook_configs: []\n'
+                               '- name: heartbeat\n- name: ticket\n  webhook_configs: []\ntemplates: []\n', ''),
+            'a webhook': ('receivers:\n- name: page\n- name: heartbeat\n  webhook_configs:\n  - url_file: x\n',
+                          '  webhook_configs:\n  - url_file: x'),
+            'no heartbeat receiver': ('receivers:\n- name: page\n- name: ticket\n', None),
+        }
+        for label, (original, expected) in cases.items():
+            with self.subTest(label):
+                # When / Then
+                self.assertEqual(expected, observability.heartbeat_receiver_block(original))
+
     def test_given_alertmanager_config_when_parsed_then_routes_by_severity_with_four_inhibition_rules(self):
         # Given
         text = read(observability.ALERTMANAGER_CONFIG)
@@ -307,7 +348,9 @@ class RepositoryRulesTest(unittest.TestCase):
         sources = re.findall(r'source_matchers: \[alertname="(\w+)"\]', text)
 
         # Then
-        self.assertEqual(['page', 'ticket'], receivers)
+        self.assertEqual(['page', 'ticket', 'heartbeat'], receivers)
+        # The live check expects exactly these (the image-smoke job's failure on PR #95's head)
+        self.assertEqual(sorted(receivers), sorted(observability.LOCAL_RECEIVERS))
         self.assertNotIn('placeholder', text.replace('placeholder receiver', ''))
         self.assertEqual(['HookRelayHostLocked', 'HookRelayTargetDown', 'HookRelayBrokerDisconnected',
                           'HookRelayDbPoolTimeouts'], sources)
@@ -316,14 +359,30 @@ class RepositoryRulesTest(unittest.TestCase):
         # CodeRabbit nitpick), so a commented-out rule does not count.
         rules = {rule['source_matchers'][0]: rule['target_matchers']
                  for rule in observability.parse_yaml(text)['inhibit_rules']}
-        self.assertEqual(['alertname=~"HookRelay.+"', 'alertname!="HookRelayHostLocked"'],
+        # ADR-040: neither silences the always-firing HookRelayAlertingHeartbeat.
+        self.assertEqual(['alertname=~"HookRelay.+"', 'alertname!~"HookRelayHostLocked|HookRelayAlertingHeartbeat"'],
                          rules['alertname="HookRelayHostLocked"'])
-        self.assertEqual(['alertname=~"HookRelay.+"', 'alertname!~"HookRelayTargetDown|HookRelayHostLocked"'],
+        self.assertEqual(['alertname=~"HookRelay.+"',
+                          'alertname!~"HookRelayTargetDown|HookRelayHostLocked|HookRelayAlertingHeartbeat"'],
                          rules['alertname="HookRelayTargetDown"'])
         self.assertIn('matchers: [severity="critical"]', text)
         self.assertIn('matchers: [severity=~"warning|info"]', text)
         self.assertIn('group_by: [alertname]', text)
         self.assertNotRegex(re.sub(r'(?m)^\s*#.*$', '', text), r'https?://')  # receivers read their URL from a file at send time
+
+    def test_given_alertmanager_routing_when_parsed_then_the_heartbeat_has_its_own_first_route_with_steady_pings(self):
+        # Given
+        routes = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))['route']['routes']
+
+        # When
+        first, others = routes[0], routes[1:]
+
+        # Then: ADR-040, first so no severity route ever mails it, one ping every 4 to 5 minutes
+        self.assertEqual(['alertname="HookRelayAlertingHeartbeat"'], first['matchers'])
+        self.assertEqual('heartbeat', first['receiver'])
+        self.assertEqual(('10s', '1m', '4m'), (first['group_wait'], first['group_interval'], first['repeat_interval']))
+        self.assertEqual(['page', 'ticket'], [route['receiver'] for route in others])
+        self.assertNotIn('continue', first)
 
     def test_given_prometheus_config_when_parsed_then_scrapes_backend_rabbitmq_and_alerts(self):
         # Given

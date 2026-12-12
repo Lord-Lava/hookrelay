@@ -32,6 +32,18 @@
 #   HOOKRELAY_EDGE_SOURCES_V4 optional: the published IPv4 ranges of the WAF/CDN in front of the
 #                             host; when set, only they may open connections to Caddy, on the
 #                             forward and on the input path, and no IPv6 client may.
+#   HOOKRELAY_ALERT_SMTP_PORT the port of the SMTP relay that sends alert email, 465 or 587 (ADR-040):
+#                             Alertmanager (hr-alert-egress) may then open public addresses on that
+#                             port only, like Keycloak on kc-egress; without it, nothing (the staging
+#                             host's private receivers send nothing). deploy/bin/deploy.sh refuses
+#                             alert email unless the loaded rule admits the environment file's port.
+#   HOOKRELAY_ALERT_SMTP_V4   optional, with the port: the relay's static IPv4 addresses or CIDRs, for a
+#                             provider that publishes them; Alertmanager may then open only those.
+#   HOOKRELAY_ALERT_HEARTBEAT_EGRESS
+#                             true or false/empty (ADR-040): true lets Alertmanager (hr-alert-egress)
+#                             open TCP 443 on public addresses as well, for the dead man's switch's
+#                             pings to Healthchecks.io; deploy/bin/deploy.sh requires it with alert
+#                             email (the beta host and production). Without it, no HTTPS at all.
 # Lists are separated by commas or spaces. Every failure exits non-zero before anything changes.
 set -euo pipefail
 
@@ -113,6 +125,15 @@ if [ -z "$dns_v4" ] && [ -f "$docker_daemon_config" ] && grep -q '"dns"' "$docke
 fi
 edge_v4=$(ipv4_list HOOKRELAY_EDGE_SOURCES_V4 "$(setting HOOKRELAY_EDGE_SOURCES_V4)")
 backup_v4=$(ipv4_list HOOKRELAY_BACKUP_EGRESS_V4 "$(setting HOOKRELAY_BACKUP_EGRESS_V4)")
+alert_smtp_v4=$(ipv4_list HOOKRELAY_ALERT_SMTP_V4 "$(setting HOOKRELAY_ALERT_SMTP_V4)")
+alert_smtp_port=$(setting HOOKRELAY_ALERT_SMTP_PORT)
+if [ -n "$alert_smtp_port" ]; then
+	[[ $alert_smtp_port =~ ^(465|587)$ ]] || fail "HOOKRELAY_ALERT_SMTP_PORT must be 465 or 587"
+elif [ -n "$alert_smtp_v4" ]; then
+	fail "HOOKRELAY_ALERT_SMTP_V4 needs HOOKRELAY_ALERT_SMTP_PORT (the alert email's SMTP relay port, 465 or 587)"
+fi
+alert_heartbeat=$(setting HOOKRELAY_ALERT_HEARTBEAT_EGRESS)
+[[ $alert_heartbeat =~ ^(true|false)?$ ]] || fail "HOOKRELAY_ALERT_HEARTBEAT_EGRESS must be true or false"
 
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
@@ -132,6 +153,17 @@ batch="$workdir/hookrelay-egress-load.nft"
 		printf 'add element inet hookrelay_egress backup_endpoints_v4 { %s }\n' "$backup_v4"
 		printf 'add rule inet hookrelay_egress backup_targets jump backup_targets_only\n'
 		printf 'add rule inet hookrelay_egress restore_targets jump restore_targets_only\n'
+	fi
+	if [ -n "$alert_smtp_v4" ]; then
+		printf 'add element inet hookrelay_egress alert_smtp_v4 { %s }\n' "$alert_smtp_v4"
+		printf 'add rule inet hookrelay_egress alert_smtp_targets ip daddr @alert_smtp_v4 tcp dport %s accept\n' "$alert_smtp_port"
+	elif [ -n "$alert_smtp_port" ]; then
+		# Public addresses only: from_alert_egress drops bogons and the platform before the jump.
+		printf 'add rule inet hookrelay_egress alert_smtp_targets tcp dport %s accept\n' "$alert_smtp_port"
+	fi
+	if [ "$alert_heartbeat" = true ]; then
+		# The dead man's switch: HTTPS to public addresses, the same drops before the jump.
+		printf 'add rule inet hookrelay_egress alert_heartbeat_targets tcp dport 443 accept\n'
 	fi
 } >"$batch"
 
@@ -157,4 +189,4 @@ sysctl -q -w net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6t
 	fail "net.bridge.bridge-nf-call-iptables could not be set to 1 (rules between containers of one bridge would not apply)"
 nft -c -f "$batch"
 nft -f "$batch"
-echo "load-egress-policy: table inet hookrelay_egress loaded, $marker (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off}; backup targets: ${backup_v4:-public 443})"
+echo "load-egress-policy: table inet hookrelay_egress loaded, $marker (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off}; backup targets: ${backup_v4:-public 443}; alert SMTP relay: ${alert_smtp_port:+${alert_smtp_v4:-public addresses} port $alert_smtp_port}${alert_smtp_port:-none}; dead man's switch HTTPS: ${alert_heartbeat:-false})"

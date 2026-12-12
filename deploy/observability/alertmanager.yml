@@ -1,9 +1,10 @@
 # Alertmanager of the Compose "observability" profile (remediation steps R6.3 and R8.6).
 #
 # Routing: by the label "severity" (docs/runbooks/README.md "Severity policy"). critical goes to the
-# "page" receiver, warning and info to the "ticket" receiver. Alerts are grouped by alertname;
-# repeat_interval is 4 h for pages and 24 h for tickets. Every alert carries the annotation
-# "runbook_url", which the receivers see in the webhook payload.
+# "page" receiver, warning and info to the "ticket" receiver, except the always-firing
+# HookRelayAlertingHeartbeat, which goes only to the "heartbeat" receiver (ADR-040). Alerts are grouped
+# by alertname; repeat_interval is 4 h for pages and 24 h for tickets. Every alert carries the
+# annotation "runbook_url", which the receivers see in the webhook payload.
 #
 # Receivers are generic webhooks whose URL is read from a file at send time (url_file), so no URL or
 # token is ever committed: put one URL per file in deploy/observability/alert-secrets/
@@ -22,6 +23,16 @@ route:
   group_interval: 5m
   repeat_interval: 24h
   routes:
+    # The dead man's switch (ADR-040): the always-firing HookRelayAlertingHeartbeat goes only to the
+    # receiver heartbeat, which pings Healthchecks.io on the deployment hosts. It is first, so no
+    # severity route below ever mails it. Pings: 10 s after it first arrives, then every 4 to 5
+    # minutes (repeat_interval 4m, checked at each 1-minute group_interval); the Healthchecks.io check
+    # expects one every 5 minutes with 10 minutes of grace.
+    - matchers: [alertname="HookRelayAlertingHeartbeat"]
+      receiver: heartbeat
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 4m
     - matchers: [severity="critical"]
       receiver: page
       repeat_interval: 4h
@@ -34,12 +45,13 @@ inhibit_rules:
   # backup are down because of it, so it is the one page. HookRelayTargetDown excludes a locked host
   # in its expression (an inhibition cannot cover the 15 minutes before this source fires); this rule
   # silences whatever else fires once it does. One direction only: if HookRelayTargetDown also
-  # inhibited it, both would be silenced while both fire.
+  # inhibited it, both would be silenced while both fire. HookRelayAlertingHeartbeat (always firing,
+  # the dead man's switch, ADR-040) is never a target of any rule.
   - source_matchers: [alertname="HookRelayHostLocked"]
-    target_matchers: [alertname=~"HookRelay.+", alertname!="HookRelayHostLocked"]
+    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayHostLocked|HookRelayAlertingHeartbeat"]
   # The backend is not scraped: every other HookRelay alert is noise until it is back.
   - source_matchers: [alertname="HookRelayTargetDown"]
-    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayTargetDown|HookRelayHostLocked"]
+    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayTargetDown|HookRelayHostLocked|HookRelayAlertingHeartbeat"]
   # No broker connection explains the publish and fan-out symptoms.
   - source_matchers: [alertname="HookRelayBrokerDisconnected"]
     target_matchers:
@@ -58,3 +70,6 @@ receivers:
     webhook_configs:
       - url_file: /etc/alertmanager/secrets/ticket-webhook-url
         send_resolved: true
+  # Locally the heartbeat pings nothing: no dead man's switch watches a developer's machine. On the
+  # deployment hosts deploy/observability/bin/render-alertmanager.py gives it the Healthchecks.io webhook.
+  - name: heartbeat

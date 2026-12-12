@@ -368,3 +368,17 @@ groups:
           summary: "The beta host publishes no lock state"
           description: "The beta host's node exporter has been scraped for 15 minutes without hookrelay_host_unlocked: hookrelay-host-state.service failed or is not enabled (or the textfile collector does not read /run/hookrelay/state), so HookRelayHostLocked cannot fire. Treat the host as locked until host-state.py status says otherwise."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis
+      # The dead man's switch (ADR-040): always firing; deploy/observability/alertmanager.yml routes it
+      # only to the receiver heartbeat, which pings Healthchecks.io every 4 to 5 minutes on the beta
+      # host and in production. When the pings stop (the host off, locked or cut off, Prometheus or
+      # Alertmanager down, or the path between them broken), Healthchecks.io alerts the maintainer from
+      # outside (incident-response.md, Dead man's switch). No inhibition rule targets it, so an alert in
+      # progress never silences it.
+      - alert: HookRelayAlertingHeartbeat
+        expr: vector(1)
+        labels:
+          severity: info
+        annotations:
+          summary: "HookRelay alerting heartbeat: always firing, pings the dead man's switch"
+          description: "This alert always fires and is never mailed. Alertmanager routes it only to the heartbeat receiver, which pings the dead man's switch (Healthchecks.io) every 4 to 5 minutes; Healthchecks.io alerts the maintainer when the pings stop, so a host that is off, locked or cut off, or an alert path that is broken, is reported from outside the host."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#dead-mans-switch-healthchecksio

@@ -14,7 +14,10 @@ published to GHCR and no release tag exists. The first run must be a maintainer-
 A release is an annotated SemVer tag `vX.Y.Z` (no leading zeros, no suffix) on a commit of `main`
 whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
 
-1. **`verify` job**: the whole of `verify.yml`, called as a reusable workflow on the tagged commit
+0. **`release-notes` job** (`contents: read` only): `scripts/check-release-notes.sh` refuses a tag
+   that is not `vX.Y.Z` or has no usable release notes ([Release notes](#release-notes)). `verify`
+   needs it, so such a tag fails within a minute, before any gate or build runs.
+1. **`verify` job** (only after `release-notes` passed): the whole of `verify.yml`, called as a reusable workflow on the tagged commit
    (build, unit/integration/e2e tests, docs, stack-version, configuration and image-pin checks,
    compose smoke with Newman, observability checks, Trivy, OWASP Dependency-Check, CodeQL, the
    dashboard's Playwright suite). The
@@ -28,8 +31,9 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
    builds the release images again from source. `release.yml` only calls `verify.yml` and needs its
    result, so it follows this layout without a change of its own.
 2. **`release` job** (only after `verify` passed):
-   1. resolves the coordinates and refuses a tag that is not `vX.Y.Z` or whose commit is not on
-      `main`;
+   1. resolves the coordinates and, before the release build, refuses a tag that is not `vX.Y.Z`,
+      a tag without usable release notes (the same script again, a second guard), or a tag whose
+      commit is not on `main`;
    2. builds `ghcr.io/lord-lava/hookrelay:vX.Y.Z` from source with
       `--build-arg APP_VERSION=X.Y.Z --build-arg VCS_REF=<commit>` (strict Gradle dependency
       verification inside the build stage) and checks the version label. The release build takes
@@ -61,7 +65,9 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
    8. signs both images by digest with keyless cosign and attests the application SBOM to the
       backend image and the dashboard's checked image SBOM to the dashboard image
       (`--type cyclonedx`), then verifies all four with the identity a deployment will require;
-   9. creates the GitHub Release with generated notes and the assets below.
+   9. creates the GitHub Release with the assets below; its body is the tag's
+      `docs/release-notes/vX.Y.Z.md` followed by GitHub's generated notes (the merged pull
+      requests).
 
 The `release` job holds `contents: write`, `packages: write` and `id-token: write`; every other
 job keeps `contents: read` (the called `verify` jobs additionally get what `verify.yml` already
@@ -100,7 +106,8 @@ with any materials it requires, before a package is made public or shared outsid
 
 ## Cutting a release (operator)
 
-1. Confirm that `Verify` is green on the `main` commit to release.
+1. Commit the release notes `docs/release-notes/vX.Y.Z.md` to `main` ([Release notes](#release-notes))
+   and confirm that `Verify` is green on the `main` commit to release.
 2. Create and push an annotated tag on that commit (this is the outward action that publishes):
 
    ```bash
@@ -116,6 +123,38 @@ with any materials it requires, before a package is made public or shared outsid
 
 Tags should be protected by a repository ruleset (only maintainers may create `v*` tags; no
 update or deletion). That is a repository setting and an operator task; it is not configured yet.
+
+## Release notes
+
+Every release tag `vX.Y.Z` has a committed, non-empty `docs/release-notes/vX.Y.Z.md` on `main`
+without the placeholder marker `**Placeholder` (text still to be written). The `Release`
+workflow's first job, `release-notes`, checks it with `scripts/check-release-notes.sh` before
+`verify` starts, so no gate, build or publication runs for a tag without usable notes; the
+`release` job runs the same script again before its build. A dry run of a tag fails the same way;
+a dry run on a branch needs none. When it creates the GitHub Release it passes the file with `--generate-notes
+--notes-file`, so GitHub puts the file in front of the generated list of merged pull requests.
+(`gh release create` sends the file as the release body with `generate_release_notes: true`, and
+GitHub's "Create a release" API prepends a given body to the generated notes.) Nobody edits the
+release body by hand.
+
+The file starts with `## Mandatory upgrade steps`: the steps an operator must do before
+`deploy.sh` of that release deploys (a new secret, setting or `egress.conf` entry; deploy/README.md,
+Upgrades, has the full procedure), or the single line "None." The text is the release body, so it
+uses plain file references, not relative links. A pull request that adds an upgrade step adds it
+to the notes file of the next release, creating the file if needed, so the steps are written and
+reviewed with the change itself. Text that depends on work not merged yet starts with
+`**Placeholder`; the release refuses the file until that text is final.
+
+Requiring the file for every tag is Accepted (maintainer, 2026-12-12): it is the simpler and more
+robust rule. The alternative, requiring it only
+when the release changes an upgrade-relevant file since the previous tag (`deploy/.env.prod.example`,
+`deploy/egress/egress.conf.example`, the secret names of `render-secrets.sh`), depends on the
+previous tag and on a list of files that can go stale, and a patch release without upgrade steps
+costs one line either way.
+
+| Release | Notes | Mandatory upgrade steps |
+|---|---|---|
+| v0.3.0 | [docs/release-notes/v0.3.0.md](release-notes/v0.3.0.md) | PostgreSQL's external data volume (`HOOKRELAY_PG_VOLUME`, `HOOKRELAY_HOST_NAME`; the scripted restore); the dashboard's first deployment (`HOOKRELAY_FRONTEND_IMAGE`, `frontend-image-digest.txt`, `HOOKRELAY_CONSOLE_ENABLED=true`); on-host monitoring (ADR-040): secrets, `egress.conf`, settings, the Healthchecks.io checks |
 
 ## Dry run
 
@@ -172,6 +211,16 @@ Check out the release in `/opt/hookrelay` first and reload the host firewall fro
 refuses to deploy while the loaded policy's digest differs from the checkout's
 `deploy/egress/hookrelay-egress.nft`, because new firewall rules apply only after the reload.
 
+A release that adds a secret, a setting or an `egress.conf` entry lists the mandatory upgrade steps
+in its release notes ([Release notes](#release-notes), at the top of the GitHub release body) and in
+[deploy/README.md, Upgrades](../deploy/README.md#upgrades); `deploy.sh` refuses until they are done.
+The first such release is v0.3.0 ([its notes](release-notes/v0.3.0.md)): the external PostgreSQL
+volume of the scripted restore (below); the dashboard's `HOOKRELAY_FRONTEND_IMAGE` and its asset;
+and on-host monitoring (ADR-040), with the secrets `grafana-admin-password` and, on the beta host
+and in production, `alertmanager-smtp-password` and `alertmanager-heartbeat-url`, the
+`HOOKRELAY_ALERT_*` settings, and in `egress.conf` the SMTP relay's port and
+`HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true`.
+
 For PostgreSQL, set `HOOKRELAY_POSTGRES_IMAGE` from `postgres-image-digest.txt` and install that
 asset on the host as described in [the deployment procedure](../deploy/README.md#provisioning-order).
 `deploy.sh` rejects a missing asset or a different PostgreSQL image reference before pulling images.
@@ -180,7 +229,7 @@ asset installed as `deploy/keycloak-image-digest.txt`, and `deploy.sh` refuses a
 reference. So does the dashboard (step F.3): `HOOKRELAY_FRONTEND_IMAGE` from
 `frontend-image-digest.txt`, installed as `deploy/frontend-image-digest.txt`.
 
-**Mandatory upgrade, the release with the scripted restore** (accepted by the maintainer on
+**Mandatory upgrade, the release with the scripted restore** (v0.3.0; accepted by the maintainer on
 2026-12-12): `deploy/compose.prod.yml` mounts PostgreSQL's data directory as the external volume
 that `HOOKRELAY_PG_VOLUME` names. Right after checking that release out, a host deployed earlier adds
 `HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data` (the volume Compose created) and
@@ -264,7 +313,11 @@ cosign verify-attestation --type cyclonedx \
   (`CVE-2026-116591`) with no Caddy release to fix it; its short-lived exception was approved by the
   maintainer on 2026-12-11
   ([dependency-review.md](dependency-review.md#caddy-zstd-advisory--2026-12-11-cve-2026-116591)).
-  The observability images are not part of the beta topology yet and are not scanned.
+  Since ADR-040 (2026-12-12) Prometheus, Alertmanager and Grafana are services of
+  `compose.prod.yml`, so the same script scans them. Their exceptions (x/net in the Prometheus
+  and Alertmanager binaries, OpenFGA and the disabled Tempo plugin in Grafana) were approved by the
+  maintainer on 2026-12-12
+  ([dependency-review.md](dependency-review.md#monitoring-images-on-the-deployment-hosts-2026-12-12-adr-040)).
 - **CI test-tool image, gated in `Verify`**: the Newman image built from `postman/newman/Dockerfile`
   (CodeRabbit PR #35 X1), with the same HIGH/CRITICAL threshold and its own reviewed, expiring
   ignore file `postman/newman/trivyignore.yaml`, passed as a tool-image argument
@@ -283,6 +336,11 @@ cosign verify-attestation --type cyclonedx \
   image is built with a substitute that reads npm from a host cache and leaves out the `apk`
   minimum-version upgrade, which this workstation's proxy blocks; CI builds the committed
   Dockerfile.
+- The release-notes gate is tested by running the `release-notes` job's and the coordinates step's
+  own scripts (`scripts/test_release_workflow.py`); the job order is read from the workflow, not
+  observed on GitHub; the body that GitHub builds from the file and the generated
+  notes is taken from the `gh` source and GitHub's API reference and has not been observed on a
+  release yet.
 - Tag protection is not configured.
 - Locally, `docker build backend` cannot download Gradle behind the development proxy and Trivy
   cannot download its databases, so the local evidence uses the Dockerfile's runtime stage on a

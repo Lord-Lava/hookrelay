@@ -5249,3 +5249,361 @@ DD.1 evaluation found no candidate that passes every criterion of Section 7.3, s
 reference from the public projection with Starlight's own components. ESLint and Lighthouse CI join
 the gates in DD.2 through dependency admission (D-DD15 amendment); until then the lint step is the
 brand check and content lint, and the performance budget is measured by the Playwright suite.
+
+## ADR-040: On-host monitoring in every environment, with email alerting
+
+**Status:** accepted (maintainer decisions of 2026-12-12; it supersedes the staging-only overlay that
+R9.2 decision P1 had asked for the same day). A second set of maintainer decisions the same day
+replaced the daily heartbeat mail with a Healthchecks.io dead man's switch (decision 9), gave the
+beta host its own sender subdomain (decision 4) and accepted the open decisions listed at the end.
+The four Trivy exceptions it needs were approved by the
+maintainer on 2026-12-12 ([dependency-review.md](dependency-review.md#monitoring-images-on-the-deployment-hosts-2026-12-12-adr-040)).
+Numbering: ADR-033 to ADR-036 are reserved for the billing steps and ADR-039 for the developer
+documentation ([DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md)), so this is ADR-040.
+
+**Context.** Until now Prometheus, Alertmanager and Grafana ran only in the local Compose profile
+`observability` (ADR-022, R6.3 amendment). The beta host evaluated none of the 34 rules of
+`deploy/alerts/hookrelay.rules.yml`; the only page was the external beta host check
+(`.github/workflows/beta-host-check.yml`, step R8.4b), which sees nothing but the API's answer. The
+R9.2 game day cannot measure time-to-alert, and Gate C asks for every rule "fired and routed through
+Alertmanager". The host firewall dropped every scrape: only Caddy may open the backend's 9090 on
+`edge`, and nothing may open RabbitMQ's 15692 on `data`.
+
+**Decision.**
+
+1. *Three standard services of `deploy/compose.prod.yml`*, in every environment (beta, staging,
+   production), not a profile or an overlay: Prometheus v3.16.0, Alertmanager v0.35.1 and Grafana
+   13.3.3, the digests of the local profile (Grafana moved to the 13.3.3 security patch for both).
+   Micrometer stays the instrumentation: Prometheus scrapes the backend's existing
+   `/actuator/prometheus` on the private management listener and RabbitMQ's `rabbitmq_prometheus`
+   endpoint, and loads the rule file unchanged.
+2. *Topology.* A new internal network `obs` (172.33.0.0/24, bridge `hr-obs`): Prometheus `.10`,
+   Alertmanager `.20`, Grafana `.30`. Prometheus also joins `edge` (`.50`) and `data` (`.50`) and
+   scrapes fixed addresses (`prometheus.prod.yml`), because Docker's resolver may answer a name with the
+   address of another shared network, which the policy drops. Alertmanager's only gateway network is
+   `alert-egress` (172.34.0.0/24, bridge `hr-alert-egress`). The backend and RabbitMQ are unchanged.
+3. *Host policy.* Exactly these new flows: Prometheus to `172.30.0.20:9090` and
+   `172.29.0.11:15692`; Prometheus to Alertmanager's 9093 and Grafana to Prometheus's 9090 on `obs`;
+   Alertmanager to its SMTP relay on one port, and Alertmanager to TCP 443 for the dead man's switch
+   (decision 9). Alertmanager's egress follows Keycloak's `kc-egress`
+   model: a dedicated gateway network whose only member is the one sender (so `obs` stays internal,
+   and Prometheus and Grafana have no route out), and public addresses only, after the
+   special-purpose and platform drops. It is narrower in one way: only the one port of
+   `HOOKRELAY_ALERT_SMTP_PORT` (465 or 587) in `/etc/hookrelay/egress.conf`, which the loader writes
+   into chain `alert_smtp_targets`. The optional `HOOKRELAY_ALERT_SMTP_V4` restricts that port to a
+   relay's published static addresses (set `alert_smtp_v4`). `deploy.sh` checks that the loaded rule
+   admits the environment file's port. It resolves no name and compares no address. The dead man's
+   switch's pings need HTTPS: with `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf` the
+   loader adds `tcp dport 443 accept` to its own chain `alert_heartbeat_targets`, which
+   `from_alert_egress` jumps to after the same IPv6, source, special-purpose and platform drops, so
+   it too admits public addresses only. Without the setting the chain stays empty and Alertmanager has
+   no HTTPS at all. `deploy.sh` requires the loaded rule in email mode, and
+   `deploy/egress/verify-egress.sh` probes a public address's 443 (no ping is sent) and the drops on
+   special-purpose addresses. Nothing may open a connection to a monitoring service, and the rules
+   live in their own chains (`from_alert_egress`, `alert_smtp_targets`, `alert_heartbeat_targets`),
+   so they do not touch Keycloak's.
+
+   The first version of this decision pinned the relay's resolved addresses and compared them at every
+   deployment. The independent review (M1) found three problems with that. The comparison also ran
+   for `--rollback` and `--check`, so a change of Resend's load-balancer addresses would have blocked
+   an emergency rollback. Between deployments, mail to new addresses would have been dropped
+   silently. And the pinning added no authenticity: Alertmanager verifies the relay's certificate
+   against `HOOKRELAY_ALERT_SMTP_HOST`. The relay's addresses are therefore not part of the policy by
+   default; a test alert after each change of the email settings proves that path.
+4. *Alert email.* Alertmanager cannot read the environment, so `deploy.sh` renders its configuration
+   (`deploy/observability/bin/render-alertmanager.py`) into `HOOKRELAY_RUNTIME_DIR`. Routing and
+   inhibition are copied byte for byte from `deploy/observability/alertmanager.yml`: first the
+   heartbeat to `heartbeat` (decision 9), then `critical` to `page` (repeat 4 h), `warning` and
+   `info` to `ticket` (24 h), and the four inhibition rules. With
+   `HOOKRELAY_ALERT_RECEIVER=email` `page` and `ticket` mail `HOOKRELAY_ALERT_SMTP_TO` through
+   `HOOKRELAY_ALERT_SMTP_HOST`. TLS is always required; the subject names the receiver; the login is
+   `HOOKRELAY_ALERT_SMTP_USERNAME`, and the password is the rendered secret file
+   `alertmanager-smtp-password` (`smtp_auth_password_file`, ADR-025), never a configuration value.
+   The TLS mode is explicit: port 465 renders `smtp_force_implicit_tls: true` (TLS from the first
+   byte) and 587 renders `false` with `smtp_require_tls: true` (STARTTLS or no delivery). Alertmanager
+   v0.35.1 would guess implicit TLS from port 465 anyway and skips the STARTTLS check then
+   (`notify/email/email.go`); the explicit setting keeps it independent of that guess. Either way it
+   verifies the relay's certificate against `HOOKRELAY_ALERT_SMTP_HOST`.
+   The settings are provider-agnostic. The chosen provider is **Resend** (maintainer decision
+   2026-12-12): `smtp.resend.com`, port 465, user name `resend`, and as the password a Resend API key
+   used by Alertmanager only, so it can be revoked without touching Keycloak's or the backend's key.
+   The sender is an address on the environment's notify domain, verified in Resend: on the beta host
+   `alerts@notify.beta.hook-relay.dev`, in production `alerts@notify.hook-relay.dev` (maintainer
+   decision 2026-12-12; a beta subdomain keeps the beta's sending reputation and its API key's
+   domain restriction apart from production's). The code is domain-agnostic: the address is a
+   setting. `deploy.sh` enforces the domain shape (maintainer, 2026-12-12), with the semantics of the
+   Keycloak SMTP sender's check: the beta host's sender must be on `notify.beta.<domain>`,
+   production's on `notify.<domain>` and never on `notify.beta.` or `notify.staging.`, compared in
+   lower case, and placeholder domains are refused; so a beta environment file copied to production,
+   or the reverse, cannot send as the other host. The staging host sends no mail.
+   The secret keeps the repository's `<component>-smtp-password` naming (as `keycloak-smtp-password`).
+5. *Fail closed.* Email is required on the beta host and in production. `deploy.sh` and the renderer
+   refuse any other mode, placeholders (the example file itself), a missing secret (the SMTP password
+   or the heartbeat's ping URL) or a relay port or heartbeat HTTPS the loaded firewall does not admit.
+   `HOOKRELAY_ALERT_RECEIVER=private` is accepted only with
+   `HOOKRELAY_ENVIRONMENT=staging`. It adds `compose.alert-private.yml`, which removes both secrets
+   and the `alert-egress` network. The receivers `page`, `ticket` and `heartbeat` then have no integration:
+   every alert is routed, grouped and inhibited exactly as on the beta host and is visible with its
+   receiver in Alertmanager's API, which is the game day's routing evidence, but nothing is sent.
+   We chose a null receiver over a webhook sink on the private network: a sink would add one more
+   image and service, and the API already shows the routing. The staging host is proved by two facts
+   of its environment file, both checked by `deploy.sh` itself, not only by the renderer:
+   `HOOKRELAY_ENVIRONMENT=staging`, and a `HOOKRELAY_PUBLIC_HOST` that is exactly one label under
+   the project's staging zone `staging.hook-relay.dev` (`api.staging.hook-relay.dev`; one constant,
+   `staging_domain`, in `deploy.sh`; anchored at the end, so `api.hook-relay.dev.staging.example.org`
+   and `api.staging.hook-relay.dev.example.org` are refused, re-review L-a). The host name is the
+   name Caddy's certificate and the DNS record are issued for, so a staging file copied to the beta host stays refused even after its
+   `HOOKRELAY_ENVIRONMENT` line is edited (review L1). `HOOKRELAY_ENVIRONMENT` itself must be exactly
+   `beta`, `staging` or `production`.
+6. *Grafana* provisions the Prometheus datasource and the three dashboards of
+   `deploy/observability/grafana` read-only. It has one administrator, whose password is the rendered
+   secret `grafana-admin-password` (`GF_SECURITY_ADMIN_PASSWORD__FILE`, read on the first start).
+   Anonymous access, sign-up, plugin installation, update checks, external snapshots and Grafana's
+   own alerting are off, and every data-source plugin except Prometheus is disabled.
+7. *Access.* Nothing is published (Docker publishes no port of a container that joins only internal
+   networks), nothing is routed through Caddy, and there is no DNS name. Operators use
+   `docker compose exec` or an SSH tunnel to the `obs` address: Grafana `172.33.0.30:3000`,
+   Prometheus `172.33.0.10:9090`, Alertmanager `172.33.0.20:9093` (deploy/README.md, Monitoring).
+8. *Hardening and limits.* Each image runs as its own non-root user, with a read-only root
+   filesystem, no capability, `no-new-privileges`, read-only configuration directories, no Docker
+   socket and named data volumes. The limits are Prometheus 384 MiB / 0.5 CPU, Alertmanager 128 MiB /
+   0.25 CPU and Grafana 384 MiB / 0.5 CPU. Prometheus keeps 15 days or 2 GB (binary units), whichever
+   comes first, and Alertmanager keeps five days. After every deployment, `--recreate-*` modes
+   included, Prometheus and Alertmanager get SIGHUP, so a changed rule or configuration file is
+   loaded (their lifecycle APIs stay off). The smoke check then requires each one's
+   `*_config_last_reload_successful` to be 1, with a success timestamp after the signal. A broken
+   file therefore fails the deployment instead of leaving the old configuration running unnoticed
+   (review L2).
+9. *Dead man's switch (Healthchecks.io).* `HookRelayAlertingHeartbeat` (`vector(1)`, severity
+   `info`) always fires, and no inhibition rule targets it. Its own first route sends it only to the
+   receiver `heartbeat`, so no severity route ever mails it (maintainer decision 2026-12-12, which
+   replaced the daily `ticket` mail of the first version). The route's timing is `group_wait` 10 s,
+   `group_interval` 1 m and `repeat_interval` 4 m: a ping 10 seconds after the alert first arrives,
+   then one every 4 to 5 minutes (a repeat is sent at the first group tick after `repeat_interval`).
+   On the beta host and in production the receiver is one `webhook_configs` entry:
+   `url_file: /run/secrets/alertmanager-heartbeat-url`, `send_resolved: false`, `max_alerts: 1`,
+   `timeout: 10s`, and no `payload`, so Alertmanager sends its default webhook message (maintainer
+   decision 2026-12-12; the first version sent a constant body). Each field exists in Alertmanager
+   v0.35.1 (`notify/webhook/config.go`, `WebhookConfig`: `URLFile`, `MaxAlerts`, `Timeout`), whose
+   notifier reads the URL file at every send, trims it, and passes POST errors through
+   `notify.RedactURL` (`notify/webhook/webhook.go`). A capture of what the pinned Prometheus and
+   Alertmanager send for the heartbeat (2026-12-12, a local receiver in place of Healthchecks.io) is
+   one POST of about 1.9 kB with `User-Agent: Alertmanager/0.35.1` and `Content-Type:
+   application/json`. Its body has `receiver`, `status`, `alerts` (one: labels `alertname`,
+   `environment` and `severity`, the annotations `summary`, `description` and `runbook_url`,
+   `startsAt`, `endsAt`, `generatorURL` and `fingerprint`), `groupLabels`, `commonLabels`,
+   `commonAnnotations`, `routeLabels`, `externalURL`, `notification_reason`, `version`, `groupKey`
+   and `truncatedAlerts`. Every value is fixed text of the rule file or of the deployment's
+   environment name, except two: `generatorURL` and `externalURL` name Prometheus's and
+   Alertmanager's external URLs, `http://localhost:9091` (with the rule's expression) and
+   `http://localhost:9093`, the operator's ends of the SSH tunnel (decision 11); before that decision
+   they carried Docker's short container IDs. Neither is secret. No tenant data, credential or ping
+   URL is in it. The ping URL holds the check's secret
+   UUID, so it is the secret `alertmanager-heartbeat-url`, rendered to tmpfs (ADR-025), never part of
+   the rendered configuration, and never in a log, a test or a pull request; `render-secrets.sh` and
+   `deploy.sh` accept only one `https://` line on port 443 without credentials or query (no
+   template braces either: Alertmanager templates the URL). Each host has its own check (maintainer
+   decision 2026-12-12). Production's is a simple check with a period of 5 minutes and a grace time
+   of 10 minutes, which notifies the maintainer when no ping has arrived for 15 minutes. The beta
+   host's is a cron check, `*/5 4-18 * * *` in UTC with a grace time of 10 minutes, because the beta
+   host shuts down every day at 19:00 UTC and is started by hand. The schedule is configured in
+   Healthchecks.io only; nothing in the repository changes with it. That covers what the host cannot report about
+   itself: off, locked, cut off, Prometheus or Alertmanager down, or the path between them broken
+   (docs/runbooks/incident-response.md, Dead man's switch). Each deployment's smoke check requires the
+   heartbeat active in Alertmanager for `heartbeat` alone; it never contacts Healthchecks.io, so a
+   provider outage cannot fail a deployment. On the staging host (private mode) there is no egress
+   and no ping, and the heartbeat active for the null receiver `heartbeat` is the positive check of
+   the routing.
+
+**Consequences.**
+
+- *Memory.* The container limits now add up to 6,528 MiB of the 8,192 MiB of `Standard_B2s_v2` (the
+  beta and the staging host), leaving 1,664 MiB outside the limits, above the 1,536 MiB that
+  `scripts/verify-compose-prod.py` (rule `memory-budget`) keeps free for the kernel, page cache, Docker
+  and the JVMs' memory outside their limits' accounting (AUTH_PLAN.md 5.10). Limits are ceilings: G-A4
+  of the game day measures the real headroom (at least 512 MiB available under load).
+- *Two third-party dependencies.* Alert delivery depends on an SMTP relay provider: its
+  availability, its rate limits, and its handling of alert content, which carries alert names,
+  labels and annotations but never tenant data (ADR-022 decision 3). The dead man's switch depends
+  on Healthchecks.io, which receives the heartbeat alert's default webhook message (decision 9: its
+  labels and annotations, timestamps, fingerprint, the two tunnel URLs in `generatorURL` and
+  `externalURL`, and the `User-Agent`), Alertmanager's source address and the time
+  (dependency-review.md, "Healthchecks.io"). Healthchecks.io stores the body, so whatever is added to
+  the heartbeat rule's labels or annotations, or to Prometheus's external labels, later reaches it. An outage there raises false alarms or misses
+  one; it never blocks a deployment.
+- *Accepted risk: alert email depends on Resend.* Alert email depends on Resend being available and
+  on the shared Resend team's quota (decision 18 of the maintainer's list, 2026-12-12). The
+  Healthchecks.io dead man's switch proves that Alertmanager is alive and routing; it does not detect
+  a failing email path. In v0.3.0 only Alertmanager sends through Resend (Keycloak's SMTP and the
+  backend's email come later), so quota exhaustion is unlikely, but a Resend outage silently drops
+  alert email. Planned mitigation, decision 47 (accepted by the maintainer, 2026-12-13), not part
+  of this change: before Keycloak's SMTP or the backend's email is enabled on the beta host, route
+  sustained Alertmanager email-notification failures
+  (`alertmanager_notifications_failed_total{integration="email"}`) to the Healthchecks.io check's
+  `/fail` signal, so that Healthchecks.io notifies through its own mail.
+- *SMTP egress to any public address on one port.* Alertmanager, and only Alertmanager, could send
+  mail on port 465 to any public SMTP server, not only Resend's. It is a pinned upstream image with
+  a rendered configuration and no input from tenants. Pinning remains available as an option
+  (`HOOKRELAY_ALERT_SMTP_V4`) for a provider with published static addresses.
+  `smtp.resend.com` is a CNAME to an AWS network load balancer in `us-east-1` (two IPv4 addresses on
+  2026-12-12), which Resend does not promise to keep, so it is not pinned.
+- *HTTPS egress to any public address.* With the dead man's switch, a compromised Alertmanager could
+  reach any public address on TCP 443, not only Healthchecks.io: it could send what it holds (alert
+  content, its configuration, the SMTP password and the ping URL) to a server of the attacker's
+  choice. Healthchecks.io's ping API documentation names no stable address list for `hc-ping.com`
+  (four IPv4 addresses on 2026-12-12), so pinning them would break the switch at any change; the source is still only `172.34.0.20`, and the
+  special-purpose, platform and IPv6 drops apply first. The same container could already send mail
+  to any public SMTP server, so the added exposure is a second port, not a new class of path.
+  Self-hosting the check endpoint, or an egress proxy with a host allowlist, would narrow it; both
+  are later options.
+- *A silent host is reported within about 15 minutes, from outside.* The dead man's switch
+  (decision 9) notifies the maintainer when the pings stop, whatever the cause on the host.
+  On the beta host only within its schedule: from 19:00 to 04:00 UTC Healthchecks.io expects no
+  ping, so an outage in that window is reported at 04:10 UTC at the earliest. A beta host started
+  outside the window keeps the check green. If the beta host is usually started later than 04:00 UTC,
+  the cron's start hour must move with it, or every morning brings a false alarm. Accepted
+  trade-offs: nothing watches the beta host from 19:00 to 04:00 UTC, and a beta host started at night
+  whose unlock fails is still caught by the external beta host check (the locked host's API answers
+  502, 503 or 504, which fails the run). Healthchecks.io's notification emails are sent by Healthchecks.io
+  itself, not by Resend, so the notification address should not be a mailbox that depends on
+  anything HookRelay operates. It does
+  not cover the email path: a revoked API key, a relay outage or a blocked SMTP port stops alert
+  email while the pings go on. That failure shows only as
+  `alertmanager_notifications_failed_total{integration="email"}` and in Alertmanager's log, so a test
+  alert after every change of the email settings is the check (deploy/README.md, Monitoring).
+- *Host resources unmonitored.* No node exporter or cAdvisor runs, so the host's memory, disk and
+  CPU have no alert, and `HookRelayHostLocked` and `HookRelayHostStateMissing` cannot fire (review L4).
+  This is a follow-up of the R9.2 game day (G-A4), which measures the headroom by hand.
+- *Scrape path through the application networks.* Prometheus joins `edge` and `data` with fixed
+  addresses, and the firewall pins each of its two scrape flows. A dedicated internal scrape network
+  (Prometheus, the backend and RabbitMQ) would be cleaner. It would change both application services'
+  networks and the firewall, so it is a follow-up (review L3), not part of this change; the deferral
+  was accepted by the maintainer on 2026-12-12.
+- *Rolling back across this release.* `deploy.sh --rollback` changes the backend image only. A
+  checkout of an older release needs the host's Healthchecks.io check paused, the three new secrets
+  removed from the store and the
+  `HOOKRELAY_ALERT_*` lines removed from `deploy/.env.prod` first: the old `render-secrets.sh` refuses
+  unknown names (the next unlock after a reboot would fail), and the old `deploy.sh` refuses unknown
+  settings (deploy/README.md, Upgrades).
+- *Three more images to patch.* Scans start with four exceptions, approved by the maintainer on
+  2026-12-12: x/net's HTML parser is not linked into the Prometheus and Alertmanager binaries;
+  Grafana's OpenFGA serves only the Zanzana authorization, which is off; and Grafana's Tempo plugin
+  is disabled. Prometheus v3.17.x carries the x/net fix: its bump is a follow-up before the exceptions
+  expire on 2027-01-12. A later Grafana carries the others.
+- *Mandatory upgrade steps for the beta host.* Before its first deployment of a release with this
+  change, the operator must do four things: add the three secrets to the SOPS store, set the relay's
+  port and `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf` and reload the firewall, set the
+  new settings in `.env.prod`, then render and deploy (deploy/README.md, Upgrades). `deploy.sh`
+  refuses until all four are done. The release notes are docs/release-notes/v0.3.0.md, which the
+  release workflow puts in front of the generated notes (docs/release-process.md, Release notes).
+- *Monitoring that dies with its host.* A host that is off, locked (its secrets are tmpfs, ADR-025)
+  or out of disk cannot report itself. While a host is locked, Alertmanager (email mode) and Grafana
+  cannot start because their secret files are missing, while Prometheus can. The dead man's switch
+  reports all of these from outside, per host. The external beta host check stays as well: it sees
+  the API itself, from GitHub's runners, and does not depend on Alertmanager.
+  `HookRelayHostLocked` and `HookRelayHostStateMissing` still need a node exporter, which this
+  decision does not add, so they remain `promtool`-tested only.
+
+**Alternatives rejected.**
+
+- *A staging-only overlay* (the first plan of R9.2 P1): beta and production would still have no
+  alerting.
+- *Prometheus in the backend's network namespace:* it loses its network whenever the backend is
+  recreated, and it still cannot reach 15692.
+- *Pinning the relay's resolved addresses by default* (the first version of decision 3): it blocks
+  emergency rollbacks, drops mail silently between deployments when the provider's addresses change,
+  and adds no authenticity over Alertmanager's certificate check.
+- *Both SMTP ports, like Keycloak's rule:* one configured port is enough, and narrower.
+- *A marker file `/etc/hookrelay/staging` as the second staging fact:* it would be one more piece of
+  host state to provision and to keep off the other hosts. The public host name already exists, is
+  validated, and is what the host's certificate and DNS record are issued for.
+- *Off-host Prometheus and Alertmanager:* this is a hosted service with its own credentials and
+  data-processing terms. It is the right answer to "monitoring dies with its host", but it is a
+  later decision.
+- *Grafana through Caddy:* that is a public login surface for an operator tool.
+- *Grafana-managed alerting:* rules stay in Git (ADR-022).
+- *A daily heartbeat mail to `ticket`* (the first version of decision 9): a broken path is noticed
+  after a day at best, and only if someone notices a mail that did not arrive. Replaced by the dead
+  man's switch on 2026-12-12.
+- *Pinning Healthchecks.io's addresses:* no stable list is published; every address change would
+  stop the pings and raise a false alarm until the list is updated.
+- *A self-hosted Healthchecks instance:* it would have to run off the monitored host to be useful,
+  which is the off-host decision below in another form. Healthchecks is BSD-licensed and
+  self-hostable, so moving later changes only the ping URL.
+
+**Rollback.** Remove the three services, the networks `obs` and `alert-egress` and the three secrets
+from `compose.prod.yml`, then deploy with `--remove-orphans` (`deploy.sh` does this). The volumes
+`prometheus_data`, `alertmanager_data` and `grafana_data` hold no product data. The firewall rules
+for addresses without containers admit nothing.
+
+**Verification.** `scripts/verify-compose-prod.py` checks this statically: its rules
+`monitoring-services`, `monitoring-config`, `monitoring-validate` (promtool and amtool in the pinned
+images), `alert-receivers`, `memory-budget`, `egress-policy` and `secret-files`, also with
+`compose.smtp.yml` and `compose.alert-private.yml`. With `--live` it checks `live-monitoring`,
+`live-grafana` and `live-alert-routed`. In the last, the stopped backend's `HookRelayTargetDown` is
+active in Alertmanager for `page`, and Alertmanager's log shows a failed attempt to mail it (the
+smoke's relay never resolves) before the log scan reads that log, while `HookRelayAlertingHeartbeat`
+stays active, not inhibited, for `heartbeat` alone; `live-monitoring` also checks that the heartbeat's webhook reads its URL from
+the secret file and that the URL (a host that never resolves, so nothing is contacted) is in neither
+Alertmanager's configuration nor its log. Every generic live rule now covers the three services as
+well. `promtool test rules` covers the heartbeat, and amtool's route tests send it to `heartbeat`
+(also with `severity=critical`), never to `ticket`. The unit tests are
+`scripts/test_verify_compose_prod.py`, `test_render_alertmanager.py`, `test_load_egress_policy.py`,
+`test_deploy_script.py` (with the receiver gate tested against a renderer that accepts everything),
+`test_render_secrets.py` and `test_verify_observability.py`. On a host the firewall is proved by
+`deploy/egress/verify-egress.sh` (monitoring probes from each service's own namespace, a
+connection to the relay, and with the dead man's switch a public address's 443), which has not run
+on a host yet.
+
+**Accepted (maintainer, 2026-12-12).** The lead's earlier recommendations:
+
+1. *Relay egress:* public addresses on the one configured port, with optional pinning
+   (`HOOKRELAY_ALERT_SMTP_V4`; decision 3). Alternative: pinning by default, rejected above.
+2. *Second staging fact:* `HOOKRELAY_PUBLIC_HOST` exactly one label under `staging.hook-relay.dev`
+   (decision 5). Alternatives: the domain-agnostic pattern
+   `^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.staging\.[a-z0-9-]+\.[a-z]{2,}$`, which admits any domain's
+   staging zone, or a marker file, rejected above.
+3. *Scrape path deferral:* Prometheus keeps its fixed addresses on `edge` and `data`; a dedicated
+   internal scrape network is a follow-up (review L3; Consequences).
+4. *The Alpine entries' extension to Grafana* (`deploy/trivyignore.yaml`): the BusyBox and OpenSSL
+   entries approved on 2026-12-05 also match Grafana's Alpine 3.24.4 base, with the same package
+   versions as Caddy's, and their statements cover Grafana (BusyBox without httpd, no OpenSSL QUIC
+   user). Approved by the maintainer on 2026-12-12.
+
+**Decided otherwise by the maintainer (2026-12-12).** Two recommendations were replaced:
+
+5. *Heartbeat:* not one `ticket` mail a day but the Healthchecks.io dead man's switch of
+   decision 9, with TCP 443 to public addresses from Alertmanager only (decision 3).
+6. *Sender on the beta host:* not the production notify domain but its own subdomain,
+   `alerts@notify.beta.hook-relay.dev` (decision 4).
+
+**Answered by the maintainer (2026-12-12)**, the lead's proposals of the same day:
+
+7. *Check timing:* Accepted (maintainer, 2026-12-12) for production: a simple check, period 5
+   minutes, grace 10 minutes, against pings every 4 to 5 minutes. Changed for the beta host: a cron
+   check, `*/5 4-18 * * *` in UTC, grace 10 minutes (Consequences). Healthchecks.io rate-limits a
+   check pinged more than 5 times a minute, far above this.
+8. *A separate switch for the HTTPS egress:* Accepted (maintainer, 2026-12-12).
+   `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf`, not derived from
+   `HOOKRELAY_ALERT_SMTP_PORT`; `deploy.sh` requires it with email.
+9. *Ping URL shape:* Accepted (maintainer, 2026-12-12). One `https://` line on port 443, without
+   credentials, query or template braces, checked by `render-secrets.sh` and `deploy.sh` without
+   printing it.
+10. *Ping body:* Changed (maintainer, 2026-12-12): Alertmanager's default webhook message, not the
+    constant `payload` of the proposal. `send_resolved: false` and `max_alerts: 1` stay (only the
+    heartbeat is in its group). What it sends is in decision 9.
+11. *External URLs:* Accepted (maintainer, 2026-12-12), in this change rather than as a follow-up;
+    the proposal had been to leave the container host names. Prometheus runs with
+    `--web.external-url=http://localhost:9091` and Alertmanager with
+    `--web.external-url=http://localhost:9093`, the local ports of the documented SSH tunnel
+    (deploy/README.md, Monitoring), fixed in `compose.prod.yml` like Grafana's
+    `GF_SERVER_ROOT_URL=http://localhost:3000/`. The links of every alert email (`generatorURL`, the
+    Alertmanager link) open through the tunnel, and the ping's `generatorURL` and `externalURL` no
+    longer carry Docker's short container IDs. Without a path the route prefix stays `/`: checked
+    on the pinned v3.16.0 and v0.35.1 (2026-12-12), `/-/ready`, `/-/healthy`, `/api/v1/alerts`,
+    `/api/v1/alertmanagers`, `/api/v2/alerts` and `/api/v2/status` answer 200, Prometheus still
+    sends to `http://<alertmanager>:9093/api/v2/alerts`, and the captured webhook carries
+    `externalURL` `http://localhost:9093` and `generatorURL`
+    `http://localhost:9091/graph?g0.expr=...`. `scripts/verify-compose-prod.py` checks both flags
+    (rule `monitoring-services`) and, with `--live`, Prometheus's flag and the alerts' source links.
+    Rejected: the `obs` addresses, which no operator's browser reaches.

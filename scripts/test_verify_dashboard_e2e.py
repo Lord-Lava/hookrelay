@@ -219,13 +219,48 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         self.assertEqual(['ALL'], proxy['cap_drop'])
         self.assertEqual(['no-new-privileges:true'], proxy['security_opt'])
         self.assertNotIn('ports', proxy)
-        self.assertEqual({'edge': {'ipv4_address': '172.30.0.50'}}, proxy['networks'])
+        self.assertEqual({'edge': {'ipv4_address': '172.30.0.250'}}, proxy['networks'])
         self.assertEqual([f'{e2e.FAULT_SCRIPT}:/opt/fault/keycloak-admin-fault-proxy.py:ro'], proxy['volumes'])
         self.assertEqual(['python3', '/opt/fault/keycloak-admin-fault-proxy.py', '--upstream', 'keycloak-edge:8080', '--port', '8080',
                           '--fail-once-email', '^e2e-[a-z]+-deletionpending-[0-9a-f]{12}@example\\.test$$',
                           '--delay-lookup-fail-delete-email', '^e2e-[a-z]+-deletiondelayed-[0-9a-f]{12}@example\\.test$$',
                           '--fault-delay-seconds', '2.8'], proxy['command'])
         self.assertTrue(e2e.FAULT_SCRIPT.is_file())
+
+    def test_givenFaultAddress_whenComparedWithTheStack_thenOnEdgeAndNoServicesAddress(self):
+        # Given: the fixed addresses of compose.prod.yml (verify-compose-prod.py's ADDRESSES)
+        import ipaddress
+        vcp = e2e.load_verify_compose_prod()
+        taken = {address for networks in vcp.ADDRESSES.values() for address in networks.values()}
+
+        # Then: PR #95's CI failure ("Address already in use"): the fault proxy held Prometheus's edge address
+        self.assertNotIn(e2e.FAULT_ADDRESS, taken)
+        self.assertIn(ipaddress.ip_address(e2e.FAULT_ADDRESS), ipaddress.ip_network(vcp.NETWORKS['edge']['subnet']))
+
+    def test_givenSmokeEnvironmentFile_whenPrivateAlertsUsed_thenPrivateReceiversOnAStagingNameOnly(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            # Given
+            env_file = Path(scratch) / 'env'
+            env_file.write_text('# HOOKRELAY_ALERT_RECEIVER=email (a comment)\nHOOKRELAY_ALERT_RECEIVER=email\n'
+                                'HOOKRELAY_ENVIRONMENT=smoke\nHOOKRELAY_ALERT_SMTP_HOST=smtp.example.invalid\n')
+
+            # When
+            e2e.use_private_alerts(env_file)
+
+            # Then: what the renderer and compose.alert-private.yml need, nothing else changed
+            self.assertEqual(['# HOOKRELAY_ALERT_RECEIVER=email (a comment)', 'HOOKRELAY_ALERT_RECEIVER=private',
+                              'HOOKRELAY_ENVIRONMENT=staging', 'HOOKRELAY_ALERT_SMTP_HOST=smtp.example.invalid'],
+                             env_file.read_text().splitlines())
+
+    def test_givenHarness_whenRead_thenTheStackGetsTheMonitoringInputsOfComposeProd(self):
+        # Given
+        text = SCRIPT.read_text(encoding='utf-8')
+        main = text.split('\ndef run(args):', 1)[1].split('\ndef ', 1)[0]
+
+        # Then: Alertmanager's configuration rendered before `up`, private receivers with their overlay
+        self.assertLess(main.index('vcp.smoke_env_file('), main.index('use_private_alerts(env_file)'))
+        self.assertIn('vcp.ALERT_PRIVATE_FILE', main)
+        self.assertLess(main.index('vcp.render_alertmanager(env_file)'), main.index("live.compose('up'"))
 
     def test_givenFaultOverride_whenRendered_thenBackendAdminClientThroughProxyAndJobAfterAnHour(self):
         # When

@@ -51,6 +51,20 @@
 #                                                    (A.7) binds it as this property
 #   keycloak-smtp-password                 optional  Keycloak: the SMTP relay password, one line, only with
 #                                                    KEYCLOAK_SMTP_ENABLED=true (configure-realm.sh)
+#   grafana-admin-password                 required  monitoring (ADR-040): Grafana's administrator password,
+#                                                    32 or more letters or digits; Grafana reads it on its
+#                                                    first start (GF_SECURITY_ADMIN_PASSWORD__FILE)
+#   alertmanager-smtp-password             optional  monitoring (ADR-040): the SMTP relay password of the
+#                                                    alert email, one line of 8 or more printable
+#                                                    characters; deploy.sh requires it with
+#                                                    HOOKRELAY_ALERT_RECEIVER=email (the beta host and
+#                                                    production), the staging host's private receivers
+#                                                    need none
+#   alertmanager-heartbeat-url             optional  monitoring (ADR-040): the Healthchecks.io ping URL of
+#                                                    the host's dead man's switch, one https:// URL on the
+#                                                    default port without query or credentials (it holds
+#                                                    the check's secret UUID); deploy.sh requires it with
+#                                                    HOOKRELAY_ALERT_RECEIVER=email
 # The script derives rabbitmq-application-password.conf ("default_pass = <spring.rabbitmq.password>")
 # and keycloak.conf (the single line "db-password=<keycloak-db-password>", Keycloak's --config-file).
 # The key version is SIGNING_KEY_VERSION in deploy/.env.prod and never a file here: an imported
@@ -121,8 +135,9 @@ target=${target%/}
 
 required=(hookrelay.signing.encryption-key spring.datasource.password spring.rabbitmq.password
 	postgres-superuser-password pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass
-	keycloak-db-password keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret)
-optional=(keycloak-smtp-password)
+	keycloak-db-password keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret
+	grafana-admin-password)
+optional=(keycloak-smtp-password alertmanager-smtp-password alertmanager-heartbeat-url)
 keyring=hookrelay.signing.decryption-keys
 derived=rabbitmq-application-password.conf
 keycloak_conf=keycloak.conf
@@ -294,8 +309,16 @@ for path in "$store"/* "$store"/.[!.]*; do
 		LC_ALL=C grep -Eqx '[A-Za-z0-9_-]{43,}' "$path" ||
 			fail "$name must be base64url of 32 or more random bytes (openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 		;;
-	keycloak-smtp-password)
+	keycloak-smtp-password | alertmanager-smtp-password)
 		LC_ALL=C grep -Eqx '[[:print:]]{8,}' "$path" || fail "$name must be one line of 8 or more printable characters"
+		;;
+	alertmanager-heartbeat-url)
+		# Port 443 only (the host policy admits no other for it), no credentials, no query.
+		LC_ALL=C grep -Eqx 'https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:443)?/[A-Za-z0-9._~/-]+' "$path" ||
+			fail "$name must be one https:// URL on port 443 without credentials or query (the Healthchecks.io ping URL of the check)"
+		;;
+	grafana-admin-password)
+		LC_ALL=C grep -Eqx '[A-Za-z0-9]{32,}' "$path" || fail "$name must be 32 or more letters or digits (openssl rand -hex 32)"
 		;;
 	hookrelay.signing.key-version)
 		fail "$name is not a secret: set SIGNING_KEY_VERSION in deploy/.env.prod (a file would override it)"
@@ -323,6 +346,15 @@ done
 if cmp -s "$store/keycloak-dashboard-client-secret" "$store/hookrelay.console.keycloak-admin.client-secret"; then
 	fail "the two Keycloak client secrets must differ"
 fi
+# Every other password, the optional SMTP passwords included (CodeRabbit review of PR #95, comment
+# 4897865840): their own check admits any 8 or more printable characters, a Grafana value too.
+for other in spring.datasource.password spring.rabbitmq.password postgres-superuser-password keycloak-db-password \
+	keycloak-smtp-password alertmanager-smtp-password; do
+	[ -f "$store/$other" ] || continue
+	if cmp -s "$store/grafana-admin-password" "$store/$other"; then
+		fail "grafana-admin-password must differ from $other"
+	fi
+done
 for path in "$store/$keyring".*; do
 	[ -e "$path" ] || continue
 	if cmp -s "$path" "$store/hookrelay.signing.encryption-key"; then
