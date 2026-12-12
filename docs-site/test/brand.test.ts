@@ -39,6 +39,52 @@ describe('brand check', () => {
     assert.deepEqual(findings(['web', 'hook', ' ', 'relay'].join('')), []);
   });
 
+  test('givenCamelCaseCompounds_whenMatched_thenCaught', () => {
+    // Given: the canonical forms inside identifiers (built from the two halves)
+    const [first, second] = ['Hook', 'Relay'];
+    const compounds = [
+      `${first}${second}Client`, `use${first}${second}`, `${first.toLowerCase()}${second.toLowerCase()}Sdk`,
+      `${first.toLowerCase()}${second}Options`, `create${first.toUpperCase()}${second.toUpperCase()}_URL`,
+      `${first}${second}2`,
+    ];
+    for (const compound of compounds) {
+      // When / Then
+      assert.equal(findings(`const x = ${compound};`).length, 1, compound);
+    }
+    // A longer word is not a compound: the form runs on into a lower-case letter, or a lower-case
+    // form follows a letter
+    for (const word of [`${first}${second.toLowerCase()}ed`, `web${first.toLowerCase()}${second.toLowerCase()}`]) {
+      assert.deepEqual(findings(word), [], word);
+    }
+  });
+
+  test('givenMarkupOrEntityBetweenTheWords_whenMatched_thenCaught', () => {
+    // Given: the words joined by markup that renders as nothing, emphasis markers or named entities
+    const [first, second] = ['Hook', 'Relay'];
+    const spellings = [
+      `${first}<wbr>${second}`, `${first}<wbr/>${second}`, `${first}<span></span>${second}`,
+      `${first}<span class="x"> </span>${second}`, `**${first}**${second}`, `_${first}_${second}`,
+      `${first}&ZeroWidthSpace;${second}`, `${first}&NoBreak;${second}`, `${first}&ensp;${second}`,
+    ];
+    for (const spelling of spellings) {
+      // When / Then
+      assert.equal(findings(spelling).length, 1, spelling);
+    }
+  });
+
+  test('givenWireContractsOutsideTheModule_whenChecked_thenStillReported', () => {
+    // Given: a page that spells a wire contract itself instead of importing wireContract
+    const root = tree({ 'src/brand.ts': '', 'src/content/docs/a.mdx': `Type ${wireContract.problemTypePrefix}conflict.\n`,
+      'src/content/docs/b.mdx': `ApiKey ${wireContract.apiKeyRealm}\n`, 'src/content/docs/c.mdx': `Keys start with ${wireContract.apiKeyPrefix}.\n` });
+
+    // When
+    const violations = check(root, { 'src/brand.ts': 'the module' });
+
+    // Then: the two contracts that contain the name are reported; the key prefix has none
+    assert.deepEqual(violations.map((violation) => violation.split(':')[1]!.trim()).sort(),
+      ['docs-site/src/content/docs/a.mdx', 'docs-site/src/content/docs/b.mdx']);
+  });
+
   test('givenNameSplitAcrossLines_whenChecked_thenReportedOnItsFirstLine', () => {
     // Given
     const root = tree({ 'src/brand.ts': '', 'src/content/docs/a.mdx': `Intro\nWelcome to Hook\n  Relay today.\n` });
