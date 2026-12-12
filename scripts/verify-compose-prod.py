@@ -1137,44 +1137,45 @@ def check_alert_receivers(render_module, routing_text, env_text):
             'HOOKRELAY_ALERT_SMTP_FROM': 'alerts@hookrelay-check.net', 'HOOKRELAY_ALERT_SMTP_TO': 'ops@hookrelay-check.net',
             'HOOKRELAY_ALERT_SMTP_USERNAME': 'alerts@hookrelay-check.net'}
     routing = render_module.routing_block(routing_text)
-    rendered = {}
-    for mode, environment in (('email', 'beta'), ('email', 'production'), ('private', 'staging')):
-        settings = dict(base, HOOKRELAY_ALERT_RECEIVER=mode, HOOKRELAY_ENVIRONMENT=environment)
+
+    def check_email(label, email, port):
+        # Port 465 (the chosen provider, Resend) must dial TLS at once, never rely on Alertmanager's port guess.
+        implicit = 'true' if port == '465' else 'false'
+        for required in ('smtp_require_tls: true', 'smtp_auth_password_file: /run/secrets/alertmanager-smtp-password',
+                         f'smtp_smarthost: "smtp.relay.hookrelay-check.net:{port}"', f'smtp_force_implicit_tls: {implicit}'):
+            if required not in email:
+                problem(f'the {label} configuration lacks {required}')
+        if email.count('email_configs:') != 2 or re.search(r'smtp_auth_password:|auth_password:', email):
+            problem(f'the {label} configuration does not send both receivers by email with the password as a file only')
+        # The dead man's switch: one webhook, whose URL is a file (the URL holds the check's secret), no
+        # resolved pings, at most the one heartbeat alert in Alertmanager's default message (no custom
+        # payload, maintainer decision 2026-12-12), and never an email.
+        receivers = email.split('\nreceivers:\n', 1)[-1]
+        heartbeat = receivers.split('  - name: heartbeat\n', 1)[-1] if '  - name: heartbeat\n' in receivers else ''
+        if (receivers.count('webhook_configs:') != 1 or 'email_configs' in heartbeat
+                or 'url_file: /run/secrets/alertmanager-heartbeat-url' not in heartbeat
+                or 'send_resolved: false' not in heartbeat or 'max_alerts: 1' not in heartbeat or 'payload:' in heartbeat
+                or re.search(r'^\s+url:|https?://', receivers, re.MULTILINE)):
+            problem(f'the {label} configuration does not ping the dead man\'s switch with a webhook of the receiver '
+                    'heartbeat (url_file, send_resolved false, max_alerts 1, the default message, no URL in the file)')
+
+    # Every render is checked on its own (CodeRabbit review of PR #95, comment 4897865885): the beta
+    # host and production both send email, and beta's port 465 render dials the configured relay.
+    for mode, environment, port in (('email', 'beta', '587'), ('email', 'production', '587'), ('email', 'beta', '465'),
+                                    ('private', 'staging', '587')):
+        label = f'{environment} {mode}' + (f' (port {port})' if mode == 'email' else '')
+        settings = dict(base, HOOKRELAY_ALERT_RECEIVER=mode, HOOKRELAY_ENVIRONMENT=environment, HOOKRELAY_ALERT_SMTP_PORT=port)
         try:
-            rendered[mode] = render_module.render(routing_text, settings)
+            text = render_module.render(routing_text, settings)
         except render_module.RenderError as error:
-            problem(f'{mode} on {environment} is refused: {error}')
-    for mode, text in rendered.items():
+            problem(f'{label} is refused: {error}')
+            continue
         if routing not in text:
-            problem(f'the {mode} configuration does not carry alertmanager.yml\'s routing unchanged')
-    email = rendered.get('email', '')
-    for required in ('smtp_require_tls: true', 'smtp_auth_password_file: /run/secrets/alertmanager-smtp-password',
-                     'smtp_smarthost: "smtp.relay.hookrelay-check.net:587"', 'smtp_force_implicit_tls: false'):
-        if required not in email:
-            problem(f'the email configuration lacks {required}')
-    # Port 465 (the chosen provider, Resend) must dial TLS at once, never rely on Alertmanager's port guess.
-    try:
-        implicit = render_module.render(routing_text, dict(base, HOOKRELAY_ALERT_RECEIVER='email', HOOKRELAY_ENVIRONMENT='beta',
-                                                           HOOKRELAY_ALERT_SMTP_PORT='465'))
-    except render_module.RenderError as error:
-        implicit = ''
-        problem(f'email on port 465 is refused: {error}')
-    if implicit and ('smtp_force_implicit_tls: true' not in implicit or 'smtp_require_tls: true' not in implicit):
-        problem('the email configuration on port 465 does not force implicit TLS')
-    if email.count('email_configs:') != 2 or re.search(r'smtp_auth_password:|auth_password:', email):
-        problem('the email configuration does not send both receivers by email with the password as a file only')
-    # The dead man's switch: one webhook, whose URL is a file (the URL holds the check's secret), no
-    # resolved pings, at most the one heartbeat alert in Alertmanager's default message (no custom
-    # payload, maintainer decision 2026-12-12), and never an email.
-    receivers = email.split('\nreceivers:\n', 1)[-1]
-    heartbeat = receivers.split('  - name: heartbeat\n', 1)[-1] if '  - name: heartbeat\n' in receivers else ''
-    if (receivers.count('webhook_configs:') != 1 or 'email_configs' in heartbeat or 'url_file: /run/secrets/alertmanager-heartbeat-url' not in heartbeat
-            or 'send_resolved: false' not in heartbeat or 'max_alerts: 1' not in heartbeat or 'payload:' in heartbeat
-            or re.search(r'^\s+url:|https?://', receivers, re.MULTILINE)):
-        problem('the email configuration does not ping the dead man\'s switch with a webhook of the receiver heartbeat '
-                '(url_file, send_resolved false, max_alerts 1, the default message, no URL in the file)')
-    if '_configs:' in rendered.get('private', '').split('receivers:')[-1]:
-        problem('the private configuration has an integration')
+            problem(f'the {label} configuration does not carry alertmanager.yml\'s routing unchanged')
+        if mode == 'email':
+            check_email(label, text, port)
+        elif '_configs:' in text.split('receivers:')[-1]:
+            problem(f'the {label} configuration has an integration')
     refused = {
         'private on the beta host': dict(base, HOOKRELAY_ALERT_RECEIVER='private', HOOKRELAY_ENVIRONMENT='beta'),
         'private in production': dict(base, HOOKRELAY_ALERT_RECEIVER='private', HOOKRELAY_ENVIRONMENT='production'),

@@ -3608,6 +3608,43 @@ class MonitoringPolicyTest(unittest.TestCase):
                 # Then
                 self.assertIn('alert-receivers', rules(violations), label)
 
+    def test_givenRendererThatBreaksOneRenderOnly_whenChecked_thenThatRenderIsNamed(self):
+        # CodeRabbit review of PR #95, comment 4897865885: the production render must not hide beta's
+        original = self.render.render
+
+        def only(environment, port, change):
+            def render(routing, settings):
+                text = original(routing, settings)
+                matches = (settings.get('HOOKRELAY_ENVIRONMENT') == environment
+                           and settings.get('HOOKRELAY_ALERT_SMTP_PORT') == port)
+                return change(text) if matches else text
+            return render
+
+        cases = {
+            'beta on the wrong relay port': (only('beta', '587', lambda text: text.replace(':587"', ':2525"')),
+                                             'the beta email (port 587) configuration lacks smtp_smarthost'),
+            'beta without TLS': (only('beta', '587', lambda text: text.replace('smtp_require_tls: true', 'smtp_require_tls: false')),
+                                 'the beta email (port 587) configuration lacks smtp_require_tls: true'),
+            'beta on port 465 to another relay': (
+                only('beta', '465', lambda text: text.replace('smtp.relay.hookrelay-check.net:465', 'smtp.other.invalid:465')),
+                'the beta email (port 465) configuration lacks smtp_smarthost'),
+            'beta on port 465 dialling 587': (only('beta', '465', lambda text: text.replace(':465"', ':587"')),
+                                              'the beta email (port 465) configuration lacks smtp_smarthost'),
+            'production without the heartbeat file': (
+                only('production', '587', lambda text: text.replace('url_file: /run/secrets/alertmanager-heartbeat-url', '')),
+                "the production email (port 587) configuration does not ping the dead man's switch"),
+        }
+        for label, (render, detail) in cases.items():
+            with self.subTest(label):
+                # Given
+                with mock.patch.object(self.render, 'render', render):
+                    # When
+                    violations = verify.check_alert_receivers(self.render, self.routing, self.env_example)
+
+                # Then
+                details = [violation.detail for violation in violations]
+                self.assertTrue(any(item.startswith(detail) for item in details), f'{label}: {details}')
+
     def test_givenRouteExpectations_whenRead_thenTheHeartbeatGoesToItsOwnReceiverNeverToTicketOrPage(self):
         # Given / When
         heartbeat = [receiver for labels, receiver in verify.ROUTE_EXPECTATIONS if 'HookRelayAlertingHeartbeat' in labels]
