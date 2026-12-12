@@ -1,0 +1,48 @@
+---
+title: Quickstart
+description: Create a project, an API key and an endpoint, send an event and verify the signature of its delivery.
+since: 0.3.1
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+import Claim from '../../components/Claim.astro';
+import Sample from '../../components/Sample.astro';
+import { brand, origins, wireContract } from '../../brand.ts';
+
+<Aside type="caution" title="Draft">
+  This quickstart is a draft. Its end-to-end test and its five-minute target are measured before
+  launch.
+</Aside>
+
+You need a dashboard account and an HTTPS endpoint that is reachable from the internet on port 443.
+{brand.productName} delivers only to public HTTPS endpoints, so for a local receiver use a public
+HTTPS tunnel of your choice.
+
+<Steps>
+
+1. **Create a project.** Sign in at {origins.dashboard}, open your organization and create a
+   project.
+
+2. **Create an API key.** In the project, create an API key and copy it. The key is shown once, so
+   store it in your secret manager. Keys have the form <code>{wireContract.apiKeyPrefix}…</code>.
+
+3. **Register an endpoint and subscribe it.** Add your HTTPS endpoint URL and subscribe it to the
+   event type `order.created`. <Claim id="secret-shown-once" />
+
+4. **Send an event.** Set the base URL and your key, then send one event:
+
+   <code>export API_BASE='{origins.api}' API_KEY='{wireContract.apiKeyPlaceholder}'</code>
+
+   <Sample path="docs-site/samples/curl/send-event.sh" lang="sh" />
+
+   A `202 Accepted` response means the event is stored durably; it does not mean that your endpoint
+   has been called yet.
+
+5. **See the delivery.** Open the project's deliveries in the dashboard. The delivery reaches the
+   state `DELIVERED` once your endpoint answered with a `2xx` status.
+
+6. **Verify the signature.** Run a [receiver](/guides/verify-signatures/#receivers) with the
+   endpoint's signing secret, or check a captured request with one of the
+   [verification samples](/guides/verify-signatures/).
+
+</Steps>

@@ -25,12 +25,13 @@ REVIEW = ('## Lombok 1.18.48\n## Security override: amqp-client\n## Admission re
 STACK = '| Lombok | 1.18.48 |\n| amqp-client | 5.34.0 |\n| httpclient5 | 5.6.5 |\n'
 FRONTEND = {'dependencies': {'next': '16.5.0'}, 'devDependencies': {'@types/node': '26.6.11'}}
 FRONTEND_ROWS = ('| Package | Version | Licence |\n|---|---|---|\n| `next` | 16.5.0 | MIT |\n'
-                 '| `@types/node` | 26.6.11 | MIT |\n')
+                 '| `@types/node` | 26.6.11 | MIT |\n| `astro` | 7.5.1 | MIT |\n')
+DOCS_SITE = {'dependencies': {'astro': '7.5.1'}, 'devDependencies': {'@types/node': '26.6.11'}}
 
 
 class DependencyRecordsTest(unittest.TestCase):
 
-    def _check(self, catalog=CATALOG, review=REVIEW, stack=STACK, frontend=None):
+    def _check(self, catalog=CATALOG, review=REVIEW, stack=STACK, frontend=None, docs_site=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for rel, text in {
@@ -38,6 +39,7 @@ class DependencyRecordsTest(unittest.TestCase):
                 dependency_records.REVIEW: review + FRONTEND_ROWS,
                 dependency_records.STACK_VERSIONS: stack,
                 dependency_records.FRONTEND_PACKAGE: json.dumps(FRONTEND if frontend is None else frontend),
+                dependency_records.DOCS_SITE_PACKAGE: json.dumps(DOCS_SITE if docs_site is None else docs_site),
             }.items():
                 path = root / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,6 +67,15 @@ class DependencyRecordsTest(unittest.TestCase):
                 # Then
                 self.assertEqual(1, len(problems), problems)
                 self.assertIn(f'`{name}`', problems[0])
+
+    def test_givenDocsSiteDependencyWithoutMatchingAdmissionRow_whenChecked_thenFail(self):
+        # Given: a documentation-site dependency bumped without its review row (step DD.1)
+        problems = self._check(docs_site={'dependencies': {'astro': '7.6.0'}})
+
+        # Then
+        self.assertEqual(1, len(problems), problems)
+        self.assertIn('`astro` | 7.6.0', problems[0])
+        self.assertIn('documentation site', problems[0])
 
     def test_givenCatalogLibraryWithoutReviewRecord_whenChecked_thenFail(self):
         # Given

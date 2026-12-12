@@ -1,0 +1,119 @@
+{
+  "$comment": "Reviewed inline scripts and style attributes of the built site (scripts/csp.ts). Regenerate with --write-expected and review every change: each script hash may run on every page.",
+  "scripts": [
+    {
+      "hash": "sha256-7eCV4jtsr4t4knb3c4FCRPeu7GGZeOUGE3XvWix0XOQ=",
+      "preview": "(() => { const scroller = document.getElementById('starlight__sidebar'); if (!wi"
+    },
+    {
+      "hash": "sha256-CucRf0bf0xYD/oKdMuRRn1yhi9AJeUlkP4LSbkp47Ls=",
+      "preview": "(() => { const storedTheme = typeof localStorage !== 'undefined' && localStorage"
+    },
+    {
+      "hash": "sha256-f/zAUE74ucc3JYp4r4QQvkJofoQdkOIhHYK+jeZ6eko=",
+      "preview": "(() => { const openBtn = document.querySelector('button[data-open-modal]'); cons"
+    },
+    {
+      "hash": "sha256-hP48sUywTAXyg22qvpdOC/cYIA8MfPdKEbPC/mvGk4M=",
+      "preview": "var e=class extends HTMLElement{constructor(){super();let e=this.querySelector(`"
+    },
+    {
+      "hash": "sha256-j066YyZLmxi7hThtvu2oKJArg82wWVur6pfnklFFLH0=",
+      "preview": "(() => { class StarlightTabsRestore extends HTMLElement { connectedCallback() { "
+    },
+    {
+      "hash": "sha256-KlZkdHxmrRHt+mv1AZRcT7TvJ61R9Xycxhif1mu0ma8=",
+      "preview": "var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>"
+    },
+    {
+      "hash": "sha256-ucPfdYc9FPIvbmnn9ECv3eLKYLt8/heMPFQ+hNTn6jY=",
+      "preview": "var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-wid"
+    },
+    {
+      "hash": "sha256-VgrgcKBvIM3XpiLJ6fEv1Vy6YHBwlKLkYtFdfBMouTo=",
+      "preview": "var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sideb"
+    },
+    {
+      "hash": "sha256-wX2yOADeV+NMngflD5uYi3vl50SHC4sfM1EmylVjlX4=",
+      "preview": "(() => { try { if (!matchMedia('(min-width: 50em)').matches) return; /** @type {"
+    },
+    {
+      "hash": "sha256-xP4TLKzB6hcrCLQfQrTEg8qxfZ1b3HlE1OWO+7uZf1o=",
+      "preview": "var e=class e extends HTMLElement{static#e=new Map;tabs;panels;#t;#n=`starlight-"
+    },
+    {
+      "hash": "sha256-yiTapURQAzVYqJIJXL03Gepg/022hHZUVvS4f8isCN8=",
+      "preview": "(() => { const theme = (typeof localStorage !== 'undefined' && localStorage.getI"
+    }
+  ],
+  "styleAttributes": [
+    {
+      "hash": "sha256-+CuyPg4D6yPfUQr13DbyErcGrp44wNkGqsVaYCQT6fE=",
+      "preview": "--0:#969DA4;--1:#5D656D"
+    },
+    {
+      "hash": "sha256-4nwmP7y2Oqil2yoHYBvRn7OImAddhzMs7BiQ3EXY2ls=",
+      "preview": "--sl-icon-size: 1.25rem;"
+    },
+    {
+      "hash": "sha256-AjpxHAnhAkbI3p301rAQ19y+QSGq2Jl7vv0Q7WzjR+c=",
+      "preview": "padding: 0"
+    },
+    {
+      "hash": "sha256-eK/wANNWiJ4pkht9PNRizEnUmUbpSJg9ctLCKhVo1qs=",
+      "preview": "--0:#F97583;--1:#B7313E"
+    },
+    {
+      "hash": "sha256-EOZ7IwL6g2pUr/BQpb9n6VhOtvHLk6UMtjwgNikSHTw=",
+      "preview": "--sl-select-width: 6.25em"
+    },
+    {
+      "hash": "sha256-fX+StJ+vxStbywBukteFUogufOMAhAqf32tvappVhgI=",
+      "preview": "--0:#FFAB70;--1:#A54707"
+    },
+    {
+      "hash": "sha256-g3ipvNlynfdwYm2l/NzEivrF90xD9RqxArKwzC1iwRc=",
+      "preview": "--0:#79B8FF;--1:#005CC5"
+    },
+    {
+      "hash": "sha256-Gb8cuJiFdudShDsg4JtFlwW+GF3u3ojx86bDiy2jaD4=",
+      "preview": "--0:#E1E4E8;--1:#24292E"
+    },
+    {
+      "hash": "sha256-iXpP50fk6PQGfg1cx7x4Xx3FoyQwaJDMCBCSHBN8IH0=",
+      "preview": "--0:#DBEDFF;--1:#032F62"
+    },
+    {
+      "hash": "sha256-N0U7UbX70ebuNVEQiGcI+KTCoqytKKf6vbasn4H+n3A=",
+      "preview": "--depth: 0;"
+    },
+    {
+      "hash": "sha256-oKAcG5876clGTXhWG4cfrgX97/5L+vQm8HsxpFUE5lM=",
+      "preview": "--0:#9ECBFF;--1:#032F62"
+    },
+    {
+      "hash": "sha256-r2WEacw89sPmp/OD8a8qTrigv6kSvYZXLpAnutU3xjQ=",
+      "preview": "--sl-icon-size: 1.5rem;"
+    },
+    {
+      "hash": "sha256-VYLa8fO3Sg6dJRXXw7VIjyTkcNLC4IuPCz1UPV1OKy0=",
+      "preview": "--sl-icon-size: 1em;"
+    },
+    {
+      "hash": "sha256-WfTEO5jbg0eLm/mmyZGunL9fEziELuEJ7L2YyM+QGeQ=",
+      "preview": "--0:#B392F0;--1:#6F42C1"
+    },
+    {
+      "hash": "sha256-wrvMNywJ/dvSTFeuRqdBZPkNpA9KJjNVehBzjKFXP5A=",
+      "preview": "--sl-icon-size: 1rem;"
+    },
+    {
+      "hash": "sha256-XlpZgcpFaLbPrgzm4PHCiD/OJXhR+DZxGuVpy2P4Cq0=",
+      "preview": "--sl-icon-size: 1.333em;"
+    },
+    {
+      "hash": "sha256-ZdHxw9eWtnxUb3mk6tBS+gIiVUPE3pGM470keHPDFlE=",
+      "preview": "display: none"
+    }
+  ]
+}

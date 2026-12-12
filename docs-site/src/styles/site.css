@@ -1,0 +1,23 @@
+/* Site styles on top of Starlight. System fonts only (no web font, Section 10). */
+.release-banner {
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--sl-color-gray-5);
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-white);
+  font-size: var(--sl-text-sm);
+  text-align: center;
+}
+
+.release-banner--preview {
+  background: var(--sl-color-orange-low);
+  color: var(--sl-color-orange-high);
+}
+
+/*
+ * Starlight's search button has the accessible name "Search" but also shows the shortcut as <kbd>
+ * text, which axe reports as a label-in-name mismatch (WCAG 2.5.3). The shortcut stays announced
+ * through aria-keyshortcuts; the visual hint is hidden so the visible text equals the name.
+ */
+site-search button[data-open-modal] > kbd {
+  display: none !important;
+}

@@ -1,0 +1,105 @@
+# Trivy exceptions for the toolchain images that run the documentation site's verification samples
+# (docs-site/scripts/run-samples.ts; step DD.1 of docs/DEVELOPER_DOCS_PLAN.md). Record and
+# rationale: docs/dependency-review.md, "Sample toolchain images".
+#
+# STATUS: APPROVED by the maintainer on 2026-12-12, after the independent review agreed with every
+# entry (written the same day under the maintainer's decision D-DD30 to gate the sample images now;
+# AGENTS.md section 4.5). Owner: the maintainer.
+#
+# Scope. Only scripts/scan-docs-sample-images.sh loads this file. Every entry names one advisory and
+# the exact installed package version of the pinned images it was reviewed against (Trivy 0.76.2,
+# database of 2026-12-11):
+#   node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e
+#   python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
+#   eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e
+# golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1
+# has no HIGH or CRITICAL finding and no entry.
+#
+# Why none is reachable. The samples run in CI and on a developer's machine only, never in a
+# deployment. run-samples.ts starts every container with --network none, a read-only root file
+# system, --cap-drop ALL, no-new-privileges and the caller's user ID, and runs only the repository's
+# own sample and harness code against the receiver contract's synthetic test vectors. No container
+# installs a package, extracts an archive, starts a server or runs a setuid program.
+#
+# Removal. A package URL with a version stops matching as soon as an upstream rebuild ships a
+# different version: delete the entry in the digest-update pull request that brings the rebuild.
+# Trivy reports the finding again once expired_at has passed; renew an entry only after a new review.
+# Suppressed findings stay visible in the JSON reports (scan-containers.sh passes --show-suppressed).
+vulnerabilities:
+  # ---- npm's bundled tar in node:26.15.0-alpine3.25 (no rebuilt image ships tar 8) ----
+  - id: CVE-2026-140118
+    purls: &npm-tar
+      - pkg:npm/tar@7.5.22
+    paths: &npm-tar-path [usr/local/lib/node_modules/npm/node_modules/tar/package.json]
+    statement: &npm-tar-statement >-
+      Archive-extraction flaws in the tar package that the npm command line bundles. Not reachable:
+      the samples run `node` on the repository's own files and never start npm, so tar never reads an
+      archive; no network, read-only root file system, no capabilities. The newest Node.js 26.15.0
+      image (Alpine 3.24 and 3.25, checked 2026-12-12) still bundles tar 7.5.22. Reviewed and
+      approved by the maintainer on 2026-12-12 (owner: maintainer). Removal condition: pin a Node.js
+      image whose npm bundles a fixed tar.
+    expired_at: 2027-03-12
+  - {id: CVE-2026-140119, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140229, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140230, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140231, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140234, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140235, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140236, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140238, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140239, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140240, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140241, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140242, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140244, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140245, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140246, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140247, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140248, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140249, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140250, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140251, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+  - {id: CVE-2026-140252, purls: *npm-tar, paths: *npm-tar-path, statement: *npm-tar-statement, expired_at: 2027-03-12}
+
+  # ---- pip's vendored packages in python:3.13.18-alpine (the repository's Python pin) ----
+  - id: CVE-2026-114613
+    purls: &msgpack
+      - pkg:pypi/msgpack@1.1.2
+    statement: &pip-vendored >-
+      A copy vendored by the pip that the image bundles. Not reachable: the samples run
+      `python3 -I` on the repository's own files, which import the standard library only; pip never
+      runs, so nothing deserialises MessagePack, installs a package or sends a request through
+      urllib3; no network, read-only root file system, no capabilities. The current
+      python:3.13.18-alpine digest (checked 2026-12-12) carries the same copies. Reviewed and
+      approved by the maintainer on 2026-12-12 (owner: maintainer). Removal condition: pin a Python
+      image whose pip vendors fixed copies.
+    expired_at: 2027-03-12
+  - {id: GHSA-6v7p-g79w-8964, purls: *msgpack, statement: *pip-vendored, expired_at: 2027-03-12}
+  - id: CVE-2025-47273
+    purls:
+      - pkg:pypi/setuptools@70.3.0
+    statement: *pip-vendored
+    expired_at: 2027-03-12
+  - id: CVE-2026-97687
+    purls: &urllib3
+      - pkg:pypi/urllib3@2.7.0
+    statement: *pip-vendored
+    expired_at: 2027-03-12
+  - {id: CVE-2026-97689, purls: *urllib3, statement: *pip-vendored, expired_at: 2027-03-12}
+
+  # ---- glibc in eclipse-temurin:25.0.5_8-jdk-noble (the repository's Temurin pin) ----
+  - id: CVE-2026-136270
+    purls:
+      - pkg:deb/ubuntu/libc-bin@2.39-0ubuntu8.12
+      - pkg:deb/ubuntu/libc6@2.39-0ubuntu8.12
+      - pkg:deb/ubuntu/locales@2.39-0ubuntu8.12
+    statement: >-
+      HIGH (USN-9730-1), OUTPUT_CHARSET environment-variable handling in gettext() for privileged
+      AT_SECURE programs (fixed in 2.39-0ubuntu8.13). Not reachable: the Java and shell samples run
+      javac, java and the OpenSSL command line as the caller's user; they never run a setuid
+      program, and with no-new-privileges and no capabilities none could gain privileges; no
+      network, read-only root file system. Neither the current eclipse-temurin:25.0.5_8-jdk-noble
+      digest nor 25.0.5.1_2-jdk-noble (checked 2026-12-12) ships the fix. Reviewed and approved by
+      the maintainer on 2026-12-12 (owner: maintainer). Removal condition: pin a Temurin image that
+      ships 2.39-0ubuntu8.13 or later.
+    expired_at: 2027-03-12

@@ -1,0 +1,65 @@
+{
+  "$comment": "The public-content allowlist (docs/DEVELOPER_DOCS_PLAN.md Section 6.2, D-DD12). pages: every content file and its route; generatedRoutes: HTML routes that Starlight emits without a content file; published: the repository files whose content the build may publish (read only through scripts/lib/sources.ts); checkOnly: inputs the checks read and the build never publishes (a trailing slash lists a directory); repositoryLinks: the only repository files a page may link to; externalHosts: the only hosts an external link may point at; outputs: the non-HTML files and directories the build may emit. scripts/check-allowlist.ts enforces every list.",
+  "pages": [
+    {
+      "file": "docs-site/src/content/docs/index.mdx",
+      "route": "/"
+    },
+    {
+      "file": "docs-site/src/content/docs/quickstart.mdx",
+      "route": "/quickstart/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/webhook-signatures.mdx",
+      "route": "/concepts/webhook-signatures/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+      "route": "/concepts/retries-and-duplicates/"
+    },
+    {
+      "file": "docs-site/src/content/docs/guides/verify-signatures.mdx",
+      "route": "/guides/verify-signatures/"
+    }
+  ],
+  "generatedRoutes": [
+    "/404.html"
+  ],
+  "published": [
+    "docs/openapi.yaml",
+    "docs/receiving-webhooks.md",
+    "SECURITY.md",
+    "docs-site/samples/node/verify.mjs",
+    "docs-site/samples/node/receiver.mjs",
+    "docs-site/samples/python/verify.py",
+    "docs-site/samples/python/receiver.py",
+    "docs-site/samples/go/verify.go",
+    "docs-site/samples/java/WebhookVerifier.java",
+    "docs-site/samples/shell/verify.sh",
+    "docs-site/samples/curl/send-event.sh"
+  ],
+  "checkOnly": [
+    "backend/src/test/",
+    "docs/design/dashboard.md",
+    "deploy/compose.prod.yml"
+  ],
+  "repositoryLinks": [
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "externalHosts": [
+    "github.com",
+    "www.standardwebhooks.com"
+  ],
+  "outputs": [
+    "_astro/",
+    "pagefind/",
+    "favicon.svg",
+    "sitemap-index.xml",
+    "sitemap-0.xml",
+    "robots.txt",
+    "release.json",
+    "_headers",
+    "third-party-notices.txt"
+  ]
+}

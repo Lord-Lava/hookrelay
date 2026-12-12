@@ -1,0 +1,23 @@
+---
+// Renders one entry of claims.json (Section 6.4): pages state guarantees and limits only through this
+// component, so a guarantee cannot be reworded on one page. An unknown id or a claim whose evidence
+// is still pending fails the build.
+import { applyBrandTokens } from '../brand.ts';
+import claims from '../../claims.json';
+
+interface Props {
+  id: string;
+}
+
+const { id } = Astro.props;
+const claim = claims.claims.find((entry) => entry.id === id);
+if (claim === undefined) {
+  throw new Error(`Claim: unknown claim id "${id}"`);
+}
+if (claim.status !== 'published') {
+  throw new Error(`Claim: "${id}" is ${claim.status} and must not be published`);
+}
+const text = applyBrandTokens(claim.text);
+---
+
+<span data-claim={id}>{text}</span>

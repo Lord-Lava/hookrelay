@@ -1,0 +1,236 @@
+// Executes every published verification sample in its pinned toolchain image, offline, against the
+// known-answer vectors of docs/receiving-webhooks.md section 8 (docs/DEVELOPER_DOCS_PLAN.md Section
+// 6.5, D-DD09), and runs the examples of section 9 of the same file through the same cases. The
+// two receiver samples run too: each on its container's loopback, sent signed requests, with its log
+// checked (RECEIVER_CASES).
+//
+// Usage (from docs-site/): node scripts/run-samples.ts [--only node,python,...] [--samples DIR] [--no-pull]
+//        node scripts/run-samples.ts --print-images (the distinct toolchain images, one per line)
+//
+// The vectors are read from the contract at run time (never from a copy) and written to
+// build/samples/cases.tsv; each harness under test/samples/ prints "PASS <case>" or "FAIL <case>"
+// per case. A run fails when a container exits non-zero or when its PASS lines differ from the
+// expected case names, so a harness that skips a case cannot pass. Every container runs with
+// --network none, a read-only root file system, no capabilities, no-new-privileges and the
+// caller's user ID. --samples points at another samples directory, for example a copy holding an
+// older sample to show that a new case fails on it (red first).
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { codeBlocks, numberedSection } from './lib/markdown.ts';
+import { SITE_ROOT } from './lib/paths.ts';
+import { readPublishedFile } from './lib/sources.ts';
+import { casesTsv, parseVectors, verificationCases, type VerificationCase } from './lib/vectors.ts';
+
+// The toolchain images (PROPOSED pins of Section 6.5): the repository's existing Python and Temurin
+// pins, and Node.js and Go on Alpine 3.25, whose BusyBox and OpenSSL packages fix the HIGH advisories
+// of the Alpine 3.24 images (docs/dependency-review.md, "Sample toolchain images"). Every image passes
+// the Trivy gate of scripts/scan-docs-sample-images.sh, with only the reviewed, expiring exceptions of
+// docs-site/sample-images.trivyignore.yaml. scripts/check-stack-versions.py compares each with
+// docs/stack-versions.md; Dependabot does not see them, so docs/dependency-update-procedure.md's
+// manual refresh applies.
+export const TOOLCHAIN_IMAGES = {
+  node: 'node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e',
+  python: 'python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5',
+  go: 'golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1',
+  // Temurin's Ubuntu 24.04 image also carries the OpenSSL 3 command line that the shell sample uses.
+  java: 'eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e',
+} as const;
+
+const WORK = path.join(SITE_ROOT, 'build', 'samples');
+const HARNESS = path.join(SITE_ROOT, 'test', 'samples');
+
+interface Run {
+  name: string;
+  image: string;
+  command: string[];
+  cases: readonly { name: string }[];
+  /** How the harness names each case (the section 9 Java run adds a suffix). */
+  rename?: (name: string) => string;
+  workMount?: string;
+  env?: Record<string, string>;
+}
+
+/**
+ * Pulls each image with bounded retries (Section 8.2; the gates run on every full Verify run, so a
+ * transient registry error such as Docker Hub's 429 must not fail an unrelated pull request):
+ * `attempts` tries per image, waiting `delays[n]` milliseconds before the (n+2)-th. Returns the
+ * images that could not be pulled. `run` and `sleep` are injectable for the tests.
+ */
+export function pullImages(images: readonly string[], attempts = 3, delays: readonly number[] = [10_000, 30_000],
+  run: (image: string) => number | null = (image) => spawnSync('docker', ['pull', '--quiet', image], { stdio: 'inherit', timeout: 600_000 }).status,
+  sleep: (milliseconds: number) => void = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds)): string[] {
+  const failed: string[] = [];
+  for (const image of new Set(images)) {
+    let pulled = false;
+    for (let attempt = 1; attempt <= attempts && !pulled; attempt += 1) {
+      if (attempt > 1) sleep(delays[attempt - 2] ?? delays.at(-1) ?? 0);
+      pulled = run(image) === 0;
+      if (!pulled) console.error(`docker pull ${image.split('@')[0]}: attempt ${attempt} of ${attempts} failed`);
+    }
+    if (!pulled) failed.push(image);
+  }
+  return failed;
+}
+
+/** The three section 9 examples, by language, from the contract's own text. */
+export function section9Examples(markdown: string): { java: string; node: string; python: string } {
+  const section = numberedSection(markdown, 9);
+  if (section === null) {
+    throw new Error('docs/receiving-webhooks.md has no "## 9." section');
+  }
+  const blocks = codeBlocks(section);
+  const pick = (language: string) => {
+    const matches = blocks.filter((block) => block.language === language);
+    if (matches.length !== 1) {
+      throw new Error(`section 9: expected one ${language} example, found ${matches.length}`);
+    }
+    return matches[0]!.code + '\n';
+  };
+  return { java: pick('java'), node: pick('js'), python: pick('python') };
+}
+
+/**
+ * The receiver samples' cases: test/samples/{node,python}/receiver* run each receiver on the
+ * container's loopback, send it signed requests and check its log (one line per delivery, control
+ * characters of the webhook-id escaped, no line forged through CR/LF in a header).
+ */
+export const RECEIVER_CASES: readonly { name: string }[] = [
+  'givenSignedDelivery_whenReceivedTwice_thenAcknowledgedAndLoggedOnce',
+  'givenC1ControlCharactersInSignedWebhookId_whenLogged_thenEscaped',
+  'givenCrLfInWebhookId_whenSent_thenRefusedBeforeLoggingAndNoForgedLine',
+].map((name) => ({ name }));
+
+function runs(samples: string, cases: VerificationCase[]): (Run & { samples: string })[] {
+  // The contract's own examples do not check the timestamp's format (they accept full-width digits),
+  // so the strict-format cases apply to the published samples only; DD.2 tightens the examples.
+  const section9 = cases.filter((entry) => !entry.strictFormat);
+  const standardOnly = section9.filter((entry) => !entry.legacySecret);
+  return [
+    { name: 'node', image: TOOLCHAIN_IMAGES.node, cases,
+      command: ['node', '/harness/node/harness.mjs', '/work/cases.tsv', '/samples/node/verify.mjs'] },
+    { name: 'python', image: TOOLCHAIN_IMAGES.python, cases,
+      command: ['python3', '-I', '/harness/python/harness.py', '/work/cases.tsv', '--sample', '/samples/python/verify.py'] },
+    { name: 'receiver-node', image: TOOLCHAIN_IMAGES.node, cases: RECEIVER_CASES,
+      command: ['node', '/harness/node/receiver-harness.mjs', '/samples/node/receiver.mjs'] },
+    { name: 'receiver-python', image: TOOLCHAIN_IMAGES.python, cases: RECEIVER_CASES,
+      command: ['python3', '-I', '/harness/python/receiver_harness.py', '/samples/python/receiver.py'] },
+    { name: 'go', image: TOOLCHAIN_IMAGES.go, cases, workMount: 'go-module',
+      env: { GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', GOCACHE: '/tmp/go-cache', GOPATH: '/tmp/go', CGO_ENABLED: '0',
+        HOME: '/tmp' },
+      command: ['sh', '-c', 'cd /module && go vet ./... && go run ./cmd/harness /work/cases.tsv'] },
+    { name: 'java', image: TOOLCHAIN_IMAGES.java, cases,
+      command: ['sh', '-c', 'javac -Xlint:all -Werror -d /tmp/classes /samples/java/WebhookVerifier.java '
+        + '/harness/java/Harness.java && java -cp /tmp/classes Harness /work/cases.tsv'] },
+    { name: 'shell', image: TOOLCHAIN_IMAGES.java, cases,
+      command: ['sh', '/harness/shell/harness.sh', '/work/cases.tsv', '/samples/shell/verify.sh'] },
+    // docs/receiving-webhooks.md section 9: its Node.js example accepts both alphabets; its Python
+    // example decodes the standard alphabet only (the section says so), so the legacy cases do not
+    // apply to it; its Java example has no clock parameter (see test/samples/java/Section9Harness.java).
+    { name: 'section9-node', image: TOOLCHAIN_IMAGES.node, cases: section9,
+      command: ['node', '/harness/node/harness.mjs', '/work/cases-section9.tsv', '--section9', '/work/section9/verify.js'] },
+    { name: 'section9-python', image: TOOLCHAIN_IMAGES.python, cases: standardOnly,
+      command: ['python3', '-I', '/harness/python/harness.py', '/work/cases.tsv', '--section9', '/work/section9/verify.py'] },
+    { name: 'section9-java', image: TOOLCHAIN_IMAGES.java, cases: section9,
+      rename: (name: string) => `${name}_withSystemClock_thenRejectedAsStale`,
+      command: ['sh', '-c', 'javac -Xlint:all -d /tmp/classes /work/section9/WebhookVerifier.java '
+        + '/harness/java/Section9Harness.java && java -cp /tmp/classes Section9Harness /work/cases-section9.tsv'] },
+  ].map((run): Run & { samples: string } => ({ ...run, samples }));
+}
+
+function prepare(samples: string, markdown: string): VerificationCase[] {
+  const cases = verificationCases(parseVectors(markdown));
+  rmSync(WORK, { recursive: true, force: true });
+  mkdirSync(path.join(WORK, 'section9'), { recursive: true });
+  writeFileSync(path.join(WORK, 'cases.tsv'), casesTsv(cases));
+  const section9 = cases.filter((entry) => !entry.strictFormat);
+  writeFileSync(path.join(WORK, 'cases-section9.tsv'), casesTsv(section9));
+  writeFileSync(path.join(WORK, 'cases-standard.tsv'), casesTsv(section9.filter((entry) => !entry.legacySecret)));
+  const examples = section9Examples(markdown);
+  writeFileSync(path.join(WORK, 'section9', 'WebhookVerifier.java'), examples.java);
+  writeFileSync(path.join(WORK, 'section9', 'verify.js'), examples.node);
+  writeFileSync(path.join(WORK, 'section9', 'verify.py'), examples.python);
+  // The Go harness is a module; the sample becomes its webhooks package.
+  const module = path.join(WORK, 'go-module');
+  cpSync(path.join(HARNESS, 'go'), module, { recursive: true });
+  mkdirSync(path.join(module, 'webhooks'), { recursive: true });
+  cpSync(path.join(samples, 'go', 'verify.go'), path.join(module, 'webhooks', 'verify.go'));
+  return cases;
+}
+
+/**
+ * The problems of one harness run: a container that did not run or exited non-zero, an expected
+ * case without its PASS line, or a PASS line for a case nobody expects (status: the exit status, or
+ * why docker could not run).
+ */
+export function verdict(name: string, status: number | string | null, output: string, expected: readonly string[]): string[] {
+  const problems: string[] = [];
+  if (typeof status === 'string') {
+    problems.push(`${name}: ${status}`);
+  } else if (status !== 0) {
+    problems.push(`${name}: exit status ${status}`);
+  }
+  const passed = new Set([...output.matchAll(/^PASS (\S+)$/gm)].map((match) => match[1]!));
+  for (const caseName of expected.filter((entry) => !passed.has(entry))) {
+    problems.push(`${name}: case ${caseName} did not pass`);
+  }
+  for (const caseName of [...passed].filter((entry) => !expected.includes(entry))) {
+    problems.push(`${name}: unexpected case ${caseName}`);
+  }
+  return problems;
+}
+
+function execute(run: Run & { samples: string }): string[] {
+  const user = typeof process.getuid === 'function' ? [`--user`, `${process.getuid()}:${process.getgid?.()}`] : [];
+  const mounts = ['-v', `${run.samples}:/samples:ro`, '-v', `${HARNESS}:/harness:ro`, '-v', `${WORK}:/work:ro`];
+  if (run.workMount) {
+    mounts.push('-v', `${path.join(WORK, run.workMount)}:/module`);
+  }
+  const env = Object.entries(run.env ?? {}).flatMap(([key, value]) => ['-e', `${key}=${value}`]);
+  // The section 9 Python example is run on the standard-alphabet cases only.
+  const command = run.name === 'section9-python'
+    ? run.command.map((part) => (part === '/work/cases.tsv' ? '/work/cases-standard.tsv' : part))
+    : run.command;
+  // No network, no capabilities and no privilege gain (the reachability statements of
+  // sample-images.trivyignore.yaml rely on these flags).
+  const result = spawnSync('docker', ['run', '--rm', '--network', 'none', '--read-only', '--tmpfs', '/tmp:exec',
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', ...user, ...mounts, ...env, run.image, ...command],
+    { encoding: 'utf8', timeout: 300_000 });
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+  const expected = run.cases.map((entry) => (run.rename ? run.rename(entry.name) : entry.name));
+  const problems = verdict(run.name, result.error ? `docker could not run: ${result.error.message}` : result.status, output, expected);
+  console.log(`--- ${run.name} (${run.image.split('@')[0]})\n${output.trimEnd()}`);
+  return problems;
+}
+
+export function main(argv: string[] = process.argv.slice(2)): number {
+  const { values } = parseArgs({ args: argv, options: {
+    only: { type: 'string' }, samples: { type: 'string' },
+    'print-images': { type: 'boolean', default: false }, 'no-pull': { type: 'boolean', default: false },
+  } });
+  if (values['print-images']) {
+    console.log([...new Set(Object.values(TOOLCHAIN_IMAGES))].join('\n'));
+    return 0;
+  }
+  const samples = path.resolve(values.samples ?? path.join(SITE_ROOT, 'samples'));
+  const markdown = readPublishedFile('docs/receiving-webhooks.md');
+  const cases = prepare(samples, markdown);
+  const only = values.only?.split(',');
+  const selected = runs(samples, cases).filter((run) => !only || only.includes(run.name));
+  const unpulled = values['no-pull'] ? [] : pullImages(selected.map((run) => run.image));
+  const problems = [...unpulled.map((image) => `docker could not pull ${image} after 3 attempts`), ...selected.flatMap(execute)];
+  mkdirSync(path.join(SITE_ROOT, 'build', 'reports'), { recursive: true });
+  writeFileSync(path.join(SITE_ROOT, 'build', 'reports', 'samples.json'), JSON.stringify({
+    runs: selected.map((run) => ({ name: run.name, image: run.image, cases: run.cases.length })), problems,
+  }, null, 2) + '\n');
+  for (const problem of problems) {
+    console.error(`FAIL ${problem}`);
+  }
+  console.error(`${problems.length === 0 ? 'OK' : 'FAIL'}: samples: ${selected.length} runs, ${problems.length} problems`);
+  return problems.length === 0 ? 0 : 1;
+}
+
+if (import.meta.main) {
+  process.exitCode = main();
+}

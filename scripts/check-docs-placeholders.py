@@ -37,9 +37,12 @@ SCOPE_FILES = (
     'postman/README.md',
     'infrastructure/README.md',
     'frontend/README.md',
+    'docs-site/README.md',
 )
 # deploy/**: the deployment READMEs (remediation step R8.3) are operator procedures with links.
-SCOPE_GLOBS = ('docs/**/*.md', 'deploy/**/*.md')
+# docs-site/src/content/**: the developer documentation site's pages (step DD.1 of
+# docs/DEVELOPER_DOCS_PLAN.md), Markdown and MDX.
+SCOPE_GLOBS = ('docs/**/*.md', 'deploy/**/*.md', 'docs-site/src/content/**/*.md', 'docs-site/src/content/**/*.mdx')
 
 # Narrow per-file rule exemptions. Each entry needs a reason; never exempt a whole file.
 RULE_EXEMPTIONS = {
@@ -50,6 +53,14 @@ RULE_EXEMPTIONS = {
     # rules still apply.
     'docs/PRODUCTION_REMEDIATION_MASTER_PLAN.md': frozenset(
         {'workstation-path', 'mustache', 'todo-marker'}),
+}
+
+# Rule exemptions for every file under a directory, each with its reason.
+PREFIX_EXEMPTIONS = {
+    # The site's pages link to site routes (/quickstart/, /guides/verify-signatures/#receivers), not
+    # to repository files; scripts/check-docs-site-links.py checks those links and their fragments on
+    # the built pages, where the routes exist. Every other rule applies.
+    'docs-site/src/content/': frozenset({'broken-link'}),
 }
 
 ALLOW_MARKER = '<!-- docs-lint: allow -->'
@@ -119,7 +130,8 @@ def scan_text(relative_path, text, root=None):
 
     Links are checked only when ``root``, the repository root, is given.
     """
-    exempt = RULE_EXEMPTIONS.get(relative_path, frozenset())
+    exempt = RULE_EXEMPTIONS.get(relative_path, frozenset()).union(
+        *(rules for prefix, rules in PREFIX_EXEMPTIONS.items() if relative_path.startswith(prefix)))
     findings = []
     fence = None
     in_comment = False
