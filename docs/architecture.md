@@ -3968,7 +3968,7 @@ Keycloak's OAuth 2.1 confidential-client profile not applied). Procedures:
    (D-A21), and `deploy.sh` refuses SMTP on production and until the maintainer approves
    the re-reviewed Trivy exception (approved on 2026-12-12). Without SMTP (the beta until it is enabled) email
    verification and password reset cannot complete, "Forgot password" is off, and the runbook's
-   procedure for marking a known user's email as verified is a PROPOSED maintainer decision.
+   procedure for marking a known user's email as verified is Accepted (maintainer, 2026-12-12).
 6. **Local stack.** `docker-compose.yml` runs the same image with the local realm file
    (`config/keycloak/hookrelay-realm.local.json`, `verifyEmail` false, `http://localhost:3001`)
    on `127.0.0.1:8180`, issuer `http://localhost:8180/realms/hookrelay`.

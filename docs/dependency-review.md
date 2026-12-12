@@ -1892,8 +1892,8 @@ D-A19). This change wires Keycloak's identity emails to Resend's SMTP relay, bui
 with the file vault and changes its Java trust; no library, package or image is added, and the
 backend's later use of Resend's HTTPS API (invitations, security notifications) is a separate step
 with its own review. The decisions D-A19, D-A20, D-A21 (on the condition of the CCADB check below,
-which found nothing left to cover), D-A23, D-A24, D-A25 and D-A26 are each Accepted (maintainer,
-2026-12-12); D-A22 (the file vault) is PROPOSED, pending the maintainer's confirmation.
+which found nothing left to cover), D-A22, D-A23, D-A24, D-A25 and D-A26 are each Accepted (maintainer,
+2026-12-12).
 
 ### Resend (external service and data processor, new)
 

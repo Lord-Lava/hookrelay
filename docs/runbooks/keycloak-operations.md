@@ -239,11 +239,10 @@ until the operator opens its own window the same way; while it is `false`, regis
 
 Prerequisites, all before the window:
 
-- **The file vault (D-A22) is still PROPOSED (lead's recommendation, 2026-12-12), pending
-  maintainer confirmation.** The procedure relies on it: the key reaches Keycloak only as the vault
-  file and never its database. Recommended: a staging verification window may run before the
-  confirmation (it is the evidence for it); the beta enables SMTP only after the maintainer confirms
-  D-A22.
+- **The order of the environments (Accepted (maintainer, 2026-12-12)).** The key reaches Keycloak only as the
+  file of its vault and never its database (D-A22, Accepted (maintainer, 2026-12-12)). Staging runs its
+  verification window first, after the R9.2 game day (P7), as the evidence; the beta enables SMTP
+  only after this change is merged and that window passed.
 - **The Trivy exception is approved.** `deploy.sh` refuses `KEYCLOAK_SMTP_ENABLED=true` while an
   entry of [deploy/keycloak/trivyignore.yaml](../../deploy/keycloak/trivyignore.yaml) says "Re-review
   before SMTP", "pending", "proposed", "not approved", "not yet approved" or "withdrawn", or mentions
@@ -404,9 +403,9 @@ that check catches it before the old key is deleted. After an exposure of the ke
 Resend first ([secret-compromise.md](secret-compromise.md)): Keycloak's emails fail until the new
 one is set.
 
-### Mark a known user's email as verified where SMTP is off (PROPOSED)
+### Mark a known user's email as verified where SMTP is off
 
-**PROPOSED maintainer decision (step A.1, 2026-12-05):** for staging and the private beta only, an
+**Accepted (maintainer, 2026-12-12)** (proposed in step A.1, 2026-12-05): for staging and the private beta only, an
 operator may mark a user's email as verified when the user's control of the address was confirmed
 out of band (for example the user wrote from that address to the support mailbox and the operator
 replied there). Never on a user's request alone, never for an address the operator has not

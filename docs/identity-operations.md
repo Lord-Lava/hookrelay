@@ -191,7 +191,7 @@ Q-A08 and not a procedure yet.
    ```
 
 3. Read the user's live address in Keycloak (the `subject` is the Keycloak user ID), with a
-   temporary administrator as in [keycloak-operations.md](runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-where-smtp-is-off-proposed):
+   temporary administrator as in [keycloak-operations.md](runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-where-smtp-is-off):
    `kcadm.sh get users/<subject> -r hookrelay --fields id,email,emailVerified`. Set the values;
    `keycloak_email_verified` is `true` only when Keycloak lists `emailVerified` as `true`. When
    Keycloak has no such user, set `keycloak_email` to `''` and `keycloak_email_verified` to `false`.
