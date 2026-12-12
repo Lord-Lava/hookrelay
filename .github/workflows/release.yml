@@ -3,7 +3,8 @@ name: Release
 # publishes ghcr.io/<owner>/<repo>:<tag> after every Verify gate, a Trivy HIGH/CRITICAL gate and a
 # Compose smoke of the exact image; it then signs the image by digest (keyless cosign), attests the
 # CycloneDX SBOM and creates the GitHub Release, whose body is the tag's committed
-# docs/release-notes/<tag>.md (required, checked before the build) in front of the generated notes.
+# docs/release-notes/<tag>.md (required; checked by the job release-notes before Verify, and again
+# before the release build) in front of the generated notes.
 # The dashboard image ghcr.io/<owner>/<repo>-frontend (frontend/Dockerfile, step F.3 of
 # docs/FRONTEND_PLAN.md) is released on the same terms: Trivy gate without an ignore file, a smoke of
 # the exact image, signed by digest, its image SBOM attested after scripts/check-frontend-sbom.py
@@ -24,7 +25,29 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  release-notes:
+    # The tag's committed release notes (docs/release-process.md, "Release notes"), checked first, so a
+    # tag without them, or with a placeholder in them, fails before Verify and every build. The
+    # release job checks them again before its build.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the tag's committed release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "A run on a branch is a dry run: no release notes are required."
+            exit 0
+          fi
+          scripts/check-release-notes.sh "$GITHUB_REF_NAME"
   verify:
+    needs: release-notes
     # Every gate of verify.yml on this commit. A called workflow's token can only be narrowed, so
     # this job grants what verify.yml's jobs request (CodeQL uploads need security-events: write).
     uses: ./.github/workflows/verify.yml
@@ -68,12 +91,10 @@ jobs:
             fi
             version="${tag#v}"
             # Every release tag has its committed notes (docs/release-process.md, "Release notes"):
-            # the upgrade steps, or a statement that there are none. Checked before anything is built.
+            # the upgrade steps, or a statement that there are none. The job release-notes checked
+            # them before Verify; this second check runs before the release build.
+            scripts/check-release-notes.sh "$tag"
             notes="docs/release-notes/$tag.md"
-            if [ -L "$notes" ] || [ ! -f "$notes" ] || [ ! -s "$notes" ]; then
-              echo "::error::Release $tag has no release notes: commit a non-empty $notes on main first (docs/release-process.md, Release notes)."
-              exit 1
-            fi
             if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
               echo "::error::Tag $tag does not point to a commit of main."
               exit 1

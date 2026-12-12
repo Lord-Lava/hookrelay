@@ -14,7 +14,10 @@ published to GHCR and no release tag exists. The first run must be a maintainer-
 A release is an annotated SemVer tag `vX.Y.Z` (no leading zeros, no suffix) on a commit of `main`
 whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
 
-1. **`verify` job**: the whole of `verify.yml`, called as a reusable workflow on the tagged commit
+0. **`release-notes` job** (`contents: read` only): `scripts/check-release-notes.sh` refuses a tag
+   that is not `vX.Y.Z` or has no usable release notes ([Release notes](#release-notes)). `verify`
+   needs it, so such a tag fails within a minute, before any gate or build runs.
+1. **`verify` job** (only after `release-notes` passed): the whole of `verify.yml`, called as a reusable workflow on the tagged commit
    (build, unit/integration/e2e tests, docs, stack-version, configuration and image-pin checks,
    compose smoke with Newman, observability checks, Trivy, OWASP Dependency-Check, CodeQL, the
    dashboard's Playwright suite). The
@@ -28,9 +31,9 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
    builds the release images again from source. `release.yml` only calls `verify.yml` and needs its
    result, so it follows this layout without a change of its own.
 2. **`release` job** (only after `verify` passed):
-   1. resolves the coordinates and refuses a tag that is not `vX.Y.Z`, a tag without its committed
-      release notes `docs/release-notes/vX.Y.Z.md` ([Release notes](#release-notes)), or a tag
-      whose commit is not on `main`, before anything is built;
+   1. resolves the coordinates and, before the release build, refuses a tag that is not `vX.Y.Z`,
+      a tag without usable release notes (the same script again, a second guard), or a tag whose
+      commit is not on `main`;
    2. builds `ghcr.io/lord-lava/hookrelay:vX.Y.Z` from source with
       `--build-arg APP_VERSION=X.Y.Z --build-arg VCS_REF=<commit>` (strict Gradle dependency
       verification inside the build stage) and checks the version label. The release build takes
@@ -123,10 +126,12 @@ update or deletion). That is a repository setting and an operator task; it is no
 
 ## Release notes
 
-Every release tag `vX.Y.Z` has a committed, non-empty `docs/release-notes/vX.Y.Z.md` on `main`.
-The `Release` workflow checks it in its first step, before anything is built or published, and
-refuses the tag without it (a dry run of a tag fails the same way; a dry run on a branch needs
-none). When it creates the GitHub Release it passes the file with `--generate-notes
+Every release tag `vX.Y.Z` has a committed, non-empty `docs/release-notes/vX.Y.Z.md` on `main`
+without the placeholder marker `**Placeholder` (text still to be written). The `Release`
+workflow's first job, `release-notes`, checks it with `scripts/check-release-notes.sh` before
+`verify` starts, so no gate, build or publication runs for a tag without usable notes; the
+`release` job runs the same script again before its build. A dry run of a tag fails the same way;
+a dry run on a branch needs none. When it creates the GitHub Release it passes the file with `--generate-notes
 --notes-file`, so GitHub puts the file in front of the generated list of merged pull requests.
 (`gh release create` sends the file as the release body with `generate_release_notes: true`, and
 GitHub's "Create a release" API prepends a given body to the generated notes.) Nobody edits the
@@ -137,10 +142,11 @@ The file starts with `## Mandatory upgrade steps`: the steps an operator must do
 Upgrades, has the full procedure), or the single line "None." The text is the release body, so it
 uses plain file references, not relative links. A pull request that adds an upgrade step adds it
 to the notes file of the next release, creating the file if needed, so the steps are written and
-reviewed with the change itself.
+reviewed with the change itself. Text that depends on work not merged yet starts with
+`**Placeholder`; the release refuses the file until that text is final.
 
-Requiring the file for every tag is PROPOSED (lead's recommendation, 2026-12-12), pending
-maintainer confirmation: it is the simpler and more robust rule. The alternative, requiring it only
+Requiring the file for every tag is Accepted (maintainer, 2026-12-12): it is the simpler and more
+robust rule. The alternative, requiring it only
 when the release changes an upgrade-relevant file since the previous tag (`deploy/.env.prod.example`,
 `deploy/egress/egress.conf.example`, the secret names of `render-secrets.sh`), depends on the
 previous tag and on a list of files that can go stale, and a patch release without upgrade steps
@@ -148,7 +154,7 @@ costs one line either way.
 
 | Release | Notes | Mandatory upgrade steps |
 |---|---|---|
-| v0.3.0 | [docs/release-notes/v0.3.0.md](release-notes/v0.3.0.md) | on-host monitoring (ADR-040): secrets, `egress.conf`, settings; the `HOOKRELAY_PG_VOLUME` step of the scripted restore as a placeholder, to confirm when that pull request merges |
+| v0.3.0 | [docs/release-notes/v0.3.0.md](release-notes/v0.3.0.md) | PostgreSQL's external data volume (`HOOKRELAY_PG_VOLUME`, `HOOKRELAY_HOST_NAME`; the scripted restore); on-host monitoring (ADR-040): secrets, `egress.conf`, settings, the Healthchecks.io checks |
 
 ## Dry run
 
@@ -328,8 +334,9 @@ cosign verify-attestation --type cyclonedx \
   image is built with a substitute that reads npm from a host cache and leaves out the `apk`
   minimum-version upgrade, which this workstation's proxy blocks; CI builds the committed
   Dockerfile.
-- The release-notes gate is tested by running the coordinates step's own script
-  (`scripts/test_release_workflow.py`); the body that GitHub builds from the file and the generated
+- The release-notes gate is tested by running the `release-notes` job's and the coordinates step's
+  own scripts (`scripts/test_release_workflow.py`); the job order is read from the workflow, not
+  observed on GitHub; the body that GitHub builds from the file and the generated
   notes is taken from the `gh` source and GitHub's API reference and has not been observed on a
   release yet.
 - Tag protection is not configured.

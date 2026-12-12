@@ -1,10 +1,12 @@
 """Tests for the release notes of .github/workflows/release.yml (docs/release-process.md, "Release notes").
 
-Every release tag vX.Y.Z needs a committed, non-empty docs/release-notes/<tag>.md, checked by the step
-"Resolve release coordinates" before anything is built; the step "Create the GitHub Release" passes it
-with --generate-notes, so GitHub puts it in front of the generated list of pull requests. The step's
-own script runs here in a scratch Git repository (bash, as the runner's `shell: bash`); standard
-library only.
+Every release tag vX.Y.Z needs a committed, non-empty docs/release-notes/<tag>.md without the
+placeholder marker, checked by scripts/check-release-notes.sh twice: in the job release-notes, which
+Verify needs, so before every gate and build, and again in the release job's step "Resolve release
+coordinates" before the release build. The step "Create the GitHub Release" passes the file with
+--generate-notes, so GitHub puts it in front of the generated list of pull requests. The steps' own
+scripts run here in a scratch Git repository (bash, as the runner's `shell: bash`); standard library
+only.
 """
 import os
 import re
@@ -21,12 +23,14 @@ ROOT = Path(__file__).resolve().parent.parent
 NOTES = ROOT / 'docs' / 'release-notes'
 TAG = re.compile(r'^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
 COORDINATES = 'Resolve release coordinates'
+NOTES_JOB_STEP = "Require the tag's committed release notes"
+CHECK_SCRIPT = ROOT / 'scripts' / 'check-release-notes.sh'
 CREATE = 'Create the GitHub Release with the digest, SBOMs and scan report'
 
 
-def step(name):
-    release = workflows.load('release.yml').jobs['release']
-    return next(item for item in release.steps if item.fields.get('name') == name)
+def step(name, job='release'):
+    steps = workflows.load('release.yml').jobs[job].steps
+    return next(item for item in steps if item.fields.get('name') == name)
 
 
 def bash_major():
@@ -49,6 +53,9 @@ class ReleaseNotesGateTest(unittest.TestCase):
         self.repository.mkdir()
         git(self.repository, 'init', '-q', '-b', 'main')
         (self.repository / 'README.md').write_text('scratch\n')
+        (self.repository / 'scripts').mkdir()
+        (self.repository / 'scripts' / 'check-release-notes.sh').write_bytes(CHECK_SCRIPT.read_bytes())
+        (self.repository / 'scripts' / 'check-release-notes.sh').chmod(0o755)
         git(self.repository, 'add', 'README.md')
         git(self.repository, 'commit', '-q', '-m', 'scratch')
         git(self.repository, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
@@ -66,8 +73,15 @@ class ReleaseNotesGateTest(unittest.TestCase):
     def resolve(self, ref_type='tag', ref_name='v0.3.0', event='push', dry_run=''):
         if bash_major() < 4:
             self.skipTest('the release step needs bash 4 or later, as on the runner (CI runs it)')
-        script = self.work / 'coordinates.sh'
-        script.write_text(step(COORDINATES).run + '\n')
+        return self.run_step(step(COORDINATES), ref_type, ref_name, event, dry_run)
+
+    def notes_job(self, ref_type='tag', ref_name='v0.3.0', event='push', dry_run=''):
+        result, _ = self.run_step(step(NOTES_JOB_STEP, job='release-notes'), ref_type, ref_name, event, dry_run)
+        return result
+
+    def run_step(self, workflow_step, ref_type, ref_name, event, dry_run):
+        script = self.work / 'step.sh'
+        script.write_text(workflow_step.run + '\n')
         output = self.work / 'github-output'
         output.write_text('')
         env = {'PATH': os.environ['PATH'], 'HOME': str(self.work), 'GITHUB_REPOSITORY': 'Lord-Lava/hookrelay',
@@ -78,9 +92,75 @@ class ReleaseNotesGateTest(unittest.TestCase):
         outputs = dict(line.split('=', 1) for line in output.read_text().splitlines() if '=' in line)
         return result, outputs
 
-    # ==================== THE GATE ====================
+    # ==================== THE EARLY GATE (job release-notes, before Verify) ====================
 
-    def test_givenTagWithoutNotes_whenCoordinatesResolved_thenReleaseRefusedBeforeAnythingIsBuilt(self):
+    def test_givenReleaseWorkflow_whenJobsRead_thenVerifyAndTheReleaseWaitForTheNotesJob(self):
+        # Given / When
+        jobs = workflows.load('release.yml').jobs
+
+        # Then: Verify (every gate and build) needs the notes job, the release needs Verify
+        self.assertEqual(['release-notes'], jobs['verify'].needs)
+        self.assertEqual(['verify'], jobs['release'].needs)
+        self.assertEqual([], jobs['release-notes'].needs)
+
+    def test_givenNotesJob_whenRead_thenItHoldsContentsReadOnlyAndAPinnedCheckout(self):
+        # Given / When
+        job = workflows.load('release.yml').jobs['release-notes']
+        checkout = job.steps[0]
+
+        # Then
+        self.assertEqual({'contents': 'read'}, job.permissions)
+        self.assertRegex(checkout.uses, r'^actions/checkout@[0-9a-f]{40}$')
+        self.assertEqual('false', checkout.maps['with'].get('persist-credentials'))
+        self.assertEqual('scripts/check-release-notes.sh "$GITHUB_REF_NAME"', step(NOTES_JOB_STEP, 'release-notes').run.splitlines()[-1])
+
+    def test_givenTagWithoutNotes_whenNotesJobRuns_thenTheRunStopsBeforeVerify(self):
+        # When
+        result = self.notes_job()
+
+        # Then
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn('::error::Release v0.3.0 has no release notes', result.stdout)
+
+    def test_givenNotesWithAPlaceholder_whenEitherCheckRuns_thenRefused(self):
+        # Given: the marker of text still to be written (docs/release-process.md, Release notes)
+        self.notes('v0.3.0', '## Mandatory upgrade steps\n\n**Placeholder, to confirm when that PR merges:** x\n')
+
+        # When
+        job = self.notes_job()
+
+        # Then
+        self.assertEqual(1, job.returncode, job.stdout)
+        self.assertIn('still holds a placeholder', job.stdout)
+        if bash_major() >= 4:
+            coordinates, outputs = self.resolve()
+            self.assertEqual(1, coordinates.returncode, coordinates.stdout)
+            self.assertIn('still holds a placeholder', coordinates.stdout)
+            self.assertEqual({}, outputs)
+
+    def test_givenTagWithNotes_whenNotesJobRuns_thenPassed(self):
+        # Given
+        self.notes('v0.3.0', '## Mandatory upgrade steps\n\nNone.\n')
+
+        # When
+        result = self.notes_job()
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn('Release notes of v0.3.0: docs/release-notes/v0.3.0.md', result.stdout)
+
+    def test_givenBranchOrMalformedTag_whenNotesJobRuns_thenBranchesPassAndMalformedTagsFail(self):
+        # When / Then
+        self.assertEqual(0, self.notes_job(ref_type='branch', ref_name='main', event='workflow_dispatch').returncode)
+        for tag in ('v0.3', 'v0.3.0-rc1', 'v0.3.0/../../x'):
+            with self.subTest(tag):
+                result = self.notes_job(ref_name=tag)
+                self.assertEqual(1, result.returncode, tag)
+                self.assertIn('Release tags are vX.Y.Z', result.stdout)
+
+    # ==================== THE SECOND GATE (release job, before the release build) ====================
+
+    def test_givenTagWithoutNotes_whenCoordinatesResolved_thenTheReleaseJobStopsBeforeItsBuild(self):
         # When: no docs/release-notes/v0.3.0.md in the tagged commit
         result, outputs = self.resolve()
 
@@ -179,7 +259,17 @@ class ReleaseNotesGateTest(unittest.TestCase):
             self.assertRegex(name.removesuffix('.md'), TAG, name)
             self.assertTrue(name.endswith('.md'), name)
 
-    def test_givenV030Notes_whenRead_thenTheyHoldTheMonitoringUpgradeStepsAndTheRestorePlaceholder(self):
+    def test_givenCommittedNotes_whenChecked_thenEachPassesTheReleaseCheck(self):
+        for path in sorted(NOTES.glob('*.md')):
+            with self.subTest(path.name):
+                # When: the script the workflow runs, from the repository root
+                result = subprocess.run([str(CHECK_SCRIPT), path.name.removesuffix('.md')], cwd=ROOT,
+                                        capture_output=True, text=True)
+
+                # Then: no placeholder is left in a committed file
+                self.assertEqual(0, result.returncode, result.stdout)
+
+    def test_givenV030Notes_whenRead_thenTheyHoldTheUpgradeStepsOfMonitoringAndOfTheRestore(self):
         # Given / When
         text = (NOTES / 'v0.3.0.md').read_text(encoding='utf-8')
 
@@ -187,9 +277,13 @@ class ReleaseNotesGateTest(unittest.TestCase):
         self.assertIn('## Mandatory upgrade steps', text)
         for required in ('alertmanager-smtp-password', 'alertmanager-heartbeat-url', 'grafana-admin-password',
                          'HOOKRELAY_ALERT_SMTP_PORT=465', 'HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true',
-                         'HOOKRELAY_ALERT_RECEIVER=email', 'HOOKRELAY_PG_VOLUME'):
+                         'HOOKRELAY_ALERT_RECEIVER=email',
+                         "echo 'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data' >> deploy/.env.prod",
+                         'echo "HOOKRELAY_HOST_NAME=$(uname -n)" >> deploy/.env.prod',
+                         # The checks: production simple, beta on a schedule (maintainer, 2026-12-12)
+                         'period 5 minutes, grace 10 minutes', '`*/5 4-18 * * *`'):
             self.assertIn(required, text)
-        self.assertIn('to confirm when that PR merges', text)
+        self.assertNotIn('**Placeholder', text)
         self.assertNotRegex(text, r'https://hc-ping\.com/[0-9a-f-]{8,}')  # never a real ping URL
 
 
