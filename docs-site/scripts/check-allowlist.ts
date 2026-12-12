@@ -8,7 +8,9 @@
 // module outside docs-site/src/ and Starlight's components, or includes a sample the allowlist does
 // not publish; a page links to a repository path other than the listed repository links (in
 // particular anything under docs/ on GitHub), to a relative path outside the site, or to an
-// external host outside the list.
+// external host outside the list; a file under docs-site/public/ other than PUBLIC_FILES exists
+// (Astro copies public/ into dist/ unchanged, so a file there could carry a third-party asset's
+// name, such as pagefind/x.js, and get the scanner's lighter rules).
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -17,6 +19,8 @@ import { REPO_ROOT, SITE_DIRECTORY, SITE_ROOT, report } from './lib/paths.ts';
 import { loadPublicSources, type PublicSources } from './lib/sources.ts';
 
 const CONTENT_DIRECTORY = `${SITE_DIRECTORY}/src/content/docs`;
+/** The only files docs-site/public/ may hold (copied verbatim into dist/). */
+export const PUBLIC_FILES: readonly string[] = [`${SITE_DIRECTORY}/public/favicon.svg`];
 const ALLOWED_IMPORTS = /^(?:@astrojs\/starlight\/components|(?:\.\.?\/)+(?:components|brand\.ts|release\.ts)(?:\/[\w.-]+)?)$/;
 const REPOSITORY_URL = new RegExp(`^https://(?:github\\.com|raw\\.githubusercontent\\.com)/${brand.github.owner}/${brand.github.repository}(?:/|$)`, 'i');
 
@@ -59,6 +63,12 @@ function checkSourceFiles(sources: PublicSources, root: string, violations: stri
   for (const entry of sources.checkOnly) {
     if (!existsSync(path.join(root, entry))) {
       violations.push(`allowlist: check-only input ${entry} does not exist`);
+    }
+  }
+  for (const file of walk(path.join(root, SITE_DIRECTORY, 'public'))) {
+    const relative = toPosix(path.relative(root, file));
+    if (!PUBLIC_FILES.includes(relative)) {
+      violations.push(`allowlist: ${relative} is in public/, which may hold only ${PUBLIC_FILES.join(', ')}`);
     }
   }
   const routes = sources.pages.map((page) => page.route);
