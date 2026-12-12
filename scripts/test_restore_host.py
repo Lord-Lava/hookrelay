@@ -17,6 +17,7 @@ import pty
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -179,6 +180,10 @@ elif command == 'run':
                 sys.exit(1)
         elif 'repo-get' in script:
             print(f'{SHA}  -')
+        elif 'repo-ls' in script:
+            print(os.environ.get('FAKE_ARCHIVE_LIST', '\n'.join([
+                '18-1', '18-1/0000000100000000', '18-1/0000000100000000/000000010000000000000001-0a1b.zst',
+                '18-1/0000000100000000/000000010000000000000002-2c3d.zst', 'archive.info', 'archive.info.copy'])))
 elif command == 'exec':
     text = (stdin or '') + ' '.join(arguments)
     if 'pg_is_in_recovery()' in text and 'json_build_object' not in text:
@@ -189,6 +194,8 @@ elif command == 'exec':
         print(json.dumps({'in_recovery': False, 'failed_migrations': 0, 'in_progress_deliveries': 0, 'in_flight_outbox_rows': 0}))
     elif 'FROM pg_database' in text:
         print('0')
+    elif 'pg_walfile_name(pg_current_wal_lsn())' in text:
+        print('%08X' % int(os.environ.get('FAKE_TIMELINE', '2')))
 elif command == 'inspect':
     print('0' if 'ExitCode' in ' '.join(arguments) else 'true')
 '''.replace('LABEL', repr(LABEL)).replace('SHA', repr(SHA))
@@ -201,6 +208,43 @@ with open(os.path.join(os.environ['FAKE_DOCKER_HOME'], 'deploy.log'), 'a') as lo
         os.environ.get('HOOKRELAY_ENV_FILE'), os.path.samestat(os.fstat(9), os.stat(lock))))
 '''
 
+
+# A python3 first on PATH for the faults of the switch step (FAKE_SWITCH): fail-after runs the step
+# and then exits 1, as a failure after the rename would; term-before sends TERM to the restore script
+# first; short-write runs the step with a file object that writes half and reports all of it.
+SHORT_WRITE = """import os as _fault_os
+_fault_fdopen = _fault_os.fdopen
+class _FaultShortWriter:
+    def __init__(self, handle):
+        self._handle = handle
+    def __enter__(self):
+        self._handle.__enter__()
+        return self
+    def __exit__(self, *details):
+        return self._handle.__exit__(*details)
+    def write(self, data):
+        self._handle.write(data[:len(data) // 2])
+        return len(data)
+    def __getattr__(self, name):
+        return getattr(self._handle, name)
+_fault_os.fdopen = lambda *arguments, **keywords: _FaultShortWriter(_fault_fdopen(*arguments, **keywords))
+"""
+FAKE_PYTHON = '''#!/bin/bash
+real=REAL
+if [ "${1:-}" = - ]; then
+	script=$(cat)
+	if [[ $script == *'os.replace(temporary, path)'* ]]; then
+		case ${FAKE_SWITCH:-} in
+		fail-after) "$real" - "${@:2}" <<<"$script" || exit $?; exit 1 ;;
+		term-before) kill -TERM "$PPID"; sleep 0.3; exec "$real" - "${@:2}" <<<"$script" ;;
+		short-write) exec "$real" - "${@:2}" <<<"$(cat "$(dirname "$0")/short-write.py")
+$script" ;;
+		esac
+	fi
+	exec "$real" - "${@:2}" <<<"$script"
+fi
+exec "$real" "$@"
+'''.replace('REAL', sys.executable)
 
 def compose_config(external=True):
     """The resolved Compose model of compose.prod.yml, as `docker compose config --format json` prints it."""
@@ -244,6 +288,7 @@ class Run:
             marker = path / '18' / 'docker' / 'MARKER'
             self.markers[path.name] = marker.read_text() if marker.exists() else None
         self.leftovers = sorted(path.name for path in (home / 'run').iterdir() if path.name.startswith('.restore.'))
+        self.env_temporaries = sorted(path.name for path in env_file.parent.iterdir() if path.name.startswith('.env.prod.'))
 
     def env(self, key):
         values = [line.split('=', 1)[1] for line in self.env_text.splitlines() if line.startswith(key + '=')]
@@ -277,7 +322,7 @@ class Home:
     """A temporary checkout, fake docker, deployment state and environment file for one run."""
 
     def __init__(self, running=('rabbitmq', 'postgres'), env=None, secret_files=None, volume_exists=True,
-                 pg_volume=VOLUME, env_mode=0o600, networks=(), stale_work=False):
+                 pg_volume=VOLUME, env_mode=0o600, networks=(), stale_work=False, env_dir_mode=None, fault_python=False):
         self.directory = tempfile.mkdtemp()
         home = self.home = Path(self.directory)
         self.checkout = home / 'checkout'
@@ -312,9 +357,17 @@ class Home:
             (stale / 'secrets' / 'pgbackrest-repo1-cipher-pass').write_text(CIPHER)
         settings = {'HOOKRELAY_HOST_NAME': NODE, 'HOOKRELAY_PG_VOLUME': pg_volume,
                     'HOOKRELAY_SECRETS_DIR': str(self.secrets), **(env or {})}
-        self.env_file = home / 'env.prod'
+        self.env_dir = home / 'deployment' if env_dir_mode is not None else home
+        self.env_dir.mkdir(exist_ok=True)
+        self.env_file = self.env_dir / 'env.prod'
         self.env_file.write_text(''.join(f'{key}={value}\n' for key, value in settings.items() if value is not None))
         self.env_file.chmod(env_mode)
+        if env_dir_mode is not None:
+            self.env_dir.chmod(env_dir_mode)
+        if fault_python:
+            (self.bin / 'python3').write_text(FAKE_PYTHON)
+            (self.bin / 'python3').chmod(0o755)
+            (self.bin / 'short-write.py').write_text(SHORT_WRITE)
 
     def command(self, arguments, confirm=NODE, expected=None):
         command = ['bash', str(self.checkout / 'scripts' / 'backup' / 'restore-host.sh'), '--env-file', str(self.env_file),
@@ -344,6 +397,7 @@ class Home:
 
     def finish(self, result):
         try:
+            self.env_dir.chmod(0o700)
             return Run(self.home, result, self.env_file)
         finally:
             shutil.rmtree(self.directory, ignore_errors=True)
@@ -351,9 +405,10 @@ class Home:
 
 def restore(arguments, running=('rabbitmq', 'postgres'), env=None, secret_files=None, fail='', confirm=NODE,
             volume_exists=True, pg_volume=VOLUME, hold=None, manifest=None, expected=None, config=None, env_mode=0o600,
-            networks=(), compose_override=True, extra=None, stale_work=False):
+            networks=(), compose_override=True, extra=None, stale_work=False, env_dir_mode=None, fault_python=False):
     """Run restore-host.sh in a fresh temporary home; returns a Run."""
-    home = Home(running, env, secret_files, volume_exists, pg_volume, env_mode, networks, stale_work)
+    home = Home(running, env, secret_files, volume_exists, pg_volume, env_mode, networks, stale_work, env_dir_mode,
+                fault_python)
     environment = home.environment(fail, manifest, config, compose_override, extra)
     held = None
     if hold:
@@ -736,6 +791,62 @@ class RestoreRunTest(unittest.TestCase):
         self.assertEqual(('exact', MANIFEST['tables']), (report['comparison'], report['counts']))
         self.assertEqual((200, True, 'readiness'), (report['app_readiness_http_status'], report['flyway_validated'], report['rto_ends_at']))
 
+    # ==================== THE SWITCH ITSELF (review findings L1 and L2 of the re-review) ====================
+
+    def test_givenSwitchStepFailingAfterTheRename_whenRestore_thenStateFromTheFileKeepsTheNewVolume(self):
+        # Given a switch step that rewrites the environment file and then exits 1
+        # When the restore runs
+        run = restore(NAME, fault_python=True, extra={'FAKE_SWITCH': 'fail-after'})
+
+        # Then the state is read from the file: it names the new volume, so the new volume stays
+        self.assertEqual(1, run.returncode, run.stderr)
+        new = run.env('HOOKRELAY_PG_VOLUME')
+        self.assertNotEqual(VOLUME, new)
+        self.assertEqual('restored\n', run.marker(new))
+        self.assertEqual('original\n', run.marker(VOLUME))
+        self.assertEqual([], run.removed_volumes())
+        self.assertIn('the switch step exited with status 1 after', run.stderr)
+        self.assertIn(f'HOOKRELAY_PG_VOLUME names the RESTORED volume {new}', run.stderr)
+        self.assertEqual('switched', run.report['state'])
+
+    def test_givenTermDuringTheSwitch_whenRestore_thenIgnoredAndTheRestorePasses(self):
+        # Given a TERM to the restore script while the switch step runs
+        # When the restore runs
+        run = restore(NAME, fault_python=True, extra={'FAKE_SWITCH': 'term-before'})
+
+        # Then the signal cannot cut the switch from its state: the restore completes on the new volume
+        self.assertEqual(0, run.returncode, run.stderr)
+        new = run.env('HOOKRELAY_PG_VOLUME')
+        self.assertEqual('restored\n', run.marker(new))
+        self.assertEqual('PASS', run.report['status'])
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can open a directory without read permission')
+    def test_givenEnvDirectoryThatCannotBeSynced_whenSwitched_thenWarningAndTheRestorePasses(self):
+        # Given an environment file whose directory cannot be opened for the fsync after the rename
+        # (write and search permission only: the temporary file and the rename still work)
+        # When the restore runs
+        run = restore(NAME, env_dir_mode=0o300)
+
+        # Then the switch stands and is reported, and the restore completes
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn('WARNING', run.stderr)
+        self.assertIn('could not be synced', run.stderr)
+        self.assertNotEqual(VOLUME, run.env('HOOKRELAY_PG_VOLUME'))
+        self.assertEqual('PASS', run.report['status'])
+
+    def test_givenShortWriteOfTheTemporaryFile_whenSwitching_thenEnvFileUnchangedAndNoTemporaryLeft(self):
+        # Given a file object that writes half the new environment file and reports all of it
+        # When the restore switches
+        run = restore(NAME, fault_python=True, extra={'FAKE_SWITCH': 'short-write'})
+
+        # Then the read-back refuses the rename: the file is complete and unchanged, the new volume removed
+        self.assertEqual(1, run.returncode, run.stderr)
+        self.assertIn('does not hold what was written', run.stderr)
+        self.assertEqual(VOLUME, run.env('HOOKRELAY_PG_VOLUME'))
+        self.assertEqual(3, len(run.env_text.splitlines()))
+        self.assertEqual([], run.env_temporaries)
+        self.assertEqual([VOLUME], run.volumes())
+
     def test_givenAVolumeOfAnEarlierRestore_whenRestore_thenItsStampIsReplaced(self):
         # Given a deployment whose volume an earlier restore created
         earlier = VOLUME + '-20261201T000000Z'
@@ -810,13 +921,47 @@ class RestoreRunTest(unittest.TestCase):
         self.assertEqual(1, run.returncode, run.stderr)
         self.assertIn('archived no WAL segment of timeline 2', run.stderr)
 
-    def test_givenClusterStillOnTimelineOne_whenPostgresRuns_thenFailure(self):
-        # Given / When: a restored cluster that reports timeline 1 (it never promoted)
+    def test_givenClusterStillOnTimelineOne_whenVerified_thenFailureBeforeTheSwitch(self):
+        # Given / When: a restored cluster that writes WAL of timeline 1 (it never promoted)
         run = restore(NAME, extra={'FAKE_TIMELINE': '1'})
 
-        # Then the restore fails before the check
+        # Then the restore fails while the environment file still names the previous volume
         self.assertEqual(1, run.returncode, run.stderr)
-        self.assertIn("is on timeline '1', not on a new one", run.stderr)
+        self.assertIn('the restored cluster is on timeline 1, not on a new one', run.stderr)
+        self.assertEqual(VOLUME, run.env('HOOKRELAY_PG_VOLUME'))
+        self.assertEqual([VOLUME], run.volumes())
+
+    # ==================== THE ARCHIVE ALREADY HOLDS THE NEW TIMELINE (review finding L6) ====================
+
+    def test_givenRepositoryWithWalOfTheNewTimeline_whenRestore_thenFailureWithTheEnvFileUntouched(self):
+        for label, entry in (('a segment directory', '18-1/0000000200000000'),
+                             ('a segment', '18-1/0000000200000000/000000020000000000000003-4e5f.zst'),
+                             ('a history file', '18-1/00000002.history')):
+            with self.subTest(label):
+                # Given a repository that already holds that item of timeline 2, the restore's new
+                # timeline (another history used the number)
+                listing = '\n'.join(['18-1', '18-1/0000000100000000', entry, 'archive.info'])
+
+                # When the restore lists the archive before the switch
+                run = restore(NAME, extra={'FAKE_ARCHIVE_LIST': listing})
+
+                # Then it fails, names the timeline, and changes nothing of the deployment
+                self.assertEqual(1, run.returncode, run.stderr)
+                self.assertIn('the repository already holds WAL of timeline 2', run.stderr)
+                self.assertIn(entry, run.stderr)
+                self.assertEqual(VOLUME, run.env('HOOKRELAY_PG_VOLUME'))
+                self.assertEqual([VOLUME], run.volumes())
+                self.assertEqual([], run.compose('up'))
+
+    def test_givenRepositoryWithOtherTimelines_whenRestore_thenNoCollision(self):
+        # Given segments of timeline 1 whose numbers contain the new timeline's digits, and timeline 3
+        listing = '\n'.join(['18-1', '18-1/0000000100000000', '18-1/0000000100000000/000000010000000000000002-2c3d.zst',
+                             '18-1/0000000100000002', '18-1/00000003.history', '18-1/0000000300000000', 'archive.info'])
+
+        # When / Then: only items of timeline 2 itself collide
+        run = restore(NAME, extra={'FAKE_ARCHIVE_LIST': listing})
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn('timeline 2 is new to the repository', run.stdout)
 
     # ==================== FAILURES ====================
 

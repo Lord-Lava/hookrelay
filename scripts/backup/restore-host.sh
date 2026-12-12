@@ -65,12 +65,16 @@
 #   c. starts that data directory in a second container on the same network with archiving off, waits
 #      (--recovery-timeout, default 7200 s) until recovery has promoted it, runs manifest.sql and
 #      verify-restore.sql, compares the counts with --expected (exact) or --lower/--upper
-#      (compare-manifest.py), and shuts it down cleanly;
-#   d. runs `pgbackrest verify` on the repository and records the SHA-256 of the restored backup's
-#      backup.manifest as stored in the repository (encrypted; pgbackrest repo-get --raw);
+#      (compare-manifest.py), reads the timeline it was promoted to, and shuts it down cleanly;
+#   d. runs `pgbackrest verify` on the repository, records the SHA-256 of the restored backup's
+#      backup.manifest as stored in the repository (encrypted; pgbackrest repo-get --raw), and lists
+#      the repository's WAL archive (repo-ls): WAL or a history file of the new timeline already there
+#      (another history used that number) fails the restore;
 #   e. only when every check passed: rewrites HOOKRELAY_PG_VOLUME to the new volume and confirms that
-#      Compose now resolves it. A failure before this step leaves the environment file and every
-#      volume of the deployment untouched and removes the new volume;
+#      Compose now resolves it. HUP, INT and TERM are ignored during the rewrite, the state is read
+#      back from the file, and a failure to sync its directory after the rename is a warning. A
+#      failure before this step leaves the environment file and every volume of the deployment
+#      untouched and removes the new volume;
 #   f. starts postgres under the deployment's project with WAL archiving on, sets the application's and
 #      the superuser's passwords from the mounted secret files (a restored cluster has the passwords of
 #      its backup), archives the timeline history files of pg_wal (archiving was off at the promotion,
@@ -205,7 +209,7 @@ latest) restore_type=default ;;
 esac
 target_label=$mode${target:+ $target}
 [ "$mode" != latest ] || target_label=latest
-target_label=$target_label${timeline:+ on timeline $timeline}${backup_set:+ from backup $backup_set}
+target_label=$target_label${timeline:+ on timeline $timeline}
 
 # ==================== GUARDS (nothing changes before the confirmation) ====================
 [ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] ||
@@ -646,6 +650,14 @@ elif [ -n "$lower" ]; then
 	python3 "$here/compare-manifest.py" --lower "$lower" --upper "$upper" --exact-tables "$exact_tables" --actual "$actual_json" ||
 		problem "the restored counts are outside $lower .. $upper"
 fi
+# The new timeline: the WAL file the promoted server writes is named after it (pg_control_checkpoint()
+# can show the previous timeline until the checkpoint that follows the promotion has finished).
+timeline_hex=$(psql_verify -c 'SELECT substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)') ||
+	fail "cannot read the timeline of the restored cluster"
+[[ $timeline_hex =~ ^[0-9A-F]{8}$ ]] || fail "unexpected timeline '$timeline_hex' of the restored cluster"
+restored_timeline=$((16#$timeline_hex))
+[ "$restored_timeline" -gt 1 ] || fail "the restored cluster is on timeline $restored_timeline, not on a new one"
+new_timeline=$restored_timeline
 docker stop -t 120 "$name-verify" >/dev/null
 [ "$(docker inspect -f '{{.State.ExitCode}}' "$name-verify")" = 0 ] || {
 	docker logs --tail 25 "$name-verify" >"$work/verify-server.log" 2>&1 || true
@@ -668,13 +680,31 @@ if [ -z "$manifest_sha" ] || [ "$manifest_sha" = e3b0c44298fc1c149afbf4c8996fb92
 	fail "no SHA-256 of the backup.manifest of $backup_label"
 fi
 say "backup.manifest of $backup_label (as stored, encrypted): sha256 $manifest_sha"
+# The new timeline must be new to the repository as well: WAL or a history file of that number from
+# another history (an earlier restore whose history file never reached the repository) would collide
+# with this cluster's WAL once it archives. Checked while the environment file is still untouched.
+# shellcheck disable=SC2016 # "$@" belongs to the container's bash
+in_pgbackrest "$work/archive-list.log" 'exec pgbackrest repo-ls --recurse "$@"' -- archive/hookrelay ||
+	fail "cannot list the WAL archive of the repository"
+timeline_prefix=$(printf '%08X' "$restored_timeline")
+grep -E "(^|/)${timeline_prefix}([0-9A-F]{8}|\.history)" "$work/archive-list.log" | head -n 5 >"$work/archive-collision.log" || true
+if [ -s "$work/archive-collision.log" ]; then
+	last_log=$work/archive-collision.log
+	fail "the repository already holds WAL of timeline $restored_timeline, the timeline this restore created (another history used that number, for example a restore whose history file never reached the repository); the environment file is unchanged: escalate before any further restore"
+fi
+say "timeline $restored_timeline is new to the repository"
 last_log=''
 [ ${#problems[@]} -eq 0 ] || fail "the restored database did not pass its checks; the environment file is unchanged"
 
 # ==================== SWITCH: HOOKRELAY_PG_VOLUME NAMES THE NEW VOLUME ====================
 # One atomic rename: the file names the previous volume until it names the new one, never neither.
+# HUP, INT and TERM are ignored from here until the state is read back from the file (python3
+# inherits that), so no signal can end the script between the rename and the state that decides
+# what the teardown removes. The state comes from the file, not from python3's exit status.
 say "switching HOOKRELAY_PG_VOLUME in $env_file from $data_volume to $new_volume"
-python3 - "$env_file" "$data_volume" "$new_volume" <<'PY' || fail "cannot rewrite HOOKRELAY_PG_VOLUME in $env_file (it is unchanged)"
+trap '' HUP INT TERM
+switch_status=0
+python3 - "$env_file" "$data_volume" "$new_volume" <<'PY' || switch_status=$?
 import os, sys, tempfile
 path, old, new = sys.argv[1:]
 key = 'HOOKRELAY_PG_VOLUME='
@@ -685,32 +715,48 @@ if len(hits) != 1 or lines[hits[0]].rstrip('\r\n') != key + old:
     sys.exit(f'{path} no longer holds exactly one {key}{old}')
 line = lines[hits[0]]
 lines[hits[0]] = key + new + line[len(line.rstrip('\r\n')):]
+content = ''.join(lines).encode('utf-8')
 info = os.stat(path)
 directory = os.path.dirname(os.path.abspath(path))
 descriptor, temporary = tempfile.mkstemp(prefix='.' + os.path.basename(path) + '.', dir=directory)
 try:
-    created = os.fstat(descriptor)
-    if (created.st_uid, created.st_gid) != (info.st_uid, info.st_gid):
-        os.fchown(descriptor, info.st_uid, info.st_gid)
-    os.fchmod(descriptor, info.st_mode & 0o7777)
-    os.write(descriptor, ''.join(lines).encode('utf-8'))
-    os.fsync(descriptor)
-    os.close(descriptor)
-    descriptor = None
+    # A buffered file writes every byte or raises; the temporary file is read back before the rename.
+    with os.fdopen(descriptor, 'wb') as handle:
+        created = os.fstat(handle.fileno())
+        if (created.st_uid, created.st_gid) != (info.st_uid, info.st_gid):
+            os.fchown(handle.fileno(), info.st_uid, info.st_gid)
+        os.fchmod(handle.fileno(), info.st_mode & 0o7777)
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    with open(temporary, 'rb') as handle:
+        if handle.read() != content:
+            sys.exit(f'{temporary} does not hold what was written; {path} is unchanged')
     os.replace(temporary, path)
 except BaseException:
-    if descriptor is not None:
-        os.close(descriptor)
     if os.path.exists(temporary):
         os.unlink(temporary)
     raise
-directory_descriptor = os.open(directory, os.O_RDONLY)
+# The rename is done: a failure to sync the directory leaves it in place (durable at the next sync).
 try:
-    os.fsync(directory_descriptor)
-finally:
-    os.close(directory_descriptor)
+    directory_descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(directory_descriptor)
+    finally:
+        os.close(directory_descriptor)
+except OSError as error:
+    print(f'restore-host: WARNING: {path} now names {new}, but its directory could not be synced '
+          f'({error.strerror}); the rename becomes durable at the next sync', file=sys.stderr)
 PY
-state=switched
+named=$(setting HOOKRELAY_PG_VOLUME)
+if [ "$named" = "$new_volume" ] && [ "$(grep -c '^HOOKRELAY_PG_VOLUME=' "$env_file")" = 1 ]; then
+	state=switched
+fi
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+[ "$state" = switched ] || fail "cannot rewrite HOOKRELAY_PG_VOLUME in $env_file (it still names ${named:-nothing}; exit status $switch_status)"
+[ "$switch_status" = 0 ] || fail "the switch step exited with status $switch_status after $env_file had been rewritten"
 resolved=$(resolve_volume) || fail "docker compose cannot resolve the deployment after the switch"
 [ "$resolved" = "$new_volume true" ] || fail "after the switch Compose resolves the PostgreSQL volume as '$resolved', not $new_volume"
 if [ -n "$previous_volume" ]; then
@@ -751,11 +797,10 @@ say "passwords of roles $app_role and $superuser set from the current secret fil
 # restore would choose the same timeline number again, and its WAL segments would collide with this
 # timeline's: archive-push refuses a segment that exists with other content, and archiving would stop.
 last_log=$work/history.log
-new_timeline=$("${compose[@]}" exec -T postgres psql --no-psqlrc -U "$superuser" -d "$database" -At \
+running_timeline=$("${compose[@]}" exec -T postgres psql --no-psqlrc -U "$superuser" -d "$database" -At \
 	-c 'SELECT timeline_id FROM pg_control_checkpoint()' 2>"$last_log") || fail "cannot read the timeline of the restored cluster"
-if ! [[ $new_timeline =~ ^[0-9]+$ ]] || [ "$new_timeline" -le 1 ]; then
-	fail "the restored cluster is on timeline '$new_timeline', not on a new one"
-fi
+[ "$running_timeline" = "$new_timeline" ] ||
+	fail "postgres runs on timeline '$running_timeline', but the restored cluster was promoted to timeline $new_timeline"
 history_file=$(printf '%08X.history' "$new_timeline")
 # shellcheck disable=SC2016 # expanded by the container's bash
 "${compose[@]}" exec -T postgres bash -c 'set -euo pipefail
