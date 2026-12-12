@@ -203,37 +203,44 @@ secret fail from the moment Keycloak has the new one until the client is redeplo
 ### SMTP settings (Resend, question Q-A03)
 
 Keycloak sends its identity emails (email verification, password reset) through Resend's SMTP relay
-([AUTH_PLAN.md](../AUTH_PLAN.md) D-A19): `smtp.resend.com`, port 465 with implicit TLS, user
-`resend`, password Keycloak's own Resend API key in the secret `keycloak-smtp-password`. Staging
-enables it first, sending from `notify.staging.hook-relay.dev`; the beta keeps
-`KEYCLOAK_SMTP_ENABLED=false` (its expected domain, `notify.hook-relay.dev`, is not decided yet), so
-there Keycloak sends no email, registration stops at "verify your email" and "Forgot password" is
-off (D-A20). Each component that sends email has its own Resend key; this one belongs to Keycloak
-only, so revoking it stops nothing else.
+([AUTH_PLAN.md](../AUTH_PLAN.md) D-A19): `smtp.resend.com`, port 465 with implicit TLS (the relay and
+port of `deploy/keycloak/smtp-relay.conf`, D-A23), user `resend`, password Keycloak's own Resend API
+key, the secret `keycloak-smtp-password`, which reaches Keycloak only as a vault file and never
+enters its database (D-A22). Each component that sends email has its own Resend key; this one
+belongs to Keycloak only, so revoking it stops nothing else.
 
-Prerequisites, all before step 1:
+**Where SMTP may run.** `deploy.sh` accepts `KEYCLOAK_SMTP_ENABLED=true` only on the staging host
+(`HOOKRELAY_ENVIRONMENT=staging` and an API host with the DNS label `staging`) until the beta and
+production have the abuse controls of D-A19 (D-A24). With SMTP on, anyone who reaches the sign-in
+host can make Keycloak email any address: by registering (open, not limited), by "Forgot password"
+(not throttled), by resending a verification email or changing an account's email (30 s per user,
+Keycloak's default `emailResendCooldownSeconds`, kept). **PROPOSED (lead's recommendation,
+2026-12-12), pending maintainer confirmation:** on staging this is accepted only for a bounded
+verification window run by the operator (enable, test, disable, delete the test account; below),
+never during the R9.2 game day (decision P7: its test users are created with `emailVerified=true`
+and SMTP stays off), and staging should use a Resend team (account) of its own, so its quota and
+rate limit (10 requests per second per team) can never throttle the beta's or production's mail.
+The beta keeps `KEYCLOAK_SMTP_ENABLED=false`: registration stops at "verify your email" and "Forgot
+password" is off (D-A20; a locked-out user: [identity-operations.md](../identity-operations.md#resetting-a-users-password-or-authenticator-proposed)).
 
-- **The Trivy exception is approved.** `deploy.sh` refuses `KEYCLOAK_SMTP_ENABLED=true` while a
-  statement of [deploy/keycloak/trivyignore.yaml](../../deploy/keycloak/trivyignore.yaml) says
-  "Re-review before SMTP is enabled" or "pending maintainer approval", and names the entries.
-  CVE-2026-91403 (the JDK's trust in eMudhra intermediates) was re-reviewed for SMTP on 2026-12-12
-  and is PROPOSED (D-A21, [dependency-review.md](../dependency-review.md#keycloak-smtp-through-resend--2026-12-12-question-q-a03)).
+Prerequisites, all before the window:
+
+- **The Trivy exception is approved.** `deploy.sh` refuses `KEYCLOAK_SMTP_ENABLED=true` while an
+  entry of [deploy/keycloak/trivyignore.yaml](../../deploy/keycloak/trivyignore.yaml) says "Re-review
+  before SMTP", "pending", "proposed" or "not approved", or mentions SMTP, egress, a relay or mail
+  without "APPROVED by the maintainer on <date>" (a real date, not in the future), and names the
+  entries. CVE-2026-91403 (the JDK's trust in eMudhra intermediates) was re-reviewed for SMTP on
+  2026-12-12 and is PROPOSED (D-A21, [dependency-review.md](../dependency-review.md#keycloak-smtp-through-resend--2026-12-12-question-q-a03)).
   The maintainer's approval is a reviewed change that replaces "PROPOSED 2026-12-12, pending
-  maintainer approval" with "APPROVED by the maintainer on <date>"; nothing else opens the gate.
-- **The host runs a Keycloak image without eMudhra trust**: a release built from the
-  `deploy/keycloak/Dockerfile` with the `truststore` stage, deployed as in [Upgrade](#upgrade).
-  `configure-realm.sh` refuses to write the SMTP settings into an older image; check it beforehand on
-  the host (the count is 0):
+  maintainer approval." with "APPROVED by the maintainer on <date>." (and updates the test of the
+  committed state in `scripts/test_deploy_script.py`); nothing else opens the gate.
+- **The host runs a Keycloak image with the trust edit of D-A21** (a release built from this
+  `deploy/keycloak/Dockerfile`, deployed as in [Upgrade](#upgrade)). `configure-realm.sh` refuses
+  to write the SMTP settings into an older image. Check the release's image on the host:
 
   ```shell
-  dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
-  dc exec -T keycloak keytool -list -v -cacerts -storepass changeit | grep -c -i -E '^(Owner|Issuer): .*(emudhra|emsign)'
+  python3 scripts/check-keycloak-trust.py --image "$(cat deploy/keycloak-image-digest.txt)"
   ```
-
-- **Staging only.** The realm allows open registration, and Keycloak has no per-address limit on
-  verification and reset emails, so anyone who reaches the sign-in host can make it send email to
-  any address. That is accepted for staging, which only the operator uses; the beta and production
-  need an edge rate limit or a CAPTCHA first ([AUTH_PLAN.md](../AUTH_PLAN.md) D-A19).
 
 - **The sending domain is verified in Resend** (Domains, `notify.staging.hook-relay.dev`, status
   Verified), with these records in the `hook-relay.dev` zone at Name.com (Domain list, the domain,
@@ -250,8 +257,11 @@ Prerequisites, all before step 1:
 
   A domain created after August 2026 may show CNAME records for `send.notify.staging` and
   `rsend.notify.staging` instead of the MX and SPF pair: add exactly what the Records tab shows.
-  Open and click tracking stay off for this domain (they rewrite the verification and reset links).
-  From the workstation, every record must answer:
+  When the `rua` mailbox is not under `hook-relay.dev`, its domain must authorise the reports with
+  a TXT record `notify.staging.hook-relay.dev._report._dmarc.<that domain>` of value `v=DMARC1`
+  (RFC 7489, section 7.1); without it receivers send no aggregate reports. Open and click tracking
+  stay off for this domain (they rewrite the verification and reset links). From the workstation,
+  every record must answer:
 
   ```shell
   for name in resend._domainkey.notify.staging send.notify.staging _dmarc.notify.staging; do
@@ -269,15 +279,17 @@ Prerequisites, all before step 1:
   sops decrypt --extract '["keycloak-smtp-password"]' hookrelay.staging.enc.yaml | grep -Eq '^re_[A-Za-z0-9_-]+$' && echo 'format ok'
   ```
 
-Enable it (staging, as root in `/opt/hookrelay` on the staging host unless a step says otherwise):
+The verification window (staging, as root in `/opt/hookrelay` on the staging host unless a step
+says otherwise; `HR_STAGING_HOST_AGEKEY` is the local path of the staging host identity, as in the
+R9.2 staging procedure):
 
 1. Copy the store (ciphertext only) to the path the host's `unlock.sh` reads, its default
-   `/etc/hookrelay/hookrelay.prod.enc.yaml` on staging as well, render it from the workstation that
-   holds the staging host identity (step R8.4b), and confirm the file is there without reading it:
+   `/etc/hookrelay/hookrelay.prod.enc.yaml` on staging as well, render it from the workstation
+   (step R8.4b), and confirm the file is there without reading it:
 
    ```shell
    ssh hr-staging 'sudo install -m 0600 /dev/stdin /etc/hookrelay/hookrelay.prod.enc.yaml' < hookrelay.staging.enc.yaml
-   ssh hr-staging 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-staging-host.agekey
+   ssh hr-staging 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < "$HR_STAGING_HOST_AGEKEY"
    ssh hr-staging 'sudo test -s /run/hookrelay/secrets/keycloak-smtp-password && echo present'
    ```
 
@@ -298,25 +310,28 @@ Enable it (staging, as root in `/opt/hookrelay` on the staging host unless a ste
    deploy/bin/deploy.sh --check
    ```
 
-   `--check` must pass; it refuses an unapproved exception, a port other than 465 or 587, and a
-   sender or reply-to on a placeholder domain. A monitored reply-to address may replace the empty
-   one.
+   `--check` must pass; it refuses SMTP outside the staging host, an unapproved exception, another
+   relay or a port other than 465, and a sender or reply-to on a placeholder domain. A monitored
+   reply-to address may replace the empty one.
 
-3. `deploy/bin/deploy.sh`: it adds `deploy/compose.smtp.yml` (network `kc-egress`, Keycloak at
-   `172.32.0.30`) and recreates Keycloak; the host firewall's chain `from_kc_egress` allows only
-   TCP 465 and 587 to public addresses. Then `deploy/egress/verify-egress.sh`: the kc-egress lines
-   must pass, ending with `Keycloak reaches its SMTP relay smtp.resend.com:465 through kc-egress`.
+3. If this release changed the host firewall (D-A25 removed 587 from `from_kc_egress`), reload it
+   first (deploy/README.md, Upgrades): `systemctl reload hookrelay-egress`. Then
+   `deploy/bin/deploy.sh`: it adds `deploy/compose.smtp.yml` (network `kc-egress`, Keycloak at
+   `172.32.0.30`, the vault file `/run/secrets/keycloak-vault/hookrelay_smtp-password`) and
+   recreates Keycloak. Then `deploy/egress/verify-egress.sh`: the kc-egress lines must pass, every
+   blocked probe `dropped` with `kc_egress_denied` growing, ending with `Keycloak reaches its SMTP
+   relay smtp.resend.com:465 through kc-egress`.
 4. With a temporary administrator ([Bootstrap administrator](#bootstrap-administrator)),
    `deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin`. It prints `the running Keycloak
    trusts no eMudhra root` and `SMTP server of realm hookrelay set to smtp.resend.com:465, implicit
-   TLS (password from keycloak-smtp-password); forgot password on`. Delete the temporary
-   administrator.
+   TLS (password: the vault reference ${vault.smtp-password}); forgot password on`. Keep the
+   temporary administrator until step 6.
 5. Verify with a test mailbox you control (synthetic names only, never a customer's address):
    - On `https://app.staging.hook-relay.dev`, sign up with the test address. The verification email
-     arrives from `HookRelay <no-reply@notify.staging.hook-relay.dev>`; follow its link (valid 5
-     minutes, Keycloak's default) and finish the sign-up.
+     arrives from `HookRelay <no-reply@notify.staging.hook-relay.dev>`; follow its link (valid 300 s,
+     Keycloak's default) and finish the sign-up.
    - Sign out; on the sign-in page choose "Forgot Password?", enter the test address, and follow the
-     reset link to set a new password.
+     reset link (also valid 300 s) to set a new password.
    - In both received messages, show the original headers: `Authentication-Results` must contain
      `spf=pass` (for `send.notify.staging.hook-relay.dev`), `dkim=pass` with
      `header.d=notify.staging.hook-relay.dev` and `dmarc=pass`.
@@ -324,20 +339,38 @@ Enable it (staging, as root in `/opt/hookrelay` on the staging host unless a ste
    - No sending error in Keycloak's log:
 
      ```shell
+     dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
      dc logs keycloak --since 15m | grep -E 'EmailException|MessagingException|Failed to send email' || echo 'no mail errors'
      ```
 
    - Record the run (date, release, the two message IDs, the header results) in the deployment log.
      Resend's pages do not say whether a domain-restricted key is enforced on SMTP: not verified.
+6. Close the window, the same day:
+   - Delete the test account: signed in as it, the dashboard's Account page, "Delete account"
+     (`DELETE /v1/console/me`, step A.7; Keycloak's user is deleted within one retry interval).
+     Then, with the temporary administrator, Keycloak lists no user with the test address:
 
-Changing a value (another sender, port 587): edit `deploy/.env.prod`, `deploy/bin/deploy.sh --check`,
-then step 4. Rotating the key: create the new key in Resend, `sops edit hookrelay.staging.enc.yaml`
-and replace `keycloak-smtp-password`, commit, then step 1 (copy, render) and step 4. Send one
-verification email and check, on Resend's API keys page, that the **new** key's last use is now and
-the old key's is not; only then delete the old key in Resend. A store that never reached the host
-re-applies the old key, and that check catches it before the old key is deleted. After an exposure of
-the key, delete it in Resend first ([secret-compromise.md](secret-compromise.md)): Keycloak's emails
-fail until the new one is set.
+     ```shell
+     dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email=smtp-test@example.org -q exact=true \
+       --fields id,username --config /tmp/kcadm.config
+     ```
+
+   - `set_setting KEYCLOAK_SMTP_ENABLED false`, `deploy/bin/deploy.sh` (Keycloak is recreated
+     without `kc-egress` and the vault file), and `deploy/keycloak/bin/configure-realm.sh --admin-user
+     tmp-admin` again: it prints `SMTP is off ... forgot password off`. Delete the temporary
+     administrator.
+
+Changing a value (another sender): edit `deploy/.env.prod`, `deploy/bin/deploy.sh --check`, then
+step 4. Another relay or port is a reviewed change of `deploy/keycloak/smtp-relay.conf` (and of the
+host policy for a port), never an `.env.prod` edit. Rotating the key: create the new key in Resend,
+`sops edit hookrelay.staging.enc.yaml` and replace `keycloak-smtp-password`, commit, then step 1
+(copy, render) and `deploy/bin/deploy.sh --recreate-keycloak` (Keycloak reads the vault file when it
+sends, but the container's bind mount is the file of its start). Send one verification email and
+check, on Resend's API keys page, that the **new** key's last use is now and the old key's is not;
+only then delete the old key in Resend. A store that never reached the host keeps the old key, and
+that check catches it before the old key is deleted. After an exposure of the key, delete it in
+Resend first ([secret-compromise.md](secret-compromise.md)): Keycloak's emails fail until the new
+one is set.
 
 ### Mark a known user's email as verified while SMTP is deferred (PROPOSED)
 

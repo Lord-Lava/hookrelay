@@ -24,7 +24,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `caddy/snippets/edge-hardening.caddy`, `caddy/keycloak-site.caddy` | the shared edge snippets (headers, forwarded-header removal, redacted access log) and the sign-in site (step A.1) |
 | `caddy/dashboard-site.caddy` | the dashboard site (step F.3): the shared headers with `Referrer-Policy: same-origin`, the body cap (1 KiB on `/invitations/stash*`, F.4), the proxy to `frontend:3000` with its `/healthz` health check, and its own redacted access log |
 | `keycloak/` | Keycloak (step A.1, ADR-028): the optimized image's `Dockerfile`, the realm import template `realm/hookrelay-realm.json`, `bin/render-realm.py`, `bin/configure-realm.sh`, and the rule for later realm changes (`changes/README.md`) |
-| `compose.smtp.yml` | overlay for `KEYCLOAK_SMTP_ENABLED=true` only: network `kc-egress` for Keycloak's SMTP to Resend's relay (question Q-A03; staging, the beta keeps SMTP off) |
+| `compose.smtp.yml` | overlay for `KEYCLOAK_SMTP_ENABLED=true` only (staging verification windows; the beta keeps SMTP off): network `kc-egress` for Keycloak's SMTP to Resend's relay and the vault file of its API key (question Q-A03) |
 | `postgres/initdb/20-keycloak-database.sh`, `postgres/bin/ensure-keycloak-database.sh` | Keycloak's database and least-privilege role, on a new and on an existing data directory |
 | `postgres/initdb/10-application-role.sh` | creates the non-superuser application role on a new data directory |
 | `rabbitmq/20-hookrelay-application-user.conf` | the broker's application user: no management tag, permissions on `hookrelay.*` only |
@@ -54,7 +54,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `data` | internal | `172.29.0.0/24`, `hr-data` | PostgreSQL `.10`, RabbitMQ `.11`, backend `.20`, Keycloak `.12` |
 | `egress` | bridge, IPv6 off | `172.28.0.0/24`, `hr-egress` | backend `.20` only: outbound webhooks |
 | `backup` | bridge, IPv6 off | `172.31.0.0/24`, `hr-backup` | PostgreSQL `.10` only: Azure Blob Storage backups over TCP 443 |
-| `kc-egress` | bridge, IPv6 off; only with `compose.smtp.yml` | `172.32.0.0/24`, `hr-kc-egress` | Keycloak `.30` only: SMTP submission (TCP 465 or 587) |
+| `kc-egress` | bridge, IPv6 off; only with `compose.smtp.yml` | `172.32.0.0/24`, `hr-kc-egress` | Keycloak `.30` only: SMTP submission (TCP 465, implicit TLS) |
 | `obs` | internal | `172.33.0.0/24`, `hr-obs` | Prometheus `.10`, Alertmanager `.20`, Grafana `.30` (ADR-040); Prometheus also on `edge` `.50` and `data` `.50` for its two scrapes |
 | `alert-egress` | bridge, IPv6 off; not with `compose.alert-private.yml` | `172.34.0.0/24`, `hr-alert-egress` | Alertmanager `.20` only: the configured SMTP relay of the alert email, and the dead man's switch's HTTPS (Healthchecks.io) |
 
@@ -116,7 +116,7 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 | `hr-backup` | replies; PostgreSQL (`172.31.0.10`) outbound TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned) | dropped and counted (`backup_denied`): bogons/metadata, platform `168.63.129.16`, other ports, IPv6, any non-PostgreSQL source, and every new inbound connection into `hr-backup` |
 | `hr-restore` (`172.35.0.0/24`, the network `hookrelay-restore`, only while `scripts/backup/restore-host.sh` or `restore-drill.sh` runs) | replies; the containers of that restore among themselves; TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned), as from `hr-backup`: these containers hold the backup secrets and read WAL from the repository | dropped and counted (`restore_denied`): bogons/metadata, platform `168.63.129.16`, other ports, IPv6, any source outside the subnet, and every new inbound connection into `hr-restore` |
 | `hr-edge` | Caddy to backend 8080 and 9090; Prometheus (`.50`) to backend 9090 only; Caddy, backend and frontend (`.40`) to Keycloak 8080 (the backend and the dashboard by the edge-only alias `keycloak-edge`: the service name `keycloak` resolves to Keycloak's `data` address, which `hr-data` drops); Caddy to the dashboard 3000; the dashboard to backend 8080 (never 9090); replies | dropped and counted (`edge_denied`), Keycloak's management port 9000 and the backend's 9090 from the dashboard included |
-| `hr-kc-egress` (with `compose.smtp.yml`) | replies; Keycloak (`172.32.0.30`) TCP 465 and 587 to public addresses | dropped and counted (`kc_egress_denied`): bogons/metadata, platform address, other ports, IPv6, other sources, every new inbound connection |
+| `hr-kc-egress` (with `compose.smtp.yml`) | replies; Keycloak (`172.32.0.30`) TCP 465 to public addresses | dropped and counted (`kc_egress_denied`): bogons/metadata, platform address, other ports, IPv6, other sources, every new inbound connection |
 | `hr-obs` (ADR-040) | Prometheus (`.10`) to Alertmanager 9093; Grafana (`.30`) to Prometheus 9090; replies | dropped and counted (`obs_denied`), IPv6 included, and every new connection into `hr-obs` from another bridge; nothing reaches the Internet (internal network) |
 | `hr-alert-egress` (ADR-040) | replies; Alertmanager (`172.34.0.20`) to public addresses on the one SMTP port of `HOOKRELAY_ALERT_SMTP_PORT` (465 or 587), like Keycloak on `hr-kc-egress`; with the optional `HOOKRELAY_ALERT_SMTP_V4`, only those addresses; with `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` also TCP 443 to public addresses (the dead man's switch); both filled by the loader from `egress.conf` | dropped and counted (`alert_egress_denied`): everything without the port or the setting, bogons/metadata (also on the SMTP port and on 443), the platform address, other ports (the other SMTP port included), IPv6, other sources, every new inbound connection |
 | `hr-ingress` (Caddy) | replies; TCP 80 and 443 to public addresses (ACME) | dropped |
@@ -534,9 +534,11 @@ authorization stays in HookRelay's database. It has no published port and no Int
 only through the opt-in overlay), and the machine API neither waits for it nor needs it.
 
 - **Image**: `hookrelay-keycloak`, built by the release workflow from `keycloak/Dockerfile` (the
-  pinned official image, optimized build, its Java trust store without eMudhra's root: decision
-  D-A21, CVE-2026-91403), Trivy-scanned before push and signed. `deploy.sh` refuses a
-  `KEYCLOAK_IMAGE` other than the one in `keycloak-image-digest.txt`.
+  pinned official image, optimized build with the file vault; its Java trust without eMudhra: the
+  root deleted and the cross-certified eMudhra intermediates in the JDK's `blocked.certs`, decision
+  D-A21, CVE-2026-91403, checked on the built image by `scripts/check-keycloak-trust.py`),
+  Trivy-scanned before push and signed. `deploy.sh` refuses a `KEYCLOAK_IMAGE` other than the one in
+  `keycloak-image-digest.txt`.
 - **Container**: user 1000, read-only root file system with three tmpfs mounts, no capability,
   `no-new-privileges`, 1,024 MiB (PROPOSED, question Q-A05; 1,000 scripted logins measured about
   600 MiB), 512 processes. PostgreSQL's limit grows to 1,280 MiB for the second database.
@@ -554,12 +556,16 @@ only through the opt-in overlay), and the machine API neither waits for it nor n
 - **Realm**: `keycloak/realm/hookrelay-realm.json` is rendered with the two origins by
   `keycloak/bin/render-realm.py` into `HOOKRELAY_RUNTIME_DIR/keycloak-import/` and imported on the
   first start only; later changes follow `keycloak/changes/README.md`.
-- **SMTP** (question Q-A03, decisions D-A19 to D-A21): Resend's relay `smtp.resend.com` on port 465
-  (implicit TLS), user `resend`, Keycloak's own API key as `keycloak-smtp-password`, sender on the
-  environment's notify domain (`notify.staging.hook-relay.dev` on staging). Staging enables it with
-  the procedure of [keycloak-operations.md, SMTP settings](../docs/runbooks/keycloak-operations.md#smtp-settings-resend-question-q-a03);
-  `deploy.sh` refuses it until the maintainer approves the re-reviewed Trivy exception. The beta keeps
-  `KEYCLOAK_SMTP_ENABLED=false`: registration stops at email verification, "Forgot password" is off,
+- **SMTP** (question Q-A03, decisions D-A19 to D-A25): Resend's relay `smtp.resend.com` on port 465
+  (implicit TLS; the relay and port pinned in `keycloak/smtp-relay.conf`, the only port the host
+  policy allows), user `resend`, Keycloak's own API key as `keycloak-smtp-password`, handed to
+  Keycloak as a vault file and never stored in its database, sender on the environment's notify
+  domain (`notify.staging.hook-relay.dev` on staging). `deploy.sh` accepts it only on the staging host
+  until the beta and production have the abuse controls of D-A19, and only once the maintainer has
+  approved the re-reviewed Trivy exception; staging runs it for bounded verification windows
+  ([keycloak-operations.md, SMTP settings](../docs/runbooks/keycloak-operations.md#smtp-settings-resend-question-q-a03)).
+  The beta keeps `KEYCLOAK_SMTP_ENABLED=false`: registration stops at email verification, "Forgot
+  password" is off (a PROPOSED operator reset in [identity-operations.md](../docs/identity-operations.md#resetting-a-users-password-or-authenticator-proposed)),
   and the runbook has a PROPOSED procedure for marking a known user's email as verified.
 
 Provisioning order (after steps 1 to 4 of the [provisioning order](#provisioning-order)):
