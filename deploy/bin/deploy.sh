@@ -90,7 +90,9 @@
 # (the Healthchecks.io ping URL of the dead man's switch) present, and the loaded firewall's chain
 # alert_smtp_targets must admit the configured port (egress.conf HOOKRELAY_ALERT_SMTP_PORT) and
 # alert_heartbeat_targets HTTPS (HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true); no address is resolved or
-# compared, so a provider's address change never blocks a deployment or a rollback. Before `up` the script renders Alertmanager's configuration
+# compared, so a provider's address change never blocks a deployment or a rollback. The staging host
+# (private) has no dead man's switch: the secret file alertmanager-heartbeat-url and the heartbeat's
+# HTTPS rule are refused there. Before `up` the script renders Alertmanager's configuration
 # (deploy/observability/bin/render-alertmanager.py, into HOOKRELAY_RUNTIME_DIR); after it, also after a
 # --recreate-* mode, Prometheus and Alertmanager get SIGHUP so a changed configuration or rule file is
 # loaded. The smoke requires both reloads to have succeeded after that signal, both scrape targets up,
@@ -469,6 +471,11 @@ check_keycloak_secrets() {
 			fail "HOOKRELAY_ALERT_RECEIVER=email requires the secret file alertmanager-heartbeat-url: the Healthchecks.io ping URL of this host's check, https:// on port 443 (docs/secrets.md)"
 		fi
 	fi
+	if ! alert_email && { [ -e "$directory/alertmanager-heartbeat-url" ] || [ -L "$directory/alertmanager-heartbeat-url" ]; }; then
+		# The staging host pings nothing (ADR-040): a ping URL in its store would be a check of another
+		# host, or one that alerts every night. Never printed.
+		fail "HOOKRELAY_ALERT_RECEIVER=private (the staging host) has no dead man's switch: remove alertmanager-heartbeat-url from this host's secret store (deploy/README.md, Monitoring)"
+	fi
 	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
 		[ -f "$directory/keycloak-smtp-password" ] && [ -s "$directory/keycloak-smtp-password" ] ||
 			fail "KEYCLOAK_SMTP_ENABLED=true requires the secret file keycloak-smtp-password"
@@ -557,7 +564,14 @@ add_compose_overlays() {
 # Healthchecks.io's dead man's switch reports a broken path from outside.
 check_alert_egress() {
 	local port targets heartbeat
-	alert_email || return 0
+	if ! alert_email; then
+		# The staging host (private) has no dead man's switch and no alert-egress network: its egress.conf
+		# leaves HOOKRELAY_ALERT_HEARTBEAT_EGRESS empty, so no HTTPS rule for Alertmanager is loaded.
+		heartbeat=$(nft list chain inet hookrelay_egress alert_heartbeat_targets 2>/dev/null || true)
+		! grep -Eq '^[[:space:]]*tcp dport 443 accept$' <<<"$heartbeat" ||
+			fail "HOOKRELAY_ALERT_RECEIVER=private (the staging host) has no dead man's switch, but the loaded firewall admits Alertmanager's HTTPS: leave HOOKRELAY_ALERT_HEARTBEAT_EGRESS empty in /etc/hookrelay/egress.conf and run 'systemctl reload hookrelay-egress' (deploy/README.md, Monitoring)"
+		return 0
+	fi
 	port=$(setting HOOKRELAY_ALERT_SMTP_PORT)
 	targets=$(nft list chain inet hookrelay_egress alert_smtp_targets 2>/dev/null || true)
 	grep -Eq "^[[:space:]]*(ip daddr @alert_smtp_v4 )?tcp dport $port accept\$" <<<"$targets" ||

@@ -735,7 +735,8 @@ started outside the window simply keeps the check green. If you usually start th
 than 04:00 UTC, move the cron's start hour in Healthchecks.io (for example `*/5 6-18 * * *`), and
 pause the check for days the host stays off. Production runs all day and keeps the simple check.
 
-The staging host has no check: it sends nothing (`private` mode).
+The staging host has no check: it sends nothing (`private` mode), and `deploy.sh` refuses a ping URL
+(`alertmanager-heartbeat-url`) in its store and the heartbeat's HTTPS rule in its firewall.
 
 **Provider: Resend** (maintainer decision 2026-12-12; the settings stay provider-agnostic). On the
 beta host and in production set `HOOKRELAY_ALERT_SMTP_HOST=smtp.resend.com`,

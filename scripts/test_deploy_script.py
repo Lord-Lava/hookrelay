@@ -1081,6 +1081,21 @@ class MonitoringDeployTest(unittest.TestCase):
         # Then
         self.assertEqual(0, result.returncode, result.stderr)
 
+    def test_givenPrivateReceiversWithHeartbeatHttps_whenEgressChecked_thenDeployRefused(self):
+        # Given: the staging host's firewall admits the dead man's switch's HTTPS (egress.conf
+        # HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true), although it pings nothing
+        self.fake('nft', FAKE_RELAY_NFT)
+        (self.state / 'heartbeat-chain').write_text(HEARTBEAT_CHAIN.format(rule=HEARTBEAT_ADMITTED))
+        self.settings(**STAGING_PRIVATE)
+
+        # When
+        result = self.run_function('check_alert_egress')
+
+        # Then
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('has no dead man\'s switch, but the loaded firewall admits Alertmanager\'s HTTPS', result.stderr)
+        self.assertIn('leave HOOKRELAY_ALERT_HEARTBEAT_EGRESS empty', result.stderr)
+
     def alert_secrets(self, heartbeat, **settings):
         """A secrets directory that passes every check of check_keycloak_secrets except possibly the
         monitoring ones; heartbeat is the ping URL's content, or None for no file."""
@@ -1138,6 +1153,18 @@ class MonitoringDeployTest(unittest.TestCase):
 
         # Then
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenPrivateModeWithAHeartbeatUrl_whenSecretsChecked_thenDeployRefusedWithoutPrintingIt(self):
+        # Given: a ping URL in the staging host's store (it pings nothing)
+        uuid_path = '4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10'
+
+        # When
+        result = self.alert_secrets(f'https://hc-ping.example.test/{uuid_path}', **STAGING_PRIVATE)
+
+        # Then
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('has no dead man\'s switch: remove alertmanager-heartbeat-url', result.stderr)
+        self.assertNotIn(uuid_path, result.stdout + result.stderr)
 
     def test_givenPrivateReceivers_whenEgressChecked_thenNoRelayIsRequired(self):
         # Given: the staging host without any relay in its firewall
