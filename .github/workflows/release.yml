@@ -2,11 +2,13 @@ name: Release
 # Remediation step R8.2 (docs/release-process.md). A SemVer tag vX.Y.Z on a commit of main
 # publishes ghcr.io/<owner>/<repo>:<tag> after every Verify gate, a Trivy HIGH/CRITICAL gate and a
 # Compose smoke of the exact image; it then signs the image by digest (keyless cosign), attests the
-# CycloneDX SBOM and creates the GitHub Release. The dashboard image ghcr.io/<owner>/<repo>-frontend
-# (frontend/Dockerfile, step F.3 of docs/FRONTEND_PLAN.md) is released on the same terms: Trivy gate
-# without an ignore file, a smoke of the exact image, signed by digest, its image SBOM attested after
-# scripts/check-frontend-sbom.py passed it, and frontend-image-digest.txt. A manual run defaults to a
-# dry run, which builds, scans and smoke-tests the images and skips every publication step.
+# CycloneDX SBOM and creates the GitHub Release, whose body is the tag's committed
+# docs/release-notes/<tag>.md (required, checked before the build) in front of the generated notes.
+# The dashboard image ghcr.io/<owner>/<repo>-frontend (frontend/Dockerfile, step F.3 of
+# docs/FRONTEND_PLAN.md) is released on the same terms: Trivy gate without an ignore file, a smoke of
+# the exact image, signed by digest, its image SBOM attested after scripts/check-frontend-sbom.py
+# passed it, and frontend-image-digest.txt. A manual run defaults to a dry run, which builds, scans
+# and smoke-tests the images and skips every publication step.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
@@ -57,6 +59,7 @@ jobs:
           # GHCR repository names must be lowercase.
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           if [ "$GITHUB_EVENT_NAME" = push ] || [ "$DRY_RUN" = false ]; then publish=true; else publish=false; fi
+          notes=""
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             tag="$GITHUB_REF_NAME"
             if ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
@@ -64,6 +67,13 @@ jobs:
               exit 1
             fi
             version="${tag#v}"
+            # Every release tag has its committed notes (docs/release-process.md, "Release notes"):
+            # the upgrade steps, or a statement that there are none. Checked before anything is built.
+            notes="docs/release-notes/$tag.md"
+            if [ -L "$notes" ] || [ ! -f "$notes" ] || [ ! -s "$notes" ]; then
+              echo "::error::Release $tag has no release notes: commit a non-empty $notes on main first (docs/release-process.md, Release notes)."
+              exit 1
+            fi
             if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
               echo "::error::Tag $tag does not point to a commit of main."
               exit 1
@@ -80,6 +90,7 @@ jobs:
             echo "tag=$tag"
             echo "version=$version"
             echo "publish=$publish"
+            echo "notes=$notes"
           } >> "$GITHUB_OUTPUT"
           echo "Release coordinates: $image:$tag (version $version, commit $GITHUB_SHA, publish $publish)"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -404,10 +415,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.coordinates.outputs.tag }}
+          NOTES: ${{ steps.coordinates.outputs.notes }}
         run: |
           set -euo pipefail
           inventory="$RUNNER_TEMP/release-inventory/hookrelay-frontend-lockfile-inventory-${TAG#v}.cdx.json"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "HookRelay $TAG" \
+          # The committed notes go in front of GitHub's generated notes: with --generate-notes, gh sends
+          # the file as the body and GitHub prepends it to the generated list of pull requests.
+          [ -n "$NOTES" ] && [ -f "$NOTES" ] || { echo "::error::No release notes file for $TAG."; exit 1; }
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --notes-file "$NOTES" --title "HookRelay $TAG" \
             "$RUNNER_TEMP"/release-assets/* \
             "$inventory#Dashboard lock-file dependency inventory (all platforms, includes optional and dev-optional entries; not a description of the image; not attested)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

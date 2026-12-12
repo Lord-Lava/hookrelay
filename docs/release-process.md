@@ -28,8 +28,9 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
    builds the release images again from source. `release.yml` only calls `verify.yml` and needs its
    result, so it follows this layout without a change of its own.
 2. **`release` job** (only after `verify` passed):
-   1. resolves the coordinates and refuses a tag that is not `vX.Y.Z` or whose commit is not on
-      `main`;
+   1. resolves the coordinates and refuses a tag that is not `vX.Y.Z`, a tag without its committed
+      release notes `docs/release-notes/vX.Y.Z.md` ([Release notes](#release-notes)), or a tag
+      whose commit is not on `main`, before anything is built;
    2. builds `ghcr.io/lord-lava/hookrelay:vX.Y.Z` from source with
       `--build-arg APP_VERSION=X.Y.Z --build-arg VCS_REF=<commit>` (strict Gradle dependency
       verification inside the build stage) and checks the version label. The release build takes
@@ -61,7 +62,9 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
    8. signs both images by digest with keyless cosign and attests the application SBOM to the
       backend image and the dashboard's checked image SBOM to the dashboard image
       (`--type cyclonedx`), then verifies all four with the identity a deployment will require;
-   9. creates the GitHub Release with generated notes and the assets below.
+   9. creates the GitHub Release with the assets below; its body is the tag's
+      `docs/release-notes/vX.Y.Z.md` followed by GitHub's generated notes (the merged pull
+      requests).
 
 The `release` job holds `contents: write`, `packages: write` and `id-token: write`; every other
 job keeps `contents: read` (the called `verify` jobs additionally get what `verify.yml` already
@@ -100,7 +103,8 @@ with any materials it requires, before a package is made public or shared outsid
 
 ## Cutting a release (operator)
 
-1. Confirm that `Verify` is green on the `main` commit to release.
+1. Commit the release notes `docs/release-notes/vX.Y.Z.md` to `main` ([Release notes](#release-notes))
+   and confirm that `Verify` is green on the `main` commit to release.
 2. Create and push an annotated tag on that commit (this is the outward action that publishes):
 
    ```bash
@@ -113,61 +117,38 @@ with any materials it requires, before a package is made public or shared outsid
    bad release is superseded by a new version and handled by redeploying the previous digest
    ([deploy-rollback-rollforward.md](runbooks/deploy-rollback-rollforward.md), remediation step
    R8.6).
-4. If [Upgrade notes for the release notes](#upgrade-notes-for-the-release-notes) holds a block
-   for this release, put it at the top of the generated release body (the workflow's
-   `--generate-notes` lists the merged pull requests only):
-
-   ```bash
-   gh release view v0.2.0 --json body --jq .body > generated.md
-   { cat upgrade-notes.md; printf '\n'; cat generated.md; } > notes.md   # upgrade-notes.md: the block, copied from below
-   gh release edit v0.2.0 --notes-file notes.md
-   ```
-
-   Then move the block under "Released" below, with the version.
 
 Tags should be protected by a repository ruleset (only maintainers may create `v*` tags; no
 update or deletion). That is a repository setting and an operator task; it is not configured yet.
 
-## Upgrade notes for the release notes
+## Release notes
 
-The release notes are generated from the merged pull requests, so a mandatory upgrade step lives
-here until its release is cut (step 4 above). This is the only place for this text: there is no
-release-notes file, and no other document holds a copy to keep in step. Each block is Markdown,
-ready to paste into the GitHub release body as it stands.
+Every release tag `vX.Y.Z` has a committed, non-empty `docs/release-notes/vX.Y.Z.md` on `main`.
+The `Release` workflow checks it in its first step, before anything is built or published, and
+refuses the tag without it (a dry run of a tag fails the same way; a dry run on a branch needs
+none). When it creates the GitHub Release it passes the file with `--generate-notes
+--notes-file`, so GitHub puts the file in front of the generated list of merged pull requests.
+(`gh release create` sends the file as the release body with `generate_release_notes: true`, and
+GitHub's "Create a release" API prepends a given body to the generated notes.) Nobody edits the
+release body by hand.
 
-**Unreleased: on-host monitoring (ADR-040).**
+The file starts with `## Mandatory upgrade steps`: the steps an operator must do before
+`deploy.sh` of that release deploys (a new secret, setting or `egress.conf` entry; deploy/README.md,
+Upgrades, has the full procedure), or the single line "None." The text is the release body, so it
+uses plain file references, not relative links. A pull request that adds an upgrade step adds it
+to the notes file of the next release, creating the file if needed, so the steps are written and
+reviewed with the change itself.
 
-```markdown
-## Mandatory upgrade steps (on-host monitoring, ADR-040)
+Requiring the file for every tag is PROPOSED (lead's recommendation, 2026-12-12), pending
+maintainer confirmation: it is the simpler and more robust rule. The alternative, requiring it only
+when the release changes an upgrade-relevant file since the previous tag (`deploy/.env.prod.example`,
+`deploy/egress/egress.conf.example`, the secret names of `render-secrets.sh`), depends on the
+previous tag and on a list of files that can go stale, and a patch release without upgrade steps
+costs one line either way.
 
-`deploy.sh` of this release refuses to deploy until all of the following are done. Do them in this
-order, right after checking the release out in `/opt/hookrelay`
-(deploy/README.md, "Upgrades" and "Monitoring"):
-
-1. Secret store: add `grafana-admin-password` (`openssl rand -hex 32`) and, on the beta host and in
-   production, `alertmanager-smtp-password` (a Resend API key created for Alertmanager only). Copy
-   the store to `/etc/hookrelay/hookrelay.prod.enc.yaml`.
-2. Firewall: set `HOOKRELAY_ALERT_SMTP_PORT=465` in `/etc/hookrelay/egress.conf` (leave it empty on
-   the staging host), then run `systemctl reload hookrelay-egress`. The policy digest changed, so the
-   reload is required on every host.
-3. Environment file: set `HOOKRELAY_ALERT_RECEIVER=email` and `HOOKRELAY_ALERT_SMTP_HOST`,
-   `_PORT`, `_FROM`, `_TO` and `_USERNAME` (Resend: `smtp.resend.com`, `465`, `resend`). The staging
-   host sets `HOOKRELAY_ALERT_RECEIVER=private` instead. `HOOKRELAY_ENVIRONMENT` must be exactly
-   `beta`, `staging` or `production`.
-4. Render and deploy: `deploy/bin/unlock.sh` (or `render-secrets.sh`, then `deploy.sh`), then
-   `deploy/egress/verify-egress.sh` and one test alert.
-
-Expect the first `[HookRelay ticket]` mail of `HookRelayAlertingHeartbeat` within a minute, then
-one a day. A day without it means alert email is broken
-(docs/runbooks/incident-response.md, "Alerting heartbeat").
-
-Rolling back across this release: `deploy.sh --rollback` (image only) needs nothing. Before you
-check out an older release, remove the two new secrets from the store and delete the
-`HOOKRELAY_ALERT_*` lines from `deploy/.env.prod` first; the older `render-secrets.sh` and `deploy.sh`
-refuse them (deploy/README.md, "Rolling back across this release").
-```
-
-**Released.** None yet.
+| Release | Notes | Mandatory upgrade steps |
+|---|---|---|
+| v0.3.0 | [docs/release-notes/v0.3.0.md](release-notes/v0.3.0.md) | on-host monitoring (ADR-040): secrets, `egress.conf`, settings; the `HOOKRELAY_PG_VOLUME` step of the scripted restore as a placeholder, to confirm when that pull request merges |
 
 ## Dry run
 
@@ -225,12 +206,12 @@ refuses to deploy while the loaded policy's digest differs from the checkout's
 `deploy/egress/hookrelay-egress.nft`, because new firewall rules apply only after the reload.
 
 A release that adds a secret, a setting or an `egress.conf` entry lists the mandatory upgrade steps
-in its release notes ([Upgrade notes for the release notes](#upgrade-notes-for-the-release-notes),
-pasted into the GitHub release body by step 4 of "Cutting a release") and in
+in its release notes ([Release notes](#release-notes), at the top of the GitHub release body) and in
 [deploy/README.md, Upgrades](../deploy/README.md#upgrades); `deploy.sh` refuses until they are done.
 The first such release is the one with on-host monitoring (ADR-040): the secrets
-`grafana-admin-password` and, on the beta host and in production, `alertmanager-smtp-password`; the
-`HOOKRELAY_ALERT_*` settings; and the SMTP relay's port in `egress.conf`.
+`grafana-admin-password` and, on the beta host and in production, `alertmanager-smtp-password` and
+`alertmanager-heartbeat-url`; the `HOOKRELAY_ALERT_*` settings; and in `egress.conf` the SMTP
+relay's port and `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true`.
 
 For PostgreSQL, set `HOOKRELAY_POSTGRES_IMAGE` from `postgres-image-digest.txt` and install that
 asset on the host as described in [the deployment procedure](../deploy/README.md#provisioning-order).
@@ -347,6 +328,10 @@ cosign verify-attestation --type cyclonedx \
   image is built with a substitute that reads npm from a host cache and leaves out the `apk`
   minimum-version upgrade, which this workstation's proxy blocks; CI builds the committed
   Dockerfile.
+- The release-notes gate is tested by running the coordinates step's own script
+  (`scripts/test_release_workflow.py`); the body that GitHub builds from the file and the generated
+  notes is taken from the `gh` source and GitHub's API reference and has not been observed on a
+  release yet.
 - Tag protection is not configured.
 - Locally, `docker build backend` cannot download Gradle behind the development proxy and Trivy
   cannot download its databases, so the local evidence uses the Dockerfile's runtime stage on a
