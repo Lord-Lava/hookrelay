@@ -10,10 +10,13 @@ name: Docs site gates
 # tree, lints (the brand check of D-DD29 and the content lint), type-checks (astro check and tsc),
 # runs the checks' unit tests with their red-first fixtures, writes the public OpenAPI projection,
 # builds the site (an unreleased preview of the commit unless a release tag is given), runs the
-# allowlist, claims-register, forbidden-claims, completeness, internal-link, publication-scanner and
-# CSP header checks over the build, the npm audit gate, the lock-file inventory (pinned Trivy) and
-# the lock-file and licence policy; docs-site-samples runs every published sample in its pinned
-# toolchain image, offline, against the receiver contract's known-answer vectors;
+# allowlist, claims-register, forbidden-claims, completeness, publication-scanner and CSP header
+# checks over the build, D-DD29's rebrand test (a sentinel-brand build with no old-brand spelling
+# left), the internal-link check, the npm audit gate, the lock-file inventory (pinned Trivy) and the
+# lock-file and licence policy; docs-site-samples runs every published sample in its pinned
+# toolchain image, offline, against the receiver contract's known-answer vectors, then gates those
+# images with Trivy (HIGH/CRITICAL, only the reviewed, expiring exceptions of
+# docs-site/sample-images.trivyignore.yaml; the database cache is restored, never saved);
 # docs-site-e2e serves the build with its generated headers and runs axe, CSP-violation,
 # foreign-request, keyboard, reflow and performance-budget checks in Chromium and Firefox in the
 # pinned Playwright image. ASTRO_TELEMETRY_DISABLED=1 everywhere; no npm cache is restored.
@@ -33,7 +36,7 @@ env:
 jobs:
   docs-site:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
     defaults:
@@ -76,6 +79,11 @@ jobs:
           DOCS_RELEASE_TAG: ${{ inputs.release_tag }}
           DOCS_CONTRACT_REF: ${{ inputs.release_tag }}
         run: npm run gates
+      - name: Rebrand test (D-DD29) - build with a sentinel brand, then find no old-brand spelling in the output
+        # A second build in a throwaway copy under build/ (Pagefind data unpacked); dist/ is untouched.
+        env:
+          DOCS_CONTRACT_REF: ${{ inputs.release_tag }}
+        run: npm run rebrand-test
       - name: Check every internal link and fragment of the built pages
         run: python3 ../scripts/check-docs-site-links.py --dist dist
       - name: Fail on any HIGH or CRITICAL npm advisory without a valid, expiring exception
@@ -99,7 +107,7 @@ jobs:
           retention-days: 14
   docs-site-samples:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     defaults:
@@ -109,18 +117,42 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A release run reads the receiver contract's vectors at the tag (Section 8.3).
+          fetch-depth: ${{ inputs.release_tag != '' && '0' || '1' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: docs-site/.nvmrc
           package-manager-cache: false
       - name: Run every verification sample and the receiver contract's section 9 examples in their pinned images, offline
-        # The runner uses Node's standard library only, so no npm install is needed here.
+        # The runner uses Node's standard library only, so no npm install is needed here. Each image
+        # pull is tried three times (10 s and 30 s apart) before the run fails as not verified.
+        env:
+          DOCS_CONTRACT_REF: ${{ inputs.release_tag }}
         run: node scripts/run-samples.ts
+      - name: Restore Trivy databases
+        # Main's newest entry, saved by verify.yml's image-scans job; this job never saves one.
+        id: trivy-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/hookrelay/trivy
+          key: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: trivy-${{ runner.os }}-0.76.2-
+      - name: Gate the sample toolchain images (Trivy HIGH/CRITICAL, reviewed expiring exceptions only)
+        # Every image of run-samples.ts --print-images, through scripts/scan-containers.sh with only
+        # the exceptions of docs-site/sample-images.trivyignore.yaml (maintainer decision of 2026-12-12;
+        # docs/dependency-review.md, "Sample toolchain images"). Reports:
+        # backend/build/reports/trivy-docs-sample-<image>.json.
+        if: always() && steps.trivy-cache.outcome == 'success'
+        working-directory: .
+        run: scripts/scan-docs-sample-images.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: docs-site-samples
-          path: docs-site/build/reports/samples.json
+          path: |
+            docs-site/build/reports/samples.json
+            backend/build/reports/trivy-docs-sample-*.json
+            backend/build/reports/trivy-secrets.json
           retention-days: 14
   docs-site-e2e:
     needs: docs-site
