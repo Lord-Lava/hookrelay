@@ -376,37 +376,37 @@ check_keycloak_settings() {
 }
 
 # The SMTP settings that configure-realm.sh writes into the realm (AUTH_PLAN Q-A03, decisions D-A19,
-# D-A23 and D-A24, the last two PROPOSED on 2026-12-12):
-#   - SMTP only on the staging host until the beta and production have the abuse controls of D-A19
-#     (open registration, password reset and email changes can make Keycloak send email to any
-#     address): HOOKRELAY_ENVIRONMENT=staging and a HOOKRELAY_PUBLIC_HOST with the DNS label "staging",
-#     the same rule and pattern as the monitoring stack's private alert receiver;
-#   - exactly the relay host and port of deploy/keycloak/smtp-relay.conf (Resend, 465 implicit TLS);
+# D-A23 and D-A24, each Accepted (maintainer, 2026-12-12)):
+#   - SMTP on the beta and the staging host, never on production until it has the abuse controls of
+#     D-A19 (open registration, password reset and email changes can make Keycloak send email to any
+#     address; that risk on the beta and staging: Accepted (maintainer, 2026-12-12); production
+#     waits for edge rate limits on the sign-in host or the edge allowlist of D-07);
+#   - exactly the pinned relay below, Resend's smtp.resend.com on 465 (implicit TLS);
 #   - the four required values, and a sender and optional reply-to that are addresses on no
 #     placeholder domain of deploy/.env.prod.example (the sender's domain is the environment's notify
-#     domain verified at the relay: notify.staging.hook-relay.dev for staging).
-relay_setting() { sed -n -E "s/^$1=(.*)$/\1/p" "$deploy_dir/keycloak/smtp-relay.conf" 2>/dev/null | tail -n 1; }
+#     domain verified at the relay: notify.beta.hook-relay.dev, notify.staging.hook-relay.dev).
+# The only SMTP relay Keycloak may use (D-A23) and its port, the only one the host policy allows
+# Keycloak (D-A25, chain from_kc_egress of deploy/egress/hookrelay-egress.nft).
+# deploy/keycloak/bin/configure-realm.sh pins the same pair, and scripts/verify-compose-prod.py
+# requires both pins, the nft rule and deploy/.env.prod.example to agree. A change of provider edits
+# both pins (and that rule for another port) in one reviewed change, with the trust re-review of D-A21.
+readonly smtp_relay_host=smtp.resend.com
+readonly smtp_relay_port=465
 check_smtp_settings() {
-	local name address relay_host relay_port
+	local name address
 	[[ $(setting KEYCLOAK_SMTP_ENABLED) =~ ^(true|false)$ ]] || fail "KEYCLOAK_SMTP_ENABLED must be true or false"
 	[ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ] || return 0
 	[[ $(setting HOOKRELAY_ENVIRONMENT) =~ ^(beta|staging|production)$ ]] ||
 		fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production"
-	[ "$(setting HOOKRELAY_ENVIRONMENT)" = staging ] ||
-		fail "KEYCLOAK_SMTP_ENABLED=true only on the staging host (HOOKRELAY_ENVIRONMENT=staging) until the beta and production have the abuse controls of decision D-A19 (edge rate limits on the sign-in host or the edge allowlist of D-07; docs/AUTH_PLAN.md)"
-	[[ $(setting HOOKRELAY_PUBLIC_HOST) =~ (^|\.)staging\. ]] ||
-		fail "KEYCLOAK_SMTP_ENABLED=true needs the staging host's own API name: HOOKRELAY_PUBLIC_HOST has no DNS label \"staging\" (such as api.staging.hook-relay.dev)"
-	relay_host=$(relay_setting KEYCLOAK_SMTP_RELAY_HOST)
-	relay_port=$(relay_setting KEYCLOAK_SMTP_RELAY_PORT)
-	[[ $relay_host =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] && [[ $relay_port =~ ^[0-9]{1,5}$ ]] ||
-		fail "deploy/keycloak/smtp-relay.conf must name the relay (KEYCLOAK_SMTP_RELAY_HOST, a DNS name) and its port (KEYCLOAK_SMTP_RELAY_PORT)"
+	[ "$(setting HOOKRELAY_ENVIRONMENT)" != production ] ||
+		fail "KEYCLOAK_SMTP_ENABLED=true is refused on production (HOOKRELAY_ENVIRONMENT=production) until it has the abuse controls of decision D-A19: edge rate limits on the sign-in host or the edge allowlist of D-07 (docs/AUTH_PLAN.md)"
 	for name in KEYCLOAK_SMTP_HOST KEYCLOAK_SMTP_PORT KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_USER; do
 		[ -n "$(setting "$name")" ] || fail "KEYCLOAK_SMTP_ENABLED=true requires $name"
 	done
-	[ "$(setting KEYCLOAK_SMTP_HOST)" = "$relay_host" ] ||
-		fail "KEYCLOAK_SMTP_HOST must be $relay_host, the relay of deploy/keycloak/smtp-relay.conf (decision D-A23)"
-	[ "$(setting KEYCLOAK_SMTP_PORT)" = "$relay_port" ] ||
-		fail "KEYCLOAK_SMTP_PORT must be $relay_port (implicit TLS), the only port the host policy allows Keycloak (deploy/keycloak/smtp-relay.conf)"
+	[ "$(setting KEYCLOAK_SMTP_HOST)" = "$smtp_relay_host" ] ||
+		fail "KEYCLOAK_SMTP_HOST must be $smtp_relay_host, the pinned relay (decision D-A23)"
+	[ "$(setting KEYCLOAK_SMTP_PORT)" = "$smtp_relay_port" ] ||
+		fail "KEYCLOAK_SMTP_PORT must be $smtp_relay_port (implicit TLS), the only port the host policy allows Keycloak (decision D-A25)"
 	for name in KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_REPLY_TO; do
 		address=$(setting "$name")
 		[ -n "$address" ] || continue # the reply-to is optional

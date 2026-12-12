@@ -24,7 +24,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `caddy/snippets/edge-hardening.caddy`, `caddy/keycloak-site.caddy` | the shared edge snippets (headers, forwarded-header removal, redacted access log) and the sign-in site (step A.1) |
 | `caddy/dashboard-site.caddy` | the dashboard site (step F.3): the shared headers with `Referrer-Policy: same-origin`, the body cap (1 KiB on `/invitations/stash*`, F.4), the proxy to `frontend:3000` with its `/healthz` health check, and its own redacted access log |
 | `keycloak/` | Keycloak (step A.1, ADR-028): the optimized image's `Dockerfile`, the realm import template `realm/hookrelay-realm.json`, `bin/render-realm.py`, `bin/configure-realm.sh`, and the rule for later realm changes (`changes/README.md`) |
-| `compose.smtp.yml` | overlay for `KEYCLOAK_SMTP_ENABLED=true` only (staging verification windows; the beta keeps SMTP off): network `kc-egress` for Keycloak's SMTP to Resend's relay and the vault file of its API key (question Q-A03) |
+| `compose.smtp.yml` | overlay for `KEYCLOAK_SMTP_ENABLED=true` only (the beta and staging, never production; staging in bounded verification windows): network `kc-egress` for Keycloak's SMTP to Resend's relay and the vault file of its API key (question Q-A03) |
 | `postgres/initdb/20-keycloak-database.sh`, `postgres/bin/ensure-keycloak-database.sh` | Keycloak's database and least-privilege role, on a new and on an existing data directory |
 | `postgres/initdb/10-application-role.sh` | creates the non-superuser application role on a new data directory |
 | `rabbitmq/20-hookrelay-application-user.conf` | the broker's application user: no management tag, permissions on `hookrelay.*` only |
@@ -556,16 +556,19 @@ only through the opt-in overlay), and the machine API neither waits for it nor n
 - **Realm**: `keycloak/realm/hookrelay-realm.json` is rendered with the two origins by
   `keycloak/bin/render-realm.py` into `HOOKRELAY_RUNTIME_DIR/keycloak-import/` and imported on the
   first start only; later changes follow `keycloak/changes/README.md`.
-- **SMTP** (question Q-A03, decisions D-A19 to D-A25): Resend's relay `smtp.resend.com` on port 465
-  (implicit TLS; the relay and port pinned in `keycloak/smtp-relay.conf`, the only port the host
-  policy allows), user `resend`, Keycloak's own API key as `keycloak-smtp-password`, handed to
+- **SMTP** (question Q-A03, decisions D-A19 to D-A26): Resend's relay `smtp.resend.com` on port 465
+  (implicit TLS; the relay and port pinned as `smtp_relay_host` and `smtp_relay_port` in `bin/deploy.sh`
+  and `keycloak/bin/configure-realm.sh`, the only port the host policy allows), user `resend`, Keycloak's own API key as `keycloak-smtp-password`, handed to
   Keycloak as a vault file and never stored in its database, sender on the environment's notify
-  domain (`notify.staging.hook-relay.dev` on staging). `deploy.sh` accepts it only on the staging host
-  until the beta and production have the abuse controls of D-A19, and only once the maintainer has
-  approved the re-reviewed Trivy exception; staging runs it for bounded verification windows
+  domain (`notify.beta.hook-relay.dev` on the beta, `notify.staging.hook-relay.dev` on staging; one
+  Resend team serves all environments, so its rate limit and quota are shared). `deploy.sh` accepts
+  it when `HOOKRELAY_ENVIRONMENT` is `beta` or `staging` (the abuse risk of
+  open registration and password reset there: Accepted (maintainer, 2026-12-12)), refuses `production` until it has the abuse
+  controls of D-A19, and refuses it unless the maintainer has approved the re-reviewed Trivy
+  exception; staging runs it for bounded verification windows, never during the R9.2 game day
   ([keycloak-operations.md, SMTP settings](../docs/runbooks/keycloak-operations.md#smtp-settings-resend-question-q-a03)).
-  The beta keeps `KEYCLOAK_SMTP_ENABLED=false`: registration stops at email verification, "Forgot
-  password" is off (a PROPOSED operator reset in [identity-operations.md](../docs/identity-operations.md#resetting-a-users-password-or-authenticator-proposed)),
+  While `KEYCLOAK_SMTP_ENABLED=false` (the beta until it is enabled), registration stops at email
+  verification, "Forgot password" is off (a PROPOSED operator reset in [identity-operations.md](../docs/identity-operations.md#resetting-a-users-password-or-authenticator-proposed)),
   and the runbook has a PROPOSED procedure for marking a known user's email as verified.
 
 Provisioning order (after steps 1 to 4 of the [provisioning order](#provisioning-order)):

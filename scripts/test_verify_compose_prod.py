@@ -2018,7 +2018,7 @@ class KeycloakPolicyTest(unittest.TestCase):
 
     def premises(self):
         return (verify.ENV_EXAMPLE.read_text(encoding='utf-8'), verify.KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'),
-                verify.SMTP_RELAY_FILE.read_text(encoding='utf-8'))
+                {path.name: path.read_text(encoding='utf-8') for path in verify.SMTP_PIN_SCRIPTS})
 
     def test_givenCommittedSmtpPremises_whenChecked_thenNoViolation(self):
         # When
@@ -2028,36 +2028,45 @@ class KeycloakPolicyTest(unittest.TestCase):
         self.assertEqual([], violations)
 
     def test_givenSmtpPremiseDeviation_whenChecked_thenViolation(self):
-        env_example, dockerfile, relay = self.premises()
+        env_example, dockerfile, scripts = self.premises()
         final_from = dockerfile.rindex('\nFROM ')
+
+        def pinned(name, old, new):
+            return {**scripts, name: scripts[name].replace(old, new)}
+
         mutations = {
             'SMTP on by default': (env_example.replace('KEYCLOAK_SMTP_ENABLED=false', 'KEYCLOAK_SMTP_ENABLED=true'),
-                                   dockerfile, relay),
+                                   dockerfile, scripts),
             'port 587 in the example': (env_example.replace('KEYCLOAK_SMTP_PORT=465', 'KEYCLOAK_SMTP_PORT=587'),
-                                        dockerfile, relay),
+                                        dockerfile, scripts),
             'another relay in the example': (env_example.replace('KEYCLOAK_SMTP_HOST=smtp.resend.com',
-                                                                 'KEYCLOAK_SMTP_HOST=smtp.example.org'), dockerfile, relay),
-            'password variable': (env_example + 'KEYCLOAK_SMTP_PASSWORD=\n', dockerfile, relay),
-            'API key variable': (env_example + 'KEYCLOAK_SMTP_API_KEY=\n', dockerfile, relay),
-            'relay port 587': (env_example, dockerfile, relay.replace('KEYCLOAK_SMTP_RELAY_PORT=465',
-                                                                      'KEYCLOAK_SMTP_RELAY_PORT=587')),
-            'relay host not a DNS name': (env_example, dockerfile, relay.replace('=smtp.resend.com', '=smtps://smtp.resend.com')),
-            'no file vault': (env_example, dockerfile.replace(' \\\n    KC_VAULT=file', ''), relay),
+                                                                 'KEYCLOAK_SMTP_HOST=smtp.example.org'), dockerfile, scripts),
+            'password variable': (env_example + 'KEYCLOAK_SMTP_PASSWORD=\n', dockerfile, scripts),
+            'API key variable': (env_example + 'KEYCLOAK_SMTP_API_KEY=\n', dockerfile, scripts),
+            'deploy.sh pins another relay': (env_example, dockerfile, pinned(
+                'deploy.sh', 'readonly smtp_relay_host=smtp.resend.com', 'readonly smtp_relay_host=smtp.example.org')),
+            'configure-realm.sh pins port 587': (env_example, dockerfile, pinned(
+                'configure-realm.sh', 'readonly smtp_relay_port=465', 'readonly smtp_relay_port=587')),
+            'configure-realm.sh without a pin': (env_example, dockerfile, pinned(
+                'configure-realm.sh', 'readonly smtp_relay_host=smtp.resend.com\n', '')),
+            'deploy.sh pins the relay twice': (env_example, dockerfile, pinned(
+                'deploy.sh', 'readonly smtp_relay_port=465\n', 'readonly smtp_relay_port=465\nreadonly smtp_relay_host=smtp.example.org\n')),
+            'no file vault': (env_example, dockerfile.replace(' \\\n    KC_VAULT=file', ''), scripts),
             'trust edit before the final stage': (env_example, dockerfile[:final_from] + '\nFROM scratch AS later'
                                                   + dockerfile[final_from:].replace('FROM quay', 'FROM quay', 1)
-                                                  .replace('keytool -delete', 'keytool -list'), relay),
+                                                  .replace('keytool -delete', 'keytool -list'), scripts),
             'a distrusted intermediate dropped': (env_example, dockerfile.replace(
-                '18FCE092FA3DDE4554223AE79B0C499A20F4114C363079D23D8EAFDC96739369', ''), relay),
+                '18FCE092FA3DDE4554223AE79B0C499A20F4114C363079D23D8EAFDC96739369', ''), scripts),
             'stages on different bases': (env_example, dockerfile.replace('keycloak:26.8.2@sha256:', 'keycloak:26.8.3@sha256:', 1),
-                                          relay),
+                                          scripts),
         }
-        for label, (env_text, dockerfile_text, relay_text) in mutations.items():
+        for label, (env_text, dockerfile_text, script_texts) in mutations.items():
             with self.subTest(label):
                 # Given
-                self.assertNotEqual((env_example, dockerfile, relay), (env_text, dockerfile_text, relay_text), label)
+                self.assertNotEqual((env_example, dockerfile, scripts), (env_text, dockerfile_text, script_texts), label)
 
                 # When
-                violations = verify.check_smtp_settings(env_text, dockerfile_text, relay_text)
+                violations = verify.check_smtp_settings(env_text, dockerfile_text, script_texts)
 
                 # Then
                 self.assertIn('smtp-overlay', rules(violations), label)

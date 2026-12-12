@@ -23,7 +23,6 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 DEPLOY_SCRIPT = REPOSITORY / 'deploy' / 'bin' / 'deploy.sh'
 POLICY = REPOSITORY / 'deploy' / 'egress' / 'hookrelay-egress.nft'
 TRIVY_IGNORE = REPOSITORY / 'deploy' / 'keycloak' / 'trivyignore.yaml'
-RELAY_FILE = REPOSITORY / 'deploy' / 'keycloak' / 'smtp-relay.conf'
 
 FAKE_NFT = """#!/usr/bin/env bash
 listing=$(dirname "$0")/state/nft-listing
@@ -299,16 +298,18 @@ class DeployScriptTest(unittest.TestCase):
     # ==================== SMTP SETTINGS (RESEND, Q-A03) ====================
 
     def resend(self, **values):
-        """Resend's relay settings (https://resend.com/docs/send-with-smtp) on the staging host, the only
-        environment that may send email until the abuse controls of D-A19 exist."""
+        """Resend's relay settings (https://resend.com/docs/send-with-smtp) on the staging host; the beta may
+        send email too, production not until the abuse controls of D-A19 exist (D-A24)."""
         self.settings(**{'KEYCLOAK_SMTP_ENABLED': 'true', 'KEYCLOAK_SMTP_HOST': 'smtp.resend.com',
                          'KEYCLOAK_SMTP_PORT': '465', 'KEYCLOAK_SMTP_USER': 'resend',
                          'KEYCLOAK_SMTP_FROM': 'no-reply@notify.staging.hook-relay.dev',
                          'HOOKRELAY_ENVIRONMENT': 'staging', 'HOOKRELAY_PUBLIC_HOST': 'api.staging.hook-relay.dev',
                          **values})
 
-    def test_givenResendSettingsOnStaging_whenChecked_thenAccepted(self):
-        for values in ({}, {'KEYCLOAK_SMTP_REPLY_TO': 'support@hook-relay.dev'}):
+    def test_givenResendSettingsOnStagingOrTheBeta_whenChecked_thenAccepted(self):
+        beta = {'HOOKRELAY_ENVIRONMENT': 'beta', 'HOOKRELAY_PUBLIC_HOST': 'api.hook-relay.dev',
+                'KEYCLOAK_SMTP_FROM': 'no-reply@notify.beta.hook-relay.dev'}
+        for values in ({}, {'KEYCLOAK_SMTP_REPLY_TO': 'support@hook-relay.dev'}, beta):
             with self.subTest(values):
                 # Given
                 self.resend(**values)
@@ -328,15 +329,13 @@ class DeployScriptTest(unittest.TestCase):
         # Then
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def test_givenSmtpOnOutsideTheStagingHost_whenChecked_thenRefused(self):
+    def test_givenSmtpOnProductionOrAnUnknownEnvironment_whenChecked_thenRefused(self):
         cases = {
-            'the beta': ({'HOOKRELAY_ENVIRONMENT': 'beta', 'HOOKRELAY_PUBLIC_HOST': 'api.hook-relay.dev'},
-                         'only on the staging host'),
             'production': ({'HOOKRELAY_ENVIRONMENT': 'production', 'HOOKRELAY_PUBLIC_HOST': 'api.hook-relay.dev'},
-                           'only on the staging host'),
+                           'refused on production'),
+            'production with a staging name': ({'HOOKRELAY_ENVIRONMENT': 'production'}, 'refused on production'),
             'an unknown name': ({'HOOKRELAY_ENVIRONMENT': 'prod'}, 'HOOKRELAY_ENVIRONMENT must be beta, staging or production'),
             'no name': ({'HOOKRELAY_ENVIRONMENT': ''}, 'HOOKRELAY_ENVIRONMENT must be beta, staging or production'),
-            'a staging file on another host': ({'HOOKRELAY_PUBLIC_HOST': 'api.hook-relay.dev'}, 'DNS label "staging"'),
         }
         for label, (values, message) in cases.items():
             with self.subTest(label):
@@ -378,23 +377,20 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode, label)
                 self.assertIn(message, result.stderr)
 
-    def test_givenTheRelayFileChanged_whenChecked_thenTheNamedRelayIsTheOnlyOneAccepted(self):
-        # Given: a reviewed provider change edits deploy/keycloak/smtp-relay.conf alone
+    def test_givenAnotherRelayInADeployDirectory_whenChecked_thenOnlyThePinnedRelayIsAccepted(self):
+        # Given: the pin is a constant of deploy.sh (D-A23), so no file of a deploy directory can move it
         deploy_copy = self.work / 'deploy-other-relay'
         (deploy_copy / 'keycloak').mkdir(parents=True)
         (deploy_copy / 'keycloak' / 'smtp-relay.conf').write_text(
-            RELAY_FILE.read_text(encoding='utf-8').replace('smtp.resend.com', 'smtp.relay.example.org'))
-        self.resend(KEYCLOAK_SMTP_HOST='smtp.resend.com')
+            'KEYCLOAK_SMTP_RELAY_HOST=smtp.relay.example.org\nKEYCLOAK_SMTP_RELAY_PORT=587\n')
+        self.resend(KEYCLOAK_SMTP_HOST='smtp.relay.example.org', KEYCLOAK_SMTP_PORT='587')
 
         # When
-        old = self.run_function('check_smtp_settings', f'deploy_dir={deploy_copy}')
-        self.resend(KEYCLOAK_SMTP_HOST='smtp.relay.example.org')
-        new = self.run_function('check_smtp_settings', f'deploy_dir={deploy_copy}')
+        result = self.run_function('check_smtp_settings', f'deploy_dir={deploy_copy}')
 
         # Then
-        self.assertEqual(1, old.returncode)
-        self.assertIn('KEYCLOAK_SMTP_HOST must be smtp.relay.example.org', old.stderr)
-        self.assertEqual(0, new.returncode, new.stderr)
+        self.assertEqual(1, result.returncode)
+        self.assertIn('KEYCLOAK_SMTP_HOST must be smtp.resend.com', result.stderr)
 
     # ==================== KEYCLOAK DATABASE PASSWORD ROTATION (comment 13) ====================
 

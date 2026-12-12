@@ -354,7 +354,7 @@ table inet hookrelay_egress {
 
 	# Keycloak's SMTP egress (step A.1, network kc-egress of compose.smtp.yml): Keycloak (172.32.0.30)
 	# to its SMTP relay on a public address, TCP 465 (implicit TLS) only, and nothing else: the relay
-	# and port of deploy/keycloak/smtp-relay.conf (decision D-A19, Resend; no STARTTLS port since
+	# and port pinned in deploy/bin/deploy.sh (decision D-A19, Resend; no STARTTLS port since
 	# 2026-12-12). The relay's addresses are not pinned: they belong to a cloud load balancer and change;
 	# TLS trust and the host-name check authenticate the relay.
 	chain from_kc_egress {

@@ -227,7 +227,11 @@ RESTORE_NETWORK_HELPER = ROOT / 'scripts' / 'backup' / 'restore-network.sh'
 EGRESS_LOADER = DEPLOY / 'egress' / 'load-egress-policy.sh'
 RESTORE_NETWORK = {'network': 'hookrelay-restore', 'bridge': 'hr-restore', 'subnet': '172.35.0.0/24'}
 KEYCLOAK_DOCKERFILE = DEPLOY / 'keycloak' / 'Dockerfile'
-SMTP_RELAY_FILE = DEPLOY / 'keycloak' / 'smtp-relay.conf'
+# The SMTP relay pinned by deploy/bin/deploy.sh and deploy/keycloak/bin/configure-realm.sh (AUTH_PLAN
+# D-A23, Resend) and its implicit-TLS port, the only one chain from_kc_egress may accept (D-A25).
+SMTP_RELAY_HOST = 'smtp.resend.com'
+SMTP_RELAY_PORT = '465'
+SMTP_PIN_SCRIPTS = (DEPLOY / 'bin' / 'deploy.sh', DEPLOY / 'keycloak' / 'bin' / 'configure-realm.sh')
 STAGING_COMPOSE = DEPLOY / 'staging-receiver' / 'compose.yml'
 STAGING_ENV_EXAMPLE = DEPLOY / 'staging-receiver' / '.env.example'
 
@@ -1363,9 +1367,10 @@ def check_smtp_overlay(config):
     return found
 
 
-def relay_settings(text):
-    """KEY=VALUE lines of deploy/keycloak/smtp-relay.conf (comments and blank lines skipped)."""
-    return dict(line.split('=', 1) for line in text.splitlines() if line and not line.startswith('#') and '=' in line)
+def relay_pins(script):
+    """The values of the script's `readonly smtp_relay_host=...` and `readonly smtp_relay_port=...` lines."""
+    return {name: re.findall(rf'^readonly {name}=(\S*)$', script, re.MULTILINE)
+            for name in ('smtp_relay_host', 'smtp_relay_port')}
 
 
 def keycloak_stages(dockerfile):
@@ -1375,9 +1380,10 @@ def keycloak_stages(dockerfile):
     return references, final
 
 
-def check_smtp_settings(env_example, dockerfile, relay):
-    """The premises of Keycloak's SMTP (AUTH_PLAN Q-A03, decisions D-A19 to D-A24):
-    deploy/keycloak/smtp-relay.conf names one relay (a DNS name) and port 465; deploy/.env.prod.example
+def check_smtp_settings(env_example, dockerfile, scripts):
+    """The premises of Keycloak's SMTP (AUTH_PLAN Q-A03, decisions D-A19 to D-A26):
+    deploy/bin/deploy.sh and deploy/keycloak/bin/configure-realm.sh (scripts: name -> text) each pin
+    the relay smtp.resend.com and port 465 exactly once; deploy/.env.prod.example
     keeps SMTP off, names that relay and port and no secret (the relay's API key is the secret file
     keycloak-smtp-password only); deploy/keycloak/Dockerfile builds the file vault and edits the Java
     trust of its final stage itself: the eMudhra root deleted and the cross-certified eMudhra
@@ -1387,13 +1393,12 @@ def check_smtp_settings(env_example, dockerfile, relay):
     def problem(detail):
         found.append(Violation('smtp-overlay', detail))
 
-    relay_values = relay_settings(relay)
-    relay_host = relay_values.get('KEYCLOAK_SMTP_RELAY_HOST', '')
-    relay_port = relay_values.get('KEYCLOAK_SMTP_RELAY_PORT', '')
-    if not re.fullmatch(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+', relay_host):
-        problem(f'smtp-relay.conf KEYCLOAK_SMTP_RELAY_HOST is {relay_host!r}, not a DNS name')
-    if relay_port != '465':
-        problem(f'smtp-relay.conf KEYCLOAK_SMTP_RELAY_PORT is {relay_port!r}, expected 465 (implicit TLS, D-A19)')
+    relay_host, relay_port = SMTP_RELAY_HOST, SMTP_RELAY_PORT
+    for name, script in sorted(scripts.items()):
+        pins = relay_pins(script)
+        if pins != {'smtp_relay_host': [relay_host], 'smtp_relay_port': [relay_port]}:
+            problem(f'{name} pins the SMTP relay as {pins}, expected readonly smtp_relay_host={relay_host} and '
+                    f'smtp_relay_port={relay_port} once each (D-A23, D-A25)')
     settings = {}
     for line in env_example.splitlines():
         if line and not line.startswith('#') and '=' in line:
@@ -2212,7 +2217,7 @@ def check_monitoring_policy(text):
 def check_keycloak_policy(text):
     """Step A.1 (G.3): on edge only Caddy, the backend and the frontend reach Keycloak, on 8080 only
     (never the management port 9000); on data Keycloak reaches PostgreSQL only; kc-egress lets Keycloak
-    reach its SMTP relay's port (465, deploy/keycloak/smtp-relay.conf) on public addresses only."""
+    reach its SMTP relay's port (465, SMTP_RELAY_PORT) on public addresses only."""
     found = []
 
     def require(condition, detail):
@@ -2246,9 +2251,8 @@ def check_keycloak_policy(text):
         require(any(re.match(rf'^ip daddr @{name}\b.*\bdrop$', rule) for rule in smtp),
                 f'from_kc_egress does not drop @{name}')
     ports = [match.group(1) for rule in smtp for match in [re.match(r'^tcp dport (.+) accept$', rule)] if match]
-    relay_port = relay_settings(SMTP_RELAY_FILE.read_text(encoding='utf-8')).get('KEYCLOAK_SMTP_RELAY_PORT')
-    require(ports == [relay_port], f'from_kc_egress accepts TCP ports {ports}, expected only {relay_port} '
-                                   '(deploy/keycloak/smtp-relay.conf)')
+    require(ports == [SMTP_RELAY_PORT], f'from_kc_egress accepts TCP ports {ports}, expected only {SMTP_RELAY_PORT} '
+                                        '(the pinned relay port, D-A25)')
     require(smtp and smtp[-1].endswith('drop'), 'the kc-egress chain does not end with a drop')
     return found
 
@@ -2941,7 +2945,8 @@ def run_static():
         'smtp': (check_smtp_overlay(smtp_config)
                  + check_smtp_settings(ENV_EXAMPLE.read_text(encoding='utf-8'),
                                        KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'),
-                                       SMTP_RELAY_FILE.read_text(encoding='utf-8'))),
+                                       {path.relative_to(ROOT).as_posix(): path.read_text(encoding='utf-8')
+                                        for path in SMTP_PIN_SCRIPTS})),
         'postgres-volume': (check_postgres_volume(config, DEFAULT_POSTGRES_VOLUME)
                             + check_postgres_volume(override_config, OVERRIDE_POSTGRES_VOLUME)),
         'monitoring': (check_monitoring(config, runtime_dir) + check_memory_budget(config)

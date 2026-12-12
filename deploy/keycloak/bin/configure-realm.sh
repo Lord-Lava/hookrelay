@@ -51,10 +51,17 @@ read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file $env_file 
 config=/tmp/kcadm.config
 realm=hookrelay
 realm_template=$deploy_dir/keycloak/realm/hookrelay-realm.json
-relay_file=$deploy_dir/keycloak/smtp-relay.conf
+# The only SMTP relay Keycloak may use (AUTH_PLAN D-A23) and its implicit-TLS port, the only one the host
+# policy allows Keycloak (D-A25); deploy/bin/deploy.sh pins the same pair and
+# scripts/verify-compose-prod.py requires the two pins to agree.
+readonly smtp_relay_host=smtp.resend.com
+readonly smtp_relay_port=465
 # The file vault of deploy/compose.smtp.yml: KC_VAULT_DIR and the realm's file ${realm}_smtp-password.
 vault_file=/run/secrets/keycloak-vault/hookrelay_smtp-password
 admin_user=
+# Seconds between two emails of one user's Verify Email and Update Email actions (the realm file and
+# scripts/check-keycloak-realm.py carry the same value).
+email_resend_cooldown=120
 
 fail() {
 	echo "configure-realm: $*" >&2
@@ -165,15 +172,11 @@ if [ "$smtp_enabled" = true ]; then
 	smtp_from=$(setting KEYCLOAK_SMTP_FROM)
 	smtp_user=$(setting KEYCLOAK_SMTP_USER)
 	smtp_reply_to=$(setting KEYCLOAK_SMTP_REPLY_TO)
-	relay_host=$(sed -n -E 's/^KEYCLOAK_SMTP_RELAY_HOST=(.*)$/\1/p' "$relay_file" 2>/dev/null | tail -n 1)
-	relay_port=$(sed -n -E 's/^KEYCLOAK_SMTP_RELAY_PORT=(.*)$/\1/p' "$relay_file" 2>/dev/null | tail -n 1)
 	address='^[A-Za-z0-9._%+-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 	placeholder='(^|\.)(example\.(com|net|org)|invalid|example|localhost|test)$'
-	[[ $relay_host =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] && [[ $relay_port =~ ^[0-9]{1,5}$ ]] ||
-		fail "deploy/keycloak/smtp-relay.conf must name the relay (KEYCLOAK_SMTP_RELAY_HOST) and its port (KEYCLOAK_SMTP_RELAY_PORT)"
-	[ "$smtp_host" = "$relay_host" ] || fail "KEYCLOAK_SMTP_HOST must be $relay_host, the relay of deploy/keycloak/smtp-relay.conf"
-	[ "$smtp_port" = "$relay_port" ] ||
-		fail "KEYCLOAK_SMTP_PORT must be $relay_port (implicit TLS): the host policy allows Keycloak no other port"
+	[ "$smtp_host" = "$smtp_relay_host" ] || fail "KEYCLOAK_SMTP_HOST must be $smtp_relay_host, the pinned relay (decision D-A23)"
+	[ "$smtp_port" = "$smtp_relay_port" ] ||
+		fail "KEYCLOAK_SMTP_PORT must be $smtp_relay_port (implicit TLS): the host policy allows Keycloak no other port"
 	[[ $smtp_from =~ $address ]] || fail "KEYCLOAK_SMTP_FROM is not an email address"
 	[[ ! ${smtp_from#*@} =~ $placeholder ]] || fail "KEYCLOAK_SMTP_FROM is still a placeholder"
 	if [ -n "$smtp_reply_to" ]; then
@@ -198,16 +201,15 @@ if [ "$smtp_enabled" = true ]; then
 		fail "the running Keycloak image still trusts eMudhra (CVE-2026-91403): deploy a release built with the trust edit of deploy/keycloak/Dockerfile before SMTP"
 	fi
 	note "the running Keycloak trusts no eMudhra root"
+	# Port 465 is implicit TLS: TLS from the first byte, no STARTTLS step an on-path attacker could strip.
 	python3 - "$realm_template" "$smtp_host" "$smtp_port" "$smtp_from" "$smtp_user" "$smtp_reply_to" <<'PY' |
 import json, sys
 template, host, port, sender, user, reply_to = sys.argv[1:]
 display_name = json.load(open(template, encoding='utf-8')).get('displayName') or ''
 if not display_name.strip():
     sys.exit('configure-realm: the realm template has no displayName for the sender')
-implicit_tls = port in ('465', '2465')
 server = {'host': host, 'port': port, 'from': sender, 'fromDisplayName': display_name, 'auth': 'true',
-          'user': user, 'password': '${vault.smtp-password}',
-          'ssl': 'true' if implicit_tls else 'false', 'starttls': 'false' if implicit_tls else 'true'}
+          'user': user, 'password': '${vault.smtp-password}', 'ssl': 'true', 'starttls': 'false'}
 if reply_to:
     server['replyTo'] = reply_to
 print(json.dumps({'smtpServer': server, 'resetPasswordAllowed': True}))

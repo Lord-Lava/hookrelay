@@ -1,8 +1,8 @@
 # Keycloak's outbound email (step A.1 of docs/AUTH_PLAN.md, ADR-028). An overlay of compose.prod.yml,
 # used only when deploy/.env.prod sets KEYCLOAK_SMTP_ENABLED=true; deploy/bin/deploy.sh then adds
-# "-f compose.smtp.yml", and only on the staging host until the beta and production have the abuse
-# controls of decision D-A19. The relay is Resend's, smtp.resend.com on port 465 with implicit TLS
-# (question Q-A03, decisions D-A19 to D-A24; deploy/keycloak/smtp-relay.conf). Without the overlay
+# "-f compose.smtp.yml" (deploy.sh accepts SMTP for HOOKRELAY_ENVIRONMENT beta or staging; production
+# waits for the abuse controls of decision D-A19). The relay is Resend's, smtp.resend.com on port 465 with implicit TLS
+# (question Q-A03, decisions D-A19 to D-A26; the pin smtp_relay_host of deploy.sh). Without the overlay
 # Keycloak has no Internet egress at all, and email verification and password reset cannot complete
 # (docs/runbooks/keycloak-operations.md).
 #

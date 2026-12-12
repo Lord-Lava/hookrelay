@@ -1,7 +1,7 @@
 """Tests of deploy/keycloak/bin/configure-realm.sh against a fake `docker compose` (PR #48 review,
 comment 23): a failing kcadm.sh call must stop the script, never be read as "no roles"; and the
-realm's SMTP settings for Resend (AUTH_PLAN Q-A03, D-A19 to D-A25): only the relay and port of
-deploy/keycloak/smtp-relay.conf (smtp.resend.com, 465 implicit TLS), authentication always on, the
+realm's SMTP settings for Resend (AUTH_PLAN Q-A03, D-A19 to D-A26): only the relay and port the script
+pins (smtp.resend.com, 465 implicit TLS), authentication always on, the
 password as the vault reference ${vault.smtp-password} and only with the vault file mounted, the
 sender's display name from the realm template, "Forgot password" only with SMTP, and no SMTP on an
 image that still trusts eMudhra.
@@ -221,6 +221,7 @@ class ConfigureRealmTest(unittest.TestCase):
             'port 2465': ({'KEYCLOAK_SMTP_PORT': '2465'}, 'KEYCLOAK_SMTP_PORT must be 465'),
             'port 25': ({'KEYCLOAK_SMTP_PORT': '25'}, 'KEYCLOAK_SMTP_PORT must be 465'),
             'another relay': ({'KEYCLOAK_SMTP_HOST': 'smtp.example.org'}, 'KEYCLOAK_SMTP_HOST must be smtp.resend.com'),
+            'a look-alike relay': ({'KEYCLOAK_SMTP_HOST': 'smtp.resend.com.example.org'}, 'KEYCLOAK_SMTP_HOST must be smtp.resend.com'),
             'placeholder sender': ({'KEYCLOAK_SMTP_FROM': 'no-reply@notify.example.com'}, 'placeholder'),
             'sender without domain': ({'KEYCLOAK_SMTP_FROM': 'no-reply'}, 'KEYCLOAK_SMTP_FROM'),
             'placeholder reply-to': ({'KEYCLOAK_SMTP_REPLY_TO': 'support@example.org'}, 'placeholder'),
