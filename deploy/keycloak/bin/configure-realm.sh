@@ -14,14 +14,18 @@
 #   - disables direct access grants on realm hookrelay's built-in admin-cli client;
 #   - removes offline_access from the default role default-roles-hookrelay (Keycloak's import adds
 #     it back while it creates the built-in offline_access client scope, so the realm file cannot);
+#   - sets the per-user cooldown between two emails of the Verify Email and Update Email required
+#     actions to 120 seconds (config emailResendCooldownSeconds of Keycloak 26.8.2, default 30; AUTH_PLAN
+#     D-A19, abuse path "verification resend" and "email change"), whatever the SMTP setting, so a realm
+#     that predates the setting gets it too (the realm file carries it for a new realm);
 #   - with KEYCLOAK_SMTP_ENABLED=true sets the realm's SMTP server from KEYCLOAK_SMTP_HOST, _PORT,
 #     _FROM, _USER and the optional _REPLY_TO of deploy/.env.prod, and turns "Forgot password" on; with
 #     false it clears the SMTP server and turns "Forgot password" off, because a reset email could not
-#     be sent (question Q-A03: Resend's relay, decisions D-A19 to D-A24; SMTP only on staging).
+#     be sent (question Q-A03: Resend's relay, decisions D-A19 to D-A26; SMTP on the beta and staging).
 #
-# SMTP settings (Keycloak 26.8.2 smtpServer). The host and port must be those of
-# deploy/keycloak/smtp-relay.conf (smtp.resend.com, 465): implicit TLS (ssl=true, starttls=false), the
-# only port the host policy allows Keycloak; authentication is always on. The password is the vault
+# SMTP settings (Keycloak 26.8.2 smtpServer). The host and port must be the pinned relay below
+# (smtp.resend.com, 465): implicit TLS (ssl=true, starttls=false), the only port the host policy allows
+# Keycloak; authentication is always on. The password is the vault
 # reference ${vault.smtp-password} (decision D-A22): Keycloak reads the key from the file
 # /run/secrets/keycloak-vault/hookrelay_smtp-password that deploy/compose.smtp.yml mounts, so the key is
 # in neither the realm, the database nor its backups; the script never reads it. Keycloak's SMTP client
@@ -165,6 +169,13 @@ if grep -qx offline_access <<<"$default_roles"; then
 	kcadm remove-roles -r "$realm" --rname "default-roles-$realm" --rolename offline_access
 fi
 note "default-roles-$realm grants no offline_access"
+
+# -s merges into the action's existing config, so any other key of it stays.
+for action in VERIFY_EMAIL UPDATE_EMAIL; do
+	kcadm update "authentication/required-actions/$action/config" -r "$realm" \
+		-s "config.emailResendCooldownSeconds=$email_resend_cooldown"
+done
+note "Verify Email and Update Email resend no sooner than ${email_resend_cooldown} s after the last email of a user"
 
 if [ "$smtp_enabled" = true ]; then
 	smtp_host=$(setting KEYCLOAK_SMTP_HOST)

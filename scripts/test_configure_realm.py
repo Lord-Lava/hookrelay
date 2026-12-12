@@ -54,6 +54,7 @@ server = document.get("smtpServer") or {}
 if "password" in server and not server["password"].startswith("${vault."):
     server["password"] = bool(server["password"])  # a literal password would be a secret: never recorded
 print(json.dumps(document, sort_keys=True))' >>"${FAKE_REALM_LOG:?}" ;;
+*" update authentication/required-actions/"*) echo "$*" >>"${FAKE_ACTION_LOG:?}"; [ "${FAKE_ACTION_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
 *" update "*) cat >/dev/null; exit 0 ;;
 *" get-roles "*" --uusername "*)
   [ "${FAKE_SERVICE_ROLES_FAIL:-}" = 1 ] && { echo "HTTP 503 Service Unavailable" >&2; exit 1; }
@@ -89,8 +90,11 @@ class ConfigureRealmTest(unittest.TestCase):
         self.log.write_text('')
         self.realm_log = self.work / 'realm-updates.log'
         self.realm_log.write_text('')
+        self.action_log = self.work / 'required-action-updates.log'
+        self.action_log.write_text('')
         self.environment = dict(os.environ, HOOKRELAY_ENV_FILE=str(self.env_file), HOOKRELAY_COMPOSE=str(fake),
-                                FAKE_LOG=str(self.log), FAKE_REALM_LOG=str(self.realm_log))
+                                FAKE_LOG=str(self.log), FAKE_REALM_LOG=str(self.realm_log),
+                                FAKE_ACTION_LOG=str(self.action_log))
 
     def tearDown(self):
         subprocess.run(['rm', '-rf', str(self.work)], check=True)
@@ -158,6 +162,38 @@ class ConfigureRealmTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertNotIn('grants no offline_access', result.stdout)
         self.assertNotIn('realm hookrelay configured', result.stdout)
+
+    # ==================== EMAIL RESEND COOLDOWN ====================
+
+    def test_givenAnyRealm_whenConfigured_thenVerifyAndUpdateEmailCooldownIs120Seconds(self):
+        for smtp in (False, True):
+            with self.subTest(smtp=smtp):
+                # Given: SMTP off (setUp's environment) and on
+                self.action_log.write_text('')
+                if smtp:
+                    self.smtp_settings()
+
+                # When
+                result = self.configure()
+
+                # Then: one merge-update of each action's config (Keycloak 26.8.2 emailResendCooldownSeconds)
+                self.assertEqual(0, result.returncode, result.stderr)
+                updates = self.action_log.read_text().splitlines()
+                self.assertEqual(2, len(updates), updates)
+                for alias, line in zip(('VERIFY_EMAIL', 'UPDATE_EMAIL'), updates):
+                    self.assertIn(f'update authentication/required-actions/{alias}/config -r hookrelay', line)
+                    self.assertIn('-s config.emailResendCooldownSeconds=120', line)
+                self.assertIn('resend no sooner than 120 s', result.stdout)
+
+    def test_givenTheCooldownCannotBeSet_whenConfigured_thenStopsWithoutClaimingTheRealmIsConfigured(self):
+        # When
+        result = self.configure(FAKE_ACTION_FAIL='1')
+
+        # Then
+        self.assertNotEqual(0, result.returncode)
+        self.assertNotIn('resend no sooner than', result.stdout)
+        self.assertNotIn('realm hookrelay configured', result.stdout)
+        self.assertEqual([], self.realm_updates(), 'the SMTP step is not reached')
 
     # ==================== SMTP (RESEND) ====================
 

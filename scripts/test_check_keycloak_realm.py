@@ -249,6 +249,26 @@ class CheckKeycloakRealmTest(unittest.TestCase):
                 # Then
                 self.assertIn('required-actions', rules(violations))
 
+    def test_givenEmailResendCooldownChanged_whenChecked_thenViolation(self):
+        # Keycloak's default is 30 s; the realm raises it to 120 s for Verify Email and Update Email
+        for alias, value in (('VERIFY_EMAIL', None), ('VERIFY_EMAIL', '30'), ('UPDATE_EMAIL', None),
+                             ('UPDATE_EMAIL', '0'), ('UPDATE_EMAIL', 120)):
+            with self.subTest(alias=alias, value=value):
+                # Given
+                realm = template()
+                config = next(action for action in realm['requiredActions'] if action['alias'] == alias)['config']
+                if value is None:
+                    config.pop('emailResendCooldownSeconds')
+                else:
+                    config['emailResendCooldownSeconds'] = value
+
+                # When
+                violations = check.check_realm(realm, 'deploy')
+
+                # Then
+                self.assertIn('required-actions', rules(violations))
+                self.assertTrue([v for v in violations if 'emailResendCooldownSeconds' in v.detail and alias in v.detail])
+
     def test_givenDefaultRoleWithOfflineAccess_whenChecked_thenViolation(self):
         # Given
         realm = template()

@@ -3474,6 +3474,15 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
         check=False, timeout=120)
     realm_settings = live.exec('keycloak', '/opt/keycloak/bin/kcadm.sh', 'get', 'realms/hookrelay', '--fields',
                                'resetPasswordAllowed,smtpServer', '--config', kcadm_config, timeout=120)
+    cooldowns = {}
+    for action in ('VERIFY_EMAIL', 'UPDATE_EMAIL'):
+        action_config = live.exec('keycloak', '/opt/keycloak/bin/kcadm.sh', 'get',
+                                  f'authentication/required-actions/{action}/config', '-r', 'hookrelay',
+                                  '--config', kcadm_config, timeout=120)
+        try:
+            cooldowns[action] = json.loads(action_config.stdout or '{}').get('config', {}).get('emailResendCooldownSeconds')
+        except json.JSONDecodeError:
+            cooldowns[action] = None
     live.exec('keycloak', 'rm', '-f', kcadm_config, timeout=30)
     try:
         realm = json.loads(realm_settings.stdout or '{}')
@@ -3485,9 +3494,11 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
         listing, blocked, trust.expected_fingerprints(KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8')))
     report.check('live-keycloak-smtp-off',
                  signed_in.returncode == 0 and realm_settings.returncode == 0 and realm.get('resetPasswordAllowed') is False
-                 and not realm.get('smtpServer') and 'forgot password off' in runs[1].stdout and not trust_findings,
+                 and not realm.get('smtpServer') and 'forgot password off' in runs[1].stdout and not trust_findings
+                 and set(cooldowns.values()) == {'120'},
                  f'realm hookrelay: resetPasswordAllowed {realm.get("resetPasswordAllowed")!r}, smtpServer '
-                 f'{"empty" if not realm.get("smtpServer") else "set"}; trust store {listing.count("trustedCertEntry")} '
+                 f'{"empty" if not realm.get("smtpServer") else "set"}; emailResendCooldownSeconds {cooldowns}; '
+                 f'trust store {listing.count("trustedCertEntry")} '
                  f'entries; findings {trust_findings or "none"}'
                  + ('' if signed_in.returncode == 0 else f'; sign-in: {signed_in.stderr.strip()[-200:]}'))
 
