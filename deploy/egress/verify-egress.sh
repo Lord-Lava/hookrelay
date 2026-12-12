@@ -513,6 +513,36 @@ expect_no_route() { # JSON, label, targets...: dropped (no answer) or no route a
 		esac
 	done
 }
+# The targets of the Alertmanager probes (sets other_ports, blocked, reached and https_reached): the
+# relay's port as admitted by the loaded rule, whether the rule is restricted to pinned addresses
+# (HOOKRELAY_ALERT_SMTP_V4), the relay's host name from the environment file, and whether the dead
+# man's switch's HTTPS is admitted. The positive probe is the configured relay in both modes: a pinned
+# set may hold CIDRs whose base address serves nothing (CodeRabbit review of PR #95, comment
+# 4897865861). With pinned addresses, a public address outside them on the relay's port is dropped.
+alert_probe_targets() { # relay_port pinned(true|false) relay_host heartbeat_https(true|false)
+	local relay_port=$1 pinned=$2 relay_host=$3 heartbeat_https=$4 port
+	other_ports=()
+	for port in 465 587; do
+		[ "$port" = "$relay_port" ] || other_ports+=("1.1.1.1:$port")
+	done
+	# Dropped on alert-egress whatever the settings: special-purpose (also on the relay port and on
+	# 443), platform (also on 443), another port, the other SMTP port, with pinned addresses any other
+	# address on the relay port, and without the dead man's switch any HTTPS.
+	blocked=(169.254.169.254:80 168.63.129.16:80 1.1.1.1:80 "${other_ports[@]}" "10.0.0.1:${relay_port:-465}"
+		"169.254.169.254:${relay_port:-465}" 10.0.0.1:443 169.254.169.254:443 168.63.129.16:443)
+	[ "$pinned" != true ] || [ -z "$relay_port" ] || blocked+=("1.1.1.1:$relay_port")
+	reached=()
+	if [ -n "$relay_port" ] && [ -n "$relay_host" ]; then
+		reached=("$relay_host:$relay_port")
+	fi
+	if [ "$heartbeat_https" = true ]; then
+		# A TLS port of a public address answers; no ping is sent to Healthchecks.io.
+		https_reached=(1.1.1.1:443)
+	else
+		https_reached=()
+		blocked+=(1.1.1.1:443)
+	fi
+}
 prometheus=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=prometheus)
 alertmanager=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=alertmanager)
 grafana=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=grafana)
@@ -575,40 +605,16 @@ if [ -n "$alertmanager" ]; then
 	relay_rule=$(nft list chain inet hookrelay_egress alert_smtp_targets 2>/dev/null |
 		sed -n -E 's/^[[:space:]]*((ip daddr @alert_smtp_v4 )?tcp dport [0-9]+ accept)[[:space:]]*$/\1/p' | head -n 1)
 	relay_port=$(sed -n -E 's/.*tcp dport ([0-9]+) accept/\1/p' <<<"$relay_rule")
-	relay_pinned=
-	case "$relay_rule" in *@alert_smtp_v4*)
-		relay_pinned=$(nft list set inet hookrelay_egress alert_smtp_v4 2>/dev/null | sed -n -E 's/.*elements = \{ ([0-9.]+).*/\1/p' | head -n 1) ;;
-	esac
+	relay_pinned=false
+	case "$relay_rule" in *@alert_smtp_v4*) relay_pinned=true ;; esac
 	# The relay's name (not a secret) from the environment file deploy.sh uses.
 	env_file=${HOOKRELAY_ENV_FILE:-$(cd "$(dirname "$0")/.." && pwd)/.env.prod}
 	relay_host=$(sed -n 's/^HOOKRELAY_ALERT_SMTP_HOST=//p' "$env_file" 2>/dev/null | tail -n 1)
-	other_ports=()
-	for port in 465 587; do
-		[ "$port" = "$relay_port" ] || other_ports+=("1.1.1.1:$port")
-	done
 	# The dead man's switch (HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true): HTTPS to public addresses.
 	heartbeat_https=false
 	heartbeat_rules=$(nft list chain inet hookrelay_egress alert_heartbeat_targets 2>/dev/null || true)
 	grep -Eq '^[[:space:]]*tcp dport 443 accept[[:space:]]*$' <<<"$heartbeat_rules" && heartbeat_https=true
-	# Dropped on alert-egress whatever the settings: special-purpose (also on the relay port and on
-	# 443), platform (also on 443), another port, the other SMTP port, with pinned addresses any other address on the
-	# relay port, and without the dead man's switch any HTTPS.
-	blocked=(169.254.169.254:80 168.63.129.16:80 1.1.1.1:80 "${other_ports[@]}" "10.0.0.1:${relay_port:-465}"
-		"169.254.169.254:${relay_port:-465}" 10.0.0.1:443 169.254.169.254:443 168.63.129.16:443)
-	[ -z "$relay_pinned" ] || blocked+=("1.1.1.1:$relay_port")
-	reached=()
-	if [ -n "$relay_pinned" ]; then
-		reached=("$relay_pinned:$relay_port")
-	elif [ -n "$relay_port" ] && [ -n "$relay_host" ]; then
-		reached=("$relay_host:$relay_port")
-	fi
-	if [ "$heartbeat_https" = true ]; then
-		# A TLS port of a public address answers; no ping is sent to Healthchecks.io.
-		https_reached=(1.1.1.1:443)
-	else
-		https_reached=()
-		blocked+=(1.1.1.1:443)
-	fi
+	alert_probe_targets "$relay_port" "$relay_pinned" "$relay_host" "$heartbeat_https"
 	alert_output=$(probe_in "$alertmanager" 172.33.0.10:9090 "${blocked[@]}" "${reached[@]}" "${https_reached[@]}")
 	echo "Alertmanager probe results (from 172.33.0.20 and 172.34.0.20): $alert_output"
 	expect_blocked "$alert_output" "Alertmanager, not the relay" 172.33.0.10:9090
@@ -616,7 +622,7 @@ if [ -n "$alertmanager" ]; then
 		expect_blocked "$alert_output" "Alertmanager, not the relay" "${blocked[@]}"
 		expect_growth alert_egress_denied "$alert_before" "${#blocked[@]}"
 		if [ "${#reached[@]}" -gt 0 ]; then
-			expect_connected "$alert_output" "Alertmanager, the SMTP relay (egress.conf port ${relay_port}${relay_pinned:+, pinned addresses})" "${reached[@]}"
+			expect_connected "$alert_output" "Alertmanager, the SMTP relay $relay_host (egress.conf port ${relay_port}$([ "$relay_pinned" != true ] || echo ', pinned addresses'))" "${reached[@]}"
 		elif [ -n "$relay_port" ]; then
 			echo "[NOT VERIFIED] alert email: port $relay_port is admitted, but $env_file names no HOOKRELAY_ALERT_SMTP_HOST to probe"
 		else

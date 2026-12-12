@@ -2,10 +2,12 @@
 
 verify-egress.sh runs on a host with the policy loaded and is not sourceable, so these tests take
 the pieces they need out of the script's own text: the Python TCP probe (the heredoc tcp_probe) and
-the shell functions outcome_of and expect_no_route, and run them alone.
+the shell functions outcome_of, expect_no_route and alert_probe_targets, and run them alone.
 
   - comment 4897865855: a refusal (TCP reset) means the packets reached the destination, so
     expect_no_route accepts only "timeout" and "unreachable" (ENETUNREACH or EHOSTUNREACH);
+  - comment 4897865861: the positive probe of the SMTP relay is HOOKRELAY_ALERT_SMTP_HOST in both
+    modes, never the base address of a pinned CIDR, and the restriction probes stay.
 """
 import json
 import re
@@ -39,7 +41,7 @@ def tcp_probe_source():
 def run_shell(body):
     helpers = ('failures=0\npass() { echo "[PASS] $*"; }\n'
                'failed() { echo "[FAIL] $*"; failures=$((failures + 1)); }\n')
-    script = helpers + '\n'.join(shell_function(name) for name in ('outcome_of', 'expect_no_route'))
+    script = helpers + '\n'.join(shell_function(name) for name in ('outcome_of', 'expect_no_route', 'alert_probe_targets'))
     return subprocess.run(['bash', '-c', script + '\n' + body], capture_output=True, text=True, timeout=30, check=False)
 
 
@@ -99,6 +101,44 @@ class ExpectNoRouteTest(unittest.TestCase):
 
         # Then
         self.assertIn('failures=1', result.stdout)
+
+
+class AlertProbeTargetsTest(unittest.TestCase):
+
+    def targets(self, relay_port, pinned, relay_host, heartbeat):
+        result = run_shell(f'alert_probe_targets "{relay_port}" {pinned} "{relay_host}" {heartbeat}; '
+                           'printf "reached=%s\\n" "${reached[*]-}"; printf "blocked=%s\\n" "${blocked[*]}"; '
+                           'printf "https=%s\\n" "${https_reached[*]-}"')
+        self.assertEqual(0, result.returncode, result.stderr)
+        return dict(line.split('=', 1) for line in result.stdout.splitlines())
+
+    def test_givenPinnedOrPublicRelay_whenTargetsChosen_thenTheConfiguredRelayIsTheOnePositiveProbe(self):
+        for pinned in ('false', 'true'):
+            with self.subTest(pinned=pinned):
+                # When
+                targets = self.targets('465', pinned, 'smtp.resend.com', 'true')
+
+                # Then: never an address taken from the pinned set (a CIDR's base address)
+                self.assertEqual('smtp.resend.com:465', targets['reached'])
+                self.assertEqual('1.1.1.1:443', targets['https'])
+
+    def test_givenPinnedRelay_whenTargetsChosen_thenAnAddressOutsideThePinsStaysBlocked(self):
+        # When
+        pinned = self.targets('587', 'true', 'smtp.resend.com', 'false').get('blocked', '').split()
+        public = self.targets('587', 'false', 'smtp.resend.com', 'false').get('blocked', '').split()
+
+        # Then
+        self.assertIn('1.1.1.1:587', pinned)
+        self.assertNotIn('1.1.1.1:587', public)
+        for target in ('169.254.169.254:587', '10.0.0.1:587', '1.1.1.1:465', '1.1.1.1:443', '168.63.129.16:443'):
+            self.assertIn(target, pinned)
+
+    def test_givenNoRelayHost_whenTargetsChosen_thenNothingIsProbedAsTheRelay(self):
+        # When
+        targets = self.targets('465', 'true', '', 'false')
+
+        # Then
+        self.assertEqual('', targets['reached'])
 
 
 if __name__ == '__main__':
