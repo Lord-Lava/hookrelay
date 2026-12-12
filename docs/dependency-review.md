@@ -1449,27 +1449,71 @@ licence of `vscode-ripgrep`, which the notices include.
 
 ### Sample toolchain images
 
-The verification samples run offline (`--network none`, read-only root file system, the caller's
-user) in the repository's existing `node:26.15.0-alpine3.24`, `python:3.13.18-alpine` and
-`eclipse-temurin:25.0.5_8-jdk-noble` pins (the Temurin image also carries OpenSSL 3.0.13, used by
-the curl/OpenSSL sample) and one new image:
+The verification samples run in four pinned toolchain images (`TOOLCHAIN_IMAGES` of
+`docs-site/scripts/run-samples.ts`). Every container runs with `--network none`, a read-only root
+file system, `--cap-drop ALL`, `no-new-privileges` and the caller's user ID, and runs only this
+repository's sample and harness code against the receiver contract's synthetic vectors; nothing
+ships from these images. By the maintainer's decision of 2026-12-12 the images are **gated in CI
+now**: `scripts/scan-docs-sample-images.sh` (job `docs-site-samples` of `docs-site-gates.yml`, a
+required step) runs `scripts/scan-containers.sh` on each image with its HIGH/CRITICAL threshold and
+only the exceptions of `docs-site/sample-images.trivyignore.yaml`.
 
-- `golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868`,
-  the Docker Official Image's multi-platform index (linux/amd64 and linux/arm64, created
-  2026-12-08, `org.opencontainers.image.base.name` alpine:3.24), Go 1.27.5, the newest stable
-  release on 2026-12-11 (the plan's Section 16 reading).
-- Trivy 0.76.2 (pinned image, offline, the database of 2026-12-11) found no vulnerability in the Go
-  toolchain binaries and 7 HIGH findings in the Alpine base packages, all fixed upstream:
-  `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r31 (CVE-2026-140044, fixed in 1.37.0-r32:
-  the BusyBox HTTP daemon's unconfigured document root) and `libcrypto3`/`libssl3` 3.5.9-r0
-  (CVE-2026-107494 and CVE-2026-124709, QUIC denial of service, fixed in 3.5.10-r0 and 3.5.9-r2).
-  None is reachable from the sample run (no network, no HTTP daemon, no QUIC); the image runs only
-  this repository's sample code and ships nothing. A CI scan gate for the toolchain images is **not
-  wired** in DD.1: gating them on HIGH needs reviewed exceptions like the Newman image's
-  (`postman/newman/trivyignore.yaml`), which is the maintainer's decision; until then a newer digest
-  of the image is the remedy, applied by the manual refresh of
-  [dependency-update-procedure.md](dependency-update-procedure.md) (Dependabot does not read
-  `docs-site/scripts/run-samples.ts`).
+**Re-pins (2026-12-12).** Docker Hub's official `node` and `golang` repositories publish Alpine 3.25
+variants of the same releases whose BusyBox and OpenSSL packages fix the seven HIGH findings of the
+Alpine 3.24 images (CVE-2026-140044 in `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r31;
+CVE-2026-107494 and CVE-2026-124709 in `libcrypto3`/`libssl3` 3.5.9-r0). Both indexes were read from
+`docker.io` with `docker buildx imagetools inspect` (linux/amd64 and linux/arm64 present). Alpine
+3.25.0 is a stable release of 2026-12-03, supported until 2028-11-01
+(`https://alpinelinux.org/releases.json`, read on 2026-12-12); Trivy 0.76.2's end-of-life table does
+not list it yet, which only produces a warning.
+
+- `node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e`
+  (also the current `node:26.15.0-alpine` and `node:26-alpine`, created 2026-12-09), replacing the
+  dashboard's `node:26.15.0-alpine3.24` pin for the samples only; the dashboard, Newman and the
+  documentation build keep theirs.
+- `golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1`
+  (also the current `golang:1.27-alpine`, created 2026-12-08), replacing
+  `golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868`,
+  which is still the newest Alpine 3.24 build; Go 1.27.5 is the newest stable release (1.27.6 does
+  not exist on 2026-12-12).
+- `python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5`
+  (the repository's receiver and probe pin) and
+  `eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e`
+  (the backend build pin, which also carries the OpenSSL 3 command line of the shell sample) are
+  unchanged: the current `python:3.13.18-alpine` digest
+  (`sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d`) has the same five
+  findings, and the current `eclipse-temurin:25.0.5_8-jdk-noble` digest is the pinned one; the newer
+  `eclipse-temurin:25.0.5.1_2-jdk-noble` (`sha256:e1a6ad3d…`) still has glibc 2.39-0ubuntu8.12.
+
+**Findings and exceptions** (Trivy 0.76.2, pinned image, database of 2026-12-11, linux/arm64;
+`trivy-docs-sample-<image>.json`). No current upstream image fixes these, so each has a narrow,
+version-scoped entry in `docs-site/sample-images.trivyignore.yaml` that expires on **2027-03-12** (90
+days; the deploy exceptions' 92-day bound, enforced by `scripts/test_scan_docs_sample_images.py`).
+Status: **approved by the maintainer on 2026-12-12**, after the independent review agreed with
+all 28 entries (AGENTS.md section 4.5). Owner: the maintainer.
+
+| Image | Advisories | Package (exact) | Why it is not reachable | Removal condition |
+|---|---|---|---|---|
+| `node:26.15.0-alpine3.25` | CVE-2026-140118, CVE-2026-140119, CVE-2026-140229, CVE-2026-140230, CVE-2026-140231, CVE-2026-140234, CVE-2026-140235, CVE-2026-140236, CVE-2026-140238, CVE-2026-140239, CVE-2026-140240, CVE-2026-140241, CVE-2026-140242, CVE-2026-140244, CVE-2026-140245, CVE-2026-140246, CVE-2026-140247, CVE-2026-140248, CVE-2026-140249, CVE-2026-140250, CVE-2026-140251, CVE-2026-140252 (all HIGH; fixed in tar 8.0.0, 8.0.2 or 7.5.24) | `pkg:npm/tar@7.5.22`, path `usr/local/lib/node_modules/npm/node_modules/tar/package.json` only (npm's bundled copy) | Archive extraction by the npm command line; the samples run `node` on the repository's files and never start npm, so tar never reads an archive. Both Node.js 26.15.0 images (Alpine 3.24 and 3.25) bundle the same npm. | A Node.js image whose npm bundles a fixed tar. |
+| `python:3.13.18-alpine` | CVE-2026-114613 and GHSA-6v7p-g79w-8964 (`msgpack`), CVE-2025-47273 (`setuptools`), CVE-2026-97687 and CVE-2026-97689 (`urllib3`) | `pkg:pypi/msgpack@1.1.2`, `pkg:pypi/setuptools@70.3.0`, `pkg:pypi/urllib3@2.7.0`, copies vendored by the bundled pip | The samples run `python3 -I` on files that import the standard library only; pip never runs. The same advisories are excepted for the deployed receiver in `deploy/trivyignore.yaml`. | A Python image whose pip vendors fixed copies. |
+| `eclipse-temurin:25.0.5_8-jdk-noble` | CVE-2026-136270 (USN-9730-1, glibc `gettext()` `OUTPUT_CHARSET` handling in privileged AT_SECURE programs; fixed in 2.39-0ubuntu8.13) | `pkg:deb/ubuntu/libc-bin@2.39-0ubuntu8.12`, `libc6@2.39-0ubuntu8.12`, `locales@2.39-0ubuntu8.12` | Exploitation needs a setuid program run with attacker-chosen environment; the samples run `javac`, `java` and `openssl` as the caller and never run a setuid program, and `no-new-privileges` with no capabilities means none could gain privileges. | A Temurin image with glibc 2.39-0ubuntu8.13 or later. |
+| `golang:1.27.5-alpine3.25` | none (the Go toolchain binaries and Alpine 3.25 packages have no HIGH or CRITICAL finding) | | | |
+
+**Evidence (2026-12-12, macOS arm64, Docker Engine 29.9.3).** `scripts/scan-docs-sample-images.sh`
+with the ignore file: Node.js 0 unsuppressed and 22 suppressed findings, Python 0 and 5, Go 0 and
+0. Temurin: the full scan stopped locally because Trivy's Java database cannot be downloaded through
+the workstation's TLS-re-signing network (the image's only jar is the JDK's `jrt-fs.jar`); its
+operating-system packages, scanned directly with the same flags and ignore file
+(`--pkg-types os`), gave 0 unsuppressed and 3 suppressed. **The full Temurin scan is verified in CI
+only.** Red-first: with every `expired_at` set to 2026-12-01 the Node.js scan failed with its 22
+findings reported again; the previous `golang:1.27.5-alpine3.24` digest and the dashboard's
+`node:26.15.0-alpine3.24` digest each failed with the seven Alpine findings, which no entry covers.
+`scripts/check-image-pins.py` now also requires every `TOOLCHAIN_IMAGES` entry and the Playwright
+image of `docs-site/scripts/e2e-in-container.sh` to be pinned by digest (red-first: the Go entry
+without its digest failed the check). Scans on linux/amd64 (the CI runners) were not run locally.
+Dependabot does not read `run-samples.ts`, so a newer digest arrives by the manual refresh of
+[dependency-update-procedure.md](dependency-update-procedure.md); an exception that expires fails the
+gate, which forces that review.
 
 ### API-reference renderer evaluation (D-DD05, Section 7.3)
 

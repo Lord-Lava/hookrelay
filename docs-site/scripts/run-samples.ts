@@ -9,8 +9,9 @@
 // build/samples/cases.tsv; each harness under test/samples/ prints "PASS <case>" or "FAIL <case>"
 // per case. A run fails when a container exits non-zero or when its PASS lines differ from the
 // expected case names, so a harness that skips a case cannot pass. Every container runs with
-// --network none, a read-only root file system and the caller's user ID. --samples points at
-// another samples directory (the red-first fixtures of test/run-samples.test.ts use it).
+// --network none, a read-only root file system, no capabilities, no-new-privileges and the
+// caller's user ID. --samples points at another samples directory (the red-first fixtures of
+// test/run-samples.test.ts use it).
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -20,14 +21,17 @@ import { SITE_ROOT } from './lib/paths.ts';
 import { readPublishedFile } from './lib/sources.ts';
 import { casesTsv, parseVectors, verificationCases, type VerificationCase } from './lib/vectors.ts';
 
-// The toolchain images (PROPOSED pins of Section 6.5): the repository's existing Node.js, Python
-// and Temurin pins and the Go image of DD.1. scripts/check-stack-versions.py compares each with
+// The toolchain images (PROPOSED pins of Section 6.5): the repository's existing Python and Temurin
+// pins, and Node.js and Go on Alpine 3.25, whose BusyBox and OpenSSL packages fix the HIGH advisories
+// of the Alpine 3.24 images (docs/dependency-review.md, "Sample toolchain images"). Every image passes
+// the Trivy gate of scripts/scan-docs-sample-images.sh, with only the reviewed, expiring exceptions of
+// docs-site/sample-images.trivyignore.yaml. scripts/check-stack-versions.py compares each with
 // docs/stack-versions.md; Dependabot does not see them, so docs/dependency-update-procedure.md's
 // manual refresh applies.
 export const TOOLCHAIN_IMAGES = {
-  node: 'node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392',
+  node: 'node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e',
   python: 'python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5',
-  go: 'golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868',
+  go: 'golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1',
   // Temurin's Ubuntu 24.04 image also carries the OpenSSL 3 command line that the shell sample uses.
   java: 'eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e',
 } as const;
@@ -171,8 +175,11 @@ function execute(run: Run & { samples: string }): string[] {
   const command = run.name === 'section9-python'
     ? run.command.map((part) => (part === '/work/cases.tsv' ? '/work/cases-standard.tsv' : part))
     : run.command;
+  // No network, no capabilities and no privilege gain (the reachability statements of
+  // sample-images.trivyignore.yaml rely on these flags).
   const result = spawnSync('docker', ['run', '--rm', '--network', 'none', '--read-only', '--tmpfs', '/tmp:exec',
-    ...user, ...mounts, ...env, run.image, ...command], { encoding: 'utf8', timeout: 300_000 });
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', ...user, ...mounts, ...env, run.image, ...command],
+    { encoding: 'utf8', timeout: 300_000 });
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
   const expected = run.cases.map((entry) => (run.rename ? run.rename(entry.name) : entry.name));
   const problems = verdict(run.name, result.error ? `docker could not run: ${result.error.message}` : result.status, output, expected);
