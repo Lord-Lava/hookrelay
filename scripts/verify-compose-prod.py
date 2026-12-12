@@ -1722,7 +1722,7 @@ def check_egress_policy(text):
     require(re.search(r'iifname\s+"hr-egress"\s+jump\s+from_egress', forward), 'hr-egress is not filtered')
     require(re.search(r'iifname\s+"hr-data"\s+jump\s+from_data', forward), 'hr-data is not filtered')
     require(re.search(r'iifname\s+"hr-backup"\s+jump\s+from_backup', forward), 'hr-backup egress is not filtered')
-    require(re.search(r'oifname\s+"hr-backup"\s+ct\s+state\s+new\b.*\bdrop\b', forward),
+    require(any(is_inbound_drop(rule, 'hr-backup') for rule in chain_rules(text, 'forward')),
             'new inbound connections into hr-backup are not dropped')
     egress = nft_chain(text, 'from_egress')
     require(re.search(r'^\s*meta\s+nfproto\s+ipv6\b.*\bdrop\s*$', egress, re.MULTILINE),
@@ -1781,6 +1781,20 @@ def chain_rules(text, name):
 POLICY_MARKER = 'hookrelay-egress-policy sha256:@POLICY_SHA256@'
 UNKNOWN_BRIDGE_RULE = 'iifname "hr-*" counter name "unknown_bridge_denied" drop'
 OBS_INBOUND_DROP = 'oifname "hr-obs" iifname != "hr-obs" ct state new counter name "obs_denied" drop'
+# Bridges whose inbound drop may exempt the bridge itself (iifname != "<bridge>"): those whose containers
+# open connections to each other and whose own chain comes after the drop. Only hr-obs needs it (Prometheus
+# to Alertmanager, Grafana to Prometheus); hr-restore's own chain comes before its drop instead, and every
+# other public-range bridge has one member.
+SELF_EXEMPT_BRIDGES = frozenset({'hr-obs'})
+
+
+def is_inbound_drop(rule, bridge):
+    """rule is exactly the inbound drop of bridge: every new connection whose output interface is the
+    bridge is counted and dropped, with nothing narrowing it (no port, address or other interface), and
+    at most the bridge itself exempted, for SELF_EXEMPT_BRIDGES only."""
+    name = re.escape(bridge)
+    exempt = f'(?:iifname != "{name}" )?' if bridge in SELF_EXEMPT_BRIDGES else ''
+    return re.fullmatch(rf'oifname "{name}" {exempt}ct state new counter name "[a-z_]+" drop', rule) is not None
 KEYCLOAK_EDGE_RULE = 'ip saddr { 172.30.0.10, 172.30.0.20, 172.30.0.40 } ip daddr 172.30.0.30 tcp dport 8080 accept'
 KEYCLOAK_DATA_RULE = 'ip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept'
 # FRONTEND_PLAN step F.3 (H.4): Caddy to the dashboard, the dashboard to the backend's API listener.
@@ -1831,7 +1845,7 @@ def check_monitoring_policy(text):
     forward = chain_rules(text, 'forward')
     for rule in ('iifname "hr-obs" jump from_obs', 'iifname "hr-alert-egress" jump from_alert_egress'):
         require(rule in forward, f'the forward chain lacks "{rule}"')
-    require(any(re.match(r'^oifname "hr-alert-egress" ct state new\b.*\bdrop$', rule) for rule in forward),
+    require(any(is_inbound_drop(rule, 'hr-alert-egress') for rule in forward),
             'new inbound connections into hr-alert-egress are not dropped')
     # hr-obs is internal, but its subnet is public space: new connections from another bridge are dropped,
     # while its own containers' traffic (Prometheus to Alertmanager, Grafana to Prometheus) passes to
@@ -1897,7 +1911,7 @@ def check_keycloak_policy(text):
             'from_data accepts other flows from Keycloak than PostgreSQL 5432')
     forward = chain_rules(text, 'forward')
     require('iifname "hr-kc-egress" jump from_kc_egress' in forward, 'hr-kc-egress is not filtered')
-    require(any(re.match(r'^oifname "hr-kc-egress" ct state new\b.*\bdrop$', rule) for rule in forward),
+    require(any(is_inbound_drop(rule, 'hr-kc-egress') for rule in forward),
             'new inbound connections into hr-kc-egress are not dropped')
     smtp = chain_rules(text, 'from_kc_egress')
     require(smtp and re.match(r'^meta nfproto ipv6\b.*\bdrop$', smtp[0]), 'IPv6 from the kc-egress bridge is not dropped first')
@@ -2001,31 +2015,46 @@ def check_inbound_drop_order(text):
     172.33.0.0/24, alert-egress's 172.34.0.0/24, the restore network's 172.35.0.0/24; review of the
     restore network, 2026-12-12) is not kept out by the other chains' drops of special-purpose
     destinations, while from_egress, from_backup, from_restore and from_ingress accept TCP 443 (or 80) to
-    public addresses. Every such bridge needs an inbound drop (oifname ... ct state new ... drop), and it
-    must come before every other bridge's chain in the forward chain. A bridge whose containers talk to
-    each other either has its own chain first (hr-restore) or exempts its own bridge in the drop
-    (oifname "hr-obs" iifname != "hr-obs" ...): with br_netfilter that traffic passes the forward chain
-    with the bridge as both interfaces."""
+    public addresses. Every such bridge needs its exact inbound drop (is_inbound_drop), and no rule before
+    that drop in the forward chain may let a new connection into the bridge: every earlier accept, jump or
+    goto must be confined to traffic that cannot be a new connection into it from another bridge, which
+    means it matches the input interface of the bridge itself (iifname "<bridge>", its own chain, as
+    hr-restore's comes first because its containers talk to each other) or one other output interface
+    by its literal name (oifname "hr-ingress" ... jump edge_admission). A rule that matches no interface,
+    another input interface, a wildcard or a negation counts against the bridge. Only a leading preamble
+    of "ct state established,related accept" and "ct state invalid drop" is exempt (it admits no new
+    connection). hr-obs's drop exempts hr-obs itself instead (SELF_EXEMPT_BRIDGES): with br_netfilter its
+    containers' traffic passes the forward chain with the bridge as both interfaces (review of the
+    rebased PR #95, finding M1)."""
     found = []
     bogons = [ipaddress.ip_network(item) for item in BOGONS_V4]
     forward = [rule for rule in chain_rules(text, 'forward') if not rule.startswith('type ')]
+    preamble = 0
+    while preamble < len(forward) and forward[preamble] in ('ct state established,related accept', 'ct state invalid drop'):
+        preamble += 1
     bridges = {network['bridge']: network['subnet'] for network in SMTP_NETWORKS.values() if network.get('bridge')}
     bridges[RESTORE_NETWORK['bridge']] = RESTORE_NETWORK['subnet']
     for bridge, subnet in sorted(bridges.items()):
         if any(ipaddress.ip_network(subnet).subnet_of(bogon) for bogon in bogons):
             continue
-        name = re.escape(bridge)
-        drops = [index for index, rule in enumerate(forward)
-                 if re.match(rf'^oifname "{name}" (?:iifname != "{name}" )?ct state new\b.*\bdrop$', rule)]
+        drops = [index for index, rule in enumerate(forward) if is_inbound_drop(rule, bridge)]
         if not drops:
             found.append(Violation('egress-policy', f'{bridge} ({subnet} lies outside the special-purpose ranges) has no '
-                                   'inbound drop in the forward chain: the chains that accept public destinations reach it'))
+                                   f'exact inbound drop (oifname "{bridge}" ct state new counter name ... drop) in the '
+                                   'forward chain: the chains that accept public destinations reach it'))
             continue
-        earlier = [rule.split('"')[1] for rule in forward[:drops[0]]
-                   if re.match(r'^iifname "[^"]+" jump ', rule) and rule.split('"')[1] != bridge]
+
+        def confined(rule):
+            if re.match(rf'^iifname "{re.escape(bridge)}" ', rule):
+                return True
+            output = re.search(r'(?:^| )oifname "([^"*]+)" ', rule + ' ')
+            return bool(output) and output.group(1) != bridge and not re.search(r'oifname !=', rule)
+
+        earlier = [rule for rule in forward[preamble:drops[0]]
+                   if re.search(r'(?:^| )(?:accept|jump \S+|goto \S+)$', rule) and not confined(rule)]
         if earlier:
             found.append(Violation('egress-policy', f'new connections into {bridge} ({subnet} lies outside the special-purpose '
-                                   f'ranges) are dropped only after the chains of {earlier}, which accept public destinations first'))
+                                   f'ranges) are dropped only after {earlier}, which may accept them first'))
     return found
 
 

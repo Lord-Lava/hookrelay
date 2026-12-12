@@ -1439,6 +1439,58 @@ class ComposePolicyTest(unittest.TestCase):
                 # When / Then
                 self.assertIn('egress-policy', rules(verify.check_inbound_drop_order(mutated)))
 
+    def test_givenCheckoutPolicy_whenInboundDropsChecked_thenNoViolation(self):
+        # Given the host policy of this checkout, also with a leading established/invalid preamble
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        forward_start = '\t\ttype filter hook forward priority -10; policy accept;\n'
+        with_preamble = policy.replace(forward_start, forward_start
+                                       + '\t\tct state established,related accept\n\t\tct state invalid drop\n')
+        self.assertNotEqual(policy, with_preamble)
+
+        for label, text in (('checkout', policy), ('with a preamble', with_preamble)):
+            with self.subTest(label):
+                # When
+                violations = verify.check_egress_policy(text) + verify.check_inbound_drop_order(text)
+
+                # Then
+                self.assertEqual([], violations)
+
+    def test_givenWeakenedOrMisplacedInboundDrop_whenChecked_thenViolation(self):
+        # Given the mutations of the review of the rebased PR #95 (finding M1)
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        alert_drop = '\t\toifname "hr-alert-egress" ct state new counter name "alert_egress_denied" drop\n'
+        obs_drop = '\t\toifname "hr-obs" iifname != "hr-obs" ct state new counter name "obs_denied" drop\n'
+        kc_drop = '\t\toifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop\n'
+        obs_jump = '\t\tiifname "hr-obs" jump from_obs\n'
+        mutations = {
+            # (a) the drop exempts another bridge, behind the state match
+            'alert-egress exempts hr-egress': policy.replace(alert_drop, alert_drop.replace(
+                'ct state new ', 'ct state new iifname != "hr-egress" ')),
+            # (b) the same for kc-egress and the backup bridge
+            'kc-egress exempts hr-backup': policy.replace(kc_drop, kc_drop.replace(
+                'ct state new ', 'ct state new iifname != "hr-backup" ')),
+            # (c) a narrowed drop first, the full drop after the other bridges' chains
+            'obs narrowed first, full drop late': policy.replace(obs_drop, obs_drop.replace(
+                'ct state new ', 'ct state new tcp dport 22 ')).replace(obs_jump, obs_jump + obs_drop),
+            # (d) an accept into the bridge before its drop
+            'accept into obs before the drops': policy.replace(kc_drop, '\t\toifname "hr-obs" accept\n' + kc_drop),
+            'jump without an interface before the drops': policy.replace(kc_drop, '\t\tct state new jump from_egress\n' + kc_drop),
+            'wildcard accept before the drops': policy.replace(kc_drop, '\t\toifname "hr-*" accept\n' + kc_drop),
+            'obs exempts hr-egress': policy.replace(obs_drop, obs_drop.replace('iifname != "hr-obs"', 'iifname != "hr-egress"')),
+            # the self-exemption is hr-obs's only (SELF_EXEMPT_BRIDGES)
+            'kc-egress exempts itself': policy.replace(kc_drop, kc_drop.replace(
+                'oifname "hr-kc-egress" ', 'oifname "hr-kc-egress" iifname != "hr-kc-egress" ')),
+        }
+        for label, mutated in mutations.items():
+            with self.subTest(label):
+                self.assertNotEqual(policy, mutated)
+
+                # When
+                violations = verify.check_inbound_drop_order(mutated)
+
+                # Then
+                self.assertIn('egress-policy', rules(violations))
+
     # ==================== POSTGRES VOLUME (restore review, finding M2) ====================
 
     def test_givenPostgresVolumeDeclarations_whenChecked_thenOnlyTheExternalNamedOnePasses(self):
