@@ -10,14 +10,13 @@ every result names the test or command that produced it, and everything that did
 listed under [NOT VERIFIED](#11-not-verified). It is never rewritten after merge; corrections are
 dated addenda.
 
-**Gate B: not PASS yet; PASS when a green Verify run on the pushed head is recorded here as a
-dated addendum.** On `main` `e30ea851`, which contains the fixes of the three product defects this
-step found (R9.1-D1 #86, R9.1-D2 #84, R9.1-D3 #88, section 5), every row, S-A1 to S-A5 included,
-has an executed test that asserts its full bound and passed on the tested commit (section 1);
-criteria 1, 3, 4 and 6 to 10 are met as written, criterion 2 locally, and criterion 5 by maintainer
-approval (2026-12-11) of `backend/test-shards.txt`. CI was green on `2327aeb7` (Verify run
-48852912355), which predates the CodeRabbit commits; no CI run covers them yet. Section 10 gives
-the assessment per criterion.
+**Gate B: PASS (addendum of 2026-12-12, section 12).** On `main` `e30ea851`, which contains the
+fixes of the three product defects this step found (R9.1-D1 #86, R9.1-D2 #84, R9.1-D3 #88,
+section 5), every row, S-A1 to S-A5 included, has an executed test that asserts its full bound and
+passed on the tested commit (section 1); criteria 1, 3, 4 and 6 to 10 are met as written,
+criterion 2 locally and in CI, and criterion 5 by maintainer approval (2026-12-11) of
+`backend/test-shards.txt`. CI is green in a single attempt on the pushed head `99f21976` (Verify
+run 48945310788; section 12). Section 10 gives the assessment per criterion.
 
 **History.** The branch was first verified on `321988f1` and, after the independent review, on
 `6af7b06f`, where rows 5 and 9 and S-A3 were blocked by the three defects and their tests asserted
@@ -35,13 +34,13 @@ results as history.
 |---|---|
 | Step | R9.1, pull request #92, branch `test/r91-failure-injection-suite` (earlier rounds on the local branch `remediation/R9.1-failure-injection-suite`) |
 | Base | `main` `e30ea8518cf4b2a30522d77c316edc32d4446ac3` (`e30ea851`, "Merge pull request #88"), which contains the three fixes: R9.1-D2 pull request #84 (merge `c2b5272c`), R9.1-D1 pull request #86 (merge `ab3dbe99`) and R9.1-D3 pull request #88 (merge `e30ea851`). Earlier rounds: `321988f1` (series 1 to 5), `6af7b06f` (series 6, the second kill-check round), and two local integration bases with the fix pull requests' heads merged (series 7 and 8; tested heads `89425624` and `ca4a8e7f` of the local branch, section 2) |
-| Tested commit | `e32d1e46fac81f0ffdb680560247121a98030c0d` (tree `4678e6353bbc6bdb7b325557f910448e07a10231`): the head of pull request #92's branch `test/r91-failure-injection-suite` (`2327aeb7`, as rebased onto `e30ea851` by the maintainer) with the commits for CodeRabbit's comments and the final independent review's two test fixes on top (the last of them, `test(resilience): close row 20's fan-out gate before the listener starts`, is the tested commit). Series 10, the final kill-check round, the row 1 and row 20 proofs of section 7, the final `clean check` and the focused re-run ran on it. The previous round's tested commit was `a52ab44b` (tree `ce780376`), the same branch without the two test fixes (section 2). The evidence commit on top changes only this record. The commits are applied to the pull request with `git am`, which gives them new SHAs; the tree stays `4678e635` (on the pushed branch, `git rev-parse HEAD~1^{tree}` while the evidence commit is the head) |
+| Tested commit | `e32d1e46fac81f0ffdb680560247121a98030c0d` (tree `4678e6353bbc6bdb7b325557f910448e07a10231`): the head of pull request #92's branch `test/r91-failure-injection-suite` (`2327aeb7`, as rebased onto `e30ea851` by the maintainer) with the commits for CodeRabbit's comments and the final independent review's two test fixes on top (the last of them, `test(resilience): close row 20's fan-out gate before the listener starts`, is the tested commit). Series 10, the final kill-check round, the row 1 and row 20 proofs of section 7, the final `clean check` and the focused re-run ran on it. The previous round's tested commit was `a52ab44b` (tree `ce780376`), the same branch without the two test fixes (section 2). The evidence commit on top changes only this record. The commits were applied to the pull request with `git am`, which gave them new SHAs and kept the tree `4678e635` (`fbc61e68~1^{tree}`); after the maintainer rebased the branch onto `main` `df85df0b`, the pushed tree is `d78153d8` (`git rev-parse 99f21976~1^{tree}`), the tested tree plus pull request #93's four added lines in `frontend/e2e/a11y.spec.ts` (section 12) |
 | What ran | `main`'s production code unchanged, with this branch's test and documentation changes applied (`git diff --stat origin/main...HEAD` lists only `backend/src/test/**`, `docs/**` and `backend/test-shards.txt`; section 2) |
 | Date | 2026-12-10 to 2026-12-12 (UTC); the final round on 2026-12-11/12 (UTC), after #84, #86 and #88 merged |
 | Environment | macOS 27.2.1 (Darwin 27.2.0, arm64); OpenJDK 25.0.2 (Homebrew build; CI uses the baseline's Temurin 25.0.5+8); Gradle 9.9.3 (the committed Wrapper, `--no-build-cache`, a Gradle daemon; the plan writes the commands with `--no-daemon`); Docker Engine 29.9.3 (Docker Desktop, linux/arm64); Python 3.14.7 |
 | Images | `postgres:18.7-alpine` and `rabbitmq:4.4.1-management` of `SharedContainers`; Keycloak `hookrelay-keycloak-test:8f13cf7e15d6257e`, built by `KeycloakTestContainer` from `deploy/keycloak/Dockerfile` (unchanged since `6af7b06f`; `quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43`; series 1 to 5 used `hookrelay-keycloak-test:d2aa1a98f8034160` from the earlier digest `sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3`) |
 | Concurrent load | another session ran the dashboard end-to-end Compose stack (`hookrelay-dashboard-e2e-*`, with its own Keycloak, PostgreSQL and RabbitMQ) on the same Docker daemon during the stability runs and the final `clean check`, before and after the rebase, and other sessions' Gradle builds may have run on the same daemon; the Cisco Secure Client listens on many ephemeral `127.0.0.1` ports of this machine (O6; test servers now bind to `127.0.0.1`). Sections 2 and 8 record the runs these disturbed |
-| CI run | Verify run [48852912355](https://github.com/Lord-Lava/hookrelay/actions/runs/48852912355) on `2327aeb7` (pull request #92 before the CodeRabbit commits): conclusion `success`; jobs `changes`, `gradle-dependencies`, `osv-lockfile`, `static-analysis`, `static-analysis-typescript`, `frontend`, `dependencies`, `test-shard-1`, `test-shard-2`, `test-shard-3`, `checks`, `images`, `image-smoke`, `image-scans`, `image-topology`, `frontend-e2e` (chromium 1 and 2, firefox 1 and 2) and `build` all `success`; `cache-prune` skipped (it runs on `main` only); CodeQL skipped. No CI run covers the tested commit yet: it is local until the maintainer pushes it. Add that run here as a dated addendum |
+| CI run | Verify run [48852912355](https://github.com/Lord-Lava/hookrelay/actions/runs/48852912355) on `2327aeb7` (pull request #92 before the CodeRabbit commits): conclusion `success`; jobs `changes`, `gradle-dependencies`, `osv-lockfile`, `static-analysis`, `static-analysis-typescript`, `frontend`, `dependencies`, `test-shard-1`, `test-shard-2`, `test-shard-3`, `checks`, `images`, `image-smoke`, `image-scans`, `image-topology`, `frontend-e2e` (chromium 1 and 2, firefox 1 and 2) and `build` all `success`; `cache-prune` skipped (it runs on `main` only); CodeQL skipped. The pushed head is covered by Verify run 48945310788 (section 12) |
 
 ## 2. Commands and results
 
@@ -83,6 +82,7 @@ Gradle commands ran from `backend/`, the other commands from the repository root
 | `./gradlew clean check bootJar` on the tested commit (final) | 0 | `test`: 224 files, 4,236 tests, 0 failures, 0 errors, 0 skipped (15 in the seven `test` classes of `com.hookrelay.resilience`); `e2eTest`: 16 files, 49 tests, 0 failures, 0 errors, 0 skipped (6 in the three identity classes); `spotlessCheck` and `verifyImportHygiene` passed; boot jar built; `BUILD SUCCESSFUL in 16m 26s`. Counts summed from `backend/build/test-results/<task>/TEST-*.xml` |
 | `./gradlew spotlessCheck test --tests '…DatabaseOutageFailureInjectionTest' --tests '…DnsRebindingFailureInjectionTest' --tests '…OutboxBrokerOutageFailureInjectionTest' --tests '…PublisherCrashFailureInjectionTest' --tests '…RestartDuringBackoffFailureInjectionTest' e2eTest --tests '…ConsoleMembershipFailureInjectionTest' --tests '…KeycloakOutageFailureInjectionTest' --rerun-tasks` on the tested commit, after the final `clean check` (focused re-run of the classes the review rounds changed) | 0 | `spotlessCheck` passed; `test`: 5 files, 9 tests; `e2eTest`: 2 files, 5 tests; 0 failures, 0 errors, 0 skipped; `BUILD SUCCESSFUL in 2m 10s` (row 5 paused 3,048 ms after start; row 20 held with 0 of 100 fanned out at the unpause) |
 | `gh pr checks 92`, `gh run view 48852912355 --json jobs` | 0 | Verify run 48852912355 on `2327aeb7`: `success` (section 1) |
+| `gh api repos/Lord-Lava/hookrelay/actions/runs/48945310788/attempts/1`, `gh run view 48945310788 --json jobs,attempt,conclusion,headSha`, `gh api repos/Lord-Lava/hookrelay/commits/99f21976…/check-runs`, `gh api repos/Lord-Lava/hookrelay/actions/runs/48881483125/attempts/1` and `…/attempts/2`, `gh run download 48945310788 -n junit-xml-shard-1 -n junit-xml-shard-2 -n junit-xml-shard-3` (2026-12-12) | 0 | Verify run 48945310788 on the pushed head `99f21976`: attempt 1 `success`, every job `success` except `cache-prune` (skipped, `main` only); CodeQL `neutral`. The earlier run 48881483125 on `fbc61e68`: attempt 1 `failure`, attempt 2 `success` (section 12); JUnit XML: `test` 224 files, 4,236 tests, `e2eTest` 16 files, 49 tests, 0 failures, 0 errors, 0 skipped |
 | `grep -rn "mock(\|Thread.sleep" backend/src/test/java/com/hookrelay/resilience/` | 1 | no output (criteria 6 and 7) |
 | `grep -rn -A1 "@Test" backend/src/test/java/com/hookrelay/resilience/ \| grep "void " \| grep -v "void given"` | 1 | no output (criterion 8). The grep sees only test methods whose `void` and name share a line; a parse of every `@Test` method of the package (21) confirmed each name is `given…_when…_then…` |
 | `python3 scripts/check-test-shards.py` | 0 | `testShard1`: 12 classes, `testShard2`: 21, `testShard3`: 189; `e2eTest`: 14 e2e-only classes; every one of the 222 other test classes in exactly one shard |
@@ -636,7 +636,7 @@ steps.
 | # | Criterion | Status |
 |---|---|---|
 | 1 | Every row has an executed test with the matrix infra | met on `main` `e30ea851` with the three fixes merged (section 3): every row and S-A1 to S-A5 executed and passed, rows 5 and 9 and S-A3 with their full bounds |
-| 2 | `clean check` green, 0 failed, 0 skipped | met on the tested commit (section 2). CI: Verify run 48852912355 green on `2327aeb7`; the tested commit adds the CodeRabbit commits and the final independent review's two test fixes, which no CI run covers yet (section 1) |
+| 2 | `clean check` green, 0 failed, 0 skipped | met on the tested commit (section 2) and in CI in a single attempt on the pushed head `99f21976` (Verify run 48945310788; section 12) |
 | 3 | Resilience package 3 of 3 green with `--rerun-tasks` | met as written by series 10: 3 of 3 consecutive green runs on the tested commit (section 8) |
 | 4 | All six kill checks fail with their defect | met on the tested commit: C-01, H-02, H-04, H-07, G3 and G7 (complete form) killed; the plan's single-predicate form of G7 survives because the defect is not re-introduced by it (section 7). Row 5 also fails with the R9.1-D1 fix reverted, with and without the review's 700 ms delay |
 | 5 | Only `backend/src/test/**` and `docs/**` changed | met by maintainer approval (2026-12-11): the maintainer approved the change to `backend/test-shards.txt`, the one file outside the plan's paths, and accepted that it meets this criterion. CI does not require it (unassigned, the classes would run in shard 3, which `check-test-shards.py` accepts); it places the six context-starting classes in shard 2 (section 2) |
@@ -646,21 +646,15 @@ steps.
 | 9 | Duplicate counts for rows 2, 7 and 20 as numbers | met (section 4) |
 | 10 | Red-before-fix links or "not verified" | met (section 9) |
 
-**Decision: not PASS yet; PASS when a green Verify run on the pushed head is recorded here as a
-dated addendum.** On `main` `e30ea851`, with the three fixes merged, every row is executed and none
-is blocked; criteria 1, 3, 4 and 6 to 10 are met as written; criterion 5 is met by maintainer
-approval (2026-12-11); criterion 2 is met locally on the tested commit, and CI was green on
-`2327aeb7`, the pull request's head before the CodeRabbit commits (Verify run 48852912355). The
-CodeRabbit commits change only test code, which the local runs above cover, but no CI run covers
-them yet. The gate is PASS when the Verify run on the pushed head (these commits applied with `git
-am`) is green and is recorded here as a dated addendum.
+**Decision: PASS (addendum of 2026-12-12, section 12).** On `main` `e30ea851`, with the three
+fixes merged, every row is executed and none is blocked; criteria 1, 3, 4 and 6 to 10 are met as
+written; criterion 5 is met by maintainer approval (2026-12-11); criterion 2 is met on the tested
+commit locally and in CI in a single attempt on the pushed head (Verify run 48945310788).
 
 No production code was changed in this step.
 
 ## 11. NOT VERIFIED
 
-- **CI.** Verify run 48852912355 covers `2327aeb7` only; no CI run covers the CodeRabbit commits
-  yet (section 1).
 - **Staging.** Everything on the staging VM: S-A1 to S-A5 with the Compose stack (the 15-minute
   outage, the sign-in host's 502, `docker network disconnect` of the `data` network, `tc netem`,
   R5.4's load profile), G-A1 to G-A4 and the game day are R9.2.
@@ -680,9 +674,6 @@ No production code was changed in this step.
   delivered-but-unacknowledged and queued messages, not of a stream with some messages already
   acknowledged. Earlier forms of the test, up to the earlier series 10 on `a52ab44b`, had part of
   the stream handled when the broker froze (section 8).
-- **CI on the tested commit.** Verify run 48852912355 covers `2327aeb7`, not the CodeRabbit
-  commits or the final independent review's two test fixes on top of it; the run on the pushed
-  head is still to be recorded (section 1).
 - **Earlier kill-check forms on `main`.** The G7 variants without the transition's fence and in the
   plan's literal form, and the row 12 check, ran in the `6af7b06f` round only (section 7).
 - **S-A3 at 48 threads.** The strong form runs with six request threads and a wave of 18; a wave
@@ -697,3 +688,41 @@ No production code was changed in this step.
 - **`dependencyCheckAnalyze`, Trivy and the image builds.** Not run: this change adds no dependency,
   changes no lockfile, verification metadata, Dockerfile or plugin, and builds no image.
 - **`scripts/check-frontend-sbom.py`.** Not run (section 2).
+
+## 12. Addendum (2026-12-12): CI on the pushed head
+
+The maintainer applied the final round's commits to pull request #92 with `git am` (head
+`fbc61e68`, tree `5cc07437`, the reviewed evidence commit's tree; `fbc61e68~1^{tree}` is
+`4678e635`, the tested tree of section 1).
+
+**First run, not counted.** Verify run
+[48881483125](https://github.com/Lord-Lava/hookrelay/actions/runs/48881483125) on `fbc61e68`:
+attempt 1 (2026-12-11 21:40:01 to 21:54:18 UTC) `failure`, only in `frontend-e2e (chromium, 1)`,
+where the dashboard test `a11y.spec.ts:331`
+(`givenMenusDialogsTooltipAndProblemViews_whenScannedWithAxe_thenNoSeriousOrCriticalViolations`)
+timed out waiting for a time's tooltip, and in `build`, which requires every job. This pull request
+changes no frontend file (`git diff --stat e30ea851 fbc61e68 -- frontend` is empty). The cause, diagnosed from the component, the stylesheet and the log (not
+reproduced), was a race in that test: it hovered before the page had hydrated, and the tooltip
+opens from React's mouseenter handler. Attempt 2, a re-run of the two failed jobs, was `success`.
+The maintainer decided on 2026-12-12 that Gate B needs a Verify run that is green in a single
+attempt, so this run is recorded but not counted.
+
+**Counted run.** The test fix merged into `main` as pull request #93 (`df85df0b`), and the
+maintainer rebased this branch onto it. The pushed head is
+`99f21976a2c283be5aed4fc9ae35010dbc169283` (`99f21976`, this record's commit before this addendum).
+Its `backend/` and `docs/` trees equal those of `fbc61e68`
+(`git diff --quiet fbc61e68 99f21976 -- backend docs` exits 0), and
+`git diff --stat 4678e635 99f21976~1` lists only pull request #93's four added lines in
+`frontend/e2e/a11y.spec.ts`; `99f21976~1^{tree}` is `d78153d8`.
+
+| Field | Value |
+|---|---|
+| Run | Verify run [48945310788](https://github.com/Lord-Lava/hookrelay/actions/runs/48945310788), event `pull_request`, head `99f21976` |
+| Attempt | 1 (the only one), started 2026-12-12 07:08:20 UTC, finished 07:22:40 UTC, conclusion `success` |
+| Jobs | `changes`, `gradle-dependencies`, `osv-lockfile`, `static-analysis`, `static-analysis-typescript`, `frontend`, `dependencies`, `test-shard-1`, `test-shard-2`, `test-shard-3`, `checks`, `images`, `image-smoke`, `image-scans`, `image-topology`, `frontend-e2e` (chromium 1 and 2, firefox 1 and 2) and `build` all `success`; `cache-prune` skipped (`main` only) |
+| Test counts | from the run's `junit-xml-shard-1` to `junit-xml-shard-3` artifacts (`gh run download 48945310788 -n junit-xml-shard-1 -n junit-xml-shard-2 -n junit-xml-shard-3`, summed from `TEST-*.xml`): `testShard1` 12 files, 288 tests; `testShard2` 21 files, 528 tests; `testShard3` 191 files, 3,420 tests; together `test` 224 files, 4,236 tests (15 in the seven `test` classes of `com.hookrelay.resilience`); `e2eTest` 16 files, 49 tests (6 in the three identity classes); 0 failures, 0 errors, 0 skipped in each, the same counts as the final local `clean check` (section 2) |
+| CodeQL | check run on `99f21976`: `neutral` ("1 configuration not found": the `release.yml` `static-analysis` configuration on `main` is absent from the pull request's analysis); not a pass, not part of Verify and not a Gate B criterion |
+
+With this run, criterion 2 is met in CI on the pushed head in a single attempt with 0 failed and 0
+skipped tests, and Gate B is PASS
+(section 10 and the summary above). The two CI items of section 11 are closed by this addendum.
