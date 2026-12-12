@@ -1778,6 +1778,41 @@ def check_egress_policy(text):
 # pass around the forward chain's drops (an untracked packet never matches "ct state new").
 BASE_CHAINS = {'forward': ('filter', 'forward', '-10', 'accept'), 'input': ('filter', 'input', '0', 'drop')}
 POLICY_TABLE = ('inet', 'hookrelay_egress')
+# The file's only top-level statements (final re-review of PR #95, M2): create the table, delete it, and
+# define it again, so that one `nft -f` transaction replaces it atomically. Any other command outside the
+# block (insert rule, add rule, add chain, delete element, flush ...) would change the loaded policy past
+# every check of the block, and include or define could bring in text that no check reads.
+TOP_LEVEL_STATEMENTS = ['table inet hookrelay_egress', 'delete table inet hookrelay_egress',
+                        'table inet hookrelay_egress {...}']
+
+
+def top_level_statements(text):
+    """The statements of the policy file outside any block, comments removed, whitespace normalised,
+    and each block shown as {...}. A backslash at the end of a line continues it, as nft reads it; a
+    newline or a semicolon outside quotes and braces ends a statement."""
+    body = strip_comments(text).replace('\\\n', ' ')
+    statements, current, depth, quoted = [], [], 0, False
+    for char in body + '\n':
+        if char == '"':
+            quoted = not quoted
+        elif not quoted and char == '{':
+            depth += 1
+            if depth == 1:
+                current.append('{...}')
+            continue
+        elif not quoted and char == '}':
+            depth = max(depth - 1, 0)
+            continue
+        if depth:
+            continue
+        if not quoted and char in '\n;':
+            statement = ' '.join(''.join(current).split())
+            if statement:
+                statements.append(statement)
+            current = []
+        else:
+            current.append(char)
+    return statements
 
 
 def check_policy_structure(text):
@@ -1787,6 +1822,14 @@ def check_policy_structure(text):
     flowtable."""
     found = []
     body = strip_comments(text)
+    outside = top_level_statements(text)
+    if outside != TOP_LEVEL_STATEMENTS:
+        found.append(Violation('egress-policy', f'the statements outside the table block are {outside}, expected exactly '
+                               f'{TOP_LEVEL_STATEMENTS}: any other command changes the loaded policy past the checks'))
+    unquoted = re.sub(r'"[^"\n]*"', '""', body)
+    directives = sorted(set(re.findall(r'(?<![\w-])(include|define|redefine|undefine)(?![\w-])', unquoted)))
+    if directives:
+        found.append(Violation('egress-policy', f'the policy uses {directives}: text from elsewhere, or a variable, that no check reads'))
     statements = re.findall(r'^\s*(?:(add|create|delete)\s+)?table\s+(\S+)\s+([^\s{]+)\s*(\{)?', body, re.MULTILINE)
     blocks = [(family, name) for _, family, name, brace in statements if brace]
     if blocks != [POLICY_TABLE]:

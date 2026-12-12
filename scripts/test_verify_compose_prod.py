@@ -446,7 +446,10 @@ COMPLIANT_CADDYFILE = '''{
 BOGONS = ('0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, '
           '192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, '
           '198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4')
-COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
+COMPLIANT_POLICY = f'''table inet hookrelay_egress
+delete table inet hookrelay_egress
+
+table inet hookrelay_egress {{
 \tcomment "hookrelay-egress-policy sha256:@POLICY_SHA256@"
 \tset bogons_v4 {{
 \t\ttype ipv4_addr
@@ -1566,6 +1569,45 @@ class ComposePolicyTest(unittest.TestCase):
 
                 # Then
                 self.assertTrue(any(detail in violation.detail for violation in violations), violations)
+
+    def test_givenCommandOutsideTheTableBlock_whenChecked_thenViolation(self):
+        # Given the mutations of the final re-review of PR #95 (M2): nft -c accepts each, and the insert and
+        # the include open hr-obs from hr-egress at packet level
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        kc_drop = '\t\toifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop\n'
+        cases = {
+            'insert rule': (policy + '\ninsert rule inet hookrelay_egress forward ip daddr 172.33.0.0/24 accept\n',
+                            'outside the table block'),
+            'include of a file': (policy + '\ninclude "/etc/hookrelay/extra.nft"\n', 'outside the table block'),
+            'add rule': (policy + '\nadd rule inet hookrelay_egress forward ip daddr 172.33.0.0/24 accept\n',
+                         'outside the table block'),
+            'add chain with a hook': (policy + '\nadd chain inet hookrelay_egress sneak { type filter hook prerouting '
+                                      'priority -300; policy accept; }\n', 'outside the table block'),
+            'delete element': (policy + '\ndelete element inet hookrelay_egress bogons_v4 { 169.254.0.0/16 }\n',
+                               'outside the table block'),
+            'two commands on one line': (policy.replace('delete table inet hookrelay_egress\n',
+                                                        'delete table inet hookrelay_egress; flush ruleset\n'),
+                                         'outside the table block'),
+            'include inside the forward chain': (policy.replace(kc_drop, '\t\tinclude "/etc/hookrelay/extra.nft"\n' + kc_drop),
+                                                 "uses ['include']"),
+            'define': ('define OBS = 172.33.0.0/24\n' + policy, "uses ['define']"),
+        }
+        for label, (mutated, detail) in cases.items():
+            with self.subTest(label):
+                self.assertNotEqual(policy, mutated)
+
+                # When
+                violations = verify.check_policy_structure(mutated)
+
+                # Then
+                self.assertTrue(any(detail in violation.detail for violation in violations), violations)
+
+    def test_givenCheckoutPolicy_whenTopLevelStatementsRead_thenOnlyTheTablesCreateDeleteAndBlock(self):
+        # When
+        statements = verify.top_level_statements(verify.EGRESS_POLICY.read_text(encoding='utf-8'))
+
+        # Then
+        self.assertEqual(verify.TOP_LEVEL_STATEMENTS, statements)
 
     def test_givenCheckoutPolicy_whenStructureChecked_thenNoViolation(self):
         # When
