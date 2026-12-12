@@ -255,9 +255,10 @@ every request. Preserve evidence before restarting anything
     Monitoring, "Test the email path"). The ping URL (`alertmanager-heartbeat-url`) can only keep the
     host's check "up" or raise a false alarm: regenerate it in Healthchecks.io and deploy the same way.
     The Grafana administrator password is applied only when Grafana creates its database, so a
-    recreate does not change it: after rendering, run `grafana cli admin reset-admin-password
-    --password-from-stdin` inside the container with the file as standard input (deploy/README.md,
-    Monitoring, "Grafana password rotation").
+    recreate alone does not change it, and without one the container still mounts the old file:
+    after rendering, recreate Grafana so it mounts the new file, then run `grafana cli admin
+    reset-admin-password --password-from-stdin` inside the container with that file as standard
+    input (deploy/README.md, Monitoring, "Grafana password rotation").
 
 ## Verification
 
