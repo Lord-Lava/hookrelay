@@ -383,9 +383,10 @@ After a restore to time T:
 
 ## The drill
 
-`scripts/backup/restore-drill.sh` starts a fresh container of the same image on a private network and a
-new volume, restores, compares and tears everything down; the restored server runs with archiving off
-so it can never write into the real repository. Contract (`drill-report.json`, counts only):
+`scripts/backup/restore-drill.sh` starts a fresh container of the same image on the network
+`hookrelay-restore` (bridge `hr-restore`, `172.35.0.0/24`, as the real restore below) and a new volume,
+restores, compares and tears everything down; the restored server runs with archiving off so it can
+never write into the real repository. Contract (`drill-report.json`, counts only):
 `status` PASS only if `manifest.sql` counts equal the expected manifest (`compare-manifest.py`), the
 Flyway installed rank and version match, no migration failed, the server is out of recovery and (with
 `--app-check <backend image>`) the application, started with the `prod` profile with fan-out, the
@@ -446,7 +447,11 @@ restored application role `hookrelay` as the superuser, the way `10-application-
 reads it from a mounted file, so it is on no command line, and the session turns statement logging
 off first), and gives that password to the backend; the disposable cluster is deleted at the end. A
 dump drill initialises a fresh server with the passwords `--secrets-dir` holds and generates
-throwaway ones for the rest; it needs no repository file.
+throwaway ones for the rest; it needs no repository file. The drill copies the files it mounts into
+a 0700 directory `.drill.XXXXXXXX` next to `--secrets-dir`, on the host the tmpfs of the rendered
+secrets (ADR-025), never into its work directory under `/tmp`, which is on disk on Ubuntu 24.04, and
+removes them at the end. Follow-up: a dump drill still decrypts the dump into that work directory,
+so the customer data of an `.age` dump lies on disk while the drill runs.
 
 A dump taken while the system runs cannot equal a manifest taken before it, so `pg-dump.sh` writes the
 manifest before and after the dump and the drill requires the restored counts to lie between them (a
@@ -496,8 +501,8 @@ Exit status: `0` PASS, `1` FAIL (a step failed; a line says which volume holds w
 `3` refused by a guard (nothing was stopped or changed).
 
 - **The volume.** `deploy/compose.prod.yml` mounts PostgreSQL's data directory as the external
-  volume that `HOOKRELAY_PG_VOLUME` of `deploy/.env.prod` names (PROPOSED, pending maintainer
-  confirmation; existing hosts: [deploy/README.md, Mandatory upgrade](../../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)).
+  volume that `HOOKRELAY_PG_VOLUME` of `deploy/.env.prod` names (Accepted (maintainer, 2026-12-12);
+  existing hosts: [deploy/README.md, Mandatory upgrade](../../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)).
   Compose neither creates nor deletes that volume. The restore fills a new volume
   `<volume>-<UTC>` (a `-<UTC>` suffix of the current name is replaced, so names do not grow) and,
   once every check passed, rewrites the one line `HOOKRELAY_PG_VOLUME=` atomically: a temporary
@@ -539,9 +544,13 @@ Exit status: `0` PASS, `1` FAIL (a step failed; a line says which volume holds w
   (`scripts/backup/restore-network.sh`: bridge `hr-restore`, subnet `172.35.0.0/24`). It is **not**
   internal, because recovery fetches WAL with `archive-get` from the repository (never
   `--network none` for a step that reads WAL), and the host firewall filters it like PostgreSQL's
-  backup network: chain `from_restore` admits TCP 443 to public addresses (or the pinned backup
-  targets), name resolution and the restore's own containers, and drops everything else
-  (counter `restore_denied`, [deploy/README.md, Host firewall](../../deploy/README.md#host-firewall)).
+  backup network: chain `from_restore` admits TCP 443 to public addresses (or, with
+  `HOOKRELAY_BACKUP_EGRESS_V4`, the pinned backup targets), name resolution and the restore's own
+  containers, and drops everything else (counter `restore_denied`, pinned targets included,
+  [deploy/README.md, Host firewall](../../deploy/README.md#host-firewall)). The subnet is public
+  address space (inside `172.32.0.0/11`, outside RFC 1918's `172.16.0.0/12`): while the network
+  exists, the host routes `172.35.0.0/24` into it, so neither the host nor its containers can reach
+  public addresses in that range during a restore or drill.
   After an upgrade, reload the firewall before a restore: with an older policy the catch-all for
   `hr-*` bridges drops the network and the pre-flight's `pgbackrest info` fails (exit `3`). After
   promotion (bounded by `--recovery-timeout`) it runs `manifest.sql` and `verify-restore.sql`,
@@ -549,10 +558,18 @@ Exit status: `0` PASS, `1` FAIL (a step failed; a line says which volume holds w
   (`compare-manifest.py`), shuts the server down cleanly, runs `pgbackrest verify` and records the
   SHA-256 of the restored set's `backup.manifest` as stored in the repository (`repo-get --raw`, so
   the encrypted object: it identifies the set, and no decrypted manifest, which holds the set's
-  key, is written anywhere). Any failure up to here leaves the environment file and every volume of
-  the deployment untouched and removes the new volume.
+  key, is written anywhere). It reads the timeline the server was promoted to (the name of the WAL
+  file it writes) and lists the repository's WAL archive (`pgbackrest repo-ls`): a segment or a
+  history file of that timeline already there means another history used the number (for example a
+  restore whose history file never reached the repository), and the restore fails before the
+  switch. Any failure up to here leaves the environment file and every volume of the deployment
+  untouched and removes the new volume.
 - **The switch.** Only then it rewrites `HOOKRELAY_PG_VOLUME` (above) and checks that Compose now
-  resolves the new volume. The previous volume carries no label and is never touched; the new one
+  resolves the new volume. The new file is written through a buffered file object and read back
+  before the rename; HUP, INT and TERM are ignored from the rewrite until the script has read the
+  state back from the file, so the teardown never removes the volume the file names; a failure to
+  sync the directory after the rename is a warning (the rename is in place and becomes durable at
+  the next sync). The previous volume carries no label and is never touched; the new one
   has the labels `com.hookrelay.restore.created-by=restore-host.sh`, `com.hookrelay.restore.at=<UTC>`
   and `com.hookrelay.restore.previous=<previous volume>` (or `none`). The previous volume stays until
   the maintainer confirms the restore and an operator removes it; `docker volume prune` would delete
@@ -624,9 +641,11 @@ once the backend and Keycloak run.
 
 **Tested.** `scripts/test_restore_host.py` and `scripts/test_restore_point.py` (fake Docker: every
 guard, the target options, the switch of `HOOKRELAY_PG_VOLUME` with the previous volume untouched,
-the history push, the failures before and after the switch, a TERM during the restore, the typed
-phrase on a terminal); `scripts/test_verify_compose_prod.py` (the restore network's firewall chain
-and the external volume). `drill-ci.sh` (nightly) ends with two real restores of its own project's
+the switch step failing after the rename, a TERM during the switch, a directory that cannot be
+synced and a short write, the archive that already holds the new timeline, the history push, the
+failures before and after the switch, a TERM during the restore, the typed phrase on a terminal);
+`scripts/test_verify_compose_prod.py` (the restore network's firewall chain, the order of the
+inbound drops of the bridges outside the special-purpose ranges, and the external volume). `drill-ci.sh` (nightly) ends with two real restores of its own project's
 external volume: batch 3, then batch 4 in the background while `restore-point.sh` creates a point,
 then batch 5, then `restore-host.sh --target-name --expected --stop-services --start-with compose`,
 which must report PASS with exactly the point's counts on timeline 2 with its history archived, the

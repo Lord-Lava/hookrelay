@@ -116,6 +116,7 @@ psql_app() { compose exec -T postgres psql -U postgres -d hookrelay -At -v ON_ER
    restore-host: restored: flyway version 35, keycloak realm rows 1, 24 tables, 67 events
    restore-host: pgbackrest verify (repository checksums of backups and WAL)
    restore-host: backup.manifest of 20261212-013000F (as stored, encrypted): sha256 3245af3b...
+   restore-host: timeline 2 is new to the repository
    restore-host: switching HOOKRELAY_PG_VOLUME in /opt/hookrelay/deploy/.env.prod from hookrelay-prod_postgres_data to hookrelay-prod_postgres_data-20261212T101500Z
    restore-host: switched; hookrelay-prod_postgres_data is kept untouched as the rollback copy
    restore-host: passwords of roles hookrelay and postgres set from the current secret files
@@ -135,8 +136,45 @@ psql_app() { compose exec -T postgres psql -U postgres -d hookrelay -At -v ON_ER
    `HOOKRELAY_PG_VOLUME still names ..., which is UNTOUCHED, and the new volume is removed` (start
    the old database again with `deploy/bin/deploy.sh`, or fix the cause and run the script again),
    or `HOOKRELAY_PG_VOLUME names the RESTORED volume ...; the previous volume ... is untouched`
-   (fix the cause, finish the step the line names, then continue with step 4). Never retry over a
+   (fix the cause, finish the steps below, then continue with step 4). Never retry over a
    failed run by deleting volumes.
+
+   **Finishing a run that failed after the switch.** Run what the script had not finished, in this
+   order, from the step that failed on (the report's `problems` names it). The timeline history
+   part is not optional: without it in the repository a later restore reuses this timeline's number,
+   and its WAL collides with this timeline's in the repository.
+
+   ```shell
+   compose up --detach --wait --no-deps postgres          # archiving on (the deployment never sets HOOKRELAY_ARCHIVE)
+   # the passwords of the current secret files (the restored cluster has those of its backup), statement logging off
+   compose exec -T postgres psql --no-psqlrc -U postgres -d hookrelay -v ON_ERROR_STOP=1 \
+     --set app_file=/run/secrets/spring.datasource.password --set superuser_file=/run/secrets/postgres-superuser-password <<'SQL'
+   SET log_statement = 'none';
+   SET log_min_error_statement = 'panic';
+   SET log_min_duration_statement = -1;
+   \set app_password `cat :'app_file'`
+   ALTER ROLE hookrelay WITH PASSWORD :'app_password';
+   \unset app_password
+   \set superuser_password `cat :'superuser_file'`
+   ALTER ROLE postgres WITH PASSWORD :'superuser_password';
+   \unset superuser_password
+   SQL
+   # every timeline history file of pg_wal into the repository, then the new timeline's file read back
+   compose exec -T postgres bash -c 'cd "$PGDATA/pg_wal" && for file in *.history; do [ -e "$file" ] || continue; pgbackrest --stanza=hookrelay archive-push "$PGDATA/pg_wal/$file" && echo "pushed $file"; done'
+   timeline=$(compose exec -T postgres psql --no-psqlrc -U postgres -d hookrelay -At -c 'SELECT timeline_id FROM pg_control_checkpoint()')
+   compose exec -T postgres bash -c 'pgbackrest --stanza=hookrelay archive-get "$1" /tmp/history-check && cmp "$PGDATA/pg_wal/$1" /tmp/history-check && echo "read back $1"; status=$?; rm -f /tmp/history-check; exit $status' bash "$(printf '%08X.history' "$timeline")"
+   scripts/backup/pgbackrest.sh check
+   compose exec -T postgres psql --no-psqlrc -U postgres -d hookrelay -At -c 'SELECT last_archived_wal, last_failed_wal FROM pg_stat_archiver'
+   scripts/backup/pgbackrest.sh backup full
+   ```
+
+   Expected: `pushed 0000000N.history` for each history file and `read back 0000000N.history` for
+   the report's `timeline` N (as eight hexadecimal digits, `00000002` for 2); `pgbackrest.sh check`
+   prints nothing and exits `0`; `last_archived_wal` starts with the same eight digits (a segment of
+   the new timeline, archived by this cluster) and `last_failed_wal` is empty. Anything else, in
+   particular an archive-push that reports a file "already exists in the repo1 archive with a
+   different checksum", means another history used this timeline number: stop and escalate. Then
+   continue with step 4.
 
 4. **Before the backend starts, reconcile the outbox with the broker.** The backup can hold
    `PUBLISHED` outbox rows whose fan-out committed only after the backup was taken. If the broker

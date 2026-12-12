@@ -152,9 +152,15 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
   out. The stack's bridges are the six above; the smoke override adds none, and the staging
   receiver's network keeps Docker's default `br-*` name. The seventh, `hr-restore`, is not part of
   the stack: `scripts/backup/restore-network.sh` creates it for one restore or drill and removes it
-  afterwards (a second restore refuses while it exists). Its two rules come first in the forward
-  chain: `172.35.0.0/24` lies outside RFC 1918, so the other chains' drops of special-purpose
-  destinations do not keep their bridges out of it.
+  afterwards (a second restore refuses while it exists).
+- `hr-kc-egress` (`172.32.0.0/24`) and `hr-restore` (`172.35.0.0/24`) lie outside RFC 1918's
+  `172.16.0.0/12`, in public address space, so the other chains' drops of special-purpose
+  destinations do not keep their bridges out, and `from_egress`, `from_backup` and `from_restore`
+  accept TCP 443 to public addresses. Their inbound drops therefore come first in the forward chain,
+  before every other bridge's chain (`hr-restore`'s own chain comes before its drop: its containers
+  talk to each other); `scripts/verify-compose-prod.py` checks the order. While such a network
+  exists the host routes its subnet into it, so neither the host nor its containers can reach
+  public addresses in that range (for `hr-restore` only while a restore or drill runs).
 
 ### Upgrades
 
@@ -174,7 +180,7 @@ old table stays in force until the new one replaces it. Checking out an older re
 
 ### Mandatory upgrade: `HOOKRELAY_PG_VOLUME`
 
-**PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation.** From this release
+**Accepted (maintainer, 2026-12-12).** From this release
 on, `compose.prod.yml` mounts PostgreSQL's data directory as an external volume whose name
 `HOOKRELAY_PG_VOLUME` in `deploy/.env.prod` sets, instead of the volume that Compose created and
 managed itself. The real restore (`scripts/backup/restore-host.sh`,
@@ -194,9 +200,13 @@ HOOKRELAY_PG_VOLUME is missing a value" (it runs again on its schedule, or now w
 cd /opt/hookrelay
 git fetch --tags && git checkout vX.Y.Z                    # 1. this release (then the firewall reload above)
 echo 'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data' >> deploy/.env.prod   # 2. the volume it already has
+echo "HOOKRELAY_HOST_NAME=$(uname -n)" >> deploy/.env.prod                     #    and the name a restore checks
 docker volume inspect hookrelay-prod_postgres_data --format '{{.Name}}'       # 3. prints the name
 deploy/bin/deploy.sh                                       # 4. postgres keeps its data directory
 ```
+
+`HOOKRELAY_HOST_NAME` is new in this release too: `deploy.sh` accepts the host without it, but
+`restore-host.sh` refuses to restore until it names the host (`uname -n`).
 
 Without step 2, `deploy.sh` stops before any container changes: "HOOKRELAY_PG_VOLUME is not set in
 deploy/.env.prod: this release mounts PostgreSQL's data volume by name (deploy/README.md, Mandatory
@@ -205,8 +215,10 @@ exist"): Compose would otherwise fail, and the earlier Compose-managed declarati
 an empty database on a new volume. Nothing is copied or moved; the container is recreated on the
 same volume.
 
-**Going back to a release before this one** needs the line removed first (that release's `deploy.sh`
-refuses keys its example lacks), and it mounts `hookrelay-prod_postgres_data` again. That volume holds
+**Going back to a release before this one** needs both new lines removed first,
+`HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME`: that release's `deploy.sh` refuses every key its
+example lacks (`sed -i -e '/^HOOKRELAY_PG_VOLUME=/d' -e '/^HOOKRELAY_HOST_NAME=/d' deploy/.env.prod`).
+It then mounts `hookrelay-prod_postgres_data` again. That volume holds
 the current database only while `HOOKRELAY_PG_VOLUME` still names it: after a real restore it is the
 pre-restore copy, so do not go back past this release after a restore without first moving the
 database (dump and restore).
