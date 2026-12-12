@@ -2837,6 +2837,16 @@ MONITORING_HTTP = (
     "print(json.dumps({'status': status, 'body': body}))\n")
 
 
+def render_alertmanager(env_file):
+    """Alertmanager's configuration into the runtime directory of env_file, as deploy.sh renders it
+    before `up` (render-alertmanager.py; ADR-040). The live smoke and the dashboard e2e harness both
+    start a stack from compose.prod.yml, which mounts it."""
+    rendered = subprocess.run([sys.executable, str(RENDER_ALERTMANAGER), '--env-file', str(env_file)],
+                              text=True, capture_output=True, check=False)
+    if rendered.returncode != 0:
+        raise RuntimeError('render-alertmanager.py failed: ' + rendered.stderr.strip()[-300:])
+
+
 def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hookrelay-keycloak:local',
                    runtime_dir='/nonexistent', frontend_image='hookrelay-frontend:local',
                    postgres_volume='hookrelay-prod-smoke_postgres_data'):
@@ -3588,10 +3598,7 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', f
                                       text=True, capture_output=True, check=False)
             if rendered.returncode != 0:
                 raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
-            rendered = subprocess.run([sys.executable, str(RENDER_ALERTMANAGER), '--env-file', str(env_file)],
-                                      text=True, capture_output=True, check=False)
-            if rendered.returncode != 0:
-                raise RuntimeError('render-alertmanager.py failed: ' + rendered.stderr.strip()[-300:])
+            render_alertmanager(env_file)
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
             states = {service: live.inspect(service)['State'] for service in ADDRESSES}
             healthy = (started.returncode == 0 and all(state['Status'] == 'running' for state in states.values())

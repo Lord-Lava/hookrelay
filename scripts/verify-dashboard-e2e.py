@@ -102,10 +102,11 @@ RECEIVER_HOST = 'receiver.smoke.test'
 # backend's admin client calls Keycloak through it, and it answers 503 to the first lookup of each
 # user whose email matches FAULT_EMAILS (global-setup.ts's address of the deletionPending label),
 # so A.7 answers 202 DELETION_PENDING for that user only. A fixed edge address, beside the static
-# ones of deploy/compose.prod.yml.
+# ones of deploy/compose.prod.yml and never one of them: 172.30.0.50 became Prometheus's edge address
+# with ADR-040, and the clash ("Address already in use") kept Prometheus and Caddy from starting.
 FAULT_SERVICE = 'keycloak-admin-fault'
 FAULT_SCRIPT = ROOT / 'scripts' / 'keycloak-admin-fault-proxy.py'
-FAULT_ADDRESS = '172.30.0.50'
+FAULT_ADDRESS = '172.30.0.250'
 FAULT_EMAILS = r'^e2e-[a-z]+-deletionpending-[0-9a-f]{12}@example\.test$'
 DELAY_DELETE_EMAILS = r'^e2e-[a-z]+-deletiondelayed-[0-9a-f]{12}@example\.test$'
 FAULT_DELAY_SECONDS = '2.8'
@@ -384,6 +385,20 @@ def keycloak_admin_fault_override(helpers, uid_gid):
             },
         },
     }, indent=2) + '\n'
+
+
+def use_private_alerts(env_file):
+    """The run's environment file with Alertmanager's private receivers (ADR-040): no SMTP relay, no
+    dead man's switch, and compose.alert-private.yml's Alertmanager without the egress network. The
+    renderer allows private mode on the staging host only, so the run is named staging; nothing of
+    the dashboard's journeys reads the name."""
+    settings = {'HOOKRELAY_ALERT_RECEIVER': 'private', 'HOOKRELAY_ENVIRONMENT': 'staging'}
+    lines = []
+    for line in env_file.read_text(encoding='utf-8').splitlines():
+        key = line.split('=', 1)[0]
+        lines.append(f'{key}={settings.pop(key)}' if key in settings and not line.startswith('#') else line)
+    lines.extend(f'{key}={value}' for key, value in settings.items())
+    env_file.write_text('\n'.join(lines) + '\n')
 
 
 def prepare_receiver(helpers, temp):
@@ -814,6 +829,7 @@ def run(args):
         env_file = temp / 'env'
         vcp.smoke_env_file(env_file, args.image, temp / 'secrets', args.postgres_image, args.keycloak_image,
                            temp / 'runtime', args.frontend_image, postgres_volume(project))
+        use_private_alerts(env_file)
         state, logs = temp / 'state', temp / 'logs'
         state.mkdir(mode=0o700)
         logs.mkdir(mode=0o700)
@@ -831,7 +847,8 @@ def run(args):
         fault = temp / 'compose.keycloak-admin-fault.yml'
         fault.write_text(keycloak_admin_fault_override(helpers, f'{os.getuid() or 65534}:{os.getgid() or 65534}'))
         live = vcp.Live(project, env_file)
-        live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, receiver, fault], env_file, project)
+        live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, vcp.ALERT_PRIVATE_FILE, receiver, fault],
+                                           env_file, project)
         # compose.prod.yml mounts an external PostgreSQL volume: created here as on a new host, removed by teardown.
         subprocess.run(['docker', 'volume', 'create', postgres_volume(project)], check=True, capture_output=True)
         sensitive = dict(values, **{'Keycloak bootstrap administrator password': admin_password})
@@ -840,6 +857,9 @@ def run(args):
                                       text=True, capture_output=True, check=False)
             if rendered.returncode != 0:
                 raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
+            # compose.prod.yml always runs the monitoring (ADR-040): Alertmanager mounts its rendered
+            # configuration from the runtime directory, as on a host (deploy.sh's prepare_monitoring).
+            vcp.render_alertmanager(env_file)
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
             require_containers(started, live, report)
             states = {service: live.inspect(service)['State'] for service in (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE)}
