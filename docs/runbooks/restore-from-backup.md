@@ -1,6 +1,8 @@
 # Restore from backup
 
-Procedure runbook for restoring PostgreSQL (remediation steps R6.3 and R8.6).
+Procedure runbook for restoring PostgreSQL (remediation steps R6.3 and R8.6). The restore itself is
+one script, `scripts/backup/restore-host.sh`; this runbook says when and how to run it and what to do
+around it. Its contract is in [backup-restore.md](../operations/backup-restore.md#real-restore-on-the-host).
 
 ## Trigger
 
@@ -36,11 +38,87 @@ sum(rate(hookrelay_events_ingested_total[5m]))
 
 ## Actions
 
-1. Stop writers first: `docker compose stop backend` (every instance), so nothing writes into a
-   database that is about to be replaced.
-2. Never restore over the only remaining copy: restore into a new volume or database and keep the
-   damaged one until the restore is verified.
-3. Before the backend starts, reconcile the outbox with the broker. The backup can hold
+Run everything on the host as root, from the release checkout, with the deployment's helpers:
+
+```shell
+sudo -i
+cd /opt/hookrelay
+compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml "$@"; }
+psql_app() { compose exec -T postgres psql -U postgres -d hookrelay -At -v ON_ERROR_STOP=1 "$@"; }
+```
+
+1. **Escalate** to the HookRelay maintainer (see Escalation) and agree on the target:
+
+   | Situation | Target option |
+   |---|---|
+   | lost or corrupted volume, no logical damage | `--latest`: the newest backup plus every archived WAL segment |
+   | an operator mistake or bad write at a known time | `--target-time '2026-12-12 10:15:00+00'`: a UTC time just before it |
+   | a restore point taken on purpose with `scripts/backup/restore-point.sh` (before a risky change, a game day) | `--target-name gd4-tb` |
+
+   A logical dump is the second copy for when the repository itself is lost: restore it as in
+   [backup-restore.md, From a dump](../operations/backup-restore.md#real-restore-on-the-host) and
+   run the identity reconciliation there; the script does not take dumps.
+
+2. **Check the preconditions.** `deploy/.env.prod` must hold `HOOKRELAY_HOST_NAME` equal to
+   `uname -n`, and the host must be unlocked: after a boot render the secrets without starting the
+   stack, with `ssh <host> 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < <identity>`
+   ([host-unlock.md](host-unlock.md)). A plain unlock would start the damaged database. Then:
+
+   ```shell
+   grep -c '^HOOKRELAY_HOST_NAME=' deploy/.env.prod; uname -n
+   compose ps --status running --services
+   docker volume ls --filter label=com.hookrelay.restore.role=kept
+   ```
+
+   Expected: `1` and this host's name; the running services; the volumes kept by earlier restores.
+   The script refuses (exit `3`, nothing stopped or changed) while a deployment, an unlock or a
+   scheduled backup job runs, and when the Docker data root has no room for a second copy of the
+   database ([disk-full.md](disk-full.md)).
+
+3. **Run the restore.** With fan-out enabled in the deployment (`FANOUT_ENABLED=true`), add
+   `--no-start`: step 4 must run before the backend starts. Without fan-out leave it out, and the
+   script also starts the stack (step 5 is then done).
+
+   ```shell
+   scripts/backup/restore-host.sh --latest --stop-services --no-start \
+     --report /var/lib/hookrelay/restore-report-$(date -u +%Y%m%dT%H%M%SZ).json
+   ```
+
+   The script prints its plan and asks for the host: type `restore <host name>` exactly (for example
+   `restore hr-beta`); `--confirm-host <host name>` answers it on the command line instead. With
+   `--expected <manifest>` (written by `restore-point.sh`, or by `manifest.sql` on an idle host) the
+   restored row counts must equal it exactly. Expected output, one line per step (abridged):
+
+   ```text
+   restore-host: pre-flight: repository of hookrelay-prod (azure), image ghcr.io/lord-lava/hookrelay-postgres@sha256:...
+   restore-host: plan: restore latest from the newest backup, 20261212-013000F (backups in the repository: 3, the newest 20261212-013000F)
+   restore-host: plan: stop caddy frontend backend keycloak (in this order), then postgres; restore into the new volume hookrelay-prod_postgres_data-restore-20261212T101500Z and verify it; then keep the current data directory in the new volume hookrelay-prod_postgres_data-pre-restore-20261212T101500Z and make hookrelay-prod_postgres_data the restored one
+   restore-host: type 'restore hr-beta' to continue: restore hr-beta
+   restore-host: stopping caddy ... stopping keycloak
+   restore-host: current WAL segment switched and archived
+   restore-host: stopping postgres
+   restore-host: restored backup set 20261212-013000F
+   restore-host: recovery finished; the restored server is promoted
+   restore-host: restored: flyway version 35, keycloak realm rows 1, 24 tables, 67 events
+   restore-host: pgbackrest verify (repository checksums of backups and WAL)
+   restore-host: backup.manifest of 20261212-013000F (as stored, encrypted): sha256 3245af3b...
+   restore-host: swapped; the original data directory is kept in hookrelay-prod_postgres_data-pre-restore-20261212T101500Z
+   restore-host: passwords of roles hookrelay and postgres set from the current secret files
+   restore-host: full backup taken
+   restore-host: PASS (latest): backup set 20261212-013000F, rto_seconds=..., report /var/lib/hookrelay/restore-report-....json
+   ```
+
+   The order of the stops is fixed: Caddy first (no client reaches the API), the dashboard, the
+   backend (the writer drains its in-flight work), Keycloak (it uses the same cluster), then
+   PostgreSQL after its last WAL segment is archived. RabbitMQ keeps running. Before the volumes
+   are swapped nothing of the deployment has changed except that services are stopped. On a
+   failure the script exits `1`, prints the last lines of the failing step's log and one line that
+   says where the data is: `... is UNTOUCHED` (start the old database again with
+   `deploy/bin/deploy.sh`, or fix the cause and run the script again), or `... holds the RESTORED
+   database and ... the original one` (fix the cause, then continue with step 4). Never retry over a
+   failed run by deleting volumes.
+
+4. **Before the backend starts, reconcile the outbox with the broker.** The backup can hold
    `PUBLISHED` outbox rows whose fan-out committed only after the backup was taken. If the broker
    no longer holds their notification (it was consumed before the restore, or the broker was
    replaced too), nothing delivers those events: the publisher claims only `PENDING` rows.
@@ -49,7 +127,8 @@ sum(rate(hookrelay_events_ingested_total[5m]))
    be compared event by event without consuming it, and it does not need to be: fan-out is
    idempotent, so a notification that is still queued and the re-published one fan the event out
    once, and whichever arrives second is acknowledged as a duplicate. Skip this step when fan-out
-   is not enabled in the deployment. With every backend stopped, run in `psql` as the schema owner:
+   is not enabled in the deployment. With every backend stopped (step 3 with `--no-start` leaves
+   only PostgreSQL and RabbitMQ running), run in `psql_app`:
 
    a. List the candidates per project. The time bound is the deployment's
       `FANOUT_ACCEPT_EVENTS_FROM` (here `2026-12-01T00:00:00Z`): fan-out rejects older events as
@@ -80,42 +159,51 @@ sum(rate(hookrelay_events_ingested_total[5m]))
    the restored database does not have; fan-out rejects them as `UNKNOWN_IDENTITY` and records
    them in `fanout_rejections` (`HookRelayFanoutRejected` fires). That is expected after a restore;
    those events are lost unless their clients resend them (Severity).
-4. Before the backend starts, bring the restored database under the production compose project
-   with WAL archiving **on** and re-establish the backups: `scripts/backup/pgbackrest.sh check`,
-   then `scripts/backup/pgbackrest.sh backup full`. The restore started a new timeline, and the WAL
-   written between promotion and this switch (archiving was off) and possibly its `.history` file
-   are not in the repository, so the new full backup is the first recoverable point of the new
-   timeline. For a dump, verify `sha256sum -c <base>.sha256` before decrypting. Details and the
-   `--type=default` variant for "the latest point":
-   [backup-restore.md](../operations/backup-restore.md#real-restore-on-the-host-summary-the-runbook-is-r86).
-5. Start the backend; Flyway applies only missing forward migrations, and the outbox publishes
-   every unpublished row again, including the rows of step 3 (consumers deduplicate, delivery is
-   at-least-once).
-6. After a restore from logical dumps (not after a repository restore), run the identity
-   reconciliation of
-   [backup-restore.md](../operations/backup-restore.md#identity-reconciliation-after-a-logical-restore):
-   `hookrelay` and `keycloak` are dumped by separate `pg_dump` runs, so the restored pair can
-   disagree on deleted accounts. Restore both dumps of the same `<UTC>` stamp; when both must agree
-   exactly, prefer the repository restore (point in time or latest).
 
-The backup tooling of remediation step R8.5 is described in full elsewhere: the tooling, schedules, targets, restore semantics and
-the post-restore checklist are in [../operations/backup-restore.md](../operations/backup-restore.md);
-`scripts/backup/restore-drill.sh` performs the restore into a fresh container and is the tested
-form of these commands.
+5. **Start the stack** (only after `--no-start`): `deploy/bin/deploy.sh`. Expected: the line
+   `deploy: deployed <image> ...` after the smoke (readiness 200 behind Caddy). Flyway applies only
+   missing forward migrations, and the outbox publishes every unpublished row again, including the
+   rows of step 4 (consumers deduplicate, delivery is at-least-once). The script already brought
+   PostgreSQL back under the deployment with WAL archiving on, set the passwords of the
+   application role and the superuser from the current secret files, and ran
+   `scripts/backup/pgbackrest.sh check` and `backup full`: the restore started a new timeline, and
+   the WAL written between promotion and that switch (archiving was off) and possibly its
+   `.history` file are not in the repository, so the new full backup is the first recoverable point
+   of the new timeline. Note that window in the incident record.
+
+6. **Keep the old data directory** until the maintainer confirms the restore. The volume named in
+   the PASS line (`<volume>-pre-restore-<UTC>`, label `com.hookrelay.restore.role=kept`) holds the
+   data directory exactly as it was before step 3. It takes as much space as the database; once
+   the maintainer has confirmed the restore in the incident record, remove it:
+   `docker volume rm hookrelay-prod_postgres_data-pre-restore-20261212T101500Z` (DANGEROUS: deletes
+   the only copy of the pre-restore state).
 
 ## Verification
 
-- The restored database answers, `flyway_schema_history` shows the expected latest version, and
-  the backend's readiness is 200.
+- The script's last line is `restore-host: PASS (...)` with exit status `0`, and its report says
+  `"status": "PASS"`, `"repository_verified": true`, the `backup_label` and
+  `backup_manifest_sha256` (record both in the incident record), and, with `--expected`,
+  `"comparison": "exact"`; after a start also `"app_readiness_http_status": 200` and
+  `"flyway_validated": true`.
+- `flyway_schema_history` shows the expected latest version, and the backend's readiness is 200
+  (`deploy.sh`'s smoke passed).
 - `max(created_at)` of `events` matches the restore point.
-- Once the backend has published the rows of step 3 again and fanned them out, the query of
-  step 3a returns no row. A row that stays was published but not fanned out; follow
+- Once the backend has published the rows of step 4 again and fanned them out, the query of
+  step 4a returns no row. A row that stays was published but not fanned out; follow
   [broker-dlq-growth.md](broker-dlq-growth.md).
 
 ## Rollback
 
-Switch back to the kept original volume if the restored data is worse.
+The restore changes neither the repository's earlier backups nor the kept volume. If the restored
+data is worse than expected:
+
+- Restore again to another target with the same script; it keeps the then-current data directory
+  in one more `-pre-restore-` volume. Recovery follows the newest timeline, so a point on the
+  timeline before the first restore needs `--target-timeline <n>` (the timelines are in
+  `scripts/backup/pgbackrest.sh info`; see [backup-restore.md](../operations/backup-restore.md#real-restore-on-the-host)).
+- Putting the kept data directory itself back into service (it is the damaged state) is a
+  maintainer decision; escalate.
 
 ## Escalation
 
-Every restore is escalated to the HookRelay maintainer before step 2. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).
+Every restore is escalated to the HookRelay maintainer before step 3. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).
