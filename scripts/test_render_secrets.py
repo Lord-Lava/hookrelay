@@ -22,7 +22,7 @@ REQUIRED = ('hookrelay.signing.encryption-key', 'spring.datasource.password',
             'spring.rabbitmq.password', 'postgres-superuser-password',
             'pgbackrest-repo1-azure-key', 'pgbackrest-repo1-cipher-pass',
             'keycloak-db-password', 'keycloak-dashboard-client-secret',
-            'hookrelay.console.keycloak-admin.client-secret')
+            'hookrelay.console.keycloak-admin.client-secret', 'grafana-admin-password')
 # The names the backend binds through the prod profile's configuration tree (application-prod.yml).
 SPRING_PROPERTIES = ('hookrelay.signing.encryption-key', 'spring.datasource.password',
                      'spring.rabbitmq.password')
@@ -56,6 +56,8 @@ def store_values(**overrides):
         'keycloak-db-password': alphanumeric(),
         'keycloak-dashboard-client-secret': client_secret(),
         'hookrelay.console.keycloak-admin.client-secret': client_secret(),
+        # Monitoring (ADR-040).
+        'grafana-admin-password': secrets.token_hex(32),
     }
     values.update(overrides)
     return {name: value for name, value in values.items() if value is not None}
@@ -152,7 +154,8 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
 
     def test_givenRenderedTarget_whenListed_thenFileNamesMatchPropertyNames(self):
         # Given
-        values = store_values(**{f'{KEYRING}.v0_legacy': key()})
+        values = store_values(**{f'{KEYRING}.v0_legacy': key(),
+                                 'alertmanager-smtp-password': 'smtp-' + secrets.token_hex(16)})
 
         # When
         result = self.render_file_provider(values)
@@ -167,7 +170,8 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
                                              'pgbackrest-repo1-azure-key',
                                              'pgbackrest-repo1-cipher-pass', 'keycloak.conf',
                                              'keycloak-db-password', 'keycloak-dashboard-client-secret',
-                                             'hookrelay.console.keycloak-admin.client-secret'}
+                                             'hookrelay.console.keycloak-admin.client-secret',
+                                             'grafana-admin-password', 'alertmanager-smtp-password'}
         self.assertEqual(expected, properties)
         # and the top level is exactly the secrets block of the beta Compose file
         self.assertEqual(compose_secret_names(), sorted(path.name for path in self.target.iterdir()))
@@ -266,6 +270,47 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(present, (self.target / 'keycloak-smtp-password').exists())
                 self.assertNoValuePrinted(result, values)
+
+    # ==================== MONITORING SECRETS (ADR-040) ====================
+
+    def test_givenOptionalAlertSmtpPassword_whenRendered_thenRenderedOnlyWhenInTheStore(self):
+        for present in (False, True):
+            with self.subTest(present=present):
+                # Given: the staging host's private receivers need none; deploy.sh requires it for email
+                values = store_values(**({'alertmanager-smtp-password': 'smtp-' + secrets.token_hex(16)} if present else {}))
+
+                # When
+                result = self.render_file_provider(values)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(present, (self.target / 'alertmanager-smtp-password').exists())
+                self.assertTrue((self.target / 'grafana-admin-password').exists())
+                self.assertNoValuePrinted(result, values)
+
+    def test_givenMonitoringSecretsOfTheWrongShape_whenRendered_thenRefused(self):
+        shared = secrets.token_hex(32)
+        cases = (
+            ('no Grafana password', {'grafana-admin-password': None}, 'required secret grafana-admin-password is missing'),
+            ('short Grafana password', {'grafana-admin-password': alphanumeric(31)}, 'letters or digits'),
+            ('Grafana password with symbols', {'grafana-admin-password': alphanumeric(32) + '$'}, 'letters or digits'),
+            ('Grafana password reused', {'grafana-admin-password': shared, 'spring.rabbitmq.password': shared},
+             'grafana-admin-password must differ from spring.rabbitmq.password'),
+            ('short SMTP password', {'alertmanager-smtp-password': 'short'}, 'one line of 8 or more printable'),
+        )
+        for label, overrides, message in cases:
+            with self.subTest(label):
+                # Given
+                values = store_values(**overrides)
+
+                # When
+                result = self.render_file_provider(values)
+
+                # Then
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn(message, result.stderr)
+                self.assertNoValuePrinted(result, {name: value for name, value in values.items() if len(value) >= 8})
+                self.assertFalse(self.target.exists())
 
     def test_givenNoRetiredKey_whenRendered_thenKeyringDirectoryIsEmpty(self):
         # Given
