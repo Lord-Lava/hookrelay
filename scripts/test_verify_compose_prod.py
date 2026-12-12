@@ -3729,3 +3729,26 @@ class MonitoringPolicyTest(unittest.TestCase):
 
                 # Then
                 self.assertIn('egress-policy', rules(violations), label)
+
+    def test_givenAlertSmtpSetBeforeOrAfterAPopulatedSet_whenChecked_thenOnlyItsOwnElementsCount(self):
+        # CodeRabbit review of PR #95, comment 4897865887: the set's own block, in either order
+        smtp = '\tset alert_smtp_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t}\n'
+        filled = smtp.replace('\t\tflags interval\n', '\t\tflags interval\n\t\telements = { 192.0.2.25 }\n')
+        before_platform = COMPLIANT_POLICY.replace(smtp, '').replace('\tset platform_v4 {', smtp + '\tset platform_v4 {')
+        cases = {
+            'empty, after the populated sets': (COMPLIANT_POLICY, False),
+            'empty, before platform_v4': (before_platform, False),
+            'filled, after the populated sets': (COMPLIANT_POLICY.replace(smtp, filled), True),
+            'filled, before platform_v4': (before_platform.replace(smtp, filled), True),
+        }
+        for label, (policy, flagged) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.assertIn('set alert_smtp_v4', policy, label)
+
+                # When
+                details = [violation.detail for violation in verify.check_monitoring_policy(policy)]
+
+                # Then
+                self.assertEqual(flagged, any('set alert_smtp_v4' in detail for detail in details), f'{label}: {details}')
+                self.assertEqual({'192.0.2.25'} if flagged else set(), verify.nft_set(policy, 'alert_smtp_v4'), label)

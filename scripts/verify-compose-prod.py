@@ -1715,8 +1715,27 @@ def check_caddy_mounts(config):
 
 # ==================== EGRESS POLICY ====================
 
+def nft_block(text, kind, name):
+    """The body of the first `<kind> <name> {` block of text, up to its own closing brace (braces of
+    nested blocks counted), or ''."""
+    match = re.search(rf'(?:^|\s){kind}\s+{re.escape(name)}\s*\{{', text)
+    if not match:
+        return ''
+    depth, start = 1, match.end()
+    for index in range(start, len(text)):
+        if text[index] == '{':
+            depth += 1
+        elif text[index] == '}':
+            depth -= 1
+            if depth == 0:
+                return text[start:index]
+    return text[start:]
+
+
 def nft_set(text, name):
-    match = re.search(rf'set\s+{name}\s*\{{.*?elements\s*=\s*\{{([^}}]*)\}}', text, re.DOTALL)
+    """The elements of set name, read within that set's own block only (CodeRabbit review of PR #95,
+    comment 4897865887: an empty set must not read the next declaration's elements)."""
+    match = re.search(r'elements\s*=\s*\{([^}]*)\}', nft_block(strip_comments(text), 'set', name))
     return {item.strip() for item in match.group(1).replace('\n', ',').split(',') if item.strip()} if match else set()
 
 
