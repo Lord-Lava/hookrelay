@@ -104,21 +104,48 @@ class RepositoryRulesTest(unittest.TestCase):
             'givenDispatchLagAboveThreeHundredSeconds_whenEvaluated_thenCriticalFires',
             'givenWorkerRejectionIncrease_whenEvaluated_thenCriticalFiresImmediately',
             'givenHikariTimeoutIncrease_whenEvaluated_thenCriticalFires',
-            'givenHealthySeries_whenEvaluated_thenNoAlertFires',
+            'givenHealthySeries_whenEvaluated_thenOnlyTheHeartbeatFires',
+            'givenNoSeries_whenEvaluatedAtAnyTime_thenHookRelayAlertingHeartbeatFiresAsInfo',
         }, names)
 
-    def test_given_healthy_scenario_when_inspected_then_asserts_every_alert_silent(self):
+    def test_given_healthy_scenario_when_inspected_then_asserts_every_alert_silent_but_the_heartbeat(self):
         # Given
         document = observability.parse_yaml(read(observability.RULES_TEST_FILE))
         healthy = next(test for test in document['tests']
-                       if test['name'] == 'givenHealthySeries_whenEvaluated_thenNoAlertFires')
+                       if test['name'] == 'givenHealthySeries_whenEvaluated_thenOnlyTheHeartbeatFires')
 
         # When
         silent = {case['alertname'] for case in healthy['alert_rule_test']
                   if case.get('exp_alerts') == []}
+        firing = {case['alertname'] for case in healthy['alert_rule_test'] if case.get('exp_alerts')}
 
-        # Then
-        self.assertEqual({item['alert'] for item in repository_rules()}, silent)
+        # Then: a healthy system fires exactly the always-firing heartbeat (ADR-040)
+        alerts = {item['alert'] for item in repository_rules()}
+        self.assertEqual({'HookRelayAlertingHeartbeat'}, observability.ALWAYS_FIRING)
+        self.assertLessEqual(observability.ALWAYS_FIRING, alerts)
+        self.assertEqual(alerts - observability.ALWAYS_FIRING, silent)
+        self.assertEqual(observability.ALWAYS_FIRING, firing)
+
+    def test_given_heartbeat_rule_when_inspected_then_always_fires_as_info_and_no_inhibition_targets_it(self):
+        # Given
+        rule = next(item for item in repository_rules() if item['alert'] == 'HookRelayAlertingHeartbeat')
+        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+
+        # When
+        targets = [item['target_matchers'] for item in config['inhibit_rules']]
+
+        # Then: the ticket receiver mails it every repeat_interval (24 h); no rule silences it. A
+        # target list with the catch-all HookRelay.+ must exclude it, and no other list may name it.
+        self.assertEqual('vector(1)', rule['expr'].strip())
+        self.assertNotIn('for', rule)
+        self.assertEqual('info', rule['labels']['severity'])
+        for matchers in targets:
+            with self.subTest(matchers=matchers):
+                if 'alertname=~"HookRelay.+"' in matchers:
+                    self.assertTrue(any(matcher.startswith('alertname!~"') and 'HookRelayAlertingHeartbeat' in matcher
+                                        for matcher in matchers))
+                else:
+                    self.assertFalse(any('HookRelayAlertingHeartbeat' in matcher for matcher in matchers))
 
     # ==================== RUNBOOK TESTS ====================
 
@@ -316,9 +343,11 @@ class RepositoryRulesTest(unittest.TestCase):
         # CodeRabbit nitpick), so a commented-out rule does not count.
         rules = {rule['source_matchers'][0]: rule['target_matchers']
                  for rule in observability.parse_yaml(text)['inhibit_rules']}
-        self.assertEqual(['alertname=~"HookRelay.+"', 'alertname!="HookRelayHostLocked"'],
+        # ADR-040: neither silences the always-firing HookRelayAlertingHeartbeat.
+        self.assertEqual(['alertname=~"HookRelay.+"', 'alertname!~"HookRelayHostLocked|HookRelayAlertingHeartbeat"'],
                          rules['alertname="HookRelayHostLocked"'])
-        self.assertEqual(['alertname=~"HookRelay.+"', 'alertname!~"HookRelayTargetDown|HookRelayHostLocked"'],
+        self.assertEqual(['alertname=~"HookRelay.+"',
+                          'alertname!~"HookRelayTargetDown|HookRelayHostLocked|HookRelayAlertingHeartbeat"'],
                          rules['alertname="HookRelayTargetDown"'])
         self.assertIn('matchers: [severity="critical"]', text)
         self.assertIn('matchers: [severity=~"warning|info"]', text)
