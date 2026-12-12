@@ -5,8 +5,8 @@
 // the lint step when the product name or its domain appears anywhere else in docs-site/ (outside
 // the lock files and the short allowlist in that script).
 //
-// Wire contracts are not brand text: the API key prefix, the problem-type URN namespace and the
-// webhook header and secret names are part of the HTTP contract (docs/openapi.yaml,
+// Wire contracts are not brand text: the API key prefix, the problem-type URN namespace, the
+// authentication challenge realms and the webhook header and secret names are part of the HTTP contract (docs/openapi.yaml,
 // docs/receiving-webhooks.md) and keep their exact spelling after a rebrand. They live in
 // `wireContract` below, so pages show them verbatim and applyBrand() never rewrites them.
 //
@@ -83,6 +83,10 @@ export const wireContract = {
   /** The one documented API key placeholder (Section 6.5); it has the format of a real key. */
   apiKeyPlaceholder: 'hr_live_XXXXXXXXXXXX_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
   problemTypePrefix: 'urn:hookrelay:problem:',
+  /** The realm of the machine API's WWW-Authenticate challenge (docs/openapi.yaml). */
+  apiKeyRealm: 'realm="hookrelay"',
+  /** The realm of the console API's challenge (not published; protected all the same). */
+  consoleRealm: 'realm="hookrelay-console"',
   signingSecretPrefix: 'whsec_',
   headers: ['webhook-id', 'webhook-timestamp', 'webhook-signature'],
 } as const;
@@ -114,15 +118,17 @@ export function applyBrandTokens(text: string): string {
 /**
  * The substitution step for text that the site derives from the contract sources, which name the
  * product as `brand.contractSources` spells it. It maps that name and domain to the current brand
- * and leaves every wire contract untouched: the problem-type URN namespace and the API key prefix
- * are cut out before the replacement and put back unchanged. DD.2's public projection applies it
+ * and leaves every wire contract untouched: the problem-type URN namespace, the API key prefix and
+ * the challenge realms are cut out before the replacement and put back unchanged. DD.2's public projection applies it
  * to every description and summary it publishes (scripts/public-openapi.ts already does for the
  * projection's text); a page that quotes docs/receiving-webhooks.md applies it the same way.
  */
 export function applyBrand(text: string,
   source: { productName: string; domain: string } = brand.contractSources,
   target: { productName: string; domain: string } = brand): string {
-  const protectedTokens: readonly string[] = [wireContract.problemTypePrefix, wireContract.apiKeyPrefix];
+  // Longest first, so a realm that extends another is cut out whole.
+  const protectedTokens: readonly string[] = [wireContract.problemTypePrefix, wireContract.apiKeyPrefix,
+    wireContract.apiKeyRealm, wireContract.consoleRealm].sort((first, second) => second.length - first.length);
   const parts = text.split(new RegExp(`(${protectedTokens.map(escapeRegExp).join('|')})`));
   return parts
     .map((part) => (protectedTokens.includes(part)
