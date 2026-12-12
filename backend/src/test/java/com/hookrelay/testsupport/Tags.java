@@ -16,5 +16,13 @@ public final class Tags {
    */
   public static final String BENCH = "bench";
 
+  /**
+   * Failure-injection scenarios of remediation step R9.1 ({@code com.hookrelay.resilience}, {@code
+   * docs/verification/FAILURE_INJECTION_EVIDENCE.md}). A marker only: the tag selects no Gradle
+   * task, so these tests run in {@code test} (and its shards), or in {@code e2eTest} when they also
+   * carry {@link #E2E}.
+   */
+  public static final String FAILURE_INJECTION = "failure-injection";
+
   private Tags() {}
 }

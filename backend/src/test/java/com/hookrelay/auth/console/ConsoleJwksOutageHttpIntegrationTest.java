@@ -65,7 +65,7 @@ class ConsoleJwksOutageHttpIntegrationTest extends AbstractHookRelayIntegrationT
   @BeforeEach
   void openClient() {
     client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    base = URI.create("http://localhost:" + port + "/");
+    base = URI.create("http://127.0.0.1:" + port + "/");
   }
 
   @AfterEach

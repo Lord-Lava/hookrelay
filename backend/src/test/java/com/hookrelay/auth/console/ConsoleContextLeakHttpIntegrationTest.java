@@ -104,7 +104,7 @@ class ConsoleContextLeakHttpIntegrationTest extends AbstractHookRelayIntegration
   @BeforeEach
   void seed() {
     client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    base = URI.create("http://localhost:" + port + "/");
+    base = URI.create("http://127.0.0.1:" + port + "/");
     UUID organization = UUID.randomUUID();
     project = UUID.randomUUID();
     UUID apiKeyId = UUID.randomUUID();

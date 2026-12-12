@@ -445,7 +445,7 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
   private AcceptedEvent ingest(String eventType) throws IOException, InterruptedException {
     String body = "{\"eventType\":\"%s\",\"data\":%s}".formatted(eventType, ORDER_DATA);
     HttpRequest request =
-        HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/events"))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/events"))
             .timeout(HTTP_TIMEOUT)
             .header("Content-Type", "application/json")
             .header("X-Api-Key", apiKey)

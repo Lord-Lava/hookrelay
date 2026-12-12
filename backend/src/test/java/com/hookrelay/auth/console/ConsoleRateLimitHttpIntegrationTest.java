@@ -225,7 +225,7 @@ class ConsoleRateLimitHttpIntegrationTest extends AbstractHookRelayIntegrationTe
     }
     Map<String, Integer> before = fixtures.rowCounts();
     List<Operation> operations = OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER);
-    URI base = URI.create("http://localhost:" + port + "/");
+    URI base = URI.create("http://127.0.0.1:" + port + "/");
 
     // When / Then: the limiter answers before the permission check, on every console operation
     try (HttpClient client = HttpClient.newHttpClient()) {

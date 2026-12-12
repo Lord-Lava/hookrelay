@@ -22,7 +22,7 @@ public final class ConsoleHttp implements AutoCloseable {
 
   public ConsoleHttp(int port) {
     this.client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    this.base = URI.create("http://localhost:" + port + "/");
+    this.base = URI.create("http://127.0.0.1:" + port + "/");
   }
 
   /** {@code GET path} with {@code token}. */

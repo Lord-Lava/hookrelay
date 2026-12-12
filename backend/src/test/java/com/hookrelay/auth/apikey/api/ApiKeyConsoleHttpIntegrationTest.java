@@ -689,7 +689,7 @@ class ApiKeyConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationTest 
   /** {@code POST /v1/events} of the machine API with {@code rawKey} as {@code X-Api-Key}. */
   private HttpResponse<String> ingest(String rawKey) throws Exception {
     return machine.send(
-        HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/events"))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/events"))
             .timeout(Duration.ofSeconds(20))
             .header("X-Api-Key", rawKey)
             .header("Content-Type", "application/json")

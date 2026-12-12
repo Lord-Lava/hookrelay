@@ -171,7 +171,7 @@ class PoolExhaustionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
       throws Exception {
     // Given
     holdEveryConnection();
-    URI base = URI.create("http://localhost:" + port + "/");
+    URI base = URI.create("http://127.0.0.1:" + port + "/");
     List<Operation> operations = OpenApiContract.operations(SecurityScheme.API_KEY);
 
     // When / Then
@@ -237,7 +237,7 @@ class PoolExhaustionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
 
   private HttpResponse<String> postEvent() throws Exception {
     HttpRequest request =
-        HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/events"))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/events"))
             .timeout(Duration.ofSeconds(15))
             .header("Content-Type", "application/json")
             .header("X-Api-Key", KEY)

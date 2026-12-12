@@ -9,7 +9,10 @@ recorded as ADR-014 in [`docs/architecture.md`](architecture.md).
 **Phase 9 hand-off (2026-12-06, step A.9 of [`AUTH_PLAN.md`](AUTH_PLAN.md)).** Phase 9 must also run
 S-A1 to S-A5 and G-A1 to G-A4, see [`docs/verification/phase-a-identity.md`](verification/phase-a-identity.md):
 the identity failure-injection scenarios for R9.1 and the identity game-day scenarios for R9.2,
-which the frozen master plan does not list.
+which the frozen master plan does not list. Remediation step R9.1 runs S-A1 to S-A5 in process
+(the failure-injection suite below; results in
+[`docs/verification/FAILURE_INJECTION_EVIDENCE.md`](verification/FAILURE_INJECTION_EVIDENCE.md));
+G-A1 to G-A4 stay with R9.2 on the staging VM.
 
 Gradle commands (`./gradlew ...`) run from `backend/`, where the Wrapper lives. The repository
 checks under `scripts/` (`python3 scripts/...` and `python3 -m unittest discover -s scripts ...`)
@@ -369,6 +372,42 @@ PostgreSQL schema and the receiver; `docs/PHASE_3_DELIVERY_ENGINE.md` section 10
 - Short leases belong in store-level calls only (`store().claimBatch(owner, Duration.ofSeconds(1),
   ...)`); the instance's dispatcher claims with its configured lease.
 
+## Failure-injection suite (`resilience`, remediation step R9.1)
+
+`com.hookrelay.resilience` executes the 20 scenarios of audit Appendix A that no earlier step
+covered with the required infrastructure, plus the identity scenarios S-A1 to S-A5. The classes
+end in `FailureInjectionTest` and carry `@Tag(Tags.FAILURE_INJECTION)`, a marker that selects no
+Gradle task: the classes without the e2e tag run in `test` (assigned to shards 1 and 2), and
+the identity classes also carry `@Tag(Tags.E2E)` and run in `e2eTest` with the real Keycloak.
+Select the suite with
+
+```bash
+./gradlew test --tests 'com.hookrelay.resilience.*' e2eTest --tests 'com.hookrelay.resilience.*' --rerun-tasks
+```
+
+Rules of the suite, on top of the rules for new tests:
+
+- **Faults.** An outage is `docker pause` of a shared container
+  (`testsupport.containers.ContainerPause`, always in `try`-with-resources): the mapped port keeps
+  accepting TCP and the server never answers, so clients see a hung server and recovery exercises
+  reconnection. A broker-side connection loss is `BrokerConnections.closeAll(vhost)` through the
+  RabbitMQ management API; a new connection is listed there only after the broker's next
+  statistics emission (5 s), so poll `BrokerConnections.listed(vhost)` first. Keycloak is stopped
+  and started with `KeycloakSessions.stopContainer()` and `startContainer()` (same container,
+  database and port 18180); a slow JWKS is `testsupport.keycloak.DelayedJwksProxy` in front of the
+  real Keycloak.
+- **Crashes** are owners that never make their follow-up call (no mark, no finish, no
+  acknowledgement); leases are expired with the database clock, never by waiting.
+- **No mocks** of `WebhookTransport`, `CloseableHttpClient`, `RabbitTemplate`, `DataSource`,
+  `DeliveryStore` or `OutboxStore`; the scenarios use the context's own beans
+  (`OutboxPublisher`, `FanoutConsumer`, `DeliveryDispatcher`), stopped and started through their
+  lifecycle where a scenario needs it.
+- **Duplicates are counted**, never hidden: the tests log one `R9.1 row <n>` or `R9.1 S-A<n>`
+  line with the numbers the evidence record cites.
+- **Secrets.** Raw API keys, invitation tokens, access and refresh tokens and client secrets are
+  never printed: records that hold them override `toString`, and no assertion message carries
+  them (`KeycloakSessions` reports status codes only).
+
 ## Concurrency and time helpers
 
 - `Races.race(n, operation)` starts `n` threads behind a `CyclicBarrier`, so all of them are ready
@@ -397,6 +436,19 @@ PostgreSQL schema and the receiver; `docs/PHASE_3_DELIVERY_ENGINE.md` section 10
   read the system time (`JWKSetBasedJWKSource` passes `System.currentTimeMillis()`, nimbus-jose-jwt
   10.9.1), so no injected `Clock` can move them; the test configures the shortest durations the
   binding accepts instead. Any other wall-clock wait needs its own entry here, with its reason.
+- Second exception (remediation step R9.1): `resilience.KeycloakOutageFailureInjectionTest` waits
+  on `Instant.now()` (through `Poll`) for about 2.5 seconds, twice, past its 2-second JWKS cache,
+  for the same Nimbus reason: scenario S-A1 must show the cached key set serving tokens after the
+  cache expired, and the failure counter staying flat once Keycloak is back.
+- Third exception (remediation step R9.1): `resilience.DatabaseOutageFailureInjectionTest` holds
+  PostgreSQL paused for about 23 seconds, measured on `System.nanoTime()` through `Poll`: the
+  pgjdbc socket timeout (3 s in that test) plus Hikari's connection-timeout (2 s) plus
+  validation-timeout (3 s) plus the fan-out transaction timeout (10 s) plus a 5-second margin. The
+  timeouts that end the wait or could turn the outage into a reject are enforced by pgjdbc, Hikari
+  and Spring's transaction manager on real time, so no injected `Clock` can move them; the test
+  asserts that the consumer paused at or after the socket timeout and within the first three of
+  them plus the margin (13 s), and every probe during the hold asserts that nothing was rejected
+  or dead-lettered.
 
 ## Tags
 

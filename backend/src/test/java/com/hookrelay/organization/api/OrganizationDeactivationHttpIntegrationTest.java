@@ -288,7 +288,7 @@ class OrganizationDeactivationHttpIntegrationTest extends AbstractDispatcherEnab
     Map<String, Integer> before = fixtures.rowCounts();
     HttpRequest request =
         HttpRequest.newBuilder(
-                URI.create("http://localhost:" + port + deactivatePath(organization)))
+                URI.create("http://127.0.0.1:" + port + deactivatePath(organization)))
             .timeout(Duration.ofSeconds(20))
             .header("Authorization", "Bearer " + fixtures.token(owner))
             .header("Content-Type", "text/plain")
@@ -518,7 +518,7 @@ class OrganizationDeactivationHttpIntegrationTest extends AbstractDispatcherEnab
   private HttpResponse<String> ingest(StoredApiKey key, String eventType)
       throws IOException, InterruptedException {
     HttpRequest request =
-        HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/events"))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/events"))
             .timeout(Duration.ofSeconds(20))
             .header("Content-Type", "application/json")
             .header("X-Api-Key", key.rawKey())

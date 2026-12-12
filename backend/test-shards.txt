@@ -18,9 +18,10 @@
 # Balance: seconds are the class times of the JUnit XML artifacts of Verify run 48335048627 (PR #53's
 # final run) on the ubuntu-24.04 runner. In that run the shards' tests took 265 s, 216 s and 335 s,
 # and e2eTest 128 s after shard 3's, so shard 3's job ran 9m16s against 5m04s and 5m56s. Shards 1
-# and 2 now hold about 312 s and 318 s; shard 3 holds the remaining 184 s plus e2eTest (128 s and
-# the 4 s between the tasks), about 316 s. Shard 1 keeps only classes without a Spring context or a
-# RabbitMQ broker (JDBC and in-process tests), so it starts neither; shard 2 already starts both.
+# and 2 now hold about 312 s and 376 s (318 s before the R9.1 classes); shard 3 holds the remaining
+# 184 s plus e2eTest (128 s and the 4 s between the tasks), about 316 s, before e2eTest's R9.1
+# identity classes. Shard 1 keeps only classes without a Spring context or a RabbitMQ broker (JDBC
+# and in-process tests), so it starts neither; shard 2 already starts both.
 # A class's time includes its own setup (its isolated database, its Spring context), which moves
 # with it; the first Spring class of a job also pays the broker's and the first context's start
 # (about 12 s), so that class stays where it is. Rebalance from the junit-xml-* artifacts when a
@@ -44,8 +45,11 @@ floor total 2500
 1 com.hookrelay.endpoint.application.SigningSecretReencryptionServiceIntegrationTest  # 5.6 s, 37 tests
 1 com.hookrelay.delivery.application.InFlightSamplerTest  # 5.0 s, 3 tests
 1 com.hookrelay.delivery.transport.SsrfSafeWebhookTransportTlsIntegrationTest  # 4.7 s, 30 tests
+# Remediation step R9.1 (no CI time yet; local class time on Docker Desktop):
+1 com.hookrelay.resilience.DnsRebindingFailureInjectionTest  # local 0.03 s, 2 tests
 
-# Shard 2: about 318 s, 515 tests
+# Shard 2: about 376 s, 528 tests (318 s and 515 tests in that run, plus the R9.1 classes below),
+# the longest shard until CI times replace the local ones
 2 com.hookrelay.auth.console.ConsoleJwksOutageHttpIntegrationTest  # 69.6 s, 2 tests
 2 com.hookrelay.migration.SchemaUpgradeIntegrationTest  # 47.7 s, 54 tests
 2 com.hookrelay.delivery.messaging.FanoutIntegrationTest  # 37.6 s, 37 tests
@@ -61,5 +65,15 @@ floor total 2500
 2 com.hookrelay.http.PoolExhaustionHttpIntegrationTest  # 7.2 s, 4 tests
 2 com.hookrelay.outbox.OutboxIntegrationTest  # 6.9 s, 15 tests
 2 com.hookrelay.endpoint.api.EndpointDeletionHttpIntegrationTest  # 6.5 s, 2 tests
+# Remediation step R9.1 (no CI time yet; local class times on Docker Desktop, about 58 s with
+# their contexts, 23 s of it row 5's held outage). Placed here for balance only: unassigned, they
+# would run in shard 3, which also runs e2eTest with the e2e-tagged identity classes of
+# com.hookrelay.resilience (about 44 s more):
+2 com.hookrelay.resilience.DatabaseOutageFailureInjectionTest  # local 30 s, 1 test
+2 com.hookrelay.resilience.ConsumerCrashFailureInjectionTest  # local 10.0 s, 1 test
+2 com.hookrelay.resilience.OutboxBrokerOutageFailureInjectionTest  # local 8.5 s, 3 tests
+2 com.hookrelay.resilience.DeliveryOutcomeFailureInjectionTest  # local 3.0 s, 5 tests
+2 com.hookrelay.resilience.RestartDuringBackoffFailureInjectionTest  # local 3.9 s, 1 test
+2 com.hookrelay.resilience.PublisherCrashFailureInjectionTest  # local 2.0 s, 2 tests
 
 # Shard 3: every other test class (about 184 s, 3,293 tests), then e2eTest (about 128 s, 43 tests)
