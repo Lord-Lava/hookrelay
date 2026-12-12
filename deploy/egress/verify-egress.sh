@@ -215,7 +215,7 @@ caddy=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filt
 
 # TCP probes "address:port ..." from a throwaway container; prints {"address:port": outcome}.
 read -r -d '' tcp_probe <<'PY'
-import json, socket, sys
+import errno, json, socket, sys
 
 def tcp(host, port, timeout=4.0):
     try:
@@ -226,6 +226,9 @@ def tcp(host, port, timeout=4.0):
     except ConnectionRefusedError:
         return 'refused'
     except OSError as error:
+        # No route out of the container's namespace: the kernel refuses before any packet leaves.
+        if error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+            return 'unreachable'
         return 'error:' + type(error).__name__
 
 print(json.dumps({target: tcp(*target.rsplit(':', 1)) for target in sys.argv[1:]}))
@@ -497,12 +500,17 @@ expect_connected() { # JSON, label, targets...
 		if [ "$outcome" = connected ]; then pass "$label: $target answers"; else failed "$label: $target does not answer: $outcome"; fi
 	done
 }
-expect_no_route() { # JSON, label, targets...: anything but a connection (dropped, or no route at all)
+expect_no_route() { # JSON, label, targets...: dropped (no answer) or no route at all, nothing else
 	local json=$1 label=$2 target outcome
 	shift 2
 	for target in "$@"; do
 		outcome=$(outcome_of "$json" "$target")
-		if [ "$outcome" != connected ] && [ "$outcome" != missing ]; then pass "$label: no route to $target ($outcome)"; else failed "$label: $target reached or not probed: $outcome"; fi
+		# A refusal is a TCP reset from the destination: the packets got there (CodeRabbit review of
+		# PR #95, comment 4897865855). Another error proves nothing either.
+		case $outcome in
+		timeout | unreachable) pass "$label: no route to $target ($outcome)" ;;
+		*) failed "$label: $target reached, answered or not probed: $outcome" ;;
+		esac
 	done
 }
 prometheus=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=prometheus)
