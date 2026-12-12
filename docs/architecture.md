@@ -5541,8 +5541,9 @@ for addresses without containers admit nothing.
 images), `alert-receivers`, `memory-budget`, `egress-policy` and `secret-files`, also with
 `compose.smtp.yml` and `compose.alert-private.yml`. With `--live` it checks `live-monitoring`,
 `live-grafana` and `live-alert-routed`. In the last, the stopped backend's `HookRelayTargetDown` is
-active in Alertmanager for `page`, while `HookRelayAlertingHeartbeat` stays active, not inhibited,
-for `heartbeat` alone; `live-monitoring` also checks that the heartbeat's webhook reads its URL from
+active in Alertmanager for `page`, and Alertmanager's log shows a failed attempt to mail it (the
+smoke's relay never resolves) before the log scan reads that log, while `HookRelayAlertingHeartbeat`
+stays active, not inhibited, for `heartbeat` alone; `live-monitoring` also checks that the heartbeat's webhook reads its URL from
 the secret file and that the URL (a host that never resolves, so nothing is contacted) is in neither
 Alertmanager's configuration nor its log. Every generic live rule now covers the three services as
 well. `promtool test rules` covers the heartbeat, and amtool's route tests send it to `heartbeat`

@@ -3780,3 +3780,96 @@ class MonitoringPolicyTest(unittest.TestCase):
                 # Then
                 self.assertEqual(tools, {command[command.index('--entrypoint') + 1] for command in calls}, label)
                 self.assertNotIn(None, [part for command in calls for part in command], label)
+
+    # ==================== LIVE ALERT ROUTING ====================
+
+    @staticmethod
+    def notify_failed_line(time, receiver='page', integration='email[0]', alertname='HookRelayTargetDown',
+                           message='Notify attempt failed, will retry later'):
+        # The format of the pinned Alertmanager v0.35.1 (an unresolvable relay, run offline)
+        return (f'time={time} level=WARN source=retry_stage.go:174 msg="{message}" component=dispatcher '
+                f'receiver={receiver} integration={integration} '
+                f'aggrGroup="{{}}/{{severity=\\"critical\\"}}:{{alertname=\\"{alertname}\\"}}" attempts=1 reason=other '
+                'err="establish connection to server: dial tcp: lookup smtp.hookrelay-smoke.home.arpa: no such host"')
+
+    def test_givenAlertmanagerLog_whenFailedPageDeliveriesRead_thenOnlyThisAlertsEmailAttemptsCount(self):
+        # Given
+        helpers = verify.load_compose_helpers()
+        since = helpers.parse_instant('2026-12-12T20:18:00.123456789Z')
+        line = self.notify_failed_line
+        matching = line('2026-12-12T20:18:31.134Z')
+        log = '\n'.join([
+            line('2026-12-12T20:10:01.000Z'),
+            line('2026-12-12T20:18:31.200Z', receiver='heartbeat', integration='webhook[0]', alertname='HookRelayAlertingHeartbeat'),
+            line('2026-12-12T20:18:31.300Z', receiver='ticket'),
+            line('2026-12-12T20:18:31.400Z', alertname='HookRelayOutboxBacklog'),
+            line('2026-12-12T20:18:31.500Z', message='Notify success'),
+            'not a log line',
+            matching,
+        ])
+
+        # When
+        found = verify.failed_page_deliveries(log, since, helpers.parse_instant)
+
+        # Then: only the page email of this alert, logged after it started
+        self.assertEqual([matching], found)
+
+    def test_givenRoutedAlert_whenNoFailedEmailIsLogged_thenRoutingCheckFails(self):
+        # CodeRabbit review of PR #95, comment 4897865894: the log scan must follow a failed delivery
+        helpers = verify.load_compose_helpers()
+        started = '2026-12-12T20:18:00.5Z'
+        alerts = [
+            {'labels': {'alertname': 'HookRelayTargetDown', 'environment': 'smoke', 'severity': 'critical'},
+             'status': {'state': 'active'}, 'receivers': [{'name': 'page'}], 'startsAt': started,
+             'generatorURL': verify.PROMETHEUS_EXTERNAL_URL + '/graph?g0.expr=up'},
+            {'labels': {'alertname': 'HookRelayAlertingHeartbeat', 'environment': 'smoke', 'severity': 'none'},
+             'status': {'state': 'active'}, 'receivers': [{'name': 'heartbeat'}], 'startsAt': started,
+             'generatorURL': verify.PROMETHEUS_EXTERNAL_URL + '/graph?g0.expr=vector%281%29'},
+        ]
+        prometheus = {'data': {'alerts': [{'labels': {'alertname': 'HookRelayTargetDown'}, 'state': 'firing'}]}}
+
+        def monitoring_json(live, helpers_, service, url, password=''):
+            return alerts if service == 'alertmanager' else prometheus
+
+        class FakeHelpers:
+            parse_instant = staticmethod(helpers.parse_instant)
+
+            @staticmethod
+            def call_timeout(remaining):
+                return 1.0
+
+            @staticmethod
+            def poll_until(probe, timeout, interval=5):
+                return probe(timeout)
+
+        class FakeLive:
+            def __init__(self, log):
+                self.log = log
+
+            def compose(self, *arguments, check=True, timeout=None):
+                return type('ComposeResult', (), {'stdout': self.log})()
+
+        class FakeReport:
+            def __init__(self):
+                self.recorded = []
+
+            def check(self, name, condition, detail):
+                self.recorded.append((name, condition, detail))
+
+        cases = {
+            'a failed email after the alert started': (self.notify_failed_line('2026-12-12T20:18:31.134Z'), True),
+            'no attempt logged yet (group_wait)': ('', False),
+            'only an attempt of an earlier outage': (self.notify_failed_line('2026-12-12T20:01:31.134Z'), False),
+        }
+        for label, (log, passed) in cases.items():
+            with self.subTest(label):
+                # Given
+                report = FakeReport()
+
+                # When
+                with mock.patch.object(verify, 'monitoring_json', monitoring_json):
+                    verify.alert_routing_check(FakeLive(log), FakeHelpers(), report)
+
+                # Then
+                self.assertEqual([('live-alert-routed', passed)], [(name, condition) for name, condition, _ in report.recorded],
+                                 f'{label}: {report.recorded}')

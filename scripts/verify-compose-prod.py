@@ -3577,12 +3577,31 @@ def monitoring_checks(live, helpers, report, values, rule_names):
                  f'loaded {sorted(plugins)}; OpenFGA (Zanzana) feature toggles on: {toggles or "none"}')
 
 
+def failed_page_deliveries(log_text, since, parse_instant):
+    """The lines of Alertmanager's log (v0.35.1, logged without the Compose prefix) in which an email of
+    HookRelayTargetDown to the receiver page failed at or after since: the smoke's relay never resolves,
+    so every attempt fails and is retried."""
+    found = []
+    for line in log_text.splitlines():
+        stamp = re.match(r'time=(\S+) ', line)
+        if not (stamp and 'msg="Notify attempt failed, will retry later"' in line and ' receiver=page ' in line
+                and ' integration=email[' in line and 'alertname=\\"HookRelayTargetDown\\"' in line):
+            continue
+        try:
+            if parse_instant(stamp.group(1)) >= since:
+                found.append(line)
+        except ValueError:
+            continue
+    return found
+
+
 def alert_routing_check(live, helpers, report):
     """With the backend stopped, HookRelayTargetDown (for: 2m) fires in Prometheus and is active in
     Alertmanager for the receiver page, carrying the environment label; meanwhile the always-firing
     HookRelayAlertingHeartbeat stays active (not inhibited by HookRelayTargetDown) for the receiver
-    heartbeat alone (never ticket: it would be mailed). The smoke's ping URL never resolves, so
-    Healthchecks.io is not contacted."""
+    heartbeat alone (never ticket: it would be mailed). Alertmanager then tries to mail it, and the
+    attempt fails because the smoke's relay never resolves; the log scan after this check reads that
+    failed delivery. The smoke's ping URL never resolves either, so Healthchecks.io is not contacted."""
     started = time.monotonic()
 
     def routed(remaining):
@@ -3596,6 +3615,19 @@ def alert_routing_check(live, helpers, report):
         return None
     alert = helpers.poll_until(routed, 330, interval=5)
     elapsed = time.monotonic() - started
+    # The page route sends its first email group_wait (30 s) after the alert arrives, so its routing
+    # alone would let the log scan run before Alertmanager has tried the relay (CodeRabbit review of
+    # PR #95, comment 4897865894). Wait for a failed attempt of this alert, logged after it started.
+    try:
+        since = helpers.parse_instant(str((alert or {}).get('startsAt') or ''))
+    except ValueError:
+        since = None
+
+    def delivery_failed(remaining):
+        log = live.compose('logs', '--no-color', '--no-log-prefix', 'alertmanager', check=False,
+                           timeout=helpers.call_timeout(remaining)).stdout
+        return failed_page_deliveries(log, since, helpers.parse_instant)
+    attempts = (helpers.poll_until(delivery_failed, 120, interval=5) or []) if since else []
     receivers = sorted(receiver.get('name') for receiver in (alert or {}).get('receivers') or [])
     firing = [item['state'] for item in monitoring_json(live, helpers, 'prometheus', 'http://127.0.0.1:9090/api/v1/alerts')
               ['data']['alerts'] if item['labels'].get('alertname') == 'HookRelayTargetDown']
@@ -3608,11 +3640,14 @@ def alert_routing_check(live, helpers, report):
     report.check('live-alert-routed',
                  bool(alert) and receivers == ['page'] and firing == ['firing']
                  and alert['labels'].get('environment') == 'smoke' and alert['labels'].get('severity') == 'critical'
-                 and heartbeat == [('active', ['heartbeat'], 'smoke')] and links == [PROMETHEUS_EXTERNAL_URL],
+                 and heartbeat == [('active', ['heartbeat'], 'smoke')] and links == [PROMETHEUS_EXTERNAL_URL]
+                 and bool(attempts),
                  f'backend stopped: HookRelayTargetDown {firing} in Prometheus, active in Alertmanager for {receivers} '
                  f'with labels {(alert or {}).get("labels")} about {elapsed:.0f} s later (for: 2m; the email itself '
-                 f'goes to {SMOKE_SMTP_HOST}, which never resolves); HookRelayAlertingHeartbeat meanwhile '
-                 f'(state, receivers, environment): {heartbeat}, not inhibited; generatorURL bases {links}')
+                 f'goes to {SMOKE_SMTP_HOST}, which never resolves: {len(attempts)} failed attempt(s) to mail it to '
+                 f'page in Alertmanager\'s log since it started at {(alert or {}).get("startsAt")}); '
+                 f'HookRelayAlertingHeartbeat meanwhile (state, receivers, environment): {heartbeat}, not inhibited; '
+                 f'generatorURL bases {links}')
 
 
 def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', frontend_image='hookrelay-frontend:local'):
