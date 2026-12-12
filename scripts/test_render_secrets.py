@@ -345,6 +345,13 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
             ('Grafana password reused', {'grafana-admin-password': shared, 'spring.rabbitmq.password': shared},
              'grafana-admin-password must differ from spring.rabbitmq.password'),
             ('short SMTP password', {'alertmanager-smtp-password': 'short'}, 'one line of 8 or more printable'),
+            # CodeRabbit 4897865840: a 64-character alphanumeric value passes both formats
+            ('Grafana password reused as the Alertmanager SMTP password',
+             {'grafana-admin-password': shared, 'alertmanager-smtp-password': shared},
+             'grafana-admin-password must differ from alertmanager-smtp-password'),
+            ('Grafana password reused as the Keycloak SMTP password',
+             {'grafana-admin-password': shared, 'keycloak-smtp-password': shared},
+             'grafana-admin-password must differ from keycloak-smtp-password'),
         )
         for label, overrides, message in cases:
             with self.subTest(label):

@@ -346,7 +346,11 @@ done
 if cmp -s "$store/keycloak-dashboard-client-secret" "$store/hookrelay.console.keycloak-admin.client-secret"; then
 	fail "the two Keycloak client secrets must differ"
 fi
-for other in spring.datasource.password spring.rabbitmq.password postgres-superuser-password keycloak-db-password; do
+# Every other password, the optional SMTP passwords included (CodeRabbit review of PR #95, comment
+# 4897865840): their own check admits any 8 or more printable characters, a Grafana value too.
+for other in spring.datasource.password spring.rabbitmq.password postgres-superuser-password keycloak-db-password \
+	keycloak-smtp-password alertmanager-smtp-password; do
+	[ -f "$store/$other" ] || continue
 	if cmp -s "$store/grafana-admin-password" "$store/$other"; then
 		fail "grafana-admin-password must differ from $other"
 	fi
