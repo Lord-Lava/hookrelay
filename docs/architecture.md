@@ -5119,7 +5119,8 @@ Evidence and release facts: [dependency-review.md](dependency-review.md#nodejs-2
 
 **Status.** Accepted for DD.1. Written by step DD.1 of
 [DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md) (2026-12-11) from the plan's draft (Section 13),
-with the maintainer decisions D-DD01 to D-DD17 and D-DD19 to D-DD29; step DD.5 amends it for hosting
+with the maintainer decisions D-DD01 to D-DD30 (D-DD18, the D-DD15 amendment and D-DD30 of
+2026-12-12); step DD.5 amends it for hosting
 and the CSP as deployed. Admission records:
 [dependency-review.md](dependency-review.md#developer-documentation-site---2026-12-11-step-dd1-of-developer_docs_planmd);
 commands: [docs-site/README.md](../docs-site/README.md).
@@ -5138,18 +5139,21 @@ audit gate, a licence allowlist (shared rules in `scripts/npm_lock_policy.py`), 
 from the pinned Trivy image, and third-party notices of exactly the JavaScript and CSS that ships,
 derived from the build's module graph. Pages derive from the contract sources of the documented
 release tag through a public OpenAPI projection, a reliability-claims register with cited evidence,
-executed samples against the known-answer vectors (five toolchains, offline), and allowlist,
+executed samples against the known-answer vectors (five toolchains, offline, in images gated by
+Trivy with reviewed, expiring exceptions only, D-DD30), and allowlist,
 completeness, forbidden-claims, internal-link and publication checks; every check has red-first
 fixtures. Every brand-bearing value is in `docs-site/src/brand.ts`; a lint-step check fails on the
-product's name anywhere else in `docs-site/`, and text taken from the contract sources passes through
+product's name anywhere else in `docs-site/`, text taken from the contract sources passes through
 one substitution step that keeps the wire contracts (`hr_live_`, `urn:hookrelay:problem:*`,
-`whsec_`, `webhook-*`) verbatim. One documentation build per release tag, latest at the root; every
+`whsec_`, `webhook-*`, the `WWW-Authenticate` realms) verbatim, and a rebrand test builds the site
+with a sentinel brand and finds no old-brand spelling in the output. One documentation build per release tag, latest at the root; every
 other build is an unreleased preview with a banner and `noindex`. Static hosting on Cloudflare at
 `docs.hook-relay.dev`, deployed from CI with a single-permission token in a protected environment,
 immutable deployments and rollback without rebuild (DD.5). Strict security headers generated into
 `_headers`: `script-src 'self' 'wasm-unsafe-eval'` plus the SHA-256 hashes of the inline scripts
-Starlight emits (a reviewed set, `csp-inline.json`); no third-party script, font, analytics or search
-service. The gates run in a reusable workflow that pull requests and pushes to `main` call and that
+Starlight emits (a reviewed set, `csp-inline.json`), and `worker-src 'self'`, which is narrower than
+the fallback it replaces (without it workers fall back to `child-src` and then to `script-src`, with
+its `'wasm-unsafe-eval'` and hashes); no third-party script, font, analytics or search service. The gates run in a reusable workflow that pull requests and pushes to `main` call and that
 Release never calls (D-DD25).
 
 *Style exception (Section 9).* Starlight and Expressive Code emit style attributes (syntax colours,
@@ -5183,6 +5187,8 @@ documentation ever runs server code.
 *Consequences.* A change to the contract can fail the documentation build, which is intended;
 Starlight minor upgrades (0.x) and Astro upgrades are individually reviewed, and usually change the
 reviewed inline-script hashes; the documentation is unavailable when Cloudflare is, with the release
-artefact on GitHub as the fallback. The API-reference renderer is not part of this ADR: the DD.1
-evaluation found no candidate that passes every criterion of Section 7.3, and the choice is the
-maintainer's D-DD18.
+artefact on GitHub as the fallback. There is no API-reference renderer (D-DD18, 2026-12-12): the
+DD.1 evaluation found no candidate that passes every criterion of Section 7.3, so DD.2 renders the
+reference from the public projection with Starlight's own components. ESLint and Lighthouse CI join
+the gates in DD.2 through dependency admission (D-DD15 amendment); until then the lint step is the
+brand check and content lint, and the performance budget is measured by the Playwright suite.

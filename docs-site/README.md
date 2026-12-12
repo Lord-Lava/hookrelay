@@ -19,12 +19,14 @@ npm test                     # unit tests of every check, with their red-first f
 npm run projection           # build/public-openapi.json from docs/openapi.yaml
 npm run build                # dist/, third-party notices, CSP hashes and _headers
 npm run gates                # allowlist, claims, completeness, publication scanner, CSP
+npm run rebrand-test         # a second build with a sentinel brand; no old-brand spelling may remain
 npm run samples              # every sample in its pinned toolchain image, offline (Docker)
 npm run e2e                  # Playwright in the pinned image: axe, CSP, keyboard, budget (Docker)
 python3 ../scripts/check-docs-site-links.py
 python3 ../scripts/check-docs-site.py --summary
 node ../frontend/scripts/audit-gate.mjs
 ../scripts/docs-site-sbom.sh
+../scripts/scan-docs-sample-images.sh   # Trivy gate of the sample toolchain images (Docker)
 ```
 
 `npm run dev` serves a development preview on `127.0.0.1`. The CI jobs are in
@@ -35,10 +37,18 @@ node ../frontend/scripts/audit-gate.mjs
 - **Brand.** The product name, its hosts, the repository and the site title live in
   [`src/brand.ts`](src/brand.ts) only. Pages use `{brand.productName}` (MDX) and claims use
   `{productName}` tokens; `scripts/check-brand.ts` fails the lint step on the name anywhere else.
-  Wire contracts (the API key prefix, the problem-type URN namespace, the `whsec_` prefix and the
-  `webhook-*` headers) are spelled in `wireContract` and are never rewritten. Text derived from the
-  contract sources goes through `applyBrand()`, which maps the name and domain the contract files
-  use (`brand.contractSources`) to the current brand and keeps every wire contract verbatim.
+  Its patterns come from the brand module itself (the current name, short name and domain, and the
+  spelling of `brand.contractSources`), so they follow a rebrand: every spelling in any letter case
+  with or without separators (markup such as `<wbr>` or an empty element, emphasis markers and HTML
+  entities count as separators), and, case-sensitively, the canonical joined forms inside
+  identifiers (camelCase and PascalCase compounds). Wire contracts (the API key
+  prefix, the problem-type URN namespace, the `whsec_` prefix, the `webhook-*` headers and the
+  `WWW-Authenticate` realms) are spelled in `wireContract` and are never rewritten. Text derived
+  from the contract sources goes through `applyBrand()`, which maps the name and domain the contract
+  files use (`brand.contractSources`) to the current brand and keeps every wire contract verbatim.
+  `npm run rebrand-test` proves it end to end: it runs every step of `npm run build` on a copy of
+  the site with a sentinel brand and fails when the output (`_headers`, the third-party notices and
+  Pagefind's data unpacked included) still names the old brand.
 - **Public content.** Every page, every published repository file, every route and every output of
   the build is listed in [`public-sources.json`](public-sources.json); the build reads repository
   files only through `scripts/lib/sources.ts`, which refuses anything else.
@@ -48,11 +58,26 @@ node ../frontend/scripts/audit-gate.mjs
   fail the build unless the whole sentence is a registered negative statement.
 - **Samples.** `samples/<language>/` holds complete files; pages include them verbatim with
   `<Sample path="…" />`, and `npm run samples` runs them against the known-answer vectors of
-  `docs/receiving-webhooks.md` section 8, read from that file at run time.
+  `docs/receiving-webhooks.md` section 8, read from that file at run time, each container with no
+  network, a read-only root, no capabilities and no-new-privileges. The toolchain images
+  (`TOOLCHAIN_IMAGES` of `scripts/run-samples.ts`) are pinned by digest and gated by
+  `../scripts/scan-docs-sample-images.sh` (Trivy HIGH/CRITICAL); a finding that no current image
+  fixes needs a reviewed, version-scoped and expiring entry in
+  [`sample-images.trivyignore.yaml`](sample-images.trivyignore.yaml) and its record in
+  `docs/dependency-review.md` ("Sample toolchain images").
 - **Scripts and styles.** No `is:inline` script, no `set:html`, no third-party script, font,
   analytics or search service. Inline scripts and style attributes that Starlight emits are hashed
   into the Content-Security-Policy header; `csp-inline.json` is the reviewed set, so a change to it
-  is reviewed like code (`node scripts/csp.ts --write-expected`, then review the diff).
+  is reviewed like code (`node scripts/csp.ts --write-expected`, then review the diff). The header
+  policy itself is data in `scripts/lib/headers-policy.ts`: the build check, the local server and
+  the e2e suite require every directive's sources and every header's value to equal it exactly.
+- **Publication scanner.** `scripts/scan-dist.ts` classifies each built bundle by the module graph
+  that the build records (`build/reports/bundle-modules.json`): a bundle with any first-party module
+  gets every content rule (internal paths, private addresses, e-mail addresses, ADR and plan
+  references), as do the pages and the site's own source (`src/**`, `astro.config.mjs`); only
+  bundles made entirely of third-party packages get the narrower secret rules. `public/` may hold
+  only `favicon.svg` (`scripts/check-allowlist.ts`), so no first-party file can take a third-party
+  file's name in `dist/`.
 - **Releases.** `DOCS_RELEASE_TAG=vX.Y.Z` builds the documentation of a release (contract sources
   at that tag with `DOCS_CONTRACT_REF`); without it every build is an unreleased preview with a
   banner and `noindex`.
