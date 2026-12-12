@@ -368,3 +368,16 @@ groups:
           summary: "The beta host publishes no lock state"
           description: "The beta host's node exporter has been scraped for 15 minutes without hookrelay_host_unlocked: hookrelay-host-state.service failed or is not enabled (or the textfile collector does not read /run/hookrelay/state), so HookRelayHostLocked cannot fire. Treat the host as locked until host-state.py status says otherwise."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis
+      # The alert path's own proof of life (ADR-040): always firing, severity info, so Alertmanager
+      # sends it to the ticket receiver once a day (the ticket route's repeat_interval, 24 h). A day
+      # without its mail means the path from Prometheus to the mailbox is broken; nothing on the host
+      # can alert about that, so the missing mail is the signal (incident-response.md, Alerting
+      # heartbeat). No inhibition rule targets it, so an alert in progress never silences it.
+      - alert: HookRelayAlertingHeartbeat
+        expr: vector(1)
+        labels:
+          severity: info
+        annotations:
+          summary: "HookRelay alerting heartbeat: always firing, one mail a day"
+          description: "This alert always fires. Alertmanager mails it to the ticket receiver once a day, which proves that Prometheus, Alertmanager, the host firewall, the SMTP relay and the mailbox all work. If a day passes without this mail, alert email is broken."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#alerting-heartbeat

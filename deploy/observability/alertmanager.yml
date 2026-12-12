@@ -34,12 +34,13 @@ inhibit_rules:
   # backup are down because of it, so it is the one page. HookRelayTargetDown excludes a locked host
   # in its expression (an inhibition cannot cover the 15 minutes before this source fires); this rule
   # silences whatever else fires once it does. One direction only: if HookRelayTargetDown also
-  # inhibited it, both would be silenced while both fire.
+  # inhibited it, both would be silenced while both fire. HookRelayAlertingHeartbeat (always firing,
+  # the alert path's daily proof of life, ADR-040) is never a target of any rule.
   - source_matchers: [alertname="HookRelayHostLocked"]
-    target_matchers: [alertname=~"HookRelay.+", alertname!="HookRelayHostLocked"]
+    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayHostLocked|HookRelayAlertingHeartbeat"]
   # The backend is not scraped: every other HookRelay alert is noise until it is back.
   - source_matchers: [alertname="HookRelayTargetDown"]
-    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayTargetDown|HookRelayHostLocked"]
+    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayTargetDown|HookRelayHostLocked|HookRelayAlertingHeartbeat"]
   # No broker connection explains the publish and fan-out symptoms.
   - source_matchers: [alertname="HookRelayBrokerDisconnected"]
     target_matchers:

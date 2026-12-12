@@ -487,7 +487,8 @@ tests:
               summary: "The beta host has been locked for more than 15 minutes since it booted"
               description: "The host booted more than 15 minutes ago and has not been unlocked: its secrets are not rendered, so the API, the database, Keycloak and every scheduled backup are down or refused until deploy/bin/unlock.sh runs. The host never unlocks itself."
               runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"
-  - name: givenHealthySeries_whenEvaluated_thenNoAlertFires
+  # Every rule is asserted silent except HookRelayAlertingHeartbeat, which always fires (ADR-040).
+  - name: givenHealthySeries_whenEvaluated_thenOnlyTheHeartbeatFires
     interval: 15s
     input_series:
       - series: 'up{instance="backend:9090", job="hookrelay-backend"}'
@@ -685,6 +686,15 @@ tests:
       - eval_time: 25m
         alertname: HookRelayHostLocked
         exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayAlertingHeartbeat
+        exp_alerts:
+          - exp_labels:
+              severity: "info"
+            exp_annotations:
+              summary: "HookRelay alerting heartbeat: always firing, one mail a day"
+              description: "This alert always fires. Alertmanager mails it to the ticket receiver once a day, which proves that Prometheus, Alertmanager, the host firewall, the SMTP relay and the mailbox all work. If a day passes without this mail, alert email is broken."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#alerting-heartbeat"
   # PR #51 review (maintainer), comment 1: a locked host must not page HookRelayTargetDown in the
   # minutes before HookRelayHostLocked exists to inhibit it.
   - name: givenHostLockedFiveMinutesAfterBoot_whenBackendTargetIsDown_thenHookRelayTargetDownDoesNotFire
@@ -817,3 +827,25 @@ tests:
               summary: "The beta host's secret storage check refused, or has not run for an hour"
               description: "deploy/bin/check-secret-storage.py, run every 15 minutes by hookrelay-storage-check.timer, refused the storage of the rendered secrets (unencrypted swap active, the secrets directory not on tmpfs, or an age identity on disk), or its last run is more than an hour old. The tmpfs secrets may reach a disk: the journal of hookrelay-storage-check.service names the reason."
               runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"
+  - name: givenNoSeries_whenEvaluatedAtAnyTime_thenHookRelayAlertingHeartbeatFiresAsInfo
+    interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: HookRelayAlertingHeartbeat
+        exp_alerts:
+          - exp_labels:
+              severity: "info"
+            exp_annotations:
+              summary: "HookRelay alerting heartbeat: always firing, one mail a day"
+              description: "This alert always fires. Alertmanager mails it to the ticket receiver once a day, which proves that Prometheus, Alertmanager, the host firewall, the SMTP relay and the mailbox all work. If a day passes without this mail, alert email is broken."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#alerting-heartbeat"
+      - eval_time: 3d
+        alertname: HookRelayAlertingHeartbeat
+        exp_alerts:
+          - exp_labels:
+              severity: "info"
+            exp_annotations:
+              summary: "HookRelay alerting heartbeat: always firing, one mail a day"
+              description: "This alert always fires. Alertmanager mails it to the ticket receiver once a day, which proves that Prometheus, Alertmanager, the host firewall, the SMTP relay and the mailbox all work. If a day passes without this mail, alert email is broken."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#alerting-heartbeat"
