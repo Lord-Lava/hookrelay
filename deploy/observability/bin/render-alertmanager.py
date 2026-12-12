@@ -3,12 +3,13 @@
 
 Alertmanager cannot read the environment, so deploy/bin/deploy.sh runs this before every `up`. It
 takes the routing of deploy/observability/alertmanager.yml unchanged (everything from the line
-"route:" up to the line "receivers:": critical to the receiver page, warning and info to ticket,
-grouped by alertname, and the four inhibition rules) and writes the receivers the environment file
-selects into ${HOOKRELAY_RUNTIME_DIR}/alertmanager/alertmanager.yml (directory 0755, file 0644), which
+"route:" up to the line "receivers:": the always-firing HookRelayAlertingHeartbeat to the receiver
+heartbeat, critical to page, warning and info to ticket, grouped by alertname, and the four inhibition
+rules) and writes the receivers the environment file selects into
+${HOOKRELAY_RUNTIME_DIR}/alertmanager/alertmanager.yml (directory 0755, file 0644), which
 compose.prod.yml mounts read-only at /etc/alertmanager/config.
 
-  HOOKRELAY_ALERT_RECEIVER=email     the beta host and production (required there): both receivers send
+  HOOKRELAY_ALERT_RECEIVER=email     the beta host and production (required there): page and ticket send
                                      email through the SMTP relay of
       HOOKRELAY_ALERT_SMTP_HOST      the relay's DNS name (the host policy admits only its addresses,
                                      HOOKRELAY_ALERT_SMTP_V4 of /etc/hookrelay/egress.conf)
@@ -21,10 +22,16 @@ compose.prod.yml mounts read-only at /etc/alertmanager/config.
       HOOKRELAY_ALERT_SMTP_USERNAME  the relay's login; the password is the secret file
                                      /run/secrets/alertmanager-smtp-password (auth_password_file), never
                                      a value of the configuration
-  HOOKRELAY_ALERT_RECEIVER=private   the staging host only (HOOKRELAY_ENVIRONMENT=staging): page and ticket
-                                     have no integration, so every alert is routed, grouped and inhibited
-                                     and visible in Alertmanager's API, and nothing is sent
-                                     (deploy/compose.alert-private.yml removes the email network and secret)
+                                     and heartbeat pings the dead man's switch (Healthchecks.io): a POST
+                                     to the URL of the secret file /run/secrets/alertmanager-heartbeat-url
+                                     (url_file, read at send time; the URL holds the check's secret UUID
+                                     and is never part of the configuration), with the constant body
+                                     {"ping": "hookrelay"} instead of alert data, never for a resolved alert
+  HOOKRELAY_ALERT_RECEIVER=private   the staging host only (HOOKRELAY_ENVIRONMENT=staging): page, ticket and
+                                     heartbeat have no integration, so every alert is routed, grouped and
+                                     inhibited and visible in Alertmanager's API, and nothing is sent
+                                     (deploy/compose.alert-private.yml removes the egress network and the
+                                     secrets)
 Any other value, a missing setting or private outside staging refuses the render (fail closed). The
 output holds no secret. The shape is provider-agnostic; the chosen provider is Resend (smtp.resend.com,
 port 465, user name resend, the password an API key used by Alertmanager only; ADR-040). Standard
@@ -50,7 +57,9 @@ ROUTING = DEPLOY / 'observability' / 'alertmanager.yml'
 ENV_FILE = DEPLOY / '.env.prod'
 OUTPUT_NAME = 'alertmanager.yml'
 PASSWORD_FILE = '/run/secrets/alertmanager-smtp-password'
-RECEIVERS = ('page', 'ticket')
+HEARTBEAT_URL_FILE = '/run/secrets/alertmanager-heartbeat-url'
+RECEIVERS = ('page', 'ticket', 'heartbeat')
+MAIL_RECEIVERS = ('page', 'ticket')
 MODES = ('email', 'private')
 PRIVATE_ENVIRONMENTS = ('staging',)
 # Port to Alertmanager's smtp_force_implicit_tls. Alertmanager v0.35.1 (notify/email/email.go) dials TLS
@@ -145,13 +154,23 @@ def render(routing_text, settings):
     text = '\n'.join(lines) + '\n' + routing_block(routing_text) + '\nreceivers:\n'
     for name in RECEIVERS:
         text += f'  - name: {name}\n'
-        if mode == 'email':
+        if mode == 'email' and name in MAIL_RECEIVERS:
             subject = '[HookRelay ' + name + '] {{ template "email.default.subject" . }}'
             text += ('    email_configs:\n'
                      f'      - to: {quoted(smtp["to"])}\n'
                      '        send_resolved: true\n'
                      '        headers:\n'
                      f'          Subject: {quoted(subject)}\n')
+        elif mode == 'email':
+            # The dead man's switch: one ping per notification, no alert data (payload replaces the
+            # JSON message of Alertmanager v0.35.1's webhook notifier), no ping for a resolution.
+            text += ('    webhook_configs:\n'
+                     f'      - url_file: {HEARTBEAT_URL_FILE}\n'
+                     '        send_resolved: false\n'
+                     '        max_alerts: 1\n'
+                     '        timeout: 10s\n'
+                     '        payload:\n'
+                     '          ping: hookrelay\n')
     return text
 
 

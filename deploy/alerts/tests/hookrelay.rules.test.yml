@@ -692,9 +692,9 @@ tests:
           - exp_labels:
               severity: "info"
             exp_annotations:
-              summary: "HookRelay alerting heartbeat: always firing, one mail a day"
-              description: "This alert always fires. Alertmanager mails it to the ticket receiver once a day, which proves that Prometheus, Alertmanager, the host firewall, the SMTP relay and the mailbox all work. If a day passes without this mail, alert email is broken."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#alerting-heartbeat"
+              summary: "HookRelay alerting heartbeat: always firing, pings the dead man's switch"
+              description: "This alert always fires and is never mailed. Alertmanager routes it only to the heartbeat receiver, which pings the dead man's switch (Healthchecks.io) every 4 to 5 minutes; Healthchecks.io alerts the maintainer when the pings stop, so a host that is off, locked or cut off, or an alert path that is broken, is reported from outside the host."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#dead-mans-switch-healthchecksio"
   # PR #51 review (maintainer), comment 1: a locked host must not page HookRelayTargetDown in the
   # minutes before HookRelayHostLocked exists to inhibit it.
   - name: givenHostLockedFiveMinutesAfterBoot_whenBackendTargetIsDown_thenHookRelayTargetDownDoesNotFire
@@ -837,15 +837,15 @@ tests:
           - exp_labels:
               severity: "info"
             exp_annotations:
-              summary: "HookRelay alerting heartbeat: always firing, one mail a day"
-              description: "This alert always fires. Alertmanager mails it to the ticket receiver once a day, which proves that Prometheus, Alertmanager, the host firewall, the SMTP relay and the mailbox all work. If a day passes without this mail, alert email is broken."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#alerting-heartbeat"
+              summary: "HookRelay alerting heartbeat: always firing, pings the dead man's switch"
+              description: "This alert always fires and is never mailed. Alertmanager routes it only to the heartbeat receiver, which pings the dead man's switch (Healthchecks.io) every 4 to 5 minutes; Healthchecks.io alerts the maintainer when the pings stop, so a host that is off, locked or cut off, or an alert path that is broken, is reported from outside the host."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#dead-mans-switch-healthchecksio"
       - eval_time: 3d
         alertname: HookRelayAlertingHeartbeat
         exp_alerts:
           - exp_labels:
               severity: "info"
             exp_annotations:
-              summary: "HookRelay alerting heartbeat: always firing, one mail a day"
-              description: "This alert always fires. Alertmanager mails it to the ticket receiver once a day, which proves that Prometheus, Alertmanager, the host firewall, the SMTP relay and the mailbox all work. If a day passes without this mail, alert email is broken."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#alerting-heartbeat"
+              summary: "HookRelay alerting heartbeat: always firing, pings the dead man's switch"
+              description: "This alert always fires and is never mailed. Alertmanager routes it only to the heartbeat receiver, which pings the dead man's switch (Healthchecks.io) every 4 to 5 minutes; Healthchecks.io alerts the maintainer when the pings stop, so a host that is off, locked or cut off, or an alert path that is broken, is reported from outside the host."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#dead-mans-switch-healthchecksio"

@@ -86,15 +86,16 @@
 # that send nothing (private, with deploy/compose.alert-private.yml; only with
 # HOOKRELAY_ENVIRONMENT=staging and a HOOKRELAY_PUBLIC_HOST that is one label under
 # staging_domain, api.staging.hook-relay.dev). For email the
-# SMTP settings must be valid, the secret file alertmanager-smtp-password present, and the loaded
-# firewall's chain alert_smtp_targets must admit the configured port (egress.conf
-# HOOKRELAY_ALERT_SMTP_PORT; no address is resolved or compared, so a provider's address change never
-# blocks a deployment or a rollback). Before `up` the script renders Alertmanager's configuration
+# SMTP settings must be valid, the secret files alertmanager-smtp-password and alertmanager-heartbeat-url
+# (the Healthchecks.io ping URL of the dead man's switch) present, and the loaded firewall's chain
+# alert_smtp_targets must admit the configured port (egress.conf HOOKRELAY_ALERT_SMTP_PORT) and
+# alert_heartbeat_targets HTTPS (HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true); no address is resolved or
+# compared, so a provider's address change never blocks a deployment or a rollback. Before `up` the script renders Alertmanager's configuration
 # (deploy/observability/bin/render-alertmanager.py, into HOOKRELAY_RUNTIME_DIR); after it, also after a
 # --recreate-* mode, Prometheus and Alertmanager get SIGHUP so a changed configuration or rule file is
 # loaded. The smoke requires both reloads to have succeeded after that signal, both scrape targets up,
 # Alertmanager active in Prometheus with the receivers of the selected mode, the always-firing
-# HookRelayAlertingHeartbeat active in Alertmanager for the receiver ticket, and Grafana healthy.
+# HookRelayAlertingHeartbeat active in Alertmanager for the receiver heartbeat only, and Grafana healthy.
 #
 # Sourced (scripts/test_deploy_script.py), the script defines its functions and returns before the
 # main flow.
@@ -461,6 +462,12 @@ check_keycloak_secrets() {
 		[ -f "$directory/alertmanager-smtp-password" ] && [ ! -L "$directory/alertmanager-smtp-password" ] &&
 			[ -s "$directory/alertmanager-smtp-password" ] ||
 			fail "HOOKRELAY_ALERT_RECEIVER=email requires the secret file alertmanager-smtp-password (docs/secrets.md)"
+		# The dead man's switch (ADR-040): the host's Healthchecks.io ping URL. Checked, never printed.
+		if ! { [ -f "$directory/alertmanager-heartbeat-url" ] && [ ! -L "$directory/alertmanager-heartbeat-url" ] &&
+			[ "$(LC_ALL=C grep -c '' "$directory/alertmanager-heartbeat-url")" = 1 ] &&
+			LC_ALL=C grep -Eqx 'https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:443)?/[A-Za-z0-9._~/-]+' "$directory/alertmanager-heartbeat-url"; }; then
+			fail "HOOKRELAY_ALERT_RECEIVER=email requires the secret file alertmanager-heartbeat-url: the Healthchecks.io ping URL of this host's check, https:// on port 443 (docs/secrets.md)"
+		fi
 	fi
 	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
 		[ -f "$directory/keycloak-smtp-password" ] && [ -s "$directory/keycloak-smtp-password" ] ||
@@ -543,17 +550,21 @@ add_compose_overlays() {
 
 # Alert email (ADR-040): the loaded firewall admits the relay's port, the environment file's
 # HOOKRELAY_ALERT_SMTP_PORT: "tcp dport <port> accept" (public addresses), or the same rule restricted
-# to the optional static addresses of HOOKRELAY_ALERT_SMTP_V4. Nothing is resolved here: the relay's
-# addresses may change at any time, which must never block a deployment or a rollback, and
-# Alertmanager authenticates the relay by its certificate's host name. The daily
-# HookRelayAlertingHeartbeat mail proves the path end to end.
+# to the optional static addresses of HOOKRELAY_ALERT_SMTP_V4; and the dead man's switch's HTTPS
+# ("tcp dport 443 accept" in alert_heartbeat_targets, egress.conf HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true).
+# Nothing is resolved here: the relay's addresses may change at any time, which must never block a
+# deployment or a rollback, and Alertmanager authenticates the relay by its certificate's host name.
+# Healthchecks.io's dead man's switch reports a broken path from outside.
 check_alert_egress() {
-	local port targets
+	local port targets heartbeat
 	alert_email || return 0
 	port=$(setting HOOKRELAY_ALERT_SMTP_PORT)
 	targets=$(nft list chain inet hookrelay_egress alert_smtp_targets 2>/dev/null || true)
 	grep -Eq "^[[:space:]]*(ip daddr @alert_smtp_v4 )?tcp dport $port accept\$" <<<"$targets" ||
 		fail "alert email: the loaded firewall does not admit the SMTP relay's port $port: set HOOKRELAY_ALERT_SMTP_PORT=$port in /etc/hookrelay/egress.conf and run 'systemctl reload hookrelay-egress' (deploy/README.md, Monitoring)"
+	heartbeat=$(nft list chain inet hookrelay_egress alert_heartbeat_targets 2>/dev/null || true)
+	grep -Eq '^[[:space:]]*tcp dport 443 accept$' <<<"$heartbeat" ||
+		fail "dead man's switch: the loaded firewall does not admit Alertmanager's HTTPS to Healthchecks.io: set HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true in /etc/hookrelay/egress.conf and run 'systemctl reload hookrelay-egress' (deploy/README.md, Monitoring)"
 }
 
 check_host_policy() {
@@ -757,8 +768,9 @@ smoke_keycloak() { # the sign-in host serves realm hookrelay's discovery documen
 # *_config_last_reload_successful is 1 and its success timestamp is not older than the signal), both
 # scrape targets are up, Alertmanager is the only active Alertmanager of Prometheus with the receivers
 # of the selected mode, the always-firing HookRelayAlertingHeartbeat is active in Alertmanager for the
-# receiver ticket (rule evaluation, Prometheus to Alertmanager and the routing, end to end), and
-# Grafana is healthy.
+# receiver heartbeat alone (rule evaluation, Prometheus to Alertmanager and the routing, end to end;
+# whether its pings arrive is Healthchecks.io's to report, so a provider outage never fails a
+# deployment), and Grafana is healthy.
 smoke_monitoring() {
 	local deadline targets managers status alerts prometheus_metrics alertmanager_metrics mode
 	mode=$(setting HOOKRELAY_ALERT_RECEIVER)
@@ -785,21 +797,22 @@ active = [entry["url"] for entry in json.loads(managers)["data"]["activeAlertman
 original = json.loads(status)["config"]["original"]
 heartbeat = [sorted(receiver["name"] for receiver in alert["receivers"]) for alert in json.loads(alerts)
              if alert["labels"].get("alertname") == "HookRelayAlertingHeartbeat" and alert["status"]["state"] == "active"]
+# Only the receiver heartbeat, never page or ticket (that would mail the heartbeat).
 sys.exit(0 if reloaded(prometheus_metrics, "prometheus_config_last_reload")
          and reloaded(alertmanager_metrics, "alertmanager_config_last_reload")
          and health.get("hookrelay-backend") == "up" and health.get("rabbitmq") == "up"
          and active == ["http://172.33.0.20:9093/api/v2/alerts"]
          and ("email_configs" in original) == (mode == "email")
-         and heartbeat == [["ticket"]] else 1)' "$targets" "$managers" "$status" "$alerts" "$mode" \
+         and heartbeat == [["heartbeat"]] else 1)' "$targets" "$managers" "$status" "$alerts" "$mode" \
 			"$prometheus_metrics" "$alertmanager_metrics" "$monitoring_reloaded_after" 2>/dev/null &&
 			compose exec -T grafana wget -q -T 5 -O /dev/null http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
 			break
 		fi
 		[ $SECONDS -lt $deadline ] ||
-			fail "monitoring: within 180 s Prometheus or Alertmanager did not reload its configuration after the deployment's SIGHUP (their logs name the broken file), Prometheus did not scrape hookrelay-backend and rabbitmq, Alertmanager 172.33.0.20:9093 was not its active Alertmanager with the $mode receivers or had no active HookRelayAlertingHeartbeat for ticket, or Grafana was not healthy (docs/runbooks/README.md; the firewall's obs, edge and data rules?)"
+			fail "monitoring: within 180 s Prometheus or Alertmanager did not reload its configuration after the deployment's SIGHUP (their logs name the broken file), Prometheus did not scrape hookrelay-backend and rabbitmq, Alertmanager 172.33.0.20:9093 was not its active Alertmanager with the $mode receivers or had no active HookRelayAlertingHeartbeat for the receiver heartbeat alone, or Grafana was not healthy (docs/runbooks/README.md; the firewall's obs, edge and data rules?)"
 		sleep 5
 	done
-	note "smoke passed: Prometheus and Alertmanager reloaded their configuration, Prometheus scrapes hookrelay-backend and rabbitmq, Alertmanager routes to the $mode receivers (HookRelayAlertingHeartbeat active for ticket), Grafana is healthy"
+	note "smoke passed: Prometheus and Alertmanager reloaded their configuration, Prometheus scrapes hookrelay-backend and rabbitmq, Alertmanager routes to the $mode receivers (HookRelayAlertingHeartbeat active for heartbeat), Grafana is healthy"
 }
 
 smoke_dashboard() { # the dashboard host answers its health route through Caddy (FRONTEND_PLAN F.3)

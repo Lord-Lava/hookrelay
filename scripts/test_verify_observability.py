@@ -334,7 +334,7 @@ class RepositoryRulesTest(unittest.TestCase):
         sources = re.findall(r'source_matchers: \[alertname="(\w+)"\]', text)
 
         # Then
-        self.assertEqual(['page', 'ticket'], receivers)
+        self.assertEqual(['page', 'ticket', 'heartbeat'], receivers)
         self.assertNotIn('placeholder', text.replace('placeholder receiver', ''))
         self.assertEqual(['HookRelayHostLocked', 'HookRelayTargetDown', 'HookRelayBrokerDisconnected',
                           'HookRelayDbPoolTimeouts'], sources)
@@ -353,6 +353,20 @@ class RepositoryRulesTest(unittest.TestCase):
         self.assertIn('matchers: [severity=~"warning|info"]', text)
         self.assertIn('group_by: [alertname]', text)
         self.assertNotRegex(re.sub(r'(?m)^\s*#.*$', '', text), r'https?://')  # receivers read their URL from a file at send time
+
+    def test_given_alertmanager_routing_when_parsed_then_the_heartbeat_has_its_own_first_route_with_steady_pings(self):
+        # Given
+        routes = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))['route']['routes']
+
+        # When
+        first, others = routes[0], routes[1:]
+
+        # Then: ADR-040, first so no severity route ever mails it, one ping every 4 to 5 minutes
+        self.assertEqual(['alertname="HookRelayAlertingHeartbeat"'], first['matchers'])
+        self.assertEqual('heartbeat', first['receiver'])
+        self.assertEqual(('10s', '1m', '4m'), (first['group_wait'], first['group_interval'], first['repeat_interval']))
+        self.assertEqual(['page', 'ticket'], [route['receiver'] for route in others])
+        self.assertNotIn('continue', first)
 
     def test_given_prometheus_config_when_parsed_then_scrapes_backend_rabbitmq_and_alerts(self):
         # Given

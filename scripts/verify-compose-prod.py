@@ -264,7 +264,8 @@ ADDRESSES = {
     'alertmanager': {'obs': '172.33.0.20', 'alert-egress': '172.34.0.20'},
     'grafana': {'obs': '172.33.0.30'},
 }
-# The staging host's compose.alert-private.yml: no email, so no alert-egress network and no SMTP secret.
+# The staging host's compose.alert-private.yml: no email and no dead man's switch, so no alert-egress
+# network, no SMTP secret and no ping URL.
 PRIVATE_NETWORKS = {name: network for name, network in NETWORKS.items() if name != 'alert-egress'}
 PRIVATE_ADDRESSES = dict(ADDRESSES, alertmanager={'obs': '172.33.0.20'})
 # Keycloak's SMTP egress, added only by the overlay compose.smtp.yml (KEYCLOAK_SMTP_ENABLED=true).
@@ -340,10 +341,13 @@ SECRET_CONSUMERS = {'keycloak.conf': ('keycloak', '/run/secrets/keycloak.conf'),
                     # FRONTEND_PLAN step F.3: only the dashboard holds its Keycloak client's secret.
                     'keycloak-dashboard-client-secret':
                         ('frontend', '/run/secrets/keycloak-dashboard-client-secret'),
-                    # Monitoring (ADR-040): Grafana's administrator password and the alert email's relay
-                    # password, each in its one service.
+                    # Monitoring (ADR-040): Grafana's administrator password, the alert email's relay
+                    # password and the dead man's switch's ping URL, each in its one service.
                     'grafana-admin-password': ('grafana', '/run/secrets/grafana-admin-password'),
-                    'alertmanager-smtp-password': ('alertmanager', '/run/secrets/alertmanager-smtp-password')}
+                    'alertmanager-smtp-password': ('alertmanager', '/run/secrets/alertmanager-smtp-password'),
+                    'alertmanager-heartbeat-url': ('alertmanager', '/run/secrets/alertmanager-heartbeat-url')}
+# Alertmanager's two secret files (ADR-040), both absent with the staging host's compose.alert-private.yml.
+ALERTMANAGER_SECRETS = ('alertmanager-smtp-password', 'alertmanager-heartbeat-url')
 # The dashboard's settings of FRONTEND_PLAN section 8 that are the same on every host (step F.3, H.2):
 # the internal origins of the backend and of Keycloak's edge alias (decision D-A18), the client and
 # the secret file. Its origin, issuer and account URL derive from the host names and are compared
@@ -1130,7 +1134,16 @@ def check_alert_receivers(render_module, routing_text, env_text):
         problem('the email configuration on port 465 does not force implicit TLS')
     if email.count('email_configs:') != 2 or re.search(r'smtp_auth_password:|auth_password:', email):
         problem('the email configuration does not send both receivers by email with the password as a file only')
-    if 'email_configs' in rendered.get('private', '') or '_configs:' in rendered.get('private', '').split('receivers:')[-1]:
+    # The dead man's switch: one webhook, whose URL is a file (the URL holds the check's secret), no
+    # resolved pings, no alert data in the body, and never an email.
+    receivers = email.split('\nreceivers:\n', 1)[-1]
+    heartbeat = receivers.split('  - name: heartbeat\n', 1)[-1] if '  - name: heartbeat\n' in receivers else ''
+    if (receivers.count('webhook_configs:') != 1 or 'email_configs' in heartbeat or 'url_file: /run/secrets/alertmanager-heartbeat-url' not in heartbeat
+            or 'send_resolved: false' not in heartbeat or 'payload:' not in heartbeat
+            or re.search(r'^\s+url:|https?://', receivers, re.MULTILINE)):
+        problem('the email configuration does not ping the dead man\'s switch with a webhook of the receiver heartbeat '
+                '(url_file, send_resolved false, a constant payload, no URL in the file)')
+    if '_configs:' in rendered.get('private', '').split('receivers:')[-1]:
         problem('the private configuration has an integration')
     refused = {
         'private on the beta host': dict(base, HOOKRELAY_ALERT_RECEIVER='private', HOOKRELAY_ENVIRONMENT='beta'),
@@ -1150,8 +1163,8 @@ def check_alert_receivers(render_module, routing_text, env_text):
 
 def check_alert_private(config):
     """compose.prod.yml with the staging host's compose.alert-private.yml: every compose rule, with
-    Alertmanager on obs only, without the SMTP secret, and no network alert-egress."""
-    consumers = {name: consumer for name, consumer in SECRET_CONSUMERS.items() if name != 'alertmanager-smtp-password'}
+    Alertmanager on obs only, without the SMTP secret and the ping URL, and no network alert-egress."""
+    consumers = {name: consumer for name, consumer in SECRET_CONSUMERS.items() if name not in ALERTMANAGER_SECRETS}
     found = [Violation('alert-receivers', f'with compose.alert-private.yml: {violation.detail}')
              for violation in check_config(config, PRIVATE_NETWORKS, PRIVATE_ADDRESSES, consumers)]
     alertmanager = config.get('services', {}).get('alertmanager') or {}
@@ -1780,8 +1793,9 @@ def check_frontend_policy(text):
 def check_monitoring_policy(text):
     """ADR-040: Prometheus opens only the backend's 9090 on edge and RabbitMQ's 15692 on data; on obs only
     Prometheus to Alertmanager's 9093 and Grafana to Prometheus's 9090; Alertmanager's alert-egress
-    reaches only the loader's SMTP relay set on one port (nothing in the file itself), never a
-    special-purpose or platform address, no IPv6, and no new connection enters that bridge."""
+    reaches only the loader's SMTP relay set on one port and, with the dead man's switch, TCP 443
+    (nothing in the file itself for either), never a special-purpose or platform address, no IPv6, and
+    no new connection enters that bridge."""
     found = []
 
     def require(condition, detail):
@@ -1822,18 +1836,23 @@ def check_monitoring_policy(text):
     source = ADDRESSES['alertmanager']['alert-egress']
     require(any(re.match(rf'^ip saddr != {re.escape(source)}\b.*\bdrop$', rule) for rule in alert),
             f'from_alert_egress does not restrict the source to Alertmanager {source}')
-    jump = next((index for index, rule in enumerate(alert) if rule == 'jump alert_smtp_targets'), None)
-    require(jump is not None, 'from_alert_egress does not jump to alert_smtp_targets')
+    jumps = {chain: next((index for index, rule in enumerate(alert) if rule == f'jump {chain}'), None)
+             for chain in ('alert_smtp_targets', 'alert_heartbeat_targets')}
+    for chain, jump in jumps.items():
+        require(jump is not None, f'from_alert_egress does not jump to {chain}')
     for name in ('bogons_v4', 'platform_v4'):
         position = next((index for index, rule in enumerate(alert) if re.match(rf'^ip daddr @{name}\b.*\bdrop$', rule)), None)
-        require(position is not None and jump is not None and position < jump,
-                f'from_alert_egress does not drop @{name} before the SMTP relay targets')
+        require(position is not None and None not in jumps.values() and position < min(jumps.values()),
+                f'from_alert_egress does not drop @{name} before the SMTP relay and heartbeat targets')
     require(not [rule for rule in alert if re.search(r'\bdport\b', rule) and rule.endswith('accept')
                  and not rule.startswith('ip daddr @dns_resolvers_v4')],
-            'from_alert_egress accepts a port itself; only alert_smtp_targets (filled by the loader) may')
+            'from_alert_egress accepts a port itself; only alert_smtp_targets and alert_heartbeat_targets '
+            '(filled by the loader) may')
     require(alert and alert[-1].endswith('drop'), 'the alert-egress chain does not end with a drop')
     require(chain_rules(text, 'alert_smtp_targets') == [] and re.search(r'chain\s+alert_smtp_targets\s*\{', text),
             'chain alert_smtp_targets must exist and be empty in the file (the loader fills it from egress.conf)')
+    require(chain_rules(text, 'alert_heartbeat_targets') == [] and re.search(r'chain\s+alert_heartbeat_targets\s*\{', text),
+            'chain alert_heartbeat_targets must exist and be empty in the file (the loader fills it from egress.conf)')
     require(re.search(r'set\s+alert_smtp_v4\s*\{[^}]*type\s+ipv4_addr', text) and not nft_set(text, 'alert_smtp_v4'),
             'set alert_smtp_v4 must exist, IPv4, and be empty in the file (the loader fills it)')
     return found
@@ -2230,8 +2249,9 @@ def load_yaml_subset():
 ROUTE_EXPECTATIONS = (('severity=critical alertname=HookRelayTargetDown', 'page'),
                       ('severity=warning alertname=HookRelayFanoutPaused', 'ticket'),
                       ('severity=info alertname=HookRelayDeadLetterAge', 'ticket'),
-                      # The always-firing proof of life of the alert path (ADR-040): one mail a day.
-                      ('severity=info alertname=HookRelayAlertingHeartbeat', 'ticket'))
+                      # The dead man's switch (ADR-040): the always-firing heartbeat goes only to its own receiver,
+                      # never to ticket (it would be mailed) and never to page.
+                      ('severity=info alertname=HookRelayAlertingHeartbeat', 'heartbeat'))
 
 
 def monitoring_validate(prometheus_image, alertmanager_image, render_module):
@@ -2644,6 +2664,8 @@ def generate_secrets(directory):
         # Monitoring (ADR-040): the smoke's relay never exists (a .home.arpa name, RFC 8375).
         'grafana-admin-password': secrets.token_hex(32),
         'alertmanager-smtp-password': 'smoke-' + secrets.token_urlsafe(24),
+        # The dead man's switch's ping URL, with a host that never resolves, so nothing is contacted.
+        'alertmanager-heartbeat-url': f'https://hc-ping.{SMOKE_SMTP_DOMAIN}/' + secrets.token_hex(16),
     }
     store = directory.with_name(directory.name + '-store')
     store.mkdir(mode=0o700)
@@ -3283,7 +3305,14 @@ def monitoring_checks(live, helpers, report, values, rule_names):
              and 'smtp_auth_password_file: /run/secrets/alertmanager-smtp-password' in original
              and f'smtp_smarthost: {SMOKE_SMTP_HOST}:587' in original
              and values['alertmanager-smtp-password'] not in original)
-    mounted = live.exec('alertmanager', 'ls', '/run/secrets').stdout.split()
+    # The dead man's switch: a webhook that reads its URL from the secret file; the URL (it holds the
+    # check's secret) is in neither the configuration Alertmanager reports nor its log.
+    heartbeat_url = values['alertmanager-heartbeat-url']
+    heartbeat_log = live.compose('logs', '--no-color', 'alertmanager', check=False).stdout
+    pinging = (original.count('webhook_configs:') == 1 and 'url_file: /run/secrets/alertmanager-heartbeat-url' in original
+               and 'send_resolved: false' in original and 'ping: hookrelay' in original
+               and heartbeat_url not in original and heartbeat_url.rsplit('/', 1)[-1] not in original + heartbeat_log)
+    mounted = sorted(live.exec('alertmanager', 'ls', '/run/secrets').stdout.split())
     # The limits the engine applied (docker inspect), compared with the resolved configuration. docker
     # stats is a usage sample only: under some runtimes (sysbox) it prints the host's memory as the limit.
     resolved = json.loads(live.compose('config', '--format', 'json').stdout)['services']
@@ -3304,13 +3333,14 @@ def monitoring_checks(live, helpers, report, values, rule_names):
                  and 'environment: smoke' in configured and flags.get('storage.tsdb.retention.time') == '15d'
                  # Prometheus's size units are binary: 2GB is printed as 2GiB.
                  and flags.get('storage.tsdb.retention.size') in ('2GB', '2GiB') and flags.get('web.enable-lifecycle') == 'false'
-                 and flags.get('web.enable-admin-api') == 'false' and email
-                 and mounted == ['alertmanager-smtp-password'] and limits_applied,
+                 and flags.get('web.enable-admin-api') == 'false' and email and pinging
+                 and mounted == ['alertmanager-heartbeat-url', 'alertmanager-smtp-password'] and limits_applied,
                  f'targets {health}; {len(loaded)} of {len(rule_names)} rules loaded; active Alertmanagers {active}; '
                  f'external label environment: {"smoke" if "environment: smoke" in configured else "missing"}; retention '
                  f'{flags.get("storage.tsdb.retention.time")}/{flags.get("storage.tsdb.retention.size")}, lifecycle API '
                  f'{flags.get("web.enable-lifecycle")}, admin API {flags.get("web.enable-admin-api")}; Alertmanager runs '
-                 f'the rendered email receivers with TLS required and the password as a file: {email}; its /run/secrets '
+                 f'the rendered email receivers with TLS required and the password as a file: {email}; the heartbeat '
+                 f'receiver pings through url_file, with the URL in neither its configuration nor its log: {pinging}; its /run/secrets '
                  f'{mounted}; applied limits (bytes, nano-CPUs) as configured: {limits_applied} '
                  f'{ {name: applied[name] for name in MONITORING_USERS} }; docker stats (one sample; memory used, CPU): '
                  + '; '.join(' '.join([next((n for n in MONITORING_USERS if f'-{n}-' in fields[0]), fields[0]),
@@ -3348,7 +3378,9 @@ def monitoring_checks(live, helpers, report, values, rule_names):
 def alert_routing_check(live, helpers, report):
     """With the backend stopped, HookRelayTargetDown (for: 2m) fires in Prometheus and is active in
     Alertmanager for the receiver page, carrying the environment label; meanwhile the always-firing
-    HookRelayAlertingHeartbeat stays active (not inhibited by HookRelayTargetDown) for ticket."""
+    HookRelayAlertingHeartbeat stays active (not inhibited by HookRelayTargetDown) for the receiver
+    heartbeat alone (never ticket: it would be mailed). The smoke's ping URL never resolves, so
+    Healthchecks.io is not contacted."""
     started = time.monotonic()
 
     def routed(remaining):
@@ -3372,7 +3404,7 @@ def alert_routing_check(live, helpers, report):
     report.check('live-alert-routed',
                  bool(alert) and receivers == ['page'] and firing == ['firing']
                  and alert['labels'].get('environment') == 'smoke' and alert['labels'].get('severity') == 'critical'
-                 and heartbeat == [('active', ['ticket'], 'smoke')],
+                 and heartbeat == [('active', ['heartbeat'], 'smoke')],
                  f'backend stopped: HookRelayTargetDown {firing} in Prometheus, active in Alertmanager for {receivers} '
                  f'with labels {(alert or {}).get("labels")} about {elapsed:.0f} s later (for: 2m; the email itself '
                  f'goes to {SMOKE_SMTP_HOST}, which never resolves); HookRelayAlertingHeartbeat meanwhile '

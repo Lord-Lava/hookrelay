@@ -1,8 +1,8 @@
 """Unit tests for deploy/observability/bin/render-alertmanager.py (ADR-040).
 
 The renderer takes the routing of deploy/observability/alertmanager.yml unchanged and writes the
-receivers of the environment file's mode: email (the beta host and production) or private (the staging
-host only). Pure Python, no Docker: scripts/verify-compose-prod.py validates both rendered modes with
+receivers of the environment file's mode: email (the beta host and production; page and ticket by mail,
+heartbeat as the Healthchecks.io dead man's switch) or private (the staging host only). Pure Python, no Docker: scripts/verify-compose-prod.py validates both rendered modes with
 amtool from the pinned image (rule monitoring-validate), and CI does the same.
 """
 import importlib.util
@@ -26,7 +26,7 @@ spec.loader.exec_module(render_alertmanager)
 # The chosen provider's shape (Resend, ADR-040): port 465, user name resend.
 EMAIL = {'HOOKRELAY_ALERT_RECEIVER': 'email', 'HOOKRELAY_ENVIRONMENT': 'beta',
          'HOOKRELAY_ALERT_SMTP_HOST': 'smtp.resend.com', 'HOOKRELAY_ALERT_SMTP_PORT': '465',
-         'HOOKRELAY_ALERT_SMTP_FROM': 'alerts@notify.hook-relay.dev', 'HOOKRELAY_ALERT_SMTP_TO': 'operations@hook-relay.dev',
+         'HOOKRELAY_ALERT_SMTP_FROM': 'alerts@notify.beta.hook-relay.dev', 'HOOKRELAY_ALERT_SMTP_TO': 'operations@hook-relay.dev',
          'HOOKRELAY_ALERT_SMTP_USERNAME': 'resend'}
 PRIVATE = {'HOOKRELAY_ALERT_RECEIVER': 'private', 'HOOKRELAY_ENVIRONMENT': 'staging'}
 
@@ -56,8 +56,8 @@ class RenderAlertmanagerTest(unittest.TestCase):
                 self.assertIn(block, text)
                 self.assertEqual(4, text.count('source_matchers:'))
                 self.assertIn('    - matchers: [severity="critical"]\n      receiver: page\n', text)
-                self.assertEqual(['page', 'ticket'], [line.split(': ', 1)[1] for line in text.splitlines()
-                                                      if line.startswith('  - name: ')])
+                self.assertEqual(['page', 'ticket', 'heartbeat'], [line.split(': ', 1)[1] for line in text.splitlines()
+                                                                   if line.startswith('  - name: ')])
 
     def test_givenRoutingWithoutInhibitionOrReceiver_whenRendered_thenRefused(self):
         cases = {'no inhibit_rules': routing().replace('inhibit_rules:', 'inhibitions:'),
@@ -77,7 +77,7 @@ class RenderAlertmanagerTest(unittest.TestCase):
 
         # Then
         self.assertIn('  smtp_smarthost: "smtp.resend.com:465"\n', text)
-        self.assertIn('  smtp_from: "alerts@notify.hook-relay.dev"\n', text)
+        self.assertIn('  smtp_from: "alerts@notify.beta.hook-relay.dev"\n', text)
         self.assertIn('  smtp_auth_username: "resend"\n', text)
         self.assertIn('  smtp_auth_password_file: /run/secrets/alertmanager-smtp-password\n', text)
         self.assertIn('  smtp_force_implicit_tls: true\n', text)
@@ -87,6 +87,53 @@ class RenderAlertmanagerTest(unittest.TestCase):
         self.assertIn('[HookRelay page]', text)
         self.assertIn('[HookRelay ticket]', text)
         self.assertNotIn('smtp_auth_password:', text)
+
+    # ==================== DEAD MAN'S SWITCH (heartbeat receiver) ====================
+
+    def test_givenEmailSettings_whenRendered_thenTheHeartbeatPingsOnlyThroughAUrlFileAndNeverMails(self):
+        # When
+        text = render(**EMAIL)
+        heartbeat = text.split('  - name: heartbeat\n', 1)[1]
+
+        # Then: one webhook, URL from the tmpfs secret file, constant body, no resolved ping, no mail
+        self.assertEqual(1, text.count('webhook_configs:'))
+        self.assertEqual(('    webhook_configs:\n'
+                          '      - url_file: /run/secrets/alertmanager-heartbeat-url\n'
+                          '        send_resolved: false\n'
+                          '        max_alerts: 1\n'
+                          '        timeout: 10s\n'
+                          '        payload:\n'
+                          '          ping: hookrelay\n'), heartbeat)
+        self.assertNotIn('email_configs', heartbeat)
+        self.assertEqual(2, text.count('email_configs:'))
+
+    def test_givenEmailSettings_whenRendered_thenNoPingUrlIsPartOfTheConfiguration(self):
+        # When
+        text = render(**EMAIL)
+
+        # Then: the URL (it holds the check's secret) is a file's content, never a value of the file
+        self.assertNotRegex(text, r'(?m)^\s+url:')
+        self.assertNotIn('https://', text)
+        self.assertNotIn('hc-ping', text)
+
+    def test_givenTheRouting_whenRendered_thenOnlyTheHeartbeatRouteNamesTheHeartbeatReceiver(self):
+        for label, settings in (('email', EMAIL), ('private', PRIVATE)):
+            with self.subTest(label):
+                # When
+                text = render(**settings)
+
+                # Then: the heartbeat route comes before the severity routes and is the only one to heartbeat
+                self.assertEqual(1, text.count('receiver: heartbeat\n'))
+                self.assertLess(text.index('receiver: heartbeat\n'), text.index('receiver: page\n'))
+                self.assertIn('    - matchers: [alertname="HookRelayAlertingHeartbeat"]\n      receiver: heartbeat\n', text)
+
+    def test_givenRoutingWithoutTheHeartbeatReceiver_whenRendered_thenRefused(self):
+        # Given: a routing file whose heartbeat route was changed to mail the ticket receiver
+        text = routing().replace('receiver: heartbeat', 'receiver: ticket')
+
+        # When / Then
+        with self.assertRaisesRegex(render_alertmanager.RenderError, 'heartbeat'):
+            render_alertmanager.render(text, EMAIL)
 
     def test_givenPort587_whenRendered_thenStarttlsIsRequiredAndImplicitTlsIsOff(self):
         # When
@@ -136,7 +183,7 @@ class RenderAlertmanagerTest(unittest.TestCase):
         self.assertNotIn('global:', text)
         self.assertNotIn('smtp_', text)
         self.assertNotIn('_configs:', text.split('\nreceivers:\n', 1)[1])
-        self.assertTrue(text.endswith('receivers:\n  - name: page\n  - name: ticket\n'))
+        self.assertTrue(text.endswith('receivers:\n  - name: page\n  - name: ticket\n  - name: heartbeat\n'))
 
     def test_givenPrivateOutsideStagingOrAnUnknownMode_whenRendered_thenRefused(self):
         cases = {'beta': dict(PRIVATE, HOOKRELAY_ENVIRONMENT='beta'),

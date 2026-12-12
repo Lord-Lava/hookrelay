@@ -7,8 +7,10 @@
 # With it, render-alertmanager.py writes receivers page and ticket without any integration:
 # Alertmanager still routes, groups and inhibits every alert exactly as on the beta host and shows each
 # with its receiver in its API (/api/v2/alerts), which is the game day's evidence, but sends nothing.
-# So Alertmanager needs neither the SMTP password nor the network alert-egress: both are removed, and it
-# stays on the internal network obs only, with no route out of the host.
+# So Alertmanager needs neither the SMTP password, nor the dead man's switch ping URL, nor the network
+# alert-egress: all three are removed, and it stays on the internal network obs only, with no route out
+# of the host. The always-firing HookRelayAlertingHeartbeat still shows as active for the receiver
+# heartbeat, the staging host's positive check of the routing.
 services:
   alertmanager:
     secrets: !reset []

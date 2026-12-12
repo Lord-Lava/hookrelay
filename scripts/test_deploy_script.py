@@ -801,16 +801,20 @@ class DeployScriptTest(unittest.TestCase):
 VALID_EMAIL = {'HOOKRELAY_ALERT_RECEIVER': 'email', 'HOOKRELAY_ENVIRONMENT': 'beta',
                'HOOKRELAY_PUBLIC_HOST': 'api.hook-relay.dev',
                'HOOKRELAY_ALERT_SMTP_HOST': 'smtp.resend.com', 'HOOKRELAY_ALERT_SMTP_PORT': '465',
-               'HOOKRELAY_ALERT_SMTP_FROM': 'alerts@notify.hook-relay.dev', 'HOOKRELAY_ALERT_SMTP_TO': 'operations@hook-relay.dev',
-               'HOOKRELAY_ALERT_SMTP_USERNAME': 'resend'}
+               'HOOKRELAY_ALERT_SMTP_FROM': 'alerts@notify.beta.hook-relay.dev',
+               'HOOKRELAY_ALERT_SMTP_TO': 'operations@hook-relay.dev', 'HOOKRELAY_ALERT_SMTP_USERNAME': 'resend'}
 STAGING_PRIVATE = {'HOOKRELAY_ALERT_RECEIVER': 'private', 'HOOKRELAY_ENVIRONMENT': 'staging',
                    'HOOKRELAY_PUBLIC_HOST': 'api.staging.hook-relay.dev'}
 # nft list chain as nftables 1.0.9 prints it; {rule} is filled per test.
 RELAY_CHAIN = 'table inet hookrelay_egress {{\n\tchain alert_smtp_targets {{\n{rule}\t}}\n}}\n'
+# The dead man's switch's chain (HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true fills it with this rule).
+HEARTBEAT_CHAIN = 'table inet hookrelay_egress {{\n\tchain alert_heartbeat_targets {{\n{rule}\t}}\n}}\n'
+HEARTBEAT_ADMITTED = '\t\ttcp dport 443 accept\n'
 FAKE_RELAY_NFT = """#!/usr/bin/env bash
 state=$(dirname "$0")/state
 case "$*" in
 "list chain inet hookrelay_egress alert_smtp_targets") [ -f "$state/relay-chain" ] && cat "$state/relay-chain" ;;
+"list chain inet hookrelay_egress alert_heartbeat_targets") [ -f "$state/heartbeat-chain" ] && cat "$state/heartbeat-chain" ;;
 *) exit 1 ;;
 esac
 """
@@ -997,11 +1001,13 @@ class MonitoringDeployTest(unittest.TestCase):
 
     # ==================== SMTP RELAY EGRESS (review M1) ====================
 
-    def relay(self, rule, **settings):
+    def relay(self, rule, heartbeat_rule=HEARTBEAT_ADMITTED, **settings):
         self.fake('nft', FAKE_RELAY_NFT)
         self.fake('getent', FAKE_GETENT)
         if rule is not None:
             (self.state / 'relay-chain').write_text(RELAY_CHAIN.format(rule=rule))
+        if heartbeat_rule is not None:
+            (self.state / 'heartbeat-chain').write_text(HEARTBEAT_CHAIN.format(rule=heartbeat_rule))
         self.settings(**dict(VALID_EMAIL, **settings))
         return self.run_function('check_alert_egress')
 
@@ -1035,6 +1041,103 @@ class MonitoringDeployTest(unittest.TestCase):
                 # Then
                 self.assertEqual(1, result.returncode, label)
                 self.assertIn("does not admit the SMTP relay's port", result.stderr)
+
+    # ==================== DEAD MAN'S SWITCH EGRESS AND SECRET (ADR-040) ====================
+
+    def test_givenHeartbeatHttpsNotAdmitted_whenChecked_thenDeployRefused(self):
+        cases = {
+            'no heartbeat rule (egress.conf without HOOKRELAY_ALERT_HEARTBEAT_EGRESS)': None,
+            'an empty chain': '',
+            'another port': '\t\ttcp dport 8443 accept\n',
+            'a port that only starts with 443': '\t\ttcp dport 4430 accept\n',
+        }
+        for label, rule in cases.items():
+            with self.subTest(label):
+                (self.state / 'heartbeat-chain').unlink(missing_ok=True)
+
+                # When: the SMTP relay's port is admitted, only the dead man's switch is not
+                result = self.relay('\t\ttcp dport 465 accept\n', heartbeat_rule=rule)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn("does not admit Alertmanager's HTTPS to Healthchecks.io", result.stderr)
+                self.assertIn('HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true', result.stderr)
+
+    def test_givenHeartbeatHttpsAdmitted_whenChecked_thenAccepted(self):
+        # When
+        result = self.relay('\t\ttcp dport 465 accept\n', heartbeat_rule=HEARTBEAT_ADMITTED)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenPrivateReceivers_whenHeartbeatEgressChecked_thenNoneIsRequired(self):
+        # Given: the staging host has no relay and no dead man's switch in its firewall
+        self.fake('nft', FAKE_RELAY_NFT)
+        self.settings(**STAGING_PRIVATE)
+
+        # When
+        result = self.run_function('check_alert_egress')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def alert_secrets(self, heartbeat, **settings):
+        """A secrets directory that passes every check of check_keycloak_secrets except possibly the
+        monitoring ones; heartbeat is the ping URL's content, or None for no file."""
+        directory = self.work / 'alert-secrets'
+        subprocess.run(['rm', '-rf', str(directory)], check=True)
+        directory.mkdir(mode=0o700)
+        database = 'k' * 40
+        files = {'keycloak-db-password': database, 'spring.datasource.password': 'd' * 40,
+                 'postgres-superuser-password': 's' * 40, 'keycloak.conf': f'db-password={database}',
+                 'keycloak-dashboard-client-secret': 'c' * 43,
+                 'hookrelay.console.keycloak-admin.client-secret': 'a' * 43,
+                 'alertmanager-smtp-password': 'smtp-password-of-the-test'}
+        if heartbeat is not None:
+            files['alertmanager-heartbeat-url'] = heartbeat
+        for name, content in files.items():
+            (directory / name).write_text(content + '\n')
+        self.settings(**dict(VALID_EMAIL, KEYCLOAK_SMTP_ENABLED='false', **settings))
+        return self.run_function(f'check_keycloak_secrets {directory}')
+
+    def test_givenEmailModeWithoutAValidHeartbeatUrl_whenSecretsChecked_thenDeployRefusedWithoutPrintingIt(self):
+        uuid_path = '4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10'
+        cases = {
+            'no secret file': None,
+            'an empty file': '',
+            'plain HTTP': f'http://hc-ping.example.test/{uuid_path}',
+            'another port': f'https://hc-ping.example.test:8443/{uuid_path}',
+            'credentials': f'https://user:pass@hc-ping.example.test/{uuid_path}',
+            'a query': f'https://hc-ping.example.test/{uuid_path}?create=1',
+            'a template': 'https://hc-ping.example.test/{{ .GroupLabels }}',
+            'two lines': f'https://hc-ping.example.test/{uuid_path}\nhttps://hc-ping.example.test/{uuid_path}',
+        }
+        for label, content in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.alert_secrets(content)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('requires the secret file alertmanager-heartbeat-url', result.stderr)
+                self.assertNotIn(uuid_path, result.stdout + result.stderr)
+
+    def test_givenEmailModeWithAHeartbeatUrl_whenSecretsChecked_thenAccepted(self):
+        for label, content in (('the default port', 'https://hc-ping.example.test/4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10'),
+                               ('port 443 spelled out', 'https://hc-ping.example.test:443/4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10')):
+            with self.subTest(label):
+                # When
+                result = self.alert_secrets(content)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenPrivateModeWithoutAHeartbeatUrl_whenSecretsChecked_thenAccepted(self):
+        # When: the staging host has neither the SMTP password nor the ping URL
+        result = self.alert_secrets(None, **STAGING_PRIVATE)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_givenPrivateReceivers_whenEgressChecked_thenNoRelayIsRequired(self):
         # Given: the staging host without any relay in its firewall
@@ -1079,7 +1182,7 @@ class MonitoringDeployTest(unittest.TestCase):
     # ==================== MONITORING SMOKE ====================
 
     def monitoring_docker(self, receivers_with_email, prometheus_reload=(1, 2000000000), alertmanager_reload=(1, 2000000000),
-                          heartbeat_receivers=('ticket',)):
+                          heartbeat_receivers=('heartbeat',)):
         original = ('route: {}\\nreceivers:\\n- name: page\\n  email_configs: []\\n' if receivers_with_email
                     else 'route: {}\\nreceivers:\\n- name: page\\n')
         alerts = json.dumps([{'labels': {'alertname': 'HookRelayAlertingHeartbeat', 'severity': 'info'},
@@ -1116,7 +1219,7 @@ esac
 
                 # Then
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertIn(f'Alertmanager routes to the {mode} receivers (HookRelayAlertingHeartbeat active for ticket)',
+                self.assertIn(f'Alertmanager routes to the {mode} receivers (HookRelayAlertingHeartbeat active for heartbeat)',
                               result.stdout)
                 self.assertIn('Prometheus and Alertmanager reloaded their configuration', result.stdout)
 
@@ -1129,6 +1232,9 @@ esac
             'Alertmanager last reloaded before the signal': dict(alertmanager_reload=(1, 1800000000)),
             'no heartbeat in Alertmanager': dict(heartbeat_receivers=()),
             'the heartbeat routed to page': dict(heartbeat_receivers=('page',)),
+            # ADR-040: the heartbeat must no longer be mailed, so ticket, alone or besides heartbeat, fails.
+            'the heartbeat routed to ticket (mailed)': dict(heartbeat_receivers=('ticket',)),
+            'the heartbeat routed to both ticket and heartbeat': dict(heartbeat_receivers=('ticket', 'heartbeat')),
         }
         for label, overrides in cases.items():
             with self.subTest(label):

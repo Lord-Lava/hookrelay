@@ -131,7 +131,7 @@ provider decision and the support levels (no 24/7 coverage in the beta).
 | `HookRelayHostLocked` | critical | immediate (15 minutes after the boot) | [host-unlock.md](host-unlock.md) |
 | `HookRelayHostStateMissing` | critical | immediate (15 minutes without the host state) | [host-unlock.md](host-unlock.md) |
 | `HookRelayHostSecretStorageUnsafe` | warning | next business day; at once when swap is the cause | [host-unlock.md](host-unlock.md) |
-| `HookRelayAlertingHeartbeat` | info | immediate (always firing; one mail a day) | [incident-response.md](incident-response.md) |
+| `HookRelayAlertingHeartbeat` | info | immediate (always firing; pings the dead man's switch, never mailed) | [incident-response.md](incident-response.md) |
 | Beta host check failed (workflow `.github/workflows/beta-host-check.yml`, not a Prometheus rule; the external check that stays when the host cannot report itself, ADR-040) | critical | each failed run (every 15 minutes) | [host-unlock.md](host-unlock.md#trigger) |
 
 "Immediate" rules have no `for` clause: they fire on the first evaluation whose expression holds.

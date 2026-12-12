@@ -192,7 +192,7 @@ COMPLIANT_CONFIG = {
         'spring.datasource.password', 'spring.rabbitmq.password', 'postgres-superuser-password',
         'rabbitmq-application-password.conf', 'keycloak.conf', 'keycloak-db-password',
         'keycloak-dashboard-client-secret', 'hookrelay.console.keycloak-admin.client-secret',
-        'grafana-admin-password', 'alertmanager-smtp-password')},
+        'grafana-admin-password', 'alertmanager-smtp-password', 'alertmanager-heartbeat-url')},
 }
 
 # Monitoring (ADR-040): Prometheus, Alertmanager and Grafana as compose.prod.yml resolves them.
@@ -231,7 +231,8 @@ COMPLIANT_CONFIG['services'].update({
         'user': '65534:65534',
         'command': ['--config.file=/etc/alertmanager/config/alertmanager.yml', '--storage.path=/alertmanager',
                     '--cluster.listen-address=', '--web.listen-address=:9093'],
-        'secrets': [{'source': 'alertmanager-smtp-password', 'target': '/run/secrets/alertmanager-smtp-password'}],
+        'secrets': [{'source': 'alertmanager-smtp-password', 'target': '/run/secrets/alertmanager-smtp-password'},
+                    {'source': 'alertmanager-heartbeat-url', 'target': '/run/secrets/alertmanager-heartbeat-url'}],
         'volumes': [_bind(f'{RUNTIME_DIR}/alertmanager', '/etc/alertmanager/config'),
                     _volume('alertmanager_data', '/alertmanager')],
         'deploy': {'resources': {'limits': {'memory': '134217728', 'cpus': 0.25, 'pids': 128}}},
@@ -532,6 +533,8 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t}}
 \tchain alert_smtp_targets {{
 \t}}
+\tchain alert_heartbeat_targets {{
+\t}}
 \tchain from_alert_egress {{
 \t\tmeta nfproto ipv6 counter name "alert_egress_denied" drop
 \t\tip saddr != 172.34.0.20 counter name "alert_egress_denied" drop
@@ -541,6 +544,7 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\tip daddr @bogons_v4 counter name "alert_egress_denied" drop
 \t\tip daddr @platform_v4 counter name "alert_egress_denied" drop
 \t\tjump alert_smtp_targets
+\t\tjump alert_heartbeat_targets
 \t\tcounter name "alert_egress_denied" drop
 \t}}
 \tchain backup_targets {{
@@ -3097,10 +3101,12 @@ if __name__ == '__main__':
 
 
 def compliant_private():
-    """compose.prod.yml with compose.alert-private.yml (the staging host): no email network, no SMTP secret."""
+    """compose.prod.yml with compose.alert-private.yml (the staging host): no email network, no SMTP
+    secret, no ping URL."""
     config = compliant()
     del config['networks']['alert-egress']
     del config['secrets']['alertmanager-smtp-password']
+    del config['secrets']['alertmanager-heartbeat-url']
     alertmanager = config['services']['alertmanager']
     del alertmanager['secrets']
     alertmanager['networks'] = {'obs': {'ipv4_address': '172.33.0.20'}}
@@ -3340,6 +3346,15 @@ class MonitoringPolicyTest(unittest.TestCase):
             'inline password': lambda text: text.replace(
                 'smtp_auth_password_file: /run/secrets/alertmanager-smtp-password', 'smtp_auth_password: "x"'),
             'routing changed': lambda text: text.replace('repeat_interval: 4h', 'repeat_interval: 1h'),
+            # ADR-040: the dead man's switch is a webhook whose URL is a file, one ping per notification.
+            'heartbeat URL inline': lambda text: text.replace(
+                'url_file: /run/secrets/alertmanager-heartbeat-url', 'url: https://hc-ping.example.test/x'),
+            'heartbeat pinging resolved alerts': lambda text: text.replace(
+                'send_resolved: false', 'send_resolved: true'),
+            'heartbeat mailed': lambda text: text.replace(
+                '  - name: heartbeat\n    webhook_configs:',
+                '  - name: heartbeat\n    email_configs:\n      - to: "ops@hookrelay-check.net"\n    webhook_configs:'),
+            'heartbeat without a constant payload': lambda text: text.replace('        payload:\n          ping: hookrelay\n', ''),
         }
         for label, change in cases.items():
             with self.subTest(label):
@@ -3351,10 +3366,19 @@ class MonitoringPolicyTest(unittest.TestCase):
                 # Then
                 self.assertIn('alert-receivers', rules(violations), label)
 
+    def test_givenRouteExpectations_whenRead_thenTheHeartbeatGoesToItsOwnReceiverNeverToTicketOrPage(self):
+        # Given / When
+        heartbeat = [receiver for labels, receiver in verify.ROUTE_EXPECTATIONS if 'HookRelayAlertingHeartbeat' in labels]
+
+        # Then: ADR-040, amtool's route test fails the check when the heartbeat would be mailed
+        self.assertEqual(['heartbeat'], heartbeat)
+
     def test_givenPrivateOverlayDeviation_whenChecked_thenViolation(self):
         cases = {
             'SMTP secret still mounted': lambda c: c['services']['alertmanager'].update(
                 secrets=[{'source': 'alertmanager-smtp-password', 'target': '/run/secrets/alertmanager-smtp-password'}]),
+            'ping URL secret still mounted': lambda c: c['services']['alertmanager'].update(
+                secrets=[{'source': 'alertmanager-heartbeat-url', 'target': '/run/secrets/alertmanager-heartbeat-url'}]),
             'email network still joined': lambda c: c['services']['alertmanager']['networks'].update(
                 {'alert-egress': {'ipv4_address': '172.34.0.20', 'gw_priority': 1}}),
         }
@@ -3387,6 +3411,16 @@ class MonitoringPolicyTest(unittest.TestCase):
             'obs not filtered': without_rule(COMPLIANT_POLICY, '\t\tiifname "hr-obs" jump from_obs'),
             'general SMTP': COMPLIANT_POLICY.replace('\t\tjump alert_smtp_targets',
                                                      '\t\tjump alert_smtp_targets\n\t\ttcp dport 587 accept'),
+            'general HTTPS': COMPLIANT_POLICY.replace('\t\tjump alert_heartbeat_targets',
+                                                      '\t\tjump alert_heartbeat_targets\n\t\ttcp dport 443 accept'),
+            'heartbeat set filled in the file': COMPLIANT_POLICY.replace(
+                '\tchain alert_heartbeat_targets {\n\t}',
+                '\tchain alert_heartbeat_targets {\n\t\ttcp dport 443 accept\n\t}'),
+            'no jump to the heartbeat targets': without_rule(COMPLIANT_POLICY, '\t\tjump alert_heartbeat_targets'),
+            'special-purpose addresses after the heartbeat targets': COMPLIANT_POLICY.replace(
+                '\t\tip daddr @platform_v4 counter name "alert_egress_denied" drop\n', '').replace(
+                '\t\tjump alert_heartbeat_targets\n',
+                '\t\tjump alert_heartbeat_targets\n\t\tip daddr @platform_v4 counter name "alert_egress_denied" drop\n'),
             'relay set filled in the file': COMPLIANT_POLICY.replace(
                 '\tchain alert_smtp_targets {\n\t}',
                 '\tchain alert_smtp_targets {\n\t\tip daddr 0.0.0.0/0 tcp dport 587 accept\n\t}'),
