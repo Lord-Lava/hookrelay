@@ -9,8 +9,8 @@
 # approved by the maintainer on 2026-12-12, after an independent review agreed with each
 # (docs/dependency-review.md, "Monitoring images on the deployment hosts"). The Alpine entries, approved
 # on 2026-12-05, also match Grafana's Alpine 3.24.4 base (the same package versions as Caddy's); that
-# extension of their scope, with their statements extended for Grafana, is PROPOSED (lead's
-# recommendation, 2026-12-12), pending maintainer confirmation.
+# extension of their scope, with their statements extended for Grafana, was approved by the
+# maintainer on 2026-12-12.
 #
 # Scope. Only scripts/scan-deploy-images.sh loads this file. scripts/scan-containers.sh refuses an
 # ignore file for a HookRelay image, so the application image is always gated without exceptions.

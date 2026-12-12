@@ -1724,8 +1724,8 @@ agreed with each of the four exceptions below (AGENTS.md section 4.5). Each name
 version and path, expires on 2027-01-12, and is owned by the maintainer. The existing Alpine entries
 (approved on 2026-12-05) also match Grafana's Alpine 3.24.4 base, which has the same package versions
 as Caddy's. That extension of their scope, with their statements extended for Grafana (BusyBox
-without httpd, no OpenSSL QUIC user), is PROPOSED (lead's recommendation, 2026-12-12), pending
-maintainer confirmation. The alternative is separate entries scoped to Grafana's paths.
+without httpd, no OpenSSL QUIC user), was approved by the maintainer on 2026-12-12. The alternative
+was separate entries scoped to Grafana's paths.
 
 ### Findings and reachability
 
@@ -1773,3 +1773,30 @@ proved against the manifest, not independent provenance.
 Not verified locally: the linux/amd64 scan, which the `image-scans` job of the pull request runs.
 `check-suppression-expiry.py` does not read the Trivy file, so the expiry is enforced by Trivy
 itself, which reports the findings again from 2027-01-12.
+
+## Healthchecks.io dead man's switch (2026-12-12, ADR-040)
+
+An external service, not a library or image: nothing is added to a build, lockfile, image or
+verification metadata. ADR-040 decision 9 (maintainer decision 2026-12-12) has Alertmanager on the
+beta host and in production POST to one Healthchecks.io check per host every 4 to 5 minutes, and
+Healthchecks.io notifies the maintainer when the pings stop.
+
+| Item | Finding (checked 2026-12-12) |
+|---|---|
+| Identity | the hosted service `https://healthchecks.io`, ping host `hc-ping.com`, operated by SIA Monkey See Monkey Do (Latvia); the software is `github.com/healthchecks/healthchecks` |
+| License of the software | BSD-3-Clause (GitHub's license detection on the repository); self-hostable, so a move off the hosted service changes only the ping URL |
+| Maintenance | not archived; last push 2026-12-11; latest release v5.0.3 (2026-10-27); the repository has a `SECURITY.md` |
+| What it receives | the constant body `{"ping": "hookrelay"}` (the receiver's `payload`; Healthchecks.io stores the first 100 kB of a ping body), the host's public source address and the time; never alert labels, annotations or tenant data |
+| Credential | the ping URL, whose path is the check's UUID: the secret `alertmanager-heartbeat-url` (docs/secrets.md). A leaked URL lets someone keep the check "up" or trigger a false alarm; it grants nothing on the host |
+| Ping API | `HEAD`, `GET` and `POST` over HTTPS, IPv4 and IPv6; success is `200 OK` with the body `OK`; a check pinged more than 5 times a minute may be rate-limited (Healthchecks.io's "Pinging API" documentation). No stable address list for `hc-ping.com` is published there (four IPv4 addresses on 2026-12-12), so the host policy admits TCP 443 to public addresses (ADR-040, Consequences) |
+| Availability | no SLA in the terms; an outage raises a false "down" or misses one, and never blocks a deployment (the smoke check does not contact it) |
+
+**Terms, flagged for the maintainer (not a legal assessment).** The Terms of Service
+(`https://healthchecks.io/terms/`) are governed by the laws of Latvia, disclaim warranties ("as is"
+service, no promise that it "will meet your requirements") and limit the operator's liability. The
+privacy policy and any data-processing terms were not reviewed. Whether these terms are acceptable
+for HookRelay's alert pings, and which plan to use, is the maintainer's decision; it is a maintainer
+action of deploy/README.md, Monitoring.
+
+Not verified: a ping from a deployment host (no host has run this release), and the hosted service's
+own security posture beyond its public repository.
