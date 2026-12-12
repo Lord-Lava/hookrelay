@@ -24,7 +24,8 @@ def verify(secret: str, msg_id: str, timestamp: str, raw_body: bytes, signature_
            now: float | None = None) -> bool:
     """Returns True only for a valid signature with a fresh timestamp (now: Unix seconds, default the clock)."""
     now = time.time() if now is None else now
-    if not timestamp.isdigit() or abs(now - int(timestamp)) > TOLERANCE_SECONDS:
+    # str.isdigit() also accepts non-ASCII digits, which int() would parse; only 0-9 is a timestamp.
+    if not (timestamp.isascii() and timestamp.isdigit()) or abs(now - int(timestamp)) > TOLERANCE_SECONDS:
         return False
     key = decode_secret(secret)
     signed = msg_id.encode() + b"." + timestamp.encode() + b"." + raw_body

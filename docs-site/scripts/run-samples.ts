@@ -2,7 +2,8 @@
 // known-answer vectors of docs/receiving-webhooks.md section 8 (docs/DEVELOPER_DOCS_PLAN.md Section
 // 6.5, D-DD09), and runs the examples of section 9 of the same file through the same cases.
 //
-// Usage (from docs-site/): node scripts/run-samples.ts [--only node,python,...] [--samples DIR]
+// Usage (from docs-site/): node scripts/run-samples.ts [--only node,python,...] [--samples DIR] [--no-pull]
+//        node scripts/run-samples.ts --print-images (the distinct toolchain images, one per line)
 //
 // The vectors are read from the contract at run time (never from a copy) and written to
 // build/samples/cases.tsv; each harness under test/samples/ prints "PASS <case>" or "FAIL <case>"
@@ -45,6 +46,28 @@ interface Run {
   env?: Record<string, string>;
 }
 
+/**
+ * Pulls each image with bounded retries (Section 8.2; the gates run on every full Verify run, so a
+ * transient registry error such as Docker Hub's 429 must not fail an unrelated pull request):
+ * `attempts` tries per image, waiting `delays[n]` milliseconds before the (n+2)-th. Returns the
+ * images that could not be pulled. `run` and `sleep` are injectable for the tests.
+ */
+export function pullImages(images: readonly string[], attempts = 3, delays: readonly number[] = [10_000, 30_000],
+  run: (image: string) => number | null = (image) => spawnSync('docker', ['pull', '--quiet', image], { stdio: 'inherit', timeout: 600_000 }).status,
+  sleep: (milliseconds: number) => void = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds)): string[] {
+  const failed: string[] = [];
+  for (const image of new Set(images)) {
+    let pulled = false;
+    for (let attempt = 1; attempt <= attempts && !pulled; attempt += 1) {
+      if (attempt > 1) sleep(delays[attempt - 2] ?? delays.at(-1) ?? 0);
+      pulled = run(image) === 0;
+      if (!pulled) console.error(`docker pull ${image.split('@')[0]}: attempt ${attempt} of ${attempts} failed`);
+    }
+    if (!pulled) failed.push(image);
+  }
+  return failed;
+}
+
 /** The three section 9 examples, by language, from the contract's own text. */
 export function section9Examples(markdown: string): { java: string; node: string; python: string } {
   const section = numberedSection(markdown, 9);
@@ -63,7 +86,10 @@ export function section9Examples(markdown: string): { java: string; node: string
 }
 
 function runs(samples: string, cases: VerificationCase[]): (Run & { samples: string })[] {
-  const standardOnly = cases.filter((entry) => !entry.legacySecret);
+  // The contract's own examples do not check the timestamp's format (they accept full-width digits),
+  // so the strict-format cases apply to the published samples only; DD.2 tightens the examples.
+  const section9 = cases.filter((entry) => !entry.strictFormat);
+  const standardOnly = section9.filter((entry) => !entry.legacySecret);
   return [
     { name: 'node', image: TOOLCHAIN_IMAGES.node, cases,
       command: ['node', '/harness/node/harness.mjs', '/work/cases.tsv', '/samples/node/verify.mjs'] },
@@ -81,14 +107,14 @@ function runs(samples: string, cases: VerificationCase[]): (Run & { samples: str
     // docs/receiving-webhooks.md section 9: its Node.js example accepts both alphabets; its Python
     // example decodes the standard alphabet only (the section says so), so the legacy cases do not
     // apply to it; its Java example has no clock parameter (see test/samples/java/Section9Harness.java).
-    { name: 'section9-node', image: TOOLCHAIN_IMAGES.node, cases,
-      command: ['node', '/harness/node/harness.mjs', '/work/cases.tsv', '--section9', '/work/section9/verify.js'] },
+    { name: 'section9-node', image: TOOLCHAIN_IMAGES.node, cases: section9,
+      command: ['node', '/harness/node/harness.mjs', '/work/cases-section9.tsv', '--section9', '/work/section9/verify.js'] },
     { name: 'section9-python', image: TOOLCHAIN_IMAGES.python, cases: standardOnly,
       command: ['python3', '-I', '/harness/python/harness.py', '/work/cases.tsv', '--section9', '/work/section9/verify.py'] },
-    { name: 'section9-java', image: TOOLCHAIN_IMAGES.java, cases,
+    { name: 'section9-java', image: TOOLCHAIN_IMAGES.java, cases: section9,
       rename: (name: string) => `${name}_withSystemClock_thenRejectedAsStale`,
       command: ['sh', '-c', 'javac -Xlint:all -d /tmp/classes /work/section9/WebhookVerifier.java '
-        + '/harness/java/Section9Harness.java && java -cp /tmp/classes Section9Harness /work/cases.tsv'] },
+        + '/harness/java/Section9Harness.java && java -cp /tmp/classes Section9Harness /work/cases-section9.tsv'] },
   ].map((run): Run & { samples: string } => ({ ...run, samples }));
 }
 
@@ -97,8 +123,9 @@ function prepare(samples: string, markdown: string): VerificationCase[] {
   rmSync(WORK, { recursive: true, force: true });
   mkdirSync(path.join(WORK, 'section9'), { recursive: true });
   writeFileSync(path.join(WORK, 'cases.tsv'), casesTsv(cases));
-  const standardOnly = casesTsv(cases.filter((entry) => !entry.legacySecret));
-  writeFileSync(path.join(WORK, 'cases-standard.tsv'), standardOnly);
+  const section9 = cases.filter((entry) => !entry.strictFormat);
+  writeFileSync(path.join(WORK, 'cases-section9.tsv'), casesTsv(section9));
+  writeFileSync(path.join(WORK, 'cases-standard.tsv'), casesTsv(section9.filter((entry) => !entry.legacySecret)));
   const examples = section9Examples(markdown);
   writeFileSync(path.join(WORK, 'section9', 'WebhookVerifier.java'), examples.java);
   writeFileSync(path.join(WORK, 'section9', 'verify.js'), examples.node);
@@ -154,13 +181,21 @@ function execute(run: Run & { samples: string }): string[] {
 }
 
 export function main(argv: string[] = process.argv.slice(2)): number {
-  const { values } = parseArgs({ args: argv, options: { only: { type: 'string' }, samples: { type: 'string' } } });
+  const { values } = parseArgs({ args: argv, options: {
+    only: { type: 'string' }, samples: { type: 'string' },
+    'print-images': { type: 'boolean', default: false }, 'no-pull': { type: 'boolean', default: false },
+  } });
+  if (values['print-images']) {
+    console.log([...new Set(Object.values(TOOLCHAIN_IMAGES))].join('\n'));
+    return 0;
+  }
   const samples = path.resolve(values.samples ?? path.join(SITE_ROOT, 'samples'));
   const markdown = readPublishedFile('docs/receiving-webhooks.md');
   const cases = prepare(samples, markdown);
   const only = values.only?.split(',');
   const selected = runs(samples, cases).filter((run) => !only || only.includes(run.name));
-  const problems = selected.flatMap(execute);
+  const unpulled = values['no-pull'] ? [] : pullImages(selected.map((run) => run.image));
+  const problems = [...unpulled.map((image) => `docker could not pull ${image} after 3 attempts`), ...selected.flatMap(execute)];
   mkdirSync(path.join(SITE_ROOT, 'build', 'reports'), { recursive: true });
   writeFileSync(path.join(SITE_ROOT, 'build', 'reports', 'samples.json'), JSON.stringify({
     runs: selected.map((run) => ({ name: run.name, image: run.image, cases: run.cases.length })), problems,
