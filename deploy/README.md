@@ -801,6 +801,15 @@ The `ticket` mail arrives after the 30-second group wait. `alertmanager_notifica
   a broken file fails the deployment instead of running the old configuration. The lifecycle APIs
   stay off. Grafana re-reads the dashboard files every minute. A changed data
   source needs `docker compose ... restart grafana`.
+- *Alertmanager secret rotation.* `alertmanager-smtp-password` and `alertmanager-heartbeat-url` are
+  file secrets, bind-mounted single files: `render-secrets.sh` renames a new file over the host path,
+  and a running Alertmanager keeps the file it was created with, which neither SIGHUP nor `up` (its
+  Compose configuration is unchanged) replaces. So update the store and run `deploy/bin/unlock.sh`
+  (or `render-secrets.sh`, then `deploy.sh`): `deploy.sh` compares the running container's mounted
+  files with the rendered ones through a pipe, without printing them, and recreates Alertmanager when
+  they differ ("alertmanager recreated with the rotated secret files"). Then revoke the old Resend key,
+  and send a test alert. A `--recreate-*` mode recreates only its own service; the next deployment
+  without one recreates Alertmanager.
 - *Grafana password rotation.* Grafana reads `grafana-admin-password` only when it creates its
   database. After changing the secret in the store and rendering it, recreate Grafana so it mounts
   the new file (`docker compose ... up -d --no-deps --force-recreate grafana`), then run

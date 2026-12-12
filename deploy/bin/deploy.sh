@@ -713,6 +713,31 @@ check_keycloak_password_rotation() {
 	fail "keycloak-db-password differs from the one the running Keycloak started with (or its keycloak.conf could not be read): this deployment would change role keycloak's password under it. Run deploy.sh --recreate-keycloak first (docs/runbooks/keycloak-operations.md, Database password rotation), then deploy again"
 }
 
+# Alertmanager reads its SMTP password (smtp_auth_password_file) and the dead man's switch's ping URL
+# (url_file) from Compose file secrets, which are bind mounts of single files. render-secrets.sh renames a
+# new file over each host path, so a running Alertmanager keeps the file it was created with: neither a
+# SIGHUP nor `up` (its Compose configuration is unchanged) gives it a rotated secret (CodeRabbit review of
+# PR #95, comment 4897865838). The running container's mounted files are compared with the secrets
+# directory through a pipe, never printed; on a difference start_stack recreates Alertmanager. In
+# private mode none is mounted.
+alertmanager_secrets_changed=false
+check_alertmanager_secret_rotation() {
+	local running name
+	alertmanager_secrets_changed=false
+	alert_email || return 0
+	running=$(compose ps --status running --quiet alertmanager 2>/dev/null || true)
+	[ -n "$running" ] || return 0
+	for name in alertmanager-smtp-password alertmanager-heartbeat-url; do
+		compose exec -T alertmanager cat "/run/secrets/$name" 2>/dev/null |
+			cmp -s - "$(setting HOOKRELAY_SECRETS_DIR)/$name" && continue
+		alertmanager_secrets_changed=true
+	done
+	if $alertmanager_secrets_changed; then
+		note "Alertmanager's mounted secret files differ from the secrets directory (a rotation, or unreadable): it is recreated after the stack starts"
+	fi
+	return 0
+}
+
 # Compose's interpolation environment must hold exactly the checked value of every setting of the
 # environment file, the checked image reference and the project name of compose.prod.yml: no
 # difference between setting() and Compose's own parsing can reach the deployment.
@@ -901,6 +926,15 @@ start_stack() {
 	else
 		compose up --detach --wait --wait-timeout 300 --remove-orphans ||
 			fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
+		if $alertmanager_secrets_changed; then
+			# Compose sees no configuration change when only the content of a secret file changed.
+			compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate alertmanager ||
+				fail "alertmanager did not become healthy after its recreation; inspect 'docker compose ... logs alertmanager'"
+			note "alertmanager recreated with the rotated secret files"
+		fi
+	fi
+	if $alertmanager_secrets_changed && { $recreate_backend || $recreate_frontend || $recreate_postgres || $recreate_keycloak; }; then
+		note "Alertmanager's secret files changed: the next deployment without a --recreate-* option recreates it"
 	fi
 	# Every mode re-rendered Alertmanager's configuration (prepare_monitoring), and a new checkout may
 	# bring new rule files: load both into the running containers.
@@ -936,6 +970,7 @@ check_postgres_volume
 compose config --quiet
 check_compose_environment
 check_keycloak_password_rotation
+check_alertmanager_secret_rotation
 note "environment, secrets, host firewall and Compose configuration are valid"
 if $check_only; then
 	exit 0

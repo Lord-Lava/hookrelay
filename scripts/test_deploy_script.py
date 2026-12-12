@@ -37,6 +37,8 @@ exit 1
 # docker compose ... exec -T keycloak cat /run/secrets/keycloak.conf: the mounted file the running
 # Keycloak started with (state/mounted-keycloak.conf), or a failure when it is absent;
 # docker volume inspect NAME: success when state/volume-NAME exists.
+# docker compose ... ps --status running --quiet alertmanager: an id when state/alertmanager-running exists;
+# docker compose ... exec -T alertmanager cat /run/secrets/NAME: state/mounted-NAME, or a failure.
 FAKE_DOCKER = """#!/usr/bin/env bash
 state=$(dirname "$0")/state
 printf '%s\\n' "$*" >>"$state/docker-calls"
@@ -46,6 +48,11 @@ case " $* " in
 *" exec -T keycloak cat /run/secrets/keycloak.conf "*)
   [ -f "$state/mounted-keycloak.conf" ] || { echo "service keycloak is not running" >&2; exit 1; }
   cat "$state/mounted-keycloak.conf" ;;
+*" ps --status running --quiet alertmanager "*) [ -f "$state/alertmanager-running" ] && echo 0123456789cd; exit 0 ;;
+*" exec -T alertmanager cat /run/secrets/"*)
+  name=${!#}; name=${name##*/}
+  [ -f "$state/mounted-$name" ] || { echo "no such file" >&2; exit 1; }
+  cat "$state/mounted-$name" ;;
 *) echo "fake docker: unexpected $*" >&2; exit 99 ;;
 esac
 """
@@ -249,6 +256,115 @@ class DeployScriptTest(unittest.TestCase):
         # Then
         self.assertEqual(1, result.returncode)
         self.assertIn('could not be read', result.stderr)
+
+    # ==================== ALERTMANAGER SECRET ROTATION (CodeRabbit 4897865838) ====================
+
+    def running_alertmanager(self, mounted, current):
+        """A running Alertmanager whose mounted secret files are mounted (name -> content, None for an
+        unreadable one) and whose secrets directory holds current (name -> content)."""
+        (self.state / 'alertmanager-running').write_text('')
+        for name, content in mounted.items():
+            if content is not None:
+                (self.state / f'mounted-{name}').write_text(content)
+        for name, content in current.items():
+            (self.secrets_dir / name).write_text(content)
+
+    def alertmanager_rotation(self, **settings):
+        self.settings(**dict(VALID_EMAIL, **settings))
+        return self.run_function('check_alertmanager_secret_rotation; echo "changed=$alertmanager_secrets_changed"')
+
+    def test_givenRotatedAlertmanagerSecret_whenChecked_thenItIsRecreatedWithoutPrintingTheSecret(self):
+        smtp, url = 're_' + secrets.token_hex(16), 'https://hc-ping.example.test/' + secrets.token_hex(8)
+        cases = {
+            'the SMTP password': ({'alertmanager-smtp-password': 're_' + secrets.token_hex(16), 'alertmanager-heartbeat-url': url},
+                                  {'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url}),
+            'the ping URL': ({'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url + 'x'},
+                             {'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url}),
+            'an unreadable mounted file': ({'alertmanager-smtp-password': None, 'alertmanager-heartbeat-url': url},
+                                           {'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url}),
+        }
+        for label, (mounted, current) in cases.items():
+            with self.subTest(label):
+                # Given
+                for path in self.state.glob('mounted-alertmanager-*'):
+                    path.unlink()
+                self.running_alertmanager(mounted, current)
+
+                # When
+                result = self.alertmanager_rotation()
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn('changed=true', result.stdout)
+                self.assertIn('it is recreated after the stack starts', result.stdout)
+                for value in list(mounted.values()) + list(current.values()):
+                    if value:
+                        self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_givenUnchangedAlertmanagerSecrets_whenChecked_thenNotRecreated(self):
+        # Given: render-secrets.sh renamed files with the same content over the host paths
+        current = {'alertmanager-smtp-password': 're_' + secrets.token_hex(16),
+                   'alertmanager-heartbeat-url': 'https://hc-ping.example.test/' + secrets.token_hex(8)}
+        self.running_alertmanager(dict(current), current)
+
+        # When
+        result = self.alertmanager_rotation()
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('changed=false\n', result.stdout)
+
+    def test_givenNoRunningAlertmanagerOrPrivateMode_whenChecked_thenNotRecreated(self):
+        for label, settings, running in (('not running', {}, False), ('private mode', STAGING_PRIVATE, True)):
+            with self.subTest(label):
+                # Given: a stopped Alertmanager starts with the new files; private mode mounts none
+                (self.state / 'alertmanager-running').unlink(missing_ok=True)
+                if running:
+                    self.running_alertmanager({}, {'alertmanager-smtp-password': 'new'})
+
+                # When
+                result = self.alertmanager_rotation(**settings)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual('changed=false\n', result.stdout)
+
+    def test_givenRotatedAlertmanagerSecrets_whenTheStackStarts_thenAlertmanagerIsRecreatedBeforeTheReload(self):
+        # Given
+        self.recording_docker()
+
+        # When
+        result = self.run_function('start_stack', 'alertmanager_secrets_changed=true')
+
+        # Then: the whole stack, Alertmanager recreated (Compose sees no change of its configuration), then
+        # SIGHUP for the configuration files
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = (self.state / 'docker.log').read_text().splitlines()
+        self.assertEqual(3, len(calls), calls)
+        self.assertTrue(calls[0].endswith('up --detach --wait --wait-timeout 300 --remove-orphans'), calls)
+        self.assertTrue(calls[1].endswith('up --detach --wait --wait-timeout 300 --no-deps --force-recreate alertmanager'), calls)
+        self.assertTrue(calls[2].endswith('kill -s SIGHUP prometheus alertmanager'), calls)
+
+    def test_givenRotatedAlertmanagerSecretsInARecreateMode_whenTheStackStarts_thenOnlyThatServiceIsRecreated(self):
+        # Given
+        self.recording_docker()
+
+        # When
+        result = self.run_function('start_stack', 'alertmanager_secrets_changed=true', 'recreate_backend=true')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = (self.state / 'docker.log').read_text().splitlines()
+        self.assertFalse(any('force-recreate alertmanager' in call for call in calls), calls)
+        self.assertIn('the next deployment without a --recreate-* option recreates it', result.stdout)
+
+    def test_givenDeployScript_whenRead_thenTheRotationCheckRunsBeforeAnyChange(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+
+        # Then: next to Keycloak's, before the --check exit and the pull
+        main = text.split('\ncheck_environment_file\n', 1)[1]
+        self.assertLess(main.index('check_alertmanager_secret_rotation'), main.index('if $check_only; then'))
 
     # ==================== THE DASHBOARD IMAGE (FRONTEND_PLAN F.3) ====================
 
