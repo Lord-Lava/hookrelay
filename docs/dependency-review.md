@@ -1891,18 +1891,20 @@ The maintainer chose Resend for all of HookRelay's email on 2026-12-12 ([AUTH_PL
 D-A19). This change wires Keycloak's identity emails to Resend's SMTP relay, builds the Keycloak image
 with the file vault and changes its Java trust; no library, package or image is added, and the
 backend's later use of Resend's HTTPS API (invitations, security notifications) is a separate step
-with its own review. The decisions D-A21 to D-A25 are PROPOSED, pending the maintainer's
-confirmation.
+with its own review. The decisions D-A19, D-A20, D-A21 (on the condition of the CCADB check below,
+which found nothing left to cover), D-A23, D-A24, D-A25 and D-A26 are each Accepted (maintainer,
+2026-12-12); D-A22 (the file vault) is PROPOSED, pending the maintainer's confirmation.
 
 ### Resend (external service and data processor, new)
 
 - Identity: Resend, https://resend.com; SMTP relay `smtp.resend.com` (ports 465 and 2465 implicit
   TLS; 25, 587 and 2587 STARTTLS; user `resend`, password an API key), read on 2026-12-12 at
   https://resend.com/docs/send-with-smtp. HookRelay uses port 465 only, the one port the host policy
-  allows Keycloak (D-A25); the relay and port are pinned in `deploy/keycloak/smtp-relay.conf`
-  (D-A23).
-- What it receives: every recipient's address, the sender `no-reply@notify.staging.hook-relay.dev`
-  (staging), and the full message, which carries a verification or password-reset link valid for
+  allows Keycloak (D-A25); the relay and port are pinned as `smtp_relay_host` and `smtp_relay_port` in
+  `deploy/bin/deploy.sh` and `deploy/keycloak/bin/configure-realm.sh` (D-A23).
+- What it receives: every recipient's address, the sender (`no-reply@notify.beta.hook-relay.dev` on
+  the beta, `no-reply@notify.staging.hook-relay.dev` on staging, `no-reply@notify.hook-relay.dev` on
+  production, which `deploy.sh` still refuses), and the full message, which carries a verification or password-reset link valid for
   300 s (Keycloak's user-initiated action lifespan). Resend's Emails page lists sent messages; how
   long Resend keeps their content was not checked. Resend is therefore a **data processor** of
   end-user personal data.
@@ -1917,8 +1919,9 @@ confirmation.
 - Security posture: Resend publishes a security page (https://resend.com/security, HTTP 200 on
   2026-12-12, content not reviewed). Credentials are API keys; each sending component gets its own
   "Sending access" key restricted to its sending domain (D-A19), so one key can be revoked without
-  touching the others, and staging should use a Resend team of its own (PROPOSED), so its quota and
-  rate limit cannot throttle the beta's or production's mail. Whether Resend enforces a key's domain
+  touching the others. **One Resend team serves staging, the beta and production** (maintainer,
+  2026-12-12): the team's rate limit and its daily and monthly quota are shared by every environment
+  and key, so staging's verification windows stay small. Whether Resend enforces a key's domain
   restriction on SMTP is not stated in its documentation: not verified. Keycloak's key is handed to
   Keycloak as a file of its vault (D-A22): it is in neither Keycloak's database nor its backups.
 - Sending path: `smtp.resend.com` is an AWS load balancer; its certificate (2026-09-08 to
@@ -1929,10 +1932,13 @@ confirmation.
   and SPF on HookRelay's domain and a DPA), or a self-hosted MTA (deliverability and abuse handling
   would become HookRelay's). The maintainer's decision settles the choice.
 - Rate limit and abuse: 10 requests per second per team, SMTP included
-  (https://resend.com/docs/api-reference/introduction). Keycloak throttles only verification
-  resends and email changes (30 s per user); registration and password reset are not limited, so
-  SMTP runs only in staging verification windows until the beta and production have edge controls
-  (D-A19, D-A24, linked to D-07).
+  (https://resend.com/docs/api-reference/introduction). Four paths can make Keycloak email an address
+  chosen by whoever reaches the sign-in host (D-A19): registration (open, unlimited), password reset
+  (not throttled), verification resend and email change (a per-user cooldown, 120 s in the realm,
+  D-A26; Keycloak's default is 30 s). Built-in reCAPTCHA is not proposed (egress to Google, a new
+  processor). **Accepted (maintainer, 2026-12-12): this risk on the beta and staging**; staging
+  sends only in bounded windows and `deploy.sh` refuses production until the edge controls of D-A19
+  (Caddy rate limits on the sign-in host, or D-07) exist (D-A24).
 
 ### Keycloak image: Java trust without eMudhra (CVE-2026-91403 re-review)
 
@@ -1956,7 +1962,20 @@ confirmation.
   Sectigo's USERTrust RSA and ECC Certification Authority, which are** (not revoked, valid until
   2029-05-13): eMudhra RSA Domain, Organization and Extended Validation Secure Server CA, eMudhra RSA
   Client Authentication and Secure Email CA, and eMudhra ECC Domain, Organization and Extended
-  Validation Secure Server CA. A PKIX validation in the image (the JDK's own `CertPathValidator`,
+  Validation Secure Server CA. The maintainer's condition for approving the exception was a second
+  pass over the same public report (https://ccadb.my.salesforce-sites.com/ccadb/AllCertificateRecordsCSVFormatv4,
+  downloaded read-only on 2026-12-12, 11,131,105 bytes) against the built image's
+  `keytool -list -v -cacerts` (117 entries) and its `blocked.certs` (93 fingerprints). Every one of
+  the 162 eMudhra or emSign records (CA owner, subordinate CA owner or certificate name) was walked
+  upwards through its CCADB parent and through every CCADB certificate whose Subject Key Identifier
+  equals its Authority Key Identifier (so a cross-certificate counts as an issuer), skipping blocked
+  certificates and ignoring revocation and expiry (Java's TLS client checks no revocation by
+  default): **none reaches a certificate or key of the image's trust store**. The only parents that
+  are not eMudhra roots are those two USERTrust roots and AAA Certificate Services (32
+  intermediates, all revoked; the root is in neither the base image's store nor the built one). The
+  same walk finds the seven when `blocked.certs` is ignored, and 37 against the base image's store,
+  so it detects the exposure it looks for. The CCADB lists only disclosed certificates: an
+  undisclosed cross-certificate is outside this check (the residual of the statement). A PKIX validation in the image (the JDK's own `CertPathValidator`,
   no revocation check) accepted all seven with the root removed: removing the root alone did not
   cover them.
 - Options considered: (1) pin the SMTP connection's trust with `-Djavax.net.ssl.trustStore` to
@@ -1970,7 +1989,9 @@ confirmation.
   `/etc/pki/ca-trust/extracted/java/cacerts` (the target of `$JAVA_HOME/lib/security/cacerts`) and
   requires exactly one deletion (118 entries before, 117 after, one Owner line per entry); the seven
   fingerprints are appended to the JDK's `lib/security/blocked.certs` (`/etc/java/...` on UBI 9; 86
-  entries before, 93 after), each exactly once. After the change the same PKIX validation answers
+  entries before, 93 after), each exactly once; the stage also fails if the store trusts AAA
+  Certificate Services (the 32 revoked intermediates chain to it), so a base image that adds it
+  forces the CCADB check again. After the change the same PKIX validation answers
   "Untrusted certificate" for all seven. Both stages use the same base (`scripts/check-image-pins.py`,
   rules `dockerfile-same-base` and `keycloak-same-base`), `scripts/check-keycloak-trust.py` checks the
   built image in `verify.yml` and the live smoke checks the running one, and `configure-realm.sh`
@@ -1987,16 +2008,37 @@ confirmation.
   deserialization of remote input; CVE-2026-136270 (glibc `gettext` in setuid programs) is unchanged,
   because SMTP adds no local user or privileged program. Neither statement mentions SMTP, egress, a
   relay or mail.
-- **Status of the rewritten CVE-2026-91403 statement: PROPOSED, pending the maintainer's approval**
-  (AGENTS.md section 4.5: advisory, component `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9,
-  reason, compensating controls, owner the maintainer, review date 2026-12-12, expiry 2027-01-04,
-  removal when a Keycloak image's JDK distrusts the intermediates). `deploy/bin/deploy.sh` refuses
-  `KEYCLOAK_SMTP_ENABLED=true`, failing closed, while the ignore file is missing or holds an entry
-  in flow style, or an entry says "Re-review before SMTP", "pending", "proposed" or "not approved"
-  (any case, any line, trailing comments of plain lines ignored), or mentions SMTP, egress, a relay
-  or mail (whole words) without "APPROVED by the maintainer on <YYYY-MM-DD>" with a real date that
-  is not in the future. The approval replaces "PROPOSED 2026-12-12, pending maintainer approval."
-  with that phrase and updates the test of the committed state in `scripts/test_deploy_script.py`.
+- **Status of the rewritten CVE-2026-91403 statement: APPROVED by the maintainer on 2026-12-12**,
+  on the condition that the CCADB check (public CSV reports, read-only) finds no eMudhra
+  intermediate certified by a root the image still trusts beyond the blocked seven; it found none
+  (above). Compensating controls named in the statement: the trust edit and blocked list (D-A21), the
+  CI and live-smoke checks, the host-name check left on, and `configure-realm.sh`'s refusal to write
+  SMTP settings while the running image trusts eMudhra. The statement also says the certificate of
+  `smtp.resend.com` is issued by Amazon Trust Services "per Certificate Transparency logs on
+  2026-12-12". Required content (AGENTS.md section 4.5): advisory, component
+  `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9, reason, compensating controls, owner the
+  maintainer, review date 2026-12-12, expiry 2027-01-04, removal when a Keycloak image's JDK
+  distrusts the intermediates. `deploy/bin/deploy.sh` refuses `KEYCLOAK_SMTP_ENABLED=true`, failing
+  closed, while the ignore file is missing or holds an entry in flow style, or an entry says
+  "Re-review before SMTP", "pending", "proposed" or "not approved" (any case, any line, trailing
+  comments of plain lines ignored), or mentions SMTP, egress, a relay or mail (whole words) without
+  "APPROVED by the maintainer on <YYYY-MM-DD>" with a real date that is not in the future.
+  `scripts/test_deploy_script.py` pins the committed statement as approved and checks that putting
+  back "PROPOSED ... pending", withdrawing the approval or writing "NOT APPROVED" closes the gate again.
+
+### Keycloak's email resend cooldown (D-A26)
+
+- Keycloak 26.8.2's `EmailCooldownManager` (bytecode of `keycloak-services-26.8.2.jar` in the pinned
+  image) reads `emailResendCooldownSeconds` from the config of the `VERIFY_EMAIL` and `UPDATE_EMAIL`
+  required actions (default 30); `RequiredActionFactory` lists it in
+  `GET /admin/realms/hookrelay/authentication/required-actions/{alias}/config-description`
+  ("Cooldown Between Email Resend (seconds)"). The realm file sets 120 for both
+  (`config/keycloak/hookrelay-realm.local.json` carries the same, as the drift check requires),
+  `configure-realm.sh` sets it on every run, `scripts/check-keycloak-realm.py` and the live smoke check it.
+- Local evidence (2026-12-12, the built image with `start-dev`): importing the realm file left `GET
+  .../required-actions/VERIFY_EMAIL/config` at "120"; `kcadm.sh update .../config -s
+  config.emailResendCooldownSeconds=120` set it, kept another key of the same config, and did the same
+  for `UPDATE_EMAIL`.
 
 ### The file vault for the relay's key (D-A22)
 
@@ -2007,7 +2049,7 @@ confirmation.
   Docker network, synthetic values): with the vault built in and no `KC_VAULT_DIR` (the beta),
   Keycloak starts and is ready; with the vault file mounted, a verification email authenticated with
   the vault file's value (compared by SHA-256, never printed), carried `From: HookRelay
-  <no-reply@notify.staging.hook-relay.dev>`, and `realm_smtp_config` held only
+  <no-reply@notify.staging.hook-relay.dev>` (a synthetic sender), and `realm_smtp_config` held only
   `${vault.smtp-password}`; a `pg_dump` of database `keycloak` held no copy of the key.
 - Compose mounts a secret file at an absolute target (`/run/secrets/keycloak-vault/hookrelay_smtp-password`)
   and merges the overlay's secret into the service's list (`docker compose config`, Compose 5.7.0).

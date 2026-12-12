@@ -191,7 +191,7 @@ Q-A08 and not a procedure yet.
    ```
 
 3. Read the user's live address in Keycloak (the `subject` is the Keycloak user ID), with a
-   temporary administrator as in [keycloak-operations.md](runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-while-smtp-is-deferred-proposed):
+   temporary administrator as in [keycloak-operations.md](runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-where-smtp-is-off-proposed):
    `kcadm.sh get users/<subject> -r hookrelay --fields id,email,emailVerified`. Set the values;
    `keycloak_email_verified` is `true` only when Keycloak lists `emailVerified` as `true`. When
    Keycloak has no such user, set `keycloak_email` to `''` and `keycloak_email_verified` to `false`.
@@ -301,7 +301,7 @@ invitations are gone and the user is offboarded, as with the console's own delet
 ## Resetting a user's password or authenticator (PROPOSED)
 
 **PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation.** Where Keycloak
-sends no email (the beta, and staging outside an SMTP verification window), "Forgot password" is off
+sends no email (the beta until its SMTP is enabled, and staging outside an SMTP verification window), "Forgot password" is off
 ([AUTH_PLAN.md](AUTH_PLAN.md) D-A20), and with it the self-service reset of a lost password and of a
 lost authenticator (Keycloak's reset-credentials flow resets the one-time-password authenticator
 too). A user who cannot sign in asks support; the operator sets a temporary password that Keycloak
