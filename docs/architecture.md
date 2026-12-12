@@ -3509,6 +3509,63 @@ repository, held, a tampered `InRelease` rejected; named volumes under the moved
 Docker Engine 29.10.1. The live checks of `deploy/azure/README.md` need the maintainer's
 subscription.
 
+**Amendment (remediation steps R8.5 and R8.6, 2026-12-12): the external PostgreSQL volume and the
+restore network. Accepted (maintainer, 2026-12-12), both the external volume with its mandatory upgrade
+and the subnet `172.35.0.0/24` of the restore network.**
+
+1. *External data volume.* PostgreSQL's data directory is the external volume that
+   `HOOKRELAY_PG_VOLUME` of `deploy/.env.prod` names; Compose neither creates nor deletes it. The
+   real restore (`scripts/backup/restore-host.sh`) fills a new volume, verifies it, and only then
+   rewrites that one setting atomically (temporary file, `fsync`, `rename(2)`), so the replaced
+   database stays untouched in the previous volume until the maintainer confirms the restore, and
+   going back is the reverse switch. Hosts deployed earlier set
+   `HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data`, the volume Compose created
+   (`deploy/README.md`, Mandatory upgrade); `deploy.sh` refuses without the setting and without the
+   volume. Rejected: swapping data directories by renaming them under Docker's data root (it edits
+   Docker's state behind the daemon; the first design of the restore did this), and copying the
+   data directory (twice the time and the space, and no atomic switch).
+2. *Restore network.* A restore's containers hold the backup secrets and read WAL from the
+   repository with `archive-get`, so their network cannot be internal. They run on
+   `hookrelay-restore` (bridge `hr-restore`, `172.35.0.0/24`), which
+   `scripts/backup/restore-network.sh` creates for one restore or drill and removes afterwards; the
+   host policy's chain `from_restore` treats it like the backup network (TCP 443 to public addresses
+   or the pinned backup targets, name resolution, the same special-purpose and platform drops) and
+   admits traffic between the restore's own containers; IPv6, other sources and every new inbound
+   connection are dropped (counter `restore_denied`). The subnet stays clear of the stack's
+   `172.27.0.0/24` to `172.32.0.0/24` and of `172.33` and `172.34`, which an open observability
+   change uses. `172.32.0.0/24` (`hr-kc-egress`) and `172.35.0.0/24` lie outside RFC 1918's
+   `172.16.0.0/12`, so the bogon drops of the other chains do not keep their bridges out, while
+   `from_egress`, `from_backup` and `from_restore` accept TCP 443 to public addresses: the inbound
+   drops of both bridges therefore come first in the forward chain (the drop of `hr-kc-egress` used
+   to follow the chains of the backend, backup and restore bridges, which could open TCP 443 to
+   Keycloak's address; Caddy's and the edge chains already came after it). The host routes the
+   subnet of an existing network into it, so it cannot reach public addresses in that range while
+   the network exists (`hr-restore` only during a restore or drill).
+   `scripts/verify-compose-prod.py` checks the chain against the helper's constants and the order of
+   the drops, and `deploy/egress/verify-egress.sh` probes the chain on the host.
+3. *Timelines.* The restored server promotes with archiving off, so PostgreSQL never queues the new
+   timeline's history file; the script archives it and reads it back, and then requires PostgreSQL's
+   own archiver to have archived a segment of the new timeline before the full backup. Without the
+   history file a later restore picks the same timeline number again and its WAL collides with the
+   first restore's in the repository, where `pgbackrest check` alone is satisfied by the other
+   history's segments of the same name. Before the switch the script also lists the repository's
+   WAL archive (`pgbackrest repo-ls`) and fails, with the environment file untouched, when WAL or a
+   history file of the timeline it was promoted to is already there.
+
+Evidence (2026-12-12, local): `scripts/test_restore_host.py`, `scripts/test_restore_point.py`,
+`scripts/test_deploy_script.py` and `scripts/test_verify_compose_prod.py`; `scripts/backup/drill-ci.sh`
+with Keycloak, whose two real restores of the project's external volume promoted to timelines 2
+and 3 and matched the restore point exactly; with the history push removed the second restore
+reused timeline 2 and failed at the archiver check. The `from_restore` chain was loaded with
+nftables 1.0.9 in a privileged container with veth-backed bridges: TCP 443 to a public address
+passed; port 80, the metadata service, the platform address and a private address were dropped;
+the backend's bridge could not open TCP 443 into `hr-restore`, which it could with the two rules
+after the other bridges' chains. In the same setup the backend, backup and restore bridges could
+open TCP 443 to Keycloak's address on `hr-kc-egress` with that drop behind their chains and could
+not with it first, Caddy's bridge could not in either order, and Keycloak still reached a public
+address on TCP 465. After the review fixes `drill-ci.sh` passed again, with and without Keycloak,
+and found the repository free of the new timeline each time. Not yet on a host (R9.2, GD-4).
+
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 
 **Status.** Accepted (plan decision D-13, rulings X-10 and X-19). Written by remediation step R8.4

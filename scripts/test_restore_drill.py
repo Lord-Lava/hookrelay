@@ -1,8 +1,8 @@
 """Tests for scripts/backup/restore-drill.sh: its argument rules and the containers it starts.
 
 A fake `docker` first on PATH records every call: its arguments, its standard input and, for a
-`run` that mounts /run/secrets, the files of the mounted directory at that moment. `network`,
-`volume`, `rm` and `run --rm` (the pgBackRest restore) succeed and `run -d` (the PostgreSQL server)
+`run` that mounts /run/secrets, the files of the mounted directory at that moment. `network inspect`
+finds no network, `network`, `volume`, `rm` and `run --rm` (the pgBackRest restore) succeed and `run -d` (the PostgreSQL server)
 fails, so the drill stops at its server container and writes a FAIL report. The tests read the
 recorded calls: which restore type pgBackRest gets, and which password files the entrypoint of the
 server is told to read. With server_up=True the fake plays a healthy server and backend instead
@@ -32,6 +32,8 @@ with open(os.environ['FAKE_DOCKER_LOG'], 'a') as log:
     log.write(json.dumps({'arguments': arguments, 'stdin': stdin, 'secrets': secrets}) + '\\n')
 server_up = os.environ.get('FAKE_DOCKER_SERVER') == 'up'
 command = arguments[0]
+if arguments[:2] == ['network', 'inspect']:
+    sys.exit(1)  # no restore network exists yet
 if command == 'run' and '-d' in arguments[:2] and not server_up:
     sys.exit(1)
 if command == 'run' and any('/dev/tcp/' in argument for argument in arguments):
@@ -64,6 +66,13 @@ class DrillRun:
         self.docker_calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         report = directory / 'report.json'
         self.report = json.loads(report.read_text()) if report.exists() else None
+        self.directory = directory
+        # what is left next to the secrets directory once the drill ended
+        self.leftovers = sorted(path.name for path in directory.iterdir() if path.name.startswith('.drill.'))
+
+    def secret_mounts(self):
+        return [argument[:-len(':/run/secrets:ro')] for call in self.runs() for argument in call['arguments']
+                if argument.endswith(':/run/secrets:ro')]
 
     def runs(self):
         return [call for call in self.docker_calls if call['arguments'][0] == 'run']
@@ -265,6 +274,23 @@ class RestoreDrillArgumentTest(unittest.TestCase):
                 # and the mounted application password is a throwaway one
                 self.assertRegex(server['secrets']['spring.datasource.password'], THROWAWAY)
 
+    def test_givenSecretsDir_whenDrillRuns_thenCopiesLiveNextToItAndAreRemoved(self):
+        for arguments in (['--latest'], ['--latest', '--app-check', 'hookrelay:local']):
+            with self.subTest(arguments=arguments):
+                # Given a secrets directory (on the host the tmpfs /run/hookrelay/drill-secrets)
+                # When a repository drill runs
+                result = run_drill(arguments + ['--secrets-dir', '{secrets}'],
+                                   ['pgbackrest-repo1-cipher-pass', 'pgbackrest-repo1-azure-key'], server_up=True)
+
+                # Then every mounted copy lives in a .drill.XXXXXXXX next to it (the same file system,
+                # never the work directory under /tmp), and none is left afterwards
+                mounts = result.secret_mounts()
+                self.assertTrue(mounts)
+                for mount in mounts:
+                    self.assertEqual(result.directory.resolve(), Path(mount).resolve().parent.parent, mount)
+                    self.assertRegex(Path(mount).parent.name, r'^\.drill\.[A-Za-z0-9]{8}$')
+                self.assertEqual([], result.leftovers)
+
     def test_givenRealAppPasswordInSecretsDir_whenRepositoryRestoreWithAppCheck_thenNeverCopied(self):
         # Given a secrets directory that also holds the production application and superuser passwords
         real_files = ['spring.datasource.password', 'postgres-superuser-password', 'keycloak-db-password']
@@ -326,6 +352,40 @@ class RestoreDrillArgumentTest(unittest.TestCase):
     @staticmethod
     def docker_calls_of(result, command):
         return [call for call in result.docker_calls if call['arguments'][0] == command]
+
+    # ==================== THE RESTORE NETWORK ====================
+
+    def test_givenRepositoryDrill_whenContainersRun_thenAllUseTheFilteredRestoreNetwork(self):
+        # Given / When: a repository drill with the application check, run to its end
+        result = run_drill(['--latest', '--secrets-dir', '{secrets}', '--app-check', 'hookrelay:local'],
+                           ['pgbackrest-repo1-cipher-pass'], server_up=True)
+
+        # Then the network is the one of the host firewall's chain from_restore
+        self.assertEqual('PASS', result.report['status'], result.report['problems'])
+        created = [call['arguments'] for call in result.docker_calls if call['arguments'][:2] == ['network', 'create']]
+        self.assertEqual([['network', 'create', '--driver', 'bridge', '--subnet', '172.35.0.0/24', '--opt',
+                           'com.docker.network.bridge.name=hr-restore', '--label', 'com.hookrelay.restore.network=true',
+                           'hookrelay-restore']], created)
+        # and every container joins it, the pgBackRest restore included (it reads the repository)
+        for call in result.runs():
+            arguments = call['arguments']
+            self.assertEqual('hookrelay-restore', arguments[arguments.index('--network') + 1], arguments[:4])
+        self.assertIn(['network', 'rm', 'hookrelay-restore'], [call['arguments'] for call in result.docker_calls])
+
+    def test_givenAppCheckDrill_whenTornDown_thenContainersGoWithTheirAnonymousVolumes(self):
+        # Given / When: a repository drill with the application check, run to its end
+        result = run_drill(['--latest', '--secrets-dir', '{secrets}', '--app-check', 'hookrelay:local'],
+                           ['pgbackrest-repo1-cipher-pass'], server_up=True)
+
+        # Then the teardown removes the containers together with their anonymous volumes (RabbitMQ's
+        # image declares VOLUME /var/lib/rabbitmq), so a drill leaves no volume behind
+        self.assertEqual('PASS', result.report['status'], result.report['problems'])
+        removals = [call['arguments'] for call in result.docker_calls if call['arguments'][0] == 'rm']
+        self.assertTrue(removals, 'the teardown removed no container')
+        for arguments in removals:
+            self.assertIn('-v', arguments)
+        names = [name for arguments in removals for name in arguments if not name.startswith('-')]
+        self.assertTrue(any(name.endswith('-rabbit') for name in names), names)
 
     # ==================== DUMP DRILL ====================
 

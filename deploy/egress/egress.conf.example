@@ -19,5 +19,6 @@ HOOKRELAY_EDGE_SOURCES_V4=
 
 # Optional IPv4 CIDRs of Azure Blob Storage for pgBackRest inside postgres (e.g. Storage.<region>
 # ServiceTag prefixes). When set, hr-backup permits TCP 443 only to these ranges; when empty,
-# hr-backup permits TCP 443 to public non-bogon, non-platform IPv4 addresses only.
+# hr-backup permits TCP 443 to public non-bogon, non-platform IPv4 addresses only. The same holds for
+# hr-restore, the network of restores and drills, whose repository reads count as restore_denied.
 HOOKRELAY_BACKUP_EGRESS_V4=

@@ -1227,6 +1227,122 @@ class ComposePolicyTest(unittest.TestCase):
                 self.assertNotEqual(COMPLIANT_POLICY, policy)
                 self.assertIn('egress-policy', rules(verify.check_egress_policy(policy)))
 
+    # ==================== RESTORE NETWORK (restore review, finding M1) ====================
+
+    def test_givenCheckoutPolicyAndHelper_whenRestoreNetworkChecked_thenNoViolation(self):
+        # Given the host policy and the restore-network helper of this checkout
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        helper = verify.RESTORE_NETWORK_HELPER.read_text(encoding='utf-8')
+        loader = verify.EGRESS_LOADER.read_text(encoding='utf-8')
+
+        # When
+        violations = verify.check_restore_policy(policy, helper, loader) + verify.check_inbound_drop_order(policy)
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenRestoreFilterWeakened_whenChecked_thenViolation(self):
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        helper = verify.RESTORE_NETWORK_HELPER.read_text(encoding='utf-8')
+        accept_443 = '\t\ttcp dport 443 accept\n\t\tlimit rate 10/second burst 20 packets log prefix "hookrelay-restore-deny port: "'
+        policy_mutations = {
+            'no jump to from_restore': lambda p: p.replace('\t\tiifname "hr-restore" jump from_restore\n', ''),
+            'no inbound drop': lambda p: p.replace(
+                '\t\toifname "hr-restore" ct state new counter name "restore_denied" drop\n', ''),
+            'any source': lambda p: p.replace('\t\tip saddr != 172.35.0.0/24 counter name "restore_denied" drop\n', ''),
+            'port 80 allowed': lambda p: p.replace(accept_443, '\t\ttcp dport 80 accept\n' + accept_443),
+            'platform reachable': lambda p: p.replace(
+                '\t\tip daddr @platform_v4 counter name "restore_denied" drop\n', ''),
+            '443 before the bogon drop': lambda p: p.replace(
+                '\t\tip daddr @bogons_v4 counter name "restore_denied" drop\n', '').replace(
+                accept_443, '\t\tip daddr @bogons_v4 counter name "restore_denied" drop\n' + accept_443).replace(
+                '\t\tjump backup_targets\n\t\ttcp dport 443 accept\n',
+                '\t\ttcp dport 443 accept\n\t\tjump backup_targets\n', 1),
+            'no final drop': lambda p: p.replace('\t\tcounter name "restore_denied" drop\n\t}', '\t}'),
+            # with HOOKRELAY_BACKUP_EGRESS_V4 the restore's drops would count as backup_denied
+            'pinned targets of the backups': lambda p: p.replace('\t\tjump restore_targets\n', '\t\tjump backup_targets\n'),
+            'pinned drops counted elsewhere': lambda p: p.replace(
+                '"hookrelay-restore-deny target: " level warn\n\t\tcounter name "restore_denied" drop',
+                '"hookrelay-restore-deny target: " level warn\n\t\tcounter name "backup_denied" drop'),
+            'targets filled in the file': lambda p: p.replace(
+                '\tchain restore_targets {\n\t}', '\tchain restore_targets {\n\t\taccept\n\t}'),
+        }
+        for label, mutate in policy_mutations.items():
+            with self.subTest(label):
+                # Given a weakened chain
+                mutated = mutate(policy)
+                self.assertNotEqual(policy, mutated)
+
+                # When / Then
+                self.assertIn('egress-policy', rules(verify.check_restore_policy(mutated, helper)))
+        helper_mutations = {
+            'subnet of hr-backup': helper.replace('restore_subnet=172.35.0.0/24', 'restore_subnet=172.31.0.0/24'),
+            'unfiltered bridge name': helper.replace('restore_bridge=hr-restore', 'restore_bridge=br-restore'),
+        }
+        for label, mutated in helper_mutations.items():
+            with self.subTest(label):
+                # Given a helper that no longer matches the policy
+                self.assertNotEqual(helper, mutated)
+
+                # When / Then
+                self.assertIn('egress-policy', rules(verify.check_restore_policy(policy, mutated)))
+
+    def test_givenLoaderWithoutTheRestoreTargets_whenChecked_thenViolation(self):
+        # Given a loader that pins only the backup network to HOOKRELAY_BACKUP_EGRESS_V4
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        helper = verify.RESTORE_NETWORK_HELPER.read_text(encoding='utf-8')
+        loader = verify.EGRESS_LOADER.read_text(encoding='utf-8').replace(
+            "\t\tprintf 'add rule inet hookrelay_egress restore_targets jump restore_targets_only\\n'\n", '')
+        self.assertNotEqual(verify.EGRESS_LOADER.read_text(encoding='utf-8'), loader)
+
+        # When / Then: a pinned host would let the restore reach every public address
+        self.assertIn('egress-policy', rules(verify.check_restore_policy(policy, helper, loader)))
+
+    def test_givenPublicSubnetDropAfterAnotherBridgesChain_whenChecked_thenViolation(self):
+        # Given the policy with an inbound drop of a bridge outside the special-purpose ranges moved
+        # behind another bridge's chain (which accepts TCP 443 to public addresses first)
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        kc_drop = '\t\toifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop\n'
+        restore_jump = '\t\tiifname "hr-restore" jump from_restore\n'
+        restore_drop = '\t\toifname "hr-restore" ct state new counter name "restore_denied" drop\n'
+        egress_jump = '\t\tiifname "hr-egress" jump from_egress\n'
+        kc_jump = '\t\tiifname "hr-kc-egress" jump from_kc_egress\n'
+        mutations = {
+            # the backend into hr-restore
+            'restore drop after hr-egress': policy.replace(restore_drop + egress_jump, egress_jump + restore_drop),
+            # a restore container into hr-kc-egress
+            'kc-egress drop after hr-restore': policy.replace(kc_drop + restore_jump + restore_drop,
+                                                               restore_jump + restore_drop + kc_drop),
+            # the place of the drop before the review (the backend and the backup bridge into hr-kc-egress)
+            'kc-egress drop after its own chain': policy.replace(kc_drop, '').replace(kc_jump, kc_jump + kc_drop),
+        }
+        for label, mutated in mutations.items():
+            with self.subTest(label):
+                self.assertNotEqual(policy, mutated)
+
+                # When / Then
+                self.assertIn('egress-policy', rules(verify.check_inbound_drop_order(mutated)))
+
+    # ==================== POSTGRES VOLUME (restore review, finding M2) ====================
+
+    def test_givenPostgresVolumeDeclarations_whenChecked_thenOnlyTheExternalNamedOnePasses(self):
+        mount = {'type': 'volume', 'source': 'postgres_data', 'target': '/var/lib/postgresql'}
+        cases = {
+            'external, named by the setting': ({'name': 'hookrelay-prod_postgres_data', 'external': True}, True),
+            'managed by Compose': ({'name': 'hookrelay-prod_postgres_data'}, False),
+            'another name': ({'name': 'hookrelay-prod_pgdata', 'external': True}, False),
+        }
+        for label, (declared, compliant) in cases.items():
+            with self.subTest(label):
+                # Given
+                config = {'services': {'postgres': {'volumes': [mount]}}, 'volumes': {'postgres_data': declared}}
+
+                # When
+                violations = verify.check_postgres_volume(config, 'hookrelay-prod_postgres_data')
+
+                # Then
+                self.assertEqual(set() if compliant else {'postgres-volume'}, rules(violations))
+
     # ==================== EDGE ADMISSION (decision D-07) ====================
 
     def test_givenPolicyWithoutVersionMarkerOrBridgeCatchAll_whenChecked_thenViolation(self):

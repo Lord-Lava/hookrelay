@@ -14,6 +14,16 @@
 # restore-drill.sh --latest with --app-check and a drill-only secrets directory that holds just the
 # cipher passphrase (expects exactly M3, as an idle host's drill would, and application readiness 200:
 # the backend logs in with the throwaway password the drill sets on the restored application role).
+# Then the real restore (restore-host.sh, steps R8.5/R8.6) of this project's own PostgreSQL volume, an
+# external volume named by HOOKRELAY_PG_VOLUME of the project's environment file as in compose.prod.yml:
+# backend started again -> batch 3 -> batch 4 in the background while restore-point.sh creates restore
+# point RP with its manifest M4 -> batch 5 -> restore-host.sh --target-name RP --expected M4
+# --stop-services --start-with compose (expects exactly M4, so batch 5 and the part of batch 4 after RP
+# are gone; HOOKRELAY_PG_VOLUME switched to the new volume, the previous one untouched; timeline 2 with
+# its history file in the repository; readiness 200 and Flyway validated) -> a second restore to RP
+# from the first backup on timeline 1 (--set, --target-timeline 1), which must promote to timeline 3:
+# without the first restore's history file in the repository it would choose timeline 2 again, and its
+# WAL would collide with the first restore's in the repository (archiving and the backup would fail).
 # Every report must say PASS with rto_seconds <= 600. Reports go to --report-dir (default
 # ./drill-reports); they hold counts only. Everything is removed on exit.
 # With --keycloak-image (step A.1 of docs/AUTH_PLAN.md) a Keycloak of that image imports the local
@@ -133,6 +143,8 @@ services:
       rabbitmq: {condition: service_healthy}
 volumes:
   pgdata:
+    name: \${HOOKRELAY_PG_VOLUME:?set the PostgreSQL volume}
+    external: true
   repo:
 YAML
 if [ -n "$keycloak_image" ]; then
@@ -171,7 +183,13 @@ open(path, 'w').write(head + '\n  keycloak:\n' + keycloak.rstrip('\n') + '\nvolu
 PY
 fi
 
-compose=(docker compose -f "$work/compose.yml")
+# The project's environment file: the external PostgreSQL volume (as HOOKRELAY_PG_VOLUME of
+# deploy/.env.prod) and what restore-host.sh reads (this machine's name, the secrets directory).
+pg_volume=${project}_pgdata
+printf 'HOOKRELAY_PG_VOLUME=%s\nHOOKRELAY_HOST_NAME=%s\nHOOKRELAY_SECRETS_DIR=%s\n' "$pg_volume" "$(uname -n)" "$secrets" \
+	>"$work/deployment.env"
+chmod 0600 "$work/deployment.env"
+compose=(docker compose --env-file "$work/deployment.env" -f "$work/compose.yml")
 export HOOKRELAY_COMPOSE="${compose[*]}"
 teardown() {
 	local status=$?
@@ -180,6 +198,10 @@ teardown() {
 		"${compose[@]}" logs --tail 25 postgres 2>&1 | cut -c1-240 >&2 || true
 	fi
 	"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+	# The external PostgreSQL volumes (the first one and every restore's), which Compose does not own.
+	docker volume ls -q --filter "name=$pg_volume" | while read -r volume; do
+		docker volume rm -f "$volume" >/dev/null 2>&1 || true
+	done
 	rm -rf "$work"
 	exit $status
 }
@@ -204,17 +226,24 @@ seed_batch() { # prefix
 	done
 }
 
+# The backend's published ports change whenever its container starts again.
+wait_ready() {
+	api_base="http://$("${compose[@]}" port backend 8080)"
+	management="http://$("${compose[@]}" port backend 9090)"
+	for _ in $(seq 1 90); do
+		[ "$(curl --silent -o /dev/null -w '%{http_code}' "$management/actuator/health/readiness" || true)" = 200 ] && return 0
+		sleep 1
+	done
+	echo "drill-ci: backend not ready" >&2
+	return 1
+}
+
 echo "drill-ci: starting the stack ($project)"
+docker volume create "$pg_volume" >/dev/null
 "${compose[@]}" up -d --wait --wait-timeout 240
 "$here/pgbackrest.sh" stanza-create
 "$here/pgbackrest.sh" check
-api_base="http://$("${compose[@]}" port backend 8080)"
-management="http://$("${compose[@]}" port backend 9090)"
-for _ in $(seq 1 90); do
-	[ "$(curl --silent -o /dev/null -w '%{http_code}' "$management/actuator/health/readiness" || true)" = 200 ] && break
-	sleep 1
-done
-[ "$(curl --silent -o /dev/null -w '%{http_code}' "$management/actuator/health/readiness")" = 200 ] || { echo "drill-ci: backend not ready" >&2; exit 1; }
+wait_ready
 
 endpoint_id=$(api -X POST "$api_base/v1/endpoints" -d '{"url":"https://8.8.8.8/drill"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 api -X PUT "$api_base/v1/endpoints/$endpoint_id/subscriptions/drill.created" >/dev/null
@@ -279,11 +308,60 @@ latest_status=0
 	--expected "$work/m3.json" --app-check "$app_image" --report "$report_dir/drill-report-latest.json" --max-rto 600 \
 	${keycloak_image:+--expect-keycloak-realm} || latest_status=$?
 
-python3 - "$report_dir" "$events" "$dump_status" "$pitr_status" "$latest_status" "${keycloak_image:+1}" <<'PY'
+# The real restore of the deployment's own volume to a named restore point, taken under load.
+echo "drill-ci: real restore to a named restore point (restore-host.sh)"
+"${compose[@]}" start backend >/dev/null
+wait_ready
+seed_batch b3
+wait_for_count deliveries $((events * 3))
+restore_point=drill-rp-$project
+seed_batch b4 &
+load=$!
+"$here/restore-point.sh" --name "$restore_point" --manifest "$work/m4.json"
+wait "$load"
+seed_batch b5
+wait_for_count deliveries $((events * 5))
+manifest "$work/m5.json"
+real_restore() { # report, extra options...: restore-host.sh to RP (its output on stderr); prints its exit status
+	local report=$1 status=0
+	shift
+	HOOKRELAY_DEPLOY_LOCK=$work/deploy.lock HOOKRELAY_JOBS_LOCK=$work/jobs.lock "$here/restore-host.sh" \
+		--env-file "$work/deployment.env" --target-name "$restore_point" --expected "$work/m4.json" --stop-services \
+		--start-with compose --confirm-host "$(uname -n)" --report "$report" --ready-timeout 300 "$@" >&2 || status=$?
+	wait_ready >&2 || true
+	echo "$status"
+}
+after_restore() { # report: the events after the start, the timeline, and the PG_VERSION of the volume the report calls previous
+	local report=$1 previous
+	table_count events 2>/dev/null || echo -1
+	psql_db -c 'SELECT timeline_id FROM pg_control_checkpoint()' 2>/dev/null || echo -1
+	previous=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("previous_volume") or "")' "$report" 2>/dev/null || true)
+	if [ -n "$previous" ]; then
+		docker run --rm --network none -v "$previous:/var/lib/postgresql:ro" --entrypoint cat "$pg_image" \
+			/var/lib/postgresql/18/docker/PG_VERSION 2>/dev/null || echo missing
+	else
+		echo none
+	fi
+}
+first_status=$(real_restore "$report_dir/restore-report-name.json" | tail -n 1)
+after_restore "$report_dir/restore-report-name.json" >"$work/after-first"
+first_label=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("backup_label") or "")' "$report_dir/restore-report-name.json" 2>/dev/null || true)
+echo "drill-ci: second real restore to the same point from the first backup on timeline 1 (a new timeline, 3)"
+second_status=$(real_restore "$report_dir/restore-report-timeline.json" ${first_label:+--set "$first_label"} --target-timeline 1 | tail -n 1)
+after_restore "$report_dir/restore-report-timeline.json" >"$work/after-second"
+final_volume=$(sed -n 's/^HOOKRELAY_PG_VOLUME=//p' "$work/deployment.env")
+
+python3 - "$report_dir" "$events" "$dump_status" "$pitr_status" "$latest_status" "${keycloak_image:+1}" \
+	"$work/m4.json" "$work/m5.json" "$first_status" "$work/after-first" "$second_status" "$work/after-second" \
+	"$pg_volume" "$final_volume" <<'PY'
 import json, sys
 directory, events = sys.argv[1], int(sys.argv[2])
 dump_status, pitr_status, latest_status = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
 with_keycloak = sys.argv[6] == '1'
+m4, m5 = json.load(open(sys.argv[7])), json.load(open(sys.argv[8]))
+restores = (('restore-report-name.json', int(sys.argv[9] or 1), open(sys.argv[10]).read().split(), 2),
+            ('restore-report-timeline.json', int(sys.argv[11] or 1), open(sys.argv[12]).read().split(), 3))
+first_volume, final_volume = sys.argv[13], sys.argv[14]
 problems = []
 for name, expected_events in (('dump', 2 * events), ('pitr', events), ('latest', 2 * events)):
     report = json.load(open(f'{directory}/drill-report-{name}.json'))
@@ -303,6 +381,46 @@ for name, expected_events in (('dump', 2 * events), ('pitr', events), ('latest',
         problems.append(f'{name} drill: application readiness is not 200')
 if dump_status or pitr_status or latest_status:
     problems.append(f'restore-drill exit statuses: dump {dump_status}, pitr {pitr_status}, latest {latest_status}')
+point_events, final_events = m4['tables']['events'], m5['tables']['events']
+if not events * 3 <= point_events < final_events or final_events != events * 5:
+    problems.append(f'real restore: the restore point holds {point_events} events of {final_events}; it must lie between batch 3 and batch 5')
+volumes = [first_volume]
+for name, status, (events_after, timeline_after, previous_version), timeline in restores:
+    try:
+        real = json.load(open(f'{directory}/{name}'))
+    except OSError:
+        real = {'status': 'MISSING', 'problems': [f'restore-host.sh wrote no {name}'], 'counts': {}}
+    real = {'rto_seconds': None, 'backup_label': None, 'app_readiness_http_status': None, 'flyway_validated': False,
+            'repository_verified': False, 'backup_manifest_sha256': None, 'volume': None, 'previous_volume': None,
+            'timeline': None, 'history_archived': False, **real}
+    label = f'real restore ({name})'
+    print(f"drill-ci: {label}: status={real['status']} rto_seconds={real['rto_seconds']} backup={real['backup_label']} "
+          f"timeline={real['timeline']} events={real['counts'].get('events')} (restore point {point_events}, before the "
+          f"first restore {final_events}, after the start {events_after}) readiness={real['app_readiness_http_status']} "
+          f"flyway_validated={real['flyway_validated']} volume={real['volume']} previous={real['previous_volume']} "
+          f"(PG_VERSION {previous_version}) keycloak_realm_rows={real.get('keycloak_realm_rows')}")
+    if status != 0 or real['status'] != 'PASS':
+        problems.append(f'{label}: exit status {status}, status {real["status"]}: {real["problems"]}')
+    if real['counts'] != m4['tables'] or events_after != str(point_events):
+        problems.append(f'{label}: counts differ from the restore point manifest (events {real["counts"].get("events")}, '
+                        f'after the start {events_after}, expected {point_events})')
+    if real['timeline'] != timeline or timeline_after != str(timeline) or not real['history_archived']:
+        problems.append(f'{label}: timeline {real["timeline"]} (running {timeline_after}), history archived '
+                        f'{real["history_archived"]}; expected timeline {timeline} with its history file in the repository')
+    if real['app_readiness_http_status'] != 200 or not real['flyway_validated'] or not real['repository_verified']:
+        problems.append(f'{label}: readiness, Flyway validation or the repository verification missing from the report')
+    if not real['backup_manifest_sha256'] or real['previous_volume'] != volumes[-1] or previous_version != '18':
+        problems.append(f'{label}: the previous volume is not kept intact (previous {real["previous_volume"]!r}, '
+                        f'expected {volumes[-1]!r}, PG_VERSION {previous_version!r})')
+    if real['volume'] in volumes:
+        problems.append(f'{label}: restored into {real["volume"]!r}, a volume that held data before')
+    volumes.append(real['volume'])
+    if with_keycloak and real.get('keycloak_realm_rows') != 1:
+        problems.append(f'{label} did not restore realm hookrelay (rows {real.get("keycloak_realm_rows")})')
+    if (real['rto_seconds'] or 0) > 600:
+        problems.append(f'{label}: rto_seconds {real["rto_seconds"]} > 600')
+if final_volume != volumes[-1]:
+    problems.append(f'HOOKRELAY_PG_VOLUME is {final_volume!r}, expected the second restore\'s volume {volumes[-1]!r}')
 for problem in problems:
     print('drill-ci: FAIL: ' + problem, file=sys.stderr)
 sys.exit(1 if problems else 0)

@@ -32,7 +32,7 @@ One set per environment, in its own resource group:
 |---|---|---|
 | Resource group | `<resource-group>` | deleting it removes everything below |
 | Network security group | `<vm-name>-nsg` | inbound 22/tcp from `<admin-ip>/32`, 80/tcp, 443/tcp and 443/udp from the Internet, everything else denied |
-| Virtual network and subnet | `<vm-name>-vnet`, `<vm-name>-subnet` | `10.42.0.0/24` and `10.42.0.0/27`; must not overlap Docker's `172.27.0.0/24` to `172.31.0.0/24` |
+| Virtual network and subnet | `<vm-name>-vnet`, `<vm-name>-subnet` | `10.42.0.0/24` and `10.42.0.0/27`; must not overlap Docker's `172.27.0.0/24` to `172.31.0.0/24` or the other fixed subnets of deploy/README.md (Topology, Host firewall) |
 | Public IPv4 address | `<vm-name>-ip` | Standard SKU, static, DNS name `<dns-label>.<region>.cloudapp.azure.com` |
 | Managed data disk | `<vm-name>-data` | 64 GiB Standard SSD at LUN 0: Docker's data root, so every named volume (PostgreSQL, RabbitMQ, Caddy) |
 | Virtual machine | `<vm-name>` | Ubuntu 24.04 LTS, Trusted Launch, SSH keys only, user `deploy`, custom data `cloud-init.yaml` |
@@ -422,11 +422,13 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
 5. **Unlock and deploy** from your workstation, the first time with `--defer-overdue` (no backup
    stanza and no job unit exist yet; step 7 runs the jobs),
    `ssh deploy@<dns-label>.<region>.cloudapp.azure.com 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < hr-beta-host.agekey`
-   (it renders the secrets and runs `deploy/bin/deploy.sh`), then check that the volumes are on the
-   data disk: the command below prints a path under `/srv/hookrelay-data/docker/volumes/`.
+   (it renders the secrets and runs `deploy/bin/deploy.sh`; it refuses while the PostgreSQL volume
+   that `HOOKRELAY_PG_VOLUME` names does not exist, so create it as step 4 of deploy/README.md says),
+   then check that the volumes are on the data disk: the command below prints a path under
+   `/srv/hookrelay-data/docker/volumes/`.
 
    ```bash
-   docker volume inspect hookrelay-prod_postgres_data --format '{{.Mountpoint}}'
+   docker volume inspect "$(sed -n 's/^HOOKRELAY_PG_VOLUME=//p' /opt/hookrelay/deploy/.env.prod)" --format '{{.Mountpoint}}'
    ```
 
 6. **Verify the firewall** with `deploy/egress/verify-egress.sh` (step 7), and again after every

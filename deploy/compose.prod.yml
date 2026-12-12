@@ -248,7 +248,7 @@ services:
       - pgbackrest-repo1-cipher-pass
     volumes:
       # The data directory contract of docker-compose.yml (PGDATA /var/lib/postgresql/18/docker);
-      # step R8.5 keeps this service name and volume path.
+      # step R8.5 keeps this service name and volume path. The volume is HOOKRELAY_PG_VOLUME (below).
       - postgres_data:/var/lib/postgresql
       - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
     # Ready means the permanent server answers a query over TCP, the way the backend connects
@@ -527,6 +527,12 @@ secrets:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/hookrelay.console.keycloak-admin.client-secret
 
 volumes:
+  # The PostgreSQL data directory is an external volume that HOOKRELAY_PG_VOLUME names: Compose never
+  # creates or deletes it (`down -v` leaves it), first setup creates it, and deploy.sh refuses a name
+  # without a volume. A real restore (scripts/backup/restore-host.sh) fills a new volume and then points
+  # HOOKRELAY_PG_VOLUME at it, so the previous one stays untouched (deploy/README.md, Mandatory upgrade).
   postgres_data:
+    name: ${HOOKRELAY_PG_VOLUME:?set the name of the PostgreSQL volume (deploy/README.md, Mandatory upgrade)}
+    external: true
   rabbitmq_data:
   caddy_data:

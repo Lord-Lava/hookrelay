@@ -129,6 +129,7 @@ Alpine and is unaffected.
 | Encrypted logical dump (`logical-dump`) | nightly 02:15 | `scripts/backup/pg-dump.sh --recipient $HOOKRELAY_DUMP_RECIPIENT --upload --out-dir /var/backups/hookrelay` |
 | RabbitMQ definitions, informational (`rabbitmq-export`) | nightly 02:45 | `scripts/backup/rabbitmq-export-definitions.sh --out-dir /var/backups/hookrelay` |
 | Restore drill on the host | monthly (first run: step R9.2) | `scripts/backup/restore-drill.sh --pitr ...` below |
+| Real restore | on an incident only ([restore-from-backup.md](../runbooks/restore-from-backup.md)); rehearsed destructively on staging (R9.2, GD-4) | `scripts/backup/restore-host.sh` below |
 | Restore drill in CI | nightly (`.github/workflows/nightly.yml`, job `restore-drill`) | `scripts/backup/drill-ci.sh` |
 
 The schedule is code (remediation step R8.4b): `deploy/systemd` holds one timer per job (the
@@ -361,7 +362,7 @@ After a restore to time T:
   `verify-restore.sql` reports their number; it is information, not an error.
 - RabbitMQ contents are not restored. If the broker volume is lost too, re-publish the `PUBLISHED`
   outbox rows that have no fan-out marker (the SQL is in
-  [restore-from-backup.md](../runbooks/restore-from-backup.md) step 3, completed by R8.6).
+  [restore-from-backup.md](../runbooks/restore-from-backup.md) step 4, completed by R8.6).
 - The restored database is useless for delivery without the signing master key of its era
   (`hookrelay.signing.encryption-key` and the retired keys of the key ring). A retired key must outlive
   every backup that holds ciphertext under it: keep it in escrow for the maximum backup lifetime plus a
@@ -377,14 +378,15 @@ After a restore to time T:
    to zero within the lease time.
 4. Send a smoke event and watch it delivered.
 5. With archiving on, run `pgbackrest check` and take a new full backup before customer traffic (a
-   restore starts a new timeline; see "Real restore on the host", step 4).
+   restore starts a new timeline; `restore-host.sh` does both, see "Real restore on the host").
 6. Tell affected customers about the RPO window (events after T) and the possible duplicates.
 
 ## The drill
 
-`scripts/backup/restore-drill.sh` starts a fresh container of the same image on a private network and a
-new volume, restores, compares and tears everything down; the restored server runs with archiving off
-so it can never write into the real repository. Contract (`drill-report.json`, counts only):
+`scripts/backup/restore-drill.sh` starts a fresh container of the same image on the network
+`hookrelay-restore` (bridge `hr-restore`, `172.35.0.0/24`, as the real restore below) and a new volume,
+restores, compares and tears everything down; the restored server runs with archiving off so it can
+never write into the real repository. Contract (`drill-report.json`, counts only):
 `status` PASS only if `manifest.sql` counts equal the expected manifest (`compare-manifest.py`), the
 Flyway installed rank and version match, no migration failed, the server is out of recovery and (with
 `--app-check <backend image>`) the application, started with the `prod` profile with fan-out, the
@@ -445,7 +447,11 @@ restored application role `hookrelay` as the superuser, the way `10-application-
 reads it from a mounted file, so it is on no command line, and the session turns statement logging
 off first), and gives that password to the backend; the disposable cluster is deleted at the end. A
 dump drill initialises a fresh server with the passwords `--secrets-dir` holds and generates
-throwaway ones for the rest; it needs no repository file.
+throwaway ones for the rest; it needs no repository file. The drill copies the files it mounts into
+a 0700 directory `.drill.XXXXXXXX` next to `--secrets-dir`, on the host the tmpfs of the rendered
+secrets (ADR-025), never into its work directory under `/tmp`, which is on disk on Ubuntu 24.04, and
+removes them at the end. Follow-up: a dump drill still decrypts the dump into that work directory,
+so the customer data of an `.age` dump lies on disk while the drill runs.
 
 A dump taken while the system runs cannot equal a manifest taken before it, so `pg-dump.sh` writes the
 manifest before and after the dump and the drill requires the restored counts to lie between them (a
@@ -460,6 +466,8 @@ application readiness (expects both batches) and the PITR drill to `T1` (expects
 stops the backend, archives the last WAL segment and runs the latest drill with application readiness
 and a drill-only secrets directory holding only the cipher passphrase (expects exactly that final state,
 and proves the throwaway application password); all three must report PASS with `rto_seconds` <= 600.
+It then runs the real restore of [Real restore on the host](#real-restore-on-the-host) against its own
+volume, to a restore point taken under load.
 With `--keycloak-image <hookrelay-keycloak image>` (the nightly workflow passes it) a Keycloak of that
 image imports the local realm into the cluster before batch 1, and every drill must restore realm
 `hookrelay`. Locally on 2026-12-06 (UTC) all three drills passed with 40 events per batch: dump 80/80
@@ -472,39 +480,183 @@ fresh server; row counts of every table, the Flyway head, Flyway validation, the
 real Keycloak (`KeycloakTestContainer`) and restores it into a new database: realm `hookrelay`, its
 key components and client `hookrelay-dashboard` are present.
 
-## Real restore on the host (summary; the runbook is R8.6)
+## Real restore on the host
 
-1. Stop writers: `docker compose stop backend`. Never restore over the only remaining copy: restore
-   into a new volume and keep the damaged one.
-2. Choose the source.
-   - **Point in time or latest.** `restore-drill.sh --pitr` shows the exact commands working; for the
-     real restore run `pgbackrest --stanza=hookrelay --type=time --target="<UTC>" --target-action=promote restore`
-     in a container of the image with the new volume mounted and the repository settings of the
-     drill above, `HOOKRELAY_PGBACKREST_REPO_PATH` included (archiving off until the result is
-     verified). For "the latest possible point" use `--type=default` (no `--target`): recovery replays
-     every archived WAL segment and promotes at the end (`restore-drill.sh --latest`). A
-     `--type=time` target after the last commit in the archive does not promote: PostgreSQL stops
-     with "recovery ended before configured recovery target was reached". Recovery follows `recovery_target_timeline=latest` (the
-     PostgreSQL 12+ default), so after an earlier restore it follows the newest timeline in the
-     repository; to return to a state on an older timeline pass `--target-timeline=<n>` (the
-     `0000000N.history` files in `pgbackrest info` and the repository show the timelines).
-   - **From a dump.** First verify it: `cd <dump directory> && sha256sum -c hookrelay-<UTC>.sha256`
-     (`shasum -a 256 -c` on macOS) checks the `.age` file and the manifests, and `restore-drill.sh`
-     does the same for its `--dump` file whenever the `.sha256` sits next to it. Then decrypt with
-     `age -d -i <identity>` and run `pg_restore --no-owner --no-acl --role=hookrelay` into a new
-     database of the same image. Restore `keycloak-<UTC>` of the same stamp with it (the two dumps
-     are separate snapshots), and run the
-     [identity reconciliation](#identity-reconciliation-after-a-logical-restore) once the backend
-     and Keycloak run.
-3. Run the post-restore checklist against the restored server while archiving is still off.
-4. Switch the compose project to the new volume **with archiving on** (the default; never set
-   `HOOKRELAY_ARCHIVE=off` on the production project, `deploy.sh` refuses any variable that is not in `deploy/.env.prod.example`, and `HOOKRELAY_ARCHIVE` is not), keeping the backend
-   stopped, and before any customer traffic run `scripts/backup/pgbackrest.sh check`, then
-   `scripts/backup/pgbackrest.sh backup full`. Archiving was off between the promotion and the
-   switch, so the WAL of that window and possibly the new timeline's `0000000N.history` are not in
-   the repository: PITR into the window is impossible, and the new full backup is the first
-   recoverable point of the new timeline. Note the window in the incident record, then start the
-   backend.
+`scripts/backup/restore-host.sh` restores the deployment's own PostgreSQL from the pgBackRest
+repository; [restore-from-backup.md](../runbooks/restore-from-backup.md) is the step-by-step
+procedure around it. It is the same restore as the repository drill, then a switch of the
+deployment onto the result. It never changes a volume that holds data: the restore goes into a new
+volume, and the deployment's previous volume stays untouched as the rollback copy.
+
+```shell
+scripts/backup/restore-host.sh (--latest | --target-time '2026-12-12 10:15:00+00' | --target-name gd4-tb) \
+  [--set 20261212-013000F] [--target-timeline 1|current|latest] \
+  [--expected manifest.json | --lower l.json --upper u.json [--exact-tables a,b]] \
+  [--confirm-host hr-beta] [--stop-services] [--no-start] [--start-with deploy|compose] \
+  [--env-file deploy/.env.prod] [--secrets-dir /run/hookrelay/secrets] [--report restore-report.json] \
+  [--recovery-timeout 7200] [--ready-timeout 600]
+```
+
+Exit status: `0` PASS, `1` FAIL (a step failed; a line says which volume holds what), `2` usage error,
+`3` refused by a guard (nothing was stopped or changed).
+
+- **The volume.** `deploy/compose.prod.yml` mounts PostgreSQL's data directory as the external
+  volume that `HOOKRELAY_PG_VOLUME` of `deploy/.env.prod` names (Accepted (maintainer, 2026-12-12);
+  existing hosts: [deploy/README.md, Mandatory upgrade](../../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)).
+  Compose neither creates nor deletes that volume. The restore fills a new volume
+  `<volume>-<UTC>` (a `-<UTC>` suffix of the current name is replaced, so names do not grow) and,
+  once every check passed, rewrites the one line `HOOKRELAY_PG_VOLUME=` atomically: a temporary
+  file in the same directory with the same owner and mode, `fsync`, `rename(2)`, `fsync` of the
+  directory. The file names the previous complete volume or the new one, never neither. Nothing is
+  copied, renamed or deleted; going back is setting the line back (the runbook's Rollback).
+- **Targets.** `--latest` is pgBackRest's `--type=default`: the newest backup plus every archived WAL
+  segment, promoted at the end of the archive. `--target-time` is `--type=time` with
+  `--target-action=promote`; a time after the last commit in the archive does not promote
+  (PostgreSQL stops with "recovery ended before configured recovery target was reached", and the
+  script fails before it changes the deployment), so on an idle host use `--latest`.
+  `--target-name` is `--type=name` with `--target-action=promote`, for a point made by
+  `restore-point.sh` (below). `--set` chooses the backup to start from. Recovery follows
+  `recovery_target_timeline=latest` (the PostgreSQL 12+ default): after an earlier restore it
+  follows the newest timeline in the repository, so returning to a state on an older timeline
+  needs `--target-timeline <n>`, and after going back to a previous volume every later restore
+  needs `--target-timeline current` (the restored timelines are in the report's `timeline`, and
+  the `0000000N.history` files of the repository list them all).
+- **Guards** (exit `3`): `DOCKER_HOST` and `DOCKER_CONTEXT` are unset; for the deployment itself
+  (no `HOOKRELAY_COMPOSE`, or the file `deploy/.env.prod`) the caller is root; the environment
+  file is owned by the caller and not writable by group or others, its `HOOKRELAY_HOST_NAME`
+  equals `uname -n`, it sets `HOOKRELAY_PG_VOLUME` exactly once, and Compose resolves the postgres
+  volume as that external volume; the operator confirms the host name (`--confirm-host`, or the
+  phrase `restore <host name>` typed at the prompt after the printed plan); with
+  `FANOUT_ENABLED=true` it needs `--no-start`, because the outbox reconciliation of the runbook
+  must come before the backend starts; Caddy, the dashboard, the backend and Keycloak are stopped,
+  or `--stop-services` stops them in that order; no deployment, unlock or scheduled job runs (the
+  deployment lock `/run/lock/hookrelay-deploy.lock` and the jobs lock
+  `/run/hookrelay/state/jobs.lock` are held until the end; `deploy.sh` takes the first over); the
+  backup secrets are rendered (an unlocked host, or `unlock.sh --render-only` after a boot) and,
+  for the deployment, the work directory for their copies passes `check-secret-storage.py`; the
+  network `hookrelay-restore` does not exist (one restore or drill at a time); the repository
+  answers with at least one backup; and the file system of the new volume has room for the
+  backup's size plus 10 % and 1 GiB, because the previous volume is kept.
+- **Restore and checks, with archiving off.** It stops the services and, when PostgreSQL still
+  answers, switches and archives its current WAL segment first, then stops it. pgBackRest restores
+  into the new volume in a container of the deployment's PostgreSQL image; a second container
+  starts that data directory. Both are on the network `hookrelay-restore`
+  (`scripts/backup/restore-network.sh`: bridge `hr-restore`, subnet `172.35.0.0/24`). It is **not**
+  internal, because recovery fetches WAL with `archive-get` from the repository (never
+  `--network none` for a step that reads WAL), and the host firewall filters it like PostgreSQL's
+  backup network: chain `from_restore` admits TCP 443 to public addresses (or, with
+  `HOOKRELAY_BACKUP_EGRESS_V4`, the pinned backup targets), name resolution and the restore's own
+  containers, and drops everything else (counter `restore_denied`, pinned targets included,
+  [deploy/README.md, Host firewall](../../deploy/README.md#host-firewall)). The subnet is public
+  address space (inside `172.32.0.0/11`, outside RFC 1918's `172.16.0.0/12`): while the network
+  exists, the host routes `172.35.0.0/24` into it, so neither the host nor its containers can reach
+  public addresses in that range during a restore or drill.
+  After an upgrade, reload the firewall before a restore: with an older policy the catch-all for
+  `hr-*` bridges drops the network and the pre-flight's `pgbackrest info` fails (exit `3`). After
+  promotion (bounded by `--recovery-timeout`) it runs `manifest.sql` and `verify-restore.sql`,
+  compares the counts with `--expected` (exactly) or `--lower` and `--upper`
+  (`compare-manifest.py`), shuts the server down cleanly, runs `pgbackrest verify` and records the
+  SHA-256 of the restored set's `backup.manifest` as stored in the repository (`repo-get --raw`, so
+  the encrypted object: it identifies the set, and no decrypted manifest, which holds the set's
+  key, is written anywhere). It reads the timeline the server was promoted to (the name of the WAL
+  file it writes) and lists the repository's WAL archive (`pgbackrest repo-ls`): a segment or a
+  history file of that timeline already there means another history used the number (for example a
+  restore whose history file never reached the repository), and the restore fails before the
+  switch. Any failure up to here leaves the environment file and every volume of the deployment
+  untouched and removes the new volume.
+- **The switch.** Only then it rewrites `HOOKRELAY_PG_VOLUME` (above) and checks that Compose now
+  resolves the new volume. The new file is written through a buffered file object and read back
+  before the rename; HUP, INT and TERM are ignored from the rewrite until the script has read the
+  state back from the file, so the teardown never removes the volume the file names; a failure to
+  sync the directory after the rename is a warning (the rename is in place and becomes durable at
+  the next sync). The previous volume carries no label and is never touched; the new one
+  has the labels `com.hookrelay.restore.created-by=restore-host.sh`, `com.hookrelay.restore.at=<UTC>`
+  and `com.hookrelay.restore.previous=<previous volume>` (or `none`). The previous volume stays until
+  the maintainer confirms the restore and an operator removes it; `docker volume prune` would delete
+  it while no container uses it, so never prune on the host.
+- **Back under the deployment, archiving on.** PostgreSQL starts under the production project
+  (`HOOKRELAY_ARCHIVE` is never set there), the passwords of the application role and the
+  superuser are set from the current secret files (a restored cluster has the passwords of its
+  backup; psql reads the files in the container with statement logging off). The promotion
+  happened with archiving off, so PostgreSQL never queued the new timeline's history file
+  `0000000N.history` for the archive; the script pushes every `*.history` file of `pg_wal` with
+  `pgbackrest archive-push` and reads the new timeline's file back from the repository
+  (`archive-get`, compared byte for byte), and fails if it is not there. Without it a later restore
+  would choose the same timeline number again, and its WAL would collide with this timeline's in
+  the repository (archive-push refuses a segment that exists with other content, so archiving and
+  the next backup would stop). Then `pgbackrest.sh check`. Because check looks only for the switched
+  segment's name in the repository, which a segment of another history with that timeline number
+  also satisfies, the script then waits (at most 60 s) until PostgreSQL's own archiver has archived
+  a segment of the new timeline (`pg_stat_archiver`; archiving is synchronous), and fails otherwise.
+  Only then `pgbackrest.sh backup full`. WAL
+  segments that the verifying server completed with archiving off are not in the repository, so
+  treat the new full backup as the first recoverable point of the new timeline: a time target
+  between the promotion and that backup may not be restorable.
+- **Start.** Unless `--no-start` (the runbook uses it when the outbox must be reconciled first), it
+  starts the stack with `deploy/bin/deploy.sh` (or `docker compose up --wait` with
+  `--start-with compose`, for a disposable project) and waits, bounded by `--ready-timeout`, until
+  the backend's readiness answers 200 and its log since the start shows Flyway's
+  `Successfully validated`.
+- **Report** (`--report`, counts only), with the keys of `drill-report.json` where they mean the
+  same: `status` (PASS, FAIL or REFUSED), `mode` (latest, time, name), `recovery_target`, `set`,
+  `backup_label`, `backup_manifest_sha256`, `repository_verified`, `volume` (the new volume),
+  `previous_volume` (null when the volume was lost), `timeline`, `history_archived`, `started_at`,
+  `restored_at`, `finished_at`, `rto_seconds` and `rto_ends_at`, `flyway_version`, `counts`,
+  `comparison`, `keycloak_realm_rows`, `app_readiness_http_status`, `flyway_validated`, `started`,
+  `state` and `problems`.
+- **RTO.** `rto_seconds` runs from the first stop to the backend's readiness (`rto_ends_at`
+  `readiness`). With `--no-start` it stops at the full backup (`rto_ends_at` `full_backup`): the
+  outbox reconciliation and the `deploy.sh` that follow are not in it, so record the time of the
+  backend's readiness after `deploy.sh` as the incident's RTO.
+- **Secrets** (ADR-025): it reads only `pgbackrest-repo1-cipher-pass` and
+  `pgbackrest-repo1-azure-key` of `--secrets-dir` (default `HOOKRELAY_SECRETS_DIR`; a drill-only
+  directory with the read-and-list token works the same), copies them into a 0700 directory
+  `.restore.XXXXXXXX` next to it on the same tmpfs, and deletes the copies on every exit; a work
+  directory that a killed run left behind is deleted at the next start, under the deployment lock.
+  Tracing is off and no value is printed.
+
+**Restore points.** `scripts/backup/restore-point.sh --name <name> --manifest <file> [--timeout
+<seconds>]` makes a target whose counts are known exactly, also under load: in one transaction of the
+superuser it takes SHARE locks on every table of schema `public` (writers wait; readers do not),
+writes `manifest.sql`'s output to the file and calls `pg_create_restore_point()`. The session sets
+`lock_timeout`, `statement_timeout` and `transaction_timeout` to `--timeout` (default 5 s), so
+writers wait at most that long, the count included, and a run that needs longer fails without a
+restore point and is retried later; its `deadlock_timeout` is 50 ms, so in a deadlock with an
+application transaction this session is the one cancelled. Then it switches the WAL segment, runs
+`pgbackrest.sh check` and reads the segment that holds the point back from the repository
+(`archive-get`). Every write committed before the restore point's WAL record is in the manifest and
+none after it, so `restore-host.sh --target-name <name> --expected <file>` must match it exactly.
+The point must lie after the end of the backup the restore starts from, and a name must be new:
+recovery stops at the first point of that name. It uses the deployment's Compose command and
+superuser as `restore-host.sh` does (`--env-file`, default `deploy/.env.prod`).
+
+**From a dump.** The script restores from the repository only. A dump is the second copy for a lost
+repository: first verify it, `cd <dump directory> && sha256sum -c hookrelay-<UTC>.sha256`
+(`shasum -a 256 -c` on macOS) checks the `.age` file and the manifests, and `restore-drill.sh` does
+the same for its `--dump` file whenever the `.sha256` sits next to it. Then decrypt with
+`age -d -i <identity>` and run `pg_restore --no-owner --no-acl --role=hookrelay` into a new database
+of the same image. Restore `keycloak-<UTC>` of the same stamp with it (the two dumps are separate
+snapshots), and run the [identity reconciliation](#identity-reconciliation-after-a-logical-restore)
+once the backend and Keycloak run.
+
+**Tested.** `scripts/test_restore_host.py` and `scripts/test_restore_point.py` (fake Docker: every
+guard, the target options, the switch of `HOOKRELAY_PG_VOLUME` with the previous volume untouched,
+the switch step failing after the rename, a TERM during the switch, a directory that cannot be
+synced and a short write, the archive that already holds the new timeline, the history push, the
+failures before and after the switch, a TERM during the restore, the typed phrase on a terminal);
+`scripts/test_verify_compose_prod.py` (the restore network's firewall chain, the order of the
+inbound drops of the bridges outside the special-purpose ranges, and the external volume). `drill-ci.sh` (nightly) ends with two real restores of its own project's
+external volume: batch 3, then batch 4 in the background while `restore-point.sh` creates a point,
+then batch 5, then `restore-host.sh --target-name --expected --stop-services --start-with compose`,
+which must report PASS with exactly the point's counts on timeline 2 with its history archived, the
+previous volume untouched, readiness 200 and Flyway validated; then the same point again from the
+first backup with `--target-timeline 1`, which must promote to timeline 3 (with the first restore's
+history file missing it would choose timeline 2 again and fail). Locally on 2026-12-12 (UTC), with
+Keycloak, both restores matched the point exactly (129 of 200 events, realm `hookrelay` present) on
+timelines 2 and 3, with `rto_seconds` 21 and 22; without Keycloak 130 of 200, 18 s each. With the
+history push removed, the second restore reused timeline 2, archive-push refused its first segment
+("already exists in the repo1 archive with a different checksum") while `pgbackrest check` still
+passed, and `restore-host.sh` failed at the archiver check.
 
 ## Identity reconciliation after a logical restore
 

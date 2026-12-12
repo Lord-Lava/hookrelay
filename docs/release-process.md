@@ -180,6 +180,14 @@ asset installed as `deploy/keycloak-image-digest.txt`, and `deploy.sh` refuses a
 reference. So does the dashboard (step F.3): `HOOKRELAY_FRONTEND_IMAGE` from
 `frontend-image-digest.txt`, installed as `deploy/frontend-image-digest.txt`.
 
+**Mandatory upgrade, the release with the scripted restore** (accepted by the maintainer on
+2026-12-12): `deploy/compose.prod.yml` mounts PostgreSQL's data directory as the external volume
+that `HOOKRELAY_PG_VOLUME` names. Right after checking that release out, a host deployed earlier adds
+`HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data` (the volume Compose created) and
+`HOOKRELAY_HOST_NAME=<uname -n>` to `deploy/.env.prod`, then runs `deploy.sh`, which refuses
+without the setting or without the volume. Going back to an earlier release needs both lines
+removed first ([deploy/README.md, Mandatory upgrade](../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)).
+
 `deploy/compose.prod.yml` (remediation step R8.3) reads the backend reference as `image: ${HOOKRELAY_IMAGE:?...}`,
 a required variable without a default, like `HOOKRELAY_POSTGRES_IMAGE` and
 `HOOKRELAY_FRONTEND_IMAGE`. Every third-party `image:` under `deploy/` must be a literal

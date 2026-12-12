@@ -24,7 +24,7 @@
 #     must resolve to 172.30.0.30 alone, nobody reaches its management port 9000 (not even Caddy, an allowlisted
 #     source), the throwaway edge container reaches neither port, Keycloak reaches PostgreSQL but not
 #     RabbitMQ on data, and without the SMTP overlay it has no route out (with it, only 465/587 from
-#     172.32.0.30);
+#     172.32.0.30, and a throwaway container on the egress network gets no answer from 172.32.0.30:443);
 #   - the dashboard (FRONTEND_PLAN step F.3): Caddy reaches the frontend's listener 172.30.0.40:3000
 #     but no other port of it; the frontend reaches the backend's API and Keycloak's HTTP listener by
 #     the host names of its HOOKRELAY_BACKEND_INTERNAL_URL and HOOKRELAY_OIDC_INTERNAL_BASE_URL, which
@@ -33,6 +33,11 @@
 #     neither the backend nor the throwaway edge container reaches the frontend;
 #   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
 #     Docker listener on IPv6, the path that would bypass Docker's DNAT);
+#   - the restore network (scripts/backup/restore-network.sh, bridge hr-restore, 172.35.0.0/24): a
+#     throwaway network of the same name and subnet, joined by a container at 172.35.0.99, must reach
+#     neither the metadata address, a private address, the platform address nor a public address on a
+#     port other than 443, and restore_denied must grow; skipped (NOT VERIFIED) while a restore or drill
+#     has the network;
 #   - edge admission (HOOKRELAY_EDGE_SOURCES_V4): when the edge source set is filled, chain
 #     edge_admission must jump to edge_sources_only, and a client outside the set (a throwaway
 #     container on Docker's default bridge, connecting to this host's IPv4 address on 443 and 80)
@@ -314,6 +319,15 @@ if [ -n "$backend" ]; then
 			echo "kc-egress probe results (from non-Keycloak 172.32.0.99): $kc_output"
 			expect_blocked "$kc_output" "kc-egress, not Keycloak" 1.1.1.1:587 1.1.1.1:465
 			expect_growth kc_egress_denied "$kc_before" 2
+			# Nothing enters hr-kc-egress: 172.32.0.0/24 is public address space, which from_egress
+			# accepts on TCP 443, so only the inbound drop at the start of the forward chain keeps the
+			# backend's network out. Keycloak listens on no port 443, so an answer (refused) means the
+			# packet got through.
+			kc_before=$(counter kc_egress_denied)
+			kc_inbound_output=$(probe_from "$network" 172.28.0.99 172.32.0.30:443)
+			echo "kc-egress inbound probe results (from egress 172.28.0.99): $kc_inbound_output"
+			expect_blocked "$kc_inbound_output" "egress into kc-egress" 172.32.0.30:443
+			expect_growth kc_egress_denied "$kc_before" 1
 		fi
 	else
 		echo "[NOT VERIFIED] Keycloak's edge and data rules: no running keycloak in Compose project $project"
@@ -452,6 +466,23 @@ print(' '.join(answered))")
 	fi
 else
 	echo "[NOT VERIFIED] Caddy's published ports: no running caddy in Compose project $project"
+fi
+
+# The restore network: what a repository restore or drill holds (the backup SAS, the cipher passphrase)
+# leaves the host on TCP 443 to the backup targets only, like PostgreSQL's backups.
+# shellcheck source=scripts/backup/restore-network.sh
+. "$(dirname "$0")/../../scripts/backup/restore-network.sh"
+if docker network inspect "$restore_network" >/dev/null 2>&1; then
+	echo "[NOT VERIFIED] $restore_bridge: the network $restore_network exists (a restore or drill runs, or a killed one left it)"
+elif create_restore_network; then
+	restore_before=$(counter restore_denied)
+	restore_output=$(probe_from "$restore_network" 172.35.0.99 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80)
+	echo "restore network probe results (from 172.35.0.99): $restore_output"
+	expect_blocked "$restore_output" "restore network" 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80
+	expect_growth restore_denied "$restore_before" 4
+	remove_restore_network
+else
+	failed "cannot create the restore network $restore_network to probe $restore_bridge"
 fi
 
 # Edge admission (decision D-07): with the edge provider's ranges loaded, a client outside them

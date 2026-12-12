@@ -56,7 +56,9 @@
 # DOCKER_HOST and DOCKER_CONTEXT are refused in the shell: the checks are of this host.
 #
 # Every check runs before the first container changes; a failure exits non-zero and prints what to
-# fix, never a secret value. The script never edits the environment file or the secrets.
+# fix, never a secret value. The script never edits the environment file or the secrets. The PostgreSQL
+# volume is the external volume HOOKRELAY_PG_VOLUME names, which must exist (deploy/README.md,
+# Mandatory upgrade; scripts/backup/restore-host.sh switches it after a restore).
 #
 # Secrets in memory only (step R8.4b, ADR-025): HOOKRELAY_SECRETS_DIR must be on tmpfs, no unencrypted
 # swap may be active and no age identity may be on a disk of the host (deploy/bin/check-secret-storage.py).
@@ -118,7 +120,7 @@ secret_files=(hookrelay.signing.encryption-key spring.datasource.password spring
 	postgres-superuser-password rabbitmq-application-password.conf pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass
 	keycloak.conf keycloak-db-password keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret)
 keyring_dir=hookrelay.signing.decryption-keys
-required_settings=(HOOKRELAY_IMAGE HOOKRELAY_POSTGRES_IMAGE HOOKRELAY_BACKUP_AZURE_ACCOUNT HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
+required_settings=(HOOKRELAY_IMAGE HOOKRELAY_POSTGRES_IMAGE HOOKRELAY_PG_VOLUME HOOKRELAY_BACKUP_AZURE_ACCOUNT HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
 	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_CONSOLE_ENABLED HOOKRELAY_ENVIRONMENT
 	HOOKRELAY_AUTH_HOST HOOKRELAY_DASHBOARD_HOST HOOKRELAY_RUNTIME_DIR KEYCLOAK_IMAGE KEYCLOAK_SMTP_ENABLED
 	HOOKRELAY_FRONTEND_IMAGE)
@@ -167,11 +169,32 @@ check_environment_syntax() {
 	done <"$env_file"
 }
 
+# PostgreSQL's volume is external and named by HOOKRELAY_PG_VOLUME (compose.prod.yml), so that a real
+# restore (scripts/backup/restore-host.sh) can switch to a new volume and keep the previous one.
+upgrade_hint="deploy/README.md, Mandatory upgrade: a host deployed before this setting uses the volume Compose created, HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data"
+check_postgres_volume_setting() {
+	local volume
+	volume=$(setting HOOKRELAY_PG_VOLUME)
+	[ -n "$volume" ] || fail "HOOKRELAY_PG_VOLUME is not set in $env_file: this release mounts PostgreSQL's data volume by name ($upgrade_hint)"
+	[[ $volume =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]] ||
+		fail "HOOKRELAY_PG_VOLUME must be a Docker volume name: a letter or digit, then up to 127 of [A-Za-z0-9_.-]"
+}
+
+# The volume must exist: Compose does not create an external volume, and a missing one would start an
+# empty database on a new volume of another name.
+check_postgres_volume() {
+	local volume
+	volume=$(setting HOOKRELAY_PG_VOLUME)
+	docker volume inspect "$volume" >/dev/null 2>&1 ||
+		fail "the PostgreSQL volume $volume (HOOKRELAY_PG_VOLUME) does not exist. A new host creates it before the first deployment (docker volume create $volume, deploy/README.md, Provisioning order); an upgraded host names the volume it has ($upgrade_hint); after a restore it is the volume restore-host.sh reported"
+}
+
 check_environment_file() {
 	[ -f "$env_file" ] && [ ! -L "$env_file" ] || fail "$env_file is missing (copy deploy/.env.prod.example and fill it in)"
 	[ "$(owner_of "$env_file")" = 0 ] || fail "$env_file must be owned by root"
 	[ $((8#$(mode_of "$env_file") & 8#022)) -eq 0 ] || fail "$env_file must not be writable by group or others (chmod 0600)"
 	check_environment_syntax
+	check_postgres_volume_setting
 	local name value
 	for name in "${required_settings[@]}"; do
 		value=$(setting "$name")
@@ -690,6 +713,7 @@ fi
 check_dump_recipient
 check_secrets
 check_host_policy
+check_postgres_volume
 compose config --quiet
 check_compose_environment
 check_keycloak_password_rotation

@@ -674,15 +674,24 @@ def recreate_backend(live, override, services, captured):
         text=True, capture_output=True, env=live.environment, check=False, timeout=420)
 
 
+def postgres_volume(project):
+    """The project's external PostgreSQL volume (HOOKRELAY_PG_VOLUME), never the production name."""
+    return project + '_postgres_data'
+
+
 def teardown(live, project):
-    """Removes the project with its volumes; prints a failure naming the project when that fails, so
-    a leftover stack is reported instead of silently kept."""
+    """Removes the project with its volumes and its external PostgreSQL volume; prints a failure naming
+    the project when that fails, so a leftover stack is reported instead of silently kept."""
     removed = live.compose('down', '--volumes', '--remove-orphans', '--timeout', '30', check=False)
     if removed.returncode != 0:
         print(f'[FAIL] e2e-teardown: docker compose down of {project} exited {removed.returncode}: '
               f'{removed.stderr.strip()[-300:]}; remove it with docker compose --project-name {project} down --volumes',
               flush=True)
-    return removed.returncode == 0
+    volume = subprocess.run(['docker', 'volume', 'rm', '-f', postgres_volume(project)], text=True,
+                            capture_output=True, check=False)
+    if volume.returncode != 0:
+        print(f'[FAIL] e2e-teardown: docker volume rm {postgres_volume(project)} exited {volume.returncode}', flush=True)
+    return removed.returncode == 0 and volume.returncode == 0
 
 
 def report_dir_allowed(path):
@@ -804,7 +813,7 @@ def run(args):
         values = vcp.generate_secrets(temp / 'secrets')
         env_file = temp / 'env'
         vcp.smoke_env_file(env_file, args.image, temp / 'secrets', args.postgres_image, args.keycloak_image,
-                           temp / 'runtime', args.frontend_image)
+                           temp / 'runtime', args.frontend_image, postgres_volume(project))
         state, logs = temp / 'state', temp / 'logs'
         state.mkdir(mode=0o700)
         logs.mkdir(mode=0o700)
@@ -823,6 +832,8 @@ def run(args):
         fault.write_text(keycloak_admin_fault_override(helpers, f'{os.getuid() or 65534}:{os.getgid() or 65534}'))
         live = vcp.Live(project, env_file)
         live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, receiver, fault], env_file, project)
+        # compose.prod.yml mounts an external PostgreSQL volume: created here as on a new host, removed by teardown.
+        subprocess.run(['docker', 'volume', 'create', postgres_volume(project)], check=True, capture_output=True)
         sensitive = dict(values, **{'Keycloak bootstrap administrator password': admin_password})
         try:
             rendered = subprocess.run([sys.executable, str(vcp.RENDER_REALM), '--env-file', str(env_file)],

@@ -131,6 +131,7 @@ batch="$workdir/hookrelay-egress-load.nft"
 	if [ -n "$backup_v4" ]; then
 		printf 'add element inet hookrelay_egress backup_endpoints_v4 { %s }\n' "$backup_v4"
 		printf 'add rule inet hookrelay_egress backup_targets jump backup_targets_only\n'
+		printf 'add rule inet hookrelay_egress restore_targets jump restore_targets_only\n'
 	fi
 } >"$batch"
 
