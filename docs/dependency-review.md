@@ -527,7 +527,7 @@ Testcontainers `GenericContainer` and `ImageFromDockerfile`.
     2026-11-30, Red Hat security data API). Those three entries are
     removed from `deploy/keycloak/trivyignore.yaml`.
   - **Still excepted.** `glibc` 2.34-290.el9_9 and `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9
-    are unchanged, so CVE-2026-136270 (glibc, expires 2026-12-23; Red Hat's RHEL 9 fix is RHSA-2026:110819,
+    are unchanged, so CVE-2026-136270 (glibc, expires 2026-12-23, renewed 2026-12-12 to 2027-01-13, see below; Red Hat's RHEL 9 fix is RHSA-2026:110819,
     `glibc-2.34-290.el9_9.2` of 2026-12-09, not yet in a Keycloak rebuild), CVE-2026-91403 (the JDK)
     and CVE-2026-102554 (guava) remain. The files under `/opt/keycloak` are identical in both
     images (502 files hashed on amd64 and arm64).
@@ -872,14 +872,12 @@ Triggered by `Verify/image` failure on PR #53 (`Verify` run `48321442765`, Trivy
 
 ## glibc exception renewals — 2026-12-12 (CVE-2026-136270)
 
-**Status: PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation** (AGENTS.md
-section 4.5). Owner: the maintainer. The two glibc entries of the section above expire on
+**Status: APPROVED by the maintainer on 2026-12-12** (proposed the same day; AGENTS.md section
+4.5). Owner: the maintainer. The two glibc entries of the section above expire on
 2026-12-23; from that day Trivy reports the finding again and the `image-scans` job of `Verify`
 fails on every pull request (red check below). Neither removal condition is met, because no rebuilt
 RabbitMQ or Keycloak image ships the fixed glibc yet. This change renews both entries to 2027-01-13
 after a new review, keeps their package versions and removal conditions, and changes no image pin.
-On approval, replace "PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation"
-with "APPROVED by the maintainer on <date>" in both statements and in this paragraph.
 
 ### RabbitMQ `rabbitmq:4.4.1-management` (read on 2026-12-12)
 

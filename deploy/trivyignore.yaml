@@ -132,8 +132,8 @@ vulnerabilities:
       deployed options: AT_EUID 999, AT_SECURE 0); all capabilities are dropped, the root file
       system is read-only, the broker is on the internal data network only with no published port
       (15672 included), and no untrusted user has a shell in it. Reviewed 2026-12-09, re-reviewed
-      2026-12-12 (owner: maintainer); the renewal to 2027-01-13 is PROPOSED (lead's
-      recommendation, 2026-12-12), pending maintainer confirmation. Removal condition: pin a
+      2026-12-12 (owner: maintainer); the renewal to 2027-01-13 is APPROVED by the
+      maintainer on 2026-12-12. Removal condition: pin a
       rebuilt upstream rabbitmq:4.4.1-management digest shipping 2.43-2ubuntu2.8 (or later), and
       delete this entry in that same PR.
     expired_at: 2027-01-13
