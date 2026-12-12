@@ -5378,17 +5378,31 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    then one every 4 to 5 minutes (a repeat is sent at the first group tick after `repeat_interval`).
    On the beta host and in production the receiver is one `webhook_configs` entry:
    `url_file: /run/secrets/alertmanager-heartbeat-url`, `send_resolved: false`, `max_alerts: 1`,
-   `timeout: 10s` and the constant `payload` `{"ping": "hookrelay"}` instead of the alert data.
-   Each field exists in Alertmanager v0.35.1 (`notify/webhook/config.go`, `WebhookConfig`: `URLFile`,
-   `MaxAlerts`, `Timeout`, `Payload`), whose notifier reads the URL file at every send, trims it,
-   replaces the JSON message with the rendered payload when one is set, and passes POST errors
-   through `notify.RedactURL` (`notify/webhook/webhook.go`). The ping URL holds the check's secret
+   `timeout: 10s`, and no `payload`, so Alertmanager sends its default webhook message (maintainer
+   decision 2026-12-12; the first version sent a constant body). Each field exists in Alertmanager
+   v0.35.1 (`notify/webhook/config.go`, `WebhookConfig`: `URLFile`, `MaxAlerts`, `Timeout`), whose
+   notifier reads the URL file at every send, trims it, and passes POST errors through
+   `notify.RedactURL` (`notify/webhook/webhook.go`). A capture of what the pinned Prometheus and
+   Alertmanager send for the heartbeat (2026-12-12, a local receiver in place of Healthchecks.io) is
+   one POST of about 1.9 kB with `User-Agent: Alertmanager/0.35.1` and `Content-Type:
+   application/json`. Its body has `receiver`, `status`, `alerts` (one: labels `alertname`,
+   `environment` and `severity`, the annotations `summary`, `description` and `runbook_url`,
+   `startsAt`, `endsAt`, `generatorURL` and `fingerprint`), `groupLabels`, `commonLabels`,
+   `commonAnnotations`, `routeLabels`, `externalURL`, `notification_reason`, `version`, `groupKey`
+   and `truncatedAlerts`. Every value is fixed text of the rule file or of the deployment's
+   environment name, except two: `generatorURL` and `externalURL` name Prometheus's and
+   Alertmanager's container host names (Docker's short container IDs, as neither sets
+   `--web.external-url`). Those are internal, not secret. No tenant data, credential or ping URL is
+   in it. The ping URL holds the check's secret
    UUID, so it is the secret `alertmanager-heartbeat-url`, rendered to tmpfs (ADR-025), never part of
    the rendered configuration, and never in a log, a test or a pull request; `render-secrets.sh` and
    `deploy.sh` accept only one `https://` line on port 443 without credentials or query (no
-   template braces either: Alertmanager templates the URL). Each host has its own check, with a
-   period of 5 minutes and a grace time of 10 minutes (PROPOSED, below), which notifies the
-   maintainer when no ping has arrived for 15 minutes. That covers what the host cannot report about
+   template braces either: Alertmanager templates the URL). Each host has its own check (maintainer
+   decision 2026-12-12). Production's is a simple check with a period of 5 minutes and a grace time
+   of 10 minutes, which notifies the maintainer when no ping has arrived for 15 minutes. The beta
+   host's is a cron check, `*/5 4-18 * * *` in UTC with a grace time of 10 minutes, because the beta
+   host shuts down every day at 19:00 UTC and is started by hand. The schedule is configured in
+   Healthchecks.io only; nothing in the repository changes with it. That covers what the host cannot report about
    itself: off, locked, cut off, Prometheus or Alertmanager down, or the path between them broken
    (docs/runbooks/incident-response.md, Dead man's switch). Each deployment's smoke check requires the
    heartbeat active in Alertmanager for `heartbeat` alone; it never contacts Healthchecks.io, so a
@@ -5406,8 +5420,11 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
 - *Two third-party dependencies.* Alert delivery depends on an SMTP relay provider: its
   availability, its rate limits, and its handling of alert content, which carries alert names,
   labels and annotations but never tenant data (ADR-022 decision 3). The dead man's switch depends
-  on Healthchecks.io, which receives only the constant ping body, Alertmanager's source address and
-  the time (dependency-review.md, "Healthchecks.io"). An outage there raises false alarms or misses
+  on Healthchecks.io, which receives the heartbeat alert's default webhook message (decision 9: its
+  labels and annotations, timestamps, fingerprint, the two container host names in
+  `generatorURL` and `externalURL`, and the `User-Agent`), Alertmanager's source address and the time
+  (dependency-review.md, "Healthchecks.io"). Healthchecks.io stores the body, so whatever is added to
+  the heartbeat rule's labels or annotations, or to Prometheus's external labels, later reaches it. An outage there raises false alarms or misses
   one; it never blocks a deployment.
 - *SMTP egress to any public address on one port.* Alertmanager, and only Alertmanager, could send
   mail on port 465 to any public SMTP server, not only Resend's. It is a pinned upstream image with
@@ -5425,7 +5442,11 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
   Self-hosting the check endpoint, or an egress proxy with a host allowlist, would narrow it; both
   are later options.
 - *A silent host is reported within about 15 minutes, from outside.* The dead man's switch
-  (decision 9) notifies the maintainer when the pings stop, whatever the cause on the host. It does
+  (decision 9) notifies the maintainer when the pings stop, whatever the cause on the host.
+  On the beta host only within its schedule: from 19:00 to 04:00 UTC Healthchecks.io expects no
+  ping, so an outage in that window is reported at 04:10 UTC at the earliest. A beta host started
+  outside the window keeps the check green. If the beta host is usually started later than 04:00 UTC,
+  the cron's start hour must move with it, or every morning brings a false alarm. It does
   not cover the email path: a revoked API key, a relay outage or a blocked SMTP port stops alert
   email while the pings go on. That failure shows only as
   `alertmanager_notifications_failed_total{integration="email"}` and in Alertmanager's log, so a test
@@ -5535,22 +5556,26 @@ on a host yet.
 6. *Sender on the beta host:* not the production notify domain but its own subdomain,
    `alerts@notify.beta.hook-relay.dev` (decision 4).
 
+**Answered by the maintainer (2026-12-12)**, the lead's proposals of the same day:
+
+7. *Check timing:* Accepted (maintainer, 2026-12-12) for production: a simple check, period 5
+   minutes, grace 10 minutes, against pings every 4 to 5 minutes. Changed for the beta host: a cron
+   check, `*/5 4-18 * * *` in UTC, grace 10 minutes (Consequences). Healthchecks.io rate-limits a
+   check pinged more than 5 times a minute, far above this.
+8. *A separate switch for the HTTPS egress:* Accepted (maintainer, 2026-12-12).
+   `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf`, not derived from
+   `HOOKRELAY_ALERT_SMTP_PORT`; `deploy.sh` requires it with email.
+9. *Ping URL shape:* Accepted (maintainer, 2026-12-12). One `https://` line on port 443, without
+   credentials, query or template braces, checked by `render-secrets.sh` and `deploy.sh` without
+   printing it.
+10. *Ping body:* Changed (maintainer, 2026-12-12): Alertmanager's default webhook message, not the
+    constant `payload` of the proposal. `send_resolved: false` and `max_alerts: 1` stay (only the
+    heartbeat is in its group). What it sends is in decision 9.
+
 **Decisions awaiting confirmation** (PROPOSED, lead's recommendation, 2026-12-12, pending maintainer
 confirmation):
 
-7. *Check timing:* each host's Healthchecks.io check has a period of 5 minutes and a grace time of
-   10 minutes, against pings every 4 to 5 minutes (`group_wait` 10 s, `group_interval` 1 m,
-   `repeat_interval` 4 m). A silent host is reported 15 minutes after its last ping, and one lost
-   ping raises no alarm. Healthchecks.io rate-limits a check pinged more than 5 times a minute, far
-   above this. Alternative: period 1 minute with `repeat_interval` 1 m, a faster alarm for four
-   times the pings.
-8. *A separate switch for the HTTPS egress:* `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf`,
-   not derived from `HOOKRELAY_ALERT_SMTP_PORT`, so the 443 rule exists only where it is set and the
-   loader's input states it. `deploy.sh` requires it with email. Alternative: one setting for both.
-9. *Ping URL shape:* one `https://` line on port 443, without credentials, query or template braces,
-   checked by `render-secrets.sh` and `deploy.sh` without printing it. It admits Healthchecks.io's
-   UUID and slug URLs; it refuses a self-hosted instance on another port, which would also need its
-   own firewall rule.
-10. *Ping body:* the constant `payload` `{"ping": "hookrelay"}` with `max_alerts: 1`, so
-    Healthchecks.io, which stores ping bodies, never receives alert labels or annotations.
-    Alternative: no `payload` (Alertmanager's full JSON message).
+11. *Container host names in the ping:* `generatorURL` and `externalURL` carry Docker's short
+    container IDs, which change with every recreation and name nothing outside the host. Leave them.
+    Alternative: set `--web.external-url` on Prometheus and Alertmanager to their `obs` addresses,
+    which would also change the links in every alert email.

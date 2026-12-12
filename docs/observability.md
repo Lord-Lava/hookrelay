@@ -497,8 +497,8 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
   `[HookRelay page]` or `[HookRelay ticket]`, and `send_resolved` is on. The relay password is the
   secret file `alertmanager-smtp-password` (`smtp_auth_password_file`). The sender is on the
   environment's notify domain (`alerts@notify.beta.hook-relay.dev` on the beta host,
-  `alerts@notify.hook-relay.dev` in production). `heartbeat` is a webhook that POSTs the constant
-  body `{"ping": "hookrelay"}` to the URL in the secret file `alertmanager-heartbeat-url`
+  `alerts@notify.hook-relay.dev` in production). `heartbeat` is a webhook that POSTs Alertmanager's
+  default message for the heartbeat alert to the URL in the secret file `alertmanager-heartbeat-url`
   (`url_file`, read at send time), never for a resolved alert. Alertmanager's only egress is public
   addresses on the relay's one port (`HOOKRELAY_ALERT_SMTP_PORT` of `egress.conf`; optionally pinned
   with `HOOKRELAY_ALERT_SMTP_V4`), like Keycloak's, and TCP 443 to public addresses for the pings
@@ -508,7 +508,8 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
   are routed and visible but sent nowhere.
 - **Dead man's switch.** `HookRelayAlertingHeartbeat` always fires and is never mailed. On the beta
   host and in production the receiver `heartbeat` pings the host's Healthchecks.io check every 4 to
-  5 minutes (period 5 minutes, grace 10 minutes), and Healthchecks.io notifies the maintainer when
+  5 minutes (production: period 5 minutes, grace 10 minutes; beta: cron `*/5 4-18 * * *` UTC, grace
+  10 minutes, because the beta host shuts down at 19:00 UTC), and Healthchecks.io notifies the maintainer when
   the pings stop: a host that is off, locked or cut off, or a broken path from Prometheus to
   Alertmanager to the Internet, is reported from outside. Every deployment's smoke requires the
   heartbeat active in Alertmanager for `heartbeat` alone. The pings do not prove the email path;

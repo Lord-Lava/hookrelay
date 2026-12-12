@@ -688,8 +688,8 @@ HTTPS address (ADR-040 records this exposure).
 ### Dead man's switch (Healthchecks.io)
 
 The always-firing `HookRelayAlertingHeartbeat` goes only to the `heartbeat` receiver. On the beta host
-and in production, that receiver POSTs the constant body `{"ping": "hookrelay"}` to the host's
-Healthchecks.io ping URL, 10 seconds after the alert first arrives and then every 4 to 5 minutes
+and in production, that receiver POSTs Alertmanager's default webhook message (the heartbeat alert's
+labels and annotations, ADR-040) to the host's Healthchecks.io ping URL, 10 seconds after the alert first arrives and then every 4 to 5 minutes
 (routing: `group_wait` 10 s, `group_interval` 1 m, `repeat_interval` 4 m). The URL is the secret
 `alertmanager-heartbeat-url`, rendered to tmpfs like every secret (ADR-025) and read by Alertmanager at
 send time (`url_file`), so it is in no configuration file, no log (Alertmanager redacts it in errors),
@@ -701,13 +701,20 @@ The heartbeat is never mailed. It does not prove the email path: send a test ale
 
 Create one check per host (beta and production), with these settings:
 
-| Setting | Value |
-|---|---|
-| Name | `hookrelay-beta` or `hookrelay-production` |
-| Schedule | Simple: period **5 minutes** |
-| Grace time | **10 minutes** (an alert 15 minutes after the last ping) |
-| Notification | email to the maintainer (add a second channel when a second person is on call) |
-| Tags | `hookrelay`, the environment |
+| Setting | Production (`hookrelay-production`) | Beta host (`hookrelay-beta`) |
+|---|---|---|
+| Schedule | Simple: period **5 minutes** | Cron: **`*/5 4-18 * * *`**, time zone **UTC** (04:00 to 18:59 UTC, 09:30 to 00:29 IST) |
+| Grace time | **10 minutes** (an alert 15 minutes after the last ping) | **10 minutes** (an alert 10 minutes after a missed cron time) |
+| Notification | email to the maintainer (add a second channel when a second person is on call) | the same |
+| Tags | `hookrelay`, `production` | `hookrelay`, `beta` |
+
+The beta host shuts down every day at 19:00 UTC and is started by hand, so its check follows a
+schedule (maintainer decision 2026-12-12): Healthchecks.io expects a ping at every cron time from
+04:00 to 18:55 UTC and stays quiet from 19:00 until the next morning. If the host is not pinging by
+04:10 UTC (the first cron time plus the grace time), the check goes down and notifies. A host
+started outside the window simply keeps the check green. If you usually start the beta host later
+than 04:00 UTC, move the cron's start hour in Healthchecks.io (for example `*/5 6-18 * * *`), and
+pause the check for days the host stays off. Production runs all day and keeps the simple check.
 
 The staging host has no check: it sends nothing (`private` mode).
 
@@ -727,8 +734,9 @@ addresses on 2026-12-12) whose addresses Resend does not promise to keep.
 1. Resend: create the API key for Alertmanager, and verify the notify domain of each environment with
    its DNS records: `notify.beta.hook-relay.dev` for the beta host and `notify.hook-relay.dev` for
    production.
-2. Healthchecks.io: create an account and one check per host with the settings above (period 5
-   minutes, grace 10 minutes, email notification to the maintainer), and copy each check's ping URL.
+2. Healthchecks.io: create an account and one check per host with the settings above (production:
+   simple, period 5 minutes, grace 10 minutes; beta: cron `*/5 4-18 * * *` in UTC, grace 10
+   minutes; email notification to the maintainer), and copy each check's ping URL.
 3. Record the settings above in `.env.prod`, and `HOOKRELAY_ALERT_SMTP_PORT=465` and
    `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf`.
 4. Add `alertmanager-smtp-password`, `alertmanager-heartbeat-url` (the host's own check) and a Grafana

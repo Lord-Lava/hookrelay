@@ -170,16 +170,31 @@ exporter or cAdvisor runs; a follow-up of the R9.2 game day, G-A4.
 Alertmanager routes it only to the `heartbeat` receiver: 10 seconds after it first arrives, then every
 4 to 5 minutes. On the beta host and in production that receiver POSTs to the host's Healthchecks.io
 ping URL. The URL is the secret file `alertmanager-heartbeat-url`, read at send time, and the body is
-the constant `{"ping": "hookrelay"}`, not alert data. Each host has its own check (period 5 minutes,
-grace 10 minutes), which notifies the maintainer when no ping has arrived for 15 minutes, and again
-when the pings resume. No inhibition rule targets the heartbeat. Every deployment's smoke check
-requires it to be active in Alertmanager for `heartbeat`. On the staging host
-(`HOOKRELAY_ALERT_RECEIVER=private`) and locally it is routed but pings nothing.
+Alertmanager's default webhook message for the heartbeat alert (its labels and annotations, never
+tenant data). Each host has its own check, which notifies the maintainer when no ping has arrived in
+time, and again when the pings resume:
+
+- production: a simple check, period 5 minutes, grace 10 minutes (a notification 15 minutes after
+  the last ping);
+- the beta host: a cron check, `*/5 4-18 * * *` in UTC, grace 10 minutes.
+
+The beta host shuts down every day at 19:00 UTC and is started by hand, so its check follows a
+schedule (maintainer decision 2026-12-12): Healthchecks.io expects a ping at every cron time from
+04:00 to 18:55 UTC and stays quiet from 19:00 until the next morning. If the host is not pinging by
+04:10 UTC (the first cron time plus the grace time), the check goes down and notifies. A host
+started outside the window simply keeps the check green. If you usually start the beta host later
+than 04:00 UTC, move the cron's start hour in Healthchecks.io (for example `*/5 6-18 * * *`), and
+pause the check for days the host stays off. Production runs all day and keeps the simple check.
+
+No inhibition rule targets the heartbeat. Every deployment's smoke check requires it to be active in
+Alertmanager for `heartbeat`. On the staging host (`HOOKRELAY_ALERT_RECEIVER=private`) and locally
+it is routed but pings nothing.
 
 **What a "down" notification means:** the host's alert path is not working. It could be any of
 these, and until it is found, every other alert of that host is unseen:
 
-- the host is off or deallocated (the beta host shuts down every day at 19:00 UTC);
+- the host is off or deallocated (the beta host shuts down every day at 19:00 UTC, which its
+  schedule covers; a beta host not started by 04:10 UTC is reported);
 - the host is locked after a boot (Alertmanager does not start without its secrets);
 - Prometheus or Alertmanager is down, or Prometheus does not reach Alertmanager;
 - the firewall does not admit port 443;
