@@ -218,9 +218,10 @@ if __name__ == '__main__':
 
 
 class AlertSmtpRelayTest(unittest.TestCase):
-    """ADR-040: the alert email's SMTP relay, the only SMTP egress of the host policy. The loader fills
-    set alert_smtp_v4 and one rule of chain alert_smtp_targets from HOOKRELAY_ALERT_SMTP_V4 and
-    HOOKRELAY_ALERT_SMTP_PORT, and adds nothing without them."""
+    """ADR-040: the alert email's SMTP relay, the only SMTP egress besides Keycloak's. From
+    HOOKRELAY_ALERT_SMTP_PORT the loader adds one rule to chain alert_smtp_targets: the port on public
+    addresses (special-purpose and platform addresses are dropped before the jump), or, with the
+    optional HOOKRELAY_ALERT_SMTP_V4, the port on those addresses only. Nothing without the port."""
 
     # The fake nft and the loader invocation of LoadEgressPolicyTest, without inheriting its tests.
     setUp = LoadEgressPolicyTest.setUp
@@ -235,37 +236,52 @@ class AlertSmtpRelayTest(unittest.TestCase):
                           encoding='utf-8')
         return config
 
+    def relay_lines(self, stdout):
+        return [line for line in stdout.splitlines()
+                if line.startswith(('add element inet hookrelay_egress alert_smtp_v4',
+                                    'add rule inet hookrelay_egress alert_smtp_targets'))]
+
     def test_givenRepositoryExample_whenBatchPrinted_thenNoRelayIsAdmitted(self):
-        # When: the example leaves both empty (the staging host, or a host before its relay is chosen)
+        # When: the example leaves the port empty (the staging host, or a host before its relay is set)
         result = self.run_loader('--print', '--config', str(CONFIG))
 
         # Then: Alertmanager then reaches nothing; the empty chain and set are the policy file's own
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertNotIn('add element inet hookrelay_egress alert_smtp_v4', result.stdout)
-        self.assertNotIn('add rule inet hookrelay_egress alert_smtp_targets', result.stdout)
+        self.assertEqual([], self.relay_lines(result.stdout))
 
-    def test_givenRelayAddressesAndPort_whenBatchPrinted_thenExactlyThoseOnThatPortAreAdmitted(self):
+    def test_givenOnlyThePort_whenBatchPrinted_thenThatPortIsAdmittedOnPublicAddresses(self):
         for port in ('465', '587'):
             with self.subTest(port=port):
-                # Given
-                config = self.config_with(HOOKRELAY_ALERT_SMTP_V4='192.0.2.25, 198.51.100.0/28', HOOKRELAY_ALERT_SMTP_PORT=port)
+                # Given: Resend's shape, whose addresses belong to a load balancer
+                config = self.config_with(HOOKRELAY_ALERT_SMTP_PORT=port)
 
                 # When
                 result = self.run_loader('--print', '--config', str(config))
 
-                # Then
+                # Then: one rule, no address list to go stale
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertIn('add element inet hookrelay_egress alert_smtp_v4 { 192.0.2.25,198.51.100.0/28 }', result.stdout)
-                self.assertIn(f'add rule inet hookrelay_egress alert_smtp_targets ip daddr @alert_smtp_v4 tcp dport {port} accept',
-                              result.stdout)
-                self.assertEqual(1, result.stdout.count('alert_smtp_targets ip daddr'))
+                self.assertEqual([f'add rule inet hookrelay_egress alert_smtp_targets tcp dport {port} accept'],
+                                 self.relay_lines(result.stdout))
+
+    def test_givenStaticAddressesAndPort_whenBatchPrinted_thenOnlyThoseOnThatPortAreAdmitted(self):
+        # Given: the optional tightening for a relay with published static addresses
+        config = self.config_with(HOOKRELAY_ALERT_SMTP_V4='192.0.2.25, 198.51.100.0/28', HOOKRELAY_ALERT_SMTP_PORT='587')
+
+        # When
+        result = self.run_loader('--print', '--config', str(config))
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(['add element inet hookrelay_egress alert_smtp_v4 { 192.0.2.25,198.51.100.0/28 }',
+                          'add rule inet hookrelay_egress alert_smtp_targets ip daddr @alert_smtp_v4 tcp dport 587 accept'],
+                         self.relay_lines(result.stdout))
 
     def test_givenIncompleteOrInvalidRelaySettings_whenBatchPrinted_thenRefusedBeforeAnything(self):
         cases = {
-            'addresses without a port': ({'HOOKRELAY_ALERT_SMTP_V4': '192.0.2.25'}, 'must be set together'),
-            'a port without addresses': ({'HOOKRELAY_ALERT_SMTP_PORT': '587'}, 'must be set together'),
-            'port 25': ({'HOOKRELAY_ALERT_SMTP_V4': '192.0.2.25', 'HOOKRELAY_ALERT_SMTP_PORT': '25'}, 'must be 465 or 587'),
-            'port 443': ({'HOOKRELAY_ALERT_SMTP_V4': '192.0.2.25', 'HOOKRELAY_ALERT_SMTP_PORT': '443'}, 'must be 465 or 587'),
+            'addresses without a port': ({'HOOKRELAY_ALERT_SMTP_V4': '192.0.2.25'}, 'needs HOOKRELAY_ALERT_SMTP_PORT'),
+            'port 25': ({'HOOKRELAY_ALERT_SMTP_PORT': '25'}, 'must be 465 or 587'),
+            'port 443': ({'HOOKRELAY_ALERT_SMTP_PORT': '443'}, 'must be 465 or 587'),
+            'two ports': ({'HOOKRELAY_ALERT_SMTP_PORT': '465,587'}, 'must be 465 or 587'),
             'a host name instead of addresses': ({'HOOKRELAY_ALERT_SMTP_V4': 'smtp.relay.example', 'HOOKRELAY_ALERT_SMTP_PORT': '587'},
                                                  'not an IPv4 address or CIDR'),
             'every address': ({'HOOKRELAY_ALERT_SMTP_V4': '0.0.0.0/0 x', 'HOOKRELAY_ALERT_SMTP_PORT': '587'},
@@ -289,7 +305,10 @@ class AlertSmtpRelayTest(unittest.TestCase):
         targets = text.split('chain alert_smtp_targets {', 1)[1].split('}', 1)[0]
         egress = text.split('chain from_alert_egress {', 1)[1].split('\n\t}', 1)[0]
 
-        # Then: only the loader admits a destination, and never a special-purpose or platform address
+        # Then: only the loader admits a destination, and never a special-purpose or platform address,
+        # so its port-only rule means public addresses only
         self.assertEqual('', '\n'.join(line for line in targets.splitlines() if line.strip() and not line.strip().startswith('#')))
         self.assertLess(egress.index('ip daddr @bogons_v4'), egress.index('jump alert_smtp_targets'))
         self.assertLess(egress.index('ip daddr @platform_v4'), egress.index('jump alert_smtp_targets'))
+        self.assertLess(egress.index('meta nfproto ipv6'), egress.index('jump alert_smtp_targets'))
+        self.assertLess(egress.index('ip saddr != 172.34.0.20'), egress.index('jump alert_smtp_targets'))

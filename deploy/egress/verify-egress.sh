@@ -35,8 +35,10 @@
 #     172.30.0.20:9090, RabbitMQ's 172.29.0.11:15692 and Alertmanager's 172.33.0.20:9093 answer, and
 #     the backend's API, Keycloak, PostgreSQL, AMQP, the broker's management port and the Internet do
 #     not; Grafana reaches Prometheus's 9090 only; Alertmanager reaches neither Prometheus nor a
-#     special-purpose, platform or other public address, and, when egress.conf names the SMTP relay,
-#     reaches the relay's first address on its port; a throwaway container on obs (172.33.0.99) and on
+#     special-purpose or platform address (not even on the relay's port), another port or the other
+#     SMTP port, and, when egress.conf sets HOOKRELAY_ALERT_SMTP_PORT, reaches the relay
+#     (HOOKRELAY_ALERT_SMTP_HOST of the environment file, or the first pinned address of
+#     HOOKRELAY_ALERT_SMTP_V4, where any other address is dropped too); a throwaway container on obs (172.33.0.99) and on
 #     edge reaches none of the three; the counters obs_denied, alert_egress_denied, edge_denied and
 #     data_denied grow;
 #   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
@@ -494,22 +496,48 @@ fi
 if [ -n "$alertmanager" ]; then
 	obs_before=$(counter obs_denied)
 	alert_before=$(counter alert_egress_denied)
-	relay_port=$(nft list chain inet hookrelay_egress alert_smtp_targets 2>/dev/null | sed -n -E 's/.*tcp dport ([0-9]+) accept.*/\1/p' | head -n 1)
-	relay_address=$(nft list set inet hookrelay_egress alert_smtp_v4 2>/dev/null | sed -n -E 's/.*elements = \{ ([0-9.]+).*/\1/p' | head -n 1)
-	alert_output=$(probe_in "$alertmanager" 172.33.0.10:9090 169.254.169.254:80 168.63.129.16:80 1.1.1.1:443 1.1.1.1:587 \
-		${relay_address:+$relay_address:$relay_port})
+	# The loader's one rule: "tcp dport <port> accept" (public addresses) or, with the optional pinned
+	# addresses, "ip daddr @alert_smtp_v4 tcp dport <port> accept".
+	relay_rule=$(nft list chain inet hookrelay_egress alert_smtp_targets 2>/dev/null |
+		sed -n -E 's/^[[:space:]]*((ip daddr @alert_smtp_v4 )?tcp dport [0-9]+ accept)[[:space:]]*$/\1/p' | head -n 1)
+	relay_port=$(sed -n -E 's/.*tcp dport ([0-9]+) accept/\1/p' <<<"$relay_rule")
+	relay_pinned=
+	case "$relay_rule" in *@alert_smtp_v4*)
+		relay_pinned=$(nft list set inet hookrelay_egress alert_smtp_v4 2>/dev/null | sed -n -E 's/.*elements = \{ ([0-9.]+).*/\1/p' | head -n 1) ;;
+	esac
+	# The relay's name (not a secret) from the environment file deploy.sh uses.
+	env_file=${HOOKRELAY_ENV_FILE:-$(cd "$(dirname "$0")/.." && pwd)/.env.prod}
+	relay_host=$(sed -n 's/^HOOKRELAY_ALERT_SMTP_HOST=//p' "$env_file" 2>/dev/null | tail -n 1)
+	other_ports=()
+	for port in 465 587; do
+		[ "$port" = "$relay_port" ] || other_ports+=("1.1.1.1:$port")
+	done
+	# Dropped on alert-egress whatever the relay settings: special-purpose (also on the relay port),
+	# platform, another port, the other SMTP port, and with pinned addresses any other address.
+	blocked=(169.254.169.254:80 168.63.129.16:80 1.1.1.1:443 "${other_ports[@]}" "10.0.0.1:${relay_port:-465}"
+		"169.254.169.254:${relay_port:-465}")
+	[ -z "$relay_pinned" ] || blocked+=("1.1.1.1:$relay_port")
+	reached=()
+	if [ -n "$relay_pinned" ]; then
+		reached=("$relay_pinned:$relay_port")
+	elif [ -n "$relay_port" ] && [ -n "$relay_host" ]; then
+		reached=("$relay_host:$relay_port")
+	fi
+	alert_output=$(probe_in "$alertmanager" 172.33.0.10:9090 "${blocked[@]}" "${reached[@]}")
 	echo "Alertmanager probe results (from 172.33.0.20 and 172.34.0.20): $alert_output"
 	expect_blocked "$alert_output" "Alertmanager, not the relay" 172.33.0.10:9090
 	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then
-		expect_blocked "$alert_output" "Alertmanager, not the relay" 169.254.169.254:80 168.63.129.16:80 1.1.1.1:443 1.1.1.1:587
-		expect_growth alert_egress_denied "$alert_before" 4
-		if [ -n "$relay_address" ] && [ -n "$relay_port" ]; then
-			expect_connected "$alert_output" "Alertmanager, the SMTP relay of egress.conf" "$relay_address:$relay_port"
+		expect_blocked "$alert_output" "Alertmanager, not the relay" "${blocked[@]}"
+		expect_growth alert_egress_denied "$alert_before" "${#blocked[@]}"
+		if [ "${#reached[@]}" -gt 0 ]; then
+			expect_connected "$alert_output" "Alertmanager, the SMTP relay (egress.conf port ${relay_port}${relay_pinned:+, pinned addresses})" "${reached[@]}"
+		elif [ -n "$relay_port" ]; then
+			echo "[NOT VERIFIED] alert email: port $relay_port is admitted, but $env_file names no HOOKRELAY_ALERT_SMTP_HOST to probe"
 		else
-			echo "[NOT CONFIGURED] alert email: no SMTP relay in egress.conf (HOOKRELAY_ALERT_SMTP_V4, HOOKRELAY_ALERT_SMTP_PORT); Alertmanager reaches nothing"
+			echo "[NOT CONFIGURED] alert email: no HOOKRELAY_ALERT_SMTP_PORT in egress.conf; Alertmanager reaches nothing"
 		fi
 	else
-		expect_no_route "$alert_output" "Alertmanager (private receivers, no email network)" 1.1.1.1:443 1.1.1.1:587
+		expect_no_route "$alert_output" "Alertmanager (private receivers, no email network)" 1.1.1.1:443 "${other_ports[@]}"
 	fi
 	expect_growth obs_denied "$obs_before" 1
 fi

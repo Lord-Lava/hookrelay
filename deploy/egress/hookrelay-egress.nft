@@ -27,11 +27,12 @@
 #   - obs (hr-obs, 172.33.0.0/24, monitoring, ADR-040): Prometheus (172.33.0.10) may open
 #     Alertmanager (172.33.0.20:9093) and Grafana (172.33.0.30) may open Prometheus (9090); nothing
 #     else, no IPv6. The network is internal, so nothing on it reaches the Internet.
-#   - alert-egress (hr-alert-egress, 172.34.0.0/24, ADR-040): Alertmanager (172.34.0.20) may open the
-#     configured SMTP relay only: the addresses of alert_smtp_v4 on the one TCP port of
-#     HOOKRELAY_ALERT_SMTP_PORT (465 or 587), both filled by the loader; nothing without them, nothing
-#     else (no special-purpose or platform address, no IPv6), and no new connection enters the bridge.
-#     The staging host's compose.alert-private.yml does not create the network at all.
+#   - alert-egress (hr-alert-egress, 172.34.0.0/24, ADR-040): Alertmanager (172.34.0.20) may open its
+#     SMTP relay on the one TCP port of HOOKRELAY_ALERT_SMTP_PORT (465 or 587), on public addresses
+#     only, like Keycloak on kc-egress; with HOOKRELAY_ALERT_SMTP_V4 also set, only those addresses
+#     (a tightening for a relay with static addresses). The loader fills it; nothing without the port,
+#     nothing else (no special-purpose or platform address, no IPv6), and no new connection enters
+#     the bridge. The staging host's compose.alert-private.yml does not create the network at all.
 #   - ingress (hr-ingress, Caddy's outbound network): TCP 80 and 443 to public addresses (ACME,
 #     certificate status), nothing else.
 #   - edge admission (decision D-07): every new connection to Caddy passes chain edge_admission, on
@@ -139,8 +140,9 @@ table inet hookrelay_egress {
 		flags interval
 	}
 
-	# Filled by the loader: the IPv4 addresses (or CIDRs) of the SMTP relay that sends alert email
-	# (HOOKRELAY_ALERT_SMTP_V4, ADR-040). Chain alert_smtp_targets admits only them, on one port.
+	# Filled by the loader when the operator pins the alert email's SMTP relay to static IPv4
+	# addresses or CIDRs (HOOKRELAY_ALERT_SMTP_V4, optional, ADR-040). When non-empty, chain
+	# alert_smtp_targets admits only them; otherwise any public address, on the one port.
 	set alert_smtp_v4 {
 		type ipv4_addr
 		flags interval
@@ -321,13 +323,15 @@ table inet hookrelay_egress {
 		counter name "obs_denied" drop
 	}
 
-	# Filled by the loader with HOOKRELAY_ALERT_SMTP_V4 and HOOKRELAY_ALERT_SMTP_PORT: "ip daddr
-	# @alert_smtp_v4 tcp dport <port> accept". Empty without them, so Alertmanager then sends nothing.
+	# Filled by the loader from HOOKRELAY_ALERT_SMTP_PORT: "tcp dport <port> accept" (any public address:
+	# special-purpose and platform addresses are dropped before the jump), or with HOOKRELAY_ALERT_SMTP_V4
+	# "ip daddr @alert_smtp_v4 tcp dport <port> accept". Empty without the port, so Alertmanager then
+	# reaches nothing.
 	chain alert_smtp_targets {
 	}
 
-	# Alertmanager's alert email (172.34.0.20, ADR-040): the configured SMTP relay's addresses on its one
-	# port, and nothing else.
+	# Alertmanager's alert email (172.34.0.20, ADR-040): its SMTP relay on public addresses and the one
+	# configured port, and nothing else.
 	chain from_alert_egress {
 		meta nfproto ipv6 counter name "alert_egress_denied" drop
 		ip saddr != 172.34.0.20 counter name "alert_egress_denied" drop
