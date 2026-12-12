@@ -81,14 +81,17 @@
 #
 # Monitoring (ADR-040): Prometheus, Alertmanager and Grafana run in every environment. Alert email is
 # required (HOOKRELAY_ALERT_RECEIVER=email) except on the staging host, which may route to receivers
-# that send nothing (private, with deploy/compose.alert-private.yml). For email the SMTP settings must
-# be valid, the secret file alertmanager-smtp-password present, and the loaded firewall must admit the
-# relay: its set alert_smtp_v4 must hold every IPv4 address of HOOKRELAY_ALERT_SMTP_HOST and chain
-# alert_smtp_targets the configured port. Before `up` the script renders Alertmanager's configuration
-# (deploy/observability/bin/render-alertmanager.py, into HOOKRELAY_RUNTIME_DIR); after it, Prometheus
-# and Alertmanager get SIGHUP so a changed configuration or rule file is loaded, and the smoke requires
-# both scrape targets up, Alertmanager active in Prometheus with the receivers of the selected mode,
-# and Grafana healthy.
+# that send nothing (private, with deploy/compose.alert-private.yml; only with
+# HOOKRELAY_ENVIRONMENT=staging and a HOOKRELAY_PUBLIC_HOST with the DNS label "staging"). For email the
+# SMTP settings must be valid, the secret file alertmanager-smtp-password present, and the loaded
+# firewall's chain alert_smtp_targets must admit the configured port (egress.conf
+# HOOKRELAY_ALERT_SMTP_PORT; no address is resolved or compared, so a provider's address change never
+# blocks a deployment or a rollback). Before `up` the script renders Alertmanager's configuration
+# (deploy/observability/bin/render-alertmanager.py, into HOOKRELAY_RUNTIME_DIR); after it, also after a
+# --recreate-* mode, Prometheus and Alertmanager get SIGHUP so a changed configuration or rule file is
+# loaded. The smoke requires both reloads to have succeeded after that signal, both scrape targets up,
+# Alertmanager active in Prometheus with the receivers of the selected mode, the always-firing
+# HookRelayAlertingHeartbeat active in Alertmanager for the receiver ticket, and Grafana healthy.
 #
 # Sourced (scripts/test_deploy_script.py), the script defines its functions and returns before the
 # main flow.
@@ -197,6 +200,7 @@ check_environment_file() {
 	for name in SIGNING_REENCRYPT_ON_STARTUP SIGNING_VERIFY_ON_STARTUP; do
 		[[ $(setting "$name") =~ ^(true|false)?$ ]] || fail "$name must be true or false"
 	done
+	check_environment_name
 	check_alert_receiver
 	# ADR-010 allows [A-Za-z0-9_-]{1,32}; a letter or digit first as well, because the label becomes a
 	# key-ring file name at the next rotation and the binding drops a leading dash (docs/secrets.md).
@@ -467,9 +471,19 @@ check_keyring() {
 }
 
 # Monitoring (ADR-040): the alert receiver mode. email (required on the beta host and in production)
-# needs valid SMTP settings; private only on the staging host. render-alertmanager.py --check applies
-# the same rules as the render itself and writes nothing.
+# needs valid SMTP settings; private only on the staging host, proved by two facts of the environment
+# file: HOOKRELAY_ENVIRONMENT=staging, and a public API host with the DNS label "staging" (such as
+# api.staging.hook-relay.dev). The second one is what Caddy's certificate and the DNS record are issued
+# for, so a staging file copied to another host fails here even with HOOKRELAY_ENVIRONMENT edited.
+# render-alertmanager.py --check then applies the render's own rules and writes nothing.
 alert_email() { [ "$(setting HOOKRELAY_ALERT_RECEIVER)" = email ]; }
+
+# The deployment name: service.environment of every log line, the alerts' environment label, and the
+# receiver rule below.
+check_environment_name() {
+	[[ $(setting HOOKRELAY_ENVIRONMENT) =~ ^(beta|staging|production)$ ]] ||
+		fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production"
+}
 
 check_alert_receiver() {
 	case "$(setting HOOKRELAY_ALERT_RECEIVER)" in
@@ -477,6 +491,8 @@ check_alert_receiver() {
 	private)
 		[ "$(setting HOOKRELAY_ENVIRONMENT)" = staging ] ||
 			fail "HOOKRELAY_ALERT_RECEIVER=private is for the staging host only (HOOKRELAY_ENVIRONMENT=staging): the beta host and production must send alert email (HOOKRELAY_ALERT_RECEIVER=email)"
+		[[ $(setting HOOKRELAY_PUBLIC_HOST) =~ (^|\.)staging\. ]] ||
+			fail "HOOKRELAY_ALERT_RECEIVER=private needs the staging host's own API name: HOOKRELAY_PUBLIC_HOST has no DNS label \"staging\" (such as api.staging.hook-relay.dev)"
 		;;
 	*) fail "HOOKRELAY_ALERT_RECEIVER must be email (the beta host and production) or private (the staging host only)" ;;
 	esac
@@ -496,33 +512,19 @@ add_compose_overlays() {
 	return 0
 }
 
-# Alert email (ADR-040): the loaded firewall admits the relay on the configured port, and every IPv4
-# address that HOOKRELAY_ALERT_SMTP_HOST resolves to on this host is in its set alert_smtp_v4 (a relay
-# whose addresses changed would otherwise be dropped, and alert email silently lost).
+# Alert email (ADR-040): the loaded firewall admits the relay's port, the environment file's
+# HOOKRELAY_ALERT_SMTP_PORT: "tcp dport <port> accept" (public addresses), or the same rule restricted
+# to the optional static addresses of HOOKRELAY_ALERT_SMTP_V4. Nothing is resolved here: the relay's
+# addresses may change at any time, which must never block a deployment or a rollback, and
+# Alertmanager authenticates the relay by its certificate's host name. The daily
+# HookRelayAlertingHeartbeat mail proves the path end to end.
 check_alert_egress() {
-	local host port targets elements addresses
+	local port targets
 	alert_email || return 0
-	host=$(setting HOOKRELAY_ALERT_SMTP_HOST)
 	port=$(setting HOOKRELAY_ALERT_SMTP_PORT)
 	targets=$(nft list chain inet hookrelay_egress alert_smtp_targets 2>/dev/null || true)
-	grep -Eq "ip daddr @alert_smtp_v4 tcp dport $port accept" <<<"$targets" ||
-		fail "alert email: the loaded firewall does not admit the SMTP relay on port $port: set HOOKRELAY_ALERT_SMTP_V4 and HOOKRELAY_ALERT_SMTP_PORT=$port in /etc/hookrelay/egress.conf and run 'systemctl reload hookrelay-egress' (deploy/README.md, Monitoring)"
-	elements=$(nft list set inet hookrelay_egress alert_smtp_v4 2>/dev/null || true)
-	addresses=$(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}' | sort -u | xargs)
-	[ -n "$addresses" ] || fail "alert email: HOOKRELAY_ALERT_SMTP_HOST $host does not resolve to an IPv4 address on this host"
-	# nft prints an interval set as addresses, CIDRs and ranges ("a-b").
-	python3 -c 'import ipaddress, re, sys
-listing, addresses = sys.argv[1], sys.argv[2].split()
-match = re.search(r"elements = \{([^}]*)\}", listing, re.S)
-def contains(item, address):
-    low, _, high = item.partition("-")
-    if high:
-        return ipaddress.ip_address(low) <= address <= ipaddress.ip_address(high)
-    return address in ipaddress.ip_network(item)
-items = [item.strip() for item in (match.group(1).split(",") if match else []) if item.strip()]
-missing = [text for text in addresses if not any(contains(item, ipaddress.ip_address(text)) for item in items)]
-sys.exit(1 if missing or not items else 0)' "$elements" "$addresses" >/dev/null ||
-		fail "alert email: $host resolves to addresses outside HOOKRELAY_ALERT_SMTP_V4 of the loaded firewall ($addresses): update /etc/hookrelay/egress.conf and run 'systemctl reload hookrelay-egress'"
+	grep -Eq "^[[:space:]]*(ip daddr @alert_smtp_v4 )?tcp dport $port accept\$" <<<"$targets" ||
+		fail "alert email: the loaded firewall does not admit the SMTP relay's port $port: set HOOKRELAY_ALERT_SMTP_PORT=$port in /etc/hookrelay/egress.conf and run 'systemctl reload hookrelay-egress' (deploy/README.md, Monitoring)"
 }
 
 check_host_policy() {
@@ -593,8 +595,11 @@ prepare_monitoring() {
 # Prometheus reads its configuration and rule files, Alertmanager its configuration, only at start or on
 # SIGHUP; a new checkout or a re-rendered file changes neither container's Compose configuration, so
 # `up` keeps them running with the old files. SIGHUP loads the current ones (a broken file is refused
-# and logged, and the running configuration stays; smoke_monitoring then fails).
+# and logged, and the running configuration stays). smoke_monitoring then requires a successful
+# reload after monitoring_reloaded_after, the signal's time.
+monitoring_reloaded_after=0
 reload_monitoring() {
+	monitoring_reloaded_after=$(date +%s)
 	compose kill -s SIGHUP prometheus alertmanager >/dev/null ||
 		fail "Prometheus and Alertmanager could not be signalled to reload their configuration"
 }
@@ -718,33 +723,54 @@ smoke_keycloak() { # the sign-in host serves realm hookrelay's discovery documen
 	note "smoke passed: $issuer discovery 200 with S256; /admin/, /realms/master/, /metrics and client registration 404 at the sign-in host"
 }
 
-# Monitoring (ADR-040), read inside the containers (nothing is published): both scrape targets up,
-# Alertmanager the only active Alertmanager of Prometheus with the receivers of the selected mode, and
-# Grafana healthy.
+# Monitoring (ADR-040), read inside the containers (nothing is published): Prometheus and Alertmanager
+# reloaded their configuration successfully after reload_monitoring's signal (each one's
+# *_config_last_reload_successful is 1 and its success timestamp is not older than the signal), both
+# scrape targets are up, Alertmanager is the only active Alertmanager of Prometheus with the receivers
+# of the selected mode, the always-firing HookRelayAlertingHeartbeat is active in Alertmanager for the
+# receiver ticket (rule evaluation, Prometheus to Alertmanager and the routing, end to end), and
+# Grafana is healthy.
 smoke_monitoring() {
-	local deadline targets managers status mode
+	local deadline targets managers status alerts prometheus_metrics alertmanager_metrics mode
 	mode=$(setting HOOKRELAY_ALERT_RECEIVER)
 	deadline=$((SECONDS + 180))
 	while :; do
 		targets=$(compose exec -T prometheus wget -q -T 5 -O- http://127.0.0.1:9090/api/v1/targets 2>/dev/null || true)
 		managers=$(compose exec -T prometheus wget -q -T 5 -O- http://127.0.0.1:9090/api/v1/alertmanagers 2>/dev/null || true)
+		prometheus_metrics=$(compose exec -T prometheus wget -q -T 5 -O- http://127.0.0.1:9090/metrics 2>/dev/null || true)
 		status=$(compose exec -T alertmanager wget -q -T 5 -O- http://127.0.0.1:9093/api/v2/status 2>/dev/null || true)
+		alerts=$(compose exec -T alertmanager wget -q -T 5 -O- http://127.0.0.1:9093/api/v2/alerts 2>/dev/null || true)
+		alertmanager_metrics=$(compose exec -T alertmanager wget -q -T 5 -O- http://127.0.0.1:9093/metrics 2>/dev/null || true)
 		if python3 -c 'import json, sys
-targets, managers, status, mode = sys.argv[1:5]
+targets, managers, status, alerts, mode, prometheus_metrics, alertmanager_metrics, after = sys.argv[1:9]
+def reloaded(metrics, prefix):
+    values = {}
+    for line in metrics.splitlines():
+        name, _, value = line.partition(" ")
+        if name in (prefix + "_successful", prefix + "_success_timestamp_seconds"):
+            values[name] = float(value)
+    return (values.get(prefix + "_successful") == 1
+            and values.get(prefix + "_success_timestamp_seconds", 0) >= float(after))
 health = {target["labels"]["job"]: target["health"] for target in json.loads(targets)["data"]["activeTargets"]}
 active = [entry["url"] for entry in json.loads(managers)["data"]["activeAlertmanagers"]]
 original = json.loads(status)["config"]["original"]
-sys.exit(0 if health.get("hookrelay-backend") == "up" and health.get("rabbitmq") == "up"
+heartbeat = [sorted(receiver["name"] for receiver in alert["receivers"]) for alert in json.loads(alerts)
+             if alert["labels"].get("alertname") == "HookRelayAlertingHeartbeat" and alert["status"]["state"] == "active"]
+sys.exit(0 if reloaded(prometheus_metrics, "prometheus_config_last_reload")
+         and reloaded(alertmanager_metrics, "alertmanager_config_last_reload")
+         and health.get("hookrelay-backend") == "up" and health.get("rabbitmq") == "up"
          and active == ["http://172.33.0.20:9093/api/v2/alerts"]
-         and ("email_configs" in original) == (mode == "email") else 1)' "$targets" "$managers" "$status" "$mode" 2>/dev/null &&
+         and ("email_configs" in original) == (mode == "email")
+         and heartbeat == [["ticket"]] else 1)' "$targets" "$managers" "$status" "$alerts" "$mode" \
+			"$prometheus_metrics" "$alertmanager_metrics" "$monitoring_reloaded_after" 2>/dev/null &&
 			compose exec -T grafana wget -q -T 5 -O /dev/null http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
 			break
 		fi
 		[ $SECONDS -lt $deadline ] ||
-			fail "monitoring: within 180 s Prometheus did not scrape hookrelay-backend and rabbitmq, Alertmanager 172.33.0.20:9093 was not its active Alertmanager with the $mode receivers, or Grafana was not healthy (docs/runbooks/README.md; the firewall's obs, edge and data rules?)"
+			fail "monitoring: within 180 s Prometheus or Alertmanager did not reload its configuration after the deployment's SIGHUP (their logs name the broken file), Prometheus did not scrape hookrelay-backend and rabbitmq, Alertmanager 172.33.0.20:9093 was not its active Alertmanager with the $mode receivers or had no active HookRelayAlertingHeartbeat for ticket, or Grafana was not healthy (docs/runbooks/README.md; the firewall's obs, edge and data rules?)"
 		sleep 5
 	done
-	note "smoke passed: Prometheus scrapes hookrelay-backend and rabbitmq, Alertmanager routes to the $mode receivers, Grafana is healthy"
+	note "smoke passed: Prometheus and Alertmanager reloaded their configuration, Prometheus scrapes hookrelay-backend and rabbitmq, Alertmanager routes to the $mode receivers (HookRelayAlertingHeartbeat active for ticket), Grafana is healthy"
 }
 
 smoke_dashboard() { # the dashboard host answers its health route through Caddy (FRONTEND_PLAN F.3)
@@ -786,8 +812,10 @@ start_stack() {
 	else
 		compose up --detach --wait --wait-timeout 300 --remove-orphans ||
 			fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
-		reload_monitoring
 	fi
+	# Every mode re-rendered Alertmanager's configuration (prepare_monitoring), and a new checkout may
+	# bring new rule files: load both into the running containers.
+	reload_monitoring
 }
 
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
