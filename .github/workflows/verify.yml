@@ -225,6 +225,24 @@ jobs:
           [ "$(route severity=critical alertname=HookRelayTargetDown)" = page ]
           [ "$(route severity=warning alertname=HookRelayFanoutPaused)" = ticket ]
           [ "$(route severity=info alertname=HookRelayDeadLetterAge)" = ticket ]
+          # The deployment hosts' monitoring (ADR-040): Prometheus's configuration with the rule directory
+          # where it reads it, and Alertmanager's configuration as render-alertmanager.py writes it for
+          # both receiver modes, email (beta, production) and private (staging), with the same routes.
+          docker run --rm --entrypoint promtool -e HOOKRELAY_ENVIRONMENT=ci -v "$PWD/deploy/observability/prometheus:/etc/prometheus/config:ro" -v "$PWD/deploy/alerts:/etc/prometheus/alerts:ro" "$prometheus" check config /etc/prometheus/config/prometheus.prod.yml
+          rendered=$(mktemp -d)
+          # The chosen provider's shape (Resend: implicit TLS on 465, user name resend).
+          printf '%s\n' HOOKRELAY_ALERT_RECEIVER=email HOOKRELAY_ENVIRONMENT=production HOOKRELAY_ALERT_SMTP_HOST=smtp.resend.com \
+            HOOKRELAY_ALERT_SMTP_PORT=465 HOOKRELAY_ALERT_SMTP_FROM=alerts@notify.hook-relay.dev HOOKRELAY_ALERT_SMTP_TO=ops@hook-relay.dev \
+            HOOKRELAY_ALERT_SMTP_USERNAME=resend > "$rendered/email.env"
+          printf '%s\n' HOOKRELAY_ALERT_RECEIVER=private HOOKRELAY_ENVIRONMENT=staging > "$rendered/private.env"
+          for mode in email private; do
+            python3 deploy/observability/bin/render-alertmanager.py --env-file "$rendered/$mode.env" --output-dir "$rendered/$mode"
+            docker run --rm --entrypoint amtool -v "$rendered/$mode:/cfg:ro" "$alertmanager" check-config /cfg/alertmanager.yml
+            routed() { docker run --rm --entrypoint amtool -v "$rendered/$mode:/cfg:ro" "$alertmanager" config routes test --config.file=/cfg/alertmanager.yml "$@"; }
+            [ "$(routed severity=critical alertname=HookRelayTargetDown)" = page ]
+            [ "$(routed severity=warning alertname=HookRelayFanoutPaused)" = ticket ]
+          done
+          grep -qx '  smtp_force_implicit_tls: true' "$rendered/email/alertmanager.yml"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: needs.changes.outputs.docs_only != 'true'
         with:
@@ -619,6 +637,13 @@ jobs:
           sudo deploy/egress/load-egress-policy.sh --print --config "$edge_config" --docker-daemon-config "$docker_config" |
             grep -F 'edge_admission jump edge_sources_only'
           sudo deploy/egress/load-egress-policy.sh --check --config "$edge_config" --docker-daemon-config "$docker_config"
+          # The alert email's SMTP relay (ADR-040): documentation addresses stand in for the provider's.
+          relay_config=$(mktemp)
+          sed -e 's#^HOOKRELAY_ALERT_SMTP_V4=.*#HOOKRELAY_ALERT_SMTP_V4=192.0.2.25, 198.51.100.0/28#' \
+            -e 's#^HOOKRELAY_ALERT_SMTP_PORT=.*#HOOKRELAY_ALERT_SMTP_PORT=587#' deploy/egress/egress.conf.example > "$relay_config"
+          sudo deploy/egress/load-egress-policy.sh --print --config "$relay_config" --docker-daemon-config "$docker_config" |
+            grep -F 'alert_smtp_targets ip daddr @alert_smtp_v4 tcp dport 587 accept'
+          sudo deploy/egress/load-egress-policy.sh --check --config "$relay_config" --docker-daemon-config "$docker_config"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: e2e-images
@@ -633,14 +658,17 @@ jobs:
         # renders repo1-storage-ca-file and refuses an untrusted server. The live checks against a
         # public Azure Blob Storage account report [SKIP] (not verified) when it is unreachable.
         run: python3 scripts/verify-postgres-image.py --image hookrelay-postgres:local --live-tls azureopendatastorage.blob.core.windows.net
-      - name: Verify the beta deployment topology live (Caddy TLS, private networks, file secrets, read-only containers)
+      - name: Verify the deployment topology live (Caddy TLS, private networks, file secrets, read-only containers, monitoring)
         # deploy/compose.prod.yml with deploy/compose.smoke.yml: Caddy on a loopback port with its
         # internal CA, generated secrets, the prod profile; asserts 401 with HSTS over verified TLS, 404
         # for Actuator at the edge, no published backend, database or broker port, liveness only inside
         # the container, read-only root filesystems, least-privilege roles and ingestion through the edge;
         # since step A.1 also the sign-in host (discovery, 404 for admin and master realm, forwarded and
         # log hygiene), Keycloak's database and role, configure-realm.sh and the API with Keycloak stopped;
-        # since step F.3 also the dashboard host (headers, access-log redaction) and the frontend container.
+        # since step F.3 also the dashboard host (headers, access-log redaction) and the frontend container;
+        # since ADR-040 also Prometheus, Alertmanager and Grafana healthy and unpublished, both scrape targets
+        # up, every rule loaded, the email receivers rendered, Grafana's sign-in and data source, and the
+        # stopped backend's HookRelayTargetDown routed to the receiver page.
         run: python3 scripts/verify-compose-prod.py --live --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local
   image-scans:
     # Every Trivy gate of the run's images and of the repository's secrets, the image SBOMs and the
@@ -723,10 +751,11 @@ jobs:
           set -euo pipefail
           scripts/scan-containers.sh
           python3 scripts/check-frontend-sbom.py backend/build/reports/trivy-frontend-sbom.cdx.json
-      - name: Scan the third-party images of the beta deployment
-        # Caddy, PostgreSQL, RabbitMQ and the staging receiver's Python image, pinned by digest under
-        # deploy/ (remediation step R8.3; docs/release-process.md, "Scan scope"); same threshold, with
-        # only the reviewed, version-scoped and expiring exceptions of deploy/trivyignore.yaml.
+      - name: Scan the third-party images of the deployment
+        # Caddy, RabbitMQ, Prometheus, Alertmanager, Grafana (ADR-040) and the staging receiver's Python
+        # image, pinned by digest under deploy/ (remediation step R8.3; docs/release-process.md, "Scan
+        # scope"); same threshold, with only the reviewed, version-scoped and expiring exceptions of
+        # deploy/trivyignore.yaml.
         if: always() && steps.trivy-cache.outcome == 'success'
         run: scripts/scan-deploy-images.sh
       - name: Preserve downloaded databases even when a scan fails (push to main only)

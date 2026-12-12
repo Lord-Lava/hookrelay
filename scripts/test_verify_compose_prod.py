@@ -191,8 +191,76 @@ COMPLIANT_CONFIG = {
         'hookrelay.signing.encryption-key', 'hookrelay.signing.decryption-keys',
         'spring.datasource.password', 'spring.rabbitmq.password', 'postgres-superuser-password',
         'rabbitmq-application-password.conf', 'keycloak.conf', 'keycloak-db-password',
-        'keycloak-dashboard-client-secret', 'hookrelay.console.keycloak-admin.client-secret')},
+        'keycloak-dashboard-client-secret', 'hookrelay.console.keycloak-admin.client-secret',
+        'grafana-admin-password', 'alertmanager-smtp-password')},
 }
+
+# Monitoring (ADR-040): Prometheus, Alertmanager and Grafana as compose.prod.yml resolves them.
+RUNTIME_DIR = '/etc/hookrelay/runtime'
+DEPLOY_DIR = str(verify.DEPLOY.resolve())
+
+
+def _bind(source, target):
+    return {'type': 'bind', 'source': source, 'target': target, 'read_only': True}
+
+
+def _volume(source, target):
+    return {'type': 'volume', 'source': source, 'target': target}
+
+
+COMPLIANT_CONFIG['services'].update({
+    'prometheus': {
+        **HARDENED,
+        'image': f'prom/prometheus:v3.16.0@{DIGEST}',
+        'user': '65534:65534',
+        'command': ['--config.file=/etc/prometheus/config/prometheus.prod.yml', '--storage.tsdb.path=/prometheus',
+                    '--storage.tsdb.retention.time=15d', '--storage.tsdb.retention.size=2GB',
+                    '--no-web.enable-lifecycle', '--web.listen-address=:9090',
+                    '--enable-feature=expand-external-labels'],
+        'environment': {'HOOKRELAY_ENVIRONMENT': 'beta'},
+        'volumes': [_bind(f'{DEPLOY_DIR}/observability/prometheus', '/etc/prometheus/config'),
+                    _bind(f'{DEPLOY_DIR}/alerts', '/etc/prometheus/alerts'),
+                    _volume('prometheus_data', '/prometheus')],
+        'deploy': {'resources': {'limits': {'memory': '402653184', 'cpus': 0.5, 'pids': 256}}},
+        'networks': {'edge': {'ipv4_address': '172.30.0.50'}, 'data': {'ipv4_address': '172.29.0.50'},
+                     'obs': {'ipv4_address': '172.33.0.10'}},
+    },
+    'alertmanager': {
+        **HARDENED,
+        'image': f'prom/alertmanager:v0.35.1@{DIGEST}',
+        'user': '65534:65534',
+        'command': ['--config.file=/etc/alertmanager/config/alertmanager.yml', '--storage.path=/alertmanager',
+                    '--cluster.listen-address=', '--web.listen-address=:9093'],
+        'secrets': [{'source': 'alertmanager-smtp-password', 'target': '/run/secrets/alertmanager-smtp-password'}],
+        'volumes': [_bind(f'{RUNTIME_DIR}/alertmanager', '/etc/alertmanager/config'),
+                    _volume('alertmanager_data', '/alertmanager')],
+        'deploy': {'resources': {'limits': {'memory': '134217728', 'cpus': 0.25, 'pids': 128}}},
+        'networks': {'obs': {'ipv4_address': '172.33.0.20'},
+                     'alert-egress': {'ipv4_address': '172.34.0.20', 'gw_priority': 1}},
+    },
+    'grafana': {
+        **HARDENED,
+        'image': f'grafana/grafana:13.3.3@{DIGEST}',
+        'user': '472:0',
+        'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=16m'],
+        'environment': dict(verify.GRAFANA_ENVIRONMENT, GF_SECURITY_ADMIN_USER='admin',
+                            GF_PLUGINS_DISABLE_PLUGINS=','.join(sorted(verify.GRAFANA_DISABLED_PLUGINS))),
+        'secrets': [{'source': 'grafana-admin-password', 'target': '/run/secrets/grafana-admin-password'}],
+        'volumes': [_bind(f'{DEPLOY_DIR}/observability/grafana/provisioning', '/etc/grafana/provisioning'),
+                    _bind(f'{DEPLOY_DIR}/observability/grafana/dashboards', '/var/lib/grafana/dashboards'),
+                    _volume('grafana_data', '/var/lib/grafana')],
+        'deploy': {'resources': {'limits': {'memory': '402653184', 'cpus': 0.5, 'pids': 256}}},
+        'networks': {'obs': {'ipv4_address': '172.33.0.30'}},
+    },
+})
+COMPLIANT_CONFIG['networks'].update({
+    'obs': {'driver': 'bridge', 'internal': True, 'enable_ipv6': False,
+            'driver_opts': {'com.docker.network.bridge.name': 'hr-obs'},
+            'ipam': {'config': [{'subnet': '172.33.0.0/24'}]}},
+    'alert-egress': {'driver': 'bridge', 'enable_ipv6': False,
+                     'driver_opts': {'com.docker.network.bridge.name': 'hr-alert-egress'},
+                     'ipam': {'config': [{'subnet': '172.34.0.0/24'}]}},
+})
 
 # The console block of the API site (step A.2 of docs/AUTH_PLAN.md, D).
 CONSOLE_BLOCK = '\t@console path_regexp console ^/v1(;[^/]*)?/console(;[^/]*)?(/|$)\n\trespond @console 404\n'
@@ -400,6 +468,9 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\toifname "hr-backup" ct state new counter name "backup_denied" drop
 \t\tiifname "hr-kc-egress" jump from_kc_egress
 \t\toifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop
+\t\tiifname "hr-obs" jump from_obs
+\t\tiifname "hr-alert-egress" jump from_alert_egress
+\t\toifname "hr-alert-egress" ct state new counter name "alert_egress_denied" drop
 \t\tiifname "hr-edge" jump from_edge
 \t\toifname "hr-ingress" ct state new jump edge_admission
 \t\tiifname "hr-*" counter name "unknown_bridge_denied" drop
@@ -409,6 +480,7 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\tct state established,related accept
 \t\tct state invalid drop
 \t\tip saddr 172.30.0.10 ip daddr 172.30.0.20 tcp dport {{ 8080, 9090 }} accept
+\t\tip saddr 172.30.0.50 ip daddr 172.30.0.20 tcp dport 9090 accept
 \t\tip saddr {{ 172.30.0.10, 172.30.0.20, 172.30.0.40 }} ip daddr 172.30.0.30 tcp dport 8080 accept
 \t\tip saddr 172.30.0.10 ip daddr 172.30.0.40 tcp dport 3000 accept
 \t\tip saddr 172.30.0.40 ip daddr 172.30.0.20 tcp dport 8080 accept
@@ -442,7 +514,33 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\tip saddr 172.29.0.20 ip daddr 172.29.0.10 tcp dport 5432 accept
 \t\tip saddr 172.29.0.20 ip daddr 172.29.0.11 tcp dport 5672 accept
 \t\tip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept
+\t\tip saddr 172.29.0.50 ip daddr 172.29.0.11 tcp dport 15692 accept
 \t\tcounter drop
+\t}}
+\tset alert_smtp_v4 {{
+\t\ttype ipv4_addr
+\t\tflags interval
+\t}}
+\tchain from_obs {{
+\t\tmeta nfproto ipv6 counter name "obs_denied" drop
+\t\tct state established,related accept
+\t\tct state invalid drop
+\t\tip saddr 172.33.0.10 ip daddr 172.33.0.20 tcp dport 9093 accept
+\t\tip saddr 172.33.0.30 ip daddr 172.33.0.10 tcp dport 9090 accept
+\t\tcounter name "obs_denied" drop
+\t}}
+\tchain alert_smtp_targets {{
+\t}}
+\tchain from_alert_egress {{
+\t\tmeta nfproto ipv6 counter name "alert_egress_denied" drop
+\t\tip saddr != 172.34.0.20 counter name "alert_egress_denied" drop
+\t\tct state established,related accept
+\t\tct state invalid drop
+\t\tip daddr @dns_resolvers_v4 meta l4proto {{ tcp, udp }} th dport 53 accept
+\t\tip daddr @bogons_v4 counter name "alert_egress_denied" drop
+\t\tip daddr @platform_v4 counter name "alert_egress_denied" drop
+\t\tjump alert_smtp_targets
+\t\tcounter name "alert_egress_denied" drop
 \t}}
 \tchain backup_targets {{
 \t}}
@@ -2867,3 +2965,320 @@ class LiveAssertionListTest(unittest.TestCase):
 if __name__ == '__main__':
     unittest.main()
 
+
+
+def compliant_private():
+    """compose.prod.yml with compose.alert-private.yml (the staging host): no email network, no SMTP secret."""
+    config = compliant()
+    del config['networks']['alert-egress']
+    del config['secrets']['alertmanager-smtp-password']
+    alertmanager = config['services']['alertmanager']
+    del alertmanager['secrets']
+    alertmanager['networks'] = {'obs': {'ipv4_address': '172.33.0.20'}}
+    return config
+
+
+def without_rule(policy, rule):
+    """policy with one line removed (it must exist exactly once)."""
+    assert policy.count(rule) == 1, rule
+    return policy.replace(rule + '\n', '')
+
+
+class MonitoringPolicyTest(unittest.TestCase):
+    """ADR-040: Prometheus, Alertmanager and Grafana in compose.prod.yml, their configuration, the alert
+    receiver modes and their flows in the host policy. Every case starts from a compliant fixture and
+    changes one thing (red first: the violation names the change)."""
+
+    def setUp(self):
+        self.render = verify.load_render_alertmanager()
+        self.routing = verify.ALERTMANAGER_ROUTING.read_text(encoding='utf-8')
+        self.env_example = verify.ENV_EXAMPLE.read_text(encoding='utf-8')
+        self.parse_yaml = verify.load_yaml_subset()
+
+    # ==================== COMPLIANT ====================
+
+    def test_givenCompliantMonitoring_whenChecked_thenNoViolation(self):
+        # Given
+        config = compliant()
+
+        # When
+        violations = (verify.check_config(config) + verify.check_monitoring(config, RUNTIME_DIR)
+                      + verify.check_memory_budget(config) + verify.check_monitoring_policy(COMPLIANT_POLICY)
+                      + verify.check_alert_private(compliant_private()))
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenRepositoryFiles_whenChecked_thenNoViolation(self):
+        # Given: the checked-in Prometheus configuration, renderer, routing and host policy
+        prometheus = self.parse_yaml(verify.PROMETHEUS_PROD_CONFIG.read_text(encoding='utf-8'))
+        policy = (verify.DEPLOY / 'egress' / 'hookrelay-egress.nft').read_text(encoding='utf-8')
+
+        # When
+        violations = (verify.check_prometheus_config(prometheus)
+                      + verify.check_alert_receivers(self.render, self.routing, self.env_example)
+                      + verify.check_monitoring_policy(policy))
+
+        # Then
+        self.assertEqual([], violations)
+
+    # ==================== SERVICES ====================
+
+    def test_givenMonitoringServiceDeviation_whenChecked_thenViolationNamesIt(self):
+        def service(config, name):
+            return config['services'][name]
+
+        def flags(config, name):
+            return service(config, name)['command']
+
+        cases = {
+            'Prometheus publishes 9090': (lambda c: service(c, 'prometheus').update(
+                ports=[{'target': 9090, 'published': '9091', 'host_ip': '127.0.0.1'}]), 'prometheus sets ports'),
+            'Grafana as root': (lambda c: service(c, 'grafana').update(user='0:0'), "grafana runs as '0:0'"),
+            'Alertmanager without a CPU limit': (lambda c: service(c, 'alertmanager')['deploy']['resources']['limits'].pop('cpus'),
+                                                 'alertmanager CPU limit is None'),
+            'Grafana without a process limit': (lambda c: service(c, 'grafana')['deploy']['resources']['limits'].pop('pids'),
+                                                'grafana has no process limit'),
+            'Prometheus with the Docker socket': (lambda c: service(c, 'prometheus')['volumes'].append(
+                _bind('/var/run/docker.sock', '/var/run/docker.sock')), 'prometheus mounts the Docker socket'),
+            'writable provisioning': (lambda c: service(c, 'grafana')['volumes'][0].update(read_only=False),
+                                      'grafana mounts /etc/grafana/provisioning writable'),
+            'host path for the rules': (lambda c: service(c, 'prometheus')['volumes'][1].update(source='/srv/rules'),
+                                        'prometheus mounts /srv/rules at /etc/prometheus/alerts'),
+            'Alertmanager configuration outside the runtime directory': (
+                lambda c: service(c, 'alertmanager')['volumes'][0].update(source='/tmp/alertmanager'),
+                'alertmanager mounts /tmp/alertmanager at /etc/alertmanager/config'),
+            '30 days of retention': (lambda c: flags(c, 'prometheus').__setitem__(2, '--storage.tsdb.retention.time=30d'),
+                                     'prometheus retention time is \'30d\''),
+            'no size cap': (lambda c: flags(c, 'prometheus').remove('--storage.tsdb.retention.size=2GB'),
+                            'prometheus has no retention size cap'),
+            'lifecycle API on': (lambda c: flags(c, 'prometheus').__setitem__(4, '--web.enable-lifecycle'),
+                                 'prometheus enables --web.enable-lifecycle'),
+            'admin API on': (lambda c: flags(c, 'prometheus').append('--web.enable-admin-api'),
+                             'prometheus enables --web.enable-admin-api'),
+            'no environment label': (lambda c: flags(c, 'prometheus').remove('--enable-feature=expand-external-labels'),
+                                     'prometheus does not label alerts with HOOKRELAY_ENVIRONMENT'),
+            'gossip on': (lambda c: flags(c, 'alertmanager').remove('--cluster.listen-address='),
+                          'alertmanager does not disable gossip'),
+            'anonymous Grafana': (lambda c: service(c, 'grafana')['environment'].update(GF_AUTH_ANONYMOUS_ENABLED='true'),
+                                  "grafana GF_AUTH_ANONYMOUS_ENABLED is 'true'"),
+            'Grafana sign-up': (lambda c: service(c, 'grafana')['environment'].update(GF_USERS_ALLOW_SIGN_UP='true'),
+                                "grafana GF_USERS_ALLOW_SIGN_UP is 'true'"),
+            'Tempo loaded': (lambda c: service(c, 'grafana')['environment'].update(
+                GF_PLUGINS_DISABLE_PLUGINS=','.join(sorted(verify.GRAFANA_DISABLED_PLUGINS - {'tempo'}))),
+                'grafana disables the plugins'),
+        }
+        for label, (change, detail) in cases.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                change(config)
+
+                # When
+                violations = verify.check_monitoring(config, RUNTIME_DIR)
+
+                # Then
+                self.assertIn('monitoring-services', rules(violations), label)
+                self.assertTrue(any(detail in violation.detail for violation in violations),
+                                f'{label}: {[violation.detail for violation in violations]}')
+
+    def test_givenGrafanaPasswordAsVariable_whenChecked_thenSecretViolation(self):
+        # Given: the value itself in the environment instead of the __FILE reference
+        config = compliant()
+        environment = config['services']['grafana']['environment']
+        environment.pop('GF_SECURITY_ADMIN_PASSWORD__FILE')
+        environment['GF_SECURITY_ADMIN_PASSWORD'] = 'x' * 32
+
+        # When
+        violations = verify.check_config(config) + verify.check_monitoring(config, RUNTIME_DIR)
+
+        # Then
+        self.assertIn('secret-in-environment', rules(violations))
+        self.assertIn('monitoring-services', rules(violations))
+
+    def test_givenMonitoringOnTheWrongNetworks_whenChecked_thenViolation(self):
+        cases = {
+            'Grafana on edge': lambda c: c['services']['grafana']['networks'].update(edge={'ipv4_address': '172.30.0.60'}),
+            'Prometheus with a gateway': lambda c: c['services']['prometheus']['networks'].update(
+                egress={'ipv4_address': '172.28.0.50'}),
+            'obs not internal': lambda c: c['networks']['obs'].pop('internal'),
+            'Alertmanager at another address': lambda c: c['services']['alertmanager']['networks']['obs'].update(
+                ipv4_address='172.33.0.99'),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                change(config)
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertTrue(rules(violations) & {'service-networks', 'internal-networks', 'static-addresses'}, label)
+
+    def test_givenSmtpSecretMountedElsewhere_whenChecked_thenViolation(self):
+        # Given: Grafana also mounts the relay password
+        config = compliant()
+        config['services']['grafana']['secrets'].append(
+            {'source': 'alertmanager-smtp-password', 'target': '/run/secrets/alertmanager-smtp-password'})
+
+        # When
+        violations = verify.check_secrets(config)
+
+        # Then
+        self.assertIn("secret alertmanager-smtp-password is mounted into ['alertmanager', 'grafana'], "
+                      'expected alertmanager only', [violation.detail for violation in violations])
+
+    # ==================== MEMORY BUDGET (AUTH_PLAN.md 5.10) ====================
+
+    def test_givenRepositoryLimits_whenBudgeted_thenTheyFitTheHostWithTheReserve(self):
+        # Given / When
+        total = verify.memory_total_mib(compliant())
+
+        # Then: the fixture carries compose.prod.yml's limits for the monitoring services
+        self.assertLessEqual(total, verify.HOST_MEMORY_MIB - verify.HOST_RESERVE_MIB)
+        self.assertEqual([], verify.check_memory_budget(compliant()))
+
+    def test_givenLimitsAboveTheHostBudget_whenBudgeted_thenViolation(self):
+        cases = {'Grafana at 2 GiB': ('grafana', str(2 * 1024 ** 3)), 'Prometheus without a limit': ('prometheus', None)}
+        for label, (name, memory) in cases.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                limits = config['services'][name]['deploy']['resources']['limits']
+                if memory is None:
+                    limits.pop('memory')
+                else:
+                    limits['memory'] = memory
+
+                # When
+                violations = verify.check_memory_budget(config)
+
+                # Then
+                self.assertEqual({'memory-budget'}, rules(violations), label)
+
+    # ==================== PROMETHEUS CONFIGURATION ====================
+
+    def test_givenPrometheusConfigDeviation_whenChecked_thenViolation(self):
+        def jobs(config):
+            return {job['job_name']: job for job in config['scrape_configs']}
+
+        cases = {
+            'backend by service name': lambda c: jobs(c)['hookrelay-backend']['static_configs'][0].update(
+                targets=['backend:9090']),
+            'RabbitMQ management port': lambda c: jobs(c)['rabbitmq']['static_configs'][0].update(
+                targets=['172.29.0.11:15672']),
+            'an extra job': lambda c: c['scrape_configs'].append({'job_name': 'postgres', 'static_configs': [
+                {'targets': ['172.29.0.10:5432']}]}),
+            'remote write': lambda c: c.update(remote_write=[{'url': 'https://metrics.example.com/write'}]),
+            'no environment label': lambda c: c['global'].pop('external_labels'),
+            'another Alertmanager': lambda c: c['alerting']['alertmanagers'][0]['static_configs'][0].update(
+                targets=['alertmanager:9093']),
+            'instance by address': lambda c: jobs(c)['hookrelay-backend'].pop('relabel_configs'),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                # Given
+                config = self.parse_yaml(verify.PROMETHEUS_PROD_CONFIG.read_text(encoding='utf-8'))
+                change(config)
+
+                # When
+                violations = verify.check_prometheus_config(config)
+
+                # Then
+                self.assertIn('monitoring-config', rules(violations), label)
+
+    # ==================== ALERT RECEIVERS ====================
+
+    def test_givenRendererThatAllowsPrivateOutsideStaging_whenChecked_thenViolation(self):
+        # Given: a renderer whose staging rule is weakened
+        with mock.patch.object(self.render, 'PRIVATE_ENVIRONMENTS', ('staging', 'beta', 'production')):
+            # When
+            violations = verify.check_alert_receivers(self.render, self.routing, self.env_example)
+
+        # Then
+        details = [violation.detail for violation in violations]
+        self.assertIn('private on the beta host is rendered instead of refused', details)
+        self.assertIn('private in production is rendered instead of refused', details)
+
+    def test_givenRendererWithoutTlsOrWithAnInlinePassword_whenChecked_thenViolation(self):
+        original = self.render.render
+        cases = {
+            'TLS not required': lambda text: text.replace('smtp_require_tls: true', 'smtp_require_tls: false'),
+            'implicit TLS left to the port guess': lambda text: text.replace('  smtp_force_implicit_tls: true\n', ''),
+            'STARTTLS mode not explicit': lambda text: text.replace('  smtp_force_implicit_tls: false\n', ''),
+            'inline password': lambda text: text.replace(
+                'smtp_auth_password_file: /run/secrets/alertmanager-smtp-password', 'smtp_auth_password: "x"'),
+            'routing changed': lambda text: text.replace('repeat_interval: 4h', 'repeat_interval: 1h'),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                # Given
+                with mock.patch.object(self.render, 'render', lambda routing, settings: change(original(routing, settings))):
+                    # When
+                    violations = verify.check_alert_receivers(self.render, self.routing, self.env_example)
+
+                # Then
+                self.assertIn('alert-receivers', rules(violations), label)
+
+    def test_givenPrivateOverlayDeviation_whenChecked_thenViolation(self):
+        cases = {
+            'SMTP secret still mounted': lambda c: c['services']['alertmanager'].update(
+                secrets=[{'source': 'alertmanager-smtp-password', 'target': '/run/secrets/alertmanager-smtp-password'}]),
+            'email network still joined': lambda c: c['services']['alertmanager']['networks'].update(
+                {'alert-egress': {'ipv4_address': '172.34.0.20', 'gw_priority': 1}}),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                # Given
+                config = compliant_private()
+                change(config)
+
+                # When
+                violations = verify.check_alert_private(config)
+
+                # Then
+                self.assertIn('alert-receivers', rules(violations), label)
+
+    # ==================== HOST POLICY ====================
+
+    def test_givenMonitoringPolicyWeakened_whenChecked_thenViolation(self):
+        prometheus_edge = '\t\tip saddr 172.30.0.50 ip daddr 172.30.0.20 tcp dport 9090 accept'
+        cases = {
+            'Prometheus to the API port': COMPLIANT_POLICY.replace(prometheus_edge,
+                                                                   prometheus_edge.replace('dport 9090', 'dport { 8080, 9090 }')),
+            'Prometheus to AMQP': COMPLIANT_POLICY.replace(
+                '\t\tip saddr 172.29.0.50 ip daddr 172.29.0.11 tcp dport 15692 accept',
+                '\t\tip saddr 172.29.0.50 ip daddr 172.29.0.11 tcp dport { 5672, 15692 } accept'),
+            'no Prometheus scrape of the backend': without_rule(COMPLIANT_POLICY, prometheus_edge),
+            'Alertmanager may open Prometheus': COMPLIANT_POLICY.replace(
+                '\t\tcounter name "obs_denied" drop',
+                '\t\tip saddr 172.33.0.20 ip daddr 172.33.0.10 tcp dport 9090 accept\n\t\tcounter name "obs_denied" drop'),
+            'obs not filtered': without_rule(COMPLIANT_POLICY, '\t\tiifname "hr-obs" jump from_obs'),
+            'general SMTP': COMPLIANT_POLICY.replace('\t\tjump alert_smtp_targets',
+                                                     '\t\tjump alert_smtp_targets\n\t\ttcp dport 587 accept'),
+            'relay set filled in the file': COMPLIANT_POLICY.replace(
+                '\tchain alert_smtp_targets {\n\t}',
+                '\tchain alert_smtp_targets {\n\t\tip daddr 0.0.0.0/0 tcp dport 587 accept\n\t}'),
+            'special-purpose addresses after the relay': COMPLIANT_POLICY.replace(
+                '\t\tip daddr @bogons_v4 counter name "alert_egress_denied" drop\n', '').replace(
+                '\t\tjump alert_smtp_targets\n',
+                '\t\tjump alert_smtp_targets\n\t\tip daddr @bogons_v4 counter name "alert_egress_denied" drop\n'),
+            'inbound into alert-egress': without_rule(
+                COMPLIANT_POLICY, '\t\toifname "hr-alert-egress" ct state new counter name "alert_egress_denied" drop'),
+            'Grafana on data': COMPLIANT_POLICY.replace(
+                '\t\tip saddr 172.29.0.50 ip daddr 172.29.0.11 tcp dport 15692 accept',
+                '\t\tip saddr 172.29.0.50 ip daddr 172.29.0.11 tcp dport 15692 accept\n'
+                '\t\tip saddr 172.33.0.30 ip daddr 172.29.0.10 tcp dport 5432 accept'),
+        }
+        for label, policy in cases.items():
+            with self.subTest(label):
+                # Given
+                self.assertNotEqual(COMPLIANT_POLICY, policy, label)
+
+                # When
+                violations = verify.check_monitoring_policy(policy)
+
+                # Then
+                self.assertIn('egress-policy', rules(violations), label)
