@@ -428,23 +428,27 @@ check_smtp_settings() {
 # on Keycloak having no Internet egress (PR #48 review, comment 25; CVE-2026-91403, the JDK's eMudhra
 # trust, until its SMTP re-review of 2026-12-12). A re-review stays refused until the maintainer
 # approves it (AGENTS.md section 4.5). The check fails closed (independent reviews of 2026-12-12) and
-# reads the file the way YAML does, without a YAML library:
+# reads the file against a fixed layout, without a YAML library, and refuses whatever it cannot read
+# with certainty (independent reviews of 2026-12-12; an allowlist, not a list of known tricks):
 #   - a missing file, or an entry or the list of entries in flow style (- {...}, vulnerabilities: [...]),
-#     is refused (a flow sequence inside a block entry, such as paths: [...], is read as text);
-#   - so is a layout it cannot read with certainty (independent review of the beta change, 2026-12-12):
-#     an entry is every list item at the indent of the first one under a top-level key, and it must
-#     hold exactly one id; content outside an entry, a list item at another indent, or a quoted
-#     scalar other than a one-line quoted id is refused, so no entry is skipped or merged into the
-#     one before it and no " #" inside quotes hides a marker;
-#   - whole-line comments and trailing " #" comments of plain lines are ignored (a block scalar such as
-#     the folded statement keeps its "#": there it is text; its header may carry an indentation and a
-#     chomping indicator, such as >2-);
-#   - an entry is refused when it says "Re-review before SMTP", "pending", "proposed", "not approved",
-#     "not yet approved" or "withdrawn" (any case, on any line of the entry, so a reworded or wrapped
-#     marker cannot slip through), or when it mentions SMTP, egress, a relay or mail (whole words, so
-#     the name HookRelay does not count) without the sentence "APPROVED by the maintainer on <date>."
-#     (at the start of the statement or after a full stop or semicolon, so "was APPROVED ..." does not
-#     count), whose date must be a real date and not in the future.
+#     is refused;
+#   - the only line at indent 0 is "vulnerabilities:"; every entry is a list item that starts with
+#     "- id: <id>" at one indent; its other keys are purls and paths (a block list or, for paths, a
+#     one-line [...] list of plain names), statement (a block scalar header only, such as >- or >2-)
+#     and expired_at (a date), each at most once; every entry has a statement. Anchors, aliases, tags,
+#     merge keys, quoted scalars, other keys and whitespace other than spaces (outside a statement:
+#     a non-breaking space, a tab) are refused, so no statement is hidden, skipped or merged into
+#     another entry;
+#   - whole-line comments and " #" comments after a plain value are ignored (a statement keeps its
+#     "#": there it is text);
+#   - an entry is refused when its statement says "Re-review before SMTP", "pending", "proposed",
+#     "not approved", "not yet approved" or "withdrawn" (any case, on any line, so a reworded or
+#     wrapped marker cannot slip through), or mentions SMTP, egress, the Internet, outbound traffic,
+#     a relay or mail (whole words, so the name HookRelay does not count) without the sentence
+#     "APPROVED by the maintainer on <date>." (at the start of the statement or after a full stop or
+#     semicolon, so "was APPROVED ..." does not count), whose date must be a real date and not in the
+#     future. A word list cannot catch every paraphrase of "no egress": the review of each exception
+#     (docs/dependency-review.md) stays the control, and this check is its backstop.
 # The maintainer's approval rewrites the statement, never this check.
 check_smtp_premises() {
 	local ignore_file=$deploy_dir/keycloak/trivyignore.yaml entries program
@@ -457,22 +461,24 @@ check_smtp_premises() {
 import datetime, re, sys
 
 UNREVIEWED = re.compile(r're-review before smtp|pending|proposed|not\s+(yet\s+)?approved|withdrawn', re.IGNORECASE)
-EXPOSED = re.compile(r'\b(smtp|egress|relays?|e-?mails?|mails?)\b', re.IGNORECASE)  # not HookRelay
-APPROVED = re.compile(r'(?:^|[.;]\s)APPROVED by the maintainer on (\d{4}-\d{2}-\d{2})\.(?=\s|$)')
-BLOCK = re.compile(r':\s*[>|]([1-9][+-]?|[+-][1-9]?)?\s*$')
-QUOTE = '["\x27]'
-ID = re.compile(r'^(?:-\s+)?' + QUOTE + r'?id' + QUOTE + r'?\s*:\s*(?:' + QUOTE + r'([^"\x27\s]+)' + QUOTE
-                + r'|([^"\x27\s]+))\s*$')
-QUOTED = re.compile(r'^(?:-\s+)?(?:[\w"\x27-]+\s*:\s*)?' + QUOTE)
+EXPOSED = re.compile(r'\b(smtp|egress|internet|outbound|relays?|e-?mails?|mails?)\b', re.IGNORECASE)  # not HookRelay
+APPROVED = re.compile(r'(?:^|[.;] )APPROVED by the maintainer on (\d{4}-\d{2}-\d{2})\.(?= |$)')
+TOKEN = r'[A-Za-z0-9][A-Za-z0-9:@/._+%~=-]*'
+ITEM = re.compile(r'^- id: (' + TOKEN + r')$')
+KEY = re.compile(r'^([a-z_]+):(?: (.*))?$')
+BLOCK = re.compile(r'^[>|]([1-9][+-]?|[+-][1-9]?)?$')
+LIST_ITEM = re.compile(r'^- (' + TOKEN + r')$')
+FLOW_LIST = re.compile(r'^\[ *' + TOKEN + r'( *, *' + TOKEN + r')* *\]$')
+DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 
-def layout(reason):
-    print('LAYOUT ' + reason)
+def layout(number, reason):
+    print(f'LAYOUT line {number}: {reason}')
     sys.exit(0)
 
 
 def approved(text):
-    for match in APPROVED.finditer(' '.join(text.split())):
+    for match in APPROVED.finditer(text.replace('\n', ' ')):  # a folded statement's lines
         try:
             if datetime.date.fromisoformat(match.group(1)) <= datetime.datetime.now(datetime.timezone.utc).date():
                 return True
@@ -481,50 +487,71 @@ def approved(text):
     return False
 
 
-entries, current, block, item_indent = [], None, None, None
-for number, raw in enumerate(open(sys.argv[1], encoding='utf-8').read().splitlines(), 1):
-    stripped = raw.strip()
+entries, entry, block, item_indent, key_indent, in_list, seen_root = [], None, None, None, None, None, False
+lines = open(sys.argv[1], encoding='utf-8').read().splitlines()
+for number, raw in enumerate(lines, 1):
     indent = len(raw) - len(raw.lstrip(' '))
+    stripped = raw.strip(' ')
     if block is not None and (not stripped or indent > block):
         if stripped:
-            current['text'].append(stripped)  # a line of a block scalar: "#" is text here
+            entry['statement'].append(stripped)  # a line of the statement: "#" is text here
         continue
     block = None
+    if any(character.isspace() and character != ' ' for character in raw):
+        layout(number, 'whitespace other than spaces')
     if not stripped or stripped.startswith('#'):
         continue
-    line = re.sub(r'\s+#.*$', '', raw)
-    body = line.strip()
+    line = re.sub(r' +#.*$', '', raw).rstrip(' ')
+    body = line.strip(' ')
     if re.search(r'^\s*-\s*[\[{]|^\s*vulnerabilities\s*:\s*[\[{]', line):
         print('FLOW')
         sys.exit(0)
     if indent == 0:
-        current = None  # a top-level key such as vulnerabilities:
+        if body != 'vulnerabilities:' or seen_root:
+            layout(number, 'the only top-level key is one "vulnerabilities:"')
+        seen_root = True
         continue
-    if re.match(r'^-(\s|$)', body) and (current is None or indent <= item_indent):
-        if item_indent is None:
-            item_indent = indent
-        if indent != item_indent:
-            layout(f'line {number}: a list item at another indent than the entries')
-        current = {'ids': [], 'text': []}
-        entries.append(current)
-    elif current is None:
-        layout(f'line {number}: content outside an entry')
-    current['text'].append(body)
-    match = ID.match(body)
-    if match:
-        current['ids'].append(match.group(1) or match.group(2))
-    elif QUOTED.match(body) or body.endswith(('"', "'")):
-        layout(f'line {number}: a quoted scalar (write statements as block scalars, statement: >-)')
-    if BLOCK.search(line):
-        # the scalar's lines are indented deeper than its key (after "- " on a list item's line)
-        block = indent + (len(body) - len(body[1:].lstrip()) if body.startswith('-') else 0)
+    if not seen_root:
+        layout(number, 'content before "vulnerabilities:"')
+    if body.startswith('-') and (item_indent is None or indent <= item_indent):
+        match = ITEM.match(body)
+        if not match or (item_indent is not None and indent != item_indent):
+            layout(number, 'every entry starts with "- id: <id>" at the indent of the first')
+        item_indent, key_indent, in_list = indent, indent + 2, None
+        entry = {'id': match.group(1), 'keys': {'id'}, 'statement': None}
+        entries.append(entry)
+        continue
+    if entry is None:
+        layout(number, 'content outside an entry')
+    if in_list is not None and indent > key_indent:
+        if in_list != indent and in_list != 0 or not LIST_ITEM.match(body):
+            layout(number, 'a list item of purls or paths is "- <plain name>"')
+        in_list = indent
+        continue
+    in_list = None
+    match = KEY.match(body)
+    if indent != key_indent or not match or match.group(1) in entry['keys']:
+        layout(number, f'a key of the entry {entry["id"]} that is not id, purls, paths, statement or expired_at once each')
+    key, value = match.group(1), match.group(2) or ''
+    entry['keys'].add(key)
+    if key in ('purls', 'paths') and value == '':
+        in_list = 0
+    elif key == 'paths' and FLOW_LIST.match(value):
+        pass
+    elif key == 'statement' and BLOCK.match(value):
+        entry['statement'] = []
+        block = key_indent
+    elif key == 'expired_at' and DATE.match(value):
+        pass
+    else:
+        layout(number, f'{key}: {value[:20]!r} (statement takes a block scalar, such as >-)')
 for entry in entries:
-    if len(entry['ids']) != 1:
-        layout(f'an entry with {len(entry["ids"])} ids')
+    if entry['statement'] is None:
+        layout(len(lines), f'the entry {entry["id"]} has no statement')
 for entry in entries:
-    text = '\n'.join(entry['text'])
+    text = '\n'.join(entry['statement'])
     if UNREVIEWED.search(text) or (EXPOSED.search(text) and not approved(text)):
-        print(entry['ids'][0])
+        print(entry['id'])
 PY
 	entries=$(python3 -c "$program" "$ignore_file") ||
 		fail "KEYCLOAK_SMTP_ENABLED=true, but deploy/keycloak/trivyignore.yaml could not be read"
@@ -532,7 +559,7 @@ PY
 		fail "KEYCLOAK_SMTP_ENABLED=true, but deploy/keycloak/trivyignore.yaml has an entry in flow style ({...} or [...]), which the SMTP check does not read: write every entry in block style"
 	fi
 	if [[ $entries == LAYOUT* ]]; then
-		fail "KEYCLOAK_SMTP_ENABLED=true, but the SMTP check cannot read deploy/keycloak/trivyignore.yaml with certainty (${entries#LAYOUT }): write every entry as a block list item with one id and its statement as a block scalar (statement: >-)"
+		fail "KEYCLOAK_SMTP_ENABLED=true, but the SMTP check cannot read deploy/keycloak/trivyignore.yaml with certainty (${entries#LAYOUT }): write every entry as \"- id: <id>\" with purls or paths, a block-scalar statement (statement: >-) and expired_at"
 	fi
 	entries=$(printf '%s\n' "$entries" | sort -u | xargs)
 	[ -z "$entries" ] ||

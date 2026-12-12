@@ -247,9 +247,10 @@ Prerequisites, all before the window:
 - **The Trivy exception is approved.** `deploy.sh` refuses `KEYCLOAK_SMTP_ENABLED=true` while an
   entry of [deploy/keycloak/trivyignore.yaml](../../deploy/keycloak/trivyignore.yaml) says "Re-review
   before SMTP", "pending", "proposed", "not approved", "not yet approved" or "withdrawn", or mentions
-  SMTP, egress, a relay or mail without the sentence "APPROVED by the maintainer on <date>." (a real
-  date, not in the future), and names the entries; it also refuses a file it cannot read with
-  certainty (every entry a block list item with one id and a block-scalar statement). CVE-2026-91403 (the JDK's trust in eMudhra intermediates) was re-reviewed for SMTP and
+  SMTP, egress, the Internet, outbound traffic, a relay or mail without the sentence "APPROVED by the
+  maintainer on <date>." (a real date, not in the future), and names the entries; it also refuses a
+  file outside its fixed layout (every entry `- id: <id>` with `purls` or `paths`, a block-scalar
+  `statement: >-` and `expired_at`, nothing else). CVE-2026-91403 (the JDK's trust in eMudhra intermediates) was re-reviewed for SMTP and
   **approved by the maintainer on 2026-12-12**, after a CCADB check that found no eMudhra
   intermediate left uncovered (D-A21, [dependency-review.md](../dependency-review.md#keycloak-smtp-through-resend--2026-12-12-question-q-a03)).
   Editing that statement so that it loses the approval, or any new exception that mentions SMTP, egress,

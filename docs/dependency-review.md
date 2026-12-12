@@ -2019,17 +2019,22 @@ which found nothing left to cover), D-A23, D-A24, D-A25 and D-A26 are each Accep
   `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9, reason, compensating controls, owner the
   maintainer, review date 2026-12-12, expiry 2027-01-04, removal when a Keycloak image's JDK
   distrusts the intermediates. `deploy/bin/deploy.sh` refuses `KEYCLOAK_SMTP_ENABLED=true`, failing
-  closed, while the ignore file is missing, holds an entry in flow style or a layout it cannot read
-  with certainty (an entry without exactly one id, content outside an entry, a list item at another
-  indent, a quoted scalar other than a one-line id), or an entry says "Re-review before SMTP",
-  "pending", "proposed", "not approved", "not yet approved" or "withdrawn" (any case, any line,
-  trailing comments of plain lines ignored), or mentions SMTP, egress, a relay or mail (whole words)
-  without the sentence "APPROVED by the maintainer on <YYYY-MM-DD>." (at the start of the statement or
-  after a full stop or semicolon) with a real date that is not in the future.
+  closed, while the ignore file is missing, holds an entry in flow style, or departs from a fixed
+  layout (only `vulnerabilities:` at indent 0; every entry `- id: <id>` with at most `purls`,
+  `paths`, a block-scalar `statement` and `expired_at`; no anchors, aliases, tags, merge keys, quoted
+  scalars, other keys or whitespace other than spaces outside a statement), or a statement says
+  "Re-review before SMTP", "pending", "proposed", "not approved", "not yet approved" or "withdrawn"
+  (any case, any line), or mentions SMTP, egress, the Internet, outbound traffic, a relay or mail
+  (whole words) without the sentence "APPROVED by the maintainer on <YYYY-MM-DD>." (at the start of
+  the statement or after a full stop or semicolon) with a real date that is not in the future. A word
+  list cannot catch every paraphrase of "no egress" (for example "cannot reach any host"): this
+  review stays the control, the check its backstop.
   `scripts/test_deploy_script.py` pins the committed statement as approved and checks that putting
   back "PROPOSED ... pending", withdrawing the approval or writing "NOT APPROVED" closes the gate
-  again, as does each layout bypass of the independent review (an id after the statement, a quoted id
-  key, a quoted statement, a block scalar with an indentation indicator).
+  again, as does each layout bypass of the two independent reviews (an id after the statement, a
+  quoted id key or statement, an indentation indicator, a top-level anchor and its alias, a merge key,
+  a tag or anchor before the block header, an approval in another key, a non-breaking space before
+  "#", a statement that names the Internet but not egress, an entry without a statement).
 
 ### Keycloak's email resend cooldown (D-A26)
 

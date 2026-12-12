@@ -303,12 +303,12 @@ class DeployScriptTest(unittest.TestCase):
         cases = {
             'the first entry with its id after the statement': (
                 '  - statement: >-\n      HIGH, matters only once Keycloak has egress.\n    id: CVE-2099-0002\n'
-                + self.APPROVED_ENTRY, 'CVE-2099-0002'),
+                + self.APPROVED_ENTRY, 'with certainty'),
             'a later entry with its id after the statement': (
                 self.APPROVED_ENTRY + '  - statement: >-\n      HIGH, the mail path only.\n    id: CVE-2099-0002\n',
-                'CVE-2099-0002'),
+                'with certainty'),
             'a quoted id key': (self.APPROVED_ENTRY + '  - "id": CVE-2099-0002\n    statement: >-\n      HIGH, the relay only.\n',
-                                'CVE-2099-0002'),
+                                'with certainty'),
             'an entry without an id': (self.APPROVED_ENTRY + '  - statement: >-\n      HIGH, unrelated.\n', 'with certainty'),
             'a quoted statement hiding a marker behind " #"': (
                 '  - id: CVE-2099-0002\n    statement: "HIGH, SMTP. #PROPOSED, pending. '
@@ -318,6 +318,26 @@ class DeployScriptTest(unittest.TestCase):
                 '      # PROPOSED, pending maintainer approval.\n', 'CVE-2099-0002'),
             'content outside an entry': ('  note: HIGH, egress only.\n' + self.APPROVED_ENTRY, 'with certainty'),
             'a list item at another indent': (self.APPROVED_ENTRY + '    - id: CVE-2099-0002\n', 'with certainty'),
+            # The second review: YAML features that hand Trivy a statement the reader never sees.
+            'an alias of a top-level anchor': (
+                'x-note: &s "HIGH, safe only while Keycloak has no Internet egress."\n', 'with certainty'),
+            'a merge key': (self.APPROVED_ENTRY + '  - id: CVE-2099-0002\n    <<: *b\n    statement: >-\n      HIGH, unrelated.\n',
+                            'with certainty'),
+            'a tag before the block header': (
+                '  - id: CVE-2099-0002\n    statement: !!str >-\n      HIGH, not reachable.\n'
+                '      # Safe only while Keycloak has no Internet egress.\n', 'with certainty'),
+            'an anchor before the block header': (
+                '  - id: CVE-2099-0002\n    statement: &a >-\n      HIGH, not reachable.\n', 'with certainty'),
+            'the approval in another key': (
+                '  - id: CVE-2099-0002\n    note: Reviewed. APPROVED by the maintainer on 2026-12-12.\n'
+                '    statement: >-\n      HIGH, safe only while Keycloak has no Internet egress.\n', 'with certainty'),
+            'a one-line statement with a non-breaking space before "#"': (
+                '  - id: CVE-2099-0002\n    statement: HIGH, mitigated for SMTP. APPROVED by the maintainer on '
+                '2026-12-12.\u00a0#\u00a0pending re-review\n', 'with certainty'),
+            'a statement without the word egress': (
+                '  - id: CVE-2099-0002\n    statement: >-\n      HIGH, harmless while Keycloak cannot reach the Internet.\n'
+                '    expired_at: 2099-01-01\n', 'CVE-2099-0002'),
+            'an entry without a statement': ('  - id: CVE-2099-0002\n    expired_at: 2099-01-01\n', 'with certainty'),
         }
         for label, (entries, expected) in cases.items():
             with self.subTest(label):

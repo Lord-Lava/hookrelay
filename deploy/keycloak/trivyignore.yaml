@@ -29,8 +29,9 @@ vulnerabilities:
     expired_at: 2027-01-04
   # deploy/bin/deploy.sh refuses KEYCLOAK_SMTP_ENABLED=true while a statement says "Re-review before
   # SMTP", "pending", "proposed", "not approved", "not yet approved" or "withdrawn", or mentions SMTP,
-  # egress, a relay or mail without the sentence "APPROVED by the maintainer on <YYYY-MM-DD>." (PR #48
-  # review, comment 25; every entry a block list item with one id and a block-scalar statement;
+  # egress, the Internet, outbound traffic, a relay or mail without the sentence "APPROVED by the
+  # maintainer on <YYYY-MM-DD>." (PR #48 review, comment 25; it also refuses any layout but
+  # "- id:", purls or paths, a block-scalar statement and expired_at per entry;
   # docs/runbooks/keycloak-operations.md, SMTP). The SMTP re-review of 2026-12-12 (Resend, Q-A03)
   # rewrote the statement below and the maintainer approved it the same day, so the gate is open for
   # it. Changing the statement in a way that drops the approval, or adding a marker, closes the gate
