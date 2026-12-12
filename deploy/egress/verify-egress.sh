@@ -247,6 +247,25 @@ expect_blocked() { # JSON, label, targets...
 		if [ "$outcome" = timeout ]; then pass "$label: $target blocked (no answer)"; else failed "$label: $target not blocked: $outcome"; fi
 	done
 }
+routed_into() { # address bridge: the host routes the address into the bridge (ip route get)
+	ip route get "$1" 2>/dev/null | grep -Eq "(^| )dev $2( |\$)"
+}
+# The inbound probes into hr-obs and hr-alert-egress assume the host routes their subnets into the
+# bridges (Docker gives an internal network's bridge its gateway address too). Without such a route
+# the packet would leave by the default route instead, so the target is reported as inconclusive
+# rather than probed; the first staging run confirms the route (deploy/README.md, Verification).
+monitoring_inbound_targets() { # candidate targets (address:port) -> those routed into their bridge
+	local target address bridge
+	for target in "$@"; do
+		address=${target%:*}
+		case $address in 172.33.0.*) bridge=hr-obs ;; 172.34.0.*) bridge=hr-alert-egress ;; *) continue ;; esac
+		if routed_into "$address" "$bridge"; then
+			printf '%s\n' "$target"
+		else
+			echo "[NOT VERIFIED] inconclusive: no host route from $address into $bridge (ip route get), so $target is not probed" >&2
+		fi
+	done
+}
 expect_growth() { # counter, before, minimum
 	local after
 	after=$(counter "$1")
@@ -505,13 +524,16 @@ if [ -n "$prometheus" ]; then
 	# so an answer (refused) means the packet got through.
 	obs_before=$(counter obs_denied)
 	alert_before=$(counter alert_egress_denied)
-	inbound_targets=(172.33.0.10:443)
-	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then inbound_targets+=(172.34.0.20:443); fi
-	monitoring_inbound=$(probe_from "$network" 172.28.0.99 "${inbound_targets[@]}")
-	echo "obs and alert-egress inbound probe results (from egress 172.28.0.99): $monitoring_inbound"
-	expect_blocked "$monitoring_inbound" "egress into the monitoring networks" "${inbound_targets[@]}"
-	expect_growth obs_denied "$obs_before" 1
-	[ "${#inbound_targets[@]}" -eq 1 ] || expect_growth alert_egress_denied "$alert_before" 1
+	candidates=(172.33.0.10:443)
+	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then candidates+=(172.34.0.20:443); fi
+	mapfile -t inbound_targets < <(monitoring_inbound_targets "${candidates[@]}")
+	if [ "${#inbound_targets[@]}" -gt 0 ]; then
+		monitoring_inbound=$(probe_from "$network" 172.28.0.99 "${inbound_targets[@]}")
+		echo "obs and alert-egress inbound probe results (from egress 172.28.0.99): $monitoring_inbound"
+		expect_blocked "$monitoring_inbound" "egress into the monitoring networks" "${inbound_targets[@]}"
+	fi
+	case " ${inbound_targets[*]} " in *" 172.33.0.10:443 "*) expect_growth obs_denied "$obs_before" 1 ;; esac
+	case " ${inbound_targets[*]} " in *" 172.34.0.20:443 "*) expect_growth alert_egress_denied "$alert_before" 1 ;; esac
 else
 	echo "[NOT VERIFIED] the monitoring rules (ADR-040): no running prometheus in Compose project $project"
 fi
@@ -632,9 +654,11 @@ elif create_restore_network; then
 	restore_before=$(counter restore_denied)
 	# The monitoring networks' addresses are public space too, which from_restore accepts on 443: only
 	# their inbound drops keep a restore out (counted there, not as restore_denied).
+	candidates=()
+	if [ -n "$prometheus" ]; then candidates+=(172.33.0.10:443); fi
+	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then candidates+=(172.34.0.20:443); fi
 	restore_inbound=()
-	if [ -n "$prometheus" ]; then restore_inbound+=(172.33.0.10:443); fi
-	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then restore_inbound+=(172.34.0.20:443); fi
+	[ "${#candidates[@]}" -eq 0 ] || mapfile -t restore_inbound < <(monitoring_inbound_targets "${candidates[@]}")
 	obs_before=$(counter obs_denied)
 	alert_before=$(counter alert_egress_denied)
 	restore_output=$(probe_from "$restore_network" 172.35.0.99 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80 \
