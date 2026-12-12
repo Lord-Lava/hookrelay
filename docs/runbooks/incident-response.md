@@ -150,6 +150,12 @@ fan-out-paused alerts, and `HookRelayDbPoolTimeouts` silences the dispatch-lag, 
 lease-expiry and sampler alerts. Every alert carries the label `environment` (beta, staging or
 production), so one mailbox can receive several hosts.
 
+Accepted risk (ADR-040, Consequences): alert e-mail depends on Resend's availability and on the
+shared Resend team's quota, and the dead man's switch does not detect a failing e-mail path; a
+Resend outage silently drops alert e-mail. The planned mitigation (PROPOSED, decision 47) would
+signal sustained e-mail notification failures to the Healthchecks.io check's `/fail`; until then
+check `alertmanager_notifications_failed_total{integration="email"}` when alert mail seems quiet.
+
 Known gaps. On-host monitoring dies with its host: a host that is off, locked or out of disk sends
 nothing, and a locked host starts neither Alertmanager (its SMTP password is a tmpfs secret) nor
 Grafana. The beta host check covers those cases from outside, but it sees only the API's answer: not a

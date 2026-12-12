@@ -5431,6 +5431,16 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
   (dependency-review.md, "Healthchecks.io"). Healthchecks.io stores the body, so whatever is added to
   the heartbeat rule's labels or annotations, or to Prometheus's external labels, later reaches it. An outage there raises false alarms or misses
   one; it never blocks a deployment.
+- *Accepted risk: alert email depends on Resend.* Alert email depends on Resend being available and
+  on the shared Resend team's quota (decision 18 of the maintainer's list, 2026-12-12). The
+  Healthchecks.io dead man's switch proves that Alertmanager is alive and routing; it does not detect
+  a failing email path. In v0.3.0 only Alertmanager sends through Resend (Keycloak's SMTP and the
+  backend's email come later), so quota exhaustion is unlikely, but a Resend outage silently drops
+  alert email. Planned mitigation, PROPOSED as decision 47 (lead's recommendation, 2026-12-12),
+  pending maintainer confirmation, and not part of this change: before Keycloak's SMTP or the
+  backend's email is enabled on the beta host, route sustained Alertmanager email-notification
+  failures (`alertmanager_notifications_failed_total{integration="email"}`) to the Healthchecks.io
+  check's `/fail` signal, so that Healthchecks.io notifies through its own mail.
 - *SMTP egress to any public address on one port.* Alertmanager, and only Alertmanager, could send
   mail on port 465 to any public SMTP server, not only Resend's. It is a pinned upstream image with
   a rendered configuration and no input from tenants. Pinning remains available as an option
