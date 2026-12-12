@@ -182,10 +182,17 @@ class DeployScriptTest(unittest.TestCase):
         """A deploy directory holding the committed trivyignore.yaml with the CVE-2026-91403 approval
         sentence replaced (the sentence must be there: the committed statement is the one under test)."""
         text = TRIVY_IGNORE.read_text(encoding='utf-8')
-        self.assertEqual(1, text.count(self.APPROVAL), 'the committed CVE-2026-91403 statement carries the approval')
+        # Only CVE-2026-91403's entry is edited: other entries may carry an approval of the same date
+        # (the glibc renewal of deps/glibc-image-refresh does).
+        start = text.index('  - id: CVE-2026-91403\n')
+        end = text.find('\n  - id: ', start + 1)
+        end = len(text) if end == -1 else end
+        entry = text[start:end]
+        self.assertEqual(1, entry.count(self.APPROVAL), 'the committed CVE-2026-91403 statement carries the approval')
         deploy_copy = self.work / 'deploy-committed'
         (deploy_copy / 'keycloak').mkdir(parents=True, exist_ok=True)
-        (deploy_copy / 'keycloak' / 'trivyignore.yaml').write_text(text.replace(self.APPROVAL, replacement))
+        (deploy_copy / 'keycloak' / 'trivyignore.yaml').write_text(
+            text[:start] + entry.replace(self.APPROVAL, replacement) + text[end:])
         return deploy_copy
 
     def test_givenTheCommittedReReviewApprovedByTheMaintainer_whenChecked_thenSmtpAccepted(self):
