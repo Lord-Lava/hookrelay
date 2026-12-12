@@ -1,0 +1,163 @@
+// Unit tests of scripts/check-allowlist.ts (Section 6.2). Red first: each fixture breaks one rule.
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { describe, test } from 'node:test';
+import { brand } from '../src/brand.ts';
+import { check, linkProblem, routeOf } from '../scripts/check-allowlist.ts';
+import { page, sources, tree } from './support.ts';
+
+const CONTENT = '---\ntitle: Home\ndescription: Home.\n---\n\nText.\n';
+
+function repository(extra: Record<string, string> = {}): string {
+  return tree({
+    'docs-site/src/content/docs/index.mdx': CONTENT,
+    'docs/receiving-webhooks.md': '# Receiver\n',
+    'docs-site/dist/index.html': page('<a href="/">Home</a>'),
+    'docs-site/dist/404.html': page('Not found'),
+    'docs-site/dist/_astro/page.js': '',
+    'docs-site/dist/release.json': '{}',
+    ...extra,
+  });
+}
+
+function run(root: string, overrides = {}): string[] {
+  return check({ root, dist: path.join(root, 'docs-site', 'dist'), sources: sources(overrides) });
+}
+
+describe('allowlist', () => {
+  // ==================== PASSING FIXTURE ====================
+
+  test('givenListedPagesRoutesAndOutputs_whenAllowlistChecked_thenNoViolations', () => {
+    // Given
+    const root = repository();
+
+    // When
+    const violations = run(root);
+
+    // Then
+    assert.deepEqual(violations, []);
+  });
+
+  // ==================== SOURCE RULES ====================
+
+  test('givenUnlistedContentFile_whenAllowlistChecked_thenFails', () => {
+    // Given: a page file that public-sources.json does not list
+    const root = repository({ 'docs-site/src/content/docs/internal.md': CONTENT });
+
+    // When
+    const violations = run(root);
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('internal.md is not listed')), violations.join('\n'));
+  });
+
+  test('givenListedFileMissing_whenAllowlistChecked_thenFails', () => {
+    // When
+    const violations = run(repository(), { published: ['docs/receiving-webhooks.md', 'docs-site/samples/node/missing.mjs'] });
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('missing.mjs does not exist')), violations.join('\n'));
+  });
+
+  test('givenPageImportingOutsideTheSite_whenAllowlistChecked_thenFails', () => {
+    // Given: a page that imports a repository file directly, around the public-content loader
+    const root = repository({ 'docs-site/src/content/docs/index.mdx': `${CONTENT}\nimport x from '../../../../docs/architecture.md';\n` });
+
+    // When
+    const violations = run(root);
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('imports ../../../../docs/architecture.md')), violations.join('\n'));
+  });
+
+  test('givenSampleNotPublished_whenAllowlistChecked_thenFails', () => {
+    // Given
+    const root = repository({ 'docs-site/src/content/docs/index.mdx': `${CONTENT}\n<Sample path="docs-site/samples/node/secret.mjs" lang="js" />\n` });
+
+    // When
+    const violations = run(root);
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('includes docs-site/samples/node/secret.mjs')), violations.join('\n'));
+  });
+
+  test('givenLinkIntoInternalDocs_whenAllowlistChecked_thenFails', () => {
+    // Given: a built page linking to an engineering document on GitHub and a source link to docs/
+    const internal = `https://github.com/${brand.github.owner}/${brand.github.repository}/blob/main/docs/architecture.md`;
+    const root = repository({
+      'docs-site/dist/index.html': page(`<a href="${internal}">architecture</a>`),
+      'docs-site/src/content/docs/index.mdx': `${CONTENT}\nSee [the runbook](../../../../docs/runbooks/README.md).\n`,
+    });
+
+    // When
+    const violations = run(root);
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('links into the repository')), violations.join('\n'));
+    assert.ok(violations.some((violation) => violation.includes('a repository path')), violations.join('\n'));
+  });
+
+  // ==================== LINK RULES ====================
+
+  test('givenLinksOfEveryKind_whenClassified_thenOnlyAllowedOnesPass', () => {
+    const repository = `https://github.com/${brand.github.owner}/${brand.github.repository}`;
+    const cases: [string, boolean][] = [
+      ['/quickstart/', true],
+      ['#headers', true],
+      [`${repository}/blob/main/SECURITY.md`, true],
+      [`${repository}/blob/main/LICENSE`, true],
+      ['https://www.standardwebhooks.com/', true],
+      [`https://${brand.hosts.docs}/quickstart/`, true],
+      [`${repository}/blob/main/docs/openapi.yaml`, false],
+      [`${repository}/tree/main/backend`, false],
+      ['https://cdn.example.com/script.js', false],
+      ['http://www.standardwebhooks.com/', false],
+    ];
+    for (const [href, allowed] of cases) {
+      // When
+      const problem = linkProblem(href, sources());
+
+      // Then
+      assert.equal(problem === null, allowed, `${href}: ${problem}`);
+    }
+  });
+
+  // ==================== BUILD OUTPUT RULES ====================
+
+  test('givenBuiltRouteNotListed_whenAllowlistChecked_thenFails', () => {
+    // Given: the build emitted a page nobody listed
+    const root = repository({ 'docs-site/dist/drafts/index.html': page('Draft') });
+
+    // When
+    const violations = run(root);
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('emitted /drafts/')), violations.join('\n'));
+  });
+
+  test('givenListedRouteNotBuilt_whenAllowlistChecked_thenFails', () => {
+    // When
+    const violations = run(repository(), { pages: [{ file: 'docs-site/src/content/docs/index.mdx', route: '/' },
+      { file: 'docs-site/src/content/docs/index.mdx', route: '/quickstart/' }] });
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('/quickstart/ was not built')), violations.join('\n'));
+  });
+
+  test('givenUnlistedNonHtmlOutput_whenAllowlistChecked_thenFails', () => {
+    // Given: server code that a compromised dependency could try to ship (Section 8.6)
+    const root = repository({ 'docs-site/dist/_worker.js': 'export default {}' });
+
+    // When
+    const violations = run(root);
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('_worker.js, which is not a listed output')), violations.join('\n'));
+  });
+
+  test('givenBuiltHtmlPaths_whenRouted_thenStarlightRoutes', () => {
+    assert.equal(routeOf('index.html'), '/');
+    assert.equal(routeOf('guides/verify-signatures/index.html'), '/guides/verify-signatures/');
+    assert.equal(routeOf('404.html'), '/404.html');
+  });
+});

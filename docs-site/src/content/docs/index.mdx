@@ -1,0 +1,32 @@
+---
+title: Developer documentation
+description: Send events with the machine API and receive signed webhooks with at-least-once delivery.
+since: 0.3.1
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import Claim from '../../components/Claim.astro';
+import { brand } from '../../brand.ts';
+
+{brand.productName} accepts events from your services through its machine API and delivers each
+event to the HTTPS endpoints that subscribe to it, as a signed `POST` request.
+<Claim id="at-least-once" /> Build receivers that verify every signature and tolerate duplicates.
+
+<CardGrid>
+  <Card title="Send events" icon="rocket">
+    Create a project and an API key in the dashboard, then send `POST /v1/events` with the key in
+    the `X-Api-Key` header. The [quickstart](/quickstart/) walks through it.
+  </Card>
+  <Card title="Receive webhooks" icon="approve-check">
+    Verify the `webhook-signature` header over the raw body, reject stale timestamps and
+    deduplicate by `webhook-id`. Start with [webhook signatures](/concepts/webhook-signatures/).
+  </Card>
+  <Card title="Use the dashboard" icon="laptop">
+    Projects, API keys, endpoints and deliveries are managed in the dashboard at
+    `{brand.hosts.dashboard}`.
+  </Card>
+</CardGrid>
+
+<LinkCard title="Quickstart" description="From a new project to a verified signature." href="/quickstart/" />
+<LinkCard title="Verify signatures" description="Tested samples in five languages." href="/guides/verify-signatures/" />
+<LinkCard title="Retries and duplicates" description="What at-least-once delivery means for your receiver." href="/concepts/retries-and-duplicates/" />

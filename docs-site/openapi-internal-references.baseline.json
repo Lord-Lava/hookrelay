@@ -1,0 +1,132 @@
+[
+  {
+    "pointer": "/info/description",
+    "rule": "internal-document",
+    "match": "AUTH_PLAN.md"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "internal-document",
+    "match": "AUTH_PLAN.md"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "internal-path",
+    "match": "docs/AUTH_PLAN.md"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "internal-path",
+    "match": "deploy/caddy"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "internal-path",
+    "match": "docs/AUTH_PLAN.md"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "internal-path",
+    "match": "docs/receiving-webhooks.md"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "internal-path",
+    "match": "backend/src/test/java/com/hookrelay/contract/OpenApiContractTest.java"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "adr-number",
+    "match": "ADR-029"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "adr-number",
+    "match": "ADR-023"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "decision-id",
+    "match": "D-A16"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "decision-id",
+    "match": "X-14"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "step-id",
+    "match": "A.2"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "step-id",
+    "match": "A.4"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "step-id",
+    "match": "A.5"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "step-id",
+    "match": "A.6"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "step-id",
+    "match": "A.8"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "step-id",
+    "match": "A.7"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "step-id",
+    "match": "A.8"
+  },
+  {
+    "pointer": "/info/description",
+    "rule": "step-id",
+    "match": "R7.2"
+  },
+  {
+    "pointer": "/paths/~1v1~1deliveries~1{deliveryId}~1replay/post/description",
+    "rule": "adr-number",
+    "match": "ADR-020"
+  },
+  {
+    "pointer": "/webhooks/eventDelivered/post/description",
+    "rule": "internal-path",
+    "match": "docs/receiving-webhooks.md"
+  },
+  {
+    "pointer": "/components/schemas/CreatedEndpointResult/properties/signingSecret/description",
+    "rule": "internal-path",
+    "match": "docs/receiving-webhooks.md."
+  },
+  {
+    "pointer": "/components/schemas/RotateSecretResult/properties/signingSecret/description",
+    "rule": "internal-path",
+    "match": "docs/receiving-webhooks.md."
+  },
+  {
+    "pointer": "/components/schemas/Delivery/properties/destinationUrl/description",
+    "rule": "adr-number",
+    "match": "ADR-019"
+  },
+  {
+    "pointer": "/components/schemas/Delivery/properties/policyVersion/description",
+    "rule": "adr-number",
+    "match": "ADR-018"
+  },
+  {
+    "pointer": "/components/schemas/WebhookDeliveryBody/description",
+    "rule": "adr-number",
+    "match": "ADR-013"
+  }
+]

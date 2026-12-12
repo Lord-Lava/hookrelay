@@ -1,0 +1,18 @@
+---
+// Shows one sample file of samples/ verbatim (Section 6.5): the page includes exactly the code that
+// CI executes. The file is read at build time through the public-content loader, which refuses any
+// path that public-sources.json does not list.
+import { Code } from '@astrojs/starlight/components';
+import { readPublishedFile } from '../../scripts/lib/sources.ts';
+
+interface Props {
+  path: string;
+  lang: string;
+  title?: string;
+}
+
+const { path, lang, title } = Astro.props;
+const code = readPublishedFile(path).replace(/\n$/, '');
+---
+
+<Code code={code} lang={lang} title={title ?? path.split('/').pop()} />
