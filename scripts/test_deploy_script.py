@@ -7,6 +7,7 @@ running Keycloak from files next to it (compose() scrubs the environment, so the
 variables) and records every call in state/docker-calls. No test needs root, Docker or a kernel
 firewall.
 """
+import datetime
 import fcntl
 import hashlib
 import json
@@ -22,6 +23,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 DEPLOY_SCRIPT = REPOSITORY / 'deploy' / 'bin' / 'deploy.sh'
 POLICY = REPOSITORY / 'deploy' / 'egress' / 'hookrelay-egress.nft'
 TRIVY_IGNORE = REPOSITORY / 'deploy' / 'keycloak' / 'trivyignore.yaml'
+RELAY_FILE = REPOSITORY / 'deploy' / 'keycloak' / 'smtp-relay.conf'
 
 FAKE_NFT = """#!/usr/bin/env bash
 listing=$(dirname "$0")/state/nft-listing
@@ -203,7 +205,7 @@ class DeployScriptTest(unittest.TestCase):
         for label, statement in cases.items():
             with self.subTest(label):
                 # When
-                result = self.premises('HIGH, unrelated to egress. Reviewed 2026-12-09.', statement)
+                result = self.premises('HIGH, unrelated to this change. Reviewed 2026-12-09.', statement)
 
                 # Then
                 self.assertEqual(1, result.returncode, label)
@@ -220,6 +222,48 @@ class DeployScriptTest(unittest.TestCase):
         # Then
         self.assertEqual(1, result.returncode)
         self.assertIn('CVE-2099-0001', result.stderr)
+
+    def test_givenAReviewerBypass_whenChecked_thenSmtpRefused(self):
+        # The bypasses of the independent review of 2026-12-12 (L7): each fixture's second entry
+        # must keep SMTP refused.
+        cases = {
+            'egress wording without SMTP': 'HIGH, mitigated for the outbound mail relay through egress.',
+            'relay wording without SMTP': 'HIGH, only the relay connection is affected.',
+            'the approval only in a trailing comment': 'HIGH, mitigated for SMTP. Owner: maintainer.'
+                                                       '\n    expired_at: 2099-01-01  # APPROVED by the maintainer on 2026-12-01',
+            'NOT APPROVED': 'HIGH, mitigated for SMTP. NOT APPROVED by the maintainer on 2026-12-01.',
+            'an impossible date': 'HIGH, mitigated for SMTP. APPROVED by the maintainer on 2026-99-99.',
+            'a future date': 'HIGH, mitigated for SMTP. APPROVED by the maintainer on 2099-01-01.',
+        }
+        for label, statement in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.premises('HIGH, unrelated to this change; HookRelay adds no extension. Reviewed 2026-12-09.', statement)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('CVE-2099-0002', result.stderr)
+                self.assertNotIn('CVE-2099-0001', result.stderr)
+
+    def test_givenAFlowStyleEntry_whenChecked_thenSmtpRefused(self):
+        cases = {
+            'a flow-style entry': '  - {id: CVE-2099-0009, statement: "HIGH, SMTP. APPROVED by the maintainer on 2026-12-13."}\n',
+            'a flow-style list': 'vulnerabilities: [{id: CVE-2099-0009}]\n',
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                # Given
+                deploy_copy = self.ignore_file_copy('HIGH, unrelated to this change; HookRelay adds no extension. Reviewed 2026-12-09.')
+                ignore_file = deploy_copy / 'keycloak' / 'trivyignore.yaml'
+                ignore_file.write_text(ignore_file.read_text(encoding='utf-8') + text)
+                self.settings(KEYCLOAK_SMTP_ENABLED='true')
+
+                # When
+                result = self.run_function('check_smtp_premises', f'deploy_dir={deploy_copy}')
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('flow style', result.stderr)
 
     def test_givenSmtpEnabledWithoutTheIgnoreFile_whenChecked_thenRefused(self):
         # Given
@@ -242,11 +286,12 @@ class DeployScriptTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
 
     def test_givenSmtpEnabledAfterTheMaintainerApprovedTheReReview_whenChecked_thenAccepted(self):
-        # Given: an SMTP re-review the maintainer approved, and an entry unrelated to egress
-        approved = 'HIGH, mitigated for SMTP by the trust store. APPROVED by the maintainer on 2026-12-13.'
+        # Given: an SMTP re-review the maintainer approved today (UTC), and an entry unrelated to egress
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+        approved = f'HIGH, mitigated for SMTP by the trust store. APPROVED by the maintainer on {today}.'
 
         # When
-        result = self.premises('HIGH, unrelated to egress. Reviewed 2026-12-09.', approved)
+        result = self.premises('HIGH, unrelated to this change. Reviewed 2026-12-09.', approved)
 
         # Then
         self.assertEqual(0, result.returncode, result.stderr)
@@ -254,13 +299,16 @@ class DeployScriptTest(unittest.TestCase):
     # ==================== SMTP SETTINGS (RESEND, Q-A03) ====================
 
     def resend(self, **values):
-        """Resend's documented relay settings (https://resend.com/docs/send-with-smtp) for staging."""
+        """Resend's relay settings (https://resend.com/docs/send-with-smtp) on the staging host, the only
+        environment that may send email until the abuse controls of D-A19 exist."""
         self.settings(**{'KEYCLOAK_SMTP_ENABLED': 'true', 'KEYCLOAK_SMTP_HOST': 'smtp.resend.com',
                          'KEYCLOAK_SMTP_PORT': '465', 'KEYCLOAK_SMTP_USER': 'resend',
-                         'KEYCLOAK_SMTP_FROM': 'no-reply@notify.staging.hook-relay.dev', **values})
+                         'KEYCLOAK_SMTP_FROM': 'no-reply@notify.staging.hook-relay.dev',
+                         'HOOKRELAY_ENVIRONMENT': 'staging', 'HOOKRELAY_PUBLIC_HOST': 'api.staging.hook-relay.dev',
+                         **values})
 
-    def test_givenResendSettings_whenChecked_thenAccepted(self):
-        for values in ({}, {'KEYCLOAK_SMTP_PORT': '587'}, {'KEYCLOAK_SMTP_REPLY_TO': 'support@hook-relay.dev'}):
+    def test_givenResendSettingsOnStaging_whenChecked_thenAccepted(self):
+        for values in ({}, {'KEYCLOAK_SMTP_REPLY_TO': 'support@hook-relay.dev'}):
             with self.subTest(values):
                 # Given
                 self.resend(**values)
@@ -272,20 +320,45 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
 
     def test_givenSmtpOff_whenChecked_thenNoSmtpValueIsRequired(self):
+        # Given: setUp's environment, KEYCLOAK_SMTP_ENABLED=false and no HOOKRELAY_ENVIRONMENT
+
         # When
         result = self.run_function('check_smtp_settings')
 
         # Then
         self.assertEqual(0, result.returncode, result.stderr)
 
+    def test_givenSmtpOnOutsideTheStagingHost_whenChecked_thenRefused(self):
+        cases = {
+            'the beta': ({'HOOKRELAY_ENVIRONMENT': 'beta', 'HOOKRELAY_PUBLIC_HOST': 'api.hook-relay.dev'},
+                         'only on the staging host'),
+            'production': ({'HOOKRELAY_ENVIRONMENT': 'production', 'HOOKRELAY_PUBLIC_HOST': 'api.hook-relay.dev'},
+                           'only on the staging host'),
+            'an unknown name': ({'HOOKRELAY_ENVIRONMENT': 'prod'}, 'HOOKRELAY_ENVIRONMENT must be beta, staging or production'),
+            'no name': ({'HOOKRELAY_ENVIRONMENT': ''}, 'HOOKRELAY_ENVIRONMENT must be beta, staging or production'),
+            'a staging file on another host': ({'HOOKRELAY_PUBLIC_HOST': 'api.hook-relay.dev'}, 'DNS label "staging"'),
+        }
+        for label, (values, message) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.resend(**values)
+
+                # When
+                result = self.run_function('check_smtp_settings')
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn(message, result.stderr)
+
     def test_givenInvalidSmtpSettings_whenChecked_thenRefused(self):
         cases = {
-            'port 2465': ({'KEYCLOAK_SMTP_PORT': '2465'}, 'KEYCLOAK_SMTP_PORT must be 465 or 587'),
-            'port 2587': ({'KEYCLOAK_SMTP_PORT': '2587'}, 'KEYCLOAK_SMTP_PORT must be 465 or 587'),
-            'port 25': ({'KEYCLOAK_SMTP_PORT': '25'}, 'KEYCLOAK_SMTP_PORT must be 465 or 587'),
+            'port 587 (STARTTLS is no longer allowed)': ({'KEYCLOAK_SMTP_PORT': '587'}, 'KEYCLOAK_SMTP_PORT must be 465'),
+            'port 2465': ({'KEYCLOAK_SMTP_PORT': '2465'}, 'KEYCLOAK_SMTP_PORT must be 465'),
+            'port 25': ({'KEYCLOAK_SMTP_PORT': '25'}, 'KEYCLOAK_SMTP_PORT must be 465'),
             'no host': ({'KEYCLOAK_SMTP_HOST': ''}, 'requires KEYCLOAK_SMTP_HOST'),
-            'host with a scheme': ({'KEYCLOAK_SMTP_HOST': 'smtps://smtp.resend.com'}, 'KEYCLOAK_SMTP_HOST must be a DNS name'),
-            'host with a port': ({'KEYCLOAK_SMTP_HOST': 'smtp.resend.com:465'}, 'KEYCLOAK_SMTP_HOST must be a DNS name'),
+            'another relay': ({'KEYCLOAK_SMTP_HOST': 'smtp.example.org'}, 'KEYCLOAK_SMTP_HOST must be smtp.resend.com'),
+            'a look-alike relay': ({'KEYCLOAK_SMTP_HOST': 'smtp.resend.com.example.org'}, 'KEYCLOAK_SMTP_HOST must be smtp.resend.com'),
+            'host with a scheme': ({'KEYCLOAK_SMTP_HOST': 'smtps://smtp.resend.com'}, 'KEYCLOAK_SMTP_HOST must be smtp.resend.com'),
             'no user': ({'KEYCLOAK_SMTP_USER': ''}, 'requires KEYCLOAK_SMTP_USER'),
             'no sender': ({'KEYCLOAK_SMTP_FROM': ''}, 'requires KEYCLOAK_SMTP_FROM'),
             'placeholder sender': ({'KEYCLOAK_SMTP_FROM': 'no-reply@notify.example.com'}, 'KEYCLOAK_SMTP_FROM is still a placeholder'),
@@ -302,8 +375,26 @@ class DeployScriptTest(unittest.TestCase):
                 result = self.run_function('check_smtp_settings')
 
                 # Then
-                self.assertEqual(1, result.returncode)
+                self.assertEqual(1, result.returncode, label)
                 self.assertIn(message, result.stderr)
+
+    def test_givenTheRelayFileChanged_whenChecked_thenTheNamedRelayIsTheOnlyOneAccepted(self):
+        # Given: a reviewed provider change edits deploy/keycloak/smtp-relay.conf alone
+        deploy_copy = self.work / 'deploy-other-relay'
+        (deploy_copy / 'keycloak').mkdir(parents=True)
+        (deploy_copy / 'keycloak' / 'smtp-relay.conf').write_text(
+            RELAY_FILE.read_text(encoding='utf-8').replace('smtp.resend.com', 'smtp.relay.example.org'))
+        self.resend(KEYCLOAK_SMTP_HOST='smtp.resend.com')
+
+        # When
+        old = self.run_function('check_smtp_settings', f'deploy_dir={deploy_copy}')
+        self.resend(KEYCLOAK_SMTP_HOST='smtp.relay.example.org')
+        new = self.run_function('check_smtp_settings', f'deploy_dir={deploy_copy}')
+
+        # Then
+        self.assertEqual(1, old.returncode)
+        self.assertIn('KEYCLOAK_SMTP_HOST must be smtp.relay.example.org', old.stderr)
+        self.assertEqual(0, new.returncode, new.stderr)
 
     # ==================== KEYCLOAK DATABASE PASSWORD ROTATION (comment 13) ====================
 

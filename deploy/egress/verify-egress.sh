@@ -23,13 +23,13 @@
 #     the discovery document), the backend also by the host names of its JWKS and Admin API URLs, which
 #     must resolve to 172.30.0.30 alone, nobody reaches its management port 9000 (not even Caddy, an allowlisted
 #     source), the throwaway edge container reaches neither port, Keycloak reaches PostgreSQL but not
-#     RabbitMQ on data, and without the SMTP overlay it has no route out. With the overlay
-#     (KEYCLOAK_SMTP_ENABLED=true, Resend's relay): a throwaway container at 172.32.0.99 reaches
-#     nothing, and a throwaway container on the egress network gets no answer from 172.32.0.30:443;
-#     Keycloak itself reaches KEYCLOAK_SMTP_HOST:KEYCLOAK_SMTP_PORT of deploy/.env.prod
-#     (HOOKRELAY_ENV_FILE; a TCP connection only, no TLS and no credential), but neither 443, 25,
-#     2465 or 2587 of a public address nor 465/587 of the metadata or a private address, each
-#     dropped and counted by kc_egress_denied;
+#     RabbitMQ on data (dropped and counted), and without the SMTP overlay it has no route out. With
+#     the overlay (KEYCLOAK_SMTP_ENABLED=true, Resend's relay): a throwaway container at 172.32.0.99
+#     reaches nothing, and a throwaway container on the egress network gets no answer from
+#     172.32.0.30:443; Keycloak itself reaches KEYCLOAK_SMTP_HOST on port 465 of deploy/.env.prod
+#     (HOOKRELAY_ENV_FILE; a TCP connection only, no TLS and no credential), while 443, 25, 587, 2465
+#     and 2587 of a public address and 465 of the metadata or a private address are each dropped (no
+#     answer: timeout's exit status 124, never a refusal) with kc_egress_denied growing for each;
 #   - the dashboard (FRONTEND_PLAN step F.3): Caddy reaches the frontend's listener 172.30.0.40:3000
 #     but no other port of it; the frontend reaches the backend's API and Keycloak's HTTP listener by
 #     the host names of its HOOKRELAY_BACKEND_INTERNAL_URL and HOOKRELAY_OIDC_INTERNAL_BASE_URL, which
@@ -359,14 +359,33 @@ if [ -n "$backend" ]; then
 			pass "Caddy cannot open Keycloak's management port 172.30.0.30:9000"
 		fi
 		expect_growth edge_denied "$edge_before" 1
-		keycloak_reach() { # address port -> open|closed, from inside the keycloak container (bash /dev/tcp)
-			docker exec "$keycloak" timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2" >/dev/null 2>&1 && echo open || echo closed
+		# A TCP connection from inside the keycloak container (bash /dev/tcp) under timeout 4:
+		# "open" (connected), "dropped" (timeout's exit status 124: no answer, the policy dropped it) or
+		# "error:<status>" (refused, no route, or docker exec failed). Only "dropped" counts as blocked:
+		# a refusal means the packet got through.
+		keycloak_probe() { # address port -> open | dropped | error:<status>
+			local status=0
+			docker exec "$keycloak" timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2" >/dev/null 2>&1 || status=$?
+			case $status in
+			0) echo open ;;
+			124) echo dropped ;;
+			*) echo "error:$status" ;;
+			esac
 		}
-		data_before=$(counter data_denied)
-		if [ "$(keycloak_reach 172.29.0.10 5432)" = open ]; then pass "Keycloak reaches PostgreSQL 172.29.0.10:5432"; else failed "Keycloak cannot reach PostgreSQL"; fi
-		if [ "$(keycloak_reach 172.29.0.11 5672)" = closed ]; then pass "Keycloak cannot open AMQP 172.29.0.11:5672"; else failed "Keycloak reached 172.29.0.11:5672"; fi
-		expect_growth data_denied "$data_before" 1
-		if [ "$(keycloak_reach 1.1.1.1 443)" = closed ]; then pass "Keycloak cannot reach the Internet on 443"; else failed "Keycloak reached 1.1.1.1:443"; fi
+		# A probe that the policy must drop, with the named counter growing by at least one for it.
+		expect_dropped() { # label counter address port
+			local before after outcome
+			before=$(counter "$2")
+			outcome=$(keycloak_probe "$3" "$4")
+			after=$(counter "$2")
+			if [ "$outcome" = dropped ] && [ $(( ${after:-0} - ${before:-0} )) -ge 1 ]; then
+				pass "$1: $3:$4 dropped ($2 +$(( ${after:-0} - ${before:-0} )))"
+			else
+				failed "$1: $3:$4 $outcome, $2 +$(( ${after:-0} - ${before:-0} )) (expected dropped and +1 or more)"
+			fi
+		}
+		if [ "$(keycloak_probe 172.29.0.10 5432)" = open ]; then pass "Keycloak reaches PostgreSQL 172.29.0.10:5432"; else failed "Keycloak cannot reach PostgreSQL"; fi
+		expect_dropped "Keycloak on data, AMQP" data_denied 172.29.0.11 5672
 		if docker network inspect "${project}_kc-egress" >/dev/null 2>&1; then
 			kc_before=$(counter kc_egress_denied)
 			kc_output=$(probe_from "${project}_kc-egress" 172.32.0.99 1.1.1.1:587 1.1.1.1:465)
@@ -382,25 +401,23 @@ if [ -n "$backend" ]; then
 			echo "kc-egress inbound probe results (from egress 172.28.0.99): $kc_inbound_output"
 			expect_blocked "$kc_inbound_output" "egress into kc-egress" 172.32.0.30:443
 			expect_growth kc_egress_denied "$kc_before" 1
-			# Keycloak's own SMTP path: the relay on the configured port, and nothing else.
-			kc_before=$(counter kc_egress_denied)
-			for target in 1.1.1.1:443 1.1.1.1:25 1.1.1.1:2465 1.1.1.1:2587 169.254.169.254:465 10.0.0.1:587; do
-				if [ "$(keycloak_reach "${target%:*}" "${target##*:}")" = closed ]; then
-					pass "kc-egress, Keycloak: $target blocked"
-				else
-					failed "kc-egress, Keycloak: $target reached"
-				fi
+			# Keycloak's own SMTP path: its relay on 465, and nothing else (decision D-A19: no 587).
+			for target in 1.1.1.1:443 1.1.1.1:25 1.1.1.1:587 1.1.1.1:2465 1.1.1.1:2587 169.254.169.254:465 10.0.0.1:465; do
+				expect_dropped "kc-egress, Keycloak" kc_egress_denied "${target%:*}" "${target##*:}"
 			done
-			expect_growth kc_egress_denied "$kc_before" 6
 			smtp_host=$(sed -n -E 's/^KEYCLOAK_SMTP_HOST=(.*)$/\1/p' "$env_file" 2>/dev/null | tail -n 1)
 			smtp_port=$(sed -n -E 's/^KEYCLOAK_SMTP_PORT=(.*)$/\1/p' "$env_file" 2>/dev/null | tail -n 1)
-			if ! [[ $smtp_host =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || ! [[ $smtp_port =~ ^(465|587)$ ]]; then
-				echo "[NOT VERIFIED] Keycloak's SMTP relay: no KEYCLOAK_SMTP_HOST DNS name and port 465 or 587 in $env_file"
-			elif [ "$(keycloak_reach "$smtp_host" "$smtp_port")" = open ]; then
+			if ! [[ $smtp_host =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || [ "$smtp_port" != 465 ]; then
+				echo "[NOT VERIFIED] Keycloak's SMTP relay: no KEYCLOAK_SMTP_HOST DNS name and port 465 in $env_file"
+			elif [ "$(keycloak_probe "$smtp_host" "$smtp_port")" = open ]; then
 				pass "Keycloak reaches its SMTP relay $smtp_host:$smtp_port through kc-egress"
 			else
 				failed "Keycloak cannot reach its SMTP relay $smtp_host:$smtp_port (DNS, the relay, or the host policy)"
 			fi
+		else
+			# Without the overlay Keycloak has no network with a gateway: the connection fails at once.
+			outcome=$(keycloak_probe 1.1.1.1 443)
+			if [[ $outcome == error:* ]]; then pass "Keycloak has no route to the Internet ($outcome on 1.1.1.1:443)"; else failed "Keycloak on 1.1.1.1:443 without the SMTP overlay: $outcome (expected no route)"; fi
 		fi
 	else
 		echo "[NOT VERIFIED] Keycloak's edge and data rules: no running keycloak in Compose project $project"

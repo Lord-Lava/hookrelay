@@ -1,13 +1,16 @@
 """Tests of deploy/keycloak/bin/configure-realm.sh against a fake `docker compose` (PR #48 review,
 comment 23): a failing kcadm.sh call must stop the script, never be read as "no roles"; and the
-realm's SMTP settings for Resend (AUTH_PLAN Q-A03, D-A19): port 465 is implicit TLS, 587 STARTTLS,
-authentication always on, the sender's display name from the realm template, "Forgot password" only
-with SMTP.
+realm's SMTP settings for Resend (AUTH_PLAN Q-A03, D-A19 to D-A25): only the relay and port of
+deploy/keycloak/smtp-relay.conf (smtp.resend.com, 465 implicit TLS), authentication always on, the
+password as the vault reference ${vault.smtp-password} and only with the vault file mounted, the
+sender's display name from the realm template, "Forgot password" only with SMTP, and no SMTP on an
+image that still trusts eMudhra.
 
 HOOKRELAY_COMPOSE names the fake, which plays kcadm.sh inside the keycloak container: it signs in,
 finds the three clients, accepts updates, lists roles from FAKE_* variables and records every role
-change in a log. A realm update's document is recorded with the SMTP password replaced by whether
-one was sent, so no test reads or asserts a secret value. The live smoke of
+change in a log. A realm update's document is recorded as sent, except that a literal SMTP password
+would be replaced by whether one was sent (the script sends only the vault reference
+${vault.smtp-password}), so no test reads or asserts a secret value. The live smoke of
 scripts/verify-compose-prod.py runs the script against Keycloak.
 """
 import json
@@ -28,6 +31,10 @@ while [ $# -gt 0 ] && [ "$1" != keycloak ]; do shift; done
 shift
 case "$1" in
 rm) exit 0 ;;
+test)
+  [ "$*" = "test -s /run/secrets/keycloak-vault/hookrelay_smtp-password" ] || { echo "fake compose: unexpected $*" >&2; exit 97; }
+  [ "${FAKE_VAULT_MISSING:-}" = 1 ] && exit 1
+  exit 0 ;;
 keytool)
   [ "${FAKE_KEYTOOL_FAIL:-}" = 1 ] && { echo "keytool error" >&2; exit 1; }
   printf '%b' "${FAKE_TRUSTSTORE:-Alias name: amazonrootca1\\nEntry type: trustedCertEntry\\nOwner: CN=Amazon Root CA 1, O=Amazon, C=US\\nIssuer: CN=Amazon Root CA 1, O=Amazon, C=US\\n}"
@@ -44,8 +51,8 @@ case " $* " in
 import json, sys
 document = json.load(sys.stdin)
 server = document.get("smtpServer") or {}
-if "password" in server:
-    server["password"] = bool(server["password"])
+if "password" in server and not server["password"].startswith("${vault."):
+    server["password"] = bool(server["password"])  # a literal password would be a secret: never recorded
 print(json.dumps(document, sort_keys=True))' >>"${FAKE_REALM_LOG:?}" ;;
 *" update "*) cat >/dev/null; exit 0 ;;
 *" get-roles "*" --uusername "*)
@@ -165,28 +172,36 @@ class ConfigureRealmTest(unittest.TestCase):
         self.assertEqual([{'resetPasswordAllowed': False, 'smtpServer': {}}], self.realm_updates())
         self.assertIn('forgot password off', result.stdout)
 
-    def test_givenResendOnEitherPort_whenConfigured_thenTlsModeFollowsThePort(self):
-        cases = {'465': ('true', 'false', 'implicit TLS'), '587': ('false', 'true', 'STARTTLS required')}
-        for port, (ssl, starttls, label) in cases.items():
-            with self.subTest(port=port):
-                # Given
-                self.realm_log.write_text('')
-                self.smtp_settings(KEYCLOAK_SMTP_PORT=port)
+    def test_givenResend_whenConfigured_thenImplicitTlsOn465AndThePasswordFromTheVault(self):
+        # Given
+        self.smtp_settings()
 
-                # When
-                result = self.configure()
+        # When
+        result = self.configure()
 
-                # Then
-                self.assertEqual(0, result.returncode, result.stderr)
-                [update] = self.realm_updates()
-                self.assertTrue(update['resetPasswordAllowed'])
-                self.assertEqual({'host': 'smtp.resend.com', 'port': port, 'ssl': ssl, 'starttls': starttls,
-                                  'auth': 'true', 'user': 'resend', 'password': True,
-                                  'from': 'no-reply@notify.staging.hook-relay.dev', 'fromDisplayName': 'HookRelay'},
-                                 update['smtpServer'])
-                self.assertIn(f'smtp.resend.com:{port}, {label}', result.stdout)
-                self.assertIn('forgot password on', result.stdout)
-                self.assertIn('trusts no eMudhra root', result.stdout)
+        # Then: the realm holds the vault reference, never the key (decision D-A22)
+        self.assertEqual(0, result.returncode, result.stderr)
+        [update] = self.realm_updates()
+        self.assertTrue(update['resetPasswordAllowed'])
+        self.assertEqual({'host': 'smtp.resend.com', 'port': '465', 'ssl': 'true', 'starttls': 'false',
+                          'auth': 'true', 'user': 'resend', 'password': '${vault.smtp-password}',
+                          'from': 'no-reply@notify.staging.hook-relay.dev', 'fromDisplayName': 'HookRelay'},
+                         update['smtpServer'])
+        self.assertIn('smtp.resend.com:465, implicit TLS', result.stdout)
+        self.assertIn('forgot password on', result.stdout)
+        self.assertIn('trusts no eMudhra root', result.stdout)
+
+    def test_givenTheVaultFileIsNotMounted_whenConfigured_thenRefusedWithoutWritingSmtp(self):
+        # Given: Keycloak started without deploy/compose.smtp.yml (no vault file)
+        self.smtp_settings()
+
+        # When
+        result = self.configure(FAKE_VAULT_MISSING='1')
+
+        # Then
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('hookrelay_smtp-password', result.stderr)
+        self.assertEqual([], self.realm_updates())
 
     def test_givenReplyTo_whenConfigured_thenRealmSendsReplyTo(self):
         # Given
@@ -202,12 +217,14 @@ class ConfigureRealmTest(unittest.TestCase):
 
     def test_givenInvalidSmtpSettings_whenConfigured_thenRefusedWithoutWritingSmtp(self):
         cases = {
-            'port 2465 (the host policy allows 465 and 587 only)': ({'KEYCLOAK_SMTP_PORT': '2465'}, 'KEYCLOAK_SMTP_PORT'),
-            'port 25': ({'KEYCLOAK_SMTP_PORT': '25'}, 'KEYCLOAK_SMTP_PORT'),
+            'port 587 (the host policy allows 465 only)': ({'KEYCLOAK_SMTP_PORT': '587'}, 'KEYCLOAK_SMTP_PORT must be 465'),
+            'port 2465': ({'KEYCLOAK_SMTP_PORT': '2465'}, 'KEYCLOAK_SMTP_PORT must be 465'),
+            'port 25': ({'KEYCLOAK_SMTP_PORT': '25'}, 'KEYCLOAK_SMTP_PORT must be 465'),
+            'another relay': ({'KEYCLOAK_SMTP_HOST': 'smtp.example.org'}, 'KEYCLOAK_SMTP_HOST must be smtp.resend.com'),
             'placeholder sender': ({'KEYCLOAK_SMTP_FROM': 'no-reply@notify.example.com'}, 'placeholder'),
             'sender without domain': ({'KEYCLOAK_SMTP_FROM': 'no-reply'}, 'KEYCLOAK_SMTP_FROM'),
             'placeholder reply-to': ({'KEYCLOAK_SMTP_REPLY_TO': 'support@example.org'}, 'placeholder'),
-            'host with a scheme': ({'KEYCLOAK_SMTP_HOST': 'smtps://smtp.resend.com'}, 'KEYCLOAK_SMTP_HOST'),
+            'host with a scheme': ({'KEYCLOAK_SMTP_HOST': 'smtps://smtp.resend.com'}, 'KEYCLOAK_SMTP_HOST must be smtp.resend.com'),
             'no user': ({'KEYCLOAK_SMTP_USER': ''}, 'KEYCLOAK_SMTP_USER'),
         }
         for label, (values, message) in cases.items():

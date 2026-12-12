@@ -59,6 +59,47 @@ class CheckImagePinsTest(unittest.TestCase):
         # Then
         self.assertEqual([], violations)
 
+    def test_givenStagesOfOneTagOnDifferentDigests_whenChecked_thenViolationReported(self):
+        # Given: Dependabot bumped one of two FROM lines of the same tag
+        other = 'sha256:' + 'fedcba9876543210' * 4
+        self.write('frontend/Dockerfile', f'FROM {JRE}@{DIGEST} AS build\nRUN true\nFROM {JRE}@{other}\n')
+
+        # When
+        violations = self.violations()
+
+        # Then
+        self.assertEqual([('frontend/Dockerfile', 3, 'dockerfile-same-base')], violations)
+
+    def test_givenKeycloakStagesOnDifferentReferences_whenChecked_thenViolationReported(self):
+        # Given: the Keycloak image edits the runtime stage's trust store and copies /opt/keycloak from
+        # the builder, so both must be the same image (decision D-A21)
+        keycloak = 'quay.io/keycloak/keycloak'
+        cases = {
+            'another digest': f'FROM {keycloak}:26.8.2@{DIGEST} AS builder\nFROM {keycloak}:26.8.2@sha256:{"ab" * 32}\n',
+            'another tag': f'FROM {keycloak}:26.8.2@{DIGEST} AS builder\nFROM {keycloak}:26.8.3@{DIGEST}\n',
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                # Given
+                self.write('deploy/keycloak/Dockerfile', text)
+
+                # When
+                violations = self.violations()
+
+                # Then
+                self.assertIn(('deploy/keycloak/Dockerfile', 2, 'keycloak-same-base'), violations)
+
+    def test_givenKeycloakStagesOnOneReference_whenChecked_thenAccepted(self):
+        # Given
+        reference = f'quay.io/keycloak/keycloak:26.8.2@{DIGEST}'
+        self.write('deploy/keycloak/Dockerfile', f'FROM {reference} AS builder\nRUN true\nFROM {reference}\n')
+
+        # When
+        violations = self.violations()
+
+        # Then
+        self.assertEqual([], violations)
+
     def test_givenUnpinnedFromVariations_whenChecked_thenEachReported(self):
         cases = (
             ('digest without tag', f'FROM eclipse-temurin@{DIGEST}\n'),

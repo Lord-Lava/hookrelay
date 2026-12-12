@@ -22,8 +22,8 @@
 #     frontend's listener (3000), and the frontend the backend's API (8080) but never its management
 #     port 9090 (F.3); the frontend joins no other network, so it reaches nothing else.
 #   - kc-egress (hr-kc-egress, 172.32.0.0/24, step A.1): only when the SMTP overlay compose.smtp.yml
-#     runs; Keycloak (172.32.0.30) may open TCP 465 and 587 to public addresses (its SMTP relay),
-#     nothing else, no IPv6, and no new connection enters the bridge.
+#     runs; Keycloak (172.32.0.30) may open TCP 465 to public addresses (its SMTP relay, implicit
+#     TLS), nothing else, no IPv6, and no new connection enters the bridge.
 #   - obs (hr-obs, 172.33.0.0/24, monitoring, ADR-040): Prometheus (172.33.0.10) may open
 #     Alertmanager (172.33.0.20:9093) and Grafana (172.33.0.30) may open Prometheus (9090); nothing
 #     else, no IPv6, and no new connection enters the bridge from another interface. The network is
@@ -353,7 +353,10 @@ table inet hookrelay_egress {
 	}
 
 	# Keycloak's SMTP egress (step A.1, network kc-egress of compose.smtp.yml): Keycloak (172.32.0.30)
-	# to an SMTP relay on a public address, TCP 465 (implicit TLS) or 587 (STARTTLS), and nothing else.
+	# to its SMTP relay on a public address, TCP 465 (implicit TLS) only, and nothing else: the relay
+	# and port of deploy/keycloak/smtp-relay.conf (decision D-A19, Resend; no STARTTLS port since
+	# 2026-12-12). The relay's addresses are not pinned: they belong to a cloud load balancer and change;
+	# TLS trust and the host-name check authenticate the relay.
 	chain from_kc_egress {
 		meta nfproto ipv6 counter name "kc_egress_denied" drop
 		ip saddr != 172.32.0.30 counter name "kc_egress_denied" drop
@@ -362,7 +365,7 @@ table inet hookrelay_egress {
 		ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept
 		ip daddr @bogons_v4 counter name "kc_egress_denied" drop
 		ip daddr @platform_v4 counter name "kc_egress_denied" drop
-		tcp dport { 465, 587 } accept
+		tcp dport 465 accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-kc-egress-deny: " level warn
 		counter name "kc_egress_denied" drop
 	}

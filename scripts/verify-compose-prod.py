@@ -227,6 +227,7 @@ RESTORE_NETWORK_HELPER = ROOT / 'scripts' / 'backup' / 'restore-network.sh'
 EGRESS_LOADER = DEPLOY / 'egress' / 'load-egress-policy.sh'
 RESTORE_NETWORK = {'network': 'hookrelay-restore', 'bridge': 'hr-restore', 'subnet': '172.35.0.0/24'}
 KEYCLOAK_DOCKERFILE = DEPLOY / 'keycloak' / 'Dockerfile'
+SMTP_RELAY_FILE = DEPLOY / 'keycloak' / 'smtp-relay.conf'
 STAGING_COMPOSE = DEPLOY / 'staging-receiver' / 'compose.yml'
 STAGING_ENV_EXAMPLE = DEPLOY / 'staging-receiver' / '.env.example'
 
@@ -384,15 +385,14 @@ KEYCLOAK_JAVA_OPTIONS = ('JAVA_OPTS', 'JAVA_OPTS_APPEND', 'JAVA_OPTS_KC_HEAP', '
 KEYCLOAK_JAVA_TRUST_OPTION = re.compile(r'javax\.net\.ssl\.|jdk\.security\.caDistrustPolicies|java\.security\.properties|truststore',
                                        re.IGNORECASE)
 # Mounts that would add certificates (conf/truststores, which Keycloak reads by default) or replace
-# the trust store or the JDK's security files.
-KEYCLOAK_TRUST_PATHS = ('/opt/keycloak/conf', '/etc/pki', '/usr/lib/jvm')
-# The stage of deploy/keycloak/Dockerfile that removes eMudhra from the Java trust store, and the copy
-# of its result into the runtime image.
-KEYCLOAK_TRUSTSTORE_STAGE = re.compile(r'^FROM \S+ AS truststore$', re.MULTILINE)
-KEYCLOAK_TRUSTSTORE_COPY = 'COPY --from=truststore /opt/truststore/cacerts /etc/pki/ca-trust/extracted/java/cacerts'
-# The SMTP block of deploy/.env.prod.example (Resend, https://resend.com/docs/send-with-smtp): off by
-# default, and a port the host policy allows (465 implicit TLS or 587 STARTTLS).
-SMTP_PORTS = ('465', '587')
+# the trust store or the JDK's security files (lib/security resolves to /etc/java/... on UBI 9).
+KEYCLOAK_TRUST_PATHS = ('/opt/keycloak/conf', '/etc/pki', '/etc/java', '/usr/lib/jvm')
+# The file vault of compose.smtp.yml (decision D-A22): KC_VAULT_DIR and the realm hookrelay's file of
+# the key smtp-password, the secret keycloak-smtp-password; only the SMTP overlay sets either.
+KEYCLOAK_VAULT_DIR = '/run/secrets/keycloak-vault'
+SMTP_SECRET = 'keycloak-smtp-password'
+KEYCLOAK_VAULT_FILE = f'{KEYCLOAK_VAULT_DIR}/hookrelay_smtp-password'
+FINGERPRINT = re.compile(r'\b[0-9A-F]{64}\b')
 PINNED_IMAGE = re.compile(r'^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$')
 APPLICATION_BODY_CAP = 270_336
 BOGONS_V4 = ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
@@ -810,6 +810,10 @@ def check_keycloak(config):
         target = str(volume.get('target') or '') if isinstance(volume, dict) else ''
         if any(target == path or target.startswith(path + '/') for path in KEYCLOAK_TRUST_PATHS):
             problem(f'keycloak mounts {target}: it would change the trust store of the image')
+    smtp = 'kc-egress' in (keycloak.get('networks') or {})
+    if 'KC_VAULT_DIR' in environment and (not smtp or environment['KC_VAULT_DIR'] != KEYCLOAK_VAULT_DIR):
+        problem(f'keycloak KC_VAULT_DIR is {environment["KC_VAULT_DIR"]!r}: only compose.smtp.yml sets it, '
+                f'to {KEYCLOAK_VAULT_DIR}')
     imports = [volume for volume in keycloak.get('volumes') or [] if volume.get('target') == KEYCLOAK_IMPORT]
     if len(imports) != 1 or not imports[0].get('read_only'):
         problem(f'keycloak does not mount the realm import read-only at {KEYCLOAK_IMPORT}')
@@ -1342,38 +1346,80 @@ def check_smtp_overlay(config):
                     if 'kc-egress' in (service.get('networks') or {}))
     if joined != ['keycloak']:
         found.append(Violation('smtp-overlay', f'kc-egress is joined by {joined}, expected keycloak only'))
-    attachment = ((config.get('services', {}).get('keycloak') or {}).get('networks') or {}).get('kc-egress') or {}
+    keycloak = config.get('services', {}).get('keycloak') or {}
+    attachment = (keycloak.get('networks') or {}).get('kc-egress') or {}
     if attachment.get('gw_priority') != 1:
         found.append(Violation('smtp-overlay', 'kc-egress is not keycloak\'s gateway network (gw_priority 1)'))
+    # The file vault (decision D-A22): the relay's key reaches Keycloak as one file of KC_VAULT_DIR.
+    if environment_of(keycloak).get('KC_VAULT_DIR') != KEYCLOAK_VAULT_DIR:
+        found.append(Violation('smtp-overlay', f'keycloak KC_VAULT_DIR is not {KEYCLOAK_VAULT_DIR}'))
+    if not any(item.get('source') == SMTP_SECRET and item.get('target') == KEYCLOAK_VAULT_FILE
+               for item in keycloak.get('secrets') or []):
+        found.append(Violation('smtp-overlay', f'keycloak does not mount {SMTP_SECRET} at {KEYCLOAK_VAULT_FILE}'))
+    users = sorted(name for name, service in config.get('services', {}).items()
+                   if any(item.get('source') == SMTP_SECRET for item in service.get('secrets') or []))
+    if users != ['keycloak']:
+        found.append(Violation('smtp-overlay', f'secret {SMTP_SECRET} is mounted into {users}, expected keycloak only'))
     return found
 
 
-def check_smtp_settings(env_example, dockerfile):
-    """The premises of Keycloak's SMTP (AUTH_PLAN Q-A03, D-A19): deploy/.env.prod.example keeps SMTP
-    off, names a port the host policy allows and no secret (the relay's API key is the secret file
-    keycloak-smtp-password only); deploy/keycloak/Dockerfile copies the trust store without eMudhra
-    into the runtime image (CVE-2026-91403)."""
+def relay_settings(text):
+    """KEY=VALUE lines of deploy/keycloak/smtp-relay.conf (comments and blank lines skipped)."""
+    return dict(line.split('=', 1) for line in text.splitlines() if line and not line.startswith('#') and '=' in line)
+
+
+def keycloak_stages(dockerfile):
+    """The FROM references of deploy/keycloak/Dockerfile and the text of its final stage."""
+    references = re.findall(r'^FROM\s+(\S+)', dockerfile, re.MULTILINE)
+    final = dockerfile[dockerfile.rindex('\nFROM '):] if '\nFROM ' in dockerfile else ''
+    return references, final
+
+
+def check_smtp_settings(env_example, dockerfile, relay):
+    """The premises of Keycloak's SMTP (AUTH_PLAN Q-A03, decisions D-A19 to D-A24):
+    deploy/keycloak/smtp-relay.conf names one relay (a DNS name) and port 465; deploy/.env.prod.example
+    keeps SMTP off, names that relay and port and no secret (the relay's API key is the secret file
+    keycloak-smtp-password only); deploy/keycloak/Dockerfile builds the file vault and edits the Java
+    trust of its final stage itself: the eMudhra root deleted and the cross-certified eMudhra
+    intermediates blocked by fingerprint (CVE-2026-91403), with every stage on the same base."""
     found = []
+
+    def problem(detail):
+        found.append(Violation('smtp-overlay', detail))
+
+    relay_values = relay_settings(relay)
+    relay_host = relay_values.get('KEYCLOAK_SMTP_RELAY_HOST', '')
+    relay_port = relay_values.get('KEYCLOAK_SMTP_RELAY_PORT', '')
+    if not re.fullmatch(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+', relay_host):
+        problem(f'smtp-relay.conf KEYCLOAK_SMTP_RELAY_HOST is {relay_host!r}, not a DNS name')
+    if relay_port != '465':
+        problem(f'smtp-relay.conf KEYCLOAK_SMTP_RELAY_PORT is {relay_port!r}, expected 465 (implicit TLS, D-A19)')
     settings = {}
     for line in env_example.splitlines():
         if line and not line.startswith('#') and '=' in line:
             key, value = line.split('=', 1)
             settings[key] = value
     if settings.get('KEYCLOAK_SMTP_ENABLED') != 'false':
-        found.append(Violation('smtp-overlay', f'.env.prod.example KEYCLOAK_SMTP_ENABLED is '
-                                               f'{settings.get("KEYCLOAK_SMTP_ENABLED")!r}, expected false'))
-    if settings.get('KEYCLOAK_SMTP_PORT') not in SMTP_PORTS:
-        found.append(Violation('smtp-overlay', f'.env.prod.example KEYCLOAK_SMTP_PORT is '
-                                               f'{settings.get("KEYCLOAK_SMTP_PORT")!r}, expected one of {SMTP_PORTS}'))
+        problem(f'.env.prod.example KEYCLOAK_SMTP_ENABLED is {settings.get("KEYCLOAK_SMTP_ENABLED")!r}, expected false')
+    if settings.get('KEYCLOAK_SMTP_HOST') != relay_host:
+        problem(f'.env.prod.example KEYCLOAK_SMTP_HOST is {settings.get("KEYCLOAK_SMTP_HOST")!r}, expected {relay_host!r}')
+    if settings.get('KEYCLOAK_SMTP_PORT') != relay_port:
+        problem(f'.env.prod.example KEYCLOAK_SMTP_PORT is {settings.get("KEYCLOAK_SMTP_PORT")!r}, expected {relay_port!r}')
     for key in sorted(settings):
         if key.startswith('KEYCLOAK_SMTP_') and SECRET_NAME.search(key):
-            found.append(Violation('smtp-overlay', f'.env.prod.example sets {key}: the SMTP password is the '
-                                                   'secret file keycloak-smtp-password'))
-    if not KEYCLOAK_TRUSTSTORE_STAGE.search(dockerfile) or 'keytool -delete' not in dockerfile:
-        found.append(Violation('smtp-overlay', 'deploy/keycloak/Dockerfile has no truststore stage that deletes '
-                                               'the eMudhra roots'))
-    if KEYCLOAK_TRUSTSTORE_COPY not in dockerfile.splitlines():
-        found.append(Violation('smtp-overlay', f'deploy/keycloak/Dockerfile lacks "{KEYCLOAK_TRUSTSTORE_COPY}"'))
+            problem(f'.env.prod.example sets {key}: the SMTP password is the secret file keycloak-smtp-password')
+    references, final = keycloak_stages(dockerfile)
+    if len(references) < 2 or len(set(references)) != 1:
+        problem(f'deploy/keycloak/Dockerfile stages are not on one base: {references}')
+    builder = dockerfile[:dockerfile.rindex('\nFROM ')] if '\nFROM ' in dockerfile else dockerfile
+    if not re.search(r'^\s*KC_VAULT=file\b', builder, re.MULTILINE):
+        problem('deploy/keycloak/Dockerfile does not build the file vault (KC_VAULT=file in the builder stage)')
+    if 'keytool -delete' not in final or 'blocked.certs' not in final:
+        problem('the final stage of deploy/keycloak/Dockerfile does not delete the eMudhra root and block the '
+                'cross-certified intermediates')
+    if len(set(FINGERPRINT.findall(final))) != 7:
+        problem(f'the final stage of deploy/keycloak/Dockerfile blocks {len(set(FINGERPRINT.findall(final)))} '
+                'intermediates, expected the 7 eMudhra intermediates that USERTrust certifies (CCADB, 2026-12-12)')
     return found
 
 
@@ -2166,7 +2212,7 @@ def check_monitoring_policy(text):
 def check_keycloak_policy(text):
     """Step A.1 (G.3): on edge only Caddy, the backend and the frontend reach Keycloak, on 8080 only
     (never the management port 9000); on data Keycloak reaches PostgreSQL only; kc-egress lets Keycloak
-    reach SMTP ports 465 and 587 on public addresses only."""
+    reach its SMTP relay's port (465, deploy/keycloak/smtp-relay.conf) on public addresses only."""
     found = []
 
     def require(condition, detail):
@@ -2200,7 +2246,9 @@ def check_keycloak_policy(text):
         require(any(re.match(rf'^ip daddr @{name}\b.*\bdrop$', rule) for rule in smtp),
                 f'from_kc_egress does not drop @{name}')
     ports = [match.group(1) for rule in smtp for match in [re.match(r'^tcp dport (.+) accept$', rule)] if match]
-    require(ports == ['{ 465, 587 }'], f'from_kc_egress accepts TCP ports {ports}, expected only {{ 465, 587 }}')
+    relay_port = relay_settings(SMTP_RELAY_FILE.read_text(encoding='utf-8')).get('KEYCLOAK_SMTP_RELAY_PORT')
+    require(ports == [relay_port], f'from_kc_egress accepts TCP ports {ports}, expected only {relay_port} '
+                                   '(deploy/keycloak/smtp-relay.conf)')
     require(smtp and smtp[-1].endswith('drop'), 'the kc-egress chain does not end with a drop')
     return found
 
@@ -2831,9 +2879,9 @@ def resolved_config(files, env_file, secrets_dir):
     return json.loads(result.stdout)
 
 
-def secret_names():
-    """The secret file names of compose.prod.yml's top-level secrets block."""
-    text = COMPOSE_FILE.read_text(encoding='utf-8')
+def secret_names(path=COMPOSE_FILE):
+    """The secret file names of a Compose file's top-level secrets block (compose.prod.yml by default)."""
+    text = path.read_text(encoding='utf-8')
     block = text.split('\nsecrets:\n', 1)[1].split('\nvolumes:\n', 1)[0]
     return re.findall(r'^  ([A-Za-z0-9._-]+):\s*$', block, re.MULTILINE)
 
@@ -2848,7 +2896,7 @@ def caddy_reader(path):
 def run_static():
     with tempfile.TemporaryDirectory(prefix='hookrelay-prod-static-') as scratch:
         secrets_dir = Path(scratch)
-        for name in secret_names():
+        for name in secret_names() + secret_names(SMTP_FILE):
             if name == KEYRING_SECRET:
                 (secrets_dir / name).mkdir()
             else:
@@ -2892,7 +2940,8 @@ def run_static():
         'compose': check_config(config) + check_host_guards(COMPOSE_FILE.read_text(encoding='utf-8')),
         'smtp': (check_smtp_overlay(smtp_config)
                  + check_smtp_settings(ENV_EXAMPLE.read_text(encoding='utf-8'),
-                                       KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'))),
+                                       KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'),
+                                       SMTP_RELAY_FILE.read_text(encoding='utf-8'))),
         'postgres-volume': (check_postgres_volume(config, DEFAULT_POSTGRES_VOLUME)
                             + check_postgres_volume(override_config, OVERRIDE_POSTGRES_VOLUME)),
         'monitoring': (check_monitoring(config, runtime_dir) + check_memory_budget(config)
@@ -2939,6 +2988,15 @@ def run_static():
 
 # ==================== LIVE MODE ====================
 
+def load_trust_check():
+    """trust_problems, expected_fingerprints and BLOCKED_CERTS of scripts/check-keycloak-trust.py."""
+    location = Path(__file__).with_name('check-keycloak-trust.py')
+    module_spec = importlib.util.spec_from_file_location('check_keycloak_trust', location)
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    return module
+
+
 def load_compose_helpers():
     """Report, SmokeFailure, poll_until and redact from scripts/verify-compose.py (one implementation)."""
     location = Path(__file__).with_name('verify-compose.py')
@@ -2954,7 +3012,8 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege',
                    'live-ingest-through-edge', 'live-broker-policies', 'live-auth-discovery',
                    'live-auth-hides-admin', 'live-auth-forwarded-headers', 'live-auth-log-redaction',
-                   'live-keycloak-database', 'live-configure-realm', 'live-backend-keycloak-by-name',
+                   'live-keycloak-database', 'live-configure-realm', 'live-keycloak-smtp-off',
+                   'live-backend-keycloak-by-name',
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-dashboard-edge', 'live-dashboard-stash-cap', 'live-dashboard-log-redaction',
                    'live-frontend-hardening', 'live-monitoring', 'live-grafana', 'live-alert-routed',
@@ -3396,6 +3455,36 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
                  f'Admin API users "{users}", clients "{clients}"; admin-cli password grant HTTP {password_grant[0]}'
                  + ''.join(f'; run {index}: {run.stderr.strip()[-200:]}' for index, run in enumerate(runs) if run.returncode)
                  + ('' if bootstrap.returncode == 0 else f'; bootstrap: {bootstrap.stderr.strip()[-200:]}'))
+
+    # SMTP off, the smoke's and every deployment's default (staging enables it for a verification window
+    # only): configure-realm.sh cleared the realm's SMTP server and turned "Forgot password" off
+    # (decision D-A20), and the running image trusts no eMudhra root and blocks the cross-certified
+    # eMudhra intermediates of deploy/keycloak/Dockerfile (decision D-A21; scripts/check-keycloak-trust.py).
+    trust = load_trust_check()
+    kcadm_config = '/tmp/kcadm.smoke'
+    signed_in = subprocess.run(live.command + [
+        'exec', '-T', '-e', 'KC_CLI_PASSWORD', 'keycloak', '/opt/keycloak/bin/kcadm.sh', 'config', 'credentials',
+        '--config', kcadm_config, '--server', 'http://localhost:8080', '--realm', 'master', '--user', SMOKE_ADMIN],
+        text=True, capture_output=True, env=dict(environment, KC_CLI_PASSWORD=admin_password), stdin=subprocess.DEVNULL,
+        check=False, timeout=120)
+    realm_settings = live.exec('keycloak', '/opt/keycloak/bin/kcadm.sh', 'get', 'realms/hookrelay', '--fields',
+                               'resetPasswordAllowed,smtpServer', '--config', kcadm_config, timeout=120)
+    live.exec('keycloak', 'rm', '-f', kcadm_config, timeout=30)
+    try:
+        realm = json.loads(realm_settings.stdout or '{}')
+    except json.JSONDecodeError:
+        realm = {}
+    listing = live.exec('keycloak', 'keytool', '-list', '-v', '-cacerts', '-storepass', 'changeit', timeout=120).stdout
+    blocked = live.exec('keycloak', 'bash', '-c', trust.BLOCKED_CERTS, timeout=60).stdout
+    trust_findings = trust.trust_problems(
+        listing, blocked, trust.expected_fingerprints(KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8')))
+    report.check('live-keycloak-smtp-off',
+                 signed_in.returncode == 0 and realm_settings.returncode == 0 and realm.get('resetPasswordAllowed') is False
+                 and not realm.get('smtpServer') and 'forgot password off' in runs[1].stdout and not trust_findings,
+                 f'realm hookrelay: resetPasswordAllowed {realm.get("resetPasswordAllowed")!r}, smtpServer '
+                 f'{"empty" if not realm.get("smtpServer") else "set"}; trust store {listing.count("trustedCertEntry")} '
+                 f'entries; findings {trust_findings or "none"}'
+                 + ('' if signed_in.returncode == 0 else f'; sign-in: {signed_in.stderr.strip()[-200:]}'))
 
     # PR #48 review, comment 1: the backend reaches Keycloak by the host names of its own configuration,
     # and each must resolve to Keycloak's edge address alone, the only one the host policy lets the
