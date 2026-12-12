@@ -14,6 +14,8 @@ export const CSP_DIRECTIVES: Readonly<Record<string, readonly string[]>> = {
   'font-src': ["'self'"],
   'connect-src': ["'self'"],
   'manifest-src': ["'self'"],
+  // Explicit and narrower than the fallback (child-src, then script-src with its
+  // 'wasm-unsafe-eval' and hashes): same-origin worker scripts only (Section 9, ADR-039).
   'worker-src': ["'self'"],
   'base-uri': ["'none'"],
   'form-action': ["'none'"],
