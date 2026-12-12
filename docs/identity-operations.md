@@ -6,7 +6,7 @@ Operator procedures for the console's authorization data (steps A.3, A.4 and A.7
 [ADR-032](architecture.md#adr-032-account-deletion-and-organization-deactivation)): assigning an
 owner to an organization that has none, reactivating a deactivated organization, deleting the
 account of a data subject who cannot sign in, resetting a user's password or authenticator where
-Keycloak sends no email (PROPOSED), reading the organization audit log, and revoking every open
+Keycloak sends no email, reading the organization audit log, and revoking every open
 invitation of an organization in an incident. Keycloak procedures (users, email
 verification, client secrets, deletions that stay pending) are in
 [runbooks/keycloak-operations.md](runbooks/keycloak-operations.md).
@@ -298,9 +298,9 @@ confirmed and for an unconfirmed address. Rollback: none after the `COMMIT`; the
 invitations are gone and the user is offboarded, as with the console's own deletion. Before the
 `COMMIT`, `ROLLBACK` leaves everything unchanged.
 
-## Resetting a user's password or authenticator (PROPOSED)
+## Resetting a user's password or authenticator
 
-**PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation.** Where Keycloak
+**Accepted (maintainer, 2026-12-12)**, with D-A20. Where Keycloak
 sends no email (the beta until its SMTP is enabled, and staging outside an SMTP verification window), "Forgot password" is off
 ([AUTH_PLAN.md](AUTH_PLAN.md) D-A20), and with it the self-service reset of a lost password and of a
 lost authenticator (Keycloak's reset-credentials flow resets the one-time-password authenticator

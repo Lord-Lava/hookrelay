@@ -235,7 +235,7 @@ delete the test account; below), never during the R9.2 game day (decision P7: it
 created with `emailVerified=true` and SMTP stays off). The beta keeps `KEYCLOAK_SMTP_ENABLED=false`
 until the operator opens its own window the same way; while it is `false`, registration stops at
 "verify your email" and "Forgot password" is off (D-A20; a locked-out user:
-[identity-operations.md](../identity-operations.md#resetting-a-users-password-or-authenticator-proposed)).
+[identity-operations.md](../identity-operations.md#resetting-a-users-password-or-authenticator)).
 
 Prerequisites, all before the window:
 
