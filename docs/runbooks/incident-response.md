@@ -152,7 +152,7 @@ production), so one mailbox can receive several hosts.
 
 Accepted risk (ADR-040, Consequences): alert e-mail depends on Resend's availability and on the
 shared Resend team's quota, and the dead man's switch does not detect a failing e-mail path; a
-Resend outage silently drops alert e-mail. The planned mitigation (PROPOSED, decision 47) would
+Resend outage silently drops alert e-mail. The planned mitigation (decision 47, accepted 2026-12-13) will
 signal sustained e-mail notification failures to the Healthchecks.io check's `/fail`; until then
 check `alertmanager_notifications_failed_total{integration="email"}` when alert mail seems quiet.
 
