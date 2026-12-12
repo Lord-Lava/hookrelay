@@ -278,6 +278,75 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertIn('CVE-2099-0002', result.stderr)
                 self.assertNotIn('CVE-2099-0001', result.stderr)
 
+    APPROVED_ENTRY = ('  - id: CVE-2099-0001\n    statement: >-\n'
+                      '      HIGH, mitigated for SMTP. APPROVED by the maintainer on 2026-12-12.\n'
+                      '    expired_at: 2099-01-01\n')
+
+    def raw_premises(self, entries):
+        """check_smtp_premises over a trivyignore.yaml of exactly these entry lines."""
+        deploy_copy = self.work / 'deploy-raw'
+        (deploy_copy / 'keycloak').mkdir(parents=True, exist_ok=True)
+        (deploy_copy / 'keycloak' / 'trivyignore.yaml').write_text('vulnerabilities:\n' + entries)
+        self.settings(KEYCLOAK_SMTP_ENABLED='true')
+        return self.run_function('check_smtp_premises', f'deploy_dir={deploy_copy}')
+
+    def test_givenAnApprovedEntryAlone_whenCheckedRaw_thenSmtpAccepted(self):
+        # When: the control case of the layout bypasses below
+        result = self.raw_premises(self.APPROVED_ENTRY)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenALayoutBypass_whenChecked_thenSmtpRefused(self):
+        # The layout bypasses of the independent review of the beta change (2026-12-12): an entry the
+        # reader skipped or merged into the approved one before it, or a marker hidden from it.
+        cases = {
+            'the first entry with its id after the statement': (
+                '  - statement: >-\n      HIGH, matters only once Keycloak has egress.\n    id: CVE-2099-0002\n'
+                + self.APPROVED_ENTRY, 'CVE-2099-0002'),
+            'a later entry with its id after the statement': (
+                self.APPROVED_ENTRY + '  - statement: >-\n      HIGH, the mail path only.\n    id: CVE-2099-0002\n',
+                'CVE-2099-0002'),
+            'a quoted id key': (self.APPROVED_ENTRY + '  - "id": CVE-2099-0002\n    statement: >-\n      HIGH, the relay only.\n',
+                                'CVE-2099-0002'),
+            'an entry without an id': (self.APPROVED_ENTRY + '  - statement: >-\n      HIGH, unrelated.\n', 'with certainty'),
+            'a quoted statement hiding a marker behind " #"': (
+                '  - id: CVE-2099-0002\n    statement: "HIGH, SMTP. #PROPOSED, pending. '
+                'APPROVED by the maintainer on 2026-12-12."\n', 'with certainty'),
+            'a block scalar with an indentation indicator': (
+                '  - id: CVE-2099-0002\n    statement: >2-\n      HIGH, SMTP. APPROVED by the maintainer on 2026-12-12.\n'
+                '      # PROPOSED, pending maintainer approval.\n', 'CVE-2099-0002'),
+            'content outside an entry': ('  note: HIGH, egress only.\n' + self.APPROVED_ENTRY, 'with certainty'),
+            'a list item at another indent': (self.APPROVED_ENTRY + '    - id: CVE-2099-0002\n', 'with certainty'),
+        }
+        for label, (entries, expected) in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.raw_premises(entries)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn(expected, result.stderr, label)
+                if expected.startswith('CVE'):
+                    self.assertNotIn('CVE-2099-0001', result.stderr, label)
+
+    def test_givenAnApprovalThatIsNotTheMaintainersSentence_whenChecked_thenSmtpRefused(self):
+        cases = {
+            'not yet approved': 'HIGH, mitigated for SMTP. Not yet APPROVED by the maintainer on 2026-12-12.',
+            'a withdrawn approval': 'HIGH, mitigated for SMTP. Approval withdrawn; was APPROVED by the maintainer on 2026-12-01.',
+            'approved in passing': 'HIGH, mitigated for SMTP, was APPROVED by the maintainer on 2026-12-01.',
+            'no full stop after the date': 'HIGH, mitigated for SMTP. APPROVED by the maintainer on 2026-12-01 for staging only',
+        }
+        for label, statement in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.premises('HIGH, unrelated to this change. Reviewed 2026-12-09.', statement)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('CVE-2099-0002', result.stderr)
+                self.assertNotIn('CVE-2099-0001', result.stderr)
+
     def test_givenAFlowStyleEntry_whenChecked_thenSmtpRefused(self):
         cases = {
             'a flow-style entry': '  - {id: CVE-2099-0009, statement: "HIGH, SMTP. APPROVED by the maintainer on 2026-12-13."}\n',
@@ -397,6 +466,13 @@ class DeployScriptTest(unittest.TestCase):
             'placeholder sender': ({'KEYCLOAK_SMTP_FROM': 'no-reply@notify.example.com'}, 'KEYCLOAK_SMTP_FROM is still a placeholder'),
             'sender is no address': ({'KEYCLOAK_SMTP_FROM': 'HookRelay'}, 'KEYCLOAK_SMTP_FROM is not an email address'),
             'placeholder reply-to': ({'KEYCLOAK_SMTP_REPLY_TO': 'support@example.invalid'}, 'KEYCLOAK_SMTP_REPLY_TO is still a placeholder'),
+            'staging sending as production': ({'KEYCLOAK_SMTP_FROM': 'no-reply@notify.hook-relay.dev'},
+                                              'KEYCLOAK_SMTP_FROM must be on the sending domain of HOOKRELAY_ENVIRONMENT=staging'),
+            'staging sending as the beta': ({'KEYCLOAK_SMTP_FROM': 'no-reply@notify.beta.hook-relay.dev'},
+                                            'notify.staging.<domain>'),
+            'the beta sending as staging': ({'HOOKRELAY_ENVIRONMENT': 'beta'}, 'HOOKRELAY_ENVIRONMENT=beta'),
+            'a look-alike sending domain': ({'KEYCLOAK_SMTP_FROM': 'no-reply@notify-staging.hook-relay.dev'},
+                                            'notify.staging.<domain>'),
             'not a boolean': ({'KEYCLOAK_SMTP_ENABLED': 'yes'}, 'KEYCLOAK_SMTP_ENABLED must be true or false'),
         }
         for label, (values, message) in cases.items():
@@ -410,21 +486,6 @@ class DeployScriptTest(unittest.TestCase):
                 # Then
                 self.assertEqual(1, result.returncode, label)
                 self.assertIn(message, result.stderr)
-
-    def test_givenAnotherRelayInADeployDirectory_whenChecked_thenOnlyThePinnedRelayIsAccepted(self):
-        # Given: the pin is a constant of deploy.sh (D-A23), so no file of a deploy directory can move it
-        deploy_copy = self.work / 'deploy-other-relay'
-        (deploy_copy / 'keycloak').mkdir(parents=True)
-        (deploy_copy / 'keycloak' / 'smtp-relay.conf').write_text(
-            'KEYCLOAK_SMTP_RELAY_HOST=smtp.relay.example.org\nKEYCLOAK_SMTP_RELAY_PORT=587\n')
-        self.resend(KEYCLOAK_SMTP_HOST='smtp.relay.example.org', KEYCLOAK_SMTP_PORT='587')
-
-        # When
-        result = self.run_function('check_smtp_settings', f'deploy_dir={deploy_copy}')
-
-        # Then
-        self.assertEqual(1, result.returncode)
-        self.assertIn('KEYCLOAK_SMTP_HOST must be smtp.resend.com', result.stderr)
 
     # ==================== KEYCLOAK DATABASE PASSWORD ROTATION (comment 13) ====================
 

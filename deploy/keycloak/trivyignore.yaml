@@ -28,8 +28,9 @@ vulnerabilities:
       HIGH, memory exhaustion when Java deserialization reads crafted CompactHashMap, CompactHashSet or MapMakerInternalMap objects; Keycloak does not Java-deserialize Guava collections from untrusted input (upstream issue keycloak/keycloak#54855, labelled status/not-vulnerable, backport to 26.8 planned), HookRelay adds no extension, and the container has a 1,024 MiB memory limit. Fixed in Guava 33.7.2.
     expired_at: 2027-01-04
   # deploy/bin/deploy.sh refuses KEYCLOAK_SMTP_ENABLED=true while a statement says "Re-review before
-  # SMTP", "pending", "proposed" or "not approved", or mentions SMTP, egress, a relay or mail without
-  # "APPROVED by the maintainer on <YYYY-MM-DD>" (PR #48 review, comment 25;
+  # SMTP", "pending", "proposed", "not approved", "not yet approved" or "withdrawn", or mentions SMTP,
+  # egress, a relay or mail without the sentence "APPROVED by the maintainer on <YYYY-MM-DD>." (PR #48
+  # review, comment 25; every entry a block list item with one id and a block-scalar statement;
   # docs/runbooks/keycloak-operations.md, SMTP). The SMTP re-review of 2026-12-12 (Resend, Q-A03)
   # rewrote the statement below and the maintainer approved it the same day, so the gate is open for
   # it. Changing the statement in a way that drops the approval, or adding a marker, closes the gate
