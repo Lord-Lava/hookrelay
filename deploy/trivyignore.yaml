@@ -121,11 +121,19 @@ vulnerabilities:
       - pkg:deb/ubuntu/libc6@2.43-2ubuntu2.7
     statement: >-
       HIGH (USN-9730-1), OUTPUT_CHARSET environment-variable handling in gettext() for privileged
-      AT_SECURE programs (fixed in 2.43-2ubuntu2.8; no rebuilt rabbitmq:4.4.1-management digest is
-      published yet). Not reachable: RabbitMQ runs unprivileged as user 999:999 with a read-only
-      root file system, all capabilities dropped, no-new-privileges, internal data network only, and
-      port 15672 unpublished, so no untrusted local user can execute setuid binaries with custom
-      environment variables. Reviewed 2026-12-09 (owner: maintainer). Removal condition: pin a
+      AT_SECURE programs (fixed in 2.43-2ubuntu2.8, in resolute-security since 2026-12-08). No
+      rebuild ships the fix yet: on 2026-12-12 the tag's newest index, sha256:73dca939… (2026-12-09,
+      a rebuild for Erlang/OTP 29.2), and its ubuntu:26.04 base still carry 2.43-2ubuntu2.7 on
+      amd64 and arm64, so this entry matches that digest too. Not reachable: the image keeps the
+      Ubuntu base's setuid programs (su, passwd, mount, umount, chfn, chsh, gpasswd) and setgid ones
+      (chage, expiry, unix_chkpwd, pam_extrausers_chkpwd), but RabbitMQ runs as 999:999 with
+      no-new-privileges, under which the kernel ignores setuid and setgid bits, so no program in the
+      container runs privileged or in AT_SECURE mode (LD_SHOW_AUXV=1 /usr/bin/mount with the
+      deployed options: AT_EUID 999, AT_SECURE 0); all capabilities are dropped, the root file
+      system is read-only, the broker is on the internal data network only with no published port
+      (15672 included), and no untrusted user has a shell in it. Reviewed 2026-12-09, re-reviewed
+      2026-12-12 (owner: maintainer); the renewal to 2027-01-13 is APPROVED by the
+      maintainer on 2026-12-12. Removal condition: pin a
       rebuilt upstream rabbitmq:4.4.1-management digest shipping 2.43-2ubuntu2.8 (or later), and
       delete this entry in that same PR.
-    expired_at: 2026-12-23
+    expired_at: 2027-01-13

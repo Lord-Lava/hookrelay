@@ -527,7 +527,7 @@ Testcontainers `GenericContainer` and `ImageFromDockerfile`.
     2026-11-30, Red Hat security data API). Those three entries are
     removed from `deploy/keycloak/trivyignore.yaml`.
   - **Still excepted.** `glibc` 2.34-290.el9_9 and `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9
-    are unchanged, so CVE-2026-136270 (glibc, expires 2026-12-23; Red Hat's RHEL 9 fix is RHSA-2026:110819,
+    are unchanged, so CVE-2026-136270 (glibc, expires 2026-12-23, renewed 2026-12-12 to 2027-01-13, see below; Red Hat's RHEL 9 fix is RHSA-2026:110819,
     `glibc-2.34-290.el9_9.2` of 2026-12-09, not yet in a Keycloak rebuild), CVE-2026-91403 (the JDK)
     and CVE-2026-102554 (guava) remain. The files under `/opt/keycloak` are identical in both
     images (502 files hashed on amd64 and arm64).
@@ -869,6 +869,155 @@ Triggered by `Verify/image` failure on PR #53 (`Verify` run `48321442765`, Trivy
 - **RabbitMQ (`rabbitmq:4.4.1-management@sha256:d7494945...`):** Upstream Ubuntu 26.04 (`2.43-2ubuntu2.7`) has not rebuilt with `2.43-2ubuntu2.8` yet. Recorded a reviewed, version-scoped, short-lived expiring (`2026-12-23`, owner: the maintainer) exception for `CVE-2026-136270` (`libc-bin`, `libc-gconv-modules-extra`, `libc6` `@2.43-2ubuntu2.7`) in `deploy/trivyignore.yaml`; compensating controls are `user: "999:999"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, internal `data` network only, and management port `15672` unpublished. Removal condition: pin the rebuilt upstream `rabbitmq:4.4.1-management` digest once published (`2.43-2ubuntu2.8` or later), and delete the entry in that same PR.
 - **Keycloak (`hookrelay-keycloak`, `quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e...`):** Red Hat issued `RHSA-2026:110775` (RHEL 10; the RHEL 9 advisory is `RHSA-2026:110819`, `glibc-2.34-290.el9_9.2`, corrected 2026-12-11) for `glibc` (`2.34-290.el9_9` in the pinned UBI 9 image), and upstream `26.8.2` ships no package manager (`rpm`/`microdnf`/`dnf` are absent). Recorded a reviewed, version-scoped, short-lived expiring (`2026-12-23`, owner: the maintainer) exception for `CVE-2026-136270` (`glibc`, `glibc-common`, `glibc-langpack-en` `@2.34-290.el9_9`) in `deploy/keycloak/trivyignore.yaml`; compensating controls are `user: "1000:0"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, no published host port, and internal edge routing behind Caddy. Removal condition: pin a rebuilt upstream Keycloak digest carrying a UBI 9 glibc rebuild, and delete the entry in that same PR.
 - **Maintainer status:** approved for beta CI/deployment (`2026-12-09`); local Docker daemon was unavailable, and CI `Verify` run `48327643605` (Trivy 0.76.2) verified `0` unignored HIGH/CRITICAL findings across `trivy-image.json`, `trivy-postgres.json`, `trivy-keycloak.json`, `trivy-deploy-caddy.json`, `trivy-deploy-python.json` (`alpine 3.25.0`), and `trivy-deploy-rabbitmq.json` (`CVE-2026-136270` suppressed).
+
+## glibc exception renewals — 2026-12-12 (CVE-2026-136270)
+
+**Status: APPROVED by the maintainer on 2026-12-12** (proposed the same day; AGENTS.md section
+4.5). Owner: the maintainer. The two glibc entries of the section above expire on
+2026-12-23; from that day Trivy reports the finding again and the `image-scans` job of `Verify`
+fails on every pull request (red check below). Neither removal condition is met, because no rebuilt
+RabbitMQ or Keycloak image ships the fixed glibc yet. This change renews both entries to 2027-01-13
+after a new review, keeps their package versions and removal conditions, and changes no image pin.
+
+### RabbitMQ `rabbitmq:4.4.1-management` (read on 2026-12-12)
+
+- **Ubuntu has the fix; the image does not.** [USN-9730-1](https://ubuntu.com/security/notices/USN-9730-1)
+  (2026-12-08) fixes CVE-2026-136270 and five other glibc CVEs in `2.43-2ubuntu2.8` for Ubuntu 26.04,
+  in `resolute-security` since 2026-12-08 17:45 UTC
+  ([Launchpad](https://launchpad.net/ubuntu/+source/glibc/+publishinghistory)). The Docker Official
+  Image `ubuntu:26.04` is still index
+  `sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd`, Canonical's build of
+  2026-11-23, with libc6 `2.43-2ubuntu2.7`.
+- **The new digest is not a glibc rebuild.** The tag now resolves to index
+  `sha256:73dca939cbad888a3111f3db20800f1d30d6c66cae55339423bbfa4e7a425fb7` (2026-12-09 21:50 UTC;
+  linux/amd64, arm/v7, arm64/v8, ppc64le and s390x with their attestation manifests, the platforms of
+  the pin). It was built for docker-library/rabbitmq commit
+  [`e7b5459f70b3`](https://github.com/docker-library/rabbitmq/commit/e7b5459f70b3489bd10d4451d92d237a7d29b36b)
+  ("Update 4.4 to otp 29.2") on the same `ubuntu:26.04` base, and `dpkg-query -W` reports libc6,
+  libc-bin and libc-gconv-modules-extra `2.43-2ubuntu2.7` on amd64 and arm64. RabbitMQ is still
+  4.4.1 (`RABBITMQ_VERSION`, `rabbitmqctl version`) and OpenSSL still 3.5.10, but Erlang/OTP moved
+  from 29.1.3 (the pinned `sha256:d7494945…`, commit `e2b530f28ad7`) to 29.2. RabbitMQ's
+  [Erlang compatibility matrix](https://www.rabbitmq.com/docs/which-erlang) lists Erlang 27.0 to 29.x
+  for 4.4.1, so the rebuild is compatible. It does not meet the removal condition, so this change
+  does not re-pin: taking the OTP 29.2 rebuild is a separate digest update (Dependabot's
+  `docker-compose` updates for `/deploy`), and the renewed entry matches it too (scan below).
+- **Rejected alternatives.** The Alpine variant `rabbitmq:4.4.1-management-alpine` (index
+  `sha256:e9c134e8…`, musl, no glibc) runs as 100:101 rather than the 999:999 that owns the
+  `rabbitmq_data` volume, and is a new base that needs its own admission review. A derivative image
+  that runs `apt-get install --only-upgrade` from `resolute-security` (as `backend/Dockerfile` does)
+  adds a build, scan and publication path for an image HookRelay does not build today; it remains the
+  fallback if the maintainer rejects the renewal ([deploy/README.md](../deploy/README.md#image-scan-findings)).
+
+### Keycloak `quay.io/keycloak/keycloak:26.8.2` (read on 2026-12-12)
+
+- **(a) No patch release and no rebuild.** On [GitHub](https://github.com/keycloak/keycloak/releases)
+  26.8.2 (2026-11-05) is still the newest release, and the repository has no tag after it. On
+  [Quay](https://quay.io/repository/keycloak/keycloak?tab=tags) `26.8.2`, `26.8.2-4`, `26.8` and
+  `latest` are all the pinned `sha256:b12c63c2…` (2026-12-07); `26.8.3` and `26.8.2-5` do not exist.
+  The pinned image's RPM database (44 packages, read with `rpm --dbpath` in `ubi9/ubi-minimal`,
+  offline) holds glibc, glibc-common and glibc-langpack-en `2.34-290.el9_9` on amd64 and arm64.
+  Red Hat's fix, [RHSA-2026:110819](https://access.redhat.com/errata/RHSA-2026:110819)
+  (`glibc-2.34-290.el9_9.2`, 2026-12-09), is in the UBI 9 images of 2026-12-10 (`rpm -q glibc` in
+  `ubi9/ubi-minimal` `sha256:969c614c…` and `ubi9/ubi` `sha256:b53a0888…`), and Keycloak's
+  maintainers rebuild the official images once a base fix is available
+  ([keycloak/keycloak#55644](https://github.com/keycloak/keycloak/issues/55644), 2026-11-30), so a
+  rebuild of 26.8.2 is expected; none was published by 2026-12-12 08:20 UTC.
+- **(b) No documented in-image update.** `deploy/keycloak/Dockerfile` has two stages, both from the
+  pinned Keycloak image (no UBI builder stage), and that image has no `rpm`, `dnf` or `microdnf`. The
+  [container guide](https://www.keycloak.org/server/containers), "Installing additional RPM
+  packages", documents a `registry.access.redhat.com/ubi9` stage that runs
+  `dnf install --installroot /mnt/rootfs <package names>` and a final
+  `COPY --from=ubi-micro-build /mnt/rootfs /`, to "install new RPMs if absolutely required". It does
+  not cover upgrading a package the image already has. Applied to glibc, the copy would overlay
+  glibc's whole dependency closure, resolved apart from the image's own 44 packages, and replace the
+  image's RPM database (`/var/lib/rpm/rpmdb.sqlite`) with the installroot's, which lists only that
+  closure, so Trivy and the SBOM would stop seeing `java-21-openjdk-headless` and the other base
+  packages. That is not a supported way to patch glibc, so it is not used (not tried either: this
+  workstation's proxy blocks `cdn-ubi.redhat.com`).
+- **(c) The renewal below.**
+
+### Reachability re-review (2026-12-12)
+
+Red Hat rates the flaw CVSS 3.1 7.8 (`AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H`) and states: "The
+attacker must have access to influence the environment on the target system to exploit this, and
+must also have access to execute standard setuid programs on that system"
+([CVE page](https://access.redhat.com/security/cve/CVE-2026-136270)). An attacker therefore needs
+code execution in the container and a program that the kernel starts with `AT_SECURE`, which it does
+only for an exec that gains privileges (setuid or setgid bits, file capabilities).
+
+| | RabbitMQ (`deploy/compose.prod.yml`) | Keycloak (`hookrelay-keycloak`) |
+|---|---|---|
+| setuid and setgid files | 11 from the Ubuntu base: setuid-root `su`, `passwd`, `mount`, `umount`, `chfn`, `chsh`, `gpasswd`; setgid-shadow `chage`, `expiry`, `unix_chkpwd`, `pam_extrausers_chkpwd` (both digests, amd64 and arm64) | none: `find / -xdev -type f \( -perm -4000 -o -perm -2000 \)` lists 0 of 4,052 to 4,054 regular files (official and built image, amd64 and arm64) |
+| file capabilities | none | none |
+| user and capabilities | `999:999`, `cap_drop: [ALL]` | `1000:0`, `cap_drop: [ALL]` |
+| `no-new-privileges` | yes | yes |
+| root file system | read-only; `/tmp` tmpfs `nosuid,nodev,noexec` | read-only; its tmpfs mounts `nosuid,nodev,noexec` |
+| network | internal `data` only, no published port (5672 and 15672 included) | internal `edge` and `data`, no published port |
+
+The file lists come from each image's exported file system (`docker export`, read with Python's
+`tarfile`: mode bits and `security.capability` records). As controls, the same reader found the file
+capability of the Caddy binary and the 11 files of `ubuntu:26.04`.
+
+- **The control is `no-new-privileges`, not the absence of setuid files.** The RabbitMQ image does
+  carry setuid programs, which the statement of 2026-12-09 did not say. With `no-new-privileges` the
+  kernel ignores setuid and setgid bits at exec
+  ([no_new_privs](https://docs.kernel.org/userspace-api/no_new_privs.html)), so these programs run
+  as 999 and glibc never enters secure mode. `LD_SHOW_AUXV=1 /usr/bin/mount --version` with the
+  deployed options (`--user 999:999`, `--cap-drop ALL`, `--read-only` and
+  `--security-opt no-new-privileges:true`) printed `AT_UID 999`, `AT_EUID 999` and `AT_SECURE 0`;
+  the same command without `no-new-privileges` printed no auxiliary vector, because glibc in secure
+  mode ignores `LD_SHOW_AUXV`. Keycloak has no such program at all. `scripts/verify-compose-prod.py`
+  (rule `container-hardening`) refuses a Compose file in which a service is writable, keeps a
+  capability, lacks `no-new-privileges:true`, runs as root or is privileged.
+- **Residual risk.** Code execution in either container already reaches the service user's data
+  (messages; Keycloak's database credentials), and the flaw adds no privilege while
+  `no-new-privileges` holds. Were that option ever dropped, RabbitMQ's setuid programs would make the
+  flaw a path to root inside the container, still without capabilities.
+
+### Renewed entries
+
+| File | Advisory | Packages | Expiry |
+|---|---|---|---|
+| `deploy/trivyignore.yaml` | CVE-2026-136270 (USN-9730-1) | libc-bin, libc-gconv-modules-extra, libc6 `2.43-2ubuntu2.7` | 2026-12-23 → 2027-01-13 |
+| `deploy/keycloak/trivyignore.yaml` | CVE-2026-136270 (RHSA-2026:110819) | glibc, glibc-common, glibc-langpack-en `2.34-290.el9_9` | 2026-12-23 → 2027-01-13 |
+
+The statements now name the setuid programs and the actual control, the state of each upstream image
+and the renewal's status; the removal conditions are unchanged (pin the upstream rebuild with the
+fixed glibc and delete the entry in that pull request). Trivy's database of 2026-12-12 reports the
+Keycloak finding again, so the remark of 2026-12-11 (the database of 2026-12-10 did not report it)
+no longer holds.
+
+The only other exception that expires before 2027-01-01 is Caddy's `CVE-2026-116591` (2026-12-30).
+On 2026-12-12 no Caddy release follows v2.11.9 ([releases](https://github.com/caddyserver/caddy/releases)
+and tags), and `caddy:2.11.9-alpine`, `2.11-alpine`, `2-alpine` and `alpine` still resolve to the
+pinned `sha256:003a9780…`, so that entry is unchanged and needs its own review before 2026-12-30.
+
+### Verification (2026-12-12, macOS arm64, Docker Engine 29.9.3)
+
+Trivy 0.76.2 (the pinned scanner image) cannot download its databases through this workstation's
+TLS-intercepting proxy (`x509: certificate signed by unknown authority`). As on 2026-12-11, both were
+fetched on the host from `mirror.gcr.io` and used only because their SHA-256 equals the manifest's
+layer digest: `aquasec/trivy-db:2` (manifest created 2026-12-12 07:25 UTC, `UpdatedAt` 07:06 UTC,
+layer `sha256:cd9e23a423f3a3427992d28189e6a77048219ef2ee41ca3fb07c05ef2581d054`) and
+`aquasec/trivy-java-db:1` (`UpdatedAt` 2026-12-12 01:00 UTC, layer
+`sha256:98c08c5626fae68e8b096746cecab9ca106e49edb5d8e702089f7ca884ffe6c4`), in a separate cache
+directory (`HOOKRELAY_TRIVY_CACHE_DIR`). The manifests came through the same proxy, so this proves
+integrity against the manifests, not independent provenance.
+
+| Command | Result |
+|---|---|
+| `scan-containers.sh` on `origin/main` (`878a3b97`): RabbitMQ (pinned, arm64) and the image built from `deploy/keycloak/Dockerfile` (arm64) | exit 0 each: RabbitMQ 0 unsuppressed, 3 suppressed; Keycloak 0 unsuppressed, 5 suppressed (3 of them CVE-2026-136270) |
+| red check: both glibc entries' `expired_at` set to 2026-12-11, the state from 2026-12-23 without this change | exit 1 each: `FINDING … CVE-2026-136270 HIGH libc6 2.43-2ubuntu2.7 -> 2.43-2ubuntu2.8` with libc-bin and libc-gconv-modules-extra, and `FINDING … CVE-2026-136270 HIGH glibc 2.34-290.el9_9 -> 2.34-290.el9_9.2` with glibc-common and glibc-langpack-en |
+| `scripts/scan-deploy-images.sh` with this change | exit 0: Caddy 0 unsuppressed (10 suppressed), Python 0 (5), RabbitMQ 0 (3) |
+| `scan-containers.sh` with this change: RabbitMQ's pinned amd64 member `sha256:c1c3c9f0…`, the new index `sha256:73dca939…` (arm64), and Keycloak built for arm64 and for amd64 | exit 0 each: 3, 3, 5 and 5 suppressed, none unsuppressed |
+| `check-image-pins.py`, `check-stack-versions.py`, `check-suppression-expiry.py`, `check-dependency-records.py`, `check-docs-placeholders.py`, `check-runbooks.py`, `check-config-hygiene.py`, `verify-compose-prod.py` (static) | exit 0 each |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 1011 tests, OK |
+
+Not verified: the scans of ppc64le and the other platforms HookRelay does not deploy, and the
+`image-scans` job of CI on this change (it gates the amd64 images it builds and pulls). The
+`AT_SECURE` check ran on Docker Desktop's Linux kernel, not on the Azure host's; the result is the
+kernel's documented `no_new_privs` behaviour. The backend's RabbitMQ integration tests were not
+re-run: no pin changed, and `SharedContainers` uses the unpinned tag.
 
 ## Dashboard toolchain - 2026-12-07 (step F.1 of FRONTEND_PLAN.md)
 
