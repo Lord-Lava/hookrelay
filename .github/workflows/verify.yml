@@ -661,6 +661,18 @@ jobs:
           sudo deploy/egress/load-egress-policy.sh --print --config "$relay_config" --docker-daemon-config "$docker_config" |
             grep -F 'alert_smtp_targets ip daddr @alert_smtp_v4 tcp dport 587 accept'
           sudo deploy/egress/load-egress-policy.sh --check --config "$relay_config" --docker-daemon-config "$docker_config"
+          # The dead man's switch (ADR-040): TCP 443 to public addresses, only with the setting, in its own chain.
+          heartbeat_config=$(mktemp)
+          example_batch=$(sudo deploy/egress/load-egress-policy.sh --print --config deploy/egress/egress.conf.example --docker-daemon-config "$docker_config")
+          if grep -E '^add rule inet hookrelay_egress alert_heartbeat_targets' <<<"$example_batch"; then
+            echo "::error::the example egress.conf admits the dead man's switch's HTTPS without HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true"
+            exit 1
+          fi
+          sed -e 's#^HOOKRELAY_ALERT_SMTP_PORT=.*#HOOKRELAY_ALERT_SMTP_PORT=465#' \
+            -e 's#^HOOKRELAY_ALERT_HEARTBEAT_EGRESS=.*#HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true#' deploy/egress/egress.conf.example > "$heartbeat_config"
+          sudo deploy/egress/load-egress-policy.sh --print --config "$heartbeat_config" --docker-daemon-config "$docker_config" |
+            grep -Fx 'add rule inet hookrelay_egress alert_heartbeat_targets tcp dport 443 accept'
+          sudo deploy/egress/load-egress-policy.sh --check --config "$heartbeat_config" --docker-daemon-config "$docker_config"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: e2e-images

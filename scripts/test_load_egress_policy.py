@@ -312,3 +312,89 @@ class AlertSmtpRelayTest(unittest.TestCase):
         self.assertLess(egress.index('ip daddr @platform_v4'), egress.index('jump alert_smtp_targets'))
         self.assertLess(egress.index('meta nfproto ipv6'), egress.index('jump alert_smtp_targets'))
         self.assertLess(egress.index('ip saddr != 172.34.0.20'), egress.index('jump alert_smtp_targets'))
+
+
+class AlertHeartbeatTest(unittest.TestCase):
+    """ADR-040: the dead man's switch's pings to Healthchecks.io. HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true adds
+    one rule to chain alert_heartbeat_targets: TCP 443 on public addresses (special-purpose and platform
+    addresses are dropped before the jump). Without it Alertmanager has no HTTPS at all."""
+
+    setUp = LoadEgressPolicyTest.setUp
+    tearDown = LoadEgressPolicyTest.tearDown
+    run_loader = LoadEgressPolicyTest.run_loader
+    config_with = AlertSmtpRelayTest.config_with
+    relay_lines = AlertSmtpRelayTest.relay_lines
+
+    def heartbeat_lines(self, stdout):
+        return [line for line in stdout.splitlines()
+                if line.startswith('add rule inet hookrelay_egress alert_heartbeat_targets')]
+
+    def test_givenRepositoryExample_whenBatchPrinted_thenNoHttpsIsAdmitted(self):
+        # When: the example leaves the setting empty (the staging host, or a host before it is set)
+        result = self.run_loader('--print', '--config', str(CONFIG))
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([], self.heartbeat_lines(result.stdout))
+
+    def test_givenEnabled_whenBatchPrinted_thenOnlyPort443OnPublicAddressesIsAdmitted(self):
+        # Given
+        config = self.config_with(HOOKRELAY_ALERT_HEARTBEAT_EGRESS='true')
+
+        # When
+        result = self.run_loader('--print', '--config', str(config))
+
+        # Then: one rule, nothing for the SMTP relay's chain
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(['add rule inet hookrelay_egress alert_heartbeat_targets tcp dport 443 accept'],
+                         self.heartbeat_lines(result.stdout))
+        self.assertEqual([], self.relay_lines(result.stdout))
+
+    def test_givenDisabledExplicitly_whenBatchPrinted_thenNoHttpsIsAdmitted(self):
+        # Given
+        config = self.config_with(HOOKRELAY_ALERT_HEARTBEAT_EGRESS='false')
+
+        # When
+        result = self.run_loader('--print', '--config', str(config))
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([], self.heartbeat_lines(result.stdout))
+
+    def test_givenBothEnabled_whenBatchPrinted_thenTheRelayPortAndHttpsAreInTheirOwnChains(self):
+        # Given: the beta host and production
+        config = self.config_with(HOOKRELAY_ALERT_SMTP_PORT='465', HOOKRELAY_ALERT_HEARTBEAT_EGRESS='true')
+
+        # When
+        result = self.run_loader('--print', '--config', str(config))
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(['add rule inet hookrelay_egress alert_smtp_targets tcp dport 465 accept'],
+                         self.relay_lines(result.stdout))
+        self.assertEqual(['add rule inet hookrelay_egress alert_heartbeat_targets tcp dport 443 accept'],
+                         self.heartbeat_lines(result.stdout))
+
+    def test_givenAnythingButTrueOrFalse_whenBatchPrinted_thenRefusedBeforeAnything(self):
+        for value in ('yes', '1', 'TRUE', '443', 'true false'):
+            with self.subTest(value):
+                # When
+                result = self.run_loader('--print', '--config', str(self.config_with(HOOKRELAY_ALERT_HEARTBEAT_EGRESS=value)))
+
+                # Then
+                self.assertEqual(1, result.returncode, value)
+                self.assertIn('HOOKRELAY_ALERT_HEARTBEAT_EGRESS must be true or false', result.stderr)
+                self.assertEqual('', result.stdout)
+
+    def test_givenRepositoryPolicy_whenRead_thenTheHeartbeatChainIsEmptyAndJumpedToAfterTheSpecialPurposeDrops(self):
+        # Given
+        text = POLICY.read_text(encoding='utf-8')
+
+        # When
+        targets = text.split('chain alert_heartbeat_targets {', 1)[1].split('}', 1)[0]
+        egress = text.split('chain from_alert_egress {', 1)[1].split('\n\t}', 1)[0]
+
+        # Then: only the loader admits a destination, never a special-purpose or platform address
+        self.assertEqual('', '\n'.join(line for line in targets.splitlines() if line.strip() and not line.strip().startswith('#')))
+        for earlier in ('meta nfproto ipv6', 'ip saddr != 172.34.0.20', 'ip daddr @bogons_v4', 'ip daddr @platform_v4'):
+            self.assertLess(egress.index(earlier), egress.index('jump alert_heartbeat_targets'), earlier)

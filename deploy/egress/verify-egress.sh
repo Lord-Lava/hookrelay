@@ -38,7 +38,9 @@
 #     special-purpose or platform address (not even on the relay's port), another port or the other
 #     SMTP port, and, when egress.conf sets HOOKRELAY_ALERT_SMTP_PORT, reaches the relay
 #     (HOOKRELAY_ALERT_SMTP_HOST of the environment file, or the first pinned address of
-#     HOOKRELAY_ALERT_SMTP_V4, where any other address is dropped too); a throwaway container on obs (172.33.0.99) and on
+#     HOOKRELAY_ALERT_SMTP_V4, where any other address is dropped too); with
+#     HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true it reaches a public address's 443 (no ping is sent), and
+#     without it no HTTPS at all; a throwaway container on obs (172.33.0.99) and on
 #     edge reaches none of the three; the counters obs_denied, alert_egress_denied, edge_denied and
 #     data_denied grow;
 #   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
@@ -526,10 +528,15 @@ if [ -n "$alertmanager" ]; then
 	for port in 465 587; do
 		[ "$port" = "$relay_port" ] || other_ports+=("1.1.1.1:$port")
 	done
-	# Dropped on alert-egress whatever the relay settings: special-purpose (also on the relay port),
-	# platform, another port, the other SMTP port, and with pinned addresses any other address.
-	blocked=(169.254.169.254:80 168.63.129.16:80 1.1.1.1:443 "${other_ports[@]}" "10.0.0.1:${relay_port:-465}"
-		"169.254.169.254:${relay_port:-465}")
+	# The dead man's switch (HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true): HTTPS to public addresses.
+	heartbeat_https=false
+	heartbeat_rules=$(nft list chain inet hookrelay_egress alert_heartbeat_targets 2>/dev/null || true)
+	grep -Eq '^[[:space:]]*tcp dport 443 accept[[:space:]]*$' <<<"$heartbeat_rules" && heartbeat_https=true
+	# Dropped on alert-egress whatever the settings: special-purpose (also on the relay port and on
+	# 443), platform, another port, the other SMTP port, with pinned addresses any other address on the
+	# relay port, and without the dead man's switch any HTTPS.
+	blocked=(169.254.169.254:80 168.63.129.16:80 1.1.1.1:80 "${other_ports[@]}" "10.0.0.1:${relay_port:-465}"
+		"169.254.169.254:${relay_port:-465}" 10.0.0.1:443 169.254.169.254:443)
 	[ -z "$relay_pinned" ] || blocked+=("1.1.1.1:$relay_port")
 	reached=()
 	if [ -n "$relay_pinned" ]; then
@@ -537,7 +544,14 @@ if [ -n "$alertmanager" ]; then
 	elif [ -n "$relay_port" ] && [ -n "$relay_host" ]; then
 		reached=("$relay_host:$relay_port")
 	fi
-	alert_output=$(probe_in "$alertmanager" 172.33.0.10:9090 "${blocked[@]}" "${reached[@]}")
+	if [ "$heartbeat_https" = true ]; then
+		# A TLS port of a public address answers; no ping is sent to Healthchecks.io.
+		https_reached=(1.1.1.1:443)
+	else
+		https_reached=()
+		blocked+=(1.1.1.1:443)
+	fi
+	alert_output=$(probe_in "$alertmanager" 172.33.0.10:9090 "${blocked[@]}" "${reached[@]}" "${https_reached[@]}")
 	echo "Alertmanager probe results (from 172.33.0.20 and 172.34.0.20): $alert_output"
 	expect_blocked "$alert_output" "Alertmanager, not the relay" 172.33.0.10:9090
 	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then
@@ -549,6 +563,11 @@ if [ -n "$alertmanager" ]; then
 			echo "[NOT VERIFIED] alert email: port $relay_port is admitted, but $env_file names no HOOKRELAY_ALERT_SMTP_HOST to probe"
 		else
 			echo "[NOT CONFIGURED] alert email: no HOOKRELAY_ALERT_SMTP_PORT in egress.conf; Alertmanager reaches nothing"
+		fi
+		if [ "$heartbeat_https" = true ]; then
+			expect_connected "$alert_output" "Alertmanager, HTTPS of the dead man's switch (egress.conf HOOKRELAY_ALERT_HEARTBEAT_EGRESS)" "${https_reached[@]}"
+		else
+			echo "[NOT CONFIGURED] dead man's switch: no HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true in egress.conf; Alertmanager reaches no HTTPS"
 		fi
 	else
 		expect_no_route "$alert_output" "Alertmanager (private receivers, no email network)" 1.1.1.1:443 "${other_ports[@]}"

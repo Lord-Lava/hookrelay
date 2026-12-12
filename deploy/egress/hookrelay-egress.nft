@@ -31,9 +31,11 @@
 #   - alert-egress (hr-alert-egress, 172.34.0.0/24, ADR-040): Alertmanager (172.34.0.20) may open its
 #     SMTP relay on the one TCP port of HOOKRELAY_ALERT_SMTP_PORT (465 or 587), on public addresses
 #     only, like Keycloak on kc-egress; with HOOKRELAY_ALERT_SMTP_V4 also set, only those addresses
-#     (a tightening for a relay with static addresses). The loader fills it; nothing without the port,
-#     nothing else (no special-purpose or platform address, no IPv6), and no new connection enters
-#     the bridge. The staging host's compose.alert-private.yml does not create the network at all.
+#     (a tightening for a relay with static addresses). With HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true it
+#     may also open TCP 443 on public addresses: the dead man's switch's pings to Healthchecks.io. The
+#     loader fills both; nothing without the settings, nothing else (no special-purpose or platform
+#     address, no IPv6), and no new connection enters the bridge. The staging host's
+#     compose.alert-private.yml does not create the network at all.
 #   - ingress (hr-ingress, Caddy's outbound network): TCP 80 and 443 to public addresses (ACME,
 #     certificate status), nothing else.
 #   - edge admission (decision D-07): every new connection to Caddy passes chain edge_admission, on
@@ -384,8 +386,13 @@ table inet hookrelay_egress {
 	chain alert_smtp_targets {
 	}
 
-	# Alertmanager's alert email (172.34.0.20, ADR-040): its SMTP relay on public addresses and the one
-	# configured port, and nothing else.
+	# Filled by the loader with HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true: "tcp dport 443 accept" (any public
+	# address, as above). Empty without it, so the dead man's switch then pings nothing.
+	chain alert_heartbeat_targets {
+	}
+
+	# Alertmanager's alert email and dead man's switch (172.34.0.20, ADR-040): its SMTP relay on public
+	# addresses and the one configured port, Healthchecks.io's HTTPS when configured, and nothing else.
 	chain from_alert_egress {
 		meta nfproto ipv6 counter name "alert_egress_denied" drop
 		ip saddr != 172.34.0.20 counter name "alert_egress_denied" drop
@@ -395,6 +402,7 @@ table inet hookrelay_egress {
 		ip daddr @bogons_v4 counter name "alert_egress_denied" drop
 		ip daddr @platform_v4 counter name "alert_egress_denied" drop
 		jump alert_smtp_targets
+		jump alert_heartbeat_targets
 		limit rate 10/second burst 20 packets log prefix "hookrelay-alert-egress-deny: " level warn
 		counter name "alert_egress_denied" drop
 	}

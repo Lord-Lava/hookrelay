@@ -39,6 +39,11 @@
 #                             alert email unless the loaded rule admits the environment file's port.
 #   HOOKRELAY_ALERT_SMTP_V4   optional, with the port: the relay's static IPv4 addresses or CIDRs, for a
 #                             provider that publishes them; Alertmanager may then open only those.
+#   HOOKRELAY_ALERT_HEARTBEAT_EGRESS
+#                             true or false/empty (ADR-040): true lets Alertmanager (hr-alert-egress)
+#                             open TCP 443 on public addresses as well, for the dead man's switch's
+#                             pings to Healthchecks.io; deploy/bin/deploy.sh requires it with alert
+#                             email (the beta host and production). Without it, no HTTPS at all.
 # Lists are separated by commas or spaces. Every failure exits non-zero before anything changes.
 set -euo pipefail
 
@@ -127,6 +132,8 @@ if [ -n "$alert_smtp_port" ]; then
 elif [ -n "$alert_smtp_v4" ]; then
 	fail "HOOKRELAY_ALERT_SMTP_V4 needs HOOKRELAY_ALERT_SMTP_PORT (the alert email's SMTP relay port, 465 or 587)"
 fi
+alert_heartbeat=$(setting HOOKRELAY_ALERT_HEARTBEAT_EGRESS)
+[[ $alert_heartbeat =~ ^(true|false)?$ ]] || fail "HOOKRELAY_ALERT_HEARTBEAT_EGRESS must be true or false"
 
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
@@ -154,6 +161,10 @@ batch="$workdir/hookrelay-egress-load.nft"
 		# Public addresses only: from_alert_egress drops bogons and the platform before the jump.
 		printf 'add rule inet hookrelay_egress alert_smtp_targets tcp dport %s accept\n' "$alert_smtp_port"
 	fi
+	if [ "$alert_heartbeat" = true ]; then
+		# The dead man's switch: HTTPS to public addresses, the same drops before the jump.
+		printf 'add rule inet hookrelay_egress alert_heartbeat_targets tcp dport 443 accept\n'
+	fi
 } >"$batch"
 
 case "$mode" in
@@ -178,4 +189,4 @@ sysctl -q -w net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6t
 	fail "net.bridge.bridge-nf-call-iptables could not be set to 1 (rules between containers of one bridge would not apply)"
 nft -c -f "$batch"
 nft -f "$batch"
-echo "load-egress-policy: table inet hookrelay_egress loaded, $marker (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off}; backup targets: ${backup_v4:-public 443}; alert SMTP relay: ${alert_smtp_port:+${alert_smtp_v4:-public addresses} port $alert_smtp_port}${alert_smtp_port:-none})"
+echo "load-egress-policy: table inet hookrelay_egress loaded, $marker (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off}; backup targets: ${backup_v4:-public 443}; alert SMTP relay: ${alert_smtp_port:+${alert_smtp_v4:-public addresses} port $alert_smtp_port}${alert_smtp_port:-none}; dead man's switch HTTPS: ${alert_heartbeat:-false})"

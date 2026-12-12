@@ -30,7 +30,12 @@ HOOKRELAY_BACKUP_EGRESS_V4=
 # sends nothing (HOOKRELAY_ALERT_RECEIVER=private).
 HOOKRELAY_ALERT_SMTP_PORT=
 # Optional, only for a relay with published static addresses: its IPv4 addresses or CIDRs. When set,
-# Alertmanager may open only those (a stale list silently drops alert email until it is updated; the
-# daily HookRelayAlertingHeartbeat mail is the signal). Leave empty for Resend, whose addresses
-# belong to a load balancer and may change.
+# Alertmanager may open only those (a stale list silently drops alert email until it is updated, and
+# nothing reports it: send a test alert after each change, deploy/README.md, Monitoring). Leave empty
+# for Resend, whose addresses belong to a load balancer and may change.
 HOOKRELAY_ALERT_SMTP_V4=
+
+# The dead man's switch (ADR-040), true or false: true lets Alertmanager open TCP 443 on public
+# non-bogon, non-platform IPv4 addresses, for its pings to Healthchecks.io. Set true on the beta host
+# and in production (deploy.sh requires it with alert email); leave it empty on the staging host.
+HOOKRELAY_ALERT_HEARTBEAT_EGRESS=
