@@ -82,7 +82,8 @@
 # Monitoring (ADR-040): Prometheus, Alertmanager and Grafana run in every environment. Alert email is
 # required (HOOKRELAY_ALERT_RECEIVER=email) except on the staging host, which may route to receivers
 # that send nothing (private, with deploy/compose.alert-private.yml; only with
-# HOOKRELAY_ENVIRONMENT=staging and a HOOKRELAY_PUBLIC_HOST with the DNS label "staging"). For email the
+# HOOKRELAY_ENVIRONMENT=staging and a HOOKRELAY_PUBLIC_HOST that is one label under
+# staging_domain, api.staging.hook-relay.dev). For email the
 # SMTP settings must be valid, the secret file alertmanager-smtp-password present, and the loaded
 # firewall's chain alert_smtp_targets must admit the configured port (egress.conf
 # HOOKRELAY_ALERT_SMTP_PORT; no address is resolved or compared, so a provider's address change never
@@ -103,6 +104,9 @@ env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 compose_file=$deploy_dir/compose.prod.yml
 smtp_file=$deploy_dir/compose.smtp.yml
 alert_private_file=$deploy_dir/compose.alert-private.yml
+# The staging host's DNS zone (ADR-040): HOOKRELAY_ALERT_RECEIVER=private needs a HOOKRELAY_PUBLIC_HOST
+# that is exactly one label under it (api.staging.hook-relay.dev).
+staging_domain=staging.hook-relay.dev
 compose_files=(-f "$compose_file")
 postgres_digest_file=$deploy_dir/postgres-image-digest.txt
 keycloak_digest_file=$deploy_dir/keycloak-image-digest.txt
@@ -472,9 +476,11 @@ check_keyring() {
 
 # Monitoring (ADR-040): the alert receiver mode. email (required on the beta host and in production)
 # needs valid SMTP settings; private only on the staging host, proved by two facts of the environment
-# file: HOOKRELAY_ENVIRONMENT=staging, and a public API host with the DNS label "staging" (such as
-# api.staging.hook-relay.dev). The second one is what Caddy's certificate and the DNS record are issued
-# for, so a staging file copied to another host fails here even with HOOKRELAY_ENVIRONMENT edited.
+# file: HOOKRELAY_ENVIRONMENT=staging, and a public API host that is exactly one label under
+# staging_domain (api.staging.hook-relay.dev; anchored at the end, so neither
+# api.hook-relay.dev.staging.example.org nor api.staging.hook-relay.dev.example.org passes). The second
+# one is what Caddy's certificate and the DNS record are issued for, so a staging file copied to
+# another host fails here even with HOOKRELAY_ENVIRONMENT edited.
 # render-alertmanager.py --check then applies the render's own rules and writes nothing.
 alert_email() { [ "$(setting HOOKRELAY_ALERT_RECEIVER)" = email ]; }
 
@@ -491,8 +497,8 @@ check_alert_receiver() {
 	private)
 		[ "$(setting HOOKRELAY_ENVIRONMENT)" = staging ] ||
 			fail "HOOKRELAY_ALERT_RECEIVER=private is for the staging host only (HOOKRELAY_ENVIRONMENT=staging): the beta host and production must send alert email (HOOKRELAY_ALERT_RECEIVER=email)"
-		[[ $(setting HOOKRELAY_PUBLIC_HOST) =~ (^|\.)staging\. ]] ||
-			fail "HOOKRELAY_ALERT_RECEIVER=private needs the staging host's own API name: HOOKRELAY_PUBLIC_HOST has no DNS label \"staging\" (such as api.staging.hook-relay.dev)"
+		[[ $(setting HOOKRELAY_PUBLIC_HOST) =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.${staging_domain//./\\.}$ ]] ||
+			fail "HOOKRELAY_ALERT_RECEIVER=private needs the staging host's own API name: HOOKRELAY_PUBLIC_HOST must be one label under $staging_domain (such as api.$staging_domain)"
 		;;
 	*) fail "HOOKRELAY_ALERT_RECEIVER must be email (the beta host and production) or private (the staging host only)" ;;
 	esac

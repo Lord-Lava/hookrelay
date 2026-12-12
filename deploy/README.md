@@ -193,9 +193,9 @@ hand (maintainer actions in [Monitoring](#monitoring-adr-040)). The text for the
    `HOOKRELAY_ALERT_SMTP_PORT`, `HOOKRELAY_ALERT_SMTP_FROM`, `HOOKRELAY_ALERT_SMTP_TO` and
    `HOOKRELAY_ALERT_SMTP_USERNAME` to `deploy/.env.prod` (Resend's values are in `.env.prod.example`).
    On the staging host only, `HOOKRELAY_ALERT_RECEIVER=private` instead, which `deploy.sh` accepts
-   only with `HOOKRELAY_ENVIRONMENT=staging` and a `HOOKRELAY_PUBLIC_HOST` with the DNS label
-   `staging` (`api.staging.hook-relay.dev`). `HOOKRELAY_ENVIRONMENT` must now be exactly `beta`,
-   `staging` or `production`.
+   only with `HOOKRELAY_ENVIRONMENT=staging` and a `HOOKRELAY_PUBLIC_HOST` that is exactly one label
+   under `staging.hook-relay.dev` (`api.staging.hook-relay.dev`). `HOOKRELAY_ENVIRONMENT` must now be
+   exactly `beta`, `staging` or `production`.
 4. *Render and deploy.* `deploy/bin/unlock.sh` (it renders the secrets and runs `deploy.sh`), or
    `deploy/bin/render-secrets.sh` followed by `deploy/bin/deploy.sh` on a host that is already
    unlocked. The smoke then prints "Prometheus and Alertmanager reloaded their configuration,
@@ -209,16 +209,18 @@ hand (maintainer actions in [Monitoring](#monitoring-adr-040)). The text for the
 the checkout, so the monitoring and its secrets stay, and nothing else is needed. Checking out a
 release from before monitoring in `/opt/hookrelay` is different: its `render-secrets.sh` refuses the
 store's new names ("unknown name in the store: grafana-admin-password"), so the next unlock after a
-reboot fails. Before such a checkout:
+reboot fails. Its `deploy.sh` also refuses the new settings ("HOOKRELAY_ALERT_RECEIVER is not a
+variable of deploy/.env.prod.example"). Before such a checkout:
 1. Keep the two values: copy them to the password manager, or leave them in the escrow store.
 2. Remove both entries from the live store (`sops edit hookrelay.prod.enc.yaml` on the maintainer's
    machine, delete the two lines).
 3. Copy the store to the host.
-4. Reload the firewall from the old checkout.
-5. Deploy. `--remove-orphans` stops the monitoring containers; their volumes stay.
+4. Delete the `HOOKRELAY_ALERT_*` lines from `deploy/.env.prod` (keep a copy for the roll-forward).
+5. Reload the firewall from the old checkout.
+6. Deploy. `--remove-orphans` stops the monitoring containers; their volumes stay.
 
-Rolling forward again repeats steps 1 to 4 of the upgrade with the kept values. Grafana keeps its
-database, so the kept `grafana-admin-password` still signs in.
+Rolling forward again repeats steps 1 to 4 of the upgrade with the kept values and lines. Grafana
+keeps its database, so the kept `grafana-admin-password` still signs in.
 
 ## Host prerequisites
 
@@ -590,7 +592,7 @@ commands still work.
 | Mode | Where | What Alertmanager does | Needs |
 |---|---|---|---|
 | `email` | required on the beta host and in production | both receivers mail `HOOKRELAY_ALERT_SMTP_TO` through `HOOKRELAY_ALERT_SMTP_HOST:HOOKRELAY_ALERT_SMTP_PORT` (465 or 587; Resend: `smtp.resend.com:465`), TLS required, subject `[HookRelay page]` or `[HookRelay ticket]`, resolved alerts too | the secret `alertmanager-smtp-password`; `HOOKRELAY_ALERT_SMTP_PORT` in `egress.conf`, the same port (`deploy.sh` checks the loaded rule; it resolves nothing) |
-| `private` | the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and a `HOOKRELAY_PUBLIC_HOST` with the DNS label `staging`; adds `compose.alert-private.yml`) | routes, groups and inhibits exactly as in email mode and shows each alert with its receiver in `/api/v2/alerts`, but sends nothing: the R9.2 game day's routing evidence | nothing: no SMTP secret, no egress network |
+| `private` | the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and a `HOOKRELAY_PUBLIC_HOST` exactly one label under `staging.hook-relay.dev`; adds `compose.alert-private.yml`) | routes, groups and inhibits exactly as in email mode and shows each alert with its receiver in `/api/v2/alerts`, but sends nothing: the R9.2 game day's routing evidence | nothing: no SMTP secret, no egress network |
 
 Placeholders, another mode, a missing setting or secret, `private` outside staging, or a relay port
 the loaded firewall does not admit stop `deploy.sh` before any container changes. Alertmanager's

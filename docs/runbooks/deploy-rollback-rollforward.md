@@ -489,10 +489,11 @@ failed deployment records nothing.
    back from becomes the previous one, so a second `--rollback` rolls forward to it again). It
    refuses to run when no previous release is recorded. A rollback never touches the database.
    It also keeps the checkout, so the deployment tooling, the monitoring (ADR-040) and the secret
-   store stay as they are. A release that added secrets cannot simply be undone by checking out an
-   older release: that older `render-secrets.sh` refuses the new store names, and the next unlock
-   after a reboot fails. For the monitoring release (`grafana-admin-password`,
-   `alertmanager-smtp-password`), follow
+   store stay as they are. A release that added secrets or settings cannot simply be undone by
+   checking out an older release: that older `render-secrets.sh` refuses the new store names (the
+   next unlock after a reboot fails), and its `deploy.sh` refuses the new settings of
+   `deploy/.env.prod`. For the monitoring release (`grafana-admin-password`,
+   `alertmanager-smtp-password`, the `HOOKRELAY_ALERT_*` lines), follow
    [deploy/README.md, "Rolling back across this release"](../../deploy/README.md#upgrades) before
    such a checkout.
 5. **Verify** after either direction (use the Verification section): readiness 200, a smoke event

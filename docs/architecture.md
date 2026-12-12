@@ -5192,9 +5192,11 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    We chose a null receiver over a webhook sink on the private network: a sink would add one more
    image and service, and the API already shows the routing. The staging host is proved by two facts
    of its environment file, both checked by `deploy.sh` itself, not only by the renderer:
-   `HOOKRELAY_ENVIRONMENT=staging`, and a `HOOKRELAY_PUBLIC_HOST` with the DNS label `staging`
-   (`api.staging.hook-relay.dev`). The host name is the name Caddy's certificate and the DNS record
-   are issued for, so a staging file copied to the beta host stays refused even after its
+   `HOOKRELAY_ENVIRONMENT=staging`, and a `HOOKRELAY_PUBLIC_HOST` that is exactly one label under
+   the project's staging zone `staging.hook-relay.dev` (`api.staging.hook-relay.dev`; one constant,
+   `staging_domain`, in `deploy.sh`; anchored at the end, so `api.hook-relay.dev.staging.example.org`
+   and `api.staging.hook-relay.dev.example.org` are refused, re-review L-a). The host name is the
+   name Caddy's certificate and the DNS record are issued for, so a staging file copied to the beta host stays refused even after its
    `HOOKRELAY_ENVIRONMENT` line is edited (review L1). `HOOKRELAY_ENVIRONMENT` itself must be exactly
    `beta`, `staging` or `production`.
 6. *Grafana* provisions the Prometheus datasource and the three dashboards of
@@ -5252,9 +5254,10 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
   (Prometheus, the backend and RabbitMQ) would be cleaner. It would change both application services'
   networks and the firewall, so it is a follow-up (review L3), not part of this change.
 - *Rolling back across this release.* `deploy.sh --rollback` changes the backend image only. A
-  checkout of an older release needs the two new secrets removed from the store first: the old
-  `render-secrets.sh` refuses unknown names, and the next unlock after a reboot would fail
-  (deploy/README.md, Upgrades).
+  checkout of an older release needs the two new secrets removed from the store and the
+  `HOOKRELAY_ALERT_*` lines removed from `deploy/.env.prod` first: the old `render-secrets.sh` refuses
+  unknown names (the next unlock after a reboot would fail), and the old `deploy.sh` refuses unknown
+  settings (deploy/README.md, Upgrades).
 - *Three more images to patch.* Scans start with four exceptions, approved by the maintainer on
   2026-12-12: x/net's HTML parser is not linked into the Prometheus and Alertmanager binaries;
   Grafana's OpenFGA serves only the Zanzana authorization, which is off; and Grafana's Tempo plugin
@@ -5315,8 +5318,10 @@ confirmation; the maintainer asked for work to continue meanwhile):
 
 1. *Relay egress:* public addresses on the one configured port, with optional pinning (decision 3).
    Alternative: pinning by default, rejected above.
-2. *Second staging fact:* the DNS label `staging` in `HOOKRELAY_PUBLIC_HOST` (decision 5).
-   Alternative: a marker file, rejected above.
+2. *Second staging fact:* `HOOKRELAY_PUBLIC_HOST` exactly one label under `staging.hook-relay.dev`
+   (decision 5). It ties the gate to the project's domain. Alternatives: the domain-agnostic pattern
+   `^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.staging\.[a-z0-9-]+\.[a-z]{2,}$`, which keeps working after a
+   domain change but admits any domain's staging zone; or a marker file, rejected above.
 3. *Heartbeat:* severity `info`, so `ticket` and one mail a day, excluded from every inhibition rule
    (decision 9). Alternative: a separate receiver for an external dead man's switch service. That
    alerts on a missing heartbeat at once, but it adds a third-party service and its credentials.
