@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 import { describe, test } from 'node:test';
 import { wireContract } from '../src/brand.ts';
-import { containerNames, kindOf, scanFiles, type ScanContext } from '../scripts/scan-dist.ts';
+import { containerNames, kindOf, provenance, publishableCode, scanFiles, type ScanContext } from '../scripts/scan-dist.ts';
 
 const K1 = 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=';
 const CONTEXT: ScanContext = {
@@ -123,11 +123,59 @@ describe('publication scanner', () => {
     const text = 'author@example.org {{x}} ADR-001';
 
     // When / Then
-    assert.equal(kindOf('_astro/ui-core.js'), 'third-party');
-    assert.deepEqual(scanFiles([{ name: '_astro/ui-core.js', bytes: Buffer.from(text) }], CONTEXT), []);
-    assert.ok(scanFiles([{ name: '_astro/ui-core.js', bytes: Buffer.from('/home/user/') }], CONTEXT).length > 0);
+    const origins = provenance([{ environment: 'client', fileName: '_astro/ui-core.js', importedCss: [],
+      modules: ['/repo/docs-site/node_modules/@pagefind/default-ui/ui-core.js'] }]);
+    assert.equal(kindOf('_astro/ui-core.js', origins), 'third-party');
+    assert.deepEqual(scanFiles([{ name: '_astro/ui-core.js', bytes: Buffer.from(text) }], CONTEXT, origins), []);
+    assert.ok(scanFiles([{ name: '_astro/ui-core.js', bytes: Buffer.from('/home/user/') }], CONTEXT, origins).length > 0);
     assert.equal(kindOf('pagefind/wasm.en.pagefind'), 'binary');
     assert.equal(kindOf('index.html'), 'content');
+  });
+
+  test('givenFirstPartyComponentScript_whenScanned_thenEveryContentRuleApplies', () => {
+    // Given: a client chunk built from one of the site's own components, next to a third-party chunk
+    const records = [
+      { environment: 'client', fileName: '_astro/Claim.astro_astro_type_script.js', importedCss: [],
+        modules: ['/repo/docs-site/src/components/Claim.astro?astro&type=script&index=0&lang.ts'] },
+      { environment: 'client', fileName: '_astro/ui-core.js', importedCss: [],
+        modules: ['/repo/docs-site/node_modules/@pagefind/default-ui/ui-core.js'] },
+    ];
+    const text = 'see docs/runbooks/outbox.md, call 10.0.0.7, mail ops@example.org (ADR-039)';
+    const origins = provenance(records);
+
+    // When
+    const firstParty = scanFiles([{ name: '_astro/Claim.astro_astro_type_script.js', bytes: Buffer.from(text) }], CONTEXT, origins);
+    const thirdParty = scanFiles([{ name: '_astro/ui-core.js', bytes: Buffer.from('ops@example.org ADR-039') }], CONTEXT, origins);
+
+    // Then
+    for (const rule of ['internal-document', 'ipv4-literal', 'email-address', 'adr-number']) {
+      assert.ok(firstParty.some((problem) => problem.includes(rule)), `${rule}: ${firstParty.join(' | ')}`);
+    }
+    assert.deepEqual(thirdParty, []);
+  });
+
+  test('givenBundleTheModuleGraphDoesNotExplain_whenClassified_thenContent', () => {
+    // Given: a script nothing attributes, and a stylesheet that carries the site's own styles
+    const origins = provenance([{ environment: 'prerender', fileName: 'chunks/common.mjs', importedCss: ['_astro/common.css'],
+      modules: ['/repo/docs-site/node_modules/@astrojs/starlight/style/props.css', '/repo/docs-site/src/styles/site.css'] }]);
+
+    // Then
+    assert.equal(kindOf('_astro/unknown.js', origins), 'content');
+    assert.equal(kindOf('_astro/common.css', origins), 'content');
+    assert.equal(kindOf('_astro/ec.0vx5m.js', origins), 'third-party');
+  });
+
+  test('givenSiteSourceCode_whenPrepared_thenCommentsAndImportsDroppedAndStringsKept', () => {
+    // Given
+    const code = "import x from '../../scripts/lib/sources.ts';\n// see docs/runbooks\n/* ADR-039 */\nconst host = 'http://10.0.0.9';\n";
+
+    // When
+    const kept = publishableCode(code);
+
+    // Then
+    assert.doesNotMatch(kept, /scripts\/lib|runbooks|ADR-039/);
+    assert.ok(scanFiles([{ name: 'docs-site/src/x.ts', bytes: Buffer.from(kept), kind: 'content' }], CONTEXT)
+      .some((problem) => problem.includes('ipv4-literal: 10.0.0.9')));
   });
 
   test('givenComposeFile_whenContainerNamesRead_thenServicesHostnamesAndAliases', () => {
