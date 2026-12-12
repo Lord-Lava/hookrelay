@@ -1,0 +1,38 @@
+{
+  "name": "developer-docs",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Public developer documentation site: Astro Starlight, static output (docs/DEVELOPER_DOCS_PLAN.md).",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "type": "module",
+  "engines": {
+    "node": "26.15.0",
+    "npm": "11.21.3"
+  },
+  "packageManager": "npm@11.21.3",
+  "scripts": {
+    "dev": "astro dev --host 127.0.0.1",
+    "build": "astro build && node scripts/third-party-notices.ts && node scripts/csp.ts",
+    "lint": "node scripts/lint.ts",
+    "typecheck": "astro check --minimumSeverity warning && tsc --noEmit",
+    "test": "node --test --experimental-test-coverage \"test/**/*.test.ts\"",
+    "projection": "node scripts/public-openapi.ts",
+    "gates": "node scripts/check-allowlist.ts && node scripts/check-claims.ts && node scripts/check-completeness.ts && node scripts/scan-dist.ts && node scripts/csp.ts",
+    "samples": "node scripts/run-samples.ts",
+    "e2e": "scripts/e2e-in-container.sh"
+  },
+  "dependencies": {
+    "@astrojs/markdown-remark": "7.4.0",
+    "@astrojs/starlight": "0.43.3",
+    "astro": "7.5.1",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.12",
+    "playwright-core": "1.65.2",
+    "typescript": "5.9.3"
+  }
+}

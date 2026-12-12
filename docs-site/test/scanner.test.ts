@@ -1,0 +1,137 @@
+// Unit tests of scripts/scan-dist.ts (Section 6.8). Red first: one fixture per pattern, and the
+// published values that must pass.
+import assert from 'node:assert/strict';
+import { gzipSync } from 'node:zlib';
+import { describe, test } from 'node:test';
+import { wireContract } from '../src/brand.ts';
+import { containerNames, kindOf, scanFiles, type ScanContext } from '../scripts/scan-dist.ts';
+
+const K1 = 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=';
+const CONTEXT: ScanContext = {
+  allowedSecrets: new Set([K1]),
+  apiKeyPlaceholder: wireContract.apiKeyPlaceholder,
+  publishedPaths: new Set(['docs/receiving-webhooks.md']),
+  containerNames: ['backend', 'keycloak-edge'],
+  allowedEmails: new Set(),
+};
+
+function scan(text: string, name = 'guides/index.html'): string[] {
+  return scanFiles([{ name, bytes: Buffer.from(text) }], CONTEXT);
+}
+
+describe('publication scanner', () => {
+  // ==================== PUBLISHED VALUES PASS ====================
+
+  test('givenPublishedTestVector_whenScanned_thenPasses', () => {
+    assert.deepEqual(scan(`<code>${K1}</code> and the prefix ${wireContract.signingSecretPrefix} alone`), []);
+  });
+
+  test('givenDocumentedPlaceholderAndRanges_whenScanned_thenPasses', () => {
+    // Given: the API key placeholder, its format description, documentation-range addresses and a
+    // published contract path
+    const text = `${wireContract.apiKeyPlaceholder} hr_live_<12 letters or digits> 192.0.2.10 198.51.100.7 203.0.113.1 2001:db8::1 docs/receiving-webhooks.md 18:21:58 1.42.998.998`;
+
+    // When / Then
+    assert.deepEqual(scan(text), []);
+  });
+
+  // ==================== FORBIDDEN CONTENT FAILS ====================
+
+  test('givenWorkstationPathInDist_whenScanned_thenFails', () => {
+    for (const text of ['/Users/someone/project', '/home/runner/work', '/tmp/build', 'file:///etc/passwd', 'C:\\Users\\x']) {
+      assert.ok(scan(text).some((problem) => problem.includes('workstation-path')), text);
+    }
+  });
+
+  test('givenRealLookingApiKey_whenScanned_thenFails', () => {
+    // Given: a key in the contract's format that is not the placeholder, and a loose hr_live_ token
+    const key = ['hr', 'live', 'Q7mZx2Lk9pTb', 'V8tqf3J6m9aGkZx0q1Wl2bN4cYp7rS5uE_hDiK-oLwA'].join('_');
+
+    // When / Then
+    assert.ok(scan(key).some((problem) => problem.includes('api-key')));
+    assert.ok(scan(['hr', 'live', 'abc'].join('_')).some((problem) => problem.includes('api-key-token')));
+  });
+
+  test('givenUnpublishedSigningSecret_whenScanned_thenFails', () => {
+    assert.ok(scan('whsec_bm90LWEtcHVibGlzaGVkLXRlc3QtdmVjdG9y').some((problem) => problem.includes('signing-secret')));
+  });
+
+  test('givenSecretShapedStrings_whenScanned_thenEachFails', () => {
+    const cases: [string, string][] = [
+      // Built at run time, so the repository's own secret scanners never see a literal.
+      ['pem-block', ['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ')],
+      ['jwt', ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'dozjgNryP4J3jVmNHl0w5N'].join('.')],
+      ['aws-access-key', ['AKIA', 'IOSFODNN7EXAMPLE'].join('')],
+      ['github-token', `ghp_${'a'.repeat(36)}`],
+    ];
+    for (const [rule, text] of cases) {
+      assert.ok(scan(text).some((problem) => problem.includes(rule)), rule);
+    }
+  });
+
+  test('givenInternalHostsAndAddresses_whenScanned_thenFail', () => {
+    const cases: [string, string][] = [
+      ['internal-host', 'hr-beta.westeurope.cloudapp.azure.com'],
+      ['internal-host', 'http://localhost:8080'],
+      ['internal-host', 'db.internal'],
+      ['internal-host', 'http://backend:8080/v1/events'],
+      ['internal-host', '//keycloak-edge/realms'],
+      ['ipv4-literal', '10.20.0.5'],
+      ['ipv4-literal', '8.8.8.8'],
+      ['ipv6-literal', 'fd00::1'],
+      ['ipv6-literal', '::1'],
+    ];
+    for (const [rule, text] of cases) {
+      assert.ok(scan(text).some((problem) => problem.includes(rule)), text);
+    }
+  });
+
+  test('givenServiceNameAsAWord_whenScanned_thenPasses', () => {
+    assert.deepEqual(scan('The backend accepts the event.'), []);
+  });
+
+  test('givenPersonalEmailAddress_whenScanned_thenFails', () => {
+    assert.ok(scan('Write to someone@example.org').some((problem) => problem.includes('email-address')));
+  });
+
+  test('givenInternalReferences_whenScanned_thenFail', () => {
+    for (const text of ['see ADR-039', 'decision D-DD18', 'step R9.1', 'docs/runbooks/outbox.md', 'AUTH_PLAN', 'backend/src/main']) {
+      assert.ok(scan(text).length > 0, text);
+    }
+  });
+
+  test('givenTemplateResidue_whenScanned_thenFails', () => {
+    assert.ok(scan('Hello {{ name }}').some((problem) => problem.includes('template-residue')));
+    assert.ok(scan('TODO: write this').some((problem) => problem.includes('todo-marker')));
+  });
+
+  test('givenCompressedPagefindFragmentHidingAnAddress_whenScanned_thenFails', () => {
+    // Given: Pagefind stores page text gzip-compressed
+    const fragment = gzipSync(Buffer.from('pagefind_dcd{"content":"call 10.0.0.7 on the host"}'));
+
+    // When
+    const problems = scanFiles([{ name: 'pagefind/fragment/en_1.pf_fragment', bytes: fragment }], CONTEXT);
+
+    // Then
+    assert.ok(problems.some((problem) => problem.includes('ipv4-literal: 10.0.0.7')), problems.join('\n'));
+  });
+
+  // ==================== FILE KINDS ====================
+
+  test('givenThirdPartyAsset_whenScanned_thenOnlySecretPathAndHostRulesApply', () => {
+    // Given: an author's address and template syntax inside a bundled library
+    const text = 'author@example.org {{x}} ADR-001';
+
+    // When / Then
+    assert.equal(kindOf('_astro/ui-core.js'), 'third-party');
+    assert.deepEqual(scanFiles([{ name: '_astro/ui-core.js', bytes: Buffer.from(text) }], CONTEXT), []);
+    assert.ok(scanFiles([{ name: '_astro/ui-core.js', bytes: Buffer.from('/home/user/') }], CONTEXT).length > 0);
+    assert.equal(kindOf('pagefind/wasm.en.pagefind'), 'binary');
+    assert.equal(kindOf('index.html'), 'content');
+  });
+
+  test('givenComposeFile_whenContainerNamesRead_thenServicesHostnamesAndAliases', () => {
+    const compose = 'name: x\nservices:\n  backend:\n    image: a\n  rabbitmq:\n    hostname: broker\n    networks:\n      edge:\n        aliases: [keycloak-edge]\nnetworks:\n  edge: {}\n';
+    assert.deepEqual(containerNames(compose), ['backend', 'broker', 'keycloak-edge', 'rabbitmq']);
+  });
+});
