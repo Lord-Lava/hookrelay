@@ -533,10 +533,10 @@ if [ -n "$alertmanager" ]; then
 	heartbeat_rules=$(nft list chain inet hookrelay_egress alert_heartbeat_targets 2>/dev/null || true)
 	grep -Eq '^[[:space:]]*tcp dport 443 accept[[:space:]]*$' <<<"$heartbeat_rules" && heartbeat_https=true
 	# Dropped on alert-egress whatever the settings: special-purpose (also on the relay port and on
-	# 443), platform, another port, the other SMTP port, with pinned addresses any other address on the
+	# 443), platform (also on 443), another port, the other SMTP port, with pinned addresses any other address on the
 	# relay port, and without the dead man's switch any HTTPS.
 	blocked=(169.254.169.254:80 168.63.129.16:80 1.1.1.1:80 "${other_ports[@]}" "10.0.0.1:${relay_port:-465}"
-		"169.254.169.254:${relay_port:-465}" 10.0.0.1:443 169.254.169.254:443)
+		"169.254.169.254:${relay_port:-465}" 10.0.0.1:443 169.254.169.254:443 168.63.129.16:443)
 	[ -z "$relay_pinned" ] || blocked+=("1.1.1.1:$relay_port")
 	reached=()
 	if [ -n "$relay_pinned" ]; then
