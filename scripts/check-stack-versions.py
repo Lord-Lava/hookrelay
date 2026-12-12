@@ -133,6 +133,14 @@ TEXT_SOURCES = (
      r'^\s*image:\s*grafana/grafana:([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
     ('docker-compose.yml', 'Alertmanager',
      r'^\s*image:\s*prom/alertmanager:v([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
+    # The same three run on every deployment host (ADR-040); test_check_stack_versions.py also requires
+    # the deployment's digests to equal the local profile's.
+    ('deploy/compose.prod.yml', 'Prometheus',
+     r'^\s*image:\s*prom/prometheus:v([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
+    ('deploy/compose.prod.yml', 'Grafana',
+     r'^\s*image:\s*grafana/grafana:([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
+    ('deploy/compose.prod.yml', 'Alertmanager',
+     r'^\s*image:\s*prom/alertmanager:v([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
     # CI test harness of the Compose end-to-end smoke (remediation step R7.3): the receiver image
     # and the Newman tool image's Node.js base must carry a digest, in every build stage.
     # (Newman: JSON_SOURCES.)

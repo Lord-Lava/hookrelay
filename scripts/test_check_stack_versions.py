@@ -165,7 +165,10 @@ class CheckStackVersionsTest(unittest.TestCase):
                 'String RABBITMQ_IMAGE = "rabbitmq:4.4.0-management";\n',
             'deploy/compose.prod.yml': f'services:\n  caddy:\n    image: caddy:2.11.9-alpine@{DIGEST}\n'
                                        f'  postgres:\n    image: postgres:18.7-alpine@{DIGEST}\n'
-                                       f'  rabbitmq:\n    image: rabbitmq:4.4.0-management@{DIGEST}\n',
+                                       f'  rabbitmq:\n    image: rabbitmq:4.4.0-management@{DIGEST}\n'
+                                       f'  prometheus:\n    image: prom/prometheus:v3.16.0@{DIGEST}\n'
+                                       f'  alertmanager:\n    image: prom/alertmanager:v0.35.1@{DIGEST}\n'
+                                       f'  grafana:\n    image: grafana/grafana:13.3.2@{DIGEST}\n',
             'deploy/postgres/Dockerfile': f'FROM postgres:18.7@{DIGEST}\nUSER postgres\n',
             'deploy/keycloak/Dockerfile': f'FROM quay.io/keycloak/keycloak:26.8.2@{DIGEST} AS builder\n'
                                           'RUN /opt/keycloak/bin/kc.sh build\n'
@@ -700,6 +703,29 @@ class CheckStackVersionsTest(unittest.TestCase):
         # Then
         self.assertTrue(all(len(found) == 1 for found in references.values()), references)
         self.assertEqual(1, len(distinct), references)
+
+    def test_given_deployed_monitoring_image_drift_when_compared_then_fails(self):
+        # Given: the deployment's Grafana is another version than the local profile's (ADR-040)
+        self.write({'deploy/compose.prod.yml': (f'grafana/grafana:13.3.2@{DIGEST}', f'grafana/grafana:13.3.1@{DIGEST}')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertTrue(any('Grafana' in failure for failure in failures), failures)
+
+    def test_givenMonitoringImages_whenCompared_thenTheDeploymentAndTheLocalProfilePinTheSameDigests(self):
+        # Given: Prometheus, Alertmanager and Grafana of deploy/compose.prod.yml and docker-compose.yml
+        pattern = re.compile(r'^\s*image:\s*((?:prom/prometheus|prom/alertmanager|grafana/grafana):\S+@sha256:[0-9a-f]{64})\s*$',
+                             re.MULTILINE)
+
+        # When
+        deployed = sorted(pattern.findall((ROOT / 'deploy' / 'compose.prod.yml').read_text(encoding='utf-8')))
+        local = sorted(pattern.findall((ROOT / 'docker-compose.yml').read_text(encoding='utf-8')))
+
+        # Then
+        self.assertEqual(3, len(deployed), deployed)
+        self.assertEqual(local, deployed)
 
     def test_given_observability_doc_row_differs_when_compared_then_fails(self):
         # Given
