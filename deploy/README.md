@@ -717,6 +717,8 @@ notifies the maintainer from outside the host, which covers the failures the hos
 off, locked, or cut off, Prometheus or Alertmanager is down, or the path between them is broken
 ([incident-response.md, Dead man's switch](../docs/runbooks/incident-response.md#dead-mans-switch-healthchecksio)).
 The heartbeat is never mailed. It does not prove the email path: send a test alert for that.
+Healthchecks.io's notification emails are sent by Healthchecks.io itself, not by Resend, so the
+notification address should not be a mailbox that depends on anything HookRelay operates.
 
 Create one check per host (beta and production), with these settings:
 
@@ -732,8 +734,13 @@ schedule (maintainer decision 2026-12-12): Healthchecks.io expects a ping at eve
 04:00 to 18:55 UTC and stays quiet from 19:00 until the next morning. If the host is not pinging by
 04:10 UTC (the first cron time plus the grace time), the check goes down and notifies. A host
 started outside the window simply keeps the check green. If you usually start the beta host later
-than 04:00 UTC, move the cron's start hour in Healthchecks.io (for example `*/5 6-18 * * *`), and
-pause the check for days the host stays off. Production runs all day and keeps the simple check.
+than 04:00 UTC, move the cron's start hour in Healthchecks.io (for example `*/5 6-18 * * *`).
+Production runs all day and keeps the simple check. Two cases need the check paused by hand in the
+Healthchecks.io UI; a paused check resumes with the first ping after the next start:
+
+- On a day the VM stays off, pause the check, or it goes down and notifies at 04:10 UTC.
+- A manual deallocation inside 04:00 to 18:59 UTC makes the check go down as well, unless the check
+  is paused right after the VM is off. Pausing it before the deallocation is undone by the next ping.
 
 The staging host has no check: it sends nothing (`private` mode), and `deploy.sh` refuses a ping URL
 (`alertmanager-heartbeat-url`) in its store and the heartbeat's HTTPS rule in its firewall.
@@ -756,7 +763,8 @@ addresses on 2026-12-12) whose addresses Resend does not promise to keep.
    production.
 2. Healthchecks.io: create an account and one check per host with the settings above (production:
    simple, period 5 minutes, grace 10 minutes; beta: cron `*/5 4-18 * * *` in UTC, grace 10
-   minutes; email notification to the maintainer), and copy each check's ping URL.
+   minutes; email notification to the maintainer, at an address that depends on nothing HookRelay
+   operates), and copy each check's ping URL.
 3. Record the settings above in `.env.prod`, and `HOOKRELAY_ALERT_SMTP_PORT=465` and
    `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf`.
 4. Add `alertmanager-smtp-password`, `alertmanager-heartbeat-url` (the host's own check) and a Grafana

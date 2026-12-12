@@ -511,7 +511,9 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
   5 minutes (production: period 5 minutes, grace 10 minutes; beta: cron `*/5 4-18 * * *` UTC, grace
   10 minutes, because the beta host shuts down at 19:00 UTC), and Healthchecks.io notifies the maintainer when
   the pings stop: a host that is off, locked or cut off, or a broken path from Prometheus to
-  Alertmanager to the Internet, is reported from outside. Every deployment's smoke requires the
+  Alertmanager to the Internet, is reported from outside. Healthchecks.io's notification emails are
+  sent by Healthchecks.io itself, not by Resend, so the notification address should not be a mailbox
+  that depends on anything HookRelay operates. Every deployment's smoke requires the
   heartbeat active in Alertmanager for `heartbeat` alone. The pings do not prove the email path;
   a test alert does
   ([incident-response.md, Dead man's switch](runbooks/incident-response.md#dead-mans-switch-healthchecksio)).

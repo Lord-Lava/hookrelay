@@ -178,13 +178,21 @@ time, and again when the pings resume:
   the last ping);
 - the beta host: a cron check, `*/5 4-18 * * *` in UTC, grace 10 minutes.
 
+Healthchecks.io's notification emails are sent by Healthchecks.io itself, not by Resend, so the
+notification address should not be a mailbox that depends on anything HookRelay operates.
+
 The beta host shuts down every day at 19:00 UTC and is started by hand, so its check follows a
 schedule (maintainer decision 2026-12-12): Healthchecks.io expects a ping at every cron time from
 04:00 to 18:55 UTC and stays quiet from 19:00 until the next morning. If the host is not pinging by
 04:10 UTC (the first cron time plus the grace time), the check goes down and notifies. A host
 started outside the window simply keeps the check green. If you usually start the beta host later
-than 04:00 UTC, move the cron's start hour in Healthchecks.io (for example `*/5 6-18 * * *`), and
-pause the check for days the host stays off. Production runs all day and keeps the simple check.
+than 04:00 UTC, move the cron's start hour in Healthchecks.io (for example `*/5 6-18 * * *`).
+Production runs all day and keeps the simple check. Two cases need the check paused by hand in the
+Healthchecks.io UI; a paused check resumes with the first ping after the next start:
+
+- On a day the VM stays off, pause the check, or it goes down and notifies at 04:10 UTC.
+- A manual deallocation inside 04:00 to 18:59 UTC makes the check go down as well, unless the check
+  is paused right after the VM is off. Pausing it before the deallocation is undone by the next ping.
 
 No inhibition rule targets the heartbeat. Every deployment's smoke check requires it to be active in
 Alertmanager for `heartbeat`. On the staging host (`HOOKRELAY_ALERT_RECEIVER=private`) and locally
@@ -194,7 +202,8 @@ it is routed but pings nothing.
 these, and until it is found, every other alert of that host is unseen:
 
 - the host is off or deallocated (the beta host shuts down every day at 19:00 UTC, which its
-  schedule covers; a beta host not started by 04:10 UTC is reported);
+  schedule covers; a beta host not started by 04:10 UTC, or deallocated by hand during the day
+  without pausing the check, is reported);
 - the host is locked after a boot (Alertmanager does not start without its secrets);
 - Prometheus or Alertmanager is down, or Prometheus does not reach Alertmanager;
 - the firewall does not admit port 443;

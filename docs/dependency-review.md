@@ -1779,7 +1779,8 @@ itself, which reports the findings again from 2027-01-12.
 An external service, not a library or image: nothing is added to a build, lockfile, image or
 verification metadata. ADR-040 decision 9 (maintainer decision 2026-12-12) has Alertmanager on the
 beta host and in production POST to one Healthchecks.io check per host every 4 to 5 minutes, and
-Healthchecks.io notifies the maintainer when the pings stop.
+Healthchecks.io notifies the maintainer when the pings stop. Healthchecks.io's notification emails are sent by Healthchecks.io itself, not by Resend, so the
+notification address should not be a mailbox that depends on anything HookRelay operates.
 
 | Item | Finding (checked 2026-12-12) |
 |---|---|

@@ -5447,7 +5447,12 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
   On the beta host only within its schedule: from 19:00 to 04:00 UTC Healthchecks.io expects no
   ping, so an outage in that window is reported at 04:10 UTC at the earliest. A beta host started
   outside the window keeps the check green. If the beta host is usually started later than 04:00 UTC,
-  the cron's start hour must move with it, or every morning brings a false alarm. It does
+  the cron's start hour must move with it, or every morning brings a false alarm. Accepted
+  trade-offs: nothing watches the beta host from 19:00 to 04:00 UTC, and a beta host started at night
+  whose unlock fails is still caught by the external beta host check (the locked host's API answers
+  502, 503 or 504, which fails the run). Healthchecks.io's notification emails are sent by Healthchecks.io
+  itself, not by Resend, so the notification address should not be a mailbox that depends on
+  anything HookRelay operates. It does
   not cover the email path: a revoked API key, a relay outage or a blocked SMTP port stops alert
   email while the pings go on. That failure shows only as
   `alertmanager_notifications_failed_total{integration="email"}` and in Alertmanager's log, so a test
