@@ -1060,9 +1060,11 @@ def check_memory_budget(config, host_mib=HOST_MEMORY_MIB, reserve_mib=HOST_RESER
     missing = sorted(name for name, service in services.items() if memory_limit(service) is None)
     if missing:
         return [Violation('memory-budget', f'services without a memory limit: {missing}')]
-    total = sum(memory_limit(service) for service in services.values()) // (1024 * 1024)
-    if total > host_mib - reserve_mib:
-        return [Violation('memory-budget', f'the memory limits add up to {total} MiB, above {host_mib} - {reserve_mib} MiB')]
+    # In bytes (CodeRabbit review of PR #95, comment 4897865879): MiB only for the message.
+    total = sum(memory_limit(service) for service in services.values())
+    if total > (host_mib - reserve_mib) * 1024 * 1024:
+        return [Violation('memory-budget', f'the memory limits add up to {total} bytes ({total / 1024 / 1024:.2f} MiB), above '
+                                           f'{host_mib} - {reserve_mib} MiB')]
     return []
 
 

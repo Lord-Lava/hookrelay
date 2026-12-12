@@ -3516,6 +3516,23 @@ class MonitoringPolicyTest(unittest.TestCase):
                 # Then
                 self.assertEqual({'memory-budget'}, rules(violations), label)
 
+    def test_givenLimitsAtAndOneByteAboveTheBudget_whenBudgeted_thenOnlyTheExcessFails(self):
+        # CodeRabbit review of PR #95, comment 4897865879: the sum in bytes, not floored to MiB first
+        ceiling = (verify.HOST_MEMORY_MIB - verify.HOST_RESERVE_MIB) * 1024 * 1024
+        for label, excess, expected in (('at the ceiling', 0, set()), ('one byte above', 1, {'memory-budget'})):
+            with self.subTest(label):
+                # Given: Grafana's limit takes up exactly what the other services leave, plus excess
+                config = compliant()
+                services = config['services']
+                others = sum(verify.memory_limit(service) for name, service in services.items() if name != 'grafana')
+                services['grafana']['deploy']['resources']['limits']['memory'] = str(ceiling - others + excess)
+
+                # When
+                violations = verify.check_memory_budget(config)
+
+                # Then
+                self.assertEqual(expected, rules(violations), label)
+
     # ==================== PROMETHEUS CONFIGURATION ====================
 
     def test_givenPrometheusConfigDeviation_whenChecked_thenViolation(self):
