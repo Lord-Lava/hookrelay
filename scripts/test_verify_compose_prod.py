@@ -216,7 +216,7 @@ COMPLIANT_CONFIG['services'].update({
         'command': ['--config.file=/etc/prometheus/config/prometheus.prod.yml', '--storage.tsdb.path=/prometheus',
                     '--storage.tsdb.retention.time=15d', '--storage.tsdb.retention.size=2GB',
                     '--no-web.enable-lifecycle', '--web.listen-address=:9090',
-                    '--enable-feature=expand-external-labels'],
+                    '--web.external-url=http://localhost:9091', '--enable-feature=expand-external-labels'],
         'environment': {'HOOKRELAY_ENVIRONMENT': 'beta'},
         'volumes': [_bind(f'{DEPLOY_DIR}/observability/prometheus', '/etc/prometheus/config'),
                     _bind(f'{DEPLOY_DIR}/alerts', '/etc/prometheus/alerts'),
@@ -230,7 +230,8 @@ COMPLIANT_CONFIG['services'].update({
         'image': f'prom/alertmanager:v0.35.1@{DIGEST}',
         'user': '65534:65534',
         'command': ['--config.file=/etc/alertmanager/config/alertmanager.yml', '--storage.path=/alertmanager',
-                    '--cluster.listen-address=', '--web.listen-address=:9093'],
+                    '--cluster.listen-address=', '--web.listen-address=:9093',
+                    '--web.external-url=http://localhost:9093'],
         'secrets': [{'source': 'alertmanager-smtp-password', 'target': '/run/secrets/alertmanager-smtp-password'},
                     {'source': 'alertmanager-heartbeat-url', 'target': '/run/secrets/alertmanager-heartbeat-url'}],
         'volumes': [_bind(f'{RUNTIME_DIR}/alertmanager', '/etc/alertmanager/config'),
@@ -3195,6 +3196,18 @@ class MonitoringPolicyTest(unittest.TestCase):
                                      'prometheus does not label alerts with HOOKRELAY_ENVIRONMENT'),
             'gossip on': (lambda c: flags(c, 'alertmanager').remove('--cluster.listen-address='),
                           'alertmanager does not disable gossip'),
+            # decision 11 of ADR-040: the links of alerts and notifications open through the SSH tunnel
+            'Prometheus without an external URL': (lambda c: flags(c, 'prometheus').remove('--web.external-url=http://localhost:9091'),
+                                                   'prometheus --web.external-url is None'),
+            'Prometheus external URL with a path': (
+                lambda c: flags(c, 'prometheus').__setitem__(6, '--web.external-url=http://localhost:9091/prometheus'),
+                "prometheus --web.external-url is 'http://localhost:9091/prometheus'"),
+            'Alertmanager without an external URL': (
+                lambda c: flags(c, 'alertmanager').remove('--web.external-url=http://localhost:9093'),
+                'alertmanager --web.external-url is None'),
+            'Alertmanager on another port than the tunnel': (
+                lambda c: flags(c, 'alertmanager').__setitem__(4, '--web.external-url=http://localhost:9094'),
+                "alertmanager --web.external-url is 'http://localhost:9094'"),
             'anonymous Grafana': (lambda c: service(c, 'grafana')['environment'].update(GF_AUTH_ANONYMOUS_ENABLED='true'),
                                   "grafana GF_AUTH_ANONYMOUS_ENABLED is 'true'"),
             'Grafana sign-up': (lambda c: service(c, 'grafana')['environment'].update(GF_USERS_ALLOW_SIGN_UP='true'),

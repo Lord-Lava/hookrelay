@@ -476,7 +476,9 @@ services:
     # Retention: 15 days or 2 GB of blocks, whichever is reached first (about 0.7 GB at the beta's
     # series count). The lifecycle and admin APIs stay off; deploy.sh sends SIGHUP after a deployment
     # so a changed configuration or rule file of the checkout is loaded. The environment's name becomes
-    # the external label environment of every alert (expand-external-labels).
+    # the external label environment of every alert (expand-external-labels). The external URL is the
+    # operator's end of the SSH tunnel (deploy/README.md, Monitoring: local port 9091), so an alert's
+    # generatorURL opens through it; without a path it leaves every route at / (decision 11 of ADR-040).
     command:
       - --config.file=/etc/prometheus/config/prometheus.prod.yml
       - --storage.tsdb.path=/prometheus
@@ -484,6 +486,7 @@ services:
       - --storage.tsdb.retention.size=2GB
       - --no-web.enable-lifecycle
       - --web.listen-address=:9090
+      - --web.external-url=http://localhost:9091
       - --enable-feature=expand-external-labels
     environment:
       HOOKRELAY_ENVIRONMENT: ${HOOKRELAY_ENVIRONMENT:?set the deployment name, for example beta}
@@ -524,12 +527,14 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # A single instance: an empty cluster listen address disables gossip. Silences and the notification
-    # log are kept for five days (the default).
+    # log are kept for five days (the default). The external URL is the tunnel's local port 9093, as for
+    # Prometheus: the alert emails' links and every notification's externalURL use it.
     command:
       - --config.file=/etc/alertmanager/config/alertmanager.yml
       - --storage.path=/alertmanager
       - --cluster.listen-address=
       - --web.listen-address=:9093
+      - --web.external-url=http://localhost:9093
     secrets:
       # The SMTP relay password (auth_password_file of the rendered configuration) and the
       # Healthchecks.io ping URL of the dead man's switch (url_file of the receiver heartbeat; the URL

@@ -5391,9 +5391,10 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    `commonAnnotations`, `routeLabels`, `externalURL`, `notification_reason`, `version`, `groupKey`
    and `truncatedAlerts`. Every value is fixed text of the rule file or of the deployment's
    environment name, except two: `generatorURL` and `externalURL` name Prometheus's and
-   Alertmanager's container host names (Docker's short container IDs, as neither sets
-   `--web.external-url`). Those are internal, not secret. No tenant data, credential or ping URL is
-   in it. The ping URL holds the check's secret
+   Alertmanager's external URLs, `http://localhost:9091` (with the rule's expression) and
+   `http://localhost:9093`, the operator's ends of the SSH tunnel (decision 11); before that decision
+   they carried Docker's short container IDs. Neither is secret. No tenant data, credential or ping
+   URL is in it. The ping URL holds the check's secret
    UUID, so it is the secret `alertmanager-heartbeat-url`, rendered to tmpfs (ADR-025), never part of
    the rendered configuration, and never in a log, a test or a pull request; `render-secrets.sh` and
    `deploy.sh` accept only one `https://` line on port 443 without credentials or query (no
@@ -5421,8 +5422,8 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
   availability, its rate limits, and its handling of alert content, which carries alert names,
   labels and annotations but never tenant data (ADR-022 decision 3). The dead man's switch depends
   on Healthchecks.io, which receives the heartbeat alert's default webhook message (decision 9: its
-  labels and annotations, timestamps, fingerprint, the two container host names in
-  `generatorURL` and `externalURL`, and the `User-Agent`), Alertmanager's source address and the time
+  labels and annotations, timestamps, fingerprint, the two tunnel URLs in `generatorURL` and
+  `externalURL`, and the `User-Agent`), Alertmanager's source address and the time
   (dependency-review.md, "Healthchecks.io"). Healthchecks.io stores the body, so whatever is added to
   the heartbeat rule's labels or annotations, or to Prometheus's external labels, later reaches it. An outage there raises false alarms or misses
   one; it never blocks a deployment.
@@ -5571,11 +5572,18 @@ on a host yet.
 10. *Ping body:* Changed (maintainer, 2026-12-12): Alertmanager's default webhook message, not the
     constant `payload` of the proposal. `send_resolved: false` and `max_alerts: 1` stay (only the
     heartbeat is in its group). What it sends is in decision 9.
-
-**Decisions awaiting confirmation** (PROPOSED, lead's recommendation, 2026-12-12, pending maintainer
-confirmation):
-
-11. *Container host names in the ping:* `generatorURL` and `externalURL` carry Docker's short
-    container IDs, which change with every recreation and name nothing outside the host. Leave them.
-    Alternative: set `--web.external-url` on Prometheus and Alertmanager to their `obs` addresses,
-    which would also change the links in every alert email.
+11. *External URLs:* Accepted (maintainer, 2026-12-12), in this change rather than as a follow-up;
+    the proposal had been to leave the container host names. Prometheus runs with
+    `--web.external-url=http://localhost:9091` and Alertmanager with
+    `--web.external-url=http://localhost:9093`, the local ports of the documented SSH tunnel
+    (deploy/README.md, Monitoring), fixed in `compose.prod.yml` like Grafana's
+    `GF_SERVER_ROOT_URL=http://localhost:3000/`. The links of every alert email (`generatorURL`, the
+    Alertmanager link) open through the tunnel, and the ping's `generatorURL` and `externalURL` no
+    longer carry Docker's short container IDs. Without a path the route prefix stays `/`: checked
+    on the pinned v3.16.0 and v0.35.1 (2026-12-12), `/-/ready`, `/-/healthy`, `/api/v1/alerts`,
+    `/api/v1/alertmanagers`, `/api/v2/alerts` and `/api/v2/status` answer 200, Prometheus still
+    sends to `http://<alertmanager>:9093/api/v2/alerts`, and the captured webhook carries
+    `externalURL` `http://localhost:9093` and `generatorURL`
+    `http://localhost:9091/graph?g0.expr=...`. `scripts/verify-compose-prod.py` checks both flags
+    (rule `monitoring-services`) and, with `--live`, Prometheus's flag and the alerts' source links.
+    Rejected: the `obs` addresses, which no operator's browser reaches.

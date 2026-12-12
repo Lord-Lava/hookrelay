@@ -665,7 +665,10 @@ ssh -N -L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:909
 ```
 
 Then open Grafana at `http://localhost:3000` (user `admin`, the `grafana-admin-password` of the
-store), Prometheus at `http://localhost:9091` and Alertmanager at `http://localhost:9093`. Without a
+store), Prometheus at `http://localhost:9091` and Alertmanager at `http://localhost:9093`. Keep these
+local ports: Prometheus and Alertmanager run with them as `--web.external-url`, so the links in an
+alert email (the alert's source in Prometheus, the alert in Alertmanager) open through this tunnel
+(decision 11 of ADR-040). Without a
 tunnel, read the APIs inside the containers: `docker compose ... exec -T prometheus wget -qO-
 http://127.0.0.1:9090/api/v1/alerts` (and `alertmanager` with `127.0.0.1:9093/api/v2/alerts`). The
 tunnel to an address on an internal network has not been exercised on a host yet. It is the same

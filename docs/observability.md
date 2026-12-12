@@ -519,6 +519,13 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
   `grafana-admin-password`). Anonymous access, sign-up, plugin installation, update checks, external
   snapshots and Grafana's own alerting are off, and Prometheus is the only data-source plugin that
   loads.
+- **Links.** Prometheus runs with `--web.external-url=http://localhost:9091` and Alertmanager with
+  `--web.external-url=http://localhost:9093`, the operator's ends of the SSH tunnel of
+  [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr-040) (decision 11 of ADR-040). An
+  alert email's source link (`generatorURL`) and its Alertmanager link therefore open through the
+  tunnel, and no notification names a container. Neither URL has a path, so every route stays at
+  `/`: the health checks (`/-/ready`), the smoke's `/api/v1/...` and `/api/v2/...` requests and
+  Grafana's data source `http://prometheus:9090` are unchanged.
 - **Reading the evidence** (all inside the containers, nothing is published):
 
 ```shell

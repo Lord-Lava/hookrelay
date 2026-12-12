@@ -912,6 +912,11 @@ GRAFANA_DISABLED_PLUGINS = frozenset({
 PROMETHEUS_BACKEND_SCRAPE = (ADDRESSES['prometheus']['edge'], ADDRESSES['backend']['edge'], 9090)
 PROMETHEUS_RABBITMQ_SCRAPE = (ADDRESSES['prometheus']['data'], ADDRESSES['rabbitmq']['data'], 15692)
 PROMETHEUS_TO_ALERTMANAGER = (ADDRESSES['prometheus']['obs'], ADDRESSES['alertmanager']['obs'], 9093)
+# Decision 11 of ADR-040: the operator's ends of the SSH tunnel of deploy/README.md, Monitoring (local
+# ports 9091 and 9093), so alert links open through it and no notification names a container. No
+# path: the route prefix stays /, which the probes, the smoke's API paths and Grafana's data source use.
+PROMETHEUS_EXTERNAL_URL = 'http://localhost:9091'
+ALERTMANAGER_EXTERNAL_URL = 'http://localhost:9093'
 GRAFANA_TO_PROMETHEUS = (ADDRESSES['grafana']['obs'], ADDRESSES['prometheus']['obs'], 9090)
 BACKEND_INSTANCE = 'backend:9090'
 RABBITMQ_INSTANCE = 'rabbitmq:15692'
@@ -1009,7 +1014,13 @@ def check_monitoring(config, runtime_dir):
     if flags.get('--enable-feature') != 'expand-external-labels' or not environment_of(prometheus).get('HOOKRELAY_ENVIRONMENT'):
         found.append(Violation('monitoring-services', 'prometheus does not label alerts with HOOKRELAY_ENVIRONMENT '
                                                       '(--enable-feature=expand-external-labels)'))
+    if flags.get('--web.external-url') != PROMETHEUS_EXTERNAL_URL:
+        found.append(Violation('monitoring-services', f'prometheus --web.external-url is {flags.get("--web.external-url")!r}, '
+                                                      f'expected the SSH tunnel\'s {PROMETHEUS_EXTERNAL_URL!r}'))
     manager = flag_values((services.get('alertmanager') or {}).get('command'))
+    if manager.get('--web.external-url') != ALERTMANAGER_EXTERNAL_URL:
+        found.append(Violation('monitoring-services', f'alertmanager --web.external-url is {manager.get("--web.external-url")!r}, '
+                                                      f'expected the SSH tunnel\'s {ALERTMANAGER_EXTERNAL_URL!r}'))
     if manager.get('--cluster.listen-address', None) != '':
         found.append(Violation('monitoring-services', 'alertmanager does not disable gossip (--cluster.listen-address=)'))
     if manager.get('--config.file') != '/etc/alertmanager/config/alertmanager.yml':
@@ -3334,12 +3345,14 @@ def monitoring_checks(live, helpers, report, values, rule_names):
                  and 'environment: smoke' in configured and flags.get('storage.tsdb.retention.time') == '15d'
                  # Prometheus's size units are binary: 2GB is printed as 2GiB.
                  and flags.get('storage.tsdb.retention.size') in ('2GB', '2GiB') and flags.get('web.enable-lifecycle') == 'false'
-                 and flags.get('web.enable-admin-api') == 'false' and email and pinging
+                 and flags.get('web.enable-admin-api') == 'false' and flags.get('web.external-url') == PROMETHEUS_EXTERNAL_URL
+                 and email and pinging
                  and mounted == ['alertmanager-heartbeat-url', 'alertmanager-smtp-password'] and limits_applied,
                  f'targets {health}; {len(loaded)} of {len(rule_names)} rules loaded; active Alertmanagers {active}; '
                  f'external label environment: {"smoke" if "environment: smoke" in configured else "missing"}; retention '
                  f'{flags.get("storage.tsdb.retention.time")}/{flags.get("storage.tsdb.retention.size")}, lifecycle API '
-                 f'{flags.get("web.enable-lifecycle")}, admin API {flags.get("web.enable-admin-api")}; Alertmanager runs '
+                 f'{flags.get("web.enable-lifecycle")}, admin API {flags.get("web.enable-admin-api")}, external URL '
+                 f'{flags.get("web.external-url")}; Alertmanager runs '
                  f'the rendered email receivers with TLS required and the password as a file: {email}; the heartbeat '
                  f'receiver pings through url_file, with the URL in neither its configuration nor its log: {pinging}; its /run/secrets '
                  f'{mounted}; applied limits (bytes, nano-CPUs) as configured: {limits_applied} '
@@ -3398,18 +3411,20 @@ def alert_routing_check(live, helpers, report):
     receivers = sorted(receiver.get('name') for receiver in (alert or {}).get('receivers') or [])
     firing = [item['state'] for item in monitoring_json(live, helpers, 'prometheus', 'http://127.0.0.1:9090/api/v1/alerts')
               ['data']['alerts'] if item['labels'].get('alertname') == 'HookRelayTargetDown']
+    active = monitoring_json(live, helpers, 'alertmanager', 'http://127.0.0.1:9093/api/v2/alerts')
     heartbeat = [(alert_item.get('status', {}).get('state'), sorted(r.get('name') for r in alert_item.get('receivers') or []),
                   alert_item.get('labels', {}).get('environment'))
-                 for alert_item in monitoring_json(live, helpers, 'alertmanager', 'http://127.0.0.1:9093/api/v2/alerts')
-                 if alert_item.get('labels', {}).get('alertname') == 'HookRelayAlertingHeartbeat']
+                 for alert_item in active if alert_item.get('labels', {}).get('alertname') == 'HookRelayAlertingHeartbeat']
+    # Decision 11 of ADR-040: every alert links to Prometheus through the SSH tunnel, never a container.
+    links = sorted({str(alert_item.get('generatorURL') or '').split('/graph', 1)[0] for alert_item in active})
     report.check('live-alert-routed',
                  bool(alert) and receivers == ['page'] and firing == ['firing']
                  and alert['labels'].get('environment') == 'smoke' and alert['labels'].get('severity') == 'critical'
-                 and heartbeat == [('active', ['heartbeat'], 'smoke')],
+                 and heartbeat == [('active', ['heartbeat'], 'smoke')] and links == [PROMETHEUS_EXTERNAL_URL],
                  f'backend stopped: HookRelayTargetDown {firing} in Prometheus, active in Alertmanager for {receivers} '
                  f'with labels {(alert or {}).get("labels")} about {elapsed:.0f} s later (for: 2m; the email itself '
                  f'goes to {SMOKE_SMTP_HOST}, which never resolves); HookRelayAlertingHeartbeat meanwhile '
-                 f'(state, receivers, environment): {heartbeat}, not inhibited')
+                 f'(state, receivers, environment): {heartbeat}, not inhibited; generatorURL bases {links}')
 
 
 def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', frontend_image='hookrelay-frontend:local'):
