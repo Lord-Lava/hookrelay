@@ -8,6 +8,9 @@ Procedure runbook for running an incident (remediation steps R6.3 and R8.6).
   within 15 minutes, several alerts at once, a suspected security issue (a leaked key or secret,
   forged notifications, cross-tenant data), or a customer report of missing or duplicated webhooks
   across projects.
+- The daily `[HookRelay ticket]` mail of `HookRelayAlertingHeartbeat` (severity info, always firing,
+  ADR-040) has not arrived for more than a day: alert email is broken and every other alert of that
+  host is silent too ([Alerting heartbeat](#alerting-heartbeat)).
 
 ## Severity
 
@@ -128,26 +131,82 @@ not assume) and whether any replay is needed.
 | Source | Evaluated by | Notifies | Where it runs |
 |---|---|---|---|
 | Beta host check: the API answers 502, 503 or 504 (locked host or backend down), any other status than 401, a TLS or a DNS failure | `.github/workflows/beta-host-check.yml` on a GitHub-hosted runner, every 15 minutes ([observability.md, Host lock state](../observability.md#host-lock-state)) | GitHub's failed-workflow notification, by e-mail, to the user who last modified the workflow's cron line (the maintainer) | the beta, once the repository variable `BETA_API_HOST` is set (decision 5 of step R8.4b, APPROVED 2026-12-08); runbook [host-unlock.md](host-unlock.md) |
-| `critical` rules of `deploy/alerts/` (`HookRelayHostLocked` included) | Prometheus | Alertmanager receiver `page`, repeated every 4 hours | Compose profile `observability`; not yet the beta |
-| `warning` and `info` rules | Prometheus | Alertmanager receiver `ticket`, repeated every 24 hours | Compose profile `observability`; not yet the beta |
+| `critical` rules of `deploy/alerts/` | the host's Prometheus (ADR-040) | Alertmanager receiver `page`: an e-mail with the subject `[HookRelay page] ...` to `HOOKRELAY_ALERT_SMTP_TO`, repeated every 4 hours, and again when resolved | every deployment host ([deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040)); on the staging host the receiver sends nothing (`HOOKRELAY_ALERT_RECEIVER=private`); locally the Compose profile `observability` (webhooks) |
+| `warning` and `info` rules | the host's Prometheus | Alertmanager receiver `ticket`: an e-mail with the subject `[HookRelay ticket] ...`, repeated every 24 hours, and again when resolved | the same |
 
-Alertmanager (Compose profile `observability`, `deploy/observability/alertmanager.yml`) routes
-`critical` alerts to the `page` receiver and `warning` and `info` alerts to the `ticket` receiver.
-Both are webhook receivers whose URL is read from a git-ignored file,
-`deploy/observability/alert-secrets/page-webhook-url` and `ticket-webhook-url`; the provider behind
-each URL is a maintainer decision. Four inhibition rules
-silence symptoms: `HookRelayHostLocked` (the beta host locked after a boot, step R8.4b) silences
-every other HookRelay alert, `HookRelayTargetDown` every other one except `HookRelayHostLocked`,
-`HookRelayBrokerDisconnected` silences the outbox-age, publish-failure and fan-out-paused alerts,
-and `HookRelayDbPoolTimeouts` silences the dispatch-lag, scheduler, lease-expiry and sampler
-alerts. Known gaps: the beta host does not run Prometheus or Alertmanager yet
-([deploy/README.md](../../deploy/README.md)), so on the beta only the beta host check pages, and it
-sees the API's answer from outside only: not a failed backup job, not the sign-in or dashboard host,
-and not a locked host whose Caddy is down too (no connection reads as the VM being off, which passes
-during the nightly auto-shutdown by design). A locked host cannot page about itself through an
-Alertmanager on the same host whose URL files come from the locked secret store
-([observability.md, Host lock state](../observability.md#host-lock-state)); and without the two URL
-files notifications fail (logged by Alertmanager) while alerts stay visible in its UI.
+Alertmanager routes `critical` alerts to the `page` receiver and `warning` and `info` alerts to the
+`ticket` receiver; the routing lives in `deploy/observability/alertmanager.yml` and is the same on
+every host and in the local profile. On the beta host and in production both receivers send e-mail
+through the SMTP relay of the environment file (Resend, TLS required, the password a rendered secret file);
+`deploy.sh` refuses to deploy without it. On the staging host they send nothing and the alerts are
+read in Alertmanager's API. Locally (profile `observability`) they are webhooks whose URL is read from
+the git-ignored files `deploy/observability/alert-secrets/page-webhook-url` and `ticket-webhook-url`.
+Four inhibition rules silence symptoms: `HookRelayHostLocked` (the beta host locked after a boot, step
+R8.4b) silences every other HookRelay alert, `HookRelayTargetDown` every other one except
+`HookRelayHostLocked` (neither silences `HookRelayAlertingHeartbeat`), `HookRelayBrokerDisconnected` silences the outbox-age, publish-failure and
+fan-out-paused alerts, and `HookRelayDbPoolTimeouts` silences the dispatch-lag, scheduler,
+lease-expiry and sampler alerts. Every alert carries the label `environment` (beta, staging or
+production), so one mailbox can receive several hosts.
+
+Known gaps. On-host monitoring dies with its host: a host that is off, locked or out of disk sends
+nothing, and a locked host starts neither Alertmanager (its SMTP password is a tmpfs secret) nor
+Grafana. The beta host check covers those cases from outside, but it sees only the API's answer: not a
+failed backup job, not the sign-in or dashboard host, and not a locked host whose Caddy is down too (no
+connection reads as the VM being off, which passes during the nightly auto-shutdown by design).
+`HookRelayHostLocked` and `HookRelayHostStateMissing` need a node exporter that no host runs yet, so
+they never fire. Alert e-mail depends on the SMTP provider: a relay outage, a revoked API key or a
+blocked port shows up as `alertmanager_notifications_failed_total{integration="email"}` and in
+Alertmanager's log, never as an alert mail. That is what the heartbeat below is for. (Host memory is
+not monitored either: no node exporter or cAdvisor runs; a follow-up of the R9.2 game day, G-A4.)
+
+### Alerting heartbeat
+
+`HookRelayAlertingHeartbeat` (`deploy/alerts/hookrelay.rules.yml`, ADR-040) always fires with
+severity `info`, so the `ticket` receiver mails it once a day (the route's `repeat_interval`, 24 h),
+with the host's `environment` label. No inhibition rule targets it. Its mail proves that the whole
+path works: Prometheus evaluates rules, Alertmanager receives and routes them, the firewall admits the
+relay, the relay accepts the API key, and the mailbox receives the mail. Every deployment's smoke check
+also requires it to be active in Alertmanager for `ticket`. On the staging host
+(`HOOKRELAY_ALERT_RECEIVER=private`) and locally it is routed but not mailed.
+
+When the daily mail has not arrived for more than a day (check the spam folder first), work from the
+host towards the mailbox. `compose` is `docker compose --env-file deploy/.env.prod -f
+deploy/compose.prod.yml`:
+
+1. *Host.* Is the host on and unlocked? The external beta host check
+   ([host-unlock.md](host-unlock.md)) reports a host that is off or locked; a locked host starts no
+   Alertmanager in email mode.
+2. *Prometheus to Alertmanager.* Is the heartbeat active in Alertmanager, for `ticket`?
+
+   ```shell
+   compose exec -T alertmanager amtool alert query alertname=HookRelayAlertingHeartbeat --alertmanager.url=http://127.0.0.1:9093
+   compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/alertmanagers
+   ```
+
+   No alert: Prometheus does not reach Alertmanager. Check `compose ps`, the `obs` firewall rules
+   (`deploy/egress/verify-egress.sh`) and Prometheus's log.
+3. *Alertmanager to the relay.* Did the sends fail?
+
+   ```shell
+   compose exec -T alertmanager wget -qO- http://127.0.0.1:9093/metrics | grep -E 'alertmanager_notifications(_failed)?_total\{integration="email"'
+   compose logs --since 26h alertmanager | grep -i -E 'notify|email|smtp'
+   nft list counter inet hookrelay_egress alert_egress_denied
+   ```
+
+   Growing denied packets: the loaded firewall does not admit the relay. `HOOKRELAY_ALERT_SMTP_PORT`
+   of `/etc/hookrelay/egress.conf` must equal the environment file's. If `HOOKRELAY_ALERT_SMTP_V4`
+   pins addresses, they must still be the relay's (`getent ahostsv4 smtp.resend.com`). Fix the file,
+   then run `systemctl reload hookrelay-egress`. An authentication error means the API key in
+   `alertmanager-smtp-password` was revoked or mistyped: create a new key, update the store, render,
+   and recreate Alertmanager (`deploy.sh` renders, recreates and signals it). A TLS error names the
+   certificate problem.
+4. *Relay to the mailbox.* Look in the provider's sending log (Resend's dashboard). The notify
+   domain must still be verified, and the recipient must not be suppressed after a bounce.
+5. *Prove the fix* with a test alert (deploy/README.md, Monitoring, "Test the email path"); the
+   heartbeat mails again at its next repeat.
+
+Until the path works again, treat every alert of that host as unseen: read
+`compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/alerts` by hand at least daily.
 
 ### Post-incident review
 

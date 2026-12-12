@@ -69,18 +69,20 @@ peer ranges accept: TypeScript 6 and 7 and ESLint 10 make `npm ls --all` fail.
 | CycloneDX Gradle plugin | 3.6.1 | Generate a resolved dependency SBOM. |
 | Trivy | 0.76.2 | Container image and repository secret scan; official image pinned by digest in `scripts/scan-containers.sh` (the CI cache key in `verify.yml` uses the same version) and, with the same digest, in `scripts/frontend-sbom.sh` (the dashboard's lock-file inventory). |
 
-## Operator tooling images (Compose observability profile)
+## Monitoring images (deployment hosts and the Compose observability profile)
 
-Not shipped artefacts: they run only with `docker compose --profile observability` (remediation
-step R6.3, [observability.md](observability.md)). Each is pinned by tag and multi-platform index
-digest in `docker-compose.yml`; the check above requires the digest. Release pages and digests
-checked on 2026-12-02.
+Not HookRelay artefacts, but deployed: since ADR-040 they run on every deployment host
+(`deploy/compose.prod.yml`) as well as in the local `docker compose --profile observability`
+(remediation step R6.3, [observability.md](observability.md)), each pinned by tag and multi-platform
+index digest in both files, with the same digests (`scripts/check-stack-versions.py` and its tests),
+and scanned on every `Verify` run by `scripts/scan-deploy-images.sh`. Release pages and digests
+checked on 2026-12-02 and re-checked on 2026-12-12 (Grafana moved to the 13.3.3 security patch).
 
 | Tool | Version | Control |
 |---|---:|---|
-| Prometheus | v3.16.0 | `prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06`; latest stable (3.17.0 was a release candidate). Also supplies `promtool` to CI. |
-| Grafana | 13.3.2 | `grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101`; latest 13.3 patch, fixes two CVEs of 13.3.1. |
-| Alertmanager | v0.35.1 | `prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36`; latest stable. Also supplies `amtool` to CI. |
+| Prometheus | v3.16.0 | `prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06`; v3.17.0 (a minor release, 2026-12-11) is newer and not adopted yet (ADR-040, docs/dependency-review.md). Also supplies `promtool` to CI. |
+| Grafana | 13.3.3 | `grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64`; latest 13.3 patch (2026-12-08), fixes CVE-2026-111006 and CVE-2026-88965 of 13.3.2. Deployed on every host since ADR-040. |
+| Alertmanager | v0.35.1 | `prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36`; latest stable (re-checked 2026-12-12). Also supplies `amtool` to CI. |
 
 ## CI test-harness tools (Compose end-to-end smoke)
 

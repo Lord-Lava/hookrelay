@@ -63,7 +63,8 @@ Every runbook has a level-1 title and exactly these seven level-2 sections, in t
    `sql-ddl`. No block selects a payload or body column, and none writes `deliveries` or
    `delivery_attempts` (`scripts/check-runbooks.py`). A `promql` block holds one query per line. SQL runs in `psql` as the schema owner
    (`docker compose exec -T postgres psql -U hookrelay -d hookrelay`); PromQL runs in Prometheus
-   (http://localhost:9091 with the Compose profile).
+   (http://localhost:9091 with the Compose profile; on a deployment host through the SSH tunnel of
+   [deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040), the same port).
 4. **Actions**: what is safe to do, in order: restart, scale, pause fan-out, disable the
    dispatcher (`hookrelay.delivery.dispatcher.enabled`, environment `DELIVERY_DISPATCHER_ENABLED`),
    use the public API. Never a manual update of `deliveries`: delivery state changes only through the
@@ -130,7 +131,8 @@ provider decision and the support levels (no 24/7 coverage in the beta).
 | `HookRelayHostLocked` | critical | immediate (15 minutes after the boot) | [host-unlock.md](host-unlock.md) |
 | `HookRelayHostStateMissing` | critical | immediate (15 minutes without the host state) | [host-unlock.md](host-unlock.md) |
 | `HookRelayHostSecretStorageUnsafe` | warning | next business day; at once when swap is the cause | [host-unlock.md](host-unlock.md) |
-| Beta host check failed (workflow `.github/workflows/beta-host-check.yml`, not a Prometheus rule; it pages until Prometheus runs for the beta) | critical | each failed run (every 15 minutes) | [host-unlock.md](host-unlock.md#trigger) |
+| `HookRelayAlertingHeartbeat` | info | immediate (always firing; one mail a day) | [incident-response.md](incident-response.md) |
+| Beta host check failed (workflow `.github/workflows/beta-host-check.yml`, not a Prometheus rule; the external check that stays when the host cannot report itself, ADR-040) | critical | each failed run (every 15 minutes) | [host-unlock.md](host-unlock.md#trigger) |
 
 "Immediate" rules have no `for` clause: they fire on the first evaluation whose expression holds.
 A readiness probe answering 503 has no alert of its own and is covered by

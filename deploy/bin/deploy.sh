@@ -79,6 +79,21 @@
 # deploy/egress/hookrelay-egress.nft (its version marker, load-egress-policy.sh --verify-loaded); after
 # an upgrade that changed the policy, `systemctl reload hookrelay-egress` comes first (deploy/README.md).
 #
+# Monitoring (ADR-040): Prometheus, Alertmanager and Grafana run in every environment. Alert email is
+# required (HOOKRELAY_ALERT_RECEIVER=email) except on the staging host, which may route to receivers
+# that send nothing (private, with deploy/compose.alert-private.yml; only with
+# HOOKRELAY_ENVIRONMENT=staging and a HOOKRELAY_PUBLIC_HOST that is one label under
+# staging_domain, api.staging.hook-relay.dev). For email the
+# SMTP settings must be valid, the secret file alertmanager-smtp-password present, and the loaded
+# firewall's chain alert_smtp_targets must admit the configured port (egress.conf
+# HOOKRELAY_ALERT_SMTP_PORT; no address is resolved or compared, so a provider's address change never
+# blocks a deployment or a rollback). Before `up` the script renders Alertmanager's configuration
+# (deploy/observability/bin/render-alertmanager.py, into HOOKRELAY_RUNTIME_DIR); after it, also after a
+# --recreate-* mode, Prometheus and Alertmanager get SIGHUP so a changed configuration or rule file is
+# loaded. The smoke requires both reloads to have succeeded after that signal, both scrape targets up,
+# Alertmanager active in Prometheus with the receivers of the selected mode, the always-firing
+# HookRelayAlertingHeartbeat active in Alertmanager for the receiver ticket, and Grafana healthy.
+#
 # Sourced (scripts/test_deploy_script.py), the script defines its functions and returns before the
 # main flow.
 set -euo pipefail
@@ -88,6 +103,10 @@ repository=$(dirname "$deploy_dir")
 env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 compose_file=$deploy_dir/compose.prod.yml
 smtp_file=$deploy_dir/compose.smtp.yml
+alert_private_file=$deploy_dir/compose.alert-private.yml
+# The staging host's DNS zone (ADR-040): HOOKRELAY_ALERT_RECEIVER=private needs a HOOKRELAY_PUBLIC_HOST
+# that is exactly one label under it (api.staging.hook-relay.dev).
+staging_domain=staging.hook-relay.dev
 compose_files=(-f "$compose_file")
 postgres_digest_file=$deploy_dir/postgres-image-digest.txt
 keycloak_digest_file=$deploy_dir/keycloak-image-digest.txt
@@ -116,12 +135,13 @@ esac
 # inside a root-owned 0700 directory. The retired signing keys are the directory keyring_dir below.
 secret_files=(hookrelay.signing.encryption-key spring.datasource.password spring.rabbitmq.password
 	postgres-superuser-password rabbitmq-application-password.conf pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass
-	keycloak.conf keycloak-db-password keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret)
+	keycloak.conf keycloak-db-password keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret
+	grafana-admin-password)
 keyring_dir=hookrelay.signing.decryption-keys
 required_settings=(HOOKRELAY_IMAGE HOOKRELAY_POSTGRES_IMAGE HOOKRELAY_BACKUP_AZURE_ACCOUNT HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
 	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_CONSOLE_ENABLED HOOKRELAY_ENVIRONMENT
 	HOOKRELAY_AUTH_HOST HOOKRELAY_DASHBOARD_HOST HOOKRELAY_RUNTIME_DIR KEYCLOAK_IMAGE KEYCLOAK_SMTP_ENABLED
-	HOOKRELAY_FRONTEND_IMAGE)
+	HOOKRELAY_FRONTEND_IMAGE HOOKRELAY_ALERT_RECEIVER)
 # Rule CFG-08 of the production configuration guard refuses these passwords as well.
 forbidden_passwords='^(local_only_change_me|guest|postgres|hookrelay)$'
 
@@ -184,6 +204,8 @@ check_environment_file() {
 	for name in SIGNING_REENCRYPT_ON_STARTUP SIGNING_VERIFY_ON_STARTUP; do
 		[[ $(setting "$name") =~ ^(true|false)?$ ]] || fail "$name must be true or false"
 	done
+	check_environment_name
+	check_alert_receiver
 	# ADR-010 allows [A-Za-z0-9_-]{1,32}; a letter or digit first as well, because the label becomes a
 	# key-ring file name at the next rotation and the binding drops a leading dash (docs/secrets.md).
 	[[ $(setting SIGNING_KEY_VERSION) =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$ ]] ||
@@ -412,6 +434,11 @@ check_keycloak_secrets() {
 	for name in keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret; do
 		[[ $(tr -d '\n' <"$directory/$name") =~ ^[A-Za-z0-9_-]{43,}$ ]] || fail "$name must be base64url of 32 or more bytes"
 	done
+	if alert_email; then
+		[ -f "$directory/alertmanager-smtp-password" ] && [ ! -L "$directory/alertmanager-smtp-password" ] &&
+			[ -s "$directory/alertmanager-smtp-password" ] ||
+			fail "HOOKRELAY_ALERT_RECEIVER=email requires the secret file alertmanager-smtp-password (docs/secrets.md)"
+	fi
 	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
 		[ -f "$directory/keycloak-smtp-password" ] && [ -s "$directory/keycloak-smtp-password" ] ||
 			fail "KEYCLOAK_SMTP_ENABLED=true requires the secret file keycloak-smtp-password"
@@ -447,6 +474,65 @@ check_keyring() {
 	done
 }
 
+# Monitoring (ADR-040): the alert receiver mode. email (required on the beta host and in production)
+# needs valid SMTP settings; private only on the staging host, proved by two facts of the environment
+# file: HOOKRELAY_ENVIRONMENT=staging, and a public API host that is exactly one label under
+# staging_domain (api.staging.hook-relay.dev; anchored at the end, so neither
+# api.hook-relay.dev.staging.example.org nor api.staging.hook-relay.dev.example.org passes). The second
+# one is what Caddy's certificate and the DNS record are issued for, so a staging file copied to
+# another host fails here even with HOOKRELAY_ENVIRONMENT edited.
+# render-alertmanager.py --check then applies the render's own rules and writes nothing.
+alert_email() { [ "$(setting HOOKRELAY_ALERT_RECEIVER)" = email ]; }
+
+# The deployment name: service.environment of every log line, the alerts' environment label, and the
+# receiver rule below.
+check_environment_name() {
+	[[ $(setting HOOKRELAY_ENVIRONMENT) =~ ^(beta|staging|production)$ ]] ||
+		fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production"
+}
+
+check_alert_receiver() {
+	case "$(setting HOOKRELAY_ALERT_RECEIVER)" in
+	email) ;;
+	private)
+		[ "$(setting HOOKRELAY_ENVIRONMENT)" = staging ] ||
+			fail "HOOKRELAY_ALERT_RECEIVER=private is for the staging host only (HOOKRELAY_ENVIRONMENT=staging): the beta host and production must send alert email (HOOKRELAY_ALERT_RECEIVER=email)"
+		[[ $(setting HOOKRELAY_PUBLIC_HOST) =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.${staging_domain//./\\.}$ ]] ||
+			fail "HOOKRELAY_ALERT_RECEIVER=private needs the staging host's own API name: HOOKRELAY_PUBLIC_HOST must be one label under $staging_domain (such as api.$staging_domain)"
+		;;
+	*) fail "HOOKRELAY_ALERT_RECEIVER must be email (the beta host and production) or private (the staging host only)" ;;
+	esac
+	python3 "$deploy_dir/observability/bin/render-alertmanager.py" --env-file "$env_file" --check >/dev/null ||
+		fail "the alert receiver settings are invalid (render-alertmanager.py, above; deploy/README.md, Monitoring)"
+}
+
+# The overlays of compose.prod.yml that the environment file selects: compose.smtp.yml with
+# KEYCLOAK_SMTP_ENABLED=true, compose.alert-private.yml with HOOKRELAY_ALERT_RECEIVER=private.
+add_compose_overlays() {
+	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
+		compose_files+=(-f "$smtp_file")
+	fi
+	if ! alert_email; then
+		compose_files+=(-f "$alert_private_file")
+	fi
+	return 0
+}
+
+# Alert email (ADR-040): the loaded firewall admits the relay's port, the environment file's
+# HOOKRELAY_ALERT_SMTP_PORT: "tcp dport <port> accept" (public addresses), or the same rule restricted
+# to the optional static addresses of HOOKRELAY_ALERT_SMTP_V4. Nothing is resolved here: the relay's
+# addresses may change at any time, which must never block a deployment or a rollback, and
+# Alertmanager authenticates the relay by its certificate's host name. The daily
+# HookRelayAlertingHeartbeat mail proves the path end to end.
+check_alert_egress() {
+	local port targets
+	alert_email || return 0
+	port=$(setting HOOKRELAY_ALERT_SMTP_PORT)
+	targets=$(nft list chain inet hookrelay_egress alert_smtp_targets 2>/dev/null || true)
+	grep -Eq "^[[:space:]]*(ip daddr @alert_smtp_v4 )?tcp dport $port accept\$" <<<"$targets" ||
+		fail "alert email: the loaded firewall does not admit the SMTP relay's port $port: set HOOKRELAY_ALERT_SMTP_PORT=$port in /etc/hookrelay/egress.conf and run 'systemctl reload hookrelay-egress' (deploy/README.md, Monitoring)"
+}
+
 check_host_policy() {
 	nft list table inet hookrelay_egress >/dev/null 2>&1 ||
 		fail "the host firewall is not loaded (deploy/egress, systemctl status hookrelay-egress); refusing to deploy without it"
@@ -458,6 +544,7 @@ check_host_policy() {
 	# know would be unfiltered.
 	"$deploy_dir/egress/load-egress-policy.sh" --verify-loaded --policy "$deploy_dir/egress/hookrelay-egress.nft" >/dev/null ||
 		fail "the loaded host firewall is not this checkout's deploy/egress/hookrelay-egress.nft: run 'systemctl reload hookrelay-egress', check it with deploy/egress/verify-egress.sh, then deploy again (deploy/README.md, Upgrades)"
+	check_alert_egress
 }
 
 # Both HookRelay images, the backend and the dashboard, the same way: the keyless signature and the
@@ -501,6 +588,26 @@ prepare_keycloak() {
 		fail "postgres did not become healthy; inspect 'docker compose ... ps' and the logs"
 	HOOKRELAY_COMPOSE=$(compose_string) "$deploy_dir/postgres/bin/ensure-keycloak-database.sh" ||
 		fail "role and database keycloak could not be ensured (deploy/postgres/bin/ensure-keycloak-database.sh)"
+}
+
+# Alertmanager's configuration for the selected receiver mode, into HOOKRELAY_RUNTIME_DIR/alertmanager
+# (mounted read-only; no secret in it). A running Alertmanager loads a changed file on SIGHUP
+# (reload_monitoring).
+prepare_monitoring() {
+	python3 "$deploy_dir/observability/bin/render-alertmanager.py" --env-file "$env_file" ||
+		fail "Alertmanager's configuration could not be rendered (render-alertmanager.py, above)"
+}
+
+# Prometheus reads its configuration and rule files, Alertmanager its configuration, only at start or on
+# SIGHUP; a new checkout or a re-rendered file changes neither container's Compose configuration, so
+# `up` keeps them running with the old files. SIGHUP loads the current ones (a broken file is refused
+# and logged, and the running configuration stays). smoke_monitoring then requires a successful
+# reload after monitoring_reloaded_after, the signal's time.
+monitoring_reloaded_after=0
+reload_monitoring() {
+	monitoring_reloaded_after=$(date +%s)
+	compose kill -s SIGHUP prometheus alertmanager >/dev/null ||
+		fail "Prometheus and Alertmanager could not be signalled to reload their configuration"
 }
 
 # Keycloak reads keycloak.conf only when it starts, while every deployment applies keycloak-db-password
@@ -602,6 +709,7 @@ smoke() { # the public edge answers 401 with HSTS for the API and 404 for Actuat
 	note "smoke passed: https://$host/v1/endpoints 401 with HSTS (publicly trusted certificate), /actuator/health 404"
 	smoke_keycloak
 	smoke_dashboard
+	smoke_monitoring
 }
 
 smoke_keycloak() { # the sign-in host serves realm hookrelay's discovery document and hides the admin console
@@ -619,6 +727,56 @@ smoke_keycloak() { # the sign-in host serves realm hookrelay's discovery documen
 		[ "$status" = 404 ] || fail "https://$host$path answered $status, expected 404"
 	done
 	note "smoke passed: $issuer discovery 200 with S256; /admin/, /realms/master/, /metrics and client registration 404 at the sign-in host"
+}
+
+# Monitoring (ADR-040), read inside the containers (nothing is published): Prometheus and Alertmanager
+# reloaded their configuration successfully after reload_monitoring's signal (each one's
+# *_config_last_reload_successful is 1 and its success timestamp is not older than the signal), both
+# scrape targets are up, Alertmanager is the only active Alertmanager of Prometheus with the receivers
+# of the selected mode, the always-firing HookRelayAlertingHeartbeat is active in Alertmanager for the
+# receiver ticket (rule evaluation, Prometheus to Alertmanager and the routing, end to end), and
+# Grafana is healthy.
+smoke_monitoring() {
+	local deadline targets managers status alerts prometheus_metrics alertmanager_metrics mode
+	mode=$(setting HOOKRELAY_ALERT_RECEIVER)
+	deadline=$((SECONDS + 180))
+	while :; do
+		targets=$(compose exec -T prometheus wget -q -T 5 -O- http://127.0.0.1:9090/api/v1/targets 2>/dev/null || true)
+		managers=$(compose exec -T prometheus wget -q -T 5 -O- http://127.0.0.1:9090/api/v1/alertmanagers 2>/dev/null || true)
+		prometheus_metrics=$(compose exec -T prometheus wget -q -T 5 -O- http://127.0.0.1:9090/metrics 2>/dev/null || true)
+		status=$(compose exec -T alertmanager wget -q -T 5 -O- http://127.0.0.1:9093/api/v2/status 2>/dev/null || true)
+		alerts=$(compose exec -T alertmanager wget -q -T 5 -O- http://127.0.0.1:9093/api/v2/alerts 2>/dev/null || true)
+		alertmanager_metrics=$(compose exec -T alertmanager wget -q -T 5 -O- http://127.0.0.1:9093/metrics 2>/dev/null || true)
+		if python3 -c 'import json, sys
+targets, managers, status, alerts, mode, prometheus_metrics, alertmanager_metrics, after = sys.argv[1:9]
+def reloaded(metrics, prefix):
+    values = {}
+    for line in metrics.splitlines():
+        name, _, value = line.partition(" ")
+        if name in (prefix + "_successful", prefix + "_success_timestamp_seconds"):
+            values[name] = float(value)
+    return (values.get(prefix + "_successful") == 1
+            and values.get(prefix + "_success_timestamp_seconds", 0) >= float(after))
+health = {target["labels"]["job"]: target["health"] for target in json.loads(targets)["data"]["activeTargets"]}
+active = [entry["url"] for entry in json.loads(managers)["data"]["activeAlertmanagers"]]
+original = json.loads(status)["config"]["original"]
+heartbeat = [sorted(receiver["name"] for receiver in alert["receivers"]) for alert in json.loads(alerts)
+             if alert["labels"].get("alertname") == "HookRelayAlertingHeartbeat" and alert["status"]["state"] == "active"]
+sys.exit(0 if reloaded(prometheus_metrics, "prometheus_config_last_reload")
+         and reloaded(alertmanager_metrics, "alertmanager_config_last_reload")
+         and health.get("hookrelay-backend") == "up" and health.get("rabbitmq") == "up"
+         and active == ["http://172.33.0.20:9093/api/v2/alerts"]
+         and ("email_configs" in original) == (mode == "email")
+         and heartbeat == [["ticket"]] else 1)' "$targets" "$managers" "$status" "$alerts" "$mode" \
+			"$prometheus_metrics" "$alertmanager_metrics" "$monitoring_reloaded_after" 2>/dev/null &&
+			compose exec -T grafana wget -q -T 5 -O /dev/null http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
+			break
+		fi
+		[ $SECONDS -lt $deadline ] ||
+			fail "monitoring: within 180 s Prometheus or Alertmanager did not reload its configuration after the deployment's SIGHUP (their logs name the broken file), Prometheus did not scrape hookrelay-backend and rabbitmq, Alertmanager 172.33.0.20:9093 was not its active Alertmanager with the $mode receivers or had no active HookRelayAlertingHeartbeat for ticket, or Grafana was not healthy (docs/runbooks/README.md; the firewall's obs, edge and data rules?)"
+		sleep 5
+	done
+	note "smoke passed: Prometheus and Alertmanager reloaded their configuration, Prometheus scrapes hookrelay-backend and rabbitmq, Alertmanager routes to the $mode receivers (HookRelayAlertingHeartbeat active for ticket), Grafana is healthy"
 }
 
 smoke_dashboard() { # the dashboard host answers its health route through Caddy (FRONTEND_PLAN F.3)
@@ -661,6 +819,9 @@ start_stack() {
 		compose up --detach --wait --wait-timeout 300 --remove-orphans ||
 			fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
 	fi
+	# Every mode re-rendered Alertmanager's configuration (prepare_monitoring), and a new checkout may
+	# bring new rule files: load both into the running containers.
+	reload_monitoring
 }
 
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
@@ -684,9 +845,7 @@ if $rollback; then
 fi
 check_environment_file
 image=$(setting HOOKRELAY_IMAGE)
-if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
-	compose_files+=(-f "$smtp_file")
-fi
+add_compose_overlays
 check_dump_recipient
 check_secrets
 check_host_policy
@@ -707,6 +866,7 @@ if ! $recreate_postgres && ! $recreate_keycloak; then
 	release_started=true
 fi
 prepare_keycloak
+prepare_monitoring
 start_stack
 
 # Queue bounds of config/rabbitmq/definitions.json (ADR-021 addendum), imported through the Erlang

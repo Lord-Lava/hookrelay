@@ -113,9 +113,61 @@ with any materials it requires, before a package is made public or shared outsid
    bad release is superseded by a new version and handled by redeploying the previous digest
    ([deploy-rollback-rollforward.md](runbooks/deploy-rollback-rollforward.md), remediation step
    R8.6).
+4. If [Upgrade notes for the release notes](#upgrade-notes-for-the-release-notes) holds a block
+   for this release, put it at the top of the generated release body (the workflow's
+   `--generate-notes` lists the merged pull requests only):
+
+   ```bash
+   gh release view v0.2.0 --json body --jq .body > generated.md
+   { cat upgrade-notes.md; printf '\n'; cat generated.md; } > notes.md   # upgrade-notes.md: the block, copied from below
+   gh release edit v0.2.0 --notes-file notes.md
+   ```
+
+   Then move the block under "Released" below, with the version.
 
 Tags should be protected by a repository ruleset (only maintainers may create `v*` tags; no
 update or deletion). That is a repository setting and an operator task; it is not configured yet.
+
+## Upgrade notes for the release notes
+
+The release notes are generated from the merged pull requests, so a mandatory upgrade step lives
+here until its release is cut (step 4 above). This is the only place for this text: there is no
+release-notes file, and no other document holds a copy to keep in step. Each block is Markdown,
+ready to paste into the GitHub release body as it stands.
+
+**Unreleased: on-host monitoring (ADR-040).**
+
+```markdown
+## Mandatory upgrade steps (on-host monitoring, ADR-040)
+
+`deploy.sh` of this release refuses to deploy until all of the following are done. Do them in this
+order, right after checking the release out in `/opt/hookrelay`
+(deploy/README.md, "Upgrades" and "Monitoring"):
+
+1. Secret store: add `grafana-admin-password` (`openssl rand -hex 32`) and, on the beta host and in
+   production, `alertmanager-smtp-password` (a Resend API key created for Alertmanager only). Copy
+   the store to `/etc/hookrelay/hookrelay.prod.enc.yaml`.
+2. Firewall: set `HOOKRELAY_ALERT_SMTP_PORT=465` in `/etc/hookrelay/egress.conf` (leave it empty on
+   the staging host), then run `systemctl reload hookrelay-egress`. The policy digest changed, so the
+   reload is required on every host.
+3. Environment file: set `HOOKRELAY_ALERT_RECEIVER=email` and `HOOKRELAY_ALERT_SMTP_HOST`,
+   `_PORT`, `_FROM`, `_TO` and `_USERNAME` (Resend: `smtp.resend.com`, `465`, `resend`). The staging
+   host sets `HOOKRELAY_ALERT_RECEIVER=private` instead. `HOOKRELAY_ENVIRONMENT` must be exactly
+   `beta`, `staging` or `production`.
+4. Render and deploy: `deploy/bin/unlock.sh` (or `render-secrets.sh`, then `deploy.sh`), then
+   `deploy/egress/verify-egress.sh` and one test alert.
+
+Expect the first `[HookRelay ticket]` mail of `HookRelayAlertingHeartbeat` within a minute, then
+one a day. A day without it means alert email is broken
+(docs/runbooks/incident-response.md, "Alerting heartbeat").
+
+Rolling back across this release: `deploy.sh --rollback` (image only) needs nothing. Before you
+check out an older release, remove the two new secrets from the store and delete the
+`HOOKRELAY_ALERT_*` lines from `deploy/.env.prod` first; the older `render-secrets.sh` and `deploy.sh`
+refuse them (deploy/README.md, "Rolling back across this release").
+```
+
+**Released.** None yet.
 
 ## Dry run
 
@@ -171,6 +223,14 @@ Check out the release in `/opt/hookrelay` first and reload the host firewall fro
 (`systemctl reload hookrelay-egress`; [Upgrades](../deploy/README.md#upgrades)): `deploy.sh`
 refuses to deploy while the loaded policy's digest differs from the checkout's
 `deploy/egress/hookrelay-egress.nft`, because new firewall rules apply only after the reload.
+
+A release that adds a secret, a setting or an `egress.conf` entry lists the mandatory upgrade steps
+in its release notes ([Upgrade notes for the release notes](#upgrade-notes-for-the-release-notes),
+pasted into the GitHub release body by step 4 of "Cutting a release") and in
+[deploy/README.md, Upgrades](../deploy/README.md#upgrades); `deploy.sh` refuses until they are done.
+The first such release is the one with on-host monitoring (ADR-040): the secrets
+`grafana-admin-password` and, on the beta host and in production, `alertmanager-smtp-password`; the
+`HOOKRELAY_ALERT_*` settings; and the SMTP relay's port in `egress.conf`.
 
 For PostgreSQL, set `HOOKRELAY_POSTGRES_IMAGE` from `postgres-image-digest.txt` and install that
 asset on the host as described in [the deployment procedure](../deploy/README.md#provisioning-order).
@@ -256,7 +316,11 @@ cosign verify-attestation --type cyclonedx \
   (`CVE-2026-116591`) with no Caddy release to fix it; its short-lived exception was approved by the
   maintainer on 2026-12-11
   ([dependency-review.md](dependency-review.md#caddy-zstd-advisory--2026-12-11-cve-2026-116591)).
-  The observability images are not part of the beta topology yet and are not scanned.
+  Since ADR-040 (2026-12-12) Prometheus, Alertmanager and Grafana are services of
+  `compose.prod.yml`, so the same script scans them. Their exceptions (x/net in the Prometheus
+  and Alertmanager binaries, OpenFGA and the disabled Tempo plugin in Grafana) were approved by the
+  maintainer on 2026-12-12
+  ([dependency-review.md](dependency-review.md#monitoring-images-on-the-deployment-hosts-2026-12-12-adr-040)).
 - **CI test-tool image, gated in `Verify`**: the Newman image built from `postman/newman/Dockerfile`
   (CodeRabbit PR #35 X1), with the same HIGH/CRITICAL threshold and its own reviewed, expiring
   ignore file `postman/newman/trivyignore.yaml`, passed as a tool-image argument

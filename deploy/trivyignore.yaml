@@ -4,7 +4,13 @@
 # STATUS: APPROVED by the maintainer on 2026-12-05 (proposed on 2026-12-04 in remediation step R8.3;
 # AGENTS.md section 4.5). Owner: the maintainer. Later entries state their own review date; the
 # CVE-2026-116591 entry (Caddy, proposed 2026-12-11) is APPROVED by the maintainer on 2026-12-11
-# (docs/dependency-review.md, "Caddy zstd advisory").
+# (docs/dependency-review.md, "Caddy zstd advisory"). The four monitoring entries of ADR-040 (section
+# "Monitoring images" below: CVE-2026-78661, CVE-2026-137181, CVE-2026-21728 and CVE-2026-28377) were
+# approved by the maintainer on 2026-12-12, after an independent review agreed with each
+# (docs/dependency-review.md, "Monitoring images on the deployment hosts"). The Alpine entries, approved
+# on 2026-12-05, also match Grafana's Alpine 3.24.4 base (the same package versions as Caddy's); that
+# extension of their scope, with their statements extended for Grafana, is PROPOSED (lead's
+# recommendation, 2026-12-12), pending maintainer confirmation.
 #
 # Scope. Only scripts/scan-deploy-images.sh loads this file. scripts/scan-containers.sh refuses an
 # ignore file for a HookRelay image, so the application image is always gated without exceptions.
@@ -14,6 +20,10 @@
 #   python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
 #     (since 2026-12-09 this image is on Alpine 3.25, so the Alpine entries match Caddy only)
 #   rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52
+#   prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06 (ADR-040)
+#   prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36 (ADR-040)
+#   grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64 (ADR-040;
+#     Alpine 3.24.4 like Caddy, so the Alpine entries below match it too)
 # (The Alpine PostgreSQL image is no longer deployed: the database runs the Debian
 # hookrelay-postgres image, which compose.prod.yml references through ${HOOKRELAY_POSTGRES_IMAGE},
 # so its exceptions were removed.)
@@ -23,7 +33,7 @@
 # Trivy reports the finding again once expired_at has passed; renew an entry only after a new review.
 # Suppressed findings stay visible in the JSON reports (scan-containers.sh passes --show-suppressed).
 vulnerabilities:
-  # ---- Alpine 3.24.4 base of the Caddy image only ------------------------------------
+  # ---- Alpine 3.24.4 base of the Caddy and (ADR-040) Grafana images ---------------------
   - id: CVE-2026-140044
     purls:
       - pkg:apk/alpine/busybox@1.37.0-r31
@@ -32,7 +42,8 @@ vulnerabilities:
     statement: >-
       BusyBox httpd started by busybox-extras-openrc without a document root. Not reachable: the
       images' BusyBox has no httpd applet, busybox-extras and OpenRC are not installed, and each
-      container runs only its own service. Fixed in 1.37.0-r32; the upstream images are not rebuilt yet.
+      container runs only its own service (Grafana 13.3.3 checked on 2026-12-12: busybox --list has no
+      httpd, apk has neither package). Fixed in 1.37.0-r32; the upstream images are not rebuilt yet.
     expired_at: 2027-01-04
   - id: CVE-2026-107494
     purls: &openssl
@@ -41,7 +52,8 @@ vulnerabilities:
     statement: &openssl-quic >-
       Denial of service in OpenSSL's QUIC stack. Not reachable: no process in these images uses
       OpenSSL QUIC. Caddy is a static Go binary (Go crypto/tls, HTTP/3 through quic-go), the staging
-      receiver serves plain HTTP behind Caddy, and Python 3.13's ssl module has no QUIC API. Fixed in 3.5.10-r0; the upstream images are not rebuilt yet.
+      receiver serves plain HTTP behind Caddy, Python 3.13's ssl module has no QUIC API, and Grafana
+      (ADR-040) is a Go binary with Go crypto/tls that serves plain HTTP on an internal network. Fixed in 3.5.10-r0; the upstream images are not rebuilt yet.
     expired_at: 2027-01-04
   - id: CVE-2026-124709
     purls: *openssl
@@ -129,3 +141,59 @@ vulnerabilities:
       rebuilt upstream rabbitmq:4.4.1-management digest shipping 2.43-2ubuntu2.8 (or later), and
       delete this entry in that same PR.
     expired_at: 2026-12-23
+
+  # ---- Monitoring images on every deployment host (ADR-040) ----------------------------------------
+  # Approved by the maintainer on 2026-12-12 (header). Record: docs/dependency-review.md, "Monitoring
+  # images on the deployment hosts".
+  - id: CVE-2026-78661
+    paths: [bin/prometheus, bin/promtool, bin/alertmanager, bin/amtool]
+    purls:
+      - pkg:golang/golang.org/x/net@v0.61.0
+    statement: >-
+      HIGH: quadratic time in the golang.org/x/net/html parser (addText, fosterParent) on crafted HTML
+      (fixed in 0.62.0). Not reachable: the function tables (.gopclntab) of the four pinned binaries,
+      linux/amd64 and linux/arm64, hold no function of the HTML parser (no html.Parse, no
+      html.(*parser)): Prometheus and promtool link no x/net/html package at all, Alertmanager and amtool
+      only its Tokenizer. No HTML reaches them either: Prometheus parses only the exposition formats of
+      the two scrape targets on the internal networks, and Alertmanager reads alerts from Prometheus.
+      Prometheus v3.17.0 (2026-12-11) carries x/net v0.63.0, a follow-up bump before this entry expires;
+      no Alertmanager release carries the fix yet. Reviewed 2026-12-12, approved by the maintainer on
+      2026-12-12 (owner: maintainer). Removal condition: pin a Prometheus and an Alertmanager release
+      with x/net 0.62.0 or later and delete this entry in that pull request.
+    expired_at: 2027-01-12
+  - id: CVE-2026-137181
+    paths: [usr/share/grafana/bin/grafana]
+    purls:
+      - pkg:golang/github.com/openfga/openfga@v1.18.3
+    statement: >-
+      HIGH: OpenFGA Check, BatchCheck and ListObjects can return wrong authorization results when a
+      server-side deadline expires during an and, or or but-not relation, and may cache them (fixed in
+      1.23.0). Not reachable in the HookRelay deployment: Grafana uses OpenFGA only for its Zanzana
+      authorization, which no feature toggle enables (Grafana logs "Zanzana is not enabled";
+      scripts/verify-compose-prod.py --live asserts no zanzana toggle is on), and the deployment's
+      Grafana has exactly one identity, the administrator, with sign-up and anonymous access off and no
+      port beyond its internal network, reached only through an operator's SSH tunnel: a wrong
+      authorization result cannot raise anyone above the only, already all-powerful, user. Grafana
+      13.3.3 is the newest 13.3 patch (2026-12-08) and still carries 1.18.3. Reviewed 2026-12-12,
+      approved by the maintainer on 2026-12-12 (owner: maintainer). Removal condition: pin a Grafana
+      release with OpenFGA 1.23.0 or later.
+    expired_at: 2027-01-12
+  - id: CVE-2026-21728
+    paths: &tempo-plugin
+      - usr/share/grafana/data/plugins-bundled/tempo/gpx_grafana-tempo-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/tempo/gpx_grafana-tempo-datasource_linux_arm64
+    purls: &tempo
+      - pkg:golang/github.com/grafana/tempo@v1.5.1-0.20260910130453-bcfe9f230c1d
+    statement: &tempo-unused >-
+      HIGH: flaws of the Tempo server (CVE-2026-21728, memory exhaustion by queries with large limits;
+      CVE-2026-28377, the S3 SSE-C key in /status/config) in Tempo packages that Grafana's bundled Tempo
+      data source plugin vendors. Not reachable: the deployment disables the plugin
+      (GF_PLUGINS_DISABLE_PLUGINS in deploy/compose.prod.yml), so its binary never starts (with the
+      deployment's settings the only plugin process is the Prometheus data source, checked on
+      2026-12-12, and scripts/verify-compose-prod.py --live asserts Prometheus is the only data source
+      plugin); no Tempo server runs anywhere in HookRelay. Grafana 13.3.3 is the newest 13.3 patch.
+      Reviewed 2026-12-12, approved by the maintainer on 2026-12-12 (owner: maintainer). Removal
+      condition: pin a Grafana release whose Tempo
+      plugin no longer reports them, and delete both entries in that pull request.
+    expired_at: 2027-01-12
+  - {id: CVE-2026-28377, paths: *tempo-plugin, purls: *tempo, statement: *tempo-unused, expired_at: 2027-01-12}

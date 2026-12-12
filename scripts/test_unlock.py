@@ -196,6 +196,7 @@ def store_values():
         'keycloak-db-password': alphanumeric(),
         'keycloak-dashboard-client-secret': secrets.token_urlsafe(32),
         'hookrelay.console.keycloak-admin.client-secret': secrets.token_urlsafe(32),
+        'grafana-admin-password': alphanumeric(),
     }
 
 

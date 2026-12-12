@@ -31,6 +31,16 @@
 #     must resolve to their edge addresses alone, is dropped at the backend's management port 9090 and
 #     Keycloak's 9000, and reaches neither PostgreSQL, RabbitMQ nor the Internet (it joins edge only);
 #     neither the backend nor the throwaway edge container reaches the frontend;
+#   - monitoring (ADR-040): from Prometheus's own network namespace (its three addresses) the backend's
+#     172.30.0.20:9090, RabbitMQ's 172.29.0.11:15692 and Alertmanager's 172.33.0.20:9093 answer, and
+#     the backend's API, Keycloak, PostgreSQL, AMQP, the broker's management port and the Internet do
+#     not; Grafana reaches Prometheus's 9090 only; Alertmanager reaches neither Prometheus nor a
+#     special-purpose or platform address (not even on the relay's port), another port or the other
+#     SMTP port, and, when egress.conf sets HOOKRELAY_ALERT_SMTP_PORT, reaches the relay
+#     (HOOKRELAY_ALERT_SMTP_HOST of the environment file, or the first pinned address of
+#     HOOKRELAY_ALERT_SMTP_V4, where any other address is dropped too); a throwaway container on obs (172.33.0.99) and on
+#     edge reaches none of the three; the counters obs_denied, alert_egress_denied, edge_denied and
+#     data_denied grow;
 #   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
 #     Docker listener on IPv6, the path that would bypass Docker's DNAT);
 #   - edge admission (HOOKRELAY_EDGE_SOURCES_V4): when the edge source set is filled, chain
@@ -420,6 +430,116 @@ JS
 	fi
 else
 	echo "[NOT VERIFIED] the dashboard's edge rules (FRONTEND_PLAN F.3): no running frontend in Compose project $project"
+fi
+
+# Monitoring (ADR-040): probes run in each service's own network namespace (docker run --network
+# container:<id>, the probe image's Python), so they leave from the service's real addresses.
+probe_in() { # container id, targets... -> JSON
+	local container=$1
+	shift
+	docker run --rm --network "container:$container" --cap-drop ALL --security-opt no-new-privileges:true \
+		--user 65534:65534 "$probe_image" python3 -c "$tcp_probe" "$@" 2>&1
+}
+expect_connected() { # JSON, label, targets...
+	local json=$1 label=$2 target outcome
+	shift 2
+	for target in "$@"; do
+		outcome=$(outcome_of "$json" "$target")
+		if [ "$outcome" = connected ]; then pass "$label: $target answers"; else failed "$label: $target does not answer: $outcome"; fi
+	done
+}
+expect_no_route() { # JSON, label, targets...: anything but a connection (dropped, or no route at all)
+	local json=$1 label=$2 target outcome
+	shift 2
+	for target in "$@"; do
+		outcome=$(outcome_of "$json" "$target")
+		if [ "$outcome" != connected ] && [ "$outcome" != missing ]; then pass "$label: no route to $target ($outcome)"; else failed "$label: $target reached or not probed: $outcome"; fi
+	done
+}
+prometheus=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=prometheus)
+alertmanager=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=alertmanager)
+grafana=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=grafana)
+if [ -n "$prometheus" ]; then
+	edge_before=$(counter edge_denied)
+	data_before=$(counter data_denied)
+	prometheus_output=$(probe_in "$prometheus" 172.30.0.20:9090 172.29.0.11:15692 172.33.0.20:9093 \
+		172.30.0.20:8080 172.30.0.30:8080 172.29.0.10:5432 172.29.0.11:5672 172.29.0.11:15672 1.1.1.1:443)
+	echo "Prometheus probe results (from 172.30.0.50, 172.29.0.50 and 172.33.0.10): $prometheus_output"
+	expect_connected "$prometheus_output" "Prometheus" 172.30.0.20:9090 172.29.0.11:15692 172.33.0.20:9093
+	expect_blocked "$prometheus_output" "Prometheus, not a scrape target" 172.30.0.20:8080 172.30.0.30:8080 \
+		172.29.0.10:5432 172.29.0.11:5672 172.29.0.11:15672
+	expect_no_route "$prometheus_output" "Prometheus" 1.1.1.1:443
+	expect_growth edge_denied "$edge_before" 2
+	expect_growth data_denied "$data_before" 3
+	edge_before=$(counter edge_denied)
+	monitoring_edge=$(probe_from "${project}_edge" 172.30.0.99 172.30.0.50:9090)
+	echo "edge probe results to Prometheus (from 172.30.0.99): $monitoring_edge"
+	expect_blocked "$monitoring_edge" "edge, to Prometheus" 172.30.0.50:9090
+	expect_growth edge_denied "$edge_before" 1
+	obs_before=$(counter obs_denied)
+	obs_output=$(probe_from "${project}_obs" 172.33.0.99 172.33.0.10:9090 172.33.0.20:9093 172.33.0.30:3000)
+	echo "obs probe results (from 172.33.0.99): $obs_output"
+	expect_blocked "$obs_output" "obs, not a monitoring flow" 172.33.0.10:9090 172.33.0.20:9093 172.33.0.30:3000
+	expect_growth obs_denied "$obs_before" 3
+else
+	echo "[NOT VERIFIED] the monitoring rules (ADR-040): no running prometheus in Compose project $project"
+fi
+if [ -n "$grafana" ]; then
+	obs_before=$(counter obs_denied)
+	grafana_output=$(probe_in "$grafana" 172.33.0.10:9090 172.33.0.20:9093 172.30.0.20:9090 1.1.1.1:443)
+	echo "Grafana probe results (from 172.33.0.30): $grafana_output"
+	expect_connected "$grafana_output" "Grafana" 172.33.0.10:9090
+	expect_blocked "$grafana_output" "Grafana, not Prometheus" 172.33.0.20:9093
+	expect_no_route "$grafana_output" "Grafana" 172.30.0.20:9090 1.1.1.1:443
+	expect_growth obs_denied "$obs_before" 1
+fi
+if [ -n "$alertmanager" ]; then
+	obs_before=$(counter obs_denied)
+	alert_before=$(counter alert_egress_denied)
+	# The loader's one rule: "tcp dport <port> accept" (public addresses) or, with the optional pinned
+	# addresses, "ip daddr @alert_smtp_v4 tcp dport <port> accept".
+	relay_rule=$(nft list chain inet hookrelay_egress alert_smtp_targets 2>/dev/null |
+		sed -n -E 's/^[[:space:]]*((ip daddr @alert_smtp_v4 )?tcp dport [0-9]+ accept)[[:space:]]*$/\1/p' | head -n 1)
+	relay_port=$(sed -n -E 's/.*tcp dport ([0-9]+) accept/\1/p' <<<"$relay_rule")
+	relay_pinned=
+	case "$relay_rule" in *@alert_smtp_v4*)
+		relay_pinned=$(nft list set inet hookrelay_egress alert_smtp_v4 2>/dev/null | sed -n -E 's/.*elements = \{ ([0-9.]+).*/\1/p' | head -n 1) ;;
+	esac
+	# The relay's name (not a secret) from the environment file deploy.sh uses.
+	env_file=${HOOKRELAY_ENV_FILE:-$(cd "$(dirname "$0")/.." && pwd)/.env.prod}
+	relay_host=$(sed -n 's/^HOOKRELAY_ALERT_SMTP_HOST=//p' "$env_file" 2>/dev/null | tail -n 1)
+	other_ports=()
+	for port in 465 587; do
+		[ "$port" = "$relay_port" ] || other_ports+=("1.1.1.1:$port")
+	done
+	# Dropped on alert-egress whatever the relay settings: special-purpose (also on the relay port),
+	# platform, another port, the other SMTP port, and with pinned addresses any other address.
+	blocked=(169.254.169.254:80 168.63.129.16:80 1.1.1.1:443 "${other_ports[@]}" "10.0.0.1:${relay_port:-465}"
+		"169.254.169.254:${relay_port:-465}")
+	[ -z "$relay_pinned" ] || blocked+=("1.1.1.1:$relay_port")
+	reached=()
+	if [ -n "$relay_pinned" ]; then
+		reached=("$relay_pinned:$relay_port")
+	elif [ -n "$relay_port" ] && [ -n "$relay_host" ]; then
+		reached=("$relay_host:$relay_port")
+	fi
+	alert_output=$(probe_in "$alertmanager" 172.33.0.10:9090 "${blocked[@]}" "${reached[@]}")
+	echo "Alertmanager probe results (from 172.33.0.20 and 172.34.0.20): $alert_output"
+	expect_blocked "$alert_output" "Alertmanager, not the relay" 172.33.0.10:9090
+	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then
+		expect_blocked "$alert_output" "Alertmanager, not the relay" "${blocked[@]}"
+		expect_growth alert_egress_denied "$alert_before" "${#blocked[@]}"
+		if [ "${#reached[@]}" -gt 0 ]; then
+			expect_connected "$alert_output" "Alertmanager, the SMTP relay (egress.conf port ${relay_port}${relay_pinned:+, pinned addresses})" "${reached[@]}"
+		elif [ -n "$relay_port" ]; then
+			echo "[NOT VERIFIED] alert email: port $relay_port is admitted, but $env_file names no HOOKRELAY_ALERT_SMTP_HOST to probe"
+		else
+			echo "[NOT CONFIGURED] alert email: no HOOKRELAY_ALERT_SMTP_PORT in egress.conf; Alertmanager reaches nothing"
+		fi
+	else
+		expect_no_route "$alert_output" "Alertmanager (private receivers, no email network)" 1.1.1.1:443 "${other_ports[@]}"
+	fi
+	expect_growth obs_denied "$obs_before" 1
 fi
 
 # Caddy's published ports are IPv4 only: a Docker listener on [::] (docker-proxy) would relay IPv6

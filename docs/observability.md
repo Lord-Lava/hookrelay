@@ -10,7 +10,10 @@ The [health probes](#health-probes) and the [log format, correlation identifiers
 never-logged list](#logs) are remediation step R6.2. The [Compose observability
 profile](#running-the-observability-profile), the [dashboards](#dashboards), the [alert
 rules](#alerts-and-thresholds) and the [runbooks](runbooks/README.md) are remediation step R6.3.
-There is no tracing platform (decision D-11).
+Since [ADR-040](architecture.md#adr-040-on-host-monitoring-in-every-environment-with-email-alerting)
+the same Prometheus, Alertmanager and Grafana also run on every deployment host, with alert email
+([Monitoring on the deployment hosts](#monitoring-on-the-deployment-hosts)). There is no tracing
+platform (decision D-11).
 
 ## Where metrics are served
 
@@ -35,9 +38,9 @@ Actuator runs on a private management listener, separate from the public API lis
   `/actuator/...` path answers 401 (default-deny, ADR-016), with a key 404. The former
   unauthenticated health-probe exemption of the public listener was removed (ruling X-07).
 - Port 9090 has no authentication of its own. Never publish it to the host or the internet.
-  `docker-compose.yml` publishes only 8080; on the beta host the port is never published and the
-  host policy admits only Caddy's readiness probe over the internal edge network (ADR-024,
-  `deploy/README.md`). Project API keys are tenant credentials, not operator credentials, and
+  `docker-compose.yml` publishes only 8080; on the deployment hosts the port is never published and
+  the host policy admits only Caddy's readiness probe and Prometheus's scrape over the internal edge
+  network (ADR-024, ADR-040, `deploy/README.md`). Project API keys are tenant credentials, not operator credentials, and
   are never accepted as management credentials.
 
 Prometheus scrape configuration for a scraper on the same private network as the backend
@@ -431,8 +434,8 @@ docker compose --profile observability up --build
   (`deploy/observability/alert-secrets/`), and four inhibition rules silence the symptoms of a
   locked host, a scrape target down, a lost broker connection and database pool timeouts. Without
   the URL files the notification fails and Alertmanager logs it; the alerts stay visible in
-  Prometheus (http://localhost:9091/alerts) and in Alertmanager. The profile is local: the beta
-  host runs no Alertmanager yet ([Host lock state](#host-lock-state) names what pages for it).
+  Prometheus (http://localhost:9091/alerts) and in Alertmanager. The deployment hosts take the same
+  routing with email receivers instead ([Monitoring on the deployment hosts](#monitoring-on-the-deployment-hosts)).
   Gossip is off (`--cluster.listen-address=`; a single instance).
 - Prometheus's lifecycle API is off (`--no-web.enable-lifecycle`; `POST /-/reload` answers 403).
   After changing a rule or the configuration run
@@ -440,27 +443,89 @@ docker compose --profile observability up --build
 - Rollback: the profile is opt-in, so leaving out `--profile observability` (or removing the three
   services) changes nothing for the application. The volumes `prometheus_data`,
   `alertmanager_data` and `grafana_data` hold no product data and can be dropped.
-- Shared hosts: the profile is local tooling and not part of the beta topology of
-  `deploy/compose.prod.yml` (ADR-024). Adding it there means an internal network, no published port,
-  Grafana reached through an SSH tunnel (or Caddy with authentication), and host-policy rules for
-  its scrapes of 9090 and 15692 (`deploy/README.md`, "Operating").
+- Shared hosts: never run this profile there. The deployment hosts run their own monitoring from
+  `deploy/compose.prod.yml` ([Monitoring on the deployment hosts](#monitoring-on-the-deployment-hosts)):
+  internal networks, no published port, Grafana through an SSH tunnel, and host-policy rules for
+  exactly its flows.
 
 ### Pinned images
 
-Checked on 2026-12-02 against the official GitHub release pages; digests resolved with
-`docker buildx imagetools inspect` (multi-platform index digests). They are operator tooling, not
-shipped artefacts (`docs/dependency-review.md`), and `scripts/check-stack-versions.py` keeps them in
-step with [stack-versions.md](stack-versions.md).
+Checked on 2026-12-02 against the official GitHub release pages and re-checked on 2026-12-12;
+digests resolved with `docker buildx imagetools inspect` (multi-platform index digests). They are
+not HookRelay artefacts, but since ADR-040 they run on every deployment host with the same digests
+(`deploy/compose.prod.yml`) and are scanned on every `Verify` run by `scripts/scan-deploy-images.sh`
+([dependency-review.md](dependency-review.md#monitoring-images-on-the-deployment-hosts-2026-12-12-adr-040));
+`scripts/check-stack-versions.py` keeps both files in step with [stack-versions.md](stack-versions.md).
 
 | Image | Release | Digest |
 |---|---|---|
-| `prom/prometheus:v3.16.0` | [v3.16.0](https://github.com/prometheus/prometheus/releases/tag/v3.16.0), 2026-11-05; latest stable (v3.17.0-rc.0 is a release candidate) | `sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06` |
+| `prom/prometheus:v3.16.0` | [v3.16.0](https://github.com/prometheus/prometheus/releases/tag/v3.16.0), 2026-11-05; v3.17.0 (2026-12-11, a minor release) is newer and not adopted yet | `sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06` |
 | `prom/alertmanager:v0.35.1` | [v0.35.1](https://github.com/prometheus/alertmanager/releases/tag/v0.35.1), 2026-11-24; latest stable | `sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36` |
-| `grafana/grafana:13.3.2` | [v13.3.2](https://github.com/grafana/grafana/releases/tag/v13.3.2), 2026-11-24; latest 13.3 patch, two CVE fixes over 13.3.1 | `sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101` |
+| `grafana/grafana:13.3.3` | [v13.3.3](https://github.com/grafana/grafana/releases/tag/v13.3.3), 2026-12-08; latest 13.3 patch, fixes CVE-2026-111006 and CVE-2026-88965 of 13.3.2 | `sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64` |
 
 The same Prometheus and Alertmanager images supply `promtool` (3.16.0) and `amtool` (0.35.1) to CI;
 `python3 scripts/verify-observability.py --print-image prometheus` prints the pinned reference.
 Digest refresh is manual until remediation step R8.7 adds automated image-update pull requests.
+
+## Monitoring on the deployment hosts
+
+[ADR-040](architecture.md#adr-040-on-host-monitoring-in-every-environment-with-email-alerting):
+Prometheus, Alertmanager and Grafana are standard services of `deploy/compose.prod.yml` on every host
+(beta, staging, production), with the images and rules of the local profile. Procedures, access and
+upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr-040).
+
+| Service | Networks | Reads | Configuration |
+|---|---|---|---|
+| Prometheus | `edge` 172.30.0.50, `data` 172.29.0.50, `obs` 172.33.0.10 | `172.30.0.20:9090/actuator/prometheus` (job `hookrelay-backend`, instance label `backend:9090`), `172.29.0.11:15692/metrics/detailed?family=queue_coarse_metrics` (job `rabbitmq`), itself | `deploy/observability/prometheus/prometheus.prod.yml`, rules `deploy/alerts/*.yml` unchanged, external label `environment` = `HOOKRELAY_ENVIRONMENT`; 15 days or 2 GB (binary units) |
+| Alertmanager | `obs` 172.33.0.20; `alert-egress` 172.34.0.20 (email mode) | alerts from Prometheus | rendered by `deploy/observability/bin/render-alertmanager.py` into `HOOKRELAY_RUNTIME_DIR/alertmanager/` from `deploy/observability/alertmanager.yml`'s routing |
+| Grafana | `obs` 172.33.0.30 | Prometheus (`http://prometheus:9090`, its `obs` address) | `deploy/observability/grafana` (datasource and the three dashboards, read-only) |
+
+- **Scrapes over the private networks.** The host policy admits exactly Prometheus to the backend's
+  9090 and RabbitMQ's 15692, Prometheus to Alertmanager's 9093, and Grafana to Prometheus's 9090;
+  nothing may open a connection to any of the three. The targets are fixed addresses because Docker's
+  resolver may answer a name with another shared network's address.
+- **Routing.** Unchanged from the local profile: `critical` to `page` (repeat 4 h), `warning` and
+  `info` to `ticket` (24 h), grouped by `alertname`, with the four inhibition rules. The rendered
+  configuration copies the block from `route:` to `receivers:` byte for byte.
+- **Receivers.** `HOOKRELAY_ALERT_RECEIVER=email` (required on the beta host and in production):
+  both receivers mail `HOOKRELAY_ALERT_SMTP_TO` through `HOOKRELAY_ALERT_SMTP_HOST` on 465 or 587.
+  The provider is Resend (`smtp.resend.com:465`, user name `resend`, an API key of Alertmanager's
+  own as the password; ADR-040). Port 465 renders `smtp_force_implicit_tls: true`, 587 renders
+  STARTTLS with `smtp_require_tls: true`, so TLS is always required. The subject begins with
+  `[HookRelay page]` or `[HookRelay ticket]`, and `send_resolved` is on. The relay password is the
+  secret file `alertmanager-smtp-password` (`smtp_auth_password_file`). Alertmanager's only egress
+  is public addresses on that one port (`HOOKRELAY_ALERT_SMTP_PORT` of `egress.conf`; optionally
+  pinned with `HOOKRELAY_ALERT_SMTP_V4`), like Keycloak's. `HOOKRELAY_ALERT_RECEIVER=private` is for
+  the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and an API host name exactly one label
+  under `staging.hook-relay.dev`): `page` and `ticket` have no integration, so alerts are routed and visible but sent
+  nowhere.
+- **Heartbeat.** `HookRelayAlertingHeartbeat` always fires (severity `info`, so `ticket`, mailed
+  once a day). Every deployment's smoke requires it active in Alertmanager for `ticket`, and the
+  missing daily mail is the signal that alert email is broken
+  ([incident-response.md, Alerting heartbeat](runbooks/incident-response.md#alerting-heartbeat)).
+- **Grafana** has one administrator (`admin`, password from the secret file
+  `grafana-admin-password`). Anonymous access, sign-up, plugin installation, update checks, external
+  snapshots and Grafana's own alerting are off, and Prometheus is the only data-source plugin that
+  loads.
+- **Reading the evidence** (all inside the containers, nothing is published):
+
+```shell
+compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }   # plus -f deploy/compose.alert-private.yml on staging
+compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/targets      # both jobs "up"
+compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/alerts       # state pending/firing, activeAt
+compose exec -T alertmanager wget -qO- http://127.0.0.1:9093/api/v2/alerts     # receivers [page] or [ticket], status.state
+compose exec -T alertmanager wget -qO- http://127.0.0.1:9093/api/v2/alerts/groups
+```
+
+  `activeAt` (Prometheus) and `startsAt` and `updatedAt` (Alertmanager) are the timestamps for time
+  to alert. With email, Alertmanager's own counters `alertmanager_notifications_total` and
+  `alertmanager_notifications_failed_total{integration="email"}` (its `/metrics`) show delivery to the
+  relay.
+- **What it cannot see.** Monitoring on a host dies with that host. A host that is off, locked or
+  out of disk does not report itself, and a locked host starts neither Alertmanager in email mode nor
+  Grafana (their secret files are missing). The external beta host check stays for that reason
+  ([Host lock state](#host-lock-state)). No node exporter or cAdvisor runs, so host memory, disk and
+  CPU are not monitored (a follow-up of the R9.2 game day, G-A4).
 
 ## Dashboards
 
@@ -534,7 +599,8 @@ Thresholds are beta defaults, to be revisited with production traffic (R9.2 game
 | `HookRelayConsoleJwksFetchFailing` | `increase(hookrelay_console_jwks_fetch_failures_total[10m]) > 0` | 10m | warning | a fetch fails only when a console request needs keys the cache cannot serve; failures in every window for 10 minutes mean Keycloak is unreachable from the backend, not a restart (a single failed fetch does not fire). The cached key set keeps console use alive for at most the 1-hour outage tolerance |
 | `HookRelayConsoleOffboardingStuck` | `sum(increase(hookrelay_console_offboarding_stuck_total[25h])) > 0` | none | warning | the plan's `hookrelay_console_offboarding_stuck > 0` reads a gauge; the meter is a counter (step A.7) that the job increments once a day per deletion still stuck, so the rule fires on the first report and the 25-hour window (a day plus the job's retry interval and margin) keeps it active between daily reports and across a restart; it resolves 25 hours after the last report |
 | `HookRelayConsoleAuthFailureSpike` | console `unauthenticated` / (`authenticated` + `unauthenticated` + `email_unverified` + `rate_limited`) over 5m `> 0.5`, and that denominator `>= 50` | 15m | warning | the BFF refreshes tokens before they expire, so sustained 401s are a broken BFF, missing keys or forged and replayed tokens; the 50-request floor keeps one user with an expired session from firing it. The denominator counts each console request once (`forbidden` and `not_found` are later decisions on an `authenticated` request and are left out), except a request refused by an action quota, which counts under both `authenticated` and `rate_limited` (a request-window 429 counts only under `rate_limited`); that can only lower the ratio |
-| `HookRelayHostLocked` | `hookrelay_host_unlocked == 0` and `time() - hookrelay_host_boot_time_seconds > 900`, per host | none (the boot time is the delay) | critical | 15 minutes (APPROVED 2026-12-08): an unlock takes a minute or two, so a host still locked 15 minutes after its boot has nobody unlocking it (an unplanned reboot, or a start without the unlock). It inhibits every other HookRelay alert, `HookRelayTargetDown` included, because the locked host causes them ([Host lock state](#host-lock-state)) |
+| `HookRelayHostLocked` | `hookrelay_host_unlocked == 0` and `time() - hookrelay_host_boot_time_seconds > 900`, per host | none (the boot time is the delay) | critical | 15 minutes (APPROVED 2026-12-08): an unlock takes a minute or two, so a host still locked 15 minutes after its boot has nobody unlocking it (an unplanned reboot, or a start without the unlock). It inhibits every other HookRelay alert, `HookRelayTargetDown` included (not `HookRelayAlertingHeartbeat`), because the locked host causes them ([Host lock state](#host-lock-state)) |
+| `HookRelayAlertingHeartbeat` | `vector(1)` | none | info | always firing (ADR-040): the `ticket` receiver mails it once a day (its `repeat_interval`), so a day without that mail means the path from Prometheus to the mailbox is broken; alert email cannot report its own failure. No inhibition rule targets it ([incident-response.md, Alerting heartbeat](runbooks/incident-response.md#alerting-heartbeat)) |
 
 Notes on the rule set:
 
@@ -620,9 +686,11 @@ therefore leaves the host-state series that the alerts read out of its emitted-m
 `task` has the five values of `deploy/systemd`: `backup-full`, `backup-diff`, `logical-dump`,
 `rabbitmq-export`, `backup-verify`. The label is not `job`, which Prometheus sets to the scrape job.
 
-**What pages today: the scheduled beta host check.** The beta topology runs no Prometheus, node
-exporter or Alertmanager yet ([deploy/README.md](../deploy/README.md), "Operating"), so
-`HookRelayHostLocked` is evaluated nowhere. Until it is, the workflow
+**What pages from outside: the scheduled beta host check.** Since ADR-040 the beta host runs
+Prometheus and Alertmanager with alert email
+([Monitoring on the deployment hosts](#monitoring-on-the-deployment-hosts)), but no node exporter, so
+`HookRelayHostLocked` and `HookRelayHostStateMissing` are still evaluated nowhere. On-host monitoring
+cannot report a host that is locked or off. So the workflow
 `.github/workflows/beta-host-check.yml` (maintainer decision 5 of step R8.4b, APPROVED 2026-12-08)
 runs `scripts/check-beta-host.py` on a GitHub-hosted runner every 15 minutes, at minutes 7, 22, 37 and 52 (`cron: '7-59/15 * * * *'`,
 and on demand with "Run workflow"). Each run sends one `GET https://<api host>/v1/endpoints` without
@@ -687,10 +755,10 @@ Limits of the check, accepted with the decision:
   `hookrelay_auth_requests_total{outcome="unauthenticated"}`, four an hour, far below
   `HookRelayAuthFailureSpike`.
 
-**What pages once observability is deployed**: a node exporter on the host started with
-`--collector.textfile.directory=/run/hookrelay/state`, scraped by a Prometheus that loads
-`deploy/alerts/`, and the Alertmanager of `deploy/observability/alertmanager.yml`, which routes
-`HookRelayHostLocked` (critical) to the `page` receiver. `HookRelayTargetDown` excludes a locked
+**What pages once a node exporter is added**: a node exporter on the host, started with
+`--collector.textfile.directory=/run/hookrelay/state` and scraped by the host's Prometheus
+(ADR-040), whose Alertmanager routes `HookRelayHostLocked` (critical) to the `page` receiver. That
+exporter is not part of ADR-040. `HookRelayTargetDown` excludes a locked
 host in its expression (`unless on () (hookrelay_host_unlocked == 0)`), so the minutes before
 `HookRelayHostLocked` fires page nothing: an Alertmanager inhibition could not cover them, because
 its source alert exists only from the 15th minute and a sent page is not recalled.
@@ -710,7 +778,8 @@ follow from the lock itself:
   and must not page.
 
 Until that path runs, the scheduled beta host check above pages instead (decision 5, APPROVED
-2026-12-08); the change that deploys Prometheus and Alertmanager for the beta retires it.
+2026-12-08). ADR-040 keeps it even with on-host monitoring, because it is the only signal that does
+not depend on the host.
 
 ## Verification
 
@@ -750,3 +819,11 @@ Until that path runs, the scheduled beta host check above pages instead (decisio
   Alertmanager image, `scripts/test_verify_observability.py` (rule, runbook, dashboard and
   configuration cross-checks without Docker) and `scripts/verify-observability.py` (the profile
   against the built image), all in the CI `build` job.
+- Monitoring on the deployment hosts (ADR-040): the same `build` job runs `promtool check config` of
+  `prometheus.prod.yml` and `amtool check-config` and the route tests of both rendered Alertmanager
+  configurations. `scripts/verify-compose-prod.py` checks the services, configuration, receiver modes,
+  memory budget and host-policy rules statically, and in `--live` it checks the three services healthy
+  and unpublished, both targets up, every rule of the rule file loaded, the email receivers, Grafana's
+  sign-in and datasource, `HookRelayTargetDown` routed to `page` once the backend stops, and meanwhile
+  `HookRelayAlertingHeartbeat` still active for `ticket` (not inhibited). On a host,
+  `deploy/egress/verify-egress.sh` proves the firewall rules.

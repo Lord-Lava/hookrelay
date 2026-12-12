@@ -1,0 +1,47 @@
+# Prometheus of every deployment host (deploy/compose.prod.yml; ADR-040). The local profile's
+# prometheus.yml with the targets as fixed addresses: Prometheus joins edge, data and obs, and Docker's
+# resolver may answer a service name with the address of another shared network (the backend's data
+# address, for example), which the host policy drops. The policy admits exactly these three
+# destinations from Prometheus's addresses (deploy/egress/hookrelay-egress.nft); scripts/verify-compose-prod.py
+# keeps the files in step. The instance labels keep the local profile's names, so alerts read the same,
+# and every alert carries the environment's name (HOOKRELAY_ENVIRONMENT, --enable-feature=expand-external-labels).
+# Mounted read-only with its directory; deploy.sh sends SIGHUP after each deployment to load a change.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    environment: ${HOOKRELAY_ENVIRONMENT}
+
+rule_files:
+  - /etc/prometheus/alerts/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["172.33.0.20:9093"]
+
+scrape_configs:
+  # The backend's management listener on edge, the listener Caddy's readiness probe uses.
+  - job_name: hookrelay-backend
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["172.30.0.20:9090"]
+    relabel_configs:
+      - target_label: instance
+        replacement: "backend:9090"
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # RabbitMQ's rabbitmq_prometheus plugin on data (enabled by default in rabbitmq:4.4.1-management;
+  # docs/observability.md, "Running the observability profile").
+  - job_name: rabbitmq
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics]
+    static_configs:
+      - targets: ["172.29.0.11:15692"]
+    relabel_configs:
+      - target_label: instance
+        replacement: "rabbitmq:15692"

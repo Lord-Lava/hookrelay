@@ -180,6 +180,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import uuid
 from collections import namedtuple
@@ -190,6 +191,10 @@ DEPLOY = ROOT / 'deploy'
 COMPOSE_FILE = DEPLOY / 'compose.prod.yml'
 SMOKE_FILE = DEPLOY / 'compose.smoke.yml'
 SMTP_FILE = DEPLOY / 'compose.smtp.yml'
+ALERT_PRIVATE_FILE = DEPLOY / 'compose.alert-private.yml'
+PROMETHEUS_PROD_CONFIG = DEPLOY / 'observability' / 'prometheus' / 'prometheus.prod.yml'
+ALERTMANAGER_ROUTING = DEPLOY / 'observability' / 'alertmanager.yml'
+RENDER_ALERTMANAGER = DEPLOY / 'observability' / 'bin' / 'render-alertmanager.py'
 ENV_EXAMPLE = DEPLOY / '.env.prod.example'
 CADDYFILE = DEPLOY / 'caddy' / 'Caddyfile'
 SMOKE_CADDYFILE = DEPLOY / 'caddy' / 'Caddyfile.smoke'
@@ -216,7 +221,8 @@ Violation = namedtuple('Violation', 'rule detail')
 RULES = ('published-ports', 'internal-networks', 'static-addresses', 'service-networks',
          'secret-in-environment', 'secret-files', 'backend-hardening', 'container-hardening',
          'image-digest', 'postgres-logging', 'postgres-readiness', 'backup-repository', 'keycloak-service',
-         'frontend-service', 'host-guards', 'smtp-overlay', 'caddy-edge', 'caddy-auth-site', 'caddy-dashboard-site',
+         'frontend-service', 'monitoring-services', 'monitoring-config', 'monitoring-validate', 'alert-receivers',
+         'memory-budget', 'host-guards', 'smtp-overlay', 'caddy-edge', 'caddy-auth-site', 'caddy-dashboard-site',
          'caddy-structure', 'caddy-validate', 'egress-policy', 'keycloak-database',
          'render-secrets', 'staging-receiver', 'deploy-scripts', 'secret-storage')
 
@@ -227,6 +233,9 @@ NETWORKS = {
     'data': {'internal': True, 'subnet': '172.29.0.0/24', 'bridge': 'hr-data'},
     'egress': {'internal': False, 'subnet': '172.28.0.0/24', 'bridge': 'hr-egress'},
     'backup': {'internal': False, 'subnet': '172.31.0.0/24', 'bridge': 'hr-backup'},
+    # Monitoring (ADR-040): Prometheus, Alertmanager and Grafana among themselves, and Alertmanager's email.
+    'obs': {'internal': True, 'subnet': '172.33.0.0/24', 'bridge': 'hr-obs'},
+    'alert-egress': {'internal': False, 'subnet': '172.34.0.0/24', 'bridge': 'hr-alert-egress'},
 }
 ADDRESSES = {
     'caddy': {'ingress': '172.27.0.10', 'edge': '172.30.0.10'},
@@ -236,7 +245,15 @@ ADDRESSES = {
     'keycloak': {'edge': '172.30.0.30', 'data': '172.29.0.12'},
     # The dashboard (FRONTEND_PLAN step F.3): edge only, so it has no route to data or the Internet.
     'frontend': {'edge': '172.30.0.40'},
+    # Monitoring (ADR-040): Prometheus scrapes the backend on edge and RabbitMQ on data; Alertmanager's
+    # only gateway network is alert-egress (email); Grafana is on obs only.
+    'prometheus': {'edge': '172.30.0.50', 'data': '172.29.0.50', 'obs': '172.33.0.10'},
+    'alertmanager': {'obs': '172.33.0.20', 'alert-egress': '172.34.0.20'},
+    'grafana': {'obs': '172.33.0.30'},
 }
+# The staging host's compose.alert-private.yml: no email, so no alert-egress network and no SMTP secret.
+PRIVATE_NETWORKS = {name: network for name, network in NETWORKS.items() if name != 'alert-egress'}
+PRIVATE_ADDRESSES = dict(ADDRESSES, alertmanager={'obs': '172.33.0.20'})
 # Keycloak's SMTP egress, added only by the overlay compose.smtp.yml (KEYCLOAK_SMTP_ENABLED=true).
 # 172.31.0.0/24 is hr-backup, so kc-egress takes 172.32.0.0/24.
 SMTP_NETWORKS = dict(NETWORKS, **{'kc-egress': {'internal': False, 'subnet': '172.32.0.0/24', 'bridge': 'hr-kc-egress'}})
@@ -263,7 +280,9 @@ FORBIDDEN_ENVIRONMENT = frozenset({
 FORBIDDEN_ENVIRONMENT_PATTERN = re.compile(r'^(KC_SPI_.*PASSWORD|KC_BOOTSTRAP_ADMIN_)')
 SECRET_NAME = re.compile(r'(PASS|SECRET|TOKEN|CREDENTIAL|(^|_)KEY($|_))')
 # Variables whose name matches SECRET_NAME but whose value is not secret.
-NOT_SECRET = frozenset({'SIGNING_KEY_VERSION'})
+NOT_SECRET = frozenset({'SIGNING_KEY_VERSION',
+                        # Grafana: do not download grafana.com's plugin-signing public key (a switch).
+                        'GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED'})
 # Relaxed binding of hookrelay.signing.* from the environment (HOOKRELAY_SIGNING_ENCRYPTIONKEY,
 # HOOKRELAY_SIGNING_DECRYPTIONKEYS_<V>, HOOKRELAY_SIGNING_KEYVERSION, ...). Such a variable outranks
 # the rendered configuration-tree file (SigningPropertiesBindingTest), so it would put the master key
@@ -307,7 +326,11 @@ SECRET_CONSUMERS = {'keycloak.conf': ('keycloak', '/run/secrets/keycloak.conf'),
                         ('rabbitmq', '/etc/rabbitmq/conf.d/30-hookrelay-application-password.conf'),
                     # FRONTEND_PLAN step F.3: only the dashboard holds its Keycloak client's secret.
                     'keycloak-dashboard-client-secret':
-                        ('frontend', '/run/secrets/keycloak-dashboard-client-secret')}
+                        ('frontend', '/run/secrets/keycloak-dashboard-client-secret'),
+                    # Monitoring (ADR-040): Grafana's administrator password and the alert email's relay
+                    # password, each in its one service.
+                    'grafana-admin-password': ('grafana', '/run/secrets/grafana-admin-password'),
+                    'alertmanager-smtp-password': ('alertmanager', '/run/secrets/alertmanager-smtp-password')}
 # The dashboard's settings of FRONTEND_PLAN section 8 that are the same on every host (step F.3, H.2):
 # the internal origins of the backend and of Keycloak's edge alias (decision D-A18), the client and
 # the secret file. Its origin, issuer and account URL derive from the host names and are compared
@@ -448,7 +471,8 @@ def secret_variables(variables):
     return refused
 
 
-def check_secrets(config):
+def check_secrets(config, consumers=None):
+    consumers = SECRET_CONSUMERS if consumers is None else consumers
     found = []
     for name, service in config.get('services', {}).items():
         for variable in secret_variables(environment_of(service)):
@@ -468,7 +492,7 @@ def check_secrets(config):
     for name, secret in (config.get('secrets') or {}).items():
         if not secret.get('file'):
             found.append(Violation('secret-files', f'secret {name} is not file-based'))
-    for secret, (consumer, target) in SECRET_CONSUMERS.items():
+    for secret, (consumer, target) in consumers.items():
         users = sorted(name for name, service in config.get('services', {}).items()
                        if any(item.get('source') == secret for item in service.get('secrets') or []))
         if users != [consumer]:
@@ -803,11 +827,301 @@ def check_host_guards(compose_text):
     return found
 
 
-def check_config(config, networks=None, addresses=None):
+def check_config(config, networks=None, addresses=None, consumers=None):
     """Every compose-level rule; returns the list of violations (empty = compliant)."""
-    return (check_ports(config) + check_networks(config, networks, addresses) + check_secrets(config)
+    return (check_ports(config) + check_networks(config, networks, addresses) + check_secrets(config, consumers)
             + check_backend(config) + check_containers(config) + check_images(config) + check_postgres(config)
             + check_readiness(config) + check_keycloak(config) + check_frontend(config) + check_caddy_mounts(config))
+
+
+# ==================== MONITORING (ADR-040; pure, scripts/test_verify_compose_prod.py) ====================
+
+# Service -> the image's own non-root user.
+MONITORING_USERS = {'prometheus': '65534:65534', 'alertmanager': '65534:65534', 'grafana': '472:0'}
+# Service -> {target: source relative to deploy/} of its read-only bind mounts; None is
+# ${HOOKRELAY_RUNTIME_DIR}/alertmanager (the rendered configuration).
+MONITORING_MOUNTS = {
+    'prometheus': {'/etc/prometheus/config': 'observability/prometheus', '/etc/prometheus/alerts': 'alerts'},
+    'alertmanager': {'/etc/alertmanager/config': None},
+    'grafana': {'/etc/grafana/provisioning': 'observability/grafana/provisioning',
+                '/var/lib/grafana/dashboards': 'observability/grafana/dashboards'},
+}
+MONITORING_VOLUMES = {'prometheus': ('prometheus_data', '/prometheus'),
+                      'alertmanager': ('alertmanager_data', '/alertmanager'),
+                      'grafana': ('grafana_data', '/var/lib/grafana')}
+MAX_RETENTION_DAYS = 15
+PROMETHEUS_FORBIDDEN_FLAGS = ('--web.enable-lifecycle', '--web.enable-admin-api',
+                              '--web.enable-remote-write-receiver', '--web.enable-otlp-receiver')
+GRAFANA_ENVIRONMENT = {'GF_SECURITY_ADMIN_PASSWORD__FILE': '/run/secrets/grafana-admin-password',
+                       'GF_USERS_ALLOW_SIGN_UP': 'false', 'GF_AUTH_ANONYMOUS_ENABLED': 'false',
+                       'GF_PLUGINS_PREINSTALL_DISABLED': 'true', 'GF_PLUGINS_PLUGIN_ADMIN_ENABLED': 'false',
+                       'GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED': 'true',
+                       'GF_ANALYTICS_REPORTING_ENABLED': 'false', 'GF_ANALYTICS_CHECK_FOR_UPDATES': 'false',
+                       'GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES': 'false', 'GF_NEWS_NEWS_FEED_ENABLED': 'false',
+                       'GF_SNAPSHOTS_EXTERNAL_ENABLED': 'false', 'GF_SECURITY_DISABLE_GRAVATAR': 'true',
+                       'GF_UNIFIED_ALERTING_ENABLED': 'false'}
+# Every data source plugin of Grafana 13.3, bundled or built in, except Prometheus (the only one the
+# dashboards use): live-grafana asserts that Prometheus is then the only data source plugin loaded.
+GRAFANA_DISABLED_PLUGINS = frozenset({
+    'alertmanager', 'cloudwatch', 'elasticsearch', 'grafana-azure-monitor-datasource', 'grafana-postgresql-datasource',
+    'grafana-pyroscope-datasource', 'grafana-testdata-datasource', 'graphite', 'influxdb', 'jaeger', 'loki', 'mssql',
+    'mysql', 'opentsdb', 'stackdriver', 'tempo', 'zipkin'})
+# The flows the host policy admits for monitoring: (source, destination, port).
+PROMETHEUS_BACKEND_SCRAPE = (ADDRESSES['prometheus']['edge'], ADDRESSES['backend']['edge'], 9090)
+PROMETHEUS_RABBITMQ_SCRAPE = (ADDRESSES['prometheus']['data'], ADDRESSES['rabbitmq']['data'], 15692)
+PROMETHEUS_TO_ALERTMANAGER = (ADDRESSES['prometheus']['obs'], ADDRESSES['alertmanager']['obs'], 9093)
+GRAFANA_TO_PROMETHEUS = (ADDRESSES['grafana']['obs'], ADDRESSES['prometheus']['obs'], 9090)
+BACKEND_INSTANCE = 'backend:9090'
+RABBITMQ_INSTANCE = 'rabbitmq:15692'
+# Standard_B2s_v2 of the beta and staging hosts, and the share docs/AUTH_PLAN.md 5.10 keeps outside the
+# container limits (kernel, page cache, Docker, the JVMs' memory outside their heaps' accounting).
+HOST_MEMORY_MIB = 8192
+HOST_RESERVE_MIB = 1536
+
+
+def flag_values(command):
+    """--name=value flags of a command list -> {name: value}; a flag without = maps to ''."""
+    values = {}
+    for item in command or []:
+        if str(item).startswith('--'):
+            name, _, value = str(item).partition('=')
+            values[name] = value
+    return values
+
+
+def _days(value):
+    match = re.fullmatch(r'(\d+)(h|d)', value or '')
+    if not match:
+        return None
+    return int(match.group(1)) / (24 if match.group(2) == 'h' else 1)
+
+
+def check_monitoring(config, runtime_dir):
+    """The three monitoring services (ADR-040): the image users, no host path other than their
+    read-only configuration, their data volumes, CPU and process limits, bounded retention, no
+    lifecycle or admin API, no gossip, and Grafana's sign-in settings."""
+    found = []
+    services = config.get('services', {})
+    for name, user in MONITORING_USERS.items():
+        service = services.get(name)
+
+        def problem(detail, service_name=name):
+            found.append(Violation('monitoring-services', f'{service_name} {detail}'))
+
+        if service is None:
+            problem('is missing')
+            continue
+        if service.get('user') != user:
+            problem(f'runs as {service.get("user")!r}, expected its image user {user}')
+        for key in ('ports', 'expose', 'devices', 'network_mode', 'pid', 'ipc', 'userns_mode', 'cap_add'):
+            if service.get(key):
+                problem(f'sets {key}')
+        limits = ((service.get('deploy') or {}).get('resources') or {}).get('limits') or {}
+        try:
+            cpus = float(limits.get('cpus'))
+        except (TypeError, ValueError):
+            cpus = 0.0
+        if not 0 < cpus <= 1:
+            problem(f'CPU limit is {limits.get("cpus")!r}, expected more than 0 and at most 1')
+        if not limits.get('pids'):
+            problem('has no process limit')
+        expected = MONITORING_MOUNTS[name]
+        mounted = set()
+        for volume in service.get('volumes') or []:
+            target = volume.get('target')
+            if volume.get('type') == 'volume':
+                if (volume.get('source'), target) != MONITORING_VOLUMES[name]:
+                    problem(f'mounts volume {volume.get("source")} at {target}, expected {MONITORING_VOLUMES[name]}')
+                continue
+            source = str(volume.get('source') or '')
+            if volume.get('type') != 'bind' or target not in expected:
+                problem(f'mounts {volume.get("type")} {source} at {target}, which is not one of its configuration directories')
+                continue
+            want = (f'{runtime_dir.rstrip("/")}/alertmanager' if expected[target] is None
+                    else str((DEPLOY / expected[target]).resolve()))
+            if str(Path(source).resolve() if expected[target] is not None else source) != want:
+                problem(f'mounts {source} at {target}, expected {want}')
+            if volume.get('read_only') is not True:
+                problem(f'mounts {target} writable')
+            mounted.add(target)
+        for target in sorted(set(expected) - mounted):
+            problem(f'does not mount {target}')
+        if any('docker.sock' in str(volume.get('source') or '') for volume in service.get('volumes') or []):
+            problem('mounts the Docker socket')
+
+    prometheus = services.get('prometheus') or {}
+    flags = flag_values(prometheus.get('command'))
+    days = _days(flags.get('--storage.tsdb.retention.time'))
+    if days is None or days > MAX_RETENTION_DAYS:
+        found.append(Violation('monitoring-services', f'prometheus retention time is {flags.get("--storage.tsdb.retention.time")!r}, '
+                                                      f'expected at most {MAX_RETENTION_DAYS} days'))
+    if not re.fullmatch(r'\d+(MB|GB)', flags.get('--storage.tsdb.retention.size') or ''):
+        found.append(Violation('monitoring-services', 'prometheus has no retention size cap (--storage.tsdb.retention.size)'))
+    if '--no-web.enable-lifecycle' not in flags:
+        found.append(Violation('monitoring-services', 'prometheus does not turn its lifecycle API off'))
+    for flag in PROMETHEUS_FORBIDDEN_FLAGS:
+        if flag in flags:
+            found.append(Violation('monitoring-services', f'prometheus enables {flag}'))
+    if flags.get('--config.file') != '/etc/prometheus/config/prometheus.prod.yml':
+        found.append(Violation('monitoring-services', 'prometheus does not read /etc/prometheus/config/prometheus.prod.yml'))
+    if flags.get('--enable-feature') != 'expand-external-labels' or not environment_of(prometheus).get('HOOKRELAY_ENVIRONMENT'):
+        found.append(Violation('monitoring-services', 'prometheus does not label alerts with HOOKRELAY_ENVIRONMENT '
+                                                      '(--enable-feature=expand-external-labels)'))
+    manager = flag_values((services.get('alertmanager') or {}).get('command'))
+    if manager.get('--cluster.listen-address', None) != '':
+        found.append(Violation('monitoring-services', 'alertmanager does not disable gossip (--cluster.listen-address=)'))
+    if manager.get('--config.file') != '/etc/alertmanager/config/alertmanager.yml':
+        found.append(Violation('monitoring-services', 'alertmanager does not read the rendered /etc/alertmanager/config/alertmanager.yml'))
+    grafana = environment_of(services.get('grafana') or {})
+    for variable, value in GRAFANA_ENVIRONMENT.items():
+        if grafana.get(variable) != value:
+            found.append(Violation('monitoring-services', f'grafana {variable} is {grafana.get(variable)!r}, expected {value!r}'))
+    disabled = {item.strip() for item in (grafana.get('GF_PLUGINS_DISABLE_PLUGINS') or '').split(',') if item.strip()}
+    if disabled != GRAFANA_DISABLED_PLUGINS:
+        found.append(Violation('monitoring-services', f'grafana disables the plugins {sorted(disabled)}, expected every bundled '
+                                                      f'data source except Prometheus: {sorted(GRAFANA_DISABLED_PLUGINS)}'))
+    if 'prometheus' in disabled:
+        found.append(Violation('monitoring-services', 'grafana disables its Prometheus data source'))
+    return found
+
+
+def check_memory_budget(config, host_mib=HOST_MEMORY_MIB, reserve_mib=HOST_RESERVE_MIB):
+    """The memory limits of every service fit Standard_B2s_v2 with reserve_mib left (AUTH_PLAN.md 5.10)."""
+    services = config.get('services', {})
+    missing = sorted(name for name, service in services.items() if memory_limit(service) is None)
+    if missing:
+        return [Violation('memory-budget', f'services without a memory limit: {missing}')]
+    total = sum(memory_limit(service) for service in services.values()) // (1024 * 1024)
+    if total > host_mib - reserve_mib:
+        return [Violation('memory-budget', f'the memory limits add up to {total} MiB, above {host_mib} - {reserve_mib} MiB')]
+    return []
+
+
+def memory_total_mib(config):
+    return sum(memory_limit(service) or 0 for service in config.get('services', {}).values()) // (1024 * 1024)
+
+
+def _relabelled_instance(job):
+    for relabel in job.get('relabel_configs') or []:
+        if relabel.get('target_label') == 'instance' and set(relabel) <= {'target_label', 'replacement'}:
+            return relabel.get('replacement')
+    return None
+
+
+def check_prometheus_config(config):
+    """prometheus.prod.yml (parsed): exactly the three jobs at the addresses the host policy admits,
+    alerts to Alertmanager's obs address, the mounted rule files, the environment label, no remote
+    storage."""
+    found = []
+
+    def problem(detail):
+        found.append(Violation('monitoring-config', f'prometheus.prod.yml {detail}'))
+
+    for key in ('remote_write', 'remote_read', 'scrape_config_files', 'storage', 'tracing', 'otlp'):
+        if key in config:
+            problem(f'has {key}')
+    if (config.get('global') or {}).get('external_labels') != {'environment': '${HOOKRELAY_ENVIRONMENT}'}:
+        problem('does not label every alert with environment: ${HOOKRELAY_ENVIRONMENT}')
+    if config.get('rule_files') != ['/etc/prometheus/alerts/*.yml']:
+        problem(f'rule_files {config.get("rule_files")}, expected ["/etc/prometheus/alerts/*.yml"]')
+    target = f'{PROMETHEUS_TO_ALERTMANAGER[1]}:{PROMETHEUS_TO_ALERTMANAGER[2]}'
+    if config.get('alerting') != {'alertmanagers': [{'static_configs': [{'targets': [target]}]}]}:
+        problem(f'alerting {config.get("alerting")}, expected only Alertmanager {target}')
+    jobs = {job.get('job_name'): job for job in config.get('scrape_configs') or []}
+    if sorted(jobs) != ['hookrelay-backend', 'prometheus', 'rabbitmq'] or len(jobs) != len(config.get('scrape_configs') or []):
+        problem(f'scrape jobs {sorted(jobs)}, expected hookrelay-backend, prometheus and rabbitmq')
+    expected = {
+        'hookrelay-backend': ([f'{PROMETHEUS_BACKEND_SCRAPE[1]}:{PROMETHEUS_BACKEND_SCRAPE[2]}'], '/actuator/prometheus',
+                              BACKEND_INSTANCE),
+        'prometheus': (['localhost:9090'], None, None),
+        'rabbitmq': ([f'{PROMETHEUS_RABBITMQ_SCRAPE[1]}:{PROMETHEUS_RABBITMQ_SCRAPE[2]}'], '/metrics/detailed',
+                     RABBITMQ_INSTANCE),
+    }
+    for name, (targets, path, instance) in expected.items():
+        job = jobs.get(name) or {}
+        if job.get('static_configs') != [{'targets': targets}]:
+            problem(f'job {name} targets {job.get("static_configs")}, expected {targets}')
+        if job.get('metrics_path') != path:
+            problem(f'job {name} metrics_path {job.get("metrics_path")!r}, expected {path!r}')
+        if _relabelled_instance(job) != instance:
+            problem(f'job {name} instance label {_relabelled_instance(job)!r}, expected {instance!r}')
+        for key in ('scheme', 'basic_auth', 'authorization', 'oauth2', 'proxy_url', 'tls_config', 'honor_labels'):
+            if key in job:
+                problem(f'job {name} sets {key}')
+    if (jobs.get('rabbitmq') or {}).get('params') != {'family': ['queue_coarse_metrics']}:
+        problem('job rabbitmq does not read the queue_coarse_metrics family')
+    return found
+
+
+def check_alert_receivers(render_module, routing_text, env_text):
+    """render-alertmanager.py (ADR-040): the routing of alertmanager.yml unchanged; email receivers with
+    TLS and the password as a file; private receivers without integration on staging only; placeholders
+    (the example environment file itself) and private outside staging refused."""
+    found = []
+
+    def problem(detail):
+        found.append(Violation('alert-receivers', detail))
+
+    base = {'HOOKRELAY_ALERT_SMTP_HOST': 'smtp.relay.hookrelay-check.net', 'HOOKRELAY_ALERT_SMTP_PORT': '587',
+            'HOOKRELAY_ALERT_SMTP_FROM': 'alerts@hookrelay-check.net', 'HOOKRELAY_ALERT_SMTP_TO': 'ops@hookrelay-check.net',
+            'HOOKRELAY_ALERT_SMTP_USERNAME': 'alerts@hookrelay-check.net'}
+    routing = render_module.routing_block(routing_text)
+    rendered = {}
+    for mode, environment in (('email', 'beta'), ('email', 'production'), ('private', 'staging')):
+        settings = dict(base, HOOKRELAY_ALERT_RECEIVER=mode, HOOKRELAY_ENVIRONMENT=environment)
+        try:
+            rendered[mode] = render_module.render(routing_text, settings)
+        except render_module.RenderError as error:
+            problem(f'{mode} on {environment} is refused: {error}')
+    for mode, text in rendered.items():
+        if routing not in text:
+            problem(f'the {mode} configuration does not carry alertmanager.yml\'s routing unchanged')
+    email = rendered.get('email', '')
+    for required in ('smtp_require_tls: true', 'smtp_auth_password_file: /run/secrets/alertmanager-smtp-password',
+                     'smtp_smarthost: "smtp.relay.hookrelay-check.net:587"', 'smtp_force_implicit_tls: false'):
+        if required not in email:
+            problem(f'the email configuration lacks {required}')
+    # Port 465 (the chosen provider, Resend) must dial TLS at once, never rely on Alertmanager's port guess.
+    try:
+        implicit = render_module.render(routing_text, dict(base, HOOKRELAY_ALERT_RECEIVER='email', HOOKRELAY_ENVIRONMENT='beta',
+                                                           HOOKRELAY_ALERT_SMTP_PORT='465'))
+    except render_module.RenderError as error:
+        implicit = ''
+        problem(f'email on port 465 is refused: {error}')
+    if implicit and ('smtp_force_implicit_tls: true' not in implicit or 'smtp_require_tls: true' not in implicit):
+        problem('the email configuration on port 465 does not force implicit TLS')
+    if email.count('email_configs:') != 2 or re.search(r'smtp_auth_password:|auth_password:', email):
+        problem('the email configuration does not send both receivers by email with the password as a file only')
+    if 'email_configs' in rendered.get('private', '') or '_configs:' in rendered.get('private', '').split('receivers:')[-1]:
+        problem('the private configuration has an integration')
+    refused = {
+        'private on the beta host': dict(base, HOOKRELAY_ALERT_RECEIVER='private', HOOKRELAY_ENVIRONMENT='beta'),
+        'private in production': dict(base, HOOKRELAY_ALERT_RECEIVER='private', HOOKRELAY_ENVIRONMENT='production'),
+        'no receiver mode': dict(base, HOOKRELAY_ENVIRONMENT='beta'),
+        'port 25': dict(base, HOOKRELAY_ALERT_RECEIVER='email', HOOKRELAY_ENVIRONMENT='beta', HOOKRELAY_ALERT_SMTP_PORT='25'),
+        'the example environment file': render_module.read_settings(env_text),
+    }
+    for label, settings in refused.items():
+        try:
+            render_module.render(routing_text, settings)
+        except render_module.RenderError:
+            continue
+        problem(f'{label} is rendered instead of refused')
+    return found
+
+
+def check_alert_private(config):
+    """compose.prod.yml with the staging host's compose.alert-private.yml: every compose rule, with
+    Alertmanager on obs only, without the SMTP secret, and no network alert-egress."""
+    consumers = {name: consumer for name, consumer in SECRET_CONSUMERS.items() if name != 'alertmanager-smtp-password'}
+    found = [Violation('alert-receivers', f'with compose.alert-private.yml: {violation.detail}')
+             for violation in check_config(config, PRIVATE_NETWORKS, PRIVATE_ADDRESSES, consumers)]
+    alertmanager = config.get('services', {}).get('alertmanager') or {}
+    if alertmanager.get('secrets'):
+        found.append(Violation('alert-receivers', 'with compose.alert-private.yml alertmanager still mounts a secret'))
+    if 'alert-egress' in (config.get('networks') or {}):
+        found.append(Violation('alert-receivers', 'with compose.alert-private.yml the network alert-egress still exists'))
+    return found
 
 
 def check_smtp_overlay(config):
@@ -1391,6 +1705,7 @@ def check_egress_policy(text):
     found.extend(check_edge_admission(text))
     found.extend(check_keycloak_policy(text))
     found.extend(check_frontend_policy(text))
+    found.extend(check_monitoring_policy(text))
     return found
 
 
@@ -1420,6 +1735,64 @@ def check_frontend_policy(text):
     if sorted(accepted) != expected:
         found.append(Violation('egress-policy', f'from_edge accepts these flows of the dashboard 172.30.0.40: {accepted}; '
                                                 f'expected exactly {expected}'))
+    return found
+
+
+def check_monitoring_policy(text):
+    """ADR-040: Prometheus opens only the backend's 9090 on edge and RabbitMQ's 15692 on data; on obs only
+    Prometheus to Alertmanager's 9093 and Grafana to Prometheus's 9090; Alertmanager's alert-egress
+    reaches only the loader's SMTP relay set on one port (nothing in the file itself), never a
+    special-purpose or platform address, no IPv6, and no new connection enters that bridge."""
+    found = []
+
+    def require(condition, detail):
+        if not condition:
+            found.append(Violation('egress-policy', detail))
+
+    def flow_rule(flow):
+        return f'ip saddr {flow[0]} ip daddr {flow[1]} tcp dport {flow[2]} accept'
+
+    edge, data = chain_rules(text, 'from_edge'), chain_rules(text, 'from_data')
+    for chain, rules, flow, address in (('from_edge', edge, PROMETHEUS_BACKEND_SCRAPE, PROMETHEUS_BACKEND_SCRAPE[0]),
+                                        ('from_data', data, PROMETHEUS_RABBITMQ_SCRAPE, PROMETHEUS_RABBITMQ_SCRAPE[0])):
+        accepted = [rule for rule in rules if rule.endswith('accept') and re.search(rf'\b{re.escape(address)}\b', rule)]
+        require(accepted == [flow_rule(flow)], f'{chain} accepts these flows of Prometheus {address}: {accepted}; '
+                                               f'expected exactly "{flow_rule(flow)}"')
+    monitoring_addresses = {address for name in ('alertmanager', 'grafana') for address in ADDRESSES[name].values()}
+    for chain in ('from_edge', 'from_data', 'from_egress', 'from_backup', 'from_kc_egress', 'from_ingress'):
+        leaked = [rule for rule in chain_rules(text, chain) if rule.endswith('accept')
+                  and any(re.search(rf'\b{re.escape(address)}\b', rule) for address in monitoring_addresses)]
+        require(not leaked, f'{chain} accepts flows of Alertmanager or Grafana: {leaked}')
+    forward = chain_rules(text, 'forward')
+    for rule in ('iifname "hr-obs" jump from_obs', 'iifname "hr-alert-egress" jump from_alert_egress'):
+        require(rule in forward, f'the forward chain lacks "{rule}"')
+    require(any(re.match(r'^oifname "hr-alert-egress" ct state new\b.*\bdrop$', rule) for rule in forward),
+            'new inbound connections into hr-alert-egress are not dropped')
+    obs = chain_rules(text, 'from_obs')
+    require(obs and re.match(r'^meta nfproto ipv6\b.*\bdrop$', obs[0]), 'IPv6 on hr-obs is not dropped first')
+    accepted = sorted(rule for rule in obs if rule.endswith('accept') and not rule.startswith('ct state'))
+    expected = sorted(flow_rule(flow) for flow in (PROMETHEUS_TO_ALERTMANAGER, GRAFANA_TO_PROMETHEUS))
+    require(accepted == expected, f'from_obs accepts {accepted}, expected exactly {expected}')
+    require(obs and obs[-1].endswith('drop'), 'the obs chain does not end with a drop')
+    alert = chain_rules(text, 'from_alert_egress')
+    require(alert and re.match(r'^meta nfproto ipv6\b.*\bdrop$', alert[0]), 'IPv6 from hr-alert-egress is not dropped first')
+    source = ADDRESSES['alertmanager']['alert-egress']
+    require(any(re.match(rf'^ip saddr != {re.escape(source)}\b.*\bdrop$', rule) for rule in alert),
+            f'from_alert_egress does not restrict the source to Alertmanager {source}')
+    jump = next((index for index, rule in enumerate(alert) if rule == 'jump alert_smtp_targets'), None)
+    require(jump is not None, 'from_alert_egress does not jump to alert_smtp_targets')
+    for name in ('bogons_v4', 'platform_v4'):
+        position = next((index for index, rule in enumerate(alert) if re.match(rf'^ip daddr @{name}\b.*\bdrop$', rule)), None)
+        require(position is not None and jump is not None and position < jump,
+                f'from_alert_egress does not drop @{name} before the SMTP relay targets')
+    require(not [rule for rule in alert if re.search(r'\bdport\b', rule) and rule.endswith('accept')
+                 and not rule.startswith('ip daddr @dns_resolvers_v4')],
+            'from_alert_egress accepts a port itself; only alert_smtp_targets (filled by the loader) may')
+    require(alert and alert[-1].endswith('drop'), 'the alert-egress chain does not end with a drop')
+    require(chain_rules(text, 'alert_smtp_targets') == [] and re.search(r'chain\s+alert_smtp_targets\s*\{', text),
+            'chain alert_smtp_targets must exist and be empty in the file (the loader fills it from egress.conf)')
+    require(re.search(r'set\s+alert_smtp_v4\s*\{[^}]*type\s+ipv4_addr', text) and not nft_set(text, 'alert_smtp_v4'),
+            'set alert_smtp_v4 must exist, IPv4, and be empty in the file (the loader fills it)')
     return found
 
 
@@ -1707,6 +2080,71 @@ def caddy_validate(image, caddy_dir):
     return found
 
 
+def load_render_alertmanager():
+    """deploy/observability/bin/render-alertmanager.py as a module (one implementation of the render)."""
+    module_spec = importlib.util.spec_from_file_location('render_alertmanager', RENDER_ALERTMANAGER)
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    return module
+
+
+def load_yaml_subset():
+    """parse_yaml of scripts/verify-observability.py (the YAML subset of the observability files)."""
+    module_spec = importlib.util.spec_from_file_location('verify_observability', Path(__file__).with_name('verify-observability.py'))
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    return module.parse_yaml
+
+
+ROUTE_EXPECTATIONS = (('severity=critical alertname=HookRelayTargetDown', 'page'),
+                      ('severity=warning alertname=HookRelayFanoutPaused', 'ticket'),
+                      ('severity=info alertname=HookRelayDeadLetterAge', 'ticket'),
+                      # The always-firing proof of life of the alert path (ADR-040): one mail a day.
+                      ('severity=info alertname=HookRelayAlertingHeartbeat', 'ticket'))
+
+
+def monitoring_validate(prometheus_image, alertmanager_image, render_module):
+    """promtool check config of prometheus.prod.yml (with the rule directory mounted where Prometheus
+    reads it) and amtool check-config and route tests of both rendered Alertmanager configurations, in
+    the pinned images of compose.prod.yml, offline."""
+    found = []
+    base = ['docker', 'run', '--rm', '--network', 'none', '--read-only', '--user', '65534:65534']
+    result = subprocess.run(base + ['--entrypoint', 'promtool', '-e', 'HOOKRELAY_ENVIRONMENT=check',
+                                    '-v', f'{PROMETHEUS_PROD_CONFIG.parent}:/etc/prometheus/config:ro',
+                                    '-v', f'{DEPLOY / "alerts"}:/etc/prometheus/alerts:ro', prometheus_image,
+                                    'check', 'config', '/etc/prometheus/config/prometheus.prod.yml'],
+                            text=True, capture_output=True, check=False, timeout=120)
+    if result.returncode != 0 or 'SUCCESS' not in result.stdout + result.stderr:
+        found.append(Violation('monitoring-validate', 'promtool check config of prometheus.prod.yml failed: '
+                                                      f'{(result.stderr or result.stdout).strip()[-300:]}'))
+    routing = ALERTMANAGER_ROUTING.read_text(encoding='utf-8')
+    smtp = {'HOOKRELAY_ALERT_SMTP_HOST': 'smtp.relay.hookrelay-check.net', 'HOOKRELAY_ALERT_SMTP_PORT': '465',
+            'HOOKRELAY_ALERT_SMTP_FROM': 'alerts@hookrelay-check.net', 'HOOKRELAY_ALERT_SMTP_TO': 'ops@hookrelay-check.net',
+            'HOOKRELAY_ALERT_SMTP_USERNAME': 'alerts'}
+    with tempfile.TemporaryDirectory(prefix='hookrelay-alertmanager-') as scratch:
+        for mode, environment in (('email', 'production'), ('private', 'staging')):
+            directory = Path(scratch) / mode
+            directory.mkdir()
+            (directory / 'alertmanager.yml').write_text(render_module.render(
+                routing, dict(smtp, HOOKRELAY_ALERT_RECEIVER=mode, HOOKRELAY_ENVIRONMENT=environment)))
+            directory.chmod(0o755)
+            (directory / 'alertmanager.yml').chmod(0o644)
+            command = base + ['--entrypoint', 'amtool', '-v', f'{directory}:/etc/alertmanager/config:ro', alertmanager_image]
+            checked = subprocess.run(command + ['check-config', '/etc/alertmanager/config/alertmanager.yml'],
+                                     text=True, capture_output=True, check=False, timeout=120)
+            if checked.returncode != 0 or 'SUCCESS' not in checked.stdout:
+                found.append(Violation('monitoring-validate', f'amtool check-config of the {mode} configuration failed: '
+                                                              f'{(checked.stderr or checked.stdout).strip()[-300:]}'))
+            for labels, receiver in ROUTE_EXPECTATIONS:
+                routed = subprocess.run(command + ['config', 'routes', 'test',
+                                                   '--config.file=/etc/alertmanager/config/alertmanager.yml', *labels.split()],
+                                        text=True, capture_output=True, check=False, timeout=120)
+                if routed.stdout.strip() != receiver:
+                    found.append(Violation('monitoring-validate', f'{mode}: {labels} routes to {routed.stdout.strip()!r}, '
+                                                                  f'expected {receiver}'))
+    return found
+
+
 # ==================== STAGING RECEIVER AND SCRIPTS ====================
 
 def check_staging_receiver(config):
@@ -1907,6 +2345,7 @@ def run_static():
                 (secrets_dir / name).write_text('placeholder')
         config = resolved_config([COMPOSE_FILE], ENV_EXAMPLE, secrets_dir)
         smtp_config = resolved_config([COMPOSE_FILE, SMTP_FILE], ENV_EXAMPLE, secrets_dir)
+        private_config = resolved_config([COMPOSE_FILE, ALERT_PRIVATE_FILE], ENV_EXAMPLE, secrets_dir)
         override_env = Path(scratch) / 'env-repository-path'
         override_env.write_text(with_repository_path(ENV_EXAMPLE.read_text(encoding='utf-8'),
                                                      OVERRIDE_REPOSITORY_PATH), encoding='utf-8')
@@ -1934,9 +2373,20 @@ def run_static():
     caddy += (caddy_validate(caddy_image.group(1), DEPLOY / 'caddy') if caddy_image
               else [Violation('caddy-validate', 'no pinned Caddy image in compose.prod.yml')])
     deploy_sources = deploy_text_files()
+    env_text = ENV_EXAMPLE.read_text(encoding='utf-8')
+    runtime_dir = (re.search(r'^HOOKRELAY_RUNTIME_DIR=(.*)$', env_text, re.MULTILINE) or [None, ''])[1]
+    render_module = load_render_alertmanager()
+    services = config['services']
     groups = {
         'compose': check_config(config) + check_host_guards(COMPOSE_FILE.read_text(encoding='utf-8')),
         'smtp': check_smtp_overlay(smtp_config),
+        'monitoring': (check_monitoring(config, runtime_dir) + check_memory_budget(config)
+                       + check_memory_budget(smtp_config)
+                       + check_prometheus_config(load_yaml_subset()(PROMETHEUS_PROD_CONFIG.read_text(encoding='utf-8')))
+                       + check_alert_receivers(render_module, ALERTMANAGER_ROUTING.read_text(encoding='utf-8'), env_text)
+                       + check_alert_private(private_config)
+                       + monitoring_validate(services['prometheus']['image'], services['alertmanager']['image'],
+                                             render_module)),
         'backup-repository': (check_backup_repository(config, DEFAULT_REPOSITORY_PATH)
                               + check_backup_repository(override_config, OVERRIDE_REPOSITORY_PATH)),
         'caddy': caddy,
@@ -1958,7 +2408,9 @@ def run_static():
     print(f'Static policy: {len(RULES) - len(failing)} of {len(RULES)} rules pass over '
           f'{len(config["services"])} services, {len(config["networks"])} networks and '
           f'{len(config.get("secrets", {}))} file secrets of {COMPOSE_FILE.relative_to(ROOT)} (and with '
-          f'{SMTP_FILE.relative_to(ROOT)}), both Caddyfiles (caddy validate), the '
+          f'{SMTP_FILE.relative_to(ROOT)} and {ALERT_PRIVATE_FILE.relative_to(ROOT)}; memory limits '
+          f'{memory_total_mib(config)} MiB of {HOST_MEMORY_MIB} MiB, at least {HOST_RESERVE_MIB} MiB kept free), '
+          f'both Caddyfiles (caddy validate), the '
           f'{len(staging["services"])} services of {STAGING_COMPOSE.relative_to(ROOT)} and '
           f'{len(scripts)} shell scripts under deploy/.', flush=True)
     return 1 if violations else 0
@@ -1984,7 +2436,8 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-keycloak-database', 'live-configure-realm', 'live-backend-keycloak-by-name',
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-dashboard-edge', 'live-dashboard-stash-cap', 'live-dashboard-log-redaction',
-                   'live-frontend-hardening', 'live-no-secrets-in-logs')
+                   'live-frontend-hardening', 'live-monitoring', 'live-grafana', 'live-alert-routed',
+                   'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
 AUTH_HOST = 'auth.localhost'
@@ -2050,6 +2503,9 @@ def generate_secrets(directory):
         'keycloak-db-password': ''.join(secrets.choice(ALPHANUMERIC) for _ in range(40)),
         'keycloak-dashboard-client-secret': secrets.token_urlsafe(32),
         'hookrelay.console.keycloak-admin.client-secret': secrets.token_urlsafe(32),
+        # Monitoring (ADR-040): the smoke's relay never exists (a .home.arpa name, RFC 8375).
+        'grafana-admin-password': secrets.token_hex(32),
+        'alertmanager-smtp-password': 'smoke-' + secrets.token_urlsafe(24),
     }
     store = directory.with_name(directory.name + '-store')
     store.mkdir(mode=0o700)
@@ -2066,6 +2522,23 @@ def generate_secrets(directory):
 
 
 ALPHANUMERIC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+SMOKE_SMTP_DOMAIN = 'hookrelay-smoke.home.arpa'
+SMOKE_SMTP_HOST = f'smtp.{SMOKE_SMTP_DOMAIN}'
+# HTTP GET of argv[1] from inside a monitoring container's network namespace (the smoke receiver's
+# Python image joins it), with Grafana's administrator password read from standard input, so it is
+# never a process argument: prints {"status": ..., "body": ...}.
+MONITORING_HTTP = (
+    "import base64, json, sys, urllib.error, urllib.request\n"
+    "password = sys.stdin.readline().rstrip('\\n')\n"
+    "request = urllib.request.Request(sys.argv[1])\n"
+    "if password:\n"
+    "    request.add_header('Authorization', 'Basic ' + base64.b64encode(('admin:' + password).encode()).decode())\n"
+    "try:\n"
+    "    with urllib.request.urlopen(request, timeout=10) as response:\n"
+    "        status, body = response.status, response.read().decode()\n"
+    "except urllib.error.HTTPError as error:\n"
+    "    status, body = error.code, error.read().decode()\n"
+    "print(json.dumps({'status': status, 'body': body}))\n")
 
 
 def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hookrelay-keycloak:local',
@@ -2080,7 +2553,12 @@ def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hoo
                  'FANOUT_ENABLED': 'true', 'FANOUT_ROLLOUT_REVIEWED': 'true',
                  'FANOUT_ACCEPT_EVENTS_FROM': '2000-01-01T00:00:00Z',
                  'DELIVERY_DISPATCHER_ENABLED': 'false', 'RETENTION_ENABLED': 'false',
-                 'HOOKRELAY_CONSOLE_ENABLED': 'true', 'HOOKRELAY_ENVIRONMENT': 'smoke'}
+                 'HOOKRELAY_CONSOLE_ENABLED': 'true', 'HOOKRELAY_ENVIRONMENT': 'smoke',
+                 # Alert email as on the beta host, to a relay name that never resolves (RFC 8375).
+                 'HOOKRELAY_ALERT_RECEIVER': 'email', 'HOOKRELAY_ALERT_SMTP_HOST': SMOKE_SMTP_HOST,
+                 'HOOKRELAY_ALERT_SMTP_PORT': '587', 'HOOKRELAY_ALERT_SMTP_FROM': f'alerts@{SMOKE_SMTP_DOMAIN}',
+                 'HOOKRELAY_ALERT_SMTP_TO': f'operations@{SMOKE_SMTP_DOMAIN}',
+                 'HOOKRELAY_ALERT_SMTP_USERNAME': f'alerts@{SMOKE_SMTP_DOMAIN}'}
     lines = []
     for line in ENV_EXAMPLE.read_text(encoding='utf-8').splitlines():
         key = line.split('=', 1)[0]
@@ -2613,6 +3091,152 @@ def dashboard_checks(live, helpers, report):
                  f'{environment.get("NODE_OPTIONS")}')
 
 
+def monitoring_get(live, helpers, service, url, password=''):
+    """(status, body) of GET url from inside service's network namespace (MONITORING_HTTP)."""
+    # Not --read-only: Docker rewrites /etc/resolv.conf of a container that joins a namespace with a
+    # gateway network (Alertmanager's alert-egress), which a read-only root refuses.
+    result = subprocess.run(['docker', 'run', '--rm', '-i', '--network', f'container:{live.container(service)}',
+                             '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+                             '--user', '65534:65534', helpers.RECEIVER_IMAGE, 'python3', '-c', MONITORING_HTTP, url],
+                            input=password + '\n', text=True, capture_output=True, timeout=60, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f'GET {url} in {service} failed: {result.stderr.strip()[-200:]}')
+    data = json.loads(result.stdout)
+    return data['status'], data['body']
+
+
+def monitoring_json(live, helpers, service, url, password=''):
+    status, body = monitoring_get(live, helpers, service, url, password)
+    if status != 200:
+        raise RuntimeError(f'GET {url} in {service}: HTTP {status}')
+    return json.loads(body)
+
+
+def monitoring_checks(live, helpers, report, values, rule_names):
+    """ADR-040 on the running topology: Prometheus scrapes both targets with the local profile's
+    instance names and the environment label, loads every rule, sends to Alertmanager only, and runs
+    with its retention and without its lifecycle API; Alertmanager runs the rendered email receivers
+    with TLS and the password as a file; Grafana refuses anonymous access, provisions its data source
+    and the three dashboards, and loads no bundled data source but Prometheus."""
+    prometheus = 'http://127.0.0.1:9090'
+
+    def targets(remaining):
+        try:
+            found = monitoring_json(live, helpers, 'prometheus', f'{prometheus}/api/v1/targets')['data']['activeTargets']
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+            return None
+        health = {target['labels']['job']: (target['health'], target['labels'].get('instance')) for target in found}
+        return health if health.get('hookrelay-backend', ('',))[0] == 'up' and health.get('rabbitmq', ('',))[0] == 'up' else None
+    health = helpers.poll_until(targets, 120, interval=3)
+    groups = monitoring_json(live, helpers, 'prometheus', f'{prometheus}/api/v1/rules')['data']['groups']
+    loaded = {rule['name'] for group in groups for rule in group['rules']}
+    managers = monitoring_json(live, helpers, 'prometheus', f'{prometheus}/api/v1/alertmanagers')['data']
+    active = [entry['url'] for entry in managers['activeAlertmanagers']]
+    flags = monitoring_json(live, helpers, 'prometheus', f'{prometheus}/api/v1/status/flags')['data']
+    configured = monitoring_json(live, helpers, 'prometheus', f'{prometheus}/api/v1/status/config')['data']['yaml']
+    status = monitoring_json(live, helpers, 'alertmanager', 'http://127.0.0.1:9093/api/v2/status')
+    original = status['config']['original']
+    email = (original.count('email_configs:') == 2 and 'smtp_require_tls: true' in original
+             and 'smtp_force_implicit_tls: false' in original
+             and 'smtp_auth_password_file: /run/secrets/alertmanager-smtp-password' in original
+             and f'smtp_smarthost: {SMOKE_SMTP_HOST}:587' in original
+             and values['alertmanager-smtp-password'] not in original)
+    mounted = live.exec('alertmanager', 'ls', '/run/secrets').stdout.split()
+    # The limits the engine applied (docker inspect), compared with the resolved configuration. docker
+    # stats is a usage sample only: under some runtimes (sysbox) it prints the host's memory as the limit.
+    resolved = json.loads(live.compose('config', '--format', 'json').stdout)['services']
+    applied, wanted = {}, {}
+    for name in MONITORING_USERS:
+        host_config = live.inspect(name)['HostConfig']
+        applied[name] = (host_config.get('Memory'), host_config.get('NanoCpus'))
+        cpus = ((resolved[name].get('deploy') or {}).get('resources') or {}).get('limits', {}).get('cpus')
+        wanted[name] = (memory_limit(resolved[name]), round(float(cpus) * 1e9) if cpus else None)
+    limits_applied = all(applied[name] == wanted[name] and None not in wanted[name] for name in MONITORING_USERS)
+    usage = subprocess.run(['docker', 'stats', '--no-stream', '--format', '{{.Name}} {{.MemUsage}} {{.CPUPerc}}',
+                            *(live.container(name) for name in MONITORING_USERS)],
+                           text=True, capture_output=True, check=False, timeout=60).stdout.split('\n')
+    report.check('live-monitoring',
+                 health and health.get('hookrelay-backend') == ('up', BACKEND_INSTANCE)
+                 and health.get('rabbitmq') == ('up', RABBITMQ_INSTANCE) and loaded == rule_names
+                 and active == [f'http://{PROMETHEUS_TO_ALERTMANAGER[1]}:{PROMETHEUS_TO_ALERTMANAGER[2]}/api/v2/alerts']
+                 and 'environment: smoke' in configured and flags.get('storage.tsdb.retention.time') == '15d'
+                 # Prometheus's size units are binary: 2GB is printed as 2GiB.
+                 and flags.get('storage.tsdb.retention.size') in ('2GB', '2GiB') and flags.get('web.enable-lifecycle') == 'false'
+                 and flags.get('web.enable-admin-api') == 'false' and email
+                 and mounted == ['alertmanager-smtp-password'] and limits_applied,
+                 f'targets {health}; {len(loaded)} of {len(rule_names)} rules loaded; active Alertmanagers {active}; '
+                 f'external label environment: {"smoke" if "environment: smoke" in configured else "missing"}; retention '
+                 f'{flags.get("storage.tsdb.retention.time")}/{flags.get("storage.tsdb.retention.size")}, lifecycle API '
+                 f'{flags.get("web.enable-lifecycle")}, admin API {flags.get("web.enable-admin-api")}; Alertmanager runs '
+                 f'the rendered email receivers with TLS required and the password as a file: {email}; its /run/secrets '
+                 f'{mounted}; applied limits (bytes, nano-CPUs) as configured: {limits_applied} '
+                 f'{ {name: applied[name] for name in MONITORING_USERS} }; docker stats (one sample; memory used, CPU): '
+                 + '; '.join(' '.join([next((n for n in MONITORING_USERS if f'-{n}-' in fields[0]), fields[0]),
+                                       fields[1], fields[-1]])
+                             for fields in (line.split() for line in usage if line.strip()) if len(fields) >= 3))
+
+    grafana = 'http://127.0.0.1:3000'
+    password = values['grafana-admin-password']
+    anonymous = monitoring_get(live, helpers, 'grafana', f'{grafana}/api/search')[0]
+    wrong = monitoring_get(live, helpers, 'grafana', f'{grafana}/api/search', 'wrong-' + secrets.token_hex(8))[0]
+
+    def dashboards(remaining):
+        try:
+            found = monitoring_json(live, helpers, 'grafana', f'{grafana}/api/search?type=dash-db', password)
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+            return None
+        uids = sorted(item['uid'] for item in found)
+        return uids if len(uids) >= 3 else None
+    uids = helpers.poll_until(dashboards, 90, interval=3) or []
+    datasource = monitoring_json(live, helpers, 'grafana', f'{grafana}/api/datasources/uid/prometheus/health', password)
+    plugins = {plugin['id'] for plugin in monitoring_json(live, helpers, 'grafana', f'{grafana}/api/plugins?type=datasource',
+                                                           password)}
+    settings = monitoring_json(live, helpers, 'grafana', f'{grafana}/api/frontend/settings', password)
+    toggles = sorted(name for name, enabled in (settings.get('featureToggles') or {}).items()
+                     if enabled and re.search(r'zanzana|openfga', name, re.IGNORECASE))
+    report.check('live-grafana',
+                 anonymous == 401 and wrong == 401
+                 and uids == ['hookrelay-delivery-engine', 'hookrelay-pipeline', 'hookrelay-runtime']
+                 and datasource.get('status') == 'OK' and plugins == {'prometheus'} and not toggles,
+                 f'anonymous /api/search HTTP {anonymous}, a wrong password HTTP {wrong}; dashboards {uids}; data '
+                 f'source prometheus {datasource.get("status")} ({datasource.get("message")}); data source plugins '
+                 f'loaded {sorted(plugins)}; OpenFGA (Zanzana) feature toggles on: {toggles or "none"}')
+
+
+def alert_routing_check(live, helpers, report):
+    """With the backend stopped, HookRelayTargetDown (for: 2m) fires in Prometheus and is active in
+    Alertmanager for the receiver page, carrying the environment label; meanwhile the always-firing
+    HookRelayAlertingHeartbeat stays active (not inhibited by HookRelayTargetDown) for ticket."""
+    started = time.monotonic()
+
+    def routed(remaining):
+        try:
+            alerts = monitoring_json(live, helpers, 'alertmanager', 'http://127.0.0.1:9093/api/v2/alerts')
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+            return None
+        for alert in alerts:
+            if alert.get('labels', {}).get('alertname') == 'HookRelayTargetDown' and alert.get('status', {}).get('state') == 'active':
+                return alert
+        return None
+    alert = helpers.poll_until(routed, 330, interval=5)
+    elapsed = time.monotonic() - started
+    receivers = sorted(receiver.get('name') for receiver in (alert or {}).get('receivers') or [])
+    firing = [item['state'] for item in monitoring_json(live, helpers, 'prometheus', 'http://127.0.0.1:9090/api/v1/alerts')
+              ['data']['alerts'] if item['labels'].get('alertname') == 'HookRelayTargetDown']
+    heartbeat = [(alert_item.get('status', {}).get('state'), sorted(r.get('name') for r in alert_item.get('receivers') or []),
+                  alert_item.get('labels', {}).get('environment'))
+                 for alert_item in monitoring_json(live, helpers, 'alertmanager', 'http://127.0.0.1:9093/api/v2/alerts')
+                 if alert_item.get('labels', {}).get('alertname') == 'HookRelayAlertingHeartbeat']
+    report.check('live-alert-routed',
+                 bool(alert) and receivers == ['page'] and firing == ['firing']
+                 and alert['labels'].get('environment') == 'smoke' and alert['labels'].get('severity') == 'critical'
+                 and heartbeat == [('active', ['ticket'], 'smoke')],
+                 f'backend stopped: HookRelayTargetDown {firing} in Prometheus, active in Alertmanager for {receivers} '
+                 f'with labels {(alert or {}).get("labels")} about {elapsed:.0f} s later (for: 2m; the email itself '
+                 f'goes to {SMOKE_SMTP_HOST}, which never resolves); HookRelayAlertingHeartbeat meanwhile '
+                 f'(state, receivers, environment): {heartbeat}, not inhibited')
+
+
 def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', frontend_image='hookrelay-frontend:local'):
     helpers = load_compose_helpers()
     report = helpers.Report(LIVE_ASSERTIONS)
@@ -2646,11 +3270,16 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', f
                                       text=True, capture_output=True, check=False)
             if rendered.returncode != 0:
                 raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
+            rendered = subprocess.run([sys.executable, str(RENDER_ALERTMANAGER), '--env-file', str(env_file)],
+                                      text=True, capture_output=True, check=False)
+            if rendered.returncode != 0:
+                raise RuntimeError('render-alertmanager.py failed: ' + rendered.stderr.strip()[-300:])
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
             states = {service: live.inspect(service)['State'] for service in ADDRESSES}
             healthy = (started.returncode == 0 and all(state['Status'] == 'running' for state in states.values())
                        and all((states[name].get('Health') or {}).get('Status') == 'healthy'
-                               for name in ('backend', 'postgres', 'rabbitmq', 'keycloak', 'frontend')))
+                               for name in ('backend', 'postgres', 'rabbitmq', 'keycloak', 'frontend',
+                                            'prometheus', 'alertmanager', 'grafana')))
             report.check('live-stack-healthy', healthy,
                          ', '.join(f'{name} {state["Status"]}/{(state.get("Health") or {}).get("Status", "no healthcheck")}'
                                    for name, state in states.items())
@@ -2828,6 +3457,10 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
                          f'{sorted(p["name"] for p in policies)}')
 
             dashboard_checks(live, helpers, report)
+            rule_names = {name for name in re.findall(r'^\s*- alert: (\S+)\s*$',
+                                                     (DEPLOY / 'alerts' / 'hookrelay.rules.yml').read_text(encoding='utf-8'),
+                                                     re.MULTILINE)}
+            monitoring_checks(live, helpers, report, values, rule_names)
             keycloak_checks(live, helpers, report, env_file, values, api_key, admin_password, bearer, cookie)
             error_log_checks(live, helpers, report)
 
@@ -2835,6 +3468,9 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
             live.compose('stop', 'backend')
             proxy_error_status, _, _ = live.https(
                 'POST', '/v1/events', authenticated, {'eventType': 'smoke.proxy.error', 'data': {'synthetic': True}})
+            # The stopped backend is also the smoke's alert (ADR-040): before the log scan below, so
+            # Alertmanager's failed delivery to the smoke relay is scanned too.
+            alert_routing_check(live, helpers, report)
 
             texts = {f'{service} logs': live.compose('logs', '--no-color', service).stdout for service in ADDRESSES}
             leaks = find_leaks(texts, sensitive)

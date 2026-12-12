@@ -54,6 +54,9 @@ ALLOWED_PUBLISHED = {'prometheus': '9091', 'grafana': '3000', 'alertmanager': '9
 # image would add minutes. Nothing in the stack depends on it.
 SERVICES_NOT_STARTED = ('keycloak',)
 SEVERITIES = ('critical', 'warning', 'info')
+# Rules that fire by design on a healthy system: the alert path's daily proof of life (ADR-040). The
+# healthy scenario of the rule tests asserts every other rule silent and these firing.
+ALWAYS_FIRING = frozenset({'HookRelayAlertingHeartbeat'})
 RUNBOOK_URL_PREFIX = 'https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/'
 RUNBOOK_SECTIONS = ('Trigger', 'Severity', 'Diagnosis', 'Actions', 'Verification', 'Rollback',
                     'Escalation')

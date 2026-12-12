@@ -23,8 +23,15 @@
 #   kc-egress bridge,  172.32.0.0/24, hr-kc-egress: keycloak (.30) only, SMTP 465/587, IPv6 off; defined
 #                                                 by the overlay compose.smtp.yml, used only when
 #                                                 KEYCLOAK_SMTP_ENABLED=true (off in the beta: SMTP deferred)
-# The management port 9090 is never published (ADR-022): only Caddy's readiness probe reaches it,
-# over edge. PostgreSQL (5432) and RabbitMQ (5672, 15672) are reachable from backend on data only,
+#   obs      internal, 172.33.0.0/24, hr-obs:     monitoring (ADR-040): prometheus (.10) -> alertmanager
+#                                                 (.20) 9093, grafana (.30) -> prometheus 9090; Prometheus
+#                                                 also joins edge (.50, scrapes backend:9090) and data
+#                                                 (.50, scrapes rabbitmq:15692)
+#   alert-egress bridge, 172.34.0.0/24, hr-alert-egress: alertmanager (.20) only, TCP to the configured
+#                                                 SMTP relay addresses and port only (egress.conf), IPv6
+#                                                 off; removed by compose.alert-private.yml (staging)
+# The management port 9090 is never published (ADR-022): Caddy's readiness probe and Prometheus's scrape
+# reach it, over edge. PostgreSQL (5432) and RabbitMQ (5672, 15672) are reachable from backend on data only,
 # and PostgreSQL also from keycloak; hr-backup permits only outbound pgBackRest traffic from
 # PostgreSQL and drops all new inbound connections. Keycloak's management port 9000 (health,
 # metrics) is closed to every other container; its own health check uses 127.0.0.1.
@@ -41,6 +48,13 @@
 # (mode 0555, usually empty), which the backend binds as hookrelay.signing.decryption-keys.<version>.
 # A Compose file secret is a bind mount, so its uid, gid and mode attributes are ignored: the host
 # directory's 0700 mode is what keeps other host users out.
+#
+# Monitoring (ADR-040): Prometheus, Alertmanager and Grafana run in every environment and publish
+# nothing; operators reach them through an SSH tunnel to their obs addresses (deploy/README.md,
+# Monitoring). Alertmanager sends email through the SMTP relay of the environment file (beta and
+# production); on the staging host compose.alert-private.yml replaces that with receivers that send
+# nothing (HOOKRELAY_ALERT_RECEIVER=private). deploy/bin/deploy.sh renders Alertmanager's configuration
+# into HOOKRELAY_RUNTIME_DIR first (deploy/observability/bin/render-alertmanager.py).
 #
 # Images: the backend, the dashboard (hookrelay-frontend), hookrelay-postgres and hookrelay-keycloak
 # are release digests supplied at deploy time (docs/release-process.md); every other image is pinned
@@ -446,6 +460,167 @@ services:
       edge:
         ipv4_address: 172.30.0.40
 
+  # ==================== MONITORING (ADR-040; docs/observability.md, "Monitoring on the hosts") ====================
+  # Prometheus, Alertmanager and Grafana in every environment. None publishes a port, none has a route
+  # to the Internet except Alertmanager's SMTP network, and the host policy admits exactly their flows
+  # (deploy/egress/hookrelay-egress.nft: from_edge, from_data, from_obs, from_alert_egress). The CPU
+  # limits keep them small on the burstable host; their memory is in the budget of docs/AUTH_PLAN.md 5.10.
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    restart: unless-stopped
+    # The image's own user (nobody); the named volume takes the image's ownership of /prometheus.
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Retention: 15 days or 2 GB of blocks, whichever is reached first (about 0.7 GB at the beta's
+    # series count). The lifecycle and admin APIs stay off; deploy.sh sends SIGHUP after a deployment
+    # so a changed configuration or rule file of the checkout is loaded. The environment's name becomes
+    # the external label environment of every alert (expand-external-labels).
+    command:
+      - --config.file=/etc/prometheus/config/prometheus.prod.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+      - --no-web.enable-lifecycle
+      - --web.listen-address=:9090
+      - --enable-feature=expand-external-labels
+    environment:
+      HOOKRELAY_ENVIRONMENT: ${HOOKRELAY_ENVIRONMENT:?set the deployment name, for example beta}
+    volumes:
+      # Directories, not single files: a checkout replaces a file with a new inode, which a single-file
+      # bind mount would not show.
+      - ./observability/prometheus:/etc/prometheus/config:ro
+      # The rule file of the local profile and of promtool, unchanged (deploy/alerts/hookrelay.rules.yml).
+      - ./alerts:/etc/prometheus/alerts:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          # Prometheus sets GOMEMLIMIT to 90 % of this limit (--auto-gomemlimit, on by default).
+          memory: 384m
+          cpus: "0.50"
+          pids: 256
+    stop_grace_period: 30s
+    logging: *logging
+    networks:
+      edge:
+        ipv4_address: 172.30.0.50
+      data:
+        ipv4_address: 172.29.0.50
+      obs:
+        ipv4_address: 172.33.0.10
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # A single instance: an empty cluster listen address disables gossip. Silences and the notification
+    # log are kept for five days (the default).
+    command:
+      - --config.file=/etc/alertmanager/config/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+      - --web.listen-address=:9093
+    secrets:
+      # The SMTP relay password (auth_password_file of the rendered configuration). Staging's
+      # compose.alert-private.yml removes it with the egress network.
+      - alertmanager-smtp-password
+    volumes:
+      # Rendered by deploy/observability/bin/render-alertmanager.py (deploy.sh) from
+      # deploy/observability/alertmanager.yml's routing and the environment file; no secret.
+      - ${HOOKRELAY_RUNTIME_DIR:?set the runtime directory}/alertmanager:/etc/alertmanager/config:ro
+      - alertmanager_data:/alertmanager
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+          cpus: "0.25"
+          pids: 128
+    stop_grace_period: 15s
+    logging: *logging
+    networks:
+      obs:
+        ipv4_address: 172.33.0.20
+      alert-egress:
+        ipv4_address: 172.34.0.20
+        # The only network of alertmanager with a gateway: email leaves through it.
+        gw_priority: 1
+
+  grafana:
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    restart: unless-stopped
+    # The image's own user (grafana, uid 472, group root).
+    user: "472:0"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # One administrator; its password is a rendered secret file, read on the first start only
+      # (rotation: deploy/README.md, Monitoring).
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-admin-password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      # Reached only through an SSH tunnel to http://localhost:3000 (plain HTTP on the operator's loopback).
+      GF_SERVER_ROOT_URL: http://localhost:3000/
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SNAPSHOTS_EXTERNAL_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # No plugin download or installation (Grafana has no route to the Internet anyway), and no data source
+      # plugin but Prometheus is loaded, bundled or built in (the dashboards use Prometheus only).
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+      GF_PLUGINS_DISABLE_PLUGINS: alertmanager,cloudwatch,elasticsearch,grafana-azure-monitor-datasource,grafana-postgresql-datasource,grafana-pyroscope-datasource,grafana-testdata-datasource,graphite,influxdb,jaeger,loki,mssql,mysql,opentsdb,stackdriver,tempo,zipkin
+      # Alerting is Prometheus's and Alertmanager's (deploy/alerts), never Grafana's.
+      GF_UNIFIED_ALERTING_ENABLED: "false"
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 15s
+    secrets:
+      - grafana-admin-password
+    volumes:
+      # The datasource (http://prometheus:9090, Prometheus's obs address) and the three dashboards.
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 40
+    deploy:
+      resources:
+        limits:
+          # 156 to 284 MiB sampled in the live smoke, with every data source plugin but Prometheus disabled
+          # (2026-12-12; docs/AUTH_PLAN.md 5.10).
+          memory: 384m
+          cpus: "0.50"
+          pids: 256
+    stop_grace_period: 15s
+    logging: *logging
+    networks:
+      obs:
+        ipv4_address: 172.33.0.30
+
 networks:
   ingress:
     driver: bridge
@@ -492,6 +667,26 @@ networks:
     ipam:
       config:
         - subnet: 172.31.0.0/24
+  # Monitoring (ADR-040): Prometheus, Alertmanager and Grafana among themselves; no gateway.
+  obs:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: hr-obs
+    ipam:
+      config:
+        - subnet: 172.33.0.0/24
+  # Alertmanager's email: the host policy admits only the configured SMTP relay's addresses and port
+  # (HOOKRELAY_ALERT_SMTP_V4 and HOOKRELAY_ALERT_SMTP_PORT of /etc/hookrelay/egress.conf).
+  alert-egress:
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: hr-alert-egress
+    ipam:
+      config:
+        - subnet: 172.34.0.0/24
 
 secrets:
   hookrelay.signing.encryption-key:
@@ -525,8 +720,18 @@ secrets:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/keycloak-dashboard-client-secret
   hookrelay.console.keycloak-admin.client-secret:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/hookrelay.console.keycloak-admin.client-secret
+  # Monitoring (ADR-040): Grafana's administrator password, and the SMTP relay password of
+  # Alertmanager's email (not needed with compose.alert-private.yml on the staging host).
+  grafana-admin-password:
+    file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/grafana-admin-password
+  alertmanager-smtp-password:
+    file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/alertmanager-smtp-password
 
 volumes:
   postgres_data:
   rabbitmq_data:
   caddy_data:
+  # Monitoring data only (metrics, silences, Grafana's own database): no product data.
+  prometheus_data:
+  alertmanager_data:
+  grafana_data:

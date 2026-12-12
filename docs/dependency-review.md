@@ -150,6 +150,9 @@ the Prometheus and Alertmanager images for `promtool` and `amtool`.
   update checks, usage reporting, the news feed, sign-up and anonymous access disabled.
 - Updates: digests are refreshed by hand (the directory is not listed in `.github/dependabot.yml`,
   reviewed in remediation step R8.7); re-check release notes and re-run the observability smoke with every change.
+- Superseded in part on 2026-12-12 by ADR-040: the same three images (Grafana moved to 13.3.3) now
+  also run on every deployment host, so `scripts/scan-deploy-images.sh` scans them with the
+  HIGH/CRITICAL gate ([Monitoring images on the deployment hosts](#monitoring-images-on-the-deployment-hosts-2026-12-12-adr-040)).
 
 ## CI test-harness images — 2026-12-03 (remediation step R7.3)
 
@@ -1380,3 +1383,74 @@ report of run 48807544428 already shows the same package URL and path on amd64);
 installed here, and CI does not lint this script). `check-suppression-expiry.py` covers the
 dependency-check and OSV files only, so this entry's expiry is enforced by Trivy itself, which reports the
 finding again from 2026-12-30 00:00 UTC. No Caddy image changed, so no Caddyfile needed re-validation.
+
+## Monitoring images on the deployment hosts (2026-12-12, ADR-040)
+
+ADR-040 makes Prometheus, Alertmanager and Grafana standard services of `deploy/compose.prod.yml`.
+No new image identity is admitted: they are the images of the local `observability` profile
+(section "Operator tooling images" above), now deployed, so the R8.2 rule applies and
+`scripts/scan-deploy-images.sh` scans them. It picks every digest-pinned `image:` line of
+`compose.prod.yml`, so the `image-scans` job of `Verify` covers them without a script change
+(`scan-deploy-images.sh --list` prints six images). No Gradle dependency, lockfile entry or
+verification-metadata entry changed.
+
+| Image | Reference | Change |
+|---|---|---|
+| Prometheus | `prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06` | unchanged; v3.17.0 (2026-12-11) is not adopted in this change (see below) |
+| Alertmanager | `prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36` | unchanged; the newest release |
+| Grafana | `grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64` | 13.3.2 to 13.3.3, the newest 13.3 patch, in `compose.prod.yml` and `docker-compose.yml` |
+
+**Status: approved by the maintainer on 2026-12-12**, after the independent review of the branch
+agreed with each of the four exceptions below (AGENTS.md section 4.5). Each names the exact package
+version and path, expires on 2027-01-12, and is owned by the maintainer. The existing Alpine entries
+(approved on 2026-12-05) also match Grafana's Alpine 3.24.4 base, which has the same package versions
+as Caddy's. That extension of their scope, with their statements extended for Grafana (BusyBox
+without httpd, no OpenSSL QUIC user), is PROPOSED (lead's recommendation, 2026-12-12), pending
+maintainer confirmation. The alternative is separate entries scoped to Grafana's paths.
+
+### Findings and reachability
+
+- *Grafana 13.3.2* had 18 HIGH/CRITICAL findings; 13.3.3 fixes 15 of them. That is the reason for the bump.
+- *`CVE-2026-78661`* (golang.org/x/net v0.61.0, quadratic time in the HTML parser, fixed in 0.62.0)
+  in `bin/prometheus`, `bin/promtool`, `bin/alertmanager` and `bin/amtool`. We read the function
+  tables (`.gopclntab`) of all four binaries on linux/amd64 and linux/arm64. Prometheus and promtool
+  link no `x/net/html` function, and Alertmanager and amtool link only its Tokenizer. None of the four
+  has `html.Parse` or any `html.(*parser)` function, so the vulnerable code is not in the binaries.
+  The inputs are not HTML either: Prometheus reads the exposition format of two targets on internal
+  networks, and Alertmanager reads alerts from Prometheus. Prometheus v3.17.0 carries x/net v0.63.0,
+  but no Alertmanager release has the fix yet. We kept v3.16.0 so that this change does not include
+  a Prometheus minor upgrade. Moving to v3.17.x is a separate, reviewable follow-up, due before the
+  entry expires on 2027-01-12; it removes the Prometheus half of the entry.
+- *`CVE-2026-137181`* (OpenFGA v1.18.3 in `usr/share/grafana/bin/grafana`, wrong authorization
+  results when a deadline expires, fixed in 1.23.0). Grafana uses OpenFGA only for Zanzana, which no
+  feature toggle enables (Grafana logs "Zanzana is not enabled", and the `live-grafana` rule of
+  `scripts/verify-compose-prod.py --live` checks that no Zanzana toggle is on). The deployed Grafana
+  has one identity, the administrator; sign-up and anonymous access are off, and it can only be
+  reached through an SSH tunnel.
+- *`CVE-2026-21728` and `CVE-2026-28377`* (Tempo packages vendored by the bundled Tempo data-source
+  plugin, both architectures). Neither is reachable: `GF_PLUGINS_DISABLE_PLUGINS` disables the
+  plugin, so its binary never starts. With the deployment's settings, the only plugin process is the
+  Prometheus data source; `live-grafana` checks that the loaded plugin set is exactly `prometheus`.
+  No Tempo server runs anywhere in HookRelay.
+
+Removal conditions are in each entry of `deploy/trivyignore.yaml`: delete an entry in the pull
+request that pins a release without the finding.
+
+### Verification (2026-12-11 21:10 UTC, macOS arm64, Docker Engine 29.9.3, Trivy 0.76.2)
+
+The Trivy database came from the same digest-checked `mirror.gcr.io/aquasec/trivy-db:2` layer as
+the Caddy record above (`UpdatedAt` 2026-12-11 13:30 UTC). The same caveat applies: integrity is
+proved against the manifest, not independent provenance.
+
+| Command | Result |
+|---|---|
+| Trivy on Grafana 13.3.2, without new exceptions | 18 HIGH/CRITICAL |
+| Trivy on Grafana 13.3.3, without new exceptions | 3 (the OpenFGA and the two Tempo findings) |
+| the per-image gate of `scan-deploy-images.sh` with `deploy/trivyignore.yaml` | exit 0 each: Prometheus 0 unsuppressed (2 suppressed), Alertmanager 0 (2), Grafana 0 (10) |
+| red check: the x/net entry's purl version changed (Prometheus) | exit 1, `FINDING ... bin/prometheus CVE-2026-78661 HIGH golang.org/x/net v0.61.0 -> 0.62.0` (and `bin/promtool`) |
+| `.gopclntab` function names of the four binaries, amd64 and arm64 | no `x/net/html` parser function |
+| Grafana with the deployment's settings (live smoke) | one plugin process (Prometheus), "Zanzana is not enabled", 156 to 284 MiB in two samples |
+
+Not verified locally: the linux/amd64 scan, which the `image-scans` job of the pull request runs.
+`check-suppression-expiry.py` does not read the Trivy file, so the expiry is enforced by Trivy
+itself, which reports the findings again from 2027-01-12.
