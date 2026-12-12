@@ -5114,3 +5114,149 @@ the same 14.6.202.34 as in 26.13.0, at Node's patch level `-node.58` instead of 
 repeated, and the JSON source-text behaviour of `src/lib/json-source.ts` is asserted again by
 `test/json-source.test.ts` on 26.15.0. Dependabot PR #60 (26.14.0, Dockerfiles only) is superseded.
 Evidence and release facts: [dependency-review.md](dependency-review.md#nodejs-26150-and-npm-11213---2026-12-10).
+
+## ADR-040: On-host monitoring in every environment, with email alerting
+
+**Status:** accepted (maintainer decisions of 2026-12-12; it supersedes the staging-only overlay that
+R9.2 decision P1 had asked for the same day). The four Trivy exceptions it needs were approved by the
+maintainer on 2026-12-12 ([dependency-review.md](dependency-review.md#monitoring-images-on-the-deployment-hosts-2026-12-12-adr-040)).
+Numbering: ADR-033 to ADR-036 are reserved for the billing steps and ADR-039 for the developer
+documentation ([DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md)), so this is ADR-040.
+
+**Context.** Until now Prometheus, Alertmanager and Grafana ran only in the local Compose profile
+`observability` (ADR-022, R6.3 amendment). The beta host evaluated none of the 34 rules of
+`deploy/alerts/hookrelay.rules.yml`; the only page was the external beta host check
+(`.github/workflows/beta-host-check.yml`, step R8.4b), which sees nothing but the API's answer. The
+R9.2 game day cannot measure time-to-alert, and Gate C asks for every rule "fired and routed through
+Alertmanager". The host firewall dropped every scrape: only Caddy may open the backend's 9090 on
+`edge`, and nothing may open RabbitMQ's 15692 on `data`.
+
+**Decision.**
+
+1. *Three standard services of `deploy/compose.prod.yml`*, in every environment (beta, staging,
+   production), not a profile or an overlay: Prometheus v3.16.0, Alertmanager v0.35.1 and Grafana
+   13.3.3, the digests of the local profile (Grafana moved to the 13.3.3 security patch for both).
+   Micrometer stays the instrumentation: Prometheus scrapes the backend's existing
+   `/actuator/prometheus` on the private management listener and RabbitMQ's `rabbitmq_prometheus`
+   endpoint, and loads the rule file unchanged.
+2. *Topology.* A new internal network `obs` (172.33.0.0/24, bridge `hr-obs`): Prometheus `.10`,
+   Alertmanager `.20`, Grafana `.30`. Prometheus also joins `edge` (`.50`) and `data` (`.50`) and
+   scrapes fixed addresses (`prometheus.prod.yml`), because Docker's resolver may answer a name with the
+   address of another shared network, which the policy drops. Alertmanager's only gateway network is
+   `alert-egress` (172.34.0.0/24, bridge `hr-alert-egress`). The backend and RabbitMQ are unchanged.
+3. *Host policy.* Exactly these new flows: Prometheus to `172.30.0.20:9090` and
+   `172.29.0.11:15692`; Prometheus to Alertmanager's 9093 and Grafana to Prometheus's 9090 on `obs`;
+   Alertmanager to the configured SMTP relay only, on one port. The relay is
+   `HOOKRELAY_ALERT_SMTP_V4` and `HOOKRELAY_ALERT_SMTP_PORT` (465 or 587) of `/etc/hookrelay/egress.conf`,
+   which the loader writes into the set `alert_smtp_v4` and the chain `alert_smtp_targets`, after the
+   special-purpose and platform drops. There is no general SMTP rule, and nothing may open a
+   connection to a monitoring service. `deploy.sh` checks that every IPv4 address
+   `HOOKRELAY_ALERT_SMTP_HOST` resolves to on the host is in that set. The shape mirrors Keycloak's
+   `kc-egress` (a dedicated gateway network whose only member is the one sender, so `obs` itself stays
+   internal and Prometheus and Grafana have no route out), but the allowance is narrower: the
+   relay's addresses on one port instead of every public address on 465 and 587, because the
+   maintainer asked for exactly the configured host. The rules live in their own chains
+   (`from_alert_egress`, `alert_smtp_targets`), so they do not touch Keycloak's.
+4. *Alert email.* Alertmanager cannot read the environment, so `deploy.sh` renders its configuration
+   (`deploy/observability/bin/render-alertmanager.py`) into `HOOKRELAY_RUNTIME_DIR`. Routing and
+   inhibition are copied byte for byte from `deploy/observability/alertmanager.yml`: `critical` to
+   `page` (repeat 4 h), `warning` and `info` to `ticket` (24 h), and the four inhibition rules. With
+   `HOOKRELAY_ALERT_RECEIVER=email` both receivers mail `HOOKRELAY_ALERT_SMTP_TO` through
+   `HOOKRELAY_ALERT_SMTP_HOST`. TLS is always required; the subject names the receiver; the login is
+   `HOOKRELAY_ALERT_SMTP_USERNAME`, and the password is the rendered secret file
+   `alertmanager-smtp-password` (`smtp_auth_password_file`, ADR-025), never a configuration value.
+   The TLS mode is explicit: port 465 renders `smtp_force_implicit_tls: true` (TLS from the first
+   byte) and 587 renders `false` with `smtp_require_tls: true` (STARTTLS or no delivery). Alertmanager
+   v0.35.1 would guess implicit TLS from port 465 anyway and skips the STARTTLS check then
+   (`notify/email/email.go`); the explicit setting keeps it independent of that guess. Either way it
+   verifies the relay's certificate against `HOOKRELAY_ALERT_SMTP_HOST`.
+   The settings are provider-agnostic. The chosen provider is **Resend** (maintainer decision
+   2026-12-12): `smtp.resend.com`, port 465, user name `resend`, and as the password a Resend API key
+   used by Alertmanager only, so it can be revoked without touching Keycloak's or the backend's key.
+   The sender is an address on the environment's notify domain (`alerts@notify.hook-relay.dev`).
+   The secret keeps the repository's `<component>-smtp-password` naming (as `keycloak-smtp-password`).
+5. *Fail closed.* Email is required on the beta host and in production. `deploy.sh` and the renderer
+   refuse any other mode, placeholders (the example file itself), a missing secret or a relay the
+   loaded firewall does not admit. `HOOKRELAY_ALERT_RECEIVER=private` is accepted only with
+   `HOOKRELAY_ENVIRONMENT=staging`. It adds `compose.alert-private.yml`, which removes the SMTP secret
+   and the `alert-egress` network. The receivers `page` and `ticket` then have no integration:
+   every alert is routed, grouped and inhibited exactly as on the beta host and is visible with its
+   receiver in Alertmanager's API, which is the game day's routing evidence, but nothing is sent.
+   We chose a null receiver over a webhook sink on the private network: a sink would add one more
+   image and service, and the API already shows the routing.
+6. *Grafana* provisions the Prometheus datasource and the three dashboards of
+   `deploy/observability/grafana` read-only. It has one administrator, whose password is the rendered
+   secret `grafana-admin-password` (`GF_SECURITY_ADMIN_PASSWORD__FILE`, read on the first start).
+   Anonymous access, sign-up, plugin installation, update checks, external snapshots and Grafana's
+   own alerting are off, and every data-source plugin except Prometheus is disabled.
+7. *Access.* Nothing is published (Docker publishes no port of a container that joins only internal
+   networks), nothing is routed through Caddy, and there is no DNS name. Operators use
+   `docker compose exec` or an SSH tunnel to the `obs` address: Grafana `172.33.0.30:3000`,
+   Prometheus `172.33.0.10:9090`, Alertmanager `172.33.0.20:9093` (deploy/README.md, Monitoring).
+8. *Hardening and limits.* Each image runs as its own non-root user, with a read-only root
+   filesystem, no capability, `no-new-privileges`, read-only configuration directories, no Docker
+   socket and named data volumes. The limits are Prometheus 384 MiB / 0.5 CPU, Alertmanager 128 MiB /
+   0.25 CPU and Grafana 384 MiB / 0.5 CPU. Prometheus keeps 15 days or 2 GB (binary units), whichever
+   comes first, and Alertmanager keeps five days. After a deployment Prometheus and Alertmanager get
+   SIGHUP, so a changed rule or configuration file is loaded (their lifecycle APIs stay off).
+
+**Consequences.**
+
+- *Memory.* The container limits now add up to 6,528 MiB of the 8,192 MiB of `Standard_B2s_v2` (the
+  beta and the staging host), leaving 1,664 MiB outside the limits, above the 1,536 MiB that
+  `scripts/verify-compose-prod.py` (rule `memory-budget`) keeps free for the kernel, page cache, Docker
+  and the JVMs' memory outside their limits' accounting (AUTH_PLAN.md 5.10). Limits are ceilings: G-A4
+  of the game day measures the real headroom (at least 512 MiB available under load).
+- *A third-party dependency.* Alert delivery now depends on an SMTP relay provider: its
+  availability, its rate limits, and its handling of alert content, which carries alert names,
+  labels and annotations but never tenant data (ADR-022 decision 3).
+- *Pinned relay addresses.* `smtp.resend.com` is a CNAME to an AWS network load balancer in
+  `us-east-1`, which answered with two IPv4 addresses on 2026-12-12. Resend does not publish them as
+  stable. If they change, alert email stops until `egress.conf` is updated: `deploy.sh` notices at
+  the next deployment, and the denied connections are counted in `alert_egress_denied`, but nothing
+  alerts on it by email, because email is the broken path. The external beta host check does not see
+  it either. A periodic host-side comparison is follow-up work.
+- *Three more images to patch.* Scans start with four exceptions, approved by the maintainer on
+  2026-12-12: x/net's HTML parser is not linked into the Prometheus and Alertmanager binaries;
+  Grafana's OpenFGA serves only the Zanzana authorization, which is off; and Grafana's Tempo plugin
+  is disabled. Prometheus v3.17.x carries the x/net fix: its bump is a follow-up before the exceptions
+  expire on 2027-01-12. A later Grafana carries the others.
+- *Mandatory upgrade steps for the beta host.* Before its first deployment of a release with this
+  change, the operator must do four things: add the two secrets to the SOPS store, add the relay to
+  `egress.conf` and reload the firewall, set the new settings in `.env.prod`, then render and deploy
+  (deploy/README.md, Upgrades). `deploy.sh` refuses until all four are done.
+- *Monitoring that dies with its host.* A host that is off, locked (its secrets are tmpfs, ADR-025)
+  or out of disk cannot report itself. While a host is locked, Alertmanager (email mode) and Grafana
+  cannot start because their secret files are missing, while Prometheus can. The external beta host
+  check therefore stays: it is the only signal that does not depend on the host.
+  `HookRelayHostLocked` and `HookRelayHostStateMissing` still need a node exporter, which this
+  decision does not add, so they remain `promtool`-tested only.
+
+**Alternatives rejected.**
+
+- *A staging-only overlay* (the first plan of R9.2 P1): beta and production would still have no
+  alerting.
+- *Prometheus in the backend's network namespace:* it loses its network whenever the backend is
+  recreated, and it still cannot reach 15692.
+- *A general SMTP egress rule like Keycloak's:* the maintainer asked for exactly the configured relay.
+- *Off-host Prometheus and Alertmanager:* this is a hosted service with its own credentials and
+  data-processing terms. It is the right answer to "monitoring dies with its host", but it is a
+  later decision.
+- *Grafana through Caddy:* that is a public login surface for an operator tool.
+- *Grafana-managed alerting:* rules stay in Git (ADR-022).
+
+**Rollback.** Remove the three services, the networks `obs` and `alert-egress` and the two secrets
+from `compose.prod.yml`, then deploy with `--remove-orphans` (`deploy.sh` does this). The volumes
+`prometheus_data`, `alertmanager_data` and `grafana_data` hold no product data. The firewall rules
+for addresses without containers admit nothing.
+
+**Verification.** `scripts/verify-compose-prod.py` checks this statically: its rules
+`monitoring-services`, `monitoring-config`, `monitoring-validate` (promtool and amtool in the pinned
+images), `alert-receivers`, `memory-budget`, `egress-policy` and `secret-files`, also with
+`compose.smtp.yml` and `compose.alert-private.yml`. With `--live` it checks `live-monitoring`,
+`live-grafana` and `live-alert-routed` (the stopped backend's `HookRelayTargetDown` is active in
+Alertmanager for `page`), and every generic live rule now covers the three services as well. The
+unit tests are `scripts/test_verify_compose_prod.py`, `test_render_alertmanager.py`,
+`test_load_egress_policy.py`, `test_deploy_script.py` and `test_render_secrets.py`. On a host the
+firewall is proved by `deploy/egress/verify-egress.sh` (monitoring probes from each service's own
+namespace), which has not run on a host yet.

@@ -63,7 +63,8 @@ Every runbook has a level-1 title and exactly these seven level-2 sections, in t
    `sql-ddl`. No block selects a payload or body column, and none writes `deliveries` or
    `delivery_attempts` (`scripts/check-runbooks.py`). A `promql` block holds one query per line. SQL runs in `psql` as the schema owner
    (`docker compose exec -T postgres psql -U hookrelay -d hookrelay`); PromQL runs in Prometheus
-   (http://localhost:9091 with the Compose profile).
+   (http://localhost:9091 with the Compose profile; on a deployment host through the SSH tunnel of
+   [deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040), the same port).
 4. **Actions**: what is safe to do, in order: restart, scale, pause fan-out, disable the
    dispatcher (`hookrelay.delivery.dispatcher.enabled`, environment `DELIVERY_DISPATCHER_ENABLED`),
    use the public API. Never a manual update of `deliveries`: delivery state changes only through the

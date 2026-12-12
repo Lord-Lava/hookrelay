@@ -172,6 +172,13 @@ Check out the release in `/opt/hookrelay` first and reload the host firewall fro
 refuses to deploy while the loaded policy's digest differs from the checkout's
 `deploy/egress/hookrelay-egress.nft`, because new firewall rules apply only after the reload.
 
+A release that adds a secret, a setting or an `egress.conf` entry lists the mandatory upgrade steps
+in its release notes and in [deploy/README.md, Upgrades](../deploy/README.md#upgrades); `deploy.sh`
+refuses until they are done. The first such release is the one with on-host monitoring (ADR-040):
+the secrets `grafana-admin-password` and, on the beta host and in production,
+`alertmanager-smtp-password`; the `HOOKRELAY_ALERT_*` settings; and the SMTP relay's addresses in
+`egress.conf`.
+
 For PostgreSQL, set `HOOKRELAY_POSTGRES_IMAGE` from `postgres-image-digest.txt` and install that
 asset on the host as described in [the deployment procedure](../deploy/README.md#provisioning-order).
 `deploy.sh` rejects a missing asset or a different PostgreSQL image reference before pulling images.
@@ -256,7 +263,11 @@ cosign verify-attestation --type cyclonedx \
   (`CVE-2026-116591`) with no Caddy release to fix it; its short-lived exception was approved by the
   maintainer on 2026-12-11
   ([dependency-review.md](dependency-review.md#caddy-zstd-advisory--2026-12-11-cve-2026-116591)).
-  The observability images are not part of the beta topology yet and are not scanned.
+  Since ADR-040 (2026-12-12) Prometheus, Alertmanager and Grafana are services of
+  `compose.prod.yml`, so the same script scans them. Their exceptions (x/net in the Prometheus
+  and Alertmanager binaries, OpenFGA and the disabled Tempo plugin in Grafana) were approved by the
+  maintainer on 2026-12-12
+  ([dependency-review.md](dependency-review.md#monitoring-images-on-the-deployment-hosts-2026-12-12-adr-040)).
 - **CI test-tool image, gated in `Verify`**: the Newman image built from `postman/newman/Dockerfile`
   (CodeRabbit PR #35 X1), with the same HIGH/CRITICAL threshold and its own reviewed, expiring
   ignore file `postman/newman/trivyignore.yaml`, passed as a tool-image argument
