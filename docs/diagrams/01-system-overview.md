@@ -35,7 +35,7 @@ flowchart TB
     blob["Azure Blob Storage<br/>container hookrelay-backups"]:::external
     acme["Let's Encrypt<br/>ACME certificates"]:::external
     dns["DNS resolvers<br/>receiver host names"]:::external
-    alerting["Alerting webhooks<br/>page and ticket receivers"]:::external
+    alerting["Resend SMTP relay<br/>smtp.resend.com:465, alert e-mail"]:::external
 
     planned["Planned, not on this branch:<br/>dashboard product pages (F.4 on),<br/>billing"]:::planned
 
@@ -49,7 +49,7 @@ flowchart TB
     hookrelay -->|"pgBackRest WAL and base backups,<br/>age-encrypted logical dumps"| blob
     hookrelay -->|"Caddy obtains and renews certificates"| acme
     hookrelay -->|"resolves receiver host names"| dns
-    hookrelay -.->|"alerts: observability profile only,<br/>not on the beta host yet"| alerting
+    hookrelay -->|"alert e-mail from Alertmanager<br/>through the SMTP relay (ADR-040)"| alerting
     planned -.- hookrelay
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
@@ -67,7 +67,8 @@ Sources: [`deploy/compose.prod.yml`](../../deploy/compose.prod.yml),
 [`docs/FRONTEND_PLAN.md`](../FRONTEND_PLAN.md). Decisions:
 [ADR-001](../architecture.md#adr-001-start-as-a-modular-monolith),
 [ADR-005](../architecture.md#adr-005-tenant-identity-comes-from-credentials),
-[ADR-024](../architecture.md#adr-024-beta-deployment-topology--hardened-single-host-compose-kubernetes-deferred).
+[ADR-024](../architecture.md#adr-024-beta-deployment-topology--hardened-single-host-compose-kubernetes-deferred),
+[ADR-040](../architecture.md#adr-040-on-host-monitoring-in-every-environment-with-email-alerting).
 
 ## 1.2 Containers
 
@@ -111,10 +112,10 @@ flowchart LR
         mq[("rabbitmq<br/>exchange hookrelay.events<br/>queue hookrelay.events.ingested.v1<br/>DLX hookrelay.events.dlx<br/>DLQ hookrelay.events.ingested.dlq")]:::store
     end
 
-    subgraph obs["Observability profile of docker-compose.yml, not on the beta host yet"]
-        prometheus["Prometheus"]:::planned
-        alertmanager["Alertmanager"]:::planned
-        grafana["Grafana"]:::planned
+    subgraph obs["Monitoring on network obs (ADR-040), nothing published"]
+        prometheus["Prometheus<br/>scrapes backend:9090 on edge, rabbitmq:15692 on data"]:::container
+        alertmanager["Alertmanager<br/>page and ticket by e-mail; private on staging"]:::container
+        grafana["Grafana<br/>SSH tunnel only"]:::container
     end
 
     blob["Azure Blob Storage"]:::external
@@ -138,9 +139,10 @@ flowchart LR
     caddy -->|"dashboard host, health_uri /healthz"| bff
     bff -->|"Bearer access token, HTTP :8080"| console
     bff -->|"token endpoint and JWKS, HTTP :8080"| keycloak
-    prometheus -.->|"scrape /actuator/prometheus"| mgmt
-    prometheus -.-> alertmanager
-    grafana -.-> prometheus
+    prometheus -->|"scrape /actuator/prometheus"| mgmt
+    prometheus -->|"scrape :15692 queue metrics"| mq
+    prometheus --> alertmanager
+    grafana --> prometheus
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
     classDef container fill:#438dd5,stroke:#2e6295,color:#ffffff
