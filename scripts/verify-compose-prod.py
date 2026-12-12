@@ -2010,51 +2010,61 @@ def check_restore_policy(text, helper, loader=None):
     return found
 
 
+# The only rules that may come before the last inbound drop of the forward chain, besides the leading
+# preamble and the bridges' exact inbound drops (re-review of the rebased PR #95, M1-residual): the
+# restore network's own chain, which comes before its drop because its containers talk to each other.
+FORWARD_PREAMBLE = ('ct state established,related accept', 'ct state invalid drop')
+OWN_CHAINS_BEFORE_DROPS = {'hr-restore': 'iifname "hr-restore" jump from_restore'}
+
+
 def check_inbound_drop_order(text):
     """A bridge whose subnet lies outside every range of bogons_v4 (kc-egress's 172.32.0.0/24, obs's
     172.33.0.0/24, alert-egress's 172.34.0.0/24, the restore network's 172.35.0.0/24; review of the
     restore network, 2026-12-12) is not kept out by the other chains' drops of special-purpose
     destinations, while from_egress, from_backup, from_restore and from_ingress accept TCP 443 (or 80) to
-    public addresses. Every such bridge needs its exact inbound drop (is_inbound_drop), and no rule before
-    that drop in the forward chain may let a new connection into the bridge: every earlier accept, jump or
-    goto must be confined to traffic that cannot be a new connection into it from another bridge, which
-    means it matches the input interface of the bridge itself (iifname "<bridge>", its own chain, as
-    hr-restore's comes first because its containers talk to each other) or one other output interface
-    by its literal name (oifname "hr-ingress" ... jump edge_admission). A rule that matches no interface,
-    another input interface, a wildcard or a negation counts against the bridge. Only a leading preamble
-    of "ct state established,related accept" and "ct state invalid drop" is exempt (it admits no new
-    connection). hr-obs's drop exempts hr-obs itself instead (SELF_EXEMPT_BRIDGES): with br_netfilter its
-    containers' traffic passes the forward chain with the bridge as both interfaces (review of the
-    rebased PR #95, finding M1)."""
+    public addresses. Every such bridge needs its exact inbound drop (is_inbound_drop), and the forward
+    chain up to the last of those drops is an allowlist (re-review of the rebased PR #95, M1-residual):
+    a leading preamble of "ct state established,related accept" and "ct state invalid drop", the exact
+    inbound drops of the known bridges, and OWN_CHAINS_BEFORE_DROPS (hr-restore's own chain, which comes
+    before its drop because its containers talk to each other, and after every other bridge's drop).
+    Anything else there is a violation, whatever its verdict or form (return, vmap, a comment after
+    the verdict, a second statement on the line). hr-obs's drop exempts hr-obs itself instead
+    (SELF_EXEMPT_BRIDGES): with br_netfilter its containers' traffic passes the forward chain with the
+    bridge as both interfaces."""
     found = []
     bogons = [ipaddress.ip_network(item) for item in BOGONS_V4]
     forward = [rule for rule in chain_rules(text, 'forward') if not rule.startswith('type ')]
     preamble = 0
-    while preamble < len(forward) and forward[preamble] in ('ct state established,related accept', 'ct state invalid drop'):
+    while preamble < len(forward) and forward[preamble] in FORWARD_PREAMBLE:
         preamble += 1
-    bridges = {network['bridge']: network['subnet'] for network in SMTP_NETWORKS.values() if network.get('bridge')}
-    bridges[RESTORE_NETWORK['bridge']] = RESTORE_NETWORK['subnet']
-    for bridge, subnet in sorted(bridges.items()):
-        if any(ipaddress.ip_network(subnet).subnet_of(bogon) for bogon in bogons):
-            continue
-        drops = [index for index, rule in enumerate(forward) if is_inbound_drop(rule, bridge)]
-        if not drops:
+    known = {network['bridge']: network['subnet'] for network in SMTP_NETWORKS.values() if network.get('bridge')}
+    known[RESTORE_NETWORK['bridge']] = RESTORE_NETWORK['subnet']
+    public = {bridge: subnet for bridge, subnet in sorted(known.items())
+              if not any(ipaddress.ip_network(subnet).subnet_of(bogon) for bogon in bogons)}
+    drops = {}
+    for bridge, subnet in public.items():
+        indexes = [index for index, rule in enumerate(forward) if is_inbound_drop(rule, bridge)]
+        if indexes:
+            drops[bridge] = indexes[0]
+        else:
             found.append(Violation('egress-policy', f'{bridge} ({subnet} lies outside the special-purpose ranges) has no '
                                    f'exact inbound drop (oifname "{bridge}" ct state new counter name ... drop) in the '
                                    'forward chain: the chains that accept public destinations reach it'))
-            continue
-
-        def confined(rule):
-            if re.match(rf'^iifname "{re.escape(bridge)}" ', rule):
-                return True
-            output = re.search(r'(?:^| )oifname "([^"*]+)" ', rule + ' ')
-            return bool(output) and output.group(1) != bridge and not re.search(r'oifname !=', rule)
-
-        earlier = [rule for rule in forward[preamble:drops[0]]
-                   if re.search(r'(?:^| )(?:accept|jump \S+|goto \S+)$', rule) and not confined(rule)]
+    if not drops:
+        return found
+    allowed = set(OWN_CHAINS_BEFORE_DROPS.values())
+    unexpected = [rule for rule in forward[preamble:max(drops.values())]
+                  if rule not in allowed and not any(is_inbound_drop(rule, bridge) for bridge in known)]
+    if unexpected:
+        found.append(Violation('egress-policy', f'the forward chain has {unexpected} before the inbound drops of the '
+                               f'public-range bridges; only the preamble {list(FORWARD_PREAMBLE)}, the exact inbound drops and '
+                               f'{sorted(allowed)} may come first'))
+    for bridge, index in drops.items():
+        earlier = [rule for rule in forward[preamble:index]
+                   if rule in allowed and rule != OWN_CHAINS_BEFORE_DROPS.get(bridge)]
         if earlier:
-            found.append(Violation('egress-policy', f'new connections into {bridge} ({subnet} lies outside the special-purpose '
-                                   f'ranges) are dropped only after {earlier}, which may accept them first'))
+            found.append(Violation('egress-policy', f'new connections into {bridge} ({public[bridge]} lies outside the '
+                                   f'special-purpose ranges) are dropped only after {earlier}, which may accept them first'))
     return found
 
 

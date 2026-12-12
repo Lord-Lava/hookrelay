@@ -1491,6 +1491,46 @@ class ComposePolicyTest(unittest.TestCase):
                 # Then
                 self.assertIn('egress-policy', rules(violations))
 
+    def test_givenAnyOtherRuleBeforeTheInboundDrops_whenChecked_thenViolation(self):
+        # Given the variants of the re-review of the rebased PR #95 (M1-residual): each loads in nft and
+        # opens hr-obs from every other bridge, and none ends with "accept" or "jump <chain>"
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        kc_drop = '\t\toifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop\n'
+        variants = (
+            'ip daddr 172.33.0.0/24 return',  # in a base chain, return applies the policy: accept
+            'oifname "hr-obs" return',
+            'ip daddr 172.33.0.0/24 accept comment "x"',
+            'iifname "hr-egress" jump from_egress comment "x"',
+            'ip daddr vmap { 172.33.0.0/24 : accept }',
+            'ip daddr 172.33.0.0/24 accept;',
+            'meta oifname "hr-ingress" accept',  # harmless, but not on the allowlist either
+        )
+        for rule in variants:
+            with self.subTest(rule):
+                mutated = policy.replace(kc_drop, f'\t\t{rule}\n' + kc_drop)
+                self.assertNotEqual(policy, mutated)
+
+                # When
+                violations = verify.check_inbound_drop_order(mutated)
+
+                # Then
+                self.assertIn('egress-policy', rules(violations))
+                self.assertTrue(any('before the inbound drops' in violation.detail for violation in violations), violations)
+
+    def test_givenRestoreChainBeforeAnotherBridgesDrop_whenChecked_thenViolation(self):
+        # Given hr-restore's own chain, the only allowlisted jump, moved before hr-obs's drop
+        policy = verify.EGRESS_POLICY.read_text(encoding='utf-8')
+        obs_drop = '\t\toifname "hr-obs" iifname != "hr-obs" ct state new counter name "obs_denied" drop\n'
+        restore_jump = '\t\tiifname "hr-restore" jump from_restore\n'
+        mutated = policy.replace(restore_jump, '').replace(obs_drop, restore_jump + obs_drop)
+        self.assertNotEqual(policy, mutated)
+
+        # When
+        violations = verify.check_inbound_drop_order(mutated)
+
+        # Then
+        self.assertTrue(any('new connections into hr-obs' in violation.detail for violation in violations), violations)
+
     # ==================== POSTGRES VOLUME (restore review, finding M2) ====================
 
     def test_givenPostgresVolumeDeclarations_whenChecked_thenOnlyTheExternalNamedOnePasses(self):
