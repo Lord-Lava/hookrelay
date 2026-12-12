@@ -225,6 +225,7 @@ jobs:
           [ "$(route severity=critical alertname=HookRelayTargetDown)" = page ]
           [ "$(route severity=warning alertname=HookRelayFanoutPaused)" = ticket ]
           [ "$(route severity=info alertname=HookRelayDeadLetterAge)" = ticket ]
+          [ "$(route severity=info alertname=HookRelayAlertingHeartbeat)" = ticket ]
           # The deployment hosts' monitoring (ADR-040): Prometheus's configuration with the rule directory
           # where it reads it, and Alertmanager's configuration as render-alertmanager.py writes it for
           # both receiver modes, email (beta, production) and private (staging), with the same routes.
@@ -241,6 +242,7 @@ jobs:
             routed() { docker run --rm --entrypoint amtool -v "$rendered/$mode:/cfg:ro" "$alertmanager" config routes test --config.file=/cfg/alertmanager.yml "$@"; }
             [ "$(routed severity=critical alertname=HookRelayTargetDown)" = page ]
             [ "$(routed severity=warning alertname=HookRelayFanoutPaused)" = ticket ]
+            [ "$(routed severity=info alertname=HookRelayAlertingHeartbeat)" = ticket ]
           done
           grep -qx '  smtp_force_implicit_tls: true' "$rendered/email/alertmanager.yml"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -637,8 +639,13 @@ jobs:
           sudo deploy/egress/load-egress-policy.sh --print --config "$edge_config" --docker-daemon-config "$docker_config" |
             grep -F 'edge_admission jump edge_sources_only'
           sudo deploy/egress/load-egress-policy.sh --check --config "$edge_config" --docker-daemon-config "$docker_config"
-          # The alert email's SMTP relay (ADR-040): documentation addresses stand in for the provider's.
+          # The alert email's SMTP relay (ADR-040): the port alone (public addresses, Resend's shape), then
+          # with the optional pinned addresses (documentation addresses stand in for a provider's).
           relay_config=$(mktemp)
+          sed -e 's#^HOOKRELAY_ALERT_SMTP_PORT=.*#HOOKRELAY_ALERT_SMTP_PORT=465#' deploy/egress/egress.conf.example > "$relay_config"
+          sudo deploy/egress/load-egress-policy.sh --print --config "$relay_config" --docker-daemon-config "$docker_config" |
+            grep -Fx 'add rule inet hookrelay_egress alert_smtp_targets tcp dport 465 accept'
+          sudo deploy/egress/load-egress-policy.sh --check --config "$relay_config" --docker-daemon-config "$docker_config"
           sed -e 's#^HOOKRELAY_ALERT_SMTP_V4=.*#HOOKRELAY_ALERT_SMTP_V4=192.0.2.25, 198.51.100.0/28#' \
             -e 's#^HOOKRELAY_ALERT_SMTP_PORT=.*#HOOKRELAY_ALERT_SMTP_PORT=587#' deploy/egress/egress.conf.example > "$relay_config"
           sudo deploy/egress/load-egress-policy.sh --print --config "$relay_config" --docker-daemon-config "$docker_config" |

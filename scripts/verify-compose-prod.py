@@ -2098,7 +2098,9 @@ def load_yaml_subset():
 
 ROUTE_EXPECTATIONS = (('severity=critical alertname=HookRelayTargetDown', 'page'),
                       ('severity=warning alertname=HookRelayFanoutPaused', 'ticket'),
-                      ('severity=info alertname=HookRelayDeadLetterAge', 'ticket'))
+                      ('severity=info alertname=HookRelayDeadLetterAge', 'ticket'),
+                      # The always-firing proof of life of the alert path (ADR-040): one mail a day.
+                      ('severity=info alertname=HookRelayAlertingHeartbeat', 'ticket'))
 
 
 def monitoring_validate(prometheus_image, alertmanager_image, render_module):
@@ -3203,7 +3205,8 @@ def monitoring_checks(live, helpers, report, values, rule_names):
 
 def alert_routing_check(live, helpers, report):
     """With the backend stopped, HookRelayTargetDown (for: 2m) fires in Prometheus and is active in
-    Alertmanager for the receiver page, carrying the environment label."""
+    Alertmanager for the receiver page, carrying the environment label; meanwhile the always-firing
+    HookRelayAlertingHeartbeat stays active (not inhibited by HookRelayTargetDown) for ticket."""
     started = time.monotonic()
 
     def routed(remaining):
@@ -3220,12 +3223,18 @@ def alert_routing_check(live, helpers, report):
     receivers = sorted(receiver.get('name') for receiver in (alert or {}).get('receivers') or [])
     firing = [item['state'] for item in monitoring_json(live, helpers, 'prometheus', 'http://127.0.0.1:9090/api/v1/alerts')
               ['data']['alerts'] if item['labels'].get('alertname') == 'HookRelayTargetDown']
+    heartbeat = [(alert_item.get('status', {}).get('state'), sorted(r.get('name') for r in alert_item.get('receivers') or []),
+                  alert_item.get('labels', {}).get('environment'))
+                 for alert_item in monitoring_json(live, helpers, 'alertmanager', 'http://127.0.0.1:9093/api/v2/alerts')
+                 if alert_item.get('labels', {}).get('alertname') == 'HookRelayAlertingHeartbeat']
     report.check('live-alert-routed',
                  bool(alert) and receivers == ['page'] and firing == ['firing']
-                 and alert['labels'].get('environment') == 'smoke' and alert['labels'].get('severity') == 'critical',
+                 and alert['labels'].get('environment') == 'smoke' and alert['labels'].get('severity') == 'critical'
+                 and heartbeat == [('active', ['ticket'], 'smoke')],
                  f'backend stopped: HookRelayTargetDown {firing} in Prometheus, active in Alertmanager for {receivers} '
                  f'with labels {(alert or {}).get("labels")} about {elapsed:.0f} s later (for: 2m; the email itself '
-                 f'goes to {SMOKE_SMTP_HOST}, which never resolves)')
+                 f'goes to {SMOKE_SMTP_HOST}, which never resolves); HookRelayAlertingHeartbeat meanwhile '
+                 f'(state, receivers, environment): {heartbeat}, not inhibited')
 
 
 def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', frontend_image='hookrelay-frontend:local'):
