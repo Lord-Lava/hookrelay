@@ -4,6 +4,7 @@ verifies the signature, ignores repeated webhook-id values and acknowledges at o
 Run: WEBHOOK_SECRET='whsec_...' python3 receiver.py (listens on port 8080, or PORT; expose it through
 public HTTPS on port 443, for example with a tunnel of your choice).
 """
+import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -13,6 +14,13 @@ SECRET = os.environ["WEBHOOK_SECRET"]
 MAX_BODY_BYTES = 300 * 1024
 # In production keep processed ids in your database, in the same transaction as the work.
 processed = set()
+
+
+def for_log(value: str) -> str:
+    """A header value as a JSON string with everything outside printable ASCII escaped (control
+    characters, DEL, the C1 controls, line separators and bidirectional controls), so it cannot forge
+    a log line, send terminal escape sequences or reorder the text."""
+    return json.dumps(value, ensure_ascii=True)
 
 
 class Receiver(BaseHTTPRequestHandler):
@@ -33,7 +41,7 @@ class Receiver(BaseHTTPRequestHandler):
         self.end_headers()
         if msg_id not in processed:
             processed.add(msg_id)
-            print("received delivery", msg_id)
+            print("received delivery", for_log(msg_id))
 
 
 if __name__ == "__main__":

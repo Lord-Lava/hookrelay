@@ -54,4 +54,49 @@ describe('completeness', () => {
     assert.deepEqual(contractHeaders(CONTRACT), ['webhook-id', 'webhook-signature']);
     assert.deepEqual(codeTexts(codeBlock('x\n\ny')), ['x\n\ny']);
   });
+
+  // ==================== MARKUP TESTS ====================
+
+  test('givenEncodedMarkupInCode_whenRead_thenDecodedAfterTheTagsAreRemoved', () => {
+    // Given: code that shows a tag, encoded as the build encodes it (a numeric and a named
+    // reference), inside highlighting spans; written directly, not through codeBlock()
+    const html = '<pre data-language="html"><code><div class="ec-line"><div class="code">'
+      + '<span style="--0:#f00">&#x3C;script&gt;</span>alert(1)<span>&lt;/script&gt;</span></div></div></code></pre>';
+
+    // When / Then: the code text is kept, the spans are gone
+    assert.deepEqual(codeTexts(html), ['<script>alert(1)</script>']);
+  });
+
+  test('givenAnEncodedAmpersandBeforeAReferenceName_whenRead_thenDecodedOnce', () => {
+    // Given: code whose text is literally "&lt;b&gt;" (its ampersands encoded once)
+    const html = '<pre><code><div class="ec-line"><div class="code">&#x26;lt;b&#x26;gt;</div></div></code></pre>';
+
+    // When / Then: one pass decodes "&#x26;" to "&" and leaves the rest as text
+    assert.deepEqual(codeTexts(html), ['&lt;b&gt;']);
+  });
+
+  test('givenNestedOrUnclosedTagInCode_whenRead_thenFailsInsteadOfLeavingATag', () => {
+    for (const code of ['<scr<script>ipt>alert(1)', 'x <script', 'a < b']) {
+      // When / Then: malformed markup is reported, never misread
+      assert.throws(() => codeTexts(codeBlock(code)), /malformed markup/, code);
+    }
+  });
+
+  test('givenAnElementWithoutItsEndTagInCode_whenRead_thenItsTextIsKept', () => {
+    // Given: a span that is never closed, which a scanner (not a parser) reads as text after a tag
+    // When / Then
+    assert.deepEqual(codeTexts(codeBlock('<span title="x">y')), ['y']);
+  });
+
+  test('givenMalformedMarkupOnAPage_whenCompletenessChecked_thenTheProblemNamesThePage', () => {
+    // Given: a verification guide and a signatures page that the scanner cannot read
+    const malformed = page('<pre><code>x <script</code></pre>');
+
+    // When
+    const problems = check(inputs(malformed, page('webhook-id <scr<script>ipt>')));
+
+    // Then: one problem per page, each with its route; no exception escapes
+    assert.ok(problems.some((problem) => problem.startsWith(`completeness: ${VERIFY_GUIDE_ROUTE}: malformed markup`)), problems.join('\n'));
+    assert.ok(problems.some((problem) => problem.startsWith(`completeness: ${SIGNATURES_ROUTE}: malformed markup`)), problems.join('\n'));
+  });
 });

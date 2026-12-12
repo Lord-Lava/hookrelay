@@ -15,6 +15,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { htmlText } from './check-claims.ts';
+import { MalformedMarkupError, decodeEntities, stripMarkup } from './lib/html.ts';
 import { numberedSection } from './lib/markdown.ts';
 import { SITE_ROOT, report } from './lib/paths.ts';
 import { loadPublicSources, readPublishedFile, type PublicSources } from './lib/sources.ts';
@@ -39,24 +40,30 @@ export function contractHeaders(markdown: string): string[] {
   return [...section.matchAll(/^\| `([a-z-]+)` \|/gm)].map((match) => match[1]!);
 }
 
-function decode(text: string): string {
-  return text.replace(/&#x([0-9a-f]+);/gi, (_match, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_match, decimal: string) => String.fromCodePoint(Number(decimal)))
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'")
-    .replace(/&amp;/g, '&');
-}
-
 /**
  * The text of every code block of a built page. Expressive Code renders one
  * <div class="ec-line"><div class="code">...</div></div> per line, and an empty line as a code
- * element that holds a single newline.
+ * element that holds a single newline. The markup is removed by stripMarkup(), which throws on
+ * malformed markup, and only then are character references decoded (in one pass), so an encoded
+ * `&lt;` in the code is kept as `<` while no tag can survive into the text.
  */
 export function codeTexts(html: string): string[] {
   return [...html.matchAll(/<pre\b[^>]*>([\s\S]*?)<\/pre>/g)].map((block) => {
     const lines = [...block[1]!.matchAll(/<div class="ec-line[^"]*"><div class="code">([\s\S]*?)<\/div><\/div>/g)]
-      .map((line) => decode(line[1]!.replace(/<[^>]+>/g, '')).replace(/^\n$/, ''));
-    return lines.length > 0 ? lines.join('\n') : decode(block[1]!.replace(/<[^>]+>/g, ''));
+      .map((line) => decodeEntities(stripMarkup(line[1]!)).replace(/^\n$/, ''));
+    return lines.length > 0 ? lines.join('\n') : decodeEntities(stripMarkup(block[1]!));
   });
+}
+
+/** The result of reading one page, or null after reporting its malformed markup with the page's route. */
+function readable<T>(route: string, read: () => T, problems: string[]): T | null {
+  try {
+    return read();
+  } catch (error) {
+    if (!(error instanceof MalformedMarkupError)) throw error;
+    problems.push(`completeness: ${route}: ${error.message}`);
+    return null;
+  }
 }
 
 export function check(inputs: CompletenessInputs): string[] {
@@ -71,24 +78,30 @@ export function check(inputs: CompletenessInputs): string[] {
     if (!/<meta name="description" content="[^"]+"/.test(html)) problems.push(`completeness: ${page} has no meta description`);
   }
   const guide = inputs.pages[VERIFY_GUIDE_ROUTE];
-  if (guide !== undefined) {
-    const blocks = codeTexts(guide).map((block) => block.trim());
-    for (const [language, sample] of Object.entries(inputs.verifySamples)) {
-      if (!blocks.includes(sample.trim())) {
-        problems.push(`completeness: ${VERIFY_GUIDE_ROUTE} does not show the ${language} verify sample exactly as tested`);
+  if (guide === undefined) {
+    problems.push(`completeness: the verification guide ${VERIFY_GUIDE_ROUTE} is not built`);
+  } else {
+    const blocks = readable(VERIFY_GUIDE_ROUTE, () => codeTexts(guide).map((block) => block.trim()), problems);
+    if (blocks !== null) {
+      for (const [language, sample] of Object.entries(inputs.verifySamples)) {
+        if (!blocks.includes(sample.trim())) {
+          problems.push(`completeness: ${VERIFY_GUIDE_ROUTE} does not show the ${language} verify sample exactly as tested`);
+        }
       }
     }
-  } else {
-    problems.push(`completeness: the verification guide ${VERIFY_GUIDE_ROUTE} is not built`);
   }
   const signatures = inputs.pages[SIGNATURES_ROUTE];
   const headers = contractHeaders(inputs.receiverContract);
   if (headers.length === 0) {
     problems.push('completeness: docs/receiving-webhooks.md section 2 lists no header');
   }
-  for (const header of headers) {
-    if (signatures === undefined || !htmlText(signatures).includes(header)) {
-      problems.push(`completeness: ${SIGNATURES_ROUTE} does not name the delivery header ${header}`);
+  // An unbuilt page names no header; a malformed one is reported once, by readable().
+  const signatureText = signatures === undefined ? '' : readable(SIGNATURES_ROUTE, () => htmlText(signatures), problems);
+  if (signatureText !== null) {
+    for (const header of headers) {
+      if (!signatureText.includes(header)) {
+        problems.push(`completeness: ${SIGNATURES_ROUTE} does not name the delivery header ${header}`);
+      }
     }
   }
   return problems;

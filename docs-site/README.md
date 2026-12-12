@@ -64,7 +64,15 @@ node ../frontend/scripts/audit-gate.mjs
   `../scripts/scan-docs-sample-images.sh` (Trivy HIGH/CRITICAL); a finding that no current image
   fixes needs a reviewed, version-scoped and expiring entry in
   [`sample-images.trivyignore.yaml`](sample-images.trivyignore.yaml) and its record in
-  `docs/dependency-review.md` ("Sample toolchain images").
+  `docs/dependency-review.md` ("Sample toolchain images"). Samples teach customers, so they model
+  safe handling: the receivers log request data only as JSON strings with everything outside
+  printable ASCII escaped (`forLog` and `for_log`, byte-identical), and `npm run samples` also
+  runs each receiver on its container's loopback with signed requests and checks its log (one
+  line per delivery, no forged line, no raw control character).
+- **Markup in checks.** Checks that read built HTML remove markup with `scripts/lib/html.ts`, a
+  scanner that throws on malformed markup (an unclosed or nested `<`), so no tag survives into the
+  text they compare, and the check names the page; character references are decoded only
+  afterwards, in one pass (`decodeEntities`).
 - **Scripts and styles.** No `is:inline` script, no `set:html`, no third-party script, font,
   analytics or search service. Inline scripts and style attributes that Starlight emits are hashed
   into the Content-Security-Policy header; `csp-inline.json` is the reviewed set, so a change to it

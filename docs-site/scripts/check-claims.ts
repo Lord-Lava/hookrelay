@@ -16,6 +16,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { parse } from 'yaml';
 import { applyBrandTokens } from '../src/brand.ts';
+import { MalformedMarkupError, decodeEntities, stripMarkup } from './lib/html.ts';
 import { numberedSection } from './lib/markdown.ts';
 import { REPO_ROOT, SITE_ROOT, report } from './lib/paths.ts';
 import { loadPublicSources, readCheckOnlyFile, readPublishedFile, type PublicSources } from './lib/sources.ts';
@@ -190,15 +191,16 @@ export function check(inputs: Inputs): string[] {
   return violations;
 }
 
-/** Visible text of built HTML: scripts and styles dropped, tags removed, entities decoded. */
+const BLOCK_ELEMENTS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'ul', 'ol', 'td', 'th', 'tr', 'table', 'div',
+  'section', 'header', 'footer', 'nav', 'aside', 'pre', 'blockquote', 'figure', 'br']);
+
+/**
+ * Visible text of built HTML: scripts and styles dropped, block elements turned into paragraph
+ * breaks, other tags into spaces (lib/html.ts, which throws MalformedMarkupError on malformed
+ * markup), then character references decoded in one pass and non-breaking spaces made spaces.
+ */
 export function htmlText(html: string): string {
-  return html.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<\/?(?:p|h[1-6]|li|ul|ol|td|th|tr|table|div|section|header|footer|nav|aside|pre|blockquote|figure|br)\b[^>]*>/gi, '\n\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&#x([0-9a-f]+);/gi, (_match, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_match, decimal: string) => String.fromCodePoint(Number(decimal)))
-    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&#39;|&#x27;/g, "'").replace(/&amp;/g, '&');
+  return decodeEntities(stripMarkup(html, (name) => (BLOCK_ELEMENTS.has(name) ? '\n\n' : ' '))).replaceAll('\u00a0', ' ');
 }
 
 function testClasses(sources: PublicSources): Set<string> {
@@ -218,22 +220,40 @@ function walk(directory: string): string[] {
     .filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)) : [];
 }
 
+/**
+ * The visible text of every built page, by path under dist/, and a problem naming each page whose
+ * markup cannot be read (the check then fails with the page's name, not a stack trace).
+ */
+export function readBuilt(dist: string): { built: Record<string, string>; unreadable: string[] } {
+  const built: Record<string, string> = {};
+  const unreadable: string[] = [];
+  for (const file of walk(dist).filter((entry) => entry.endsWith('.html')).sort()) {
+    const relative = path.relative(dist, file).split(path.sep).join('/');
+    try {
+      built[relative] = htmlText(readFileSync(file, 'utf8'));
+    } catch (error) {
+      if (!(error instanceof MalformedMarkupError)) throw error;
+      unreadable.push(`claims: ${relative}: ${error.message}`);
+    }
+  }
+  return { built, unreadable };
+}
+
 export function main(argv: string[] = process.argv.slice(2)): number {
   const { values } = parseArgs({ args: argv, options: { dist: { type: 'string', default: path.join(SITE_ROOT, 'dist') } } });
   const sources = loadPublicSources();
   // claims.json is the site's own file; the check-only reader is not needed for it.
   const register = JSON.parse(readFileSync(path.join(SITE_ROOT, 'claims.json'), 'utf8')) as Register;
   const pages = Object.fromEntries(sources.pages.map((page) => [page.file, readFileSync(path.join(REPO_ROOT, page.file), 'utf8')]));
-  const built = Object.fromEntries(walk(values.dist).filter((file) => file.endsWith('.html'))
-    .map((file) => [path.relative(values.dist, file), htmlText(readFileSync(file, 'utf8'))]));
-  if (Object.keys(built).length === 0) {
+  const { built, unreadable } = readBuilt(values.dist);
+  if (Object.keys(built).length === 0 && unreadable.length === 0) {
     return report('claims', [`claims: no built HTML under ${values.dist}; build the site first`]);
   }
   const contracts = {
     'openapi.yaml': readPublishedFile('docs/openapi.yaml', sources),
     'receiving-webhooks.md': readCheckOnlyFile('docs/receiving-webhooks.md', sources),
   };
-  return report('claims', check({ register, contracts, testClasses: testClasses(sources), pages, built }));
+  return report('claims', [...unreadable, ...check({ register, contracts, testClasses: testClasses(sources), pages, built })]);
 }
 
 if (import.meta.main) {
