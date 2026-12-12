@@ -436,9 +436,10 @@ check_smtp_settings() {
 #     "- id: <id>" at one indent; its other keys are purls and paths (a block list or, for paths, a
 #     one-line [...] list of plain names), statement (a block scalar header only, such as >- or >2-)
 #     and expired_at (a date), each at most once; every entry has a statement. Anchors, aliases, tags,
-#     merge keys, quoted scalars, other keys and whitespace other than spaces (outside a statement:
-#     a non-breaking space, a tab) are refused, so no statement is hidden, skipped or merged into
-#     another entry;
+#     merge keys, quoted scalars, other keys, whitespace other than spaces, a statement line indented
+#     less than its first line (YAML ends the scalar there) and a statement with a character other
+#     than ASCII (a zero-width space inside a word) are refused, so no statement is hidden, skipped,
+#     cut short or merged into another entry;
 #   - whole-line comments and " #" comments after a plain value are ignored (a statement keeps its
 #     "#": there it is text);
 #   - an entry is refused when its statement says "Re-review before SMTP", "pending", "proposed",
@@ -460,7 +461,7 @@ check_smtp_premises() {
 	IFS= read -r -d '' program <<'PY' || true
 import datetime, re, sys
 
-UNREVIEWED = re.compile(r're-review before smtp|pending|proposed|not\s+(yet\s+)?approved|withdrawn', re.IGNORECASE)
+UNREVIEWED = re.compile(r're-review\s+before\s+smtp|pending|proposed|not\s+(yet\s+)?approved|withdrawn', re.IGNORECASE)
 EXPOSED = re.compile(r'\b(smtp|egress|internet|outbound|relays?|e-?mails?|mails?)\b', re.IGNORECASE)  # not HookRelay
 APPROVED = re.compile(r'(?:^|[.;] )APPROVED by the maintainer on (\d{4}-\d{2}-\d{2})\.(?= |$)')
 TOKEN = r'[A-Za-z0-9][A-Za-z0-9:@/._+%~=-]*'
@@ -487,14 +488,21 @@ def approved(text):
     return False
 
 
-entries, entry, block, item_indent, key_indent, in_list, seen_root = [], None, None, None, None, None, False
+entries, entry, block, content_indent, item_indent, key_indent, in_list, seen_root = [], None, None, None, None, None, None, False
 lines = open(sys.argv[1], encoding='utf-8').read().splitlines()
 for number, raw in enumerate(lines, 1):
     indent = len(raw) - len(raw.lstrip(' '))
     stripped = raw.strip(' ')
     if block is not None and (not stripped or indent > block):
         if stripped:
-            entry['statement'].append(stripped)  # a line of the statement: "#" is text here
+            # A line of the statement, where "#" is text. A line indented less than the first one ends
+            # the scalar in YAML (a "#" there is a comment), so it is refused rather than guessed.
+            content_indent = indent if content_indent is None else content_indent
+            if indent < content_indent:
+                layout(number, 'a statement line indented less than its first line')
+            if not raw.isascii():
+                layout(number, 'a statement with a character other than ASCII')
+            entry['statement'].append(stripped)
         continue
     block = None
     if any(character.isspace() and character != ' ' for character in raw):
@@ -540,7 +548,7 @@ for number, raw in enumerate(lines, 1):
         pass
     elif key == 'statement' and BLOCK.match(value):
         entry['statement'] = []
-        block = key_indent
+        block, content_indent = key_indent, None
     elif key == 'expired_at' and DATE.match(value):
         pass
     else:
@@ -549,7 +557,7 @@ for entry in entries:
     if entry['statement'] is None:
         layout(len(lines), f'the entry {entry["id"]} has no statement')
 for entry in entries:
-    text = '\n'.join(entry['statement'])
+    text = ' '.join(entry['statement'])  # folded, so a marker wrapped over two lines is one phrase
     if UNREVIEWED.search(text) or (EXPOSED.search(text) and not approved(text)):
         print(entry['id'])
 PY

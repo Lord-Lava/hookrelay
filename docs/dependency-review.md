@@ -2022,7 +2022,8 @@ which found nothing left to cover), D-A23, D-A24, D-A25 and D-A26 are each Accep
   closed, while the ignore file is missing, holds an entry in flow style, or departs from a fixed
   layout (only `vulnerabilities:` at indent 0; every entry `- id: <id>` with at most `purls`,
   `paths`, a block-scalar `statement` and `expired_at`; no anchors, aliases, tags, merge keys, quoted
-  scalars, other keys or whitespace other than spaces outside a statement), or a statement says
+  scalars, other keys or whitespace other than spaces; no statement line indented less than its
+  first line, and nothing but ASCII in a statement), or a statement says
   "Re-review before SMTP", "pending", "proposed", "not approved", "not yet approved" or "withdrawn"
   (any case, any line), or mentions SMTP, egress, the Internet, outbound traffic, a relay or mail
   (whole words) without the sentence "APPROVED by the maintainer on <YYYY-MM-DD>." (at the start of
@@ -2034,7 +2035,9 @@ which found nothing left to cover), D-A23, D-A24, D-A25 and D-A26 are each Accep
   again, as does each layout bypass of the two independent reviews (an id after the statement, a
   quoted id key or statement, an indentation indicator, a top-level anchor and its alias, a merge key,
   a tag or anchor before the block header, an approval in another key, a non-breaking space before
-  "#", a statement that names the Internet but not egress, an entry without a statement).
+  "#", a statement that names the Internet but not egress, an entry without a statement) and of the
+  third (an approval in a comment after the statement's end, a marker wrapped over two lines, a
+  zero-width space inside a word).
 
 ### Keycloak's email resend cooldown (D-A26)
 

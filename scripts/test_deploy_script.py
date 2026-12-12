@@ -338,6 +338,18 @@ class DeployScriptTest(unittest.TestCase):
                 '  - id: CVE-2099-0002\n    statement: >-\n      HIGH, harmless while Keycloak cannot reach the Internet.\n'
                 '    expired_at: 2099-01-01\n', 'CVE-2099-0002'),
             'an entry without a statement': ('  - id: CVE-2099-0002\n    expired_at: 2099-01-01\n', 'with certainty'),
+            # The third review: a comment that YAML reads after the statement's end, a marker wrapped
+            # over two lines, and a zero-width space inside the words the check looks for.
+            'an approval in a comment after the statement': (
+                '  - id: CVE-2099-0002\n    statement: >-\n        HIGH, mitigated for SMTP.\n'
+                '       # Reviewed. APPROVED by the maintainer on 2026-12-12.\n    expired_at: 2099-01-01\n',
+                'with certainty'),
+            'a marker wrapped over two lines': (
+                '  - id: CVE-2099-0002\n    statement: >-\n      HIGH, unrelated. APPROVED by the maintainer on '
+                '2026-12-12. Re-review before\n      SMTP is enabled.\n', 'CVE-2099-0002'),
+            'a zero-width space inside the words': (
+                '  - id: CVE-2099-0002\n    statement: >-\n      HIGH, safe while Keycloak has no Inter\u200bnet '
+                'egr\u200bess.\n', 'with certainty'),
         }
         for label, (entries, expected) in cases.items():
             with self.subTest(label):
