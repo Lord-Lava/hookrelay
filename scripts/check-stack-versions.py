@@ -10,7 +10,12 @@ The dashboard's toolchain (step F.1 of docs/FRONTEND_PLAN.md) is read from front
 frontend/package.json and frontend/package-lock.json; eslint-config-next counts as a Next.js pin,
 so it must equal the Next.js version. Since step F.3 the dashboard image's Node.js base
 (frontend/Dockerfile) and the Playwright image of scripts/verify-dashboard-e2e.py, whose version must
-equal @playwright/test's, are pins as well.
+equal @playwright/test's, are pins as well. The developer documentation site (step DD.1 of
+docs/DEVELOPER_DOCS_PLAN.md) is read like the dashboard: docs-site/.nvmrc, package.json and
+package-lock.json (Astro, Starlight, TypeScript, Playwright), its Playwright image
+(docs-site/scripts/e2e-in-container.sh), its sample toolchain images (docs-site/scripts/run-samples.ts:
+Node.js, Python, Java and Go) and the Trivy reference of scripts/docs-site-sbom.sh; each must agree
+with the repository's other pins of the same label.
 
 Prints a table; exit status 1 on any mismatch. Standard library only (Python 3.11+).
 """
@@ -71,6 +76,9 @@ LABEL_ALIASES = {
     'typescript': 'TypeScript',
     'eslint': 'ESLint',
     'playwright': 'Playwright',
+    'astro': 'Astro',
+    'starlight': 'Starlight',
+    'go (docs samples)': 'Go',
 }
 SKIPPED_LABELS = frozenset()
 
@@ -120,6 +128,18 @@ TEXT_SOURCES = (
     ('scripts/frontend-sbom.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
     # The dashboard's Node.js pin (step F.1): .nvmrc, read by actions/setup-node in the frontend job.
     ('frontend/.nvmrc', 'Node.js', r'\A([0-9]+\.[0-9]+\.[0-9]+)\n?\Z'),
+    # The documentation site (step DD.1 of docs/DEVELOPER_DOCS_PLAN.md): its Node.js pin, the
+    # Playwright image of its end-to-end run (equal to the dashboard's), the sample toolchain images
+    # and the Trivy reference of its lock-file inventory.
+    ('docs-site/.nvmrc', 'Node.js', r'\A([0-9]+\.[0-9]+\.[0-9]+)\n?\Z'),
+    ('docs-site/scripts/e2e-in-container.sh', 'Playwright',
+     r"^image='mcr\.microsoft\.com/playwright:v([0-9][0-9.]*)-noble@sha256:[0-9a-f]{64}'$"),
+    ('docs-site/scripts/run-samples.ts', 'Node.js', r"^\s*node: 'node:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}',$"),
+    ('docs-site/scripts/run-samples.ts', 'Python (smoke receiver)',
+     r"^\s*python: 'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}',$"),
+    ('docs-site/scripts/run-samples.ts', 'Java', r"^\s*java: 'eclipse-temurin:([0-9][0-9._+]*)-jdk-noble@sha256:[0-9a-f]{64}',$"),
+    ('docs-site/scripts/run-samples.ts', 'Go', r"^\s*go: 'golang:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}',$"),
+    ('scripts/docs-site-sbom.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
     # Release workflow (remediation step R8.2): its JDK, Trivy cache key and the cosign release the
     # SHA-pinned installer installs must match the documented versions.
     ('.github/workflows/release.yml', 'Java', r"java-version:\s*'([^']+)'"),
@@ -189,6 +209,8 @@ TEXT_SOURCES = (
 # npm again in "packageManager".
 FRONTEND_PACKAGE = 'frontend/package.json'
 FRONTEND_LOCK = 'frontend/package-lock.json'
+DOCS_SITE_PACKAGE = 'docs-site/package.json'
+DOCS_SITE_LOCK = 'docs-site/package-lock.json'
 JSON_SOURCES = (
     ('postman/newman/package.json', 'Newman', ('dependencies', 'newman'), ''),
     ('postman/newman/package-lock.json', 'Newman', ('packages', 'node_modules/newman', 'version'), ''),
@@ -208,6 +230,21 @@ JSON_SOURCES = (
     for name in packages
     for source in ((FRONTEND_PACKAGE, label, (section, name), ''),
                    (FRONTEND_LOCK, label, ('packages', f'node_modules/{name}', 'version'), ''))
+) + (
+    (DOCS_SITE_PACKAGE, 'Node.js', ('engines', 'node'), ''),
+    (DOCS_SITE_PACKAGE, 'npm', ('engines', 'npm'), ''),
+    (DOCS_SITE_PACKAGE, 'npm', ('packageManager',), 'npm@'),
+) + tuple(
+    source
+    for label, section, name in (
+        ('Astro', 'dependencies', 'astro'),
+        ('Starlight', 'dependencies', '@astrojs/starlight'),
+        ('TypeScript', 'devDependencies', 'typescript'),
+        ('Playwright', 'devDependencies', '@playwright/test'),
+        ('Playwright', 'devDependencies', 'playwright-core'),
+    )
+    for source in ((DOCS_SITE_PACKAGE, label, (section, name), ''),
+                   (DOCS_SITE_LOCK, label, ('packages', f'node_modules/{name}', 'version'), ''))
 )
 EXACT_VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+')
 
@@ -360,6 +397,38 @@ def documented_rows(root, relative, section=None):
     return rows, errors
 
 
+SAMPLE_RUNNER = 'docs-site/scripts/run-samples.ts'
+SAMPLE_IMAGE = re.compile(r"^\s*(?P<key>[a-z]+): '(?P<ref>[^']+@sha256:[0-9a-f]{64})',$", re.MULTILINE)
+# Sample images that reuse a repository pin must stay identical to it, digest included.
+SAMPLE_IMAGE_TWINS = {
+    'python': ('scripts/verify-compose.py', re.compile(r"^RECEIVER_IMAGE = '([^']+)'$", re.MULTILINE)),
+    'java': ('backend/Dockerfile', re.compile(r'^FROM (eclipse-temurin:\S+-jdk-noble\S*) AS build$', re.MULTILINE)),
+}
+
+
+def sample_image_failures(root):
+    """The docs-site sample images by full reference, as the Playwright image is compared: each
+    TOOLCHAIN_IMAGES reference (tag and digest) must appear verbatim in docs/stack-versions.md, and
+    the Python and Temurin images must equal the repository pins they reuse."""
+    runner = root / SAMPLE_RUNNER
+    if not runner.is_file():
+        return []
+    images = {match['key']: match['ref'] for match in SAMPLE_IMAGE.finditer(runner.read_text(encoding='utf-8'))}
+    documentation = (root / STACK_VERSIONS).read_text(encoding='utf-8') if (root / STACK_VERSIONS).is_file() else ''
+    failures = []
+    for key, reference in sorted(images.items()):
+        if reference not in documentation:
+            failures.append(f'{SAMPLE_RUNNER}: the {key} sample image {reference} is not documented by full '
+                            f'reference in {STACK_VERSIONS}')
+    for key, (relative, pattern) in SAMPLE_IMAGE_TWINS.items():
+        twin_file = root / relative
+        twin = pattern.search(twin_file.read_text(encoding='utf-8')) if twin_file.is_file() else None
+        if key in images and twin and twin.group(1) != images[key]:
+            failures.append(f'{SAMPLE_RUNNER}: the {key} sample image {images[key]} differs from {relative} '
+                            f'({twin.group(1)}), the pin it reuses')
+    return failures
+
+
 def check(root):
     """Return (report_lines, failures) for the repository at root."""
     root = Path(root)
@@ -404,6 +473,7 @@ def check(root):
             status = 'OK'
         report.append(f'{row.label:<24} {row.value:<12} {actual or "-":<12} {status:<8} {row.source}')
 
+    failures.extend(sample_image_failures(root))
     documented_in_stack = {row.label for row in stack_rows}
     for label in sorted(set(machine) - documented_in_stack):
         failures.append(f'{label} {expected.get(label, "?")} is pinned by '

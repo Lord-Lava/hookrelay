@@ -140,6 +140,25 @@ class CheckDocsPlaceholdersTest(unittest.TestCase):
         self.assertEqual(
             [('docs/PRODUCTION_REMEDIATION_MASTER_PLAN.md', 3, 'template-token')], findings)
 
+    def test_givenDocsSitePage_whenScanned_thenPlaceholderRulesApplyAndSiteRoutesAreNotRepositoryLinks(self):
+        # Given: an MDX page of the documentation site with a site-route link, a fragment link and residue
+        text = ('---\ntitle: Page\n---\n\nSee [the quickstart](/quickstart/) and [receivers](/guides/x/#receivers).\n'
+                'TODO finish\nHello {{ name }}\n')
+
+        # When
+        findings = self.scan(text, relative='docs-site/src/content/docs/page.mdx')
+
+        # Then: the residue is reported, the site routes are left to scripts/check-docs-site-links.py
+        self.assertEqual([('docs-site/src/content/docs/page.mdx', 6, 'todo-marker'),
+                          ('docs-site/src/content/docs/page.mdx', 7, 'mustache')], findings)
+
+    def test_givenDocsSiteReadme_whenScanned_thenInScopeWithLinks(self):
+        # When
+        findings = self.scan('See [the guide](missing.md).\n', relative='docs-site/README.md')
+
+        # Then
+        self.assertEqual([('docs-site/README.md', 1, 'broken-link')], findings)
+
     # ==================== RELATIVE LINK TESTS ====================
 
     def test_given_broken_relative_link_when_linting_then_fails(self):

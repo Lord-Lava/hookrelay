@@ -45,11 +45,30 @@ verified NVD cache, at most 24 hours old, and the push to `main` scans with live
 and `suppression-expiry` jobs. A new OSV finding is either fixed by the upgrade or recorded as a
 narrow, expiring exception in `backend/osv-scanner.toml` with the AGENTS.md 4.5 fields.
 
+## Documentation-site sample images (manual refresh)
+
+Dependabot does not read `docs-site/scripts/run-samples.ts`, whose `TOOLCHAIN_IMAGES` pin the images
+that run the documentation's verification samples (step DD.1). Refresh them when the Trivy gate
+`scripts/scan-docs-sample-images.sh` fails (a new finding, or an entry of
+`docs-site/sample-images.trivyignore.yaml` past its `expired_at`) and whenever the matching repository pin
+(Python, Temurin) moves:
+
+1. Read the current digest of the same tag from Docker Hub (`docker buildx imagetools inspect
+   <image>:<tag>`; linux/amd64 and linux/arm64 must be present), and prefer a newer official tag of
+   the same release that fixes the findings (for example a newer Alpine variant).
+2. Update `TOOLCHAIN_IMAGES`, the header of `docs-site/sample-images.trivyignore.yaml`, the rows of
+   `docs/stack-versions.md` and the record in `docs/dependency-review.md` ("Sample toolchain
+   images"); delete every exception whose package version the new image no longer has.
+3. Run `scripts/scan-docs-sample-images.sh`, `npm run samples` in `docs-site/`,
+   `python3 scripts/check-image-pins.py`, `python3 scripts/check-stack-versions.py` and
+   `python3 -m unittest scripts/test_scan_docs_sample_images.py`. A finding that still has no fixed
+   image needs a new, reviewed exception (AGENTS.md 4.5, at most 92 days).
+
 ## Renovate
 
 Evaluated on 2026-12-04 and not adopted. Renovate can refresh Gradle lockfiles, but it would add a
 second bot and app with repository permissions while Dependabot is already in place, and its
 handling of `verification-metadata.xml` was not verified in this step (confirm current support
-before any move). Revisit when the manual refresh above exceeds roughly two maintainer-hours a
+before any move). Revisit when the Gradle refresh above exceeds roughly two maintainer-hours a
 month for two consecutive months, or when Renovate documents maintained support for
 `verification-metadata.xml`; adoption then needs its own review and AGENTS.md 4.1 admission record.

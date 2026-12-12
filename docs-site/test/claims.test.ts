@@ -1,0 +1,144 @@
+// Unit tests of scripts/check-claims.ts (Section 6.4). Red first: each fixture breaks one rule, and
+// the forbidden-claims fixtures prove both directions.
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { applyBrandTokens } from '../src/brand.ts';
+import { check, forbiddenClaims, numbersOf, type Claim, type Inputs } from '../scripts/check-claims.ts';
+
+const CONTRACT = '# Receiver\n\n## 6. Replay protection\n\n- Reject a request when `|now - webhook-timestamp| > 300` seconds.\n\n## 7. Retries\n\nDelivery is at least once.\n';
+const PAGE = 'docs-site/src/content/docs/concepts/webhook-signatures.mdx';
+
+function claim(overrides: Partial<Claim> = {}): Claim {
+  return { id: 'timestamp-tolerance', text: 'Reject a request whose timestamp differs by more than 300 seconds.', status: 'published',
+    timing: false, evidence: { contract: 'receiving-webhooks.md#6', tests: [] }, pages: [PAGE], ...overrides };
+}
+
+function inputs(overrides: Partial<Inputs> = {}, claims: Claim[] = [claim()], allowed: string[] = []): Inputs {
+  return {
+    register: { claims, allowedForbiddenPhrases: allowed },
+    contracts: { 'receiving-webhooks.md': CONTRACT, 'openapi.yaml': 'info:\n  description: Limits 30 days.\n' },
+    testClasses: new Set(['RetrySchedulerTest']),
+    pages: { [PAGE]: '<Claim id="timestamp-tolerance" />' },
+    built: { 'index.html': 'Webhook signatures' },
+    ...overrides,
+  };
+}
+
+describe('claims register', () => {
+  // ==================== PASSING FIXTURE ====================
+
+  test('givenClaimBackedByTheContract_whenClaimsChecked_thenPasses', () => {
+    assert.deepEqual(check(inputs()), []);
+  });
+
+  // ==================== EVIDENCE RULES ====================
+
+  test('givenClaimCitingMissingTest_whenClaimsChecked_thenFails', () => {
+    // Given
+    const claims = [claim({ evidence: { contract: 'receiving-webhooks.md#6', tests: ['NoSuchIntegrationTest'] } })];
+
+    // When
+    const violations = check(inputs({}, claims));
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('NoSuchIntegrationTest does not exist')), violations.join('\n'));
+  });
+
+  test('givenClaimValueDifferentFromContract_whenClaimsChecked_thenFails', () => {
+    // Given: the page promises 600 seconds, the contract says 300
+    const claims = [claim({ text: 'Reject a request whose timestamp differs by more than 600 seconds.' })];
+
+    // When
+    const violations = check(inputs({}, claims));
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('the value 600 does not occur')), violations.join('\n'));
+  });
+
+  test('givenUnresolvablePointer_whenClaimsChecked_thenFails', () => {
+    for (const pointer of ['receiving-webhooks.md#42', 'openapi.yaml#/info/nothing', 'architecture.md#1']) {
+      // When
+      const violations = check(inputs({}, [claim({ evidence: { contract: pointer, tests: [] } })]));
+
+      // Then
+      assert.ok(violations.some((violation) => violation.includes(`${pointer} does not resolve`)), violations.join('\n'));
+    }
+  });
+
+  test('givenTimingClaimWithoutTest_whenClaimsChecked_thenFails', () => {
+    // When
+    const violations = check(inputs({}, [claim({ timing: true })]));
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('timing claim needs a backend test')), violations.join('\n'));
+  });
+
+  test('givenPendingClaimOnAPage_whenClaimsChecked_thenFails', () => {
+    // When
+    const violations = check(inputs({}, [claim({ status: 'pending', pending: 'waits for a fix', pages: [] })]));
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('pending, but')), violations.join('\n'));
+  });
+
+  test('givenClaimUsedOnUnlistedPage_whenClaimsChecked_thenFails', () => {
+    // When
+    const violations = check(inputs({}, [claim({ pages: [] })]));
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('but its pages list')), violations.join('\n'));
+  });
+
+  test('givenUnknownClaimId_whenClaimsChecked_thenFails', () => {
+    // When
+    const violations = check(inputs({ pages: { [PAGE]: '<Claim id="timestamp-tolerance" /> <Claim id="made-up" />' } }));
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('unknown claim made-up')), violations.join('\n'));
+  });
+
+  test('givenClaimTexts_whenNumbersRead_thenStatusClassesAndDecimalsIncluded', () => {
+    assert.deepEqual(numbersOf('3 seconds, 408, 429 and 5xx; v1 items; 1.5 hours'), ['3', '408', '429', '5xx', '1.5']);
+  });
+});
+
+describe('forbidden claims', () => {
+  test('givenExactlyOnceClaim_whenClaimsChecked_thenFails', () => {
+    // When
+    const violations = check(inputs({ built: { 'index.html': 'Every event is delivered exactly once.' } }));
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('"exactly once"')), violations.join('\n'));
+  });
+
+  test('givenRegisteredNegativeSentence_whenClaimsChecked_thenPasses', () => {
+    // Given: the register lists the negative statement verbatim (brand tokens allowed)
+    const sentence = '{productName} does not deliver exactly once: a delivery can arrive more than once.';
+
+    // When
+    const violations = check(inputs({ built: { 'index.html': applyBrandTokens(sentence) } }, [claim()], [sentence]));
+
+    // Then
+    assert.deepEqual(violations, []);
+  });
+
+  test('givenForbiddenPhrases_whenChecked_thenEachFails', () => {
+    const phrases = ['We offer guaranteed delivery.', 'Webhooks are delivered in order.', 'Events arrive in real-time.',
+      'Our SLA is 99.9%.', 'You never lose an event.', 'There is no data loss.', 'The service has 100% uptime.',
+      'It is production-ready.', 'The platform is fully secure.', 'The API is secure.', 'It has zero vulnerabilities.',
+      'The build is vulnerability-free.', 'We support in-order delivery.', 'Exactly-once processing of events.'];
+    for (const phrase of phrases) {
+      // When / Then
+      assert.equal(forbiddenClaims(phrase, []).length, 1, phrase);
+    }
+  });
+
+  test('givenNonMatchingPhrases_whenChecked_thenPass', () => {
+    const phrases = ['The signing secret is returned exactly once.', 'The header has exactly one `v1` item.',
+      'Verify the body in order to trust it.', 'Ordering is not guaranteed.', 'Use a secure secret store for the key.'];
+    for (const phrase of phrases) {
+      // When / Then
+      assert.deepEqual(forbiddenClaims(phrase, []), [], phrase);
+    }
+  });
+});

@@ -1,0 +1,187 @@
+// The public-content allowlist check (docs/DEVELOPER_DOCS_PLAN.md Section 6.2, D-DD12).
+//
+// Usage (from docs-site/, after the build): node scripts/check-allowlist.ts [--dist DIR]
+//
+// Fails when: a content file is not listed in public-sources.json or a listed file is missing; a
+// published or check-only repository file is missing; the built HTML routes differ from the listed
+// routes; the build emits a non-HTML file outside the listed outputs; a content page imports a
+// module outside docs-site/src/ and Starlight's components, or includes a sample the allowlist does
+// not publish; a page links to a repository path other than the listed repository links (in
+// particular anything under docs/ on GitHub), to a relative path outside the site, or to an
+// external host outside the list; a file under docs-site/public/ other than PUBLIC_FILES exists
+// (Astro copies public/ into dist/ unchanged, so a file there could carry a third-party asset's
+// name, such as pagefind/x.js, and get the scanner's lighter rules).
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { brand } from '../src/brand.ts';
+import { REPO_ROOT, SITE_DIRECTORY, SITE_ROOT, report } from './lib/paths.ts';
+import { loadPublicSources, type PublicSources } from './lib/sources.ts';
+
+const CONTENT_DIRECTORY = `${SITE_DIRECTORY}/src/content/docs`;
+/** The only files docs-site/public/ may hold (copied verbatim into dist/). */
+export const PUBLIC_FILES: readonly string[] = [`${SITE_DIRECTORY}/public/favicon.svg`];
+const ALLOWED_IMPORTS = /^(?:@astrojs\/starlight\/components|(?:\.\.?\/)+(?:components|brand\.ts|release\.ts)(?:\/[\w.-]+)?)$/;
+const REPOSITORY_URL = new RegExp(`^https://(?:github\\.com|raw\\.githubusercontent\\.com)/${brand.github.owner}/${brand.github.repository}(?:/|$)`, 'i');
+
+function walk(directory: string): string[] {
+  if (!existsSync(directory)) {
+    return [];
+  }
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(directory, entry.name);
+    return entry.isDirectory() ? walk(full) : [full];
+  });
+}
+
+function toPosix(relative: string): string {
+  return relative.split(path.sep).join('/');
+}
+
+/** The route of a built HTML file: dist/a/b/index.html -> /a/b/, dist/404.html -> /404.html. */
+export function routeOf(relativeHtml: string): string {
+  const posix = toPosix(relativeHtml);
+  if (posix === 'index.html') {
+    return '/';
+  }
+  return posix.endsWith('/index.html') ? `/${posix.slice(0, -'index.html'.length)}` : `/${posix}`;
+}
+
+function checkSourceFiles(sources: PublicSources, root: string, violations: string[]): void {
+  const listed = new Set(sources.pages.map((page) => page.file));
+  for (const file of walk(path.join(root, CONTENT_DIRECTORY))) {
+    const relative = toPosix(path.relative(root, file));
+    if (!listed.has(relative)) {
+      violations.push(`allowlist: content file ${relative} is not listed in public-sources.json`);
+    }
+  }
+  for (const file of [...listed, ...sources.published]) {
+    if (!existsSync(path.join(root, file))) {
+      violations.push(`allowlist: listed file ${file} does not exist`);
+    }
+  }
+  for (const entry of sources.checkOnly) {
+    if (!existsSync(path.join(root, entry))) {
+      violations.push(`allowlist: check-only input ${entry} does not exist`);
+    }
+  }
+  for (const file of walk(path.join(root, SITE_DIRECTORY, 'public'))) {
+    const relative = toPosix(path.relative(root, file));
+    if (!PUBLIC_FILES.includes(relative)) {
+      violations.push(`allowlist: ${relative} is in public/, which may hold only ${PUBLIC_FILES.join(', ')}`);
+    }
+  }
+  const routes = sources.pages.map((page) => page.route);
+  for (const route of routes.filter((route, index) => routes.indexOf(route) !== index)) {
+    violations.push(`allowlist: route ${route} is listed twice`);
+  }
+}
+
+function checkPageSources(sources: PublicSources, root: string, violations: string[]): void {
+  for (const page of sources.pages) {
+    const file = path.join(root, page.file);
+    if (!existsSync(file)) {
+      continue;
+    }
+    const text = readFileSync(file, 'utf8');
+    for (const match of text.matchAll(/^import\s[^'"]*['"]([^'"]+)['"]/gm)) {
+      if (!ALLOWED_IMPORTS.test(match[1]!)) {
+        violations.push(`allowlist: ${page.file} imports ${match[1]}, outside docs-site/src/ and Starlight's components`);
+      }
+    }
+    for (const match of text.matchAll(/<Sample\b[^>]*\bpath="([^"]+)"/g)) {
+      if (!sources.published.includes(match[1]!)) {
+        violations.push(`allowlist: ${page.file} includes ${match[1]}, which public-sources.json does not publish`);
+      }
+    }
+    for (const match of text.matchAll(/\]\(([^)\s]+)\)|href="([^"]+)"/g)) {
+      const target = match[1] ?? match[2]!;
+      if (/^(?:\.\.\/|\.\/)/.test(target) || /(?:^|\/)docs\/[\w./-]+\.(?:md|ya?ml)\b/.test(target)) {
+        violations.push(`allowlist: ${page.file} links to ${target}, a repository path (only built routes and the listed repository links are allowed)`);
+      }
+    }
+  }
+}
+
+/** Checks one link of a built page against the repository-link and external-host lists. */
+export function linkProblem(href: string, sources: PublicSources): string | null {
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(href)) {
+    return /(?:^|\/)docs\/[\w./-]+\.(?:md|ya?ml)\b/.test(href) ? `links to the repository path ${href}` : null;
+  }
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return `has an unparsable link ${href}`;
+  }
+  if (url.protocol !== 'https:') {
+    return `links to ${href}, which is not https`;
+  }
+  if (REPOSITORY_URL.test(href)) {
+    const allowed = sources.repositoryLinks.some((file) => url.pathname
+      === `/${brand.github.owner}/${brand.github.repository}/blob/main/${file}`);
+    return allowed ? null : `links into the repository (${href}); only ${sources.repositoryLinks.join(' and ')} may be linked`;
+  }
+  if (url.hostname === brand.hosts.docs) {
+    return null;
+  }
+  return sources.externalHosts.includes(url.hostname) ? null : `links to the host ${url.hostname}, which is not on the external host list`;
+}
+
+function checkDist(sources: PublicSources, dist: string, violations: string[]): void {
+  if (!existsSync(dist)) {
+    violations.push(`allowlist: ${dist} does not exist; build the site first`);
+    return;
+  }
+  const files = walk(dist).map((file) => toPosix(path.relative(dist, file)));
+  const expectedRoutes = new Set([...sources.pages.map((page) => page.route), ...sources.generatedRoutes]);
+  const builtRoutes = new Set(files.filter((file) => file.endsWith('.html')).map(routeOf));
+  for (const route of builtRoutes) {
+    if (!expectedRoutes.has(route)) {
+      violations.push(`allowlist: the build emitted ${route}, which public-sources.json does not list`);
+    }
+  }
+  for (const route of expectedRoutes) {
+    if (!builtRoutes.has(route)) {
+      violations.push(`allowlist: the listed route ${route} was not built`);
+    }
+  }
+  for (const file of files.filter((file) => !file.endsWith('.html'))) {
+    const allowed = sources.outputs.some((output) => (output.endsWith('/') ? file.startsWith(output) : file === output));
+    if (!allowed) {
+      violations.push(`allowlist: the build emitted ${file}, which is not a listed output`);
+    }
+  }
+  for (const file of files.filter((file) => file.endsWith('.html'))) {
+    const html = readFileSync(path.join(dist, file), 'utf8');
+    for (const match of html.matchAll(/<a\b[^>]*\bhref="([^"]*)"/g)) {
+      const problem = linkProblem(match[1]!.replaceAll('&amp;', '&'), sources);
+      if (problem) {
+        violations.push(`allowlist: ${file} ${problem}`);
+      }
+    }
+  }
+}
+
+export function check(options: { root?: string; dist?: string; sources?: PublicSources } = {}): string[] {
+  const root = options.root ?? REPO_ROOT;
+  const sources = options.sources ?? loadPublicSources();
+  const violations: string[] = [];
+  checkSourceFiles(sources, root, violations);
+  checkPageSources(sources, root, violations);
+  checkDist(sources, options.dist ?? path.join(SITE_ROOT, 'dist'), violations);
+  return violations;
+}
+
+export function main(argv: string[] = process.argv.slice(2)): number {
+  const { values } = parseArgs({ args: argv, options: { dist: { type: 'string' } } });
+  const dist = values.dist ? path.resolve(values.dist) : undefined;
+  if (dist && !statSync(dist).isDirectory()) {
+    throw new Error(`${dist} is not a directory`);
+  }
+  return report('allowlist', check({ dist }));
+}
+
+if (import.meta.main) {
+  process.exitCode = main();
+}

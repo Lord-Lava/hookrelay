@@ -166,6 +166,70 @@ class CheckImagePinsTest(unittest.TestCase):
         self.assertEqual([(image_pins.SCAN_SCRIPT, 1, 'scanner-image')], [f[:3] for f in unpinned_findings])
         self.assertEqual([(image_pins.SCAN_SCRIPT, 0, 'scanner-image')], [f[:3] for f in missing_findings])
 
+    # ==================== DOCS SITE IMAGE TESTS ====================
+
+    def test_givenSampleToolchainImages_whenChecked_thenEachMustBePinned(self):
+        # Given: one pinned and one tag-only toolchain image
+        self.write(image_pins.SAMPLE_RUNNER, (
+            "// header\nexport const TOOLCHAIN_IMAGES = {\n"
+            f"  node: 'node:26.15.0-alpine3.25@{DIGEST}',\n"
+            "  // a comment\n"
+            "  go: 'golang:1.27.5-alpine3.25',\n"
+            "} as const;\n"))
+
+        # When
+        violations = self.violations()
+
+        # Then
+        self.assertEqual([(image_pins.SAMPLE_RUNNER, 5, 'docs-site-image')], violations)
+
+    def test_givenUnreadableToolchainLine_whenChecked_thenReported(self):
+        for line in ("  node: `node:26.15.0-alpine3.25@${digest}`,", "  go: GO_IMAGE,",
+                     f"  node: 'node:26@{DIGEST}', go: 'golang:1.27',", "  ...OTHER_IMAGES,"):
+            with self.subTest(line=line):
+                # Given: a block whose second entry the check cannot read
+                self.write(image_pins.SAMPLE_RUNNER, (
+                    "export const TOOLCHAIN_IMAGES = {\n"
+                    f"  python: 'python:3.13.18-alpine@{DIGEST}',\n"
+                    f"{line}\n"
+                    "} as const;\n"))
+
+                # When
+                violations = self.violations()
+
+                # Then
+                self.assertEqual([(image_pins.SAMPLE_RUNNER, 3, 'docs-site-image')], violations)
+
+    def test_givenSampleRunnerWithoutImagesOrE2eScriptWithoutPin_whenChecked_thenReported(self):
+        cases = (
+            (image_pins.SAMPLE_RUNNER, 'export const OTHER = {};\n', 0),
+            (image_pins.SAMPLE_RUNNER, 'export const TOOLCHAIN_IMAGES = {\n} as const;\n', 0),
+            (image_pins.E2E_SCRIPT, "#!/bin/sh\nimage='mcr.microsoft.com/playwright:v1.65.2-noble'\n", 2),
+            (image_pins.E2E_SCRIPT, '#!/bin/sh\necho no image\n', 0),
+        )
+        for relative, text, line in cases:
+            with self.subTest(relative=relative, text=text):
+                # Given
+                self.write(relative, text)
+
+                # When
+                violations = self.violations()
+
+                # Then
+                self.assertEqual([(relative, line, 'docs-site-image')], violations)
+                (self.root / relative).unlink()
+
+    def test_givenRepositoryDocsSiteScripts_whenChecked_thenEveryImageIsPinned(self):
+        # Given: the repository's own sample runner and e2e script
+        for relative, check in ((image_pins.SAMPLE_RUNNER, image_pins.check_sample_runner),
+                                (image_pins.E2E_SCRIPT, image_pins.check_e2e_script)):
+            with self.subTest(relative=relative):
+                # When
+                findings = check(relative, (image_pins.DEFAULT_ROOT / relative).read_text(encoding='utf-8'))
+
+                # Then
+                self.assertEqual([], findings)
+
     # ==================== COMMAND-LINE TESTS ====================
 
     def test_givenRepositoryAndUnpinnedFixture_whenMainRuns_thenExitStatusReflectsViolations(self):

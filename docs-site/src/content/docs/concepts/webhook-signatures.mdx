@@ -1,0 +1,59 @@
+---
+title: Webhook signatures
+description: How webhook requests are signed and how a receiver checks the signature and the timestamp.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+import { brand, wireContract } from '../../../brand.ts';
+
+Every delivery is a `POST` request with a JSON body and three headers that let your endpoint
+prove that {brand.productName} sent it and that it is fresh. The scheme follows the
+[Standard Webhooks](https://www.standardwebhooks.com/) signature format.
+
+## Headers
+
+| Header | Value |
+|---|---|
+| `webhook-id` | The delivery's UUID. It stays the same on every attempt of the delivery, so use it as your deduplication key. |
+| `webhook-timestamp` | The Unix time in seconds at which this attempt was signed. |
+| `webhook-signature` | A space-separated list of `<version>,<base64 signature>` items. |
+
+<Claim id="one-v1-item" /> Ignore items with an unknown version.
+
+## The signing secret
+
+Each endpoint has its own signing secret: <code>{wireContract.signingSecretPrefix}</code> followed by
+the standard base64 encoding (with `=` padding) of 32 random bytes.
+<Claim id="secret-shown-once" />
+
+The HMAC key is the 32 decoded bytes: strip the prefix and decode the rest with standard base64.
+Never use the printable secret string itself as the key. Secrets issued before the standard format
+was introduced use the URL-safe base64 alphabet (`-` and `_`) without padding; decode those with the
+URL-safe alphabet, or rotate the secret to obtain a standard one.
+
+## Verifying a request
+
+1. Reject the request if the timestamp is outside the tolerance (below).
+2. Build the signed content as bytes: `webhook-id`, a `.`, `webhook-timestamp`, a `.`, then the raw
+   request body exactly as received.
+3. Compute HMAC-SHA256 over the signed content with the 32-byte key.
+4. Encode the 32-byte result with standard base64, with padding.
+5. Split `webhook-signature` on spaces. For each item of the form `v1,<signature>`, compare the
+   signature with your value in constant time. Accept the request if any `v1` item matches;
+   otherwise answer `401` or `400` and do not process it.
+
+Verify over the raw body bytes before you parse the JSON: parsing and re-serializing changes
+whitespace, key order or number formatting and breaks the signature.
+
+## Replay protection
+
+<Claim id="timestamp-tolerance" /> Keep your clock synchronized with NTP. The timestamp is part of
+the signed content, so it cannot be changed without the secret, and each retry is signed again
+with a fresh timestamp.
+
+Record the `webhook-id` of every request you processed and ignore a repeat: see
+[retries and duplicates](/concepts/retries-and-duplicates/).
+
+The [verification guide](/guides/verify-signatures/) has tested code for curl and OpenSSL, Node.js,
+Python, Go and Java.

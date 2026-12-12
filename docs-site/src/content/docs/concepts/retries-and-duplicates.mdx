@@ -1,0 +1,32 @@
+---
+title: Retries and duplicates
+description: At-least-once delivery, the retry schedule, timeouts and what a receiver must do about duplicates and ordering.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+
+## At-least-once delivery
+
+<Claim id="at-least-once" /> A delivery can arrive again after you processed it, for example when
+your `2xx` response is lost or arrives after the timeout, when a proxy in front of your application
+answers `5xx`, `408` or `429` although the application processed the request, or when a
+dead-lettered delivery is replayed.
+
+<Claim id="same-webhook-id" />
+
+## What your receiver must do
+
+- **Deduplicate by `webhook-id`.** Record the id in the same transaction as the work it triggers,
+  so that a repeat is recognised even when your earlier response never arrived.
+  <Claim id="deduplicate-24-hours" /> Keep them longer if you also want to recognise manual replays.
+- **Acknowledge first, process later.** <Claim id="attempt-timeouts" /> Answer with a `2xx`
+  status quickly and do slow work after responding.
+- **Do not rely on order.** <Claim id="no-ordering" />
+- **Keep responses small.** <Claim id="response-preview" />
+
+## Which responses are retried
+
+<Claim id="only-2xx-delivered" /> <Claim id="retried-outcomes" />
+
+<Claim id="retry-schedule" /> Each retry is signed again with a fresh `webhook-timestamp`.

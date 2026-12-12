@@ -1,0 +1,5 @@
+# Installed, generated and built trees of the documentation site (never committed).
+node_modules/
+dist/
+build/
+.astro/

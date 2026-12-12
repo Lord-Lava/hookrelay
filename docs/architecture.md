@@ -5114,3 +5114,81 @@ the same 14.6.202.34 as in 26.13.0, at Node's patch level `-node.58` instead of 
 repeated, and the JSON source-text behaviour of `src/lib/json-source.ts` is asserted again by
 `test/json-source.test.ts` on 26.15.0. Dependabot PR #60 (26.14.0, Dockerfiles only) is superseded.
 Evidence and release facts: [dependency-review.md](dependency-review.md#nodejs-26150-and-npm-11213---2026-12-10).
+
+## ADR-039: Public developer documentation
+
+**Status.** Accepted for DD.1. Written by step DD.1 of
+[DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md) (2026-12-11) from the plan's draft (Section 13),
+with the maintainer decisions D-DD01 to D-DD30 (D-DD18, the D-DD15 amendment and D-DD30 of
+2026-12-12); step DD.5 amends it for hosting
+and the CSP as deployed. Admission records:
+[dependency-review.md](dependency-review.md#developer-documentation-site---2026-12-11-step-dd1-of-developer_docs_planmd);
+commands: [docs-site/README.md](../docs-site/README.md).
+
+*Context.* Customers need documentation that is correct for the release they use, that never
+promises more than the product does (at-least-once delivery, never exactly once), and that does not
+expose engineering material, secrets or internal hosts. The repository already holds the
+authoritative contract (`docs/openapi.yaml`) and receiver contract (`docs/receiving-webhooks.md`),
+and the dashboard's supply-chain controls (ADR-038). A rebrand is being considered, so the product's
+name must not be spread through the site (D-DD29).
+
+*Decision.* A static Astro Starlight site in `docs-site/` with its own pinned toolchain and the
+controls of ADR-038: Node.js 26.15.0 and npm 11.21.3, exact versions, one lock file resolved only
+from the public registry, `npm ci --ignore-scripts`, `npm audit signatures`, `npm ls --all`, the
+audit gate, a licence allowlist (shared rules in `scripts/npm_lock_policy.py`), a lock-file inventory
+from the pinned Trivy image, and third-party notices of exactly the JavaScript and CSS that ships,
+derived from the build's module graph. Pages derive from the contract sources of the documented
+release tag through a public OpenAPI projection, a reliability-claims register with cited evidence,
+executed samples against the known-answer vectors (five toolchains, offline, in images gated by
+Trivy with reviewed, expiring exceptions only, D-DD30), and allowlist,
+completeness, forbidden-claims, internal-link and publication checks; every check has red-first
+fixtures. Every brand-bearing value is in `docs-site/src/brand.ts`; a lint-step check fails on the
+product's name anywhere else in `docs-site/`, text taken from the contract sources passes through
+one substitution step that keeps the wire contracts (`hr_live_`, `urn:hookrelay:problem:*`,
+`whsec_`, `webhook-*`, the `WWW-Authenticate` realms) verbatim, and a rebrand test builds the site
+with a sentinel brand and finds no old-brand spelling in the output. One documentation build per release tag, latest at the root; every
+other build is an unreleased preview with a banner and `noindex`. Static hosting on Cloudflare at
+`docs.hook-relay.dev`, deployed from CI with a single-permission token in a protected environment,
+immutable deployments and rollback without rebuild (DD.5). Strict security headers generated into
+`_headers`: `script-src 'self' 'wasm-unsafe-eval'` plus the SHA-256 hashes of the inline scripts
+Starlight emits (a reviewed set, `csp-inline.json`), and `worker-src 'self'`, which is narrower than
+the fallback it replaces (without it workers fall back to `child-src` and then to `script-src`, with
+its `'wasm-unsafe-eval'` and hashes); no third-party script, font, analytics or search service. The gates run in a reusable workflow that pull requests and pushes to `main` call and that
+Release never calls (D-DD25).
+
+*Style exception (Section 9).* Starlight and Expressive Code emit style attributes (syntax colours,
+icon sizes) that `build.inlineStylesheets: 'never'` cannot remove. They are allowed by
+`style-src 'self' 'unsafe-hashes'` with the hash of each measured value (17 on 2026-12-11; the
+policy line is 1,835 of Cloudflare's 2,000 characters). Scripts get no exception. When the measured
+set no longer fits on the line (the API reference of DD.2 will add more), the plan's fallback is
+`style-src 'unsafe-inline'`, limited to styles; `docs-site/scripts/csp.ts` fails instead of switching,
+so that change is a reviewed amendment of this ADR.
+
+*Threat model.* (1) A compromised dependency or plugin of the site runs only in the build job, which
+holds no secret; it could still try to ship server code, which the allowlist refuses (`_worker.js`
+and every unlisted output fail the build) and which the build and deploy jobs of DD.5 refuse again,
+with the Wrangler step in an empty working directory. (2) The Cloudflare token (account-wide Pages
+Edit) can deploy Pages Functions and `_worker.js`, change project settings and custom domains and
+delete the project; deleting it frees the project's `pages.dev` name while the `docs` record still
+points at it, so someone else could take the name. Mitigations: a dedicated account (Q-DD02), the
+token only in `docs-prod` behind the deployment-branch rule and a required reviewer (D-DD26),
+rotation, the runbook rule that the `docs` record is removed before the project is deleted and at
+once on a suspected token compromise, and a nightly check that `docs.hook-relay.dev` serves a
+`release.json` of a known tag. (3) `docs.hook-relay.dev` is same-site with `app.`, `auth.` and `api.`:
+script running on the docs origin could set cookies for `hook-relay.dev` (cookie tossing) and send
+same-site requests that `SameSite` cookies do not stop. The dashboard's cookies use the `__Host-`
+prefix and its mutations an exact Origin check, and the API authenticates with `X-Api-Key`, not
+cookies; Keycloak's cookies on `auth.` are not prefixed. Mitigations: no third-party script, hashed
+inline scripts only, no Functions, a strict CSP and the publication gates; the residual risk, that
+script running on the docs origin despite these controls could toss cookies onto `auth.` or send
+same-site requests to it, is accepted by the maintainer (D-DD28) and reviewed again if the
+documentation ever runs server code.
+
+*Consequences.* A change to the contract can fail the documentation build, which is intended;
+Starlight minor upgrades (0.x) and Astro upgrades are individually reviewed, and usually change the
+reviewed inline-script hashes; the documentation is unavailable when Cloudflare is, with the release
+artefact on GitHub as the fallback. There is no API-reference renderer (D-DD18, 2026-12-12): the
+DD.1 evaluation found no candidate that passes every criterion of Section 7.3, so DD.2 renders the
+reference from the public projection with Starlight's own components. ESLint and Lighthouse CI join
+the gates in DD.2 through dependency admission (D-DD15 amendment); until then the lint step is the
+brand check and content lint, and the performance budget is measured by the Playwright suite.

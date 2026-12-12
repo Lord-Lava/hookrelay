@@ -1,0 +1,73 @@
+---
+title: Verify signatures
+description: Tested code that verifies a webhook signature in curl and OpenSSL, Node.js, Python, Go and Java.
+since: 0.3.1
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import Claim from '../../../components/Claim.astro';
+import Sample from '../../../components/Sample.astro';
+
+Each sample below is the exact file that CI runs against the published known-answer vectors: the
+two test vectors for key K1, the legacy URL-safe spelling of the same key, key K2 in both alphabets,
+a tampered body, a wrong secret, timestamps 300 and 301 seconds away, a header without `v1,` and a
+list with one valid item among invalid ones. Every sample uses the standard library only.
+
+Every sample takes the raw body bytes and returns true only for a valid signature with a fresh
+timestamp. <Claim id="timestamp-tolerance" /> The current time is a parameter, so you can test the
+function offline with the vectors; in production pass the system clock.
+
+<Tabs syncKey="language">
+  <TabItem label="Node.js">
+    <Sample path="docs-site/samples/node/verify.mjs" lang="js" />
+  </TabItem>
+  <TabItem label="Python">
+    <Sample path="docs-site/samples/python/verify.py" lang="python" />
+  </TabItem>
+  <TabItem label="Go">
+    <Sample path="docs-site/samples/go/verify.go" lang="go" />
+  </TabItem>
+  <TabItem label="Java">
+    <Sample path="docs-site/samples/java/WebhookVerifier.java" lang="java" />
+  </TabItem>
+  <TabItem label="curl and OpenSSL">
+    <Sample path="docs-site/samples/shell/verify.sh" lang="sh" />
+  </TabItem>
+</Tabs>
+
+## Test vectors
+
+Use these values to test your own verifier offline. They use test keys only; never use them as a
+real secret.
+
+| Input | Value |
+|---|---|
+| Secret (key K1) | `whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=` |
+| Legacy URL-safe spelling of K1 | `whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA` |
+| `webhook-id` | `aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa` |
+| `webhook-timestamp` | `1735689600` (2025-01-01T00:00:00Z) |
+| Body (vector A, exact bytes) | `{"eventType":"test.created","data":{}}` |
+| Expected `webhook-signature` | `v1,16nTrJofVUP1fmPZadIRyOyQcdlPgblX/ZCzXSM4BPc=` |
+
+With the vector values, pass the timestamp itself as the current time; any value more than 300
+seconds away must be rejected.
+
+## Receivers
+
+A minimal receiver that verifies each request, acknowledges it at once and ignores repeated
+`webhook-id` values:
+
+<Tabs syncKey="language">
+  <TabItem label="Node.js">
+    <Sample path="docs-site/samples/node/receiver.mjs" lang="js" />
+  </TabItem>
+  <TabItem label="Python">
+    <Sample path="docs-site/samples/python/receiver.py" lang="python" />
+  </TabItem>
+</Tabs>
+
+## Standard Webhooks libraries
+
+The headers, the signed content and the secret format are those of the Standard Webhooks
+specification, so a Standard Webhooks library can verify requests signed with secrets in the
+standard format. Such libraries do not decode legacy URL-safe secrets: rotate those first.

@@ -1,0 +1,213 @@
+{
+  "$comment": "The reliability-claims register (docs/DEVELOPER_DOCS_PLAN.md Section 6.4, D-DD11). Pages state a guarantee or limit only through <Claim id=\"...\" />, which renders `text` (brand tokens such as {productName} are replaced from src/brand.ts). `evidence.contract` points into a contract source (receiving-webhooks.md#<section> or openapi.yaml#<JSON pointer>); every number in `text` must appear in that text. `evidence.tests` names backend test classes that must exist under backend/src/test/; timing claims need at least one (`timing: true`). `status` is `published` or `pending`; a pending claim cannot be rendered. `allowedForbiddenPhrases` registers sentences that the forbidden-claims check would otherwise reject (negative statements). scripts/check-claims.ts enforces all of it.",
+  "claims": [
+    {
+      "id": "at-least-once",
+      "text": "Delivery is at least once: a delivery can arrive more than once, and {productName} does not deliver exactly once.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#7",
+        "tests": [
+          "DeliveryWorkerTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/index.mdx"
+      ]
+    },
+    {
+      "id": "same-webhook-id",
+      "text": "Every attempt of a delivery, including a manual replay of it, carries the same webhook-id and the same body bytes.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#2",
+        "tests": [
+          "HmacSha256WebhookSignerTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ]
+    },
+    {
+      "id": "deduplicate-24-hours",
+      "text": "Keep processed webhook-id values for at least 24 hours, the longest a delivery cycle's retries run by default.",
+      "status": "published",
+      "timing": true,
+      "evidence": {
+        "contract": "receiving-webhooks.md#7",
+        "tests": [
+          "RetryPolicyBindingTest",
+          "RetrySchedulerTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ]
+    },
+    {
+      "id": "retry-schedule",
+      "text": "By default a delivery cycle has 8 attempts with jitter, and the last one is sent within 24 hours of the cycle's start.",
+      "status": "published",
+      "timing": true,
+      "evidence": {
+        "contract": "receiving-webhooks.md#7",
+        "tests": [
+          "RetryPolicyBindingTest",
+          "RetrySchedulerTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ]
+    },
+    {
+      "id": "retry-after",
+      "text": "A valid Retry-After of up to 1 hour is honoured, and a retry is never sent earlier than it asks.",
+      "status": "pending",
+      "timing": true,
+      "evidence": {
+        "contract": "receiving-webhooks.md#7",
+        "tests": [
+          "RetrySchedulerTest"
+        ]
+      },
+      "pending": "R9.1-D2 (a Retry-After retry scheduled up to one second early) is fixed by an open pull request; the claim is published from the first release tag that contains the fix, with its test as evidence (Section 6.4).",
+      "pages": []
+    },
+    {
+      "id": "attempt-timeouts",
+      "text": "{productName} waits at most 3 seconds for the TCP connect, 3 seconds for the TLS handshake and 5 seconds for the response, and at most 10 seconds for one attempt in total.",
+      "status": "published",
+      "timing": true,
+      "evidence": {
+        "contract": [
+          "receiving-webhooks.md#1",
+          "receiving-webhooks.md#7"
+        ],
+        "tests": [
+          "WebhookTransportPropertiesTest",
+          "SsrfSafeWebhookTransportDeadlineIntegrationTest",
+          "TotalDeadlineIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ]
+    },
+    {
+      "id": "only-2xx-delivered",
+      "text": "Only a final 2xx status marks a delivery as delivered; a 3xx is a permanent failure, because redirects are never followed.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#1",
+        "tests": [
+          "SsrfSafeWebhookTransportTest",
+          "DeliveryWorkerIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ]
+    },
+    {
+      "id": "retried-outcomes",
+      "text": "Connection errors, timeouts, 408, 429 and 5xx responses are retried; 3xx and other 4xx responses, TLS trust or hostname failures and endpoint URL policy rejections are not.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#7",
+        "tests": [
+          "DeliveryWorkerTest",
+          "DeliveryErrorCodeContractTest",
+          "SsrfSafeWebhookTransportTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ]
+    },
+    {
+      "id": "no-ordering",
+      "text": "Deliveries may arrive out of order: order events by their createdAt and your own state.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#7",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ]
+    },
+    {
+      "id": "response-preview",
+      "text": "At most the first 8 KiB of your response body is kept as a diagnostic preview; do not return sensitive data in webhook responses.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#1",
+        "tests": [
+          "WebhookTransportPropertiesTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ]
+    },
+    {
+      "id": "timestamp-tolerance",
+      "text": "Reject a request whose webhook-timestamp differs from your clock by more than 300 seconds.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#6",
+        "tests": [
+          "ReceivingWebhooksDocumentationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/webhook-signatures.mdx",
+        "docs-site/src/content/docs/guides/verify-signatures.mdx"
+      ]
+    },
+    {
+      "id": "one-v1-item",
+      "text": "{productName} currently sends exactly one v1 item, but receivers must parse the header as a space-separated list and accept the request if any v1 item matches.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#2",
+        "tests": [
+          "HmacSha256WebhookSignerTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/webhook-signatures.mdx"
+      ]
+    },
+    {
+      "id": "secret-shown-once",
+      "text": "The signing secret is returned exactly once, when the endpoint is created and when its secret is rotated; store it in your secret manager.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#4",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/webhook-signatures.mdx",
+        "docs-site/src/content/docs/quickstart.mdx"
+      ]
+    }
+  ],
+  "allowedForbiddenPhrases": [
+    "Delivery is at least once: a delivery can arrive more than once, and {productName} does not deliver exactly once.",
+    "The signing secret is returned exactly once, when the endpoint is created and when its secret is rotated; store it in your secret manager.",
+    "{productName} currently sends exactly one v1 item, but receivers must parse the header as a space-separated list and accept the request if any v1 item matches."
+  ]
+}

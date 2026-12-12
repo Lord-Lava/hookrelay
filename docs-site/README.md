@@ -1,0 +1,108 @@
+# Developer documentation site
+
+The public developer documentation: a static [Astro Starlight](https://starlight.astro.build/) site
+built from this repository (plan: [`docs/DEVELOPER_DOCS_PLAN.md`](../docs/DEVELOPER_DOCS_PLAN.md),
+decision record: ADR-039 in [`docs/architecture.md`](../docs/architecture.md)). Step DD.1 builds and
+checks it in CI; nothing deploys it yet (deployment is step DD.5).
+
+## Commands
+
+Run from `docs-site/` with Node.js 26.15.0 and its npm 11.21.3 (`.nvmrc`, `engines`, `engine-strict`),
+always with the user-level npm configuration disabled so only `https://registry.npmjs.org/` is used:
+
+```sh
+export NPM_CONFIG_USERCONFIG=/dev/null ASTRO_TELEMETRY_DISABLED=1
+npm ci --ignore-scripts      # the locked tree; lifecycle scripts never run
+npm run lint                 # brand check (D-DD29) and content lint
+npm run typecheck            # astro check and tsc
+npm test                     # unit tests of every check, with their red-first fixtures
+npm run projection           # build/public-openapi.json from docs/openapi.yaml
+npm run build                # dist/, third-party notices, CSP hashes and _headers
+npm run gates                # allowlist, claims, completeness, publication scanner, CSP
+npm run rebrand-test         # a second build with a sentinel brand; no old-brand spelling may remain
+npm run samples              # every sample in its pinned toolchain image, offline (Docker)
+npm run e2e                  # Playwright in the pinned image: axe, CSP, keyboard, budget (Docker)
+python3 ../scripts/check-docs-site-links.py
+python3 ../scripts/check-docs-site.py --summary
+node ../frontend/scripts/audit-gate.mjs
+../scripts/docs-site-sbom.sh
+../scripts/scan-docs-sample-images.sh   # Trivy gate of the sample toolchain images (Docker)
+```
+
+`npm run dev` serves a development preview on `127.0.0.1`. The CI jobs are in
+[`.github/workflows/docs-site-gates.yml`](../.github/workflows/docs-site-gates.yml).
+
+## Rules
+
+- **Brand.** The product name, its hosts, the repository and the site title live in
+  [`src/brand.ts`](src/brand.ts) only. Pages use `{brand.productName}` (MDX) and claims use
+  `{productName}` tokens; `scripts/check-brand.ts` fails the lint step on the name anywhere else.
+  Its patterns come from the brand module itself (the current name, short name and domain, and the
+  spelling of `brand.contractSources`), so they follow a rebrand: every spelling in any letter case
+  with or without separators (markup such as `<wbr>` or an empty element, emphasis markers and HTML
+  entities count as separators), and, case-sensitively, the canonical joined forms inside
+  identifiers (camelCase and PascalCase compounds). Wire contracts (the API key
+  prefix, the problem-type URN namespace, the `whsec_` prefix, the `webhook-*` headers and the
+  `WWW-Authenticate` realms) are spelled in `wireContract` and are never rewritten. Text derived
+  from the contract sources goes through `applyBrand()`, which maps the name and domain the contract
+  files use (`brand.contractSources`) to the current brand and keeps every wire contract verbatim.
+  `npm run rebrand-test` proves it end to end: it runs every step of `npm run build` on a copy of
+  the site with a sentinel brand and fails when the output (`_headers`, the third-party notices and
+  Pagefind's data unpacked included) still names the old brand.
+- **Public content.** Every page, every published repository file, every route and every output of
+  the build is listed in [`public-sources.json`](public-sources.json); the build reads repository
+  files only through `scripts/lib/sources.ts`, which refuses anything else.
+- **Guarantees.** A reliability or limit statement appears only through `<Claim id="…" />`, which
+  renders [`claims.json`](claims.json); each claim cites the contract text and backend tests that
+  back it. Forbidden promises ("exactly once" delivery, "guaranteed delivery", "real-time", an SLA)
+  fail the build unless the whole sentence is a registered negative statement.
+- **Samples.** `samples/<language>/` holds complete files; pages include them verbatim with
+  `<Sample path="…" />`, and `npm run samples` runs them against the known-answer vectors of
+  `docs/receiving-webhooks.md` section 8, read from that file at run time, each container with no
+  network, a read-only root, no capabilities and no-new-privileges. The toolchain images
+  (`TOOLCHAIN_IMAGES` of `scripts/run-samples.ts`) are pinned by digest and gated by
+  `../scripts/scan-docs-sample-images.sh` (Trivy HIGH/CRITICAL); a finding that no current image
+  fixes needs a reviewed, version-scoped and expiring entry in
+  [`sample-images.trivyignore.yaml`](sample-images.trivyignore.yaml) and its record in
+  `docs/dependency-review.md` ("Sample toolchain images"). Samples teach customers, so they model
+  safe handling: the receivers log request data only as JSON strings with everything outside
+  printable ASCII escaped (`forLog` and `for_log`, byte-identical), and `npm run samples` also
+  runs each receiver on its container's loopback with signed requests and checks its log (one
+  line per delivery, no forged line, no raw control character).
+- **Markup in checks.** Checks that read built HTML remove markup with `scripts/lib/html.ts`, a
+  scanner that throws on malformed markup (an unclosed or nested `<`), so no tag survives into the
+  text they compare, and the check names the page; character references are decoded only
+  afterwards, in one pass (`decodeEntities`).
+- **Scripts and styles.** No `is:inline` script, no `set:html`, no third-party script, font,
+  analytics or search service. Inline scripts and style attributes that Starlight emits are hashed
+  into the Content-Security-Policy header; `csp-inline.json` is the reviewed set, so a change to it
+  is reviewed like code (`node scripts/csp.ts --write-expected`, then review the diff). The header
+  policy itself is data in `scripts/lib/headers-policy.ts`: the build check, the local server and
+  the e2e suite require every directive's sources and every header's value to equal it exactly.
+- **Publication scanner.** `scripts/scan-dist.ts` classifies each built bundle by the module graph
+  that the build records (`build/reports/bundle-modules.json`): a bundle with any first-party module
+  gets every content rule (internal paths, private addresses, e-mail addresses, ADR and plan
+  references), as do the pages and the site's own source (`src/**`, `astro.config.mjs`); only
+  bundles made entirely of third-party packages get the narrower secret rules. `public/` may hold
+  only `favicon.svg` (`scripts/check-allowlist.ts`), so no first-party file can take a third-party
+  file's name in `dist/`.
+- **Releases.** `DOCS_RELEASE_TAG=vX.Y.Z` builds the documentation of a release (contract sources
+  at that tag with `DOCS_CONTRACT_REF`); without it every build is an unreleased preview with a
+  banner and `noindex`.
+
+## Adding a dependency
+
+Follow AGENTS.md section 4.1 and the dashboard's procedure: exact version, `npm install
+--save-exact --ignore-scripts`, review the lock-file diff (only `https://registry.npmjs.org/`
+resolved URLs, sha512 integrity, no install script, licences on the allowlist of
+`scripts/check-docs-site.py`), and add an admission row to `docs/dependency-review.md`
+(`scripts/check-dependency-records.py` requires one per direct dependency and version).
+
+## Development on a TLS-intercepting network
+
+Where a proxy re-signs TLS and containers do not trust it, fetch packages on the host and run every
+build and check in the pinned image offline: `npm ci --ignore-scripts --engine-strict=false
+--os=linux --cpu=<host architecture> --libc=musl` on the host (the only relaxation, on that host
+only), then `docker run --rm --network none -v "$PWD/..:/repo" -w /repo/docs-site
+node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392 npm run build`
+(and the other commands above). CI on GitHub installs directly with `engine-strict`.

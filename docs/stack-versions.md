@@ -58,6 +58,30 @@ peer ranges accept: TypeScript 6 and 7 and ESLint 10 make `npm ls --all` fail.
 | ESLint | 9.39.5 | Newest 9.x (npm marks it "no longer supported"): `eslint-plugin-react`, `eslint-plugin-import` and `eslint-plugin-jsx-a11y` of `eslint-config-next` 16.5.0 accept ESLint 9 at most; development only, never shipped. |
 | Playwright | 1.65.2 | `@playwright/test` (development only, never in the image); the end-to-end tests of step F.3 run in `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` (`scripts/verify-dashboard-e2e.py`, `PLAYWRIGHT_IMAGE`; multi-platform index resolved 2026-12-07), whose browsers belong to that release, so the image tag must equal the package version. |
 
+## Developer documentation site (step DD.1 of DEVELOPER_DOCS_PLAN.md, ADR-039)
+
+`docs-site/package.json` pins every dependency exactly and `docs-site/package-lock.json` (lockfile
+version 3) resolves the tree from `https://registry.npmjs.org/` only, with sha512 integrity;
+`scripts/check-docs-site.py` enforces both with the lock-file policy it shares with the dashboard
+(`scripts/npm_lock_policy.py`). The site uses the dashboard's Node.js 26.15.0, npm 11.21.3,
+TypeScript 5.9.3 and Playwright 1.65.2 (and the same Playwright image, `docs-site/scripts/e2e-in-container.sh`),
+and runs its verification samples offline in the repository's existing Python
+(`python:3.13.18-alpine`) and Temurin 25.0.5+8 JDK images, Node.js 26.15.0 on Alpine 3.25
+(`node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e`,
+whose Alpine packages fix the HIGH findings of the 3.24 image) and the Go image below
+(`docs-site/scripts/run-samples.ts`); `scripts/check-stack-versions.py` requires every one of them
+to agree with the rows of this document, and `scripts/scan-docs-sample-images.sh` gates them with
+Trivy (HIGH/CRITICAL, only the reviewed, expiring exceptions of `docs-site/sample-images.trivyignore.yaml`).
+Admission records are in [dependency-review.md](dependency-review.md) ("Developer documentation
+site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sample images on
+2026-12-12.
+
+| Tool | Version | Control |
+|---|---:|---|
+| Astro | 7.5.1 | Static site framework under Starlight; newest stable release (2026-12-11); `engines.node >=22.23.4`. Telemetry off in every run (`ASTRO_TELEMETRY_DISABLED=1`). |
+| Starlight | 0.43.3 | `@astrojs/starlight`, the documentation theme (D-DD01); newest release (2026-12-11), peers `astro ^7.2.10` and `@astrojs/markdown-remark ^7.3.0` (pinned at 7.4.0). Pre-1.0: every minor update is reviewed on its own. |
+| Go (docs samples) | 1.27.5 | `golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1` (multi-platform index, resolved 2026-12-12; Alpine 3.25.0, no HIGH or CRITICAL Trivy finding), the toolchain of the Go verification sample; runs with `--network none`, never shipped. |
+
 ## Quality and supply-chain tooling
 
 | Tool | Version | Purpose |

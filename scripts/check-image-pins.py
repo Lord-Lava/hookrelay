@@ -17,6 +17,11 @@ Rules:
                     --reference (docs/release-process.md). A default (${NAME:-fallback}) is a
                     violation, because the fallback would be used unchecked.
   scanner-image     the Trivy image of scripts/scan-containers.sh is pinned.
+  docs-site-image   every toolchain image of docs-site/scripts/run-samples.ts (TOOLCHAIN_IMAGES)
+                    and the Playwright image of docs-site/scripts/e2e-in-container.sh is pinned
+                    (step DD.1); a file that is present but names no image, and a line of the
+                    TOOLCHAIN_IMAGES block that is neither blank, a // comment nor a
+                    "<key>: '<image>'," entry, are violations.
 
 docker-compose.yml (the local development stack) is exempt; its unpinned references are listed as
 notes so they stay visible. Output: "file:line: rule: text"; exit status 1 on any violation.
@@ -35,6 +40,8 @@ DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 SKIPPED_DIRECTORIES = frozenset({'.git', '.gradle', 'build', 'node_modules', '__pycache__'})
 LOCAL_COMPOSE = 'docker-compose.yml'
 SCAN_SCRIPT = 'scripts/scan-containers.sh'
+SAMPLE_RUNNER = 'docs-site/scripts/run-samples.ts'
+E2E_SCRIPT = 'docs-site/scripts/e2e-in-container.sh'
 
 _NAME = r'(?:[a-z0-9.-]+(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*'
 _TAG = r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}'
@@ -46,6 +53,9 @@ REQUIRED_VARIABLE = re.compile(r'^\$\{[A-Z][A-Z0-9_]*_IMAGE:\?[^}]*\}$')
 FROM_LINE = re.compile(r'^FROM\s+(?:--\S+\s+)*(?P<ref>\S+)(?:\s+AS\s+(?P<stage>\S+))?\s*$', re.IGNORECASE)
 IMAGE_LINE = re.compile(r'^\s*(?:-\s+)?image:\s*(?P<value>[^#]*?)\s*(?:#.*)?$')
 SCANNER_LINE = re.compile(r"""^scanner=(?P<quote>['"]?)(?P<ref>[^'"\s]+)(?P=quote)\s*$""")
+TOOLCHAIN_BLOCK = re.compile(r'^export const TOOLCHAIN_IMAGES = \{\n(?P<body>.*?)^\} as const;', re.MULTILINE | re.DOTALL)
+TOOLCHAIN_LINE = re.compile(r"""^\s*[a-z]+:\s*(?P<quote>['"])(?P<ref>[^'"]*)(?P=quote),?\s*$""")
+E2E_IMAGE_LINE = re.compile(r"""^image=(?P<quote>['"]?)(?P<ref>[^'"\s]+)(?P=quote)\s*$""")
 
 
 def is_pinned(reference):
@@ -120,6 +130,41 @@ def check_scan_script(relative, text):
     return [(relative, 0, 'scanner-image', "no scanner='<image>' assignment found")]
 
 
+def check_sample_runner(relative, text):
+    block = TOOLCHAIN_BLOCK.search(text)
+    if not block:
+        return [(relative, 0, 'docs-site-image', 'no TOOLCHAIN_IMAGES block found')]
+    first = text[:block.start('body')].count('\n') + 1
+    findings, references = [], 0
+    for offset, line in enumerate(block.group('body').splitlines()):
+        stripped = line.strip()
+        if not stripped or stripped.startswith('//'):
+            continue
+        match = TOOLCHAIN_LINE.match(line)
+        if not match:
+            # A computed value, a template literal or a second entry on the line cannot be checked.
+            findings.append((relative, first + offset, 'docs-site-image',
+                             f'{stripped} (not a "<key>: \'<image>\'," line the check can read)'))
+            continue
+        references += 1
+        if not is_pinned(match.group('ref')):
+            findings.append((relative, first + offset, 'docs-site-image',
+                             f'{match.group("ref")} (not pinned as <name>:<tag>@sha256:<digest>)'))
+    if references == 0:
+        findings.append((relative, 0, 'docs-site-image', 'TOOLCHAIN_IMAGES names no image'))
+    return findings
+
+
+def check_e2e_script(relative, text):
+    for number, line in enumerate(text.splitlines(), 1):
+        match = E2E_IMAGE_LINE.match(line.strip())
+        if match:
+            if is_pinned(match.group('ref')):
+                return []
+            return [(relative, number, 'docs-site-image', f'{match.group("ref")} (not pinned by digest)')]
+    return [(relative, 0, 'docs-site-image', "no image='<image>' assignment found")]
+
+
 def walk(root, predicate):
     for path in sorted(root.rglob('*')):
         relative = path.relative_to(root)
@@ -151,6 +196,10 @@ def scan(root):
         violations.extend(check_scan_script(SCAN_SCRIPT, script.read_text(encoding='utf-8')))
     else:
         violations.append((SCAN_SCRIPT, 0, 'scanner-image', 'file missing'))
+    for relative, check in ((SAMPLE_RUNNER, check_sample_runner), (E2E_SCRIPT, check_e2e_script)):
+        path = root / relative
+        if path.is_file():
+            violations.extend(check(relative, path.read_text(encoding='utf-8')))
     notes = []
     local = root / LOCAL_COMPOSE
     if local.is_file():
@@ -183,7 +232,7 @@ def main(argv=None):
     if violations:
         print(f'{len(violations)} image reference(s) not pinned by digest; see docs/release-process.md.')
         return 1
-    print('Every Dockerfile FROM, deploy image and the scanner image is pinned by digest.')
+    print('Every Dockerfile FROM, deploy image, docs-site image and the scanner image is pinned by digest.')
     return 0
 
 

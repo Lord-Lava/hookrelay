@@ -1380,3 +1380,173 @@ report of run 48807544428 already shows the same package URL and path on amd64);
 installed here, and CI does not lint this script). `check-suppression-expiry.py` covers the
 dependency-check and OSV files only, so this entry's expiry is enforced by Trivy itself, which reports the
 finding again from 2026-12-30 00:00 UTC. No Caddy image changed, so no Caddyfile needed re-validation.
+
+## Developer documentation site - 2026-12-11 (step DD.1 of DEVELOPER_DOCS_PLAN.md)
+
+Admission of the documentation site's npm tree (`docs-site/`, ADR-039, decisions D-DD01 and D-DD02;
+the plan's admission notes are [DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md) Sections 7.2 to 7.5).
+Evidence was produced on 2026-12-11 on branch `docs-site/dd1-skeleton`. Every npm command ran with
+the user configuration disabled (`NPM_CONFIG_USERCONFIG=/dev/null`) and with `docs-site/.npmrc`
+(`registry=https://registry.npmjs.org/`, `ignore-scripts=true`, `engine-strict=true`), so no mirror
+was involved:
+
+- the pinned `node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392`
+  could not reach the registry from the build workstation (`UNABLE_TO_GET_ISSUER_CERT_LOCALLY`: the
+  workstation's network re-signs TLS, and containers do not trust it), so, as for the dashboard,
+  `npm install --package-lock-only --ignore-scripts` resolved the lock file and
+  `npm ci --ignore-scripts --os=linux --cpu=arm64 --libc=musl` installed it on the host (Node.js
+  24.12.0, npm 11.6.2, `--engine-strict=false`, the only relaxation, on that host only);
+- every build, type check, lint, unit test, `npm ls --all` and `npm ci --offline --dry-run` ran in
+  that pinned image with `--network none` (Node.js 26.15.0, npm 11.21.3, `engine-strict` honoured);
+  the end-to-end tests ran in the dashboard's pinned Playwright image, the samples in their pinned
+  toolchain images, all offline.
+
+Result: `package-lock.json` lockfile version 3 with 555 entries besides the project itself (126
+optional, 87 development); every `resolved` URL is on `https://registry.npmjs.org/`, every entry has
+a sha512 `integrity`; one entry declares `hasInstallScript`, `fsevents` 2.3.3 (below); `npm ls --all`
+exits 0 (its notes are unmet optional peers and other platforms' optional binaries). `npm audit`:
+0 high, 0 critical, 6 moderate (below). `npm audit signatures`: 451 installed packages (linux/arm64,
+musl) have verified registry signatures, 141 of them verified provenance attestations.
+`scripts/check-docs-site.py` enforces these properties in CI with the dashboard's rules
+(`scripts/npm_lock_policy.py`).
+
+### Direct dependencies
+
+| Package | Version | Scope | Licence | Source and publisher | Published | Use and notes |
+|---|---|---|---|---|---|---|
+| `astro` | 7.5.1 | build | MIT | github.com/withastro/astro, the Astro core team (`fredkschott`, `matthewp`) | 2026-12-11 | Static site framework (D-DD01). Newest stable; 7.5.1 is a patch of 7.5.0 (development-server `--background` and `astro add` fixes, release notes of the `astro@7.5.1` tag read on 2026-12-11). `engines.node >=22.23.4`, `engines.npm >=9.6.5`: Node.js 26.15.0 and npm 11.21.3 qualify, and the build passed on them. OSV: no advisory for 7.5.1. Telemetry disabled in every run (`ASTRO_TELEMETRY_DISABLED=1`). Optional dependency `sharp` resolves into the lock file; the passthrough image service never loads it, and nothing of it ships (third-party notices). |
+| `@astrojs/starlight` | 0.43.3 | build and shipped | MIT | github.com/withastro/starlight, the Astro core team | 2026-12-11 | Documentation theme (D-DD01); its components' scripts and styles ship. Pre-1.0: every minor update is reviewed on its own (Dependabot keeps it out of the routine group). Peers `astro ^7.2.10`, `@astrojs/markdown-remark ^7.3.0`. Security policy: the `withastro` organisation's `SECURITY.md` covers "all of the open source code repositories managed through this GitHub organization" (read through the GitHub API on 2026-12-11; Starlight has no file of its own), so the plan's VERIFY item is closed. OSV: none. |
+| `@astrojs/markdown-remark` | 7.4.0 | build | MIT | github.com/withastro/astro | 2026-12-10 | The peer that Astro and Starlight share; pinned directly so the tree has one exact version. OSV: none. |
+| `yaml` | 2.9.1 | build | ISC | github.com/eemeli/yaml, Eemeli Aro | 2026-09-11 | Parses `docs/openapi.yaml` for the public projection (Section 6.3); Starlight already depends on it (`^2.9.1`), so it adds no package. No dependencies. OSV: none. |
+| `@astrojs/check` | 0.9.12 | development | MIT | github.com/withastro/astro (language tools) | 2026-10-21 | The Astro checker (`astro check`) of the type-check step; brings the Astro language server (Volar). Peer `typescript ^5.0.0 \|\| ^6.0.0`; its `prettier` peers are optional and not installed. OSV: none. |
+| `typescript` | 5.9.3 | development | Apache-2.0 | github.com/microsoft/TypeScript, Microsoft | 2025-09-30 | `tsc --noEmit` and `astro check`. 6.0.3 would also satisfy `@astrojs/check`; 5.9.3 keeps one TypeScript line with the dashboard (ADR-038), which `scripts/check-stack-versions.py` now enforces. |
+| `@types/node` | 26.6.12 | development | MIT | DefinitelyTyped | 2026-12-10 | Node.js 26 types for the checks' TypeScript. |
+| `@playwright/test` | 1.65.2 | development | Apache-2.0 | github.com/microsoft/playwright, Microsoft | 2026-12-01 | End-to-end gates; the same version and image as the dashboard (one Playwright version in the repository, Section 7.4); 1.66.0 is the npm latest and arrives with the dashboard's update. |
+| `playwright-core` | 1.65.2 | development | Apache-2.0 | same | 2026-12-01 | Pinned directly: `@axe-core/playwright` declares the peer `playwright-core >= 1.0.0`, and without the pin npm installed 1.66.0 beside the 1.65.2 that `@playwright/test` nests, two Playwright cores whose types conflict (`tsc` failed). With the pin the tree holds one. |
+| `@axe-core/playwright` | 4.14.1 | development | MPL-2.0 | github.com/dequelabs/axe-core-npm, Deque | 2026-11-24 | Accessibility assertions (D-DD13). MPL-2.0 test tool, never shipped, accepted for the dashboard on 2026-12-07 (Q-F09); the same reasoning applies here. |
+
+### Checklist (AGENTS.md section 4.1)
+
+| Item | Record |
+|---|---|
+| Identity | The packages above, from `https://registry.npmjs.org/` only (lock-file `resolved` URLs, rule 3 of `scripts/check-docs-site.py`); names checked against the projects' repositories and Starlight's own configuration reference in `node_modules`. |
+| Maintainer health | Astro, Starlight, the markdown package and the checker are maintained by the Astro core team with releases in the last two days or weeks; `yaml` released three months ago (single maintainer, widely used, already a Starlight dependency). Playwright and axe as for the dashboard. |
+| Compatibility | Node.js 26.15.0 in the pinned image: `npm ci --offline --dry-run`, `npm ls --all` exit 0, `astro check` (0 errors, 0 warnings), `tsc --noEmit`, the 82 `node --test` tests and `astro build` (static, Pagefind index, sitemap) passed on 2026-12-11; with `--ignore-scripts` the platform binaries (`rolldown`, `lightningcss`, `pagefind`, `satteri`) worked, closing the plan's VERIFY item on install scripts. |
+| Vulnerabilities | `npm audit` (2026-12-11): 6 moderate, 0 high, 0 critical. All six are the same three advisories of `css-what` 7.0.0 (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff: selector re-emission and deep-nesting stack exhaustion, fixed in 8.1.0), reached through `svgo` 4.1.0 → `css-select` 6.0.0, which accepts css-what 7 only; svgo optimises SVG files at build time, and the site's SVGs are its own and Starlight's icons, so no untrusted selector reaches the parser. Moderate findings do not fail the gate (AGENTS.md section 4.5); recorded for review when Astro updates svgo. OSV for every direct dependency: none. The audit gate (`frontend/scripts/audit-gate.mjs`, run against `docs-site/`) passes with `audit-exceptions.json` `[]`. |
+| Licence | Lock entries outside development: MIT 399, Apache-2.0 16, MPL-2.0 12, LGPL-3.0-or-later 10, BSD-2-Clause 9, ISC 7, BSD-3-Clause 6, `Apache-2.0 AND LGPL-3.0-or-later` 3, BlueOak-1.0.0 3, CC0-1.0 2, `Apache-2.0 AND LGPL-3.0-or-later AND MIT` 1; development: MIT 72, ISC 7, Apache-2.0 4, MPL-2.0 2, BSD-3-Clause 1, 0BSD 1 (`docs-site-licences.json` of `check-docs-site.py --summary`). MPL-2.0 outside development is `lightningcss` 1.33.0 and its 11 optional platform binaries, Vite's CSS transformer, run at build time only; LGPL-3.0-or-later is the optional `@img/sharp-*` libvips binaries, never loaded (passthrough image service). Neither ships: the third-party notices, generated from the build's module graph, list what does. Both are package-specific entries of the allowlist and are flagged for the maintainer's licence review with the dashboard's (Q-A04); this record does not decide legal compatibility. |
+| Transitive footprint | 555 lock entries. What the built site ships (`dist/third-party-notices.txt`, from `build/reports/bundle-modules.json`): `astro` 7.5.1, `@astrojs/starlight` 0.43.3, `@pagefind/default-ui` 1.6.0, `pagefind` 1.6.0, `astro-expressive-code` and `@expressive-code/core`, `plugin-frames`, `plugin-shiki`, `plugin-text-markers` 0.44.4, all MIT: 9 packages, 1.2 MB of `dist/` in 46 files including the search index. |
+| Install scripts | Only `fsevents` 2.3.3 (MIT, optional, `os: darwin`), the macOS file watcher of the development server, declares one; it is never installed on Linux, and its script would only rebuild the prebuilt binary it ships. Listed in `INSTALL_SCRIPT_ALLOWLIST` of `scripts/check-docs-site.py`; scripts never run (`ignore-scripts`). |
+| Alternatives | ESLint and Lighthouse CI were not admitted in DD.1: the site's code is type-checked by `astro check` and `tsc`, its lint step is the dependency-free brand check and content lint (`docs-site/scripts/lint.ts`), and the performance budget is measured by the Playwright suite (compressed bytes, JavaScript bytes, fonts, images per page), so Lighthouse's scores are not measured in DD.1. The maintainer accepted this substitution for DD.1 only (D-DD15 amendment, 2026-12-12): ESLint and Lighthouse CI are both required in DD.2, each through its own dependency admission. |
+| Provenance | sha512 `integrity` for every entry, verified by npm on every install; `npm audit signatures` verified registry signatures for every installed package and provenance attestations for 141. No `overrides`, `legacy-peer-deps` or `force`. |
+
+### Third-party notices
+
+`@pagefind/default-ui` 1.6.0 is published without a licence file. It comes from the same repository
+as `pagefind` (`github.com/Pagefind/pagefind`, MIT), whose npm package ships `LICENSE/LICENSE`
+("Copyright (c) Pagefind", MIT); the notices use that text (`LICENCE_TEXT_FROM` of
+`docs-site/scripts/third-party-notices.ts`). Pagefind's licence directory also carries the MIT
+licence of `vscode-ripgrep`, which the notices include.
+
+### Sample toolchain images
+
+The verification samples run in four pinned toolchain images (`TOOLCHAIN_IMAGES` of
+`docs-site/scripts/run-samples.ts`). Every container runs with `--network none`, a read-only root
+file system, `--cap-drop ALL`, `no-new-privileges` and the caller's user ID, and runs only this
+repository's sample and harness code against the receiver contract's synthetic vectors; nothing
+ships from these images. By the maintainer's decision of 2026-12-12 the images are **gated in CI
+now**: `scripts/scan-docs-sample-images.sh` (job `docs-site-samples` of `docs-site-gates.yml`, a
+required step) runs `scripts/scan-containers.sh` on each image with its HIGH/CRITICAL threshold and
+only the exceptions of `docs-site/sample-images.trivyignore.yaml`.
+
+**Re-pins (2026-12-12).** Docker Hub's official `node` and `golang` repositories publish Alpine 3.25
+variants of the same releases whose BusyBox and OpenSSL packages fix the seven HIGH findings of the
+Alpine 3.24 images (CVE-2026-140044 in `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r31;
+CVE-2026-107494 and CVE-2026-124709 in `libcrypto3`/`libssl3` 3.5.9-r0). Both indexes were read from
+`docker.io` with `docker buildx imagetools inspect` (linux/amd64 and linux/arm64 present). Alpine
+3.25.0 is a stable release of 2026-12-03, supported until 2028-11-01
+(`https://alpinelinux.org/releases.json`, read on 2026-12-12); Trivy 0.76.2's end-of-life table does
+not list it yet, which only produces a warning.
+
+- `node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e`
+  (also the current `node:26.15.0-alpine` and `node:26-alpine`, created 2026-12-09), replacing the
+  dashboard's `node:26.15.0-alpine3.24` pin for the samples only; the dashboard, Newman and the
+  documentation build keep theirs.
+- `golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1`
+  (also the current `golang:1.27-alpine`, created 2026-12-08), replacing
+  `golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868`,
+  which is still the newest Alpine 3.24 build; Go 1.27.5 is the newest stable release (1.27.6 does
+  not exist on 2026-12-12).
+- `python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5`
+  (the repository's receiver and probe pin) and
+  `eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e`
+  (the backend build pin, which also carries the OpenSSL 3 command line of the shell sample) are
+  unchanged: the current `python:3.13.18-alpine` digest
+  (`sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d`) has the same five
+  findings, and the current `eclipse-temurin:25.0.5_8-jdk-noble` digest is the pinned one; the newer
+  `eclipse-temurin:25.0.5.1_2-jdk-noble` (`sha256:e1a6ad3d…`) still has glibc 2.39-0ubuntu8.12.
+
+**Findings and exceptions** (Trivy 0.76.2, pinned image, database of 2026-12-11, linux/arm64;
+`trivy-docs-sample-<image>.json`). No current upstream image fixes these, so each has a narrow,
+version-scoped entry in `docs-site/sample-images.trivyignore.yaml` that expires on **2027-03-12** (90
+days; the deploy exceptions' 92-day bound, enforced by `scripts/test_scan_docs_sample_images.py`).
+Status: **approved by the maintainer on 2026-12-12**, after the independent review agreed with
+all 28 entries (AGENTS.md section 4.5). Owner: the maintainer.
+
+| Image | Advisories | Package (exact) | Why it is not reachable | Removal condition |
+|---|---|---|---|---|
+| `node:26.15.0-alpine3.25` | CVE-2026-140118, CVE-2026-140119, CVE-2026-140229, CVE-2026-140230, CVE-2026-140231, CVE-2026-140234, CVE-2026-140235, CVE-2026-140236, CVE-2026-140238, CVE-2026-140239, CVE-2026-140240, CVE-2026-140241, CVE-2026-140242, CVE-2026-140244, CVE-2026-140245, CVE-2026-140246, CVE-2026-140247, CVE-2026-140248, CVE-2026-140249, CVE-2026-140250, CVE-2026-140251, CVE-2026-140252 (all HIGH; fixed in tar 8.0.0, 8.0.2 or 7.5.24) | `pkg:npm/tar@7.5.22`, path `usr/local/lib/node_modules/npm/node_modules/tar/package.json` only (npm's bundled copy) | Archive extraction by the npm command line; the samples run `node` on the repository's files and never start npm, so tar never reads an archive. Both Node.js 26.15.0 images (Alpine 3.24 and 3.25) bundle the same npm. | A Node.js image whose npm bundles a fixed tar. |
+| `python:3.13.18-alpine` | CVE-2026-114613 and GHSA-6v7p-g79w-8964 (`msgpack`), CVE-2025-47273 (`setuptools`), CVE-2026-97687 and CVE-2026-97689 (`urllib3`) | `pkg:pypi/msgpack@1.1.2`, `pkg:pypi/setuptools@70.3.0`, `pkg:pypi/urllib3@2.7.0`, copies vendored by the bundled pip | The samples run `python3 -I` on files that import the standard library only; pip never runs. The same advisories are excepted for the deployed receiver in `deploy/trivyignore.yaml`. | A Python image whose pip vendors fixed copies. |
+| `eclipse-temurin:25.0.5_8-jdk-noble` | CVE-2026-136270 (USN-9730-1, glibc `gettext()` `OUTPUT_CHARSET` handling in privileged AT_SECURE programs; fixed in 2.39-0ubuntu8.13) | `pkg:deb/ubuntu/libc-bin@2.39-0ubuntu8.12`, `libc6@2.39-0ubuntu8.12`, `locales@2.39-0ubuntu8.12` | Exploitation needs a setuid program run with attacker-chosen environment; the samples run `javac`, `java` and `openssl` as the caller and never run a setuid program, and `no-new-privileges` with no capabilities means none could gain privileges. | A Temurin image with glibc 2.39-0ubuntu8.13 or later. |
+| `golang:1.27.5-alpine3.25` | none (the Go toolchain binaries and Alpine 3.25 packages have no HIGH or CRITICAL finding) | | | |
+
+**Evidence (2026-12-12, macOS arm64, Docker Engine 29.9.3).** `scripts/scan-docs-sample-images.sh`
+with the ignore file: Node.js 0 unsuppressed and 22 suppressed findings, Python 0 and 5, Go 0 and
+0. Temurin: the full scan stopped locally because Trivy's Java database cannot be downloaded through
+the workstation's TLS-re-signing network (the image's only jar is the JDK's `jrt-fs.jar`); its
+operating-system packages, scanned directly with the same flags and ignore file
+(`--pkg-types os`), gave 0 unsuppressed and 3 suppressed. **The full Temurin scan is verified in CI
+only.** Red-first: with every `expired_at` set to 2026-12-01 the Node.js scan failed with its 22
+findings reported again; the previous `golang:1.27.5-alpine3.24` digest and the dashboard's
+`node:26.15.0-alpine3.24` digest each failed with the seven Alpine findings, which no entry covers.
+`scripts/check-image-pins.py` now also requires every `TOOLCHAIN_IMAGES` entry and the Playwright
+image of `docs-site/scripts/e2e-in-container.sh` to be pinned by digest (red-first: the Go entry
+without its digest failed the check). Scans on linux/amd64 (the CI runners) were not run locally.
+Dependabot does not read `run-samples.ts`, so a newer digest arrives by the manual refresh of
+[dependency-update-procedure.md](dependency-update-procedure.md); an exception that expires fails the
+gate, which forces that review.
+
+### API-reference renderer evaluation (D-DD05, Section 7.3)
+
+Both candidates were installed into throwaway copies of `docs-site/` (never into the committed lock
+file) on 2026-12-11 and built in the pinned Node.js image against the real public projection of
+`docs/openapi.yaml` (19 machine operations, the `webhooks.eventDelivered` request, 19 schemas, 53
+property names, 13 scalar examples; `docs-site/scripts/public-openapi.ts`). The rendered pages were
+then served with the site's generated headers and checked by Playwright 1.65.2 in Chromium and
+Firefox with every non-same-origin request blocked and recorded.
+
+| # | Criterion | starlight-openapi 0.27.2 | Scalar (`@scalar/astro` 0.4.48) |
+|---|---|---|---|
+| 1 | Static, complete HTML | **Pass.** 21 pages (an overview, 19 operations, the webhook); every path, every property name and every example value is in the HTML without JavaScript, and Pagefind indexed all 27 pages. Schemas are rendered inline per operation, not as named schema pages. | **Fail.** The page is an empty mount point: 323 characters of text outside scripts, 0 of the 19 operation summaries; the reference exists only after a script runs in the browser. Inherent to the client-side renderer, so self-hosting the bundle does not change it. |
+| 2 | No third-party request | **Pass.** No request left the origin in either browser. | **Fail.** The component loads `https://cdn.jsdelivr.net/npm/@scalar/api-reference/esm.js` (unversioned) by default; under the site's CSP the browser refused it (`script-src-elem` violation) and the page stayed blank. |
+| 3 | No try-it, proxy, AI or telemetry by default | **Pass.** None in the HTML or the configuration; the code samples are static (`httpsnippet` at build time). | Pass with configuration (`hideTestRequestButton: true`, `agent: { disabled: true }`, `telemetry: false`); the defaults include them. |
+| 4 | CSP without `'unsafe-eval'`, script `'unsafe-inline'` or `'strict-dynamic'` | **Pass for scripts**: no violation; 3 more inline scripts (14) are hashed. But the style attributes (19) no longer fit on one 2,000-character header line as `'unsafe-hashes'` hashes (the line reached 2,105 characters), so adopting it needs the plan's documented style fallback, `style-src 'unsafe-inline'`, a reviewed decision. | **Fail** as shipped (the CDN script); a self-hosted Vue bundle was not measured, because criterion 1 already decides. |
+| 5 | axe clean in both browsers, keyboard, contrast | **Fail as configured**: `color-contrast` on every operation page in both browsers (the "required" marker `#f53d7d` at 3.1 to 3.6:1 and highlighted example lines), `scrollable-region-focusable` on 2 pages in Chromium; the overview page is clean. Both look fixable with site CSS overrides, which DD.2 would have to add and prove. | Not measured (nothing rendered). |
+| 6 | Stable URLs and schema anchors | Partial: one URL per operation, derived from the path and method today (`/api/operations/v1endpoints/post/`) because the machine operations have no `operationId` yet (DD.2 adds them, which changes the slugs once); no anchor per schema (schemas are inline). | Not measured. |
+| 7 | Supply chain | **Fail.** +67 packages, no install script; licences MIT 58, ISC 3, Apache-2.0 2, BSD-2-Clause 1, BSD-3-Clause 1, `Python-2.0` 1 (`argparse`, runtime here, not on the runtime allowlist) and one non-SPDX array `["MIT", "Apache2"]` (`pause-stream`, which `check-docs-site.py` rule 10 rejects); one HIGH advisory, GHSA-hmw2-7cc7-3qxx (`form-data` 4.0.4, CRLF injection through multipart field names, fixed in 4.0.6), which `httpsnippet` 3.0.10, the newest release, pins exactly, so it cannot be fixed without an `overrides` entry (forbidden) or an expiring audit exception; +28 KB of `_astro/` assets. | +9 packages (MIT, one `(MIT OR CC0-1.0)`), no install script, no advisory; the real code would come from the CDN or, self-hosted, from `@scalar/api-reference` 1.88.0 with Vue and 27 direct dependencies (not installed). |
+| 8 | Fits Starlight's navigation, search and theme | **Pass.** Starlight pages, sidebar groups, Pagefind search and the site's themes. | Fail: a separate full-page Vue application with its own theme. |
+| 9 | Maintainer health and security response | **Fail without an exception**: one maintainer (`hideoo`), no security policy file, no advisory history; acceptable only with the documented exception of criterion 9. | Pass: a company with seven npm maintainers and `SECURITY.md` (reports by email). |
+
+**Result under the decision rule.** Scalar fails criteria 1 and 2 (and 4 and 8 as shipped) and is
+rejected. starlight-openapi passes criteria 1 to 4 and 8, so it is not rejected, but it does not pass
+as measured: criterion 9 needs the maintainer's documented exception, criterion 7 fails on an
+unfixable HIGH advisory and two licence entries outside the allowlist, and criterion 5 fails until
+CSS overrides are added. Read strictly, no candidate passes, and the rule's fallback applies: DD.2
+renders the reference with Starlight components from the projection, with no renderer dependency.
+The alternative open to the maintainer is starlight-openapi with the criterion-9 exception (owner,
+pinned version, review of every update, this fallback as the exit, a review date), an expiring audit
+exception for GHSA-hmw2-7cc7-3qxx (`form-data` is used only by `httpsnippet` to format code samples
+from the site's own contract at build time and never ships), licence decisions for `argparse` and
+`pause-stream`, the style-CSP fallback and contrast overrides. Nothing was adopted: the committed
+`docs-site/package.json` contains neither candidate. **Decision D-DD18 (maintainer, 2026-12-12): no
+renderer.** DD.2 renders the reference from the public projection with Starlight's own components;
+neither Scalar nor starlight-openapi is admitted, for the reasons of this evaluation.
