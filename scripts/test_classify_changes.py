@@ -143,6 +143,30 @@ class ClassifyChangesTest(unittest.TestCase):
                 self.assertFalse(documentation_only)
                 self.assertTrue(classify_changes.docs_site_needed(paths, documentation_only))
 
+    def test_givenPublishedOrCheckedRepositoryFile_whenClassified_thenDocsSiteGatesRun(self):
+        # Given: documentation-only files that the site publishes (SECURITY.md) or its checks read
+        for path in ('SECURITY.md', 'docs/design/dashboard.md'):
+            with self.subTest(path):
+                # When
+                documentation_only, _ = classify_changes.decide([path])
+
+                # Then
+                self.assertTrue(documentation_only)
+                self.assertTrue(classify_changes.docs_site_needed([path], documentation_only))
+
+    def test_givenEveryEntryOfPublicSources_whenClassified_thenDocsSiteGatesRun(self):
+        # Given: the lists of docs-site/public-sources.json, as the classifier reads them
+        inputs = classify_changes.docs_site_inputs()
+        self.assertIn('SECURITY.md', inputs)
+        for entry in inputs:
+            path = entry + 'x.md' if entry.endswith('/') else entry
+            with self.subTest(path):
+                # When
+                documentation_only, _ = classify_changes.decide([path])
+
+                # Then
+                self.assertTrue(classify_changes.docs_site_needed([path], documentation_only))
+
     def test_givenMarkdownOutsideTheSite_whenClassified_thenNoDocsSiteGates(self):
         # When
         documentation_only, _ = classify_changes.decide(['docs/testing.md', 'README.md'])

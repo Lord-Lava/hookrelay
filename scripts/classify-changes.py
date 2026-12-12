@@ -34,12 +34,15 @@ jobs but needs the docs-site gates, so it sets docs_site=true. Every other path 
 (its package, lock file, configuration, components, scripts, tests) needs the full run.
 docs/openapi.yaml and docs/receiving-webhooks.md are site inputs and Gradle test inputs, so they
 keep the full run, which always includes the docs-site gates: docs_site is true whenever docs_only
-is false, and for a documentation-only change only when it touches the site's content or samples.
+is false, and for a documentation-only change when it touches the site's content or samples or any
+other repository file the site publishes or its checks read (the published and checkOnly lists of
+docs-site/public-sources.json, for example SECURITY.md and docs/design/dashboard.md).
 
 Everything else (Markdown under backend/, scripts/, deploy/, postman/, config/ or .github/, and
 every non-Markdown file) needs the full run, and so does an empty list. Standard library only.
 """
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -48,6 +51,13 @@ GRADLE_TEST_INPUTS = frozenset(
     {'docs/receiving-webhooks.md', 'docs/observability.md', 'docs/identity-operations.md'})
 GRADLE_TEST_INPUT_DIRECTORIES = ('docs/runbooks/',)
 DOCS_SITE_CONTENT_DIRECTORIES = ('docs-site/src/content/', 'docs-site/samples/')
+PUBLIC_SOURCES = Path(__file__).resolve().parent.parent / 'docs-site' / 'public-sources.json'
+
+
+def docs_site_inputs(sources_file=PUBLIC_SOURCES):
+    """The repository files and directories (ending in /) that the site publishes or its checks read."""
+    sources = json.loads(sources_file.read_text(encoding='utf-8'))
+    return tuple(sorted(set(sources.get('published', [])) | set(sources.get('checkOnly', []))))
 
 
 def classify(path):
@@ -77,9 +87,16 @@ def decide(paths):
     return documentation_only, lines
 
 
-def docs_site_needed(paths, documentation_only):
-    """Whether the docs-site gates run: on every full run, and for site content or samples."""
-    return not documentation_only or any(path.strip().startswith(DOCS_SITE_CONTENT_DIRECTORIES) for path in paths)
+def docs_site_needed(paths, documentation_only, inputs=None):
+    """Whether the docs-site gates run: on every full run, for site content or samples, and for any
+    repository file of docs-site/public-sources.json's published and checkOnly lists."""
+    inputs = docs_site_inputs() if inputs is None else inputs
+
+    def site_input(path):
+        return path.startswith(DOCS_SITE_CONTENT_DIRECTORIES) or any(
+            path == entry or (entry.endswith('/') and path.startswith(entry)) for entry in inputs)
+
+    return not documentation_only or any(site_input(path.strip()) for path in paths if path.strip())
 
 
 def main(argv=None):
