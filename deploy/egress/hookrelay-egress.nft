@@ -11,9 +11,11 @@
 #     platform address, TCP 443 to public addresses, nothing else, and no IPv6 at all. SSRF is therefore enforced twice: by the application's connection-time
 #     checks (ADR-026) and here, independently of the JVM (guarantee G13).
 #   - data (hr-data): the backend (172.29.0.20) may open PostgreSQL (172.29.0.10:5432) and AMQP
-#     (172.29.0.11:5672) only; Keycloak (172.29.0.12, step A.1) may open PostgreSQL only; PostgreSQL
+#     (172.29.0.11:5672) only; Keycloak (172.29.0.12, step A.1) may open PostgreSQL only; Prometheus
+#     (172.29.0.50, ADR-040) may open RabbitMQ's metrics listener (172.29.0.11:15692) only; PostgreSQL
 #     and RabbitMQ open nothing.
 #   - edge (hr-edge): Caddy (172.30.0.10) may open the backend's API (8080) and readiness (9090);
+#     Prometheus (172.30.0.50, ADR-040) may open the backend's management listener (9090) only;
 #     Caddy, the backend (172.30.0.20) and the frontend (172.30.0.40, FRONTEND_PLAN F.3) may open
 #     Keycloak's HTTP listener (172.30.0.30:8080, step A.1). Keycloak's management port 9000 (health,
 #     metrics) is open to no container: its own health check uses 127.0.0.1. Caddy may open the
@@ -22,6 +24,14 @@
 #   - kc-egress (hr-kc-egress, 172.32.0.0/24, step A.1): only when the SMTP overlay compose.smtp.yml
 #     runs; Keycloak (172.32.0.30) may open TCP 465 and 587 to public addresses (its SMTP relay),
 #     nothing else, no IPv6, and no new connection enters the bridge.
+#   - obs (hr-obs, 172.33.0.0/24, monitoring, ADR-040): Prometheus (172.33.0.10) may open
+#     Alertmanager (172.33.0.20:9093) and Grafana (172.33.0.30) may open Prometheus (9090); nothing
+#     else, no IPv6. The network is internal, so nothing on it reaches the Internet.
+#   - alert-egress (hr-alert-egress, 172.34.0.0/24, ADR-040): Alertmanager (172.34.0.20) may open the
+#     configured SMTP relay only: the addresses of alert_smtp_v4 on the one TCP port of
+#     HOOKRELAY_ALERT_SMTP_PORT (465 or 587), both filled by the loader; nothing without them, nothing
+#     else (no special-purpose or platform address, no IPv6), and no new connection enters the bridge.
+#     The staging host's compose.alert-private.yml does not create the network at all.
 #   - ingress (hr-ingress, Caddy's outbound network): TCP 80 and 443 to public addresses (ACME,
 #     certificate status), nothing else.
 #   - edge admission (decision D-07): every new connection to Caddy passes chain edge_admission, on
@@ -34,8 +44,9 @@
 #     80/443 after the edge admission. The application, management, database and broker ports are
 #     never published anyway.
 #   - any other bridge named hr-* (a network added to the stack without its chain here): nothing
-#     leaves it (counter unknown_bridge_denied). The smoke override and the SMTP overlay use only
-#     the bridge names above; the staging receiver's network is Docker's default br-* name.
+#     leaves it (counter unknown_bridge_denied). The smoke override and the SMTP and private-alert
+#     overlays use only the bridge names above; the staging receiver's network is Docker's default
+#     br-* name.
 #
 # Version. The table's comment is "hookrelay-egress-policy sha256:<SHA-256 of this file>": the
 # loader replaces the placeholder below with the file's digest, and deploy/bin/deploy.sh refuses to
@@ -128,6 +139,13 @@ table inet hookrelay_egress {
 		flags interval
 	}
 
+	# Filled by the loader: the IPv4 addresses (or CIDRs) of the SMTP relay that sends alert email
+	# (HOOKRELAY_ALERT_SMTP_V4, ADR-040). Chain alert_smtp_targets admits only them, on one port.
+	set alert_smtp_v4 {
+		type ipv4_addr
+		flags interval
+	}
+
 	# Filled by the loader when the operator pins Azure Storage ServiceTag IPv4 ranges for backups
 	# (HOOKRELAY_BACKUP_EGRESS_V4). When non-empty, chain backup_targets restricts backup egress
 	# to these ranges on TCP 443.
@@ -155,6 +173,12 @@ table inet hookrelay_egress {
 	counter kc_egress_denied {
 	}
 
+	counter obs_denied {
+	}
+
+	counter alert_egress_denied {
+	}
+
 	counter edge_denied {
 	}
 
@@ -178,6 +202,9 @@ table inet hookrelay_egress {
 		oifname "hr-backup" ct state new counter name "backup_denied" drop
 		iifname "hr-kc-egress" jump from_kc_egress
 		oifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop
+		iifname "hr-obs" jump from_obs
+		iifname "hr-alert-egress" jump from_alert_egress
+		oifname "hr-alert-egress" ct state new counter name "alert_egress_denied" drop
 		iifname "hr-edge" jump from_edge
 		iifname "hr-ingress" jump from_ingress
 		# New connections to Caddy that Docker's DNAT forwards (IPv4 clients of the published ports).
@@ -213,6 +240,8 @@ table inet hookrelay_egress {
 		ip saddr 172.29.0.20 ip daddr 172.29.0.11 tcp dport 5672 accept
 		# A.1: Keycloak's own database (database keycloak, role keycloak) and nothing else.
 		ip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept
+		# ADR-040: Prometheus scrapes RabbitMQ's metrics listener (rabbitmq_prometheus) and nothing else.
+		ip saddr 172.29.0.50 ip daddr 172.29.0.11 tcp dport 15692 accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-data-deny: " level warn
 		counter name "data_denied" drop
 	}
@@ -254,6 +283,8 @@ table inet hookrelay_egress {
 		ct state established,related accept
 		ct state invalid drop
 		ip saddr 172.30.0.10 ip daddr 172.30.0.20 tcp dport { 8080, 9090 } accept
+		# ADR-040: Prometheus scrapes the backend's management listener (/actuator/prometheus), never 8080.
+		ip saddr 172.30.0.50 ip daddr 172.30.0.20 tcp dport 9090 accept
 		# A.1: Caddy (.10), backend (.20) and frontend (.40, from F.3) reach Keycloak's HTTP listener only.
 		ip saddr { 172.30.0.10, 172.30.0.20, 172.30.0.40 } ip daddr 172.30.0.30 tcp dport 8080 accept
 		# F.3: Caddy reaches the dashboard's listener; the dashboard reaches the backend's API listener only.
@@ -276,6 +307,38 @@ table inet hookrelay_egress {
 		tcp dport { 465, 587 } accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-kc-egress-deny: " level warn
 		counter name "kc_egress_denied" drop
+	}
+
+	# Monitoring (ADR-040, network obs of compose.prod.yml): Prometheus's alerts to Alertmanager and
+	# Grafana's queries to Prometheus, nothing else.
+	chain from_obs {
+		meta nfproto ipv6 counter name "obs_denied" drop
+		ct state established,related accept
+		ct state invalid drop
+		ip saddr 172.33.0.10 ip daddr 172.33.0.20 tcp dport 9093 accept
+		ip saddr 172.33.0.30 ip daddr 172.33.0.10 tcp dport 9090 accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-obs-deny: " level warn
+		counter name "obs_denied" drop
+	}
+
+	# Filled by the loader with HOOKRELAY_ALERT_SMTP_V4 and HOOKRELAY_ALERT_SMTP_PORT: "ip daddr
+	# @alert_smtp_v4 tcp dport <port> accept". Empty without them, so Alertmanager then sends nothing.
+	chain alert_smtp_targets {
+	}
+
+	# Alertmanager's alert email (172.34.0.20, ADR-040): the configured SMTP relay's addresses on its one
+	# port, and nothing else.
+	chain from_alert_egress {
+		meta nfproto ipv6 counter name "alert_egress_denied" drop
+		ip saddr != 172.34.0.20 counter name "alert_egress_denied" drop
+		ct state established,related accept
+		ct state invalid drop
+		ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @bogons_v4 counter name "alert_egress_denied" drop
+		ip daddr @platform_v4 counter name "alert_egress_denied" drop
+		jump alert_smtp_targets
+		limit rate 10/second burst 20 packets log prefix "hookrelay-alert-egress-deny: " level warn
+		counter name "alert_egress_denied" drop
 	}
 
 	# Caddy's own outbound traffic: ACME and certificate status over HTTP(S), and DNS.

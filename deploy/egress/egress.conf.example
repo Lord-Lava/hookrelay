@@ -21,3 +21,11 @@ HOOKRELAY_EDGE_SOURCES_V4=
 # ServiceTag prefixes). When set, hr-backup permits TCP 443 only to these ranges; when empty,
 # hr-backup permits TCP 443 to public non-bogon, non-platform IPv4 addresses only.
 HOOKRELAY_BACKUP_EGRESS_V4=
+
+# The SMTP relay of the alert email (ADR-040): its IPv4 addresses or CIDRs, and its port, 465 or 587.
+# Set both on the beta host and in production (deploy.sh refuses alert email otherwise, and checks
+# that HOOKRELAY_ALERT_SMTP_HOST of deploy/.env.prod resolves to these addresses only); leave both
+# empty on the staging host, whose Alertmanager sends nothing (HOOKRELAY_ALERT_RECEIVER=private).
+# Re-check the provider's addresses when it changes them, then systemctl reload hookrelay-egress.
+HOOKRELAY_ALERT_SMTP_V4=
+HOOKRELAY_ALERT_SMTP_PORT=

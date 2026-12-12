@@ -32,6 +32,11 @@
 #   HOOKRELAY_EDGE_SOURCES_V4 optional: the published IPv4 ranges of the WAF/CDN in front of the
 #                             host; when set, only they may open connections to Caddy, on the
 #                             forward and on the input path, and no IPv6 client may.
+#   HOOKRELAY_ALERT_SMTP_V4   the IPv4 addresses or CIDRs of the SMTP relay that sends alert email
+#   HOOKRELAY_ALERT_SMTP_PORT and its port, 465 or 587 (ADR-040): both set, or neither. Alertmanager
+#                             (hr-alert-egress) may then open exactly those addresses on that port;
+#                             without them it reaches nothing (the staging host's private receivers
+#                             send nothing). deploy/bin/deploy.sh refuses alert email without them.
 # Lists are separated by commas or spaces. Every failure exits non-zero before anything changes.
 set -euo pipefail
 
@@ -113,6 +118,13 @@ if [ -z "$dns_v4" ] && [ -f "$docker_daemon_config" ] && grep -q '"dns"' "$docke
 fi
 edge_v4=$(ipv4_list HOOKRELAY_EDGE_SOURCES_V4 "$(setting HOOKRELAY_EDGE_SOURCES_V4)")
 backup_v4=$(ipv4_list HOOKRELAY_BACKUP_EGRESS_V4 "$(setting HOOKRELAY_BACKUP_EGRESS_V4)")
+alert_smtp_v4=$(ipv4_list HOOKRELAY_ALERT_SMTP_V4 "$(setting HOOKRELAY_ALERT_SMTP_V4)")
+alert_smtp_port=$(setting HOOKRELAY_ALERT_SMTP_PORT)
+if [ -n "$alert_smtp_v4$alert_smtp_port" ]; then
+	[ -n "$alert_smtp_v4" ] && [ -n "$alert_smtp_port" ] ||
+		fail "HOOKRELAY_ALERT_SMTP_V4 and HOOKRELAY_ALERT_SMTP_PORT must be set together (the SMTP relay of the alert email)"
+	[[ $alert_smtp_port =~ ^(465|587)$ ]] || fail "HOOKRELAY_ALERT_SMTP_PORT must be 465 or 587"
+fi
 
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
@@ -131,6 +143,10 @@ batch="$workdir/hookrelay-egress-load.nft"
 	if [ -n "$backup_v4" ]; then
 		printf 'add element inet hookrelay_egress backup_endpoints_v4 { %s }\n' "$backup_v4"
 		printf 'add rule inet hookrelay_egress backup_targets jump backup_targets_only\n'
+	fi
+	if [ -n "$alert_smtp_v4" ]; then
+		printf 'add element inet hookrelay_egress alert_smtp_v4 { %s }\n' "$alert_smtp_v4"
+		printf 'add rule inet hookrelay_egress alert_smtp_targets ip daddr @alert_smtp_v4 tcp dport %s accept\n' "$alert_smtp_port"
 	fi
 } >"$batch"
 
@@ -156,4 +172,4 @@ sysctl -q -w net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6t
 	fail "net.bridge.bridge-nf-call-iptables could not be set to 1 (rules between containers of one bridge would not apply)"
 nft -c -f "$batch"
 nft -f "$batch"
-echo "load-egress-policy: table inet hookrelay_egress loaded, $marker (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off}; backup targets: ${backup_v4:-public 443})"
+echo "load-egress-policy: table inet hookrelay_egress loaded, $marker (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off}; backup targets: ${backup_v4:-public 443}; alert SMTP relay: ${alert_smtp_v4:+$alert_smtp_v4 port $alert_smtp_port}${alert_smtp_v4:-none})"
