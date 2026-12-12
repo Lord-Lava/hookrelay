@@ -57,6 +57,11 @@ class ClassifyChangesTest(unittest.TestCase):
             'dashboard source': ['frontend/README.md', 'frontend/src/app/page.tsx'],
             'dashboard lock file': ['frontend/package-lock.json'],
             'dashboard npm settings': ['frontend/.npmrc'],
+            'docs site package': ['docs-site/package.json'],
+            'docs site lock file': ['docs-site/package-lock.json'],
+            'docs site component': ['docs-site/src/content/docs/index.mdx', 'docs-site/src/components/Claim.astro'],
+            'docs site readme': ['docs-site/README.md'],
+            'docs site check': ['docs-site/scripts/scan-dist.ts'],
             'no changes': [],
             'blank lines only': ['', '  '],
         }
@@ -106,8 +111,45 @@ class ClassifyChangesTest(unittest.TestCase):
 
             # Then
             self.assertEqual(0, status)
-            self.assertEqual('earlier=1\ndocs_only=true\n', output_file.read_text())
-            self.assertTrue(stdout.getvalue().endswith('docs_only=true\n'))
+            self.assertEqual('earlier=1\ndocs_site=false\ndocs_only=true\n', output_file.read_text())
+            self.assertTrue(stdout.getvalue().endswith('docs_site=false\ndocs_only=true\n'))
+
+    # ==================== DOCUMENTATION SITE TESTS ====================
+
+    def test_givenDocsSiteChangeOnly_whenClassified_thenDocsSiteJobsOnly(self):
+        cases = {
+            'a page': ['docs-site/src/content/docs/quickstart.mdx'],
+            'a sample': ['docs-site/samples/python/verify.py'],
+            'pages, samples and a guide': ['docs-site/src/content/docs/index.mdx', 'docs-site/samples/go/verify.go',
+                                           'docs/testing.md'],
+        }
+        for case, paths in cases.items():
+            with self.subTest(case):
+                # When
+                documentation_only, _ = classify_changes.decide(paths)
+
+                # Then: the backend and dashboard jobs are skipped, the docs-site gates run
+                self.assertTrue(documentation_only)
+                self.assertTrue(classify_changes.docs_site_needed(paths, documentation_only))
+
+    def test_givenContractSourceOrFullRun_whenClassified_thenDocsSiteGatesRunWithEverything(self):
+        for paths in (['docs/openapi.yaml'], ['docs/receiving-webhooks.md'], ['docs-site/package.json'],
+                      ['backend/build.gradle.kts']):
+            with self.subTest(paths[0]):
+                # When
+                documentation_only, _ = classify_changes.decide(paths)
+
+                # Then
+                self.assertFalse(documentation_only)
+                self.assertTrue(classify_changes.docs_site_needed(paths, documentation_only))
+
+    def test_givenMarkdownOutsideTheSite_whenClassified_thenNoDocsSiteGates(self):
+        # When
+        documentation_only, _ = classify_changes.decide(['docs/testing.md', 'README.md'])
+
+        # Then
+        self.assertTrue(documentation_only)
+        self.assertFalse(classify_changes.docs_site_needed(['docs/testing.md', 'README.md'], documentation_only))
 
 
 if __name__ == '__main__':
