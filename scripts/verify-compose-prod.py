@@ -3480,9 +3480,11 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
                                   f'authentication/required-actions/{action}/config', '-r', 'hookrelay',
                                   '--config', kcadm_config, timeout=120)
         try:
-            cooldowns[action] = json.loads(action_config.stdout or '{}').get('config', {}).get('emailResendCooldownSeconds')
+            document = json.loads(action_config.stdout or '{}')
         except json.JSONDecodeError:
-            cooldowns[action] = None
+            document = None
+        config = document.get('config') if isinstance(document, dict) else None
+        cooldowns[action] = config.get('emailResendCooldownSeconds') if isinstance(config, dict) else None
     live.exec('keycloak', 'rm', '-f', kcadm_config, timeout=30)
     try:
         realm = json.loads(realm_settings.stdout or '{}')
