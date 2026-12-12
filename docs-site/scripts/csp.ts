@@ -9,8 +9,9 @@
 // Code emit style attributes that build.inlineStylesheets cannot remove). Fails when a set differs
 // from the reviewed one (an upgrade or a new page that changes them needs a reviewed update: rerun
 // with --write-expected and review the diff), when a page has an inline <style> element, an inline
-// event handler or a javascript: URL, when the policy allows 'unsafe-inline', 'unsafe-eval',
-// 'unsafe-hashes' or 'strict-dynamic' for scripts, when a header line exceeds Cloudflare's 2,000
+// event handler or a javascript: URL, when _headers differs in any way from the policy of
+// scripts/lib/headers-policy.ts (a directive's source list, a header's value, a missing or an extra
+// header or rule), when a header line exceeds Cloudflare's 2,000
 // characters or the file its 100 rules (then the style exception needs a reviewed decision; the
 // plan's fallback is style-src 'unsafe-inline', never automatic), or when the build carries a
 // Content-Security-Policy <meta> element (the header must be the only policy).
@@ -19,6 +20,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { releaseInfo } from '../src/release.ts';
+import { ASSET_CACHE_CONTROL, ASSET_PATTERN, expectedPageHeaders, headerSetProblems, parseHeaders } from './lib/headers-policy.ts';
 import { SITE_ROOT, report } from './lib/paths.ts';
 
 export const MAX_LINE = 2000;
@@ -95,8 +97,14 @@ export function renderHeaders(template: string, scriptHashes: string[], styleHas
     .join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 
-/** Problems of a rendered _headers file. */
-export function headerProblems(headers: string): string[] {
+/**
+ * Problems of a rendered _headers file: Cloudflare's limits, and exactly the rules of Section 9
+ * (scripts/lib/headers-policy.ts): "/*" sets exactly the reviewed headers, with the policy's every
+ * directive at exactly its sources plus the reviewed hashes, and "/_astro/*" only replaces
+ * Cache-Control with the immutable value.
+ */
+export function headerProblems(headers: string, scriptHashes: readonly string[], styleHashes: readonly string[],
+  preview: boolean): string[] {
   const problems: string[] = [];
   const lines = headers.split('\n');
   for (const [index, line] of lines.entries()) {
@@ -104,26 +112,29 @@ export function headerProblems(headers: string): string[] {
       problems.push(`csp: _headers line ${index + 1} has ${line.length} characters (Cloudflare allows ${MAX_LINE})`);
     }
   }
-  const rules = lines.filter((line) => line !== '' && !line.startsWith(' ')).length;
-  if (rules > MAX_RULES) {
-    problems.push(`csp: _headers has ${rules} rules (Cloudflare allows ${MAX_RULES})`);
+  const rules = parseHeaders(headers);
+  if (rules.length > MAX_RULES) {
+    problems.push(`csp: _headers has ${rules.length} rules (Cloudflare allows ${MAX_RULES})`);
   }
-  const policies = lines.filter((line) => /^\s+Content-Security-Policy:/i.test(line));
-  if (policies.length !== 1) {
-    problems.push(`csp: _headers must set exactly one Content-Security-Policy, found ${policies.length}`);
+  const patterns = rules.map((rule) => rule.pattern);
+  if (JSON.stringify(patterns) !== JSON.stringify(['/*', ASSET_PATTERN])) {
+    problems.push(`csp: _headers must have exactly the rules /* and ${ASSET_PATTERN}, found ${patterns.join(', ') || 'none'}`);
   }
-  for (const policy of policies) {
-    const scriptSource = /script-src ([^;]*)/.exec(policy)?.[1] ?? '';
-    for (const keyword of ["'unsafe-inline'", "'unsafe-eval'", "'unsafe-hashes'", "'strict-dynamic'", '*', 'data:', 'https:']) {
-      if (scriptSource.split(/\s+/).includes(keyword)) {
-        problems.push(`csp: script-src allows ${keyword}`);
-      }
+  const page = rules.find((rule) => rule.pattern === '/*');
+  if (page) {
+    const names = page.set.map(([name]) => name.toLowerCase());
+    for (const name of names.filter((name, index) => names.indexOf(name) !== index)) {
+      problems.push(`csp: /* sets ${name} twice`);
     }
-    for (const directive of ["default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "object-src 'none'", "form-action 'none'"]) {
-      if (!policy.includes(directive)) {
-        problems.push(`csp: the policy lacks ${directive}`);
-      }
-    }
+    if (page.remove.length > 0) problems.push(`csp: /* removes ${page.remove.join(', ')}`);
+    const actual = new Map(page.set.map(([name, value]) => [name.toLowerCase(), value]));
+    problems.push(...headerSetProblems(actual, expectedPageHeaders(scriptHashes, styleHashes, preview), scriptHashes,
+      styleHashes, 'csp: /*', true));
+  }
+  const assets = rules.find((rule) => rule.pattern === ASSET_PATTERN);
+  if (assets && (JSON.stringify(assets.remove) !== '["cache-control"]'
+      || JSON.stringify(assets.set) !== JSON.stringify([['Cache-Control', ASSET_CACHE_CONTROL]]))) {
+    problems.push(`csp: ${ASSET_PATTERN} must only replace Cache-Control with "${ASSET_CACHE_CONTROL}"`);
   }
   return problems;
 }
@@ -170,7 +181,8 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   }
   const headers = renderHeaders(readFileSync(path.join(SITE_ROOT, 'src', 'headers.template'), 'utf8'),
     scripts.map((script) => script.hash), styles.map((style) => style.hash), releaseInfo().preview);
-  problems.push(...headerProblems(headers));
+  problems.push(...headerProblems(headers, scripts.map((script) => script.hash), styles.map((style) => style.hash),
+    releaseInfo().preview));
   writeFileSync(path.join(values.dist, '_headers'), headers);
   const longest = Math.max(...headers.split('\n').map((line) => line.length));
   console.log(`csp: ${scripts.length} inline scripts and ${styles.length} style attributes hashed; `
