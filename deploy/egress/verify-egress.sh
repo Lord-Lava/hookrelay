@@ -247,23 +247,35 @@ expect_blocked() { # JSON, label, targets...
 		if [ "$outcome" = timeout ]; then pass "$label: $target blocked (no answer)"; else failed "$label: $target not blocked: $outcome"; fi
 	done
 }
-routed_into() { # address bridge: the host routes the address into the bridge (ip route get)
-	ip route get "$1" 2>/dev/null | grep -Eq "(^| )dev $2( |\$)"
+route_into() { # address bridge -> 0 routed into the bridge, 1 routed elsewhere or no route, 2 ip failed
+	local route status
+	route=$(ip route get "$1" 2>&1)
+	status=$?
+	if [ "$status" -ne 0 ]; then
+		case $route in *"Network is unreachable"* | *"No route to host"*) return 1 ;; esac
+		return 2
+	fi
+	grep -Eq "(^| )dev $2( |\$)" <<<"$route" && return 0
+	return 1
 }
 # The inbound probes into hr-obs and hr-alert-egress assume the host routes their subnets into the
-# bridges (Docker gives an internal network's bridge its gateway address too). Without such a route
-# the packet would leave by the default route instead, so the target is reported as inconclusive
-# rather than probed; the first staging run confirms the route (deploy/README.md, Verification).
-monitoring_inbound_targets() { # candidate targets (address:port) -> those routed into their bridge
-	local target address bridge
+# bridges (Docker gives an internal network's bridge its gateway address too). A target the host routes
+# elsewhere, or not at all, would leave by another interface, so it is reported as inconclusive
+# (NOT VERIFIED) rather than probed; the first staging run confirms the route (deploy/README.md,
+# Verification). An error of ip route get itself (no ip binary, an unexpected failure) is a FAIL.
+monitoring_inbound_targets() { # candidate targets (address:port) -> the array routed_targets
+	local target address bridge status
+	routed_targets=()
 	for target in "$@"; do
 		address=${target%:*}
 		case $address in 172.33.0.*) bridge=hr-obs ;; 172.34.0.*) bridge=hr-alert-egress ;; *) continue ;; esac
-		if routed_into "$address" "$bridge"; then
-			printf '%s\n' "$target"
-		else
-			echo "[NOT VERIFIED] inconclusive: no host route from $address into $bridge (ip route get), so $target is not probed" >&2
-		fi
+		route_into "$address" "$bridge"
+		status=$?
+		case $status in
+		0) routed_targets+=("$target") ;;
+		1) echo "[NOT VERIFIED] inconclusive: the host routes $address elsewhere or not at all, not into $bridge (ip route get), so $target is not probed" ;;
+		*) failed "cannot read the host's route to $address (ip route get failed), so $target is not probed" ;;
+		esac
 	done
 }
 expect_growth() { # counter, before, minimum
@@ -526,7 +538,8 @@ if [ -n "$prometheus" ]; then
 	alert_before=$(counter alert_egress_denied)
 	candidates=(172.33.0.10:443)
 	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then candidates+=(172.34.0.20:443); fi
-	mapfile -t inbound_targets < <(monitoring_inbound_targets "${candidates[@]}")
+	monitoring_inbound_targets "${candidates[@]}"
+	inbound_targets=("${routed_targets[@]}")
 	if [ "${#inbound_targets[@]}" -gt 0 ]; then
 		monitoring_inbound=$(probe_from "$network" 172.28.0.99 "${inbound_targets[@]}")
 		echo "obs and alert-egress inbound probe results (from egress 172.28.0.99): $monitoring_inbound"
@@ -658,7 +671,10 @@ elif create_restore_network; then
 	if [ -n "$prometheus" ]; then candidates+=(172.33.0.10:443); fi
 	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then candidates+=(172.34.0.20:443); fi
 	restore_inbound=()
-	[ "${#candidates[@]}" -eq 0 ] || mapfile -t restore_inbound < <(monitoring_inbound_targets "${candidates[@]}")
+	if [ "${#candidates[@]}" -gt 0 ]; then
+		monitoring_inbound_targets "${candidates[@]}"
+		restore_inbound=("${routed_targets[@]}")
+	fi
 	obs_before=$(counter obs_denied)
 	alert_before=$(counter alert_egress_denied)
 	restore_output=$(probe_from "$restore_network" 172.35.0.99 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80 \
