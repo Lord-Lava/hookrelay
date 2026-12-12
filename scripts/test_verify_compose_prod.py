@@ -3752,3 +3752,31 @@ class MonitoringPolicyTest(unittest.TestCase):
                 # Then
                 self.assertEqual(flagged, any('set alert_smtp_v4' in detail for detail in details), f'{label}: {details}')
                 self.assertEqual({'192.0.2.25'} if flagged else set(), verify.nft_set(policy, 'alert_smtp_v4'), label)
+
+    # ==================== NATIVE VALIDATION ====================
+
+    def test_givenMissingMonitoringImage_whenValidated_thenOnlyThePresentImagesToolRuns(self):
+        # CodeRabbit review of PR #95, comment 4897865891: a missing service is check_monitoring's
+        # violation, not a traceback
+        cases = {
+            'neither': (None, None, set()),
+            'Prometheus only': ('prom/prometheus:pinned', None, {'promtool'}),
+            'Alertmanager only': (None, 'prom/alertmanager:pinned', {'amtool'}),
+            'both': ('prom/prometheus:pinned', 'prom/alertmanager:pinned', {'promtool', 'amtool'}),
+        }
+        for label, (prometheus, alertmanager, tools) in cases.items():
+            with self.subTest(label):
+                # Given
+                calls = []
+
+                def run(command, **kwargs):
+                    calls.append(command)
+                    return subprocess.CompletedProcess(command, 0, 'SUCCESS', '')
+
+                # When
+                with mock.patch.object(verify.subprocess, 'run', run):
+                    verify.monitoring_validate(prometheus, alertmanager, self.render)
+
+                # Then
+                self.assertEqual(tools, {command[command.index('--entrypoint') + 1] for command in calls}, label)
+                self.assertNotIn(None, [part for command in calls for part in command], label)

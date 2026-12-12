@@ -2431,9 +2431,20 @@ ROUTE_EXPECTATIONS = (('severity=critical alertname=HookRelayTargetDown', 'page'
 def monitoring_validate(prometheus_image, alertmanager_image, render_module):
     """promtool check config of prometheus.prod.yml (with the rule directory mounted where Prometheus
     reads it) and amtool check-config and route tests of both rendered Alertmanager configurations, in
-    the pinned images of compose.prod.yml, offline."""
+    the pinned images of compose.prod.yml, offline. A missing image (its service is missing, which
+    check_monitoring reports) skips that tool's checks instead of failing with a traceback (CodeRabbit
+    review of PR #95, comment 4897865891)."""
     found = []
     base = ['docker', 'run', '--rm', '--network', 'none', '--read-only', '--user', '65534:65534']
+    if prometheus_image:
+        found.extend(_promtool_check(base, prometheus_image))
+    if alertmanager_image:
+        found.extend(_amtool_checks(base, alertmanager_image, render_module))
+    return found
+
+
+def _promtool_check(base, prometheus_image):
+    found = []
     result = subprocess.run(base + ['--entrypoint', 'promtool', '-e', 'HOOKRELAY_ENVIRONMENT=check',
                                     '-v', f'{PROMETHEUS_PROD_CONFIG.parent}:/etc/prometheus/config:ro',
                                     '-v', f'{DEPLOY / "alerts"}:/etc/prometheus/alerts:ro', prometheus_image,
@@ -2442,6 +2453,11 @@ def monitoring_validate(prometheus_image, alertmanager_image, render_module):
     if result.returncode != 0 or 'SUCCESS' not in result.stdout + result.stderr:
         found.append(Violation('monitoring-validate', 'promtool check config of prometheus.prod.yml failed: '
                                                       f'{(result.stderr or result.stdout).strip()[-300:]}'))
+    return found
+
+
+def _amtool_checks(base, alertmanager_image, render_module):
+    found = []
     routing = ALERTMANAGER_ROUTING.read_text(encoding='utf-8')
     smtp = {'HOOKRELAY_ALERT_SMTP_HOST': 'smtp.relay.hookrelay-check.net', 'HOOKRELAY_ALERT_SMTP_PORT': '465',
             'HOOKRELAY_ALERT_SMTP_FROM': 'alerts@hookrelay-check.net', 'HOOKRELAY_ALERT_SMTP_TO': 'ops@hookrelay-check.net',
@@ -2713,8 +2729,8 @@ def run_static():
                        + check_prometheus_config(load_yaml_subset()(PROMETHEUS_PROD_CONFIG.read_text(encoding='utf-8')))
                        + check_alert_receivers(render_module, ALERTMANAGER_ROUTING.read_text(encoding='utf-8'), env_text)
                        + check_alert_private(private_config)
-                       + monitoring_validate(services['prometheus']['image'], services['alertmanager']['image'],
-                                             render_module)),
+                       + monitoring_validate((services.get('prometheus') or {}).get('image'),
+                                             (services.get('alertmanager') or {}).get('image'), render_module)),
         'backup-repository': (check_backup_repository(config, DEFAULT_REPOSITORY_PATH)
                               + check_backup_repository(override_config, OVERRIDE_REPOSITORY_PATH)),
         'caddy': caddy,
