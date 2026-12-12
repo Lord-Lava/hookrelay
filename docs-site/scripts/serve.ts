@@ -39,12 +39,25 @@ export function headersFor(rules: HeaderRule[], pathname: string): Map<string, s
   return headers;
 }
 
+/**
+ * The file under dist/ that a decoded request path names, or null when the path leaves dist/ (a
+ * `..` segment, also one spelled %2F-encoded, that ends in dist/'s parent or in a sibling directory
+ * whose name starts with dist/'s) or contains a NUL byte.
+ */
+export function fileFor(dist: string, pathname: string): string | null {
+  if (pathname.includes('\0')) return null;
+  const file = path.join(dist, pathname);
+  const relative = path.relative(dist, file);
+  if (relative === '') return file;
+  return relative.split(path.sep)[0] === '..' || path.isAbsolute(relative) ? null : file;
+}
+
 export function serve(dist: string, port: number): Server {
   const rules = parseHeaders(readFileSync(path.join(dist, '_headers'), 'utf8'));
   return createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
-    let file = path.join(dist, pathname);
-    if (!file.startsWith(dist) || pathname.includes('\0')) {
+    let file = fileFor(dist, pathname);
+    if (file === null) {
       response.writeHead(400).end();
       return;
     }
