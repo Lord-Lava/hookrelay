@@ -162,8 +162,9 @@ one a day. A day without it means alert email is broken
 (docs/runbooks/incident-response.md, "Alerting heartbeat").
 
 Rolling back across this release: `deploy.sh --rollback` (image only) needs nothing. Before you
-check out an older release, remove the two new secrets from the store first (deploy/README.md,
-"Rolling back across this release").
+check out an older release, remove the two new secrets from the store and delete the
+`HOOKRELAY_ALERT_*` lines from `deploy/.env.prod` first; the older `render-secrets.sh` and `deploy.sh`
+refuse them (deploy/README.md, "Rolling back across this release").
 ```
 
 **Released.** None yet.

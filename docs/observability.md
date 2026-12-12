@@ -496,8 +496,8 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
   secret file `alertmanager-smtp-password` (`smtp_auth_password_file`). Alertmanager's only egress
   is public addresses on that one port (`HOOKRELAY_ALERT_SMTP_PORT` of `egress.conf`; optionally
   pinned with `HOOKRELAY_ALERT_SMTP_V4`), like Keycloak's. `HOOKRELAY_ALERT_RECEIVER=private` is for
-  the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and an API host name with the label
-  `staging`): `page` and `ticket` have no integration, so alerts are routed and visible but sent
+  the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and an API host name exactly one label
+  under `staging.hook-relay.dev`): `page` and `ticket` have no integration, so alerts are routed and visible but sent
   nowhere.
 - **Heartbeat.** `HookRelayAlertingHeartbeat` always fires (severity `info`, so `ticket`, mailed
   once a day). Every deployment's smoke requires it active in Alertmanager for `ticket`, and the
