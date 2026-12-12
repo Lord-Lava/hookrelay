@@ -1,10 +1,22 @@
 // Unit tests of scripts/csp.ts (Section 9).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import { headerProblems, inlineScripts, markupProblems, renderHeaders, styleAttributes } from '../scripts/csp.ts';
 
-const TEMPLATE = "# comment\n/*\n  Content-Security-Policy: default-src 'none'; script-src 'self' __SCRIPT_HASHES__; style-src 'self' 'unsafe-hashes' __STYLE_ATTRIBUTE_HASHES__; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'\n__ROBOTS__\n";
+const TEMPLATE = readFileSync(new URL('../src/headers.template', import.meta.url), 'utf8');
+const SCRIPTS = ['sha256-a'];
+const STYLES = ['sha256-b'];
+
+/** The repository's template rendered with the fixture hashes, then one edit applied. */
+function headers(edit: (text: string) => string = (text) => text, preview = true): string {
+  return edit(renderHeaders(TEMPLATE, SCRIPTS, STYLES, preview));
+}
+
+function problems(text: string, preview = true): string[] {
+  return headerProblems(text, SCRIPTS, STYLES, preview);
+}
 
 function sha(text: string): string {
   return `sha256-${createHash('sha256').update(text).digest('base64')}`;
@@ -25,40 +37,69 @@ describe('csp', () => {
     assert.deepEqual(styles.map((style) => style.hash), [sha('--x:1')]);
   });
 
-  test('givenTemplate_whenRendered_thenHashesInTheirDirectivesAndNoindexForPreview', () => {
+  test('givenTemplate_whenRendered_thenEqualsTheReviewedPolicy', () => {
     // When
-    const headers = renderHeaders(TEMPLATE, ['sha256-a'], ['sha256-b'], true);
+    const rendered = headers();
 
     // Then
-    assert.match(headers, /script-src 'self' 'sha256-a';/);
-    assert.match(headers, /style-src 'self' 'unsafe-hashes' 'sha256-b';/);
-    assert.match(headers, /X-Robots-Tag: noindex/);
-    assert.doesNotMatch(headers, /# comment|__/);
-    assert.deepEqual(headerProblems(headers), []);
-    assert.doesNotMatch(renderHeaders(TEMPLATE, [], [], false), /X-Robots-Tag/);
+    assert.match(rendered, /script-src 'self' 'wasm-unsafe-eval' 'sha256-a';/);
+    assert.match(rendered, /style-src 'self' 'unsafe-hashes' 'sha256-b';/);
+    assert.match(rendered, /X-Robots-Tag: noindex/);
+    assert.doesNotMatch(rendered, /^#|__/m);
+    assert.deepEqual(problems(rendered), []);
+    assert.deepEqual(problems(headers((text) => text, false), false), []);
   });
 
-  test('givenWeakScriptSource_whenHeadersChecked_thenFails', () => {
-    for (const keyword of ["'unsafe-inline'", "'unsafe-eval'", "'strict-dynamic'", "'unsafe-hashes'", '*', 'https:']) {
-      // Given
-      const headers = renderHeaders(TEMPLATE.replace('__SCRIPT_HASHES__', keyword), [], [], false);
+  test('givenWeakenedSourceLists_whenHeadersChecked_thenEachFails', () => {
+    const cases: [string, (text: string) => string, string][] = [
+      ['a blob and a CDN script source', (text) => text.replace("script-src 'self'", "script-src 'self' blob: https://cdn.jsdelivr.net"), 'script-src allows blob: https://cdn.jsdelivr.net'],
+      ['any connect target', (text) => text.replace("connect-src 'self'", 'connect-src *'), 'connect-src allows *'],
+      ['inline styles', (text) => text.replace(/style-src [^;]*/, "style-src 'unsafe-inline'"), "style-src allows 'unsafe-inline'"],
+      ['an unsafe script keyword', (text) => text.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'"), "script-src allows 'unsafe-inline'"],
+      ['a hash the review did not approve', (text) => text.replace("'sha256-a'", "'sha256-a' 'sha256-z'"), "script-src allows 'sha256-z'"],
+      ['a dropped reviewed hash', (text) => text.replace(" 'sha256-a'", ''), "script-src lacks 'sha256-a'"],
+      ['a missing directive', (text) => text.replace("frame-ancestors 'none'; ", ''), 'lacks frame-ancestors'],
+      ['an extra directive', (text) => text.replace('upgrade-insecure-requests', "upgrade-insecure-requests; report-uri https://x.example"), 'directive report-uri is not in the reviewed policy'],
+      ['a repeated directive', (text) => text.replace("img-src 'self' data:", "img-src 'self' data:; img-src *"), 'directive img-src is set twice'],
+    ];
+    for (const [name, edit, expected] of cases) {
+      // When
+      const found = problems(headers(edit));
 
-      // When / Then
-      assert.ok(headerProblems(headers).some((problem) => problem.includes(`script-src allows ${keyword}`)), keyword);
+      // Then
+      assert.ok(found.some((problem) => problem.includes(expected)), `${name}: ${found.join(' | ')}`);
     }
+  });
+
+  test('givenRemovedOrChangedSecurityHeaders_whenHeadersChecked_thenEachFails', () => {
+    const cases: [string, (text: string) => string, string][] = [
+      ['no HSTS', (text) => text.replace(/^ {2}Strict-Transport-Security:.*\n/m, ''), 'header strict-transport-security is missing'],
+      ['no nosniff', (text) => text.replace(/^ {2}X-Content-Type-Options:.*\n/m, ''), 'header x-content-type-options is missing'],
+      ['a weaker HSTS', (text) => text.replace('max-age=31536000; includeSubDomains', 'max-age=60'), 'strict-transport-security is "max-age=60"'],
+      ['framing allowed', (text) => text.replace('X-Frame-Options: DENY', 'X-Frame-Options: SAMEORIGIN'), 'x-frame-options is "SAMEORIGIN"'],
+      ['an extra header', (text) => text.replace('/_astro/*', '  Access-Control-Allow-Origin: *\n/_astro/*'), 'header access-control-allow-origin is not in the reviewed policy'],
+      ['a missing noindex on a preview', (text) => text.replace(/^ {2}X-Robots-Tag:.*\n/m, ''), 'header x-robots-tag is missing'],
+      ['an extra rule', (text) => `${text}/api/*\n  X-Extra: 1\n`, 'exactly the rules'],
+      ['a changed asset rule', (text) => text.replace('immutable', 'no-store'), 'must only replace Cache-Control'],
+    ];
+    for (const [name, edit, expected] of cases) {
+      const found = problems(headers(edit));
+      assert.ok(found.some((problem) => problem.includes(expected)), `${name}: ${found.join(' | ')}`);
+    }
+  });
+
+  test('givenReleaseBuildWithNoindex_whenHeadersChecked_thenFails', () => {
+    // Given: a preview's headers used for a release build
+    assert.ok(problems(headers(), false).some((problem) => problem.includes('header x-robots-tag is not in the reviewed policy')));
   });
 
   test('givenHeaderLineOverTheLimit_whenHeadersChecked_thenFails', () => {
     // Given: 40 hashes push the policy line past Cloudflare's 2,000 characters
-    const headers = renderHeaders(TEMPLATE, Array.from({ length: 40 }, (_, index) => sha(String(index))), [], false);
+    const many = Array.from({ length: 40 }, (_, index) => sha(String(index)));
+    const rendered = renderHeaders(TEMPLATE, many, STYLES, true);
 
     // When / Then
-    assert.ok(headerProblems(headers).some((problem) => problem.includes('characters (Cloudflare allows 2000)')));
-  });
-
-  test('givenMissingDirective_whenHeadersChecked_thenFails', () => {
-    const headers = renderHeaders(TEMPLATE.replace("frame-ancestors 'none'; ", ''), [], [], false);
-    assert.ok(headerProblems(headers).some((problem) => problem.includes("lacks frame-ancestors 'none'")));
+    assert.ok(headerProblems(rendered, many, STYLES, true).some((problem) => problem.includes('characters (Cloudflare allows 2000)')));
   });
 
   test('givenMarkupNoHashCanAllow_whenChecked_thenFails', () => {

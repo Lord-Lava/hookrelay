@@ -9,13 +9,10 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { parseHeaders, type HeaderRule } from './lib/headers-policy.ts';
 import { SITE_ROOT } from './lib/paths.ts';
 
-export interface HeaderRule {
-  pattern: string;
-  set: [string, string][];
-  remove: string[];
-}
+export { parseHeaders };
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -23,27 +20,6 @@ const TYPES: Record<string, string> = {
   '.wasm': 'application/wasm', '.pagefind': 'application/octet-stream', '.pf_fragment': 'application/octet-stream',
   '.pf_index': 'application/octet-stream', '.pf_meta': 'application/octet-stream',
 };
-
-export function parseHeaders(text: string): HeaderRule[] {
-  const rules: HeaderRule[] = [];
-  for (const line of text.split('\n')) {
-    if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
-    if (!line.startsWith(' ')) {
-      rules.push({ pattern: line.trim(), set: [], remove: [] });
-      continue;
-    }
-    const rule = rules.at(-1);
-    if (!rule) throw new Error('_headers: a header line before the first path');
-    const trimmed = line.trim();
-    if (trimmed.startsWith('!')) {
-      rule.remove.push(trimmed.slice(1).trim().toLowerCase());
-    } else {
-      const separator = trimmed.indexOf(':');
-      rule.set.push([trimmed.slice(0, separator).trim(), trimmed.slice(separator + 1).trim()]);
-    }
-  }
-  return rules;
-}
 
 function matches(pattern: string, pathname: string): boolean {
   const expression = new RegExp(`^${pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
