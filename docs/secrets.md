@@ -79,6 +79,11 @@ hookrelay.prod.enc.yaml  --copy-->  /etc/hookrelay/hookrelay.prod.enc.yaml (ciph
                                     deploy.sh (checks, then up)                           prod profile: optional:configtree:/run/secrets/
 ```
 
+During a real restore, `scripts/backup/restore-host.sh` copies the two pgBackRest files of its
+`--secrets-dir` (by default this directory) into `/run/hookrelay/.restore.XXXXXXXX/secrets` (the same
+tmpfs, 0700 above 0755 with 0444 files for the uid-999 container) and deletes them on every exit; it
+stores nothing else ([restore-from-backup.md](runbooks/restore-from-backup.md)).
+
 The files of `HOOKRELAY_SECRETS_DIR` are exactly the `secrets:` block of `deploy/compose.prod.yml`
 (`scripts/test_render_secrets.py` compares them):
 

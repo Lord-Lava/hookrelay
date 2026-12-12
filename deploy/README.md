@@ -266,7 +266,8 @@ on the host's disks: it stays on the operator's workstation or in the password m
    with an A record), `HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets` (as the example; `deploy.sh`
    refuses a directory that is not on tmpfs), `HOOKRELAY_DUMP_RECIPIENT` (the classic X25519 age
    recipient of the logical dumps, whose identity lives off the host:
-   [backup-restore.md](../docs/operations/backup-restore.md#first-setup-on-the-host), step 2), `HOOKRELAY_RUNTIME_DIR`, `KEYCLOAK_SMTP_ENABLED=false`, the ACME
+   [backup-restore.md](../docs/operations/backup-restore.md#first-setup-on-the-host), step 2), `HOOKRELAY_HOST_NAME` (the
+   host's `uname -n`, which the real restore checks), `HOOKRELAY_RUNTIME_DIR`, `KEYCLOAK_SMTP_ENABLED=false`, the ACME
    contact, the operator switches (`FANOUT_ENABLED`, `DELIVERY_DISPATCHER_ENABLED`) and
    `RETENTION_ENABLED=false` until backups exist. Download `postgres-image-digest.txt` from the
    GitHub Release for the database image and install the asset on the host:
