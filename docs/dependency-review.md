@@ -2019,12 +2019,17 @@ which found nothing left to cover), D-A23, D-A24, D-A25 and D-A26 are each Accep
   `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9, reason, compensating controls, owner the
   maintainer, review date 2026-12-12, expiry 2027-01-04, removal when a Keycloak image's JDK
   distrusts the intermediates. `deploy/bin/deploy.sh` refuses `KEYCLOAK_SMTP_ENABLED=true`, failing
-  closed, while the ignore file is missing or holds an entry in flow style, or an entry says
-  "Re-review before SMTP", "pending", "proposed" or "not approved" (any case, any line, trailing
-  comments of plain lines ignored), or mentions SMTP, egress, a relay or mail (whole words) without
-  "APPROVED by the maintainer on <YYYY-MM-DD>" with a real date that is not in the future.
+  closed, while the ignore file is missing, holds an entry in flow style or a layout it cannot read
+  with certainty (an entry without exactly one id, content outside an entry, a list item at another
+  indent, a quoted scalar other than a one-line id), or an entry says "Re-review before SMTP",
+  "pending", "proposed", "not approved", "not yet approved" or "withdrawn" (any case, any line,
+  trailing comments of plain lines ignored), or mentions SMTP, egress, a relay or mail (whole words)
+  without the sentence "APPROVED by the maintainer on <YYYY-MM-DD>." (at the start of the statement or
+  after a full stop or semicolon) with a real date that is not in the future.
   `scripts/test_deploy_script.py` pins the committed statement as approved and checks that putting
-  back "PROPOSED ... pending", withdrawing the approval or writing "NOT APPROVED" closes the gate again.
+  back "PROPOSED ... pending", withdrawing the approval or writing "NOT APPROVED" closes the gate
+  again, as does each layout bypass of the independent review (an id after the statement, a quoted id
+  key, a quoted statement, a block scalar with an indentation indicator).
 
 ### Keycloak's email resend cooldown (D-A26)
 
@@ -2038,7 +2043,10 @@ which found nothing left to cover), D-A23, D-A24, D-A25 and D-A26 are each Accep
 - Local evidence (2026-12-12, the built image with `start-dev`): importing the realm file left `GET
   .../required-actions/VERIFY_EMAIL/config` at "120"; `kcadm.sh update .../config -s
   config.emailResendCooldownSeconds=120` set it, kept another key of the same config, and did the same
-  for `UPDATE_EMAIL`.
+  for `UPDATE_EMAIL`. On a realm imported from the realm file before this change (both actions with
+  `"config": {}`, as on the beta), the same `kcadm.sh update` exited 0 and `GET .../config` returned
+  `{"config":{"emailResendCooldownSeconds":"120"}}` for both actions (independent review, 2026-12-12),
+  so `configure-realm.sh` does not stop on the beta's existing realm.
 
 ### The file vault for the relay's key (D-A22)
 

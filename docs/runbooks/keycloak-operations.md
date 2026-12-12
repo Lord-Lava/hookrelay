@@ -239,11 +239,17 @@ until the operator opens its own window the same way; while it is `false`, regis
 
 Prerequisites, all before the window:
 
+- **The file vault (D-A22) is still PROPOSED (lead's recommendation, 2026-12-12), pending
+  maintainer confirmation.** The procedure relies on it: the key reaches Keycloak only as the vault
+  file and never its database. Recommended: a staging verification window may run before the
+  confirmation (it is the evidence for it); the beta enables SMTP only after the maintainer confirms
+  D-A22.
 - **The Trivy exception is approved.** `deploy.sh` refuses `KEYCLOAK_SMTP_ENABLED=true` while an
   entry of [deploy/keycloak/trivyignore.yaml](../../deploy/keycloak/trivyignore.yaml) says "Re-review
-  before SMTP", "pending", "proposed" or "not approved", or mentions SMTP, egress, a relay or mail
-  without "APPROVED by the maintainer on <date>" (a real date, not in the future), and names the
-  entries. CVE-2026-91403 (the JDK's trust in eMudhra intermediates) was re-reviewed for SMTP and
+  before SMTP", "pending", "proposed", "not approved", "not yet approved" or "withdrawn", or mentions
+  SMTP, egress, a relay or mail without the sentence "APPROVED by the maintainer on <date>." (a real
+  date, not in the future), and names the entries; it also refuses a file it cannot read with
+  certainty (every entry a block list item with one id and a block-scalar statement). CVE-2026-91403 (the JDK's trust in eMudhra intermediates) was re-reviewed for SMTP and
   **approved by the maintainer on 2026-12-12**, after a CCADB check that found no eMudhra
   intermediate left uncovered (D-A21, [dependency-review.md](../dependency-review.md#keycloak-smtp-through-resend--2026-12-12-question-q-a03)).
   Editing that statement so that it loses the approval, or any new exception that mentions SMTP, egress,
@@ -330,7 +336,8 @@ staging during the R9.2 game day (P7).
    ```
 
    `--check` must pass; it refuses SMTP on production or an unknown environment, an unapproved
-   exception, another relay or a port other than 465, and a sender or reply-to on a placeholder domain. A monitored
+   exception, another relay or a port other than 465, a sender or reply-to on a placeholder domain, and a
+   sender that is not on the environment's own `notify.<env>.` domain. A monitored
    reply-to address may replace the empty one.
 
 3. If this release changed the host firewall (D-A25 removed 587 from `from_kc_egress`), reload it
@@ -345,7 +352,7 @@ staging during the R9.2 game day (P7).
    trusts no eMudhra root` and `SMTP server of realm hookrelay set to smtp.resend.com:465, implicit
    TLS (password: the vault reference ${vault.smtp-password}); forgot password on`, after `Verify
    Email and Update Email resend no sooner than 120 s after the last email of a user` (D-A26, on
-   every run). Keep the temporary administrator until step 7.
+   every run). Keep the temporary administrator until step 8.
 5. Verify with a test mailbox you control (synthetic names only, never a customer's address):
    - On the environment's dashboard (`https://app.staging.hook-relay.dev` on staging), sign up with the test address. The verification email
      arrives from `HookRelay <no-reply@notify.<env>.hook-relay.dev>`; follow its link (valid 300 s,
@@ -368,18 +375,21 @@ staging during the R9.2 game day (P7).
 6. Delete the test account, the same day, on every environment: signed in as it, the dashboard's
    Account page, "Delete account" (`DELETE /v1/console/me`, step A.7; Keycloak's user is deleted
    within one retry interval). Then, with the temporary administrator, Keycloak lists no user with
-   the test address:
+   the test address (set `test_address` to the mailbox of step 5; the output must be `[ ]`):
 
    ```shell
-   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email=smtp-test@example.org -q exact=true \
+   test_address='<test address of step 5>'
+   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q "email=$test_address" -q exact=true \
      --fields id,username --config /tmp/kcadm.config
    ```
 
 7. Close the window (staging, the same day; on the beta only when the operator turns SMTP off
-   again): `set_setting KEYCLOAK_SMTP_ENABLED false`, `deploy/bin/deploy.sh` (Keycloak is recreated
-   without `kc-egress` and the vault file), and `deploy/keycloak/bin/configure-realm.sh --admin-user
-   tmp-admin` again: it prints `SMTP is off ... forgot password off`. Then, and on the beta when SMTP
-   stays on, delete the temporary administrator.
+   again; otherwise go to step 8): `set_setting KEYCLOAK_SMTP_ENABLED false`, `deploy/bin/deploy.sh`
+   (Keycloak is recreated without `kc-egress` and the vault file), and
+   `deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin` again: it prints `SMTP is off ...
+   forgot password off`.
+8. On every environment, delete `/tmp/kcadm.config` (`dc exec -T keycloak rm -f /tmp/kcadm.config`)
+   and the temporary administrator ([Bootstrap administrator](#bootstrap-administrator)).
 
 Changing a value (another sender): edit `deploy/.env.prod`, `deploy/bin/deploy.sh --check`, then
 step 4. Another relay or port is a reviewed change of the pins `smtp_relay_host` and `smtp_relay_port` in

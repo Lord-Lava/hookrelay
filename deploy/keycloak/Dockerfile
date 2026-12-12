@@ -39,9 +39,9 @@ COPY --from=builder /opt/keycloak/ /opt/keycloak/
 #   - the seven eMudhra-branded intermediates that Sectigo's USERTrust RSA and ECC roots certify, and
 #     which those roots, still in the store, would otherwise keep valid, are blocked by fingerprint
 #     (CCADB AllCertificateRecordsCSVFormatv4, read 2026-12-12: not revoked, valid to 2029-05-13);
-#   - the 32 other eMudhra intermediates certified by a non-eMudhra root chain to AAA Certificate Services,
-#     which this store does not hold (all 32 are revoked in the CCADB); the stage fails if a base image
-#     trusts that root again, so the CCADB check is repeated.
+#   - the 32 other eMudhra intermediates with a non-eMudhra parent are certified by AAA Certificate
+#     Services (all revoked in the CCADB), whose root this store does not hold; the stage fails if a
+#     base image trusts that root again, so that the CCADB check is repeated.
 # The listing is checked to have parsed (one Owner line per entry), and the stage fails if an eMudhra
 # certificate is still trusted. The image has no awk; sed, grep and keytool are part of it. Only the
 # Java files change: Keycloak opens no TLS connection through OpenSSL or the PEM bundles.
