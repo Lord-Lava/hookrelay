@@ -183,8 +183,12 @@ table inet hookrelay_egress {
 
 	chain forward {
 		type filter hook forward priority -10; policy accept;
-		# First: 172.35.0.0/24 is not special-purpose space, so the bogon drops of the other chains do
-		# not keep their bridges out of hr-restore (from_egress would accept TCP 443 to it).
+		# First: 172.32.0.0/24 (hr-kc-egress) and 172.35.0.0/24 (hr-restore) are not special-purpose
+		# space, so the bogon drops of the other chains do not keep their bridges out (from_egress,
+		# from_backup and from_restore accept TCP 443 to public addresses). Each inbound drop comes
+		# before every other bridge's chain; hr-restore's own chain comes before its drop, because its
+		# containers talk to each other.
+		oifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop
 		iifname "hr-restore" jump from_restore
 		oifname "hr-restore" ct state new counter name "restore_denied" drop
 		iifname "hr-egress" jump from_egress
@@ -192,7 +196,6 @@ table inet hookrelay_egress {
 		iifname "hr-backup" jump from_backup
 		oifname "hr-backup" ct state new counter name "backup_denied" drop
 		iifname "hr-kc-egress" jump from_kc_egress
-		oifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop
 		iifname "hr-edge" jump from_edge
 		iifname "hr-ingress" jump from_ingress
 		# New connections to Caddy that Docker's DNAT forwards (IPv4 clients of the published ports).
@@ -243,6 +246,17 @@ table inet hookrelay_egress {
 		counter name "backup_denied" drop
 	}
 
+	# The same restriction for a restore's repository reads from hr-restore, counted as restore_denied
+	# (the loader adds "jump restore_targets_only" here together with the backup one).
+	chain restore_targets {
+	}
+
+	chain restore_targets_only {
+		ip daddr @backup_endpoints_v4 tcp dport 443 accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-restore-deny target: " level warn
+		counter name "restore_denied" drop
+	}
+
 	# PostgreSQL's backup uploads (172.31.0.10 -> Azure Blob Storage over TCP 443) and nothing else.
 	# No bogons/metadata, no Azure platform endpoint, no IPv6, and inbound new connections to hr-backup
 	# are dropped in forward so port 5432 stays reachable from backend on hr-data only.
@@ -263,9 +277,9 @@ table inet hookrelay_egress {
 	}
 
 	# The containers of one restore or drill on hr-restore: the repository over TCP 443 as from_backup
-	# allows it (the same special-purpose and platform drops, the same backup_targets restriction), and
-	# each other (the drill's application check). Any other source address, IPv6 and every other
-	# destination or port are dropped.
+	# allows it (the same special-purpose and platform drops, the same pinned targets through
+	# restore_targets), and each other (the drill's application check). Any other source address, IPv6
+	# and every other destination or port are dropped.
 	chain from_restore {
 		meta nfproto ipv6 counter name "restore_denied" drop
 		ip saddr != 172.35.0.0/24 counter name "restore_denied" drop
@@ -277,7 +291,7 @@ table inet hookrelay_egress {
 		ip daddr @bogons_v4 counter name "restore_denied" drop
 		ip daddr @platform_v4 limit rate 10/second burst 20 packets log prefix "hookrelay-restore-deny special: " level warn
 		ip daddr @platform_v4 counter name "restore_denied" drop
-		jump backup_targets
+		jump restore_targets
 		tcp dport 443 accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-restore-deny port: " level warn
 		counter name "restore_denied" drop

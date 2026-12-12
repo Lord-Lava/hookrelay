@@ -83,7 +83,10 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         every path into Caddy (forward and input chain) passes the edge admission
                         before 80/443 is accepted, which admits only the edge sources' IPv4 ranges; on
                         edge the dashboard (172.30.0.40) has exactly three flows: Caddy to its 3000, and
-                        it to the backend's 8080 and Keycloak's 8080 (never 9090 or 9000)
+                        it to the backend's 8080 and Keycloak's 8080 (never 9090 or 9000); the restore
+                        network's chain matches scripts/backup/restore-network.sh, and the inbound drop
+                        of every bridge outside the special-purpose ranges (kc-egress, restore) comes
+                        before every other bridge's chain
   staging-receiver      deploy/staging-receiver/compose.yml: hardened services, only its Caddy
                         publishes 80/443, the receiver runs --plain-http, no production network
   deploy-scripts        every shell script under deploy/ is executable and parses (bash -n)
@@ -216,6 +219,7 @@ KEYCLOAK_DB_SCRIPTS = (DEPLOY / 'postgres' / 'initdb' / '20-keycloak-database.sh
 EGRESS_POLICY = DEPLOY / 'egress' / 'hookrelay-egress.nft'
 # The network of repository restores and drills, outside Compose (scripts/backup/restore-network.sh).
 RESTORE_NETWORK_HELPER = ROOT / 'scripts' / 'backup' / 'restore-network.sh'
+EGRESS_LOADER = DEPLOY / 'egress' / 'load-egress-policy.sh'
 RESTORE_NETWORK = {'network': 'hookrelay-restore', 'bridge': 'hr-restore', 'subnet': '172.35.0.0/24'}
 STAGING_COMPOSE = DEPLOY / 'staging-receiver' / 'compose.yml'
 STAGING_ENV_EXAMPLE = DEPLOY / 'staging-receiver' / '.env.example'
@@ -1528,7 +1532,7 @@ def check_edge_admission(text):
     return found
 
 
-def check_restore_policy(text, helper):
+def check_restore_policy(text, helper, loader=None):
     """The restore network (remediation steps R8.5/R8.6 review, finding M1): restore-host.sh and
     restore-drill.sh run their containers, which hold the backup SAS and the cipher passphrase, on the
     network of scripts/backup/restore-network.sh (helper's text). Its name, bridge and subnet must be
@@ -1554,13 +1558,7 @@ def check_restore_policy(text, helper):
     require(f'iifname "{bridge}" jump from_restore' in forward, f'{bridge} egress is not filtered (no jump to from_restore)')
     require(f'oifname "{bridge}" ct state new counter name "restore_denied" drop' in forward,
             f'new inbound connections into {bridge} are not dropped')
-    # The subnet is outside RFC 1918, so the other chains' bogon drops do not keep their bridges out:
-    # both rules come before every other bridge's chain (from_egress accepts TCP 443 to public space).
-    statements = [rule for rule in forward if not rule.startswith('type ')]
-    require(statements[:2] == [f'iifname "{bridge}" jump from_restore',
-                               f'oifname "{bridge}" ct state new counter name "restore_denied" drop'],
-            f'the {bridge} rules must be the first two of the forward chain: {subnet} is not special-purpose '
-            'space, so another bridge\'s chain would accept connections into it first')
+    # (The order of these two rules against the other bridges' chains is check_inbound_drop_order's.)
     rules = chain_rules(text, 'from_restore')
     require(rules[:2] == ['meta nfproto ipv6 counter name "restore_denied" drop',
                           f'ip saddr != {network} counter name "restore_denied" drop'],
@@ -1570,11 +1568,48 @@ def check_restore_policy(text, helper):
                 'ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept', 'tcp dport 443 accept']
     require(accepted == expected, f'from_restore accepts {accepted}, expected exactly {expected}')
     ordered = ['ip daddr @bogons_v4 counter name "restore_denied" drop',
-               'ip daddr @platform_v4 counter name "restore_denied" drop', 'jump backup_targets', 'tcp dport 443 accept']
+               'ip daddr @platform_v4 counter name "restore_denied" drop', 'jump restore_targets', 'tcp dport 443 accept']
     positions = [rules.index(rule) if rule in rules else -1 for rule in ordered]
     require(-1 not in positions and positions == sorted(positions),
-            'from_restore must drop special-purpose and platform destinations and jump to backup_targets before it accepts TCP 443')
+            'from_restore must drop special-purpose and platform destinations and jump to restore_targets before it accepts TCP 443')
     require(bool(rules) and rules[-1] == 'counter name "restore_denied" drop', 'the restore chain does not end with a drop')
+    # Pinned repository targets (HOOKRELAY_BACKUP_EGRESS_V4): the loader fills restore_targets as it
+    # fills backup_targets, and the restore's drops count as restore_denied.
+    require(chain_rules(text, 'restore_targets') == [], 'restore_targets must be empty in the file (the loader fills it)')
+    require(chain_rules(text, 'restore_targets_only') == [
+        'ip daddr @backup_endpoints_v4 tcp dport 443 accept',
+        'limit rate 10/second burst 20 packets log prefix "hookrelay-restore-deny target: " level warn',
+        'counter name "restore_denied" drop'],
+        'restore_targets_only must admit only @backup_endpoints_v4 on TCP 443 and drop the rest as restore_denied')
+    if loader is not None:
+        require("printf 'add rule inet hookrelay_egress restore_targets jump restore_targets_only\\n'" in loader,
+                'load-egress-policy.sh does not pin the restore network to the backup targets with HOOKRELAY_BACKUP_EGRESS_V4')
+    return found
+
+
+def check_inbound_drop_order(text):
+    """A bridge whose subnet lies outside every range of bogons_v4 (kc-egress's 172.32.0.0/24, the
+    restore network's 172.35.0.0/24; review of the restore network, 2026-12-12) is not kept out by the
+    other chains' drops of special-purpose destinations, while from_egress, from_backup, from_restore
+    and from_ingress accept TCP 443 (or 80) to public addresses. Its inbound drop (oifname ... ct state
+    new ... drop) must come before every other bridge's chain in the forward chain."""
+    found = []
+    bogons = [ipaddress.ip_network(item) for item in BOGONS_V4]
+    forward = [rule for rule in chain_rules(text, 'forward') if not rule.startswith('type ')]
+    bridges = {network['bridge']: network['subnet'] for network in SMTP_NETWORKS.values() if network.get('bridge')}
+    bridges[RESTORE_NETWORK['bridge']] = RESTORE_NETWORK['subnet']
+    for bridge, subnet in sorted(bridges.items()):
+        if any(ipaddress.ip_network(subnet).subnet_of(bogon) for bogon in bogons):
+            continue
+        drops = [index for index, rule in enumerate(forward)
+                 if re.match(rf'^oifname "{re.escape(bridge)}" ct state new\b.*\bdrop$', rule)]
+        if not drops:
+            continue  # the bridge's own rule requires the drop
+        earlier = [rule.split('"')[1] for rule in forward[:drops[0]]
+                   if re.match(r'^iifname "[^"]+" jump ', rule) and rule.split('"')[1] != bridge]
+        if earlier:
+            found.append(Violation('egress-policy', f'new connections into {bridge} ({subnet} lies outside the special-purpose '
+                                   f'ranges) are dropped only after the chains of {earlier}, which accept public destinations first'))
     return found
 
 
@@ -2029,7 +2064,9 @@ def run_static():
         'caddy': caddy,
         'egress': (check_egress_policy(EGRESS_POLICY.read_text(encoding='utf-8'))
                    + check_restore_policy(EGRESS_POLICY.read_text(encoding='utf-8'),
-                                          RESTORE_NETWORK_HELPER.read_text(encoding='utf-8'))),
+                                          RESTORE_NETWORK_HELPER.read_text(encoding='utf-8'),
+                                          EGRESS_LOADER.read_text(encoding='utf-8'))
+                   + check_inbound_drop_order(EGRESS_POLICY.read_text(encoding='utf-8'))),
         'keycloak': (check_keycloak_sql({path.name: path.read_text(encoding='utf-8') for path in KEYCLOAK_DB_SCRIPTS})
                      + check_render_secrets(RENDER_SECRETS.read_text(encoding='utf-8'))),
         'staging': check_staging_receiver(staging),
