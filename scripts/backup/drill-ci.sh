@@ -14,6 +14,11 @@
 # restore-drill.sh --latest with --app-check and a drill-only secrets directory that holds just the
 # cipher passphrase (expects exactly M3, as an idle host's drill would, and application readiness 200:
 # the backend logs in with the throwaway password the drill sets on the restored application role).
+# Then the real restore (restore-host.sh, steps R8.5/R8.6): backend started again -> batch 3 -> batch 4 in
+# the background while restore-point.sh creates restore point RP with its manifest M4 -> batch 5 ->
+# restore-host.sh --target-name RP --expected M4 --stop-services --start-with compose against this
+# project's own volume (expects exactly M4, so batch 5 and the part of batch 4 after RP are gone; the
+# old data directory kept in a -pre-restore- volume; readiness 200 and Flyway validated).
 # Every report must say PASS with rto_seconds <= 600. Reports go to --report-dir (default
 # ./drill-reports); they hold counts only. Everything is removed on exit.
 # With --keycloak-image (step A.1 of docs/AUTH_PLAN.md) a Keycloak of that image imports the local
@@ -180,6 +185,8 @@ teardown() {
 		"${compose[@]}" logs --tail 25 postgres 2>&1 | cut -c1-240 >&2 || true
 	fi
 	"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+	# The volumes restore-host.sh created next to the project's (kept and scratch), which Compose does not own.
+	docker volume ls -q --filter "label=com.hookrelay.restore.of=${project}_pgdata" | xargs -r docker volume rm -f >/dev/null 2>&1 || true
 	rm -rf "$work"
 	exit $status
 }
@@ -204,17 +211,23 @@ seed_batch() { # prefix
 	done
 }
 
+# The backend's published ports change whenever its container starts again.
+wait_ready() {
+	api_base="http://$("${compose[@]}" port backend 8080)"
+	management="http://$("${compose[@]}" port backend 9090)"
+	for _ in $(seq 1 90); do
+		[ "$(curl --silent -o /dev/null -w '%{http_code}' "$management/actuator/health/readiness" || true)" = 200 ] && return 0
+		sleep 1
+	done
+	echo "drill-ci: backend not ready" >&2
+	return 1
+}
+
 echo "drill-ci: starting the stack ($project)"
 "${compose[@]}" up -d --wait --wait-timeout 240
 "$here/pgbackrest.sh" stanza-create
 "$here/pgbackrest.sh" check
-api_base="http://$("${compose[@]}" port backend 8080)"
-management="http://$("${compose[@]}" port backend 9090)"
-for _ in $(seq 1 90); do
-	[ "$(curl --silent -o /dev/null -w '%{http_code}' "$management/actuator/health/readiness" || true)" = 200 ] && break
-	sleep 1
-done
-[ "$(curl --silent -o /dev/null -w '%{http_code}' "$management/actuator/health/readiness")" = 200 ] || { echo "drill-ci: backend not ready" >&2; exit 1; }
+wait_ready
 
 endpoint_id=$(api -X POST "$api_base/v1/endpoints" -d '{"url":"https://8.8.8.8/drill"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 api -X PUT "$api_base/v1/endpoints/$endpoint_id/subscriptions/drill.created" >/dev/null
@@ -279,11 +292,45 @@ latest_status=0
 	--expected "$work/m3.json" --app-check "$app_image" --report "$report_dir/drill-report-latest.json" --max-rto 600 \
 	${keycloak_image:+--expect-keycloak-realm} || latest_status=$?
 
-python3 - "$report_dir" "$events" "$dump_status" "$pitr_status" "$latest_status" "${keycloak_image:+1}" <<'PY'
+# The real restore of the deployment's own volume to a named restore point, taken under load.
+echo "drill-ci: real restore to a named restore point (restore-host.sh)"
+"${compose[@]}" start backend >/dev/null
+wait_ready
+seed_batch b3
+wait_for_count deliveries $((events * 3))
+restore_point=drill-rp-$project
+seed_batch b4 &
+load=$!
+"$here/restore-point.sh" --name "$restore_point" --manifest "$work/m4.json"
+wait "$load"
+seed_batch b5
+wait_for_count deliveries $((events * 5))
+manifest "$work/m5.json"
+# The deployment's settings that restore-host.sh reads: this machine's name and the secrets directory.
+printf 'HOOKRELAY_HOST_NAME=%s\nHOOKRELAY_SECRETS_DIR=%s\n' "$(uname -n)" "$secrets" >"$work/restore.env"
+chmod 0600 "$work/restore.env"
+real_status=0
+HOOKRELAY_DEPLOY_LOCK=$work/deploy.lock HOOKRELAY_JOBS_LOCK=$work/jobs.lock "$here/restore-host.sh" --env-file "$work/restore.env" \
+	--target-name "$restore_point" --expected "$work/m4.json" --stop-services --start-with compose \
+	--confirm-host "$(uname -n)" --report "$report_dir/restore-report-name.json" --ready-timeout 300 || real_status=$?
+# A failed restore is reported by the summary below, so nothing here may end the script first.
+wait_ready || true
+table_count events >"$work/events-after-restore" 2>/dev/null || echo -1 >"$work/events-after-restore"
+kept=$(docker volume ls -q --filter label=com.hookrelay.restore.role=kept --filter "label=com.hookrelay.restore.of=${project}_pgdata")
+kept_pg_version=''
+if [ -n "$kept" ]; then
+	kept_pg_version=$(docker run --rm --network none -v "$kept:/var/lib/postgresql:ro" --entrypoint cat "$pg_image" \
+		/var/lib/postgresql/18/docker/PG_VERSION 2>/dev/null || true)
+fi
+
+python3 - "$report_dir" "$events" "$dump_status" "$pitr_status" "$latest_status" "${keycloak_image:+1}" "$real_status" \
+	"$work/m4.json" "$work/m5.json" "$(cat "$work/events-after-restore")" "$kept" "$kept_pg_version" <<'PY'
 import json, sys
 directory, events = sys.argv[1], int(sys.argv[2])
 dump_status, pitr_status, latest_status = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
 with_keycloak = sys.argv[6] == '1'
+real_status, m4, m5 = int(sys.argv[7]), json.load(open(sys.argv[8])), json.load(open(sys.argv[9]))
+events_after, kept, kept_pg_version = int(sys.argv[10]), sys.argv[11], sys.argv[12].strip()
 problems = []
 for name, expected_events in (('dump', 2 * events), ('pitr', events), ('latest', 2 * events)):
     report = json.load(open(f'{directory}/drill-report-{name}.json'))
@@ -303,6 +350,32 @@ for name, expected_events in (('dump', 2 * events), ('pitr', events), ('latest',
         problems.append(f'{name} drill: application readiness is not 200')
 if dump_status or pitr_status or latest_status:
     problems.append(f'restore-drill exit statuses: dump {dump_status}, pitr {pitr_status}, latest {latest_status}')
+try:
+    real = json.load(open(f'{directory}/restore-report-name.json'))
+except OSError:
+    real = {'status': 'MISSING', 'problems': ['restore-host.sh wrote no report'], 'counts': {}}
+real = {'rto_seconds': None, 'backup_label': None, 'app_readiness_http_status': None, 'flyway_validated': False,
+        'repository_verified': False, 'backup_manifest_sha256': None, 'kept_volume': None, **real}
+point_events, final_events = m4['tables']['events'], m5['tables']['events']
+print(f"drill-ci: real restore: status={real['status']} rto_seconds={real['rto_seconds']} backup={real['backup_label']} "
+      f"events={real['counts'].get('events')} (restore point {point_events}, before the restore {final_events}, "
+      f"after the start {events_after}) readiness={real['app_readiness_http_status']} flyway_validated={real['flyway_validated']} "
+      f"kept={real['kept_volume']} keycloak_realm_rows={real.get('keycloak_realm_rows')}")
+if real_status != 0 or real['status'] != 'PASS':
+    problems.append(f'real restore exit status {real_status}, status {real["status"]}: {real["problems"]}')
+if real['counts'] != m4['tables'] or events_after != point_events:
+    problems.append(f'real restore: counts differ from the restore point manifest (events {real["counts"].get("events")}, '
+                    f'after the start {events_after}, expected {point_events})')
+if not events * 3 <= point_events < final_events or final_events != events * 5:
+    problems.append(f'real restore: the restore point holds {point_events} events of {final_events}; it must lie between batch 3 and batch 5')
+if real['app_readiness_http_status'] != 200 or not real['flyway_validated'] or not real['repository_verified']:
+    problems.append('real restore: readiness, Flyway validation or the repository verification missing from the report')
+if not real['backup_manifest_sha256'] or not real['kept_volume'] or real['kept_volume'] != kept or kept_pg_version != '18':
+    problems.append(f'real restore: the original data directory is not kept intact (kept {kept!r}, PG_VERSION {kept_pg_version!r})')
+if with_keycloak and real.get('keycloak_realm_rows') != 1:
+    problems.append(f'real restore did not restore realm hookrelay (rows {real.get("keycloak_realm_rows")})')
+if (real['rto_seconds'] or 0) > 600:
+    problems.append(f'real restore rto_seconds {real["rto_seconds"]} > 600')
 for problem in problems:
     print('drill-ci: FAIL: ' + problem, file=sys.stderr)
 sys.exit(1 if problems else 0)
