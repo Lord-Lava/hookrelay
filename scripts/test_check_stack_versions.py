@@ -97,6 +97,9 @@ STACK_ROWS = {
     'containerd': '2.4.2',
     'Docker Compose plugin': '5.8.1',
     'Keycloak': '26.8.2',
+    'Astro': '7.5.1',
+    'Starlight': '0.43.3',
+    'Go (docs samples)': '1.27.5',
 }
 DIGEST = 'sha256:' + '0' * 64
 FRONTEND_PACKAGE = {
@@ -114,6 +117,26 @@ FRONTEND_LOCK = {
         for section in ('dependencies', 'devDependencies')
         for name, version in FRONTEND_PACKAGE[section].items()},
 }
+
+
+DOCS_SITE_PACKAGE = {
+    'name': 'developer-docs',
+    'engines': {'node': '26.13.0', 'npm': '11.20.0'},
+    'packageManager': 'npm@11.20.0',
+    'dependencies': {'astro': '7.5.1', '@astrojs/starlight': '0.43.3'},
+    'devDependencies': {'@playwright/test': '1.65.2', 'playwright-core': '1.65.2', 'typescript': '5.9.3'},
+}
+DOCS_SITE_LOCK = {
+    'lockfileVersion': 3,
+    'packages': {'': {'name': 'developer-docs'}} | {
+        f'node_modules/{name}': {'version': version}
+        for section in ('dependencies', 'devDependencies')
+        for name, version in DOCS_SITE_PACKAGE[section].items()},
+}
+RUN_SAMPLES = (f"  node: 'node:26.13.0-alpine3.24@{DIGEST}',\n"
+               f"  python: 'python:3.13.18-alpine@{DIGEST}',\n"
+               f"  go: 'golang:1.27.5-alpine3.24@{DIGEST}',\n"
+               f"  java: 'eclipse-temurin:25.0.5_8-jdk-noble@{DIGEST}',\n")
 
 
 def table(header, rows):
@@ -144,6 +167,12 @@ class CheckStackVersionsTest(unittest.TestCase):
             'frontend/.nvmrc': '26.13.0\n',
             'frontend/package.json': json.dumps(FRONTEND_PACKAGE, indent=2) + '\n',
             'frontend/package-lock.json': json.dumps(FRONTEND_LOCK, indent=2) + '\n',
+            'docs-site/.nvmrc': '26.13.0\n',
+            'docs-site/package.json': json.dumps(DOCS_SITE_PACKAGE, indent=2) + '\n',
+            'docs-site/package-lock.json': json.dumps(DOCS_SITE_LOCK, indent=2) + '\n',
+            'docs-site/scripts/run-samples.ts': RUN_SAMPLES,
+            'docs-site/scripts/e2e-in-container.sh': f"image='mcr.microsoft.com/playwright:v1.65.2-noble@{DIGEST}'\n",
+            'scripts/docs-site-sbom.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'docker-compose.yml': 'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
                                   '  rabbitmq:\n    image: rabbitmq:4.4.0-management\n'
                                   '  backend:\n    url: jdbc:postgresql://postgres:5432/db\n'
@@ -687,11 +716,11 @@ class CheckStackVersionsTest(unittest.TestCase):
                         failures)
 
     def test_givenTrivyReferences_whenCompared_thenScanAndSbomScriptsUseTheSameDigest(self):
-        # Given: the repository's two literals of the pinned Trivy image
+        # Given: the repository's three literals of the pinned Trivy image
         reference = re.compile(r'aquasec/trivy:[0-9][0-9.]*@sha256:[0-9a-f]{64}')
         references = {
             relative: reference.findall((ROOT / relative).read_text(encoding='utf-8'))
-            for relative in ('scripts/scan-containers.sh', 'scripts/frontend-sbom.sh')
+            for relative in ('scripts/scan-containers.sh', 'scripts/frontend-sbom.sh', 'scripts/docs-site-sbom.sh')
         }
 
         # When
@@ -700,6 +729,41 @@ class CheckStackVersionsTest(unittest.TestCase):
         # Then
         self.assertTrue(all(len(found) == 1 for found in references.values()), references)
         self.assertEqual(1, len(distinct), references)
+
+    def test_givenPlaywrightReferences_whenCompared_thenDashboardAndDocsSiteUseTheSameImage(self):
+        # Given: the dashboard's and the documentation site's literals of the pinned Playwright image
+        reference = re.compile(r'mcr\.microsoft\.com/playwright:v[0-9][0-9.]*-noble@sha256:[0-9a-f]{64}')
+        references = {
+            relative: reference.findall((ROOT / relative).read_text(encoding='utf-8'))
+            for relative in ('scripts/verify-dashboard-e2e.py', 'docs-site/scripts/e2e-in-container.sh')
+        }
+
+        # When
+        distinct = {found for found in references.values() for found in found}
+
+        # Then
+        self.assertTrue(all(len(found) == 1 for found in references.values()), references)
+        self.assertEqual(1, len(distinct), references)
+
+    def test_givenDocsSiteSampleImageDrifts_whenCompared_thenFails(self):
+        # Given: the Go sample image moves without its documentation row
+        self.write({'docs-site/scripts/run-samples.ts': ("golang:1.27.5", "golang:1.27.6")})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertTrue(any('Go documented 1.27.5, build uses 1.27.6' in failure for failure in failures), failures)
+
+    def test_givenDocsSitePlaywrightDiffersFromDashboard_whenCompared_thenMachineSourcesDisagree(self):
+        # Given
+        self.write({'docs-site/package.json': ('"@playwright/test": "1.65.2"', '"@playwright/test": "1.66.0"')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertTrue(any('Playwright: machine sources disagree' in failure for failure in failures), failures)
 
     def test_given_observability_doc_row_differs_when_compared_then_fails(self):
         # Given
