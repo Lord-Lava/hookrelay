@@ -493,7 +493,8 @@ failed deployment records nothing.
    checking out an older release: that older `render-secrets.sh` refuses the new store names (the
    next unlock after a reboot fails), and its `deploy.sh` refuses the new settings of
    `deploy/.env.prod`. For the monitoring release (`grafana-admin-password`,
-   `alertmanager-smtp-password`, the `HOOKRELAY_ALERT_*` lines), follow
+   `alertmanager-smtp-password`, `alertmanager-heartbeat-url`, the `HOOKRELAY_ALERT_*` lines; pause
+   the host's Healthchecks.io check first), follow
    [deploy/README.md, "Rolling back across this release"](../../deploy/README.md#upgrades) before
    such a checkout.
 5. **Verify** after either direction (use the Verification section): readiness 200, a smoke event
