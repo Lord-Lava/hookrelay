@@ -57,6 +57,8 @@ SEVERITIES = ('critical', 'warning', 'info')
 # Rules that fire by design on a healthy system: the dead man's switch's heartbeat (ADR-040). The
 # healthy scenario of the rule tests asserts every other rule silent and these firing.
 ALWAYS_FIRING = frozenset({'HookRelayAlertingHeartbeat'})
+# The receivers of the local profile's Alertmanager (deploy/observability/alertmanager.yml).
+LOCAL_RECEIVERS = ('page', 'ticket', 'heartbeat')
 RUNBOOK_URL_PREFIX = 'https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/'
 RUNBOOK_SECTIONS = ('Trigger', 'Severity', 'Diagnosis', 'Actions', 'Verification', 'Rollback',
                     'Escalation')
@@ -722,6 +724,26 @@ def http(method, url, auth=None, body=None, headers=None, timeout=10):
         return response.status, response.read()
 
 
+def heartbeat_receiver_block(original):
+    """The lines of receiver heartbeat in Alertmanager's reported configuration (config.original of
+    /api/v2/status, top-level list items at column 0): '' for a receiver without any line, None when
+    there is no such receiver."""
+    receivers = ('\n' + original).split('\nreceivers:\n', 1)
+    if len(receivers) != 2:
+        return None
+    block, found, inside = [], False, False
+    for line in receivers[1].splitlines():
+        if line.startswith('- name: '):
+            inside = line == '- name: heartbeat'
+            found = found or inside
+            continue
+        if line and not line.startswith(' '):
+            break  # the next top-level key
+        if inside:
+            block.append(line)
+    return '\n'.join(block) if found else None
+
+
 def wait_for(description, condition, timeout, interval=1.0):
     """Poll condition() until it returns a truthy value; raise after timeout seconds."""
     deadline = time.monotonic() + timeout
@@ -902,7 +924,21 @@ def verify(rules, dashboards, api_key, grafana_auth, backend, prometheus, grafan
     wait_for('Alertmanager ready', lambda: http('GET', alertmanager + '/-/ready')[0] == 200, 60)
     receivers = [receiver['name'] for receiver in
                  json.loads(http('GET', alertmanager + '/api/v2/receivers')[1])]
-    assert sorted(receivers) == ['page', 'ticket'], receivers  # remediation step R8.6
+    # page and ticket (remediation step R8.6), and since ADR-040 the dead man's switch's heartbeat.
+    assert sorted(receivers) == sorted(LOCAL_RECEIVERS), receivers
+    # Locally the heartbeat receiver has no integration: no URL file, nothing sent anywhere.
+    original = json.loads(http('GET', alertmanager + '/api/v2/status')[1])['config']['original']
+    heartbeat = heartbeat_receiver_block(original)
+    assert heartbeat is not None and '_configs' not in heartbeat, heartbeat
+
+    def heartbeat_routed():
+        # The always-firing HookRelayAlertingHeartbeat is active in Alertmanager for heartbeat alone.
+        alerts = json.loads(http('GET', alertmanager + '/api/v2/alerts')[1])
+        found = [sorted(receiver['name'] for receiver in alert.get('receivers') or []) for alert in alerts
+                 if alert.get('labels', {}).get('alertname') == 'HookRelayAlertingHeartbeat'
+                 and alert.get('status', {}).get('state') == 'active']
+        return found if found == [['heartbeat']] else None
+    wait_for('HookRelayAlertingHeartbeat routed to heartbeat alone', heartbeat_routed, 120, interval=2.0)
 
     def registered():
         data = json.loads(http('GET', prometheus + '/api/v1/alertmanagers')[1])['data']

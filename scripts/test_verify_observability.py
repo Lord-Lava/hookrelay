@@ -325,6 +325,20 @@ class RepositoryRulesTest(unittest.TestCase):
         self.assertNotIn('9090:9090', text)
         self.assertNotIn(':9090"', '\n'.join(observability.compose_service_block(text, 'backend')))
 
+    def test_givenAlertmanagerStatus_whenHeartbeatReceiverRead_thenOnlyANoIntegrationReceiverIsEmpty(self):
+        # Given: config.original of /api/v2/status as Alertmanager reports it
+        cases = {
+            'no integration': ('route:\n  receiver: ticket\nreceivers:\n- name: page\n  webhook_configs: []\n'
+                               '- name: heartbeat\n- name: ticket\n  webhook_configs: []\ntemplates: []\n', ''),
+            'a webhook': ('receivers:\n- name: page\n- name: heartbeat\n  webhook_configs:\n  - url_file: x\n',
+                          '  webhook_configs:\n  - url_file: x'),
+            'no heartbeat receiver': ('receivers:\n- name: page\n- name: ticket\n', None),
+        }
+        for label, (original, expected) in cases.items():
+            with self.subTest(label):
+                # When / Then
+                self.assertEqual(expected, observability.heartbeat_receiver_block(original))
+
     def test_given_alertmanager_config_when_parsed_then_routes_by_severity_with_four_inhibition_rules(self):
         # Given
         text = read(observability.ALERTMANAGER_CONFIG)
@@ -335,6 +349,8 @@ class RepositoryRulesTest(unittest.TestCase):
 
         # Then
         self.assertEqual(['page', 'ticket', 'heartbeat'], receivers)
+        # The live check expects exactly these (the image-smoke job's failure on PR #95's head)
+        self.assertEqual(sorted(receivers), sorted(observability.LOCAL_RECEIVERS))
         self.assertNotIn('placeholder', text.replace('placeholder receiver', ''))
         self.assertEqual(['HookRelayHostLocked', 'HookRelayTargetDown', 'HookRelayBrokerDisconnected',
                           'HookRelayDbPoolTimeouts'], sources)
