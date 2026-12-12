@@ -5146,17 +5146,24 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    `alert-egress` (172.34.0.0/24, bridge `hr-alert-egress`). The backend and RabbitMQ are unchanged.
 3. *Host policy.* Exactly these new flows: Prometheus to `172.30.0.20:9090` and
    `172.29.0.11:15692`; Prometheus to Alertmanager's 9093 and Grafana to Prometheus's 9090 on `obs`;
-   Alertmanager to the configured SMTP relay only, on one port. The relay is
-   `HOOKRELAY_ALERT_SMTP_V4` and `HOOKRELAY_ALERT_SMTP_PORT` (465 or 587) of `/etc/hookrelay/egress.conf`,
-   which the loader writes into the set `alert_smtp_v4` and the chain `alert_smtp_targets`, after the
-   special-purpose and platform drops. There is no general SMTP rule, and nothing may open a
-   connection to a monitoring service. `deploy.sh` checks that every IPv4 address
-   `HOOKRELAY_ALERT_SMTP_HOST` resolves to on the host is in that set. The shape mirrors Keycloak's
-   `kc-egress` (a dedicated gateway network whose only member is the one sender, so `obs` itself stays
-   internal and Prometheus and Grafana have no route out), but the allowance is narrower: the
-   relay's addresses on one port instead of every public address on 465 and 587, because the
-   maintainer asked for exactly the configured host. The rules live in their own chains
-   (`from_alert_egress`, `alert_smtp_targets`), so they do not touch Keycloak's.
+   Alertmanager to its SMTP relay on one port. Alertmanager's egress follows Keycloak's `kc-egress`
+   model: a dedicated gateway network whose only member is the one sender (so `obs` stays internal,
+   and Prometheus and Grafana have no route out), and public addresses only, after the
+   special-purpose and platform drops. It is narrower in one way: only the one port of
+   `HOOKRELAY_ALERT_SMTP_PORT` (465 or 587) in `/etc/hookrelay/egress.conf`, which the loader writes
+   into chain `alert_smtp_targets`. The optional `HOOKRELAY_ALERT_SMTP_V4` restricts that port to a
+   relay's published static addresses (set `alert_smtp_v4`). `deploy.sh` checks that the loaded rule
+   admits the environment file's port. It resolves no name and compares no address. Nothing may open a
+   connection to a monitoring service, and the rules live in their own chains (`from_alert_egress`,
+   `alert_smtp_targets`), so they do not touch Keycloak's.
+
+   The first version of this decision pinned the relay's resolved addresses and compared them at every
+   deployment. The independent review (M1) found three problems with that. The comparison also ran
+   for `--rollback` and `--check`, so a change of Resend's load-balancer addresses would have blocked
+   an emergency rollback. Between deployments, mail to new addresses would have been dropped
+   silently. And the pinning added no authenticity: Alertmanager verifies the relay's certificate
+   against `HOOKRELAY_ALERT_SMTP_HOST`. The relay's addresses are therefore not part of the policy by
+   default, and the heartbeat (decision 9) detects a broken path instead.
 4. *Alert email.* Alertmanager cannot read the environment, so `deploy.sh` renders its configuration
    (`deploy/observability/bin/render-alertmanager.py`) into `HOOKRELAY_RUNTIME_DIR`. Routing and
    inhibition are copied byte for byte from `deploy/observability/alertmanager.yml`: `critical` to
@@ -5183,7 +5190,13 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    every alert is routed, grouped and inhibited exactly as on the beta host and is visible with its
    receiver in Alertmanager's API, which is the game day's routing evidence, but nothing is sent.
    We chose a null receiver over a webhook sink on the private network: a sink would add one more
-   image and service, and the API already shows the routing.
+   image and service, and the API already shows the routing. The staging host is proved by two facts
+   of its environment file, both checked by `deploy.sh` itself, not only by the renderer:
+   `HOOKRELAY_ENVIRONMENT=staging`, and a `HOOKRELAY_PUBLIC_HOST` with the DNS label `staging`
+   (`api.staging.hook-relay.dev`). The host name is the name Caddy's certificate and the DNS record
+   are issued for, so a staging file copied to the beta host stays refused even after its
+   `HOOKRELAY_ENVIRONMENT` line is edited (review L1). `HOOKRELAY_ENVIRONMENT` itself must be exactly
+   `beta`, `staging` or `production`.
 6. *Grafana* provisions the Prometheus datasource and the three dashboards of
    `deploy/observability/grafana` read-only. It has one administrator, whose password is the rendered
    secret `grafana-admin-password` (`GF_SECURITY_ADMIN_PASSWORD__FILE`, read on the first start).
@@ -5197,8 +5210,19 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    filesystem, no capability, `no-new-privileges`, read-only configuration directories, no Docker
    socket and named data volumes. The limits are Prometheus 384 MiB / 0.5 CPU, Alertmanager 128 MiB /
    0.25 CPU and Grafana 384 MiB / 0.5 CPU. Prometheus keeps 15 days or 2 GB (binary units), whichever
-   comes first, and Alertmanager keeps five days. After a deployment Prometheus and Alertmanager get
-   SIGHUP, so a changed rule or configuration file is loaded (their lifecycle APIs stay off).
+   comes first, and Alertmanager keeps five days. After every deployment, `--recreate-*` modes
+   included, Prometheus and Alertmanager get SIGHUP, so a changed rule or configuration file is
+   loaded (their lifecycle APIs stay off). The smoke check then requires each one's
+   `*_config_last_reload_successful` to be 1, with a success timestamp after the signal. A broken
+   file therefore fails the deployment instead of leaving the old configuration running unnoticed
+   (review L2).
+9. *Heartbeat.* `HookRelayAlertingHeartbeat` (`vector(1)`, severity `info`) always fires. The
+   `ticket` route's 24-hour `repeat_interval` mails it once a day, with the host's `environment`
+   label, and no inhibition rule targets it. Its daily mail proves the whole path: rule evaluation,
+   Prometheus to Alertmanager, the routing, the firewall, the relay and the API key, and the mailbox.
+   Its absence is the only signal alert email can give about itself
+   (docs/runbooks/incident-response.md, Alerting heartbeat). Each deployment's smoke check also
+   requires it active in Alertmanager for `ticket`.
 
 **Consequences.**
 
@@ -5210,21 +5234,37 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
 - *A third-party dependency.* Alert delivery now depends on an SMTP relay provider: its
   availability, its rate limits, and its handling of alert content, which carries alert names,
   labels and annotations but never tenant data (ADR-022 decision 3).
-- *Pinned relay addresses.* `smtp.resend.com` is a CNAME to an AWS network load balancer in
-  `us-east-1`, which answered with two IPv4 addresses on 2026-12-12. Resend does not publish them as
-  stable. If they change, alert email stops until `egress.conf` is updated: `deploy.sh` notices at
-  the next deployment, and the denied connections are counted in `alert_egress_denied`, but nothing
-  alerts on it by email, because email is the broken path. The external beta host check does not see
-  it either. A periodic host-side comparison is follow-up work.
+- *SMTP egress to any public address on one port.* Alertmanager, and only Alertmanager, could send
+  mail on port 465 to any public SMTP server, not only Resend's. It is a pinned upstream image with
+  a rendered configuration and no input from tenants. Pinning remains available as an option
+  (`HOOKRELAY_ALERT_SMTP_V4`) for a provider with published static addresses.
+  `smtp.resend.com` is a CNAME to an AWS network load balancer in `us-east-1` (two IPv4 addresses on
+  2026-12-12), which Resend does not promise to keep, so it is not pinned.
+- *A silent alert path is detected within a day, not at once.* A revoked API key, a relay outage or
+  a firewall change stops alert email. Nothing can mail that failure, so the missing heartbeat mail
+  (decision 9) is the signal, and someone must notice it: a mail rule that flags its absence for a
+  day.
+- *Host resources unmonitored.* No node exporter or cAdvisor runs, so the host's memory, disk and
+  CPU have no alert, and `HookRelayHostLocked` and `HookRelayHostStateMissing` cannot fire (review L4).
+  This is a follow-up of the R9.2 game day (G-A4), which measures the headroom by hand.
+- *Scrape path through the application networks.* Prometheus joins `edge` and `data` with fixed
+  addresses, and the firewall pins each of its two scrape flows. A dedicated internal scrape network
+  (Prometheus, the backend and RabbitMQ) would be cleaner. It would change both application services'
+  networks and the firewall, so it is a follow-up (review L3), not part of this change.
+- *Rolling back across this release.* `deploy.sh --rollback` changes the backend image only. A
+  checkout of an older release needs the two new secrets removed from the store first: the old
+  `render-secrets.sh` refuses unknown names, and the next unlock after a reboot would fail
+  (deploy/README.md, Upgrades).
 - *Three more images to patch.* Scans start with four exceptions, approved by the maintainer on
   2026-12-12: x/net's HTML parser is not linked into the Prometheus and Alertmanager binaries;
   Grafana's OpenFGA serves only the Zanzana authorization, which is off; and Grafana's Tempo plugin
   is disabled. Prometheus v3.17.x carries the x/net fix: its bump is a follow-up before the exceptions
   expire on 2027-01-12. A later Grafana carries the others.
 - *Mandatory upgrade steps for the beta host.* Before its first deployment of a release with this
-  change, the operator must do four things: add the two secrets to the SOPS store, add the relay to
-  `egress.conf` and reload the firewall, set the new settings in `.env.prod`, then render and deploy
-  (deploy/README.md, Upgrades). `deploy.sh` refuses until all four are done.
+  change, the operator must do four things: add the two secrets to the SOPS store, set the relay's
+  port in `egress.conf` and reload the firewall, set the new settings in `.env.prod`, then render and
+  deploy (deploy/README.md, Upgrades). `deploy.sh` refuses until all four are done. The text for the
+  release notes is in docs/release-process.md ("Upgrade notes for the release notes").
 - *Monitoring that dies with its host.* A host that is off, locked (its secrets are tmpfs, ADR-025)
   or out of disk cannot report itself. While a host is locked, Alertmanager (email mode) and Grafana
   cannot start because their secret files are missing, while Prometheus can. The external beta host
@@ -5238,7 +5278,13 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
   alerting.
 - *Prometheus in the backend's network namespace:* it loses its network whenever the backend is
   recreated, and it still cannot reach 15692.
-- *A general SMTP egress rule like Keycloak's:* the maintainer asked for exactly the configured relay.
+- *Pinning the relay's resolved addresses by default* (the first version of decision 3): it blocks
+  emergency rollbacks, drops mail silently between deployments when the provider's addresses change,
+  and adds no authenticity over Alertmanager's certificate check.
+- *Both SMTP ports, like Keycloak's rule:* one configured port is enough, and narrower.
+- *A marker file `/etc/hookrelay/staging` as the second staging fact:* it would be one more piece of
+  host state to provision and to keep off the other hosts. The public host name already exists, is
+  validated, and is what the host's certificate and DNS record are issued for.
 - *Off-host Prometheus and Alertmanager:* this is a hosted service with its own credentials and
   data-processing terms. It is the right answer to "monitoring dies with its host", but it is a
   later decision.
@@ -5254,9 +5300,29 @@ for addresses without containers admit nothing.
 `monitoring-services`, `monitoring-config`, `monitoring-validate` (promtool and amtool in the pinned
 images), `alert-receivers`, `memory-budget`, `egress-policy` and `secret-files`, also with
 `compose.smtp.yml` and `compose.alert-private.yml`. With `--live` it checks `live-monitoring`,
-`live-grafana` and `live-alert-routed` (the stopped backend's `HookRelayTargetDown` is active in
-Alertmanager for `page`), and every generic live rule now covers the three services as well. The
-unit tests are `scripts/test_verify_compose_prod.py`, `test_render_alertmanager.py`,
-`test_load_egress_policy.py`, `test_deploy_script.py` and `test_render_secrets.py`. On a host the
-firewall is proved by `deploy/egress/verify-egress.sh` (monitoring probes from each service's own
-namespace), which has not run on a host yet.
+`live-grafana` and `live-alert-routed`. In the last, the stopped backend's `HookRelayTargetDown` is
+active in Alertmanager for `page`, while `HookRelayAlertingHeartbeat` stays active, not inhibited,
+for `ticket`. Every generic live rule now covers the three services as well. `promtool test rules`
+covers the heartbeat, and amtool's route tests send it to `ticket`. The unit tests are
+`scripts/test_verify_compose_prod.py`, `test_render_alertmanager.py`, `test_load_egress_policy.py`,
+`test_deploy_script.py` (with the receiver gate tested against a renderer that accepts everything),
+`test_render_secrets.py` and `test_verify_observability.py`. On a host the firewall is proved by
+`deploy/egress/verify-egress.sh` (monitoring probes from each service's own namespace, and a
+connection to the relay), which has not run on a host yet.
+
+**Decisions awaiting confirmation** (PROPOSED, lead's recommendation, 2026-12-12, pending maintainer
+confirmation; the maintainer asked for work to continue meanwhile):
+
+1. *Relay egress:* public addresses on the one configured port, with optional pinning (decision 3).
+   Alternative: pinning by default, rejected above.
+2. *Second staging fact:* the DNS label `staging` in `HOOKRELAY_PUBLIC_HOST` (decision 5).
+   Alternative: a marker file, rejected above.
+3. *Heartbeat:* severity `info`, so `ticket` and one mail a day, excluded from every inhibition rule
+   (decision 9). Alternative: a separate receiver for an external dead man's switch service. That
+   alerts on a missing heartbeat at once, but it adds a third-party service and its credentials.
+4. *Sender on the beta host:* `alerts@notify.hook-relay.dev`, the production notify domain, because
+   the beta host serves `hook-relay.dev`. Alternative: a beta-specific notify subdomain.
+5. *The Alpine entries' extension to Grafana* (`deploy/trivyignore.yaml`): the entries approved on
+   2026-12-05 now also match Grafana's Alpine 3.24.4 base, with the same package versions as
+   Caddy's. The maintainer's approval of 2026-12-12 named the four monitoring entries. Alternative:
+   separate entries scoped to Grafana's paths.

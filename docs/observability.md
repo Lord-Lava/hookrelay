@@ -492,10 +492,17 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
   The provider is Resend (`smtp.resend.com:465`, user name `resend`, an API key of Alertmanager's
   own as the password; ADR-040). Port 465 renders `smtp_force_implicit_tls: true`, 587 renders
   STARTTLS with `smtp_require_tls: true`, so TLS is always required. The subject begins with
-  `[HookRelay page]` or `[HookRelay ticket]`, and `send_resolved` is on. The relay password is the secret file `alertmanager-smtp-password`
-  (`smtp_auth_password_file`), and the only egress is the relay's addresses on that port
-  (`egress.conf`). `HOOKRELAY_ALERT_RECEIVER=private` is for the staging host only: `page` and
-  `ticket` have no integration, so alerts are routed and visible but sent nowhere.
+  `[HookRelay page]` or `[HookRelay ticket]`, and `send_resolved` is on. The relay password is the
+  secret file `alertmanager-smtp-password` (`smtp_auth_password_file`). Alertmanager's only egress
+  is public addresses on that one port (`HOOKRELAY_ALERT_SMTP_PORT` of `egress.conf`; optionally
+  pinned with `HOOKRELAY_ALERT_SMTP_V4`), like Keycloak's. `HOOKRELAY_ALERT_RECEIVER=private` is for
+  the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and an API host name with the label
+  `staging`): `page` and `ticket` have no integration, so alerts are routed and visible but sent
+  nowhere.
+- **Heartbeat.** `HookRelayAlertingHeartbeat` always fires (severity `info`, so `ticket`, mailed
+  once a day). Every deployment's smoke requires it active in Alertmanager for `ticket`, and the
+  missing daily mail is the signal that alert email is broken
+  ([incident-response.md, Alerting heartbeat](runbooks/incident-response.md#alerting-heartbeat)).
 - **Grafana** has one administrator (`admin`, password from the secret file
   `grafana-admin-password`). Anonymous access, sign-up, plugin installation, update checks, external
   snapshots and Grafana's own alerting are off, and Prometheus is the only data-source plugin that
@@ -517,7 +524,8 @@ compose exec -T alertmanager wget -qO- http://127.0.0.1:9093/api/v2/alerts/group
 - **What it cannot see.** Monitoring on a host dies with that host. A host that is off, locked or
   out of disk does not report itself, and a locked host starts neither Alertmanager in email mode nor
   Grafana (their secret files are missing). The external beta host check stays for that reason
-  ([Host lock state](#host-lock-state)).
+  ([Host lock state](#host-lock-state)). No node exporter or cAdvisor runs, so host memory, disk and
+  CPU are not monitored (a follow-up of the R9.2 game day, G-A4).
 
 ## Dashboards
 
@@ -591,7 +599,8 @@ Thresholds are beta defaults, to be revisited with production traffic (R9.2 game
 | `HookRelayConsoleJwksFetchFailing` | `increase(hookrelay_console_jwks_fetch_failures_total[10m]) > 0` | 10m | warning | a fetch fails only when a console request needs keys the cache cannot serve; failures in every window for 10 minutes mean Keycloak is unreachable from the backend, not a restart (a single failed fetch does not fire). The cached key set keeps console use alive for at most the 1-hour outage tolerance |
 | `HookRelayConsoleOffboardingStuck` | `sum(increase(hookrelay_console_offboarding_stuck_total[25h])) > 0` | none | warning | the plan's `hookrelay_console_offboarding_stuck > 0` reads a gauge; the meter is a counter (step A.7) that the job increments once a day per deletion still stuck, so the rule fires on the first report and the 25-hour window (a day plus the job's retry interval and margin) keeps it active between daily reports and across a restart; it resolves 25 hours after the last report |
 | `HookRelayConsoleAuthFailureSpike` | console `unauthenticated` / (`authenticated` + `unauthenticated` + `email_unverified` + `rate_limited`) over 5m `> 0.5`, and that denominator `>= 50` | 15m | warning | the BFF refreshes tokens before they expire, so sustained 401s are a broken BFF, missing keys or forged and replayed tokens; the 50-request floor keeps one user with an expired session from firing it. The denominator counts each console request once (`forbidden` and `not_found` are later decisions on an `authenticated` request and are left out), except a request refused by an action quota, which counts under both `authenticated` and `rate_limited` (a request-window 429 counts only under `rate_limited`); that can only lower the ratio |
-| `HookRelayHostLocked` | `hookrelay_host_unlocked == 0` and `time() - hookrelay_host_boot_time_seconds > 900`, per host | none (the boot time is the delay) | critical | 15 minutes (APPROVED 2026-12-08): an unlock takes a minute or two, so a host still locked 15 minutes after its boot has nobody unlocking it (an unplanned reboot, or a start without the unlock). It inhibits every other HookRelay alert, `HookRelayTargetDown` included, because the locked host causes them ([Host lock state](#host-lock-state)) |
+| `HookRelayHostLocked` | `hookrelay_host_unlocked == 0` and `time() - hookrelay_host_boot_time_seconds > 900`, per host | none (the boot time is the delay) | critical | 15 minutes (APPROVED 2026-12-08): an unlock takes a minute or two, so a host still locked 15 minutes after its boot has nobody unlocking it (an unplanned reboot, or a start without the unlock). It inhibits every other HookRelay alert, `HookRelayTargetDown` included (not `HookRelayAlertingHeartbeat`), because the locked host causes them ([Host lock state](#host-lock-state)) |
+| `HookRelayAlertingHeartbeat` | `vector(1)` | none | info | always firing (ADR-040): the `ticket` receiver mails it once a day (its `repeat_interval`), so a day without that mail means the path from Prometheus to the mailbox is broken; alert email cannot report its own failure. No inhibition rule targets it ([incident-response.md, Alerting heartbeat](runbooks/incident-response.md#alerting-heartbeat)) |
 
 Notes on the rule set:
 
@@ -814,6 +823,7 @@ not depend on the host.
   `prometheus.prod.yml` and `amtool check-config` and the route tests of both rendered Alertmanager
   configurations. `scripts/verify-compose-prod.py` checks the services, configuration, receiver modes,
   memory budget and host-policy rules statically, and in `--live` it checks the three services healthy
-  and unpublished, both targets up, all 34 rules loaded, the email receivers, Grafana's sign-in and
-  datasource, and `HookRelayTargetDown` routed to `page` once the backend stops. On a host,
+  and unpublished, both targets up, every rule of the rule file loaded, the email receivers, Grafana's
+  sign-in and datasource, `HookRelayTargetDown` routed to `page` once the backend stops, and meanwhile
+  `HookRelayAlertingHeartbeat` still active for `ticket` (not inhibited). On a host,
   `deploy/egress/verify-egress.sh` proves the firewall rules.
