@@ -41,15 +41,17 @@
 #     HOOKRELAY_ALERT_SMTP_V4, where any other address is dropped too); with
 #     HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true it reaches a public address's 443 (no ping is sent), and
 #     without it no HTTPS at all; a throwaway container on obs (172.33.0.99) and on
-#     edge reaches none of the three; the counters obs_denied, alert_egress_denied, edge_denied and
-#     data_denied grow;
+#     edge reaches none of the three, and one on the egress network (172.28.0.99) gets no answer from
+#     Prometheus's 172.33.0.10:443 nor (when the network exists) Alertmanager's 172.34.0.20:443; the
+#     counters obs_denied, alert_egress_denied, edge_denied and data_denied grow;
 #   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
 #     Docker listener on IPv6, the path that would bypass Docker's DNAT);
 #   - the restore network (scripts/backup/restore-network.sh, bridge hr-restore, 172.35.0.0/24): a
 #     throwaway network of the same name and subnet, joined by a container at 172.35.0.99, must reach
 #     neither the metadata address, a private address, the platform address nor a public address on a
-#     port other than 443, and restore_denied must grow; skipped (NOT VERIFIED) while a restore or drill
-#     has the network;
+#     port other than 443, and restore_denied must grow; nor, while the monitoring runs, Prometheus's
+#     172.33.0.10:443 or Alertmanager's 172.34.0.20:443 (obs_denied and alert_egress_denied grow);
+#     skipped (NOT VERIFIED) while a restore or drill has the network;
 #   - edge admission (HOOKRELAY_EDGE_SOURCES_V4): when the edge source set is filled, chain
 #     edge_admission must jump to edge_sources_only, and a client outside the set (a throwaway
 #     container on Docker's default bridge, connecting to this host's IPv4 address on 443 and 80)
@@ -497,6 +499,19 @@ if [ -n "$prometheus" ]; then
 	echo "obs probe results (from 172.33.0.99): $obs_output"
 	expect_blocked "$obs_output" "obs, not a monitoring flow" 172.33.0.10:9090 172.33.0.20:9093 172.33.0.30:3000
 	expect_growth obs_denied "$obs_before" 3
+	# Nothing enters hr-obs or hr-alert-egress from another bridge: 172.33.0.0/24 and 172.34.0.0/24 are
+	# public address space, which from_egress accepts on TCP 443, so only the inbound drops at the
+	# start of the forward chain keep the backend's network out. No monitoring service listens on 443,
+	# so an answer (refused) means the packet got through.
+	obs_before=$(counter obs_denied)
+	alert_before=$(counter alert_egress_denied)
+	inbound_targets=(172.33.0.10:443)
+	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then inbound_targets+=(172.34.0.20:443); fi
+	monitoring_inbound=$(probe_from "$network" 172.28.0.99 "${inbound_targets[@]}")
+	echo "obs and alert-egress inbound probe results (from egress 172.28.0.99): $monitoring_inbound"
+	expect_blocked "$monitoring_inbound" "egress into the monitoring networks" "${inbound_targets[@]}"
+	expect_growth obs_denied "$obs_before" 1
+	[ "${#inbound_targets[@]}" -eq 1 ] || expect_growth alert_egress_denied "$alert_before" 1
 else
 	echo "[NOT VERIFIED] the monitoring rules (ADR-040): no running prometheus in Compose project $project"
 fi
@@ -615,10 +630,21 @@ if docker network inspect "$restore_network" >/dev/null 2>&1; then
 	echo "[NOT VERIFIED] $restore_bridge: the network $restore_network exists (a restore or drill runs, or a killed one left it)"
 elif create_restore_network; then
 	restore_before=$(counter restore_denied)
-	restore_output=$(probe_from "$restore_network" 172.35.0.99 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80)
+	# The monitoring networks' addresses are public space too, which from_restore accepts on 443: only
+	# their inbound drops keep a restore out (counted there, not as restore_denied).
+	restore_inbound=()
+	if [ -n "$prometheus" ]; then restore_inbound+=(172.33.0.10:443); fi
+	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then restore_inbound+=(172.34.0.20:443); fi
+	obs_before=$(counter obs_denied)
+	alert_before=$(counter alert_egress_denied)
+	restore_output=$(probe_from "$restore_network" 172.35.0.99 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80 \
+		"${restore_inbound[@]}")
 	echo "restore network probe results (from 172.35.0.99): $restore_output"
-	expect_blocked "$restore_output" "restore network" 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80
+	expect_blocked "$restore_output" "restore network" 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80 \
+		"${restore_inbound[@]}"
 	expect_growth restore_denied "$restore_before" 4
+	case " ${restore_inbound[*]} " in *" 172.33.0.10:443 "*) expect_growth obs_denied "$obs_before" 1 ;; esac
+	case " ${restore_inbound[*]} " in *" 172.34.0.20:443 "*) expect_growth alert_egress_denied "$alert_before" 1 ;; esac
 	remove_restore_network
 else
 	failed "cannot create the restore network $restore_network to probe $restore_bridge"
