@@ -365,6 +365,10 @@ test('givenMenusDialogsTooltipAndProblemViews_whenScannedWithAxe_thenNoSeriousOr
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto(`${project}/api-keys`);
   const time = page.locator('main table time').first();
+  // The tooltip opens from React's mouseenter handler (CSS :hover alone leaves it hidden until React
+  // places it), so the hover waits until the table has hydrated (its time turned relative, as in
+  // organizations.spec.ts): a hover before that is lost (pull request #92's Verify run 48881483125)
+  await expect(time).toHaveText(/^(just now|.+ ago)$/);
   await time.hover();
   const tooltip = time.locator('xpath=following-sibling::span[@role="tooltip"]');
   await expect(tooltip).toBeVisible();
