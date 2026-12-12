@@ -1135,14 +1135,15 @@ def check_alert_receivers(render_module, routing_text, env_text):
     if email.count('email_configs:') != 2 or re.search(r'smtp_auth_password:|auth_password:', email):
         problem('the email configuration does not send both receivers by email with the password as a file only')
     # The dead man's switch: one webhook, whose URL is a file (the URL holds the check's secret), no
-    # resolved pings, no alert data in the body, and never an email.
+    # resolved pings, at most the one heartbeat alert in Alertmanager's default message (no custom
+    # payload, maintainer decision 2026-12-12), and never an email.
     receivers = email.split('\nreceivers:\n', 1)[-1]
     heartbeat = receivers.split('  - name: heartbeat\n', 1)[-1] if '  - name: heartbeat\n' in receivers else ''
     if (receivers.count('webhook_configs:') != 1 or 'email_configs' in heartbeat or 'url_file: /run/secrets/alertmanager-heartbeat-url' not in heartbeat
-            or 'send_resolved: false' not in heartbeat or 'payload:' not in heartbeat
+            or 'send_resolved: false' not in heartbeat or 'max_alerts: 1' not in heartbeat or 'payload:' in heartbeat
             or re.search(r'^\s+url:|https?://', receivers, re.MULTILINE)):
         problem('the email configuration does not ping the dead man\'s switch with a webhook of the receiver heartbeat '
-                '(url_file, send_resolved false, a constant payload, no URL in the file)')
+                '(url_file, send_resolved false, max_alerts 1, the default message, no URL in the file)')
     if '_configs:' in rendered.get('private', '').split('receivers:')[-1]:
         problem('the private configuration has an integration')
     refused = {
@@ -3310,7 +3311,7 @@ def monitoring_checks(live, helpers, report, values, rule_names):
     heartbeat_url = values['alertmanager-heartbeat-url']
     heartbeat_log = live.compose('logs', '--no-color', 'alertmanager', check=False).stdout
     pinging = (original.count('webhook_configs:') == 1 and 'url_file: /run/secrets/alertmanager-heartbeat-url' in original
-               and 'send_resolved: false' in original and 'ping: hookrelay' in original
+               and 'send_resolved: false' in original and 'max_alerts: 1' in original and 'payload:' not in original
                and heartbeat_url not in original and heartbeat_url.rsplit('/', 1)[-1] not in original + heartbeat_log)
     mounted = sorted(live.exec('alertmanager', 'ls', '/run/secrets').stdout.split())
     # The limits the engine applied (docker inspect), compared with the resolved configuration. docker

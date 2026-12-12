@@ -22,11 +22,11 @@ compose.prod.yml mounts read-only at /etc/alertmanager/config.
       HOOKRELAY_ALERT_SMTP_USERNAME  the relay's login; the password is the secret file
                                      /run/secrets/alertmanager-smtp-password (auth_password_file), never
                                      a value of the configuration
-                                     and heartbeat pings the dead man's switch (Healthchecks.io): a POST
-                                     to the URL of the secret file /run/secrets/alertmanager-heartbeat-url
-                                     (url_file, read at send time; the URL holds the check's secret UUID
-                                     and is never part of the configuration), with the constant body
-                                     {"ping": "hookrelay"} instead of alert data, never for a resolved alert
+  heartbeat (email mode)             pings the dead man's switch (Healthchecks.io): a POST of Alertmanager's
+                                     default webhook message (one alert, the heartbeat) to the URL of the
+                                     secret file /run/secrets/alertmanager-heartbeat-url (url_file, read at
+                                     send time; the URL holds the check's secret UUID and is never part of
+                                     the configuration), never for a resolved alert
   HOOKRELAY_ALERT_RECEIVER=private   the staging host only (HOOKRELAY_ENVIRONMENT=staging): page, ticket and
                                      heartbeat have no integration, so every alert is routed, grouped and
                                      inhibited and visible in Alertmanager's API, and nothing is sent
@@ -162,15 +162,14 @@ def render(routing_text, settings):
                      '        headers:\n'
                      f'          Subject: {quoted(subject)}\n')
         elif mode == 'email':
-            # The dead man's switch: one ping per notification, no alert data (payload replaces the
-            # JSON message of Alertmanager v0.35.1's webhook notifier), no ping for a resolution.
+            # The dead man's switch: one ping per notification with Alertmanager v0.35.1's default
+            # webhook message (maintainer decision 2026-12-12), at most the one heartbeat alert, no
+            # ping for a resolution.
             text += ('    webhook_configs:\n'
                      f'      - url_file: {HEARTBEAT_URL_FILE}\n'
                      '        send_resolved: false\n'
                      '        max_alerts: 1\n'
-                     '        timeout: 10s\n'
-                     '        payload:\n'
-                     '          ping: hookrelay\n')
+                     '        timeout: 10s\n')
     return text
 
 

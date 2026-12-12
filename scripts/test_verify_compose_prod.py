@@ -3354,7 +3354,9 @@ class MonitoringPolicyTest(unittest.TestCase):
             'heartbeat mailed': lambda text: text.replace(
                 '  - name: heartbeat\n    webhook_configs:',
                 '  - name: heartbeat\n    email_configs:\n      - to: "ops@hookrelay-check.net"\n    webhook_configs:'),
-            'heartbeat without a constant payload': lambda text: text.replace('        payload:\n          ping: hookrelay\n', ''),
+            'heartbeat with a custom payload': lambda text: text.replace(
+                '        timeout: 10s\n', '        timeout: 10s\n        payload:\n          ping: hookrelay\n'),
+            'heartbeat without max_alerts': lambda text: text.replace('        max_alerts: 1\n', ''),
         }
         for label, change in cases.items():
             with self.subTest(label):

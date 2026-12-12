@@ -95,15 +95,14 @@ class RenderAlertmanagerTest(unittest.TestCase):
         text = render(**EMAIL)
         heartbeat = text.split('  - name: heartbeat\n', 1)[1]
 
-        # Then: one webhook, URL from the tmpfs secret file, constant body, no resolved ping, no mail
+        # Then: one webhook, URL from the tmpfs secret file, the default message, no resolved ping, no mail
         self.assertEqual(1, text.count('webhook_configs:'))
         self.assertEqual(('    webhook_configs:\n'
                           '      - url_file: /run/secrets/alertmanager-heartbeat-url\n'
                           '        send_resolved: false\n'
                           '        max_alerts: 1\n'
-                          '        timeout: 10s\n'
-                          '        payload:\n'
-                          '          ping: hookrelay\n'), heartbeat)
+                          '        timeout: 10s\n'), heartbeat)
+        self.assertNotIn('payload', heartbeat)  # Alertmanager's default webhook message (maintainer, 2026-12-12)
         self.assertNotIn('email_configs', heartbeat)
         self.assertEqual(2, text.count('email_configs:'))
 
