@@ -556,7 +556,13 @@ check_alert_sender() {
 
 check_alert_receiver() {
 	case "$(setting HOOKRELAY_ALERT_RECEIVER)" in
-	email) check_alert_sender ;;
+	email)
+		# Alert email is sent from the beta host and production only (ADR-040): the staging host routes to
+		# receivers that send nothing.
+		[ "$(setting HOOKRELAY_ENVIRONMENT)" != staging ] ||
+			fail "HOOKRELAY_ALERT_RECEIVER=email is refused on the staging host (HOOKRELAY_ENVIRONMENT=staging): it sends no alert email; set HOOKRELAY_ALERT_RECEIVER=private (deploy/README.md, Monitoring)"
+		check_alert_sender
+		;;
 	private)
 		[ "$(setting HOOKRELAY_ENVIRONMENT)" = staging ] ||
 			fail "HOOKRELAY_ALERT_RECEIVER=private is for the staging host only (HOOKRELAY_ENVIRONMENT=staging): the beta host and production must send alert email (HOOKRELAY_ALERT_RECEIVER=email)"

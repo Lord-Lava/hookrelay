@@ -691,7 +691,7 @@ commands still work.
 | `email` | required on the beta host and in production | `page` and `ticket` mail `HOOKRELAY_ALERT_SMTP_TO` through `HOOKRELAY_ALERT_SMTP_HOST:HOOKRELAY_ALERT_SMTP_PORT` (465 or 587; Resend: `smtp.resend.com:465`), TLS required, subject `[HookRelay page]` or `[HookRelay ticket]`, resolved alerts too; `heartbeat` pings the dead man's switch and never mails | the secrets `alertmanager-smtp-password` and `alertmanager-heartbeat-url`; `HOOKRELAY_ALERT_SMTP_PORT` in `egress.conf`, the same port, and `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` (`deploy.sh` checks the loaded rules; it resolves nothing) |
 | `private` | the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and a `HOOKRELAY_PUBLIC_HOST` exactly one label under `staging.hook-relay.dev`; adds `compose.alert-private.yml`) | routes, groups and inhibits exactly as in email mode and shows each alert with its receiver in `/api/v2/alerts` (the heartbeat for `heartbeat`, the staging host's positive check), but sends and pings nothing: the R9.2 game day's routing evidence | nothing: no SMTP secret, no ping URL, no egress network |
 
-Placeholders, another mode, a missing setting or secret, `private` outside staging, or a relay port
+Placeholders, another mode, a missing setting or secret, `private` outside staging, `email` on staging, or a relay port
 the loaded firewall does not admit stop `deploy.sh` before any container changes. Alertmanager's
 egress is the model of Keycloak's: public addresses on one SMTP port, from Alertmanager only. The
 relay's addresses are not pinned by default, because a provider's address change would then silently

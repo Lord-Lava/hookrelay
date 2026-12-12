@@ -1021,6 +1021,20 @@ class MonitoringDeployTest(unittest.TestCase):
                 self.assertIn('HOOKRELAY_ALERT_SMTP_FROM', result.stderr)
                 self.assertEqual([], calls)
 
+    def test_givenEmailModeOnTheStagingHost_whenTheShellGateAloneDecides_thenDeployRefused(self):
+        # Given: staging with email and a sender on its own notify domain, which would pass the sender gate
+        settings = dict(VALID_EMAIL, HOOKRELAY_ENVIRONMENT='staging', HOOKRELAY_PUBLIC_HOST='api.staging.hook-relay.dev',
+                        HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.staging.hook-relay.dev')
+
+        # When
+        result, calls = self.isolated_receiver_check(**settings)
+
+        # Then: refused before the renderer is asked, pointing to private mode
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('HOOKRELAY_ALERT_RECEIVER=email is refused on the staging host', result.stderr)
+        self.assertIn('set HOOKRELAY_ALERT_RECEIVER=private', result.stderr)
+        self.assertEqual([], calls)
+
     def test_givenDeployScript_whenTheEnvironmentFileIsChecked_thenTheNameAndTheReceiverModeAreChecked(self):
         # Given
         text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
