@@ -397,6 +397,38 @@ def documented_rows(root, relative, section=None):
     return rows, errors
 
 
+SAMPLE_RUNNER = 'docs-site/scripts/run-samples.ts'
+SAMPLE_IMAGE = re.compile(r"^\s*(?P<key>[a-z]+): '(?P<ref>[^']+@sha256:[0-9a-f]{64})',$", re.MULTILINE)
+# Sample images that reuse a repository pin must stay identical to it, digest included.
+SAMPLE_IMAGE_TWINS = {
+    'python': ('scripts/verify-compose.py', re.compile(r"^RECEIVER_IMAGE = '([^']+)'$", re.MULTILINE)),
+    'java': ('backend/Dockerfile', re.compile(r'^FROM (eclipse-temurin:\S+-jdk-noble\S*) AS build$', re.MULTILINE)),
+}
+
+
+def sample_image_failures(root):
+    """The docs-site sample images by full reference, as the Playwright image is compared: each
+    TOOLCHAIN_IMAGES reference (tag and digest) must appear verbatim in docs/stack-versions.md, and
+    the Python and Temurin images must equal the repository pins they reuse."""
+    runner = root / SAMPLE_RUNNER
+    if not runner.is_file():
+        return []
+    images = {match['key']: match['ref'] for match in SAMPLE_IMAGE.finditer(runner.read_text(encoding='utf-8'))}
+    documentation = (root / STACK_VERSIONS).read_text(encoding='utf-8') if (root / STACK_VERSIONS).is_file() else ''
+    failures = []
+    for key, reference in sorted(images.items()):
+        if reference not in documentation:
+            failures.append(f'{SAMPLE_RUNNER}: the {key} sample image {reference} is not documented by full '
+                            f'reference in {STACK_VERSIONS}')
+    for key, (relative, pattern) in SAMPLE_IMAGE_TWINS.items():
+        twin_file = root / relative
+        twin = pattern.search(twin_file.read_text(encoding='utf-8')) if twin_file.is_file() else None
+        if key in images and twin and twin.group(1) != images[key]:
+            failures.append(f'{SAMPLE_RUNNER}: the {key} sample image {images[key]} differs from {relative} '
+                            f'({twin.group(1)}), the pin it reuses')
+    return failures
+
+
 def check(root):
     """Return (report_lines, failures) for the repository at root."""
     root = Path(root)
@@ -441,6 +473,7 @@ def check(root):
             status = 'OK'
         report.append(f'{row.label:<24} {row.value:<12} {actual or "-":<12} {status:<8} {row.source}')
 
+    failures.extend(sample_image_failures(root))
     documented_in_stack = {row.label for row in stack_rows}
     for label in sorted(set(machine) - documented_in_stack):
         failures.append(f'{label} {expected.get(label, "?")} is pinned by '

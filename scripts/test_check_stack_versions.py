@@ -156,7 +156,7 @@ class CheckStackVersionsTest(unittest.TestCase):
             'backend/gradle/wrapper/gradle-wrapper.properties':
                 'distributionUrl=https\\://downloads.gradle.org/distributions/gradle-9.9.1-bin.zip\n',
             'backend/generate-wrapper.sh': 'GRADLE_VERSION="9.9.1"\n',
-            'backend/Dockerfile': 'FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n'
+            'backend/Dockerfile': f'FROM eclipse-temurin:25.0.5_8-jdk-noble@{DIGEST} AS build\n'
                                   'FROM eclipse-temurin:25.0.5_8-jre-noble\n',
             '.github/workflows/verify.yml': WORKFLOW,
             '.github/workflows/nightly.yml': NIGHTLY_WORKFLOW,
@@ -213,7 +213,9 @@ class CheckStackVersionsTest(unittest.TestCase):
                                           'CycloneDX Gradle plugin': '3.6.1',
                                           'JSON': 'Jackson 3'})
                          + '\n## 3. Imports\n\n' + table('Area', {'Unrelated': '9.9.9'}),
-            'docs/stack-versions.md': '# Baseline\n\n' + table('Layer', STACK_ROWS),
+            'docs/stack-versions.md': '# Baseline\n\n' + table('Layer', STACK_ROWS)
+                                      + ''.join(f'Sample image `{line.strip()[line.strip().index("\'") + 1:-2]}`.\n'
+                                                for line in RUN_SAMPLES.splitlines()),
         }
 
     def tearDown(self):
@@ -372,9 +374,9 @@ class CheckStackVersionsTest(unittest.TestCase):
 
     def test_given_backend_scratch_seed_stage_when_compared_then_not_counted_as_an_unpinned_stage(self):
         # Given: the empty gradle-seed stage of backend/Dockerfile pulls no image
-        self.write({'backend/Dockerfile': ('FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n',
+        self.write({'backend/Dockerfile': (f'FROM eclipse-temurin:25.0.5_8-jdk-noble@{DIGEST} AS build\n',
                                            'FROM scratch AS gradle-seed\n\n'
-                                           'FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n')})
+                                           f'FROM eclipse-temurin:25.0.5_8-jdk-noble@{DIGEST} AS build\n')})
 
         # When
         failures = self.failures()
@@ -384,9 +386,9 @@ class CheckStackVersionsTest(unittest.TestCase):
 
     def test_given_backend_stage_of_another_image_when_compared_then_fails(self):
         # Given: only scratch is exempt from the count, not any other base image
-        self.write({'backend/Dockerfile': ('FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n',
+        self.write({'backend/Dockerfile': (f'FROM eclipse-temurin:25.0.5_8-jdk-noble@{DIGEST} AS build\n',
                                            'FROM gradle:9.9.3-jdk25 AS gradle-seed\n'
-                                           'FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n')})
+                                           f'FROM eclipse-temurin:25.0.5_8-jdk-noble@{DIGEST} AS build\n')})
 
         # When
         failures = self.failures()
@@ -754,6 +756,39 @@ class CheckStackVersionsTest(unittest.TestCase):
 
         # Then
         self.assertTrue(any('Go documented 1.27.5, build uses 1.27.6' in failure for failure in failures), failures)
+
+    def test_givenSampleImageDigestChangedWithoutItsDocumentation_whenCompared_thenFails(self):
+        # Given: the Go sample image moves to another digest of the same tag
+        other = 'sha256:' + '1' * 64
+        self.write({'docs-site/scripts/run-samples.ts': (f"golang:1.27.5-alpine3.24@{DIGEST}", f"golang:1.27.5-alpine3.24@{other}")})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertIn(f'docs-site/scripts/run-samples.ts: the go sample image golang:1.27.5-alpine3.24@{other} is not '
+                      'documented by full reference in docs/stack-versions.md', failures)
+
+    def test_givenReusedSampleImageDiffersFromItsRepositoryPin_whenCompared_thenFails(self):
+        for key, relative, old, new in (
+                ('python', 'scripts/verify-compose.py', f"RECEIVER_IMAGE = 'python:3.13.18-alpine@{DIGEST}'",
+                 f"RECEIVER_IMAGE = 'python:3.13.18-alpine@sha256:{'2' * 64}'"),
+                ('java', 'backend/Dockerfile', f'FROM eclipse-temurin:25.0.5_8-jdk-noble@{DIGEST} AS build',
+                 f"FROM eclipse-temurin:25.0.5_8-jdk-noble@sha256:{'3' * 64} AS build")):
+            with self.subTest(key=key):
+                # Given: the repository pin moves (its digest only), the sample image does not
+                self.write({relative: (old, new)})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertTrue(any(f'the {key} sample image' in failure and f'differs from {relative}' in failure
+                                    for failure in failures), failures)
+
+    def test_givenRepositorySampleImages_whenCompared_thenDocumentedAndEqualToReusedPins(self):
+        # Then: the repository itself passes the full-reference rule
+        self.assertEqual([], stack_versions.sample_image_failures(ROOT))
 
     def test_givenDocsSitePlaywrightDiffersFromDashboard_whenCompared_thenMachineSourcesDisagree(self):
         # Given
