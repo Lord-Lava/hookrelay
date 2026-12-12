@@ -436,10 +436,13 @@ class DeployScriptTest(unittest.TestCase):
         # When
         result = self.run_function('start_stack')
 
-        # Then
+        # Then: the whole stack, then SIGHUP so Prometheus and Alertmanager load the checkout's and the
+        # rendered files (ADR-040)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertTrue((self.state / 'docker.log').read_text().strip().endswith(
-            'up --detach --wait --wait-timeout 300 --remove-orphans'))
+        calls = (self.state / 'docker.log').read_text().splitlines()
+        self.assertEqual(2, len(calls), calls)
+        self.assertTrue(calls[0].endswith('up --detach --wait --wait-timeout 300 --remove-orphans'))
+        self.assertTrue(calls[1].endswith('kill -s SIGHUP prometheus alertmanager'))
 
     # ==================== DUMP RECIPIENT (PR #51 review, maintainer comment 9) ====================
 
@@ -715,3 +718,211 @@ class DeployScriptTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+
+# The monitoring of ADR-040: the receiver mode, the overlays, the SMTP relay egress and the smoke.
+VALID_EMAIL = {'HOOKRELAY_ALERT_RECEIVER': 'email', 'HOOKRELAY_ENVIRONMENT': 'beta',
+               'HOOKRELAY_ALERT_SMTP_HOST': 'smtp.relay-provider.net', 'HOOKRELAY_ALERT_SMTP_PORT': '587',
+               'HOOKRELAY_ALERT_SMTP_FROM': 'alerts@hook-relay.dev', 'HOOKRELAY_ALERT_SMTP_TO': 'operations@hook-relay.dev',
+               'HOOKRELAY_ALERT_SMTP_USERNAME': 'alerts@hook-relay.dev'}
+# nft list chain/set as nftables 1.0.9 prints them; {port} and {elements} are filled per test.
+RELAY_CHAIN = ('table inet hookrelay_egress {{\n\tchain alert_smtp_targets {{\n'
+               '\t\tip daddr @alert_smtp_v4 tcp dport {port} accept\n\t}}\n}}\n')
+RELAY_SET = ('table inet hookrelay_egress {{\n\tset alert_smtp_v4 {{\n\t\ttype ipv4_addr\n\t\tflags interval\n'
+             '\t\telements = {{ {elements} }}\n\t}}\n}}\n')
+FAKE_RELAY_NFT = """#!/usr/bin/env bash
+state=$(dirname "$0")/state
+case "$*" in
+"list chain inet hookrelay_egress alert_smtp_targets") [ -f "$state/relay-chain" ] && cat "$state/relay-chain" ;;
+"list set inet hookrelay_egress alert_smtp_v4") [ -f "$state/relay-set" ] && cat "$state/relay-set" ;;
+*) exit 1 ;;
+esac
+"""
+FAKE_GETENT = """#!/usr/bin/env bash
+[ "$1" = ahostsv4 ] || exit 2
+for address in $(cat "$(dirname "$0")/state/relay-addresses" 2>/dev/null); do
+  printf '%s STREAM %s\\n%s DGRAM\\n' "$address" "$2" "$address"
+done
+"""
+
+
+class MonitoringDeployTest(unittest.TestCase):
+    """ADR-040: deploy.sh refuses a host without alert email unless it is the staging host, selects
+    compose.alert-private.yml only for private receivers, and requires the loaded firewall to admit the
+    relay's addresses on its port; its smoke requires the monitoring services."""
+
+    # The fakes and helpers of DeployScriptTest, without inheriting its tests.
+    setUp = DeployScriptTest.setUp
+    tearDown = DeployScriptTest.tearDown
+    settings = DeployScriptTest.settings
+    run_function = DeployScriptTest.run_function
+    fake = DeployScriptTest.fake
+    docker_calls = DeployScriptTest.docker_calls
+
+    def check_receiver(self, **settings):
+        self.settings(**settings)
+        return self.run_function('check_alert_receiver')
+
+    # ==================== RECEIVER MODE ====================
+
+    def test_givenEmailOrStagingPrivate_whenChecked_thenAccepted(self):
+        for label, settings in (('email on the beta host', VALID_EMAIL),
+                                ('private on staging', {'HOOKRELAY_ALERT_RECEIVER': 'private', 'HOOKRELAY_ENVIRONMENT': 'staging'})):
+            with self.subTest(label):
+                # When
+                result = self.check_receiver(**settings)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenNoEmailOutsideStaging_whenChecked_thenDeployRefused(self):
+        cases = {
+            'private on the beta host': (dict(VALID_EMAIL, HOOKRELAY_ALERT_RECEIVER='private'), 'staging host only'),
+            'private in production': (dict(VALID_EMAIL, HOOKRELAY_ALERT_RECEIVER='private', HOOKRELAY_ENVIRONMENT='production'),
+                                      'staging host only'),
+            'no receiver mode': ({key: value for key, value in VALID_EMAIL.items() if key != 'HOOKRELAY_ALERT_RECEIVER'},
+                                 'must be email'),
+            'webhook': (dict(VALID_EMAIL, HOOKRELAY_ALERT_RECEIVER='webhook'), 'must be email'),
+            'placeholder relay': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_HOST='smtp.example.com'),
+                                  'alert receiver settings are invalid'),
+            'port 25': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_PORT='25'), 'alert receiver settings are invalid'),
+        }
+        for label, (settings, message) in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.check_receiver(**settings)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn(message, result.stderr)
+                self.assertEqual([], self.docker_calls())
+
+    def test_givenDeployScript_whenTheEnvironmentFileIsChecked_thenTheReceiverModeIsChecked(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+
+        # When
+        body = text.split('\ncheck_environment_file() {\n', 1)[1].split('\n}\n', 1)[0]
+
+        # Then: before the first container changes, like every other setting
+        self.assertIn('\tcheck_alert_receiver\n', body + '\n')
+        self.assertIn('HOOKRELAY_ALERT_RECEIVER', text.split('required_settings=(', 1)[1].split(')', 1)[0])
+
+    # ==================== OVERLAYS ====================
+
+    def overlays(self, **settings):
+        self.settings(**settings)
+        return self.run_function('add_compose_overlays; printf "%s\\n" "${compose_files[@]}"')
+
+    def test_givenReceiverMode_whenOverlaysSelected_thenOnlyPrivateAddsTheStagingOverlay(self):
+        cases = {'email': (VALID_EMAIL, []),
+                 'private': ({'HOOKRELAY_ALERT_RECEIVER': 'private', 'HOOKRELAY_ENVIRONMENT': 'staging'},
+                             ['-f', f'{REPOSITORY}/deploy/compose.alert-private.yml']),
+                 'email with Keycloak SMTP': (dict(VALID_EMAIL, KEYCLOAK_SMTP_ENABLED='true'),
+                                              ['-f', f'{REPOSITORY}/deploy/compose.smtp.yml'])}
+        for label, (settings, expected) in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.overlays(**dict({'KEYCLOAK_SMTP_ENABLED': 'false'}, **settings))
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(['-f', f'{REPOSITORY}/deploy/compose.prod.yml', *expected], result.stdout.split())
+
+    # ==================== SMTP RELAY EGRESS ====================
+
+    def relay(self, port='587', elements='192.0.2.25, 198.51.100.0/28', addresses='192.0.2.25'):
+        self.fake('nft', FAKE_RELAY_NFT)
+        self.fake('getent', FAKE_GETENT)
+        if port is not None:
+            (self.state / 'relay-chain').write_text(RELAY_CHAIN.format(port=port))
+        if elements is not None:
+            (self.state / 'relay-set').write_text(RELAY_SET.format(elements=elements))
+        (self.state / 'relay-addresses').write_text(addresses)
+        self.settings(**VALID_EMAIL)
+        return self.run_function('check_alert_egress')
+
+    def test_givenRelayAdmittedOnItsPort_whenChecked_thenAccepted(self):
+        cases = {'an address': ('192.0.2.25', '192.0.2.25'),
+                 'a CIDR': ('198.51.100.0/28', '198.51.100.7'),
+                 'a range': ('203.0.113.10-203.0.113.20', '203.0.113.15 203.0.113.20')}
+        for label, (elements, addresses) in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.relay(elements=elements, addresses=addresses)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenRelayNotAdmitted_whenChecked_thenDeployRefused(self):
+        cases = {
+            'no relay rule (egress.conf empty)': (dict(port=None), 'does not admit the SMTP relay on port 587'),
+            'another port': (dict(port='465'), 'does not admit the SMTP relay on port 587'),
+            'an address outside the set': (dict(addresses='192.0.2.25 192.0.2.26'), 'outside HOOKRELAY_ALERT_SMTP_V4'),
+            'an empty set': (dict(elements=None), 'outside HOOKRELAY_ALERT_SMTP_V4'),
+            'a name that does not resolve': (dict(addresses=''), 'does not resolve'),
+        }
+        for label, (arguments, message) in cases.items():
+            with self.subTest(label):
+                for name in ('relay-chain', 'relay-set'):
+                    (self.state / name).unlink(missing_ok=True)
+
+                # When
+                result = self.relay(**arguments)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn(message, result.stderr)
+
+    def test_givenPrivateReceivers_whenEgressChecked_thenNoRelayIsRequired(self):
+        # Given: the staging host without any relay in its firewall
+        self.fake('nft', FAKE_RELAY_NFT)
+        self.settings(HOOKRELAY_ALERT_RECEIVER='private', HOOKRELAY_ENVIRONMENT='staging')
+
+        # When
+        result = self.run_function('check_alert_egress')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    # ==================== MONITORING SMOKE ====================
+
+    def monitoring_docker(self, receivers_with_email):
+        original = ('route: {}\\nreceivers:\\n- name: page\\n  email_configs: []\\n' if receivers_with_email
+                    else 'route: {}\\nreceivers:\\n- name: page\\n')
+        self.fake('docker', f"""#!/usr/bin/env bash
+case "$*" in
+*"exec -T prometheus wget"*"/api/v1/targets"*) echo '{{"data": {{"activeTargets": [{{"labels": {{"job": "hookrelay-backend"}}, "health": "up"}}, {{"labels": {{"job": "rabbitmq"}}, "health": "up"}}]}}}}' ;;
+*"exec -T prometheus wget"*"/api/v1/alertmanagers"*) echo '{{"data": {{"activeAlertmanagers": [{{"url": "http://172.33.0.20:9093/api/v2/alerts"}}]}}}}' ;;
+*"exec -T alertmanager wget"*"/api/v2/status"*) echo '{{"config": {{"original": "{original}"}}}}' ;;
+*"exec -T grafana wget"*) exit 0 ;;
+*) echo "fake docker: unexpected $*" >&2; exit 99 ;;
+esac
+""")
+
+    def test_givenMonitoringOfTheSelectedMode_whenSmoked_thenPassed(self):
+        for mode, with_email in (('email', True), ('private', False)):
+            with self.subTest(mode):
+                # Given
+                self.monitoring_docker(with_email)
+                self.settings(HOOKRELAY_ALERT_RECEIVER=mode)
+
+                # When
+                result = self.run_function('smoke_monitoring')
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn(f'Alertmanager routes to the {mode} receivers', result.stdout)
+
+    def test_givenAlertmanagerWithoutEmailOnTheBetaHost_whenSmoked_thenRefused(self):
+        # Given: email selected, but the running Alertmanager has no email integration
+        self.monitoring_docker(False)
+        self.settings(HOOKRELAY_ALERT_RECEIVER='email')
+
+        # When
+        result = self.run_function('smoke_monitoring', 'sleep() { SECONDS=$((SECONDS + 200)); }')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('with the email receivers', result.stderr)
