@@ -99,15 +99,26 @@ export function brandPatterns(names: BrandNames = brandNames()): RegExp[] {
 
 const ENTITIES: Record<string, string> = { nbsp: '\u00a0', shy: '\u00ad', amp: '&', zwsp: '\u200b', zwj: '\u200d', zwnj: '\u200c' };
 
+/** The character of a numeric reference, or the reference itself when it names no code point. */
+function character(codePoint: number, reference: string): string {
+  return Number.isInteger(codePoint) && codePoint > 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : reference;
+}
+
 /**
  * The text with HTML entities decoded, JSX string spacers ({' '}, {" "}, {`-`}) replaced by their
- * content and invisible characters removed. Newlines are kept, so line numbers stay right.
+ * content and invisible characters removed. Newlines are kept, so line numbers stay right. The
+ * decoding is deliberately generous (several passes, a missing `;` accepted): the check may see a
+ * spelling the browser would not, never miss one it would show; a reference beyond U+10FFFF stays
+ * as written.
  */
 export function normalise(text: string): string {
   return text
-    .replace(/&#x([0-9a-f]+);?/gi, (_match, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);?/g, (_match, decimal: string) => String.fromCodePoint(Number(decimal)))
-    .replace(/&([a-z]+);/gi, (match, name: string) => ENTITIES[name.toLowerCase()] ?? match)
+    .replace(/&#x([0-9a-f]+);?/gi, (match, hex: string) => character(Number.parseInt(hex, 16), match))
+    .replace(/&#(\d+);?/g, (match, decimal: string) => character(Number(decimal), match))
+    .replace(/&([a-z]+);/gi, (match, name: string) => {
+      const key = name.toLowerCase();
+      return Object.hasOwn(ENTITIES, key) ? ENTITIES[key]! : match;
+    })
     .replace(/\{\s*(['"`])([^'"`\n]*)\1\s*\}/g, '$2')
     .replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '');
 }

@@ -1,6 +1,8 @@
 // Executes every published verification sample in its pinned toolchain image, offline, against the
 // known-answer vectors of docs/receiving-webhooks.md section 8 (docs/DEVELOPER_DOCS_PLAN.md Section
-// 6.5, D-DD09), and runs the examples of section 9 of the same file through the same cases.
+// 6.5, D-DD09), and runs the examples of section 9 of the same file through the same cases. The
+// two receiver samples run too: each on its container's loopback, sent signed requests, with its log
+// checked (RECEIVER_CASES).
 //
 // Usage (from docs-site/): node scripts/run-samples.ts [--only node,python,...] [--samples DIR] [--no-pull]
 //        node scripts/run-samples.ts --print-images (the distinct toolchain images, one per line)
@@ -10,8 +12,8 @@
 // per case. A run fails when a container exits non-zero or when its PASS lines differ from the
 // expected case names, so a harness that skips a case cannot pass. Every container runs with
 // --network none, a read-only root file system, no capabilities, no-new-privileges and the
-// caller's user ID. --samples points at another samples directory (the red-first fixtures of
-// test/run-samples.test.ts use it).
+// caller's user ID. --samples points at another samples directory, for example a copy holding an
+// older sample to show that a new case fails on it (red first).
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -43,7 +45,7 @@ interface Run {
   name: string;
   image: string;
   command: string[];
-  cases: VerificationCase[];
+  cases: readonly { name: string }[];
   /** How the harness names each case (the section 9 Java run adds a suffix). */
   rename?: (name: string) => string;
   workMount?: string;
@@ -89,6 +91,17 @@ export function section9Examples(markdown: string): { java: string; node: string
   return { java: pick('java'), node: pick('js'), python: pick('python') };
 }
 
+/**
+ * The receiver samples' cases: test/samples/{node,python}/receiver* run each receiver on the
+ * container's loopback, send it signed requests and check its log (one line per delivery, control
+ * characters of the webhook-id escaped, no line forged through CR/LF in a header).
+ */
+export const RECEIVER_CASES: readonly { name: string }[] = [
+  'givenSignedDelivery_whenReceivedTwice_thenAcknowledgedAndLoggedOnce',
+  'givenC1ControlCharactersInSignedWebhookId_whenLogged_thenEscaped',
+  'givenCrLfInWebhookId_whenSent_thenRefusedBeforeLoggingAndNoForgedLine',
+].map((name) => ({ name }));
+
 function runs(samples: string, cases: VerificationCase[]): (Run & { samples: string })[] {
   // The contract's own examples do not check the timestamp's format (they accept full-width digits),
   // so the strict-format cases apply to the published samples only; DD.2 tightens the examples.
@@ -99,6 +112,10 @@ function runs(samples: string, cases: VerificationCase[]): (Run & { samples: str
       command: ['node', '/harness/node/harness.mjs', '/work/cases.tsv', '/samples/node/verify.mjs'] },
     { name: 'python', image: TOOLCHAIN_IMAGES.python, cases,
       command: ['python3', '-I', '/harness/python/harness.py', '/work/cases.tsv', '--sample', '/samples/python/verify.py'] },
+    { name: 'receiver-node', image: TOOLCHAIN_IMAGES.node, cases: RECEIVER_CASES,
+      command: ['node', '/harness/node/receiver-harness.mjs', '/samples/node/receiver.mjs'] },
+    { name: 'receiver-python', image: TOOLCHAIN_IMAGES.python, cases: RECEIVER_CASES,
+      command: ['python3', '-I', '/harness/python/receiver_harness.py', '/samples/python/receiver.py'] },
     { name: 'go', image: TOOLCHAIN_IMAGES.go, cases, workMount: 'go-module',
       env: { GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', GOCACHE: '/tmp/go-cache', GOPATH: '/tmp/go', CGO_ENABLED: '0',
         HOME: '/tmp' },

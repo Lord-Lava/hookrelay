@@ -13,6 +13,14 @@ const MAX_BODY_BYTES = 300 * 1024;
 // In production keep processed ids in your database, in the same transaction as the work.
 const processed = new Set();
 
+// Header values come from the network: log them as JSON strings with everything outside printable
+// ASCII escaped (control characters, DEL, the C1 controls, line separators and bidirectional
+// controls), so a value cannot forge a log line, send terminal escape sequences or reorder the text.
+function forLog(value) {
+  return JSON.stringify(value).replace(/[^\x20-\x7e]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 createServer((request, response) => {
   if (request.method !== 'POST') {
     response.writeHead(405).end();
@@ -40,7 +48,7 @@ createServer((request, response) => {
     response.writeHead(204).end();
     if (!processed.has(id)) {
       processed.add(id);
-      console.log('received delivery', id);
+      console.log('received delivery', forLog(id));
     }
   });
 }).listen(Number(process.env.PORT ?? 8080));

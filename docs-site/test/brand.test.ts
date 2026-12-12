@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { applyBrand, applyBrandTokens, brand, wireContract } from '../src/brand.ts';
-import { brandNames, check, findings } from '../scripts/check-brand.ts';
+import { brandNames, check, findings, normalise } from '../scripts/check-brand.ts';
 import { tree } from './support.ts';
 
 const NAME = ['Hook', 'Relay'].join('');
@@ -83,6 +83,14 @@ describe('brand check', () => {
     // Then: the two contracts that contain the name are reported; the key prefix has none
     assert.deepEqual(violations.map((violation) => violation.split(':')[1]!.trim()).sort(),
       ['docs-site/src/content/docs/a.mdx', 'docs-site/src/content/docs/b.mdx']);
+  });
+
+  test('givenNumericReferenceBeyondUnicode_whenNormalised_thenKeptAsWritten', () => {
+    // Given: references a test file may hold literally (no code point beyond U+10FFFF exists)
+    // When / Then: no exception, and the text stays
+    assert.equal(normalise('&#x110000; &#9999999;'), '&#x110000; &#9999999;');
+    assert.equal(normalise('&constructor; &ToString;'), '&constructor; &ToString;');
+    assert.deepEqual(findings('&#x110000;'), []);
   });
 
   test('givenNameSplitAcrossLines_whenChecked_thenReportedOnItsFirstLine', () => {
