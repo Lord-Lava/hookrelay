@@ -1,6 +1,7 @@
 // The known-answer vectors of docs/receiving-webhooks.md section 8, read from the contract itself
 // (never from a copy; Section 6.5), and the verification cases every sample must pass: sections 5
 // and 6 of the same contract (tolerance 300 s, a space-separated list, only `v1,` items count).
+import { createHmac } from 'node:crypto';
 import { codeBlocks, numberedSection } from './markdown.ts';
 
 export interface Vectors {
@@ -30,6 +31,17 @@ export interface VerificationCase {
   expected: boolean;
   /** True when the case uses a legacy URL-safe secret (section 4). */
   legacySecret: boolean;
+  /**
+   * True for header-format cases that the contract's own section 9 examples do not check (a
+   * non-ASCII timestamp); the published samples must reject them.
+   */
+  strictFormat?: boolean;
+}
+
+/** The v1 signature a secret gives a request, for cases the vectors do not cover. */
+function sign(secret: string, id: string, timestamp: string, body: string): string {
+  const key = Buffer.from(secret.slice('whsec_'.length), 'base64');
+  return `v1,${createHmac('sha256', key).update(`${id}.${timestamp}.${body}`, 'utf8').digest('base64')}`;
 }
 
 function required(value: string | undefined, what: string): string {
@@ -71,6 +83,10 @@ export function parseVectors(markdown: string): Vectors {
   };
 }
 
+function toFullWidth(digits: string): string {
+  return [...digits].map((digit) => String.fromCodePoint(0xff10 + Number(digit))).join('');
+}
+
 /** The cases of Section 6.5 ("Verification tests"), built from the parsed vectors. */
 export function verificationCases(vectors: Vectors): VerificationCase[] {
   const sentAt = Number(vectors.timestamp);
@@ -100,6 +116,14 @@ export function verificationCases(vectors: Vectors): VerificationCase[] {
       signatureHeader: `v1,${'A'.repeat(43)}= v2,${signatureOnly} ${validItem} v1,invalid`, expected: true },
     { ...a, name: 'givenOnlyUnknownVersionItem_whenVerified_thenRejected', signatureHeader: `v2,${signatureOnly}`,
       expected: false },
+    // A shell glob in the header must not be expanded against files (the shell harness creates a
+    // file whose path the glob would match and that spells the valid signature).
+    { ...a, name: 'givenGlobPatternSignature_whenVerified_thenRejected',
+      signatureHeader: `${validItem.slice(0, validItem.lastIndexOf('/') + 1)}*`, expected: false },
+    // Full-width digits: some parsers read them as a number. Correctly signed, still not a timestamp.
+    { ...a, name: 'givenNonAsciiDigitTimestamp_whenVerified_thenRejected', strictFormat: true,
+      timestamp: toFullWidth(vectors.timestamp),
+      signatureHeader: sign(vectors.k1Secret, vectors.id, toFullWidth(vectors.timestamp), vectors.vectorABody), expected: false },
   ];
 }
 

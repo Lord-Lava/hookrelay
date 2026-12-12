@@ -2,7 +2,7 @@
 // exits 0 and prints PASS for exactly the expected cases.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { verdict } from '../scripts/run-samples.ts';
+import { pullImages, verdict } from '../scripts/run-samples.ts';
 
 const EXPECTED = ['givenVectorA_whenVerified_thenAccepted', 'givenTamperedBody_whenVerified_thenRejected'];
 const OUTPUT = EXPECTED.map((name) => `PASS ${name}`).join('\n');
@@ -25,5 +25,32 @@ describe('sample runner verdict', () => {
     assert.deepEqual(verdict('java', 0, `${OUTPUT}\nPASS givenExtra_whenVerified_thenAccepted`, EXPECTED),
       ['java: unexpected case givenExtra_whenVerified_thenAccepted']);
     assert.equal(verdict('java', 'docker could not run: ENOENT', '', []).length, 1);
+  });
+});
+
+describe('sample image pulls', () => {
+  test('givenTransientPullFailure_whenPulled_thenRetriedWithBackoffAndSucceeds', () => {
+    // Given: the registry refuses the first two pulls (for example Docker Hub's 429)
+    const calls: string[] = [];
+    const waits: number[] = [];
+    let failures = 2;
+
+    // When
+    const failed = pullImages(['a@sha256:1', 'a@sha256:1'], 3, [10, 30], (image) => {
+      calls.push(image);
+      return failures-- > 0 ? 1 : 0;
+    }, (milliseconds) => waits.push(milliseconds));
+
+    // Then: one image (deduplicated), three attempts, two growing waits
+    assert.deepEqual(failed, []);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(waits, [10, 30]);
+  });
+
+  test('givenPersistentPullFailure_whenPulled_thenBoundedAndReported', () => {
+    const calls: string[] = [];
+    const failed = pullImages(['b@sha256:2'], 3, [1, 1], (image) => (calls.push(image), 1), () => {});
+    assert.deepEqual(failed, ['b@sha256:2']);
+    assert.equal(calls.length, 3);
   });
 });
