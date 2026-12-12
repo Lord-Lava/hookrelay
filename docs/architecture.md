@@ -5331,7 +5331,11 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    `alerts@notify.beta.hook-relay.dev`, in production `alerts@notify.hook-relay.dev` (maintainer
    decision 2026-12-12; a beta subdomain keeps the beta's sending reputation and its API key's
    domain restriction apart from production's). The code is domain-agnostic: the address is a
-   setting.
+   setting. `deploy.sh` enforces the domain shape (maintainer, 2026-12-12), with the semantics of the
+   Keycloak SMTP sender's check: the beta host's sender must be on `notify.beta.<domain>`,
+   production's on `notify.<domain>` and never on `notify.beta.` or `notify.staging.`, compared in
+   lower case, and placeholder domains are refused; so a beta environment file copied to production,
+   or the reverse, cannot send as the other host. The staging host sends no mail.
    The secret keeps the repository's `<component>-smtp-password` naming (as `keycloak-smtp-password`).
 5. *Fail closed.* Email is required on the beta host and in production. `deploy.sh` and the renderer
    refuse any other mode, placeholders (the example file itself), a missing secret (the SMTP password

@@ -968,6 +968,59 @@ class MonitoringDeployTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([f'--env-file {self.env_file} --check'], calls)
 
+    # ==================== ALERT SENDER DOMAIN (maintainer, 2026-12-12) ====================
+
+    def test_givenSenderOnTheEnvironmentsNotifyDomain_whenTheShellGateAloneDecides_thenTheRendererChecksNext(self):
+        cases = {
+            'beta on notify.beta': dict(VALID_EMAIL),
+            'production on notify': dict(VALID_EMAIL, HOOKRELAY_ENVIRONMENT='production',
+                                         HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.hook-relay.dev'),
+            'mixed case': dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_FROM='Alerts@Notify.Beta.Hook-Relay.Dev'),
+            # the staging host sends no mail, so its sender is not looked at
+            'staging in private mode': dict(STAGING_PRIVATE, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.hook-relay.dev'),
+        }
+        for label, settings in cases.items():
+            with self.subTest(label):
+                # When
+                result, calls = self.isolated_receiver_check(**settings)
+                subprocess.run(['rm', '-rf', str(self.work / 'repo')], check=True)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([f'--env-file {self.env_file} --check'], calls)
+
+    def test_givenSenderOffTheEnvironmentsNotifyDomain_whenTheShellGateAloneDecides_thenDeployRefused(self):
+        production = dict(VALID_EMAIL, HOOKRELAY_ENVIRONMENT='production')
+        cases = {
+            'beta on the production domain': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.hook-relay.dev'),
+                                              'notify.beta.<domain>'),
+            'production on the beta domain': (dict(production, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.beta.hook-relay.dev'),
+                                              'never notify.beta.<domain> or notify.staging.<domain>'),
+            'production on the staging domain': (dict(production, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.staging.hook-relay.dev'),
+                                                 'never notify.beta.<domain> or notify.staging.<domain>'),
+            'production on the beta domain in upper case': (
+                dict(production, HOOKRELAY_ALERT_SMTP_FROM='alerts@NOTIFY.BETA.hook-relay.dev'), 'never notify.beta.<domain>'),
+            'production without the notify subdomain': (dict(production, HOOKRELAY_ALERT_SMTP_FROM='alerts@hook-relay.dev'),
+                                                        'notify.<domain> (such as notify.hook-relay.dev)'),
+            'a look-alike beta domain': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify-beta.hook-relay.dev'),
+                                         'notify.beta.<domain>'),
+            'a placeholder domain': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.beta.example.com'),
+                                     'HOOKRELAY_ALERT_SMTP_FROM is still a placeholder'),
+            'a .test domain': (dict(VALID_EMAIL, HOOKRELAY_ALERT_SMTP_FROM='alerts@notify.beta.hookrelay.test'),
+                               'HOOKRELAY_ALERT_SMTP_FROM is still a placeholder'),
+        }
+        for label, (settings, message) in cases.items():
+            with self.subTest(label):
+                # When
+                result, calls = self.isolated_receiver_check(**settings)
+                subprocess.run(['rm', '-rf', str(self.work / 'repo')], check=True)
+
+                # Then: refused by the shell before the renderer is asked
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn(message, result.stderr)
+                self.assertIn('HOOKRELAY_ALERT_SMTP_FROM', result.stderr)
+                self.assertEqual([], calls)
+
     def test_givenDeployScript_whenTheEnvironmentFileIsChecked_thenTheNameAndTheReceiverModeAreChecked(self):
         # Given
         text = DEPLOY_SCRIPT.read_text(encoding='utf-8')

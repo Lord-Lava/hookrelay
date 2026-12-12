@@ -497,7 +497,9 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
   `[HookRelay page]` or `[HookRelay ticket]`, and `send_resolved` is on. The relay password is the
   secret file `alertmanager-smtp-password` (`smtp_auth_password_file`). The sender is on the
   environment's notify domain (`alerts@notify.beta.hook-relay.dev` on the beta host,
-  `alerts@notify.hook-relay.dev` in production). `heartbeat` is a webhook that POSTs Alertmanager's
+  `alerts@notify.hook-relay.dev` in production), which `deploy.sh` enforces: `notify.beta.<domain>`
+  on the beta host, `notify.<domain>` in production and never the beta's or staging's subdomain
+  there. `heartbeat` is a webhook that POSTs Alertmanager's
   default message for the heartbeat alert to the URL in the secret file `alertmanager-heartbeat-url`
   (`url_file`, read at send time), never for a resolved alert. Alertmanager's only egress is public
   addresses on the relay's one port (`HOOKRELAY_ALERT_SMTP_PORT` of `egress.conf`; optionally pinned

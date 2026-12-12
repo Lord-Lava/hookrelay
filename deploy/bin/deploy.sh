@@ -90,7 +90,8 @@
 # (the Healthchecks.io ping URL of the dead man's switch) present, and the loaded firewall's chain
 # alert_smtp_targets must admit the configured port (egress.conf HOOKRELAY_ALERT_SMTP_PORT) and
 # alert_heartbeat_targets HTTPS (HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true); no address is resolved or
-# compared, so a provider's address change never blocks a deployment or a rollback. The staging host
+# compared, so a provider's address change never blocks a deployment or a rollback. The sender must be on
+# the environment's notify domain (check_alert_sender). The staging host
 # (private) has no dead man's switch: the secret file alertmanager-heartbeat-url and the heartbeat's
 # HTTPS rule are refused there. Before `up` the script renders Alertmanager's configuration
 # (deploy/observability/bin/render-alertmanager.py, into HOOKRELAY_RUNTIME_DIR); after it, also after a
@@ -528,9 +529,34 @@ check_environment_name() {
 		fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production"
 }
 
+# The alert email's sender is on this environment's notify domain, verified at the relay (ADR-040,
+# decision 4): notify.beta.<domain> on the beta host, notify.<domain> in production, never the beta's or
+# the staging host's subdomain there; so a beta file copied to production, or the reverse, cannot send
+# as the other host. The same semantics as the Keycloak SMTP sender's check (notify.<environment>.<domain>),
+# apex-agnostic, compared in lower case. Placeholders are refused as there. The staging host (private)
+# sends no mail. Nothing of a secret is involved or printed.
+check_alert_sender() {
+	local environment domain
+	environment=$(setting HOOKRELAY_ENVIRONMENT)
+	domain=$(printf '%s' "$(setting HOOKRELAY_ALERT_SMTP_FROM)" | sed 's/^[^@]*@//' | tr '[:upper:]' '[:lower:]')
+	if [[ $domain =~ (^|\.)(example\.(com|net|org)|invalid|example|localhost|test)$ ]]; then
+		fail "HOOKRELAY_ALERT_SMTP_FROM is still a placeholder"
+	fi
+	case "$environment" in
+	beta)
+		[[ $domain == notify.beta.?* ]] ||
+			fail "HOOKRELAY_ALERT_SMTP_FROM must be on the sending domain of HOOKRELAY_ENVIRONMENT=beta, notify.beta.<domain> (such as notify.beta.hook-relay.dev)"
+		;;
+	production)
+		[[ $domain == notify.?* && $domain != notify.beta.* && $domain != notify.staging.* ]] ||
+			fail "HOOKRELAY_ALERT_SMTP_FROM must be on the sending domain of HOOKRELAY_ENVIRONMENT=production, notify.<domain> (such as notify.hook-relay.dev), never notify.beta.<domain> or notify.staging.<domain>"
+		;;
+	esac
+}
+
 check_alert_receiver() {
 	case "$(setting HOOKRELAY_ALERT_RECEIVER)" in
-	email) ;;
+	email) check_alert_sender ;;
 	private)
 		[ "$(setting HOOKRELAY_ENVIRONMENT)" = staging ] ||
 			fail "HOOKRELAY_ALERT_RECEIVER=private is for the staging host only (HOOKRELAY_ENVIRONMENT=staging): the beta host and production must send alert email (HOOKRELAY_ALERT_RECEIVER=email)"
