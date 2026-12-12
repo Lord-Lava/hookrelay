@@ -372,6 +372,21 @@ class RestoreDrillArgumentTest(unittest.TestCase):
             self.assertEqual('hookrelay-restore', arguments[arguments.index('--network') + 1], arguments[:4])
         self.assertIn(['network', 'rm', 'hookrelay-restore'], [call['arguments'] for call in result.docker_calls])
 
+    def test_givenAppCheckDrill_whenTornDown_thenContainersGoWithTheirAnonymousVolumes(self):
+        # Given / When: a repository drill with the application check, run to its end
+        result = run_drill(['--latest', '--secrets-dir', '{secrets}', '--app-check', 'hookrelay:local'],
+                           ['pgbackrest-repo1-cipher-pass'], server_up=True)
+
+        # Then the teardown removes the containers together with their anonymous volumes (RabbitMQ's
+        # image declares VOLUME /var/lib/rabbitmq), so a drill leaves no volume behind
+        self.assertEqual('PASS', result.report['status'], result.report['problems'])
+        removals = [call['arguments'] for call in result.docker_calls if call['arguments'][0] == 'rm']
+        self.assertTrue(removals, 'the teardown removed no container')
+        for arguments in removals:
+            self.assertIn('-v', arguments)
+        names = [name for arguments in removals for name in arguments if not name.startswith('-')]
+        self.assertTrue(any(name.endswith('-rabbit') for name in names), names)
+
     # ==================== DUMP DRILL ====================
 
     def test_givenDumpDrill_whenFreshServerStarts_thenEntrypointGetsEveryPasswordFile(self):

@@ -113,7 +113,8 @@ app_role=hookrelay
 
 secrets_work=''
 teardown() {
-	docker rm -f "$name-app" "$name-rabbit" "$name-db" >/dev/null 2>&1 || true
+	# -v: the anonymous volumes of the images' VOLUME declarations (RabbitMQ's /var/lib/rabbitmq) go too.
+	docker rm -f -v "$name-app" "$name-rabbit" "$name-db" >/dev/null 2>&1 || true
 	docker volume rm -f "$name-data" >/dev/null 2>&1 || true
 	remove_restore_network
 	[ -z "$secrets_work" ] || rm -rf "$secrets_work"
