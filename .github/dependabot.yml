@@ -147,3 +147,39 @@ updates:
       - dependency-name: "eslint"
         update-types:
           - "version-update:semver-major"
+  # The developer documentation site's npm tree (step DD.1 of docs/DEVELOPER_DOCS_PLAN.md, Section
+  # 7.5; ADR-039). Every proposal needs a human review, a new admission row in
+  # docs/dependency-review.md (check-dependency-records.py) and green docs-site gates (lock-file
+  # policy, licence allowlist, audit gate, npm ls --all, the CSP hash set, which a Starlight or Astro
+  # update usually changes). Routine minor and patch updates arrive as one pull request; Astro,
+  # Starlight (0.x: a minor can break) and @astrojs/markdown-remark, their shared peer, stay out of
+  # it and arrive individually; majors are never grouped. The Playwright packages must equal the
+  # dashboard's and the Playwright image (scripts/check-stack-versions.py). The sample toolchain
+  # images are pinned in docs-site/scripts/run-samples.ts, which Dependabot does not read; they follow
+  # the manual refresh of docs/dependency-update-procedure.md. /docs-site/deploy is added by DD.5.
+  - package-ecosystem: npm
+    directory: /docs-site
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
+    groups:
+      docs-routine:
+        update-types:
+          - minor
+          - patch
+        exclude-patterns:
+          - "astro"
+          - "@astrojs/starlight"
+          - "@astrojs/markdown-remark"
+          - "typescript"
+          - "@playwright/test"
+          - "playwright-core"
+    ignore:
+      # The repository keeps one TypeScript line with the dashboard (5.9.3, ADR-038).
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"

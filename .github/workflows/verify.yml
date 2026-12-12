@@ -15,7 +15,11 @@ name: Verify
 # the alert rules and the Prometheus and Alertmanager configuration, which need none of the run's
 # images; frontend installs, lints, type-checks, tests, builds, runs the built server, audits and
 # inventories the dashboard (frontend/, steps F.1 and F.2); static-analysis-typescript runs CodeQL on
-# the TypeScript and JavaScript; build is the required check that passes only when every one of those
+# the TypeScript and JavaScript; docs-site calls docs-site-gates.yml, the developer documentation
+# site's gates (step DD.1 of docs/DEVELOPER_DOCS_PLAN.md), except when this workflow runs as
+# Release's called workflow (D-DD25: github.workflow is then the caller's name, "Release", for a tag
+# push and for a manual dry run on a branch alike), so a documentation failure never blocks a product
+# release; build is the required check that passes only when every one of those
 # parts succeeded and the shards together ran every test class once. dependencies and static-analysis
 # are the other required checks. cache-prune runs after a push to main only, after dependencies and
 # image-scans (the two jobs that save the database caches), and is hygiene, not a gate.
@@ -30,7 +34,10 @@ name: Verify
 # checks. GitHub reports a job skipped by a conditional as successful for a required check
 # (https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks,
 # "Handling skipped but required checks"). Every other event, workflow_call from Release included,
-# runs every job, and so does a pull request whose classification fails.
+# runs every job, and so does a pull request whose classification fails. A pull request that changes
+# only the documentation site's pages and samples (docs-site/src/content/, docs-site/samples/) is
+# documentation-only for those jobs but runs the docs-site gates and CodeQL (docs_site=true); every
+# full run includes the docs-site gates.
 #
 # Gradle dependency cache: only ~/.gradle/caches/modules-2 (downloaded modules and their metadata),
 # keyed by the lockfiles, the catalog and the verification metadata. The gradle-dependencies job
@@ -77,6 +84,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      docs_site: ${{ steps.classify.outputs.docs_site }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,11 +101,13 @@ jobs:
           if [ "$EVENT_NAME" != pull_request ]; then
             echo "Event $EVENT_NAME: every job runs."
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "docs_site=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! git rev-parse --verify --quiet 'HEAD^2' > /dev/null; then
             echo "HEAD is not the pull request's test merge commit: every job runs."
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "docs_site=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # The first parent is the base branch, so this is exactly what the merge would change.
@@ -880,9 +890,10 @@ jobs:
     # CodeQL security queries for the dashboard's TypeScript and the repository's other JavaScript
     # (postman/), step F.1 H.4, with the same pinned actions as static-analysis. A job of its own:
     # CodeQL's build-mode input applies to one language per job (init/action.yml), and a matrix would
-    # rename the required static-analysis check. Required through build.
+    # rename the required static-analysis check. Required through build. It also runs for a change to
+    # the documentation site's pages and samples only (docs_site), whose samples are JavaScript.
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && (needs.changes.outputs.docs_only != 'true' || needs.changes.outputs.docs_site == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -901,10 +912,20 @@ jobs:
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: /language:javascript-typescript
+  docs-site:
+    # The developer documentation site's gates (step DD.1 of docs/DEVELOPER_DOCS_PLAN.md, Section
+    # 8.2): a reusable workflow with contents: read and no secrets. Skipped under Release (D-DD25,
+    # see the header) and for documentation-only pull requests that do not touch the site's pages or
+    # samples. Required through build.
+    needs: changes
+    if: ${{ !cancelled() && github.workflow != 'Release' && needs.changes.outputs.docs_site == 'true' }}
+    uses: ./.github/workflows/docs-site-gates.yml
+    permissions:
+      contents: read
   build:
     # The required check: it passes only when changes, gradle-dependencies, checks, every test shard,
-    # images, image-smoke, image-topology, image-scans, frontend, frontend-e2e and
-    # static-analysis-typescript succeeded (for a
+    # images, image-smoke, image-topology, image-scans, frontend, frontend-e2e,
+    # static-analysis-typescript and docs-site succeeded (for a
     # documentation-only pull request: when changes and checks succeeded and the others were skipped
     # by their conditions), and when the shards' results match the plan. frontend-e2e is a matrix:
     # its result is success only when every browser-and-shard job succeeded. always() lets it fail
@@ -912,7 +933,8 @@ jobs:
     # does not skip the jobs after it (!cancelled()); they resolve on their own, and build still
     # fails. A failed images job skips the four jobs that load its images, and build fails on each.
     needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, images,
-            image-smoke, image-topology, image-scans, frontend, frontend-e2e, static-analysis-typescript]
+            image-smoke, image-topology, image-scans, frontend, frontend-e2e, static-analysis-typescript,
+            docs-site]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -934,9 +956,15 @@ jobs:
           FRONTEND: ${{ needs.frontend.result }}
           FRONTEND_E2E: ${{ needs.frontend-e2e.result }}
           STATIC_ANALYSIS_TYPESCRIPT: ${{ needs.static-analysis-typescript.result }}
+          DOCS_SITE: ${{ needs.docs-site.result }}
+          DOCS_SITE_NEEDED: ${{ needs.changes.outputs.docs_site }}
+          CALLED_FROM: ${{ github.workflow }}
         run: |
           set -uo pipefail
           if [ "$DOCS_ONLY" = true ]; then expected=skipped; else expected=success; fi
+          # CodeQL runs for site content too; the docs-site gates never run under Release (D-DD25).
+          if [ "$DOCS_ONLY" != true ] || [ "$DOCS_SITE_NEEDED" = true ]; then codeql=success; else codeql=skipped; fi
+          if [ "$CALLED_FROM" != Release ] && [ "$DOCS_SITE_NEEDED" = true ]; then docs_site=success; else docs_site=skipped; fi
           status=0
           for part in "changes $CHANGES success" "gradle-dependencies $GRADLE_DEPENDENCIES $expected" \
             "checks $CHECKS success" \
@@ -945,7 +973,7 @@ jobs:
             "image-smoke $IMAGE_SMOKE $expected" "image-topology $IMAGE_TOPOLOGY $expected" \
             "image-scans $IMAGE_SCANS $expected" \
             "frontend $FRONTEND $expected" "frontend-e2e $FRONTEND_E2E $expected" \
-            "static-analysis-typescript $STATIC_ANALYSIS_TYPESCRIPT $expected"; do
+            "static-analysis-typescript $STATIC_ANALYSIS_TYPESCRIPT $codeql" "docs-site $DOCS_SITE $docs_site"; do
             read -r name result wanted <<< "$part"
             if [ "$result" = "$wanted" ]; then
               echo "$name: $result"

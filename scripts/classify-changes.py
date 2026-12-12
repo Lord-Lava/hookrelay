@@ -3,8 +3,8 @@
 
 Reads the changed paths (one per line, as git diff --name-only --no-renames prints them) from
 standard input and prints, per path, why it does or does not keep the change documentation-only,
-then "docs_only=true" or "docs_only=false". With --output FILE the last line is also appended to
-FILE (the job's $GITHUB_OUTPUT).
+then "docs_site=true" or "docs_site=false" and, last, "docs_only=true" or "docs_only=false". With
+--output FILE the two result lines are also appended to FILE (the job's $GITHUB_OUTPUT).
 
 A path is documentation-only when no build, test, image, smoke test or scanner reads it, so the
 checks that do read it are the documentation checks alone, which every run executes
@@ -27,6 +27,15 @@ docs/FRONTEND_PLAN.md) read no Markdown, and the dashboard image's build context
 frontend/ (sources, package.json, the lock file, .nvmrc, .npmrc, Dockerfile, e2e/) is not Markdown
 and needs the full run.
 
+The developer documentation site (step DD.1 of docs/DEVELOPER_DOCS_PLAN.md, Section 6.9) adds a
+narrower class: a path under docs-site/src/content/ or docs-site/samples/ (page text and sample
+files, which no backend, dashboard or image job reads) keeps the change documentation-only for those
+jobs but needs the docs-site gates, so it sets docs_site=true. Every other path under docs-site/
+(its package, lock file, configuration, components, scripts, tests) needs the full run.
+docs/openapi.yaml and docs/receiving-webhooks.md are site inputs and Gradle test inputs, so they
+keep the full run, which always includes the docs-site gates: docs_site is true whenever docs_only
+is false, and for a documentation-only change only when it touches the site's content or samples.
+
 Everything else (Markdown under backend/, scripts/, deploy/, postman/, config/ or .github/, and
 every non-Markdown file) needs the full run, and so does an empty list. Standard library only.
 """
@@ -38,10 +47,13 @@ DOCUMENTATION_FILES = frozenset({'frontend/README.md', 'infrastructure/README.md
 GRADLE_TEST_INPUTS = frozenset(
     {'docs/receiving-webhooks.md', 'docs/observability.md', 'docs/identity-operations.md'})
 GRADLE_TEST_INPUT_DIRECTORIES = ('docs/runbooks/',)
+DOCS_SITE_CONTENT_DIRECTORIES = ('docs-site/src/content/', 'docs-site/samples/')
 
 
 def classify(path):
     """Returns (documentation_only, reason) for one changed path."""
+    if path.startswith(DOCS_SITE_CONTENT_DIRECTORIES):
+        return True, 'documentation site content: the docs-site gates only'
     if not path.endswith('.md'):
         return False, 'not a Markdown file'
     if path in GRADLE_TEST_INPUTS or path.startswith(GRADLE_TEST_INPUT_DIRECTORIES):
@@ -65,18 +77,24 @@ def decide(paths):
     return documentation_only, lines
 
 
+def docs_site_needed(paths, documentation_only):
+    """Whether the docs-site gates run: on every full run, and for site content or samples."""
+    return not documentation_only or any(path.strip().startswith(DOCS_SITE_CONTENT_DIRECTORIES) for path in paths)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--output', type=Path, help='file to append "docs_only=..." to')
     args = parser.parse_args(argv)
-    documentation_only, lines = decide(sys.stdin.read().splitlines())
-    result = f'docs_only={"true" if documentation_only else "false"}'
-    for line in lines:
+    paths = sys.stdin.read().splitlines()
+    documentation_only, lines = decide(paths)
+    results = [f'docs_site={"true" if docs_site_needed(paths, documentation_only) else "false"}',
+               f'docs_only={"true" if documentation_only else "false"}']
+    for line in lines + results:
         print(line)
-    print(result)
     if args.output:
         with args.output.open('a', encoding='utf-8') as output:
-            output.write(result + '\n')
+            output.write('\n'.join(results) + '\n')
     return 0
 
 
