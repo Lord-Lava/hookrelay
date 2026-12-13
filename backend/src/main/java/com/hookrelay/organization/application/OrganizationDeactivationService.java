@@ -63,7 +63,7 @@ public class OrganizationDeactivationService {
       ConsoleActionLimiter actionLimiter,
       InvitationMail mail,
       SecurityMail security) {
-    this.mail = mail;
+    this.mail = Objects.requireNonNull(mail, "mail");
     this.security = Objects.requireNonNull(security, "security");
     this.organizations = organizations;
     this.invitations = invitations;

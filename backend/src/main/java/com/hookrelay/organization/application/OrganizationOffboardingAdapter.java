@@ -69,7 +69,7 @@ public class OrganizationOffboardingAdapter implements OrganizationOffboardingPo
     this.memberships = memberships;
     this.invitations = invitations;
     this.audit = audit;
-    this.mail = mail;
+    this.mail = Objects.requireNonNull(mail, "mail");
     this.security = Objects.requireNonNull(security, "security");
   }
 

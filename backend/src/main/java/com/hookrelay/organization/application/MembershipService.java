@@ -79,7 +79,7 @@ public class MembershipService {
     this.invitations = invitations;
     this.guard = guard;
     this.audit = audit;
-    this.mail = mail;
+    this.mail = Objects.requireNonNull(mail, "mail");
     this.security = Objects.requireNonNull(security, "security");
   }
 
