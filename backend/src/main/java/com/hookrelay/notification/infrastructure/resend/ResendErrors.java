@@ -78,7 +78,9 @@ final class ResendErrors {
         switch (failure) {
           case CONNECTION -> EmailErrorCodes.CONNECTION_FAILED;
           case TLS -> EmailErrorCodes.TLS_FAILURE;
+          case CONNECT_TIMEOUT -> EmailErrorCodes.CONNECT_TIMEOUT;
           case TIMEOUT -> EmailErrorCodes.TIMEOUT;
+          case CONNECTION_LOST -> EmailErrorCodes.CONNECTION_LOST;
           case DEADLINE -> EmailErrorCodes.TOTAL_DEADLINE_EXCEEDED;
         });
   }

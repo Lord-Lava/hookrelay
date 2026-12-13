@@ -105,7 +105,7 @@ class EmailClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     // Then: the counts come from the partial indexes, never from a scan of the table
     List<JsonNode> nodes = nodes(plan);
     assertThat(nodes).anyMatch(n -> usesIndex(n, "idx_email_messages_sent"));
-    assertThat(nodes).anyMatch(n -> usesIndex(n, "idx_email_messages_failed_after_request"));
+    assertThat(nodes).anyMatch(n -> usesIndex(n, "idx_email_messages_failed_outcome_unknown"));
     assertThat(nodes).anyMatch(n -> usesIndex(n, "idx_email_messages_sending"));
     assertThat(nodes).noneMatch(n -> isSeqScanOfEmailMessages(n));
   }

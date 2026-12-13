@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
@@ -160,11 +161,14 @@ public class EmailDispatchJob {
                 : REJECTED;
         case Retryable retryable ->
             switch (retryable.errorCode()) {
-              case EmailErrorCodes.TIMEOUT,
+              case EmailErrorCodes.CONNECT_TIMEOUT,
+                  EmailErrorCodes.TIMEOUT,
                   EmailErrorCodes.TOTAL_DEADLINE_EXCEEDED,
                   EmailErrorCodes.HTTP_408 ->
                   TIMEOUT;
-              case EmailErrorCodes.CONNECTION_FAILED, EmailErrorCodes.TLS_FAILURE ->
+              case EmailErrorCodes.CONNECTION_FAILED,
+                  EmailErrorCodes.CONNECTION_LOST,
+                  EmailErrorCodes.TLS_FAILURE ->
                   CONNECTION_ERROR;
               default -> SERVER_ERROR;
             };
@@ -410,6 +414,8 @@ public class EmailDispatchJob {
         retryPolicy.afterCountedFailure(message.retryStep() + 1, now),
         EmailErrorCodes.UNEXPECTED_FAILURE,
         now,
+        requestMade,
+        // An exception after the request (the sender's, or the outcome write's) loses the answer
         requestMade);
   }
 
@@ -454,13 +460,17 @@ public class EmailDispatchJob {
         return false;
       }
       case Retryable retryable -> {
+        // A timeout, a deadline abort or a lost connection after the request leaves the outcome
+        // unknown: the provider may have accepted it (core re-review N1)
         retry(
             message,
             fence,
             true,
             retryPolicy.afterCountedFailure(message.retryStep() + 1, now),
             retryable.errorCode(),
-            now);
+            now,
+            true,
+            EmailErrorCodes.OUTCOME_UNKNOWN.contains(retryable.errorCode()));
         return false;
       }
       case RateLimited limited -> {
@@ -499,12 +509,12 @@ public class EmailDispatchJob {
         return false;
       }
       case QuotaExhausted quota -> {
-        releaseUnchanged(List.of(message), quota.errorCode());
+        releaseAfterAnswer(message, fence, quota.errorCode());
         holds.quotaExhausted(quota.window(), now);
         return true;
       }
       case ProviderAuthFailure auth -> {
-        releaseUnchanged(List.of(message), auth.errorCode());
+        releaseAfterAnswer(message, fence, auth.errorCode());
         holds.authFailed(now, auth.status());
         return true;
       }
@@ -518,9 +528,13 @@ public class EmailDispatchJob {
       Instant availableAt,
       String errorCode,
       Instant now) {
-    retry(message, fence, counted, availableAt, errorCode, now, true);
+    retry(message, fence, counted, availableAt, errorCode, now, true, false);
   }
 
+  /**
+   * @param afterRequest whether a provider request was made
+   * @param outcomeUnknown whether that request may have been accepted without an answer saying so
+   */
   private void retry(
       ClaimedEmail message,
       Fence fence,
@@ -528,34 +542,56 @@ public class EmailDispatchJob {
       Instant availableAt,
       String errorCode,
       Instant now,
-      boolean afterRequest) {
+      boolean afterRequest,
+      boolean outcomeUnknown) {
     // The safety stop bounds counted failures only (review L1): rate limits and concurrent
     // requests are bounded by the deadline, however many there are
     if (counted && retryPolicy.countedFailuresExhausted(message.retryStep() + 1)) {
       boolean held =
-          repository.failClaimed(
-              fence, FailureReason.MAX_ATTEMPTS, afterRequest ? sender.provider() : null, now);
+          afterRequest
+              ? repository.failClaimed(
+                  fence, FailureReason.MAX_ATTEMPTS, sender.provider(), outcomeUnknown, now)
+              : repository.failClaimed(fence, FailureReason.MAX_ATTEMPTS, null, now);
       recordTerminal(held, message, Outcome.FAILED, FailureReason.MAX_ATTEMPTS.name());
       return;
     }
-    (afterRequest
-            ? repository.scheduleRetry(fence, availableAt, counted, errorCode, now)
-            : repository.scheduleRetryWithoutRequest(fence, availableAt, errorCode, now))
+    Optional<EmailMessageState> next;
+    if (!afterRequest) {
+      next = repository.scheduleRetryWithoutRequest(fence, availableAt, errorCode, now);
+    } else if (outcomeUnknown) {
+      next = repository.scheduleRetryOutcomeUnknown(fence, availableAt, errorCode, now);
+    } else {
+      next = repository.scheduleRetry(fence, availableAt, counted, errorCode, now);
+    }
+    next.ifPresentOrElse(
+        state -> {
+          if (state == EmailMessageState.FAILED) {
+            meters.count(message.kind(), Outcome.FAILED, FailureReason.EXPIRED.name());
+            logFailed(message, FailureReason.EXPIRED.name());
+          } else {
+            meters.count(message.kind(), Outcome.RETRIED, null);
+            LOG.atInfo()
+                .setMessage("Email retry scheduled")
+                .addKeyValue("kind", message.kind().name())
+                .addKeyValue("organizationId", message.organizationId())
+                .addKeyValue("attempt", message.attempts())
+                .addKeyValue("errorCode", errorCode)
+                .addKeyValue("counted", counted)
+                .log();
+          }
+        },
+        () -> fencedOutcome(message));
+  }
+
+  /** Releases the current message after a definitive answer that holds the instance. */
+  private void releaseAfterAnswer(ClaimedEmail message, Fence fence, String code) {
+    repository
+        .releaseUnchangedAfterAnswer(fence, code, clock.instant())
         .ifPresentOrElse(
             state -> {
               if (state == EmailMessageState.FAILED) {
                 meters.count(message.kind(), Outcome.FAILED, FailureReason.EXPIRED.name());
                 logFailed(message, FailureReason.EXPIRED.name());
-              } else {
-                meters.count(message.kind(), Outcome.RETRIED, null);
-                LOG.atInfo()
-                    .setMessage("Email retry scheduled")
-                    .addKeyValue("kind", message.kind().name())
-                    .addKeyValue("organizationId", message.organizationId())
-                    .addKeyValue("attempt", message.attempts())
-                    .addKeyValue("errorCode", errorCode)
-                    .addKeyValue("counted", counted)
-                    .log();
               }
             },
             () -> fencedOutcome(message));

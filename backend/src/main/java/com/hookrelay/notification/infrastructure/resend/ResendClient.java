@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
+import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.classic.HttpClient;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
@@ -180,7 +181,11 @@ public final class ResendClient implements AutoCloseable {
     return reader.response(status, retryAfter, bytes);
   }
 
-  /** Why a request got no answer. */
+  /**
+   * Why a request got no answer. A failure before the connection was set up means the request was
+   * not written; any other means it may have been written and accepted (core re-review N1), so the
+   * fallback for an unknown cause is the conservative {@code CONNECTION_LOST}.
+   */
   static ResendExchange.Failure category(Throwable failure, boolean deadlineFired) {
     if (deadlineFired) {
       return ResendExchange.Failure.DEADLINE;
@@ -188,6 +193,9 @@ public final class ResendClient implements AutoCloseable {
     for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
       if (cause instanceof SSLException) {
         return ResendExchange.Failure.TLS;
+      }
+      if (cause instanceof ConnectTimeoutException) {
+        return ResendExchange.Failure.CONNECT_TIMEOUT;
       }
       if (cause instanceof InterruptedIOException) {
         return ResendExchange.Failure.TIMEOUT;
@@ -198,7 +206,7 @@ public final class ResendClient implements AutoCloseable {
         return ResendExchange.Failure.CONNECTION;
       }
     }
-    return ResendExchange.Failure.CONNECTION;
+    return ResendExchange.Failure.CONNECTION_LOST;
   }
 
   private static CloseableHttpClient httpClient(ResendProperties properties, SSLContext context) {

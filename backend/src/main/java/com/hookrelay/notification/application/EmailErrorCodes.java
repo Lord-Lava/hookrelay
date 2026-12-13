@@ -17,10 +17,22 @@ public final class EmailErrorCodes {
   /** The TLS handshake or certificate check failed. */
   public static final String TLS_FAILURE = "TLS_FAILURE";
 
-  /** A connect or response timeout. */
+  /** The connection could not be set up in time; the request was not written. */
+  public static final String CONNECT_TIMEOUT = "CONNECT_TIMEOUT";
+
+  /** A response timeout after the request was written: the provider may have accepted it. */
   public static final String TIMEOUT = "TIMEOUT";
 
-  /** The request's total deadline passed before an answer. */
+  /**
+   * The connection broke after it was set up (reset, closed without an answer): the request may
+   * have been written and accepted.
+   */
+  public static final String CONNECTION_LOST = "CONNECTION_LOST";
+
+  /**
+   * The request's total deadline passed before an answer; the request may have been written and
+   * accepted.
+   */
   public static final String TOTAL_DEADLINE_EXCEEDED = "TOTAL_DEADLINE_EXCEEDED";
 
   /** 408 Request Timeout. */
@@ -67,11 +79,21 @@ public final class EmailErrorCodes {
       Set.of(
           CONNECTION_FAILED,
           TLS_FAILURE,
+          CONNECT_TIMEOUT,
           TIMEOUT,
+          CONNECTION_LOST,
           TOTAL_DEADLINE_EXCEEDED,
           HTTP_408,
           HTTP_3XX,
           HTTP_5XX);
+
+  /**
+   * Transient codes whose request may have been accepted although no answer says so (core re-review
+   * N1): the row's {@code outcome_unknown} is set, and a FAILED row with it counts against the
+   * sending budget. Every other answer is definitive and clears it.
+   */
+  public static final Set<String> OUTCOME_UNKNOWN =
+      Set.of(TIMEOUT, CONNECTION_LOST, TOTAL_DEADLINE_EXCEEDED);
 
   /** Permanent codes: the message fails. */
   public static final Set<String> PERMANENT =

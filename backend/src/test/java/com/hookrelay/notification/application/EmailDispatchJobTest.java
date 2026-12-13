@@ -50,6 +50,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -96,6 +98,12 @@ class EmailDispatchJobTest {
         .thenReturn(Optional.of(EmailMessageState.RETRY_SCHEDULED));
     lenient()
         .when(repository.scheduleRetryWithoutRequest(any(), any(), anyString(), any()))
+        .thenReturn(Optional.of(EmailMessageState.RETRY_SCHEDULED));
+    lenient()
+        .when(repository.scheduleRetryOutcomeUnknown(any(), any(), anyString(), any()))
+        .thenReturn(Optional.of(EmailMessageState.RETRY_SCHEDULED));
+    lenient()
+        .when(repository.releaseUnchangedAfterAnswer(any(), anyString(), any()))
         .thenReturn(Optional.of(EmailMessageState.RETRY_SCHEDULED));
     lenient().when(repository.markSent(any(), anyString(), any(), any())).thenReturn(true);
   }
@@ -215,6 +223,53 @@ class EmailDispatchJobTest {
         .isEqualTo(1.0);
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        EmailErrorCodes.TIMEOUT,
+        EmailErrorCodes.TOTAL_DEADLINE_EXCEEDED,
+        EmailErrorCodes.CONNECTION_LOST
+      })
+  void givenAnAnswerlessFailureAfterTheRequest_whenRetried_thenTheOutcomeIsMarkedUnknown(
+      String code) {
+    // Given: the provider may have accepted the request (core re-review N1)
+    ClaimedEmail message = claimed(START.plus(Duration.ofMinutes(2)));
+    claims(message);
+    when(sender.send(any())).thenReturn(new Retryable(code));
+
+    // When
+    job(EmailTestProperties.enabled("https://api.resend.com", OWNER)).tick();
+
+    // Then
+    verify(repository)
+        .scheduleRetryOutcomeUnknown(message.fence(OWNER), START.plusSeconds(15), code, START);
+    verify(repository, never()).scheduleRetry(any(), any(), anyBoolean(), anyString(), any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        EmailErrorCodes.HTTP_5XX,
+        EmailErrorCodes.HTTP_408,
+        EmailErrorCodes.CONNECTION_FAILED,
+        EmailErrorCodes.CONNECT_TIMEOUT,
+        EmailErrorCodes.TLS_FAILURE
+      })
+  void givenADefinitiveFailure_whenRetried_thenTheOutcomeIsKnownNotSent(String code) {
+    // Given: an answer, or a failure before the request was written
+    ClaimedEmail message = claimed(START.plus(Duration.ofMinutes(2)));
+    claims(message);
+    when(sender.send(any())).thenReturn(new Retryable(code));
+
+    // When
+    job(EmailTestProperties.enabled("https://api.resend.com", OWNER)).tick();
+
+    // Then: an ordinary retry, which clears the flag
+    verify(repository)
+        .scheduleRetry(message.fence(OWNER), START.plusSeconds(15), true, code, START);
+    verify(repository, never()).scheduleRetryOutcomeUnknown(any(), any(), anyString(), any());
+  }
+
   @Test
   void givenRateLimited_whenRetried_thenUncountedWithTheProvidersDelay() {
     // Given
@@ -273,15 +328,17 @@ class EmailDispatchJobTest {
     ClaimedEmail message = claimed(START.plus(Duration.ofMinutes(2)), 45, 39);
     claims(message);
     when(sender.send(any())).thenReturn(new Retryable(EmailErrorCodes.TIMEOUT));
-    when(repository.failClaimed(any(), any(), any(), any())).thenReturn(true);
+    when(repository.failClaimed(any(), any(), any(), anyBoolean(), any())).thenReturn(true);
 
     // When
     job(EmailTestProperties.enabled("https://api.resend.com", OWNER)).tick();
 
     // Then
+    // a timeout's outcome is unknown, so the failed row keeps counting against the budget
     verify(repository)
-        .failClaimed(message.fence(OWNER), FailureReason.MAX_ATTEMPTS, "resend", START);
+        .failClaimed(message.fence(OWNER), FailureReason.MAX_ATTEMPTS, "resend", true, START);
     verify(repository, never()).scheduleRetry(any(), any(), anyBoolean(), anyString(), any());
+    verify(repository, never()).scheduleRetryOutcomeUnknown(any(), any(), anyString(), any());
   }
 
   @Test
@@ -314,14 +371,11 @@ class EmailDispatchJobTest {
     // When
     TickResult result = job(EmailTestProperties.enabled("https://api.resend.com", OWNER)).tick();
 
-    // Then: the first is retried as a counted failure, the second is sent, the tick succeeds
+    // Then: the first is retried as a counted failure whose outcome is unknown (the request had
+    // started), the second is sent, the tick succeeds
     verify(repository)
-        .scheduleRetry(
-            first.fence(OWNER),
-            START.plusSeconds(15),
-            true,
-            EmailErrorCodes.UNEXPECTED_FAILURE,
-            START);
+        .scheduleRetryOutcomeUnknown(
+            first.fence(OWNER), START.plusSeconds(15), EmailErrorCodes.UNEXPECTED_FAILURE, START);
     verify(repository).markSent(second.fence(OWNER), "resend", "resend-id-2", START);
     assertThat(result.sent()).isOne();
     assertThat(loopFailures()).isZero();
@@ -356,14 +410,14 @@ class EmailDispatchJobTest {
     ClaimedEmail message = claimed(START.plus(Duration.ofMinutes(2)), 39, 39);
     claims(message);
     when(sender.send(any())).thenThrow(new IllegalStateException("unexpected"));
-    when(repository.failClaimed(any(), any(), any(), any())).thenReturn(true);
+    when(repository.failClaimed(any(), any(), any(), anyBoolean(), any())).thenReturn(true);
 
     // When
     job(EmailTestProperties.enabled("https://api.resend.com", OWNER)).tick();
 
     // Then
     verify(repository)
-        .failClaimed(message.fence(OWNER), FailureReason.MAX_ATTEMPTS, "resend", START);
+        .failClaimed(message.fence(OWNER), FailureReason.MAX_ATTEMPTS, "resend", true, START);
   }
 
   @Test
@@ -453,7 +507,10 @@ class EmailDispatchJobTest {
     // Then
     assertThat(pauseMinutes).containsExactly(5L, 10L, 20L, 30L, 30L);
     verify(sender, times(5)).send(any());
-    verify(repository, times(10)).releaseUnchanged(any(), eq(EmailErrorCodes.PROVIDER_AUTH), any());
+    // each refused message after the answer, each batch's other message without a request
+    verify(repository, times(5))
+        .releaseUnchangedAfterAnswer(any(), eq(EmailErrorCodes.PROVIDER_AUTH), any());
+    verify(repository, times(5)).releaseUnchanged(any(), eq(EmailErrorCodes.PROVIDER_AUTH), any());
     assertThat(loopFailures()).isZero();
     assertThat(lastSuccess()).isPositive();
     assertThat(gauge(HookRelayMeters.EMAIL_HOLD, "reason", "auth")).isEqualTo(0.0);
@@ -503,7 +560,8 @@ class EmailDispatchJobTest {
     assertThat(result.held()).isTrue();
     verify(sender, times(1)).send(any());
     verify(repository)
-        .releaseUnchanged(first.fence(OWNER), EmailErrorCodes.DAILY_QUOTA_EXCEEDED, START);
+        .releaseUnchangedAfterAnswer(
+            first.fence(OWNER), EmailErrorCodes.DAILY_QUOTA_EXCEEDED, START);
     verify(repository)
         .releaseUnchanged(second.fence(OWNER), EmailErrorCodes.DAILY_QUOTA_EXCEEDED, START);
     assertThat(job.holds().quotaUntil()).isEqualTo(Instant.parse("2026-12-15T00:00:00Z"));
@@ -579,6 +637,8 @@ class EmailDispatchJobTest {
     claims(first, second, third);
     when(sender.send(any())).thenReturn(new Retryable(EmailErrorCodes.HTTP_5XX));
     when(repository.scheduleRetry(eq(first.fence(OWNER)), any(), anyBoolean(), anyString(), any()))
+        .thenThrow(new DataAccessResourceFailureException("database lost"));
+    when(repository.scheduleRetryOutcomeUnknown(eq(first.fence(OWNER)), any(), anyString(), any()))
         .thenThrow(new DataAccessResourceFailureException("database lost"));
     EmailDispatchJob job = job(EmailTestProperties.enabled("https://api.resend.com", OWNER));
 

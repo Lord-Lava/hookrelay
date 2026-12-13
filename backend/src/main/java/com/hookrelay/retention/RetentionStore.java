@@ -1,5 +1,6 @@
 package com.hookrelay.retention;
 
+import com.hookrelay.notification.repository.EmailMessageRepository;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -501,8 +502,8 @@ public class RetentionStore {
    * lets the selection walk the partial index {@code idx_email_messages_terminal}; a row that is
    * still waiting or sending has no {@code terminal_at} and is never selected. Their content was
    * wiped at the terminal transition. Nothing references these rows. A row the email budget counts
-   * (SENT, or FAILED after a request the provider did not refuse, {@code
-   * EmailMessageRepository.BUDGET_COUNTED_FAILURE}) also stays until it is older than {@link
+   * (SENT, or FAILED by {@link EmailMessageRepository#BUDGET_COUNTED_FAILURE}, the same predicate
+   * as the budget's, core re-review N3) also stays until it is older than {@link
    * #SENT_EMAIL_MIN_AGE}, so the budget's rolling 31-day window never loses a row it counts
    * (decision D-E45). Placeholders: age in seconds, the floor in seconds, batch size.
    */
@@ -513,9 +514,7 @@ public class RetentionStore {
           FROM email_messages m
           WHERE m.terminal_at IS NOT NULL
             AND m.terminal_at < statement_timestamp() - (? * interval '1 second')
-            AND (NOT (m.state = 'SENT'
-                      OR (m.state = 'FAILED' AND m.attempts > 0
-                          AND m.last_error_code IS DISTINCT FROM 'PROVIDER_REJECTED'))
+            AND (NOT (m.state = 'SENT' OR (%s))
                  OR m.terminal_at < statement_timestamp() - (? * interval '1 second'))
           ORDER BY m.terminal_at
           LIMIT ?
@@ -523,7 +522,8 @@ public class RetentionStore {
       )
       DELETE FROM email_messages m
       WHERE m.id = ANY (ARRAY(SELECT d.id FROM doomed d))
-      """;
+      """
+          .formatted(EmailMessageRepository.BUDGET_COUNTED_FAILURE);
 
   /**
    * The least age of a SENT email row before rule R11 deletes it, whatever {@code

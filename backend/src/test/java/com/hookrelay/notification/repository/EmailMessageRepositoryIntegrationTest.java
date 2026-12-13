@@ -28,7 +28,6 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -484,30 +483,83 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     assertThat(use.sending()).isEqualTo(1);
   }
 
+  /** How a message ended FAILED (core re-review N1: only an unknown outcome may have been sent). */
+  enum FailedHistory {
+    SERVER_ERRORS_THEN_SAFETY_STOP(0),
+    SERVER_ERRORS_THEN_EXPIRED(0),
+    CRASH_THEN_EXPIRED(1),
+    TIMEOUT_THEN_EXPIRED(1),
+    TIMEOUT_THEN_SERVER_ERROR_THEN_EXPIRED(0),
+    TIMEOUTS_THEN_SAFETY_STOP(1),
+    PROVIDER_REJECTED(0),
+    NO_REQUEST(0);
+
+    final int counted;
+
+    FailedHistory(int counted) {
+      this.counted = counted;
+    }
+  }
+
   @ParameterizedTest
-  @CsvSource({
-    "EXPIRED, true, 1",
-    "MAX_ATTEMPTS, true, 1",
-    "PROVIDER_IDEMPOTENCY_CONFLICT, true, 1",
-    "PROVIDER_REJECTED, true, 0",
-    "MAX_ATTEMPTS, false, 0",
-    "CONTENT_UNAVAILABLE, false, 0"
-  })
-  void givenFailedMessage_whenBudgetRead_thenCountedOnlyWhenARequestMayHaveDelivered(
-      FailureReason reason, boolean requestMade, int counted) {
-    // Given: a message that failed after a provider request (one the provider may have accepted
-    // before the outcome was lost) or before any
-    insert(START, MAX_AGE);
-    ClaimedEmail claimed = claimOne(START);
-    repository.failClaimed(
-        claimed.fence(OWNER), reason, requestMade ? "resend" : null, START.plusSeconds(1));
+  @EnumSource(FailedHistory.class)
+  void givenFailedMessage_whenBudgetRead_thenCountedOnlyWhenTheLastOutcomeIsUnknown(
+      FailedHistory history) {
+    // Given: a message driven to FAILED through the repository with realistic attempts
+    insert(START, Duration.ofHours(1));
+    Instant end = START.plus(Duration.ofHours(2));
+    switch (history) {
+      case SERVER_ERRORS_THEN_SAFETY_STOP -> {
+        for (int attempt = 1; attempt < 40; attempt++) {
+          repository.scheduleRetry(claimOne(START).fence(OWNER), START, true, "HTTP_5XX", START);
+        }
+        repository.failClaimed(
+            claimOne(START).fence(OWNER), FailureReason.MAX_ATTEMPTS, "resend", START);
+      }
+      case SERVER_ERRORS_THEN_EXPIRED -> {
+        repository.scheduleRetry(claimOne(START).fence(OWNER), START, true, "HTTP_5XX", START);
+        repository.expireOverdue(end, 200);
+      }
+      case CRASH_THEN_EXPIRED -> {
+        claimOne(START);
+        repository.recoverExpiredLeases(START.plus(LEASE), 200, 40);
+        repository.expireOverdue(end, 200);
+      }
+      case TIMEOUT_THEN_EXPIRED -> {
+        repository.scheduleRetryOutcomeUnknown(
+            claimOne(START).fence(OWNER), START, "TIMEOUT", START);
+        repository.expireOverdue(end, 200);
+      }
+      case TIMEOUT_THEN_SERVER_ERROR_THEN_EXPIRED -> {
+        repository.scheduleRetryOutcomeUnknown(
+            claimOne(START).fence(OWNER), START, "TIMEOUT", START);
+        repository.scheduleRetry(claimOne(START).fence(OWNER), START, true, "HTTP_5XX", START);
+        repository.expireOverdue(end, 200);
+      }
+      case TIMEOUTS_THEN_SAFETY_STOP -> {
+        for (int attempt = 1; attempt < 40; attempt++) {
+          repository.scheduleRetryOutcomeUnknown(
+              claimOne(START).fence(OWNER), START, "TIMEOUT", START);
+        }
+        repository.failClaimed(
+            claimOne(START).fence(OWNER), FailureReason.MAX_ATTEMPTS, "resend", true, START);
+      }
+      case PROVIDER_REJECTED ->
+          repository.failClaimed(
+              claimOne(START).fence(OWNER), FailureReason.PROVIDER_REJECTED, "resend", START);
+      case NO_REQUEST ->
+          repository.failClaimed(
+              claimOne(START).fence(OWNER), FailureReason.CONTENT_UNAVAILABLE, null, START);
+    }
 
     // When
-    BudgetUse use = repository.budgetUse(START.plusSeconds(2));
+    BudgetUse use = repository.budgetUse(end);
 
-    // Then: counted in both windows unless the provider refused it or no request was made
-    assertThat(use.sentToday()).isEqualTo(counted);
-    assertThat(use.sentInWindow()).isEqualTo(counted);
+    // Then: a FAILED row counts only when its last request may have been accepted
+    assertThat(jdbc.queryForObject("SELECT state FROM email_messages", String.class))
+        .isEqualTo("FAILED");
+    assertThat(use.sentToday()).isEqualTo(history.counted);
+    assertThat(use.sentInWindow()).isEqualTo(history.counted);
     assertThat(use.sending()).isZero();
   }
 

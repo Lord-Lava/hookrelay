@@ -31,12 +31,16 @@ public sealed interface ResendExchange {
 
   /** Why a request got no answer. */
   enum Failure {
-    /** Connection refused, host unreachable or unknown. */
+    /** Connection refused, host unreachable or unknown: the request was not written. */
     CONNECTION,
-    /** The TLS handshake or the certificate check failed. */
+    /** The TLS handshake or the certificate check failed: the request was not written. */
     TLS,
-    /** A connect or socket read timeout. */
+    /** The connection was not set up in time: the request was not written. */
+    CONNECT_TIMEOUT,
+    /** A socket read timeout after the request was written. */
     TIMEOUT,
+    /** Any other I/O failure once connected (reset, closed without an answer). */
+    CONNECTION_LOST,
     /** The request's total deadline passed; the watchdog cancelled it. */
     DEADLINE
   }

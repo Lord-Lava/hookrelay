@@ -748,21 +748,19 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   @Test
   void givenPossiblyDeliveredFailedEmailAroundTheBudgetFloor_whenPurged_thenKeptLikeASentOne() {
-    // Given: FAILED rows the budget counts (a request was made, the provider did not refuse it)
-    // an hour either side of the 32-day floor, and a refused one inside the floor
-    UUID older = emailRow("FAILED", RetentionStore.SENT_EMAIL_MIN_AGE.plusHours(1), 1, "EXPIRED");
-    UUID younger =
-        emailRow("FAILED", RetentionStore.SENT_EMAIL_MIN_AGE.minusHours(1), 1, "MAX_ATTEMPTS");
-    UUID refused =
-        emailRow("FAILED", RetentionStore.SENT_EMAIL_MIN_AGE.minusHours(1), 1, "PROVIDER_REJECTED");
+    // Given: FAILED rows the budget counts (their last outcome is unknown) an hour either side of
+    // the 32-day floor, and one with a known outcome inside the floor
+    UUID older = emailRow("FAILED", RetentionStore.SENT_EMAIL_MIN_AGE.plusHours(1), 1, true);
+    UUID younger = emailRow("FAILED", RetentionStore.SENT_EMAIL_MIN_AGE.minusHours(1), 1, true);
+    UUID known = emailRow("FAILED", RetentionStore.SENT_EMAIL_MIN_AGE.minusHours(1), 40, false);
 
     // When
     store.purgeEmailMessages(Duration.ofDays(30), 500);
 
-    // Then: the floor keeps the counted younger row; the refused one goes at the 30-day age
+    // Then: the floor keeps the counted younger row; the known one goes at the 30-day age
     assertThat(fixtures.exists("email_messages", "id", older)).isFalse();
     assertThat(fixtures.exists("email_messages", "id", younger)).isTrue();
-    assertThat(fixtures.exists("email_messages", "id", refused)).isFalse();
+    assertThat(fixtures.exists("email_messages", "id", known)).isFalse();
   }
 
   @Test
@@ -1025,10 +1023,10 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
    * terminal rows reached their terminal state {@code terminalAgo} ago.
    */
   private UUID emailRow(String state, Duration terminalAgo) {
-    return emailRow(state, terminalAgo, 0, null);
+    return emailRow(state, terminalAgo, 0, false);
   }
 
-  private UUID emailRow(String state, Duration terminalAgo, int attempts, String errorCode) {
+  private UUID emailRow(String state, Duration terminalAgo, int attempts, boolean outcomeUnknown) {
     UUID id = UUID.randomUUID();
     boolean terminal = terminalAgo != null;
     boolean waiting = !terminal;
@@ -1037,7 +1035,7 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         INSERT INTO email_messages(id, kind, template_version, organization_id, recipient_address,
           subject_type, subject_id, dedupe_key, priority, state, content_ciphertext, content_nonce,
           content_key_version, available_at, expires_at, locked_by, locked_until, created_at,
-          sent_at, terminal_at, attempts, last_error_code)
+          sent_at, terminal_at, attempts, outcome_unknown)
         VALUES (?, 'API_KEY_CREATED', 1, ?, 'recipient@example.com', 'API_KEY', ?, ?, 1, ?,
           CASE WHEN ? THEN '\\x00'::bytea END,
           CASE WHEN ? THEN decode('000000000000000000000000', 'hex') END,
@@ -1064,7 +1062,7 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         terminal,
         terminal ? terminalAgo.toSeconds() : 0L,
         attempts,
-        errorCode);
+        outcomeUnknown);
     return id;
   }
 

@@ -66,6 +66,12 @@ CREATE TABLE email_messages (
     -- owns it): the terminal transition then clears the address, and a row that goes back to
     -- waiting is never claimed again but cancelled RECIPIENT_DELETED by the next tick.
     erasure_pending BOOLEAN NOT NULL DEFAULT false,
+    -- Whether the row's last provider request may have been accepted without an answer saying so:
+    -- set by lease recovery of a SENDING row and by a response timeout, a total-deadline abort, a
+    -- connection lost after it was set up or an unexpected failure after the request; cleared by
+    -- any definitive provider answer. A FAILED row with it counts against the sending budget
+    -- (docs/EMAIL_PLAN.md Section 7.5).
+    outcome_unknown BOOLEAN NOT NULL DEFAULT false,
     CONSTRAINT uq_email_messages_dedupe UNIQUE (dedupe_key),
     -- Only waiting rows must be due before they expire; a terminal or sending row may be past it.
     CONSTRAINT ck_email_expiry CHECK (
@@ -95,11 +101,11 @@ CREATE TABLE email_messages (
 -- The claim: due waiting rows by priority, then due order (partial, so terminal rows cost nothing).
 CREATE INDEX idx_email_messages_due ON email_messages (priority, available_at, created_at)
     WHERE state IN ('PENDING', 'RETRY_SCHEDULED');
--- The sending budget: SENT rows by send time (docs/EMAIL_PLAN.md Section 7.5), and FAILED rows after
--- a provider request (the provider may have accepted one whose outcome was lost) by terminal time.
+-- The sending budget: SENT rows by send time (docs/EMAIL_PLAN.md Section 7.5), and FAILED rows whose
+-- last request may have been accepted (outcome_unknown) by terminal time.
 CREATE INDEX idx_email_messages_sent ON email_messages (sent_at) WHERE state = 'SENT';
-CREATE INDEX idx_email_messages_failed_after_request ON email_messages (terminal_at)
-    WHERE state = 'FAILED' AND attempts > 0;
+CREATE INDEX idx_email_messages_failed_outcome_unknown ON email_messages (terminal_at)
+    WHERE state = 'FAILED' AND outcome_unknown;
 -- Lease recovery, and the SENDING rows the budget counts as reserved.
 CREATE INDEX idx_email_messages_sending ON email_messages (locked_until) WHERE state = 'SENDING';
 -- Expiry of overdue rows.

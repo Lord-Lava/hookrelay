@@ -149,6 +149,7 @@ public class EmailMessageRepository {
               THEN m.available_at
               ELSE COALESCE(CAST(:availableAt AS timestamptz), m.available_at) END,
       retry_step = m.retry_step + :retryIncrement,
+      outcome_unknown = COALESCE(CAST(:outcomeUnknown AS boolean), m.outcome_unknown),
       attempts = m.attempts - :attemptRestore,
       last_error_code = CASE WHEN m.expires_at <= GREATEST(:now,
                    COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
@@ -192,17 +193,18 @@ public class EmailMessageRepository {
    */
   private static final String MARK_SENT =
       "UPDATE email_messages AS m SET state = 'SENT', sent_at = :now, provider = :provider,"
-          + " provider_message_id = :providerMessageId, "
+          + " provider_message_id = :providerMessageId, outcome_unknown = false, "
           + TERMINAL_SET
           + FENCE;
 
   /**
    * Fails a claimed row; {@code :attemptRestore} gives the claim's attempt back when no request was
-   * made ({@code attempts} counts provider requests).
+   * made ({@code attempts} counts provider requests); {@code :outcomeUnknown} null keeps the flag.
    */
   private static final String FAIL_CLAIMED =
       "UPDATE email_messages AS m SET state = 'FAILED', provider = :provider,"
-          + " attempts = m.attempts - :attemptRestore, "
+          + " attempts = m.attempts - :attemptRestore,"
+          + " outcome_unknown = COALESCE(CAST(:outcomeUnknown AS boolean), m.outcome_unknown), "
           + TERMINAL_SET
           + FENCE;
 
@@ -257,6 +259,7 @@ public class EmailMessageRepository {
           FOR UPDATE SKIP LOCKED
       )
       UPDATE email_messages AS m SET state = 'FAILED', retry_step = m.retry_step + 1,
+          outcome_unknown = true,
       """
           + TERMINAL_SET
           + """
@@ -281,6 +284,7 @@ public class EmailMessageRepository {
           FOR UPDATE SKIP LOCKED
       )
       UPDATE email_messages AS m SET state = 'FAILED',
+          outcome_unknown = m.outcome_unknown OR m.state = 'SENDING',
       """
           + TERMINAL_SET
           + """
@@ -291,13 +295,15 @@ public class EmailMessageRepository {
   private static final String LOCK_BUDGET = "SELECT pg_advisory_xact_lock(:key)";
 
   /**
-   * A FAILED row the budget counts: a provider request was made and the provider did not refuse it,
-   * so it may have accepted one whose outcome was lost (a crash or a lost database before the
-   * outcome write, then expiry or the safety stop). Counted at its terminal time, the closest time
-   * the row records. {@code RetentionStore} keeps these rows as long as SENT ones.
+   * A FAILED row the budget counts: its last provider request may have been accepted without an
+   * answer saying so ({@code outcome_unknown}: a crash or a lost database before the outcome write,
+   * a response timeout, a total-deadline abort or a connection lost after it was set up), then it
+   * expired or met the safety stop (core re-review N1). Rows whose answers were all definitive
+   * (server errors, rate limits, refusals) were never sent and do not count. Counted at its
+   * terminal time, the closest time the row records. {@code RetentionStore} keeps these rows as
+   * long as SENT ones, with this same predicate.
    */
-  public static final String BUDGET_COUNTED_FAILURE =
-      "state = 'FAILED' AND attempts > 0 AND last_error_code IS DISTINCT FROM 'PROVIDER_REJECTED'";
+  public static final String BUDGET_COUNTED_FAILURE = "state = 'FAILED' AND outcome_unknown";
 
   /**
    * The budget already used: SENT rows of the current UTC day and of the rolling window {@link
@@ -743,7 +749,8 @@ public class EmailMessageRepository {
                 .addValue("limit", limit),
             EmailMessageRepository::transition);
     MapSqlParameterSource parameters =
-        waitingOrExpired(new MapSqlParameterSource(), now, now, true, false, "LEASE_EXPIRED")
+        waitingOrExpired(
+                new MapSqlParameterSource(), now, now, true, false, "LEASE_EXPIRED", Boolean.TRUE)
             .addValue("limit", limit);
     List<Transition> recovered =
         jdbc.query(RECOVER_EXPIRED_LEASES, parameters, EmailMessageRepository::transition);
@@ -844,7 +851,24 @@ public class EmailMessageRepository {
       Fence fence, Instant availableAt, boolean counted, String errorCode, Instant now) {
     Objects.requireNonNull(availableAt, "availableAt");
     return retryOrRelease(
-        waitingOrExpired(fenced(fence, now), now, availableAt, counted, false, errorCode));
+        waitingOrExpired(
+            fenced(fence, now), now, availableAt, counted, false, errorCode, Boolean.FALSE));
+  }
+
+  /**
+   * Schedules a retry of a claimed row whose request may have been accepted without an answer
+   * saying so (a response timeout, a total-deadline abort, a connection lost after it was set up,
+   * an unexpected failure after the request): a counted failure with {@code outcome_unknown} set,
+   * or {@code FAILED EXPIRED} when its deadline is not after {@code availableAt}.
+   *
+   * @return the row's new state, or empty when the fence failed
+   */
+  public Optional<EmailMessageState> scheduleRetryOutcomeUnknown(
+      Fence fence, Instant availableAt, String errorCode, Instant now) {
+    Objects.requireNonNull(availableAt, "availableAt");
+    return retryOrRelease(
+        waitingOrExpired(
+            fenced(fence, now), now, availableAt, true, false, errorCode, Boolean.TRUE));
   }
 
   /**
@@ -858,7 +882,7 @@ public class EmailMessageRepository {
       Fence fence, Instant availableAt, String errorCode, Instant now) {
     Objects.requireNonNull(availableAt, "availableAt");
     return retryOrRelease(
-        waitingOrExpired(fenced(fence, now), now, availableAt, true, true, errorCode));
+        waitingOrExpired(fenced(fence, now), now, availableAt, true, true, errorCode, null));
   }
 
   /**
@@ -868,7 +892,20 @@ public class EmailMessageRepository {
    * @return the row's new state, or empty when the fence failed
    */
   public Optional<EmailMessageState> releaseUnchanged(Fence fence, String code, Instant now) {
-    return retryOrRelease(waitingOrExpired(fenced(fence, now), now, null, false, true, code));
+    return retryOrRelease(waitingOrExpired(fenced(fence, now), now, null, false, true, code, null));
+  }
+
+  /**
+   * Releases a claimed row unchanged after a definitive provider answer that holds the instance (an
+   * authentication failure or an exhausted quota): as {@link #releaseUnchanged}, and the answer
+   * clears {@code outcome_unknown}.
+   *
+   * @return the row's new state, or empty when the fence failed
+   */
+  public Optional<EmailMessageState> releaseUnchangedAfterAnswer(
+      Fence fence, String code, Instant now) {
+    return retryOrRelease(
+        waitingOrExpired(fenced(fence, now), now, null, false, true, code, Boolean.FALSE));
   }
 
   /**
@@ -879,11 +916,25 @@ public class EmailMessageRepository {
    * @return whether the fence held
    */
   public boolean failClaimed(Fence fence, FailureReason reason, String provider, Instant now) {
+    return failClaimed(fence, reason, provider, false, now);
+  }
+
+  /**
+   * Fails a claimed row for good, as {@link #failClaimed(Fence, FailureReason, String, Instant)};
+   * with {@code outcomeUnknown} the last request may have been accepted without an answer saying so
+   * (the safety stop after an ambiguous failure), so the row keeps counting against the budget.
+   *
+   * @return whether the fence held
+   */
+  public boolean failClaimed(
+      Fence fence, FailureReason reason, String provider, boolean outcomeUnknown, Instant now) {
     MapSqlParameterSource parameters =
         fenced(fence, now)
             .addValue("code", reason.name())
             .addValue("provider", provider, Types.VARCHAR)
-            .addValue("attemptRestore", provider == null ? 1 : 0);
+            .addValue("attemptRestore", provider == null ? 1 : 0)
+            // No request: the flag stays as the earlier attempts left it; an answer decides it
+            .addValue("outcomeUnknown", provider == null ? null : outcomeUnknown, Types.BOOLEAN);
     return jdbc.update(FAIL_CLAIMED, parameters) == 1;
   }
 
@@ -953,14 +1004,19 @@ public class EmailMessageRepository {
     return states.stream().findFirst();
   }
 
+  /**
+   * @param outcomeUnknown the new {@code outcome_unknown}, or null to keep it (no request made)
+   */
   private static MapSqlParameterSource waitingOrExpired(
       MapSqlParameterSource parameters,
       Instant now,
       Instant availableAt,
       boolean counted,
       boolean restoreAttempt,
-      String code) {
+      String code,
+      Boolean outcomeUnknown) {
     return parameters
+        .addValue("outcomeUnknown", outcomeUnknown, Types.BOOLEAN)
         .addValue("now", Timestamp.from(now))
         .addValue(
             "availableAt",

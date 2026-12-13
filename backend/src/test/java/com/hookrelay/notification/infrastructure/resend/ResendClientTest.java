@@ -18,14 +18,25 @@ import com.hookrelay.testsupport.email.FakeResendServer.Answer;
 import com.hookrelay.testsupport.email.FakeResendServer.RecordedRequest;
 import com.hookrelay.testsupport.tls.TestCertificates;
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
+import javax.net.ssl.SSLHandshakeException;
+import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.client.ResourceAccessException;
 
 /**
  * Tests of {@link ResendClient} and {@link ResendEmailSender} against {@link FakeResendServer} over
@@ -303,6 +314,40 @@ class ResendClientTest {
     }
   }
 
+  /** Failures before the request is written versus after (core re-review N1). */
+  static Stream<Arguments> unansweredFailures() {
+    return Stream.of(
+        Arguments.of(new ConnectException("refused"), ResendExchange.Failure.CONNECTION),
+        Arguments.of(new UnknownHostException("api.resend.com"), ResendExchange.Failure.CONNECTION),
+        Arguments.of(
+            new ConnectTimeoutException("connect"), ResendExchange.Failure.CONNECT_TIMEOUT),
+        Arguments.of(new SSLHandshakeException("handshake"), ResendExchange.Failure.TLS),
+        Arguments.of(new SocketTimeoutException("read"), ResendExchange.Failure.TIMEOUT),
+        Arguments.of(
+            new SocketException("Connection reset"), ResendExchange.Failure.CONNECTION_LOST),
+        Arguments.of(new IOException("closed early"), ResendExchange.Failure.CONNECTION_LOST));
+  }
+
+  @ParameterizedTest
+  @MethodSource("unansweredFailures")
+  void givenAnUnansweredRequest_whenCategorized_thenOnlyAFailureBeforeTheWriteIsDefinitive(
+      IOException cause, ResendExchange.Failure expected) {
+    // When
+    ResendExchange.Failure failure =
+        ResendClient.category(new ResourceAccessException("I/O error", cause), false);
+
+    // Then
+    assertThat(failure).isEqualTo(expected);
+  }
+
+  @Test
+  void givenTheDeadlineFired_whenCategorized_thenDeadlineWhateverTheCause() {
+    // When / Then
+    assertThat(
+            ResendClient.category(new ResourceAccessException("x", new ConnectException()), true))
+        .isEqualTo(ResendExchange.Failure.DEADLINE);
+  }
+
   @Test
   void givenDroppedConnection_whenSend_thenConnectionFailureRetryable() {
     // Given
@@ -311,9 +356,10 @@ class ResendClientTest {
     // When
     SendOutcome outcome = sender.send(email());
 
-    // Then
+    // Then: a transient failure whose outcome is unknown (the request had been written)
     assertThat(outcome).isInstanceOf(SendOutcome.Retryable.class);
     assertThat(EmailErrorCodes.TRANSIENT).contains(outcome.errorCode());
+    assertThat(EmailErrorCodes.OUTCOME_UNKNOWN).contains(outcome.errorCode());
   }
 
   @Test
