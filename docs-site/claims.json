@@ -244,6 +244,7 @@
       "evidence": {
         "contract": "openapi.yaml#/info/description",
         "tests": [
+          "RateLimitPropertiesBindingTest",
           "HttpSecurityIntegrationTest",
           "ApiStatusContractIntegrationTest"
         ]
