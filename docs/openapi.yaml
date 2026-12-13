@@ -217,10 +217,10 @@ info:
     instead of the 400 of the first replay draft (PR #19; ruling X-14), and the replay
     response field is cycleNumber.
 
-    Changes after 0.2.0 (the console API is internal and released with the dashboard, so the BFF
-    and the backend deploy together): console: CreatedInvitation.acceptUrl removed, the accept
-    link is emailed to the invited address instead, and Invitation gains delivery (E3 of
-    docs/EMAIL_PLAN.md). The public machine API is unchanged.
+    Changes in the first release after v0.3.0 (the console API is internal and released with the
+    dashboard, so the BFF and the backend deploy together): console: CreatedInvitation.acceptUrl
+    removed, the accept link is emailed to the invited address instead, and Invitation gains
+    delivery (E3 of docs/EMAIL_PLAN.md). The public machine API is unchanged.
 servers:
   - url: http://localhost:8080
 tags:
@@ -1910,7 +1910,7 @@ paths:
               $ref: '#/components/schemas/InvitationRequest'
       responses:
         '201':
-          description: The invitation, with delivery QUEUED; it carries no token and no link.
+          description: The invitation, with the delivery state read just after the commit (QUEUED as a rule, NOT_SENT while email is disabled, SENT or FAILED when the dispatch loop already handled the email); it carries no token and no link.
           headers:
             Cache-Control:
               required: true

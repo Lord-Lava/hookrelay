@@ -1016,7 +1016,7 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description The invitation, with delivery QUEUED; it carries no token and no link. */
+                /** @description The invitation, with the delivery state read just after the commit (QUEUED as a rule, NOT_SENT while email is disabled, SENT or FAILED when the dispatch loop already handled the email); it carries no token and no link. */
                 201: {
                     headers: {
                         /** @description Console responses are never stored. */
