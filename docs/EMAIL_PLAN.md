@@ -990,7 +990,8 @@ Each milestone lists objective, files, acceptance criteria and tests. All tests 
 
 **Objective.** The cross-cutting suite beyond each milestone's own tests, proving durability and the idempotency-key behaviour under failure.
 **Tests** (`notification/EmailFailureInjectionIntegrationTest`, fake Resend, `ContainerPause` for PostgreSQL, `MutableClock`):
-- *red first* `givenDatabasePausedAfterProviderAccepted_whenOutcomeWriteFails_thenLeaseExpiresAndRetrySendsSameKeyWithoutSecondEmail` (the fake records two requests with one key and one mailbox entry; the row ends `SENT` with the same provider ID);
+- *red first* `givenOutcomeWriteLostAfterProviderAccepted_whenRetried_thenSameKeySameBytesAndOneEmail` (deterministic, review M1 of E6: the repository's `markSent` throws once after the fake accepted; the fake records two requests with one key, the same headers and bytes, and one mailbox entry; the row ends `SENT` with the first provider ID; kill checks in [`verification/email-failure-injection.md`](verification/email-failure-injection.md));
+- `givenDatabasePausedAfterProviderAccepted_whenOutcomeWriteHangs_thenOneEmailAndAnyRetryWithSameKey` (a smoke test with a real `docker pause`: the buffered write may still be applied, so either path is accepted, with one email and identical requests);
 - `givenWorkerCrashAfterSendBeforeStatusWrite_whenAnotherInstanceRecovers_thenSameKeyAndOneEmail` (a sender wrapper that throws after the fake accepted, simulating the crash);
 - `givenCrashAfterSendThenExpiryPassed_whenRecovered_thenFailedExpiredAndNoResend`;
 - `givenDatabaseDownBeforeClaim_whenTick_thenLoopFailureCountedAndNoSend`;

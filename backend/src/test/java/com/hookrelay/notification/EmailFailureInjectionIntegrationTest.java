@@ -22,6 +22,7 @@ import com.hookrelay.notification.infrastructure.resend.ResendClient;
 import com.hookrelay.notification.infrastructure.resend.ResendEmailSender;
 import com.hookrelay.notification.infrastructure.resend.ResendProperties;
 import com.hookrelay.notification.repository.EmailMessageRepository;
+import com.hookrelay.notification.repository.EmailMessageRepository.Fence;
 import com.hookrelay.retention.RetentionStore;
 import com.hookrelay.retention.RetentionStore.BatchResult;
 import com.hookrelay.security.EmailContentCipher;
@@ -52,6 +53,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -64,7 +66,9 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -72,12 +76,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Failure injection of the email outbox ({@code docs/EMAIL_PLAN.md} E6, Section 7.4, requirements
- * R3 to R5): the database frozen with {@code docker pause} ({@link ContainerPause}) right after the
- * provider accepted, a worker that crashes between the provider's answer and the outcome write, an
- * outage before the claim, a revoked provider key, retention running beside the enqueueing, a
- * rotated master key, and instances configured differently. In each, the retry carries the same
- * idempotency key and the same bytes, the provider delivers one email, and no non-terminal row is
- * lost.
+ * R3 to R5): an outcome write lost after the provider accepted, a worker that crashes between the
+ * provider's answer and the outcome write, the database frozen with {@code docker pause} ({@link
+ * ContainerPause}) right after the provider accepted (a smoke test), an outage before the claim, a
+ * revoked provider key, retention running beside the enqueueing, a rotated master key, and
+ * instances configured differently. In each, the retry carries the same idempotency key and the
+ * same bytes, the provider delivers one email, and no non-terminal row is lost.
  *
  * <p>Loops are built per test on the context's repository, cipher (or a test cipher) and {@link
  * MutableClock}, with fresh holds and meters. pgjdbc's socket timeout is 3 s here, so a statement
@@ -118,6 +122,7 @@ class EmailFailureInjectionIntegrationTest extends AbstractHookRelayIntegrationT
   @Autowired private EmailSender sender;
   @Autowired private MutableClock clock;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private NamedParameterJdbcTemplate namedJdbc;
   @Autowired private TransactionTemplate transactions;
   @Autowired private PlatformTransactionManager transactionManager;
 
@@ -143,11 +148,81 @@ class EmailFailureInjectionIntegrationTest extends AbstractHookRelayIntegrationT
   // ==================== DATABASE AND PROCESS FAILURES ====================
 
   /**
-   * The database freezes between the provider's answer and the outcome write. The write's bytes may
-   * already sit in the server's socket buffer: when the database resumes it can still apply that
-   * write (the row is {@code SENT}), or the write is lost with the connection (the row stays leased
-   * and the recovery resends it). Either way exactly one email is delivered, and every request
-   * carries the same idempotency key and the same bytes.
+   * The outcome write is lost after the provider accepted, deterministically: the repository's
+   * {@code markSent} fails once as a dropped database connection would, before its statement runs.
+   * The message is retried with the same idempotency key and the same bytes, the provider answers
+   * with the first send's ID, and one email is delivered (Section 7.4, R5).
+   */
+  @Test
+  void givenOutcomeWriteLostAfterProviderAccepted_whenRetried_thenSameKeySameBytesAndOneEmail() {
+    // Given: a repository whose first outcome write is lost
+    UUID id = enqueue(security());
+    AtomicInteger writes = new AtomicInteger();
+    EmailMessageRepository losing =
+        new EmailMessageRepository(namedJdbc, transactions) {
+          @Override
+          public boolean markSent(
+              Fence fence, String provider, String providerMessageId, Instant now) {
+            if (writes.getAndIncrement() == 0) {
+              throw new DataAccessResourceFailureException("Simulated lost outcome write");
+            }
+            return super.markSent(fence, provider, providerMessageId, now);
+          }
+        };
+    Loop loop = loop("losing-node", sender, contextCipher, EmailFixtures.FROM, losing);
+
+    // When: the first tick loses the outcome; the retry runs once its backoff has passed
+    loop.tick();
+    String stateAfterLoss = fixtures.state(id);
+    String firstProviderId = RESEND.mailbox().getFirst().id();
+    clock.advance(Duration.ofHours(1));
+    TickResult retried = loop.tick();
+
+    // Then: two requests with the same key and the same bytes, one email, sent with the first ID
+    assertThat(stateAfterLoss).isEqualTo("RETRY_SCHEDULED");
+    assertThat(retried.sent()).isOne();
+    assertThat(writes).hasValue(2);
+    assertSameRequestTwice(id);
+    assertThat(RESEND.mailbox()).hasSize(1);
+    Map<String, Object> row = fixtures.row(id);
+    assertThat(row.get("state")).isEqualTo("SENT");
+    assertThat(row.get("provider_message_id")).isEqualTo(firstProviderId);
+  }
+
+  @Test
+  void
+      givenWorkerCrashAfterSendBeforeStatusWrite_whenAnotherInstanceRecovers_thenSameKeyAndOneEmail() {
+    // Given: a worker that crashed after the provider accepted, before the outcome write
+    UUID id = enqueue(security());
+    assertThatThrownBy(loop("crashed-node", new CrashingSender(sender))::tick)
+        .isInstanceOf(SimulatedCrash.class);
+    String firstProviderId = RESEND.mailbox().getFirst().id();
+
+    // When: the lease expires and another instance ticks
+    clock.advance(PAST_LEASE);
+    TickResult recovered = loop("recovering-node", sender).tick();
+
+    // Then: recovered and sent again with the same key and bytes; one email, the first ID
+    assertThat(recovered.recovered()).isOne();
+    assertThat(recovered.sent()).isOne();
+    assertSameRequestTwice(id);
+    assertThat(RESEND.mailbox()).hasSize(1);
+    Map<String, Object> row = fixtures.row(id);
+    assertThat(row.get("state")).isEqualTo("SENT");
+    assertThat(row.get("provider_message_id")).isEqualTo(firstProviderId);
+  }
+
+  /**
+   * Smoke test only: the database freezes between the provider's answer and the outcome write. Its
+   * outcome is not deterministic: the write's bytes may already sit in the server's socket buffer,
+   * so when the database resumes it can still apply that write (the row is {@code SENT}), or the
+   * write is lost with the connection (the row stays leased and the recovery resends it). The
+   * deterministic proofs of the lost outcome are {@link
+   * #givenOutcomeWriteLostAfterProviderAccepted_whenRetried_thenSameKeySameBytesAndOneEmail} and
+   * {@link
+   * #givenWorkerCrashAfterSendBeforeStatusWrite_whenAnotherInstanceRecovers_thenSameKeyAndOneEmail};
+   * this one shows a real frozen database ends the same way: exactly one email, and every request
+   * with the same idempotency key and the same bytes.
    */
   @Test
   void
@@ -410,6 +485,19 @@ class EmailFailureInjectionIntegrationTest extends AbstractHookRelayIntegrationT
     return new EmailContentCipher(new SigningProperties(key, version, retired));
   }
 
+  /**
+   * Both requests of {@code id}: the same idempotency key, the same provider-relevant headers (the
+   * authorization header is left out so no assertion message can quote it) and the same bytes.
+   */
+  private static void assertSameRequestTwice(UUID id) {
+    List<RecordedRequest> requests = RESEND.requestsWithKey(id.toString());
+    assertThat(requests).hasSize(2);
+    assertThat(requests.get(1).body()).isEqualTo(requests.get(0).body());
+    for (String header : List.of("idempotency-key", "content-type", "accept", "user-agent")) {
+      assertThat(requests.get(1).header(header)).isEqualTo(requests.get(0).header(header));
+    }
+  }
+
   private Loop loop(String instanceId, EmailSender through) {
     return loop(instanceId, through, contextCipher);
   }
@@ -418,9 +506,18 @@ class EmailFailureInjectionIntegrationTest extends AbstractHookRelayIntegrationT
     return loop(instanceId, through, cipher, EmailFixtures.FROM);
   }
 
-  /** A loop of its own (fresh holds and meters), three rows per claim, unpaced, seeded jitter. */
   private Loop loop(
       String instanceId, EmailSender through, EmailContentCipher cipher, String fromAddress) {
+    return loop(instanceId, through, cipher, fromAddress, repository);
+  }
+
+  /** A loop of its own (fresh holds and meters), three rows per claim, unpaced, seeded jitter. */
+  private Loop loop(
+      String instanceId,
+      EmailSender through,
+      EmailContentCipher cipher,
+      String fromAddress,
+      EmailMessageRepository store) {
     SimpleMeterRegistry meters = new SimpleMeterRegistry();
     NotificationEmailProperties settings =
         new NotificationEmailProperties(
@@ -448,7 +545,7 @@ class EmailFailureInjectionIntegrationTest extends AbstractHookRelayIntegrationT
                 null));
     EmailDispatchJob job =
         new EmailDispatchJob(
-            repository,
+            store,
             through,
             cipher,
             EmailSendPolicy.securityKindsOnly(),
