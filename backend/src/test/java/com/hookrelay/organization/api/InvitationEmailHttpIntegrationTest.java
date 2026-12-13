@@ -7,6 +7,7 @@ import com.hookrelay.notification.application.EmailDispatchJob;
 import com.hookrelay.notification.application.NotificationEmailProperties;
 import com.hookrelay.notification.infrastructure.resend.ResendClient;
 import com.hookrelay.notification.infrastructure.resend.ResendEmailSender;
+import com.hookrelay.organization.application.OrganizationOffboardingAdapter;
 import com.hookrelay.security.EmailContentCipher;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.console.ConsoleFixtures;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -46,6 +48,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -102,6 +105,8 @@ class InvitationEmailHttpIntegrationTest extends AbstractHookRelayIntegrationTes
   @Autowired private EmailContentCipher cipher;
   @Autowired private EmailDispatchJob job;
   @Autowired private MutableClock clock;
+  @Autowired private OrganizationOffboardingAdapter offboarding;
+  @Autowired private TransactionTemplate transactions;
   private ConsoleFixtures fixtures;
   private ConsoleHttp http;
 
@@ -293,6 +298,75 @@ class InvitationEmailHttpIntegrationTest extends AbstractHookRelayIntegrationTes
     assertThat(newToken).isNotEqualTo(oldToken);
     OpenApiContract.expect(accept(invitee, oldToken), 404);
     OpenApiContract.expect(accept(invitee, newToken), 200);
+  }
+
+  /** The paths of Section 8.4 that end an admin creator's invitations (features review M3). */
+  enum CreatorPath {
+    REMOVED,
+    ROLE_LOWERED,
+    LEFT,
+    ORGANIZATION_DEACTIVATED,
+    ACCOUNT_DELETED
+  }
+
+  @ParameterizedTest
+  @EnumSource(CreatorPath.class)
+  void givenCreatorsOpenInvitation_whenPathEndsIt_thenWaitingMailsCancelledAndWipedInTheSameCommit(
+      CreatorPath path) throws Exception {
+    // Given: an admin's open invitation, its invitation email and reminder waiting
+    ConsoleUser owner = fixtures.user("owner");
+    ConsoleUser admin = fixtures.user("admin");
+    UUID organization = fixtures.organization("Acme", members(owner, "owner", admin, "admin"));
+    UUID invitation = invitationId(invite(admin, organization, "invitee@example.com", "developer"));
+
+    // When
+    switch (path) {
+      case REMOVED ->
+          OpenApiContract.expect(
+              http.delete(membersPath(organization, admin), fixtures.token(owner)), 204);
+      case ROLE_LOWERED ->
+          OpenApiContract.expect(
+              http.send(
+                  "PATCH",
+                  membersPath(organization, admin),
+                  fixtures.token(owner),
+                  "{\"role\": \"viewer\"}"),
+              200);
+      case LEFT ->
+          OpenApiContract.expect(
+              http.delete(membersPath(organization, admin), fixtures.token(admin)), 204);
+      case ORGANIZATION_DEACTIVATED ->
+          OpenApiContract.expect(
+              http.send(
+                  "POST",
+                  "/v1/console/organizations/" + organization + "/deactivate",
+                  fixtures.token(owner),
+                  "{\"confirmName\": \"Acme\"}"),
+              200);
+      case ACCOUNT_DELETED -> {
+        List<UUID> blocking =
+            transactions.execute(status -> offboarding.lockAndRemoveMemberships(admin.id(), null));
+        assertThat(blocking).isEmpty();
+      }
+    }
+
+    // Then: both mails cancelled in that commit, content and token hash wiped; the invitee gets
+    // nothing (the members' security notices of the path are sent)
+    String reason =
+        path == CreatorPath.ORGANIZATION_DEACTIVATED
+            ? "ORGANIZATION_DEACTIVATED"
+            : "INVITATION_CLOSED";
+    for (String kind : List.of("INVITATION", "INVITATION_REMINDER")) {
+      assertThat(message(invitation, kind))
+          .containsEntry("state", "CANCELLED")
+          .containsEntry("cancel_reason", reason)
+          .containsEntry("content_ciphertext", null)
+          .containsEntry("subject_fingerprint", null);
+    }
+    job.tick();
+    for (int index = 0; index < RESEND.mailbox().size(); index++) {
+      assertThat(delivered(index).path("to").get(0).asString()).isNotEqualTo("invitee@example.com");
+    }
   }
 
   @Test
@@ -559,6 +633,10 @@ class InvitationEmailHttpIntegrationTest extends AbstractHookRelayIntegrationTes
 
   private HttpResponse<String> accept(ConsoleUser user, String token) throws Exception {
     return http.send("POST", ACCEPT, fixtures.token(user), "{\"token\": \"" + token + "\"}");
+  }
+
+  private static String membersPath(UUID organization, ConsoleUser member) {
+    return "/v1/console/organizations/" + organization + "/members/" + member.id();
   }
 
   private static String invitationsPath(UUID organization) {
