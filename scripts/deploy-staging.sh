@@ -1136,7 +1136,8 @@ REMOTE
 }
 
 setup_backups() {
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  # Read the script before execution so pgBackRest/Compose cannot drain Bash's input.
+  ssh "$APP_VM" "sudo -n bash -c 'script=\$(cat); exec bash -c \"\$script\" </dev/null'" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay
@@ -1176,6 +1177,7 @@ printf '%s\n' "$timers"
 timer_count=$(printf '%s\n' "$timers" | grep -cE 'hookrelay-.*\.timer' || true)
 [ "$timer_count" = 6 ] || { echo "expected six HookRelay timers, found $timer_count" >&2; exit 1; }
 REMOTE
+  ssh "$APP_VM" 'sudo -n systemctl is-active --quiet hookrelay-backup-full.timer hookrelay-logical-dump.timer && sudo -n test -s /var/lib/hookrelay/gameday/$(date -u +%F)/pgbackrest-info-provisioning.txt'
 }
 
 backup_object_exists() {
