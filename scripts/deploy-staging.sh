@@ -1118,7 +1118,11 @@ cd /opt/hookrelay
 GD_DIR="/var/lib/hookrelay/gameday/$(date -u +%F)"
 install -d -m 0700 "$GD_DIR"
 out="$GD_DIR/verify-egress-provisioning.txt"
-deploy/egress/verify-egress.sh | tee "$out"
+# The pinned verifier captures Docker stderr alongside the backend probe JSON.
+# Get the same pinned image first so a cold pull cannot corrupt that JSON.
+probe_image=python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
+docker image inspect "$probe_image" >/dev/null 2>&1 || docker pull "$probe_image" >/dev/null
+HOOKRELAY_PROBE_IMAGE="$probe_image" deploy/egress/verify-egress.sh | tee "$out"
 tail -n 1 "$out" | grep -qx 'verify-egress: every expectation met'
 if grep -E 'NOT VERIFIED|FAIL' "$out"; then
   echo "egress verification has an unverified or failed expectation" >&2
