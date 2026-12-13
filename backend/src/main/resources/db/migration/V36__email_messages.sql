@@ -27,8 +27,8 @@ CREATE TABLE email_messages (
     organization_id UUID REFERENCES organizations(id),
     -- NULL for the invitation kinds, whose recipient is an address and not yet a user.
     recipient_user_id UUID REFERENCES users(id),
-    -- Lower case. NULL only after the erasure of a deleted user's address, which happens on terminal
-    -- rows only (docs/EMAIL_PLAN.md Section 14.2).
+    -- Lower case. NULL only on terminal rows: after the erasure of a deleted user's address
+    -- (docs/EMAIL_PLAN.md Section 14.2), and on rows cancelled at enqueue while email is disabled.
     recipient_address VARCHAR(320)
         CHECK (recipient_address IS NULL
                OR (recipient_address = lower(recipient_address) AND recipient_address LIKE '_%@_%')),

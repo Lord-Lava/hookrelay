@@ -384,11 +384,13 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     UUID id = transactions.execute(status -> disabled.enqueue(security(EmailKind.API_KEY_REVOKED)));
     TickResult result = contextJob.tick();
 
-    // Then: cancelled at once, without content, and never sent
+    // Then: cancelled at once, without content or address (review L2), and never sent
     Map<String, Object> row = fixtures.row(id);
     assertThat(row.get("state")).isEqualTo("CANCELLED");
     assertThat(row.get("last_error_code")).isEqualTo("EMAIL_DISABLED");
     assertThat(row.get("content_ciphertext")).isNull();
+    assertThat(row.get("recipient_address")).isNull();
+    assertThat(row.get("subject_fingerprint")).isNull();
     assertThat(instant(row, "terminal_at")).isEqualTo(START);
     assertThat(result.claimed()).isZero();
     assertThat(RESEND.requests()).isEmpty();

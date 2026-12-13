@@ -93,12 +93,15 @@ public class EmailMessageRepository {
               NULL, :requestId, :createdAt, NULL)
           """;
 
-  /** Enqueued while email is disabled: terminal at once, without content or token hash. */
+  /**
+   * Enqueued while email is disabled: terminal at once, without content, token hash or address
+   * (review L2: nothing was or will be sent, so the address is not kept for support either).
+   */
   private static final String INSERT_CANCELLED =
       INSERT_COLUMNS
           + """
           VALUES (:id, :kind, :templateVersion, :organizationId, :recipientUserId,
-              :recipientAddress, :subjectType, :subjectId, NULL, :dedupeKey, :priority,
+              NULL, :subjectType, :subjectId, NULL, :dedupeKey, :priority,
               'CANCELLED', NULL, NULL, NULL, :availableAt, :expiresAt, :reason, :requestId,
               :createdAt, :createdAt)
           """;
@@ -470,8 +473,8 @@ public class EmailMessageRepository {
   }
 
   /**
-   * Inserts a message that is cancelled at once (email disabled), without content, unless its
-   * dedupe key exists.
+   * Inserts a message that is cancelled at once (email disabled), without content or address,
+   * unless its dedupe key exists.
    *
    * @return whether a row was inserted
    */

@@ -659,7 +659,7 @@ All keys are bound by `NotificationEmailProperties` (`@ConfigurationProperties("
 
 | Key | Default | Unit / range | Sensitivity | Notes |
 |---|---|---|---|---|
-| `enabled` | `false` (`HOOKRELAY_EMAIL_ENABLED`) | boolean | — | prod: no default (`CFG-EMAIL-EXPLICIT`); false → enqueue writes `CANCELLED EMAIL_DISABLED`, no loop |
+| `enabled` | `false` (`HOOKRELAY_EMAIL_ENABLED`) | boolean | — | prod: no default (`CFG-EMAIL-EXPLICIT`); false → enqueue writes `CANCELLED EMAIL_DISABLED` without content, token hash or address (review L2 of E5), no loop |
 | `provider` | `resend` (`local` profile: `capture`) | `resend` \| `capture` | — | prod: `resend` only (`CFG-EMAIL-PROVIDER`) |
 | `from-address` | — (`HOOKRELAY_EMAIL_FROM_ADDRESS`) | address on the sending domain | — | required when enabled; e.g. `notifications@notify.example.com` in examples; per host the environment's domain (D-E59): `notify.beta.hook-relay.dev`, `notify.staging.hook-relay.dev`, `notify.hook-relay.dev` |
 | `from-name` | `HookRelay` | 1..64, displayable, no `"` `<` `>` | — | |
