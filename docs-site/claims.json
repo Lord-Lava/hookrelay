@@ -206,7 +206,7 @@
     },
     {
       "id": "limits-configurable",
-      "text": "The limits below are defaults: the deployment's configuration can change them.",
+      "text": "The request size limits and the quotas below are defaults: the deployment's configuration can change them.",
       "status": "published",
       "timing": false,
       "evidence": {
