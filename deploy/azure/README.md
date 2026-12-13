@@ -608,8 +608,9 @@ Check the costs of the past days in **Cost Management > Cost analysis**.
   the VM is deallocated the check passes with a notice; that is by design.
 - **Measurement windows** (R5.4, R9.2). On the current Azure for Students subscription the regional
   vCPU quota is fully used by the beta, staging and receiver VMs, so the resize below is not
-  possible for R9.2; whether R9.2 needs it, and the recommended alternative (pending maintainer
-  approval), is [staging-game-day.md, section 12](../../docs/operations/staging-game-day.md#12-measurement-window-review-standard_b4s_v2).
+  possible for R9.2. The maintainer decided on 2026-12-12 (decision P3) that R9.2 stays on
+  `Standard_B2s_v2`, with the caveats and the review in
+  [staging-game-day.md, section 12](../../docs/operations/staging-game-day.md#12-measurement-window-review-standard_b4s_v2).
   Where quota allows: `az vm deallocate`, then
   `az vm resize --resource-group <resource-group> --name <vm-name> --size Standard_B4s_v2`, then
   `az vm start`; afterwards back to the default size the same way. For a run past the shutdown time,
