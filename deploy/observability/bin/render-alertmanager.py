@@ -4,9 +4,9 @@
 Alertmanager cannot read the environment, so deploy/bin/deploy.sh runs this before every `up`. It
 takes the routing of deploy/observability/alertmanager.yml unchanged (everything from the line
 "route:" up to the line "receivers:": the always-firing HookRelayAlertingHeartbeat to the receiver
-heartbeat, critical to page, warning and info to ticket, grouped by alertname, and the four inhibition
-rules) and writes the receivers the environment file selects into
-${HOOKRELAY_RUNTIME_DIR}/alertmanager/alertmanager.yml (directory 0755, file 0644), which
+heartbeat, HookRelayAlertEmailFailing to heartbeat-fail, critical to page, warning and info to ticket,
+grouped by alertname, and the five inhibition rules) and writes the receivers the environment file
+selects into ${HOOKRELAY_RUNTIME_DIR}/alertmanager/alertmanager.yml (directory 0755, file 0644), which
 compose.prod.yml mounts read-only at /etc/alertmanager/config.
 
   HOOKRELAY_ALERT_RECEIVER=email     the beta host and production (required there): page and ticket send
@@ -27,11 +27,15 @@ compose.prod.yml mounts read-only at /etc/alertmanager/config.
                                      secret file /run/secrets/alertmanager-heartbeat-url (url_file, read at
                                      send time; the URL holds the check's secret UUID and is never part of
                                      the configuration), never for a resolved alert
-  HOOKRELAY_ALERT_RECEIVER=private   the staging host only (HOOKRELAY_ENVIRONMENT=staging): page, ticket and
-                                     heartbeat have no integration, so every alert is routed, grouped and
-                                     inhibited and visible in Alertmanager's API, and nothing is sent
-                                     (deploy/compose.alert-private.yml removes the egress network and the
-                                     secrets)
+  heartbeat-fail (email mode)        signals a failure to the same check when alert email fails (decision
+                                     47 of ADR-040, HookRelayAlertEmailFailing): the same webhook to the URL
+                                     of /run/secrets/alertmanager-heartbeat-fail-url, the ping URL with /fail
+                                     that deploy/bin/render-secrets.sh derives from alertmanager-heartbeat-url
+  HOOKRELAY_ALERT_RECEIVER=private   the staging host only (HOOKRELAY_ENVIRONMENT=staging): page, ticket,
+                                     heartbeat and heartbeat-fail have no integration, so every alert is
+                                     routed, grouped and inhibited and visible in Alertmanager's API, and
+                                     nothing is sent (deploy/compose.alert-private.yml removes the egress
+                                     network and the secrets)
 Any other value, a missing setting or private outside staging refuses the render (fail closed). The
 output holds no secret. The shape is provider-agnostic; the chosen provider is Resend (smtp.resend.com,
 port 465, user name resend, the password an API key used by Alertmanager only; ADR-040). Standard
@@ -58,8 +62,12 @@ ENV_FILE = DEPLOY / '.env.prod'
 OUTPUT_NAME = 'alertmanager.yml'
 PASSWORD_FILE = '/run/secrets/alertmanager-smtp-password'
 HEARTBEAT_URL_FILE = '/run/secrets/alertmanager-heartbeat-url'
-RECEIVERS = ('page', 'ticket', 'heartbeat')
+# The same check's /fail signal (decision 47 of ADR-040), derived by deploy/bin/render-secrets.sh.
+HEARTBEAT_FAIL_URL_FILE = '/run/secrets/alertmanager-heartbeat-fail-url'
+RECEIVERS = ('page', 'ticket', 'heartbeat', 'heartbeat-fail')
 MAIL_RECEIVERS = ('page', 'ticket')
+# Receiver -> the URL file of its Healthchecks.io webhook in email mode.
+PING_RECEIVERS = {'heartbeat': HEARTBEAT_URL_FILE, 'heartbeat-fail': HEARTBEAT_FAIL_URL_FILE}
 MODES = ('email', 'private')
 PRIVATE_ENVIRONMENTS = ('staging',)
 # Port to Alertmanager's smtp_force_implicit_tls. Alertmanager v0.35.1 (notify/email/email.go) dials TLS
@@ -99,7 +107,8 @@ def routing_block(text):
     if not match or 'inhibit_rules:' not in match.group(0):
         raise RenderError('the routing file has no "route:" ... "receivers:" block with inhibit_rules')
     for name in RECEIVERS:
-        if f'receiver: {name}' not in match.group(0):
+        # A whole line, so that "receiver: heartbeat-fail" does not count for heartbeat.
+        if not re.search(rf'^\s*receiver: {re.escape(name)}$', match.group(0), re.MULTILINE):
             raise RenderError(f'the routing file does not route to the receiver {name}')
     return match.group(0).rstrip('\n') + '\n'
 
@@ -162,11 +171,12 @@ def render(routing_text, settings):
                      '        headers:\n'
                      f'          Subject: {quoted(subject)}\n')
         elif mode == 'email':
-            # The dead man's switch: one ping per notification with Alertmanager v0.35.1's default
-            # webhook message (maintainer decision 2026-12-12), at most the one heartbeat alert, no
-            # ping for a resolution.
+            # The dead man's switch and its failure signal: one ping per notification with Alertmanager
+            # v0.35.1's default webhook message (maintainer decision 2026-12-12), at most the one alert of
+            # the route, no ping for a resolution (a resolved HookRelayAlertEmailFailing must not signal
+            # /fail again; the heartbeat's next ping turns the check up).
             text += ('    webhook_configs:\n'
-                     f'      - url_file: {HEARTBEAT_URL_FILE}\n'
+                     f'      - url_file: {PING_RECEIVERS[name]}\n'
                      '        send_resolved: false\n'
                      '        max_alerts: 1\n'
                      '        timeout: 10s\n')

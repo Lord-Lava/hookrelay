@@ -236,6 +236,8 @@ jobs:
           [ "$(route severity=warning alertname=HookRelayFanoutPaused)" = ticket ]
           [ "$(route severity=info alertname=HookRelayDeadLetterAge)" = ticket ]
           [ "$(route severity=info alertname=HookRelayAlertingHeartbeat)" = heartbeat ]
+          # Decision 47 of ADR-040: the email failure only to its /fail signal, never to page.
+          [ "$(route severity=critical alertname=HookRelayAlertEmailFailing)" = heartbeat-fail ]
           # The deployment hosts' monitoring (ADR-040): Prometheus's configuration with the rule directory
           # where it reads it, and Alertmanager's configuration as render-alertmanager.py writes it for
           # both receiver modes, email (beta, production) and private (staging), with the same routes.
@@ -253,8 +255,10 @@ jobs:
             [ "$(routed severity=critical alertname=HookRelayTargetDown)" = page ]
             [ "$(routed severity=warning alertname=HookRelayFanoutPaused)" = ticket ]
             [ "$(routed severity=info alertname=HookRelayAlertingHeartbeat)" = heartbeat ]
+            [ "$(routed severity=critical alertname=HookRelayAlertEmailFailing)" = heartbeat-fail ]
           done
           grep -qx '  smtp_force_implicit_tls: true' "$rendered/email/alertmanager.yml"
+          grep -qx '      - url_file: /run/secrets/alertmanager-heartbeat-fail-url' "$rendered/email/alertmanager.yml"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: needs.changes.outputs.docs_only != 'true'
         with:

@@ -4,13 +4,14 @@
 # the beta host and production must send alert email (HOOKRELAY_ALERT_RECEIVER=email), or deploy.sh
 # refuses to start.
 #
-# With it, render-alertmanager.py writes receivers page and ticket without any integration:
+# With it, render-alertmanager.py writes its receivers without any integration:
 # Alertmanager still routes, groups and inhibits every alert exactly as on the beta host and shows each
 # with its receiver in its API (/api/v2/alerts), which is the game day's evidence, but sends nothing.
-# So Alertmanager needs neither the SMTP password, nor the dead man's switch ping URL, nor the network
-# alert-egress: all three are removed, and it stays on the internal network obs only, with no route out
-# of the host. The always-firing HookRelayAlertingHeartbeat still shows as active for the receiver
-# heartbeat, the staging host's positive check of the routing.
+# So Alertmanager needs neither the SMTP password, nor the dead man's switch ping URL and its /fail URL,
+# nor the network alert-egress: all are removed, and it stays on the internal network obs only, with no
+# route out of the host. The always-firing HookRelayAlertingHeartbeat still shows as active for the
+# receiver heartbeat, the staging host's positive check of the routing; the receiver heartbeat-fail
+# exists without integration too, and HookRelayAlertEmailFailing never fires here (nothing is mailed).
 services:
   alertmanager:
     secrets: !reset []

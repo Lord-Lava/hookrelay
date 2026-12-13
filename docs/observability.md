@@ -418,7 +418,9 @@ docker compose --profile observability up --build
   scrapes `backend:9090` on the Compose network. RabbitMQ's metrics port 15692 is not published
   either.
 - Scrape jobs (15 s): `hookrelay-backend` (`/actuator/prometheus` on `backend:9090`), `prometheus`
-  (itself) and `rabbitmq` (`rabbitmq:15692`, `/metrics/detailed?family=queue_coarse_metrics`).
+  (itself), `rabbitmq` (`rabbitmq:15692`, `/metrics/detailed?family=queue_coarse_metrics`) and
+  `alertmanager` (`alertmanager:9093/metrics`, Alertmanager's own counters, which
+  `HookRelayAlertEmailFailing` reads; decision 47 of ADR-040).
   The `rabbitmq_prometheus` plugin is enabled by default in `rabbitmq:4.4.1-management`
   (`rabbitmq-plugins list` shows `[E*] rabbitmq_prometheus 4.4.1`), so no `enabled_plugins` file is
   mounted. The detailed endpoint renders per-queue series as `rabbitmq_detailed_queue_messages_ready`
@@ -432,7 +434,9 @@ docker compose --profile observability up --build
   `severity` label: `critical` to the receiver `page`, `warning` and `info` to the receiver
   `ticket`, both generic webhooks that read their URL from a git-ignored file at send time
   (`deploy/observability/alert-secrets/`), and four inhibition rules silence the symptoms of a
-  locked host, a scrape target down, a lost broker connection and database pool timeouts. Without
+  locked host, a scrape target down, a lost broker connection and database pool timeouts; a fifth
+  holds the dead man's switch's heartbeat back while alert email fails (decision 47; locally the
+  receivers `heartbeat` and `heartbeat-fail` have no integration). Without
   the URL files the notification fails and Alertmanager logs it; the alerts stay visible in
   Prometheus (http://localhost:9091/alerts) and in Alertmanager. The deployment hosts take the same
   routing with email receivers instead ([Monitoring on the deployment hosts](#monitoring-on-the-deployment-hosts)).
@@ -476,19 +480,23 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
 
 | Service | Networks | Reads | Configuration |
 |---|---|---|---|
-| Prometheus | `edge` 172.30.0.50, `data` 172.29.0.50, `obs` 172.33.0.10 | `172.30.0.20:9090/actuator/prometheus` (job `hookrelay-backend`, instance label `backend:9090`), `172.29.0.11:15692/metrics/detailed?family=queue_coarse_metrics` (job `rabbitmq`), itself | `deploy/observability/prometheus/prometheus.prod.yml`, rules `deploy/alerts/*.yml` unchanged, external label `environment` = `HOOKRELAY_ENVIRONMENT`; 15 days or 2 GB (binary units) |
+| Prometheus | `edge` 172.30.0.50, `data` 172.29.0.50, `obs` 172.33.0.10 | `172.30.0.20:9090/actuator/prometheus` (job `hookrelay-backend`, instance label `backend:9090`), `172.29.0.11:15692/metrics/detailed?family=queue_coarse_metrics` (job `rabbitmq`), `172.33.0.20:9093/metrics` (job `alertmanager`, instance label `alertmanager:9093`; decision 47), itself | `deploy/observability/prometheus/prometheus.prod.yml`, rules `deploy/alerts/*.yml` unchanged, external label `environment` = `HOOKRELAY_ENVIRONMENT`; 15 days or 2 GB (binary units) |
 | Alertmanager | `obs` 172.33.0.20; `alert-egress` 172.34.0.20 (email mode) | alerts from Prometheus | rendered by `deploy/observability/bin/render-alertmanager.py` into `HOOKRELAY_RUNTIME_DIR/alertmanager/` from `deploy/observability/alertmanager.yml`'s routing |
 | Grafana | `obs` 172.33.0.30 | Prometheus (`http://prometheus:9090`, its `obs` address) | `deploy/observability/grafana` (datasource and the three dashboards, read-only) |
 
 - **Scrapes over the private networks.** The host policy admits exactly Prometheus to the backend's
-  9090 and RabbitMQ's 15692, Prometheus to Alertmanager's 9093, and Grafana to Prometheus's 9090;
-  nothing may open a connection to any of the three. The targets are fixed addresses because Docker's
+  9090 and RabbitMQ's 15692, Prometheus to Alertmanager's 9093 (its alerts, and the scrape of
+  Alertmanager's own metrics over the same flow), and Grafana to Prometheus's 9090; nothing may open
+  a connection to any of the three. The targets are fixed addresses because Docker's
   resolver may answer a name with another shared network's address.
 - **Routing.** The same as the local profile: the always-firing `HookRelayAlertingHeartbeat` first,
   to `heartbeat` only (`group_wait` 10 s, `group_interval` 1 m, `repeat_interval` 4 m), then
+  `HookRelayAlertEmailFailing` to `heartbeat-fail` only (the same timing; decision 47), then
   `critical` to `page` (repeat 4 h), `warning` and `info` to `ticket` (24 h), grouped by
-  `alertname`, with the four inhibition rules, none of which targets the heartbeat. The rendered
-  configuration copies the block from `route:` to `receivers:` byte for byte.
+  `alertname`, with five inhibition rules. Only the fifth targets the heartbeat: while
+  `HookRelayAlertEmailFailing` fires it holds the heartbeat back, and it silences nothing else; the
+  two catch-all rules exclude both alerts of the alert path. The rendered configuration copies the
+  block from `route:` to `receivers:` byte for byte.
 - **Receivers.** `HOOKRELAY_ALERT_RECEIVER=email` (required on the beta host and in production):
   `page` and `ticket` mail `HOOKRELAY_ALERT_SMTP_TO` through `HOOKRELAY_ALERT_SMTP_HOST` on 465 or 587.
   The provider is Resend (`smtp.resend.com:465`, user name `resend`, an API key of Alertmanager's
@@ -501,13 +509,16 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
   on the beta host, `notify.<domain>` in production and never the beta's or staging's subdomain
   there. `heartbeat` is a webhook that POSTs Alertmanager's
   default message for the heartbeat alert to the URL in the secret file `alertmanager-heartbeat-url`
-  (`url_file`, read at send time), never for a resolved alert. Alertmanager's only egress is public
+  (`url_file`, read at send time), never for a resolved alert. `heartbeat-fail` is the same webhook
+  for `HookRelayAlertEmailFailing`, to the secret file `alertmanager-heartbeat-fail-url`: the ping
+  URL with `/fail`, derived by `render-secrets.sh` (decision 47). Alertmanager's only egress is public
   addresses on the relay's one port (`HOOKRELAY_ALERT_SMTP_PORT` of `egress.conf`; optionally pinned
   with `HOOKRELAY_ALERT_SMTP_V4`), like Keycloak's, and TCP 443 to public addresses for the pings
   (`HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true`). `HOOKRELAY_ALERT_RECEIVER=private` is for
   the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and an API host name exactly one label
-  under `staging.hook-relay.dev`): `page`, `ticket` and `heartbeat` have no integration, so alerts
-  are routed and visible but sent nowhere.
+  under `staging.hook-relay.dev`): `page`, `ticket`, `heartbeat` and `heartbeat-fail` have no
+  integration, so alerts are routed and visible but sent nowhere (and, with nothing mailed,
+  `HookRelayAlertEmailFailing` never fires there).
 - **Dead man's switch.** `HookRelayAlertingHeartbeat` always fires and is never mailed. On the beta
   host and in production the receiver `heartbeat` pings the host's Healthchecks.io check every 4 to
   5 minutes (production: period 5 minutes, grace 10 minutes; beta: cron `*/5 4-18 * * *` UTC, grace
@@ -516,9 +527,22 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
   Alertmanager to the Internet, is reported from outside. Healthchecks.io's notification emails are
   sent by Healthchecks.io itself, not by Resend, so the notification address should not be a mailbox
   that depends on anything HookRelay operates. Every deployment's smoke requires the
-  heartbeat active in Alertmanager for `heartbeat` alone. The pings do not prove the email path;
-  a test alert does
+  heartbeat active in Alertmanager for `heartbeat` alone, or inhibited by `HookRelayAlertEmailFailing`
+  active for `heartbeat-fail` alone (it then says "ALERT EMAIL IS FAILING"). The pings do not prove
+  the email path; a test alert does
   ([incident-response.md, Dead man's switch](runbooks/incident-response.md#dead-mans-switch-healthchecksio)).
+- **Alert email failing (decision 47).** `HookRelayAlertEmailFailing` reads
+  `alertmanager_notifications_failed_total{integration="email"}` of job `alertmanager`, which
+  Alertmanager v0.35.1 exports with value 0 from its start for every failure reason and increments
+  once per notification whose retries all failed (it retries an email for the route's group
+  interval, 5 minutes). The rule fires when every 10-minute window of the last 10 minutes holds a
+  failure (`increase(...[10m]) > 0` for 10 minutes): one failed notification never fires it, a
+  sustained failure fires it about 15 minutes after the first failed attempt. It goes only to
+  `heartbeat-fail`, whose `/fail` signal makes Healthchecks.io mark the check down and notify the
+  maintainer by its own email, and it inhibits the heartbeat so the check stays down; when email
+  works again it resolves within 10 minutes and the heartbeat's next ping turns the check up. It
+  sees only mail Alertmanager tries to send
+  ([incident-response.md, Alert email failing](runbooks/incident-response.md#alert-email-failing-healthchecksio-fail)).
 - **Grafana** has one administrator (`admin`, password from the secret file
   `grafana-admin-password`). Anonymous access, sign-up, plugin installation, update checks, external
   snapshots and Grafana's own alerting are off, and Prometheus is the only data-source plugin that
@@ -534,7 +558,7 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
 
 ```shell
 compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }   # plus -f deploy/compose.alert-private.yml on staging
-compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/targets      # both jobs "up"
+compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/targets      # the three jobs "up"
 compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/alerts       # state pending/firing, activeAt
 compose exec -T alertmanager wget -qO- http://127.0.0.1:9093/api/v2/alerts     # receivers [page] or [ticket], status.state
 compose exec -T alertmanager wget -qO- http://127.0.0.1:9093/api/v2/alerts/groups
@@ -542,8 +566,8 @@ compose exec -T alertmanager wget -qO- http://127.0.0.1:9093/api/v2/alerts/group
 
   `activeAt` (Prometheus) and `startsAt` and `updatedAt` (Alertmanager) are the timestamps for time
   to alert. With email, Alertmanager's own counters `alertmanager_notifications_total` and
-  `alertmanager_notifications_failed_total{integration="email"}` (its `/metrics`) show delivery to the
-  relay.
+  `alertmanager_notifications_failed_total{integration="email"}` (its `/metrics`, and in Prometheus as
+  job `alertmanager`) show delivery to the relay.
 - **What it cannot see.** Monitoring on a host dies with that host. A host that is off, locked or
   out of disk does not report itself, and a locked host starts neither Alertmanager in email mode nor
   Grafana (their secret files are missing). The external beta host check stays for that reason
@@ -577,10 +601,12 @@ query or a green base step.
 
 ## Alerts and thresholds
 
-`deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 32 alerting rules (28 from R6.3 and
-its follow-ups, three console rules from step A.9 of [AUTH_PLAN.md](AUTH_PLAN.md), and the host-lock
-rule of remediation step R8.4b, which reads the host's textfile series of
-[Host lock state](#host-lock-state) instead of the backend). Every rule has the
+`deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 36 alerting rules (28 from R6.3 and
+its follow-ups, three console rules from step A.9 of [AUTH_PLAN.md](AUTH_PLAN.md), the three host-state
+rules of remediation step R8.4b and its review, which read the host's textfile series of
+[Host lock state](#host-lock-state) instead of the backend, and the alert path's two rules of ADR-040:
+the dead man's switch's heartbeat and, since decision 47, `HookRelayAlertEmailFailing`, which reads
+Alertmanager's own metrics). Every rule has the
 label `severity` (`critical`, `warning` or `info`; the policy is in
 [runbooks/README.md](runbooks/README.md)) and the annotations `summary`, `description` and
 `runbook_url`, which links a runbook of `docs/runbooks/` on `main`. Alert labels carry only
@@ -622,8 +648,9 @@ Thresholds are beta defaults, to be revisited with production traffic (R9.2 game
 | `HookRelayConsoleJwksFetchFailing` | `increase(hookrelay_console_jwks_fetch_failures_total[10m]) > 0` | 10m | warning | a fetch fails only when a console request needs keys the cache cannot serve; failures in every window for 10 minutes mean Keycloak is unreachable from the backend, not a restart (a single failed fetch does not fire). The cached key set keeps console use alive for at most the 1-hour outage tolerance |
 | `HookRelayConsoleOffboardingStuck` | `sum(increase(hookrelay_console_offboarding_stuck_total[25h])) > 0` | none | warning | the plan's `hookrelay_console_offboarding_stuck > 0` reads a gauge; the meter is a counter (step A.7) that the job increments once a day per deletion still stuck, so the rule fires on the first report and the 25-hour window (a day plus the job's retry interval and margin) keeps it active between daily reports and across a restart; it resolves 25 hours after the last report |
 | `HookRelayConsoleAuthFailureSpike` | console `unauthenticated` / (`authenticated` + `unauthenticated` + `email_unverified` + `rate_limited`) over 5m `> 0.5`, and that denominator `>= 50` | 15m | warning | the BFF refreshes tokens before they expire, so sustained 401s are a broken BFF, missing keys or forged and replayed tokens; the 50-request floor keeps one user with an expired session from firing it. The denominator counts each console request once (`forbidden` and `not_found` are later decisions on an `authenticated` request and are left out), except a request refused by an action quota, which counts under both `authenticated` and `rate_limited` (a request-window 429 counts only under `rate_limited`); that can only lower the ratio |
-| `HookRelayHostLocked` | `hookrelay_host_unlocked == 0` and `time() - hookrelay_host_boot_time_seconds > 900`, per host | none (the boot time is the delay) | critical | 15 minutes (APPROVED 2026-12-08): an unlock takes a minute or two, so a host still locked 15 minutes after its boot has nobody unlocking it (an unplanned reboot, or a start without the unlock). It inhibits every other HookRelay alert, `HookRelayTargetDown` included (not `HookRelayAlertingHeartbeat`), because the locked host causes them ([Host lock state](#host-lock-state)) |
-| `HookRelayAlertingHeartbeat` | `vector(1)` | none | info | always firing (ADR-040): routed only to the receiver `heartbeat`, never mailed, which pings the host's Healthchecks.io check every 4 to 5 minutes; Healthchecks.io alerts the maintainer when the pings stop (dead man's switch), which covers what the host cannot report about itself. No inhibition rule targets it ([incident-response.md, Dead man's switch](runbooks/incident-response.md#dead-mans-switch-healthchecksio)) |
+| `HookRelayHostLocked` | `hookrelay_host_unlocked == 0` and `time() - hookrelay_host_boot_time_seconds > 900`, per host | none (the boot time is the delay) | critical | 15 minutes (APPROVED 2026-12-08): an unlock takes a minute or two, so a host still locked 15 minutes after its boot has nobody unlocking it (an unplanned reboot, or a start without the unlock). It inhibits every other HookRelay alert, `HookRelayTargetDown` included (not the alert path's `HookRelayAlertingHeartbeat` and `HookRelayAlertEmailFailing`), because the locked host causes them ([Host lock state](#host-lock-state)) |
+| `HookRelayAlertingHeartbeat` | `vector(1)` | none | info | always firing (ADR-040): routed only to the receiver `heartbeat`, never mailed, which pings the host's Healthchecks.io check every 4 to 5 minutes; Healthchecks.io alerts the maintainer when the pings stop (dead man's switch), which covers what the host cannot report about itself. Only `HookRelayAlertEmailFailing` inhibits it (decision 47) ([incident-response.md, Dead man's switch](runbooks/incident-response.md#dead-mans-switch-healthchecksio)) |
+| `HookRelayAlertEmailFailing` | `sum(increase(alertmanager_notifications_failed_total{job="alertmanager", integration="email"}[10m])) > 0` | 10m | critical | decision 47 of ADR-040: Alertmanager v0.35.1 counts a notification as failed once, after retrying it for its route's group interval (5 minutes), and retries a pending group every group interval, so a broken path adds a failure about every 5 minutes; one failure keeps the 10-minute increase above 0 for less than 10 minutes and never fires it, a sustained failure fires it 10 minutes after the first failed notification (about 15 minutes after the first failed attempt, measured on the pinned images). Routed only to `heartbeat-fail` (the host's Healthchecks.io check's `/fail` signal), never mailed; it inhibits `HookRelayAlertingHeartbeat` and nothing else, and no rule inhibits it ([incident-response.md, Alert email failing](runbooks/incident-response.md#alert-email-failing-healthchecksio-fail)) |
 
 Notes on the rule set:
 
@@ -845,9 +872,13 @@ not depend on the host.
 - Monitoring on the deployment hosts (ADR-040): the same `build` job runs `promtool check config` of
   `prometheus.prod.yml` and `amtool check-config` and the route tests of both rendered Alertmanager
   configurations. `scripts/verify-compose-prod.py` checks the services, configuration, receiver modes,
-  memory budget and host-policy rules statically, and in `--live` it checks the three services healthy
-  and unpublished, both targets up, every rule of the rule file loaded, the email receivers, Grafana's
-  sign-in and datasource, `HookRelayTargetDown` routed to `page` once the backend stops, and meanwhile
-  `HookRelayAlertingHeartbeat` still active for `heartbeat` alone (not inhibited), whose ping URL is
-  in neither Alertmanager's configuration nor its log. On a host, `deploy/egress/verify-egress.sh`
+  routing and inhibition of decision 47, memory budget and host-policy rules statically, and in
+  `--live` it checks the three services healthy and unpublished, the three targets up, every rule of
+  the rule file loaded, the email receivers, Grafana's sign-in and datasource, `HookRelayTargetDown`
+  routed to `page` once the backend stops, and meanwhile `HookRelayAlertingHeartbeat` still active
+  for `heartbeat` alone (not inhibited), whose ping URL is in neither Alertmanager's configuration
+  nor its log. It then posts `HookRelayAlertEmailFailing` to Alertmanager: active for
+  `heartbeat-fail` alone, it inhibits the heartbeat and nothing else (`HookRelayTargetDown` stays
+  active for `page`), Alertmanager tries the `/fail` signal (the smoke's ping URL never resolves),
+  and neither URL is in its configuration or log. On a host, `deploy/egress/verify-egress.sh`
   proves the firewall rules.

@@ -25,6 +25,12 @@ scrape_configs:
     static_configs:
       - targets: ["localhost:9090"]
 
+  # Alertmanager's own metrics (decision 47 of ADR-040): its failed email notifications feed
+  # HookRelayAlertEmailFailing. The local receivers are webhooks, so locally the rule never fires.
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+
   # RabbitMQ's rabbitmq_prometheus plugin, enabled by default in the rabbitmq:4.4.1-management
   # image (verified with rabbitmq-plugins list). The detailed endpoint with the
   # queue_coarse_metrics family renders rabbitmq_detailed_queue_messages_ready and

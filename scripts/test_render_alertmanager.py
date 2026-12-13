@@ -2,11 +2,13 @@
 
 The renderer takes the routing of deploy/observability/alertmanager.yml unchanged and writes the
 receivers of the environment file's mode: email (the beta host and production; page and ticket by mail,
-heartbeat as the Healthchecks.io dead man's switch) or private (the staging host only). Pure Python, no Docker: scripts/verify-compose-prod.py validates both rendered modes with
-amtool from the pinned image (rule monitoring-validate), and CI does the same.
+heartbeat as the Healthchecks.io dead man's switch, heartbeat-fail as its /fail signal, decision 47) or
+private (the staging host only). Pure Python, no Docker: scripts/verify-compose-prod.py validates both
+rendered modes with amtool from the pinned image (rule monitoring-validate), and CI does the same.
 """
 import importlib.util
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -39,6 +41,25 @@ def render(**settings):
     return render_alertmanager.render(routing(), settings)
 
 
+def receiver_blocks(text):
+    """{name: the lines below '  - name: <name>'} of the rendered receivers."""
+    blocks, name = {}, None
+    for line in text.split('\nreceivers:\n', 1)[1].splitlines(keepends=True):
+        if line.startswith('  - name: '):
+            name = line.split(': ', 1)[1].strip()
+            blocks[name] = ''
+        else:
+            blocks[name] += line
+    return blocks
+
+
+WEBHOOK = ('    webhook_configs:\n'
+           '      - url_file: {}\n'
+           '        send_resolved: false\n'
+           '        max_alerts: 1\n'
+           '        timeout: 10s\n')
+
+
 class RenderAlertmanagerTest(unittest.TestCase):
 
     # ==================== ROUTING ====================
@@ -52,12 +73,12 @@ class RenderAlertmanagerTest(unittest.TestCase):
                 # When
                 text = render(**settings)
 
-                # Then: route, the severity routes and the four inhibition rules, unchanged
+                # Then: route, the severity routes and the five inhibition rules, unchanged
                 self.assertIn(block, text)
-                self.assertEqual(4, text.count('source_matchers:'))
+                self.assertEqual(5, text.count('source_matchers:'))
                 self.assertIn('    - matchers: [severity="critical"]\n      receiver: page\n', text)
-                self.assertEqual(['page', 'ticket', 'heartbeat'], [line.split(': ', 1)[1] for line in text.splitlines()
-                                                                   if line.startswith('  - name: ')])
+                self.assertEqual(['page', 'ticket', 'heartbeat', 'heartbeat-fail'],
+                                 [line.split(': ', 1)[1] for line in text.splitlines() if line.startswith('  - name: ')])
 
     def test_givenRoutingWithoutInhibitionOrReceiver_whenRendered_thenRefused(self):
         cases = {'no inhibit_rules': routing().replace('inhibit_rules:', 'inhibitions:'),
@@ -93,24 +114,31 @@ class RenderAlertmanagerTest(unittest.TestCase):
     def test_givenEmailSettings_whenRendered_thenTheHeartbeatPingsOnlyThroughAUrlFileAndNeverMails(self):
         # When
         text = render(**EMAIL)
-        heartbeat = text.split('  - name: heartbeat\n', 1)[1]
+        heartbeat = receiver_blocks(text)['heartbeat']
 
         # Then: one webhook, URL from the tmpfs secret file, the default message, no resolved ping, no mail
-        self.assertEqual(1, text.count('webhook_configs:'))
-        self.assertEqual(('    webhook_configs:\n'
-                          '      - url_file: /run/secrets/alertmanager-heartbeat-url\n'
-                          '        send_resolved: false\n'
-                          '        max_alerts: 1\n'
-                          '        timeout: 10s\n'), heartbeat)
+        self.assertEqual(WEBHOOK.format('/run/secrets/alertmanager-heartbeat-url'), heartbeat)
         self.assertNotIn('payload', heartbeat)  # Alertmanager's default webhook message (maintainer, 2026-12-12)
         self.assertNotIn('email_configs', heartbeat)
         self.assertEqual(2, text.count('email_configs:'))
+
+    def test_givenEmailSettings_whenRendered_thenTheEmailFailureSignalsFailThroughItsOwnUrlFileAndNeverMails(self):
+        # When
+        text = render(**EMAIL)
+        blocks = receiver_blocks(text)
+
+        # Then: decision 47, the same webhook to the derived /fail URL, and no resolved ping (a resolved
+        # HookRelayAlertEmailFailing must not signal /fail again; the heartbeat turns the check up)
+        self.assertEqual(WEBHOOK.format('/run/secrets/alertmanager-heartbeat-fail-url'), blocks['heartbeat-fail'])
+        self.assertEqual(2, text.count('webhook_configs:'))
+        self.assertEqual(['email_configs'], re.findall(r'(\w+_configs)', blocks['page']))
+        self.assertEqual(['email_configs'], re.findall(r'(\w+_configs)', blocks['ticket']))
 
     def test_givenEmailSettings_whenRendered_thenNoPingUrlIsPartOfTheConfiguration(self):
         # When
         text = render(**EMAIL)
 
-        # Then: the URL (it holds the check's secret) is a file's content, never a value of the file
+        # Then: the URLs (each holds the check's secret) are files' content, never a value of the file
         self.assertNotRegex(text, r'(?m)^\s+url:')
         self.assertNotIn('https://', text)
         self.assertNotIn('hc-ping', text)
@@ -133,6 +161,30 @@ class RenderAlertmanagerTest(unittest.TestCase):
         # When / Then
         with self.assertRaisesRegex(render_alertmanager.RenderError, 'heartbeat'):
             render_alertmanager.render(text, EMAIL)
+
+    def test_givenTheRouting_whenRendered_thenOnlyTheEmailFailureRouteNamesHeartbeatFailBeforeTheSeverityRoutes(self):
+        for label, settings in (('email', EMAIL), ('private', PRIVATE)):
+            with self.subTest(label):
+                # When
+                text = render(**settings)
+
+                # Then: decision 47, never page or ticket (their mail is what fails)
+                self.assertEqual(1, text.count('receiver: heartbeat-fail\n'))
+                self.assertLess(text.index('receiver: heartbeat-fail\n'), text.index('receiver: page\n'))
+                self.assertIn('    - matchers: [alertname="HookRelayAlertEmailFailing"]\n      receiver: heartbeat-fail\n', text)
+
+    def test_givenRoutingWithoutOneReceiverAsAWholeLine_whenRendered_thenRefusedNamingIt(self):
+        cases = {
+            # The email failure routed to ticket would mail through the relay that fails.
+            'no route to heartbeat-fail': (routing().replace('receiver: heartbeat-fail', 'receiver: ticket'), 'heartbeat-fail'),
+            # "receiver: heartbeat-fail" must not count for the heartbeat itself.
+            'only heartbeat-fail left': (routing().replace('receiver: heartbeat\n', 'receiver: ticket\n'), 'receiver heartbeat$'),
+        }
+        for label, (text, name) in cases.items():
+            with self.subTest(label):
+                # When / Then
+                with self.assertRaisesRegex(render_alertmanager.RenderError, name):
+                    render_alertmanager.render(text, EMAIL)
 
     def test_givenPort587_whenRendered_thenStarttlsIsRequiredAndImplicitTlsIsOff(self):
         # When
@@ -182,7 +234,8 @@ class RenderAlertmanagerTest(unittest.TestCase):
         self.assertNotIn('global:', text)
         self.assertNotIn('smtp_', text)
         self.assertNotIn('_configs:', text.split('\nreceivers:\n', 1)[1])
-        self.assertTrue(text.endswith('receivers:\n  - name: page\n  - name: ticket\n  - name: heartbeat\n'))
+        self.assertTrue(text.endswith('receivers:\n  - name: page\n  - name: ticket\n  - name: heartbeat\n'
+                                      '  - name: heartbeat-fail\n'))
 
     def test_givenPrivateOutsideStagingOrAnUnknownMode_whenRendered_thenRefused(self):
         cases = {'beta': dict(PRIVATE, HOOKRELAY_ENVIRONMENT='beta'),

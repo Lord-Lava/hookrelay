@@ -2,8 +2,9 @@
 #
 # Routing: by the label "severity" (docs/runbooks/README.md "Severity policy"). critical goes to the
 # "page" receiver, warning and info to the "ticket" receiver, except the always-firing
-# HookRelayAlertingHeartbeat, which goes only to the "heartbeat" receiver (ADR-040). Alerts are grouped
-# by alertname; repeat_interval is 4 h for pages and 24 h for tickets. Every alert carries the
+# HookRelayAlertingHeartbeat, which goes only to the "heartbeat" receiver (ADR-040), and
+# HookRelayAlertEmailFailing, which goes only to the "heartbeat-fail" receiver (decision 47). Alerts are
+# grouped by alertname; repeat_interval is 4 h for pages and 24 h for tickets. Every alert carries the
 # annotation "runbook_url", which the receivers see in the webhook payload.
 #
 # Receivers are generic webhooks whose URL is read from a file at send time (url_file), so no URL or
@@ -33,6 +34,16 @@ route:
       group_wait: 10s
       group_interval: 1m
       repeat_interval: 4m
+    # Alert email fails (decision 47 of ADR-040): HookRelayAlertEmailFailing goes only to the receiver
+    # heartbeat-fail, which signals /fail to the host's Healthchecks.io check on the deployment hosts,
+    # never to page or ticket (their mail is what fails). It is before the severity routes for the
+    # same reason as the heartbeat. The signal goes 10 s after the alert arrives and again every 4 to 5
+    # minutes while it fires, so a success ping that was still in flight cannot leave the check up.
+    - matchers: [alertname="HookRelayAlertEmailFailing"]
+      receiver: heartbeat-fail
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 4m
     - matchers: [severity="critical"]
       receiver: page
       repeat_interval: 4h
@@ -45,13 +56,15 @@ inhibit_rules:
   # backup are down because of it, so it is the one page. HookRelayTargetDown excludes a locked host
   # in its expression (an inhibition cannot cover the 15 minutes before this source fires); this rule
   # silences whatever else fires once it does. One direction only: if HookRelayTargetDown also
-  # inhibited it, both would be silenced while both fire. HookRelayAlertingHeartbeat (always firing,
-  # the dead man's switch, ADR-040) is never a target of any rule.
+  # inhibited it, both would be silenced while both fire. Neither this rule nor the next silences the
+  # alert path's own two alerts: HookRelayAlertingHeartbeat (always firing, the dead man's switch,
+  # ADR-040) and HookRelayAlertEmailFailing (decision 47), which reports that this very page was not
+  # delivered.
   - source_matchers: [alertname="HookRelayHostLocked"]
-    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayHostLocked|HookRelayAlertingHeartbeat"]
+    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayHostLocked|HookRelayAlertingHeartbeat|HookRelayAlertEmailFailing"]
   # The backend is not scraped: every other HookRelay alert is noise until it is back.
   - source_matchers: [alertname="HookRelayTargetDown"]
-    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayTargetDown|HookRelayHostLocked|HookRelayAlertingHeartbeat"]
+    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayTargetDown|HookRelayHostLocked|HookRelayAlertingHeartbeat|HookRelayAlertEmailFailing"]
   # No broker connection explains the publish and fan-out symptoms.
   - source_matchers: [alertname="HookRelayBrokerDisconnected"]
     target_matchers:
@@ -60,6 +73,12 @@ inhibit_rules:
   - source_matchers: [alertname="HookRelayDbPoolTimeouts"]
     target_matchers:
       - alertname=~"HookRelayDispatchLagWarning|HookRelayDispatchLagCritical|HookRelaySchedulerLoopStalled|HookRelayLeaseExpiryStorm|HookRelayMetricsSamplerFailing"
+  # Alert email fails (decision 47 of ADR-040), the one exception to the heartbeat's exemption: while
+  # HookRelayAlertEmailFailing fires, the heartbeat sends no success ping, so the check that its /fail
+  # signal turned down stays down. When alert email works again it resolves, the next heartbeat ping
+  # (at most about 5 minutes later) turns the check up. It silences the heartbeat and nothing else.
+  - source_matchers: [alertname="HookRelayAlertEmailFailing"]
+    target_matchers: [alertname="HookRelayAlertingHeartbeat"]
 
 receivers:
   - name: page
@@ -70,6 +89,8 @@ receivers:
     webhook_configs:
       - url_file: /etc/alertmanager/secrets/ticket-webhook-url
         send_resolved: true
-  # Locally the heartbeat pings nothing: no dead man's switch watches a developer's machine. On the
-  # deployment hosts deploy/observability/bin/render-alertmanager.py gives it the Healthchecks.io webhook.
+  # Locally the heartbeat and its failure signal ping nothing: no dead man's switch watches a
+  # developer's machine. On the deployment hosts deploy/observability/bin/render-alertmanager.py gives
+  # each its Healthchecks.io webhook (the ping URL, and the same URL with /fail).
   - name: heartbeat
+  - name: heartbeat-fail

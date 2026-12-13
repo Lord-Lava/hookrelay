@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -192,7 +193,8 @@ COMPLIANT_CONFIG = {
         'spring.datasource.password', 'spring.rabbitmq.password', 'postgres-superuser-password',
         'rabbitmq-application-password.conf', 'keycloak.conf', 'keycloak-db-password',
         'keycloak-dashboard-client-secret', 'hookrelay.console.keycloak-admin.client-secret',
-        'grafana-admin-password', 'alertmanager-smtp-password', 'alertmanager-heartbeat-url')},
+        'grafana-admin-password', 'alertmanager-smtp-password', 'alertmanager-heartbeat-url',
+        'alertmanager-heartbeat-fail-url')},
 }
 
 # Monitoring (ADR-040): Prometheus, Alertmanager and Grafana as compose.prod.yml resolves them.
@@ -233,7 +235,8 @@ COMPLIANT_CONFIG['services'].update({
                     '--cluster.listen-address=', '--web.listen-address=:9093',
                     '--web.external-url=http://localhost:9093'],
         'secrets': [{'source': 'alertmanager-smtp-password', 'target': '/run/secrets/alertmanager-smtp-password'},
-                    {'source': 'alertmanager-heartbeat-url', 'target': '/run/secrets/alertmanager-heartbeat-url'}],
+                    {'source': 'alertmanager-heartbeat-url', 'target': '/run/secrets/alertmanager-heartbeat-url'},
+                    {'source': 'alertmanager-heartbeat-fail-url', 'target': '/run/secrets/alertmanager-heartbeat-fail-url'}],
         'volumes': [_bind(f'{RUNTIME_DIR}/alertmanager', '/etc/alertmanager/config'),
                     _volume('alertmanager_data', '/alertmanager')],
         'deploy': {'resources': {'limits': {'memory': '134217728', 'cpus': 0.25, 'pids': 128}}},
@@ -3082,6 +3085,11 @@ class LiveHelpersTest(unittest.TestCase):
             self.assertEqual(values['spring.datasource.password'],
                              (target / 'spring.datasource.password').read_text())
             self.assertFalse((temp / 'secrets-store').exists())
+            # Decision 47: derived by render-secrets.sh, and known to the leak scans
+            self.assertEqual(values['alertmanager-heartbeat-url'] + '/fail',
+                             (target / 'alertmanager-heartbeat-fail-url').read_text())
+            self.assertEqual(values['alertmanager-heartbeat-fail-url'],
+                             (target / 'alertmanager-heartbeat-fail-url').read_text())
 
     # ==================== RUNTIME OBSERVATIONS ====================
 
@@ -3280,11 +3288,12 @@ if __name__ == '__main__':
 
 def compliant_private():
     """compose.prod.yml with compose.alert-private.yml (the staging host): no email network, no SMTP
-    secret, no ping URL."""
+    secret, no ping URL and no /fail URL."""
     config = compliant()
     del config['networks']['alert-egress']
     del config['secrets']['alertmanager-smtp-password']
     del config['secrets']['alertmanager-heartbeat-url']
+    del config['secrets']['alertmanager-heartbeat-fail-url']
     alertmanager = config['services']['alertmanager']
     del alertmanager['secrets']
     alertmanager['networks'] = {'obs': {'ipv4_address': '172.33.0.20'}}
@@ -3488,6 +3497,37 @@ class MonitoringPolicyTest(unittest.TestCase):
         self.assertIn("secret alertmanager-smtp-password is mounted into ['alertmanager', 'grafana'], "
                       'expected alertmanager only', [violation.detail for violation in violations])
 
+    def test_givenFailSignalUrlMountedElsewhereOrNotAtAll_whenChecked_thenViolation(self):
+        # Decision 47: the derived /fail URL holds the check's secret like the ping URL, in Alertmanager only
+        def elsewhere(config):
+            config['services']['grafana']['secrets'].append(
+                {'source': 'alertmanager-heartbeat-fail-url', 'target': '/run/secrets/alertmanager-heartbeat-fail-url'})
+
+        def missing(config):
+            config['services']['alertmanager']['secrets'] = [
+                item for item in config['services']['alertmanager']['secrets']
+                if item['source'] != 'alertmanager-heartbeat-fail-url']
+
+        def renamed(config):
+            config['services']['alertmanager']['secrets'][-1]['target'] = '/run/secrets/heartbeat-fail'
+
+        cases = {'Grafana mounts it too': (elsewhere, "secret alertmanager-heartbeat-fail-url is mounted into ['alertmanager', "
+                                                      "'grafana'], expected alertmanager only"),
+                 'Alertmanager does not mount it': (missing, 'secret alertmanager-heartbeat-fail-url is mounted into no service, expected alertmanager only'),
+                 'another target': (renamed, 'alertmanager does not mount alertmanager-heartbeat-fail-url at '
+                                             '/run/secrets/alertmanager-heartbeat-fail-url')}
+        for label, (change, detail) in cases.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                change(config)
+
+                # When
+                violations = verify.check_secrets(config)
+
+                # Then
+                self.assertIn(detail, [violation.detail for violation in violations], label)
+
     # ==================== MEMORY BUDGET (AUTH_PLAN.md 5.10) ====================
 
     def test_givenRepositoryLimits_whenBudgeted_thenTheyFitTheHostWithTheReserve(self):
@@ -3551,6 +3591,12 @@ class MonitoringPolicyTest(unittest.TestCase):
             'another Alertmanager': lambda c: c['alerting']['alertmanagers'][0]['static_configs'][0].update(
                 targets=['alertmanager:9093']),
             'instance by address': lambda c: jobs(c)['hookrelay-backend'].pop('relabel_configs'),
+            # Decision 47: Alertmanager's own metrics, at the address it takes the alerts on.
+            'no Alertmanager job': lambda c: c['scrape_configs'].remove(jobs(c)['alertmanager']),
+            'Alertmanager by service name': lambda c: jobs(c)['alertmanager']['static_configs'][0].update(
+                targets=['alertmanager:9093']),
+            'Alertmanager instance by address': lambda c: jobs(c)['alertmanager'].pop('relabel_configs'),
+            'Alertmanager over TLS settings': lambda c: jobs(c)['alertmanager'].update(scheme='https'),
         }
         for label, change in cases.items():
             with self.subTest(label):
@@ -3597,6 +3643,18 @@ class MonitoringPolicyTest(unittest.TestCase):
             'heartbeat with a custom payload': lambda text: text.replace(
                 '        timeout: 10s\n', '        timeout: 10s\n        payload:\n          ping: hookrelay\n'),
             'heartbeat without max_alerts': lambda text: text.replace('        max_alerts: 1\n', ''),
+            # Decision 47: the /fail signal is the same kind of webhook, on its own URL file.
+            'no heartbeat-fail receiver': lambda text: text.replace(
+                text[text.index('  - name: heartbeat-fail\n'):], ''),
+            'heartbeat-fail on the ping URL (a success ping)': lambda text: text.replace(
+                'url_file: /run/secrets/alertmanager-heartbeat-fail-url', 'url_file: /run/secrets/alertmanager-heartbeat-url'),
+            'heartbeat-fail URL inline': lambda text: text.replace(
+                'url_file: /run/secrets/alertmanager-heartbeat-fail-url', 'url: https://hc-ping.example.test/x/fail'),
+            'heartbeat-fail mailed': lambda text: text.replace(
+                '  - name: heartbeat-fail\n    webhook_configs:',
+                '  - name: heartbeat-fail\n    email_configs:\n      - to: "ops@hookrelay-check.net"\n    webhook_configs:'),
+            'heartbeat-fail signalling for a resolved alert': lambda text: text[:text.index('  - name: heartbeat-fail\n')]
+                + text[text.index('  - name: heartbeat-fail\n'):].replace('send_resolved: false', 'send_resolved: true'),
         }
         for label, change in cases.items():
             with self.subTest(label):
@@ -3652,12 +3710,86 @@ class MonitoringPolicyTest(unittest.TestCase):
         # Then: ADR-040, amtool's route test fails the check when the heartbeat would be mailed
         self.assertEqual(['heartbeat'], heartbeat)
 
+    def test_givenRouteExpectations_whenRead_thenTheEmailFailureGoesToTheFailSignalAsACriticalAlert(self):
+        # Given / When
+        failing = [(labels, receiver) for labels, receiver in verify.ROUTE_EXPECTATIONS if 'HookRelayAlertEmailFailing' in labels]
+
+        # Then: decision 47, with its severity, so a page route ahead of it would make amtool answer page
+        self.assertEqual([('severity=critical alertname=HookRelayAlertEmailFailing', 'heartbeat-fail')], failing)
+
+    # ==================== ROUTING AND INHIBITION (decision 47) ====================
+
+    def routing_config(self):
+        return self.parse_yaml(self.routing)
+
+    def test_givenRepositoryRouting_whenChecked_thenTheEmailFailureSignalsAndMutesOnlyTheHeartbeat(self):
+        # When
+        violations = verify.check_alert_routing(self.routing_config(), verify.rule_severities())
+
+        # Then
+        self.assertEqual([], violations)
+        self.assertEqual('critical', verify.rule_severities()['HookRelayAlertEmailFailing'])
+
+    def test_givenRoutingDeviation_whenChecked_thenViolation(self):
+        def routes(config):
+            return config['route']['routes']
+
+        def failing_route(config):
+            return next(route for route in routes(config) if route.get('receiver') == 'heartbeat-fail')
+
+        def rule(config, source):
+            return next(item for item in config['inhibit_rules'] if item['source_matchers'] == [f'alertname="{source}"'])
+
+        def move_after_page(config):
+            route = failing_route(config)
+            routes(config).remove(route)
+            routes(config).append(route)
+
+        cases = {
+            'routed to page': lambda c: failing_route(c).update(receiver='page'),
+            'after the critical route (mailed)': move_after_page,
+            'continuing to the severity routes': lambda c: failing_route(c).update({'continue': True}),
+            'another alert to heartbeat-fail': lambda c: routes(c)[-1].update(receiver='heartbeat-fail'),
+            'no inhibition of the heartbeat': lambda c: c['inhibit_rules'].remove(rule(c, 'HookRelayAlertEmailFailing')),
+            'muting every HookRelay alert': lambda c: rule(c, 'HookRelayAlertEmailFailing').update(
+                target_matchers=['alertname=~"HookRelay.+"']),
+            'muting by environment as well': lambda c: rule(c, 'HookRelayAlertEmailFailing').update(equal=['environment']),
+            'the backend outage muting the heartbeat': lambda c: rule(c, 'HookRelayTargetDown').update(
+                target_matchers=['alertname=~"HookRelay.+"', 'alertname!~"HookRelayTargetDown|HookRelayHostLocked"']),
+            'the locked host muting the email failure': lambda c: rule(c, 'HookRelayHostLocked').update(
+                target_matchers=['alertname=~"HookRelay.+"', 'alertname!~"HookRelayHostLocked|HookRelayAlertingHeartbeat"']),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                # Given
+                config = self.routing_config()
+                change(config)
+
+                # When
+                violations = verify.check_alert_routing(config, verify.rule_severities())
+
+                # Then
+                self.assertIn('alert-receivers', rules(violations), label)
+
+    def test_givenAlertmanagerMatchers_whenEvaluated_thenAnchoredLikeAlertmanager(self):
+        labels = {'alertname': 'HookRelayAlertingHeartbeat', 'severity': 'info'}
+        cases = {('alertname="HookRelayAlertingHeartbeat"',): True, ('alertname=~"HookRelay.+"',): True,
+                 ('alertname=~"Heartbeat"',): False, ('alertname!~"HookRelayAlertingHeartbeat|x"',): False,
+                 ('severity!="info"',): False, ('alertname=~"HookRelay.+"', 'severity="critical"'): False, (): True}
+        for matchers, expected in cases.items():
+            with self.subTest(matchers):
+                # When / Then
+                self.assertEqual(expected, verify.matchers_match(list(matchers), labels))
+
     def test_givenPrivateOverlayDeviation_whenChecked_thenViolation(self):
         cases = {
             'SMTP secret still mounted': lambda c: c['services']['alertmanager'].update(
                 secrets=[{'source': 'alertmanager-smtp-password', 'target': '/run/secrets/alertmanager-smtp-password'}]),
             'ping URL secret still mounted': lambda c: c['services']['alertmanager'].update(
                 secrets=[{'source': 'alertmanager-heartbeat-url', 'target': '/run/secrets/alertmanager-heartbeat-url'}]),
+            'failure signal URL still mounted': lambda c: c['services']['alertmanager'].update(
+                secrets=[{'source': 'alertmanager-heartbeat-fail-url',
+                          'target': '/run/secrets/alertmanager-heartbeat-fail-url'}]),
             'email network still joined': lambda c: c['services']['alertmanager']['networks'].update(
                 {'alert-egress': {'ipv4_address': '172.34.0.20', 'gw_priority': 1}}),
         }
@@ -3873,3 +4005,128 @@ class MonitoringPolicyTest(unittest.TestCase):
                 # Then
                 self.assertEqual([('live-alert-routed', passed)], [(name, condition) for name, condition, _ in report.recorded],
                                  f'{label}: {report.recorded}')
+
+    # ==================== LIVE EMAIL FAILURE SIGNAL (decision 47) ====================
+
+    @staticmethod
+    def signal_failed_line(time, receiver='heartbeat-fail', alertname='HookRelayAlertEmailFailing'):
+        # The webhook failure of the pinned Alertmanager v0.35.1 (the URL is redacted; the host never resolves)
+        return (f'time={time} level=WARN source=retry_stage.go:174 msg="Notify attempt failed, will retry later" '
+                f'component=dispatcher receiver={receiver} integration=webhook[0] '
+                f'aggrGroup="{{}}/{{alertname=\\"{alertname}\\"}}:{{alertname=\\"{alertname}\\"}}" attempts=1 '
+                'reason=other err="Post \\"<redacted>\\": dial tcp: lookup hc-ping.hookrelay-smoke.home.arpa: no such host"')
+
+    def test_givenAlertmanagerLog_whenFailedSignalAttemptsRead_thenOnlyThisAlertsFailSignalCounts(self):
+        # Given
+        helpers = verify.load_compose_helpers()
+        since = helpers.parse_instant('2026-12-13T08:00:00Z')
+        matching = self.signal_failed_line('2026-12-13T08:00:11.000Z')
+        log = '\n'.join([
+            self.signal_failed_line('2026-12-13T07:59:00.000Z'),
+            self.signal_failed_line('2026-12-13T08:00:12.000Z', receiver='heartbeat', alertname='HookRelayAlertingHeartbeat'),
+            self.notify_failed_line('2026-12-13T08:00:13.000Z'),
+            matching,
+        ])
+
+        # When
+        found = verify.failed_signal_attempts(log, since, helpers.parse_instant)
+
+        # Then
+        self.assertEqual([matching], found)
+
+    def email_failure_signal(self, alerts, log, original='receivers: []', posted=0):
+        """email_failure_signal_check against fakes: alerts of /api/v2/alerts, Alertmanager's log, the
+        reported configuration and amtool's exit status; returns the recorded checks."""
+        helpers = verify.load_compose_helpers()
+        values = {'alertmanager-heartbeat-url': 'https://hc-ping.example.test/' + 'a1b2c3d4' * 4}
+        values['alertmanager-heartbeat-fail-url'] = values['alertmanager-heartbeat-url'] + '/fail'
+
+        def monitoring_json(live, helpers_, service, url, password=''):
+            return {'config': {'original': original}} if url.endswith('/api/v2/status') else alerts
+
+        class FakeHelpers:
+            parse_instant = staticmethod(helpers.parse_instant)
+
+            @staticmethod
+            def call_timeout(remaining):
+                return 1.0
+
+            @staticmethod
+            def poll_until(probe, timeout, interval=5):
+                return probe(timeout)
+
+        class FakeLive:
+            def __init__(self):
+                self.calls = []
+
+            def exec(self, service, *arguments, check=False, input=None, timeout=None):
+                self.calls.append((service, arguments))
+                return subprocess.CompletedProcess(arguments, posted, '', '')
+
+            def compose(self, *arguments, check=True, timeout=None):
+                return type('ComposeResult', (), {'stdout': log})()
+
+        class FakeReport:
+            def __init__(self):
+                self.recorded = []
+
+            def check(self, name, condition, detail):
+                self.recorded.append((name, condition, detail))
+
+        live, report = FakeLive(), FakeReport()
+        with mock.patch.object(verify, 'monitoring_json', monitoring_json):
+            verify.email_failure_signal_check(live, FakeHelpers(), report, values)
+        return live, report.recorded, values
+
+    def test_givenPostedEmailFailure_whenItSignalsAndMutesOnlyTheHeartbeat_thenTheLiveCheckPasses(self):
+        # Given: Alertmanager's answer after the post (fingerprints as v0.35.1 reports them)
+        failing = {'labels': {'alertname': 'HookRelayAlertEmailFailing', 'severity': 'critical'}, 'fingerprint': 'f1',
+                   'status': {'state': 'active', 'inhibitedBy': []}, 'receivers': [{'name': 'heartbeat-fail'}]}
+        heartbeat = {'labels': {'alertname': 'HookRelayAlertingHeartbeat', 'severity': 'info'}, 'fingerprint': 'h1',
+                     'status': {'state': 'suppressed', 'inhibitedBy': ['f1']}, 'receivers': [{'name': 'heartbeat'}]}
+        target_down = {'labels': {'alertname': 'HookRelayTargetDown', 'severity': 'critical'}, 'fingerprint': 't1',
+                       'status': {'state': 'active', 'inhibitedBy': []}, 'receivers': [{'name': 'page'}]}
+        silenced = {'labels': {'alertname': 'HookRelayDispatchLagWarning', 'severity': 'warning'}, 'fingerprint': 'd1',
+                    'status': {'state': 'suppressed', 'inhibitedBy': ['t1']}, 'receivers': [{'name': 'ticket'}]}
+        now = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() + 5))
+        log = self.signal_failed_line(now)
+        cases = {
+            'as designed': ([failing, heartbeat, target_down, silenced], log, 0, True),
+            'not posted': ([failing, heartbeat, target_down], log, 1, False),
+            'the failure routed to page as well': ([dict(failing, receivers=[{'name': 'page'}, {'name': 'heartbeat-fail'}]),
+                                                    heartbeat, target_down], log, 0, False),
+            'the heartbeat still pinging': ([failing, dict(heartbeat, status={'state': 'active', 'inhibitedBy': []}),
+                                             target_down], log, 0, False),
+            'the backend outage muted as well': ([failing, heartbeat,
+                                                  dict(target_down, status={'state': 'suppressed', 'inhibitedBy': ['f1']})],
+                                                 log, 0, False),
+            'no /fail attempt': ([failing, heartbeat, target_down], '', 0, False),
+        }
+        for label, (alerts, text, posted, passed) in cases.items():
+            with self.subTest(label):
+                # When
+                live, recorded, values = self.email_failure_signal(alerts, text, posted=posted)
+
+                # Then
+                self.assertEqual([('live-email-failure-signal', passed)], [(name, condition) for name, condition, _ in recorded],
+                                 f'{label}: {recorded}')
+                self.assertEqual('amtool', live.calls[0][1][0])
+                self.assertNotIn(values['alertmanager-heartbeat-url'], recorded[0][2])
+
+    def test_givenPingUrlInTheReportedConfiguration_whenSignalChecked_thenTheLiveCheckFails(self):
+        # Given: everything as designed, but the /fail URL inline (it holds the check's secret)
+        failing = {'labels': {'alertname': 'HookRelayAlertEmailFailing'}, 'fingerprint': 'f1',
+                   'status': {'state': 'active', 'inhibitedBy': []}, 'receivers': [{'name': 'heartbeat-fail'}]}
+        heartbeat = {'labels': {'alertname': 'HookRelayAlertingHeartbeat'}, 'fingerprint': 'h1',
+                     'status': {'state': 'suppressed', 'inhibitedBy': ['f1']}, 'receivers': [{'name': 'heartbeat'}]}
+        target_down = {'labels': {'alertname': 'HookRelayTargetDown'}, 'fingerprint': 't1',
+                       'status': {'state': 'active', 'inhibitedBy': []}, 'receivers': [{'name': 'page'}]}
+        now = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() + 5))
+
+        # When
+        _, recorded, _ = self.email_failure_signal(
+            [failing, heartbeat, target_down], self.signal_failed_line(now),
+            original='url: https://hc-ping.example.test/' + 'a1b2c3d4' * 4 + '/fail')
+
+        # Then
+        self.assertEqual([('live-email-failure-signal', False)], [(name, condition) for name, condition, _ in recorded])
