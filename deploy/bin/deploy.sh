@@ -718,8 +718,8 @@ check_keycloak_password_rotation() {
 # new file over each host path, so a running Alertmanager keeps the file it was created with: neither a
 # SIGHUP nor `up` (its Compose configuration is unchanged) gives it a rotated secret (CodeRabbit review of
 # PR #95, comment 4897865838). The running container's mounted files are compared with the secrets
-# directory through a pipe, never printed; on a difference start_stack recreates Alertmanager. In
-# private mode none is mounted.
+# directory through a pipe, never printed; on a difference start_stack recreates Alertmanager, in every
+# mode. In private mode none is mounted.
 alertmanager_secrets_changed=false
 check_alertmanager_secret_rotation() {
 	local running name
@@ -733,7 +733,7 @@ check_alertmanager_secret_rotation() {
 		alertmanager_secrets_changed=true
 	done
 	if $alertmanager_secrets_changed; then
-		note "Alertmanager's mounted secret files differ from the secrets directory (a rotation, or unreadable): it is recreated after the stack starts"
+		note "Alertmanager's mounted secret files differ from the secrets directory (a rotation, or unreadable): it is recreated after the stack, or the service of a --recreate-* option, starts"
 	fi
 	return 0
 }
@@ -926,15 +926,14 @@ start_stack() {
 	else
 		compose up --detach --wait --wait-timeout 300 --remove-orphans ||
 			fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
-		if $alertmanager_secrets_changed; then
-			# Compose sees no configuration change when only the content of a secret file changed.
-			compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate alertmanager ||
-				fail "alertmanager did not become healthy after its recreation; inspect 'docker compose ... logs alertmanager'"
-			note "alertmanager recreated with the rotated secret files"
-		fi
 	fi
-	if $alertmanager_secrets_changed && { $recreate_backend || $recreate_frontend || $recreate_postgres || $recreate_keycloak; }; then
-		note "Alertmanager's secret files changed: the next deployment without a --recreate-* option recreates it"
+	if $alertmanager_secrets_changed; then
+		# Compose sees no configuration change when only the content of a secret file changed. In every
+		# mode, a --recreate-* run included: its smoke tests no SMTP login, so it would pass while
+		# Alertmanager kept the old key or ping URL (CodeRabbit review of PR #95, comment 4897865838).
+		compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate alertmanager ||
+			fail "alertmanager did not become healthy after its recreation; inspect 'docker compose ... logs alertmanager'"
+		note "alertmanager recreated with the rotated secret files"
 	fi
 	# Every mode re-rendered Alertmanager's configuration (prepare_monitoring), and a new checkout may
 	# bring new rule files: load both into the running containers.
