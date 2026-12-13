@@ -88,9 +88,11 @@ Options:
                   deployment state and no checkpoint; only the result is logged.
   --revoke-drill  After an interrupted §19 (the private drill-policy-name marker remains): revoke
                   the drill's own read/list policy, remove the host's drill credential directory and
-                  the marker. Refuses while a drill or restore runs, and unless exactly that policy
-                  and the original rwdl policy exist; never deletes the rwdl policy. Resume then
-                  runs a fresh drill. A drill that fails definitely is revoked automatically.
+                  the marker. Refuses while a drill or restore runs, and unless the container holds
+                  exactly that policy and the original rwdl policy, or only the rwdl policy (then
+                  nothing is deleted and the marker is removed); never deletes the rwdl policy.
+                  Resume then runs a fresh drill. A drill that fails definitely is revoked
+                  automatically.
   --update-operator-ip  After a new HR_OPERATOR_IP was allowed in both NSGs, the storage firewall and
                   the host's §8 allowlist (deploy/azure/README.md, "Your address changed"): record it
                   in the deployment state once SSH works and the loaded host allowlist matches it.
@@ -1699,7 +1701,8 @@ REMOTE
     case "$drill_status" in 96|97)
       die "the restore drill did not start: the host's name or boot changed (exit $drill_status); its policy and marker are kept. Investigate, then --revoke-drill" ;;
     esac
-    # The drill script itself exited non-zero: it has ended, so revoke now (the guards still apply).
+    # The drill script exited non-zero, or the host refused an incomplete script (98) before running
+    # anything: no drill runs, so revoke now (the guards still apply).
     DRILL_REMOTE_ACTIVE=0
     warn "the restore drill failed (exit $drill_status); revoking its read/list policy"
     cleanup_drill_on_exit
