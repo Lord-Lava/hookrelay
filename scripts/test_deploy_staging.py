@@ -167,6 +167,32 @@ docker() {
                 if receiver:
                     self.bash(mock+actual,env=dict(env,MEMORY='0'),success=False)
 
+    def test_initial_tls_wait_is_read_only_and_retries_handshake(self):
+        mock = r"""
+n=0
+curl() {
+    [[ "$1" == --disable && " $* " == *" --head "* && " $* " != *" --insecure "* ]] || return 2
+    n=$((n+1))
+    if [ "$n" -eq 1 ]; then return 35; fi
+    return 0
+}
+sleep() { :; }
+wait_for_verified_https receiver.staging.hook-relay.dev
+[ "$n" -eq 2 ]
+"""
+        self.bash(mock)
+
+    def test_initial_tls_wait_does_not_retry_untrusted_certificate(self):
+        mock = r"""
+curl() { echo PROBE; return 60; }
+sleep() { echo UNEXPECTED_RETRY; }
+wait_for_verified_https receiver.staging.hook-relay.dev
+"""
+        r = self.bash(mock, success=False)
+        self.assertEqual(r.stdout.count('PROBE'), 1)
+        self.assertNotIn('UNEXPECTED_RETRY', r.stdout)
+        self.assertIn('curl 60', r.stderr)
+
     def test_auto_shutdown_kept_unless_explicitly_disabled(self):
         mock=r"""
 az() {

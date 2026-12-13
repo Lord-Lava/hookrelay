@@ -908,6 +908,24 @@ print("receiver environment validated")
 PY
 }
 
+wait_for_verified_https() {
+  local host=$1 attempt status
+  for ((attempt=1; attempt<=12; attempt++)); do
+    if curl --disable --silent --head --output /dev/null --connect-timeout 4 --max-time 5 \
+      --proto '=https' "https://$host/"; then
+      return 0
+    else
+      status=$?
+    fi
+    case "$status" in
+      7|28|35|52|56) ;; # listener or initial ACME issuance not ready
+      *) die "HTTPS verification failed for $host (curl $status)" ;;
+    esac
+    if [ "$attempt" -lt 12 ]; then sleep 5; fi
+  done
+  die "HTTPS certificate not ready for $host after 12 checks"
+}
+
 deploy_receiver() {
   make_receiver_env
   scp "$STATE_DIR/receiver.env" "$RECEIVER_VM:receiver.env"
@@ -944,6 +962,7 @@ available=$(awk '/^Mem:/ {print $7}' < <(free -m))
 free -m
 docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}'
 REMOTE
+  wait_for_verified_https "$RECEIVER_HOST"
   local result
   result=$(curl -sS -o /dev/null -w '%{http_code} %{ssl_verify_result}' -X POST \
     -H 'Content-Type: application/json' --data '{}' "https://$RECEIVER_HOST/hook/ok")
@@ -1010,6 +1029,7 @@ verify_certificates() {
   TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/hookrelay-staging-certs.XXXXXX")
   chmod 0700 "$TEMP_DIR"
   for host in "$APP_HOST" "$AUTH_HOST" "$DASH_HOST" "$RECEIVER_HOST"; do
+    wait_for_verified_https "$host"
     cert_file="$TEMP_DIR/$host.cert.txt"
     timeout 60s openssl s_client -connect "$host:443" -servername "$host" -verify_hostname "$host" -verify_return_error </dev/null 2>/dev/null |
       openssl x509 -noout -text > "$cert_file" || die "TLS certificate verification failed for $host"
