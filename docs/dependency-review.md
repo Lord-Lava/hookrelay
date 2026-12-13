@@ -1801,3 +1801,14 @@ action of deploy/README.md, Monitoring.
 
 Not verified: a ping from a deployment host (no host has run this release), and the hosted service's
 own security posture beyond its public repository.
+
+**The failure signal (maintainer decision 47, 2026-12-13; ADR-040 decision 10).** While alert email
+fails, the same check also receives `POST <ping URL>/fail` (the receiver `heartbeat-fail`, at most
+every 4 to 5 minutes): the same headers and Alertmanager's default webhook message for the one alert
+`HookRelayAlertEmailFailing` (labels `alertname`, `environment` and `severity` (`critical`), the
+fixed annotations of `deploy/alerts/hookrelay.rules.yml`, the same two tunnel URLs), never tenant data
+or a credential. Nothing else changes: no new service, account, credential, address or port. The
+`/fail` endpoint and its methods are documented in Healthchecks.io's "Pinging API" and "Signaling
+failures" pages (checked 2026-12-13); how a failure signal changes a check's state was read in the
+open-source code (v5.0.3, `hc/api/models.py`), not verified against the hosted service; the beta host's
+procedure in deploy/README.md proves it once.

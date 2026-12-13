@@ -224,13 +224,26 @@ and `HOOKRELAY_FRONTEND_IMAGE` lines right after it, then these steps:
 4. *Render and deploy.* `deploy/bin/unlock.sh` (it renders the secrets and runs `deploy.sh`), or
    `deploy/bin/render-secrets.sh` followed by `deploy/bin/deploy.sh` on a host that is already
    unlocked. The smoke then prints "Prometheus and Alertmanager reloaded their configuration,
-   Prometheus scrapes hookrelay-backend and rabbitmq, Alertmanager routes to the email receivers
-   (HookRelayAlertingHeartbeat active for heartbeat), Grafana is healthy". Run
+   Prometheus scrapes hookrelay-backend, rabbitmq and alertmanager, Alertmanager routes to the email
+   receivers (HookRelayAlertingHeartbeat active for heartbeat), Grafana is healthy". Run
    `deploy/egress/verify-egress.sh`, which now also proves the monitoring flows and connects to the
    relay and to a public HTTPS port, and send one test alert (Monitoring, "Test the email path"). The
    first ping reaches Healthchecks.io about 10 seconds after Alertmanager starts, then every 4 to 5
    minutes: the check turns "up" within the first minutes. (Before this deployment the check is
    "new" and alerts nothing.)
+
+**Upgrade to v0.3.1: render the secrets once (decision 47).** The alert-email failure signal needs
+the secret file `alertmanager-heartbeat-fail-url`, which this release's `render-secrets.sh` derives
+from `alertmanager-heartbeat-url` (no new store entry, setting, `egress.conf` line or firewall
+change). A host rendered by v0.3.0's script does not have it, and `deploy.sh` refuses before any
+container changes: "requires the secret file alertmanager-heartbeat-fail-url ... render the secrets
+with this checkout". So deploy this release with `deploy/bin/unlock.sh` (it renders, then runs
+`deploy.sh`; on a host that is already unlocked it renders again in place), not with `deploy.sh`
+alone. The beta host's first unlock after the checkout does this anyway. The staging host renders
+no such file and needs nothing. The deployment recreates Alertmanager once (it mounts a new
+secret); afterwards prove the path once ([Prove the failure signal](#prove-the-failure-signal-on-the-beta-host)).
+Checking v0.3.0 out again needs nothing extra: its `deploy.sh` and `compose.prod.yml` ignore the
+derived file, and its `render-secrets.sh` removes it at the next render.
 
 **Rolling back across this release.** `deploy.sh --rollback` changes the backend image only and keeps
 the checkout, so the monitoring and its secrets stay, and nothing else is needed. Checking out a
@@ -661,7 +674,10 @@ Prometheus scrapes the backend's management listener (`172.30.0.20:9090`) and Ra
 (`172.29.0.11:15692`) over the private networks and evaluates `alerts/hookrelay.rules.yml`. Alertmanager
 routes `critical` alerts to `page` and the rest to `ticket`, except the always-firing
 `HookRelayAlertingHeartbeat`, which goes only to the `heartbeat` receiver, the dead man's switch
-([below](#dead-mans-switch-healthchecksio)). Grafana shows the three dashboards.
+([below](#dead-mans-switch-healthchecksio)), and `HookRelayAlertEmailFailing`, which goes only to
+`heartbeat-fail`, the switch's failure signal ([Alert email failing](#alert-email-failing)). Prometheus
+also scrapes Alertmanager's own metrics (`172.33.0.20:9093`, the address it sends alerts to). Grafana
+shows the three dashboards.
 Nothing is published, nothing goes through Caddy, and none of them has a DNS name.
 
 **Access** (from the operator's machine; the tunnel binds the operator's loopback). Docker publishes
@@ -688,8 +704,8 @@ commands still work.
 
 | Mode | Where | What Alertmanager does | Needs |
 |---|---|---|---|
-| `email` | required on the beta host and in production | `page` and `ticket` mail `HOOKRELAY_ALERT_SMTP_TO` through `HOOKRELAY_ALERT_SMTP_HOST:HOOKRELAY_ALERT_SMTP_PORT` (465 or 587; Resend: `smtp.resend.com:465`), TLS required, subject `[HookRelay page]` or `[HookRelay ticket]`, resolved alerts too; `heartbeat` pings the dead man's switch and never mails | the secrets `alertmanager-smtp-password` and `alertmanager-heartbeat-url`; `HOOKRELAY_ALERT_SMTP_PORT` in `egress.conf`, the same port, and `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` (`deploy.sh` checks the loaded rules; it resolves nothing) |
-| `private` | the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and a `HOOKRELAY_PUBLIC_HOST` exactly one label under `staging.hook-relay.dev`; adds `compose.alert-private.yml`) | routes, groups and inhibits exactly as in email mode and shows each alert with its receiver in `/api/v2/alerts` (the heartbeat for `heartbeat`, the staging host's positive check), but sends and pings nothing: the R9.2 game day's routing evidence | nothing: no SMTP secret, no ping URL, no egress network |
+| `email` | required on the beta host and in production | `page` and `ticket` mail `HOOKRELAY_ALERT_SMTP_TO` through `HOOKRELAY_ALERT_SMTP_HOST:HOOKRELAY_ALERT_SMTP_PORT` (465 or 587; Resend: `smtp.resend.com:465`), TLS required, subject `[HookRelay page]` or `[HookRelay ticket]`, resolved alerts too; `heartbeat` pings the dead man's switch and `heartbeat-fail` signals its `/fail`, and neither mails | the secrets `alertmanager-smtp-password` and `alertmanager-heartbeat-url` (from which `render-secrets.sh` derives `alertmanager-heartbeat-fail-url`); `HOOKRELAY_ALERT_SMTP_PORT` in `egress.conf`, the same port, and `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` (`deploy.sh` checks the loaded rules; it resolves nothing) |
+| `private` | the staging host only (`HOOKRELAY_ENVIRONMENT=staging` and a `HOOKRELAY_PUBLIC_HOST` exactly one label under `staging.hook-relay.dev`; adds `compose.alert-private.yml`) | routes, groups and inhibits exactly as in email mode and shows each alert with its receiver in `/api/v2/alerts` (the heartbeat for `heartbeat`, the staging host's positive check), but sends and pings nothing: the R9.2 game day's routing evidence | nothing: no SMTP secret, no ping URL (and so no `/fail` URL), no egress network |
 
 Placeholders, another mode, a missing setting or secret, `private` outside staging, `email` on staging, or a relay port
 the loaded firewall does not admit stop `deploy.sh` before any container changes. Alertmanager's
@@ -716,9 +732,10 @@ no test and no pull request. Resolved alerts send nothing. When the pings stop, 
 notifies the maintainer from outside the host, which covers the failures the host cannot report: it is
 off, locked, or cut off, Prometheus or Alertmanager is down, or the path between them is broken
 ([incident-response.md, Dead man's switch](../docs/runbooks/incident-response.md#dead-mans-switch-healthchecksio)).
-The heartbeat is never mailed. It does not prove the email path: send a test alert for that.
-Healthchecks.io's notification emails are sent by Healthchecks.io itself, not by Resend, so the
-notification address should not be a mailbox that depends on anything HookRelay operates.
+The heartbeat is never mailed. It does not prove the email path: send a test alert for that, and
+[Alert email failing](#alert-email-failing) reports a sustained failure of it through the same
+check. Healthchecks.io's notification emails are sent by Healthchecks.io itself, not by Resend, so
+the notification address should not be a mailbox that depends on anything HookRelay operates.
 
 Create one check per host (beta and production), with these settings:
 
@@ -743,7 +760,88 @@ Healthchecks.io UI; a paused check resumes with the first ping after the next st
   is paused right after the VM is off. Pausing it before the deallocation is undone by the next ping.
 
 The staging host has no check: it sends nothing (`private` mode), and `deploy.sh` refuses a ping URL
-(`alertmanager-heartbeat-url`) in its store and the heartbeat's HTTPS rule in its firewall.
+(`alertmanager-heartbeat-url`, and its derived `/fail` URL) in its store and the heartbeat's HTTPS
+rule in its firewall.
+
+### Alert email failing
+
+Decision 47 of ADR-040. Alert email goes through Resend; the heartbeat proves that Alertmanager is
+alive and routing, not that its mail arrives. So a sustained failure of alert email turns the
+host's Healthchecks.io check down, and Healthchecks.io notifies the maintainer by its own mail:
+
+1. Prometheus scrapes Alertmanager's own `alertmanager_notifications_failed_total{integration="email"}`.
+   Alertmanager counts a notification as failed once, after retrying it for its route's group
+   interval (5 minutes), and a broken path adds a failure about every 5 minutes while anything needs
+   mailing.
+2. `HookRelayAlertEmailFailing` (critical) fires when every 10-minute window of the last 10 minutes
+   holds such a failure: about 15 minutes after the first failed attempt. One failed notification
+   (a short relay outage) never fires it.
+3. It goes only to the receiver `heartbeat-fail`, never to `page` or `ticket`, which POSTs
+   Alertmanager's default webhook message for it to the host's ping URL with `/fail` (the secret
+   file `alertmanager-heartbeat-fail-url`, derived by `render-secrets.sh`), 10 seconds after the
+   alert arrives and every 4 to 5 minutes while it fires. Healthchecks.io marks the check down at
+   once and notifies, in or outside the beta host's cron window.
+4. While it fires, it inhibits `HookRelayAlertingHeartbeat` (the one inhibition of the heartbeat), so
+   no success ping turns the check up again. When alert email works again it resolves within 10
+   minutes, the heartbeat's next ping turns the check up, and Healthchecks.io notifies again.
+
+It sees only mail Alertmanager tries to send: while no alert needs mailing, a broken path stays
+unseen until the next alert or test alert, so a test alert after every change of the email settings
+is still the check. The deployment smoke passes while it fires and says "ALERT EMAIL IS FAILING", so
+a fix or a rollback can be deployed during a relay outage. The runbook is
+[incident-response.md, Alert email failing](../docs/runbooks/incident-response.md#alert-email-failing-healthchecksio-fail).
+
+#### Prove the failure signal on the beta host
+
+Once on the beta host after the first deployment of v0.3.1, and again after any change of the
+Healthchecks.io check or of decision 47's files. **This is the evidence of step 0 of E7 of the
+transactional email plan:** beta backend email (and Keycloak's SMTP) stays off until it is recorded.
+It makes the relay refuse Alertmanager's login for about 30 minutes; meanwhile alert email does not
+work, which is exactly what Healthchecks.io then reports. Start between 04:30 and 18:00 UTC (inside
+the beta check's schedule, with time to see the check turn up again before the 19:00 UTC shutdown).
+Record every time in UTC; never record or paste the ping URL. `compose` is
+`docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml`.
+
+1. *Before.* The check is "up" in Healthchecks.io; `sudo deploy/bin/deploy.sh --check` passes.
+2. *Refuse the login.* In `deploy/.env.prod` set `HOOKRELAY_ALERT_SMTP_USERNAME=decision47-login-test`
+   (Resend's SMTP user name is `resend`, so its relay is expected to refuse this login; no secret
+   changes), then run `sudo deploy/bin/deploy.sh`. It re-renders Alertmanager's configuration and
+   reloads it; nothing is recreated. If step 4 shows the test mail delivered instead (the relay
+   ignored the user name), restore the user name and use a revoked key instead: create a Resend API
+   key for this test, revoke it, put it into the store as `alertmanager-smtp-password` and run
+   `unlock.sh`; restore by putting Alertmanager's key back and running `unlock.sh` again.
+3. *Something to mail.* Post a test alert that lasts 40 minutes:
+
+   ```shell
+   compose exec -T alertmanager amtool alert add HookRelayEmailTest severity=warning \
+     --annotation='summary="decision 47 failure signal test"' \
+     --end="$(date -u -d '+40 minutes' +%Y-%m-%dT%H:%M:%SZ)" --alertmanager.url=http://127.0.0.1:9093
+   ```
+
+4. *Watch* (expected times after step 3): Alertmanager's log shows the `ticket` email attempts failing
+   from about 30 seconds on; `alertmanager_notifications_failed_total{integration="email"}` rises after about 5:30
+   minutes; `HookRelayAlertEmailFailing` is pending from then and firing after about 15:30 minutes
+   (`compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/alerts`); 10 seconds later
+   Alertmanager lists it as active and the heartbeat as inhibited
+   (`compose exec -T alertmanager amtool alert query --active --inhibited --alertmanager.url=http://127.0.0.1:9093`;
+   `--inhibited` alone lists only the heartbeat); the
+   check turns "down" in Healthchecks.io with the event "received a failure signal", and its
+   notification email arrives. Record the times of the first failure, the firing, the down event
+   and the email's arrival.
+5. *Restore.* Set `HOOKRELAY_ALERT_SMTP_USERNAME=resend` again and run `sudo deploy/bin/deploy.sh`
+   (its smoke passes and still says "ALERT EMAIL IS FAILING"). Its reload restarts Alertmanager's
+   dispatcher, which cancels the failing attempt (one more failure, counted with the reason
+   `contextCanceled`) and sends the test alert's `ticket` mail again at once: it arrives within a
+   minute or two. `HookRelayAlertEmailFailing` resolves about 10 minutes after the restore, and the
+   heartbeat's next ping, at most about a minute later, turns the check "up" (Healthchecks.io
+   notifies). Record the mail's arrival, the resolution and the up event; the test alert expires by
+   itself.
+6. *If the check did not turn down* within 20 minutes of step 3, or does not turn up within 20
+   minutes of step 5: restore the user name first (step 5), then follow the runbook's diagnosis.
+   Not proven: E7 step 0 stays open.
+
+Not verified: how Resend treats about 100 refused logins in 30 minutes (Alertmanager backs off to one
+attempt a minute); stop at once if Resend reports a block of the host's address.
 
 **Provider: Resend** (maintainer decision 2026-12-12; the settings stay provider-agnostic). On the
 beta host and in production set `HOOKRELAY_ALERT_SMTP_HOST=smtp.resend.com`,
@@ -801,8 +899,9 @@ The `ticket` mail arrives after the 30-second group wait. `alertmanager_notifica
   a broken file fails the deployment instead of running the old configuration. The lifecycle APIs
   stay off. Grafana re-reads the dashboard files every minute. A changed data
   source needs `docker compose ... restart grafana`.
-- *Alertmanager secret rotation.* `alertmanager-smtp-password` and `alertmanager-heartbeat-url` are
-  file secrets, bind-mounted single files: `render-secrets.sh` renames a new file over the host path,
+- *Alertmanager secret rotation.* `alertmanager-smtp-password`, `alertmanager-heartbeat-url` and its
+  derived `alertmanager-heartbeat-fail-url` are file secrets, bind-mounted single files:
+  `render-secrets.sh` renames a new file over the host path,
   and a running Alertmanager keeps the file it was created with, which neither SIGHUP nor `up` (its
   Compose configuration is unchanged) replaces. So update the store and run `deploy/bin/unlock.sh`
   (or `render-secrets.sh`, then `deploy.sh`): `deploy.sh` compares the running container's mounted
@@ -899,6 +998,7 @@ Trivy reports every finding again after its expiry.
 | `scripts/scan-deploy-images.sh` (Trivy 0.76.2, database of 2026-12-03) | CI step; locally with a database fetched on the host and checked against its OCI digest | without exceptions: Caddy 9 HIGH, PostgreSQL 1 CRITICAL and 39 HIGH, Python 12 HIGH, RabbitMQ none; with `trivyignore.yaml` all four pass, the suppressed findings listed in the reports |
 | Staging receiver end to end with a publicly trusted certificate | staging host | not run (no staging host or DNS yet; mandatory in R9.2) |
 | Monitoring (ADR-040): `verify-compose-prod.py` rules `monitoring-services`, `monitoring-config`, `monitoring-validate`, `alert-receivers`, `memory-budget` and the monitoring part of `egress-policy`; `--live` assertions `live-monitoring`, `live-grafana`, `live-alert-routed`; `nft -c` of the policy and of the loader's batch with an SMTP relay | CI steps and locally (Docker Desktop with Engine 29.9.3, nftables 1.0.9 in `ubuntu:24.04`) | passed (2026-12-12); the monitoring probes of `verify-egress.sh`, the SSH tunnel to `obs` and a real email delivery have not run on a host. The inbound probes into `hr-obs` and `hr-alert-egress` (from the egress and restore networks) assume that the host routes `172.33.0.0/24` and `172.34.0.0/24` into those bridges; the script checks it with `ip route get` and reports a target without the route as inconclusive (`[NOT VERIFIED]`) instead of probing it. The first staging run confirms the route |
+| Alert-email failure signal (decision 47, ADR-040 decision 10): `promtool test rules` (one failure and two at once silent, a failure every 5 minutes firing after 10 minutes, the recovery resolving, webhook failures ignored; each checked red against the previous rules or a mutated rule), the amtool route tests of both rendered modes, the static rules `alert-receivers` (route, the fifth inhibition rule, the `heartbeat-fail` webhook) and `monitoring-config` (the `alertmanager` job), `--live` `live-monitoring` (the target up, the email counter in Prometheus, the mounted `/fail` URL) and `live-email-failure-signal`, `verify-observability.py`; a 37-minute run of the pinned Prometheus and Alertmanager with an unresolvable relay and a local receiver for the timing | locally (Docker Desktop with Engine 29.9.3) | passed (2026-12-13): `/fail` 15:51 after the first failing email, the heartbeat held back while it fired, the next success ping 23 s after the resolution. Not run on a host: the hosted Healthchecks.io's answer to `/fail` and a refused Resend login ([Prove the failure signal](#prove-the-failure-signal-on-the-beta-host)) |
 
 `verify-egress.sh` prints one line per expectation and ends with `verify-egress: every expectation
 met`: the metadata service, a private address, the data network, the platform address, port 80 and
