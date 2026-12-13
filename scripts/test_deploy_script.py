@@ -601,6 +601,7 @@ class DeployScriptTest(unittest.TestCase):
         # Then: every sender gate calls the helper, and no other code compares a notify domain
         self.assertIn('\tcheck_notify_sender KEYCLOAK_SMTP_FROM\n', body('check_smtp_settings'))
         self.assertIn('\tcheck_notify_sender HOOKRELAY_ALERT_SMTP_FROM\n', body('check_alert_sender'))
+        self.assertIn('\tcheck_notify_sender HOOKRELAY_EMAIL_FROM_ADDRESS\n', body('check_email_settings'))
         self.assertIn('^notify\\.', helper)
         self.assertNotRegex(outside, r'(==|=~) *"?\^?notify')
 

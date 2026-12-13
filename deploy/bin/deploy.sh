@@ -429,7 +429,8 @@ check_email_settings() {
 #   - the four required values, and a sender and optional reply-to that are addresses on no
 #     placeholder domain of deploy/.env.prod.example; the sender's domain is the environment's notify
 #     domain verified at the relay, notify.<environment>.<domain>: notify.beta.hook-relay.dev,
-#     notify.staging.hook-relay.dev (check_notify_sender, the rule Alertmanager's sender shares).
+#     notify.staging.hook-relay.dev (check_notify_sender, the rule of Alertmanager's and the backend's
+#     senders).
 # The only SMTP relay Keycloak may use (D-A23) and its port, the only one the host policy allows
 # Keycloak (D-A25, chain from_kc_egress of deploy/egress/hookrelay-egress.nft).
 # deploy/keycloak/bin/configure-realm.sh pins the same pair, and scripts/verify-compose-prod.py
