@@ -11,6 +11,7 @@ import { RelativeTime } from '#components/RelativeTime/RelativeTime.tsx';
 import { StatusBadge } from '#components/StatusBadge/StatusBadge.tsx';
 import type { FormState, InvitationFormState } from '#lib/form-state.ts';
 import { invitationDeliveryLabel, invitationStatusLabel } from '#lib/labels.ts';
+import type { InvitationDeliveryStatus } from '#lib/labels.ts';
 import { ROLE_LABELS } from '#lib/roles.ts';
 import type { Role } from '#lib/roles.ts';
 
@@ -23,8 +24,8 @@ export interface InvitationRow {
   readonly status: string;
   readonly createdByEmail: string | null;
   readonly expiresAt: string;
-  /** The state of the invitation's email: QUEUED, SENT, FAILED or NOT_SENT. */
-  readonly delivery: string;
+  /** The state of the invitation's email (the contract's `InvitationDelivery.status`). */
+  readonly delivery: InvitationDeliveryStatus;
   /** The rank rule on the invitation's role (display only). */
   readonly revocable: boolean;
   /** Whether the actor may replace it with a new invitation to the same role (display only). */

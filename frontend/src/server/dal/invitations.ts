@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { isInvitationToken } from '#lib/invitation-token.ts';
+import type { InvitationDeliveryStatus } from '#lib/labels.ts';
 import type { Role } from '#lib/roles.ts';
 import { consolePath, withKeysetPage } from '#server/backend/client.ts';
 import type { BackendResult, KeysetPage } from '#server/backend/client.ts';
@@ -18,9 +19,6 @@ import type { ConsoleCaller } from '#server/dal/render.ts';
  * address; no response holds it, docs/EMAIL_PLAN.md E3), revocation and acceptance. The token is
  * never logged and never part of a URL the BFF requests.
  */
-
-/** The state of an invitation's newest invitation email (docs/EMAIL_PLAN.md section 10.1). */
-export type InvitationDeliveryStatus = 'QUEUED' | 'SENT' | 'FAILED' | 'NOT_SENT';
 
 export interface InvitationView {
   readonly id: string;

@@ -1,3 +1,7 @@
+// Type-only (the generated contract types): erased from every bundle, so no code of src/server
+// reaches a client component that imports this module.
+import type { components } from '#server/backend/types.gen.ts';
+
 /**
  * Status labels of docs/design/dashboard.md section D.7: the text is always present and the tone
  * (a status colour of tokens.css) only repeats it. Step F.4 needs the invitation status, F.5 the
@@ -24,7 +28,14 @@ export function invitationStatusLabel(status: string): StatusLabel {
     : { label: status, tone: 'neutral' };
 }
 
-const INVITATION_DELIVERY: Readonly<Record<string, StatusLabel>> = {
+/**
+ * `InvitationDelivery.status` of docs/openapi.yaml, the state of an invitation's newest invitation
+ * email (docs/EMAIL_PLAN.md section 10.1), as `npm run gen:api` generates it.
+ */
+export type InvitationDeliveryStatus = components['schemas']['InvitationDelivery']['status'];
+
+/** One label per status of the contract: a new status fails `npm run typecheck` until it has one. */
+const INVITATION_DELIVERY: Readonly<Record<InvitationDeliveryStatus, StatusLabel>> = {
   QUEUED: { label: 'Queued', tone: 'info' },
   SENT: { label: 'Sent', tone: 'success' },
   FAILED: { label: 'Failed', tone: 'danger' },
@@ -36,9 +47,7 @@ const INVITATION_DELIVERY: Readonly<Record<string, StatusLabel>> = {
  * provider accepted the message; delivery to the inbox is not confirmed.
  */
 export function invitationDeliveryLabel(status: string): StatusLabel {
-  return Object.hasOwn(INVITATION_DELIVERY, status)
-    ? (INVITATION_DELIVERY[status] as StatusLabel)
-    : { label: status, tone: 'neutral' };
+  return known(INVITATION_DELIVERY, status);
 }
 
 const ENVIRONMENT: Readonly<Record<string, StatusLabel>> = {
