@@ -14,6 +14,7 @@ the shell functions outcome_of, expect_no_route and alert_probe_targets, and run
 import json
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -197,6 +198,63 @@ class AlertProbeTargetsTest(unittest.TestCase):
                 # Then
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(expected, result.stdout.split())
+
+    # The pinned elements as the script reads them: `nft list set` through a fake nft (review of the
+    # follow-up, nit 2): a failing listing must not leave an empty list that admits 1.1.1.1 as "outside".
+
+    def relay_targets(self, pinned, nft_body):
+        names = ('set_elements', 'outside_pins', 'alert_probe_targets', 'alert_relay_targets')
+        script = '\n'.join(shell_function(name) for name in names)
+        fake = 'nft() { printf "%s\\n" "$*" >> "$NFT_CALLS"; ' + nft_body + '; }\n'
+        body = (f'alert_relay_targets 587 {pinned} smtp.resend.com false; '
+                'printf "blocked=%s\\n" "${blocked[*]}"; printf "reached=%s\\n" "${reached[*]-}"')
+        with tempfile.TemporaryDirectory() as scratch:
+            calls = Path(scratch) / 'nft-calls'
+            calls.write_text('')
+            result = subprocess.run(['bash', '-c', 'set -uo pipefail\n' + fake + script + '\n' + body], capture_output=True,
+                                    text=True, timeout=30, check=False, env={'PATH': '/usr/bin:/bin', 'NFT_CALLS': str(calls)})
+            self.assertEqual(0, result.returncode, result.stderr)
+            values = dict(line.split('=', 1) for line in result.stdout.splitlines() if re.match(r'^\w+=', line))
+            values['report'] = '\n'.join(line for line in result.stdout.splitlines() if not re.match(r'^\w+=', line))
+            values['calls'] = calls.read_text().splitlines()
+            return values
+
+    def test_givenNftThatCannotListThePinnedSet_whenTargetsChosen_thenTheProbeIsNotVerified(self):
+        # Given: nft fails for exactly the listing of the pinned set
+        failing = ('if [ "$*" = "list set inet hookrelay_egress alert_smtp_v4" ]; then '
+                   'echo "Error: No such file or directory" >&2; return 1; fi; return 0')
+
+        # When
+        targets = self.relay_targets('true', failing)
+
+        # Then: reported with its reason, and no candidate taken as lying outside unknown pins
+        self.assertIn('[NOT VERIFIED]', targets['report'])
+        self.assertIn('nft list set inet hookrelay_egress alert_smtp_v4 failed', targets['report'])
+        for candidate in ('1.1.1.1', '8.8.8.8', '9.9.9.9'):
+            self.assertNotIn(f'{candidate}:587', targets['blocked'].split())
+        self.assertEqual('smtp.resend.com:587', targets['reached'])
+
+    def test_givenNftThatListsThePinnedSet_whenTargetsChosen_thenItsElementsDecideTheOutsideProbe(self):
+        # Given: the loaded set holds a range that contains 1.1.1.1
+        listing = ('printf "table inet hookrelay_egress {\\n\\tset alert_smtp_v4 {\\n\\t\\ttype ipv4_addr\\n'
+                   '\\t\\tflags interval\\n\\t\\telements = { 1.1.1.0/24,\\n\\t\\t\\t     192.0.2.25 }\\n\\t}\\n}\\n"')
+
+        # When
+        targets = self.relay_targets('true', listing)
+
+        # Then
+        self.assertIn('8.8.8.8:587', targets['blocked'].split())
+        self.assertNotIn('1.1.1.1:587', targets['blocked'].split())
+        self.assertEqual('', targets['report'])
+        self.assertEqual(['list set inet hookrelay_egress alert_smtp_v4'], targets['calls'])
+
+    def test_givenPublicRelay_whenTargetsChosen_thenThePinnedSetIsNotRead(self):
+        # When
+        targets = self.relay_targets('false', 'return 1')
+
+        # Then
+        self.assertEqual([], targets['calls'])
+        self.assertEqual('', targets['report'])
 
     def test_givenNoRelayHost_whenTargetsChosen_thenNothingIsProbedAsTheRelay(self):
         # When
