@@ -5177,9 +5177,13 @@ Evidence and release facts: [dependency-review.md](dependency-review.md#nodejs-2
 **Status.** Accepted for DD.1. Written by step DD.1 of
 [DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md) (2026-12-11) from the plan's draft (Section 13),
 with the maintainer decisions D-DD01 to D-DD30 (D-DD18, the D-DD15 amendment and D-DD30 of
-2026-12-12); step DD.5 amends it for hosting
+2026-12-12) and D-DD31 to D-DD36 of step DD.2, which the maintainer confirmed on 2026-12-14 (D-DD32
+as an AGENTS.md section 2.1 exception); step DD.5 amends it for hosting
 and the CSP as deployed. Admission records:
-[dependency-review.md](dependency-review.md#developer-documentation-site---2026-12-11-step-dd1-of-developer_docs_planmd);
+[dependency-review.md](dependency-review.md#developer-documentation-site---2026-12-11-step-dd1-of-developer_docs_planmd)
+(DD.1) and
+[dependency-review.md](dependency-review.md#developer-documentation-site-eslint-and-lighthouse---2026-12-13-step-dd2-of-developer_docs_planmd)
+(DD.2);
 commands: [docs-site/README.md](../docs-site/README.md).
 
 *Context.* Customers need documentation that is correct for the release they use, that never
