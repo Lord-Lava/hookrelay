@@ -22,8 +22,8 @@ data and the content holds, for an invitation, a live accept link.
 
 - Alert `HookRelayEmailProviderAuthFailing` (critical): the provider refused the API key or the
   sending domain; the loop of the instance is paused.
-- Alert `HookRelayEmailProviderUnavailable` (warning): at least five provider requests failed and
-  none was accepted for 15 minutes.
+- Alert `HookRelayEmailProviderUnavailable` (warning): for 30 minutes mail has waited for a retry
+  while provider requests failed in the last 2 hours and none was accepted.
 - Alert `HookRelayEmailQuotaOrBudgetExhausted` (warning): the provider's daily or monthly quota is
   exhausted, or this environment's budget is used up while mail waits.
 - Alert `HookRelayEmailQueueAgeWarning` (warning) and `HookRelayEmailQueueAgeCritical` (critical):
@@ -110,10 +110,13 @@ problem, and every message keeps its 23-hour deadline.
 
 ### Provider unavailable
 
-`HookRelayEmailProviderUnavailable`: server errors, connection failures or timeouts, nothing
-accepted for 15 minutes. Check Resend's status page and the host's egress (TCP 443 to
-`api.resend.com` from the backend through `hr-egress`, `deploy/bin/verify-egress.sh`). The queue
-retries each message with exponential backoff (30 seconds, doubling, at most hourly) until its
+`HookRelayEmailProviderUnavailable`: messages wait for a retry, provider requests failed with a
+server error, a connection failure or a timeout in the last 2 hours, and nothing was accepted in
+that time, for 30 minutes. The rule reads the waiting retries rather than a failure rate because
+the backoff (30 seconds, doubling, at most hourly) spaces one message's requests up to an hour
+apart, and the queue-age alerts stay quiet meanwhile: between two retries a message is not due.
+Check Resend's status page and the host's egress (TCP 443 to `api.resend.com` from the backend
+through `hr-egress`, `deploy/bin/verify-egress.sh`). The queue retries each message until its
 deadline; there is nothing to do but wait unless the cause is on the host. If the outage outlasts
 23 hours the messages fail `EXPIRED`: re-invite the invitees afterwards (invitations) and tell the
 owners (security notices are informational).

@@ -1373,46 +1373,151 @@ tests:
       - eval_time: 25m
         alertname: HookRelayEmailProviderAuthFailing
         exp_alerts: []
-  - name: givenServerErrorsAndNothingAccepted_whenEvaluated_thenHookRelayEmailProviderUnavailableFires
+  # HookRelayEmailProviderUnavailable (review H1): the input has the backoff's shape. A message's
+  # counted failure n waits about min(1 h, 30 s x 2^(n-1)), so one message fails at 0, 0.5, 1.5,
+  # 3.5, 7.5, 15.5, 31.5 and 63.5 minutes, then hourly (the counter, sampled each minute, below), and
+  # between two retries it is retry_scheduled and not due, so the due-age gauge reads 0.
+  - name: givenOneMessageThroughAFourHourOutage_whenEvaluated_thenHookRelayEmailProviderUnavailableFires
     interval: 1m
     input_series:
       - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="server_error"}'
-        values: '0+1x45'
+        values: '1 2 3x1 4x3 5x7 6x15 7x31 8x59 9x59 10x59'
       - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="accepted"}'
-        values: '0x45'
+        values: '0x243'
+      - series: 'hookrelay_email_queue_depth{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", status="retry_scheduled"}'
+        values: '1x243'
+      - series: 'hookrelay_email_queue_oldest_due_age_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x243'
     alert_rule_test:
-      - eval_time: 15m
+      - eval_time: 20m
         alertname: HookRelayEmailProviderUnavailable
         exp_alerts: []
-      - eval_time: 25m
+      - eval_time: 40m
         alertname: HookRelayEmailProviderUnavailable
         exp_alerts:
           - exp_labels:
               severity: "warning"
             exp_annotations:
-              summary: "The email provider has accepted nothing for 15 minutes"
-              description: "For 15 minutes at least five provider requests failed with a server error, a connection failure or a timeout, and none was accepted. Queued mail is retried with backoff until its 23-hour deadline."
+              summary: "Email waits for retries and the provider has accepted nothing for 2 hours"
+              description: "For 30 minutes messages have waited for a retry while, in the last 2 hours, provider requests failed with a server error, a connection failure or a timeout and none was accepted. At low volume the backoff spaces a message's retries up to an hour apart, and the due-age gauge reads 0 between them. Queued mail is retried with backoff until its 23-hour deadline."
               runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-unavailable"
-  - name: givenServerErrorsButMailAccepted_whenEvaluated_thenHookRelayEmailProviderUnavailableDoesNotFire
+      - eval_time: 2h
+        alertname: HookRelayEmailProviderUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Email waits for retries and the provider has accepted nothing for 2 hours"
+              description: "For 30 minutes messages have waited for a retry while, in the last 2 hours, provider requests failed with a server error, a connection failure or a timeout and none was accepted. At low volume the backoff spaces a message's retries up to an hour apart, and the due-age gauge reads 0 between them. Queued mail is retried with backoff until its 23-hour deadline."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-unavailable"
+      - eval_time: 3h
+        alertname: HookRelayEmailProviderUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Email waits for retries and the provider has accepted nothing for 2 hours"
+              description: "For 30 minutes messages have waited for a retry while, in the last 2 hours, provider requests failed with a server error, a connection failure or a timeout and none was accepted. At low volume the backoff spaces a message's retries up to an hour apart, and the due-age gauge reads 0 between them. Queued mail is retried with backoff until its 23-hour deadline."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-unavailable"
+      - eval_time: 4h
+        alertname: HookRelayEmailProviderUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Email waits for retries and the provider has accepted nothing for 2 hours"
+              description: "For 30 minutes messages have waited for a retry while, in the last 2 hours, provider requests failed with a server error, a connection failure or a timeout and none was accepted. At low volume the backoff spaces a message's retries up to an hour apart, and the due-age gauge reads 0 between them. Queued mail is retried with backoff until its 23-hour deadline."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-unavailable"
+      - eval_time: 4h
+        alertname: HookRelayEmailQueueAgeWarning
+        exp_alerts: []
+  - name: givenTenMessagesThroughAFourHourOutage_whenEvaluated_thenHookRelayEmailProviderUnavailableFires
     interval: 1m
     input_series:
-      - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="server_error"}'
-        values: '0+1x45'
+      - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="connection_error"}'
+        values: '10 20 30x1 40x3 50x7 60x15 70x31 80x59 90x59 100x59'
       - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="accepted"}'
-        values: '0+1x45'
+        values: '0x243'
+      - series: 'hookrelay_email_queue_depth{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", status="retry_scheduled"}'
+        values: '10x243'
     alert_rule_test:
-      - eval_time: 40m
+      - eval_time: 1h
         alertname: HookRelayEmailProviderUnavailable
-        exp_alerts: []
-  - name: givenFourFailedRequestsInFifteenMinutes_whenEvaluated_thenHookRelayEmailProviderUnavailableDoesNotFire
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Email waits for retries and the provider has accepted nothing for 2 hours"
+              description: "For 30 minutes messages have waited for a retry while, in the last 2 hours, provider requests failed with a server error, a connection failure or a timeout and none was accepted. At low volume the backoff spaces a message's retries up to an hour apart, and the due-age gauge reads 0 between them. Queued mail is retried with backoff until its 23-hour deadline."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-unavailable"
+      - eval_time: 2h
+        alertname: HookRelayEmailProviderUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Email waits for retries and the provider has accepted nothing for 2 hours"
+              description: "For 30 minutes messages have waited for a retry while, in the last 2 hours, provider requests failed with a server error, a connection failure or a timeout and none was accepted. At low volume the backoff spaces a message's retries up to an hour apart, and the due-age gauge reads 0 between them. Queued mail is retried with backoff until its 23-hour deadline."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-unavailable"
+      - eval_time: 3h30m
+        alertname: HookRelayEmailProviderUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Email waits for retries and the provider has accepted nothing for 2 hours"
+              description: "For 30 minutes messages have waited for a retry while, in the last 2 hours, provider requests failed with a server error, a connection failure or a timeout and none was accepted. At low volume the backoff spaces a message's retries up to an hour apart, and the due-age gauge reads 0 between them. Queued mail is retried with backoff until its 23-hour deadline."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-unavailable"
+  - name: givenATransientFailureThenRecovery_whenEvaluated_thenHookRelayEmailProviderUnavailableDoesNotFire
     interval: 1m
     input_series:
       - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="timeout"}'
-        values: '0 0 0 0 0 0 0 1 1 1 1 2 2 2 2 3 3 3 3 4x40'
+        values: '0 1x239'
       - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="accepted"}'
-        values: '0x60'
+        values: '0 0 1x238'
+      - series: 'hookrelay_email_queue_depth{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", status="retry_scheduled"}'
+        values: '0 1 0x238'
     alert_rule_test:
-      - eval_time: 50m
+      - eval_time: 10m
+        alertname: HookRelayEmailProviderUnavailable
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: HookRelayEmailProviderUnavailable
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: HookRelayEmailProviderUnavailable
+        exp_alerts: []
+      - eval_time: 200m
+        alertname: HookRelayEmailProviderUnavailable
+        exp_alerts: []
+  - name: givenRetriesWaitingWhileMailIsAccepted_whenEvaluated_thenHookRelayEmailProviderUnavailableDoesNotFire
+    interval: 1m
+    input_series:
+      - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="server_error"}'
+        values: '0+1x180'
+      - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="accepted"}'
+        values: '0+1x180'
+      - series: 'hookrelay_email_queue_depth{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", status="retry_scheduled"}'
+        values: '3x180'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: HookRelayEmailProviderUnavailable
+        exp_alerts: []
+  # Rows released by a quota or authentication hold wait as retry_scheduled too; without a provider
+  # failure in the window the alerts of those holds speak, not this one.
+  - name: givenRetriesWaitingWithoutAProviderFailure_whenEvaluated_thenHookRelayEmailProviderUnavailableDoesNotFire
+    interval: 1m
+    input_series:
+      - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="server_error"}'
+        values: '0x240'
+      - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="quota_exceeded"}'
+        values: '0+1x240'
+      - series: 'hookrelay_email_provider_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="accepted"}'
+        values: '0x240'
+      - series: 'hookrelay_email_queue_depth{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", status="retry_scheduled"}'
+        values: '5x240'
+    alert_rule_test:
+      - eval_time: 3h
         alertname: HookRelayEmailProviderUnavailable
         exp_alerts: []
   - name: givenQuotaHoldActiveForTenMinutes_whenEvaluated_thenHookRelayEmailQuotaOrBudgetExhaustedFires

@@ -428,19 +428,26 @@ groups:
           summary: "The email provider refuses the API key or the sending domain"
           description: "The backend's Resend API key was refused (invalid, revoked, restricted or suspended) or the sending domain is not verified. The email loop is paused on the instance and queued mail waits, unchanged, until its 23-hour deadline."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-authentication
-      # Five failed requests and not one accepted in 15 minutes, for 15 minutes: an outage of the
-      # provider or of the path to it, not a single timeout. The queue keeps retrying about hourly.
+      # Mail waits for a retry, the provider failed in the last 2 hours and accepted nothing, for 30
+      # minutes: an outage of the provider or of the path to it (review H1). Not a failure rate: at
+      # beta volume the backoff spaces one message's requests up to an hour apart (30 s doubling to
+      # 1 h), and between two retries the row is retry_scheduled and not due, so the due-age gauge
+      # reads 0. The 2-hour window holds at least one hourly retry; one transient failure followed by
+      # an accepted request stays silent. Rows released by a quota or authentication hold wait as
+      # retry_scheduled too, and without a provider failure only their own alerts fire.
       - alert: HookRelayEmailProviderUnavailable
         expr: |-
-          sum(increase(hookrelay_email_provider_requests_total{outcome=~"server_error|connection_error|timeout"}[15m])) >= 5
-          and
-          (sum(increase(hookrelay_email_provider_requests_total{outcome="accepted"}[15m])) or vector(0)) == 0
-        for: 15m
+          sum(hookrelay_email_queue_depth{status="retry_scheduled"}) > 0
+          and on ()
+          sum(increase(hookrelay_email_provider_requests_total{outcome=~"server_error|connection_error|timeout"}[2h])) > 0
+          and on ()
+          (sum(increase(hookrelay_email_provider_requests_total{outcome="accepted"}[2h])) or vector(0)) == 0
+        for: 30m
         labels:
           severity: warning
         annotations:
-          summary: "The email provider has accepted nothing for 15 minutes"
-          description: "For 15 minutes at least five provider requests failed with a server error, a connection failure or a timeout, and none was accepted. Queued mail is retried with backoff until its 23-hour deadline."
+          summary: "Email waits for retries and the provider has accepted nothing for 2 hours"
+          description: "For 30 minutes messages have waited for a retry while, in the last 2 hours, provider requests failed with a server error, a connection failure or a timeout and none was accepted. At low volume the backoff spaces a message's retries up to an hour apart, and the due-age gauge reads 0 between them. Queued mail is retried with backoff until its 23-hour deadline."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-unavailable
       - alert: HookRelayEmailQuotaOrBudgetExhausted
         expr: |-

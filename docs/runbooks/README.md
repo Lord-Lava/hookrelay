@@ -137,7 +137,7 @@ provider decision and the support levels (no 24/7 coverage in the beta).
 | `HookRelayAlertingHeartbeat` | info | immediate (always firing; pings the dead man's switch, never mailed) | [incident-response.md](incident-response.md) |
 | `HookRelayAlertEmailFailing` | critical | 10m (signals the dead man's switch's `/fail`, never mailed; decision 47) | [incident-response.md](incident-response.md#alert-email-failing-healthchecksio-fail) |
 | `HookRelayEmailProviderAuthFailing` | critical | 2m | [email-delivery.md](email-delivery.md#provider-authentication) |
-| `HookRelayEmailProviderUnavailable` | warning | 15m | [email-delivery.md](email-delivery.md#provider-unavailable) |
+| `HookRelayEmailProviderUnavailable` | warning | 30m | [email-delivery.md](email-delivery.md#provider-unavailable) |
 | `HookRelayEmailQuotaOrBudgetExhausted` | warning | 10m | [email-delivery.md](email-delivery.md#quota-and-budget) |
 | `HookRelayEmailQueueAgeWarning` | warning | 10m | [email-delivery.md](email-delivery.md#queue-age) |
 | `HookRelayEmailQueueAgeCritical` | critical | 10m | [email-delivery.md](email-delivery.md#queue-age) |
