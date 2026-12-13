@@ -1091,13 +1091,22 @@ set -euo pipefail
 cd /opt/hookrelay
 compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml -f deploy/compose.alert-private.yml "$@"; }
 [ "$(grep -x 'KEYCLOAK_SMTP_ENABLED=false' deploy/.env.prod)" = 'KEYCLOAK_SMTP_ENABLED=false' ]
-result=$(compose exec -T postgres psql -U postgres -d keycloak -At -v ON_ERROR_STOP=1 <<'SQL'
-SELECT count(*) FROM user_entity u JOIN realm r ON u.realm_id=r.id WHERE r.name='hookrelay' AND u.username IN ('gd-owner','gd-member') AND u.enabled AND u.email_verified;
-SELECT count(*) FROM user_entity u JOIN realm r ON u.realm_id=r.id WHERE r.name='master' AND u.username='tmp-admin';
+mailbox=$(sed -n 's/^ACME_EMAIL=//p' deploy/.env.prod)
+localpart=${mailbox%@*}
+localpart=${localpart%%+*}
+domain=${mailbox#*@}
+owner="$localpart+hookrelay-gd-owner@$domain"
+member="$localpart+hookrelay-gd-member@$domain"
+result=$(compose exec -T postgres psql -U postgres -d keycloak -At -v ON_ERROR_STOP=1 \
+  -v "owner=$owner" -v "member=$member" <<'SQL'
+SELECT count(DISTINCT u.email) FROM user_entity u JOIN realm r ON r.id=u.realm_id
+WHERE r.name='hookrelay' AND u.email IN (:'owner', :'member') AND u.username=u.email AND u.enabled AND u.email_verified;
+SELECT count(*) FROM user_entity u JOIN realm r ON r.id=u.realm_id WHERE r.name='master' AND u.username='tmp-admin';
+SELECT count(*) FROM realm_smtp_config s JOIN realm r ON r.id=s.realm_id WHERE r.name='hookrelay';
 SQL
 )
-[ "$result" = $'2\n0' ] || { echo 'synthetic users or temporary admin check failed' >&2; exit 1; }
-echo 'Two enabled, verified synthetic users; temporary administrator absent'
+[ "$result" = $'2\n0\n0' ] || { echo 'synthetic email aliases, temporary admin, or SMTP check failed' >&2; exit 1; }
+echo 'Two enabled, verified synthetic aliases; temporary administrator and SMTP configuration absent'
 REMOTE
 }
 

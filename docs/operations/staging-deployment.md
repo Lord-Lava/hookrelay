@@ -714,8 +714,9 @@ service-account roles, `admin-cli` and the default roles, and SMTP cleared, and 
 
 **Synthetic test accounts** (maintainer decision P7, 2026-12-12): with the same temporary
 administrator, create `gd-owner` and `gd-member` directly with a verified address, the game day's
-two accounts; SMTP stays off. The addresses are on a mailbox the operator controls (for example
-plus-addresses of the operator mailbox). Keycloak SMTP stays **disabled** on staging
+two accounts; SMTP stays off. Use the operator mailbox configured as `ACME_EMAIL` with
+`+hookrelay-gd-owner` and `+hookrelay-gd-member` aliases (strip any existing plus suffix first).
+The imported realm makes email the username; sign in with each full alias. Keycloak SMTP stays **disabled** on staging
 (`KEYCLOAK_SMTP_ENABLED=false`) for the initial deployment and all of R9.2 (P7), although the store
 holds `keycloak-smtp-password` (section 1.1); the Keycloak SMTP branch (pending merge) makes
 `deploy.sh` refuse `KEYCLOAK_SMTP_ENABLED=true` except on staging, and its bounded SMTP
@@ -730,9 +731,9 @@ for u in gd-owner gd-member; do
   read -r -p "address for $u: " address
   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh create users -r hookrelay --config "$kc" \
     -s "username=$u" -s "email=$address" -s emailVerified=true -s enabled=true
-  dc exec keycloak /opt/keycloak/bin/kcadm.sh set-password -r hookrelay --username "$u" --config "$kc"
+  dc exec keycloak /opt/keycloak/bin/kcadm.sh set-password -r hookrelay --username "$address" --config "$kc"
+  dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email="$address" --fields username,emailVerified,requiredActions --config "$kc"
 done
-dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q username=gd- --fields username,emailVerified,requiredActions --config "$kc"
 dc exec -T keycloak rm -f "$kc"
 ```
 
