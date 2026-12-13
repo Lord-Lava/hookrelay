@@ -442,9 +442,49 @@ scp() {
   timeout 15m "$(type -P scp)" "${SSH_OPTIONS[@]}" -- "$source" "$destination"
 }
 
+# Every remote script runs through remote_script. With `bash -s`, a command that reads its standard
+# input (`docker compose exec -T` forwards it, as deploy.sh --check does) consumed the rest of the
+# script; bash then reached EOF and exited 0 without running the remaining checks. Here the remote
+# side reads the whole script first and runs it with /dev/null as standard input. The script's last
+# command prints a per-call random token, which must be the last output line: a script that stops
+# early without failing, or arrives truncated, fails closed. Errexit is off inside the `if`, so the
+# pipeline's members must fail explicitly. Arguments become positional parameters ($1, $2, ...).
+remote_script() {
+  local host=$1 token body arg command
+  local -a statuses
+  shift
+  token=$(python3 -I -c 'import secrets; print("hookrelay-remote-done-" + secrets.token_hex(16))') ||
+    die "could not create a completion token"
+  [[ "$token" =~ ^hookrelay-remote-done-[0-9a-f]{32}$ ]] || die "invalid completion token"
+  body=$(cat) || die "could not read the remote script"
+  command="sudo -n bash -c 'script=\$(cat); exec bash -c \"\$script\" remote-script \"\$@\" </dev/null' remote-script"
+  for arg in "$@"; do
+    [[ "$arg" =~ ^[A-Za-z0-9._:/@+=-]+$ ]] || die "unsafe remote script argument"
+    command+=" '$arg'"
+  done
+  # shellcheck disable=SC2029 # The command is built locally from a fixed string and checked arguments.
+  if printf '%s\nprintf "%%s\\n" %s\n' "$body" "$token" | ssh "$host" "$command" | require_token "$token"; then
+    return 0
+  else
+    statuses=("${PIPESTATUS[@]}")
+  fi
+  [ "${statuses[1]:-255}" = 0 ] || return "${statuses[1]:-255}"
+  die "the remote script on $host ended without its completion token; its outcome is unknown"
+}
+
+# Passes every line through except the token, and succeeds only if the token was the last line.
+require_token() {
+  local token=$1 line last=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    last=$line
+    [ "$line" = "$token" ] || printf '%s\n' "$line"
+  done
+  [ "$last" = "$token" ]
+}
+
 check_one_host() {
   local alias=$1
-  ssh "$alias" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$alias" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cloud-init status --long | sed -n '1,3p'
@@ -617,8 +657,7 @@ checkout_hosts() {
   local commit host file
   commit=$(cat "$GD_LOCAL/release-$RC/rc-commit.txt")
   for host in "$APP_VM" "$RECEIVER_VM"; do
-    # shellcheck disable=SC2029 # The arguments are deliberately expanded and validated locally.
-  ssh "$host" "sudo -n bash -s -- '$RC' '$commit'" <<'REMOTE'
+    remote_script "$host" "$RC" "$commit" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 tag=$1 commit=$2
@@ -638,7 +677,7 @@ REMOTE
     scp "$GD_LOCAL/release-$RC/$file" "$APP_VM:$file"
   done
   scp "$GD_LOCAL/release-$N1/image-digest.txt" "$APP_VM:n1-image-digest.txt"
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 install -d -m 0700 /var/lib/hookrelay/releases
@@ -658,8 +697,7 @@ REMOTE
 
 install_firewall() {
   confirm "The first firewall load can interrupt SSH. Open and verify a SECOND SSH session to hr-staging before continuing."
-  # shellcheck disable=SC2029 # The arguments are deliberately expanded and validated locally.
-  ssh "$APP_VM" "sudo -n bash -s -- '$HR_OPERATOR_IP'" <<'REMOTE'
+  remote_script "$APP_VM" "$HR_OPERATOR_IP" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 operator_ip=$1
@@ -691,7 +729,7 @@ REMOTE
 }
 
 install_sops_age() {
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /root
@@ -752,8 +790,7 @@ copy_encrypted_store() {
   hash=$(sha_file "$HR_STAGING_STORE_FILE")
   [ "$hash" = "$(jq -r .store_sha256 "$MANIFEST")" ] || die "store differs from manifest"
   scp "$HR_STAGING_STORE_FILE" "$APP_VM:hookrelay.staging.enc.yaml"
-  # shellcheck disable=SC2029 # The arguments are deliberately expanded and validated locally.
-  ssh "$APP_VM" "sudo -n bash -s -- '$hash'" <<'REMOTE'
+  remote_script "$APP_VM" "$hash" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 source=/home/deploy/hookrelay.staging.enc.yaml
@@ -856,7 +893,7 @@ install_staging_env_and_volume() {
   confirm "Confirm you reviewed docs/PHASE_3_STEP_2_VERIFICATION.md and authorize initial staging fan-out."
   make_env_file
   scp "$STATE_DIR/staging.env" "$APP_VM:staging.env"
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 target=/opt/hookrelay/deploy/.env.prod
@@ -929,7 +966,7 @@ wait_for_verified_https() {
 deploy_receiver() {
   make_receiver_env
   scp "$STATE_DIR/receiver.env" "$RECEIVER_VM:receiver.env"
-  ssh "$RECEIVER_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$RECEIVER_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay
@@ -979,7 +1016,7 @@ unlock_and_deploy() {
     die "staging host identity no longer matches its recipient"
   confirm "Unlock and deploy v0.3.0 on hr-staging? The identity will be piped on stdin and never copied to the VM."
   ssh "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < "$HR_STAGING_HOST_AGEKEY"
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay
@@ -1031,10 +1068,13 @@ verify_oidc_discovery() {
 
 verify_dashboard_pkce() {
   local live
-  live=$(ssh "$APP_VM" 'sudo -n docker exec -i hookrelay-prod-postgres-1 psql -U postgres -d keycloak -At -v ON_ERROR_STOP=1' <<'SQL'
+  live=$(remote_script "$APP_VM" <<'REMOTE'
+set -euo pipefail
+docker exec -i hookrelay-prod-postgres-1 psql -U postgres -d keycloak -At -v ON_ERROR_STOP=1 <<'SQL'
 SELECT a.value FROM client c JOIN realm r ON r.id=c.realm_id JOIN client_attributes a ON a.client_id=c.id
 WHERE r.name='hookrelay' AND c.client_id='hookrelay-dashboard' AND a.name='pkce.code.challenge.method';
 SQL
+REMOTE
 )
   [ "$live" = S256 ] || die "staging dashboard client does not require S256"
   printf '%s\n' "Staging dashboard client requires S256"
@@ -1086,7 +1126,7 @@ manual_keycloak() {
 }
 
 verify_keycloak_accounts() {
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 cd /opt/hookrelay
 compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml -f deploy/compose.alert-private.yml "$@"; }
@@ -1111,7 +1151,7 @@ REMOTE
 }
 
 verify_egress() {
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay
@@ -1136,8 +1176,7 @@ REMOTE
 }
 
 setup_backups() {
-  # Read the script before execution so pgBackRest/Compose cannot drain Bash's input.
-  ssh "$APP_VM" "sudo -n bash -c 'script=\$(cat); exec bash -c \"\$script\" </dev/null'" <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay
@@ -1187,7 +1226,7 @@ backup_object_exists() {
   grep -Fxq -- "$1" <<< "$2"
 }
 verify_logical_backups() {
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 ls -l /var/backups/hookrelay/ | tail -n 8
@@ -1283,7 +1322,7 @@ cleanup_drill_on_exit() {
   [ "$DRILL_POLICY_ACTIVE" -eq 1 ] || die "no owned drill policy"
   [ "$DRILL_REMOTE_ACTIVE" -eq 0 ] || die "drill still active or uncertain"
   assert_storage_scope
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 drill_containers=$(docker ps -a --filter name=hrdrill- --format '{{.Names}}')
@@ -1319,7 +1358,7 @@ restore_drill() {
   [ ! -e "$STATE_DIR/drill-policy-name" ] || die "interrupted drill marker exists; follow §19 recovery (see --help) before resuming"
   rows=$(policy_entries)
   printf '%s\n' "$rows" | awk -F'|' '$2=="rwdl"{a++} END{exit !(NR==1 && a==1)}' || die "expected only the original rwdl policy before drill"
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 [ ! -e /run/hookrelay/drill-secrets ]
@@ -1352,8 +1391,7 @@ REMOTE
     --name "$CONTAINER_NAME" --policy-name "$DRILL_POLICY" --https-only --auth-mode key --output tsv |
     ssh "$APP_VM" 'sudo -n bash -c "umask 077; set -e; test \$(findmnt -n -o FSTYPE --target /run/hookrelay) = tmpfs; mkdir -m 0700 /run/hookrelay/drill-secrets; cat > /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key; chmod 0400 /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key; test -s /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key"'
   DRILL_REMOTE_ACTIVE=1
-  # shellcheck disable=SC2029 # The arguments are deliberately expanded and validated locally.
-  ssh "$APP_VM" "sudo -n bash -c 'script=\$(cat); exec bash -c \"\$script\" -- \"\$@\" </dev/null' -- '$attempt'" <<'REMOTE'
+  remote_script "$APP_VM" "$attempt" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay
@@ -1387,7 +1425,7 @@ manual_tenants() {
 }
 
 verify_tenant_evidence() {
-  ssh "$RECEIVER_VM" 'sudo -n bash -s' <<'REMOTE'
+  remote_script "$RECEIVER_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 [ "$(findmnt -n -o FSTYPE --target /run/hr-gameday)" = tmpfs ]
@@ -1424,7 +1462,7 @@ REMOTE
 }
 
 final_host_checks() {
-  ssh "$APP_VM" "sudo -n bash -c 'script=\$(cat); exec bash -c \"\$script\" </dev/null'" <<'REMOTE'
+  remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay

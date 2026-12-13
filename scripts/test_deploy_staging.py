@@ -10,6 +10,29 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().with_name('deploy-staging.sh')
 SOURCE = SCRIPT.read_text()
 
+# Offline stand-ins on PATH. The fake OpenSSH records its arguments and runs the remote command
+# locally (stdin preserved unless -n), so the remote transport is exercised without a network.
+FAKES = {
+    'ssh': r'''#!/usr/bin/env bash
+set -u
+printf '%s\n' "$@" > "$FAKE_LOG/ssh.args"
+if [ "$1" = -n ]; then exec </dev/null; fi
+host=${*: -2:1}
+command=${*: -1}
+if [ -n "${FAKE_SSH_RECORD_ONLY:-}" ]; then exit 0; fi
+if [ -n "${FAKE_SSH_TRUNCATE:-}" ]; then
+    input=$(cat)
+    printf '%s\n' "$input" | head -n -1 | FAKE_UNAME=$host bash -c "$command"
+    exit
+fi
+FAKE_UNAME=$host exec bash -c "$command"
+''',
+    'sudo': '#!/usr/bin/env bash\n[ "$1" = -n ] || exit 64\nshift\nexec "$@"\n',
+    'uname': '#!/usr/bin/env bash\nif [ "${1:-}" = -n ] && [ -n "${FAKE_UNAME:-}" ]; then echo "$FAKE_UNAME"; else exec /usr/bin/uname "$@"; fi\n',
+    # Reads all of its standard input, as `docker compose exec -T` forwards it to the container.
+    'drain': '#!/usr/bin/env bash\ncat >/dev/null\necho drained\n',
+}
+
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -18,7 +41,13 @@ class RunnerTests(unittest.TestCase):
         self.state = self.root / '.staging-deploy'
         (self.state / 'checkpoints').mkdir(parents=True)
         (self.state / 'deploy.log').touch()
-        self.env = dict(os.environ, GD_LOCAL=str(self.root), HOME=str(self.root))
+        self.fakes = self.root / 'fake-bin'
+        self.fakes.mkdir()
+        for name, body in FAKES.items():
+            (self.fakes / name).write_text(body)
+            (self.fakes / name).chmod(0o755)
+        self.env = dict(os.environ, GD_LOCAL=str(self.root), HOME=str(self.root), FAKE_LOG=str(self.root),
+                        PATH=str(self.fakes) + os.pathsep + os.environ['PATH'])
     def bash(self, body, *, success=True, env=None):
         r = subprocess.run(['bash','-c','source "$1"\n'+body,'test',str(SCRIPT)],env=dict(self.env,**(env or {})),capture_output=True,text=True,timeout=15)
         self.assertEqual(r.returncode == 0, success, r.stdout+r.stderr)
@@ -98,7 +127,7 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue((self.state/'drill-policy-name').exists())
     def test_failed_azure_revocation_keeps_marker(self):
         (self.state/'drill-policy-name').write_text('drill-test\n')
-        self.bash('assert_storage_scope(){ :; }; ssh(){ cat >/dev/null; }; policy_entries(){ printf "drill-test|rl|x\\nstore|rwdl|x\\n"; }; az(){ return 1; }; DRILL_POLICY_ACTIVE=1; DRILL_POLICY=drill-test; cleanup_drill_on_exit',success=False)
+        self.bash('assert_storage_scope(){ :; }; remote_script(){ cat >/dev/null; }; policy_entries(){ printf "drill-test|rl|x\\nstore|rwdl|x\\n"; }; az(){ return 1; }; DRILL_POLICY_ACTIVE=1; DRILL_POLICY=drill-test; cleanup_drill_on_exit',success=False)
         self.assertTrue((self.state/'drill-policy-name').exists())
     def test_exact_cosign_identity(self):
         r=self.bash('cosign(){ printf "%s\\n" "$@" >&2; }; verify_signature fake yes v0.3.0')
@@ -175,9 +204,54 @@ docker() {
         self.bash(mock+'\nverify_oidc_discovery', env=dict(env,ISSUER_HOST='wrong.invalid'), success=False)
 
     def test_dashboard_client_must_require_s256(self):
-        self.bash('ssh() { echo S256; }; verify_dashboard_pkce')
-        self.bash('ssh() { echo plain; }; verify_dashboard_pkce', success=False)
-        self.bash('ssh() { printf "S256\\nS256\\n"; }; verify_dashboard_pkce', success=False)
+        self.bash('remote_script() { cat >/dev/null; echo S256; }; verify_dashboard_pkce')
+        self.bash('remote_script() { cat >/dev/null; echo plain; }; verify_dashboard_pkce', success=False)
+        self.bash('remote_script() { cat >/dev/null; printf "S256\\nS256\\n"; }; verify_dashboard_pkce', success=False)
+
+    # ==================== REMOTE SCRIPT TRANSPORT TESTS ====================
+
+    def test_givenCommandReadingStdin_whenRemoteScriptRuns_thenLaterCommandsStillRun(self):
+        script = 'set -euo pipefail\necho BEFORE\ndrain\necho AFTER_DRAIN\n'
+        # Red: through the former `bash -s` transport the draining command swallows the rest of the
+        # script, and bash exits 0 at EOF without running the remaining commands.
+        old = self.bash(f"ssh hr-staging 'sudo -n bash -s' <<'REMOTE'\n{script}REMOTE\n")
+        self.assertIn('BEFORE', old.stdout)
+        self.assertNotIn('AFTER_DRAIN', old.stdout)
+        # Green: remote_script runs the fully read script with /dev/null as its standard input.
+        new = self.bash(f"remote_script hr-staging <<'REMOTE'\n{script}REMOTE\n")
+        self.assertIn('drained', new.stdout)
+        self.assertIn('AFTER_DRAIN', new.stdout)
+        self.assertNotIn('hookrelay-remote-done-', new.stdout)
+
+    def test_givenTruncatedTransfer_whenRemoteScriptRuns_thenFailsClosedWithoutToken(self):
+        r = self.bash("remote_script hr-staging <<'REMOTE'\necho STARTED\nREMOTE\n", success=False,
+                      env=dict(FAKE_SSH_TRUNCATE='1'))
+        self.assertIn('STARTED', r.stdout)
+        self.assertIn('ended without its completion token', r.stderr)
+
+    def test_givenFailingRemoteScript_whenRemoteScriptRuns_thenReturnsTheRemoteExitStatus(self):
+        r = self.bash("status=0\nremote_script hr-staging <<'REMOTE' || status=$?\necho BEFORE\nexit 7\necho AFTER\nREMOTE\necho \"status=$status\"\n")
+        self.assertIn('status=7', r.stdout)
+        self.assertNotIn('AFTER', r.stdout)
+
+    def test_givenSafeArguments_whenRemoteScriptRuns_thenTheyArriveAsPositionalParameters(self):
+        r = self.bash("remote_script hr-staging-receiver v0.3.0 198.51.100.7 <<'REMOTE'\nprintf 'args=%s|%s|%s\\n' \"$1\" \"$2\" \"$(uname -n)\"\nREMOTE\n")
+        self.assertIn('args=v0.3.0|198.51.100.7|hr-staging-receiver', r.stdout)
+
+    def test_givenUnsafeArgument_whenRemoteScript_thenRefusedBeforeConnecting(self):
+        for arg in ("a b", "x'y", '$(id)', ''):
+            with self.subTest(arg=arg):
+                r = self.bash(f"remote_script hr-staging {arg!r} <<'REMOTE'\necho RAN\nREMOTE\n", success=False)
+                self.assertNotIn('RAN', r.stdout)
+                self.assertFalse((self.root / 'ssh.args').exists())
+
+    def test_givenRunnerSource_whenScanned_thenEveryRemoteHeredocUsesRemoteScript(self):
+        code = [line for line in SOURCE.splitlines() if not line.lstrip().startswith('#')]
+        heredocs = [line for line in code if "<<'REMOTE'" in line]
+        self.assertGreaterEqual(len(heredocs), 18)
+        for line in heredocs:
+            self.assertRegex(line, r"^\s*(\w+=\$\()?remote_script ")
+        self.assertFalse([line for line in code if 'bash -s' in line])
 
     def test_logical_backup_checksums_accept_lf_but_reject_unsafe_names(self):
         start=SOURCE.index("import re,sys\n"+"stamp=sys.argv[2]; names=[]")
