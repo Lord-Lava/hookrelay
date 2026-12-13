@@ -234,7 +234,7 @@ code flow as in `ConsoleKeycloakE2ETest`).
 |---|---|---|
 | G-A1 | Restore the PostgreSQL cluster from the R8.5 backup ([restore-from-backup.md](../runbooks/restore-from-backup.md)), then run `deploy/keycloak/bin/configure-realm.sh` with a temporary administrator | an existing account signs in; realm `hookrelay` present once; the counts of Keycloak users of realm `hookrelay` and of HookRelay's `users` and `organization_memberships` equal the counts recorded before the backup; the account sees the same memberships |
 | G-A2 | Bootstrap a temporary Keycloak administrator and open the admin console through the SSH tunnel using only [keycloak-operations.md](../runbooks/keycloak-operations.md) | done from the runbook alone (record every deviation); the administrator is deleted at the end (`kcadm.sh get users -r master -q username=...` lists nothing) |
-| G-A3 | Rotate the dashboard client secret (`keycloak-dashboard-client-secret`) with the documented overlap (keycloak-operations.md "Client-secret rotation") | no signed-in user is signed out: a session established before the rotation keeps refreshing through the BFF after it; needs the dashboard (F.2/F.3, question Q-A06) |
+| G-A3 | Rotate the dashboard client secret (`keycloak-dashboard-client-secret`) with the documented overlap (keycloak-operations.md "Client-secret rotation") | a signed-in user is signed in again without a password prompt: the documented rotation recreates the dashboard, whose sessions live in memory (ADR-037), so the user's next request goes through Keycloak and back with a clean redirect (no error page, no `token_exchange_failed`) and the Keycloak session stays intact; needs the dashboard (F.2/F.3, question Q-A06) (amended 2026-12-12, maintainer decision P8 of R9.2, section 17; before: "no signed-in user is signed out: a session established before the rotation keeps refreshing through the BFF after it") |
 | G-A4 | Memory headroom under R5.4's load profile with Keycloak and the frontend running | record `free -m` and `docker stats --no-stream` at the start, at the peak and at the end; no container OOM-killed (`docker inspect` `OOMKilled` false); headroom of at least 512 MiB (Q-A05); repeat the R-A5 measurement of section 3.2 under that load |
 
 ## 9. Gate (criteria M.1 to M.9)
@@ -633,3 +633,15 @@ by the evidence. Its findings are all addressed above:
   - one punctuation slip.
 
 Re-reviewed on the final text of this addendum on 2026-12-10 (UTC) by the same independent reviewer, who confirmed every finding above fixed and re-checked the new claims against the same artifacts: **APPROVE**. Its three remaining wording corrections (the count of T5 tests, the UTC review date and this verdict line) are applied here; they change no evidence and no gate decision.
+
+## 17. Addendum (2026-12-12): G-A3 expectation amended (maintainer decision)
+
+While preparing R9.2 ([staging-game-day.md, section 2](../operations/staging-game-day.md#2-pre-registered-decisions),
+decision P8) the G-A3 row of section 8 was found to contradict the dashboard's design: the
+client-secret rotation of [keycloak-operations.md](../runbooks/keycloak-operations.md#client-secret-rotation)
+ends with `deploy.sh --recreate-frontend`, and the dashboard keeps its sessions in memory on purpose
+(ADR-037, decision D-F06 of [FRONTEND_PLAN.md](../FRONTEND_PLAN.md)), so every dashboard session ends
+at the recreate. On 2026-12-12 the maintainer decided that this is the intended behaviour and that
+G-A3 is judged as: **re-sign-in without a password prompt, a clean redirect, and the Keycloak session
+intact**. The row of section 8 carries the amended text and the former wording. No test, gate result
+or criterion M.1 to M.9 of this record changes.
