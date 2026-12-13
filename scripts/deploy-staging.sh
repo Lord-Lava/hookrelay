@@ -428,11 +428,12 @@ verify_fingerprint() {
     confirm "Trust the $vm key returned by Azure for this staging VM? Compare the fingerprint out of band."
     printf '%s %s\n' "$alias" "$key" >> "$KNOWN_HOSTS"
   fi
-  ssh "$alias" true
+  ssh -n "$alias" true
 }
 
 # All remote commands use the Azure-pinned key and assert hostname on the SAME connection.
-# The wrapper preserves stdin, including the unlock identity, without allocating a TTY.
+# `ssh -n host command` gives the command /dev/null as stdin; without -n the wrapper preserves stdin
+# (the unlock identity, the drill SAS, remote_script's script) and never allocates a TTY.
 ssh_options() {
   local expected=$APP_HOST
   [ "$1" != "$RECEIVER_VM" ] || expected=$RECEIVER_HOST
@@ -446,25 +447,27 @@ ssh_options() {
 }
 ssh() {
   local host
+  local -a no_stdin=()
   if [ "${1:-}" = -T ]; then shift; fi
+  if [ "${1:-}" = -n ]; then no_stdin=(-n); shift; fi
   host=$1; shift
   case "$host" in "$APP_VM"|"$RECEIVER_VM") ;; *) die "unexpected SSH target" ;; esac
   [ "$#" = 1 ] || die "SSH wrapper requires a single remote command"
   ssh_options "$host"
   local guard="" expected_boot app_boot receiver_boot
   if [ "$BOOT_GUARD" = 1 ]; then
-    read -r app_boot receiver_boot < "$BOOT_FILE"
+    read -r app_boot receiver_boot < "$BOOT_FILE" || die "cannot read the recorded boot identities"
     expected_boot=$app_boot; [ "$host" != "$RECEIVER_VM" ] || expected_boot=$receiver_boot
     guard="test \"\$(cat /proc/sys/kernel/random/boot_id)\" = '$expected_boot' || exit 97; "
   fi
-  timeout 3h "$(type -P ssh)" "${SSH_OPTIONS[@]}" "$host" "set -o pipefail; test \"\$(uname -n)\" = '$host' || exit 96; $guard$1"
+  timeout --foreground 3h "$(type -P ssh)" "${no_stdin[@]}" "${SSH_OPTIONS[@]}" "$host" "set -o pipefail; test \"\$(uname -n)\" = '$host' || exit 96; $guard$1"
 }
 scp() {
   local source=$1 destination=$2 host=${2%%:*}
   case "$host" in "$APP_VM"|"$RECEIVER_VM") ;; *) die "unexpected SCP target" ;; esac
-  ssh "$host" true
+  ssh -n "$host" true
   ssh_options "$host"
-  timeout 15m "$(type -P scp)" "${SSH_OPTIONS[@]}" -- "$source" "$destination"
+  timeout --foreground 15m "$(type -P scp)" "${SSH_OPTIONS[@]}" -- "$source" "$destination" </dev/null
 }
 
 # Every remote script runs through remote_script. With `bash -s`, a command that reads its standard
@@ -550,7 +553,7 @@ REMOTE
   local auth_output auth_status
   ssh_options "$alias"
   auth_status=0
-  auth_output=$(LC_ALL=C timeout 30s "$(type -P ssh)" "${SSH_OPTIONS[@]}" -o PubkeyAuthentication=no \
+  auth_output=$(LC_ALL=C timeout --foreground 30s "$(type -P ssh)" -n "${SSH_OPTIONS[@]}" -o PubkeyAuthentication=no \
     -o PreferredAuthentications=password,keyboard-interactive "$alias" true 2>&1) || auth_status=$?
   [ "$auth_status" = 255 ] && [[ "$auth_output" == *'Permission denied (publickey)'* ]] ||
     die "$alias password-auth probe did not prove publickey-only rejection"
@@ -563,7 +566,7 @@ verify_hosts() {
   check_one_host "$APP_VM"
   check_one_host "$RECEIVER_VM"
   local available
-  available=$(ssh "$RECEIVER_VM" "free -m | awk '/^Mem:/ {print \$7}'" 2>/dev/null || true)
+  available=$(ssh -n "$RECEIVER_VM" "free -m | awk '/^Mem:/ {print \$7}'" 2>/dev/null || true)
   [ -n "$available" ] || die "could not read receiver available memory"
   [ "$available" -ge 200 ] || die "receiver has less than 200 MiB available"
   check_closed_ports
@@ -750,7 +753,7 @@ nft list table inet hookrelay_egress >/dev/null
 /opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded
 printf 'egress firewall loaded; SSH allowlist configured; staging-only egress values empty\n'
 REMOTE
-  ssh "$APP_VM" true
+  ssh -n "$APP_VM" true
 }
 
 install_sops_age() {
@@ -1033,7 +1036,7 @@ REMOTE
   [ "$result" = 410 ] || die "receiver /hook/gone returned $result, expected 410"
   result=$(curl -sS -o /dev/null -w '%{http_code}' -X POST --data '{}' "https://$RECEIVER_HOST/hook/http503")
   [ "$result" = 503 ] || die "receiver /hook/http503 returned $result, expected 503"
-  ssh "$RECEIVER_VM" 'sudo -n tail -n 3 /srv/hookrelay-data/receiver-log/requests.jsonl | python3 -c "import json,sys; rows=[json.loads(x) for x in sys.stdin]; assert len(rows)==3; print(\"Three receiver ledger rows present\")"'
+  ssh -n "$RECEIVER_VM" 'sudo -n tail -n 3 /srv/hookrelay-data/receiver-log/requests.jsonl | python3 -c "import json,sys; rows=[json.loads(x) for x in sys.stdin]; assert len(rows)==3; print(\"Three receiver ledger rows present\")"'
 }
 
 unlock_and_deploy() {
@@ -1237,7 +1240,7 @@ verify_certificates() {
   for host in "$APP_HOST" "$AUTH_HOST" "$DASH_HOST" "$RECEIVER_HOST"; do
     wait_for_verified_https "$host"
     cert_file="$TEMP_DIR/$host.cert.txt"
-    timeout 60s openssl s_client -connect "$host:443" -servername "$host" -verify_hostname "$host" -verify_return_error </dev/null 2>/dev/null |
+    timeout --foreground 60s openssl s_client -connect "$host:443" -servername "$host" -verify_hostname "$host" -verify_return_error </dev/null 2>/dev/null |
       openssl x509 -noout -text > "$cert_file" || die "TLS certificate verification failed for $host"
     grep -E 'Issuer:.*O ?= ?Let.s Encrypt' "$cert_file" >/dev/null ||
       die "$host certificate issuer is not Let's Encrypt"
@@ -1368,7 +1371,7 @@ printf '%s\n' "$timers"
 timer_count=$(printf '%s\n' "$timers" | grep -cE 'hookrelay-.*\.timer' || true)
 [ "$timer_count" = 6 ] || { echo "expected six HookRelay timers, found $timer_count" >&2; exit 1; }
 REMOTE
-  ssh "$APP_VM" 'sudo -n systemctl is-active --quiet hookrelay-backup-full.timer hookrelay-logical-dump.timer && sudo -n test -s /var/lib/hookrelay/gameday/$(date -u +%F)/pgbackrest-info-provisioning.txt'
+  ssh -n "$APP_VM" 'sudo -n systemctl is-active --quiet hookrelay-backup-full.timer hookrelay-logical-dump.timer && sudo -n test -s /var/lib/hookrelay/gameday/$(date -u +%F)/pgbackrest-info-provisioning.txt'
 }
 
 backup_object_exists() {
@@ -1426,7 +1429,7 @@ PYCODE
   for db in hookrelay keycloak; do
     # Drain the stream even if pg_restore only needs its header: age must authenticate all bytes.
     age -d -i "$HR_STAGING_DUMPS_AGEKEY" "$check_dir/$db-$stamp.dump.age" |
-      { timeout 10m "${LIST_DUMP[@]}" >/dev/null && cat >/dev/null; } ||
+      { timeout --foreground 10m "${LIST_DUMP[@]}" >/dev/null && cat >/dev/null; } ||
       die "$db encrypted dump could not be decrypted and parsed by pg_restore"
     printf '%s dump readable (decrypted stream only; no plaintext file)\n' "$db"
   done
@@ -1703,9 +1706,13 @@ REMOTE
 
 
 # External operations are bounded. SSH uses its own 3h ceiling for the 2h restore drill.
-az() { timeout 30m "$(type -P az)" "$@" --subscription "$SUBSCRIPTION_ID"; }
-gh() { timeout 10m "$(type -P gh)" "$@"; }
-cosign() { timeout 5m "$(type -P cosign)" "$@"; }
+# --foreground keeps every bounded command in the terminal's process group so Ctrl-C reaches it:
+# without it, timeout runs the command in a group of its own and the interrupt waits for it to end.
+# (On expiry --foreground signals only the command itself, not its children.) None of them reads
+# the terminal; they get /dev/null, and SSH -n, so typed-ahead input stays for the next prompt.
+az() { timeout --foreground 30m "$(type -P az)" "$@" --subscription "$SUBSCRIPTION_ID" </dev/null; }
+gh() { timeout --foreground 10m "$(type -P gh)" "$@" </dev/null; }
+cosign() { timeout --foreground 5m "$(type -P cosign)" "$@" </dev/null; }
 curl() { if [ "${1:-}" = --disable ]; then shift; fi; command curl --disable --connect-timeout 15 --max-time 90 "$@"; }
 sha_file() { python3 -c 'import hashlib,sys; print(hashlib.file_digest(open(sys.argv[1],"rb"),"sha256").hexdigest())' "$1"; }
 release_hashes() {
@@ -1750,8 +1757,8 @@ assert_scope() {
 check_boots() {
   local app receiver current
   BOOT_GUARD=0
-  app=$(ssh "$APP_VM" 'cat /proc/sys/kernel/random/boot_id')
-  receiver=$(ssh "$RECEIVER_VM" 'cat /proc/sys/kernel/random/boot_id')
+  app=$(ssh -n "$APP_VM" 'cat /proc/sys/kernel/random/boot_id')
+  receiver=$(ssh -n "$RECEIVER_VM" 'cat /proc/sys/kernel/random/boot_id')
   [[ "$app" =~ ^[a-f0-9-]{36}$ && "$receiver" =~ ^[a-f0-9-]{36}$ ]] || die "invalid boot identity"
   current="$app $receiver"
   if [ -f "$BOOT_FILE" ] && [ "$current" != "$(cat "$BOOT_FILE")" ]; then
@@ -1760,7 +1767,7 @@ check_boots() {
     if is_done 13; then
       assert_live_prereqs persistent
       manual_gate 13 "Recover according to host-unlock.md: normal unlock if §17 completed, otherwise --defer-overdue. Restart receiver per §12. If §20 completed, re-key/rotate as §20 specifies, send a fresh acceptance event, record its delivery ID and verify acceptance again. Do not run real restore or game-day exercises."
-      ssh "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/deploy.sh --check && sudo -n /opt/hookrelay/deploy/bin/host-state.py status | grep "^host: unlocked"'
+      ssh -n "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/deploy.sh --check && sudo -n /opt/hookrelay/deploy/bin/host-state.py status | grep "^host: unlocked"'
       verify_certificates
       if is_done 20; then manual_tenants; fi
       # Final live check must run again; historical backups/drill remain historical evidence.
@@ -1781,27 +1788,27 @@ assert_live_prereqs() {
   if is_done 07; then
     local h
     for h in "$APP_VM" "$RECEIVER_VM"; do
-      [ "$(ssh "$h" 'sudo -n git -C /opt/hookrelay rev-parse HEAD')" = "$EXPECTED_RC_SHA" ] || die "remote release changed"
+      [ "$(ssh -n "$h" 'sudo -n git -C /opt/hookrelay rev-parse HEAD')" = "$EXPECTED_RC_SHA" ] || die "remote release changed"
       local dirty
-    dirty=$(ssh "$h" 'sudo -n git -C /opt/hookrelay status --porcelain')
+    dirty=$(ssh -n "$h" 'sudo -n git -C /opt/hookrelay status --porcelain')
     [ -z "$dirty" ] || die "remote checkout dirty"
     done
     local expected actual
     expected=$(for f in image-digest.txt postgres-image-digest.txt keycloak-image-digest.txt frontend-image-digest.txt; do cat "$GD_LOCAL/release-$RC/$f"; done; cat "$GD_LOCAL/release-$N1/image-digest.txt")
-    actual=$(ssh "$APP_VM" 'sudo -n cat /var/lib/hookrelay/releases/image-digest.txt /opt/hookrelay/deploy/postgres-image-digest.txt /opt/hookrelay/deploy/keycloak-image-digest.txt /opt/hookrelay/deploy/frontend-image-digest.txt /var/lib/hookrelay/releases/n1-image-digest.txt')
+    actual=$(ssh -n "$APP_VM" 'sudo -n cat /var/lib/hookrelay/releases/image-digest.txt /opt/hookrelay/deploy/postgres-image-digest.txt /opt/hookrelay/deploy/keycloak-image-digest.txt /opt/hookrelay/deploy/frontend-image-digest.txt /var/lib/hookrelay/releases/n1-image-digest.txt')
     [ "$expected" = "$actual" ] || die "installed release assets differ"
   fi
-  if is_done 08; then ssh "$APP_VM" 'sudo -n /opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded'; fi
+  if is_done 08; then ssh -n "$APP_VM" 'sudo -n /opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded'; fi
   if is_done 10; then
-    [ "$(ssh "$APP_VM" 'sudo -n sha256sum /etc/hookrelay/hookrelay.prod.enc.yaml | cut -d" " -f1')" = "$(sha_file "$HR_STAGING_STORE_FILE")" ] || die "remote encrypted store changed"
+    [ "$(ssh -n "$APP_VM" 'sudo -n sha256sum /etc/hookrelay/hookrelay.prod.enc.yaml | cut -d" " -f1')" = "$(sha_file "$HR_STAGING_STORE_FILE")" ] || die "remote encrypted store changed"
   fi
   if is_done 11; then
     make_env_file
-    [ "$(ssh "$APP_VM" 'sudo -n sha256sum /opt/hookrelay/deploy/.env.prod | cut -d" " -f1')" = "$(sha_file "$STATE_DIR/staging.env")" ] || die "remote environment changed; refuses to run after game-day mutation"
-    ssh "$APP_VM" 'sudo -n docker volume inspect hookrelay-prod_postgres_data >/dev/null'
+    [ "$(ssh -n "$APP_VM" 'sudo -n sha256sum /opt/hookrelay/deploy/.env.prod | cut -d" " -f1')" = "$(sha_file "$STATE_DIR/staging.env")" ] || die "remote environment changed; refuses to run after game-day mutation"
+    ssh -n "$APP_VM" 'sudo -n docker volume inspect hookrelay-prod_postgres_data >/dev/null'
   fi
   if is_done 13 && [ "${1:-}" != persistent ]; then
-    ssh "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/deploy.sh --check && sudo -n /opt/hookrelay/deploy/bin/host-state.py status | grep "^host: unlocked"'
+    ssh -n "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/deploy.sh --check && sudo -n /opt/hookrelay/deploy/bin/host-state.py status | grep "^host: unlocked"'
     if is_done 15; then verify_keycloak_accounts; fi
     if is_done 20; then verify_tenant_evidence; fi
   fi
@@ -1838,7 +1845,7 @@ main() {
     *) usage >&2; return 2 ;;
   esac
   require_env
-  SUBSCRIPTION_ID=$(timeout 30s "$(type -P az)" account show --query id -o tsv)
+  SUBSCRIPTION_ID=$(timeout --foreground 30s "$(type -P az)" account show --query id -o tsv </dev/null)
   [[ "$SUBSCRIPTION_ID" =~ ^[a-fA-F0-9-]{36}$ ]] || die "invalid Azure subscription ID"
   [ ! -L "$MANIFEST" ] && [ ! -L "$BOOT_FILE" ] || die "symlinked manifest/boot state refused"
   if [ ! -f "$MANIFEST" ] && [ -n "$(ls -A "$CHECKPOINT_DIR")" ]; then die "orphaned checkpoints without a manifest"; fi

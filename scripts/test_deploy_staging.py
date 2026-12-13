@@ -3,9 +3,11 @@
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -22,6 +24,7 @@ if [ "$1" = -n ]; then exec </dev/null; fi
 host=${*: -2:1}
 command=${*: -1}
 if [ -n "${FAKE_SSH_RECORD_ONLY:-}" ]; then exit 0; fi
+if [ -n "${FAKE_SSH_SLEEP:-}" ]; then exec sleep "$FAKE_SSH_SLEEP"; fi
 if [ -n "${FAKE_SSH_TRUNCATE:-}" ]; then
     input=$(cat)
     printf '%s\n' "$input" | head -n -1 | FAKE_UNAME=$host bash -c "$command"
@@ -30,7 +33,7 @@ fi
 FAKE_UNAME=$host exec bash -c "$command"
 ''',
     'sudo': '#!/usr/bin/env bash\n[ "$1" = -n ] || exit 64\nshift\nexec "$@"\n',
-    'uname': '#!/usr/bin/env bash\nif [ "${1:-}" = -n ] && [ -n "${FAKE_UNAME:-}" ]; then echo "$FAKE_UNAME"; else exec /usr/bin/uname "$@"; fi\n',
+    'uname': '#!/usr/bin/env bash\nif [ "${1:-}" = -n ] && [ -n "${FAKE_UNAME_OVERRIDE:-}" ]; then echo some-other-host; elif [ "${1:-}" = -n ] && [ -n "${FAKE_UNAME:-}" ]; then echo "$FAKE_UNAME"; else exec /usr/bin/uname "$@"; fi\n',
     # Reads all of its standard input, as `docker compose exec -T` forwards it to the container.
     'drain': '#!/usr/bin/env bash\ncat >/dev/null\necho drained\n',
 }
@@ -662,5 +665,72 @@ ssh() { cat > "$FAKE_LOG/sas-stdin"; }
                 self.assertEqual(self.deleted(), '')
                 self.assertTrue((self.state / 'drill-policy-name').exists())
                 self.assertIn('--revoke-drill', r.stderr)
+
+    # ==================== SSH AND TIMEOUT TESTS ====================
+
+    RECORD_TIMEOUT = 'timeout() { printf "%s\\n" "$@" > "$FAKE_LOG/timeout.args"; shift 2; "$@"; }\n'
+
+    def test_givenBootGuard_whenSsh_thenOptionsPinTrustAndCommandAssertsHostAndBoot(self):
+        app, receiver = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        (self.state / 'boot-ids').write_text(f'{app} {receiver}\n')
+        for host, name, boot in (('hr-staging', 'api.staging.hook-relay.dev', app),
+                                 ('hr-staging-receiver', 'receiver.staging.hook-relay.dev', receiver)):
+            with self.subTest(host=host):
+                self.bash(self.RECORD_TIMEOUT + f'BOOT_GUARD=1; ssh -n {host} true', env=dict(FAKE_SSH_RECORD_ONLY='1'))
+                self.assertEqual((self.root / 'timeout.args').read_text().splitlines()[:2], ['--foreground', '3h'])
+                args = (self.root / 'ssh.args').read_text().splitlines()
+                self.assertEqual(args[0], '-n')
+                options = {args[i + 1] for i, a in enumerate(args[:-2]) if a == '-o'}
+                for option in (f'HostName={name}', 'StrictHostKeyChecking=yes', f'UserKnownHostsFile={self.state}/known_hosts',
+                               'GlobalKnownHostsFile=/dev/null', f'HostKeyAlias={host}', 'HostKeyAlgorithms=ssh-ed25519',
+                               'BatchMode=yes', 'ProxyCommand=none', 'ProxyJump=none', 'ControlPath=none',
+                               'ForwardAgent=no', 'ClearAllForwardings=yes', 'RequestTTY=no', 'PermitLocalCommand=no',
+                               'IdentitiesOnly=yes', 'User=deploy', 'Port=22'):
+                    self.assertIn(option, options)
+                self.assertEqual(args[-2], host)
+                self.assertEqual(args[-1], f'set -o pipefail; test "$(uname -n)" = \'{host}\' || exit 96; '
+                                           f'test "$(cat /proc/sys/kernel/random/boot_id)" = \'{boot}\' || exit 97; true')
+
+    def test_givenNoStdinFlag_whenSsh_thenRemoteCommandReadsNothing(self):
+        kept = self.bash("printf 'typed-ahead\\n' | ssh hr-staging cat")
+        self.assertIn('typed-ahead', kept.stdout)
+        dropped = self.bash("printf 'typed-ahead\\n' | ssh -n hr-staging cat")
+        self.assertNotIn('typed-ahead', dropped.stdout)
+
+    def test_givenWrongHostname_whenSsh_thenGuardStopsTheCommand(self):
+        r = self.bash('ssh -n hr-staging "echo RAN"', success=False, env=dict(FAKE_UNAME_OVERRIDE='1'))
+        self.assertNotIn('RAN', r.stdout)
+
+    def test_givenLongRemoteCall_whenInterrupted_thenCtrlCStopsItPromptly(self):
+        # The terminal sends SIGINT to its foreground process group, as killpg does here.
+        proc = subprocess.Popen(['bash', '-c', 'source "$1"\nssh -n hr-staging true', 'test', str(SCRIPT)],
+                                env=dict(self.env, FAKE_SSH_SLEEP='60'), start_new_session=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: proc.poll() is not None or os.killpg(proc.pid, signal.SIGKILL))
+        deadline = time.monotonic() + 10
+        while not (self.root / 'ssh.args').exists():
+            self.assertLess(time.monotonic(), deadline, 'the fake SSH never started')
+            time.sleep(0.05)
+        interrupted = time.monotonic()
+        os.killpg(proc.pid, signal.SIGINT)
+        proc.communicate(timeout=20)
+        self.assertLess(time.monotonic() - interrupted, 10)
+        self.assertEqual(proc.returncode, 130)
+
+    def test_givenBoundedCloudTools_whenCalled_thenForegroundTimeoutAndNoTerminalInput(self):
+        for tool in ('az', 'gh', 'cosign'):
+            with self.subTest(tool=tool):
+                self.bash('SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000000\n'
+                          'timeout() { printf "%s\\n" "$@" > "$FAKE_LOG/timeout.args"; cat > "$FAKE_LOG/stdin"; }\n'
+                          f"printf 'typed-ahead\\n' | {tool} version")
+                self.assertEqual((self.root / 'timeout.args').read_text().splitlines()[0], '--foreground')
+                self.assertEqual((self.root / 'stdin').read_text(), '')
+
+    def test_givenRunnerSource_whenScanned_thenEveryTimeoutRunsInTheForeground(self):
+        code = [line for line in SOURCE.splitlines() if not line.lstrip().startswith('#')]
+        calls = [line for line in code if re.search(r'(?<![-\w])timeout\s+[-\d]', line)]
+        self.assertGreaterEqual(len(calls), 9)
+        for line in calls:
+            self.assertRegex(line, r'(?<![-\w])timeout --foreground ')
 
 if __name__ == '__main__': unittest.main(verbosity=2)
