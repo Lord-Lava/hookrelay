@@ -5304,9 +5304,10 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    10), so that needs no new rule. Alertmanager's egress follows Keycloak's `kc-egress`
    model: a dedicated gateway network whose only member is the one sender (so `obs` stays internal,
    and Prometheus and Grafana have no route out), and public addresses only, after the
-   special-purpose and platform drops. It is narrower in one way: only the one port of
+   special-purpose and platform drops. Its port is configured, not fixed: only the one port of
    `HOOKRELAY_ALERT_SMTP_PORT` (465 or 587) in `/etc/hookrelay/egress.conf`, which the loader writes
-   into chain `alert_smtp_targets`. The optional `HOOKRELAY_ALERT_SMTP_V4` restricts that port to a
+   into chain `alert_smtp_targets` (Keycloak's chain admitted both SMTP ports when this was decided,
+   and admits TCP 465 alone since AUTH_PLAN D-A25). The optional `HOOKRELAY_ALERT_SMTP_V4` restricts that port to a
    relay's published static addresses (set `alert_smtp_v4`). `deploy.sh` checks that the loaded rule
    admits the environment file's port. It resolves no name and compares no address. The dead man's
    switch's pings need HTTPS: with `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf` the
@@ -5621,7 +5622,8 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
 - *Pinning the relay's resolved addresses by default* (the first version of decision 3): it blocks
   emergency rollbacks, drops mail silently between deployments when the provider's addresses change,
   and adds no authenticity over Alertmanager's certificate check.
-- *Both SMTP ports, like Keycloak's rule:* one configured port is enough, and narrower.
+- *Both SMTP ports, like Keycloak's rule of the time (465 alone since AUTH_PLAN D-A25):* one
+  configured port is enough, and narrower.
 - *A marker file `/etc/hookrelay/staging` as the second staging fact:* it would be one more piece of
   host state to provision and to keep off the other hosts. The public host name already exists, is
   validated, and is what the host's certificate and DNS record are issued for.

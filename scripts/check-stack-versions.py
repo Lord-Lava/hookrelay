@@ -187,8 +187,8 @@ TEXT_SOURCES = (
      r'^\s*image:\s*python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}\s*$'),
     ('deploy/egress/verify-egress.sh', 'Python (smoke receiver)',
      r'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'),
-    # Dashboard identity (step A.1 of docs/AUTH_PLAN.md): every stage of the Keycloak image (builder,
-    # truststore, runtime) builds the same pinned official image.
+    # Dashboard identity (step A.1 of docs/AUTH_PLAN.md): both stages of the Keycloak image (builder,
+    # runtime) build the same pinned official image.
     ('deploy/keycloak/Dockerfile', 'Keycloak',
      r'^FROM quay\.io/keycloak/keycloak:([0-9][0-9.]*)@sha256:[0-9a-f]{64}(?: AS [a-z]+)?$'),
     # Azure host (remediation step R8.3a): the exact Docker packages that cloud-init installs from
