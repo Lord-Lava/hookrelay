@@ -13,6 +13,11 @@
 // build/lighthouse/ (one JSON result per page and a summary) and never uploaded: this runner uses
 // Lighthouse's Node API, which has no upload, and no Lighthouse CI server or public storage exists.
 //
+// A run that fails at runtime (a runtimeError such as NO_NAVSTART, a result without categories, no
+// result, or an error Lighthouse throws) is repeated on a fresh page at most twice, with each retry
+// logged; a result with scores is judged on its first measurement, so a low score is never retried
+// (auditWithRetries). A page whose every attempt fails at runtime fails with the page and the code.
+//
 // An unreleased preview is noindex by design (Section 8.3), so Lighthouse's is-crawlable audit is
 // skipped for a preview build only; every other audit counts. Section 10 budgets compressed
 // JavaScript, so the JavaScript bytes are each script's gzip-compressed body (what the server sends);
@@ -80,6 +85,59 @@ export function compressedBodyBytes(dist: string, origin: string, url: string): 
   return content === null ? null : gzipSync(content).length;
 }
 
+/**
+ * How many more times a page is audited when a run fails at runtime: Chrome's trace recording fails
+ * now and then (NO_NAVSTART, NO_FCP, PROTOCOL_TIMEOUT and similar), which says nothing about the page.
+ * A result with scores is judged as it is, on its first measurement: a low score is never retried.
+ */
+export const MAX_EXTRA_ATTEMPTS = 2;
+
+/** One Lighthouse run of a page: its result, or undefined when Lighthouse returned none. May throw. */
+export type LighthouseRun = () => Promise<LighthouseResult | undefined>;
+
+/**
+ * The runtime failure of one run as a result with a runtimeError (an error Lighthouse threw, no
+ * result, or a result without any category), or null when the run produced a result to judge.
+ */
+export function runtimeFailure(outcome: { result?: LighthouseResult; error?: unknown }): LighthouseResult | null {
+  const failed = (code: string, message: string): LighthouseResult => ({
+    ...outcome.result, runtimeError: { code, message }, categories: outcome.result?.categories ?? {}, audits: outcome.result?.audits ?? {},
+  });
+  if (outcome.error !== undefined) {
+    const error = outcome.error as { code?: unknown; message?: unknown };
+    return failed(typeof error.code === 'string' ? error.code : 'LIGHTHOUSE_ERROR', String(error.message ?? outcome.error));
+  }
+  if (outcome.result === undefined) return failed('NO_RESULT', 'Lighthouse returned no result');
+  if (outcome.result.runtimeError) return outcome.result;
+  if (Object.keys(outcome.result.categories ?? {}).length === 0) return failed('NO_CATEGORIES', 'the result has no category');
+  return null;
+}
+
+/**
+ * Audits one page, again on a fresh page (each Lighthouse run opens its own Chrome target) when a run
+ * fails at runtime, at most MAX_EXTRA_ATTEMPTS more times, logging each retry with the page and the
+ * error code. Returns the first result that has scores, or the last runtime failure.
+ */
+export async function auditWithRetries(route: string, run: LighthouseRun,
+  log: (line: string) => void = (line) => console.log(line)): Promise<{ result: LighthouseResult; attempts: number }> {
+  let failure: LighthouseResult | null = null;
+  for (let attempt = 1; attempt <= 1 + MAX_EXTRA_ATTEMPTS; attempt += 1) {
+    let outcome: { result?: LighthouseResult; error?: unknown };
+    try {
+      outcome = { result: await run() };
+    } catch (error) {
+      outcome = { error };
+    }
+    failure = runtimeFailure(outcome);
+    if (failure === null) return { result: outcome.result!, attempts: attempt };
+    const code = failure.runtimeError!.code;
+    if (attempt <= MAX_EXTRA_ATTEMPTS) {
+      log(`RETRY ${route}: attempt ${attempt} of ${1 + MAX_EXTRA_ATTEMPTS} could not audit the page (${code}); auditing it again on a fresh page`);
+    }
+  }
+  return { result: failure!, attempts: 1 + MAX_EXTRA_ATTEMPTS };
+}
+
 async function audit(dist: string, routes: string[], preview: boolean): Promise<{ problems: string[]; summary: object[] }> {
   const server = serve(dist, 0);
   await new Promise<void>((resolve) => (server.listening ? resolve() : server.once('listening', () => resolve())));
@@ -93,21 +151,17 @@ async function audit(dist: string, routes: string[], preview: boolean): Promise<
   const summary: object[] = [];
   try {
     for (const route of routes) {
-      const runner = await lighthouse(`${origin}${route}`, {
+      // Each run connects to the browser and opens a new page of its own (Lighthouse's Node API).
+      const { result, attempts } = await auditWithRetries(route, async () => (await lighthouse(`${origin}${route}`, {
         port: debuggingPort, output: 'json', logLevel: 'error',
         onlyCategories: Object.keys(MINIMUM_SCORES), skipAudits: skippedAudits(preview),
-      });
-      if (runner === undefined) {
-        problems.push(`lighthouse: ${route}: no result`);
-        continue;
-      }
-      const result = runner.lhr as unknown as LighthouseResult;
+      }))?.lhr as unknown as LighthouseResult | undefined);
       const pageProblems = lighthouseProblems(route, result, (url) => compressedBodyBytes(dist, origin, url));
       problems.push(...pageProblems);
       const name = route === '/' ? 'index' : route.replace(/^\/|\/$/g, '').replace(/[/.]/g, '_');
-      writeFileSync(path.join(OUT, `${name}.json`), JSON.stringify(runner.lhr, null, 2) + '\n');
+      writeFileSync(path.join(OUT, `${name}.json`), JSON.stringify(result, null, 2) + '\n');
       const scores = Object.fromEntries(Object.keys(MINIMUM_SCORES).map((category) => [category, result.categories[category]?.score ?? null]));
-      summary.push({ route, scores, problems: pageProblems });
+      summary.push({ route, scores, attempts, problems: pageProblems });
       console.log(`${pageProblems.length === 0 ? 'PASS' : 'FAIL'} ${route} ${JSON.stringify(scores)}`);
     }
   } finally {

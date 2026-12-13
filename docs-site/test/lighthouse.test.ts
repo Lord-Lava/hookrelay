@@ -7,7 +7,7 @@ import { describe, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { BYTE_BUDGET, lighthouseProblems, type LighthouseResult } from '../scripts/lib/lighthouse-budget.ts';
-import { compressedBodyBytes, skippedAudits, writeOverBudgetFixture } from '../scripts/lighthouse.ts';
+import { auditWithRetries, compressedBodyBytes, MAX_EXTRA_ATTEMPTS, skippedAudits, writeOverBudgetFixture } from '../scripts/lighthouse.ts';
 import { tree } from './support.ts';
 
 function result(change: (value: LighthouseResult) => void = () => {}): LighthouseResult {
@@ -117,5 +117,73 @@ describe('Lighthouse runner', () => {
     assert.ok((compressedBodyBytes(dist, 'http://127.0.0.1:9', 'http://127.0.0.1:9/a.js') ?? 0) > 0);
     assert.equal(compressedBodyBytes(dist, 'http://127.0.0.1:9', 'http://127.0.0.1:9/%2E%2E/etc/passwd'), null);
     assert.equal(compressedBodyBytes(dist, 'http://127.0.0.1:9', 'https://cdn.example/a.js'), null);
+  });
+
+  // ==================== RUNTIME FAILURES ====================
+
+  /** Runs that return the given outcomes in turn; an Error is thrown, a result returned. */
+  function runs(outcomes: (LighthouseResult | Error | undefined)[]): { run: () => Promise<LighthouseResult | undefined>; calls: () => number } {
+    let calls = 0;
+    return {
+      run: async () => {
+        const outcome = outcomes[Math.min(calls, outcomes.length - 1)];
+        calls += 1;
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      },
+      calls: () => calls,
+    };
+  }
+
+  const noNavstart = (): LighthouseResult => ({ runtimeError: { code: 'NO_NAVSTART', message: 'Something went wrong with recording the trace' },
+    categories: {}, audits: {} });
+
+  test('givenRuntimeErrorThenSuccess_whenAudited_thenRetriedOnceAndPasses', async () => {
+    // Given: a trace-recording failure, then a good run
+    const { run, calls } = runs([noNavstart(), result()]);
+    const log: string[] = [];
+
+    // When
+    const { result: audited, attempts } = await auditWithRetries('/api/endpoints/delete-endpoint/', run, (line) => log.push(line));
+
+    // Then: the retry is logged with the page and the code, and the page passes
+    assert.equal(calls(), 2);
+    assert.equal(attempts, 2);
+    assert.deepEqual(lighthouseProblems('/api/endpoints/delete-endpoint/', audited), []);
+    assert.equal(log.length, 1);
+    assert.match(log[0]!, /^RETRY \/api\/endpoints\/delete-endpoint\/: attempt 1 of 3 .*\(NO_NAVSTART\)/);
+  });
+
+  test('givenThreeRuntimeErrors_whenAudited_thenFailsNamingThePageAndTheCode', async () => {
+    // Given: every attempt fails at runtime (one throws, one returns no categories, one NO_NAVSTART)
+    const { run, calls } = runs([Object.assign(new Error('Protocol timeout'), { code: 'PROTOCOL_TIMEOUT' }),
+      { categories: {}, audits: {} }, noNavstart()]);
+    const log: string[] = [];
+
+    // When
+    const { result: audited, attempts } = await auditWithRetries('/api/schemas/', run, (line) => log.push(line));
+
+    // Then: no fourth attempt, two retries logged, and the page fails with its last code
+    assert.equal(calls(), 1 + MAX_EXTRA_ATTEMPTS);
+    assert.equal(attempts, 3);
+    assert.deepEqual(log.map((line) => /\(([A-Z_]+)\)/.exec(line)?.[1]), ['PROTOCOL_TIMEOUT', 'NO_CATEGORIES']);
+    assert.deepEqual(lighthouseProblems('/api/schemas/', audited),
+      ['lighthouse: /api/schemas/: Lighthouse could not audit the page (NO_NAVSTART: Something went wrong with recording the trace)']);
+  });
+
+  test('givenLowScore_whenAudited_thenNotRetriedAndFailsOnTheFirstMeasurement', async () => {
+    // Given: a result with scores, one of them below the budget, then a run that would pass
+    const low = result((value) => { value.categories.performance = { score: 0.6 }; });
+    const { run, calls } = runs([low, result()]);
+    const log: string[] = [];
+
+    // When
+    const { result: audited, attempts } = await auditWithRetries('/', run, (line) => log.push(line));
+
+    // Then
+    assert.equal(calls(), 1);
+    assert.equal(attempts, 1);
+    assert.deepEqual(log, []);
+    assert.deepEqual(lighthouseProblems('/', audited), ['lighthouse: /: performance score 60 is below 95']);
   });
 });
