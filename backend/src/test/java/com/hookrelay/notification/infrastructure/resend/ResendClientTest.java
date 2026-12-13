@@ -26,7 +26,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Stream;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLProtocolException;
 import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -322,6 +325,11 @@ class ResendClientTest {
         Arguments.of(
             new ConnectTimeoutException("connect"), ResendExchange.Failure.CONNECT_TIMEOUT),
         Arguments.of(new SSLHandshakeException("handshake"), ResendExchange.Failure.TLS),
+        Arguments.of(new SSLPeerUnverifiedException("peer"), ResendExchange.Failure.TLS),
+        // A TLS failure after the handshake (a bad record, a closed session) may follow the write
+        Arguments.of(new SSLException("Tag mismatch"), ResendExchange.Failure.CONNECTION_LOST),
+        Arguments.of(
+            new SSLProtocolException("unexpected record"), ResendExchange.Failure.CONNECTION_LOST),
         Arguments.of(new SocketTimeoutException("read"), ResendExchange.Failure.TIMEOUT),
         Arguments.of(
             new SocketException("Connection reset"), ResendExchange.Failure.CONNECTION_LOST),

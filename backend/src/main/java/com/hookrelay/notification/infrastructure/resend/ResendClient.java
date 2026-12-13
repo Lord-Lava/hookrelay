@@ -13,7 +13,8 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.classic.HttpClient;
 import org.apache.hc.client5.http.config.ConnectionConfig;
@@ -184,14 +185,17 @@ public final class ResendClient implements AutoCloseable {
   /**
    * Why a request got no answer. A failure before the connection was set up means the request was
    * not written; any other means it may have been written and accepted (core re-review N1), so the
-   * fallback for an unknown cause is the conservative {@code CONNECTION_LOST}.
+   * fallback for an unknown cause is the conservative {@code CONNECTION_LOST}. Of the TLS failures
+   * only a failed handshake or an unverified peer come before the write; any other {@code
+   * SSLException} (a bad record, a closed session) can follow it and falls through to the other
+   * causes or to {@code CONNECTION_LOST} (core final review R3-2).
    */
   static ResendExchange.Failure category(Throwable failure, boolean deadlineFired) {
     if (deadlineFired) {
       return ResendExchange.Failure.DEADLINE;
     }
     for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-      if (cause instanceof SSLException) {
+      if (cause instanceof SSLHandshakeException || cause instanceof SSLPeerUnverifiedException) {
         return ResendExchange.Failure.TLS;
       }
       if (cause instanceof ConnectTimeoutException) {
