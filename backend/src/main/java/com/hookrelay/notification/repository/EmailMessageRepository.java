@@ -149,7 +149,7 @@ public class EmailMessageRepository {
               THEN m.available_at
               ELSE COALESCE(CAST(:availableAt AS timestamptz), m.available_at) END,
       retry_step = m.retry_step + :retryIncrement,
-      outcome_unknown = COALESCE(CAST(:outcomeUnknown AS boolean), m.outcome_unknown),
+      outcome_unknown = m.outcome_unknown OR CAST(:outcomeUnknown AS boolean),
       attempts = m.attempts - :attemptRestore,
       last_error_code = CASE WHEN m.expires_at <= GREATEST(:now,
                    COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
@@ -193,18 +193,19 @@ public class EmailMessageRepository {
    */
   private static final String MARK_SENT =
       "UPDATE email_messages AS m SET state = 'SENT', sent_at = :now, provider = :provider,"
-          + " provider_message_id = :providerMessageId, outcome_unknown = false, "
+          + " provider_message_id = :providerMessageId, "
           + TERMINAL_SET
           + FENCE;
 
   /**
    * Fails a claimed row; {@code :attemptRestore} gives the claim's attempt back when no request was
-   * made ({@code attempts} counts provider requests); {@code :outcomeUnknown} null keeps the flag.
+   * made ({@code attempts} counts provider requests); {@code :outcomeUnknown} sets the flag, which
+   * no statement ever clears (core final review R3-1).
    */
   private static final String FAIL_CLAIMED =
       "UPDATE email_messages AS m SET state = 'FAILED', provider = :provider,"
           + " attempts = m.attempts - :attemptRestore,"
-          + " outcome_unknown = COALESCE(CAST(:outcomeUnknown AS boolean), m.outcome_unknown), "
+          + " outcome_unknown = m.outcome_unknown OR CAST(:outcomeUnknown AS boolean), "
           + TERMINAL_SET
           + FENCE;
 
@@ -295,19 +296,24 @@ public class EmailMessageRepository {
   private static final String LOCK_BUDGET = "SELECT pg_advisory_xact_lock(:key)";
 
   /**
-   * A FAILED row the budget counts: its last provider request may have been accepted without an
-   * answer saying so ({@code outcome_unknown}: a crash or a lost database before the outcome write,
-   * a response timeout, a total-deadline abort or a connection lost after it was set up), then it
-   * expired or met the safety stop (core re-review N1). Rows whose answers were all definitive
-   * (server errors, rate limits, refusals) were never sent and do not count. Counted at its
-   * terminal time, the closest time the row records. {@code RetentionStore} keeps these rows as
-   * long as SENT ones, with this same predicate.
+   * A FAILED or CANCELLED row the budget counts (decision 54, D-E71 as clarified on 2026-12-13):
+   * one of its provider requests may have been accepted without an answer saying so ({@code
+   * outcome_unknown}: a crash or a lost database before the outcome write, a response timeout, a
+   * total-deadline abort, a connection lost after it was set up or an unexpected failure after the
+   * request). The flag is set-only: no later answer clears it, because a rate limit, a concurrent
+   * request, a refusal, a quota or an authentication answer says nothing about that earlier
+   * request, and a SENT row counts anyway (core final review R3-1). Rows whose answers were all
+   * definitive were never sent and do not count. Counted at the terminal time, the closest time the
+   * row records. {@code RetentionStore} keeps these rows as long as SENT ones, and the partial
+   * index {@code idx_email_messages_outcome_unknown} of V36 has this same predicate (both are
+   * tested).
    */
-  public static final String BUDGET_COUNTED_FAILURE = "state = 'FAILED' AND outcome_unknown";
+  public static final String BUDGET_COUNTED_UNSENT =
+      "state IN ('FAILED', 'CANCELLED') AND outcome_unknown";
 
   /**
    * The budget already used: SENT rows of the current UTC day and of the rolling window {@link
-   * #MONTHLY_WINDOW} and the FAILED rows of {@link #BUDGET_COUNTED_FAILURE} in them, plus every
+   * #MONTHLY_WINDOW} and the terminal rows of {@link #BUDGET_COUNTED_UNSENT} in them, plus every
    * SENDING row (an in-flight reservation; a crashed one stays reserved until recovery, never
    * under-counted).
    */
@@ -322,7 +328,7 @@ public class EmailMessageRepository {
               WHERE %1$s AND terminal_at > :windowStart) AS sent_in_window,
           (SELECT count(*) FROM email_messages WHERE state = 'SENDING') AS sending
       """
-          .formatted(BUDGET_COUNTED_FAILURE);
+          .formatted(BUDGET_COUNTED_UNSENT);
 
   /**
    * The claim: due waiting rows by priority and then due order (D-E46), except a row whose erasure
@@ -760,8 +766,7 @@ public class EmailMessageRepository {
                 .addValue("limit", limit),
             EmailMessageRepository::transition);
     MapSqlParameterSource parameters =
-        waitingOrExpired(
-                new MapSqlParameterSource(), now, now, true, false, "LEASE_EXPIRED", Boolean.TRUE)
+        waitingOrExpired(new MapSqlParameterSource(), now, now, true, false, "LEASE_EXPIRED", true)
             .addValue("limit", limit);
     List<Transition> recovered =
         jdbc.query(RECOVER_EXPIRED_LEASES, parameters, EmailMessageRepository::transition);
@@ -862,8 +867,7 @@ public class EmailMessageRepository {
       Fence fence, Instant availableAt, boolean counted, String errorCode, Instant now) {
     Objects.requireNonNull(availableAt, "availableAt");
     return retryOrRelease(
-        waitingOrExpired(
-            fenced(fence, now), now, availableAt, counted, false, errorCode, Boolean.FALSE));
+        waitingOrExpired(fenced(fence, now), now, availableAt, counted, false, errorCode, false));
   }
 
   /**
@@ -878,8 +882,7 @@ public class EmailMessageRepository {
       Fence fence, Instant availableAt, String errorCode, Instant now) {
     Objects.requireNonNull(availableAt, "availableAt");
     return retryOrRelease(
-        waitingOrExpired(
-            fenced(fence, now), now, availableAt, true, false, errorCode, Boolean.TRUE));
+        waitingOrExpired(fenced(fence, now), now, availableAt, true, false, errorCode, true));
   }
 
   /**
@@ -893,30 +896,20 @@ public class EmailMessageRepository {
       Fence fence, Instant availableAt, String errorCode, Instant now) {
     Objects.requireNonNull(availableAt, "availableAt");
     return retryOrRelease(
-        waitingOrExpired(fenced(fence, now), now, availableAt, true, true, errorCode, null));
+        waitingOrExpired(fenced(fence, now), now, availableAt, true, true, errorCode, false));
   }
 
   /**
    * Releases a claimed row unchanged: due as before, its attempt and retry step as before the claim
-   * (no request was made, or the outcome holds the instance), or fails it as expired.
+   * (no request was made, or the answer holds the instance: an authentication failure or an
+   * exhausted quota, which says nothing about an earlier request, so {@code outcome_unknown} stays
+   * as it was), or fails it as expired.
    *
    * @return the row's new state, or empty when the fence failed
    */
   public Optional<EmailMessageState> releaseUnchanged(Fence fence, String code, Instant now) {
-    return retryOrRelease(waitingOrExpired(fenced(fence, now), now, null, false, true, code, null));
-  }
-
-  /**
-   * Releases a claimed row unchanged after a definitive provider answer that holds the instance (an
-   * authentication failure or an exhausted quota): as {@link #releaseUnchanged}, and the answer
-   * clears {@code outcome_unknown}.
-   *
-   * @return the row's new state, or empty when the fence failed
-   */
-  public Optional<EmailMessageState> releaseUnchangedAfterAnswer(
-      Fence fence, String code, Instant now) {
     return retryOrRelease(
-        waitingOrExpired(fenced(fence, now), now, null, false, true, code, Boolean.FALSE));
+        waitingOrExpired(fenced(fence, now), now, null, false, true, code, false));
   }
 
   /**
@@ -933,7 +926,8 @@ public class EmailMessageRepository {
   /**
    * Fails a claimed row for good, as {@link #failClaimed(Fence, FailureReason, String, Instant)};
    * with {@code outcomeUnknown} the last request may have been accepted without an answer saying so
-   * (the safety stop after an ambiguous failure), so the row keeps counting against the budget.
+   * (the safety stop after an ambiguous failure), so the row counts against the budget. Without it
+   * the flag stays as the earlier attempts left it.
    *
    * @return whether the fence held
    */
@@ -944,8 +938,8 @@ public class EmailMessageRepository {
             .addValue("code", reason.name())
             .addValue("provider", provider, Types.VARCHAR)
             .addValue("attemptRestore", provider == null ? 1 : 0)
-            // No request: the flag stays as the earlier attempts left it; an answer decides it
-            .addValue("outcomeUnknown", provider == null ? null : outcomeUnknown, Types.BOOLEAN);
+            // Set-only: a request whose outcome is unknown sets the flag; nothing clears it
+            .addValue("outcomeUnknown", provider != null && outcomeUnknown, Types.BOOLEAN);
     return jdbc.update(FAIL_CLAIMED, parameters) == 1;
   }
 
@@ -1016,7 +1010,8 @@ public class EmailMessageRepository {
   }
 
   /**
-   * @param outcomeUnknown the new {@code outcome_unknown}, or null to keep it (no request made)
+   * @param outcomeUnknown whether this attempt's outcome is unknown, which sets {@code
+   *     outcome_unknown}; false keeps the flag as it was (it is never cleared)
    */
   private static MapSqlParameterSource waitingOrExpired(
       MapSqlParameterSource parameters,
@@ -1025,7 +1020,7 @@ public class EmailMessageRepository {
       boolean counted,
       boolean restoreAttempt,
       String code,
-      Boolean outcomeUnknown) {
+      boolean outcomeUnknown) {
     return parameters
         .addValue("outcomeUnknown", outcomeUnknown, Types.BOOLEAN)
         .addValue("now", Timestamp.from(now))

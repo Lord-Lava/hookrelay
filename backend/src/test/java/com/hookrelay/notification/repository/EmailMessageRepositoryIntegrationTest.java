@@ -483,30 +483,68 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     assertThat(use.sending()).isEqualTo(1);
   }
 
-  /** How a message ended FAILED (core re-review N1: only an unknown outcome may have been sent). */
-  enum FailedHistory {
-    SERVER_ERRORS_THEN_SAFETY_STOP(0),
-    SERVER_ERRORS_THEN_EXPIRED(0),
-    CRASH_THEN_EXPIRED(1),
-    TIMEOUT_THEN_EXPIRED(1),
-    TIMEOUT_THEN_SERVER_ERROR_THEN_EXPIRED(0),
-    TIMEOUTS_THEN_SAFETY_STOP(1),
-    PROVIDER_REJECTED(0),
-    NO_REQUEST(0);
+  /**
+   * How a message ended (decision 54, D-E71 as clarified on 2026-12-13): it counts against the
+   * budget once any attempt had an unknown outcome, whatever came after, because that attempt may
+   * have been sent; a message whose answers were all definitive never counts.
+   */
+  enum TerminalHistory {
+    SERVER_ERRORS_THEN_SAFETY_STOP(0, "FAILED"),
+    SERVER_ERRORS_THEN_EXPIRED(0, "FAILED"),
+    DEFINITIVE_ANSWERS_ONLY_THEN_REJECTED(0, "FAILED"),
+    CRASH_THEN_EXPIRED(1, "FAILED"),
+    TIMEOUT_THEN_EXPIRED(1, "FAILED"),
+    TIMEOUT_THEN_SERVER_ERROR_THEN_EXPIRED(1, "FAILED"),
+    TIMEOUT_THEN_RATE_LIMIT_THEN_SERVER_ERRORS_THEN_EXPIRED(1, "FAILED"),
+    TIMEOUT_THEN_CONCURRENT_REQUEST_THEN_REJECTED(1, "FAILED"),
+    TIMEOUTS_THEN_SAFETY_STOP(1, "FAILED"),
+    TIMEOUT_THEN_CANCELLED(1, "CANCELLED"),
+    CANCELLED_BEFORE_ANY_REQUEST(0, "CANCELLED"),
+    PROVIDER_REJECTED(0, "FAILED"),
+    NO_REQUEST(0, "FAILED");
 
     final int counted;
+    final String state;
 
-    FailedHistory(int counted) {
+    TerminalHistory(int counted, String state) {
       this.counted = counted;
+      this.state = state;
     }
   }
 
+  @Test
+  void givenTheBudgetPredicate_whenComparedWithTheMigrationsPartialIndex_thenTheyAreTheSame() {
+    // Given: PostgreSQL's own form of the shared predicate, from a scratch index dropped below
+    jdbc.execute(
+        "CREATE INDEX scratch_budget_predicate ON email_messages (terminal_at) WHERE "
+            + EmailMessageRepository.BUDGET_COUNTED_UNSENT);
+    try {
+      // When
+      String migration = indexPredicate("idx_email_messages_outcome_unknown");
+      String shared = indexPredicate("scratch_budget_predicate");
+
+      // Then: the budget's count can walk the index of V36 (EmailClaimPlanIntegrationTest), and the
+      // retention floor uses the same constant
+      assertThat(migration).isNotBlank().isEqualTo(shared);
+    } finally {
+      jdbc.execute("DROP INDEX scratch_budget_predicate");
+    }
+  }
+
+  private String indexPredicate(String index) {
+    return jdbc.queryForObject(
+        "SELECT pg_get_expr(indpred, indrelid) FROM pg_index WHERE indexrelid = ?::regclass",
+        String.class,
+        index);
+  }
+
   @ParameterizedTest
-  @EnumSource(FailedHistory.class)
-  void givenFailedMessage_whenBudgetRead_thenCountedOnlyWhenTheLastOutcomeIsUnknown(
-      FailedHistory history) {
-    // Given: a message driven to FAILED through the repository with realistic attempts
-    insert(START, Duration.ofHours(1));
+  @EnumSource(TerminalHistory.class)
+  void givenTerminalMessage_whenBudgetRead_thenCountedOnceAnyAttemptHadAnUnknownOutcome(
+      TerminalHistory history) {
+    // Given: a message driven to its end through the repository with realistic attempts
+    UUID subject = UUID.randomUUID();
+    insert(START, Duration.ofHours(1), organizationId, subject);
     Instant end = START.plus(Duration.ofHours(2));
     switch (history) {
       case SERVER_ERRORS_THEN_SAFETY_STOP -> {
@@ -519,6 +557,14 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
       case SERVER_ERRORS_THEN_EXPIRED -> {
         repository.scheduleRetry(claimOne(START).fence(OWNER), START, true, "HTTP_5XX", START);
         repository.expireOverdue(end, 200);
+      }
+      case DEFINITIVE_ANSWERS_ONLY_THEN_REJECTED -> {
+        repository.scheduleRetry(claimOne(START).fence(OWNER), START, true, "HTTP_5XX", START);
+        repository.scheduleRetry(claimOne(START).fence(OWNER), START, false, "RATE_LIMITED", START);
+        repository.scheduleRetry(
+            claimOne(START).fence(OWNER), START, false, "CONCURRENT_IDEMPOTENT_REQUESTS", START);
+        repository.failClaimed(
+            claimOne(START).fence(OWNER), FailureReason.PROVIDER_REJECTED, "resend", START);
       }
       case CRASH_THEN_EXPIRED -> {
         claimOne(START);
@@ -536,6 +582,27 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
         repository.scheduleRetry(claimOne(START).fence(OWNER), START, true, "HTTP_5XX", START);
         repository.expireOverdue(end, 200);
       }
+      case TIMEOUT_THEN_RATE_LIMIT_THEN_SERVER_ERRORS_THEN_EXPIRED -> {
+        repository.scheduleRetryOutcomeUnknown(
+            claimOne(START).fence(OWNER), START, "TIMEOUT", START);
+        repository.scheduleRetry(claimOne(START).fence(OWNER), START, false, "RATE_LIMITED", START);
+        repository.scheduleRetry(claimOne(START).fence(OWNER), START, true, "HTTP_5XX", START);
+        repository.scheduleRetry(claimOne(START).fence(OWNER), START, true, "HTTP_5XX", START);
+        repository.expireOverdue(end, 200);
+      }
+      case TIMEOUT_THEN_CONCURRENT_REQUEST_THEN_REJECTED -> {
+        // A 409 concurrent_idempotent_requests means the earlier request is still in flight, and
+        // invalid_idempotent_request says nothing about whether it was sent
+        repository.scheduleRetryOutcomeUnknown(
+            claimOne(START).fence(OWNER), START, "TIMEOUT", START);
+        repository.scheduleRetry(
+            claimOne(START).fence(OWNER), START, false, "CONCURRENT_IDEMPOTENT_REQUESTS", START);
+        repository.failClaimed(
+            claimOne(START).fence(OWNER),
+            FailureReason.PROVIDER_IDEMPOTENCY_CONFLICT,
+            "resend",
+            START);
+      }
       case TIMEOUTS_THEN_SAFETY_STOP -> {
         for (int attempt = 1; attempt < 40; attempt++) {
           repository.scheduleRetryOutcomeUnknown(
@@ -544,6 +611,24 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
         repository.failClaimed(
             claimOne(START).fence(OWNER), FailureReason.MAX_ATTEMPTS, "resend", true, START);
       }
+      case TIMEOUT_THEN_CANCELLED -> {
+        // The invitee accepts while the retry waits: the first request may have been sent
+        repository.scheduleRetryOutcomeUnknown(
+            claimOne(START).fence(OWNER), START, "TIMEOUT", START);
+        repository.cancelWaitingForSubjects(
+            organizationId,
+            EmailSubjectType.API_KEY,
+            List.of(subject),
+            CancelReason.INVITATION_CLOSED,
+            START);
+      }
+      case CANCELLED_BEFORE_ANY_REQUEST ->
+          repository.cancelWaitingForSubjects(
+              organizationId,
+              EmailSubjectType.API_KEY,
+              List.of(subject),
+              CancelReason.INVITATION_CLOSED,
+              START);
       case PROVIDER_REJECTED ->
           repository.failClaimed(
               claimOne(START).fence(OWNER), FailureReason.PROVIDER_REJECTED, "resend", START);
@@ -555,9 +640,9 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     // When
     BudgetUse use = repository.budgetUse(end);
 
-    // Then: a FAILED row counts only when its last request may have been accepted
+    // Then: a terminal row counts once any of its requests may have been accepted
     assertThat(jdbc.queryForObject("SELECT state FROM email_messages", String.class))
-        .isEqualTo("FAILED");
+        .isEqualTo(history.state);
     assertThat(use.sentToday()).isEqualTo(history.counted);
     assertThat(use.sentInWindow()).isEqualTo(history.counted);
     assertThat(use.sending()).isZero();

@@ -586,10 +586,13 @@ public class EmailDispatchJob {
         () -> fencedOutcome(message));
   }
 
-  /** Releases the current message after a definitive answer that holds the instance. */
+  /**
+   * Releases the current message unchanged after an answer that holds the instance (a quota or an
+   * authentication answer); it says nothing about an earlier request, so an unknown outcome stays.
+   */
   private void releaseAfterAnswer(ClaimedEmail message, Fence fence, String code) {
     repository
-        .releaseUnchangedAfterAnswer(fence, code, clock.instant())
+        .releaseUnchanged(fence, code, clock.instant())
         .ifPresentOrElse(
             state -> {
               if (state == EmailMessageState.FAILED) {

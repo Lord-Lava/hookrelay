@@ -102,9 +102,6 @@ class EmailDispatchJobTest {
     lenient()
         .when(repository.scheduleRetryOutcomeUnknown(any(), any(), anyString(), any()))
         .thenReturn(Optional.of(EmailMessageState.RETRY_SCHEDULED));
-    lenient()
-        .when(repository.releaseUnchangedAfterAnswer(any(), anyString(), any()))
-        .thenReturn(Optional.of(EmailMessageState.RETRY_SCHEDULED));
     lenient().when(repository.markSent(any(), anyString(), any(), any())).thenReturn(true);
   }
 
@@ -507,10 +504,9 @@ class EmailDispatchJobTest {
     // Then
     assertThat(pauseMinutes).containsExactly(5L, 10L, 20L, 30L, 30L);
     verify(sender, times(5)).send(any());
-    // each refused message after the answer, each batch's other message without a request
-    verify(repository, times(5))
-        .releaseUnchangedAfterAnswer(any(), eq(EmailErrorCodes.PROVIDER_AUTH), any());
-    verify(repository, times(5)).releaseUnchanged(any(), eq(EmailErrorCodes.PROVIDER_AUTH), any());
+    // each refused message after the answer and each batch's other message without a request,
+    // both unchanged: a refusal says nothing about an earlier request, so no flag is cleared (R3-1)
+    verify(repository, times(10)).releaseUnchanged(any(), eq(EmailErrorCodes.PROVIDER_AUTH), any());
     assertThat(loopFailures()).isZero();
     assertThat(lastSuccess()).isPositive();
     assertThat(gauge(HookRelayMeters.EMAIL_HOLD, "reason", "auth")).isEqualTo(0.0);
@@ -556,12 +552,12 @@ class EmailDispatchJobTest {
     // When
     TickResult result = job.tick();
 
-    // Then: both released unchanged, one request made, held until 00:00 UTC
+    // Then: both released unchanged, one request made, held until 00:00 UTC; the quota answer says
+    // nothing about an earlier request of the first, so it keeps any unknown outcome (R3-1)
     assertThat(result.held()).isTrue();
     verify(sender, times(1)).send(any());
     verify(repository)
-        .releaseUnchangedAfterAnswer(
-            first.fence(OWNER), EmailErrorCodes.DAILY_QUOTA_EXCEEDED, START);
+        .releaseUnchanged(first.fence(OWNER), EmailErrorCodes.DAILY_QUOTA_EXCEEDED, START);
     verify(repository)
         .releaseUnchanged(second.fence(OWNER), EmailErrorCodes.DAILY_QUOTA_EXCEEDED, START);
     assertThat(job.holds().quotaUntil()).isEqualTo(Instant.parse("2026-12-15T00:00:00Z"));

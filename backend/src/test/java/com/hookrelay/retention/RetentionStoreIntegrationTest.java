@@ -746,13 +746,15 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(fixtures.exists("email_messages", "id", younger)).isTrue();
   }
 
-  @Test
-  void givenPossiblyDeliveredFailedEmailAroundTheBudgetFloor_whenPurged_thenKeptLikeASentOne() {
-    // Given: FAILED rows the budget counts (their last outcome is unknown) an hour either side of
-    // the 32-day floor, and one with a known outcome inside the floor
-    UUID older = emailRow("FAILED", RetentionStore.SENT_EMAIL_MIN_AGE.plusHours(1), 1, true);
-    UUID younger = emailRow("FAILED", RetentionStore.SENT_EMAIL_MIN_AGE.minusHours(1), 1, true);
-    UUID known = emailRow("FAILED", RetentionStore.SENT_EMAIL_MIN_AGE.minusHours(1), 40, false);
+  @ParameterizedTest
+  @ValueSource(strings = {"FAILED", "CANCELLED"})
+  void givenPossiblyDeliveredEmailAroundTheBudgetFloor_whenPurged_thenKeptLikeASentOne(
+      String state) {
+    // Given: rows the budget counts (an attempt's outcome was unknown) an hour either side of the
+    // 32-day floor, and one whose answers were all definitive inside the floor
+    UUID older = emailRow(state, RetentionStore.SENT_EMAIL_MIN_AGE.plusHours(1), 1, true);
+    UUID younger = emailRow(state, RetentionStore.SENT_EMAIL_MIN_AGE.minusHours(1), 1, true);
+    UUID known = emailRow(state, RetentionStore.SENT_EMAIL_MIN_AGE.minusHours(1), 40, false);
 
     // When
     store.purgeEmailMessages(Duration.ofDays(30), 500);
