@@ -288,6 +288,20 @@ class ReleaseNotesGateTest(unittest.TestCase):
                          'period 5 minutes, grace 10 minutes', '`*/5 4-18 * * *`'):
             self.assertIn(required, text)
         self.assertNotIn('**Placeholder', text)
+
+    def test_givenV031Notes_whenRead_thenTheyNameTheRenderOfDecision47AndItsProofOnTheBetaHost(self):
+        # Given / When
+        text = (NOTES / 'v0.3.1.md').read_text(encoding='utf-8')
+        steps = ' '.join(text.split('## Changes', 1)[0].split())  # the text as one line, whatever its wrapping
+
+        # Then: the derived /fail URL needs a render with this release's script before deploy.sh (decision 47)
+        self.assertTrue(text.startswith('## Mandatory upgrade steps\n'))
+        self.assertNotIn('None.', steps)
+        for required in ('deploy/bin/unlock.sh', 'alertmanager-heartbeat-fail-url', 'alertmanager-heartbeat-url',
+                         'no new secret in the store', 'Prove the failure signal on the beta host', 'step 0 of E7'):
+            self.assertIn(required, steps)
+        self.assertIn('HookRelayAlertEmailFailing', text)
+        self.assertNotIn('**Placeholder', text)
         self.assertNotRegex(text, r'https://hc-ping\.com/[0-9a-f-]{8,}')  # never a real ping URL
 
 
