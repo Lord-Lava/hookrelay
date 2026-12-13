@@ -2110,7 +2110,7 @@ export interface components {
         };
         /** @description The address to invite and the role. The address is trimmed and stored in lower case. Other properties are ignored: the organization is always the path's. */
         InvitationRequest: {
-            /** @description 3 to 320 printable ASCII characters after trimming (a subset of the RFC 5322 addr-spec): no white space or control characters, exactly one @ with characters before and after it. */
+            /** @description 3 to 320 printable ASCII characters after trimming (a subset of the RFC 5322 addr-spec): no white space or control characters, exactly one @ with characters before and after it, and none of the address-header characters , ; < > " ( ) [ ] \ : (an address that could not be mailed answers 400). */
             email: string;
             role: components["schemas"]["MemberRole"];
         };

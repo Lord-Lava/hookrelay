@@ -32,6 +32,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -165,6 +167,50 @@ class InvitationEmailHttpIntegrationTest extends AbstractHookRelayIntegrationTes
         .containsEntry("cancel_reason", "INVITATION_CLOSED")
         .containsEntry("content_ciphertext", null)
         .containsEntry("subject_fingerprint", null);
+  }
+
+  // ==================== ADDRESS AND INVITER SHAPES (features review M1) ====================
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"a,b@example.com", "x<y@example.com", "\"q\"@example.com", "a:b@example.com"})
+  void givenAddressWithHeaderCharacters_whenInvited_then400AndNothingStored(String address)
+      throws Exception {
+    // Given
+    ConsoleUser owner = fixtures.user("owner");
+    UUID organization = fixtures.organization("Acme", members(owner, "owner"));
+
+    // When
+    HttpResponse<String> response = invite(owner, organization, address, "developer");
+
+    // Then: refused at the boundary (not a 500 from the envelope), without echoing the value
+    OpenApiContract.expect(response, 400);
+    assertThat(mapper.readTree(response.body()).path("detail").asString())
+        .isEqualTo(InvitationRequest.EMAIL_DETAIL);
+    assertThat(response.body()).doesNotContain(address);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM organization_invitations", Long.class))
+        .isZero();
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM email_messages", Long.class)).isZero();
+  }
+
+  @Test
+  void givenInviterWithUnusualStoredAddress_whenInvited_thenCreatedAndInviterShownAsText()
+      throws Exception {
+    // Given: the creator's stored address has characters an address header may not carry
+    ConsoleUser owner = fixtures.user("owner(ops)");
+    ConsoleUser invitee = fixtures.user("invitee");
+    UUID organization = fixtures.organization("Acme", members(owner, "owner"));
+
+    // When
+    HttpResponse<String> created = invite(owner, organization, invitee.email(), "developer");
+    job.tick();
+
+    // Then: the invitation is created and its email names the inviter as plain text
+    OpenApiContract.expect(created, 201);
+    assertThat(RESEND.mailbox()).hasSize(1);
+    assertThat(delivered(0).path("text").asString())
+        .contains(owner.email() + " invited you to join Acme");
+    assertThat(delivered(0).path("html").asString()).contains("owner(ops)-");
   }
 
   @Test

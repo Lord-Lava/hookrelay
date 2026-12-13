@@ -4251,8 +4251,10 @@ the user who accepted. The invitation flows are drawn in
    every organization it leaves (actor SYSTEM, reason `creator-deleted`); acceptance repeats the
    check (item 4), so an invitation sent before a removal or demotion cannot restore the role.
 6. **Address syntax.** The address is trimmed, 3 to 320 characters of printable ASCII without
-   white space, with exactly one `@` that is neither first nor last, and lower-cased with
-   `Locale.ROOT` (the plan's subset of an RFC 5322 addr-spec). Non-ASCII addresses are refused:
+   white space, with exactly one `@` that is neither first nor last and none of the header
+   characters `,;<>"()[]\:` (since the invitation email, the shape `EmailAddresses` mails to;
+   such an address answers 400 `invalid-request`), and lower-cased with `Locale.ROOT` (the plan's
+   subset of an RFC 5322 addr-spec). Non-ASCII addresses are refused:
    Java's and PostgreSQL's lower-casing agree on ASCII only, and the column's CHECK compares with
    `lower()`.
 7. **Configuration.** `hookrelay.console.invitations.ttl` (7 days, 1 h to 30 d),

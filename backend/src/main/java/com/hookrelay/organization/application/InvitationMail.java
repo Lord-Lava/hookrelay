@@ -78,9 +78,12 @@ public class InvitationMail {
         Map.of(
             "organization", EmailParameter.text(organizationName),
             "inviter",
-                invitation.createdByEmail() == null
+                // Plain user text, not EmailParameter.email: the creator's stored address comes
+                // from
+                // the identity provider and need not have the shape of a recipient (review M1)
+                invitation.createdByEmail() == null || invitation.createdByEmail().isBlank()
                     ? EmailParameter.fixed(INVITER_FALLBACK)
-                    : EmailParameter.email(invitation.createdByEmail()),
+                    : EmailParameter.text(invitation.createdByEmail()),
             "role", EmailParameter.fixed(invitation.role().databaseValue()),
             "expiresAt", EmailParameter.time(invitation.expiresAt()),
             "acceptLink", EmailParameter.link(links.accept(token)));
