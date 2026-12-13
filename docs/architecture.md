@@ -305,7 +305,7 @@ job, and stay forward-only afterwards. The step-by-step cut-over, the recovery a
 overlap and the diagnosis queries are in
 [`runbooks/deploy-rollback-rollforward.md`](runbooks/deploy-rollback-rollforward.md) (section A).
 
-**Amendment (step E1 of `docs/EMAIL_PLAN.md`, 2026-12-12).** The master key of
+**Amendment (step E2 of `docs/EMAIL_PLAN.md`, 2026-12-12).** The master key of
 `hookrelay.signing.encryption-key` also encrypts the content of queued transactional email
 (`security.EmailContentCipher`, [ADR-041](#adr-041-transactional-email-postgresql-email-outbox-provider-port-resend-https-adapter-encrypted-content-at-rest)):
 AES-256-GCM with a fresh 96-bit nonce under the current key, the key version stored beside the

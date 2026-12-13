@@ -95,7 +95,7 @@ run named in this paragraph covers a later commit; a commit that changes the tre
 | Dashboard product pages (organizations, members and invitations, projects and API keys, endpoints, deliveries, replay and event payloads, account deletion, organization deactivation and the audit log) | Implemented on `main` (steps F.4 to F.7 of [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md), PRs #62, #63, #67 and #71; the accessibility and hardening pass F.9 in PR #73, recorded in [`docs/verification/dashboard-accessibility.md`](docs/verification/dashboard-accessibility.md), not a conformance claim); not yet deployed on a beta host | Playwright journeys in `frontend/e2e/`, run by the `frontend-e2e` jobs of `verify.yml` |
 | Batch replay, billing (with the dashboard's usage and billing pages, step F.8) | Not implemented | not in the remediation plan; the dashboard and billing are planned in [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md) and [`docs/BILLING_PLAN.md`](docs/BILLING_PLAN.md); the dashboard's interface design (APPROVED 2026-12-09, for steps F.4 to F.7) is [`docs/design/dashboard.md`](docs/design/dashboard.md) |
 | Public developer documentation (`docs.hook-relay.dev`: quickstart, concepts, guides, API reference, errors, changelog) | Not implemented; planned in [`docs/DEVELOPER_DOCS_PLAN.md`](docs/DEVELOPER_DOCS_PLAN.md) (steps DD.1 to DD.7, starting after release v0.3.0); a prerequisite for external customer onboarding (maintainer decision D-DD17, 2026-12-11) | — |
-| Transactional email from the backend (invitations emailed to the invitee, reminders, API key, signing-secret and membership notifications; durable PostgreSQL email outbox; Resend HTTPS API) | Not implemented; planned in [`docs/EMAIL_PLAN.md`](docs/EMAIL_PLAN.md) (milestones E1 to E7, one feature PR; Keycloak's verification and reset mails are a separate change) | — |
+| Transactional email from the backend (invitations emailed to the invitee, reminders, API key, signing-secret and membership notifications; durable PostgreSQL email outbox; Resend HTTPS API) | Implemented in milestones E1 to E6 of [`docs/EMAIL_PLAN.md`](docs/EMAIL_PLAN.md) (one feature pull request; ADR-041); not enabled on the beta host, which keeps `HOOKRELAY_EMAIL_ENABLED=false` while its console is off (decision D-E28); the operator's staging verification E7 is not yet run; Keycloak's verification and reset mails are a separate change | `EmailOutboxIntegrationTest`, `EmailFailureInjectionIntegrationTest`, `InvitationEmailHttpIntegrationTest`, `SecurityNotificationHttpIntegrationTest`, the email alerts' `promtool` scenarios, the fake Resend of the dashboard e2e and the live topology check (`scripts/fake-resend.py`); runbook [`docs/runbooks/email-delivery.md`](docs/runbooks/email-delivery.md) |
 
 ## Quickstart
 
@@ -208,7 +208,7 @@ tests use `test`; the private beta and every later environment run `prod`
 (`SPRING_PROFILES_ACTIVE=prod`, never together with `local`). Before any bean is created, `prod`
 refuses unsafe or incomplete configuration, such as a missing `SIGNING_ENCRYPTION_KEY`, a local or
 default password, the development API key, plain-text logs or test-only flags, and names every
-offending property without its value (rules CFG-01 to CFG-14). Every key, its default and its
+offending property without its value (rules CFG-01 to CFG-21). Every key, its default and its
 value per environment are in [`docs/configuration.md`](docs/configuration.md).
 
 ## API overview
