@@ -32,8 +32,10 @@ import com.hookrelay.notification.infrastructure.resend.ResendClient;
 import com.hookrelay.notification.infrastructure.resend.ResendEmailSender;
 import com.hookrelay.notification.infrastructure.resend.ResendProperties;
 import com.hookrelay.notification.repository.EmailMessageRepository;
+import com.hookrelay.notification.repository.EmailMessageRepository.ClaimedEmail;
 import com.hookrelay.notification.repository.EmailMessageRepository.DeliveryState;
 import com.hookrelay.security.EmailContentCipher;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.concurrency.Races;
 import com.hookrelay.testsupport.email.EmailFixtures;
 import com.hookrelay.testsupport.email.EmailFixtures.Recipient;
@@ -43,6 +45,7 @@ import com.hookrelay.testsupport.email.FakeResendServer.Delivered;
 import com.hookrelay.testsupport.email.FakeResendServer.RecordedRequest;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.hookrelay.testsupport.time.MutableClock;
+import com.hookrelay.testsupport.time.Poll;
 import com.hookrelay.testsupport.tls.TestCertificates;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -60,11 +63,17 @@ import java.util.Optional;
 import java.util.SplittableRandom;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -79,6 +88,9 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -135,6 +147,7 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
   @Autowired private TransactionTemplate transactions;
   @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private MeterRegistry contextRegistry;
+  @Autowired private DataSource dataSource;
 
   private EmailFixtures fixtures;
   private UUID organization;
@@ -274,6 +287,61 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
         .containsEntry("content_ciphertext", null)
         .containsEntry("subject_fingerprint", null);
     assertThat(RESEND.requestsWithKey(sending.toString())).hasSize(1);
+  }
+
+  @Test
+  void givenWorkerReleasesTheRowBetweenErasureStatements_whenErased_thenStillCancelledNotSent()
+      throws Exception {
+    // Given: an invitation mail to the owner's address that a worker is sending (core re-review
+    // N2: the worker moves it back to waiting right after the erasure's first statement)
+    UUID id =
+        enqueue(
+            EmailFixtures.invitation(
+                organization, UUID.randomUUID(), owner.address(), START.plus(Duration.ofDays(7))));
+    ClaimedEmail claimed =
+        repository
+            .claim("racing-worker", clock.instant(), Duration.ofMinutes(2), 1, 0, 0)
+            .messages()
+            .getFirst();
+    ExecutorService worker = Executors.newSingleThreadExecutor();
+    AtomicReference<Future<?>> release = new AtomicReference<>();
+    Runnable afterFirstStatement =
+        () -> {
+          if (release.get() != null) {
+            return;
+          }
+          release.set(
+              worker.submit(() ->
+                  repository.scheduleRetry(
+                      claimed.fence("racing-worker"),
+                      clock.instant(),
+                      true,
+                      "HTTP_5XX",
+                      clock.instant())));
+          Poll.until(
+              Duration.ofSeconds(10),
+              "the worker's write done or waiting for the erasure's row lock",
+              () -> release.get().isDone() || waitsForARowLock());
+        };
+    EmailMessageRepository erasing =
+        new EmailMessageRepository(hookedJdbc(afterFirstStatement), transactions);
+
+    // When: the erasure of the owner's account (offboarding transaction 2), then a tick
+    try {
+      transactions.executeWithoutResult(
+          status -> erasing.eraseForDeletedUser(owner.id(), owner.address(), clock.instant()));
+      release.get().get(30, TimeUnit.SECONDS);
+      contextJob.tick();
+    } finally {
+      BoundedShutdown.stopOrFail(worker, Duration.ofSeconds(10));
+    }
+
+    // Then: the erasure finished on the row the worker gave back; it was never sent again
+    assertThat(fixtures.row(id))
+        .containsEntry("state", "CANCELLED")
+        .containsEntry("last_error_code", "RECIPIENT_DELETED")
+        .containsEntry("recipient_address", null);
+    assertThat(RESEND.requests()).isEmpty();
   }
 
   @Test
@@ -1640,6 +1708,35 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
             new ResendProperties(RESEND.baseUrl(), apiKey, null, null, null, null, null),
             "HookRelay/test",
             TestCertificates.clientSslContext()));
+  }
+
+  /** A JDBC template on the context's data source that runs {@code hook} after every statement. */
+  private NamedParameterJdbcTemplate hookedJdbc(Runnable hook) {
+    return new NamedParameterJdbcTemplate(dataSource) {
+      @Override
+      public int update(String sql, SqlParameterSource parameters) {
+        int changed = super.update(sql, parameters);
+        hook.run();
+        return changed;
+      }
+
+      @Override
+      public <T> List<T> query(String sql, SqlParameterSource parameters, RowMapper<T> rows) {
+        List<T> result = super.query(sql, parameters, rows);
+        hook.run();
+        return result;
+      }
+    };
+  }
+
+  /** Whether a session waits for a row lock of email_messages. */
+  private boolean waitsForARowLock() {
+    Integer waiting =
+        jdbc.queryForObject(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+                + " AND query LIKE '%email_messages%'",
+            Integer.class);
+    return waiting != null && waiting > 0;
   }
 
   /** Runs the owner's erasure (offboarding transaction 2) while the provider request is made. */

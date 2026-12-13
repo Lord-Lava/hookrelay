@@ -462,16 +462,20 @@ public class EmailMessageRepository {
           """;
 
   /**
-   * Erasure of the rows step 1 cannot take because a worker is sending them (review L3): marked, so
-   * the terminal transition clears their address and a row back to waiting is cancelled instead of
-   * claimed ({@link #COMPLETE_PENDING_ERASURES}).
+   * Erasure step 0 (review L3, core re-review N2): every non-terminal row the erasure takes is
+   * marked first, in the erasure's transaction, which so holds its row lock. A row a worker is
+   * sending keeps the mark through its fenced write (the write waits for the lock), so its terminal
+   * transition clears the address and a row back to waiting is cancelled instead of claimed ({@link
+   * #COMPLETE_PENDING_ERASURES}); no row can go from sending to waiting between this statement and
+   * the cancellation of step 1 unmarked.
    */
-  private static final String ERASE_MARK_SENDING =
+  private static final String ERASE_MARK =
       """
       UPDATE email_messages AS m SET erasure_pending = true
-      WHERE m.state = 'SENDING' AND NOT m.erasure_pending
+      WHERE m.state IN ('PENDING', 'RETRY_SCHEDULED', 'SENDING')
         AND ((m.recipient_user_id = :userId AND m.kind <> 'ACCOUNT_DELETION_REQUESTED')
              OR (m.subject_type = 'INVITATION' AND m.recipient_address = :address))
+      RETURNING m.state
       """;
 
   /**
@@ -678,9 +682,14 @@ public class EmailMessageRepository {
             .addValue("address", confirmedAddress, Types.VARCHAR)
             .addValue("code", CancelReason.RECIPIENT_DELETED.name())
             .addValue("now", Timestamp.from(now));
+    // Mark first, then cancel what waits (core re-review N2)
+    int deferred =
+        (int)
+            jdbc.query(ERASE_MARK, parameters, (rs, row) -> rs.getString("state")).stream()
+                .filter("SENDING"::equals)
+                .count();
     List<Transition> cancelled =
         jdbc.query(ERASE_CANCEL_WAITING, parameters, EmailMessageRepository::transition);
-    int deferred = jdbc.update(ERASE_MARK_SENDING, parameters);
     int erased = jdbc.update(ERASE_TERMINAL_ADDRESSES, parameters);
     return new Erasure(cancelled, erased, deferred);
   }
