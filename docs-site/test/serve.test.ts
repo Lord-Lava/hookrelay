@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { fileFor, headersFor, parseHeaders } from '../scripts/serve.ts';
+import { compresses, fileFor, headersFor, parseHeaders } from '../scripts/serve.ts';
 
 const HEADERS = '/*\n  X-Frame-Options: DENY\n  Cache-Control: public, max-age=0\n/_astro/*\n  ! Cache-Control\n  Cache-Control: immutable\n  X-Extra: a\n/_astro/x.js\n  X-Extra: b\n';
 
@@ -34,6 +34,16 @@ describe('local _headers emulation', () => {
     for (const pathname of ['/../dist-secret/key.txt', '/../dist/../outside.txt', '/../package.json', '/a\0b']) {
       assert.equal(fileFor(dist, pathname), null, pathname);
     }
+  });
+
+  test('givenTextFileAndAcceptedGzip_whenServed_thenCompressedOnlyThen', () => {
+    // When / Then: text is compressed for a client that accepts gzip, never otherwise
+    assert.equal(compresses('dist/index.html', 'gzip, deflate, br'), true);
+    assert.equal(compresses('dist/_astro/a.js', 'br;q=1.0, gzip;q=0.8'), true);
+    assert.equal(compresses('dist/index.html', 'gzip;q=0'), false);
+    assert.equal(compresses('dist/index.html', 'br'), false);
+    assert.equal(compresses('dist/index.html', undefined), false);
+    assert.equal(compresses('dist/pagefind/wasm.en.pagefind', 'gzip'), false);
   });
 
   test('givenHeaderBeforeAnyPath_whenParsed_thenThrows', () => {

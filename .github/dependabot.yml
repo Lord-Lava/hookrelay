@@ -153,8 +153,10 @@ updates:
   # policy, licence allowlist, audit gate, npm ls --all, the CSP hash set, which a Starlight or Astro
   # update usually changes). Routine minor and patch updates arrive as one pull request; Astro,
   # Starlight (0.x: a minor can break) and @astrojs/markdown-remark, their shared peer, stay out of
-  # it and arrive individually; majors are never grouped. The Playwright packages must equal the
-  # dashboard's and the Playwright image (scripts/check-stack-versions.py). The sample toolchain
+  # it and arrive individually, as do eslint-plugin-astro (one maintainer, docs/dependency-review.md,
+  # step DD.2) and lighthouse (an update can move the scores of the Section 10 gate); majors are
+  # never grouped. The Playwright packages must equal the dashboard's and the Playwright image
+  # (scripts/check-stack-versions.py). The sample toolchain
   # images are pinned in docs-site/scripts/run-samples.ts, which Dependabot does not read; they follow
   # the manual refresh of docs/dependency-update-procedure.md. /docs-site/deploy is added by DD.5.
   - package-ecosystem: npm
@@ -178,6 +180,8 @@ updates:
           - "typescript"
           - "@playwright/test"
           - "playwright-core"
+          - "eslint-plugin-astro"
+          - "lighthouse"
     ignore:
       # The repository keeps one TypeScript line with the dashboard (5.9.3, ADR-038).
       - dependency-name: "typescript"

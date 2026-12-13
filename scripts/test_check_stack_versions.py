@@ -100,6 +100,8 @@ STACK_ROWS = {
     'Astro': '7.5.1',
     'Starlight': '0.43.3',
     'Go (docs samples)': '1.27.5',
+    'ESLint (docs site)': '10.17.0',
+    'Lighthouse': '13.8.0',
 }
 DIGEST = 'sha256:' + '0' * 64
 FRONTEND_PACKAGE = {
@@ -124,7 +126,8 @@ DOCS_SITE_PACKAGE = {
     'engines': {'node': '26.13.0', 'npm': '11.20.0'},
     'packageManager': 'npm@11.20.0',
     'dependencies': {'astro': '7.5.1', '@astrojs/starlight': '0.43.3'},
-    'devDependencies': {'@playwright/test': '1.65.2', 'playwright-core': '1.65.2', 'typescript': '5.9.3'},
+    'devDependencies': {'@playwright/test': '1.65.2', 'playwright-core': '1.65.2', 'typescript': '5.9.3',
+                        'eslint': '10.17.0', 'lighthouse': '13.8.0'},
 }
 DOCS_SITE_LOCK = {
     'lockfileVersion': 3,
@@ -802,6 +805,20 @@ class CheckStackVersionsTest(unittest.TestCase):
 
         # Then
         self.assertTrue(any('Playwright: machine sources disagree' in failure for failure in failures), failures)
+
+    def test_givenDocsSiteLighthouseDiffersFromItsLockOrRow_whenCompared_thenFails(self):
+        # Given: the manifest moves to another Lighthouse, the lock file and docs/stack-versions.md do not
+        self.write({'docs-site/package.json': ('"lighthouse": "13.8.0"', '"lighthouse": "13.9.0"')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertTrue(any('Lighthouse: machine sources disagree' in failure for failure in failures), failures)
+
+    def test_givenDocsSiteEslintOnItsOwnLine_whenCompared_thenNotMixedWithTheDashboards(self):
+        # Then: ESLint 10 of the site and ESLint 9 of the dashboard are two labels, both documented
+        self.assertEqual([], [failure for failure in self.failures() if 'ESLint' in failure])
 
     def test_given_deployed_monitoring_image_drift_when_compared_then_fails(self):
         # Given: the deployment's Grafana is another version than the local profile's (ADR-040)

@@ -1,0 +1,106 @@
+// Unit tests of the Lighthouse budget (scripts/lib/lighthouse-budget.ts) and the runner's helpers
+// (scripts/lighthouse.ts), with synthetic Lighthouse results. The real runs, including the
+// over-budget fixture page that must fail, are scripts/lighthouse-in-container.sh in docs-site-e2e.
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { describe, test } from 'node:test';
+import { gzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+import { BYTE_BUDGET, lighthouseProblems, type LighthouseResult } from '../scripts/lib/lighthouse-budget.ts';
+import { compressedBodyBytes, skippedAudits, writeOverBudgetFixture } from '../scripts/lighthouse.ts';
+import { tree } from './support.ts';
+
+function result(change: (value: LighthouseResult) => void = () => {}): LighthouseResult {
+  const value: LighthouseResult = {
+    categories: { performance: { score: 0.99 }, accessibility: { score: 1 }, 'best-practices': { score: 1 }, seo: { score: 1 } },
+    audits: {
+      'network-requests': { details: { items: [
+        { url: 'http://127.0.0.1:1/', transferSize: 20_000, resourceType: 'Document' },
+        { url: 'http://127.0.0.1:1/_astro/a.js', transferSize: 30_000, resourceType: 'Script' },
+        { url: 'http://127.0.0.1:1/pagefind/pagefind.js', transferSize: 500_000, resourceType: 'Script' },
+      ] } },
+    },
+  };
+  change(value);
+  return value;
+}
+
+function items(value: LighthouseResult): { url: string; transferSize: number; resourceType: string }[] {
+  return value.audits['network-requests']!.details!.items as { url: string; transferSize: number; resourceType: string }[];
+}
+
+describe('Lighthouse budget', () => {
+  test('givenScoresAndBytesWithinTheBudget_whenJudged_thenNoProblems', () => {
+    // Pagefind's on-demand index does not count against the first load
+    assert.deepEqual(lighthouseProblems('/', result()), []);
+  });
+
+  test('givenPageOverTheBudget_whenJudged_thenEveryOverrunFails', () => {
+    // Given: a slow page with heavy script, a font and a large image
+    const heavy = result((value) => {
+      value.categories.performance = { score: 0.7 };
+      items(value).push({ url: 'http://127.0.0.1:1/_astro/b.js', transferSize: 120_000, resourceType: 'Script' },
+        { url: 'http://127.0.0.1:1/f.woff2', transferSize: 10_000, resourceType: 'Font' },
+        { url: 'http://127.0.0.1:1/i.png', transferSize: 210_000, resourceType: 'Image' });
+    });
+
+    // When
+    const problems = lighthouseProblems('/x/', heavy);
+
+    // Then
+    assert.deepEqual(problems, [
+      'lighthouse: /x/: performance score 70 is below 95',
+      `lighthouse: /x/: 390000 bytes transferred on first load, the budget is ${BYTE_BUDGET.totalTransferBytes}`,
+      `lighthouse: /x/: 150000 bytes of JavaScript transferred, the budget is ${BYTE_BUDGET.scriptTransferBytes}`,
+      'lighthouse: /x/: 1 web fonts loaded, the budget is none',
+      `lighthouse: /x/: the image http://127.0.0.1:1/i.png has 210000 bytes, the budget is ${BYTE_BUDGET.imageTransferBytes}`,
+    ]);
+  });
+
+  test('givenMissingScoreOrRuntimeError_whenJudged_thenFails', () => {
+    assert.deepEqual(lighthouseProblems('/', result((value) => delete value.categories.seo)), ['lighthouse: /: no seo score']);
+    assert.match(lighthouseProblems('/', result((value) => {
+      value.runtimeError = { code: 'NO_FCP', message: 'The page did not paint' };
+    }))[0]!, /could not audit the page \(NO_FCP/);
+  });
+
+  test('givenCompressedScriptBodies_whenJudged_thenTheyCountInsteadOfTransferSizes', () => {
+    // Given: transfer sizes that include headers above the budget, compressed bodies within it
+    const value = result((entry) => {
+      items(entry)[1]!.transferSize = 45_000;
+    });
+
+    // When / Then
+    assert.equal(lighthouseProblems('/', value).length, 1);
+    assert.deepEqual(lighthouseProblems('/', value, (url) => (url.endsWith('/a.js') ? 30_000 : null)), []);
+  });
+});
+
+describe('Lighthouse runner', () => {
+  test('givenPreviewOrReleaseBuild_whenAuditsSkipped_thenOnlyIsCrawlableForAPreview', () => {
+    assert.deepEqual(skippedAudits(true), ['is-crawlable']);
+    assert.deepEqual(skippedAudits(false), []);
+  });
+
+  test('givenOverBudgetFixture_whenWritten_thenItsScriptIsOverTheCompressedBudget', () => {
+    // Given
+    const directory = path.join(tree({}), 'fixture');
+
+    // When
+    writeOverBudgetFixture(directory);
+
+    // Then: a page Lighthouse must fail (scripts/lighthouse.ts --self-test runs it in CI)
+    assert.ok(gzipSync(readFileSync(path.join(directory, 'heavy.js'))).length > BYTE_BUDGET.scriptTransferBytes);
+    assert.match(readFileSync(path.join(directory, 'index.html'), 'utf8'), /<script src="\/heavy\.js">/);
+  });
+
+  test('givenUrlOutsideTheSiteOrDist_whenBodySizeMeasured_thenNull', () => {
+    // Given
+    const dist = tree({ 'a.js': 'x'.repeat(1000) });
+
+    // When / Then
+    assert.ok((compressedBodyBytes(dist, 'http://127.0.0.1:9', 'http://127.0.0.1:9/a.js') ?? 0) > 0);
+    assert.equal(compressedBodyBytes(dist, 'http://127.0.0.1:9', 'http://127.0.0.1:9/%2E%2E/etc/passwd'), null);
+    assert.equal(compressedBodyBytes(dist, 'http://127.0.0.1:9', 'https://cdn.example/a.js'), null);
+  });
+});
