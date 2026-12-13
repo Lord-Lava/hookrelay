@@ -1304,7 +1304,7 @@ class DeployScriptTest(unittest.TestCase):
 
     def test_givenEmailEnabledWithASender_whenChecked_thenAccepted(self):
         # Given
-        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true', HOOKRELAY_ENVIRONMENT='beta',
                       HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.beta.hook-relay.dev',
                       HOOKRELAY_EMAIL_FROM_NAME='HookRelay', HOOKRELAY_EMAIL_REPLY_TO='support@hook-relay.dev',
                       HOOKRELAY_EMAIL_BUDGET_DAILY='40', HOOKRELAY_EMAIL_BUDGET_MONTHLY='1000')
@@ -1338,6 +1338,7 @@ class DeployScriptTest(unittest.TestCase):
             with self.subTest(name=name):
                 # Given
                 self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                              HOOKRELAY_ENVIRONMENT='staging',
                               HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.staging.hook-relay.dev',
                               **{name: value})
 
@@ -1380,7 +1381,11 @@ class DeployScriptTest(unittest.TestCase):
                  'localhost sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@localhost'),
                  'example reply-to': ('HOOKRELAY_EMAIL_REPLY_TO', 'support@example.com'),
                  'upper-case example sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@Notify.EXAMPLE.Com'),
-                 'upper-case invalid reply-to': ('HOOKRELAY_EMAIL_REPLY_TO', 'support@Mail.INVALID')}
+                 'upper-case invalid reply-to': ('HOOKRELAY_EMAIL_REPLY_TO', 'support@Mail.INVALID'),
+                 # The reserved .test top-level domain (review M1), as Keycloak's SMTP sender check
+                 'test sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@notify.beta.hook-relay.test'),
+                 'test reply-to': ('HOOKRELAY_EMAIL_REPLY_TO', 'support@mail.test'),
+                 'upper-case test reply-to': ('HOOKRELAY_EMAIL_REPLY_TO', 'support@Example.TEST')}
         for label, (name, value) in cases.items():
             with self.subTest(label):
                 # Given
@@ -1394,18 +1399,89 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode, label)
                 self.assertIn(f'{name} is still a placeholder', result.stderr)
 
-    def test_givenDomainsMerelyContainingExample_whenChecked_thenAccepted(self):
-        for address in ('notifications@counterexample.com', 'notifications@example-mail.dev'):
+    def test_givenDomainsMerelyContainingAPlaceholderName_whenChecked_thenAccepted(self):
+        for address in ('notifications@notify.counterexample.com', 'notifications@notify.example-mail.dev',
+                        'notifications@notify.contest.dev'):
             with self.subTest(address):
                 # Given
                 self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
-                              HOOKRELAY_EMAIL_FROM_ADDRESS=address)
+                              HOOKRELAY_ENVIRONMENT='production', HOOKRELAY_EMAIL_FROM_ADDRESS=address)
 
                 # When
                 result = self.run_function('check_email_settings')
 
                 # Then
                 self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenSenderOnTheEnvironmentsSendingDomain_whenChecked_thenAccepted(self):
+        # Given: decision D-E59's domains, in any case (domains are case-insensitive, review L8)
+        cases = {'beta': ('beta', 'notifications@notify.beta.hook-relay.dev'),
+                 'staging': ('staging', 'notifications@notify.staging.hook-relay.dev'),
+                 'production': ('production', 'notifications@notify.hook-relay.dev'),
+                 'upper-case beta': ('beta', 'Notifications@Notify.BETA.Hook-Relay.dev'),
+                 'production apex starting with beta': ('production', 'notifications@notify.betamax.example-mail.dev')}
+        for label, (environment, address) in cases.items():
+            with self.subTest(label):
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                              HOOKRELAY_ENVIRONMENT=environment, HOOKRELAY_EMAIL_FROM_ADDRESS=address)
+
+                # When
+                result = self.run_function('check_email_settings')
+
+                # Then
+                self.assertEqual(0, result.returncode, f'{label}: {result.stderr}')
+
+    def test_givenSenderOutsideTheEnvironmentsSendingDomain_whenChecked_thenRefusedNamingTheDomain(self):
+        # Given: review M1; a file copied from another host must not send as that host's domain
+        cases = {'staging domain on the beta': ('beta', 'notifications@notify.staging.hook-relay.dev'),
+                 'production domain on the beta': ('beta', 'notifications@notify.hook-relay.dev'),
+                 'beta domain on staging': ('staging', 'notifications@notify.beta.hook-relay.dev'),
+                 'another subdomain on staging': ('staging', 'notifications@mail.staging.hook-relay.dev'),
+                 'beta domain in production': ('production', 'notifications@notify.beta.hook-relay.dev'),
+                 'staging domain in production': ('production', 'notifications@notify.staging.hook-relay.dev'),
+                 'upper-case staging domain in production': ('production', 'notifications@NOTIFY.Staging.hook-relay.dev'),
+                 'the apex in production': ('production', 'notifications@hook-relay.dev'),
+                 'notify without a domain in production': ('production', 'notifications@notify.dev'),
+                 'beta prefix without a domain': ('beta', 'notifications@notify.beta.dev')}
+        for label, (environment, address) in cases.items():
+            with self.subTest(label):
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                              HOOKRELAY_ENVIRONMENT=environment, HOOKRELAY_EMAIL_FROM_ADDRESS=address)
+
+                # When
+                result = self.run_function('check_email_settings')
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('HOOKRELAY_EMAIL_FROM_ADDRESS must be on', result.stderr)
+                expected = 'notify.<domain>' if environment == 'production' else f'notify.{environment}.<domain>'
+                self.assertIn(expected, result.stderr)
+
+    def test_givenEmailEnabledWithoutAKnownEnvironment_whenChecked_thenRefused(self):
+        # Given: the environment names the sending domain
+        for environment in (None, '', 'smoke', 'Production'):
+            with self.subTest(environment=environment):
+                values = {} if environment is None else {'HOOKRELAY_ENVIRONMENT': environment}
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                              HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.hook-relay.dev', **values)
+
+                # When
+                result = self.run_function('check_email_settings')
+
+                # Then
+                self.assertEqual(1, result.returncode)
+                self.assertIn('HOOKRELAY_ENVIRONMENT must be beta, staging or production', result.stderr)
+
+    def test_givenEmailDisabled_whenEnvironmentIsNotADeploymentName_thenTheSenderIsNotChecked(self):
+        # Given: the gate applies only with email enabled
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='false', HOOKRELAY_ENVIRONMENT='smoke',
+                      HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.example.com')
+
+        # When
+        result = self.run_function('check_email_settings')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_givenEnvironmentExample_whenRead_thenEmailBudgetsAreTheOverlayDefaults(self):
         # Given

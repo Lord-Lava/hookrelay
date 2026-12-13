@@ -339,7 +339,9 @@ backend's production guard would refuse to start (rule CFG-18). The release also
 `egress/hookrelay-egress.nft`, so the reload above comes first. Turning email on later
 (`HOOKRELAY_EMAIL_ENABLED=true`) needs, together: the backend's own Resend API key in the secret
 store as `resend-api-key` (sending access, restricted to the sending domain; render it with
-`unlock.sh --render-only`), the verified sending domain and the `HOOKRELAY_EMAIL_FROM_ADDRESS` on it,
+`unlock.sh --render-only`), the verified sending domain and the `HOOKRELAY_EMAIL_FROM_ADDRESS` on it
+(`deploy.sh` requires the environment's own: `notify.<HOOKRELAY_ENVIRONMENT>.<domain>` on the beta and
+staging hosts, `notify.<domain>` in production),
 the signed data-processing agreement with Resend (decision D-E31) and, before the console is
 enabled, Keycloak's SMTP. `deploy.sh` then adds `compose.email.yml`, which mounts the key into the
 backend.
