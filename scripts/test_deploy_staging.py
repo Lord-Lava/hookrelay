@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Offline regression tests. No Azure, network, Docker or SSH operations are executed."""
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().with_name('deploy-staging.sh')
+SOURCE = SCRIPT.read_text()
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.state = self.root / '.staging-deploy'
+        (self.state / 'checkpoints').mkdir(parents=True)
+        (self.state / 'deploy.log').touch()
+        self.env = dict(os.environ, GD_LOCAL=str(self.root), HOME=str(self.root))
+    def bash(self, body, *, success=True, env=None):
+        r = subprocess.run(['bash','-c','source "$1"\n'+body,'test',str(SCRIPT)],env=dict(self.env,**(env or {})),capture_output=True,text=True,timeout=15)
+        self.assertEqual(r.returncode == 0, success, r.stdout+r.stderr)
+        return r
+    def checkpoint(self, id):
+        return self.state / 'checkpoints' / (id+'.done')
+    def test_every_stage_intermediate_failure_never_checkpoints(self):
+        for i in range(3,22):
+            id=f'{i:02d}'
+            with self.subTest(stage=id):
+                r=self.bash(f'bad() {{ true; false; echo CONTINUED; }}; run_step {id} test bad',success=False)
+                self.assertNotIn('CONTINUED',r.stdout)
+                self.assertFalse(self.checkpoint(id).exists())
+                self.assertIn(f'step={id} status=FAILED',(self.state/'deploy.log').read_text())
+    def test_die_exits_and_never_checkpoints(self):
+        r=self.bash('bad() { die "injected"; echo CONTINUED; }; run_step 13 test bad',success=False)
+        self.assertNotIn('CONTINUED',r.stdout)
+        self.assertFalse(self.checkpoint('13').exists())
+    def test_pipeline_failure(self):
+        self.bash('bad() { false | cat; echo CONTINUED; }; run_step 16 test bad',success=False)
+        self.assertFalse(self.checkpoint('16').exists())
+    def test_substitution_failure(self):
+        self.bash('bad() { result=$(false; echo hidden); echo CONTINUED; }; run_step 16 test bad',success=False)
+        self.assertFalse(self.checkpoint('16').exists())
+    def test_success_and_resume(self):
+        r=self.bash('ok() { echo EXECUTED; }; run_step 13 test ok; run_step 13 test ok')
+        self.assertEqual(r.stdout.count('EXECUTED'),1)
+        self.assertTrue(self.checkpoint('13').read_text().strip().endswith(' PASS'))
+    def test_attestation_not_automated_pass(self):
+        self.bash('ok() { :; }; run_step 15 test ok; run_step 20 test ok')
+        for id in ('15','20'):
+            self.assertTrue(self.checkpoint(id).read_text().strip().endswith(' ATTESTED'))
+    def test_legacy_checkpoint_rejected(self):
+        self.checkpoint('13').write_text('2026-12-13T08:00:00Z\n')
+        self.bash('ok() { :; }; run_step 13 test ok',success=False)
+    def test_boot_change_blocks_resume(self):
+        (self.state/'boot-ids').write_text('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\n')
+        r=self.bash('ssh() { echo cccccccc-cccc-cccc-cccc-cccccccccccc; }; check_boots',success=False)
+        self.assertIn('VM reboot detected',r.stderr)
+        self.assertTrue((self.state/'boot-ids').read_text().startswith('aaaaaaaa'))
+    def test_release_hash_mutation_blocks_resume(self):
+        rc=self.root/'release-v0.3.0'; n1=self.root/'release-v0.2.1'; rc.mkdir(); n1.mkdir()
+        for f in ('image-digest.txt','postgres-image-digest.txt','keycloak-image-digest.txt','frontend-image-digest.txt','rc-commit.txt'):
+            (rc/f).write_text('synthetic\n')
+        (n1/'image-digest.txt').write_text('synthetic n1\n')
+        self.bash('release_hashes > "$STATE_DIR/release-hashes"; assert_release_hashes')
+        (rc/'image-digest.txt').write_text('changed\n')
+        self.bash('assert_release_hashes',success=False)
+    def test_missing_release_asset_fails(self):
+        self.bash('release_hashes',success=False)
+    def store(self, *, plaintext=False, extra_recipient=False):
+        host='age1'+'a'*58; maintainer='age1'+'b'*58
+        names='grafana-admin-password hookrelay.console.keycloak-admin.client-secret hookrelay.signing.encryption-key keycloak-dashboard-client-secret keycloak-db-password keycloak-smtp-password pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass postgres-superuser-password spring.datasource.password spring.rabbitmq.password'.split()
+        cipher='ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]'
+        lines=[f'{n}: '+('NEVER_PRINT_ME' if plaintext and i==0 else cipher) for i,n in enumerate(names)]
+        lines+=['sops:','    age:',f'        - recipient: {host}',f'        - recipient: {maintainer}']
+        if extra_recipient: lines+=[f'        - recipient: age1'+ 'c'*58]
+        lines+=['    mac: '+cipher]
+        f=self.root/'store.yaml'; f.write_text('\n'.join(lines)+'\n')
+        return dict(HR_STAGING_STORE_FILE=str(f),HR_STAGING_HOST_RECIPIENT=host,HR_STAGING_MAINTAINER_RECIPIENT=maintainer)
+    def test_store_plaintext_is_rejected_without_echo(self):
+        r=self.bash('validate_store',success=False,env=self.store(plaintext=True))
+        self.assertNotIn('NEVER_PRINT_ME',r.stdout+r.stderr)
+    def test_store_extra_recipient_rejected(self):
+        self.bash('validate_store',success=False,env=self.store(extra_recipient=True))
+    def test_store_expected_ciphertext_accepted(self):
+        self.bash('validate_store',env=self.store())
+    def test_interrupted_drill_never_reuses_marker(self):
+        (self.state/'drill-policy-name').write_text('drill-existing\n')
+        r=self.bash('new_drill_policy',success=False)
+        self.assertIn('interrupted drill',r.stderr)
+        self.assertEqual((self.state/'drill-policy-name').read_text(),'drill-existing\n')
+    def test_cleanup_unreachable_host_never_revokes_policy(self):
+        (self.state/'drill-policy-name').write_text('drill-test\n')
+        r=self.bash('assert_storage_scope(){ :; }; ssh(){ return 255; }; az(){ echo REVOKED; }; DRILL_POLICY_ACTIVE=1; DRILL_POLICY=drill-test; cleanup_drill_on_exit',success=False)
+        self.assertNotIn('REVOKED',r.stdout)
+        self.assertTrue((self.state/'drill-policy-name').exists())
+    def test_failed_azure_revocation_keeps_marker(self):
+        (self.state/'drill-policy-name').write_text('drill-test\n')
+        self.bash('assert_storage_scope(){ :; }; ssh(){ cat >/dev/null; }; policy_entries(){ printf "drill-test|rl|x\\nstore|rwdl|x\\n"; }; az(){ return 1; }; DRILL_POLICY_ACTIVE=1; DRILL_POLICY=drill-test; cleanup_drill_on_exit',success=False)
+        self.assertTrue((self.state/'drill-policy-name').exists())
+    def test_exact_cosign_identity(self):
+        r=self.bash('cosign(){ printf "%s\\n" "$@" >&2; }; verify_signature fake yes v0.3.0')
+        self.assertIn('@refs/tags/v0.3.0',r.stderr)
+        self.assertNotIn('identity-regexp',r.stderr)
+    def test_wrong_ssh_target_refused(self):
+        self.bash('ssh hr-beta true',success=False)
+    def test_plan_and_status_are_read_only(self):
+        for arg in ('--plan','--status','--help'):
+            r=subprocess.run(['bash',str(SCRIPT),arg],env=self.env,capture_output=True,text=True,timeout=10)
+            self.assertEqual(r.returncode,0,r.stderr)
+        self.assertFalse(any((self.state/'checkpoints').iterdir()))
+    def test_all_embedded_shell_and_python_compile(self):
+        subprocess.run(['bash','-n',str(SCRIPT)],check=True)
+        # Heredoc blocks in the script: remote shell blocks may contain nested Python heredocs.
+        for match in re.finditer(r"<<'REMOTE'\n(.*?)\nREMOTE(?:\n|$)",SOURCE,re.S):
+            r=subprocess.run(['bash','-n'],input=match[1]+'\n',capture_output=True,text=True)
+            self.assertEqual(r.returncode,0,r.stderr)
+        for match in re.finditer(r"<<'(PY|PYCODE)'\n(.*?)\n\1(?:\n|$)",SOURCE,re.S):
+            compile(match[2],'<embedded-python>','exec')
+
+
+    def test_store_accepts_exact_hybrid_maintainer_recipient(self):
+        env=self.store()
+        p=Path(env['HR_STAGING_STORE_FILE'])
+        hybrid='age1pq1'+'q'*1952
+        p.write_text(p.read_text().replace(env['HR_STAGING_MAINTAINER_RECIPIENT'],hybrid))
+        self.bash('validate_store',env=dict(env,HR_STAGING_MAINTAINER_RECIPIENT=hybrid))
+        self.bash('validate_store',success=False,env=dict(env,HR_STAGING_MAINTAINER_RECIPIENT='age1pq1'+'r'*1952))
+        p.write_text(p.read_text().replace('    mac:', '        - recipient: malformed\n    mac:'))
+        self.bash('validate_store',success=False,env=dict(env,HR_STAGING_MAINTAINER_RECIPIENT=hybrid))
+
+    def test_large_backup_listing_exact_membership(self):
+        self.bash('blobs=$(printf "%s\\n" logical/wanted; seq 1 100000); backup_object_exists logical/wanted "$blobs"')
+        self.bash('blobs=$(printf "%s\\n" logical/wanted; seq 1 100000); backup_object_exists logical/want "$blobs"',success=False)
+
+    def test_caddy_without_healthcheck_must_still_be_running(self):
+        for receiver in (True, False):
+            section='deploy_receiver()' if receiver else 'unlock_and_deploy()'
+            prefix='ids=$(docker compose' if receiver else 'ids=$(compose ps -q)'
+            start=SOURCE.index(prefix, SOURCE.index(section))
+            end=SOURCE.index('\ndone\n',start)+len('\ndone\n')
+            actual=SOURCE[start:end]
+            ids='receiver caddy' if receiver else 'caddy backend postgres rabbitmq keycloak frontend prometheus alertmanager grafana'
+            mock=r"""
+compose() { for id in $FIXTURE_IDS; do printf '%s\n' "$id"; done; }
+docker() {
+    if [ "$1" = compose ]; then compose; return; fi
+    [ "$1" = inspect ] || return 3
+    local f=$3 svc=$4
+    case "$f" in
+        *'com.docker.compose.service'*) printf '%s\n' "$svc" ;;
+        *Health*) if [ "$svc" = caddy ]; then echo none; elif [ "$svc" = "$UNHEALTHY" ]; then echo unhealthy; else echo healthy; fi ;;
+        *Running*) if [ "$svc" = "$STOPPED" ]; then echo false; else echo true; fi ;;
+        *RestartCount*) echo 0 ;;
+        *Memory*) echo "$MEMORY" ;;
+        *) return 4 ;;
+    esac
+}
+"""
+            with self.subTest(receiver=receiver):
+                env=dict(FIXTURE_IDS=ids,UNHEALTHY='',STOPPED='',MEMORY='134217728')
+                self.bash(mock+actual,env=env)
+                self.bash(mock+actual,env=dict(env,STOPPED='caddy'),success=False)
+                self.bash(mock+actual,env=dict(env,UNHEALTHY='receiver' if receiver else 'backend'),success=False)
+                if receiver:
+                    self.bash(mock+actual,env=dict(env,MEMORY='0'),success=False)
+
+    def test_auto_shutdown_kept_unless_explicitly_disabled(self):
+        mock=r"""
+az() {
+    case "$1 $2" in
+        "vm get-instance-view") echo "VM running" ;;
+        "vm list"|"monitor metrics") : ;;
+        "vm show") if [[ "$*" == *hardwareProfile.vmSize* ]]; then
+            if [[ "$*" == *hr-staging-receiver* ]]; then echo Standard_B2ts_v2; else echo Standard_B2s_v2; fi
+        else echo fixture-id; fi ;;
+        "vm auto-shutdown") echo CHANGED ;;
+        *) echo "unexpected az: $*" >&2; return 1 ;;
+    esac
+}
+"""
+        keep=self.bash(mock+'start_vms <<< $\'YES\\nKEEP\'')
+        self.assertNotIn('CHANGED',keep.stdout)
+        disable=self.bash(mock+'start_vms <<< $\'YES\\nDISABLE\'')
+        self.assertEqual(2,disable.stdout.count('CHANGED'))
+
+if __name__ == '__main__': unittest.main(verbosity=2)
