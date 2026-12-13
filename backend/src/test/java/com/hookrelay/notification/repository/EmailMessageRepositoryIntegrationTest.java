@@ -545,17 +545,27 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
 
   @Test
   void givenAsManyDueRetriesWithAnUnknownOutcomeAsTheDailyLimit_whenClaimed_thenAllAreClaimed() {
-    // Given: three timed-out messages due again, which fill a daily limit of 3 with reservations
-    for (int i = 0; i < 3; i++) {
-      insert(START, MAX_AGE);
-      repository.scheduleRetryOutcomeUnknown(claimOne(START).fence(OWNER), START, "TIMEOUT", START);
+    // Given: three messages claimed together, each of whose requests timed out, due again: they
+    // fill a daily limit of 3 with reservations
+    List<UUID> ids =
+        List.of(insert(START, MAX_AGE), insert(START, MAX_AGE), insert(START, MAX_AGE));
+    List<ClaimedEmail> first = repository.claim(OWNER, START, LEASE, 3, 0, 0).messages();
+    assertThat(first).extracting(ClaimedEmail::id).containsExactlyInAnyOrderElementsOf(ids);
+    for (ClaimedEmail message : first) {
+      repository.scheduleRetryOutcomeUnknown(message.fence(OWNER), START, "TIMEOUT", START);
     }
+    BudgetUse before = repository.budgetUse(START);
+    assertThat(before.sentToday()).isZero();
+    assertThat(before.reserved()).isEqualTo(3);
 
     // When
     Claim claim = repository.claim(OWNER, START, LEASE, 10, 3, 0);
 
-    // Then: their units are already reserved, so their retries need no free unit
-    assertThat(claim.messages()).hasSize(3);
+    // Then: their units are already reserved, so their retries need no free unit, and each is
+    // still counted once
+    assertThat(claim.messages())
+        .extracting(ClaimedEmail::id)
+        .containsExactlyInAnyOrderElementsOf(ids);
     assertThat(repository.budgetUse(START).reserved()).isEqualTo(3);
   }
 
