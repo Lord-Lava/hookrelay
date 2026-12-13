@@ -7,13 +7,21 @@ environment (section 1) and the ordered procedure that takes it from "provisione
 to "deployed, backed up, restore-verified and delivering end to end" (sections 3 to 22). The game
 day itself is [staging-game-day.md](staging-game-day.md).
 
-**Status (2026-12-13):** the Azure resources, DNS, the backup storage and the staging secret store
-were provisioned and verified by the maintainer on 2026-12-11 (section 1.1). Nothing of sections 3
-to 22 has been executed, and both staging VMs are still deallocated. The release candidate is
-v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC). R9.1 has passed (Gate B), and the
-monitoring stack (pull request #95) and the scripted real restore (pull request #97) are merged.
-Every command below was checked against the repository's scripts and documents on `main` @
-`262fa2f6`, the commit v0.3.0 is tagged on, not run.
+**Status (2026-12-14):** sections 3 to 21 were deployed with v0.3.0 on 2026-12-13 (UTC) by the
+guided, resumable runner [`scripts/deploy-staging.sh`](../../scripts/deploy-staging.sh) (its header
+lists the variables it needs; `--plan` prints the sections); the record is
+[staging-deployment-report-2026-12-13.md](staging-deployment-report-2026-12-13.md). The runner's own
+section 13 assertions did not run that day (a command in the check script read the rest of the script
+from standard input; see the report's correction), while `deploy.sh`'s deployment smoke of section 13
+did: section 13 is pending a re-check with `scripts/deploy-staging.sh --recheck 13`. Section 22 is not
+part of the runner. The game day (GD-1 to GD-7) is recorded separately in
+`docs/verification/GAME_DAY_<date>.md`. The Azure resources, DNS, the backup storage and the staging
+secret store were provisioned and verified by the maintainer on 2026-12-11 (section 1.1). The
+release candidate is v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC). R9.1 has passed
+(Gate B), and the monitoring stack (pull request #95) and the scripted real restore (pull request
+#97) are merged. Every command below was checked against the repository's scripts and documents on
+`main` @ `262fa2f6`, the commit v0.3.0 is tagged on; the runner runs the same steps with its own
+guards.
 
 **Public-repository hygiene.** This repository is public. Following the convention of the
 [deployment log](deployment-log.md) (its header, and how `hr-beta` is recorded there), this
@@ -80,18 +88,18 @@ check of this table was re-run for this document.
 |---|---|---|---|
 | Backup of the staging identities | **Maintainer-approved deviation (2026-12-13):** the three identities (the staging host and logical-dump age identities and the staging SSH key) were verified and copied to a protected local laptop backup, and the maintainer accepted the residual risk | maintainer | handoff |
 | R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the candidate is **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)** | maintainer | 3 |
-| Application deployment on `hr-staging` | not started | operator | 6 to 13 |
-| Publicly trusted certificates (four names) | not issued | operator | 12, 14 |
-| Keycloak realm configuration, test accounts | not started | operator | 15 |
-| Host egress policy on `hr-staging` | not installed | operator | 8, 16 |
-| Live backup access (stanza, first full backup, WAL archiving, logical dump upload) | not started; the SAS has never been used | operator | 17, 18 |
-| Restore drill on the staging host | not started; needs a read-and-list drill credential that does not exist yet (created at drill time, section 19) | operator, with the maintainer for Azure access | 19 |
-| Staging receiver deployment and its R8.3 acceptance check (criterion 13) | not started | operator | 12, 20 |
+| Application deployment on `hr-staging` | **deployed 2026-12-13** (v0.3.0; `deploy.sh`'s deployment smoke passed). The runner's own section 13 assertions did not run ([report, correction](staging-deployment-report-2026-12-13.md#correction-2026-12-14)): **pending** `scripts/deploy-staging.sh --recheck 13` | operator | 6 to 13 |
+| Publicly trusted certificates (four names) | issued and verified 2026-12-13 | operator | 12, 14 |
+| Keycloak realm configuration, test accounts | configured 2026-12-13; `gd-owner` and `gd-member` created with verified synthetic aliases, temporary administrator removed (delegated: done by the assistant on the maintainer's behalf) | operator | 15 |
+| Host egress policy on `hr-staging` | installed and verified 2026-12-13 | operator | 8, 16 |
+| Live backup access (stanza, first full backup, WAL archiving, logical dump upload) | verified 2026-12-13, including the off-host check of the logical dumps | operator | 17, 18 |
+| Restore drill on the staging host | PASS 2026-12-13 (isolated `--latest` drill); its read-and-list drill credential was created for it and revoked afterwards | operator, with the maintainer for Azure access | 19 |
+| Staging receiver deployment and its R8.3 acceptance check (criterion 13) | receiver deployed and the acceptance delivery verified 2026-12-13 (section 20, delegated); criterion 13 also needs section 13's empty `JAVA_TOOL_OPTIONS`, which is pending the re-check | operator | 12, 20 |
 | Monitoring stack (Prometheus, Alertmanager, Grafana) | decided 2026-12-12 (P1); merged on 2026-12-12 (pull request #95, ADR-040), so v0.3.0 includes it. Always-on services of `deploy/compose.prod.yml` on network `obs`: Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50` for its scrapes), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; no published port. Staging selects `HOOKRELAY_ALERT_RECEIVER=private` (`deploy/compose.alert-private.yml`: receivers `page` and `ticket` without integrations, no SMTP network); the SSH tunnel to `obs` is not yet exercised on a host | implementation step (merge) | [game day, section 2](staging-game-day.md#2-pre-registered-decisions), sections 2, 11, 13 |
 | Staging SOPS entry of the monitoring stack: `grafana-admin-password` (32 or more letters or digits, different from every other password; required on every host) | **in the staging store** (2026-12-13; the commit is in the private record). `alertmanager-smtp-password` and `alertmanager-heartbeat-url` exist only in email mode (beta, production) and are **not** in the staging store. The store is copied to the host only after the v0.3.0 checkout (section 10) | maintainer | 10, 11 |
 | Scripted real restore (`scripts/backup/restore-host.sh`, `restore-point.sh`) | decided 2026-12-12 (P9); merged on 2026-12-12 (pull request #97, R8.5/R8.6) and called by [restore-from-backup.md](../runbooks/restore-from-backup.md). It needs `HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME` (section 11), the volume created before the first deployment (section 11) and the loaded firewall of the checkout (sections 7, 8); not yet run on a host | operator | [game day, GD-4](staging-game-day.md#gd-4-restore-under-load-destructive--runbook-restore-from-backup-g-a1) |
 | Operator of the runbooks (criterion 9) | decided 2026-12-12 (P4): the maintainer, who is both conductor and operator and wrote none of the runbooks (the remediation agents wrote them), with a signed deviation log | maintainer | [game day, section 1](staging-game-day.md#1-roles-rules-and-authority) |
-| Game day GD-1 to GD-7, S-A1 to S-A5, G-A1 to G-A4 | not run | the maintainer (conductor and operator, P4) | [staging-game-day.md](staging-game-day.md) |
+| Game day GD-1 to GD-7, S-A1 to S-A5, G-A1 to G-A4 | recorded separately in `docs/verification/GAME_DAY_<date>.md` | the maintainer (conductor and operator, P4) | [staging-game-day.md](staging-game-day.md) |
 
 ### 1.3 Resource budget
 
@@ -141,14 +149,19 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   export HR_STAGING_DUMPS_RECIPIENT=  # age1rpzdpked... (full value in the private record)
   export HR_STAGING_BACKUP_ACCOUNT=   # the staging backup storage account
   export HR_OPERATOR_IP=              # the operator's public IPv4, as allowlisted
+  export HR_STAGING_MAINTAINER_RECIPIENT=  # the maintainer's age recipient, the store's second one (private record)
+  export HR_STAGING_STORE_FILE=       # local path of hookrelay.staging.enc.yaml in the private operations repository
+  export HR_ACME_EMAIL=               # the operator mailbox: ACME_EMAIL of sections 11 and 12
   export GD_LOCAL="$HOME/hookrelay-gameday/$(date -u +%F)"; mkdir -p -m 0700 "$GD_LOCAL"
   for v in RC N1 HR_STAGING_HOST_AGEKEY HR_STAGING_DUMPS_AGEKEY HR_STAGING_HOST_RECIPIENT \
-    HR_STAGING_DUMPS_RECIPIENT HR_STAGING_BACKUP_ACCOUNT HR_OPERATOR_IP; do
+    HR_STAGING_DUMPS_RECIPIENT HR_STAGING_BACKUP_ACCOUNT HR_OPERATOR_IP \
+    HR_STAGING_MAINTAINER_RECIPIENT HR_STAGING_STORE_FILE HR_ACME_EMAIL; do
     [ -n "${!v:-}" ] || echo "unset: $v"
   done
   ```
 
-  Expected: no `unset:` line.
+  Expected: no `unset:` line. The runner needs the same variables; it keeps its own state under
+  `$GD_LOCAL/.staging-deploy` (its default `GD_LOCAL` is `$HOME/hookrelay-gameday/r92-staging`).
 - **SSH aliases.** `hr-staging` and `hr-staging-receiver` are entries of the operator's
   `~/.ssh/config` (`HostName` `api.staging.hook-relay.dev` and `receiver.staging.hook-relay.dev`,
   `User deploy`, the staging SSH key, `IdentitiesOnly yes`); the exact stanzas are in the handoff.
@@ -218,6 +231,16 @@ section 22:
 az vm auto-shutdown --resource-group "$HR_RG" --name hr-staging --off
 az vm auto-shutdown --resource-group "$HR_RG" --name hr-staging-receiver --off
 ```
+
+**The 19:00 UTC schedule and the lock.** The schedule deallocates both VMs without section 22's
+lock. Lock the host before 19:00 UTC with section 22's host block when a session ends, or turn the
+schedule off as above for a longer one. If the schedule fires on an unlocked host, no secret
+reaches a disk: a deallocation discards memory and with it tmpfs, as a reboot does
+([host-unlock.md, Rollback](../runbooks/host-unlock.md#rollback)); section 5 verifies there is no
+swap, and the schedule deallocates without hibernating. What it skips is section 22's ordered
+`compose stop`: PostgreSQL then stops with Docker's shutdown and recovers from its WAL at the next
+start. Record that as a deviation in the deployment log. The runner keeps the schedule unless the
+operator types `DISABLE` in section 4.
 
 CPU credits at the start (section 21 repeats it):
 
@@ -388,6 +411,13 @@ dead man's switch, and `deploy.sh` refuses to deploy in private mode while the l
 `--check` and `--verify-loaded` succeed; `loaded`. Then from a new workstation terminal
 `ssh hr-staging true` still works. This host only: the receiver host runs no HookRelay service and
 gets no host policy ([deploy/azure/README.md, receiver variant](../../deploy/azure/README.md#variant-the-staging-webhook-receiver-host)).
+
+If the operator's address changes later, move both NSG rules, this allowlist and the storage
+firewall to it ([deploy/azure/README.md, Operating](../../deploy/azure/README.md#operating), "Your
+address changed"), then let the runner record it: `scripts/deploy-staging.sh --update-operator-ip`
+(with `GD_LOCAL` set to the deployment's directory) repeats this section's allowlist check over SSH
+from the new address, and checks that the loaded SSH sets hold exactly that address, before it
+updates its state.
 
 ## 9. SOPS and age on the staging host
 
@@ -591,6 +621,8 @@ ssh hr-staging-receiver 'sudo tail -n 3 /srv/hookrelay-data/receiver-log/request
 ```
 
 Expected: `200 0` (a publicly trusted certificate), `gone 410`, `http503 503`, three request lines.
+The runner adds `?smoke=<random>` to its three requests (the receiver routes on the path only and
+records the full path) and requires exactly one ledger line for each of them.
 The `slowdrip` and `hold` routes are exercised by the game day (GD-3), not here.
 
 ## 13. First unlock and first deployment
@@ -635,6 +667,7 @@ compose exec -T backend sh -c '[ -z "${JAVA_TOOL_OPTIONS:-}" ] && echo "JAVA_TOO
 compose exec -T backend env | grep -c -i -E 'SSLBUNDLE|SSL_BUNDLE|SPRING_SSL|TRUSTSTORE'
 grep -n 'ssl-bundle:' backend/src/main/resources/application*.yml
 compose config | grep -nE "ports|profiles|SPRING_PROFILES_ACTIVE"
+compose config --profiles
 prom /api/v1/targets | python3 -c 'import json, sys; print(sorted((t["labels"]["job"], t["health"]) for t in json.load(sys.stdin)["data"]["activeTargets"]))'
 am /api/v2/alerts | python3 -c 'import json, sys; print([(a["labels"]["alertname"], a["status"]["state"], [r["name"] for r in a["receivers"]]) for a in json.load(sys.stdin) if a["labels"]["alertname"] == "HookRelayAlertingHeartbeat"])'
 compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093
@@ -651,13 +684,24 @@ variable; the count, never a value, is printed); `ssl-bundle:` only in a comment
 `application.yml` (the receiver README's acceptance check: `hookrelay.delivery.transport.ssl-bundle`
 unset, so the JDK trust store applies); the plan's step F.1 check: `ports` lines only under `caddy`
 (80/tcp, 443/tcp, 443/udp; the monitoring services publish none), `SPRING_PROFILES_ACTIVE: prod`,
-and no `profiles` line; the targets `[('hookrelay-backend', 'up'), ('prometheus', 'up'),
+and no `profiles` line, and `compose config --profiles` prints nothing (`compose config` leaves out
+a service whose profile is not enabled, so the `grep` alone cannot show one); the targets `[('hookrelay-backend', 'up'), ('prometheus', 'up'),
 ('rabbitmq', 'up')]`; `[('HookRelayAlertingHeartbeat', 'active', ['heartbeat'])]`, the positive check
 that rule evaluation, Prometheus to Alertmanager and the private routing work end to end (ADR-040:
 the heartbeat always fires, severity `info`, routed only to the receiver `heartbeat`, never to `page`
 or `ticket`, exempt from every inhibition; on staging that receiver pings nothing);
 `amtool` lists `HookRelayAlertingHeartbeat`; Grafana's health JSON with `"database": "ok"`. A
 restart above 0 is a finding: keep the logs (deploy/README.md, step 5).
+
+**Re-check.** `scripts/deploy-staging.sh --recheck 13` (workstation, with section 2's variables but
+`GD_LOCAL` set to the directory the deployment used, which holds the runner's state) repeats these
+checks on the started and unlocked host: one `PASS` or `FAIL` line per check, then
+`SECTION 13: ALL PASS`. It is read-only, writes no checkpoint and only logs its result. It leaves out
+the first start's container count and restart check, since later operations may restart a container
+legitimately; it reads the PostgreSQL volume from `HOOKRELAY_PG_VOLUME`, which a real restore
+changes, and requires the running postgres container to mount it; and it adds `release-pins`: the
+checkout at the release commit and clean, and the backend, PostgreSQL, Keycloak and dashboard
+containers running the release's pinned images.
 
 ## 14. Publicly trusted certificates
 
@@ -686,7 +730,9 @@ option.) Expected: for each name an issuer with `O=Let's Encrypt` (or `O = Let's
 `issuer ok`, the name itself as the only DNS entry of
 the subject alternative name, and an end date about 90 days ahead; `HTTP/2 401` (or `HTTP/1.1 401`)
 with `strict-transport-security`; `404`; `https://auth.staging.hook-relay.dev/realms/hookrelay
-['S256']`; `404`; `200`; `308` (Caddy's redirect to HTTPS). Keep the `caddy_data` volumes:
+with `S256` advertised (realm discovery may also list `plain`); `404`; `200`; `308`
+(Caddy's redirect to HTTPS). Independently verify that the live `hookrelay-dashboard` client sets
+`pkce.code.challenge.method=S256`; realm-wide discovery does not establish client enforcement. Keep the `caddy_data` volumes:
 Let's Encrypt allows 5 duplicate certificates per week per name set
 ([certificate-acme-failure.md](../runbooks/certificate-acme-failure.md)).
 
@@ -712,8 +758,9 @@ service-account roles, `admin-cli` and the default roles, and SMTP cleared, and 
 
 **Synthetic test accounts** (maintainer decision P7, 2026-12-12): with the same temporary
 administrator, create `gd-owner` and `gd-member` directly with a verified address, the game day's
-two accounts; SMTP stays off. The addresses are on a mailbox the operator controls (for example
-plus-addresses of the operator mailbox). Keycloak SMTP stays **disabled** on staging
+two accounts; SMTP stays off. Use the operator mailbox configured as `ACME_EMAIL` with
+`+hookrelay-gd-owner` and `+hookrelay-gd-member` aliases (strip any existing plus suffix first).
+The imported realm makes email the username; sign in with each full alias. Keycloak SMTP stays **disabled** on staging
 (`KEYCLOAK_SMTP_ENABLED=false`) for the initial deployment and all of R9.2 (P7), although the store
 holds `keycloak-smtp-password` (section 1.1); the Keycloak SMTP branch (pending merge) makes
 `deploy.sh` refuse `KEYCLOAK_SMTP_ENABLED=true` except on staging, and its bounded SMTP
@@ -728,9 +775,9 @@ for u in gd-owner gd-member; do
   read -r -p "address for $u: " address
   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh create users -r hookrelay --config "$kc" \
     -s "username=$u" -s "email=$address" -s emailVerified=true -s enabled=true
-  dc exec keycloak /opt/keycloak/bin/kcadm.sh set-password -r hookrelay --username "$u" --config "$kc"
+  dc exec keycloak /opt/keycloak/bin/kcadm.sh set-password -r hookrelay --username "$address" --config "$kc"
+  dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email="$address" --fields username,emailVerified,requiredActions --config "$kc"
 done
-dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q username=gd- --fields username,emailVerified,requiredActions --config "$kc"
 dc exec -T keycloak rm -f "$kc"
 ```
 
@@ -954,7 +1001,17 @@ sleep 35
 az storage container policy list --account-name "$HR_STAGING_BACKUP_ACCOUNT" --container-name hookrelay-backups --auth-mode key --output table
 ```
 
-Expected: one policy left, the store's `rwdl`. This is the first host drill of
+Expected: one policy left, the store's `rwdl`. If the runner's section 19 is interrupted, its
+private drill-policy-name marker stays; once no drill or restore runs,
+`scripts/deploy-staging.sh --revoke-drill` (with `GD_LOCAL` set to the deployment's directory)
+deletes exactly that read-and-list policy, never the `rwdl` one, removes the host's drill credential
+directory and the marker; when the `rwdl` policy is already the only one, it deletes nothing and
+removes the marker. It refuses, naming what remains, while drill containers or volumes (`hrdrill-*`),
+the network `hookrelay-restore` or a `/run/hookrelay/.drill.*` directory exist or a restore runs:
+once no drill runs, remove what it names (`docker rm -f`, `docker volume rm`,
+`docker network rm hookrelay-restore`, `rm -rf` of the directory) and run it again. The runner
+revokes the policy itself after a drill that failed with a known outcome. This is the first host
+drill of
 [backup-restore.md](backup-restore.md#schedules-private-beta-host) ("monthly (first run: step R9.2)")
 for staging. The drill restores into a throwaway volume and leaves the deployment untouched; the
 game day's GD-4 then runs the real restore of the deployment (`restore-host.sh`) to a named restore
@@ -1078,6 +1135,8 @@ credits of section 4.
 
 Lock the host before a deallocation that is not the end of the environment's life, so that no
 rendered secret is in memory when the VM stops ([host-unlock.md, Rollback](../runbooks/host-unlock.md#rollback)).
+The daily 19:00 UTC auto-shutdown does not lock first: section 4 says when to lock before it and what
+it skips when it fires on an unlocked host.
 On the host as root:
 
 ```bash
