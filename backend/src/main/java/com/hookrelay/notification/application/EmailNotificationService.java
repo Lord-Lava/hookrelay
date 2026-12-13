@@ -310,6 +310,7 @@ public class EmailNotificationService {
         .setMessage("Deleted user's email addresses erased from the queue")
         .addKeyValue("cancelled", erasure.cancelled().size())
         .addKeyValue("erased", erasure.addressesErased())
+        .addKeyValue("deferred", erasure.deferred())
         .log();
     return erasure.cancelled().size();
   }

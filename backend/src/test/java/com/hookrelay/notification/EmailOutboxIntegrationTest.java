@@ -230,6 +230,53 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   @Test
+  void givenInvitationRowSendingDuringErasure_whenAccepted_thenSentWithAddressErased() {
+    // Given: an invitation mail to the user's confirmed address is being sent when the erasure of
+    // the account's deletion (transaction 2) commits
+    UUID sending =
+        enqueue(
+            EmailFixtures.invitation(
+                organization, UUID.randomUUID(), owner.address(), START.plus(Duration.ofDays(7))));
+    EmailSender erasingMidSend = erasingDuringTheRequest(sender);
+
+    // When
+    loop("erasing-node", NO_BUDGET, erasingMidSend, message -> Decision.ALLOW).tick();
+
+    // Then: the request in flight completes; the terminal row keeps no address (review L3)
+    assertThat(fixtures.row(sending))
+        .containsEntry("state", "SENT")
+        .containsEntry("recipient_address", null)
+        .containsEntry("subject_fingerprint", null);
+    assertThat(RESEND.mailbox()).hasSize(1);
+  }
+
+  @Test
+  void givenInvitationRowSendingDuringErasure_whenRetryable_thenCancelledNotSentAgain() {
+    // Given: the request in flight during the erasure fails retryably
+    UUID sending =
+        enqueue(
+            EmailFixtures.invitation(
+                organization, UUID.randomUUID(), owner.address(), START.plus(Duration.ofDays(7))));
+    RESEND.script(Answer.error(500, "internal_server_error"));
+    Loop loop =
+        loop("erasing-node", NO_BUDGET, erasingDuringTheRequest(sender), message -> Decision.ALLOW);
+    loop.tick();
+
+    // When: the retry would be due
+    clock.advance(Duration.ofHours(1));
+    loop.tick();
+
+    // Then: the erasure is completed instead: cancelled, wiped, never requested again
+    assertThat(fixtures.row(sending))
+        .containsEntry("state", "CANCELLED")
+        .containsEntry("last_error_code", "RECIPIENT_DELETED")
+        .containsEntry("recipient_address", null)
+        .containsEntry("content_ciphertext", null)
+        .containsEntry("subject_fingerprint", null);
+    assertThat(RESEND.requestsWithKey(sending.toString())).hasSize(1);
+  }
+
+  @Test
   void givenDeletionNoticeSentAfterAnonymisation_whenTerminal_thenAddressErased() {
     // Given: the notice waits while the account is anonymised
     UUID notice =
@@ -1558,6 +1605,23 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
             new ResendProperties(RESEND.baseUrl(), apiKey, null, null, null, null, null),
             "HookRelay/test",
             TestCertificates.clientSslContext()));
+  }
+
+  /** Runs the owner's erasure (offboarding transaction 2) while the provider request is made. */
+  private EmailSender erasingDuringTheRequest(EmailSender delegate) {
+    return new EmailSender() {
+      @Override
+      public String provider() {
+        return delegate.provider();
+      }
+
+      @Override
+      public SendOutcome send(OutgoingEmail email) {
+        transactions.executeWithoutResult(
+            status -> service.eraseForDeletedUser(owner.id(), owner.address()));
+        return delegate.send(email);
+      }
+    };
   }
 
   private Loop loop(String instanceId) {

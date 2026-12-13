@@ -62,6 +62,10 @@ CREATE TABLE email_messages (
     created_at TIMESTAMPTZ NOT NULL,
     sent_at TIMESTAMPTZ,
     terminal_at TIMESTAMPTZ,
+    -- Set by the erasure of docs/EMAIL_PLAN.md Section 14.2 on a row it found SENDING (its worker
+    -- owns it): the terminal transition then clears the address, and a row that goes back to
+    -- waiting is never claimed again but cancelled RECIPIENT_DELETED by the next tick.
+    erasure_pending BOOLEAN NOT NULL DEFAULT false,
     CONSTRAINT uq_email_messages_dedupe UNIQUE (dedupe_key),
     -- Only waiting rows must be due before they expire; a terminal or sending row may be past it.
     CONSTRAINT ck_email_expiry CHECK (
@@ -78,6 +82,8 @@ CREATE TABLE email_messages (
     CONSTRAINT ck_email_terminal CHECK (
         (state IN ('SENT', 'FAILED', 'CANCELLED')) = (terminal_at IS NOT NULL)),
     CONSTRAINT ck_email_sent CHECK ((state = 'SENT') = (sent_at IS NOT NULL)),
+    CONSTRAINT ck_email_erasure CHECK (
+        NOT erasure_pending OR state IN ('PENDING', 'SENDING', 'RETRY_SCHEDULED')),
     -- Invitation rows hold the token's hash while they wait or send; it is cleared at the terminal
     -- transition (requirement R8). Other kinds never hold one.
     CONSTRAINT ck_email_fingerprint CHECK (
@@ -109,3 +115,5 @@ CREATE INDEX idx_email_messages_terminal ON email_messages (terminal_at)
     WHERE terminal_at IS NOT NULL;
 CREATE INDEX idx_email_messages_recipient_user ON email_messages (recipient_user_id)
     WHERE recipient_user_id IS NOT NULL;
+-- Rows whose erasure waits for their worker (a handful at most).
+CREATE INDEX idx_email_messages_erasure_pending ON email_messages (id) WHERE erasure_pending;

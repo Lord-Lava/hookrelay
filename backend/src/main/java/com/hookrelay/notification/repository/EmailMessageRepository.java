@@ -112,12 +112,14 @@ public class EmailMessageRepository {
   private static final String ON_CONFLICT_DO_NOTHING = " ON CONFLICT (dedupe_key) DO NOTHING";
 
   /**
-   * The address of a recipient user who has been deleted is erased at every terminal transition.
+   * The address of a recipient user who has been deleted, and of a row the erasure found sending
+   * ({@code erasure_pending}, review L3), is erased at every terminal transition.
    */
   private static final String ERASED_ADDRESS_WHEN_TERMINAL =
       """
-      CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.id = m.recipient_user_id
-                        AND u.status = 'DELETED')
+      CASE WHEN m.erasure_pending
+                OR EXISTS (SELECT 1 FROM users u WHERE u.id = m.recipient_user_id
+                           AND u.status = 'DELETED')
            THEN NULL ELSE m.recipient_address END
       """;
 
@@ -126,7 +128,7 @@ public class EmailMessageRepository {
       """
       last_error_code = :code, terminal_at = :now, locked_by = NULL, locked_until = NULL,
       content_ciphertext = NULL, content_nonce = NULL, content_key_version = NULL,
-      subject_fingerprint = NULL, recipient_address =
+      subject_fingerprint = NULL, erasure_pending = false, recipient_address =
       """
           + ERASED_ADDRESS_WHEN_TERMINAL;
 
@@ -166,6 +168,9 @@ public class EmailMessageRepository {
       subject_fingerprint = CASE WHEN m.expires_at <= GREATEST(:now,
                    COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
               THEN NULL ELSE m.subject_fingerprint END,
+      erasure_pending = CASE WHEN m.expires_at <= GREATEST(:now,
+                   COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
+              THEN false ELSE m.erasure_pending END,
       recipient_address = CASE WHEN m.expires_at <= GREATEST(:now,
                    COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
               THEN
@@ -300,19 +305,21 @@ public class EmailMessageRepository {
       """;
 
   /**
-   * The claim: due waiting rows by priority and then due order (D-E46). The MATERIALIZED CTE runs
-   * the {@code LIMIT ... FOR UPDATE SKIP LOCKED} scan of {@code idx_email_messages_due} once,
-   * before the UPDATE finds the rows by primary key (the {@code OutboxStore} idiom). It has no
-   * {@code expires_at} predicate, which would steer the planner to {@code
-   * idx_email_messages_open_expiry} and a sort (D-E63): the tick's expiry statement runs once at
-   * the start of the tick, so a claimed row may have passed its deadline since; the loop checks it
-   * right before the request and fails such a row instead of sending it (R4).
+   * The claim: due waiting rows by priority and then due order (D-E46), except a row whose erasure
+   * is pending (review L3; the tick's housekeeping cancels it). The MATERIALIZED CTE runs the
+   * {@code LIMIT ... FOR UPDATE SKIP LOCKED} scan of {@code idx_email_messages_due} once, before
+   * the UPDATE finds the rows by primary key (the {@code OutboxStore} idiom). It has no {@code
+   * expires_at} predicate, which would steer the planner to {@code idx_email_messages_open_expiry}
+   * and a sort (D-E63): the tick's expiry statement runs once at the start of the tick, so a
+   * claimed row may have passed its deadline since; the loop checks it right before the request and
+   * fails such a row instead of sending it (R4).
    */
   private static final String CLAIM =
       """
       WITH candidate AS MATERIALIZED (
           SELECT id FROM email_messages
           WHERE state IN ('PENDING', 'RETRY_SCHEDULED') AND available_at <= :now
+            AND NOT erasure_pending
           ORDER BY priority, available_at, created_at
           LIMIT :limit
           FOR UPDATE SKIP LOCKED
@@ -399,6 +406,39 @@ public class EmailMessageRepository {
           WHERE m.state IN ('PENDING', 'RETRY_SCHEDULED')
             AND ((m.recipient_user_id = :userId AND m.kind <> 'ACCOUNT_DELETION_REQUESTED')
                  OR (m.subject_type = 'INVITATION' AND m.recipient_address = :address))
+          RETURNING m.id, m.kind, m.state, m.last_error_code
+          """;
+
+  /**
+   * Erasure of the rows step 1 cannot take because a worker is sending them (review L3): marked, so
+   * the terminal transition clears their address and a row back to waiting is cancelled instead of
+   * claimed ({@link #COMPLETE_PENDING_ERASURES}).
+   */
+  private static final String ERASE_MARK_SENDING =
+      """
+      UPDATE email_messages AS m SET erasure_pending = true
+      WHERE m.state = 'SENDING' AND NOT m.erasure_pending
+        AND ((m.recipient_user_id = :userId AND m.kind <> 'ACCOUNT_DELETION_REQUESTED')
+             OR (m.subject_type = 'INVITATION' AND m.recipient_address = :address))
+      """;
+
+  /**
+   * The rest of the erasure of rows that were sending during it and went back to waiting: cancelled
+   * {@code RECIPIENT_DELETED}, wiped, their address cleared.
+   */
+  private static final String COMPLETE_PENDING_ERASURES =
+      """
+      WITH pending AS MATERIALIZED (
+          SELECT id FROM email_messages
+          WHERE erasure_pending AND state IN ('PENDING', 'RETRY_SCHEDULED')
+          LIMIT :limit
+          FOR UPDATE SKIP LOCKED
+      )
+      UPDATE email_messages AS m SET state = 'CANCELLED',
+      """
+          + TERMINAL_SET
+          + """
+          WHERE m.id = ANY (ARRAY(SELECT p.id FROM pending p))
           RETURNING m.id, m.kind, m.state, m.last_error_code
           """;
 
@@ -546,8 +586,23 @@ public class EmailMessageRepository {
             .addValue("now", Timestamp.from(now));
     List<Transition> cancelled =
         jdbc.query(ERASE_CANCEL_WAITING, parameters, EmailMessageRepository::transition);
+    int deferred = jdbc.update(ERASE_MARK_SENDING, parameters);
     int erased = jdbc.update(ERASE_TERMINAL_ADDRESSES, parameters);
-    return new Erasure(cancelled, erased);
+    return new Erasure(cancelled, erased, deferred);
+  }
+
+  /**
+   * Completes the erasure of up to {@code limit} rows that were sending when it ran and have gone
+   * back to waiting: cancelled {@code RECIPIENT_DELETED} (review L3).
+   */
+  public List<Transition> completePendingErasures(Instant now, int limit) {
+    checkHousekeeping(limit);
+    MapSqlParameterSource parameters =
+        new MapSqlParameterSource()
+            .addValue("now", Timestamp.from(now))
+            .addValue("code", CancelReason.RECIPIENT_DELETED.name())
+            .addValue("limit", limit);
+    return jdbc.query(COMPLETE_PENDING_ERASURES, parameters, EmailMessageRepository::transition);
   }
 
   /**
@@ -995,5 +1050,5 @@ public class EmailMessageRepository {
    * @param cancelled the waiting rows cancelled
    * @param addressesErased how many terminal rows lost their address
    */
-  public record Erasure(List<Transition> cancelled, int addressesErased) {}
+  public record Erasure(List<Transition> cancelled, int addressesErased, int deferred) {}
 }

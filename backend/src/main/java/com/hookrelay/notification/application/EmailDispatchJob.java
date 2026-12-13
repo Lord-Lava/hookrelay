@@ -248,6 +248,9 @@ public class EmailDispatchJob {
     recovered.forEach(this::countHousekeeping);
     List<Transition> expired = repository.expireOverdue(clock.instant(), housekeeping);
     expired.forEach(this::countHousekeeping);
+    repository
+        .completePendingErasures(clock.instant(), housekeeping)
+        .forEach(this::countHousekeeping);
     if (holds.active(clock.instant())) {
       sampleIfDue();
       return new TickResult(recovered.size(), expired.size(), 0, 0, true);
@@ -576,6 +579,9 @@ public class EmailDispatchJob {
       meters.count(transition.kind(), Outcome.FAILED, transition.errorCode());
     } else if (transition.state() == EmailMessageState.RETRY_SCHEDULED) {
       meters.count(transition.kind(), Outcome.RETRIED, null);
+    } else if (transition.state() == EmailMessageState.CANCELLED) {
+      // RECIPIENT_DELETED: the rest of an erasure that found the row sending
+      meters.count(transition.kind(), Outcome.CANCELLED, transition.errorCode());
     }
   }
 
