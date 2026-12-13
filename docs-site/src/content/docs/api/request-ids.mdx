@@ -1,15 +1,20 @@
 ---
 title: Request IDs
-description: Every response carries an X-Request-Id header; you can send your own to correlate a request with your logs.
+description: Responses carry an X-Request-Id header; you can send your own to correlate a request with your logs.
 since: 0.3.1
 ---
 
 import ComponentHeader from '../../../components/reference/ComponentHeader.astro';
 import OperationParameters from '../../../components/reference/OperationParameters.astro';
 
-Every response of the machine API carries an `X-Request-Id` header:
+Every response that the machine API sends carries an `X-Request-Id` header, problem responses
+included:
 
 <ComponentHeader name="RequestId" />
+
+The one exception is a request that the HTTP server refuses before it reaches the API: a path
+with an encoded slash, an encoded NUL character or a malformed escape, or a `TRACE` request. The
+server answers it with `400` or `405`, possibly without a problem body and without the header.
 
 Every operation also accepts the header from you:
 

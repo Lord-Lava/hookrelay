@@ -74,6 +74,26 @@ describe('public OpenAPI projection', () => {
     assert.deepEqual(problems, ['public-openapi: console path in the text at /info/description']);
   });
 
+  test('givenConsoleOrExtensionMentionInText_whenProjected_thenFails', () => {
+    // Given: public text that points at the console and at an extension the projection drops
+    const text = 'Every path except the console routes requires X-Api-Key; see the x-unmatched-requests extension.';
+
+    // When
+    const problems = projectionProblems(project(contract(text)));
+
+    // Then
+    assert.deepEqual(problems, ['public-openapi: the console is mentioned in the text at /info/description',
+      'public-openapi: the extension x-unmatched-requests is mentioned in the text at /info/description']);
+  });
+
+  test('givenHeaderNamesAndHyphenatedWords_whenProjected_thenNoMentionFound', () => {
+    // Given: X- headers and words that only contain "x-" are not extensions
+    const text = 'Send X-Api-Key and X-Request-Id; the max-age of Strict-Transport-Security is one year.';
+
+    // Then
+    assert.deepEqual(projectionProblems(project(contract(text))), []);
+  });
+
   test('givenProjectionWithAnExtensionOrAnotherServer_whenChecked_thenFails', () => {
     // Given: a projection changed after project() ran
     const projection = project(contract()) as Projection;

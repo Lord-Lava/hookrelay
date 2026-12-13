@@ -181,10 +181,16 @@ function keys(value: Json, pointer = ''): { pointer: string; key: string }[] {
     ...keys(child, `${pointer}/${escapePointer(name)}`)]);
 }
 
+/** A mention of an x- extension in public text (the projection drops them, so the text would point at nothing). */
+const EXTENSION_MENTION = /\bx-[a-z][a-z0-9]*(?:-[a-z0-9]+)*/;
+/** A mention of the console in public text (the console API is not part of the public reference). */
+const CONSOLE_MENTION = /\bconsole\b/i;
+
 /**
  * The problems of a projection (acceptance criterion 1 of DD.2): a console path, tag or security
- * scheme, a mention of a console path in any text, an x- extension, servers other than exactly the
- * public API origin, and every internal reference. An empty list is the only acceptable result.
+ * scheme, a mention of the console or of a console path in any text, an x- extension or a mention
+ * of one in any text, servers other than exactly the public API origin, and every internal
+ * reference. An empty list is the only acceptable result.
  */
 export function projectionProblems(projection: JsonObject): string[] {
   const problems: string[] = [];
@@ -199,6 +205,9 @@ export function projectionProblems(projection: JsonObject): string[] {
   }
   for (const { pointer, text } of strings(projection)) {
     if (text.includes('/v1/console')) problems.push(`public-openapi: console path in the text at ${pointer}`);
+    else if (CONSOLE_MENTION.test(text)) problems.push(`public-openapi: the console is mentioned in the text at ${pointer}`);
+    const extension = EXTENSION_MENTION.exec(text);
+    if (extension) problems.push(`public-openapi: the extension ${extension[0]} is mentioned in the text at ${pointer}`);
   }
   for (const { pointer, key } of keys(projection)) {
     if (key.startsWith('x-')) problems.push(`public-openapi: extension ${key} at ${pointer || '/'}`);

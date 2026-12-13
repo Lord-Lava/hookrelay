@@ -7,12 +7,14 @@ since: 0.3.1
 import Problems from '../../../components/reference/Problems.astro';
 
 The machine API answers an error with a problem document (RFC 9457, media type
-`application/problem+json`) whose members are `type`, `title`, `status`, `detail` and `timestamp`;
-a validation failure adds an `errors` object keyed by field. On the machine API the `type` is
+`application/problem+json`) whose members are `type`, `title`, `status`, `detail`, `timestamp`
+and `instance` (the request path the problem answers, as you sent it); a validation failure adds an
+`errors` object keyed by field. On the machine API the `type` is
 `about:blank`, so branch on the status. Client-error details are fixed sentences that do not repeat
 free-form request content; a `404` may name the validated endpoint ID or event type.
 
-Every response, problems included, carries an [`X-Request-Id`](/api/request-ids/) header. Each
+Every response the API sends, problems included, carries an [`X-Request-Id`](/api/request-ids/)
+header (a request that the HTTP server refuses itself is the exception). Each
 operation's page lists the statuses it can answer with and the conditions for each; the problem
 responses those pages reference are listed here with the contract's examples.
 

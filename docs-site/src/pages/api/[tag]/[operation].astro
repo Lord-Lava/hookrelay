@@ -81,6 +81,9 @@ const headings = [
   <RequestSamples samples={operation.samples} />
 
   <h2 id="responses">Responses</h2>
-  <p>Problem responses are <a href="/api/errors/">problem documents</a>; every response carries an <code>X-Request-Id</code> header.</p>
+  <p>
+    Problem responses are <a href="/api/errors/">problem documents</a>; every response the API sends
+    carries an <code>X-Request-Id</code> header (<a href="/api/request-ids/">request IDs</a>).
+  </p>
   <Responses responses={operation.responses} />
 </StarlightPage>

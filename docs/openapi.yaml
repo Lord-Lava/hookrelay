@@ -9,8 +9,9 @@ info:
   #   pre-release contract change of step A.2 of docs/AUTH_PLAN.md (decision D-A16, ADR-029);
   # - transport security: the reference edge is deploy/caddy;
   # - delivery history: ADR-023.
-  # The console API, the contract tests and the change notes follow in x-internal-description,
-  # which the projection drops with every x- extension.
+  # The console API, the deployment details behind the public text (management listener, edge,
+  # retention job, x-unmatched-requests), the contract tests and the change notes follow in
+  # x-internal-description, which the projection drops with every x- extension.
   description: |
     Project-scoped event ingestion and webhook endpoint management. All machine /v1 requests
     require X-Api-Key. The default body cap is 270336 bytes (264 KiB), enforced while
@@ -32,7 +33,7 @@ info:
     the event, after which the same key is accepted as a new event.
     Replays have their own quota (default 10 per 60 seconds per project) on top of the
     request quota. Limits can be changed by deployment configuration.
-    Admission is default-deny: every path except the console routes below requires X-Api-Key,
+    Admission is default-deny: every path of this API requires X-Api-Key,
     and a request path that is not canonical (empty or dot segments, encoded separators or
     control characters, malformed escapes) is rejected with 400 before authentication.
     Request paths must be canonical: path parameters (;), encoded slashes or backslashes and
@@ -43,9 +44,9 @@ info:
     "Request path is not acceptable") after admission, so it still counts against the project's
     request quota. A request method outside DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT is
     refused the same way, and a request header or query parameter name, or a header value, that
-    holds a control character is refused with 400 when the operation reads it. This listener serves
-    no Actuator path (401 without a key, 404 with one); health probes, metrics and build
-    info are served on a private management listener that is not part of this API.
+    holds a control character is refused with 400 when the operation reads it. The API serves no
+    operational path such as health or metrics: a request for one is answered like any unknown
+    path (401 without a key, 404 with one).
     Errors are RFC 9457 application/problem+json documents with type, title, status,
     detail and timestamp. Client-error details are fixed sentences that do not reflect
     free-form request content (a 404 may name the validated endpoint ID or event type);
@@ -57,17 +58,21 @@ info:
     (components.responses.SigningUnavailable). A HEAD request to the path of a GET operation is
     that GET operation: after admission it gets the same status and headers, without a body
     (RFC 9110 section 9.3.2). A request that matches no operation (another path or method, HEAD
-    on a path without a GET operation, OPTIONS, a non-canonical request-target) is answered as
-    described by the x-unmatched-requests extension at the end of this document.
-    Every response, including the 400, 401, 413, 429 and 503 problems returned before the
+    on a path without a GET operation, OPTIONS, a path that differs only in case, a non-canonical
+    request-target) is answered 401 without a valid X-Api-Key, except that a non-canonical
+    request-target is refused with 400 before authentication. With a valid key, OPTIONS on the
+    path of an operation is answered 200 with an empty body and an Allow header listing the
+    path's methods, and any other such request 404 (an unknown path) or 405 (a method the path
+    does not support). A request-target that the HTTP server itself refuses (an encoded slash, an
+    encoded NUL or a malformed escape) and a TRACE request are answered by the server with 400 or
+    405, possibly without a problem body and without the X-Request-Id header.
+    Every other response, including the 400, 401, 413, 429 and 503 problems returned before the
     request reaches an operation, carries an X-Request-Id header (components.headers.RequestId).
     A client may send its own X-Request-Id (components.parameters.RequestId) of 1 to 64
     characters from A-Z a-z 0-9 . _ : - to correlate its request with HookRelay's logs; it is
     echoed unchanged. Any other value, or none, is replaced by a random UUID.
-    Transport security is the edge's: a deployment behind the reference edge (the staging, beta
-    and production topology) is served over HTTPS only, and the edge adds
-    Strict-Transport-Security (max-age=31536000; includeSubDomains) to every response. The
-    application does not set that header, so a plain-HTTP local or test run has none.
+    The API is served over HTTPS only, and every response carries Strict-Transport-Security
+    (max-age=31536000; includeSubDomains).
     Delivery history: GET /v1/deliveries, GET /v1/deliveries/{deliveryId} with its
     attempts and cycles, and GET /v1/events/{eventId}/deliveries read the authenticated project's
     deliveries; GET /v1/events/{eventId}/deliveries is how a client finds the delivery IDs of an
@@ -91,13 +96,22 @@ info:
     subscription list and PUT). Only GET /v1/events/{eventId} returns event data; no
     delivery response carries payload, signing secrets, lease or replay-key fields. A delivery or
     event of another project answers 404 exactly like an unknown ID. History lives as long as its
-    event: once the retention job (disabled by default) has deleted an event after the event
-    retention period (30 days by default), the event, its deliveries, attempts and cycles answer
-    404.
+    event: once the retention job has deleted an event after the event retention period (30 days
+    by default), the event, its deliveries, attempts and cycles answer 404.
 
   # The rest of the description is for HookRelay's own developers: the console API (BFF only), the
   # contract tests and the change notes. The public projection drops it with every x- extension.
   x-internal-description: |
+    Deployment details behind the public description: the public listener serves no Actuator path
+    (401 without a key, 404 with one); health probes, metrics and build info are served on a
+    private management listener that is not part of this API. Transport security is the edge's: a
+    deployment behind the reference edge (the staging, beta and production topology) is served
+    over HTTPS only, and the edge adds Strict-Transport-Security (max-age=31536000;
+    includeSubDomains) to every response; the application does not set that header, so a
+    plain-HTTP local or test run has none. The retention job is disabled by default, so a
+    deployment without it keeps events, and their history, until it is enabled. Requests that
+    match no operation are described in full by the x-unmatched-requests extension at the end of
+    this document, the console's included.
     Console routes (/v1/console/..., tag console) are the dashboard's API: only the dashboard's
     backend-for-frontend calls them, on the internal network, with a Keycloak access token
     (Authorization: Bearer, security scheme consoleBearer), never with X-Api-Key, and the public
