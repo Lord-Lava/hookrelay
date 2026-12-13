@@ -3,7 +3,7 @@
 The public developer documentation: a static [Astro Starlight](https://starlight.astro.build/) site
 built from this repository (plan: [`docs/DEVELOPER_DOCS_PLAN.md`](../docs/DEVELOPER_DOCS_PLAN.md),
 decision record: ADR-039 in [`docs/architecture.md`](../docs/architecture.md)). Step DD.1 builds and
-checks it in CI; nothing deploys it yet (deployment is step DD.5).
+checks it in CI and step DD.2 adds the API reference; nothing deploys it yet (deployment is step DD.5).
 
 ## Commands
 
@@ -13,15 +13,16 @@ always with the user-level npm configuration disabled so only `https://registry.
 ```sh
 export NPM_CONFIG_USERCONFIG=/dev/null ASTRO_TELEMETRY_DISABLED=1
 npm ci --ignore-scripts      # the locked tree; lifecycle scripts never run
-npm run lint                 # brand check (D-DD29) and content lint
+scripts/run-in-container.sh lint test   # brand check, content lint, ESLint (no warning) and the
+                                        # unit tests, offline in the pinned image, as CI runs them
 npm run typecheck            # astro check and tsc
-npm test                     # unit tests of every check, with their red-first fixtures
 npm run projection           # build/public-openapi.json from docs/openapi.yaml
 npm run build                # dist/, third-party notices, CSP hashes and _headers
-npm run gates                # allowlist, claims, completeness, publication scanner, CSP
+npm run gates                # allowlist, claims, completeness, request samples, publication scanner, CSP
 npm run rebrand-test         # a second build with a sentinel brand; no old-brand spelling may remain
 npm run samples              # every sample in its pinned toolchain image, offline (Docker)
 npm run e2e                  # Playwright in the pinned image: axe, CSP, keyboard, budget (Docker)
+npm run lighthouse           # Lighthouse scores and budget on every page, same image (Docker)
 python3 ../scripts/check-docs-site-links.py
 python3 ../scripts/check-docs-site.py --summary
 node ../frontend/scripts/audit-gate.mjs
@@ -31,6 +32,32 @@ node ../frontend/scripts/audit-gate.mjs
 
 `npm run dev` serves a development preview on `127.0.0.1`. The CI jobs are in
 [`.github/workflows/docs-site-gates.yml`](../.github/workflows/docs-site-gates.yml).
+
+### Checks in a container
+
+Run the lint step and the unit tests with `scripts/run-in-container.sh lint test`, not with
+`npm run lint` and `npm test` on the host: ESLint's Astro plugin has a single maintainer and no
+security policy, and the maintainer approved it on 2026-12-14 as an AGENTS.md section 2.1 exception
+on condition that it runs only in this container (`docs/dependency-review.md`, D-DD32). It runs only
+in the digest-pinned Playwright image, as CI runs it: without network access, with a read-only root
+file system, and with the repository and the installed tree mounted read-only, so nothing it runs
+can write code that your host would execute later. Each run first probes that isolation and stops if
+a write succeeds (`scripts/run-in-container.sh --self-test` runs the probe alone). `npm run lint` and
+`npm test` stop on the host with a message that names this command: they need the marker that only
+the container sets (`scripts/require-container.ts`). That guard does not cover an editor's ESLint
+integration, which would load the plugin on your host: keep it off for `docs-site/`. The scripts run
+on the image's Node.js 26.14.0, not the pinned 26.15.0. The script needs an installed tree for Linux
+with glibc on your machine's architecture. On Linux (glibc) that is the `npm ci` above; elsewhere,
+install one in a separate directory and pass it in:
+
+```sh
+mkdir -p build/linux-tree && cp package.json package-lock.json .npmrc build/linux-tree/
+(cd build/linux-tree && npm ci --ignore-scripts --os=linux --cpu=arm64 --libc=glibc --engine-strict=false)
+DOCS_CONTAINER_NODE_MODULES="$PWD/build/linux-tree/node_modules" scripts/run-in-container.sh lint test
+```
+
+(`--cpu=x64` on Intel machines; `--engine-strict=false` only because the host's Node.js may differ
+from the pinned one; the host's npm only installs, with lifecycle scripts off.)
 
 ## Rules
 
@@ -49,6 +76,19 @@ node ../frontend/scripts/audit-gate.mjs
   `npm run rebrand-test` proves it end to end: it runs every step of `npm run build` on a copy of
   the site with a sentinel brand and fails when the output (`_headers`, the third-party notices and
   Pagefind's data unpacked included) still names the old brand.
+- **API reference.** The reference pages are generated from the public projection of
+  `docs/openapi.yaml` (`scripts/public-openapi.ts`, which fails on any console path, `x-` key,
+  internal reference or other server) by `src/reference/model.ts`, which the pages under
+  `src/pages/api/`, the sidebar and the completeness and request checks all read. Pages use
+  Starlight's components and `src/components/reference/` only: no renderer package, no request to
+  another origin, no request button (D-DD18). An operation's route is
+  `/api/<tag>/<operationId in kebab case>/`, and its five request samples are
+  `samples/curl/<kebab>.sh`, `samples/node/requests/<kebab>.mjs`,
+  `samples/python/requests/<snake>.py`, `samples/go/requests/<snake>.go` and
+  `samples/java/requests/<Pascal>.java`, which read `API_BASE`, `API_KEY` and the path parameters
+  from environment variables, and the samples of operations that take an `Idempotency-Key` also
+  `IDEMPOTENCY_KEY` (the client's own stable ID; they stop when it is not set). A new operation in the contract fails the gates until its samples
+  exist and are listed in `public-sources.json`.
 - **Public content.** Every page, every published repository file, every route and every output of
   the build is listed in [`public-sources.json`](public-sources.json); the build reads repository
   files only through `scripts/lib/sources.ts`, which refuses anything else.
@@ -68,7 +108,9 @@ node ../frontend/scripts/audit-gate.mjs
   safe handling: the receivers log request data only as JSON strings with everything outside
   printable ASCII escaped (`forLog` and `for_log`, byte-identical), and `npm run samples` also
   runs each receiver on its container's loopback with signed requests and checks its log (one
-  line per delivery, no forged line, no raw control character).
+  line per delivery, no forged line, no raw control character). Request samples are checked
+  statically against the projection (`scripts/check-requests.ts`: operation, headers, path and
+  query parameters, body) and compiled or parsed in their toolchains by `npm run samples`.
 - **Markup in checks.** Checks that read built HTML remove markup with `scripts/lib/html.ts`, a
   scanner that throws on malformed markup (an unclosed or nested `<`), so no tag survives into the
   text they compare, and the check names the page; character references are decoded only
@@ -86,6 +128,15 @@ node ../frontend/scripts/audit-gate.mjs
   bundles made entirely of third-party packages get the narrower secret rules. `public/` may hold
   only `favicon.svg` (`scripts/check-allowlist.ts`), so no first-party file can take a third-party
   file's name in `dist/`.
+- **Lint and Lighthouse.** ESLint (`eslint.config.mjs`: the recommended rules of ESLint,
+  typescript-eslint and `eslint-plugin-astro`, plus the plugin's `no-set-html-directive` and
+  `no-unsafe-inline-scripts`) allows no warning and no unused disable directive. The content lint
+  bans `set:html` and `is:inline` in every `.astro` file too, and the type check fails on unused
+  locals and parameters, so those rules hold without the plugin.
+  `npm run lighthouse` needs `npm run build` first; it runs a self-test whose over-budget page
+  must fail, then audits every route in mobile emulation: each needs 95 in every category and must
+  stay within the byte budget of `scripts/lib/lighthouse-budget.ts` (reports in `build/lighthouse/`,
+  never uploaded).
 - **Releases.** `DOCS_RELEASE_TAG=vX.Y.Z` builds the documentation of a release (contract sources
   at that tag with `DOCS_CONTRACT_REF`); without it every build is an unreleased preview with a
   banner and `noindex`.

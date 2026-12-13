@@ -1,0 +1,38 @@
+---
+// A description from the public projection as paragraphs, lists and tables (the CommonMark subset
+// the contract uses; src/reference/format.ts). No HTML in the contract text is ever interpreted.
+import { blocks } from '../../reference/format.ts';
+import Inline from './Inline.astro';
+
+interface Props {
+  text: string;
+}
+
+const { text } = Astro.props;
+const parsed = blocks(text);
+---
+
+{
+  parsed.map((block) =>
+    block.kind === 'paragraph' ? (
+      <p><Inline runs={block.runs} /></p>
+    ) : block.kind === 'list' ? (
+      <ul>
+        {block.items.map((item) => (
+          <li><Inline runs={item} /></li>
+        ))}
+      </ul>
+    ) : (
+      <table>
+        <thead>
+          <tr>{block.header.map((cell) => <th scope="col"><Inline runs={cell} /></th>)}</tr>
+        </thead>
+        <tbody>
+          {block.rows.map((row) => (
+            <tr>{row.map((cell) => <td><Inline runs={cell} /></td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+    ),
+  )
+}

@@ -5177,9 +5177,13 @@ Evidence and release facts: [dependency-review.md](dependency-review.md#nodejs-2
 **Status.** Accepted for DD.1. Written by step DD.1 of
 [DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md) (2026-12-11) from the plan's draft (Section 13),
 with the maintainer decisions D-DD01 to D-DD30 (D-DD18, the D-DD15 amendment and D-DD30 of
-2026-12-12); step DD.5 amends it for hosting
+2026-12-12) and D-DD31 to D-DD36 of step DD.2, which the maintainer confirmed on 2026-12-14 (D-DD32
+as an AGENTS.md section 2.1 exception); step DD.5 amends it for hosting
 and the CSP as deployed. Admission records:
-[dependency-review.md](dependency-review.md#developer-documentation-site---2026-12-11-step-dd1-of-developer_docs_planmd);
+[dependency-review.md](dependency-review.md#developer-documentation-site---2026-12-11-step-dd1-of-developer_docs_planmd)
+(DD.1) and
+[dependency-review.md](dependency-review.md#developer-documentation-site-eslint-and-lighthouse---2026-12-13-step-dd2-of-developer_docs_planmd)
+(DD.2);
 commands: [docs-site/README.md](../docs-site/README.md).
 
 *Context.* Customers need documentation that is correct for the release they use, that never
@@ -5215,9 +5219,10 @@ Release never calls (D-DD25).
 
 *Style exception (Section 9).* Starlight and Expressive Code emit style attributes (syntax colours,
 icon sizes) that `build.inlineStylesheets: 'never'` cannot remove. They are allowed by
-`style-src 'self' 'unsafe-hashes'` with the hash of each measured value (17 on 2026-12-11; the
-policy line is 1,835 of Cloudflare's 2,000 characters). Scripts get no exception. When the measured
-set no longer fits on the line (the API reference of DD.2 will add more), the plan's fallback is
+`style-src 'self' 'unsafe-hashes'` with the hash of each measured value (17 on 2026-12-11; 18 with
+DD.2's API reference on 2026-12-13, whose nested sidebar groups add one; the policy line is 1,889 of
+Cloudflare's 2,000 characters). Scripts get no exception. When the measured
+set no longer fits on the line, the plan's fallback is
 `style-src 'unsafe-inline'`, limited to styles; `docs-site/scripts/csp.ts` fails instead of switching,
 so that change is a reviewed amendment of this ADR.
 
@@ -5246,9 +5251,12 @@ Starlight minor upgrades (0.x) and Astro upgrades are individually reviewed, and
 reviewed inline-script hashes; the documentation is unavailable when Cloudflare is, with the release
 artefact on GitHub as the fallback. There is no API-reference renderer (D-DD18, 2026-12-12): the
 DD.1 evaluation found no candidate that passes every criterion of Section 7.3, so DD.2 renders the
-reference from the public projection with Starlight's own components. ESLint and Lighthouse CI join
-the gates in DD.2 through dependency admission (D-DD15 amendment); until then the lint step is the
-brand check and content lint, and the performance budget is measured by the Playwright suite.
+reference from the public projection with Starlight's own components. Since DD.2 the lint step also
+runs ESLint with Astro support, and `docs-site-e2e` runs Lighthouse on every page with the scores and
+byte budget of the plan's Section 10, through Lighthouse's Node API without Lighthouse CI (D-DD15
+amendment; the admissions and decisions D-DD31 and D-DD32, which the maintainer confirmed on
+2026-12-14, the latter as an AGENTS.md section 2.1 exception, are in
+[dependency-review.md](dependency-review.md) and the plan).
 
 ## ADR-040: On-host monitoring in every environment, with email alerting
 

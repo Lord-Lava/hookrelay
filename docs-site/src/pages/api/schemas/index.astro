@@ -1,0 +1,39 @@
+---
+// Every schema of the public projection (Section 5.6), each under a stable anchor derived from its
+// name (src/reference/model.ts's schemaAnchor), with its description, its members or its values.
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import Description from '../../../components/reference/Description.astro';
+import Fields from '../../../components/reference/Fields.astro';
+import TypeName from '../../../components/reference/TypeName.astro';
+import { constraints, typeLabel } from '../../../reference/format.ts';
+import { reference, schemaAnchor } from '../../../reference/model.ts';
+
+const { schemas } = reference();
+const entries = Object.entries(schemas);
+const frontmatter = {
+  title: 'Schemas',
+  description: 'Every object, list and value type that the machine API and the webhook request use.',
+};
+const headings = entries.map(([name]) => ({ depth: 2, slug: schemaAnchor(name), text: name }));
+---
+
+<StarlightPage frontmatter={frontmatter} headings={headings}>
+  <p>
+    The schemas of the machine API's requests and responses and of the webhook request, as the
+    contract defines them. Each member's table row names its type, whether it is required and its
+    constraints.
+  </p>
+  {
+    entries.map(([name, schema]) => (
+      <section class="api-schema" aria-labelledby={schemaAnchor(name)}>
+        <h2 id={schemaAnchor(name)}>{name}</h2>
+        <p>
+          Type: <TypeName type={typeLabel(schema)} />
+          {constraints(schema).length > 0 && <>; {constraints(schema).join('; ')}</>}
+        </p>
+        {typeof schema.description === 'string' && <Description text={schema.description} />}
+        <Fields schema={schema} caption={`${name} members`} />
+      </section>
+    ))
+  }
+</StarlightPage>

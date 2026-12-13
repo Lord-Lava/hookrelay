@@ -1,0 +1,12 @@
+---
+// A schema's type label, with a link to the schema when it references one.
+import type { TypeLabel } from '../../reference/format.ts';
+
+interface Props {
+  type: TypeLabel;
+}
+
+const { type } = Astro.props;
+---
+
+{type.text}{type.text && type.link ? ' ' : ''}{type.link && <a href={type.link.href}>{type.link.name}</a>}

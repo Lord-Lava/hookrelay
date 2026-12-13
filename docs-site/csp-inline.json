@@ -52,6 +52,10 @@
       "preview": "--0:#969DA4;--1:#5D656D"
     },
     {
+      "hash": "sha256-+o0Ukw+pibd6OGgynNyobYZNy77EwLqaKT/4mYFmQeA=",
+      "preview": "--depth: 1;"
+    },
+    {
       "hash": "sha256-4nwmP7y2Oqil2yoHYBvRn7OImAddhzMs7BiQ3EXY2ls=",
       "preview": "--sl-icon-size: 1.25rem;"
     },

@@ -1,0 +1,32 @@
+---
+// Every reusable problem response of the public projection (components.responses), by status, each
+// under the anchor problem-<name> with its description, headers and the contract's example.
+import { kebab, reference } from '../../reference/model.ts';
+import { statusTitle } from '../../reference/format.ts';
+import Body from './Body.astro';
+import Description from './Description.astro';
+import HeaderTable from './HeaderTable.astro';
+
+interface Props {
+  /** Only these components (all of them when absent); an unknown name fails the build. */
+  names?: string[];
+}
+
+const { names } = Astro.props;
+const all = reference().problems;
+for (const name of names ?? []) {
+  if (!all.some((problem) => problem.name === name)) throw new Error(`Problems: the projection has no response ${name}`);
+}
+const problems = names === undefined ? all : all.filter((problem) => names.includes(problem.name));
+---
+
+{
+  problems.map((problem) => (
+    <section class="api-response" aria-labelledby={`problem-${kebab(problem.name)}`}>
+      <h3 id={`problem-${kebab(problem.name)}`}>{statusTitle(problem.status)}: {problem.name}</h3>
+      {problem.response.description && <Description text={problem.response.description} />}
+      <HeaderTable headers={problem.response.headers} />
+      <Body content={problem.response.content} label="Body" />
+    </section>
+  ))
+}

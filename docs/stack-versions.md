@@ -74,12 +74,14 @@ to agree with the rows of this document, and `scripts/scan-docs-sample-images.sh
 Trivy (HIGH/CRITICAL, only the reviewed, expiring exceptions of `docs-site/sample-images.trivyignore.yaml`).
 Admission records are in [dependency-review.md](dependency-review.md) ("Developer documentation
 site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sample images on
-2026-12-12.
+2026-12-12; the DD.2 development tools on 2026-12-13.
 
 | Tool | Version | Control |
 |---|---:|---|
 | Astro | 7.5.1 | Static site framework under Starlight; newest stable release (2026-12-11); `engines.node >=22.23.4`. Telemetry off in every run (`ASTRO_TELEMETRY_DISABLED=1`). |
 | Starlight | 0.43.3 | `@astrojs/starlight`, the documentation theme (D-DD01); newest release (2026-12-11), peers `astro ^7.2.10` and `@astrojs/markdown-remark ^7.3.0` (pinned at 7.4.0). Pre-1.0: every minor update is reviewed on its own. |
+| ESLint (docs site) | 10.17.0 | `eslint` with `@eslint/js` 10.0.1, `typescript-eslint` 8.75.0, `eslint-plugin-astro` 3.2.3 and `globals` 17.15.0 (step DD.2, `docs-site/eslint.config.mjs`); development only. The site's own line: the dashboard stays on ESLint 9.39.5 for `eslint-config-next`'s plugins. `engines.node ^20.19.0 \|\| ^22.13.0 \|\| >=24`. |
+| Lighthouse | 13.8.0 | `lighthouse` (step DD.2, `docs-site/scripts/lighthouse.ts`), run through its Node API against the Chromium of the Playwright image above, in the `docs-site-e2e` job without network; development only, no browser download, no upload. `engines.node >=22.19`. |
 | Go (docs samples) | 1.27.5 | `golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1` (multi-platform index, resolved 2026-12-12; Alpine 3.25.0, no HIGH or CRITICAL Trivy finding), the toolchain of the Go verification sample; runs with `--network none`, never shipped. |
 
 ## Quality and supply-chain tooling

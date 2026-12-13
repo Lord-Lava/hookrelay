@@ -1,0 +1,15 @@
+---
+// The description of a reusable response header of the public projection (components.headers).
+import { reference } from '../../reference/model.ts';
+import Description from './Description.astro';
+
+interface Props {
+  name: string;
+}
+
+const { name } = Astro.props;
+const header = reference().headers.find((entry) => entry.name === name);
+if (header === undefined) throw new Error(`ComponentHeader: the projection has no header ${name}`);
+---
+
+<Description text={header.description} />

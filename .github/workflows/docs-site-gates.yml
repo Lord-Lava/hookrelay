@@ -7,19 +7,25 @@ name: Docs site gates
 # deploys (D-DD23; deployment is DD.5).
 #
 # Jobs: docs-site installs the locked tree without lifecycle scripts, verifies signatures and the
-# tree, lints (the brand check of D-DD29 and the content lint), type-checks (astro check and tsc),
-# runs the checks' unit tests with their red-first fixtures, writes the public OpenAPI projection,
-# builds the site (an unreleased preview of the commit unless a release tag is given), runs the
-# allowlist, claims-register, forbidden-claims, completeness, publication-scanner and CSP header
-# checks over the build, D-DD29's rebrand test (a sentinel-brand build with no old-brand spelling
-# left), the internal-link check, the npm audit gate, the lock-file inventory (pinned Trivy) and the
-# lock-file and licence policy; docs-site-samples runs every published sample in its pinned
-# toolchain image, offline, against the receiver contract's known-answer vectors, then gates those
-# images with Trivy (HIGH/CRITICAL, only the reviewed, expiring exceptions of
+# tree, lints (the brand check of D-DD29, the content lint and ESLint with its Astro support, no
+# warning allowed) and runs the checks' unit tests with their red-first fixtures, both offline and
+# read-only in the pinned Playwright image (scripts/run-in-container.sh), type-checks (astro check
+# and tsc), writes the public OpenAPI projection (and fails on any internal reference), builds the
+# site with its API reference (an unreleased preview of the commit unless a release tag is given),
+# runs the allowlist, claims-register, forbidden-claims, completeness, request-sample,
+# publication-scanner and CSP header checks over the build, D-DD29's rebrand test (a sentinel-brand
+# build with no old-brand spelling left), the internal-link check, the npm audit gate, the lock-file
+# inventory (pinned Trivy) and the lock-file and licence policy; docs-site-samples runs every
+# published sample in its pinned toolchain image, offline, against the receiver contract's
+# known-answer vectors (and compiles every request sample with its language's checker), then gates
+# those images with Trivy (HIGH/CRITICAL, only the reviewed, expiring exceptions of
 # docs-site/sample-images.trivyignore.yaml; the database cache is restored, never saved);
 # docs-site-e2e serves the build with its generated headers and runs axe, CSP-violation,
 # foreign-request, keyboard, reflow and performance-budget checks in Chromium and Firefox in the
-# pinned Playwright image. ASTRO_TELEMETRY_DISABLED=1 everywhere; no npm cache is restored.
+# pinned Playwright image, then Lighthouse (the scores and budget of Section 10) on every page in
+# the same image's Chromium, after a self-test that must fail an over-budget fixture page;
+# Lighthouse results stay in the job's artifacts and are never uploaded anywhere else.
+# ASTRO_TELEMETRY_DISABLED=1 everywhere; no npm cache is restored.
 on:
   workflow_call:
     inputs:
@@ -58,13 +64,17 @@ jobs:
         run: npm audit signatures
       - name: Require a consistent tree (no invalid, missing or extraneous package, no unmet peer)
         run: npm ls --all
-      - name: Lint (brand check, content lint)
-        run: npm run lint
+      - name: Lint (brand check, content lint, ESLint with Astro support, no warning), offline and read-only in the pinned Playwright image
+        # ESLint's plugins run only here, without network, credentials or a writable checkout
+        # (D-DD32): the repository and the tree installed above are mounted read-only, and an
+        # isolation probe runs first. npm is not run in the container; its Node.js is 26.14.0.
+        run: scripts/run-in-container.sh lint
       - name: Type-check (astro check, tsc)
         run: npm run typecheck
-      - name: Unit tests of every check (node --test, red-first fixtures)
-        run: npm test
-      - name: Write the public OpenAPI projection and refuse new internal references
+      - name: Unit tests of every check (node --test, red-first fixtures), offline and read-only in the pinned Playwright image
+        # The ESLint tests load the plugins too, so the whole unit suite runs in the container.
+        run: scripts/run-in-container.sh test
+      - name: Write the public OpenAPI projection and refuse console paths, extensions and internal references
         env:
           DOCS_CONTRACT_REF: ${{ inputs.release_tag }}
         run: npm run projection
@@ -74,7 +84,7 @@ jobs:
           DOCS_CONTRACT_REF: ${{ inputs.release_tag }}
           DOCS_COMMIT: ${{ github.sha }}
         run: npm run build
-      - name: Allowlist, claims register, forbidden claims, completeness, publication scanner and CSP checks
+      - name: Allowlist, claims register, forbidden claims, completeness, request samples, publication scanner and CSP checks
         env:
           DOCS_RELEASE_TAG: ${{ inputs.release_tag }}
           DOCS_CONTRACT_REF: ${{ inputs.release_tag }}
@@ -123,7 +133,7 @@ jobs:
         with:
           node-version-file: docs-site/.nvmrc
           package-manager-cache: false
-      - name: Run every verification sample and the receiver contract's section 9 examples in their pinned images, offline
+      - name: Run every verification sample and the receiver contract's section 9 examples, and compile the request samples, in their pinned images, offline
         # The runner uses Node's standard library only, so no npm install is needed here. Each image
         # pull is tried three times (10 s and 30 s apart) before the run fails as not verified.
         env:
@@ -157,7 +167,7 @@ jobs:
   docs-site-e2e:
     needs: docs-site
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
     defaults:
@@ -179,9 +189,17 @@ jobs:
           path: docs-site/dist
       - name: Axe, CSP violations, foreign requests, keyboard, reflow and budget in Chromium and Firefox
         run: scripts/e2e-in-container.sh
+      - name: Lighthouse scores and budget on every page (self-test on an over-budget fixture first)
+        # Section 10 (D-DD15 as amended on 2026-12-12): performance, accessibility, best practices
+        # and SEO of at least 95 each in mobile emulation, and the byte budget; offline, in the
+        # Playwright image's Chromium. Results: docs-site/build/lighthouse/.
+        if: ${{ !cancelled() }}
+        run: scripts/lighthouse-in-container.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: docs-site-e2e
-          path: docs-site/build/e2e/
+          path: |
+            docs-site/build/e2e/
+            docs-site/build/lighthouse/
           retention-days: 14

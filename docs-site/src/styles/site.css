@@ -21,3 +21,31 @@
 site-search button[data-open-modal] > kbd {
   display: none !important;
 }
+
+/* API reference (src/pages/api/, src/components/reference/). */
+.api-endpoint {
+  font-size: var(--sl-text-lg);
+  overflow-wrap: anywhere;
+}
+
+.api-method {
+  font-weight: 600;
+  margin-inline-end: 0.25rem;
+}
+
+.sl-markdown-content .api-fields caption {
+  caption-side: top;
+  padding-block: 0.5rem;
+  text-align: start;
+  font-weight: 600;
+}
+
+.sl-markdown-content .api-fields code,
+.sl-markdown-content .api-constraints {
+  overflow-wrap: anywhere;
+}
+
+.sl-markdown-content .api-constraints {
+  color: var(--sl-color-gray-2);
+  font-size: var(--sl-text-sm);
+}

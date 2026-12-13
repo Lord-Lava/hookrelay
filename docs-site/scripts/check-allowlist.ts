@@ -16,12 +16,15 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { brand } from '../src/brand.ts';
 import { REPO_ROOT, SITE_DIRECTORY, SITE_ROOT, report } from './lib/paths.ts';
+import { readRegularFile } from './lib/regular-file.ts';
 import { loadPublicSources, type PublicSources } from './lib/sources.ts';
 
 const CONTENT_DIRECTORY = `${SITE_DIRECTORY}/src/content/docs`;
 /** The only files docs-site/public/ may hold (copied verbatim into dist/). */
 export const PUBLIC_FILES: readonly string[] = [`${SITE_DIRECTORY}/public/favicon.svg`];
-const ALLOWED_IMPORTS = /^(?:@astrojs\/starlight\/components|(?:\.\.?\/)+(?:components|brand\.ts|release\.ts)(?:\/[\w.-]+)?)$/;
+// A page may import Starlight's components and the site's own components (also nested ones, every
+// segment a name, never . or ..), the brand module and the release module.
+const ALLOWED_IMPORTS = /^(?:@astrojs\/starlight\/components|(?:\.\.?\/)+(?:components(?:\/[\w-][\w.-]*)+|brand\.ts|release\.ts))$/;
 const REPOSITORY_URL = new RegExp(`^https://(?:github\\.com|raw\\.githubusercontent\\.com)/${brand.github.owner}/${brand.github.repository}(?:/|$)`, 'i');
 
 function walk(directory: string): string[] {
@@ -55,7 +58,8 @@ function checkSourceFiles(sources: PublicSources, root: string, violations: stri
       violations.push(`allowlist: content file ${relative} is not listed in public-sources.json`);
     }
   }
-  for (const file of [...listed, ...sources.published]) {
+  // Listed pages are checked by checkPageSources, which reads them.
+  for (const file of sources.published) {
     if (!existsSync(path.join(root, file))) {
       violations.push(`allowlist: listed file ${file} does not exist`);
     }
@@ -79,11 +83,12 @@ function checkSourceFiles(sources: PublicSources, root: string, violations: stri
 
 function checkPageSources(sources: PublicSources, root: string, violations: string[]): void {
   for (const page of sources.pages) {
-    const file = path.join(root, page.file);
-    if (!existsSync(file)) {
+    const content = readRegularFile(path.join(root, page.file));
+    if (content === null) {
+      violations.push(`allowlist: listed page ${page.file} does not exist or is not a regular file`);
       continue;
     }
-    const text = readFileSync(file, 'utf8');
+    const text = content.toString('utf8');
     for (const match of text.matchAll(/^import\s[^'"]*['"]([^'"]+)['"]/gm)) {
       if (!ALLOWED_IMPORTS.test(match[1]!)) {
         violations.push(`allowlist: ${page.file} imports ${match[1]}, outside docs-site/src/ and Starlight's components`);

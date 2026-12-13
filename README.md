@@ -215,7 +215,10 @@ value per environment are in [`docs/configuration.md`](docs/configuration.md).
 [`docs/openapi.yaml`](docs/openapi.yaml) (version 0.2.0) is the contract. Every documented
 status, header and problem example is proven by a named HTTP test (`OpenApiContractTest` maps
 each one; [`docs/testing.md`](docs/testing.md), "API contract"). Before general availability the
-version's minor number goes up with every path or schema change. Every route below needs
+version's minor number goes up with every wire-visible change: a path, method, parameter, header,
+status or schema that changes what a request or response carries. Changes that only describe the
+wire, such as an `operationId`, a tag or description text, keep the version (they can still rename
+the methods of a generated client). Every route below needs
 `X-Api-Key`; the project comes from the key, never from the request (ADR-005).
 
 **Console API (internal).** `/v1/console/**` (step A.2 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md),

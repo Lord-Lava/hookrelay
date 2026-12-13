@@ -106,6 +106,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -437,18 +438,61 @@ class OpenApiContractTest {
     List<String> outcomes = Arrays.stream(AttemptOutcome.values()).map(Enum::name).toList();
 
     // When
-    Object deliveryStatus = at(schemas, "Delivery", "properties", "status").get("enum");
+    Object deliveryStatus = at(schemas, "DeliveryStatus").get("enum");
+    Object statusProperty = at(schemas, "Delivery", "properties", "status").get("$ref");
     Object statusFilter =
-        at(spec, "components", "parameters", "deliveryStatus", "schema").get("enum");
+        at(spec, "components", "parameters", "deliveryStatus", "schema").get("$ref");
     Object terminalStatus =
         at(schemas, "DeliveryCycle", "properties", "terminalStatus").get("enum");
     Object outcome = at(schemas, "DeliveryAttempt", "properties", "outcome").get("enum");
 
-    // Then: the same values in the same order
+    // Then: the same values in the same order; the delivery and the status filter share the schema
     assertThat(deliveryStatus).isEqualTo(statuses);
-    assertThat(statusFilter).isEqualTo(statuses);
+    assertThat(statusProperty).isEqualTo(DELIVERY_STATUS_SCHEMA);
+    assertThat(statusFilter).isEqualTo(DELIVERY_STATUS_SCHEMA);
     assertThat(terminalStatus).isEqualTo(terminal);
     assertThat(outcome).isEqualTo(outcomes);
+  }
+
+  private static final String DELIVERY_STATUS_SCHEMA = "#/components/schemas/DeliveryStatus";
+
+  /**
+   * One line of DeliveryStatus's list of legal transitions: a state and the states it can reach.
+   */
+  private static final Pattern TRANSITION_LINE =
+      Pattern.compile("- ([A-Z_]+): (none|[A-Z_]+(?:, [A-Z_]+)*)");
+
+  @Test
+  void givenDeliveryStatusSchema_whenReadingItsTransitions_thenEqualToCanTransitionTo() {
+    // Given: the schema's list of legal transitions (step DD.2 of docs/DEVELOPER_DOCS_PLAN.md;
+    // the documentation site draws the delivery lifecycle from it)
+    String description =
+        at(spec, "components", "schemas", "DeliveryStatus").get("description").toString();
+    Map<String, Set<String>> documented = new TreeMap<>();
+    for (String line : description.lines().toList()) {
+      Matcher matcher = TRANSITION_LINE.matcher(line);
+      if (!matcher.matches()) continue;
+      Set<String> targets =
+          "none".equals(matcher.group(2))
+              ? Set.of()
+              : new TreeSet<>(Arrays.asList(matcher.group(2).split(", ")));
+      assertThat(documented.put(matcher.group(1), targets))
+          .as("%s is listed once", matcher.group(1))
+          .isNull();
+    }
+
+    // When: every transition the domain allows
+    Map<String, Set<String>> domain = new TreeMap<>();
+    for (DeliveryStatus from : DeliveryStatus.values()) {
+      Set<String> targets = new TreeSet<>();
+      for (DeliveryStatus to : DeliveryStatus.values()) {
+        if (from.canTransitionTo(to)) targets.add(to.name());
+      }
+      domain.put(from.name(), targets);
+    }
+
+    // Then: one line per state, with exactly the states canTransitionTo accepts
+    assertThat(documented).isEqualTo(domain);
   }
 
   @Test
@@ -2172,9 +2216,54 @@ class OpenApiContractTest {
     assertThat(machineResponseComponents()).doesNotContain("ConsoleRateLimited");
     assertThat(EVERY_API_KEY_OPERATION_PROOFS.get("429"))
         .isNotEqualTo(EVERY_CONSOLE_OPERATION_PROOFS.get("429"));
-    assertThat(at(spec, "info").get("description").toString())
+    assertThat(at(spec, "info").get(OpenApiContract.INTERNAL_DESCRIPTION).toString())
         .contains("every console operation documents 429")
         .contains("urn:hookrelay:problem:console-rate-limited");
+    // Then: the machine API's public description does not describe the console
+    assertThat(at(spec, "info").get("description").toString()).doesNotContain("/v1/console");
+  }
+
+  // ==================== PUBLIC REFERENCE (developer docs step DD.2) ====================
+
+  /** The operationId form of a machine operation: lower camel case, never the console's prefix. */
+  private static final Pattern MACHINE_OPERATION_ID =
+      Pattern.compile("(?!console)[a-z]+(?:[A-Z][a-z]+)+");
+
+  @Test
+  void givenEveryMachineOperation_whenInspected_thenUniqueOperationIdAndOneDeclaredResourceTag() {
+    // Given: the resource tags the document declares besides the console's; the developer
+    // documentation site groups and addresses its reference pages by them
+    Set<String> declared = new TreeSet<>();
+    for (Object tag : (List<?>) spec.get("tags")) {
+      String name = object(tag).get("name").toString();
+      if (!"console".equals(name)) declared.add(name);
+      assertThat(object(tag).get("description")).as("tag %s", name).isInstanceOf(String.class);
+    }
+    Set<String> operationIds = new HashSet<>();
+    for (Operation operation : OpenApiContract.operations()) {
+      Object operationId = operation.definition().get("operationId");
+      if (operationId != null) {
+        assertThat(operationIds.add(operationId.toString())).as("%s unique", operationId).isTrue();
+      }
+    }
+    Set<String> used = new TreeSet<>();
+    List<Operation> machine = OpenApiContract.operations(SecurityScheme.API_KEY);
+
+    // When / Then: every machine operation has an operationId of the machine form and exactly one
+    // declared resource tag, and every declared resource tag is used
+    for (Operation operation : machine) {
+      assertThat(operation.definition().get("operationId").toString())
+          .as("%s operationId", operation)
+          .matches(MACHINE_OPERATION_ID);
+      Object tags = operation.definition().get("tags");
+      assertThat(tags).as("%s tags", operation).isInstanceOf(List.class);
+      assertThat((List<?>) tags).as("%s tags", operation).hasSize(1);
+      String tag = ((List<?>) tags).getFirst().toString();
+      assertThat(declared).as("%s tag", operation).contains(tag);
+      used.add(tag);
+    }
+    assertThat(machine).hasSize(19);
+    assertThat(used).isEqualTo(declared);
   }
 
   // ==================== CONSOLE MIRRORS (step A.6 of docs/AUTH_PLAN.md) ====================
@@ -2246,6 +2335,11 @@ class OpenApiContractTest {
       assertThat(operationId).as("%s operationId", mirror).isInstanceOf(String.class);
       assertThat(operationId.toString()).as("%s", mirror).matches("console[A-Z][A-Za-z]+");
       assertThat(operationIds.add(operationId.toString())).as("%s", operationId).isTrue();
+      // Then: the mirror's operationId is its twin's with the console prefix
+      String twinId = twin.definition().get("operationId").toString();
+      assertThat(operationId)
+          .as("%s operationId", mirror)
+          .isEqualTo("console" + Character.toUpperCase(twinId.charAt(0)) + twinId.substring(1));
       // Then: the twin's parameters in the twin's order, with the project selector after the
       // request ID, and the twin's request body
       List<Map<?, ?>> parameters = new ArrayList<>(mirror.parameters());
@@ -2310,7 +2404,7 @@ class OpenApiContractTest {
     assertThat(unmirrored).isEqualTo(UNMIRRORED.keySet());
     UNMIRRORED.values().forEach(reason -> assertThat(reason).isNotBlank());
     assertThat(mirrors).hasSize(18);
-    assertThat(at(spec, "info").get("description").toString())
+    assertThat(at(spec, "info").get(OpenApiContract.INTERNAL_DESCRIPTION).toString())
         .contains("console mirror under")
         .contains("not charged by it");
   }
@@ -2652,8 +2746,10 @@ class OpenApiContractTest {
         .containsExactlyElementsOf(WebhookHeaders.ALL);
     headers.forEach(header -> assertThat(header.get("required")).isEqualTo(true));
     assertThat(at(headers.getFirst(), "schema").get("format")).isEqualTo("uuid");
+    // (the guide is docs/receiving-webhooks.md; the description names it without the path,
+    // because the developer documentation site publishes it, step DD.2)
     assertThat(delivered.get("description").toString())
-        .contains("docs/receiving-webhooks.md", "300 seconds");
+        .contains("the receiver guide", "300 seconds");
     // Then: the receiver-response semantics are documented and proven on the transport
     assertThat(names(at(delivered, "responses")))
         .containsExactlyInAnyOrderElementsOf(WEBHOOK_PROOFS.keySet());

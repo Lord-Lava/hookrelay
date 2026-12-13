@@ -1,16 +1,20 @@
-// A local static server for the end-to-end tests (docs/DEVELOPER_DOCS_PLAN.md Section 8.2,
-// docs-site-e2e): serves dist/ on 127.0.0.1 and applies dist/_headers the way Cloudflare Pages
-// documents it (path patterns with a trailing *, rules applied in file order and their values joined,
-// "! Name" removing a header set by an earlier rule). It is a stand-in for the host in CI only;
-// DD.5 checks Cloudflare's own behaviour after each deployment.
+// A local static server for the end-to-end tests and the Lighthouse run (docs/DEVELOPER_DOCS_PLAN.md
+// Section 8.2, docs-site-e2e): serves dist/ on 127.0.0.1 and applies dist/_headers the way Cloudflare
+// Pages documents it (path patterns with a trailing *, rules applied in file order and their values
+// joined, "! Name" removing a header set by an earlier rule). Text responses are gzip-compressed when
+// the client accepts it, as the host compresses them, so Lighthouse measures transferred bytes as a
+// reader receives them. It is a stand-in for the host in CI only; DD.5 checks Cloudflare's own
+// behaviour after each deployment.
 //
 // Usage (from docs-site/): node scripts/serve.ts [--port 4321] [--dist DIR]
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseHeaders, type HeaderRule } from './lib/headers-policy.ts';
 import { SITE_ROOT } from './lib/paths.ts';
+import { readRegularFile } from './lib/regular-file.ts';
 
 export { parseHeaders };
 
@@ -20,6 +24,43 @@ const TYPES: Record<string, string> = {
   '.wasm': 'application/wasm', '.pagefind': 'application/octet-stream', '.pf_fragment': 'application/octet-stream',
   '.pf_index': 'application/octet-stream', '.pf_meta': 'application/octet-stream',
 };
+
+/** Media types the server compresses (text; the WebAssembly and Pagefind data are compressed or binary already). */
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg', '.txt', '.xml']);
+
+/** The longest Accept-Encoding value the server reads; a longer one is declined (no compression). */
+export const MAX_ACCEPT_ENCODING_LENGTH = 1024;
+
+/** A quality value of RFC 9110 section 12.4.2: 0 to 1 with at most three decimals. */
+const QUALITY = /^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
+
+/**
+ * Whether an Accept-Encoding value accepts gzip: a gzip entry with no parameter, or with exactly one
+ * parameter that is a valid q above zero (RFC 9110 section 12.4.2: `OWS ";" OWS "q=" qvalue`). The
+ * first gzip entry decides: any other parameter, or a space around "=", makes it invalid, and the
+ * server does not compress. Parsed in
+ * linear time without a backtracking expression: the value is split on commas and each entry on
+ * semicolons, every part trimmed; only the short q token is matched, by an anchored expression with
+ * bounded repetition. A value longer than MAX_ACCEPT_ENCODING_LENGTH is declined.
+ */
+export function acceptsGzip(acceptEncoding: string | undefined): boolean {
+  if (acceptEncoding === undefined || acceptEncoding.length > MAX_ACCEPT_ENCODING_LENGTH) return false;
+  for (const entry of acceptEncoding.split(',')) {
+    const [coding = '', ...parameters] = entry.split(';').map((part) => part.trim());
+    if (coding.toLowerCase() !== 'gzip') continue;
+    if (parameters.length === 0) return true;
+    const [quality = ''] = parameters;
+    if (parameters.length !== 1 || quality.slice(0, 2).toLowerCase() !== 'q=') return false;
+    const value = quality.slice(2);
+    return QUALITY.test(value) && Number(value) > 0;
+  }
+  return false;
+}
+
+/** Whether a response of this file should be gzip-compressed for a client with this Accept-Encoding. */
+export function compresses(file: string, acceptEncoding: string | undefined): boolean {
+  return COMPRESSIBLE.has(path.extname(file)) && acceptsGzip(acceptEncoding);
+}
 
 function matches(pattern: string, pathname: string): boolean {
   const expression = new RegExp(`^${pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
@@ -56,18 +97,31 @@ export function serve(dist: string, port: number): Server {
   const rules = parseHeaders(readFileSync(path.join(dist, '_headers'), 'utf8'));
   return createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
-    let file = fileFor(dist, pathname);
+    const file = fileFor(dist, pathname);
     if (file === null) {
       response.writeHead(400).end();
       return;
     }
-    if (existsSync(file) && statSync(file).isDirectory()) file = path.join(file, 'index.html');
-    const found = existsSync(file) && statSync(file).isFile() && path.basename(file) !== '_headers';
-    const served = found ? file : path.join(dist, '404.html');
+    // The file itself, or the index.html of a directory; each is opened and read once
+    // (readRegularFile), so nothing is checked on a path before it is used.
+    let served = file;
+    let content = path.basename(file) === '_headers' ? null : readRegularFile(file);
+    if (content === null && path.basename(file) !== '_headers') {
+      served = path.join(file, 'index.html');
+      content = readRegularFile(served);
+    }
+    const found = content !== null;
+    if (!found) served = path.join(dist, '404.html');
     const headers = headersFor(rules, pathname);
     headers.set('content-type', TYPES[path.extname(served)] ?? 'application/octet-stream');
+    let body = content ?? readFileSync(served);
+    if (compresses(served, request.headers['accept-encoding'])) {
+      body = gzipSync(body);
+      headers.set('content-encoding', 'gzip');
+      headers.set('vary', 'Accept-Encoding');
+    }
     response.writeHead(found ? 200 : 404, Object.fromEntries(headers));
-    response.end(request.method === 'HEAD' ? undefined : readFileSync(served));
+    response.end(request.method === 'HEAD' ? undefined : body);
   }).listen(port, '127.0.0.1');
 }
 

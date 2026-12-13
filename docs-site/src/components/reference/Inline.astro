@@ -1,0 +1,13 @@
+---
+// Inline text of a contract description: plain runs and `code` spans (src/reference/format.ts).
+// Rendered through Astro's escaping expressions only.
+import type { Run } from '../../reference/format.ts';
+
+interface Props {
+  runs: Run[];
+}
+
+const { runs } = Astro.props;
+---
+
+{runs.map((run) => (run.code ? <code>{run.text}</code> : run.text))}

@@ -1,0 +1,27 @@
+---
+title: Idempotent requests
+description: Repeat sending an event or replaying a delivery safely with an Idempotency-Key header.
+since: 0.3.1
+---
+
+import OperationParameters from '../../../components/reference/OperationParameters.astro';
+
+Two operations take an `Idempotency-Key` header, so that a request can be sent again without its
+effect happening twice: [sending an event](/api/events/send-event/) and
+[replaying a delivery](/api/replay/replay-delivery/).
+
+## Sending events
+
+<OperationParameters operation="sendEvent" names={['Idempotency-Key']} caption="The Idempotency-Key of a sent event" />
+
+The `Idempotent-Replayed` response header says whether the response repeats an earlier request
+(`true`) or accepted a new event (`false`). Choose a key that identifies the event in your own
+system, for example your order's ID and the change it describes, and send it again unchanged
+whenever you repeat that request.
+
+## Replaying deliveries
+
+<OperationParameters operation="replayDelivery" names={['Idempotency-Key']} caption="The Idempotency-Key of a replay" />
+
+The key of a replay is scoped to the delivery, so the same key can be used for different
+deliveries.

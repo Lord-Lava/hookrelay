@@ -1,6 +1,7 @@
 """Runs the verification cases against samples/python/verify.py, or with --section9 FILE against the
-Python example that scripts/run-samples.ts extracted from docs/receiving-webhooks.md section 9. That
-example calls time.time() itself, so its module-level `time` is replaced by a fixed clock per case."""
+Python example that scripts/run-samples.ts extracted from docs/receiving-webhooks.md section 9. The
+case's clock is passed as the example's `now` parameter, and its module-level `time` is replaced by a
+clock that fails, so the example cannot fall back to the system clock."""
 import base64
 import importlib.util
 import sys
@@ -23,9 +24,12 @@ def main(argv):
         with open(path, encoding='utf-8') as handle:
             exec(compile(handle.read(), path, 'exec'), namespace)
 
+        def no_clock():
+            raise AssertionError('the section 9 example read the system clock instead of its now parameter')
+        namespace['time'] = types.SimpleNamespace(time=no_clock)
+
         def verify_case(case):
-            namespace['time'] = types.SimpleNamespace(time=lambda: float(case[6]))
-            return namespace['verify'](case[1], case[2], case[3], case[4], case[5])
+            return namespace['verify'](case[1], case[2], case[3], case[4], case[5], now=case[6])
     else:
         spec = importlib.util.spec_from_file_location('verify', path)
         module = importlib.util.module_from_spec(spec)

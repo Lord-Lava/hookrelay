@@ -5,7 +5,9 @@
 // Content lint over src/content/ (the rules of scripts/check-docs-placeholders.py that apply to
 // pages; that script also covers these files): no {{...}} template residue, no standalone TODO,
 // TBD, FIXME or XXX marker, no raw HTML <script> or <style> in a page (CSP, Section 9), no
-// set:html (an unescaped HTML sink), and no page without a title and a description.
+// set:html (an unescaped HTML sink), and no page without a title and a description. The components
+// and pages under src/ (.astro files) get the two sink rules without ESLint: no set:html and no
+// is:inline script, so they hold even if eslint-plugin-astro is removed (D-DD32's fallback).
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { check as checkBrand } from './check-brand.ts';
@@ -17,6 +19,24 @@ const RULES: readonly (readonly [string, RegExp])[] = [
   ['raw-script-or-style', /<(?:script|style)\b/i],
   ['unescaped-html', /\bset:html\b/],
 ];
+
+const COMPONENT_RULES: readonly (readonly [string, RegExp])[] = [
+  ['unescaped-html', /\bset:html\b/],
+  ['inline-script', /\bis:inline\b/],
+];
+
+/** The sink rules over Astro components and pages (file -> text). */
+export function lintComponents(files: Record<string, string>): string[] {
+  const violations: string[] = [];
+  for (const [file, text] of Object.entries(files)) {
+    text.split('\n').forEach((line, index) => {
+      for (const [rule, pattern] of COMPONENT_RULES) {
+        if (pattern.test(line)) violations.push(`lint: ${file}:${index + 1}: ${rule}: ${line.trim().slice(0, 100)}`);
+      }
+    });
+  }
+  return violations;
+}
 
 export function lintContent(files: Record<string, string>): string[] {
   const violations: string[] = [];
@@ -34,10 +54,10 @@ export function lintContent(files: Record<string, string>): string[] {
   return violations;
 }
 
-function contentFiles(root: string): Record<string, string> {
-  const directory = path.join(root, 'src', 'content');
+function sourceFiles(root: string, subdirectory: string, name: RegExp): Record<string, string> {
+  const directory = path.join(root, subdirectory);
   return Object.fromEntries(readdirSync(directory, { withFileTypes: true, recursive: true })
-    .filter((entry) => entry.isFile() && /\.mdx?$/.test(entry.name))
+    .filter((entry) => entry.isFile() && name.test(entry.name))
     .map((entry) => {
       const file = path.join(entry.parentPath, entry.name);
       return [path.relative(root, file).split(path.sep).join('/'), readFileSync(file, 'utf8')];
@@ -45,5 +65,6 @@ function contentFiles(root: string): Record<string, string> {
 }
 
 if (import.meta.main) {
-  process.exitCode = report('lint', [...checkBrand(SITE_ROOT), ...lintContent(contentFiles(SITE_ROOT))]);
+  process.exitCode = report('lint', [...checkBrand(SITE_ROOT), ...lintContent(sourceFiles(SITE_ROOT, 'src/content', /\.mdx?$/)),
+    ...lintComponents(sourceFiles(SITE_ROOT, 'src', /\.astro$/))]);
 }

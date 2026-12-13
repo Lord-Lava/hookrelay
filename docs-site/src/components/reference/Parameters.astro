@@ -1,0 +1,43 @@
+---
+// The parameters of one location (path, query or header) of an operation or a webhook request.
+import type { Parameter } from '../../reference/model.ts';
+import { constraints, typeLabel } from '../../reference/format.ts';
+import Description from './Description.astro';
+import TypeName from './TypeName.astro';
+
+interface Props {
+  parameters: Parameter[];
+  caption: string;
+}
+
+const { parameters, caption } = Astro.props;
+---
+
+{
+  parameters.length > 0 && (
+    <table class="api-fields">
+      <caption>{caption}</caption>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Type</th>
+          <th scope="col">Required</th>
+          <th scope="col">Description</th>
+        </tr>
+      </thead>
+      <tbody>
+        {parameters.map((parameter) => (
+          <tr>
+            <td><code>{parameter.name}</code></td>
+            <td><TypeName type={typeLabel(parameter.schema)} /></td>
+            <td>{parameter.required ? 'Yes' : 'No'}</td>
+            <td>
+              {parameter.description && <Description text={parameter.description} />}
+              {constraints(parameter.schema).length > 0 && <p class="api-constraints">{constraints(parameter.schema).join('; ')}</p>}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}

@@ -1,0 +1,89 @@
+---
+// One page per operation of the public projection (Section 5.6, D-DD18: Starlight's own components,
+// no renderer package). The route, the samples and the anchors come from src/reference/model.ts, which
+// the completeness and request checks read too.
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import type { GetStaticPaths } from 'astro';
+import Body from '../../../components/reference/Body.astro';
+import Description from '../../../components/reference/Description.astro';
+import Parameters from '../../../components/reference/Parameters.astro';
+import RequestSamples from '../../../components/reference/RequestSamples.astro';
+import Responses from '../../../components/reference/Responses.astro';
+import { plain, responseAnchor, statusTitle } from '../../../reference/format.ts';
+import { kebab, reference, type Operation } from '../../../reference/model.ts';
+
+export const getStaticPaths = (() => reference().operations.map((operation) => ({
+  params: { tag: kebab(operation.tag), operation: kebab(operation.operationId) },
+  props: { operation },
+}))) satisfies GetStaticPaths;
+
+interface Props {
+  operation: Operation;
+}
+
+const { operation } = Astro.props;
+const { server } = reference();
+const locations = [
+  ['path', 'Path parameters'],
+  ['query', 'Query parameters'],
+  ['header', 'Header parameters'],
+] as const;
+const frontmatter = { title: operation.label, description: plain(operation.summary) };
+const idempotent = operation.parameters.some((parameter) => parameter.in === 'header' && parameter.name === 'Idempotency-Key');
+const headings = [
+  { depth: 2, slug: 'request', text: 'Request' },
+  { depth: 2, slug: 'samples', text: 'Samples' },
+  { depth: 2, slug: 'responses', text: 'Responses' },
+  ...operation.responses.map((response) => ({ depth: 3, slug: responseAnchor(response.status), text: statusTitle(response.status) })),
+];
+---
+
+<StarlightPage frontmatter={frontmatter} headings={headings}>
+  <p class="api-endpoint">
+    <span class="api-method">{operation.method.toUpperCase()}</span> <code>{operation.path}</code>
+  </p>
+  <p>{operation.summary}.</p>
+  {operation.description && <Description text={operation.description} />}
+
+  <h2 id="request">Request</h2>
+  <p>
+    Send the request to <code>{server}{operation.path}</code> with your project API key in the
+    {operation.securityHeaders.map((name) => <code>{name}</code>)} header (<a href="/api/authentication/">authentication</a>).
+  </p>
+  {
+    locations.map(([location, caption]) => (
+      <Parameters parameters={operation.parameters.filter((parameter) => parameter.in === location)} caption={caption} />
+    ))
+  }
+  {
+    operation.requestBody ? (
+      <>
+        {operation.requestBody.description && <Description text={operation.requestBody.description} />}
+        <Body content={operation.requestBody.content} label={operation.requestBody.required ? 'Request body (required)' : 'Request body (optional)'} />
+      </>
+    ) : (
+      <p>No request body.</p>
+    )
+  }
+
+  <h2 id="samples">Samples</h2>
+  <p>
+    Each sample reads the API base URL, your API key and any IDs from environment variables, and prints
+    the response status and body.
+    {idempotent && (
+      <>
+        It also reads <code>IDEMPOTENCY_KEY</code>, your own stable ID for this request, and stops if
+        it is not set: send the same key again to repeat the request safely
+        (<a href="/api/idempotency/">idempotent requests</a>).
+      </>
+    )}
+  </p>
+  <RequestSamples samples={operation.samples} />
+
+  <h2 id="responses">Responses</h2>
+  <p>
+    Problem responses are <a href="/api/errors/">problem documents</a>; every response the API sends
+    carries an <code>X-Request-Id</code> header (<a href="/api/request-ids/">request IDs</a>).
+  </p>
+  <Responses responses={operation.responses} />
+</StarlightPage>

@@ -1,0 +1,42 @@
+---
+// The headers of a response: name, type, whether it is always sent, description and constraints.
+import type { Header } from '../../reference/model.ts';
+import { constraints, typeLabel } from '../../reference/format.ts';
+import Description from './Description.astro';
+import TypeName from './TypeName.astro';
+
+interface Props {
+  headers: Header[];
+}
+
+const { headers } = Astro.props;
+---
+
+{
+  headers.length > 0 && (
+    <table class="api-fields">
+      <caption>Response headers</caption>
+      <thead>
+        <tr>
+          <th scope="col">Header</th>
+          <th scope="col">Type</th>
+          <th scope="col">Always sent</th>
+          <th scope="col">Description</th>
+        </tr>
+      </thead>
+      <tbody>
+        {headers.map((header) => (
+          <tr>
+            <td><code>{header.name}</code></td>
+            <td><TypeName type={typeLabel(header.schema)} /></td>
+            <td>{header.required ? 'Yes' : 'No'}</td>
+            <td>
+              {header.description && <Description text={header.description} />}
+              {constraints(header.schema).length > 0 && <p class="api-constraints">{constraints(header.schema).join('; ')}</p>}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}

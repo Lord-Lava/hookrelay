@@ -1,7 +1,7 @@
 // Unit tests of the content lint of scripts/lint.ts.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { lintContent } from '../scripts/lint.ts';
+import { lintComponents, lintContent } from '../scripts/lint.ts';
 
 const FRONTMATTER = '---\ntitle: Page\ndescription: A page.\n---\n';
 
@@ -25,5 +25,17 @@ describe('content lint', () => {
 
   test('givenPageWithoutDescription_whenLinted_thenFails', () => {
     assert.ok(lintContent({ 'a.mdx': '---\ntitle: Page\n---\nText\n' }).some((violation) => violation.includes('no description')));
+  });
+
+  test('givenComponentWithHtmlSinkOrInlineScript_whenLinted_thenFails', () => {
+    // Given: the two sinks in an Astro component (also ESLint's rules, kept here without the plugin)
+    const violations = lintComponents({
+      'src/components/A.astro': '<p set:html={text} />\n<script is:inline>run()</script>\n',
+      'src/components/B.astro': '<p>{text}</p>\n',
+    });
+
+    // Then
+    assert.deepEqual(violations.map((violation) => violation.split(': ').slice(0, 3).join(': ')), [
+      'lint: src/components/A.astro:1: unescaped-html', 'lint: src/components/A.astro:2: inline-script']);
   });
 });

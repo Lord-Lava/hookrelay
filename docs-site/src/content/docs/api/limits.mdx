@@ -1,0 +1,27 @@
+---
+title: Limits
+description: The request sizes and the request and replay quotas of the machine API.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+import Problems from '../../../components/reference/Problems.astro';
+
+<Claim id="limits-configurable" />
+
+## Request size
+
+<Claim id="request-body-limit" />
+
+<Problems names={['PayloadTooLarge']} />
+
+## Quotas
+
+<Claim id="project-request-quota" /> <Claim id="replay-quota" />
+
+<Problems names={['RateLimited']} />
+
+## Pages
+
+The page sizes are fixed by the contract, not by configuration: a page of a list holds at most the
+number of items that its `size` or `limit` parameter allows; see [pagination](/api/pagination/).

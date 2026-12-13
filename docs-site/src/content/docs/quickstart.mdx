@@ -29,9 +29,10 @@ HTTPS tunnel of your choice.
 3. **Register an endpoint and subscribe it.** Add your HTTPS endpoint URL and subscribe it to the
    event type `order.created`. <Claim id="secret-shown-once" />
 
-4. **Send an event.** Set the base URL and your key, then send one event:
+4. **Send an event.** Set the base URL, your key and an idempotency key, your own ID for this event
+   ([idempotent requests](/api/idempotency/)), then send one event:
 
-   <code>export API_BASE='{origins.api}' API_KEY='{wireContract.apiKeyPlaceholder}'</code>
+   <code>export API_BASE='{origins.api}' API_KEY='{wireContract.apiKeyPlaceholder}' IDEMPOTENCY_KEY='order-1234-created'</code>
 
    <Sample path="docs-site/samples/curl/send-event.sh" lang="sh" />
 

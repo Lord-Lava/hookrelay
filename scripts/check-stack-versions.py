@@ -12,7 +12,8 @@ so it must equal the Next.js version. Since step F.3 the dashboard image's Node.
 (frontend/Dockerfile) and the Playwright image of scripts/verify-dashboard-e2e.py, whose version must
 equal @playwright/test's, are pins as well. The developer documentation site (step DD.1 of
 docs/DEVELOPER_DOCS_PLAN.md) is read like the dashboard: docs-site/.nvmrc, package.json and
-package-lock.json (Astro, Starlight, TypeScript, Playwright), its Playwright image
+package-lock.json (Astro, Starlight, TypeScript, Playwright, and since step DD.2 its own ESLint line
+and Lighthouse), its Playwright image
 (docs-site/scripts/e2e-in-container.sh), its sample toolchain images (docs-site/scripts/run-samples.ts:
 Node.js, Python, Java and Go) and the Trivy reference of scripts/docs-site-sbom.sh; each must agree
 with the repository's other pins of the same label.
@@ -78,6 +79,8 @@ LABEL_ALIASES = {
     'playwright': 'Playwright',
     'astro': 'Astro',
     'starlight': 'Starlight',
+    'eslint (docs site)': 'ESLint (docs site)',
+    'lighthouse': 'Lighthouse',
     'go (docs samples)': 'Go',
 }
 SKIPPED_LABELS = frozenset()
@@ -250,6 +253,10 @@ JSON_SOURCES = (
         ('TypeScript', 'devDependencies', 'typescript'),
         ('Playwright', 'devDependencies', '@playwright/test'),
         ('Playwright', 'devDependencies', 'playwright-core'),
+        # The site has its own ESLint line: the dashboard's stays on 9.x for eslint-config-next's
+        # plugins, while the site uses the supported 10.x (docs/dependency-review.md, step DD.2).
+        ('ESLint (docs site)', 'devDependencies', 'eslint'),
+        ('Lighthouse', 'devDependencies', 'lighthouse'),
     )
     for source in ((DOCS_SITE_PACKAGE, label, (section, name), ''),
                    (DOCS_SITE_LOCK, label, ('packages', f'node_modules/{name}', 'version'), ''))

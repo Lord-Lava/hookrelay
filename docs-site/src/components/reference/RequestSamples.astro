@@ -1,0 +1,23 @@
+---
+// An operation's request samples, one tab per language (Section 6.5): each the exact file that CI
+// compiles and that scripts/check-requests.ts checks against the projection.
+import { TabItem, Tabs } from '@astrojs/starlight/components';
+import { SAMPLE_LANGUAGES, type SampleLanguage } from '../../reference/model.ts';
+import Sample from '../Sample.astro';
+
+interface Props {
+  samples: Record<SampleLanguage, string>;
+}
+
+const { samples } = Astro.props;
+---
+
+<Tabs syncKey="language">
+  {
+    SAMPLE_LANGUAGES.map((language) => (
+      <TabItem label={language.label}>
+        <Sample path={samples[language.id]} lang={language.lang} />
+      </TabItem>
+    ))
+  }
+</Tabs>
