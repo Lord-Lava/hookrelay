@@ -315,10 +315,11 @@ public class EmailMessageRepository {
    * A waiting row the budget reserves, as it reserves a SENDING row (core final re-check 1): one of
    * its requests may have been accepted ({@code outcome_unknown}) and it waits for a retry. When it
    * ends it leaves this predicate for {@link #BUDGET_COUNTED_UNSENT} or SENT, and when it is
-   * claimed again it is a SENDING row, so a query counts it once. Its retry is claimed like any
-   * other row, which needs a free unit, so at the limit it waits for the window to free one or
-   * expires: the budget is then under-used by at most these rows, never exceeded. The partial index
-   * {@code idx_email_messages_waiting_outcome_unknown} of V36 has this same predicate (tested).
+   * claimed again it is a SENDING row, so a query counts it once. Its retry needs no free unit: the
+   * claim takes these rows first, without a budget check, because claiming one only moves its
+   * reservation (core final review), so reservations that fill the budget never stall their own
+   * retries. The partial index {@code idx_email_messages_waiting_outcome_unknown} of V36 has this
+   * same predicate (tested) and the claim's order.
    */
   public static final String BUDGET_RESERVED_WAITING =
       "state IN ('PENDING', 'RETRY_SCHEDULED') AND outcome_unknown";
@@ -358,7 +359,7 @@ public class EmailMessageRepository {
       WITH candidate AS MATERIALIZED (
           SELECT id FROM email_messages
           WHERE state IN ('PENDING', 'RETRY_SCHEDULED') AND available_at <= :now
-            AND NOT erasure_pending
+            AND NOT erasure_pending AND %s
           ORDER BY priority, available_at, created_at
           LIMIT :limit
           FOR UPDATE SKIP LOCKED
@@ -372,6 +373,17 @@ public class EmailMessageRepository {
           m.content_key_version, m.attempts, m.retry_step, m.available_at, m.expires_at,
           m.created_at, m.locked_until, m.request_id
       """;
+
+  /**
+   * The claim's first part: due rows whose unit is already reserved ({@link
+   * #BUDGET_RESERVED_WAITING}), walking {@code idx_email_messages_waiting_outcome_unknown} in the
+   * same order. Claiming one moves its reservation to SENDING, so it needs no free unit (core final
+   * review).
+   */
+  private static final String CLAIM_RESERVED = CLAIM.formatted("outcome_unknown");
+
+  /** The claim's second part: every other due row, which needs a free unit of the budget. */
+  private static final String CLAIM_UNRESERVED = CLAIM.formatted("NOT outcome_unknown");
 
   /** Transactional cancellation of a subject's waiting rows (Section 8.4, R7). */
   private static final String CANCEL_WAITING_FOR_SUBJECTS =
@@ -559,9 +571,12 @@ public class EmailMessageRepository {
     claimTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
-  /** The claim statement exactly as {@link #claim} issues it (for the plan test). */
-  static String claimStatement() {
-    return CLAIM;
+  /**
+   * The claim statements exactly as {@link #claim} issues them (for the plan test): the reserved
+   * retries' with {@code reserved}, the other rows' without.
+   */
+  static String claimStatement(boolean reserved) {
+    return reserved ? CLAIM_RESERVED : CLAIM_UNRESERVED;
   }
 
   /** The budget statement exactly as {@link #budgetUse} issues it (for the plan test). */
@@ -804,10 +819,14 @@ public class EmailMessageRepository {
 
   /**
    * Under the fleet-wide budget lock, in a transaction of its own that commits before this method
-   * returns: counts the budget used in the current UTC day and the rolling 31-day window and claims
-   * at most {@code min(batch, daily remaining, monthly remaining)} due rows for {@code owner},
-   * leased until {@code now + lease}, each with {@code attempts + 1}. With the budget used up
-   * nothing is claimed: the rows are held, untouched (Section 7.5).
+   * returns: counts the budget used in the current UTC day and the rolling 31-day window, then
+   * claims for {@code owner}, leased until {@code now + lease}, each with {@code attempts + 1}:
+   * first the due rows whose unit is already reserved (a retry whose earlier request may have been
+   * accepted), up to {@code batch}, without a budget check, because claiming one only moves its
+   * reservation; then at most {@code min(batch - those, daily remaining, monthly remaining)} other
+   * due rows. With the budget used up only the reserved retries are claimed, so a burst of timeouts
+   * that fills the budget with reservations never stalls their own retries; the other rows are
+   * held, untouched (Section 7.5, core final review).
    *
    * @param dailyLimit emails per UTC day, 0 for no daily window
    * @param monthlyLimit emails per rolling {@link #MONTHLY_WINDOW}, 0 for no monthly window
@@ -821,19 +840,15 @@ public class EmailMessageRepository {
     return claimTransaction.execute(status -> {
       jdbc.queryForList(LOCK_BUDGET, Map.of("key", BUDGET_LOCK_KEY));
       BudgetUse use = budgetUse(now);
-      int allowed = Math.min(batch, remaining(dailyLimit, use.sentToday() + use.reserved()));
+      List<ClaimedEmail> claimed =
+          new ArrayList<>(claimRows(CLAIM_RESERVED, owner, now, lease, batch));
+      int allowed =
+          Math.min(batch - claimed.size(), remaining(dailyLimit, use.sentToday() + use.reserved()));
       allowed = Math.min(allowed, remaining(monthlyLimit, use.sentInWindow() + use.reserved()));
-      if (allowed <= 0) {
-        return new Claim(List.of(), use);
+      if (allowed > 0) {
+        claimed.addAll(claimRows(CLAIM_UNRESERVED, owner, now, lease, allowed));
       }
-      MapSqlParameterSource parameters =
-          new MapSqlParameterSource()
-              .addValue("now", Timestamp.from(now))
-              .addValue("lockedUntil", Timestamp.from(now.plus(lease)))
-              .addValue("owner", owner)
-              .addValue("limit", allowed);
-      List<ClaimedEmail> claimed = jdbc.query(CLAIM, parameters, EmailMessageRepository::claimed);
-      return new Claim(claimed, use);
+      return new Claim(List.copyOf(claimed), use);
     });
   }
 
@@ -1012,6 +1027,17 @@ public class EmailMessageRepository {
   }
 
   // ==================== HELPERS ====================
+
+  private List<ClaimedEmail> claimRows(
+      String statement, String owner, Instant now, Duration lease, int limit) {
+    MapSqlParameterSource parameters =
+        new MapSqlParameterSource()
+            .addValue("now", Timestamp.from(now))
+            .addValue("lockedUntil", Timestamp.from(now.plus(lease)))
+            .addValue("owner", owner)
+            .addValue("limit", limit);
+    return jdbc.query(statement, parameters, EmailMessageRepository::claimed);
+  }
 
   private Optional<EmailMessageState> retryOrRelease(MapSqlParameterSource parameters) {
     List<EmailMessageState> states =

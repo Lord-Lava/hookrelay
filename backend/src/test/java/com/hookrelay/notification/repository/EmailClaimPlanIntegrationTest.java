@@ -13,6 +13,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -60,17 +61,29 @@ class EmailClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
         FROM generate_series(1, 1000) g
         """,
         organizationId);
+    // 50 due retries whose earlier request may have been accepted (the claim's reserved part)
+    jdbc.update(
+        """
+        UPDATE email_messages SET state = 'RETRY_SCHEDULED', outcome_unknown = true, attempts = 1,
+            retry_step = 1
+        WHERE dedupe_key IN (SELECT 'WAIT:' || g FROM generate_series(1, 50) g)
+        """);
     jdbc.execute("ANALYZE email_messages");
   }
 
-  @ParameterizedTest(name = "plan_cache_mode={0}")
-  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
-  void givenMostlyTerminalRows_whenExplainClaim_thenDueIndexInItsOwnOrderWithoutSortOrSeqScan(
-      String planCacheMode) throws SQLException {
-    // When: the claim of three rows, as the loop issues it (rolled back)
+  @ParameterizedTest(name = "plan_cache_mode={0}, reserved={1}")
+  @CsvSource({
+    "force_custom_plan, false, idx_email_messages_due",
+    "force_generic_plan, false, idx_email_messages_due",
+    "force_custom_plan, true, idx_email_messages_waiting_outcome_unknown",
+    "force_generic_plan, true, idx_email_messages_waiting_outcome_unknown"
+  })
+  void givenMostlyTerminalRows_whenExplainClaim_thenItsIndexInItsOwnOrderWithoutSortOrSeqScan(
+      String planCacheMode, boolean reserved, String index) throws SQLException {
+    // When: either part of the claim of three rows, as the loop issues it (rolled back)
     JsonNode plan =
         explain(
-            EmailMessageRepository.claimStatement(),
+            EmailMessageRepository.claimStatement(reserved),
             planCacheMode,
             new String[][] {
               {"now", "timestamptz", "'2026-12-14 10:00:00+00'"},
@@ -81,7 +94,7 @@ class EmailClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
     // Then
     List<JsonNode> nodes = nodes(plan);
-    assertThat(nodes).as(summary(nodes)).anyMatch(n -> usesIndex(n, "idx_email_messages_due"));
+    assertThat(nodes).as(summary(nodes)).anyMatch(n -> usesIndex(n, index));
     assertThat(nodes)
         .as(summary(nodes))
         .noneMatch(n -> n.path("Node Type").asString().equals("Sort"));

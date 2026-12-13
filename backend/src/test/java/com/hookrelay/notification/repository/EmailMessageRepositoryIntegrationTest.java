@@ -541,6 +541,60 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     assertThat(ended.reserved()).isZero();
   }
 
+  // ==================== RESERVED RETRIES AT THE LIMIT (core final review) ====================
+
+  @Test
+  void givenAsManyDueRetriesWithAnUnknownOutcomeAsTheDailyLimit_whenClaimed_thenAllAreClaimed() {
+    // Given: three timed-out messages due again, which fill a daily limit of 3 with reservations
+    for (int i = 0; i < 3; i++) {
+      insert(START, MAX_AGE);
+      repository.scheduleRetryOutcomeUnknown(claimOne(START).fence(OWNER), START, "TIMEOUT", START);
+    }
+
+    // When
+    Claim claim = repository.claim(OWNER, START, LEASE, 10, 3, 0);
+
+    // Then: their units are already reserved, so their retries need no free unit
+    assertThat(claim.messages()).hasSize(3);
+    assertThat(repository.budgetUse(START).reserved()).isEqualTo(3);
+  }
+
+  @Test
+  void givenOneBelowTheLimitWithAReservedRetryAndAPlainMessage_whenClaimed_thenOnlyTheRetry() {
+    // Given: one send today under a daily limit of 2, one timed-out message due again, and one
+    // new message due first
+    seedSent(START.minusSeconds(60));
+    UUID retry = insert(START, MAX_AGE);
+    repository.scheduleRetryOutcomeUnknown(claimOne(START).fence(OWNER), START, "TIMEOUT", START);
+    UUID plain = insert(START.minusSeconds(30), MAX_AGE);
+
+    // When
+    Claim claim = repository.claim(OWNER, START, LEASE, 10, 2, 0);
+
+    // Then: the retry moves its reserved unit; the plain message would need a third
+    assertThat(claim.messages()).extracting(ClaimedEmail::id).containsExactly(retry);
+    assertThat(state(plain)).isEqualTo("PENDING");
+  }
+
+  @Test
+  void givenAReservedRetryAndPlainMessages_whenClaimed_thenTheRetryTakesNoSecondUnit() {
+    // Given: a daily limit of 2, nothing sent, one timed-out message due again and two new ones
+    UUID retry = insert(START, MAX_AGE);
+    repository.scheduleRetryOutcomeUnknown(claimOne(START).fence(OWNER), START, "TIMEOUT", START);
+    insert(START, MAX_AGE);
+    insert(START, MAX_AGE);
+
+    // When
+    Claim claim = repository.claim(OWNER, START, LEASE, 10, 2, 0);
+    BudgetUse use = repository.budgetUse(START);
+
+    // Then: the retry and one new message, each counted once, and the limit is never exceeded
+    assertThat(claim.messages()).hasSize(2);
+    assertThat(claim.messages()).extracting(ClaimedEmail::id).contains(retry);
+    assertThat(use.sentToday() + use.reserved()).isEqualTo(2);
+    assertThat(repository.claim(OWNER, START, LEASE, 10, 2, 0).messages()).isEmpty();
+  }
+
   static Stream<Arguments> budgetPredicates() {
     return Stream.of(
         Arguments.of(

@@ -109,9 +109,11 @@ CREATE INDEX idx_email_messages_outcome_unknown ON email_messages (terminal_at)
     WHERE state IN ('FAILED', 'CANCELLED') AND outcome_unknown;
 -- Lease recovery, and the SENDING rows the budget counts as reserved.
 CREATE INDEX idx_email_messages_sending ON email_messages (locked_until) WHERE state = 'SENDING';
--- The waiting rows with an unknown outcome the budget reserves as well; the predicate is
+-- The waiting rows with an unknown outcome the budget reserves as well, and the claim's first part,
+-- which takes them in the claim order; the predicate is
 -- EmailMessageRepository.BUDGET_RESERVED_WAITING's.
-CREATE INDEX idx_email_messages_waiting_outcome_unknown ON email_messages (available_at)
+CREATE INDEX idx_email_messages_waiting_outcome_unknown
+    ON email_messages (priority, available_at, created_at)
     WHERE state IN ('PENDING', 'RETRY_SCHEDULED') AND outcome_unknown;
 -- Expiry of overdue rows.
 CREATE INDEX idx_email_messages_open_expiry ON email_messages (expires_at)
