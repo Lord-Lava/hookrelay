@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -33,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
@@ -42,7 +44,9 @@ import org.flywaydb.core.api.output.ValidateResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
@@ -55,7 +59,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 35;
+  private static final int LATEST_VERSION = 36;
 
   private static final Pattern MIGRATION_VERSION = Pattern.compile("V(\\d+)__.+\\.sql");
 
@@ -2543,6 +2547,211 @@ class SchemaUpgradeIntegrationTest {
                 user))
         .isInstanceOf(DataIntegrityViolationException.class)
         .satisfies(failure -> assertThat(sqlStates(failure)).contains("23514"));
+  }
+
+  // ==================== EMAIL OUTBOX (docs/EMAIL_PLAN.md, V36) ====================
+
+  /** The version before the email outbox: the previous build's schema. */
+  private static final int BEFORE_EMAIL_MIGRATION = 35;
+
+  @Test
+  void
+      givenV35SchemaWithUserAndOrganization_whenMigratedToLatest_thenEmptyEmailTableAcceptsAValidRow() {
+    // Given: the previous build's schema with a user and an organization
+    JdbcTemplate jdbc = databaseAt("emailupgrade", BEFORE_EMAIL_MIGRATION);
+    UUID user = seedUser(jdbc);
+    UUID organization = seedOrganization(jdbc);
+
+    // When
+    MigrateResult result = migrateToLatest(jdbc);
+
+    // Then: V36 ran and created the table empty
+    assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - BEFORE_EMAIL_MIGRATION);
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM email_messages", Integer.class)).isZero();
+    // Then: a waiting row of an existing organization and user is accepted
+    Map<String, Object> row = validWaitingEmail(organization);
+    row.put("recipient_user_id", user);
+    insertEmail(jdbc, row);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM email_messages", Integer.class)).isOne();
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("invalidEmailRows")
+  void givenRowBreakingAnEmailConstraint_whenInserted_thenRefused(
+      String label, Map<String, Object> changes, String sqlState) {
+    // Given
+    JdbcTemplate jdbc = databaseAt("emailconstraint", LATEST_VERSION);
+    Map<String, Object> row = validWaitingEmail(seedOrganization(jdbc));
+    row.putAll(changes);
+
+    // When / Then
+    assertThatThrownBy(() -> insertEmail(jdbc, row))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .satisfies(failure -> assertThat(sqlStates(failure)).as(label).contains(sqlState));
+  }
+
+  static Stream<Arguments> invalidEmailRows() {
+    Instant now = Instant.parse("2026-12-14T10:00:00Z");
+    Timestamp later = Timestamp.from(now.plusSeconds(3600));
+    Timestamp at = Timestamp.from(now);
+    String check = "23514";
+    return Stream.of(
+        Arguments.of("a lower-case kind", Map.of("kind", "api_key_created"), check),
+        Arguments.of("an unknown state", Map.of("state", "QUEUED"), check),
+        Arguments.of("a priority of 0", Map.of("priority", 0), check),
+        Arguments.of("an upper-case address", Map.of("recipient_address", "A@example.com"), check),
+        Arguments.of("an address without an at sign", Map.of("recipient_address", "nobody"), check),
+        Arguments.of("a waiting row due at its deadline", due(at, at), check),
+        Arguments.of("a waiting row due after its deadline", due(later, at), check),
+        Arguments.of("a waiting row without content", nullContent(), check),
+        Arguments.of(
+            "a terminal row that still holds content",
+            Map.of("state", "CANCELLED", "terminal_at", at),
+            check),
+        Arguments.of("a terminal row without its time", terminalWithoutTime(), check),
+        Arguments.of("a waiting row with a terminal time", Map.of("terminal_at", at), check),
+        Arguments.of("a sending row without a lease", Map.of("state", "SENDING"), check),
+        Arguments.of("a sent row without its sent time", sentWithoutTime(at), check),
+        Arguments.of("a waiting row without an address", nullAddress(), check),
+        Arguments.of("an invitation row without its token hash", invitation(null), check),
+        Arguments.of("an invitation token hash of the wrong shape", invitation("XYZ"), check),
+        Arguments.of(
+            "a security row with a token hash",
+            Map.of("subject_fingerprint", "f".repeat(64)),
+            check),
+        Arguments.of("a key version with a space", Map.of("content_key_version", "v 1"), check),
+        Arguments.of("a nonce of the wrong length", Map.of("content_nonce", new byte[8]), check),
+        Arguments.of("an unknown provider", Map.of("provider", "smtp"), check),
+        Arguments.of(
+            "an unknown organization", Map.of("organization_id", UUID.randomUUID()), "23503"),
+        Arguments.of(
+            "an unknown recipient", Map.of("recipient_user_id", UUID.randomUUID()), "23503"),
+        Arguments.of("an overlong dedupe key", Map.of("dedupe_key", "k".repeat(161)), "22001"));
+  }
+
+  @Test
+  void givenTwoRowsWithOneDedupeKey_whenInserted_thenTheSecondIsRefused() {
+    // Given
+    JdbcTemplate jdbc = databaseAt("emaildedupe", LATEST_VERSION);
+    UUID organization = seedOrganization(jdbc);
+    Map<String, Object> first = validWaitingEmail(organization);
+    insertEmail(jdbc, first);
+    Map<String, Object> second = validWaitingEmail(organization);
+    second.put("dedupe_key", first.get("dedupe_key"));
+
+    // When / Then: fleet-wide uniqueness of the dedupe key (a repeated event is never mailed twice)
+    assertThatThrownBy(() -> insertEmail(jdbc, second))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .satisfies(failure -> assertThat(sqlStates(failure)).contains("23505"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(strings = {"SENT", "FAILED", "CANCELLED"})
+  void givenTerminalRowWithoutContentOrLease_whenInserted_thenAccepted(String state) {
+    // Given
+    JdbcTemplate jdbc = databaseAt("emailterminal", LATEST_VERSION);
+    Map<String, Object> row = validWaitingEmail(seedOrganization(jdbc));
+    Timestamp at = Timestamp.from(Instant.parse("2026-12-14T10:00:00Z"));
+    row.put("state", state);
+    row.put("content_ciphertext", null);
+    row.put("content_nonce", null);
+    row.put("content_key_version", null);
+    row.put("terminal_at", at);
+    row.put("sent_at", state.equals("SENT") ? at : null);
+
+    // When / Then: the shape the terminal transition leaves behind (R8) is legal, even past the
+    // deadline
+    row.put("expires_at", Timestamp.from(Instant.parse("2026-12-14T09:00:00Z")));
+    insertEmail(jdbc, row);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM email_messages WHERE state = ?", Integer.class, state))
+        .isOne();
+  }
+
+  private static Map<String, Object> due(Timestamp availableAt, Timestamp expiresAt) {
+    Map<String, Object> changes = new LinkedHashMap<>();
+    changes.put("available_at", availableAt);
+    changes.put("expires_at", expiresAt);
+    return changes;
+  }
+
+  private static Map<String, Object> nullContent() {
+    Map<String, Object> changes = new LinkedHashMap<>();
+    changes.put("content_ciphertext", null);
+    changes.put("content_nonce", null);
+    changes.put("content_key_version", null);
+    return changes;
+  }
+
+  private static Map<String, Object> terminalWithoutTime() {
+    Map<String, Object> changes = nullContent();
+    changes.put("state", "CANCELLED");
+    return changes;
+  }
+
+  private static Map<String, Object> nullAddress() {
+    Map<String, Object> changes = new LinkedHashMap<>();
+    changes.put("recipient_address", null);
+    return changes;
+  }
+
+  private static Map<String, Object> sentWithoutTime(Timestamp at) {
+    Map<String, Object> changes = new LinkedHashMap<>();
+    changes.put("state", "SENT");
+    changes.put("terminal_at", at);
+    changes.put("content_ciphertext", null);
+    changes.put("content_nonce", null);
+    changes.put("content_key_version", null);
+    return changes;
+  }
+
+  private static Map<String, Object> invitation(String fingerprint) {
+    Map<String, Object> changes = new LinkedHashMap<>();
+    changes.put("kind", "INVITATION");
+    changes.put("subject_type", "INVITATION");
+    changes.put("subject_fingerprint", fingerprint);
+    return changes;
+  }
+
+  /** The columns of a valid waiting security row of {@code organization}; tests change some. */
+  private static Map<String, Object> validWaitingEmail(UUID organization) {
+    Instant now = Instant.parse("2026-12-14T10:00:00Z");
+    UUID id = UUID.randomUUID();
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("id", id);
+    row.put("kind", "API_KEY_CREATED");
+    row.put("template_version", 1);
+    row.put("organization_id", organization);
+    row.put("recipient_address", "recipient@example.com");
+    row.put("subject_type", "API_KEY");
+    row.put("subject_id", UUID.randomUUID());
+    row.put("dedupe_key", "API_KEY_CREATED:" + id);
+    row.put("priority", 1);
+    row.put("state", "PENDING");
+    row.put("content_ciphertext", new byte[] {1});
+    row.put("content_nonce", new byte[12]);
+    row.put("content_key_version", "v1");
+    row.put("available_at", Timestamp.from(now));
+    row.put("expires_at", Timestamp.from(now.plusSeconds(23 * 3600)));
+    row.put("created_at", Timestamp.from(now));
+    return row;
+  }
+
+  /** Inserts {@code row}; the column names are the constants of this test, never input. */
+  private static void insertEmail(JdbcTemplate jdbc, Map<String, Object> row) {
+    String columns = String.join(", ", row.keySet());
+    String placeholders = String.join(", ", row.keySet().stream().map(name -> "?").toList());
+    jdbc.update(
+        "INSERT INTO email_messages (" + columns + ") VALUES (" + placeholders + ")",
+        row.values().toArray());
+  }
+
+  private static UUID seedOrganization(JdbcTemplate jdbc) {
+    UUID id = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations (id, name) VALUES (?, 'Upgrade')", id);
+    return id;
   }
 
   /** The previous build's replay audit insert, on {@code replay}'s open transaction. */

@@ -108,6 +108,24 @@ public final class FakeResendServer implements AutoCloseable {
     return List.copyOf(mailbox);
   }
 
+  /**
+   * Forgets every request, delivered message, idempotency key and scripted answer, for a test that
+   * shares the fake with others. Not for use while a request is in flight.
+   */
+  public void reset() {
+    script.clear();
+    requests.clear();
+    mailbox.clear();
+    byKey.clear();
+  }
+
+  /** Requests whose {@code Idempotency-Key} is {@code key}, in order. */
+  public List<RecordedRequest> requestsWithKey(String key) {
+    return requests.stream()
+        .filter(request -> key.equals(request.header("idempotency-key")))
+        .toList();
+  }
+
   /** Serves {@code answers} before the default behaviour, in order, one per request. */
   public void script(Answer... answers) {
     script.addAll(Arrays.asList(answers));

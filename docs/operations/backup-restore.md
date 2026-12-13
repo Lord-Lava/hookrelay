@@ -360,6 +360,11 @@ After a restore to time T:
 - Deliveries that were `IN_PROGRESS` at T keep their lease columns; they are recovered by lease expiry
   (set-based `recoverExpiredLeases`, R3.3, reason `LEASE_EXPIRED`) once the application runs.
   `verify-restore.sql` reports their number; it is information, not an error.
+- Email messages (`email_messages`, [EMAIL_PLAN.md](../EMAIL_PLAN.md) Section 7.4) that were waiting
+  at T are sent after the restore, together with those sent after T: a duplicate **mail** is possible,
+  because the provider recognises a repeated idempotency key for 24 hours only. Their stored content
+  is encrypted under the master key of its era, so the retired-key rule below applies to it too. Mail
+  whose deadline (23 hours after it was first due) has passed fails `EXPIRED` instead of being sent.
 - RabbitMQ contents are not restored. If the broker volume is lost too, re-publish the `PUBLISHED`
   outbox rows that have no fan-out marker (the SQL is in
   [restore-from-backup.md](../runbooks/restore-from-backup.md) step 4, completed by R8.6).

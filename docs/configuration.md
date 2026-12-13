@@ -350,6 +350,7 @@ the others are the plan's proposed defaults. Durations use Spring Boot's syntax.
 | `hookrelay.notification.email.worker.tick-budget` | relaxed | `60s` (1 s to 100 s) | = | = | = | = | = | internal | EMAIL E5 |
 | `hookrelay.notification.email.worker.lease` | relaxed | `120s` (30 s to 10 min) | = | = | = | = | = | internal | EMAIL E5 |
 | `hookrelay.notification.email.worker.min-send-interval` | relaxed | `1s` (0 to 10 s): at most one request a second per instance, 3 of the shared team's 10 requests a second for three environments (D-E61) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.worker.scheduling-enabled` | relaxed | `true` (test-only switch) | = | `false` where a test ticks the loop itself | `true` (the hygiene check refuses `false`) | = | = | internal | EMAIL E5 |
 | `hookrelay.notification.email.retry.max-age` | relaxed | `23h` (1 h to 23 h; approved): from first due to the fixed deadline, inside Resend's 24-hour idempotency window | = | = | = | = | = | internal | EMAIL E5 |
 | `hookrelay.notification.email.retry.max-attempts` | relaxed | `40` (1 to 100; approved): safety stop on provider requests | = | = | = | = | = | internal | EMAIL E5 |
 | `hookrelay.notification.email.retry.base` | relaxed | `30s` (1 s to 10 min) | = | = | = | = | = | internal | EMAIL E5 |

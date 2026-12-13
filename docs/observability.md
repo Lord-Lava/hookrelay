@@ -141,7 +141,7 @@ interceptor refuses was counted `authenticated` first, so it counts under both.
 
 | Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
 |---|---|---|---|---|---|
-| `hookrelay.scheduler.loop.duration` | `hookrelay_scheduler_loop_duration_seconds` | timer | `loop` = `outbox`, `dispatch`, `lease_recovery`, `horizon_expiry` | around each loop's tick: `OutboxPublisher.scheduledPublish` (one round), `DeliveryDispatcher.pollAndDispatch` (the claim of a dispatch round, not the bounded wait before it), `recoverExpiredLeases` (with endpoint reconciliation and the deleted-endpoint sweep), `expireHorizon` | loop starvation (audit H-03) |
+| `hookrelay.scheduler.loop.duration` | `hookrelay_scheduler_loop_duration_seconds` | timer | `loop` = `outbox`, `dispatch`, `lease_recovery`, `horizon_expiry`, `email` | around each loop's tick: `OutboxPublisher.scheduledPublish` (one round), `DeliveryDispatcher.pollAndDispatch` (the claim of a dispatch round, not the bounded wait before it), `recoverExpiredLeases` (with endpoint reconciliation and the deleted-endpoint sweep), `expireHorizon`, `EmailDispatchJob.tick` (a held tick counts as a successful one, [EMAIL_PLAN.md](EMAIL_PLAN.md) Section 7.2) | loop starvation (audit H-03) |
 | `hookrelay.scheduler.loop.failures` | `hookrelay_scheduler_loop_failures_total` | counter | `loop` | same; a tick that hit a failure, whether it was logged and absorbed (a failed claim or housekeeping batch) or propagated (an outbox round) | loop exceptions |
 | `hookrelay.scheduler.loop.last_success` | `hookrelay_scheduler_loop_last_success_seconds` | gauge (epoch seconds) | `loop` | same; the end of the last tick without a failure, 0 before the first | stalled loop alert |
 
@@ -207,6 +207,26 @@ in `queued` but not in `due` or its age.
 | `hookrelay.retention.blocked` | `hookrelay_retention_blocked_total` | counter | `reason` = `active_deliveries`, `unpublished_outbox`, `missing_fanout`, `young_replay_audit` | `RetentionJob`, rows past their age that were kept, counted once per run | purge blocked alert |
 | `hookrelay.retention.run` | `hookrelay_retention_run_seconds` | timer | none | `RetentionJob`, one run | retention health |
 
+### Transactional email
+
+The backend's email outbox and dispatch loop ([EMAIL_PLAN.md](EMAIL_PLAN.md) Sections 7 and 13,
+decision D-E21); the names are stable because the monitoring stack scrapes them (requirement R9).
+The lifecycle counter exists in every instance; the other meters only on an instance with
+`hookrelay.notification.email.enabled=true`. No tag carries an address, an identifier or free
+text.
+
+| Meter | Prometheus name | Type | Tags | Recorded by | Use |
+|---|---|---|---|---|---|
+| `hookrelay.email.messages` | `hookrelay_email_messages_total` | counter | `kind` = an email kind in lower case (`invitation`, `invitation_reminder`, `member_joined`, `member_role_changed`, `member_removed`, `member_left`, `organization_deactivated`, `api_key_created`, `api_key_revoked`, `endpoint_signing_secret_rotated`, `account_deletion_requested`); `outcome` = `enqueued`, `sent`, `retried`, `failed`, `cancelled`, `suppressed`, `enqueue_failed`; `reason` = a cancel reason (`email_disabled`, `invitation_closed`, `token_replaced`, `organization_deactivated`, `recipient_ineligible`, `recipient_deleted`, `recipient_limit`), a failure reason (`provider_rejected`, `provider_idempotency_conflict`, `max_attempts`, `expired`, `content_unavailable`), a suppression reason, or `none` | `EmailNotificationService` after the enqueueing transaction committed (`enqueued`, `cancelled`), or at once for `enqueue_failed` (a best-effort notification that could not be queued); `EmailDispatchJob` after each recorded outcome, recovery and expiry | email volume by kind, failures and cancellations by cause |
+| `hookrelay.email.provider.requests` | `hookrelay_email_provider_requests_total` | counter | `outcome` = `accepted`, `rate_limited`, `quota_exceeded`, `auth_failure`, `rejected`, `idempotency_conflict`, `concurrent_request`, `server_error` (5xx and 3xx answers), `connection_error` (connection and TLS failures), `timeout` (timeouts, the total deadline and 408), each registered at 0 | `EmailDispatchJob`, one per provider request | provider health; alerts `HookRelayEmailProviderAuthFailing`, `HookRelayEmailProviderUnavailable` |
+| `hookrelay.email.provider.duration` | `hookrelay_email_provider_duration_seconds` | timer | none | `EmailDispatchJob`, one per provider request | provider latency |
+| `hookrelay.email.queue.depth` | `hookrelay_email_queue_depth` | gauge (sampled) | `status` = `pending` (due rows only: a reminder scheduled for later is not counted until due), `retry_scheduled`, `sending`; saturating at 100,000; NaN before a sample | `EmailDispatchJob`, at the end of a tick at most every 30 s | queue growth alert `HookRelayEmailQueueGrowth` |
+| `hookrelay.email.queue.oldest_due_age_seconds` | `hookrelay_email_queue_oldest_due_age_seconds` | gauge (sampled) | none | same sample: seconds since the oldest due waiting message became due, 0 when none is | queue age alert `HookRelayEmailQueueAge` |
+| `hookrelay.email.hold` | `hookrelay_email_hold` | gauge 0/1 | `reason` = `auth`, `quota` | `EmailDispatchJob`: 1 while this instance pauses after a provider authentication failure, or holds for an exhausted provider quota | alerts `HookRelayEmailProviderAuthFailing`, `HookRelayEmailQuotaOrBudgetExhausted` |
+| `hookrelay.email.budget.daily_remaining` | `hookrelay_email_budget_daily_remaining` | gauge (sampled) | none | the environment's budget left in the current UTC day ([EMAIL_PLAN.md](EMAIL_PLAN.md) Section 7.5); not registered while `budget.daily-limit` is 0 | alert `HookRelayEmailQuotaOrBudgetExhausted` |
+| `hookrelay.email.budget.monthly_remaining` | `hookrelay_email_budget_monthly_remaining` | gauge (sampled) | none | the same for the current UTC month; not registered while `budget.monthly-limit` is 0 | same |
+| `hookrelay.email.fenced` | `hookrelay_email_fenced_total` | counter | none | `EmailDispatchJob`: an outcome dropped because the message's lease was lost (another instance recovered it) | duplicate-send risk |
+
 ### Runtime meters bound by Spring Boot and Micrometer
 
 | Meters | Source | Tags | Use |
@@ -239,7 +259,8 @@ emitted twice and no consumer (R5.4's benchmarks, R6.3's alerts) sees a rename:
 ## Tag policy
 
 - A `hookrelay.*` meter carries only these tag keys: `outcome`, `status_class`, `error_code`,
-  `reason`, `loop`, `status`, `operation`, `table`, and the common `application`.
+  `reason`, `loop`, `status`, `operation`, `table`, `kind` (the email kind of
+  `hookrelay.email.messages`, 11 values), and the common `application`.
 - Every value comes from a closed set: an enum constant, a fixed code, or the output of
   `HookRelayMeters.statusClass` (`1xx` to `5xx`, `none`) or `HookRelayMeters.errorCode` (a code of
   the vocabulary, `other` for anything else, `none` for no code).
@@ -339,7 +360,8 @@ so a log pipeline can filter on them without parsing.
 | `deliveryId`, `endpointId` | worker | `DeliveryDispatcher` (each task submitted to the worker pool) | UUID |
 | `attempt`, `cycle` | worker, once the attempt started | `DeliveryWorker` | integers: lifetime attempt number, cycle number |
 | `outboxId` | publisher (each failed row), fan-out | `OutboxPublisher`, `FanoutConsumer` | UUID |
-| `loop` | scheduler and sampler threads | each loop body | `outbox`, `dispatch`, `lease_recovery`, `horizon_expiry`, `retention`, `offboarding`, `metrics_sampler` |
+| `loop` | scheduler and sampler threads | each loop body | `outbox`, `dispatch`, `lease_recovery`, `horizon_expiry`, `retention`, `offboarding`, `metrics_sampler`, `email` |
+| `emailMessageId` | the email dispatch loop, per message | `EmailDispatchJob` | UUID of the `email_messages` row (with the enqueueing request's `requestId`, when it had one) |
 
 The keys are set through `com.hookrelay.common.logging.LogContext`, which restores exactly the
 keys it set when it closes. Pooled threads clear the whole MDC when a task ends: each delivery
@@ -375,7 +397,11 @@ too much.
 Destination URLs, host names and resolved IP addresses of endpoints, request and response bodies
 (event data, webhook payloads, receiver responses), headers, API keys, signing secrets, the
 signing encryption key, idempotency keys, event types and exception messages that can embed any of
-them (the worker and the sampler log exception class names only). `StructuredLoggingIntegrationTest`
+them (the worker and the sampler log exception class names only). For transactional email
+([EMAIL_PLAN.md](EMAIL_PLAN.md) Section 13.2): recipient addresses in any form, subjects, bodies,
+links, invitation tokens, the Resend API key, the `Authorization` header and the provider's error
+message text (only its `name`); the lines carry the message ID, kind, organization ID, attempt and
+outcome. `StructuredLoggingIntegrationTest`
 asserts that neither the API key, the endpoint's signing secret, the signing encryption key nor the
 endpoint URL appears in the captured output, and the step's verification greps the main sources for
 log statements that mention `destinationUrl`.
@@ -612,6 +638,13 @@ label `severity` (`critical`, `warning` or `info`; the policy is in
 `runbook_url`, which links a runbook of `docs/runbooks/` on `main`. Alert labels carry only
 `severity` and bounded series labels (`instance`, `job`, `loop`, `reason`, `pool`), never tenant
 data. `deploy/alerts/tests/hookrelay.rules.test.yml` holds the `promtool test rules` scenarios.
+A second group, `hookrelay-email`, holds the seven rules of the backend's transactional email
+([EMAIL_PLAN.md](EMAIL_PLAN.md) Section 13.3, requirement R9; runbook
+[runbooks/email-delivery.md](runbooks/email-delivery.md)), after the table of the first group. They
+read only the email meters, which exist on an instance with `hookrelay.notification.email.enabled=true`
+(`hookrelay_email_messages_total` on every instance), so a backend with email disabled never fires
+them; `scripts/verify-observability.py` therefore does not require the others to be emitted by its
+stack, and the `promtool` scenarios pin their names.
 
 Thresholds are beta defaults, to be revisited with production traffic (R9.2 game day):
 
@@ -651,6 +684,19 @@ Thresholds are beta defaults, to be revisited with production traffic (R9.2 game
 | `HookRelayHostLocked` | `hookrelay_host_unlocked == 0` and `time() - hookrelay_host_boot_time_seconds > 900`, per host | none (the boot time is the delay) | critical | 15 minutes (APPROVED 2026-12-08): an unlock takes a minute or two, so a host still locked 15 minutes after its boot has nobody unlocking it (an unplanned reboot, or a start without the unlock). It inhibits every other HookRelay alert, `HookRelayTargetDown` included (not the alert path's `HookRelayAlertingHeartbeat` and `HookRelayAlertEmailFailing`), because the locked host causes them ([Host lock state](#host-lock-state)) |
 | `HookRelayAlertingHeartbeat` | `vector(1)` | none | info | always firing (ADR-040): routed only to the receiver `heartbeat`, never mailed, which pings the host's Healthchecks.io check every 4 to 5 minutes; Healthchecks.io alerts the maintainer when the pings stop (dead man's switch), which covers what the host cannot report about itself. Only `HookRelayAlertEmailFailing` inhibits it (decision 47) ([incident-response.md, Dead man's switch](runbooks/incident-response.md#dead-mans-switch-healthchecksio)) |
 | `HookRelayAlertEmailFailing` | `sum(increase(alertmanager_notifications_failed_total{job="alertmanager", integration="email"}[10m])) > 0` | 10m | critical | decision 47 of ADR-040: Alertmanager v0.35.1 counts a notification as failed once, after retrying it for its route's group interval (5 minutes), and retries a pending group every group interval, so a broken path adds a failure about every 5 minutes; one failure keeps the 10-minute increase above 0 for less than 10 minutes and never fires it, a sustained failure fires it 10 minutes after the first failed notification (about 15 minutes after the first failed attempt, measured on the pinned images). Routed only to `heartbeat-fail` (the host's Healthchecks.io check's `/fail` signal), never mailed; it inhibits `HookRelayAlertingHeartbeat` and nothing else, and no rule inhibits it ([incident-response.md, Alert email failing](runbooks/incident-response.md#alert-email-failing-healthchecksio-fail)) |
+
+Transactional email (group `hookrelay-email`; the provider account is shared by every environment,
+Keycloak and Alertmanager, so a quota or rate-limit answer may follow another sender's mail):
+
+| Alert | Expression (abridged) | For | Severity | Reasoning |
+|---|---|---|---|---|
+| `HookRelayEmailProviderAuthFailing` | `max(hookrelay_email_hold{reason="auth"}) == 1` or any `auth_failure` request in 10m | 2m | critical | a refused key or unverified domain stops every invitation and security notice; the instance pause (5 to 30 minutes) is the gauge, the counter covers the gap between two pauses |
+| `HookRelayEmailProviderUnavailable` | at least 5 `server_error`, `connection_error` or `timeout` requests in 15m and none `accepted` | 15m | warning | an outage of the provider or of the path to it; the queue retries about hourly |
+| `HookRelayEmailQuotaOrBudgetExhausted` | `max(hookrelay_email_hold{reason="quota"}) == 1`, or a daily or monthly budget remaining of 0 while mail is pending or scheduled | 10m | warning | held mail resumes at the next window; another environment may have used the shared quota |
+| `HookRelayEmailQueueAgeWarning` | `max(hookrelay_email_queue_oldest_due_age_seconds) > 900` | 10m | warning | 15 minutes past due; reminders scheduled for later do not count |
+| `HookRelayEmailQueueAgeCritical` | same, `> 3600` | 10m | critical | an hour past due; the message is 23 hours from failing for good |
+| `HookRelayEmailQueueGrowth` | `sum(hookrelay_email_queue_depth{status=~"pending\|retry_scheduled"}) > 200` | 15m | warning | expected volume is a few hundred mails a day |
+| `HookRelayEmailFailures` | `sum(increase(hookrelay_email_messages_total{outcome=~"failed\|enqueue_failed"}[1h])) > 0` | none | warning | every failure ends a message or loses a notification; the counters are registered at 0 for every kind and reason, so the first failure counts |
 
 Notes on the rule set:
 

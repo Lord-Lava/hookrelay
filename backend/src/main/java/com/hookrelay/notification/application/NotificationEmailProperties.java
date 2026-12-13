@@ -158,6 +158,9 @@ public record NotificationEmailProperties(
    * @param minSendInterval least time between two sends of this instance (default 1 s, 0 to 10 s;
    *     at most one request a second per instance, so three environments of one shared team use 3
    *     of its 10 requests a second, D-E61)
+   * @param schedulingEnabled whether the scheduler runs the loop (default true); tests that tick
+   *     the loop themselves turn it off. The configuration hygiene check refuses {@code
+   *     scheduling-enabled: false} in deployment files
    */
   public record Worker(
       String instanceId,
@@ -166,7 +169,8 @@ public record NotificationEmailProperties(
       Integer maxBatchesPerTick,
       Duration tickBudget,
       Duration lease,
-      Duration minSendInterval) {
+      Duration minSendInterval,
+      Boolean schedulingEnabled) {
 
     private static final Pattern INSTANCE_ID = Pattern.compile("[A-Za-z0-9._:-]{1,80}");
 
@@ -207,10 +211,11 @@ public record NotificationEmailProperties(
               Duration.ZERO,
               Duration.ofSeconds(10),
               "worker.min-send-interval");
+      schedulingEnabled = schedulingEnabled == null || schedulingEnabled;
     }
 
     static Worker defaults() {
-      return new Worker(null, null, null, null, null, null, null);
+      return new Worker(null, null, null, null, null, null, null, null);
     }
   }
 

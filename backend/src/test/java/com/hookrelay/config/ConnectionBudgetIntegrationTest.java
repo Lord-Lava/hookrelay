@@ -27,7 +27,7 @@ class ConnectionBudgetIntegrationTest {
 
   @Test
   void givenPoolBelowBackgroundDemandPlusWebFloor_whenContextStarts_thenStartupFails() {
-    // Given: 6 scheduler threads + 4 web floor = 10 > 8
+    // Given: 7 scheduler threads + 4 web floor = 11 > 8
     List<String> arguments =
         arguments("r34pool8", "--spring.datasource.hikari.maximum-pool-size=8");
 
@@ -35,12 +35,12 @@ class ConnectionBudgetIntegrationTest {
     assertStartupFails(
         arguments,
         "spring.datasource.hikari.maximum-pool-size (DB_POOL_MAX_SIZE) is 8 but must be at least"
-            + " 10");
+            + " 11");
   }
 
   @Test
   void givenDispatcherEnabledAndPoolBelowBudget_whenContextStarts_thenStartupFailsNamingWorkers() {
-    // Given: 6 scheduler threads + min(16, 8) workers + 4 web floor = 18 > 16
+    // Given: 7 scheduler threads + min(16, 8) workers + 4 web floor = 19 > 16
     List<String> arguments =
         arguments(
             "r34pool16",
@@ -50,7 +50,7 @@ class ConnectionBudgetIntegrationTest {
     // When / Then
     assertStartupFails(
         arguments,
-        "is 16 but must be at least 18",
+        "is 16 but must be at least 19",
         "hookrelay.delivery.dispatcher.max-concurrent-claims (16;");
   }
 
@@ -81,13 +81,37 @@ class ConnectionBudgetIntegrationTest {
             + " outbox, dispatch, lease recovery, horizon expiry, offboarding");
   }
 
+  @Test
+  void givenEmailEnabledAndPoolFive_whenStarted_thenStartupFailsNamingTheEmailLoop() {
+    // Given: retention, the outbox publisher, the dispatcher's three loops and, with transactional
+    // email enabled (docs/EMAIL_PLAN.md Section 7.2), the email dispatch loop: six loops on five
+    // threads. The Resend key is synthetic and never used: nothing is sent at start-up.
+    List<String> arguments =
+        arguments(
+            "emailpool5",
+            "--spring.task.scheduling.pool.size=5",
+            "--hookrelay.retention.enabled=true",
+            "--hookrelay.outbox.enabled=true",
+            "--hookrelay.delivery.dispatcher.enabled=true",
+            "--hookrelay.notification.email.enabled=true",
+            "--hookrelay.notification.email.from-address=notifications@notify.example.com",
+            "--hookrelay.notification.email.resend.api-key=re_synthetic_budget_test_key_unused",
+            "--hookrelay.notification.email.worker.scheduling-enabled=false");
+
+    // When / Then
+    assertStartupFails(
+        arguments,
+        "spring.task.scheduling.pool.size (5) is below 6, one thread per scheduled loop: retention,"
+            + " outbox, dispatch, lease recovery, horizon expiry, email");
+  }
+
   // ==================== STARTUP SUCCESS TESTS ====================
 
   @Test
   void givenPoolExactlyAtBudget_whenContextStarts_thenStartsWithValidator() {
-    // Given: 6 scheduler threads + 4 web floor = 10
+    // Given: 7 scheduler threads + 4 web floor = 11
     List<String> arguments =
-        arguments("r34pool10", "--spring.datasource.hikari.maximum-pool-size=10");
+        arguments("r34pool11", "--spring.datasource.hikari.maximum-pool-size=11");
 
     // When
     try (ConfigurableApplicationContext context = start(arguments)) {

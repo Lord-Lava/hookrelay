@@ -2,11 +2,15 @@ package com.hookrelay.notification.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 import com.hookrelay.config.NotificationConfiguration;
 import com.hookrelay.notification.application.NotificationEmailProperties.Provider;
+import com.hookrelay.notification.repository.EmailMessageRepository;
 import com.hookrelay.security.EmailContentCipher;
 import com.hookrelay.security.SigningProperties;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Duration;
@@ -27,6 +31,7 @@ import org.springframework.core.env.MutablePropertySources;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * Binding of {@code hookrelay.notification.email.*} ({@code docs/EMAIL_PLAN.md} Section 11,
@@ -50,7 +55,11 @@ class NotificationEmailPropertiesTest {
           .withUserConfiguration(NotificationConfiguration.class)
           .withBean(
               SigningProperties.class,
-              () -> new SigningProperties(SYNTHETIC_MASTER_KEY, "v1", Map.of()));
+              () -> new SigningProperties(SYNTHETIC_MASTER_KEY, "v1", Map.of()))
+          .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+          .withBean(EmailMessageRepository.class, () -> mock(EmailMessageRepository.class))
+          .withBean(PlatformTransactionManager.class, () -> mock(PlatformTransactionManager.class))
+          .withPropertyValues(PREFIX + "worker.scheduling-enabled=false");
 
   // ==================== DEFAULT TESTS ====================
 
@@ -454,7 +463,9 @@ class NotificationEmailPropertiesTest {
           .hasNotFailed()
           .hasSingleBean(NotificationEmailProperties.class)
           .hasSingleBean(EmailContentCipher.class)
-          .doesNotHaveBean(EmailSender.class);
+          .hasSingleBean(EmailNotificationService.class)
+          .doesNotHaveBean(EmailSender.class)
+          .doesNotHaveBean(EmailDispatchJob.class);
     });
   }
 
@@ -468,7 +479,11 @@ class NotificationEmailPropertiesTest {
             PREFIX + "resend.api-key=re_synthetic_context_test_key_not_a_secret")
         .run(context -> {
           // Then
-          assertThat(context).hasNotFailed().hasSingleBean(EmailSender.class);
+          assertThat(context)
+              .hasNotFailed()
+              .hasSingleBean(EmailSender.class)
+              .hasSingleBean(EmailDispatchJob.class)
+              .hasSingleBean(EmailNotificationService.class);
           assertThat(context.getBean(EmailSender.class).provider()).isEqualTo("resend");
           assertThat(context.getBean(NotificationEmailProperties.class).toString())
               .doesNotContain("re_synthetic_context_test_key_not_a_secret");
@@ -529,6 +544,7 @@ class NotificationEmailPropertiesTest {
             "worker.tick-budget",
             "worker.lease",
             "worker.min-send-interval",
+            "worker.scheduling-enabled",
             "retry.max-age",
             "retry.max-attempts",
             "retry.base",
@@ -580,7 +596,7 @@ class NotificationEmailPropertiesTest {
           NotificationEmailProperties defaults = bind(Map.of());
           assertThat(bound)
               .usingRecursiveComparison()
-              .ignoringFields("worker.instanceId")
+              .ignoringFields("worker.instanceId", "worker.schedulingEnabled")
               .isEqualTo(defaults);
         });
   }

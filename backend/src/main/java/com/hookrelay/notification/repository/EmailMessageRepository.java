@@ -1,0 +1,788 @@
+package com.hookrelay.notification.repository;
+
+import com.hookrelay.notification.domain.CancelReason;
+import com.hookrelay.notification.domain.EmailKind;
+import com.hookrelay.notification.domain.EmailMessageState;
+import com.hookrelay.notification.domain.EmailSubjectType;
+import com.hookrelay.notification.domain.FailureReason;
+import com.hookrelay.security.EmailContentCipher.EncryptedContent;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * Persistence of the email outbox {@code email_messages} ({@code docs/EMAIL_PLAN.md} Sections 6.1
+ * and 7; decisions D-E07, D-E10, D-E30). Rows are claimed fleet-wide: the dispatch loop works for
+ * every tenant, so the loop's statements carry no tenant predicate, while the statements a tenant's
+ * request causes (cancellation, the delivery status) are scoped by the authorized organization.
+ *
+ * <p>State machine. Every statement names its source states in its {@code WHERE} clause, so a
+ * terminal row matches none of them; every write after a claim is fenced on the row's state, lease
+ * owner and attempt number. No statement writes {@code expires_at} except the insert (R4), and
+ * every statement that could move a row back to waiting fails it instead when {@code expires_at}
+ * has passed, so {@code ck_email_expiry} cannot be violated (review H1). A statement that makes a
+ * row terminal wipes its content and token hash (R8) and the address of a deleted recipient user
+ * (Section 14.2).
+ *
+ * <p>Time. Every statement compares with the bound application time {@code :now} (D-E30). The claim
+ * runs in a transaction of its own; every other statement joins the caller's transaction, if any.
+ */
+@Repository
+public class EmailMessageRepository {
+
+  /** Most rows one recovery or expiry statement handles. */
+  public static final int MAX_HOUSEKEEPING_BATCH = 200;
+
+  /** Most rows one claim takes. */
+  public static final int MAX_CLAIM_BATCH = 20;
+
+  /** Queue counts saturate above this value. */
+  public static final int QUEUE_COUNT_CAP = 100_000;
+
+  /**
+   * The advisory-lock key that serializes the budget check and claim fleet-wide: the first eight
+   * bytes of the SHA-256 of {@code hookrelay.notification.email.budget}, the derivation of {@code
+   * InvitationAddressLock}. A collision with an address key only serializes the two.
+   */
+  public static final long BUDGET_LOCK_KEY = lockKey("hookrelay.notification.email.budget");
+
+  private static final String INSERT_COLUMNS =
+      """
+      INSERT INTO email_messages (id, kind, template_version, organization_id, recipient_user_id,
+          recipient_address, subject_type, subject_id, subject_fingerprint, dedupe_key, priority,
+          state, content_ciphertext, content_nonce, content_key_version, available_at, expires_at,
+          last_error_code, request_id, created_at, terminal_at)
+      """;
+
+  private static final String INSERT_PENDING =
+      INSERT_COLUMNS
+          + """
+          VALUES (:id, :kind, :templateVersion, :organizationId, :recipientUserId,
+              :recipientAddress, :subjectType, :subjectId, :subjectFingerprint, :dedupeKey,
+              :priority, 'PENDING', :ciphertext, :nonce, :keyVersion, :availableAt, :expiresAt,
+              NULL, :requestId, :createdAt, NULL)
+          """;
+
+  /** Enqueued while email is disabled: terminal at once, without content or token hash. */
+  private static final String INSERT_CANCELLED =
+      INSERT_COLUMNS
+          + """
+          VALUES (:id, :kind, :templateVersion, :organizationId, :recipientUserId,
+              :recipientAddress, :subjectType, :subjectId, NULL, :dedupeKey, :priority,
+              'CANCELLED', NULL, NULL, NULL, :availableAt, :expiresAt, :reason, :requestId,
+              :createdAt, :createdAt)
+          """;
+
+  private static final String ON_CONFLICT_DO_NOTHING = " ON CONFLICT (dedupe_key) DO NOTHING";
+
+  /**
+   * The address of a recipient user who has been deleted is erased at every terminal transition.
+   */
+  private static final String ERASED_ADDRESS_WHEN_TERMINAL =
+      """
+      CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.id = m.recipient_user_id
+                        AND u.status = 'DELETED')
+           THEN NULL ELSE m.recipient_address END
+      """;
+
+  /** The columns every terminal transition writes (rule 1 of Section 7.1). */
+  private static final String TERMINAL_SET =
+      """
+      last_error_code = :code, terminal_at = :now, locked_by = NULL, locked_until = NULL,
+      content_ciphertext = NULL, content_nonce = NULL, content_key_version = NULL,
+      subject_fingerprint = NULL, recipient_address =
+      """
+          + ERASED_ADDRESS_WHEN_TERMINAL;
+
+  /**
+   * Back to waiting, or {@code FAILED EXPIRED} when the row's fixed deadline is not after the time
+   * it would be due again (rule 2 of Section 7.1): one CASE per column, so no batch can abort on
+   * {@code ck_email_expiry}. {@code :availableAt} NULL keeps the row's due time (a release
+   * unchanged).
+   */
+  private static final String WAITING_OR_EXPIRED_SET =
+      """
+      state = CASE WHEN m.expires_at <= GREATEST(:now,
+                   COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
+              THEN 'FAILED' ELSE 'RETRY_SCHEDULED' END,
+      available_at = CASE WHEN m.expires_at <= GREATEST(:now,
+                   COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
+              THEN m.available_at
+              ELSE COALESCE(CAST(:availableAt AS timestamptz), m.available_at) END,
+      retry_step = m.retry_step + :retryIncrement,
+      attempts = m.attempts - :attemptRestore,
+      last_error_code = CASE WHEN m.expires_at <= GREATEST(:now,
+                   COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
+              THEN 'EXPIRED' ELSE :code END,
+      locked_by = NULL, locked_until = NULL,
+      terminal_at = CASE WHEN m.expires_at <= GREATEST(:now,
+                   COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
+              THEN CAST(:now AS timestamptz) ELSE NULL END,
+      content_ciphertext = CASE WHEN m.expires_at <= GREATEST(:now,
+                   COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
+              THEN NULL ELSE m.content_ciphertext END,
+      content_nonce = CASE WHEN m.expires_at <= GREATEST(:now,
+                   COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
+              THEN NULL ELSE m.content_nonce END,
+      content_key_version = CASE WHEN m.expires_at <= GREATEST(:now,
+                   COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
+              THEN NULL ELSE m.content_key_version END,
+      subject_fingerprint = CASE WHEN m.expires_at <= GREATEST(:now,
+                   COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
+              THEN NULL ELSE m.subject_fingerprint END,
+      recipient_address = CASE WHEN m.expires_at <= GREATEST(:now,
+                   COALESCE(CAST(:availableAt AS timestamptz), m.available_at))
+              THEN
+      """
+          + ERASED_ADDRESS_WHEN_TERMINAL
+          + """
+              ELSE m.recipient_address END
+          """;
+
+  /** Fenced on the claim: a row another owner took, or that changed since, is left untouched. */
+  private static final String FENCE =
+      " WHERE m.id = :id AND m.state = 'SENDING' AND m.locked_by = :owner"
+          + " AND m.attempts = :attempts";
+
+  private static final String MARK_SENT =
+      "UPDATE email_messages AS m SET state = 'SENT', sent_at = :now, provider = :provider,"
+          + " provider_message_id = :providerMessageId, "
+          + TERMINAL_SET.replace("last_error_code = :code, ", "")
+          + FENCE;
+
+  /**
+   * Fails a claimed row; {@code :attemptRestore} gives the claim's attempt back when no request was
+   * made ({@code attempts} counts provider requests).
+   */
+  private static final String FAIL_CLAIMED =
+      "UPDATE email_messages AS m SET state = 'FAILED', provider = :provider,"
+          + " attempts = m.attempts - :attemptRestore, "
+          + TERMINAL_SET
+          + FENCE;
+
+  /**
+   * Cancels a claimed row; the policy refused it before any request, so the attempt is given back.
+   */
+  private static final String CANCEL_CLAIMED =
+      "UPDATE email_messages AS m SET state = 'CANCELLED', attempts = m.attempts - 1, "
+          + TERMINAL_SET
+          + FENCE;
+
+  private static final String RETRY_OR_RELEASE =
+      "UPDATE email_messages AS m SET " + WAITING_OR_EXPIRED_SET + FENCE + " RETURNING m.state";
+
+  /**
+   * Expired leases (a crash, or a lost database after a send): back to waiting, due at once, with
+   * {@code LEASE_EXPIRED}, or failed when expired. The crashed attempt stays counted in {@code
+   * attempts} (a request may have been sent) but not in {@code retry_step}.
+   */
+  private static final String RECOVER_EXPIRED_LEASES =
+      """
+      WITH expired AS MATERIALIZED (
+          SELECT id FROM email_messages
+          WHERE state = 'SENDING' AND locked_until <= :now
+          ORDER BY locked_until
+          LIMIT :limit
+          FOR UPDATE SKIP LOCKED
+      )
+      UPDATE email_messages AS m SET
+      """
+          + WAITING_OR_EXPIRED_SET
+          + """
+          WHERE m.id = ANY (ARRAY(SELECT e.id FROM expired e))
+          RETURNING m.id, m.kind, m.state, m.last_error_code
+          """;
+
+  /**
+   * Overdue rows: waiting rows past their deadline, and sending rows past it whose lease expired
+   * too, so a row whose recovery is skipped still terminates. This is how held messages end when a
+   * hold outlasts their deadline (Section 7.2, step 2).
+   */
+  private static final String EXPIRE_OVERDUE =
+      """
+      WITH overdue AS MATERIALIZED (
+          SELECT id FROM email_messages
+          WHERE expires_at <= :now
+            AND (state IN ('PENDING', 'RETRY_SCHEDULED')
+                 OR (state = 'SENDING' AND locked_until <= :now))
+          ORDER BY expires_at
+          LIMIT :limit
+          FOR UPDATE SKIP LOCKED
+      )
+      UPDATE email_messages AS m SET state = 'FAILED',
+      """
+          + TERMINAL_SET
+          + """
+          WHERE m.id = ANY (ARRAY(SELECT o.id FROM overdue o))
+          RETURNING m.id, m.kind, m.state, m.last_error_code
+          """;
+
+  private static final String LOCK_BUDGET = "SELECT pg_advisory_xact_lock(:key)";
+
+  /**
+   * The budget already used: SENT rows of the current UTC day and month, plus every SENDING row (an
+   * in-flight reservation; a crashed one stays reserved until recovery, never under-counted).
+   */
+  private static final String BUDGET_USE =
+      """
+      SELECT
+          (SELECT count(*) FROM email_messages WHERE state = 'SENT' AND sent_at >= :dayStart)
+              AS sent_today,
+          (SELECT count(*) FROM email_messages WHERE state = 'SENT' AND sent_at >= :monthStart)
+              AS sent_this_month,
+          (SELECT count(*) FROM email_messages WHERE state = 'SENDING') AS sending
+      """;
+
+  /**
+   * The claim: due waiting rows by priority and then due order (D-E46). The MATERIALIZED CTE runs
+   * the {@code LIMIT ... FOR UPDATE SKIP LOCKED} scan of {@code idx_email_messages_due} once,
+   * before the UPDATE finds the rows by primary key (the {@code OutboxStore} idiom). It has no
+   * {@code expires_at} predicate, which would steer the planner to {@code
+   * idx_email_messages_open_expiry} and a sort: the tick's expiry statement runs just before it,
+   * and the loop fails a claimed row whose deadline has passed instead of sending it (R4).
+   */
+  private static final String CLAIM =
+      """
+      WITH candidate AS MATERIALIZED (
+          SELECT id FROM email_messages
+          WHERE state IN ('PENDING', 'RETRY_SCHEDULED') AND available_at <= :now
+          ORDER BY priority, available_at, created_at
+          LIMIT :limit
+          FOR UPDATE SKIP LOCKED
+      )
+      UPDATE email_messages AS m
+      SET state = 'SENDING', locked_by = :owner, locked_until = :lockedUntil,
+          attempts = m.attempts + 1
+      WHERE m.id = ANY (ARRAY(SELECT c.id FROM candidate c))
+      RETURNING m.id, m.kind, m.organization_id, m.recipient_user_id, m.recipient_address,
+          m.subject_id, m.subject_fingerprint, m.priority, m.content_ciphertext, m.content_nonce,
+          m.content_key_version, m.attempts, m.retry_step, m.available_at, m.expires_at,
+          m.created_at, m.locked_until, m.request_id
+      """;
+
+  /** Transactional cancellation of a subject's waiting rows (Section 8.4, R7). */
+  private static final String CANCEL_WAITING_FOR_SUBJECTS =
+      """
+      UPDATE email_messages AS m SET state = 'CANCELLED',
+      """
+          + TERMINAL_SET
+          + """
+          WHERE m.organization_id = :organizationId AND m.subject_type = :subjectType
+            AND m.subject_id = ANY (:subjectIds) AND m.state IN ('PENDING', 'RETRY_SCHEDULED')
+          RETURNING m.id, m.kind, m.state, m.last_error_code
+          """;
+
+  /**
+   * The newest invitation email of each invitation, scoped by the authorized organization (review
+   * M7). {@code updated_at} is the terminal time, or the creation time while it waits or sends.
+   */
+  private static final String INVITATION_DELIVERY_STATES =
+      """
+      SELECT DISTINCT ON (subject_id) subject_id, state,
+          COALESCE(terminal_at, created_at) AS updated_at
+      FROM email_messages
+      WHERE organization_id = :organizationId AND subject_type = 'INVITATION'
+        AND kind = 'INVITATION' AND subject_id = ANY (:subjectIds)
+      ORDER BY subject_id, created_at DESC
+      """;
+
+  /**
+   * Saturating counts of the queue and the oldest due waiting row. {@code pending} counts due rows
+   * only: a reminder scheduled for later is not backlog until it is due.
+   */
+  private static final String QUEUE_SAMPLE =
+      """
+      SELECT
+          (SELECT count(*) FROM (SELECT 1 FROM email_messages
+              WHERE state = 'PENDING' AND available_at <= :now LIMIT :cap) p) AS pending,
+          (SELECT count(*) FROM (SELECT 1 FROM email_messages
+              WHERE state = 'RETRY_SCHEDULED' LIMIT :cap) r) AS retry_scheduled,
+          (SELECT count(*) FROM (SELECT 1 FROM email_messages
+              WHERE state = 'SENDING' LIMIT :cap) s) AS sending,
+          (SELECT min(available_at) FROM email_messages
+              WHERE state IN ('PENDING', 'RETRY_SCHEDULED') AND available_at <= :now) AS oldest_due
+      """;
+
+  private final NamedParameterJdbcTemplate jdbc;
+  private final TransactionTemplate claimTransaction;
+
+  public EmailMessageRepository(
+      NamedParameterJdbcTemplate jdbc, TransactionTemplate transactionTemplate) {
+    this.jdbc = jdbc;
+    // The claim always commits on its own, also when a caller has a transaction open.
+    claimTransaction = new TransactionTemplate(transactionTemplate.getTransactionManager());
+    claimTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+  }
+
+  /** The claim statement exactly as {@link #claim} issues it (for the plan test). */
+  static String claimStatement() {
+    return CLAIM;
+  }
+
+  /** The budget statement exactly as {@link #budgetUse} issues it (for the plan test). */
+  static String budgetUseStatement() {
+    return BUDGET_USE;
+  }
+
+  // ==================== ENQUEUE AND CANCELLATION ====================
+
+  /**
+   * Inserts a waiting message, in the caller's transaction.
+   *
+   * @throws org.springframework.dao.DuplicateKeyException when its dedupe key exists
+   */
+  public void insertPending(NewEmailMessage message) {
+    jdbc.update(INSERT_PENDING, pending(message));
+  }
+
+  /**
+   * Inserts a waiting message unless its dedupe key exists, in the caller's transaction.
+   *
+   * @return whether a row was inserted
+   */
+  public boolean insertPendingIfAbsent(NewEmailMessage message) {
+    return jdbc.update(INSERT_PENDING + ON_CONFLICT_DO_NOTHING, pending(message)) == 1;
+  }
+
+  /**
+   * Inserts a message that is cancelled at once (email disabled), without content, unless its
+   * dedupe key exists.
+   *
+   * @return whether a row was inserted
+   */
+  public boolean insertCancelledIfAbsent(NewEmailMessage message, CancelReason reason) {
+    MapSqlParameterSource parameters = common(message).addValue("reason", reason.name());
+    return jdbc.update(INSERT_CANCELLED + ON_CONFLICT_DO_NOTHING, parameters) == 1;
+  }
+
+  /**
+   * Cancels the waiting messages of {@code subjectIds} of {@code subjectType} in the organization,
+   * in the caller's transaction. A sending row is left to its worker (the send-time check is the
+   * backstop).
+   *
+   * @return the cancelled rows
+   */
+  public List<Transition> cancelWaitingForSubjects(
+      UUID organizationId,
+      EmailSubjectType subjectType,
+      Collection<UUID> subjectIds,
+      CancelReason reason,
+      Instant now) {
+    Objects.requireNonNull(organizationId, "organizationId");
+    if (subjectIds.isEmpty()) {
+      return List.of();
+    }
+    MapSqlParameterSource parameters =
+        new MapSqlParameterSource()
+            .addValue("organizationId", organizationId)
+            .addValue("subjectType", subjectType.name())
+            .addValue("subjectIds", new SqlArrayValue("uuid", subjectIds.toArray()))
+            .addValue("code", reason.name())
+            .addValue("now", Timestamp.from(now));
+    return jdbc.query(CANCEL_WAITING_FOR_SUBJECTS, parameters, EmailMessageRepository::transition);
+  }
+
+  /**
+   * The state of the newest {@code INVITATION} message of each of {@code invitationIds} in the
+   * organization; invitations without one are absent from the map.
+   */
+  public Map<UUID, DeliveryState> invitationDeliveryStates(
+      UUID organizationId, Collection<UUID> invitationIds) {
+    Objects.requireNonNull(organizationId, "organizationId");
+    Map<UUID, DeliveryState> states = new HashMap<>();
+    if (invitationIds.isEmpty()) {
+      return states;
+    }
+    jdbc.query(
+        INVITATION_DELIVERY_STATES,
+        new MapSqlParameterSource()
+            .addValue("organizationId", organizationId)
+            .addValue("subjectIds", new SqlArrayValue("uuid", invitationIds.toArray())),
+        rs -> {
+          states.put(
+              rs.getObject("subject_id", UUID.class),
+              new DeliveryState(
+                  EmailMessageState.valueOf(rs.getString("state")),
+                  rs.getTimestamp("updated_at").toInstant()));
+        });
+    return states;
+  }
+
+  // ==================== THE DISPATCH LOOP ====================
+
+  /**
+   * Returns up to {@code limit} sending rows whose lease expired to waiting (due at once) or, past
+   * their deadline, fails them as expired.
+   */
+  public List<Transition> recoverExpiredLeases(Instant now, int limit) {
+    checkHousekeeping(limit);
+    MapSqlParameterSource parameters =
+        waitingOrExpired(new MapSqlParameterSource(), now, now, false, false, "LEASE_EXPIRED")
+            .addValue("limit", limit);
+    return jdbc.query(RECOVER_EXPIRED_LEASES, parameters, EmailMessageRepository::transition);
+  }
+
+  /** Fails up to {@code limit} overdue rows as {@code EXPIRED}. */
+  public List<Transition> expireOverdue(Instant now, int limit) {
+    checkHousekeeping(limit);
+    MapSqlParameterSource parameters =
+        new MapSqlParameterSource()
+            .addValue("now", Timestamp.from(now))
+            .addValue("code", FailureReason.EXPIRED.name())
+            .addValue("limit", limit);
+    return jdbc.query(EXPIRE_OVERDUE, parameters, EmailMessageRepository::transition);
+  }
+
+  /**
+   * Under the fleet-wide budget lock, in a transaction of its own that commits before this method
+   * returns: counts the budget used in the current UTC day and month and claims at most {@code
+   * min(batch, daily remaining, monthly remaining)} due rows for {@code owner}, leased until {@code
+   * now + lease}, each with {@code attempts + 1}. With the budget used up nothing is claimed: the
+   * rows are held, untouched (Section 7.5).
+   *
+   * @param dailyLimit emails per UTC day, 0 for no daily window
+   * @param monthlyLimit emails per UTC month, 0 for no monthly window
+   */
+  public Claim claim(
+      String owner, Instant now, Duration lease, int batch, int dailyLimit, int monthlyLimit) {
+    checkOwner(owner);
+    if (batch < 1 || batch > MAX_CLAIM_BATCH) {
+      throw new IllegalArgumentException("An email claim takes 1 to " + MAX_CLAIM_BATCH + " rows");
+    }
+    return claimTransaction.execute(status -> {
+      jdbc.queryForList(LOCK_BUDGET, Map.of("key", BUDGET_LOCK_KEY));
+      BudgetUse use = budgetUse(now);
+      int allowed = Math.min(batch, remaining(dailyLimit, use.sentToday() + use.sending()));
+      allowed = Math.min(allowed, remaining(monthlyLimit, use.sentThisMonth() + use.sending()));
+      if (allowed <= 0) {
+        return new Claim(List.of(), use);
+      }
+      MapSqlParameterSource parameters =
+          new MapSqlParameterSource()
+              .addValue("now", Timestamp.from(now))
+              .addValue("lockedUntil", Timestamp.from(now.plus(lease)))
+              .addValue("owner", owner)
+              .addValue("limit", allowed);
+      List<ClaimedEmail> claimed = jdbc.query(CLAIM, parameters, EmailMessageRepository::claimed);
+      return new Claim(claimed, use);
+    });
+  }
+
+  /** The budget used in the UTC day and month of {@code now}, read without the lock. */
+  public BudgetUse budgetUse(Instant now) {
+    Instant dayStart = now.truncatedTo(ChronoUnit.DAYS);
+    Instant monthStart =
+        now.atOffset(ZoneOffset.UTC)
+            .toLocalDate()
+            .withDayOfMonth(1)
+            .atStartOfDay()
+            .toInstant(ZoneOffset.UTC);
+    return jdbc.queryForObject(
+        BUDGET_USE,
+        new MapSqlParameterSource()
+            .addValue("dayStart", Timestamp.from(dayStart))
+            .addValue("monthStart", Timestamp.from(monthStart)),
+        (rs, row) ->
+            new BudgetUse(
+                rs.getLong("sent_today"), rs.getLong("sent_this_month"), rs.getLong("sending")));
+  }
+
+  /**
+   * Marks a claimed row {@code SENT}.
+   *
+   * @return whether the fence held
+   */
+  public boolean markSent(Fence fence, String provider, String providerMessageId, Instant now) {
+    MapSqlParameterSource parameters =
+        fenced(fence, now)
+            .addValue("provider", provider)
+            .addValue("providerMessageId", providerMessageId);
+    return jdbc.update(MARK_SENT, parameters) == 1;
+  }
+
+  /**
+   * Schedules a retry of a claimed row due at {@code availableAt}, or fails it as expired when its
+   * deadline is not after that time.
+   *
+   * @param counted whether the failure counts towards the backoff ({@code retry_step + 1})
+   * @return the row's new state, or empty when the fence failed
+   */
+  public Optional<EmailMessageState> scheduleRetry(
+      Fence fence, Instant availableAt, boolean counted, String errorCode, Instant now) {
+    Objects.requireNonNull(availableAt, "availableAt");
+    return retryOrRelease(
+        waitingOrExpired(fenced(fence, now), now, availableAt, counted, false, errorCode));
+  }
+
+  /**
+   * Releases a claimed row unchanged: due as before, its attempt and retry step as before the claim
+   * (no request was made, or the outcome holds the instance), or fails it as expired.
+   *
+   * @return the row's new state, or empty when the fence failed
+   */
+  public Optional<EmailMessageState> releaseUnchanged(Fence fence, String code, Instant now) {
+    return retryOrRelease(waitingOrExpired(fenced(fence, now), now, null, false, true, code));
+  }
+
+  /**
+   * Fails a claimed row for good.
+   *
+   * @param provider the provider that answered, or null when no request was made (the claim's
+   *     attempt is then given back)
+   * @return whether the fence held
+   */
+  public boolean failClaimed(Fence fence, FailureReason reason, String provider, Instant now) {
+    MapSqlParameterSource parameters =
+        fenced(fence, now)
+            .addValue("code", reason.name())
+            .addValue("provider", provider, Types.VARCHAR)
+            .addValue("attemptRestore", provider == null ? 1 : 0);
+    return jdbc.update(FAIL_CLAIMED, parameters) == 1;
+  }
+
+  /**
+   * Cancels a claimed row (the send-time policy refused it, before any request: the claim's attempt
+   * is given back).
+   *
+   * @return whether the fence held
+   */
+  public boolean cancelClaimed(Fence fence, CancelReason reason, Instant now) {
+    return jdbc.update(CANCEL_CLAIMED, fenced(fence, now).addValue("code", reason.name())) == 1;
+  }
+
+  /** Samples the queue gauges. */
+  public QueueSample queueSample(Instant now) {
+    return jdbc.queryForObject(
+        QUEUE_SAMPLE,
+        new MapSqlParameterSource()
+            .addValue("now", Timestamp.from(now))
+            .addValue("cap", QUEUE_COUNT_CAP + 1),
+        (rs, row) -> {
+          Timestamp oldest = rs.getTimestamp("oldest_due");
+          return new QueueSample(
+              rs.getLong("pending"),
+              rs.getLong("retry_scheduled"),
+              rs.getLong("sending"),
+              oldest == null ? null : oldest.toInstant());
+        });
+  }
+
+  // ==================== HELPERS ====================
+
+  private Optional<EmailMessageState> retryOrRelease(MapSqlParameterSource parameters) {
+    List<EmailMessageState> states =
+        jdbc.query(
+            RETRY_OR_RELEASE,
+            parameters,
+            (rs, row) -> EmailMessageState.valueOf(rs.getString("state")));
+    return states.stream().findFirst();
+  }
+
+  private static MapSqlParameterSource waitingOrExpired(
+      MapSqlParameterSource parameters,
+      Instant now,
+      Instant availableAt,
+      boolean counted,
+      boolean restoreAttempt,
+      String code) {
+    return parameters
+        .addValue("now", Timestamp.from(now))
+        .addValue(
+            "availableAt",
+            availableAt == null ? null : Timestamp.from(availableAt),
+            Types.TIMESTAMP)
+        .addValue("retryIncrement", counted ? 1 : 0)
+        .addValue("attemptRestore", restoreAttempt ? 1 : 0)
+        .addValue("code", code);
+  }
+
+  private static MapSqlParameterSource fenced(Fence fence, Instant now) {
+    checkOwner(fence.owner());
+    return new MapSqlParameterSource()
+        .addValue("id", fence.id())
+        .addValue("owner", fence.owner())
+        .addValue("attempts", fence.attempts())
+        .addValue("now", Timestamp.from(now));
+  }
+
+  private static MapSqlParameterSource pending(NewEmailMessage message) {
+    Objects.requireNonNull(message.content(), "content");
+    return common(message)
+        .addValue("subjectFingerprint", message.subjectFingerprint())
+        .addValue("ciphertext", message.content().ciphertext())
+        .addValue("nonce", message.content().nonce())
+        .addValue("keyVersion", message.content().keyVersion());
+  }
+
+  private static MapSqlParameterSource common(NewEmailMessage message) {
+    EmailKind kind = message.kind();
+    return new MapSqlParameterSource()
+        .addValue("id", message.id())
+        .addValue("kind", kind.name())
+        .addValue("templateVersion", kind.templateVersion())
+        .addValue("organizationId", message.organizationId())
+        .addValue("recipientUserId", message.recipientUserId())
+        .addValue("recipientAddress", message.recipientAddress())
+        .addValue("subjectType", kind.subjectType().name())
+        .addValue("subjectId", message.subjectId())
+        .addValue("dedupeKey", message.dedupeKey())
+        .addValue("priority", kind.priority())
+        .addValue("availableAt", Timestamp.from(message.availableAt()))
+        .addValue("expiresAt", Timestamp.from(message.expiresAt()))
+        .addValue("requestId", message.requestId())
+        .addValue("createdAt", Timestamp.from(message.createdAt()));
+  }
+
+  private static int remaining(int limit, long used) {
+    return limit == 0 ? Integer.MAX_VALUE : (int) Math.max(0, limit - used);
+  }
+
+  private static void checkHousekeeping(int limit) {
+    if (limit < 1 || limit > MAX_HOUSEKEEPING_BATCH) {
+      throw new IllegalArgumentException(
+          "An email housekeeping statement takes 1 to " + MAX_HOUSEKEEPING_BATCH + " rows");
+    }
+  }
+
+  private static void checkOwner(String owner) {
+    if (owner == null || owner.isBlank() || owner.length() > 80) {
+      throw new IllegalArgumentException("An email lease owner is 1 to 80 characters");
+    }
+  }
+
+  private static Transition transition(ResultSet rs, int row) throws SQLException {
+    return new Transition(
+        rs.getObject("id", UUID.class),
+        EmailKind.valueOf(rs.getString("kind")),
+        EmailMessageState.valueOf(rs.getString("state")),
+        rs.getString("last_error_code"));
+  }
+
+  private static ClaimedEmail claimed(ResultSet rs, int row) throws SQLException {
+    return new ClaimedEmail(
+        rs.getObject("id", UUID.class),
+        EmailKind.valueOf(rs.getString("kind")),
+        rs.getObject("organization_id", UUID.class),
+        rs.getObject("recipient_user_id", UUID.class),
+        rs.getString("recipient_address"),
+        rs.getObject("subject_id", UUID.class),
+        rs.getString("subject_fingerprint"),
+        new EncryptedContent(
+            rs.getBytes("content_ciphertext"),
+            rs.getBytes("content_nonce"),
+            rs.getString("content_key_version")),
+        rs.getInt("attempts"),
+        rs.getInt("retry_step"),
+        rs.getTimestamp("available_at").toInstant(),
+        rs.getTimestamp("expires_at").toInstant(),
+        rs.getTimestamp("created_at").toInstant(),
+        rs.getTimestamp("locked_until").toInstant(),
+        rs.getString("request_id"));
+  }
+
+  private static long lockKey(String label) {
+    try {
+      byte[] digest =
+          MessageDigest.getInstance("SHA-256").digest(label.getBytes(StandardCharsets.UTF_8));
+      return ByteBuffer.wrap(digest, 0, Long.BYTES).getLong();
+    } catch (NoSuchAlgorithmException missing) {
+      throw new IllegalStateException("SHA-256 is not available", missing);
+    }
+  }
+
+  // ==================== VALUES ====================
+
+  /**
+   * A message to insert. {@code subjectFingerprint} is the invitation token's hash for invitation
+   * kinds and null otherwise; {@code content} is null only for a message cancelled at enqueue.
+   */
+  public record NewEmailMessage(
+      UUID id,
+      EmailKind kind,
+      UUID organizationId,
+      UUID recipientUserId,
+      String recipientAddress,
+      UUID subjectId,
+      String subjectFingerprint,
+      String dedupeKey,
+      EncryptedContent content,
+      Instant availableAt,
+      Instant expiresAt,
+      String requestId,
+      Instant createdAt) {
+
+    @Override
+    public String toString() {
+      return "NewEmailMessage[id=" + id + ", kind=" + kind + "]";
+    }
+  }
+
+  /** A row this instance claimed: what the send needs, and its fence. */
+  public record ClaimedEmail(
+      UUID id,
+      EmailKind kind,
+      UUID organizationId,
+      UUID recipientUserId,
+      String recipientAddress,
+      UUID subjectId,
+      String subjectFingerprint,
+      EncryptedContent content,
+      int attempts,
+      int retryStep,
+      Instant availableAt,
+      Instant expiresAt,
+      Instant createdAt,
+      Instant lockedUntil,
+      String requestId) {
+
+    /** The fence of this claim. */
+    public Fence fence(String owner) {
+      return new Fence(id, owner, attempts);
+    }
+
+    @Override
+    public String toString() {
+      return "ClaimedEmail[id=" + id + ", kind=" + kind + ", attempts=" + attempts + "]";
+    }
+  }
+
+  /** The claim's fence: the row, the lease owner and the attempt number it was claimed with. */
+  public record Fence(UUID id, String owner, int attempts) {}
+
+  /** A row a housekeeping or cancellation statement changed, with its new state and code. */
+  public record Transition(UUID id, EmailKind kind, EmailMessageState state, String errorCode) {}
+
+  /** The claimed rows and the budget use counted before the claim. */
+  public record Claim(List<ClaimedEmail> messages, BudgetUse budgetUse) {}
+
+  /** SENT rows of the current UTC day and month, and the SENDING rows reserved. */
+  public record BudgetUse(long sentToday, long sentThisMonth, long sending) {}
+
+  /** The sampled queue: saturating counts and the oldest due time (null when nothing is due). */
+  public record QueueSample(long pending, long retryScheduled, long sending, Instant oldestDue) {}
+
+  /** The state of a message and when it last changed. */
+  public record DeliveryState(EmailMessageState state, Instant updatedAt) {}
+}

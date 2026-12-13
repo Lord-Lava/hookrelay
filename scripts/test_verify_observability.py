@@ -74,7 +74,7 @@ class RepositoryRulesTest(unittest.TestCase):
         for alert, severity in severities.items():
             self.assertIn(severity, observability.SEVERITIES, alert)
             self.assertTrue(urls[alert].startswith(URL), alert)
-        self.assertEqual({'hookrelay'}, {item['group'] for item in rules})
+        self.assertEqual({'hookrelay', 'hookrelay-email'}, {item['group'] for item in rules})
 
     def test_given_rules_file_when_inspected_then_alert_labels_carry_no_tenant_data(self):
         # Given
@@ -268,7 +268,7 @@ class RepositoryRulesTest(unittest.TestCase):
 
         # Then
         self.assertEqual([], problems)
-        self.assertEqual(26, len(observability.CANONICAL_RUNBOOKS))
+        self.assertEqual(27, len(observability.CANONICAL_RUNBOOKS))
 
     def test_given_runbook_directory_when_listed_then_holds_exactly_the_stubs_and_index(self):
         # Given
@@ -278,7 +278,7 @@ class RepositoryRulesTest(unittest.TestCase):
         files = {path.name for path in directory.glob('*.md')}
 
         # Then: the 21 runbooks of R6.3, the two secrets runbooks of R8.4, the two Keycloak runbooks of
-        # step A.1, the unlock runbook of R8.4b and the index
+        # step A.1, the unlock runbook of R8.4b, the email delivery runbook of E5 and the index
         self.assertEqual(set(observability.CANONICAL_RUNBOOKS) | {'README.md'}, files)
 
     # ==================== DASHBOARD TESTS ====================

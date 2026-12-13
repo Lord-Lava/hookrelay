@@ -22,6 +22,7 @@ import com.hookrelay.auth.user.UserProvisioningService;
 import com.hookrelay.auth.user.UserRepository;
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
+import com.hookrelay.notification.application.NotificationEmailProperties;
 import com.hookrelay.organization.api.ConsolePermissionCoverageValidator;
 import com.hookrelay.organization.api.ConsolePermissionInterceptor;
 import com.hookrelay.organization.application.ConsoleAccessService;
@@ -174,14 +175,17 @@ public class ConsoleConfiguration {
       TaskSchedulingProperties scheduling,
       OutboxProperties outbox,
       ObjectProvider<DeliveryDispatcherProperties> dispatcher,
-      RetentionProperties retention) {
+      RetentionProperties retention,
+      ObjectProvider<NotificationEmailProperties> email) {
     DeliveryDispatcherProperties dispatcherProperties = dispatcher.getIfAvailable();
+    NotificationEmailProperties emailProperties = email.getIfAvailable();
     SchedulerLoops.require(
         scheduling.getPool().getSize(),
         retention.enabled(),
         outbox.enabled(),
         dispatcherProperties != null && dispatcherProperties.enabled(),
-        true);
+        true,
+        emailProperties != null && emailProperties.enabled());
     return new UserOffboardingJob(users, offboarding, registry, Clock.systemUTC());
   }
 

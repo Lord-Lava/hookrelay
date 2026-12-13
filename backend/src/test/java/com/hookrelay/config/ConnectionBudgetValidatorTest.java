@@ -60,8 +60,11 @@ class ConnectionBudgetValidatorTest {
     "7, 4, 0, 0, 0, 8",
     "15, 4, 0, 16, 48, 16",
     "19, 5, 8, 1000, 0, 25",
-    // application.yml's six scheduler threads (step A.7) with every component enabled
-    "19, 6, 2, 16, 48, 20"
+    // six scheduler threads (step A.7) with every component enabled
+    "19, 6, 2, 16, 48, 20",
+    // application.yml's seven scheduler threads (the email loop, docs/EMAIL_PLAN.md) with every
+    // component enabled
+    "20, 7, 2, 16, 48, 21"
   })
   void givenPoolBelowBackgroundDemand_whenValidate_thenThrowsNamingKeys(
       int pool, int scheduler, int fanout, int workers, int tomcat, int required) {

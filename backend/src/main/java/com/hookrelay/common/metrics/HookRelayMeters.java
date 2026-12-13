@@ -187,6 +187,45 @@ public final class HookRelayMeters {
   /** Timer, no tags: one retention run (R5.2). */
   public static final String RETENTION_RUN = "hookrelay.retention.run";
 
+  // ==================== TRANSACTIONAL EMAIL (docs/EMAIL_PLAN.md Section 13.1) ====================
+
+  /**
+   * Counter, {@code kind} = an {@code EmailKind} in lower case, {@code outcome} = enqueued, sent,
+   * retried, failed, cancelled, suppressed, enqueue_failed, {@code reason} = a cancel, failure or
+   * suppression reason in lower case, or none.
+   */
+  public static final String EMAIL_MESSAGES = "hookrelay.email.messages";
+
+  /**
+   * Counter, {@code outcome} = accepted, rate_limited, quota_exceeded, auth_failure, rejected,
+   * idempotency_conflict, concurrent_request, server_error, connection_error, timeout.
+   */
+  public static final String EMAIL_PROVIDER_REQUESTS = "hookrelay.email.provider.requests";
+
+  /** Timer, no tags: one provider request. */
+  public static final String EMAIL_PROVIDER_DURATION = "hookrelay.email.provider.duration";
+
+  /** Gauge, {@code status} = pending (due), retry_scheduled, sending; saturating. */
+  public static final String EMAIL_QUEUE_DEPTH = "hookrelay.email.queue.depth";
+
+  /** Gauge, no tags: seconds since the oldest due waiting message became due. */
+  public static final String EMAIL_QUEUE_OLDEST_DUE_AGE =
+      "hookrelay.email.queue.oldest_due_age_seconds";
+
+  /** Gauge 0/1, {@code reason} = auth, quota: this instance's hold of that type is active. */
+  public static final String EMAIL_HOLD = "hookrelay.email.hold";
+
+  /** Gauge, no tags: budget left in the current UTC day (absent while the window is off). */
+  public static final String EMAIL_BUDGET_DAILY_REMAINING =
+      "hookrelay.email.budget.daily_remaining";
+
+  /** Gauge, no tags: budget left in the current UTC month (absent while the window is off). */
+  public static final String EMAIL_BUDGET_MONTHLY_REMAINING =
+      "hookrelay.email.budget.monthly_remaining";
+
+  /** Counter, no tags: an outcome dropped because the message's lease was lost. */
+  public static final String EMAIL_FENCED = "hookrelay.email.fenced";
+
   /** Every {@code hookrelay.*} meter name of the catalogue. */
   public static final Set<String> METER_NAMES =
       Set.of(
@@ -231,7 +270,16 @@ public final class HookRelayMeters {
           BROKER_CONNECTED,
           RETENTION_DELETED,
           RETENTION_BLOCKED,
-          RETENTION_RUN);
+          RETENTION_RUN,
+          EMAIL_MESSAGES,
+          EMAIL_PROVIDER_REQUESTS,
+          EMAIL_PROVIDER_DURATION,
+          EMAIL_QUEUE_DEPTH,
+          EMAIL_QUEUE_OLDEST_DUE_AGE,
+          EMAIL_HOLD,
+          EMAIL_BUDGET_DAILY_REMAINING,
+          EMAIL_BUDGET_MONTHLY_REMAINING,
+          EMAIL_FENCED);
 
   // ==================== TAG KEYS ====================
 
@@ -244,13 +292,25 @@ public final class HookRelayMeters {
   public static final String OPERATION = "operation";
   public static final String TABLE = "table";
 
+  /** The email kind of {@value #EMAIL_MESSAGES} (11 values, {@code docs/EMAIL_PLAN.md} 13.1). */
+  public static final String KIND = "kind";
+
   /** The common tag every meter carries ({@code management.metrics.tags.application}). */
   public static final String APPLICATION = "application";
 
   /** The only tag keys a {@code hookrelay.*} meter may carry. */
   public static final Set<String> TAG_KEYS =
       Set.of(
-          OUTCOME, STATUS_CLASS, ERROR_CODE, REASON, LOOP, STATUS, OPERATION, TABLE, APPLICATION);
+          OUTCOME,
+          STATUS_CLASS,
+          ERROR_CODE,
+          REASON,
+          LOOP,
+          STATUS,
+          OPERATION,
+          TABLE,
+          KIND,
+          APPLICATION);
 
   // ==================== TAG VALUES ====================
 
@@ -271,6 +331,9 @@ public final class HookRelayMeters {
 
   /** {@code loop} of {@code DeliveryDispatcher.expireHorizon}. */
   public static final String LOOP_HORIZON_EXPIRY = "horizon_expiry";
+
+  /** {@code loop} of {@code EmailDispatchJob.scheduledTick} ({@code docs/EMAIL_PLAN.md} 7.2). */
+  public static final String LOOP_EMAIL = "email";
 
   /** {@code operation} of a fenced {@code DeliveryStore.startAttempt}. */
   public static final String OPERATION_START_ATTEMPT = "start_attempt";

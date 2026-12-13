@@ -404,3 +404,94 @@ groups:
           summary: "Alertmanager cannot deliver alert email"
           description: "For 10 minutes every 10-minute window has held an alert email that Alertmanager could not deliver after retrying it for 5 minutes: the SMTP relay is down, refuses the login, has exhausted the quota, or its port is blocked, so pages and tickets do not reach the maintainer. This alert is never mailed: it signals a failure to the host's Healthchecks.io check, whose own email notifies the maintainer, and it holds the heartbeat back until alert email works again."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#alert-email-failing-healthchecksio-fail
+  # Transactional email (docs/EMAIL_PLAN.md Section 13.3, requirement R9). A separate group, so the
+  # monitoring-stack changes to the group above never conflict. The email meters exist only on an
+  # instance with hookrelay.notification.email.enabled=true ("Transactional email" in
+  # docs/observability.md); a backend with email disabled exports none of the series read here and
+  # none of these rules can fire. The provider account is shared by every environment, so a quota
+  # or rate-limit answer may follow another environment's, Keycloak's or Alertmanager's mail
+  # (EMAIL_PLAN D-E58).
+  - name: hookrelay-email
+    rules:
+      # The instance pause after a 401 or 403 holds 5 to 30 minutes and its gauge is 1 meanwhile; the
+      # counter covers the moment between two pauses, when the instance tries again. Critical: no
+      # invitation or security mail leaves while the key or the sending domain is refused.
+      - alert: HookRelayEmailProviderAuthFailing
+        expr: |-
+          max(hookrelay_email_hold{reason="auth"}) == 1
+          or
+          sum(increase(hookrelay_email_provider_requests_total{outcome="auth_failure"}[10m])) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The email provider refuses the API key or the sending domain"
+          description: "The backend's Resend API key was refused (invalid, revoked, restricted or suspended) or the sending domain is not verified. The email loop is paused on the instance and queued mail waits, unchanged, until its 23-hour deadline."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-authentication
+      # Five failed requests and not one accepted in 15 minutes, for 15 minutes: an outage of the
+      # provider or of the path to it, not a single timeout. The queue keeps retrying about hourly.
+      - alert: HookRelayEmailProviderUnavailable
+        expr: |-
+          sum(increase(hookrelay_email_provider_requests_total{outcome=~"server_error|connection_error|timeout"}[15m])) >= 5
+          and
+          (sum(increase(hookrelay_email_provider_requests_total{outcome="accepted"}[15m])) or vector(0)) == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The email provider has accepted nothing for 15 minutes"
+          description: "For 15 minutes at least five provider requests failed with a server error, a connection failure or a timeout, and none was accepted. Queued mail is retried with backoff until its 23-hour deadline."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#provider-unavailable
+      - alert: HookRelayEmailQuotaOrBudgetExhausted
+        expr: |-
+          max(hookrelay_email_hold{reason="quota"}) == 1
+          or
+          (
+            (min(hookrelay_email_budget_daily_remaining) == 0 or min(hookrelay_email_budget_monthly_remaining) == 0)
+            and on ()
+            sum(hookrelay_email_queue_depth{status=~"pending|retry_scheduled"}) > 0
+          )
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Email is held: the provider quota or this environment's budget is used up"
+          description: "The provider answered that its daily or monthly quota is exhausted, or this environment's email budget is used up while mail waits. The provider account is shared by every environment, Keycloak and Alertmanager, so another sender may have used the quota. Held mail resumes at the next window and fails EXPIRED after 23 hours."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#quota-and-budget
+      - alert: HookRelayEmailQueueAgeWarning
+        expr: max(hookrelay_email_queue_oldest_due_age_seconds) > 900
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Email has waited longer than 15 minutes past its due time"
+          description: "The oldest due email message is older than 900 seconds and has been for 10 minutes. Invitations and security notices are late: a provider problem, a hold, or an exhausted budget."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#queue-age
+      - alert: HookRelayEmailQueueAgeCritical
+        expr: max(hookrelay_email_queue_oldest_due_age_seconds) > 3600
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Email has waited longer than an hour past its due time"
+          description: "The oldest due email message is older than 3600 seconds and has been for 10 minutes. Messages are 23 hours from failing for good (EXPIRED)."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#queue-age
+      - alert: HookRelayEmailQueueGrowth
+        expr: sum(hookrelay_email_queue_depth{status=~"pending|retry_scheduled"}) > 200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 200 email messages are waiting"
+          description: "More than 200 email messages have been pending or scheduled for retry for 15 minutes. At a few hundred mails a day this is a backlog or a flood of notifications, not normal traffic."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#queue-growth
+      # The counters of failed and enqueue_failed are registered at 0 for every kind and reason when
+      # the instance starts, so increase() sees the first failure.
+      - alert: HookRelayEmailFailures
+        expr: sum(increase(hookrelay_email_messages_total{outcome=~"failed|enqueue_failed"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "An email message failed for good or could not be queued"
+          description: "In the last hour a message ended FAILED (rejected by the provider, past its 23-hour deadline, out of attempts or unreadable) or a notification could not be queued. The audit event and the action it belongs to are unaffected."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/email-delivery.md#failed-messages

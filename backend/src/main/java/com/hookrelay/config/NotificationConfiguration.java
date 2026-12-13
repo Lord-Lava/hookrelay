@@ -1,27 +1,46 @@
 package com.hookrelay.config;
 
+import com.hookrelay.console.ConsoleProperties;
+import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
+import com.hookrelay.notification.application.EmailDispatchJob;
+import com.hookrelay.notification.application.EmailMeters;
+import com.hookrelay.notification.application.EmailNotificationService;
+import com.hookrelay.notification.application.EmailSendPolicy;
 import com.hookrelay.notification.application.EmailSender;
 import com.hookrelay.notification.application.NotificationEmailProperties;
 import com.hookrelay.notification.infrastructure.capture.CaptureEmailSender;
 import com.hookrelay.notification.infrastructure.resend.ResendClient;
 import com.hookrelay.notification.infrastructure.resend.ResendEmailSender;
+import com.hookrelay.notification.repository.EmailMessageRepository;
+import com.hookrelay.outbox.OutboxProperties;
+import com.hookrelay.retention.RetentionProperties;
 import com.hookrelay.security.EmailContentCipher;
 import com.hookrelay.security.SigningProperties;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.util.random.RandomGenerator;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
+import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.info.BuildProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /**
- * Transactional email wiring ({@code docs/EMAIL_PLAN.md} Sections 5 and 11). Binds and validates
+ * Transactional email wiring ({@code docs/EMAIL_PLAN.md} Sections 5, 7 and 11). Binds and validates
  * {@code hookrelay.notification.email.*} in every context, also when email is disabled, so an
- * invalid setting always fails startup; creates the content cipher in every context and the {@link
- * EmailSender} only when {@code hookrelay.notification.email.enabled=true}.
+ * invalid setting always fails startup. The content cipher, the lifecycle meters and {@link
+ * EmailNotificationService} exist in every context (with email disabled the service records queued
+ * mail as cancelled); the {@link EmailSender} and the {@link EmailDispatchJob} only when {@code
+ * hookrelay.notification.email.enabled=true}.
+ *
+ * <p>Time comes from a {@link Clock} bean when the context has exactly one (tests move it), else
+ * from the UTC system clock (decision D-E30).
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(NotificationEmailProperties.class)
@@ -62,6 +81,77 @@ public class NotificationConfiguration {
               environment.acceptsProfiles(
                   Profiles.of(ProductionConfigurationGuard.PRODUCTION_PROFILE)));
     };
+  }
+
+  @Bean
+  EmailMeters emailMeters(MeterRegistry registry) {
+    return new EmailMeters(registry);
+  }
+
+  @Bean
+  EmailNotificationService emailNotificationService(
+      EmailMessageRepository repository,
+      EmailContentCipher cipher,
+      NotificationEmailProperties properties,
+      EmailMeters meters,
+      PlatformTransactionManager transactionManager,
+      ObjectProvider<Clock> clock) {
+    return new EmailNotificationService(
+        repository, cipher, properties, meters, transactionManager, clock(clock));
+  }
+
+  /**
+   * The dispatch loop. One scheduler thread per scheduled loop: start-up fails when {@code
+   * spring.task.scheduling.pool.size} is below the loops this instance runs, the email loop
+   * included ({@link SchedulerLoops}). Without the organization module's {@link EmailSendPolicy}
+   * the loop uses {@link EmailSendPolicy#securityKindsOnly()}, which refuses invitation kinds.
+   */
+  @Bean
+  @ConditionalOnBooleanProperty("hookrelay.notification.email.enabled")
+  EmailDispatchJob emailDispatchJob(
+      EmailMessageRepository repository,
+      EmailSender sender,
+      EmailContentCipher cipher,
+      ObjectProvider<EmailSendPolicy> policy,
+      NotificationEmailProperties properties,
+      EmailMeters meters,
+      MeterRegistry registry,
+      ObjectProvider<Clock> clock,
+      ObjectProvider<TaskSchedulingProperties> scheduling,
+      ObjectProvider<OutboxProperties> outbox,
+      ObjectProvider<RetentionProperties> retention,
+      ObjectProvider<DeliveryDispatcherProperties> dispatcher,
+      ObjectProvider<ConsoleProperties> console) {
+    TaskSchedulingProperties schedulingProperties = scheduling.getIfAvailable();
+    if (schedulingProperties != null) {
+      OutboxProperties outboxProperties = outbox.getIfAvailable();
+      RetentionProperties retentionProperties = retention.getIfAvailable();
+      DeliveryDispatcherProperties dispatcherProperties = dispatcher.getIfAvailable();
+      ConsoleProperties consoleProperties = console.getIfAvailable();
+      SchedulerLoops.require(
+          schedulingProperties.getPool().getSize(),
+          retentionProperties != null && retentionProperties.enabled(),
+          outboxProperties != null && outboxProperties.enabled(),
+          dispatcherProperties != null && dispatcherProperties.enabled(),
+          consoleProperties != null && consoleProperties.enabled(),
+          true);
+    }
+    return new EmailDispatchJob(
+        repository,
+        sender,
+        cipher,
+        policy.getIfAvailable(EmailSendPolicy::securityKindsOnly),
+        properties,
+        meters,
+        registry,
+        clock(clock),
+        RandomGenerator.getDefault(),
+        duration -> Thread.sleep(duration),
+        System::nanoTime);
+  }
+
+  private static Clock clock(ObjectProvider<Clock> clock) {
+    return clock.getIfUnique(Clock::systemUTC);
   }
 
   /** {@code HookRelay/<version>} from the build information, else {@code HookRelay}. */
