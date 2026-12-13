@@ -5838,8 +5838,18 @@ quota is used up or Resend is down, the email alerts that report it cannot be de
 either, and the Healthchecks.io dead man's switch of the monitoring stack does not detect it, because
 it proves that alerting runs, not that a notification arrived. The mitigation, routing sustained
 Alertmanager email-notification failures to Healthchecks.io's `/fail` before Keycloak SMTP or the
-backend's email is enabled on the beta, is D-E70 (accepted by the maintainer on 2026-12-13, a prerequisite of E7; review M6). The dashboard and the backend must be deployed together
-for the invitation API change of E3 (D-E20). Evidence: `EmailOutboxIntegrationTest`,
-`EmailFailureInjectionIntegrationTest`, `InvitationEmailHttpIntegrationTest`,
+backend's email is enabled on the beta, is D-E70 (accepted by the maintainer on 2026-12-13, a
+prerequisite of E7 proven on the beta host; review M6). The dashboard and the backend must be
+deployed together for the invitation API change of E3 (D-E20). The provider, as the maintainer
+confirmed on 2026-12-13 (D-E31, Q-E03): Resend's Terms of Service were accepted when the account was
+created (the acceptance was confirmed on 2026-12-13; the original signup time was not retrieved),
+its data-processing agreement is accepted through those terms (DPA sections 1 and 12) and was
+reviewed, and its published subprocessors were reviewed and accepted. Resend processes the mail of
+all three notify domains in the Asia Pacific (Tokyo) region, `ap-northeast-1`, and stores account
+data in the United States, per its documentation; these are the data locations, not a claim of
+compliance with any residency rule. The account is on the Free transactional plan (100 emails a
+day, 3,000 a month, 3 of 3 domains, 10 requests per second) and no paid or pay-as-you-go upgrade is
+authorized; R11 keeps an upgrade a configuration change should one be approved. Evidence:
+`EmailOutboxIntegrationTest`, `EmailFailureInjectionIntegrationTest`, `InvitationEmailHttpIntegrationTest`,
 `SecurityNotificationHttpIntegrationTest`, and the fake provider of the e2e and live stacks
 (`scripts/fake-resend.py`).

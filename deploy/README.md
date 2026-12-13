@@ -367,8 +367,10 @@ Turning email on later (`HOOKRELAY_EMAIL_ENABLED=true`) needs, together:
   (an earlier release's `render-secrets.sh` stops at the unknown store name), and rendered with the
   identity piped in, as every unlock:
   `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey`;
-- the signed data-processing agreement with Resend (decision D-E31) and, before the console is
-  enabled, Keycloak's SMTP.
+- Resend's terms accepted for the account, which include its data-processing agreement (accepted
+  through the Terms of Service, DPA sections 1 and 12; decision D-E31, completed on 2026-12-13; the
+  sending region of every notify domain is `ap-northeast-1`) and, before the console is enabled,
+  Keycloak's SMTP.
 
 `deploy.sh` then adds `compose.email.yml`, which mounts the key into the backend.
 
