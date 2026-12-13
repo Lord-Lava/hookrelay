@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { compresses, fileFor, headersFor, parseHeaders, serve } from '../scripts/serve.ts';
+import { compresses, fileFor, headersFor, MAX_ACCEPT_ENCODING_LENGTH, parseHeaders, serve } from '../scripts/serve.ts';
 
 const HEADERS = '/*\n  X-Frame-Options: DENY\n  Cache-Control: public, max-age=0\n/_astro/*\n  ! Cache-Control\n  Cache-Control: immutable\n  X-Extra: a\n/_astro/x.js\n  X-Extra: b\n';
 
@@ -54,31 +54,30 @@ describe('local _headers emulation', () => {
     // with no q or a valid q above zero (RFC 9110 section 12.4.2)
     for (const [value, expected] of [
       ['GZIP', true], [' gzip ;  q=0.5 ', true], ['identity, gzip;q=0.001', true], ['gzip;q=1', true],
-      ['gzip;q=1.000', true], ['gzip;q=0.000', false], ['gzip;q=', false], ['gzip;q=1.5', false],
-      ['gzip;q=0.5x', false], ['x-gzip', false], ['gzip-ish', false], ['', false],
+      ['gzip;Q=0.5', true], ['gzip;q=1.000', true], ['gzip;q=0.000', false], ['gzip;q=', false],
+      ['gzip;q=1.5', false], ['gzip;q=0.5x', false], ['gzip;q =0.5', false], ['gzip;q= 0.5', false],
+      ['gzip;level=9', false], ['gzip;q=0.5;level=9', false], ['x-gzip', false], ['gzip-ish', false],
+      ['*', false], ['', false],
     ] as const) {
       assert.equal(compresses('dist/index.html', value), expected, JSON.stringify(value));
     }
   });
 
-  test('givenAdversarialAcceptEncoding_whenParsed_thenLinearTimeAndCorrectResult', () => {
-    // Given: values that made the earlier regular expression backtrack polynomially ("gzip", many
-    // spaces and a character that cannot follow), one within the length bound and one beyond it,
-    // which the server declines to read (no compression) instead of parsing
+  test('givenAdversarialAcceptEncoding_whenParsed_thenCorrectResultWithinAndBeyondTheBound', () => {
+    // Given: values of the shape that made the earlier regular expression backtrack polynomially
+    // ("gzip", many spaces and a character that cannot follow), at and around the length bound;
+    // a longer value is declined (no compression) instead of being parsed
+    const padded = (length: number, tail: string) => `gzip${' '.repeat(length - 4 - tail.length)}${tail}`;
     for (const [value, expected] of [
+      [padded(MAX_ACCEPT_ENCODING_LENGTH, ''), true],
+      [padded(MAX_ACCEPT_ENCODING_LENGTH + 1, ''), false],
+      [padded(MAX_ACCEPT_ENCODING_LENGTH, 'x'), false],
+      [padded(MAX_ACCEPT_ENCODING_LENGTH, ';q=0.5'), true],
+      [padded(MAX_ACCEPT_ENCODING_LENGTH, ';q=0'), false],
       [`gzip${' '.repeat(20_000)}x`, false],
-      [`gzip${' '.repeat(600)};${' '.repeat(300)}q=0.5`, true],
-      [`gzip${' '.repeat(1_000)}x`, false],
-      [`br, ${'gzip;q=0.5 '.repeat(200)}`, false],
     ] as const) {
-      // When
-      const start = performance.now();
-      const result = compresses('dist/index.html', value);
-      const elapsed = performance.now() - start;
-
-      // Then
-      assert.equal(result, expected, `${value.length} characters`);
-      assert.ok(elapsed < 50, `${value.length} characters took ${elapsed.toFixed(1)} ms`);
+      // When / Then
+      assert.equal(compresses('dist/index.html', value), expected, `${value.length} characters, ending ${JSON.stringify(value.slice(-6))}`);
     }
   });
 

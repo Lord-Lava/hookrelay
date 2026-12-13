@@ -35,19 +35,22 @@ export const MAX_ACCEPT_ENCODING_LENGTH = 1024;
 const QUALITY = /^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
 
 /**
- * Whether an Accept-Encoding value accepts gzip: a gzip entry with no q parameter or a valid q above
- * zero. Parsed in linear time without a backtracking expression: the value is split on commas and
- * each entry on semicolons, every part trimmed; only the short q token is matched, by an anchored
- * expression with bounded repetition. A value longer than MAX_ACCEPT_ENCODING_LENGTH is declined.
+ * Whether an Accept-Encoding value accepts gzip: a gzip entry with no parameter, or with exactly one
+ * parameter that is a valid q above zero (RFC 9110 section 12.4.2: `OWS ";" OWS "q=" qvalue`; any
+ * other parameter, or a space around "=", makes the entry invalid, so it does not count). Parsed in
+ * linear time without a backtracking expression: the value is split on commas and each entry on
+ * semicolons, every part trimmed; only the short q token is matched, by an anchored expression with
+ * bounded repetition. A value longer than MAX_ACCEPT_ENCODING_LENGTH is declined.
  */
 export function acceptsGzip(acceptEncoding: string | undefined): boolean {
   if (acceptEncoding === undefined || acceptEncoding.length > MAX_ACCEPT_ENCODING_LENGTH) return false;
   for (const entry of acceptEncoding.split(',')) {
     const [coding = '', ...parameters] = entry.split(';').map((part) => part.trim());
     if (coding.toLowerCase() !== 'gzip') continue;
-    const quality = parameters.find((parameter) => parameter.slice(0, 2).toLowerCase() === 'q=');
-    if (quality === undefined) return true;
-    const value = quality.slice(2).trim();
+    if (parameters.length === 0) return true;
+    const [quality = ''] = parameters;
+    if (parameters.length !== 1 || quality.slice(0, 2).toLowerCase() !== 'q=') return false;
+    const value = quality.slice(2);
     return QUALITY.test(value) && Number(value) > 0;
   }
   return false;
