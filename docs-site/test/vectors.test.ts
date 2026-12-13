@@ -2,7 +2,7 @@
 // section 9 examples, read from the real contract.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { section9Cases, section9Examples } from '../scripts/run-samples.ts';
+import { section9Cases, section9Examples, section9LegacyVariants } from '../scripts/run-samples.ts';
 import { readPublishedFile } from '../scripts/lib/sources.ts';
 import { casesTsv, parseVectors, verificationCases } from '../scripts/lib/vectors.ts';
 
@@ -62,5 +62,21 @@ describe('known-answer vectors', () => {
     assert.deepEqual(java.map((entry) => entry.name), cases.filter((entry) => !entry.legacySecret).map((entry) => entry.name));
     assert.deepEqual(section9Cases(cases, 'python'), java);
     assert.ok(java.some((entry) => entry.name === 'givenNonAsciiDigitTimestamp_whenVerified_thenRejected'));
+  });
+
+  test('givenSection9Examples_whenLegacyAdviceApplied_thenOnlyTheSecretDecoderChanges', () => {
+    // Given
+    const examples = section9Examples(CONTRACT);
+
+    // When
+    const legacy = section9LegacyVariants(examples);
+
+    // Then: the URL-safe decoders section 9 names, the signature still in the standard alphabet
+    assert.equal(legacy.java, examples.java.replace('Base64.getDecoder()', 'Base64.getUrlDecoder()'));
+    assert.match(legacy.java, /Base64\.getEncoder\(\)/);
+    assert.match(legacy.python, /base64\.urlsafe_b64decode\(secret\.removeprefix\("whsec_"\) \+ "=" \* /);
+    assert.match(legacy.python, /base64\.b64encode\(/);
+    assert.throws(() => section9LegacyVariants({ ...examples, java: examples.java.replace('Base64.getDecoder()', 'decoder()') }),
+      /the Java example must call Base64\.getDecoder\(\) exactly once/);
   });
 });

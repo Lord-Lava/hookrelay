@@ -103,10 +103,31 @@ export const RECEIVER_CASES: readonly { name: string }[] = [
 /**
  * The cases a section 9 example must pass: every case, except that the Java and Python examples
  * decode the standard alphabet only (section 9 says so and names the URL-safe decoders for legacy
- * secrets), so the legacy-alphabet cases apply to the Node.js example alone.
+ * secrets), so the legacy-alphabet cases apply to the Node.js example as written, and to the Java
+ * and Python examples with section 9's decoder advice applied (section9LegacyVariants).
  */
 export function section9Cases(cases: readonly VerificationCase[], language: 'java' | 'node' | 'python'): VerificationCase[] {
   return language === 'node' ? [...cases] : cases.filter((entry) => !entry.legacySecret);
+}
+
+/**
+ * The Java and Python examples of section 9 with its advice for a legacy URL-safe secret applied:
+ * "use Base64.getUrlDecoder() in Java or base64.urlsafe_b64decode (after restoring = padding) in
+ * Python". Only the secret's decoder changes; the signature is still compared in the standard
+ * alphabet. Throws when an example no longer has exactly the decoder the advice replaces, so a
+ * change to section 9 cannot leave the advice untested.
+ */
+export function section9LegacyVariants(examples: { java: string; python: string }): { java: string; python: string } {
+  const replaceOnce = (text: string, from: string, to: string, language: string) => {
+    if (text.split(from).length !== 2) throw new Error(`section 9: the ${language} example must call ${from} exactly once`);
+    return text.replace(from, to);
+  };
+  const pythonSecret = 'secret.removeprefix("whsec_")';
+  return {
+    java: replaceOnce(examples.java, 'Base64.getDecoder()', 'Base64.getUrlDecoder()', 'Java'),
+    python: replaceOnce(examples.python, `base64.b64decode(${pythonSecret})`,
+      `base64.urlsafe_b64decode(${pythonSecret} + "=" * (-len(${pythonSecret}) % 4))`, 'Python'),
+  };
 }
 
 /**
@@ -185,6 +206,13 @@ function runs(samples: string, cases: VerificationCase[], published: readonly st
     { name: 'section9-java', image: TOOLCHAIN_IMAGES.java, cases: section9Cases(cases, 'java'),
       command: ['sh', '-c', 'javac -Xlint:all -Werror -d /tmp/classes /work/section9/WebhookVerifier.java '
         + '/harness/java/Section9Harness.java && java -cp /tmp/classes Section9Harness /work/cases-standard.tsv'] },
+    // Section 9's advice for a legacy URL-safe secret, applied to the Java and Python examples and
+    // run on the legacy-alphabet cases (section9LegacyVariants).
+    { name: 'section9-legacy-python', image: TOOLCHAIN_IMAGES.python, cases: cases.filter((entry) => entry.legacySecret),
+      command: ['python3', '-I', '/harness/python/harness.py', '/work/cases-legacy.tsv', '--section9', '/work/section9-legacy/verify.py'] },
+    { name: 'section9-legacy-java', image: TOOLCHAIN_IMAGES.java, cases: cases.filter((entry) => entry.legacySecret),
+      command: ['sh', '-c', 'javac -Xlint:all -Werror -d /tmp/classes /work/section9-legacy/WebhookVerifier.java '
+        + '/harness/java/Section9Harness.java && java -cp /tmp/classes Section9Harness /work/cases-legacy.tsv'] },
     // The request samples compile (each language's own checker, warnings as errors); what they send
     // is checked against the projection by scripts/check-requests.ts, and they run against a live
     // stack in DD.3.
@@ -239,6 +267,11 @@ function prepare(samples: string, markdown: string): VerificationCase[] {
   writeFileSync(path.join(WORK, 'section9', 'WebhookVerifier.java'), examples.java);
   writeFileSync(path.join(WORK, 'section9', 'verify.js'), examples.node);
   writeFileSync(path.join(WORK, 'section9', 'verify.py'), examples.python);
+  const legacy = section9LegacyVariants(examples);
+  mkdirSync(path.join(WORK, 'section9-legacy'), { recursive: true });
+  writeFileSync(path.join(WORK, 'cases-legacy.tsv'), casesTsv(cases.filter((entry) => entry.legacySecret)));
+  writeFileSync(path.join(WORK, 'section9-legacy', 'WebhookVerifier.java'), legacy.java);
+  writeFileSync(path.join(WORK, 'section9-legacy', 'verify.py'), legacy.python);
   // The Go harness is a module; the sample becomes its webhooks package.
   const module = path.join(WORK, 'go-module');
   cpSync(path.join(HARNESS, 'go'), module, { recursive: true });
