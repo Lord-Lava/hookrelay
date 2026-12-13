@@ -306,7 +306,10 @@ public class EmailDispatchJob {
     try {
       return processInOrder(batch);
     } catch (RuntimeException aborted) {
-      releaseAfterAbort(batch.subList(current + 1, batch.size()));
+      // The current row goes back too when no request was made for it: a stop before the request
+      // (LEASE_BUDGET, INTERRUPTED) whose release failed, or a failure before the request
+      // (core re-review N4); after a request its outcome is left to lease recovery
+      releaseAfterAbort(batch.subList(requestMade ? current + 1 : current, batch.size()));
       throw aborted;
     }
   }

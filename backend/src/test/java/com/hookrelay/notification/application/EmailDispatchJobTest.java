@@ -652,6 +652,24 @@ class EmailDispatchJobTest {
   }
 
   @Test
+  void givenReleaseAfterALeaseBudgetStopFails_whenTicked_thenTheCurrentRowIsHandedBackToo() {
+    // Given: the first row's lease is too short, so the tick stops before any request; releasing
+    // it fails once (a lost database), as the release of the batch would (core re-review N4)
+    ClaimedEmail first = claimed(START.plusSeconds(19));
+    ClaimedEmail second = claimed(START.plus(Duration.ofMinutes(2)));
+    claims(first, second);
+    when(repository.releaseUnchanged(first.fence(OWNER), EmailDispatchJob.LEASE_BUDGET, START))
+        .thenThrow(new DataAccessResourceFailureException("database lost"));
+    EmailDispatchJob job = job(EmailTestProperties.enabled("https://api.resend.com", OWNER));
+
+    // When / Then: no request was made for either row, so both go back unchanged, uncounted
+    assertThatThrownBy(job::tick).isInstanceOf(DataAccessResourceFailureException.class);
+    verify(sender, never()).send(any());
+    verify(repository).releaseUnchanged(first.fence(OWNER), EmailDispatchJob.TICK_ABORTED, START);
+    verify(repository).releaseUnchanged(second.fence(OWNER), EmailDispatchJob.TICK_ABORTED, START);
+  }
+
+  @Test
   void givenDatabaseFailure_whenTicked_thenTheTickFailsAndIsCounted() {
     // Given
     when(repository.recoverExpiredLeases(any(), anyInt(), anyInt()))
