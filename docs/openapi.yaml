@@ -45,8 +45,8 @@ info:
     request quota. A request method outside DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT is
     refused the same way, and a request header or query parameter name, or a header value, that
     holds a control character is refused with 400 when the operation reads it. The API serves no
-    operational path such as health or metrics: a request for one is answered like any unknown
-    path (401 without a key, 404 with one).
+    operational path such as health or metrics: a request for one that reaches the API is answered
+    like any unknown path (401 without a key, 404 with one).
     Errors are RFC 9457 application/problem+json documents with type, title, status,
     detail and timestamp. Client-error details are fixed sentences that do not reflect
     free-form request content (a 404 may name the validated endpoint ID or event type);
@@ -57,22 +57,28 @@ info:
     replay) also return 503 with Retry-After 5 when it is not configured
     (components.responses.SigningUnavailable). A HEAD request to the path of a GET operation is
     that GET operation: after admission it gets the same status and headers, without a body
-    (RFC 9110 section 9.3.2). A request that matches no operation (another path or method, HEAD
-    on a path without a GET operation, OPTIONS, a path that differs only in case, a non-canonical
-    request-target) is answered 401 without a valid X-Api-Key, except that a non-canonical
+    (RFC 9110 section 9.3.2). A request that reaches the API and matches no operation (another
+    path or method, HEAD on a path without a GET operation, OPTIONS, a path that differs only in
+    case, a non-canonical request-target) is answered 401 without a valid X-Api-Key, except that a non-canonical
     request-target is refused with 400 before authentication. With a valid key, OPTIONS on the
     path of an operation is answered 200 with an empty body and an Allow header listing the
     path's methods, and any other such request 404 (an unknown path) or 405 (a method the path
-    does not support). A request-target that the HTTP server itself refuses (an encoded slash, an
-    encoded NUL or a malformed escape) and a TRACE request are answered by the server with 400 or
-    405, possibly without a problem body and without the X-Request-Id header.
-    Every other response, including the 400, 401, 413, 429 and 503 problems returned before the
-    request reaches an operation, carries an X-Request-Id header (components.headers.RequestId).
+    does not support). A request-target that the API's HTTP server itself refuses (an encoded
+    slash, an encoded NUL or a malformed escape) and a TRACE request are answered by that server
+    with 400 or 405, possibly without a problem body and without the X-Request-Id header.
+    Every other response of the API, including the 400, 401, 413, 429 and 503 problems returned
+    before the request reaches an operation, carries an X-Request-Id header
+    (components.headers.RequestId).
     A client may send its own X-Request-Id (components.parameters.RequestId) of 1 to 64
     characters from A-Z a-z 0-9 . _ : - to correlate its request with HookRelay's logs; it is
     echoed unchanged. Any other value, or none, is replaced by a random UUID.
-    The API is served over HTTPS only, and every response carries Strict-Transport-Security
-    (max-age=31536000; includeSubDomains).
+    The API is served over HTTPS; a plain-HTTP request is redirected and never reaches the API,
+    so use https:// only and never send your key over HTTP. Responses over HTTPS carry
+    Strict-Transport-Security (max-age=31536000; includeSubDomains). Some responses come from the
+    public edge in front of the API, for requests that never reach it, and carry no problem body
+    and no X-Request-Id: 404 for the management and internal paths the edge blocks, 413 for a
+    request body above 1 MB, 431 or 400 for request headers above 16 KB or a malformed request,
+    and 502, 503 or 504 while the API is unreachable.
     Delivery history: GET /v1/deliveries, GET /v1/deliveries/{deliveryId} with its
     attempts and cycles, and GET /v1/events/{eventId}/deliveries read the authenticated project's
     deliveries; GET /v1/events/{eventId}/deliveries is how a client finds the delivery IDs of an
@@ -108,7 +114,12 @@ info:
     deployment behind the reference edge (the staging, beta and production topology) is served
     over HTTPS only, and the edge adds Strict-Transport-Security (max-age=31536000;
     includeSubDomains) to every response; the application does not set that header, so a
-    plain-HTTP local or test run has none. The retention job is disabled by default, so a
+    plain-HTTP local or test run has none. The edge's own responses that the public description
+    lists come from deploy/caddy/hookrelay-site.caddy and the Caddyfile: 404 for /actuator and
+    /actuator/* and for the console paths (/v1/console/... in any spelling), the request_body
+    limit of 1MB, max_header_size 16KB, the automatic HTTP-to-HTTPS redirect on port 80 (which,
+    like Caddy's 431 and 400, carries no Strict-Transport-Security), and the reverse proxy's 502,
+    503 and 504. The retention job is disabled by default, so a
     deployment without it keeps events, and their history, until it is enabled. Requests that
     match no operation are described in full by the x-unmatched-requests extension at the end of
     this document, the console's included.

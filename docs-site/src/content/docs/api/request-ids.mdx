@@ -12,9 +12,15 @@ included:
 
 <ComponentHeader name="RequestId" />
 
-The one exception is a request that the HTTP server refuses before it reaches the API: a path
-with an encoded slash, an encoded NUL character or a malformed escape, or a `TRACE` request. The
-server answers it with `400` or `405`, possibly without a problem body and without the header.
+Two kinds of response do not come from the API, and carry neither the header nor a problem body:
+
+- Responses of the public edge in front of the API, for requests that never reach it: `404` for
+  the management and internal paths the edge blocks, `413` for a request body above 1 MB, `431` or
+  `400` for request headers above 16 KB or a malformed request, and `502`, `503` or `504` while the
+  API is unreachable.
+- Responses of the API's HTTP server to a request it refuses before routing: a path with an
+  encoded slash, an encoded NUL character or a malformed escape, or a `TRACE` request, answered
+  with `400` or `405`.
 
 Every operation also accepts the header from you:
 
