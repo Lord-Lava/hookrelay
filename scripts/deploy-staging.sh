@@ -1233,9 +1233,20 @@ assert required<=set(names)<=allowed and len(names)==len(set(names)),'unexpected
 PYCODE
   (cd "$check_dir" && sha_check "$check_dir/hookrelay-$stamp.sha256")
   pg_image=$(cat "$GD_LOCAL/release-$RC/postgres-image-digest.txt")
+  local native_pg_restore pg_version
+  local -a list_dump
+  native_pg_restore=$(type -P pg_restore || true)
+  pg_version=""
+  if [ -n "$native_pg_restore" ]; then pg_version=$("$native_pg_restore" --version); fi
+  if [[ "$pg_version" =~ ^pg_restore\ \(PostgreSQL\)\ 18\.7(\ |$) ]]; then
+    list_dump=("$native_pg_restore" --list)
+  else
+    list_dump=(docker run --rm -i --network none --entrypoint pg_restore "$pg_image" --list)
+  fi
   for db in hookrelay keycloak; do
+    # Drain the stream even if pg_restore only needs its header: age must authenticate all bytes.
     age -d -i "$HR_STAGING_DUMPS_AGEKEY" "$check_dir/$db-$stamp.dump.age" |
-      timeout 10m docker run --rm -i --network none --entrypoint pg_restore "$pg_image" --list >/dev/null ||
+      { timeout 10m "${list_dump[@]}" >/dev/null && cat >/dev/null; } ||
       die "$db encrypted dump could not be decrypted and parsed by pg_restore"
     printf '%s dump readable (decrypted stream only; no plaintext file)\n' "$db"
   done
