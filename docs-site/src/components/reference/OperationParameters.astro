@@ -1,0 +1,24 @@
+---
+// Named parameters of one operation of the public projection, for the reference introductions: the
+// table shows the contract's own descriptions and constraints, so an introduction never restates
+// them. An unknown operation or parameter fails the build.
+import { reference } from '../../reference/model.ts';
+import Parameters from './Parameters.astro';
+
+interface Props {
+  operation: string;
+  names: string[];
+  caption: string;
+}
+
+const { operation: operationId, names, caption } = Astro.props;
+const operation = reference().operations.find((entry) => entry.operationId === operationId);
+if (operation === undefined) throw new Error(`OperationParameters: unknown operation ${operationId}`);
+const parameters = names.map((name) => {
+  const parameter = operation.parameters.find((entry) => entry.name === name);
+  if (parameter === undefined) throw new Error(`OperationParameters: ${operationId} has no parameter ${name}`);
+  return parameter;
+});
+---
+
+<Parameters parameters={parameters} caption={caption} />

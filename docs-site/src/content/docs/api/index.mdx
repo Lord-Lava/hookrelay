@@ -1,0 +1,34 @@
+---
+title: API reference
+description: The machine API that sends events and manages endpoints, subscriptions, deliveries and replays, and the webhook request that your endpoint receives.
+since: 0.3.1
+---
+
+import ApiOrigin from '../../../components/reference/ApiOrigin.astro';
+import ContractVersion from '../../../components/reference/ContractVersion.astro';
+import ResourceIndex from '../../../components/reference/ResourceIndex.astro';
+
+The machine API is the HTTP interface of your services: they send events through it and manage the
+endpoints that receive them, the endpoints' subscriptions, the deliveries and their replays. Every
+request goes to <ApiOrigin /> with a project API key. The reference pages are generated from the
+OpenAPI contract of the release named in the banner (contract version <ContractVersion />).
+
+Request and response bodies are JSON (`application/json`); errors are problem documents
+(`application/problem+json`).
+
+## Introductions
+
+- [Authentication](/api/authentication/): the project API key in the `X-Api-Key` header.
+- [Errors](/api/errors/): problem documents and the problem responses of every operation.
+- [Pagination](/api/pagination/): numbered pages and keyset pages with a cursor.
+- [Idempotent requests](/api/idempotency/): repeating a request safely with an `Idempotency-Key`.
+- [Request IDs](/api/request-ids/): the `X-Request-Id` header of every response.
+- [Limits](/api/limits/): request sizes and quotas.
+- [Versioning](/api/versioning/): the path version and the contract version.
+
+## Resources
+
+<ResourceIndex />
+
+Every schema that these operations and the webhook request use is on the [schemas](/api/schemas/)
+page.

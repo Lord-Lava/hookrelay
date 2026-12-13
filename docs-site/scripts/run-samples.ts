@@ -20,7 +20,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { codeBlocks, numberedSection } from './lib/markdown.ts';
 import { SITE_ROOT } from './lib/paths.ts';
-import { readPublishedFile } from './lib/sources.ts';
+import { loadPublicSources, readPublishedFile } from './lib/sources.ts';
 import { casesTsv, parseVectors, verificationCases, type VerificationCase } from './lib/vectors.ts';
 
 // The toolchain images (PROPOSED pins of Section 6.5): the repository's existing Python and Temurin
@@ -109,8 +109,25 @@ export function section9Cases(cases: readonly VerificationCase[], language: 'jav
   return language === 'node' ? [...cases] : cases.filter((entry) => !entry.legacySecret);
 }
 
-function runs(samples: string, cases: VerificationCase[]): (Run & { samples: string })[] {
-  return [
+/**
+ * The request samples of one language (Section 6.5; scripts/check-requests.ts checks what they send
+ * against the projection): the published files under samples/curl/ or samples/<language>/requests/,
+ * each a case named by its file name. Read from public-sources.json, so this runner needs no
+ * package beyond Node's standard library.
+ */
+export function requestSampleCases(published: readonly string[], language: 'curl' | 'go' | 'java' | 'node' | 'python'): { name: string }[] {
+  const directory = language === 'curl' ? 'docs-site/samples/curl/' : `docs-site/samples/${language}/requests/`;
+  return published.filter((file) => file.startsWith(directory) && !file.slice(directory.length).includes('/'))
+    .map((file) => ({ name: path.posix.basename(file) })).sort((first, second) => first.name.localeCompare(second.name));
+}
+
+/** A shell loop that runs `check` on every file of a directory and prints PASS or FAIL with the file name. */
+function eachFile(glob: string, check: string): string {
+  return `set -u; for f in ${glob}; do n=$(basename "$f"); if ${check}; then echo "PASS $n"; else echo "FAIL $n"; fi; done`;
+}
+
+function runs(samples: string, cases: VerificationCase[], published: readonly string[]): (Run & { samples: string })[] {
+  const list: Run[] = [
     { name: 'node', image: TOOLCHAIN_IMAGES.node, cases,
       command: ['node', '/harness/node/harness.mjs', '/work/cases.tsv', '/samples/node/verify.mjs'] },
     { name: 'python', image: TOOLCHAIN_IMAGES.python, cases,
@@ -138,7 +155,24 @@ function runs(samples: string, cases: VerificationCase[]): (Run & { samples: str
     { name: 'section9-java', image: TOOLCHAIN_IMAGES.java, cases: section9Cases(cases, 'java'),
       command: ['sh', '-c', 'javac -Xlint:all -Werror -d /tmp/classes /work/section9/WebhookVerifier.java '
         + '/harness/java/Section9Harness.java && java -cp /tmp/classes Section9Harness /work/cases-standard.tsv'] },
-  ].map((run): Run & { samples: string } => ({ ...run, samples }));
+    // The request samples compile (each language's own checker, warnings as errors); what they send
+    // is checked against the projection by scripts/check-requests.ts, and they run against a live
+    // stack in DD.3.
+    { name: 'requests-curl', image: TOOLCHAIN_IMAGES.java, cases: requestSampleCases(published, 'curl'),
+      command: ['sh', '-c', eachFile('/samples/curl/*.sh', 'sh -n "$f"')] },
+    { name: 'requests-node', image: TOOLCHAIN_IMAGES.node, cases: requestSampleCases(published, 'node'),
+      command: ['sh', '-c', eachFile('/samples/node/requests/*.mjs', 'node --check "$f"')] },
+    { name: 'requests-python', image: TOOLCHAIN_IMAGES.python, cases: requestSampleCases(published, 'python'),
+      command: ['sh', '-c', eachFile('/samples/python/requests/*.py',
+        'python3 -I -W error -c "import pathlib, sys; compile(pathlib.Path(sys.argv[1]).read_text(), sys.argv[1], \'exec\')" "$f"')] },
+    { name: 'requests-go', image: TOOLCHAIN_IMAGES.go, cases: requestSampleCases(published, 'go'),
+      env: { GOTOOLCHAIN: 'local', GOCACHE: '/tmp/go-cache', GOPATH: '/tmp/go', CGO_ENABLED: '0', HOME: '/tmp' },
+      command: ['sh', '-c', `cd /tmp && ${eachFile('/samples/go/requests/*.go', '[ -z "$(gofmt -l "$f")" ] && go vet "$f"')}`] },
+    { name: 'requests-java', image: TOOLCHAIN_IMAGES.java, cases: requestSampleCases(published, 'java'),
+      command: ['sh', '-c', 'javac -Xlint:all -Werror -d /tmp/classes /samples/java/requests/*.java && '
+        + eachFile('/samples/java/requests/*.java', 'true')] },
+  ];
+  return list.map((run) => ({ ...run, samples }));
 }
 
 function prepare(samples: string, markdown: string): VerificationCase[] {
@@ -213,7 +247,7 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const markdown = readPublishedFile('docs/receiving-webhooks.md');
   const cases = prepare(samples, markdown);
   const only = values.only?.split(',');
-  const selected = runs(samples, cases).filter((run) => !only || only.includes(run.name));
+  const selected = runs(samples, cases, loadPublicSources().published).filter((run) => !only || only.includes(run.name));
   const unpulled = values['no-pull'] ? [] : pullImages(selected.map((run) => run.image));
   const problems = [...unpulled.map((image) => `docker could not pull ${image} after 3 attempts`), ...selected.flatMap(execute)];
   mkdirSync(path.join(SITE_ROOT, 'build', 'reports'), { recursive: true });

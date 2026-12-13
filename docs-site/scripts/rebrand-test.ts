@@ -46,10 +46,15 @@ export function rewriteBrand(source: string): string {
   return head + source.slice(cut);
 }
 
-/** The old-brand findings of one built file's text, wire contracts removed first. */
+/**
+ * The old-brand findings of one built file's text, wire contracts removed first. A page shows the
+ * challenge realms HTML-escaped (realm=&quot;...&quot;) and Pagefind's JSON data JSON-escaped
+ * (realm=\"...\"), so both spellings of a quotation mark are read as one before the wire contracts
+ * are cut out.
+ */
 export function leftovers(text: string): string[] {
   const protectedTokens = [wireContract.problemTypePrefix, wireContract.apiKeyRealm, wireContract.consoleRealm];
-  let stripped = text;
+  let stripped = text.replace(/&quot;|&#34;|&#x22;|\\"/gi, '"');
   for (const token of protectedTokens) stripped = stripped.split(token).join('');
   return findings(stripped).map((found) => found.match);
 }

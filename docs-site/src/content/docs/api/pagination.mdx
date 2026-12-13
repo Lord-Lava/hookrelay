@@ -1,0 +1,30 @@
+---
+title: Pagination
+description: Numbered pages for endpoints and subscriptions; keyset pages with an opaque cursor for deliveries, attempts and cycles.
+since: 0.3.1
+---
+
+import OperationParameters from '../../../components/reference/OperationParameters.astro';
+
+Lists come in pages of two kinds.
+
+## Numbered pages
+
+The [endpoint](/api/endpoints/list-endpoints/) and [subscription](/api/subscriptions/list-endpoint-subscriptions/)
+lists are numbered pages: send `page` (counting from 0) and `size`. The response repeats `page` and
+`size` and adds `total`.
+
+<OperationParameters operation="listEndpoints" names={['page', 'size']} caption="Parameters of a numbered page" />
+
+## Keyset pages
+
+The [delivery](/api/deliveries/list-deliveries/) lists, and the [attempts](/api/deliveries/list-delivery-attempts/)
+and [cycles](/api/deliveries/list-delivery-cycles/) of a delivery, are keyset pages without a total
+count. Deliveries come newest first; attempts and cycles by ascending number. While more items
+exist, the response carries `nextCursor`: send it unchanged as `cursor`, with the same filters, to
+read the next page. A page without `nextCursor` is the last one.
+
+<OperationParameters operation="listDeliveries" names={['limit', 'cursor']} caption="Parameters of a keyset page" />
+
+The cursor is opaque: do not build or change one. It belongs to the project, the list and the
+filters of the request that returned it, and any other use is refused with `400`.

@@ -1,0 +1,29 @@
+---
+title: Authentication
+description: Every machine API request carries a project API key in the X-Api-Key header.
+since: 0.3.1
+---
+
+import Problems from '../../../components/reference/Problems.astro';
+import { brand, wireContract } from '../../../brand.ts';
+
+Every request to the machine API carries a project API key in the `X-Api-Key` header. The key
+decides the project: no request names a project, and an operation reads or changes only the
+events, endpoints, subscriptions and deliveries of the key's project. An event, endpoint or delivery
+of another project is answered like an unknown one.
+
+```sh
+curl --header "X-Api-Key: $API_KEY" "$API_BASE/v1/endpoints"
+```
+
+Create keys in the dashboard at `{brand.hosts.dashboard}`. A key is shown once, when you create it,
+so store it in your secret manager. Keys have the form <code>{wireContract.apiKeyPrefix}…</code>.
+
+Keep keys on your servers: never put a key in a browser, a mobile app or a source repository, and
+send requests over HTTPS only.
+
+## A missing or invalid key
+
+A request without a valid key is refused before it reaches an operation:
+
+<Problems names={['Unauthorized']} />

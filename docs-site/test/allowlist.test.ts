@@ -82,6 +82,21 @@ describe('allowlist', () => {
     assert.ok(violations.some((violation) => violation.includes('imports ../../../../docs/architecture.md')), violations.join('\n'));
   });
 
+  test('givenNestedComponentImportLeavingTheComponents_whenAllowlistChecked_thenFails', () => {
+    // Given: a nested component import is allowed; one that climbs out through a .. segment is not
+    const root = repository({ 'docs-site/src/content/docs/index.mdx': `${CONTENT}
+import Fields from '../../components/reference/Fields.astro';
+import x from '../../components/../../scripts/lib/sources.ts';
+` });
+
+    // When
+    const violations = run(root).filter((violation) => violation.includes(' imports '));
+
+    // Then
+    assert.deepEqual(violations, ['allowlist: docs-site/src/content/docs/index.mdx imports '
+      + "../../components/../../scripts/lib/sources.ts, outside docs-site/src/ and Starlight's components"]);
+  });
+
   test('givenSampleNotPublished_whenAllowlistChecked_thenFails', () => {
     // Given
     const root = repository({ 'docs-site/src/content/docs/index.mdx': `${CONTENT}\n<Sample path="docs-site/samples/node/secret.mjs" lang="js" />\n` });

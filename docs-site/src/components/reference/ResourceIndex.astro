@@ -1,0 +1,33 @@
+---
+// The resource groups of the public projection with their operations (method, path, page link).
+import { reference } from '../../reference/model.ts';
+import Description from './Description.astro';
+
+const { tags, webhooks } = reference();
+---
+
+{
+  tags.map((tag) => (
+    <>
+      <h3 id={`resource-${tag.name}`}>{tag.label}</h3>
+      <Description text={tag.description} />
+      <ul>
+        {tag.operations.map((operation) => (
+          <li>
+            <a href={operation.route}>{operation.label}</a>: <code>{operation.method.toUpperCase()} {operation.path}</code>
+          </li>
+        ))}
+      </ul>
+    </>
+  ))
+}
+<h3 id="resource-webhooks">Webhooks</h3>
+<ul>
+  {
+    webhooks.map((webhook) => (
+      <li>
+        <a href={webhook.route}>{webhook.label}</a>: {webhook.summary}
+      </li>
+    ))
+  }
+</ul>

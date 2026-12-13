@@ -1,0 +1,71 @@
+---
+// The webhook request (webhooks.eventDelivered of the public projection; Section 5.6): what a
+// subscribed endpoint receives and how a receiver's response is treated, with the tested
+// verification samples of every language.
+import { TabItem, Tabs } from '@astrojs/starlight/components';
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import type { GetStaticPaths } from 'astro';
+import Body from '../../../components/reference/Body.astro';
+import Description from '../../../components/reference/Description.astro';
+import Parameters from '../../../components/reference/Parameters.astro';
+import Responses from '../../../components/reference/Responses.astro';
+import Sample from '../../../components/Sample.astro';
+import { plain, responseAnchor, statusTitle } from '../../../reference/format.ts';
+import { kebab, reference, type Webhook } from '../../../reference/model.ts';
+
+export const getStaticPaths = (() => reference().webhooks.map((webhook) => ({
+  params: { webhook: kebab(webhook.key) },
+  props: { webhook },
+}))) satisfies GetStaticPaths;
+
+interface Props {
+  webhook: Webhook;
+}
+
+const { webhook } = Astro.props;
+const verifySamples = [
+  ['Node.js', 'docs-site/samples/node/verify.mjs', 'js'],
+  ['Python', 'docs-site/samples/python/verify.py', 'python'],
+  ['Go', 'docs-site/samples/go/verify.go', 'go'],
+  ['Java', 'docs-site/samples/java/WebhookVerifier.java', 'java'],
+  ['curl and OpenSSL', 'docs-site/samples/shell/verify.sh', 'sh'],
+] as const;
+const frontmatter = { title: webhook.label, description: plain(webhook.summary) };
+const headings = [
+  { depth: 2, slug: 'request', text: 'Request' },
+  { depth: 2, slug: 'verify', text: 'Verify the request' },
+  { depth: 2, slug: 'responses', text: 'Your responses' },
+  ...webhook.responses.map((response) => ({ depth: 3, slug: responseAnchor(response.status), text: statusTitle(response.status) })),
+];
+---
+
+<StarlightPage frontmatter={frontmatter} headings={headings}>
+  <p class="api-endpoint">
+    <span class="api-method">{webhook.method.toUpperCase()}</span> <code>your endpoint's URL</code>
+  </p>
+  <p>{webhook.summary}.</p>
+  <Description text={webhook.description} />
+
+  <h2 id="request">Request</h2>
+  <Parameters parameters={webhook.parameters.filter((parameter) => parameter.in === 'header')} caption="Headers" />
+  {webhook.requestBody && <Body content={webhook.requestBody.content} label="Request body" />}
+  {webhook.requestBody?.description && <Description text={webhook.requestBody.description} />}
+
+  <h2 id="verify">Verify the request</h2>
+  <p>
+    The <a href="/guides/verify-signatures/">verification guide</a> explains these samples; each is the
+    exact file that CI runs against the published test vectors.
+  </p>
+  <Tabs syncKey="language">
+    {
+      verifySamples.map(([label, path, lang]) => (
+        <TabItem label={label}>
+          <Sample path={path} lang={lang} />
+        </TabItem>
+      ))
+    }
+  </Tabs>
+
+  <h2 id="responses">Your responses</h2>
+  <Responses responses={webhook.responses} />
+</StarlightPage>

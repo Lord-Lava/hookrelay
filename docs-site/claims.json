@@ -203,11 +203,75 @@
         "docs-site/src/content/docs/concepts/webhook-signatures.mdx",
         "docs-site/src/content/docs/quickstart.mdx"
       ]
+    },
+    {
+      "id": "limits-configurable",
+      "text": "The limits below are defaults: the deployment's configuration can change them.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/limits.mdx"
+      ]
+    },
+    {
+      "id": "request-body-limit",
+      "text": "By default a request body may hold at most 270336 bytes (264 KiB) and the serialized event data at most 262144 bytes; a larger request is refused with 413, and nothing of it is stored.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": [
+          "openapi.yaml#/info/description",
+          "openapi.yaml#/paths/~1v1~1events/post/responses/413/description"
+        ],
+        "tests": [
+          "HttpSecurityIntegrationTest",
+          "EventIngestionHttpIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/limits.mdx"
+      ]
+    },
+    {
+      "id": "project-request-quota",
+      "text": "A project's authenticated requests share a quota of 1000 per 60 seconds by default; a request over it is answered with 429 and a Retry-After header.",
+      "status": "published",
+      "timing": true,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": [
+          "HttpSecurityIntegrationTest",
+          "ApiStatusContractIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/limits.mdx"
+      ]
+    },
+    {
+      "id": "replay-quota",
+      "text": "Replays have a quota of their own on top of it, 10 per 60 seconds per project by default.",
+      "status": "published",
+      "timing": true,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": [
+          "DeliveryReplayHttpIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/limits.mdx"
+      ]
     }
   ],
   "allowedForbiddenPhrases": [
     "Delivery is at least once: a delivery can arrive more than once, and {productName} does not deliver exactly once.",
     "The signing secret is returned exactly once, when the endpoint is created and when its secret is rotated; store it in your secret manager.",
-    "{productName} currently sends exactly one v1 item, but receivers must parse the header as a space-separated list and accept the request if any v1 item matches."
+    "{productName} currently sends exactly one v1 item, but receivers must parse the header as a space-separated list and accept the request if any v1 item matches.",
+    "Attempts are at least once, never exactly once: a receiver can see the same delivery more than once (a retry after a lost response, or a replay), always with the same webhook-id and the same body bytes; each attempt is signed afresh with a new webhook-timestamp."
   ]
 }

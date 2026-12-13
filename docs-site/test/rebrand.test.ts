@@ -33,6 +33,16 @@ describe('rebrand test', () => {
     assert.deepEqual(leftovers(`${wireContract.problemTypePrefix}x ${wireContract.consoleRealm}`), []);
   });
 
+  test('givenHtmlEscapedChallengeRealm_whenScanned_thenTreatedAsTheWireContract', () => {
+    // Given: a reference page shows the WWW-Authenticate value HTML-escaped
+    const escaped = wireContract.apiKeyRealm.replaceAll('"', '&quot;');
+
+    // When / Then: the realm is a wire contract, the name next to it is not
+    assert.deepEqual(leftovers(`always ApiKey ${escaped}`), []);
+    assert.deepEqual(leftovers(`always ApiKey ${escaped} for ${brand.productName}`), [brand.productName]);
+    assert.deepEqual(leftovers(`always ApiKey ${wireContract.apiKeyRealm.replaceAll('"', '\\"')}`), []);
+  });
+
   test('givenOldBrandInsideIdentifiersOrMarkup_whenScanned_thenReported', () => {
     // Given: a bundle's camelCase identifier and an HTML split, next to the protected contracts
     const split = ['Hook', 'Relay'].join('<wbr>');

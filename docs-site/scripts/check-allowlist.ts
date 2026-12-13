@@ -21,7 +21,9 @@ import { loadPublicSources, type PublicSources } from './lib/sources.ts';
 const CONTENT_DIRECTORY = `${SITE_DIRECTORY}/src/content/docs`;
 /** The only files docs-site/public/ may hold (copied verbatim into dist/). */
 export const PUBLIC_FILES: readonly string[] = [`${SITE_DIRECTORY}/public/favicon.svg`];
-const ALLOWED_IMPORTS = /^(?:@astrojs\/starlight\/components|(?:\.\.?\/)+(?:components|brand\.ts|release\.ts)(?:\/[\w.-]+)?)$/;
+// A page may import Starlight's components and the site's own components (also nested ones, every
+// segment a name, never . or ..), the brand module and the release module.
+const ALLOWED_IMPORTS = /^(?:@astrojs\/starlight\/components|(?:\.\.?\/)+(?:components(?:\/[\w-][\w.-]*)+|brand\.ts|release\.ts))$/;
 const REPOSITORY_URL = new RegExp(`^https://(?:github\\.com|raw\\.githubusercontent\\.com)/${brand.github.owner}/${brand.github.repository}(?:/|$)`, 'i');
 
 function walk(directory: string): string[] {

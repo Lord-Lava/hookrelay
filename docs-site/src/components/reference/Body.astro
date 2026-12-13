@@ -1,0 +1,38 @@
+---
+// A request or response body: its media type, its schema (a link to a named schema, or the members
+// of an inline one) and the contract's example, if it has one.
+import { Code } from '@astrojs/starlight/components';
+import type { MediaContent } from '../../reference/model.ts';
+import { schemaName } from '../../reference/model.ts';
+import { schemaHref } from '../../reference/format.ts';
+import Fields from './Fields.astro';
+
+interface Props {
+  content: MediaContent[];
+  label: string;
+}
+
+const { content, label } = Astro.props;
+---
+
+{
+  content.map((media) => {
+    const name = schemaName(media.schema);
+    return (
+      <>
+        <p>
+          {label}: <code>{media.mediaType}</code>
+          {name !== null && (
+            <>
+              , schema <a href={schemaHref(name)}>{name}</a>
+            </>
+          )}
+        </p>
+        {media.schema && name === null && <Fields schema={media.schema} caption={`${label} members`} />}
+        {media.example !== undefined && (
+          <Code code={JSON.stringify(media.example, null, 2)} lang="json" title="Example" />
+        )}
+      </>
+    );
+  })
+}

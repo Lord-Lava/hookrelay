@@ -1,0 +1,27 @@
+---
+// The documented responses of an operation or a webhook request, each under an anchor
+// (response-<status>, read by scripts/check-completeness.ts) with its description, headers and body.
+import type { ResponseDoc } from '../../reference/model.ts';
+import { responseAnchor, statusTitle } from '../../reference/format.ts';
+import Body from './Body.astro';
+import Description from './Description.astro';
+import HeaderTable from './HeaderTable.astro';
+
+interface Props {
+  responses: ResponseDoc[];
+}
+
+const { responses } = Astro.props;
+---
+
+{
+  responses.map((response) => (
+    <section class="api-response" aria-labelledby={responseAnchor(response.status)}>
+      <h3 id={responseAnchor(response.status)}>{statusTitle(response.status)}</h3>
+      {response.description && <Description text={response.description} />}
+      <HeaderTable headers={response.headers} />
+      <Body content={response.content} label="Body" />
+      {response.content.length === 0 && <p>No body.</p>}
+    </section>
+  ))
+}

@@ -1,0 +1,19 @@
+---
+title: Request IDs
+description: Every response carries an X-Request-Id header; you can send your own to correlate a request with your logs.
+since: 0.3.1
+---
+
+import ComponentHeader from '../../../components/reference/ComponentHeader.astro';
+import OperationParameters from '../../../components/reference/OperationParameters.astro';
+
+Every response of the machine API carries an `X-Request-Id` header:
+
+<ComponentHeader name="RequestId" />
+
+Every operation also accepts the header from you:
+
+<OperationParameters operation="sendEvent" names={['X-Request-Id']} caption="X-Request-Id of a request" />
+
+Log the request ID next to your own record of the request, so that one request can be found again
+on both sides.

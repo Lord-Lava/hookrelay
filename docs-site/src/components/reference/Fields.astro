@@ -1,0 +1,45 @@
+---
+// The members of an object schema as a table: name, type, whether it is required, its constraints
+// and its description (src/reference/format.ts's fields()).
+import type { JsonObject } from '../../../scripts/public-openapi.ts';
+import { fields } from '../../reference/format.ts';
+import Description from './Description.astro';
+import TypeName from './TypeName.astro';
+
+interface Props {
+  schema: JsonObject;
+  caption: string;
+}
+
+const { schema, caption } = Astro.props;
+const rows = fields(schema);
+---
+
+{
+  rows.length > 0 && (
+    <table class="api-fields">
+      <caption>{caption}</caption>
+      <thead>
+        <tr>
+          <th scope="col">Member</th>
+          <th scope="col">Type</th>
+          <th scope="col">Required</th>
+          <th scope="col">Description</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr>
+            <td><code>{row.name}</code></td>
+            <td><TypeName type={row.type} /></td>
+            <td>{row.required ? 'Yes' : 'No'}</td>
+            <td>
+              {row.description && <Description text={row.description} />}
+              {row.constraints.length > 0 && <p class="api-constraints">{row.constraints.join('; ')}</p>}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
