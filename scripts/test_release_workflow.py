@@ -323,12 +323,16 @@ class ReleaseNotesGateTest(unittest.TestCase):
         self.assertIn('from_kc_egress', keycloak[0])
         for required in ('TCP 465 only', 'KEYCLOAK_SMTP_ENABLED=false', 'smtp.resend.com',
                          'refuses it in production', 'notify.<HOOKRELAY_ENVIRONMENT>.<domain>',
-                         'never during the R9.2 game day', "decision 47's `/fail` signal",
+                         'keeps it off through all of R9.2', "decision 47's `/fail` signal",
                          '"Forgot password" follows SMTP', '120 s', 'CVE-2026-91403', 'Going back to v0.3.x'):
             self.assertIn(required, keycloak[1])
-        # going back: SMTP off and this release's configure-realm.sh before the older checkout
+        # going back: SMTP off and this release's configure-realm.sh before the older checkout, and the
+        # setting that v0.3.x's deploy.sh does not know (KEYCLOAK_SMTP_REPLY_TO) removed before it
         back = keycloak[1].split('Going back to v0.3.x', 1)[1]
         self.assertLess(back.index('KEYCLOAK_SMTP_ENABLED=false'), back.index('check out the older release'))
+        self.assertLess(back.index('KEYCLOAK_SMTP_REPLY_TO'), back.index('check out the older release'))
+        # the timing of staging's window is the maintainer's: after R9.2, not only after its game day
+        self.assertNotIn('after the game day', keycloak[1])
 
 
 if __name__ == '__main__':

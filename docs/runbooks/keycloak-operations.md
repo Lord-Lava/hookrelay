@@ -231,8 +231,9 @@ the Resend dashboard (Emails, Usage) after any burst; if registration is being a
 `KEYCLOAK_SMTP_ENABLED=false` (step 7 below) and revoke nothing else.
 
 Staging runs SMTP only in a bounded verification window run by the operator (enable, test, disable,
-delete the test account; below), never during the R9.2 game day (decision P7: its test users are
-created with `emailVerified=true` and SMTP stays off). The beta keeps `KEYCLOAK_SMTP_ENABLED=false`
+delete the test account; below), never during R9.2 (decision P7: its test users are created with
+`emailVerified=true` and SMTP stays off; extended by the maintainer on 2026-12-13 from the game day to
+all of R9.2). The beta keeps `KEYCLOAK_SMTP_ENABLED=false`
 until the operator opens its own window the same way; while it is `false`, registration stops at
 "verify your email" and "Forgot password" is off (D-A20; a locked-out user:
 [identity-operations.md](../identity-operations.md#resetting-a-users-password-or-authenticator)).
@@ -241,8 +242,8 @@ Prerequisites, all before the window:
 
 - **The order of the environments (Accepted (maintainer, 2026-12-12)).** The key reaches Keycloak only as the
   file of its vault and never its database (D-A22, Accepted (maintainer, 2026-12-12)). Staging runs its
-  verification window first, after the R9.2 game day (P7), as the evidence; the beta enables SMTP
-  only after this change is merged and that window passed.
+  verification window first, after R9.2 (P7), as the evidence; the beta enables SMTP only on v0.4.0
+  or later and after that window passed.
 - **On the beta host, the alert-email failure signal is proven** (maintainer decision 47, v0.3.1):
   Keycloak's SMTP shares the Resend team with alert email, so the beta keeps
   `KEYCLOAK_SMTP_ENABLED=false` until the proof of
@@ -310,7 +311,7 @@ The procedure (as root in `/opt/hookrelay` on the environment's host unless a st
 the examples use staging, a bounded verification window, and say where the beta differs; the
 `ssh` host names and `HR_STAGING_HOST_AGEKEY`, the local path of the staging host identity, are
 those of the R9.2 staging procedure, and the beta's are those of the beta runbooks). Do not run it on
-staging during the R9.2 game day (P7).
+staging during R9.2 (P7).
 
 1. Copy the store (ciphertext only) to the path the host's `unlock.sh` reads, its default
    `/etc/hookrelay/hookrelay.prod.enc.yaml` on staging as well, render it from the workstation
@@ -522,7 +523,9 @@ production profile refuses to start that way (CFG-16).
 - Database password: render the previous store version and run `deploy.sh --recreate-keycloak`.
 - SMTP: set `KEYCLOAK_SMTP_ENABLED=false`, deploy, run `configure-realm.sh` (it clears the realm's
   SMTP server and turns "Forgot password" off). Delete Keycloak's key in Resend if it is no longer
-  needed; the DNS records can stay.
+  needed; the DNS records can stay. Before checking out a release older than v0.4.0, also remove a
+  `KEYCLOAK_SMTP_REPLY_TO` line from `deploy/.env.prod`: that release's `deploy.sh` refuses a setting
+  its `.env.prod.example` does not list.
 - Upgrade: stop Keycloak, restore the pre-upgrade dump of database `keycloak`
   ([keycloak-outage.md](keycloak-outage.md#actions), "Restore"), set `KEYCLOAK_IMAGE` and
   `deploy/keycloak-image-digest.txt` back, and deploy.
