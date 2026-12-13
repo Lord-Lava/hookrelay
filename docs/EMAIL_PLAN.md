@@ -633,7 +633,7 @@ ADR-010's procedure (`docs/runbooks/signing-master-key-rotation.md`) gains one s
 ### 9.6 The Resend API key
 
 - A file secret only: `/run/secrets/hookrelay.notification.email.resend.api-key` through the configtree; never an environment variable, never in YAML, `.env` or Compose. `ResendProperties.toString()` redacts it; the key is held only inside `ResendClient`, the `Authorization` header is set per request and never logged (Apache HC5 wire logging stays off; a test asserts the header and key are absent from captured logs at DEBUG).
-- Least privilege on Resend's side: a key with `sending_access`, restricted to the sending domain (verified, Section 17). One key per environment (staging, beta/production) and a different key from Keycloak's SMTP password.
+- Least privilege on Resend's side: a key with `sending_access`, restricted to the sending domain (verified, Section 17). One key per environment (staging, beta/production) and a different key from Keycloak's and Alertmanager's SMTP passwords: `render-secrets.sh` and `deploy.sh` refuse `resend-api-key` equal to `keycloak-smtp-password` or `alertmanager-smtp-password` (deferred review M5, applied at the rebase onto the monitoring stack).
 
 ---
 

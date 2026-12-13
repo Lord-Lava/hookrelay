@@ -310,6 +310,8 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
             ('two lines', {'resend-api-key': resend_key() + '\n' + resend_key()}, 'one non-empty line'),
             ('Keycloak SMTP password reused', {'resend-api-key': shared, 'keycloak-smtp-password': shared},
              'must differ from keycloak-smtp-password'),
+            ("Alertmanager's SMTP password reused", {'resend-api-key': shared, 'alertmanager-smtp-password': shared},
+             'must differ from alertmanager-smtp-password'),
         )
         for label, overrides, message in cases:
             with self.subTest(label):

@@ -120,7 +120,7 @@ problem, and every message keeps its 23-hour deadline.
 1. In Resend, check the team's status, the API key's state (active, restricted to the right domain,
    not suspended) and the domain (verified, DNS records present: [Domain verification](#domain-verification-and-dns)).
 2. If the key is revoked or leaked, create a **new** key with sending access restricted to this
-   environment's sending domain (never a full-access key, and never Keycloak's key). Put it into the
+   environment's sending domain (never a full-access key, and never Keycloak's or Alertmanager's key). Put it into the
    environment's SOPS store with `sops` (an editor, never `echo`) as `resend-api-key`, then render and
    deploy from the workstation that holds the host's identity, which goes in on standard input as in
    [host-unlock.md](host-unlock.md):

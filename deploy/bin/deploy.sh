@@ -748,19 +748,20 @@ sys.exit(0 if b"\n" not in ping and signal == ping + b"/fail" else 1)' \
 # The backend's Resend API key (docs/EMAIL_PLAN.md Section 12): with email enabled add_compose_overlays
 # adds it to secret_files, so check_secrets requires the file (root-owned, mode 0444, like every secret
 # file); here it must have the Resend key shape (render-secrets.sh checks the same) and differ from
-# Keycloak's SMTP password. Without email the file may exist (the store keeps it), but nothing
-# mounts it.
+# Keycloak's and Alertmanager's SMTP passwords, their own Resend keys. Without email the file may
+# exist (the store keeps it), but nothing mounts it.
 check_email_secret() {
-	local directory=$1 path
+	local directory=$1 path other
 	[ "$(setting HOOKRELAY_EMAIL_ENABLED)" = true ] || return 0
 	path=$directory/resend-api-key
 	[ -f "$path" ] && [ -s "$path" ] ||
 		fail "HOOKRELAY_EMAIL_ENABLED=true requires the secret file resend-api-key (deploy/bin/render-secrets.sh)"
 	[[ $(tr -d '\n' <"$path") =~ ^re_[A-Za-z0-9_]{20,}$ ]] || fail "resend-api-key must be a Resend API key (re_...)"
-	if [ -f "$directory/keycloak-smtp-password" ] &&
-		[ "$(tr -d '\n' <"$path")" = "$(tr -d '\n' <"$directory/keycloak-smtp-password")" ]; then
-		fail "resend-api-key must differ from keycloak-smtp-password: use separate Resend keys for the backend and Keycloak"
-	fi
+	for other in keycloak-smtp-password alertmanager-smtp-password; do
+		if [ -f "$directory/$other" ] && [ "$(tr -d '\n' <"$path")" = "$(tr -d '\n' <"$directory/$other")" ]; then
+			fail "resend-api-key must differ from $other: use separate Resend keys for the backend, Keycloak and Alertmanager"
+		fi
+	done
 }
 
 # The retired signing keys of a master-key rotation (docs/runbooks/signing-master-key-rotation.md):

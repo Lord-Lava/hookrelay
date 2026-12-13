@@ -363,9 +363,9 @@ Turning email on later (`HOOKRELAY_EMAIL_ENABLED=true`) needs, together:
   defaults 20 and 500; the monthly budget must be greater than 0 while email is enabled (`deploy.sh`
   refuses 0, which would mean no limit), a daily 0 disables the daily window;
 - the backend's own Resend API key in the host's secret store as `resend-api-key` (sending access,
-  restricted to the sending domain; never Keycloak's), added only once this host runs this release
-  (an earlier release's `render-secrets.sh` stops at the unknown store name), and rendered with the
-  identity piped in, as every unlock:
+  restricted to the sending domain; never Keycloak's or Alertmanager's), added only once this host
+  runs this release (an earlier release's `render-secrets.sh` stops at the unknown store name), and
+  rendered with the identity piped in, as every unlock:
   `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey`;
 - Resend's terms accepted for the account, which include its data-processing agreement (accepted
   through the Terms of Service, DPA sections 1 and 12; decision D-E31, completed on 2026-12-13; the

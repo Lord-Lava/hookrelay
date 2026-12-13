@@ -69,7 +69,8 @@
 #                                                    HOOKRELAY_ALERT_RECEIVER=email
 #   resend-api-key                         optional  the backend's Resend API key (sending access,
 #                                                    restricted to the sending domain): re_ and 20 or more
-#                                                    of [A-Za-z0-9_], not Keycloak's SMTP password;
+#                                                    of [A-Za-z0-9_], not Keycloak's or Alertmanager's
+#                                                    SMTP password;
 #                                                    required by deploy.sh with HOOKRELAY_EMAIL_ENABLED=true,
 #                                                    mounted by deploy/compose.email.yml (docs/EMAIL_PLAN.md)
 # The script derives rabbitmq-application-password.conf ("default_pass = <spring.rabbitmq.password>"),
@@ -383,9 +384,14 @@ for other in spring.datasource.password spring.rabbitmq.password postgres-superu
 		fail "grafana-admin-password must differ from $other"
 	fi
 done
-if [ -f "$store/resend-api-key" ] && cmp -s "$store/resend-api-key" "$store/keycloak-smtp-password"; then
-	fail "resend-api-key must differ from keycloak-smtp-password: use separate Resend keys for the backend and Keycloak"
-fi
+# Each sender has its own Resend key (docs/EMAIL_PLAN.md Section 12.1): the backend's, Keycloak's
+# SMTP password and Alertmanager's SMTP password (ADR-040) are separate keys, so one can be revoked
+# without stopping the others.
+for other in keycloak-smtp-password alertmanager-smtp-password; do
+	if [ -f "$store/resend-api-key" ] && [ -f "$store/$other" ] && cmp -s "$store/resend-api-key" "$store/$other"; then
+		fail "resend-api-key must differ from $other: use separate Resend keys for the backend, Keycloak and Alertmanager"
+	fi
+done
 for path in "$store/$keyring".*; do
 	[ -e "$path" ] || continue
 	if cmp -s "$path" "$store/hookrelay.signing.encryption-key"; then

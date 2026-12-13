@@ -1552,19 +1552,23 @@ class DeployScriptTest(unittest.TestCase):
 
     def test_givenMalformedOrSharedResendKey_whenSecretChecked_thenRefusedWithoutTheValue(self):
         shared = 're_' + secrets.token_hex(8) + '_' + secrets.token_hex(12)
-        cases = {'no prefix': (secrets.token_hex(20), None, 'must be a Resend API key'),
-                 'short': ('re_' + 'a' * 19, None, 'must be a Resend API key'),
-                 'Keycloak SMTP password reused': (shared, shared, 'must differ from keycloak-smtp-password')}
-        for label, (key, smtp_password, message) in cases.items():
+        cases = {'no prefix': (secrets.token_hex(20), {}, 'must be a Resend API key'),
+                 'short': ('re_' + 'a' * 19, {}, 'must be a Resend API key'),
+                 'Keycloak SMTP password reused': (shared, {'keycloak-smtp-password': shared},
+                                                   'must differ from keycloak-smtp-password'),
+                 "Alertmanager's SMTP password reused": (shared, {'alertmanager-smtp-password': shared},
+                                                         'must differ from alertmanager-smtp-password')}
+        for label, (key, others, message) in cases.items():
             with self.subTest(label):
-                # Given
+                # Given: each component sends with its own Resend key
                 self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true')
                 (self.secrets_dir / 'resend-api-key').write_text(key + '\n')
-                smtp_file = self.secrets_dir / 'keycloak-smtp-password'
-                if smtp_password is None:
-                    smtp_file.unlink(missing_ok=True)
-                else:
-                    smtp_file.write_text(smtp_password + '\n')
+                for name in ('keycloak-smtp-password', 'alertmanager-smtp-password'):
+                    other = self.secrets_dir / name
+                    if name in others:
+                        other.write_text(others[name] + '\n')
+                    else:
+                        other.unlink(missing_ok=True)
 
                 # When
                 result = self.run_function('check_email_secret "$1"', f'set -- {self.secrets_dir}')
@@ -1575,10 +1579,11 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertNotIn(key, result.stdout + result.stderr)
 
     def test_givenEmailEnabledWithAWellFormedKey_whenSecretChecked_thenAccepted(self):
-        # Given: a synthetic key of the documented shape, and Keycloak's own SMTP password
+        # Given: a synthetic key of the documented shape, and Keycloak's and Alertmanager's own keys
         self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true')
         (self.secrets_dir / 'resend-api-key').write_text('re_' + secrets.token_hex(8) + '_' + secrets.token_hex(12))
         (self.secrets_dir / 'keycloak-smtp-password').write_text('re_' + secrets.token_hex(16) + '\n')
+        (self.secrets_dir / 'alertmanager-smtp-password').write_text('re_' + secrets.token_hex(16) + '\n')
 
         # When
         result = self.run_function('check_email_secret "$1"', f'set -- {self.secrets_dir}')
