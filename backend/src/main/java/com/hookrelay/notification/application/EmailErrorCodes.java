@@ -89,8 +89,9 @@ public final class EmailErrorCodes {
 
   /**
    * Transient codes whose request may have been accepted although no answer says so (core re-review
-   * N1): the row's {@code outcome_unknown} is set, and a FAILED row with it counts against the
-   * sending budget. Every other answer is definitive and clears it.
+   * N1): the row's {@code outcome_unknown} is set and never cleared, because no later answer says
+   * anything about that request. A FAILED or CANCELLED row with it counts against the sending
+   * budget, and a waiting one is reserved like a SENDING row (D-E71).
    */
   public static final Set<String> OUTCOME_UNKNOWN =
       Set.of(TIMEOUT, CONNECTION_LOST, TOTAL_DEADLINE_EXCEEDED);
