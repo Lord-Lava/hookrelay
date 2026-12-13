@@ -137,7 +137,7 @@ class EmailFailureInjectionIntegrationTest extends AbstractHookRelayIntegrationT
     fixtures = new EmailFixtures(jdbc);
     fixtures.truncate();
     organization = fixtures.organization("failure injection");
-    owner = fixtures.user("owner");
+    owner = fixtures.member(organization, "owner");
   }
 
   @AfterAll

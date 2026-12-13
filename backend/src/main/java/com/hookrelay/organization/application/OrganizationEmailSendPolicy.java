@@ -26,7 +26,9 @@ import java.util.Optional;
  *       address is still the message's ({@code RECIPIENT_INELIGIBLE}); the account-deletion notice
  *       goes to a user in any state.
  *   <li>Organization-scoped kinds other than {@code ORGANIZATION_DEACTIVATED}: the organization is
- *       active ({@code ORGANIZATION_DEACTIVATED}).
+ *       active ({@code ORGANIZATION_DEACTIVATED}), and the recipient is still a member ({@code
+ *       RECIPIENT_INELIGIBLE}, features review M2), except the removed user's own {@code
+ *       MEMBER_REMOVED} notice (its subject is its recipient).
  * </ul>
  */
 public class OrganizationEmailSendPolicy implements EmailSendPolicy {
@@ -49,12 +51,23 @@ public class OrganizationEmailSendPolicy implements EmailSendPolicy {
     if (message.recipientUserId() == null || !eligible(message)) {
       return new Decision.Refuse(CancelReason.RECIPIENT_INELIGIBLE);
     }
-    if (kind.organizationScoped()
-        && kind != EmailKind.ORGANIZATION_DEACTIVATED
-        && !eligibility.organizationActive(message.organizationId())) {
+    if (!kind.organizationScoped() || kind == EmailKind.ORGANIZATION_DEACTIVATED) {
+      return Decision.ALLOW;
+    }
+    if (!eligibility.organizationActive(message.organizationId())) {
       return new Decision.Refuse(CancelReason.ORGANIZATION_DEACTIVATED);
     }
+    if (!ownRemovalNotice(message)
+        && !eligibility.member(message.organizationId(), message.recipientUserId())) {
+      return new Decision.Refuse(CancelReason.RECIPIENT_INELIGIBLE);
+    }
     return Decision.ALLOW;
+  }
+
+  /** The removed user's copy of {@code MEMBER_REMOVED}: its subject is its recipient. */
+  private static boolean ownRemovalNotice(EmailSendContext message) {
+    return message.kind() == EmailKind.MEMBER_REMOVED
+        && message.recipientUserId().equals(message.subjectId());
   }
 
   private Decision invitation(EmailSendContext message) {

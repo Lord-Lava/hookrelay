@@ -393,6 +393,53 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
   }
 
   @Test
+  void givenWaitingMailToAMember_whenRemoved_thenCancelledWithTheRemovalAndOnlyTheNoticeSent()
+      throws Exception {
+    // Given: a role-change mail to the developer still waits (features review M2)
+    Team team = team();
+    OpenApiContract.expect(changeRole(team.owner(), team, team.developer(), "viewer"), 200);
+
+    // When: the developer is removed, and then the loop runs
+    OpenApiContract.expect(
+        http.delete(memberPath(team, team.developer()), fixtures.token(team.owner())), 204);
+    Map<String, Object> afterRemoval = mailTo(team.developer(), "MEMBER_ROLE_CHANGED");
+    job.tick();
+
+    // Then: cancelled in the removal's transaction, wiped; the removed user gets the notice only
+    assertThat(afterRemoval)
+        .containsEntry("state", "CANCELLED")
+        .containsEntry("last_error_code", "RECIPIENT_INELIGIBLE")
+        .containsEntry("content_ciphertext", null);
+    assertThat(delivered())
+        .filteredOn(mail -> mail.path("to").get(0).asString().equals(team.developer().email()))
+        .singleElement()
+        .satisfies(mail ->
+            assertThat(mail.path("subject").asString())
+                .isEqualTo("HookRelay: You were removed from Acme"));
+  }
+
+  @Test
+  void givenMembershipDeletedByOperatorSql_whenLoopRuns_thenSendTimeCheckCancelsTheFormerMembers()
+      throws Exception {
+    // Given: a role-change mail to the viewer, whose membership an operator then deletes
+    Team team = team();
+    OpenApiContract.expect(changeRole(team.owner(), team, team.viewer(), "developer"), 200);
+    jdbc.update(
+        "DELETE FROM organization_memberships WHERE organization_id = ? AND user_id = ?",
+        team.organization(),
+        team.viewer().id());
+
+    // When
+    job.tick();
+
+    // Then: the former member's mail is refused at send time; the group's are sent
+    assertThat(mailTo(team.viewer(), "MEMBER_ROLE_CHANGED"))
+        .containsEntry("state", "CANCELLED")
+        .containsEntry("last_error_code", "RECIPIENT_INELIGIBLE");
+    assertThat(deliveredTo()).containsExactlyInAnyOrder(team.owner().email(), team.admin().email());
+  }
+
+  @Test
   void givenMemberLeaves_whenCommitted_thenGroupNotifiedNotTheLeaver() throws Exception {
     // Given
     Team team = team();
@@ -516,6 +563,15 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
       ConsoleUser caller, Team team, ConsoleUser member, String role) throws Exception {
     return http.send(
         "PATCH", memberPath(team, member), fixtures.token(caller), "{\"role\": \"" + role + "\"}");
+  }
+
+  /** The single message of {@code kind} to {@code user}. */
+  private Map<String, Object> mailTo(ConsoleUser user, String kind) {
+    return jdbc.queryForMap(
+        "SELECT state, last_error_code, content_ciphertext FROM email_messages"
+            + " WHERE recipient_user_id = ? AND kind = ?",
+        user.id(),
+        kind);
   }
 
   /** The addresses of the queued messages of {@code kind}. */

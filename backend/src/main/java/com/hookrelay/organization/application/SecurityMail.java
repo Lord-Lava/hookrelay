@@ -8,6 +8,7 @@ import com.hookrelay.notification.application.EmailComposer;
 import com.hookrelay.notification.application.EmailNotificationService;
 import com.hookrelay.notification.application.EmailNotificationService.QueuedEmail;
 import com.hookrelay.notification.application.NotificationEmailProperties;
+import com.hookrelay.notification.domain.CancelReason;
 import com.hookrelay.notification.domain.EmailKind;
 import com.hookrelay.notification.template.DashboardLinks;
 import com.hookrelay.notification.template.EmailParameter;
@@ -99,6 +100,16 @@ public class SecurityMail {
   }
 
   // ==================== MEMBERSHIPS ====================
+
+  /**
+   * Cancels the waiting mails of a user who is no longer a member of the organization (removed or
+   * left), in the caller's transaction, before the removal's own notices are queued (features
+   * review M2). Not best effort: like the invitation cancellations of Section 8.4 it commits or
+   * rolls back with the removal.
+   */
+  public void cancelForFormerMember(UUID organizationId, UUID userId) {
+    emails.cancelForRecipient(organizationId, userId, CancelReason.RECIPIENT_INELIGIBLE);
+  }
 
   /** {@code MEMBER_JOINED}: the security group, without the joining user. */
   public void memberJoined(UUID organizationId, UUID memberId, Role role) {

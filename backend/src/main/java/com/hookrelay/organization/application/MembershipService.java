@@ -187,6 +187,8 @@ public class MembershipService {
         userId,
         Map.of("role", target.role().databaseValue()));
     revokeInvitationsCreatedBy(organizationId, userId, List.of(Role.values()), CREATOR_REMOVED);
+    // A former member gets no more of the organization's mail; the removal's own notice follows
+    security.cancelForFormerMember(organizationId, userId);
     if (self) {
       security.memberLeft(organizationId, userId, target.role());
     } else {

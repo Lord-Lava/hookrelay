@@ -49,6 +49,20 @@ public final class EmailFixtures {
     return new Recipient(id, address);
   }
 
+  /**
+   * An active user who is an owner of {@code organization}: the send-time check mails an
+   * organization's security notifications to its members only.
+   */
+  public Recipient member(UUID organization, String label) {
+    Recipient recipient = user(label);
+    jdbc.update(
+        "INSERT INTO organization_memberships (organization_id, user_id, role, created_at)"
+            + " VALUES (?, ?, 'owner', now())",
+        organization,
+        recipient.id());
+    return recipient;
+  }
+
   /** Finalizes {@code user}'s account deletion as offboarding does (address cleared). */
   public void markDeleted(UUID user) {
     jdbc.update(ConsoleFixtures.DELETED_UPDATE, user);

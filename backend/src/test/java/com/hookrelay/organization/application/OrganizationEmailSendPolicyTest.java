@@ -132,10 +132,59 @@ class OrganizationEmailSendPolicyTest {
     when(eligibility.recipient(USER))
         .thenReturn(Optional.of(new Recipient(UserStatus.ACTIVE, true, false, ADDRESS)));
     when(eligibility.organizationActive(ORGANIZATION)).thenReturn(true);
+    when(eligibility.member(ORGANIZATION, USER)).thenReturn(true);
 
     // When / Then
     assertThat(policy.decide(userMessage(EmailKind.API_KEY_CREATED, ADDRESS)))
         .isEqualTo(Decision.ALLOW);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = EmailKind.class,
+      names = {
+        "MEMBER_JOINED",
+        "MEMBER_ROLE_CHANGED",
+        "MEMBER_REMOVED",
+        "MEMBER_LEFT",
+        "API_KEY_CREATED",
+        "API_KEY_REVOKED",
+        "ENDPOINT_SIGNING_SECRET_ROTATED"
+      })
+  void givenFormerMember_whenOrganizationMailDecided_thenRefusedAsIneligible(EmailKind kind) {
+    // Given: removed, or left, after the mail was queued (features review M2)
+    when(eligibility.recipient(USER))
+        .thenReturn(Optional.of(new Recipient(UserStatus.ACTIVE, true, false, ADDRESS)));
+    when(eligibility.organizationActive(ORGANIZATION)).thenReturn(true);
+    when(eligibility.member(ORGANIZATION, USER)).thenReturn(false);
+
+    // When / Then
+    assertThat(policy.decide(userMessage(kind, ADDRESS)))
+        .isEqualTo(new Decision.Refuse(CancelReason.RECIPIENT_INELIGIBLE));
+  }
+
+  @Test
+  void givenRemovedMember_whenTheirOwnRemovalNoticeDecided_thenAllowedWithoutAMembershipRead() {
+    // Given: the notice that tells a removed user so goes to a non-member by design
+    when(eligibility.recipient(USER))
+        .thenReturn(Optional.of(new Recipient(UserStatus.ACTIVE, true, false, ADDRESS)));
+    when(eligibility.organizationActive(ORGANIZATION)).thenReturn(true);
+
+    // When / Then: the removed user's copy is the MEMBER_REMOVED mail whose subject is its
+    // recipient
+    assertThat(
+            policy.decide(
+                new EmailSendContext(
+                    MESSAGE,
+                    EmailKind.MEMBER_REMOVED,
+                    ORGANIZATION,
+                    USER,
+                    ADDRESS,
+                    USER,
+                    null,
+                    NOW)))
+        .isEqualTo(Decision.ALLOW);
+    verify(eligibility, never()).member(any(), any());
   }
 
   @Test
@@ -231,6 +280,7 @@ class OrganizationEmailSendPolicyTest {
     assertThat(policy.decide(userMessage(EmailKind.ORGANIZATION_DEACTIVATED, ADDRESS)))
         .isEqualTo(Decision.ALLOW);
     verify(eligibility, never()).organizationActive(any());
+    verify(eligibility, never()).member(any(), any());
   }
 
   private static EmailSendContext invitation(EmailKind kind) {

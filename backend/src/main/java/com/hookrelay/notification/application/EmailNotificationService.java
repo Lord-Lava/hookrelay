@@ -184,6 +184,22 @@ public class EmailNotificationService {
   }
 
   /**
+   * Cancels {@code userId}'s waiting messages of the organization in the caller's transaction, with
+   * their content wiped (a former member, features review M2).
+   *
+   * @return how many were cancelled
+   */
+  public int cancelForRecipient(UUID organizationId, UUID userId, CancelReason reason) {
+    requireTransaction();
+    List<Transition> cancelled =
+        repository.cancelWaitingForRecipient(organizationId, userId, reason, clock.instant());
+    for (Transition transition : cancelled) {
+      countAfterCommit(transition.kind(), Outcome.CANCELLED, reason.name());
+    }
+    return cancelled.size();
+  }
+
+  /**
    * The delivery status of each invitation's newest invitation email ({@code docs/EMAIL_PLAN.md}
    * Section 10.1), scoped by the authorized organization: invitations without a message, or of
    * another organization, are absent.

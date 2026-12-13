@@ -360,6 +360,21 @@ public class EmailMessageRepository {
           """;
 
   /**
+   * Transactional cancellation of a former member's waiting mails of an organization (features
+   * review M2): the user was removed or left.
+   */
+  private static final String CANCEL_WAITING_FOR_RECIPIENT =
+      """
+      UPDATE email_messages AS m SET state = 'CANCELLED',
+      """
+          + TERMINAL_SET
+          + """
+          WHERE m.organization_id = :organizationId AND m.recipient_user_id = :userId
+            AND m.state IN ('PENDING', 'RETRY_SCHEDULED')
+          RETURNING m.id, m.kind, m.state, m.last_error_code
+          """;
+
+  /**
    * The newest invitation email of each invitation, scoped by the authorized organization (review
    * M7). {@code updated_at} is the terminal time, or the creation time while it waits or sends.
    */
@@ -561,6 +576,25 @@ public class EmailMessageRepository {
             .addValue("code", reason.name())
             .addValue("now", Timestamp.from(now));
     return jdbc.query(CANCEL_WAITING_FOR_SUBJECTS, parameters, EmailMessageRepository::transition);
+  }
+
+  /**
+   * Cancels {@code userId}'s waiting messages of the organization, in the caller's transaction. A
+   * sending row is left to its worker (the send-time check is the backstop).
+   *
+   * @return the cancelled rows
+   */
+  public List<Transition> cancelWaitingForRecipient(
+      UUID organizationId, UUID userId, CancelReason reason, Instant now) {
+    Objects.requireNonNull(organizationId, "organizationId");
+    Objects.requireNonNull(userId, "userId");
+    MapSqlParameterSource parameters =
+        new MapSqlParameterSource()
+            .addValue("organizationId", organizationId)
+            .addValue("userId", userId)
+            .addValue("code", reason.name())
+            .addValue("now", Timestamp.from(now));
+    return jdbc.query(CANCEL_WAITING_FOR_RECIPIENT, parameters, EmailMessageRepository::transition);
   }
 
   /**

@@ -147,7 +147,7 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     fixtures = new EmailFixtures(jdbc);
     fixtures.truncate();
     organization = fixtures.organization("email outbox");
-    owner = fixtures.user("owner");
+    owner = fixtures.member(organization, "owner");
   }
 
   @AfterAll
@@ -160,7 +160,7 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
   @Test
   void givenAccountDeleted_whenErased_thenOtherMailsCancelledAndTerminalAddressesErased() {
     // Given: two sent mails of the user, its deletion notice, a waiting mail, another user's mail
-    Recipient other = fixtures.user("other");
+    Recipient other = fixtures.member(organization, "other");
     UUID joined = enqueue(security(EmailKind.MEMBER_JOINED));
     UUID sent = enqueue(security(EmailKind.API_KEY_CREATED));
     contextJob.tick();

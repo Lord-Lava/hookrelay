@@ -533,11 +533,11 @@ Considered and deferred (not in v1): endpoint URL changed (needs `EndpointMutati
 
 ### 8.2 Send-time conditions (`EmailSendPolicy`)
 
-`organization.application.OrganizationEmailSendPolicy` answers one question per claimed message with one statement:
+`organization.application.OrganizationEmailSendPolicy` answers one question per claimed message with a few short reads:
 
 - invitation kinds: `SELECT 1 FROM organization_invitations i JOIN organizations o ON o.id = i.organization_id AND o.deactivated_at IS NULL WHERE i.id = ? AND i.organization_id = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? AND i.token_hash = ?`; no row → `CANCELLED` (`INVITATION_CLOSED`, or `TOKEN_REPLACED` when only the hash differs);
 - user-addressed kinds: the recipient user is `ACTIVE`, `email_verified`, not `email_claims_conflicted`, and `email_normalized` still equals the row's address (an address changed in Keycloak since enqueue is not mailed); otherwise `CANCELLED` (`RECIPIENT_INELIGIBLE`), except `MEMBER_REMOVED` for its removed user (membership not required) and `ACCOUNT_DELETION_REQUESTED` (any status);
-- organization-scoped kinds other than `ORGANIZATION_DEACTIVATED`: the organization is active.
+- organization-scoped kinds other than `ORGANIZATION_DEACTIVATED`: the organization is active, and the recipient is still a member (features review M2: a removed or departed member gets no more of the organization's mail, `RECIPIENT_INELIGIBLE`), except the removed user's own `MEMBER_REMOVED` copy (its subject is its recipient).
 
 The port's default implementation (no console) allows security kinds and **refuses** invitation kinds; `NotificationConfiguration` fails start-up when `hookrelay.console.enabled=true` and the bean is not the organization's (review M7). The check narrows but cannot close the race with a revocation that commits during the provider call; such an email carries a link that answers the uniform 404 `invitation-invalid` (accepted, documented).
 
@@ -564,6 +564,7 @@ The port's default implementation (no console) allows security kinds and **refus
 | `InvitationService.accept` (the reminder) | `INVITATION_CLOSED` |
 | `MembershipService` revoking a removed or demoted creator's invitations | `INVITATION_CLOSED` |
 | `OrganizationDeactivationService` (`revokeAllOpen`) | `ORGANIZATION_DEACTIVATED` |
+| `MembershipService.remove` (a removed or departing member's own waiting mails of the organization, `EmailNotificationService.cancelForRecipient`, before the removal's notices are queued; features review M2) | `RECIPIENT_INELIGIBLE` |
 | A.7's sweep of a deleting user's verified address, and offboarding transaction 2 (Section 14.2) | `RECIPIENT_DELETED` |
 
 A `SENDING` row is not touched (its worker owns it); the send-time check is the backstop for it and for operator SQL. Every row of this table has its own integration test (R7, Section 18 E3 and E4); cancellation wipes the content and the token hash in the same statement (R8). Each revocation statement of `InvitationRepository` that returns the revoked IDs passes them on; `revokeAllOpen` gains a `RETURNING id`.

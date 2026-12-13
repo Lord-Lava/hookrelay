@@ -33,6 +33,10 @@ public class EmailEligibilityRepository {
   private static final String ACTIVE_ORGANIZATION =
       "SELECT EXISTS (SELECT 1 FROM organizations WHERE id = ? AND deactivated_at IS NULL)";
 
+  private static final String MEMBER =
+      "SELECT EXISTS (SELECT 1 FROM organization_memberships"
+          + " WHERE organization_id = ? AND user_id = ?)";
+
   private final JdbcTemplate jdbc;
 
   public EmailEligibilityRepository(JdbcTemplate jdbc) {
@@ -77,6 +81,11 @@ public class EmailEligibilityRepository {
   public boolean organizationActive(UUID organizationId) {
     return Boolean.TRUE.equals(
         jdbc.queryForObject(ACTIVE_ORGANIZATION, Boolean.class, organizationId));
+  }
+
+  /** Whether {@code userId} is a member of the organization. */
+  public boolean member(UUID organizationId, UUID userId) {
+    return Boolean.TRUE.equals(jdbc.queryForObject(MEMBER, Boolean.class, organizationId, userId));
   }
 
   /**
