@@ -49,8 +49,8 @@ the Boot 4.1.2 ECS format (section 3).
 
 The runbooks were written by the remediation agents, not by the maintainer, so the maintainer is a
 non-author operator (P4). The operator uses only the access the procedure needs: SSH to both hosts
-from the allowlisted address and the Azure CLI for VM power, metrics and the provisioning drill's
-policy (GD-4 needs none); no extra storage-firewall or Azure role is granted for the game day.
+from the allowlisted address and the Azure CLI for VM power and metrics; no extra storage-firewall
+or Azure role is granted for the game day.
 
 Rules:
 
@@ -773,7 +773,8 @@ continue to collect phase data: it is the criterion's FAIL evidence, not a safet
 
 Staging only: this replaces the database of the deployment on `hr-staging` with a restore to the
 restore point `T_b`, and every write after `T_b` is lost (the RPO). The operator runs
-[restore-from-backup.md](../runbooks/restore-from-backup.md#actions) steps 1 to 6 verbatim; the
+[restore-from-backup.md](../runbooks/restore-from-backup.md#actions) steps 1 to 5 verbatim (GD-4
+step 10 replaces the runbook's step 6, whose `docker volume rm` is unguarded); the
 restore itself is `scripts/backup/restore-host.sh` (P9, merged with pull request #97; contract:
 [backup-restore.md, Real restore on the host](backup-restore.md#real-restore-on-the-host)). No
 volume is destroyed before the restore: the script restores into a new volume `<volume>-<UTC>`,
@@ -853,7 +854,8 @@ request #95 before the release candidate is tagged.
    whose path answers 410); a minute later they are `DEAD_LETTERED` (`HTTP_4XX`).
 3. **The host's secrets** (G4-2). The restore uses the rendered secrets directory of the host,
    `HOOKRELAY_SECRETS_DIR`, as a real disaster restore would: no drill credential and no drill
-   directory. Check that it is rendered and on safe storage (names and counts only, never a value):
+   directory. Check that it is rendered and on tmpfs with no unencrypted swap
+   (`check-secret-storage.py`; names and counts only, never a value):
 
    ```bash
    secrets_dir=$(sed -n 's/^HOOKRELAY_SECRETS_DIR=//p' /opt/hookrelay/deploy/.env.prod); echo "$secrets_dir"
@@ -866,8 +868,12 @@ request #95 before the release candidate is tagged.
    `pgbackrest-repo1-cipher-pass`; `secret storage exit=0` (tmpfs, no unencrypted swap); nothing
    from the first `find` and `no drill directory`. `restore-host.sh` reads only those two files: it
    copies them into a 0700 directory `/run/hookrelay/.restore.XXXXXXXX` on the same tmpfs (after
-   `check-secret-storage.py` passed for it), mounts them read-only into its containers, deletes them
-   on every exit and never prints them; the repository reads of the restore (`info`, `restore`,
+   `check-secret-storage.py` passed for it), mounts them read-only into its containers and never
+   prints them. It deletes the copies when it ends normally and when it ends on a trapped signal
+   (HUP, INT, TERM); a run killed by SIGKILL or the OOM killer leaves them until the next run
+   deletes them at its start, under the deployment lock (or section 22 of staging-deployment.md at
+   the lock). The `find` of step 6 catches that case, and the stop conditions below apply. The
+   repository reads of the restore (`info`, `restore`,
    `verify`, `repo-get`, `repo-ls`) therefore use the store's `rwdl` token, the deployment's own
    credential, which PostgreSQL also uses for archiving and the new full backup after the switch.
 4. **Backup under load, then the restore point `T_b`** (C7). Receiver:
@@ -919,11 +925,12 @@ request #95 before the release candidate is tagged.
 
    ```bash
    cd /opt/hookrelay
+   RUN=/run/hookrelay/gameday   # tmpfs (section 2): the log and the report stay here until step 6a is clean
    scripts/backup/restore-host.sh --target-name "$RP" --set "$LABEL" --expected "$GD_DIR/$RP.manifest.json" \
      --stop-services --no-start --confirm-host hr-staging \
-     --report "$GD_DIR/$RP.restore-report.json" 2>&1 | tee "$GD_DIR/$RP.restore.log"; echo "restore exit=${PIPESTATUS[0]}"
+     --report "$RUN/$RP.restore-report.json" 2>&1 | tee "$RUN/$RP.restore.log"; echo "restore exit=${PIPESTATUS[0]}"
    find /run/hookrelay -maxdepth 1 -name '.restore.*'
-   python3 - "$GD_DIR/$RP.restore-report.json" "$GD_DIR/$RP.manifest.json" <<'PY'
+   python3 - "$RUN/$RP.restore-report.json" "$GD_DIR/$RP.manifest.json" <<'PY'
    import json, sys
    report = json.load(open(sys.argv[1]))
    manifest = json.load(open(sys.argv[2]))
@@ -952,8 +959,36 @@ request #95 before the release candidate is tagged.
    `started: False` (`--no-start`: the backend has not run), `state: switched`, `problems: []`,
    and `counts equal the restore point manifest: True` (C7: equal, no range); the `find` prints
    nothing (the copies of the secrets are gone). Record `volume`, `previous_volume` and `timeline`
-   in the evidence. Before `restore.log` is quoted in the evidence, the hygiene grep of section 10
-   runs on it too: the script prints no secret, but a failing step's last log lines are pgBackRest's.
+   in the evidence.
+
+   **6a. Leak check of the restore's outputs** (G4-2), before anything of them is quoted, copied or
+   transferred. The script prints no secret, but a failing step's last log lines are pgBackRest's.
+   First the hygiene pattern of section 10, then a check against the actual values of the two
+   pgBackRest secret files; both print **counts only**:
+
+   ```bash
+   secrets_dir=$(sed -n 's/^HOOKRELAY_SECRETS_DIR=//p' /opt/hookrelay/deploy/.env.prod)
+   grep -cE "whsec[_]|hr_live[_]|SIGNING_ENCRYPTION_KEY[=].+|AGE-SECRET-KEY[-]|[?&]sig[=]|eyJ[A-Za-z0-9_-]{20,}|__Host-hr[_][a-z_]+[=][^[:space:]\`;]+|[a-z0-9]{3,24}[.]blob[.]core[.]windows[.]net" \
+     "$RUN/$RP.restore.log" "$RUN/$RP.restore-report.json"
+   # WARNING: never run the grep below without -c or -q: it would print the line that holds a secret.
+   for name in pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key; do
+     f=$secrets_dir/$name
+     # exactly one non-empty line: an empty pattern line would match every line
+     if [ -f "$f" ] && [ "$(grep -c '' "$f")" = 1 ] && [ "$(grep -c -x '' "$f")" = 0 ]; then
+       echo "$name: $(grep -c -F -f "$f" "$RUN/$RP.restore.log" "$RUN/$RP.restore-report.json" | tr '\n' ' ')"
+     else
+       echo "$name: NOT CHECKED (missing, or not exactly one non-empty line)"
+     fi
+   done
+   ```
+
+   Expected: `...restore.log:0` and `...restore-report.json:0` from the pattern grep, and for each
+   secret file `<name>: ...restore.log:0 ...restore-report.json:0`. `render-secrets.sh` writes each
+   value as one line without its trailing newline, so both files pass the one-line check;
+   `NOT CHECKED` is a finding (record it; nothing leaves tmpfs until it is resolved). Only when every
+   count is 0, copy the two files to the evidence directory:
+   `install -m 0600 "$RUN/$RP.restore.log" "$RUN/$RP.restore-report.json" "$GD_DIR/"`. Any count
+   above 0: the stop condition "secret value in an output" below applies.
 
    **Timelines.** Each restore promotes the cluster to a new timeline, and the script archives
    that timeline's history file and reads it back (`history_archived`) so that the next restore
@@ -1021,45 +1056,83 @@ request #95 before the release candidate is tagged.
    the same organizations; realm `hookrelay` present once
    (`SELECT count(*) FROM realm WHERE name = 'hookrelay'` in database `keycloak`: `1`); the counts
    of step 1 equal.
-10. **Remove the pre-restore volume** (G4-4; the runbook's step 6, with the maintainer's
-    confirmation given in advance for the game day). Only when **all** of these hold: step 6
-    printed `restore exit=0`, the report says `status: PASS` and `counts equal the restore point
-    manifest: True`, step 8 printed `deploy exit=0` after `deploy: deployed ...` (readiness `200`
-    and the smoke), and every expectation of step 9 holds (the replay and G-A1 included). Any
-    other outcome: do not run this step; the stop conditions below apply. Then:
+10. **Remove the pre-restore volume** (G4-4, with the maintainer's confirmation given in advance for
+    the game day; it replaces the runbook's step 6, whose `docker volume rm` is unguarded). Only
+    when **all** of these hold: step 6 printed `restore exit=0`, step 6a found nothing and copied the
+    report to `$GD_DIR`, step 8 printed `deploy exit=0` after `deploy: deployed ...` (readiness `200`
+    and the smoke), and every expectation of step 9 holds (the replay and G-A1 included). Any other
+    outcome: do not run this step; the stop conditions below apply. The guard fails closed: the
+    helper prints the volume to remove only from a readable report that says `PASS`, `exact`,
+    `switched`, with the counts equal to the restore point's manifest (the comparison of step 6)
+    and a `volume` equal to the one `HOOKRELAY_PG_VOLUME` names now; the shell then also requires
+    the name pattern of the deployment's PostgreSQL volumes (`restore-host.sh` names a restored
+    volume `<base>-<UTC>`, `<UTC>` as `%Y%m%dT%H%M%SZ`), the current volume's label
+    `com.hookrelay.restore.previous` (set by `restore-host.sh`) equal to it, no container using it,
+    and that it exists:
 
     ```bash
-    prev=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["previous_volume"] or "")' "$GD_DIR/$RP.restore-report.json")
     current=$(sed -n 's/^HOOKRELAY_PG_VOLUME=//p' /opt/hookrelay/deploy/.env.prod)
-    users=$(docker ps -a -q --filter "volume=$prev")
-    echo "previous=$prev current=$current containers using previous: ${users:-none}"
-    if [ -n "$prev" ] && [ "$prev" != "$current" ] && [ -z "$users" ] && docker volume inspect "$prev" >/dev/null 2>&1; then
+    prev=$(python3 - "$GD_DIR/$RP.restore-report.json" "$GD_DIR/$RP.manifest.json" "$current" <<'PY'
+    import json, sys
+    try:
+        report = json.load(open(sys.argv[1]))
+        manifest = json.load(open(sys.argv[2]))
+        previous = report.get('previous_volume')
+        ok = (bool(sys.argv[3]) and report.get('status') == 'PASS' and report.get('comparison') == 'exact'
+              and report.get('state') == 'switched' and report.get('counts') == manifest['tables']
+              and report.get('volume') == sys.argv[3] and isinstance(previous, str) and previous != sys.argv[3])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        ok = False
+    print(previous if ok else '')
+    PY
+    ) || prev=''
+    label=$(docker volume inspect -f '{{index .Labels "com.hookrelay.restore.previous"}}' "$current" 2>/dev/null) || label=''
+    users=error
+    [ -z "$prev" ] || users=$(docker ps -a -q --filter "volume=$prev") || users=error
+    echo "previous=${prev:-none} current=${current:-none} label=${label:-none} containers using previous: ${users:-none}"
+    if [ -n "$prev" ] && [[ $prev =~ ^hookrelay-prod_postgres_data(-[0-9]{8}T[0-9]{6}Z)?$ ]] && [ "$prev" != "$current" ] \
+       && [ "$label" = "$prev" ] && [ -z "$users" ] && docker volume inspect "$prev" >/dev/null 2>&1; then
       T_RM=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      docker volume rm "$prev" && echo "removed $prev at $T_RM"
+      { docker volume rm "$prev" >/dev/null && echo "removed $prev at $T_RM"; } || echo "NOT removed: docker volume rm failed"
     else
-      echo "NOT removed: no previous volume, it is the one HOOKRELAY_PG_VOLUME names, or a container uses it"
+      echo "NOT removed: the report, the volume names, the label or a container did not pass the guard"
     fi
     docker volume ls --filter name=hookrelay-prod_postgres_data --format '{{.Name}}'
     ```
 
     Expected: `previous=hookrelay-prod_postgres_data` on the first run (the volume of the earlier
-    restore on a re-run), `current=` the report's `volume`, `containers using previous: none`,
-    `removed hookrelay-prod_postgres_data at <UTC>`, and the listing shows only the volume
-    `HOOKRELAY_PG_VOLUME` names. `NOT removed` is a finding: record it, keep the volume and ask the
-    conductor (a container on it means something still mounts the pre-restore data). Record the
-    removal in the evidence (template section 4: the volume, `T_RM`, who ran it). **Consequence:**
-    from this step on, the rollback copy is gone. The pre-restore state of the database no longer
-    exists anywhere; the runbook's Rollback ("putting the previous volume back into service") is
-    no longer possible, and any later problem with the restored database is handled by a new
-    restore from the repository (a new restore point or `--latest`), not by switching back.
+    restore on a re-run), `current=` the report's `volume`, `label=` the same name as `previous=`,
+    `containers using previous: none`, `removed hookrelay-prod_postgres_data at <UTC>`, and the
+    listing shows only the volume `HOOKRELAY_PG_VOLUME` names. `NOT removed` is a finding: record
+    the printed line, keep the volume and ask the conductor (a container on it means something still
+    mounts the pre-restore data; `error` means `docker ps` failed). Record the removal in the
+    evidence (template section 4: the guard's line, the volume, `T_RM`, who ran it).
+    **Consequence:** from this step on, the rollback copy is gone. The pre-restore state of the
+    database no longer exists anywhere; the runbook's Rollback ("putting the previous volume back
+    into service") is no longer possible, and any later problem with the restored database is
+    handled by a new restore from the repository (a new restore point or `--latest`), not by
+    switching back.
 
 **Stop conditions.** `restore exit` 1, a report other than `PASS`, `counts equal ...: False`, or a
 Flyway failure: FAIL of criterion 7; step 10 does not run, keep every volume and log, never retry
 over it by deleting volumes. A secret value in the script's output, or a `.restore.*` directory left
 after the script has ended (the `find` of step 6; it holds copies of the host's backup secrets), is
-a global stop (section 5): delete that directory with `rm -rf`, quote nothing of the output, record
-the event (never the value) and escalate to the conductor; the store's backup token is rotated if
-its value reached any output.
+a global stop (section 5). So is any count above 0 in step 6a. Then:
+
+- quote, copy and transfer nothing of the affected output; delete it where it is
+  (`rm -f "$RUN/$RP.restore.log" "$RUN/$RP.restore-report.json"` on tmpfs, and the same names in
+  `$GD_DIR` if they were already copied), and delete a leftover `.restore.*` directory with `rm -rf`;
+  the affected files never go to the private operations repository (section 10);
+- record the event in the timeline: which file and which secret name, never the value;
+- escalate to the conductor, who treats it as a compromise of that secret
+  ([secret-compromise.md](../runbooks/secret-compromise.md)): the store's backup token
+  (`pgbackrest-repo1-azure-key`) is rotated as
+  [deploy/azure/README.md, step 10, "Rotation"](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta)
+  says; the cipher passphrase (`pgbackrest-repo1-cipher-pass`) cannot be changed in place and is
+  rotated with a new repository as
+  [docs/secrets.md](../secrets.md#rotating-the-backup-cipher-passphrase-a-new-repository) says. A
+  leftover `.restore.*` directory with every count of step 6a at 0 is still a stop (delete it,
+  record it as a finding), but needs no rotation.
 
 The script's last line says where the data is. `HOOKRELAY_PG_VOLUME still names ..., which is
 UNTOUCHED`: the old database is intact and the new volume removed; `deploy/bin/deploy.sh` brings
@@ -1248,10 +1321,12 @@ does not start, the runbook must say so: a deviation if it does not. Run it with
 following deploy-rollback-rollforward.md's "Rollback and roll-forward procedure". The rollback
 changes the backend image only: the checkout stays the candidate's, and with it `compose.prod.yml`'s
 external PostgreSQL volume, the one `HOOKRELAY_PG_VOLUME` names (GD-4's restored volume). Checking
-out `N1` itself would need the two keys `HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME` removed and
-would mount `hookrelay-prod_postgres_data` again, the pre-restore copy
-([deploy/README.md, Mandatory upgrade](../../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)):
-never on the game day.
+out `N1` itself would need the two keys `HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME` removed, and
+N-1's Compose file manages the volume `hookrelay-prod_postgres_data` itself
+([deploy/README.md, Mandatory upgrade](../../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)).
+After GD-4 step 10 removed that volume, Compose would create it again empty and PostgreSQL would
+initialise a fresh, empty cluster: the restored data stays in the volume N-1 does not mount, and the
+deployment would run without its data. Never on the game day.
 
 **G-A2** (if not done at provisioning) and **G-A3**: section 8.
 
@@ -1438,7 +1513,10 @@ game day; that is possible only for the rules with a live trigger above: record 
 - **Raw outputs** (`sampler.log`, `resources.log`, `alerts.log`, the `gd-prom.py` outputs,
   generator JSON, ledger and attempt analyses, restore reports) stay on the hosts and the
   workstation until the evidence is reviewed, then go to the private operations repository, not to
-  this one: they hold host identifiers and timing of a public host, but never a secret.
+  this one: they hold host identifiers and timing of a public host, but never a secret. GD-4's
+  restore log and report go there only after the leak check of GD-4 step 6a printed 0 for every
+  count; a log or report with a count above 0 is deleted from tmpfs (and from `$GD_DIR`) and is
+  never transferred, to the private operations repository or anywhere else.
 - **Never copied:** API keys, endpoint signing secrets, SAS tokens, cookies, identities, the storage
   account's name, the operator's address. GD-4 restores with the host's full secrets directory
   (G4-2), so the store's `rwdl` backup token and the cipher passphrase are in use during the
@@ -1483,11 +1561,10 @@ After the last exercise of a session:
 
 - receiver: every endpoint back to `/hook/ok` or disabled; generators ended
   (`systemctl list-units --type=scope | grep run-` shows none in `hr-gameday.slice`);
-- host: `docker ps -aq --filter name=hrdrill-` prints nothing; `/run/hookrelay/drill-secrets`
-  absent, and `find /run/hookrelay -maxdepth 1 \( -name '.restore.*' -o -name '.drill.*' \)` prints
-  nothing (the scripts' copies of the backup secrets); `docker network ls --filter name=hookrelay-restore -q`
-  prints nothing (no restore or drill left its network); the drill policy deleted
-  (`az storage container policy list ...` shows only the store's);
+- host: no drill policy or drill directory exists (GD-4 uses none; a leftover is a finding);
+  `find /run/hookrelay -maxdepth 1 \( -name '.restore.*' -o -name '.drill.*' \)` prints nothing (the
+  scripts' copies of the backup secrets); `docker network ls --filter name=hookrelay-restore -q`
+  prints nothing (no restore left its network);
   `tc qdisc show` inside Keycloak's namespace shows no `netem`; Keycloak connected to `data`;
 - the temporary Keycloak administrator deleted;
 - [staging-deployment.md, section 21](staging-deployment.md#21-host-security-egress-resources-and-health)
