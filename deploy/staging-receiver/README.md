@@ -10,8 +10,9 @@ application is relaxed and no private CA is injected anywhere.
 **Status (2026-12-12):** the project was exercised locally with Caddy's internal CA in place of
 ACME (routes, plain-HTTP mode, request log). Its host `hr-staging-receiver` (`Standard_B2ts_v2`)
 and the name `receiver.staging.hook-relay.dev` were provisioned on 2026-12-11; the project has not
-been deployed there yet. The acceptance check below is mandatory before the first beta deployment and in
-R9.2; the staging procedure is
+been deployed there yet. R8.3 made the acceptance check below mandatory before the first beta
+deployment; the beta host was deployed (2026-12-06) before any receiver host existed, so the check
+has not run and is owed by R9.2, which runs it on staging; the staging procedure is
 [staging-deployment.md, sections 12 and 20](../../docs/operations/staging-deployment.md#12-the-staging-receiver-on-hr-staging-receiver).
 Memory: the two services' limits (128 MiB each) fit the receiver VM's about 502 MiB free after
 provisioning without a change; keep `RECEIVER_LOG_DIR` on the data disk
