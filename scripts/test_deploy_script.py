@@ -1349,6 +1349,51 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode, name)
                 self.assertIn(name, result.stderr)
 
+    def test_givenEmailEnabledWithAMonthlyBudgetOfZero_whenChecked_thenRefused(self):
+        # Given: review M2; 0 turns the window off (no limit), and every Resend plan has a monthly quota
+        for value in ('0', '00'):
+            with self.subTest(value=value):
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                              HOOKRELAY_ENVIRONMENT='production',
+                              HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.hook-relay.dev',
+                              HOOKRELAY_EMAIL_BUDGET_DAILY='0', HOOKRELAY_EMAIL_BUDGET_MONTHLY=value)
+
+                # When
+                result = self.run_function('check_email_settings')
+
+                # Then
+                self.assertEqual(1, result.returncode)
+                self.assertIn('HOOKRELAY_EMAIL_BUDGET_MONTHLY must be greater than 0 while email is enabled',
+                              result.stderr)
+                self.assertIn('HOOKRELAY_EMAIL_ENABLED=false', result.stderr)
+
+    def test_givenEmailEnabledWithADailyBudgetOfZeroOrTheDefaultMonthly_whenChecked_thenAccepted(self):
+        # Given: a daily 0 turns the daily window off (a plan without a daily quota); an empty monthly
+        # value is the overlay's default of 500
+        for daily, monthly in (('0', '750'), ('0', ''), ('', '')):
+            with self.subTest(daily=daily, monthly=monthly):
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                              HOOKRELAY_ENVIRONMENT='production',
+                              HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.hook-relay.dev',
+                              HOOKRELAY_EMAIL_BUDGET_DAILY=daily, HOOKRELAY_EMAIL_BUDGET_MONTHLY=monthly)
+
+                # When
+                result = self.run_function('check_email_settings')
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenEmailDisabledWithAMonthlyBudgetOfZero_whenChecked_thenAccepted(self):
+        # Given: production before it sends (no share yet, docs/EMAIL_PLAN.md Section 7.5)
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='false',
+                      HOOKRELAY_EMAIL_BUDGET_DAILY='0', HOOKRELAY_EMAIL_BUDGET_MONTHLY='0')
+
+        # When
+        result = self.run_function('check_email_settings')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def test_givenConsoleEnabledWithEmailDisabled_whenChecked_thenRefusedAsTheBackendWould(self):
         # Given: CFG-EMAIL-CONSOLE (docs/EMAIL_PLAN.md E3)
         self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_CONSOLE_ENABLED='true',

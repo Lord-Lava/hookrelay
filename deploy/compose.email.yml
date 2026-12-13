@@ -18,7 +18,8 @@ services:
       # This environment's share of the Resend team that every environment shares
       # (docs/EMAIL_PLAN.md Section 7.5, decisions D-E58 and D-E60): emails per UTC day and per
       # rolling 31 days. The defaults are a third of the backends' 60 and 1,500; 0 turns a window off (no
-      # limit), it never means "no email".
+      # limit), it never means "no email". deploy.sh refuses a monthly 0 (every Resend plan has a monthly
+      # quota); a daily 0 disables the daily window.
       HOOKRELAY_EMAIL_BUDGET_DAILY: ${HOOKRELAY_EMAIL_BUDGET_DAILY:-20}
       HOOKRELAY_EMAIL_BUDGET_MONTHLY: ${HOOKRELAY_EMAIL_BUDGET_MONTHLY:-500}
     secrets:

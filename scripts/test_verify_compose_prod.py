@@ -3325,7 +3325,7 @@ class LiveHelpersTest(unittest.TestCase):
 
     # ==================== FAKE EMAIL PROVIDER (docs/EMAIL_PLAN.md E3) ====================
 
-    def test_givenSmokeEnvironment_whenWritten_thenEmailEnabledWithTheSmokeSenderAndNoBudget(self):
+    def test_givenSmokeEnvironment_whenWritten_thenEmailEnabledWithTheSmokeSenderAndTheLargestMonthlyBudget(self):
         with tempfile.TemporaryDirectory(prefix='verify-compose-prod-test-') as scratch:
             # Given
             path = Path(scratch) / 'env'
@@ -3333,12 +3333,15 @@ class LiveHelpersTest(unittest.TestCase):
             # When
             verify.smoke_env_file(path, 'image:local', Path(scratch) / 'secrets', 'postgres:local')
 
-            # Then: the console requires email under prod (CFG-21), so the stacks send to the fake
+            # Then: the console requires email under prod (CFG-21), so the stacks send to the fake; the
+            # fake has no quota, so the daily window is off, while a monthly budget of 0 would turn
+            # that window off too, which email enabled refuses (review M2): the largest one instead
             values = dict(line.split('=', 1) for line in path.read_text().splitlines() if line and not line.startswith('#'))
             self.assertEqual('true', values['HOOKRELAY_CONSOLE_ENABLED'])
             self.assertEqual('true', values['HOOKRELAY_EMAIL_ENABLED'])
             self.assertEqual(verify.SMOKE_FROM_ADDRESS, values['HOOKRELAY_EMAIL_FROM_ADDRESS'])
-            self.assertEqual(('0', '0'), (values['HOOKRELAY_EMAIL_BUDGET_DAILY'], values['HOOKRELAY_EMAIL_BUDGET_MONTHLY']))
+            self.assertEqual(('0', '100000000'),
+                             (values['HOOKRELAY_EMAIL_BUDGET_DAILY'], values['HOOKRELAY_EMAIL_BUDGET_MONTHLY']))
 
     def test_givenTlsMaterial_whenFakeResendOverrideRendered_thenHardenedAliasOnAnInternalNetwork(self):
         # Given

@@ -472,7 +472,9 @@ hookrelay:
         # up to 100,000,000; D-E45). The backends' shares sum to at most 60 per day and 1,500 per
         # 31 days across every environment; the defaults are a third of that, the beta sets 40 and
         # 1000. Messages beyond the budget wait, unchanged, for the next window, and fail EXPIRED
-        # only at their deadline.
+        # only at their deadline. With email enabled the monthly budget must be greater than 0
+        # (deploy/bin/deploy.sh refuses 0: every Resend plan has a monthly quota); a daily 0 disables
+        # the daily window.
         daily-limit: ${HOOKRELAY_EMAIL_BUDGET_DAILY:20}
         monthly-limit: ${HOOKRELAY_EMAIL_BUDGET_MONTHLY:500}
       invitations:

@@ -147,7 +147,8 @@ rows at least 32 days, so it never removes a row the window still counts.
 2. If this environment is the one above its need, raise its share in `deploy/.env.prod`
    (`HOOKRELAY_EMAIL_BUDGET_DAILY`, `HOOKRELAY_EMAIL_BUDGET_MONTHLY`) and lower another environment's
    share by the same amount, or upgrade the Resend plan (then raise the shares; a paid plan has no
-   daily quota, so set the daily share to 0). Deploy with `deploy.sh --recreate-backend`.
+   daily quota, so set the daily share to 0; the monthly share stays above 0, which `deploy.sh`
+   requires, because every plan has a monthly quota). Deploy with `deploy.sh --recreate-backend`.
 3. Held mail is claimed in priority order: security notices that signal a takeover first, then
    invitations, then member notices, then reminders. A message that outlasts its deadline in the hold
    ends `FAILED` `EXPIRED`.

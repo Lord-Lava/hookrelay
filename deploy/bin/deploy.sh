@@ -428,6 +428,13 @@ check_email_settings() {
 	for name in HOOKRELAY_EMAIL_BUDGET_DAILY HOOKRELAY_EMAIL_BUDGET_MONTHLY; do
 		[[ $(setting "$name") =~ ^[0-9]{0,9}$ ]] || fail "$name must be empty or a whole number (0 turns the window off)"
 	done
+	# A budget of 0 turns its window off, no limit (docs/EMAIL_PLAN.md Section 7.5). Every Resend plan
+	# has a monthly quota, so with email enabled the monthly budget must be above 0 (review M2); empty
+	# is the overlay's default, 500. A daily 0 stays legal: a paid plan has no daily quota. To send no
+	# email, set HOOKRELAY_EMAIL_ENABLED=false.
+	value=$(setting HOOKRELAY_EMAIL_BUDGET_MONTHLY)
+	[ -z "$value" ] || [ $((10#$value)) -gt 0 ] ||
+		fail "HOOKRELAY_EMAIL_BUDGET_MONTHLY must be greater than 0 while email is enabled: 0 turns the monthly window off (no limit), and every Resend plan has a monthly quota; to send no email set HOOKRELAY_EMAIL_ENABLED=false (docs/EMAIL_PLAN.md Section 7.5)"
 }
 
 # The SMTP settings that configure-realm.sh writes into the realm (AUTH_PLAN Q-A03, decisions D-A19,

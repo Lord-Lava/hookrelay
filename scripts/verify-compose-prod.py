@@ -3320,9 +3320,11 @@ def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hoo
                  'HOOKRELAY_ALERT_SMTP_TO': f'operations@{SMOKE_SMTP_DOMAIN}',
                  'HOOKRELAY_ALERT_SMTP_USERNAME': f'alerts@{SMOKE_SMTP_DOMAIN}',
                  # The console requires email under prod (CFG-21): the stacks send through the fake
-                 # provider of fake_resend_override, without a budget (it has no team quota).
+                 # provider of fake_resend_override, which has no team quota: no daily window, and the
+                 # largest monthly budget, because a monthly 0 (no limit) is refused while email is
+                 # enabled (docs/EMAIL_PLAN.md Section 7.5, review M2).
                  'HOOKRELAY_EMAIL_ENABLED': 'true', 'HOOKRELAY_EMAIL_FROM_ADDRESS': SMOKE_FROM_ADDRESS,
-                 'HOOKRELAY_EMAIL_BUDGET_DAILY': '0', 'HOOKRELAY_EMAIL_BUDGET_MONTHLY': '0'}
+                 'HOOKRELAY_EMAIL_BUDGET_DAILY': '0', 'HOOKRELAY_EMAIL_BUDGET_MONTHLY': '100000000'}
     lines = []
     for line in ENV_EXAMPLE.read_text(encoding='utf-8').splitlines():
         key = line.split('=', 1)[0]
