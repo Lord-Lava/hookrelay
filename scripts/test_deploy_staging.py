@@ -179,6 +179,21 @@ docker() {
         self.bash('ssh() { echo plain; }; verify_dashboard_pkce', success=False)
         self.bash('ssh() { printf "S256\\nS256\\n"; }; verify_dashboard_pkce', success=False)
 
+    def test_logical_backup_checksums_accept_lf_but_reject_unsafe_names(self):
+        start=SOURCE.index("import re,sys\n"+"stamp=sys.argv[2]; names=[]")
+        end=SOURCE.index("\nPYCODE",start)
+        code=SOURCE[start:end]
+        stamp="20261213T124910Z"
+        check=self.root/"checksums"
+        names=[f"hookrelay-{stamp}.dump.age",f"keycloak-{stamp}.dump.age",f"hookrelay-{stamp}.manifest.json",f"hookrelay-{stamp}.manifest-after.json"]
+        def run(files):
+            check.write_text("".join("a"*64+"  "+name+"\n" for name in files))
+            return subprocess.run(["python3","-c",code,str(check),stamp],capture_output=True).returncode
+        self.assertEqual(0,run(names))
+        self.assertNotEqual(0,run(names+[names[0]]))
+        self.assertNotEqual(0,run(names+["../outside"]))
+        self.assertNotEqual(0,run(names[1:]))
+
     def test_initial_tls_wait_is_read_only_and_retries_handshake(self):
         mock = r"""
 n=0

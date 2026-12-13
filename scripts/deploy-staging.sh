@@ -1225,7 +1225,7 @@ PYCODE
 import re,sys
 stamp=sys.argv[2]; names=[]
 for line in open(sys.argv[1]):
-    m=re.fullmatch(r'[0-9a-f]{64} [ *]([^/\\]+)\n?',line)
+    m=re.fullmatch(r'[0-9a-f]{64} [ *]([^/\\\r\n]+)',line.removesuffix('\n'))
     assert m,'malformed or unsafe checksum entry'; names.append(m[1])
 required={f'hookrelay-{stamp}.dump.age',f'keycloak-{stamp}.dump.age'}
 allowed=required|{f'hookrelay-{stamp}.manifest.json',f'hookrelay-{stamp}.manifest-after.json'}
