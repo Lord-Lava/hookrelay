@@ -28,6 +28,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -481,6 +482,33 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     assertThat(use.sentToday()).isEqualTo(1);
     assertThat(use.sentInWindow()).isEqualTo(3);
     assertThat(use.sending()).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "EXPIRED, true, 1",
+    "MAX_ATTEMPTS, true, 1",
+    "PROVIDER_IDEMPOTENCY_CONFLICT, true, 1",
+    "PROVIDER_REJECTED, true, 0",
+    "MAX_ATTEMPTS, false, 0",
+    "CONTENT_UNAVAILABLE, false, 0"
+  })
+  void givenFailedMessage_whenBudgetRead_thenCountedOnlyWhenARequestMayHaveDelivered(
+      FailureReason reason, boolean requestMade, int counted) {
+    // Given: a message that failed after a provider request (one the provider may have accepted
+    // before the outcome was lost) or before any
+    insert(START, MAX_AGE);
+    ClaimedEmail claimed = claimOne(START);
+    repository.failClaimed(
+        claimed.fence(OWNER), reason, requestMade ? "resend" : null, START.plusSeconds(1));
+
+    // When
+    BudgetUse use = repository.budgetUse(START.plusSeconds(2));
+
+    // Then: counted in both windows unless the provider refused it or no request was made
+    assertThat(use.sentToday()).isEqualTo(counted);
+    assertThat(use.sentInWindow()).isEqualTo(counted);
+    assertThat(use.sending()).isZero();
   }
 
   @Test

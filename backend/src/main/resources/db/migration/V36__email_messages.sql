@@ -95,8 +95,11 @@ CREATE TABLE email_messages (
 -- The claim: due waiting rows by priority, then due order (partial, so terminal rows cost nothing).
 CREATE INDEX idx_email_messages_due ON email_messages (priority, available_at, created_at)
     WHERE state IN ('PENDING', 'RETRY_SCHEDULED');
--- The sending budget: SENT rows by send time (docs/EMAIL_PLAN.md Section 7.5).
+-- The sending budget: SENT rows by send time (docs/EMAIL_PLAN.md Section 7.5), and FAILED rows after
+-- a provider request (the provider may have accepted one whose outcome was lost) by terminal time.
 CREATE INDEX idx_email_messages_sent ON email_messages (sent_at) WHERE state = 'SENT';
+CREATE INDEX idx_email_messages_failed_after_request ON email_messages (terminal_at)
+    WHERE state = 'FAILED' AND attempts > 0;
 -- Lease recovery, and the SENDING rows the budget counts as reserved.
 CREATE INDEX idx_email_messages_sending ON email_messages (locked_until) WHERE state = 'SENDING';
 -- Expiry of overdue rows.

@@ -311,6 +311,7 @@ CREATE TABLE email_messages (
     created_at TIMESTAMPTZ NOT NULL,
     sent_at TIMESTAMPTZ,
     terminal_at TIMESTAMPTZ,
+    erasure_pending BOOLEAN NOT NULL DEFAULT false,  -- Section 14.2: erased while SENDING
     CONSTRAINT uq_email_messages_dedupe UNIQUE (dedupe_key),
     -- Only waiting rows must be due before they expire; a terminal or sending row may be past it.
     CONSTRAINT ck_email_expiry CHECK (
@@ -327,6 +328,8 @@ CREATE TABLE email_messages (
     CONSTRAINT ck_email_terminal CHECK (
         (state IN ('SENT', 'FAILED', 'CANCELLED')) = (terminal_at IS NOT NULL)),
     CONSTRAINT ck_email_sent CHECK ((state = 'SENT') = (sent_at IS NOT NULL)),
+    CONSTRAINT ck_email_erasure CHECK (
+        NOT erasure_pending OR state IN ('PENDING', 'SENDING', 'RETRY_SCHEDULED')),
     -- Invitation rows hold the token's hash while they wait or send; it is cleared at the terminal
     -- transition (R8). Other kinds never hold one.
     CONSTRAINT ck_email_fingerprint CHECK (
@@ -338,8 +341,10 @@ CREATE TABLE email_messages (
 -- The claim: due waiting rows by priority, then due order (partial, so terminal rows cost nothing).
 CREATE INDEX idx_email_messages_due ON email_messages (priority, available_at, created_at)
     WHERE state IN ('PENDING', 'RETRY_SCHEDULED');
--- The sending budget: SENT rows by send time (Section 7.5).
+-- The sending budget: SENT rows by send time, FAILED rows after a request by terminal time (Section 7.5).
 CREATE INDEX idx_email_messages_sent ON email_messages (sent_at) WHERE state = 'SENT';
+CREATE INDEX idx_email_messages_failed_after_request ON email_messages (terminal_at)
+    WHERE state = 'FAILED' AND attempts > 0;
 -- Lease recovery.
 CREATE INDEX idx_email_messages_sending ON email_messages (locked_until)
     WHERE state = 'SENDING';
@@ -358,6 +363,7 @@ CREATE INDEX idx_email_messages_terminal ON email_messages (terminal_at)
     WHERE terminal_at IS NOT NULL;
 CREATE INDEX idx_email_messages_recipient_user ON email_messages (recipient_user_id)
     WHERE recipient_user_id IS NOT NULL;
+CREATE INDEX idx_email_messages_erasure_pending ON email_messages (id) WHERE erasure_pending;
 ```
 
 Notes:
@@ -478,7 +484,7 @@ Backoff after counted failure n (`retry_step = n`, 1-based): `step = min(retry.c
 
 **Absolute deadline** (R4). None of these touches `expires_at`; a held message that outlasts its deadline ends `FAILED` `EXPIRED` at the expiry step, counted with `reason="expired"`. A per-message delay that would reach `expires_at` fails the row at once instead. E5 tests each hold type with a message near its deadline and asserts `expires_at` is unchanged from enqueue to the terminal state.
 
-**The budget** (R2). Two windows, each with its own limit (D-E45, as changed by the maintainer): the UTC calendar day (`budget.daily-limit`) and the rolling 31 days before now (`budget.monthly-limit`); the backends' totals are 60 and 1,500, each environment's share is in the table below. Used budget in a window = the `SENT` rows whose `sent_at` lies in the window **plus** every `SENDING` row (an in-flight reservation). Counting happens inside the claim transaction under one advisory lock, so two instances never both take the last unit; a crash leaves its `SENDING` rows counted until recovery, never under-counted. Only accepted sends consume budget: a request that answered 4xx, 5xx or quota 429 sends nothing at Resend ("Resend doesn't queue or retry that email", Section 17) and frees its reservation.
+**The budget** (R2). Two windows, each with its own limit (D-E45, as changed by the maintainer): the UTC calendar day (`budget.daily-limit`) and the rolling 31 days before now (`budget.monthly-limit`); the backends' totals are 60 and 1,500, each environment's share is in the table below. Used budget in a window = the `SENT` rows whose `sent_at` lies in the window, **plus** the `FAILED` rows whose `terminal_at` lies in it and that made a provider request the provider did not refuse (`attempts > 0`, code not `PROVIDER_REJECTED`; review nit of E5: such a row may be one the provider accepted before its outcome was lost, then expired or met the safety stop, and the loop cannot tell it from one whose requests all failed, so it is counted, a rare conservative over-count; retention keeps these rows as long as `SENT` ones), **plus** every `SENDING` row (an in-flight reservation). Counting happens inside the claim transaction under one advisory lock, so two instances never both take the last unit; a crash leaves its `SENDING` rows counted until recovery, never under-counted. Only accepted sends consume budget: a request that answered 4xx, 5xx or quota 429 sends nothing at Resend ("Resend doesn't queue or retry that email", Section 17) and frees its reservation.
 
 **Splitting the shared Resend team** (R2, R11, D-E58, D-E60). One team serves staging, beta and production (maintainer, D-E58). The free plan gives the team 100 emails per UTC day and 3,000 per month, sent and received together, and a rate limit of 10 requests per second, all shared by every API key, every environment and every component: the three backends, Keycloak's SMTP mails (verification, reset) and Alertmanager's alert mails (verified, Section 17). HookRelay sees only its own sends, so each environment's backend budget is a static share and the other senders get the rest:
 

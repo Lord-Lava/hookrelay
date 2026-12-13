@@ -500,10 +500,11 @@ public class RetentionStore {
    * CANCELLED) whose terminal transition is older than the age. The {@code IS NOT NULL} predicate
    * lets the selection walk the partial index {@code idx_email_messages_terminal}; a row that is
    * still waiting or sending has no {@code terminal_at} and is never selected. Their content was
-   * wiped at the terminal transition. Nothing references these rows. A SENT row also stays until it
-   * is older than {@link #SENT_EMAIL_MIN_AGE}, so the email budget's rolling 31-day window never
-   * loses a row it counts (decision D-E45). Placeholders: age in seconds, the SENT floor in
-   * seconds, batch size.
+   * wiped at the terminal transition. Nothing references these rows. A row the email budget counts
+   * (SENT, or FAILED after a request the provider did not refuse, {@code
+   * EmailMessageRepository.BUDGET_COUNTED_FAILURE}) also stays until it is older than {@link
+   * #SENT_EMAIL_MIN_AGE}, so the budget's rolling 31-day window never loses a row it counts
+   * (decision D-E45). Placeholders: age in seconds, the floor in seconds, batch size.
    */
   private static final String PURGE_EMAIL_MESSAGES =
       """
@@ -512,7 +513,10 @@ public class RetentionStore {
           FROM email_messages m
           WHERE m.terminal_at IS NOT NULL
             AND m.terminal_at < statement_timestamp() - (? * interval '1 second')
-            AND (m.state <> 'SENT' OR m.sent_at < statement_timestamp() - (? * interval '1 second'))
+            AND (NOT (m.state = 'SENT'
+                      OR (m.state = 'FAILED' AND m.attempts > 0
+                          AND m.last_error_code IS DISTINCT FROM 'PROVIDER_REJECTED'))
+                 OR m.terminal_at < statement_timestamp() - (? * interval '1 second'))
           ORDER BY m.terminal_at
           LIMIT ?
           FOR UPDATE OF m SKIP LOCKED

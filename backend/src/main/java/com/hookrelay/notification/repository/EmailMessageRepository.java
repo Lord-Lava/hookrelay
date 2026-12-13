@@ -290,19 +290,32 @@ public class EmailMessageRepository {
   private static final String LOCK_BUDGET = "SELECT pg_advisory_xact_lock(:key)";
 
   /**
+   * A FAILED row the budget counts: a provider request was made and the provider did not refuse it,
+   * so it may have accepted one whose outcome was lost (a crash or a lost database before the
+   * outcome write, then expiry or the safety stop). Counted at its terminal time, the closest time
+   * the row records. {@code RetentionStore} keeps these rows as long as SENT ones.
+   */
+  public static final String BUDGET_COUNTED_FAILURE =
+      "state = 'FAILED' AND attempts > 0 AND last_error_code IS DISTINCT FROM 'PROVIDER_REJECTED'";
+
+  /**
    * The budget already used: SENT rows of the current UTC day and of the rolling window {@link
-   * #MONTHLY_WINDOW}, plus every SENDING row (an in-flight reservation; a crashed one stays
-   * reserved until recovery, never under-counted).
+   * #MONTHLY_WINDOW} and the FAILED rows of {@link #BUDGET_COUNTED_FAILURE} in them, plus every
+   * SENDING row (an in-flight reservation; a crashed one stays reserved until recovery, never
+   * under-counted).
    */
   private static final String BUDGET_USE =
       """
       SELECT
           (SELECT count(*) FROM email_messages WHERE state = 'SENT' AND sent_at >= :dayStart)
-              AS sent_today,
+          + (SELECT count(*) FROM email_messages
+              WHERE %1$s AND terminal_at >= :dayStart) AS sent_today,
           (SELECT count(*) FROM email_messages WHERE state = 'SENT' AND sent_at > :windowStart)
-              AS sent_in_window,
+          + (SELECT count(*) FROM email_messages
+              WHERE %1$s AND terminal_at > :windowStart) AS sent_in_window,
           (SELECT count(*) FROM email_messages WHERE state = 'SENDING') AS sending
-      """;
+      """
+          .formatted(BUDGET_COUNTED_FAILURE);
 
   /**
    * The claim: due waiting rows by priority and then due order (D-E46), except a row whose erasure
