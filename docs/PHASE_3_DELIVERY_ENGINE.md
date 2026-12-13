@@ -723,7 +723,7 @@ Configuration lives in `DeliveryDispatcherProperties` (prefix `hookrelay.deliver
 | `hookrelay.delivery.transport.handshake-timeout` | `3s` | Socket read timeout during the TLS handshake |
 | `hookrelay.delivery.transport.response-timeout` | `5s` | Socket read timeout after the request was sent |
 | `hookrelay.delivery.transport.total-timeout` | `10s` | Bound of the whole attempt (watchdog abort); must be positive |
-| `hookrelay.delivery.transport.max-response-body-bytes` | `8192` | Response-body preview kept per attempt (maximum 1 MiB) |
+| `hookrelay.delivery.transport.max-response-body-bytes` | `8192` | Response-body bytes read per attempt before reading stops (maximum 1 MiB); no body is stored |
 | `hookrelay.delivery.transport.max-connections` | `16` | Connection pool size; connections are never reused |
 | `hookrelay.delivery.transport.max-connections-per-route` | `max-connections` | Per pinned `IP:port`; several endpoints can share one route |
 | `hookrelay.delivery.transport.ssl-bundle` | unset | Spring Boot SSL bundle that verifies receiver certificates |

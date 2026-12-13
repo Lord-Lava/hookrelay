@@ -36,6 +36,7 @@ import com.hookrelay.delivery.application.DeliveryQueryService;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.domain.WebhookHeaders;
+import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.api.ConsoleEndpointController;
 import com.hookrelay.endpoint.api.ConsoleEndpointSubscriptionController;
 import com.hookrelay.endpoint.api.CreatedEndpointResponse;
@@ -2033,7 +2034,10 @@ class OpenApiContractTest {
           List.of(
               TRANSPORT + "givenHttpStatus_whenSend_thenOutcomeAndErrorCodeMatch",
               E2E
-                  + "givenSubscribedTlsReceiver_whenEventIngestedOverHttp_thenDeliveredAndSignatureVerifiedIndependently"),
+                  + "givenSubscribedTlsReceiver_whenEventIngestedOverHttp_thenDeliveredAndSignatureVerifiedIndependently",
+              TRANSPORT + "givenOversizedBody_whenSend_thenBodyTruncatedToCapAndStatusPreserved",
+              "com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest#"
+                  + "databaseRejectsCrossProjectReferencesInvalidStateAndRawResponseStorage"),
           "408",
           List.of(TRANSPORT + "givenHttpStatus_whenSend_thenOutcomeAndErrorCodeMatch"),
           "429",
@@ -2753,6 +2757,28 @@ class OpenApiContractTest {
     // Then: the receiver-response semantics are documented and proven on the transport
     assertThat(names(at(delivered, "responses")))
         .containsExactlyInAnyOrderElementsOf(WEBHOOK_PROOFS.keySet());
+  }
+
+  @Test
+  void givenWebhook2xxResponse_whenDescribed_thenStatesTheTransportReadBoundAndNoStoredBody() {
+    // Given: the transport's default read bound, in KiB
+    long boundKib =
+        new WebhookTransportProperties(null, null, null, 0, 0, 0).maxResponseBodyBytes() / 1024;
+
+    // When
+    String description =
+        at(spec, "webhooks", "eventDelivered", "post", "responses", "2XX")
+            .get("description")
+            .toString()
+            .replaceAll("\\s+", " ");
+
+    // Then: the bound is the transport's, the body is never stored, and nothing says it is kept
+    // (the guide said "kept as a diagnostic preview" although no attempt stores a body)
+    assertThat(description)
+        .contains("stops reading the response body once it exceeds " + boundKib + " KiB")
+        .contains("stores none of it")
+        .doesNotContainIgnoringCase("preview")
+        .doesNotContainIgnoringCase("kept");
   }
 
   @Test

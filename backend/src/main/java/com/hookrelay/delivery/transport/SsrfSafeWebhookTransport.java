@@ -298,7 +298,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
    * @param headers additional HTTP headers to include in the request; only {@code webhook-id},
    *     {@code webhook-timestamp} and {@code webhook-signature} are accepted, and
    *     reserved/transport headers are rejected
-   * @return the transport result with status code and bounded body preview
+   * @return the transport result with the status code and the bounded body read
    * @throws TransportException if the request cannot be sent safely or fails
    */
   public TransportResult send(String url, byte[] body, Map<String, String> headers)

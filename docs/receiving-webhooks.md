@@ -25,8 +25,9 @@ the signer cannot drift apart silently. The design decision is recorded as ADR-0
   3 seconds for the TLS handshake and 5 seconds for the response, so acknowledge first and process
   asynchronously. Only a final `2xx` (for example `200`, `202` or `204`) marks a delivery as
   delivered.
-- HookRelay keeps at most the first 8 KiB of your response body as a diagnostic preview and
-  discards the rest. Do not return sensitive data in webhook responses.
+- HookRelay stops reading your response body once it exceeds 8 KiB and stores none of it: no
+  response body appears in the API or the dashboard. Do not return sensitive data in webhook
+  responses.
 
 ## 2. Headers
 

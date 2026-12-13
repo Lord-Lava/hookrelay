@@ -8,12 +8,14 @@ import java.time.Instant;
  *
  * <p>{@link SsrfSafeWebhookTransport} returns it when an HTTP response arrived. The delivery worker
  * also builds one, with status code {@code 0} and no body, from a classified {@link
- * TransportException}. The response body is bounded: at most {@link
- * WebhookTransportProperties#maxResponseBodyBytes()} bytes are kept as a diagnostic preview, and
- * full bodies are never retained.
+ * TransportException}. The transport stops reading a response body once it exceeds {@link
+ * WebhookTransportProperties#maxResponseBodyBytes()} bytes, which bounds the read. Nothing
+ * downstream uses the body: the delivery worker neither stores nor logs it, the attempts table
+ * refuses one ({@code ck_attempt_response} of migration V10) and no API returns one.
  *
  * @param statusCode HTTP status code, or {@code 0} when no response was received
- * @param body bounded response-body preview, or {@code null} when none was read
+ * @param body the response body as read, cut at the byte cap and then marked {@code [truncated]},
+ *     or {@code null} when none was read
  * @param sentAt instant the request was handed to the HTTP client (before connect and TLS)
  * @param outcome attempt outcome; for a response it follows the status code
  * @param durationMs for a response, milliseconds from {@code sentAt} until the status line and

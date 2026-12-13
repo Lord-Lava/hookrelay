@@ -2,6 +2,7 @@ package com.hookrelay.docs;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -41,6 +42,28 @@ class ReceivingWebhooksDocumentationTest {
         .contains("v1,2p98YlZF9tFBn6BvFh/QzxANxb+pXs80YrQfw+U01L0=")
         .contains("whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=")
         .contains("-macopt hexkey:");
+  }
+
+  // ==================== RESPONSE BODY TESTS ====================
+
+  @Test
+  void givenDeliveryRequestSection_whenRead_thenStatesTheTransportReadBoundAndNoStoredBody() {
+    // Given: the transport's default read bound, in KiB, and section 1 on one line
+    long boundKib =
+        new WebhookTransportProperties(null, null, null, 0, 0, 0).maxResponseBodyBytes() / 1024;
+    String section =
+        document
+            .substring(
+                document.indexOf("## 1. Delivery request"), document.indexOf("## 2. Headers"))
+            .replaceAll("\\s+", " ");
+
+    // When / Then: the bound is the transport's, the body is never stored, and nothing says it is
+    // kept (the section said "keeps ... as a diagnostic preview" although no attempt stores one)
+    assertThat(section)
+        .contains("stops reading your response body once it exceeds " + boundKib + " KiB")
+        .contains("stores none of it")
+        .doesNotContainIgnoringCase("preview")
+        .doesNotContainIgnoringCase("keeps");
   }
 
   // ==================== STRUCTURE TESTS ====================
