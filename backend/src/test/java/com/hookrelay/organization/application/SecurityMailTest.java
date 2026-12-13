@@ -345,7 +345,7 @@ class SecurityMailTest {
             null,
             new Budget(0, 0),
             null,
-            new Limits(recipientsPerEvent, null, null, null, null, null),
+            new Limits(recipientsPerEvent, null, null, null, null, null, null),
             null,
             new ResendProperties(
                 "https://127.0.0.1:1", "re_synthetic_not_a_secret", null, null, null, null, null));

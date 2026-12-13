@@ -410,13 +410,16 @@ public class EmailMessageRepository {
       """;
 
   /**
-   * The security cap of Section 15: the organization's security-kind rows created since {@code
-   * :since}, saturating at {@code :cap} (idx_email_messages_org_created); no lock.
+   * The security cap of Section 15: the organization's security-kind rows of one bucket created
+   * since {@code :since}, saturating at {@code :cap} (idx_email_messages_org_created); no lock.
+   * Signing-secret rotations have a bucket of their own (decision D-E69), so a burst of them never
+   * uses up the bucket of the other security kinds.
    */
   private static final String SECURITY_LOAD =
       """
       SELECT count(*) FROM (SELECT 1 FROM email_messages
           WHERE organization_id = :organizationId AND subject_type <> 'INVITATION'
+            AND (kind = 'ENDPOINT_SIGNING_SECRET_ROTATED') = :rotations
             AND created_at > :since
           LIMIT :cap) recent
       """;
@@ -598,16 +601,21 @@ public class EmailMessageRepository {
   }
 
   /**
-   * How many security-kind messages the organization had created after {@code since}, at most
-   * {@code cap} (the security cap of Section 15; a plain read, approximate under concurrency).
+   * How many security-kind messages of one bucket the organization had created after {@code since},
+   * at most {@code cap} (the security cap of Section 15; a plain read, approximate under
+   * concurrency).
+   *
+   * @param rotations the bucket of {@code ENDPOINT_SIGNING_SECRET_ROTATED} (D-E69), else that of
+   *     the other security kinds
    */
-  public int securityLoad(UUID organizationId, Instant since, int cap) {
+  public int securityLoad(UUID organizationId, Instant since, int cap, boolean rotations) {
     Objects.requireNonNull(organizationId, "organizationId");
     Integer count =
         jdbc.queryForObject(
             SECURITY_LOAD,
             new MapSqlParameterSource()
                 .addValue("organizationId", organizationId)
+                .addValue("rotations", rotations)
                 .addValue("since", Timestamp.from(since))
                 .addValue("cap", cap),
             Integer.class);

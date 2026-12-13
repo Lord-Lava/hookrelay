@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.notification.application.EmailDispatchJob;
 import com.hookrelay.notification.application.NotificationEmailProperties;
+import com.hookrelay.notification.domain.EmailKind;
 import com.hookrelay.notification.infrastructure.resend.ResendClient;
 import com.hookrelay.notification.infrastructure.resend.ResendEmailSender;
 import com.hookrelay.testsupport.OpenApiContract;
@@ -71,6 +72,7 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
   private static final String API_KEY = "re_synthetic_security_email_test_key";
   private static final FakeResendServer RESEND = FakeResendServer.start(API_KEY);
   private static final int SECURITY_CAP = 100;
+  private static final int ROTATION_CAP = 20;
 
   @DynamicPropertySource
   static void console(DynamicPropertyRegistry registry) {
@@ -235,7 +237,7 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
     ConsoleUser owner = fixtures.user("owner");
     UUID organization = fixtures.organization("Acme", members(owner, "owner"));
     UUID project = fixtures.project(organization, "Payments");
-    insertRecentSecurityMails(organization, SECURITY_CAP - 1);
+    insertRecentSecurityMails(organization, SECURITY_CAP - 1, EmailKind.MEMBER_LEFT);
     double suppressedBefore = counter("api_key_created", "suppressed");
 
     // When: the mail that reaches the cap, then two above it
@@ -259,6 +261,67 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
   }
 
   // ==================== ENDPOINTS ====================
+
+  @Test
+  void givenRotationCapMinusOneRecent_whenSecretRotatedThrice_thenOneMoreMailThenSuppressed()
+      throws Exception {
+    // Given: one owner, a machine key's endpoint and rotation cap - 1 recent rotation mails
+    // (decision D-E69: rotations have their own hourly bucket)
+    ConsoleUser owner = fixtures.user("owner");
+    UUID organization = fixtures.organization("Acme", members(owner, "owner"));
+    StoredApiKey key = fixtures.apiKey(fixtures.project(organization, "Payments"), "machine");
+    String endpoint = createEndpoint(key);
+    insertRecentSecurityMails(
+        organization, ROTATION_CAP - 1, EmailKind.ENDPOINT_SIGNING_SECRET_ROTATED);
+    double suppressedBefore = counter("endpoint_signing_secret_rotated", "suppressed");
+
+    // When: the rotation that reaches the cap, then two above it
+    for (int index = 0; index < 3; index++) {
+      OpenApiContract.expect(rotate(key, endpoint), 200);
+    }
+
+    // Then: every rotation is committed; one mail queued, two suppressed
+    assertThat(recipientsOf("ENDPOINT_SIGNING_SECRET_ROTATED"))
+        .filteredOn(owner.email()::equals)
+        .hasSize(1);
+    assertThat(counter("endpoint_signing_secret_rotated", "suppressed") - suppressedBefore)
+        .isEqualTo(2.0);
+  }
+
+  @Test
+  void givenRotationBurst_whenKeyCreated_thenTheApiKeyMailIsStillQueued() throws Exception {
+    // Given: a burst of rotation mails above the general security cap (D-E69)
+    ConsoleUser owner = fixtures.user("owner");
+    UUID organization = fixtures.organization("Acme", members(owner, "owner"));
+    UUID project = fixtures.project(organization, "Payments");
+    insertRecentSecurityMails(
+        organization, SECURITY_CAP, EmailKind.ENDPOINT_SIGNING_SECRET_ROTATED);
+
+    // When
+    OpenApiContract.expect(createKey(owner, project, "after the burst"), 201);
+
+    // Then: rotations never use up the bucket of the other security kinds
+    assertThat(recipientsOf("API_KEY_CREATED")).containsExactly(owner.email());
+  }
+
+  @Test
+  void givenGeneralSecurityCapReached_whenSecretRotated_thenTheRotationMailIsStillQueued()
+      throws Exception {
+    // Given: the other security kinds at their cap
+    ConsoleUser owner = fixtures.user("owner");
+    UUID organization = fixtures.organization("Acme", members(owner, "owner"));
+    StoredApiKey key = fixtures.apiKey(fixtures.project(organization, "Payments"), "machine");
+    String endpoint = createEndpoint(key);
+    insertRecentSecurityMails(organization, SECURITY_CAP, EmailKind.MEMBER_LEFT);
+
+    // When
+    OpenApiContract.expect(rotate(key, endpoint), 200);
+
+    // Then
+    assertThat(recipientsOf("ENDPOINT_SIGNING_SECRET_ROTATED"))
+        .filteredOn(owner.email()::equals)
+        .hasSize(1);
+  }
 
   @Test
   void givenMachineRotation_whenCommitted_thenSecurityGroupNotifiedWithKeyPrefixActorAndHostOnly()
@@ -555,6 +618,23 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
         "{\"name\": " + mapper.writeValueAsString(name) + "}");
   }
 
+  private String createEndpoint(StoredApiKey key) throws Exception {
+    HttpResponse<String> endpoint =
+        machine.send(
+            "POST",
+            "/v1/endpoints",
+            key.rawKey(),
+            "{\"url\": \"" + ProjectResourceFixtures.newUrl() + "\"}",
+            Map.of());
+    OpenApiContract.expect(endpoint, 201);
+    return mapper.readTree(endpoint.body()).path("id").asString();
+  }
+
+  private HttpResponse<String> rotate(StoredApiKey key, String endpoint) throws Exception {
+    return machine.send(
+        "POST", "/v1/endpoints/" + endpoint + "/rotate-secret", key.rawKey(), null, Map.of());
+  }
+
   private static String memberPath(Team team, ConsoleUser member) {
     return "/v1/console/organizations/" + team.organization() + "/members/" + member.id();
   }
@@ -611,7 +691,7 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
    * {@code count} security-kind rows of the organization created just now (cancelled,
    * content-free).
    */
-  private void insertRecentSecurityMails(UUID organization, int count) {
+  private void insertRecentSecurityMails(UUID organization, int count, EmailKind kind) {
     ConsoleUser holder = fixtures.user("holder");
     for (int index = 0; index < count; index++) {
       jdbc.update(
@@ -619,13 +699,16 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
           INSERT INTO email_messages (id, kind, organization_id, recipient_user_id,
               recipient_address, subject_type, subject_id, dedupe_key, priority, template_version,
               state, last_error_code, available_at, expires_at, created_at, terminal_at)
-          VALUES (gen_random_uuid(), 'MEMBER_LEFT', ?, ?, ?, 'MEMBERSHIP', gen_random_uuid(),
-              'MEMBER_LEFT:' || gen_random_uuid(), 3, 1, 'CANCELLED', 'EMAIL_DISABLED',
+          VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, gen_random_uuid(),
+              ? || ':' || gen_random_uuid(), 3, 1, 'CANCELLED', 'EMAIL_DISABLED',
               ?, CAST(? AS timestamptz) + interval '1 hour', ?, ?)
           """,
+          kind.name(),
           organization,
           holder.id(),
           holder.email().toLowerCase(Locale.ROOT),
+          kind.subjectType().name(),
+          kind.name(),
           Timestamp.from(clock.instant()),
           Timestamp.from(clock.instant()),
           Timestamp.from(clock.instant()),

@@ -369,8 +369,9 @@ the others are the plan's proposed defaults. Durations use Spring Boot's syntax.
 | `hookrelay.notification.email.limits.invitation-emails-per-organization-address` | relaxed | `3` (1 to 100; approved) per `recipient-window` | = | = | = | = | = | internal | EMAIL E3 |
 | `hookrelay.notification.email.limits.invitation-emails-per-address` | relaxed | `10` (the per-organization value to 1000; approved) per `recipient-window` | = | = | = | = | = | internal | EMAIL E3 |
 | `hookrelay.notification.email.limits.recipient-window` | relaxed | `24h` (1 h to 7 d; approved) | = | = | = | = | = | internal | EMAIL E3 |
-| `hookrelay.notification.email.limits.security-emails-per-organization` | relaxed | `100` (1 to 10,000; approved) per `security-window` | = | = | = | = | = | internal | EMAIL E4 |
+| `hookrelay.notification.email.limits.security-emails-per-organization` | relaxed | `100` (1 to 10,000; approved) per `security-window`, signing-secret rotations excluded | = | = | = | = | = | internal | EMAIL E4 |
 | `hookrelay.notification.email.limits.security-window` | relaxed | `1h` (1 min to 24 h; approved) | = | = | = | = | = | internal | EMAIL E4 |
+| `hookrelay.notification.email.limits.rotation-emails-per-organization` | relaxed | `20` (1 to 10,000; PROPOSED, D-E69) per `security-window`: signing-secret rotation emails, a bucket of their own beside the 100 of the other security kinds | = | = | = | = | = | internal | EMAIL review fix |
 | `hookrelay.notification.email.capture.directory` | `HOOKRELAY_EMAIL_CAPTURE_DIR` (local profile) | unset | `${java.io.tmpdir}/hookrelay-email-capture` | a temporary directory per test | refused (CFG-19) | refused | refused | local only (the files hold invitation links) | EMAIL E2 |
 | `hookrelay.notification.email.capture.max-files` | relaxed | `200` (1 to 10,000; the oldest messages are deleted beyond it) | = | = | unused | unused | unused | internal | EMAIL E2 |
 | `hookrelay.notification.email.resend.base-url` | relaxed | `https://api.resend.com` | = | the loopback test fake | exactly the default (CFG-20); no trust-store or proxy setting exists | = | = | internal | EMAIL E1, E2 |

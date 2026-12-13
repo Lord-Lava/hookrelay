@@ -74,7 +74,7 @@ public class EmailNotificationService {
   /** Organizations whose suppression WARN line was written within the last window, bounded. */
   private static final int MAX_WARNED_ORGANIZATIONS = 10_000;
 
-  private final Map<UUID, Instant> capWarnedAt = new ConcurrentHashMap<>();
+  private final Map<CapBucket, Instant> capWarnedAt = new ConcurrentHashMap<>();
 
   private final EmailMessageRepository repository;
   private final EmailContentCipher cipher;
@@ -249,12 +249,15 @@ public class EmailNotificationService {
   // ==================== SECURITY NOTIFICATIONS (E4) ====================
 
   /**
-   * Whether the organization's security notifications stay below the cap of Section 15 ({@code
-   * limits.security-emails-per-organization} per {@code limits.security-window}): a plain read of
-   * its recent security-kind rows, without a lock, so it is approximate under concurrency by design
-   * and never serializes the action (D-E23). Over the cap the event's {@code recipients} mails are
-   * counted as suppressed ({@code reason="security_cap"}) after the commit and one WARN line per
-   * organization and window is written; the action itself is never refused (D-E29, R10).
+   * Whether the organization's security notifications stay below the cap of Section 15 per {@code
+   * limits.security-window}: {@code limits.rotation-emails-per-organization} for signing-secret
+   * rotations, a bucket of their own so that a burst of rotations never suppresses role-change,
+   * API-key or member mails (decision D-E69), and {@code limits.security-emails-per-organization}
+   * for the other security kinds. A plain read of the bucket's recent rows, without a lock, so it
+   * is approximate under concurrency by design and never serializes the action (D-E23). Over the
+   * cap the event's {@code recipients} mails are counted as suppressed ({@code
+   * reason="security_cap"}) after the commit and one WARN line per organization, bucket and window
+   * is written; the action itself is never refused (D-E29, R10).
    */
   public boolean securityCapAllows(EmailKind kind, UUID organizationId, int recipients) {
     if (organizationId == null || recipients <= 0) {
@@ -262,28 +265,36 @@ public class EmailNotificationService {
     }
     NotificationEmailProperties.Limits limits = properties.limits();
     Instant now = clock.instant();
-    int cap = limits.securityEmailsPerOrganization();
-    int load = repository.securityLoad(organizationId, now.minus(limits.securityWindow()), cap);
+    boolean rotations = kind == EmailKind.ENDPOINT_SIGNING_SECRET_ROTATED;
+    int cap =
+        rotations ? limits.rotationEmailsPerOrganization() : limits.securityEmailsPerOrganization();
+    int load =
+        repository.securityLoad(organizationId, now.minus(limits.securityWindow()), cap, rotations);
     if (load < cap) {
       return true;
     }
     for (int recipient = 0; recipient < recipients; recipient++) {
       countAfterCommit(kind, Outcome.SUPPRESSED, SECURITY_CAP);
     }
-    Instant warned = capWarnedAt.get(organizationId);
+    CapBucket bucket = new CapBucket(organizationId, rotations);
+    Instant warned = capWarnedAt.get(bucket);
     if (warned == null || !warned.plus(limits.securityWindow()).isAfter(now)) {
       if (capWarnedAt.size() >= MAX_WARNED_ORGANIZATIONS) {
         capWarnedAt.clear();
       }
-      capWarnedAt.put(organizationId, now);
+      capWarnedAt.put(bucket, now);
       LOG.atWarn()
           .setMessage("Security notifications suppressed: the organization reached its hourly cap")
           .addKeyValue("kind", kind.name())
           .addKeyValue("organizationId", organizationId)
+          .addKeyValue("rotations", rotations)
           .log();
     }
     return false;
   }
+
+  /** One organization's bucket of the security cap, for the throttled WARN line. */
+  private record CapBucket(UUID organizationId, boolean rotations) {}
 
   /**
    * Counts and logs (without an address) a security notification that could not be prepared: a

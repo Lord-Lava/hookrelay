@@ -413,9 +413,11 @@ public record NotificationEmailProperties(
    * @param invitationEmailsPerAddress the same across all organizations (default 10, at least the
    *     per-organization value, at most 1000)
    * @param recipientWindow the trailing window of both address caps (default 24 h, 1 h to 7 d)
-   * @param securityEmailsPerOrganization security-kind emails enqueued per organization per {@code
-   *     securityWindow} (default 100, 1 to 10,000)
+   * @param securityEmailsPerOrganization security-kind emails other than signing-secret rotations
+   *     enqueued per organization per {@code securityWindow} (default 100, 1 to 10,000)
    * @param securityWindow the trailing window of the security cap (default 1 h, 1 min to 24 h)
+   * @param rotationEmailsPerOrganization signing-secret rotation emails enqueued per organization
+   *     per {@code securityWindow}, a bucket of their own (decision D-E69; default 20, 1 to 10,000)
    */
   public record Limits(
       Integer recipientsPerEvent,
@@ -423,7 +425,8 @@ public record NotificationEmailProperties(
       Integer invitationEmailsPerAddress,
       Duration recipientWindow,
       Integer securityEmailsPerOrganization,
-      Duration securityWindow) {
+      Duration securityWindow,
+      Integer rotationEmailsPerOrganization) {
 
     public Limits {
       recipientsPerEvent = within(recipientsPerEvent, 25, 1, 100, "limits.recipients-per-event");
@@ -462,10 +465,17 @@ public record NotificationEmailProperties(
               Duration.ofMinutes(1),
               Duration.ofHours(24),
               "limits.security-window");
+      rotationEmailsPerOrganization =
+          within(
+              rotationEmailsPerOrganization,
+              20,
+              1,
+              10_000,
+              "limits.rotation-emails-per-organization");
     }
 
     static Limits defaults() {
-      return new Limits(null, null, null, null, null, null);
+      return new Limits(null, null, null, null, null, null, null);
     }
   }
 
