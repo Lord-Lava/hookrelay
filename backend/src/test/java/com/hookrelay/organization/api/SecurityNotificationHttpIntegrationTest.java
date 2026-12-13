@@ -272,14 +272,14 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
   @Test
   void givenRotationCapMinusOneRecent_whenSecretRotatedThrice_thenOneMoreMailThenSuppressed()
       throws Exception {
-    // Given: one owner, a machine key's endpoint and rotation cap - 1 recent rotation mails
-    // (decision D-E69: rotations have their own hourly bucket)
+    // Given: one owner, a machine key's endpoint and rotation cap - 1 recent rotation mails to
+    // that owner (decision D-E69 as amended: the rotation cap counts per recipient)
     ConsoleUser owner = fixtures.user("owner");
     UUID organization = fixtures.organization("Acme", members(owner, "owner"));
     StoredApiKey key = fixtures.apiKey(fixtures.project(organization, "Payments"), "machine");
     String endpoint = createEndpoint(key);
     insertRecentSecurityMails(
-        organization, ROTATION_CAP - 1, EmailKind.ENDPOINT_SIGNING_SECRET_ROTATED);
+        organization, ROTATION_CAP - 1, EmailKind.ENDPOINT_SIGNING_SECRET_ROTATED, owner);
     double suppressedBefore = counter("endpoint_signing_secret_rotated", "suppressed");
 
     // When: the rotation that reaches the cap, then two above it
@@ -288,11 +288,59 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
     }
 
     // Then: every rotation is committed; one mail queued, two suppressed
+    assertThat(queuedTo("ENDPOINT_SIGNING_SECRET_ROTATED", owner)).isOne();
+    assertThat(counter("endpoint_signing_secret_rotated", "suppressed") - suppressedBefore)
+        .isEqualTo(2.0);
+  }
+
+  @Test
+  void givenAnotherRecipientAtTheRotationCap_whenSecretRotated_thenThisOwnerIsStillMailed()
+      throws Exception {
+    // Given: an owner, and another user of the organization with a full rotation allowance
+    ConsoleUser owner = fixtures.user("owner");
+    UUID organization = fixtures.organization("Acme", members(owner, "owner"));
+    StoredApiKey key = fixtures.apiKey(fixtures.project(organization, "Payments"), "machine");
+    String endpoint = createEndpoint(key);
+    insertRecentSecurityMails(
+        organization, ROTATION_CAP, EmailKind.ENDPOINT_SIGNING_SECRET_ROTATED);
+
+    // When
+    OpenApiContract.expect(rotate(key, endpoint), 200);
+
+    // Then: the other user's mails do not count against this owner's allowance
     assertThat(recipientsOf("ENDPOINT_SIGNING_SECRET_ROTATED"))
         .filteredOn(owner.email()::equals)
         .hasSize(1);
+  }
+
+  @Test
+  void givenTwentyFiveOwnersAndAdmins_whenRotatedTwentyOneTimes_thenTwentyReachEveryoneAndNoneMore()
+      throws Exception {
+    // Given: an owner and 24 admins, the most recipients one event has
+    ConsoleUser owner = fixtures.user("owner");
+    List<Object> members = new ArrayList<>(List.of(owner, "owner"));
+    for (int index = 0; index < 24; index++) {
+      members.add(fixtures.user("admin-" + index));
+      members.add("admin");
+    }
+    UUID organization = fixtures.organization("Acme", members(members.toArray()));
+    StoredApiKey key = fixtures.apiKey(fixtures.project(organization, "Payments"), "machine");
+    String endpoint = createEndpoint(key);
+    double suppressedBefore = counter("endpoint_signing_secret_rotated", "suppressed");
+
+    // When: the cap's rotations in the hour, then one more
+    for (int index = 0; index < ROTATION_CAP; index++) {
+      OpenApiContract.expect(rotate(key, endpoint), 200);
+    }
+    List<String> afterCap = recipientsOf("ENDPOINT_SIGNING_SECRET_ROTATED");
+    OpenApiContract.expect(rotate(key, endpoint), 200);
+
+    // Then: each of the 25 got the 20 rotations; the 21st is suppressed for all of them
+    assertThat(afterCap).hasSize(25 * ROTATION_CAP);
+    assertThat(afterCap.stream().distinct()).hasSize(25);
+    assertThat(recipientsOf("ENDPOINT_SIGNING_SECRET_ROTATED")).hasSize(25 * ROTATION_CAP);
     assertThat(counter("endpoint_signing_secret_rotated", "suppressed") - suppressedBefore)
-        .isEqualTo(2.0);
+        .isEqualTo(25.0);
   }
 
   @Test
@@ -697,6 +745,16 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
         "PATCH", memberPath(team, member), fixtures.token(caller), "{\"role\": \"" + role + "\"}");
   }
 
+  /** How many messages of {@code kind} to {@code user} are queued (not the synthetic rows). */
+  private long queuedTo(String kind, ConsoleUser user) {
+    return jdbc.queryForObject(
+        "SELECT count(*) FROM email_messages WHERE kind = ? AND recipient_user_id = ?"
+            + " AND state = 'PENDING'",
+        Long.class,
+        kind,
+        user.id());
+  }
+
   /** The single message of {@code kind} to {@code user}. */
   private Map<String, Object> mailTo(ConsoleUser user, String kind) {
     return jdbc.queryForMap(
@@ -744,7 +802,12 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
    * content-free).
    */
   private void insertRecentSecurityMails(UUID organization, int count, EmailKind kind) {
-    ConsoleUser holder = fixtures.user("holder");
+    insertRecentSecurityMails(organization, count, kind, fixtures.user("holder"));
+  }
+
+  /** As above, each to {@code holder}. */
+  private void insertRecentSecurityMails(
+      UUID organization, int count, EmailKind kind, ConsoleUser holder) {
     for (int index = 0; index < count; index++) {
       jdbc.update(
           """

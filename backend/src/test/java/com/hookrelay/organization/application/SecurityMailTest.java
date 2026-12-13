@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -89,7 +90,9 @@ class SecurityMailTest {
         .thenReturn(
             Optional.of(
                 new Project(PROJECT, ORGANIZATION, "Payments", Environment.PRODUCTION, NOW)));
-    lenient().when(emails.securityCapAllows(any(), any(), anyInt())).thenReturn(true);
+    lenient()
+        .when(emails.securityCapAllowed(any(), any(), anyList()))
+        .thenAnswer(invocation -> invocation.getArgument(2));
     lenient().when(recipients.displayEmail(OWNER)).thenReturn(Optional.of("owner@example.com"));
     lenient().when(recipients.displayEmail(MEMBER)).thenReturn(Optional.of("member@example.com"));
   }
@@ -263,7 +266,7 @@ class SecurityMailTest {
     assertThat(queued.envelope().to()).isEqualTo("member@example.com");
     assertThat(queued.envelope().subject())
         .isEqualTo("HookRelay: Your HookRelay account is being deleted");
-    verify(emails).securityCapAllows(EmailKind.ACCOUNT_DELETION_REQUESTED, null, 1);
+    verify(emails).securityCapAllowed(EmailKind.ACCOUNT_DELETION_REQUESTED, null, List.of(MEMBER));
   }
 
   // ==================== SUPPRESSION AND FAILURES (R10) ====================
@@ -272,7 +275,8 @@ class SecurityMailTest {
   void givenCapReached_whenNotified_thenNothingQueuedAndNoFailure() {
     // Given
     when(recipients.securityGroup(ORGANIZATION, 25)).thenReturn(List.of(OWNER_RECIPIENT));
-    when(emails.securityCapAllows(EmailKind.MEMBER_LEFT, ORGANIZATION, 1)).thenReturn(false);
+    when(emails.securityCapAllowed(EmailKind.MEMBER_LEFT, ORGANIZATION, List.of(OWNER)))
+        .thenReturn(List.of());
 
     // When
     mail.memberLeft(ORGANIZATION, MEMBER, Role.VIEWER);
@@ -280,6 +284,27 @@ class SecurityMailTest {
     // Then
     verify(emails, never()).enqueueBestEffort(any());
     verify(emails, never()).notificationFailed(any(), any(), any());
+  }
+
+  @Test
+  void givenSomeRecipientsAtTheirRotationCap_whenRotationNotified_thenOnlyTheOthersQueued() {
+    // Given: the cap allows the owner's copy only (D-E69: rotations are capped per recipient)
+    when(recipients.securityGroup(ORGANIZATION, 25))
+        .thenReturn(List.of(OWNER_RECIPIENT, ADMIN_RECIPIENT));
+    when(emails.securityCapAllowed(
+            EmailKind.ENDPOINT_SIGNING_SECRET_ROTATED, ORGANIZATION, List.of(OWNER, ADMIN)))
+        .thenReturn(List.of(OWNER));
+
+    // When
+    mail.secretRotated(
+        ORGANIZATION,
+        PROJECT,
+        UUID.randomUUID(),
+        "https://hooks.example.com/",
+        new ApiKeyActor(KEY));
+
+    // Then
+    assertThat(queued(1)).extracting(QueuedEmail::recipientUserId).containsExactly(OWNER);
   }
 
   @Test
@@ -292,7 +317,7 @@ class SecurityMailTest {
 
     // Then
     verify(emails, never()).enqueueBestEffort(any());
-    verify(emails, never()).securityCapAllows(any(), any(), anyInt());
+    verify(emails, never()).securityCapAllowed(any(), any(), anyList());
   }
 
   @Test
@@ -334,7 +359,7 @@ class SecurityMailTest {
     // Then: the others are queued; the one refused is counted, its address never logged
     assertThat(queued(2)).extracting(QueuedEmail::recipientUserId).containsExactly(OWNER, MEMBER);
     verify(emails).notificationFailed(eq(EmailKind.MEMBER_LEFT), eq(ORGANIZATION), any());
-    verify(emails).securityCapAllows(EmailKind.MEMBER_LEFT, ORGANIZATION, 2);
+    verify(emails).securityCapAllowed(EmailKind.MEMBER_LEFT, ORGANIZATION, List.of(OWNER, MEMBER));
   }
 
   @Test

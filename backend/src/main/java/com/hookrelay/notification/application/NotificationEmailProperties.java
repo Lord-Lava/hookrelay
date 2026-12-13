@@ -416,8 +416,9 @@ public record NotificationEmailProperties(
    * @param securityEmailsPerOrganization security-kind emails other than signing-secret rotations
    *     enqueued per organization per {@code securityWindow} (default 100, 1 to 10,000)
    * @param securityWindow the trailing window of the security cap (default 1 h, 1 min to 24 h)
-   * @param rotationEmailsPerOrganization signing-secret rotation emails enqueued per organization
-   *     per {@code securityWindow}, a bucket of their own (decision D-E69; default 20, 1 to 10,000)
+   * @param rotationEmailsPerOrganization signing-secret rotation emails one recipient may get from
+   *     one organization per {@code securityWindow}, however large the group (decision D-E69 as
+   *     amended, 2026-12-13; default 20, 1 to 10,000)
    */
   public record Limits(
       Integer recipientsPerEvent,

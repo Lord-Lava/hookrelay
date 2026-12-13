@@ -494,8 +494,10 @@ hookrelay:
         recipient-window: 24h
         # Security-kind emails enqueued per organization per security-window (1m to 24h); beyond
         # it a notification is suppressed and counted, the action itself is never refused (1 to
-        # 10000). Signing-secret rotations have their own bucket, so a burst of them never
-        # suppresses role-change, API-key or member mails (D-E69, confirmed 2026-12-13; 1 to 10000).
+        # 10000). Signing-secret rotations are capped per recipient instead: each person gets at most
+        # rotation-emails-per-organization of them per organization and security-window, so a burst
+        # of rotations never suppresses role-change, API-key or member mails (D-E69 as amended,
+        # confirmed 2026-12-13; 1 to 10000).
         security-emails-per-organization: 100
         security-window: 1h
         rotation-emails-per-organization: 20

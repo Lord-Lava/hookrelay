@@ -413,10 +413,15 @@ public class SecurityMail {
                   null,
                   null));
         }
-        if (queued.isEmpty() || !emails.securityCapAllows(kind, organizationId, queued.size())) {
+        if (queued.isEmpty()) {
           return;
         }
-        queued.forEach(emails::enqueueBestEffort);
+        List<UUID> allowed =
+            emails.securityCapAllowed(
+                kind, organizationId, queued.stream().map(QueuedEmail::recipientUserId).toList());
+        queued.stream()
+            .filter(email -> allowed.contains(email.recipientUserId()))
+            .forEach(emails::enqueueBestEffort);
       });
     } catch (RuntimeException failure) {
       emails.notificationFailed(kind, organizationId, failure);

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -410,18 +411,32 @@ public class EmailMessageRepository {
       """;
 
   /**
-   * The security cap of Section 15: the organization's security-kind rows of one bucket created
-   * since {@code :since}, saturating at {@code :cap} (idx_email_messages_org_created); no lock.
-   * Signing-secret rotations have a bucket of their own (decision D-E69), so a burst of them never
-   * uses up the bucket of the other security kinds.
+   * The security cap of Section 15: the organization's security-kind rows other than signing-secret
+   * rotations created since {@code :since}, saturating at {@code :cap}
+   * (idx_email_messages_org_created); no lock. Rotations are capped per recipient instead (decision
+   * D-E69), so a burst of them never uses up this bucket.
    */
   private static final String SECURITY_LOAD =
       """
       SELECT count(*) FROM (SELECT 1 FROM email_messages
           WHERE organization_id = :organizationId AND subject_type <> 'INVITATION'
-            AND (kind = 'ENDPOINT_SIGNING_SECRET_ROTATED') = :rotations
+            AND kind <> 'ENDPOINT_SIGNING_SECRET_ROTATED'
             AND created_at > :since
           LIMIT :cap) recent
+      """;
+
+  /**
+   * The rotation cap of Section 15 (decision D-E69 as amended, 2026-12-13): of {@code :recipients},
+   * those who already have {@code :cap} signing-secret rotation rows of the organization created
+   * since {@code :since} (idx_email_messages_org_created); no lock.
+   */
+  private static final String ROTATION_RECIPIENTS_AT_CAP =
+      """
+      SELECT recipient_user_id FROM email_messages
+      WHERE organization_id = :organizationId AND kind = 'ENDPOINT_SIGNING_SECRET_ROTATED'
+        AND created_at > :since AND recipient_user_id = ANY (:recipients)
+      GROUP BY recipient_user_id
+      HAVING count(*) >= :cap
       """;
 
   /**
@@ -601,25 +616,43 @@ public class EmailMessageRepository {
   }
 
   /**
-   * How many security-kind messages of one bucket the organization had created after {@code since},
-   * at most {@code cap} (the security cap of Section 15; a plain read, approximate under
-   * concurrency).
-   *
-   * @param rotations the bucket of {@code ENDPOINT_SIGNING_SECRET_ROTATED} (D-E69), else that of
-   *     the other security kinds
+   * How many security-kind messages other than signing-secret rotations the organization had
+   * created after {@code since}, at most {@code cap} (the security cap of Section 15; a plain read,
+   * approximate under concurrency).
    */
-  public int securityLoad(UUID organizationId, Instant since, int cap, boolean rotations) {
+  public int securityLoad(UUID organizationId, Instant since, int cap) {
     Objects.requireNonNull(organizationId, "organizationId");
     Integer count =
         jdbc.queryForObject(
             SECURITY_LOAD,
             new MapSqlParameterSource()
                 .addValue("organizationId", organizationId)
-                .addValue("rotations", rotations)
                 .addValue("since", Timestamp.from(since))
                 .addValue("cap", cap),
             Integer.class);
     return count == null ? 0 : count;
+  }
+
+  /**
+   * Of {@code recipients}, those who already had {@code cap} signing-secret rotation messages of
+   * the organization created after {@code since} (the per-recipient rotation cap of Section 15,
+   * D-E69; a plain read, approximate under concurrency).
+   */
+  public Set<UUID> rotationRecipientsAtCap(
+      UUID organizationId, Instant since, Collection<UUID> recipients, int cap) {
+    Objects.requireNonNull(organizationId, "organizationId");
+    if (recipients.isEmpty()) {
+      return Set.of();
+    }
+    return Set.copyOf(
+        jdbc.queryForList(
+            ROTATION_RECIPIENTS_AT_CAP,
+            new MapSqlParameterSource()
+                .addValue("organizationId", organizationId)
+                .addValue("since", Timestamp.from(since))
+                .addValue("recipients", new SqlArrayValue("uuid", recipients.toArray()))
+                .addValue("cap", cap),
+            UUID.class));
   }
 
   /**
