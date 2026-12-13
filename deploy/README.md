@@ -232,7 +232,12 @@ and `HOOKRELAY_FRONTEND_IMAGE` lines right after it, then these steps:
    minutes: the check turns "up" within the first minutes. (Before this deployment the check is
    "new" and alerts nothing.)
 
-**Upgrade to v0.3.1: render the secrets once (decision 47).** The alert-email failure signal needs
+**Upgrade to v0.3.1: check the ping URL, then render the secrets once (decision 47).** Before the
+checkout, open the store with `sops edit hookrelay.prod.enc.yaml` and confirm that
+`alertmanager-heartbeat-url` ends with the check's UUID or slug: this release's `render-secrets.sh`
+refuses a signal URL (a trailing `/`, `/fail`, `/start`, `/log` or an exit status), and on the beta
+host a refused render fails the unlock and leaves the host locked. Never print or paste the value.
+The alert-email failure signal needs
 the secret file `alertmanager-heartbeat-fail-url`, which this release's `render-secrets.sh` derives
 from `alertmanager-heartbeat-url` (no new store entry, setting, `egress.conf` line or firewall
 change). A host rendered by v0.3.0's script does not have it, and `deploy.sh` refuses before any
@@ -787,8 +792,10 @@ host's Healthchecks.io check down, and Healthchecks.io notifies the maintainer b
 
 It sees only mail Alertmanager tries to send: while no alert needs mailing, a broken path stays
 unseen until the next alert or test alert, so a test alert after every change of the email settings
-is still the check. The deployment smoke passes while it fires and says "ALERT EMAIL IS FAILING", so
-a fix or a rollback can be deployed during a relay outage. The runbook is
+is still the check. On the beta host a failure that starts after about 18:45 UTC is not signalled
+before the 19:00 UTC shutdown, and after the next start only once something is mailed again (the
+runbook's "Late-evening gap on the beta host"). The deployment smoke passes while it fires and says
+"ALERT EMAIL IS FAILING", so a fix or a rollback can be deployed during a relay outage. The runbook is
 [incident-response.md, Alert email failing](../docs/runbooks/incident-response.md#alert-email-failing-healthchecksio-fail).
 
 #### Prove the failure signal on the beta host

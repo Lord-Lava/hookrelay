@@ -5555,7 +5555,15 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
   not cover the email path: a revoked API key, a relay outage or a blocked SMTP port stops alert
   email while the pings go on. Decision 10 reports such a failure through the same check once email
   has failed for 10 minutes; a test alert after every change of the email settings is still the
-  check of the path itself (deploy/README.md, Monitoring).
+  check of the path itself (deploy/README.md, Monitoring). On the beta host that report has a
+  late-evening gap: the alert fires about 15 minutes after the first failed attempt, so a failure
+  that starts after about 18:45 UTC is not signalled before the 19:00 UTC shutdown. Prometheus
+  restores a pending alert's `for` state only after an outage of at most 1 hour
+  (`--rules.alert.for-outage-tolerance`, default 1h, not changed), so after the night the rule starts
+  from nothing, and the signal comes only once Alertmanager fails to mail something again for 10
+  minutes. Accepted with the unwatched hours from 19:00 to 04:00 UTC above, as a consequence of the
+  daily shutdown; a test alert after the start covers an evening in doubt
+  (docs/runbooks/incident-response.md, "Alert email failing").
 - *Host resources unmonitored.* No node exporter or cAdvisor runs, so the host's memory, disk and
   CPU have no alert, and `HookRelayHostLocked` and `HookRelayHostStateMissing` cannot fire (review L4).
   This is a follow-up of the R9.2 game day (G-A4), which measures the headroom by hand.

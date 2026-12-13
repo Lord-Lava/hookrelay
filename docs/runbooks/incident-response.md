@@ -200,8 +200,11 @@ The beta host shuts down every day at 19:00 UTC and is started by hand, so its c
 schedule (maintainer decision 2026-12-12): Healthchecks.io expects a ping at every cron time from
 04:00 to 18:55 UTC and stays quiet from 19:00 until the next morning. If the host is not pinging by
 04:10 UTC (the first cron time plus the grace time), the check goes down and notifies. A host
-started outside the window simply keeps the check green. If you usually start the beta host later
-than 04:00 UTC, move the cron's start hour in Healthchecks.io (for example `*/5 6-18 * * *`).
+started outside the window simply keeps the check green. An alert-email failure that starts after
+about 18:45 UTC is not signalled that day, and after the next start only once something is mailed
+again ([Alert email failing](#alert-email-failing-healthchecksio-fail)). If you usually start the
+beta host later than 04:00 UTC, move the cron's start hour in Healthchecks.io (for example
+`*/5 6-18 * * *`).
 Production runs all day and keeps the simple check. Two cases need the check paused by hand in the
 Healthchecks.io UI; a paused check resumes with the first ping after the next start:
 
@@ -290,9 +293,20 @@ marks the check down at once and notifies the maintainer through its own e-mail,
 depend on Resend. While the alert fires it inhibits `HookRelayAlertingHeartbeat`, so no success
 ping turns the check up again. When alert e-mail works again, the alert resolves at most 10 minutes
 after the last failed notification, the heartbeat's next ping (about 5 minutes later at most) turns
-the check up, and Healthchecks.io notifies again. The beta host's schedule does not delay any of
-this: a failure signal marks the check down at any time of day, and a down check stays down until
-a success ping, whatever its schedule says.
+the check up, and Healthchecks.io notifies again. While the beta host runs, its schedule does not
+delay any of this: a failure signal marks the check down at any time of day, and a down check stays
+down until a success ping, whatever its schedule says.
+
+**Late-evening gap on the beta host.** The beta host shuts down at 19:00 UTC, and the alert fires
+about 15 minutes after the first failed attempt, so a failure that starts after about 18:45 UTC
+never fires that day and sends no `/fail`. The next start does not catch up: Prometheus restores a
+pending alert's `for` state after a restart only when it was down for at most 1 hour
+(`--rules.alert.for-outage-tolerance`, default 1h, unchanged by the deployment), so after the night
+the rule starts again from nothing, and the check is signalled only once Alertmanager has again
+failed to mail something for 10 minutes: an alert that still fires after the start, or a new one.
+Until then the check is up and the broken path unseen. If an alert e-mail of the evening before may
+not have arrived, post a test alert after the start (deploy/README.md, Monitoring, "Test the email
+path").
 
 **What a "received a failure signal" notification means:** pages and tickets of that host are not
 reaching the maintainer, so treat every alert of the host as unseen. Read them by hand:

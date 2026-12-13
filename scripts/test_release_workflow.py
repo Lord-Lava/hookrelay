@@ -289,7 +289,7 @@ class ReleaseNotesGateTest(unittest.TestCase):
             self.assertIn(required, text)
         self.assertNotIn('**Placeholder', text)
 
-    def test_givenV031Notes_whenRead_thenTheyNameTheRenderOfDecision47AndItsProofOnTheBetaHost(self):
+    def test_givenV031Notes_whenRead_thenTheyCheckThePingUrlRenderTheDerivedSecretAndProveItOnTheBetaHost(self):
         # Given / When
         text = (NOTES / 'v0.3.1.md').read_text(encoding='utf-8')
         steps = ' '.join(text.split('## Changes', 1)[0].split())  # the text as one line, whatever its wrapping
@@ -298,7 +298,13 @@ class ReleaseNotesGateTest(unittest.TestCase):
         self.assertTrue(text.startswith('## Mandatory upgrade steps\n'))
         self.assertNotIn('None.', steps)
         for required in ('deploy/bin/unlock.sh', 'alertmanager-heartbeat-fail-url', 'alertmanager-heartbeat-url',
-                         'no new secret in the store', 'Prove the failure signal on the beta host', 'step 0 of E7'):
+                         'no new secret in the store', 'Prove the failure signal on the beta host', 'step 0 of E7',
+                         'Rolling back to v0.3.0 needs nothing'):
+            self.assertIn(required, steps)
+        # the stored ping URL is checked in the store before the checkout, never printed
+        check = steps.index('Before the checkout, check the stored ping URL')
+        self.assertLess(check, steps.index('Deploy this release with `deploy/bin/unlock.sh`'))
+        for required in ('sops edit', "ends with the check's UUID or slug", 'Never print the value'):
             self.assertIn(required, steps)
         self.assertIn('HookRelayAlertEmailFailing', text)
         self.assertNotIn('**Placeholder', text)
