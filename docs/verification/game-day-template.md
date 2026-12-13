@@ -22,7 +22,7 @@ cookie, an identity, the storage account's name or the operator's address.
 | Clock offsets | `chronyc tracking` "System time": staging `<...>`, receiver `<...>` |
 | Profile and switches | `SPRING_PROFILES_ACTIVE=prod`; the `ports` and `SPRING_PROFILES_ACTIVE` lines of `docker compose ... config`: `<...>`; fan-out, dispatcher and console `true`, retention `false` |
 | Monitoring stack | Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana `172.33.0.30` of `deploy/compose.prod.yml` at the candidate v0.3.0 (P1, pull request #95, ADR-040, merged in `262fa2f6`); `HOOKRELAY_ALERT_RECEIVER=private` with `compose.alert-private.yml` (receivers `page`, `ticket` and `heartbeat`, no integration; no `alertmanager-heartbeat-url`, no rule in `alert_heartbeat_targets`); SSH tunnel `-L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093` worked `<yes, or no and the fallback used>` (first use on a host); `HookRelayAlertingHeartbeat` active for `heartbeat` alone at the session start `<UTC>`; deploy smoke line `<...>`; `verify-egress.sh` `[NOT VERIFIED] inconclusive` route lines for `hr-obs` `<none, or the lines>` |
-| Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `<...>`), run by restore-from-backup.md, step 3, with `--secrets-dir` left at its default `HOOKRELAY_SECRETS_DIR` (G4-2) and the secret-storage check of GD-4 step 3 `<exit 0>`; `.env.prod` keys `<count, 38 at v0.3.0>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
+| Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `4548a12c`), run by restore-from-backup.md, step 3, with `--secrets-dir` left at its default `HOOKRELAY_SECRETS_DIR` (G4-2) and the secret-storage check of GD-4 step 3 `<exit 0>`; `.env.prod` keys `<count, 38 at v0.3.0>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
 | Generators' slice | `MemoryMax=192M`; baseline `MemoryPeak` `<...>` |
 
 **Pre-registered decisions (maintainer, 2026-12-12; staging-game-day.md section 2), before any
@@ -39,7 +39,9 @@ measurement:**
   Keycloak session intact; P9 the scripted real restore `restore-host.sh` with `restore-point.sh`
   (pull request #97).
 - GD-4 decisions (staging-game-day.md, GD-4): G4-1 the restore scripts' default Compose command,
-  Accepted (maintainer, 2026-12-12), re-checked after pull request #95 merges; G4-2 the host's full
+  Accepted (maintainer, 2026-12-12), re-checked against the merged pull request #95 on 2026-12-13
+  (`main` @ `262fa2f6`: only Alertmanager differs) and on the host in GD-4 step 0
+  (`services that differ: <alertmanager>`); G4-2 the host's full
   secrets directory `HOOKRELAY_SECRETS_DIR`, no drill directory, Changed (maintainer, 2026-12-12);
   G4-3 no destroy step, Accepted (maintainer, 2026-12-12); G4-4 the pre-restore volume removed
   right after the restore passes (GD-4 step 10), Changed (maintainer, 2026-12-12).

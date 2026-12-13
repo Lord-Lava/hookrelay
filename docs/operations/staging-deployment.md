@@ -9,11 +9,11 @@ day itself is [staging-game-day.md](staging-game-day.md).
 
 **Status (2026-12-13):** the Azure resources, DNS, the backup storage and the staging secret store
 were provisioned and verified by the maintainer on 2026-12-11 (section 1.1). Nothing of sections 3
-to 22 has been executed: both staging VMs stay deallocated until the release candidate v0.3.0 is
-published. R9.1 has passed (Gate B), and the monitoring stack (pull request #95) and the scripted
-real restore (pull request #97) are merged. Every command below was checked against the
-repository's scripts and documents on `main` @ `262fa2f6`, the commit v0.3.0 is to be tagged on, not
-run.
+to 22 has been executed, and both staging VMs are still deallocated. The release candidate is
+v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC). R9.1 has passed (Gate B), and the
+monitoring stack (pull request #95) and the scripted real restore (pull request #97) are merged.
+Every command below was checked against the repository's scripts and documents on `main` @
+`262fa2f6`, the commit v0.3.0 is tagged on, not run.
 
 **Public-repository hygiene.** This repository is public. Following the convention of the
 [deployment log](deployment-log.md) (its header, and how `hr-beta` is recorded there), this
@@ -79,7 +79,7 @@ check of this table was re-run for this document.
 | Item | State | Owner | Section |
 |---|---|---|---|
 | Backup of the staging identities | **Maintainer-approved deviation (2026-12-13):** the three identities (the staging host and logical-dump age identities and the staging SSH key) were verified and copied to a protected local laptop backup, and the maintainer accepted the residual risk | maintainer | handoff |
-| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the candidate is **v0.3.0**, to be tagged on `main` @ `262fa2f6`, **not published yet** (its tag and release assets do not exist yet) | maintainer | 3 |
+| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the candidate is **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)** | maintainer | 3 |
 | Application deployment on `hr-staging` | not started | operator | 6 to 13 |
 | Publicly trusted certificates (four names) | not issued | operator | 12, 14 |
 | Keycloak realm configuration, test accounts | not started | operator | 15 |
@@ -132,7 +132,7 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   ```bash
   # In bash on the workstation. The values are in the private record; nothing here is a secret
   # value, but the account name, the paths and the addresses stay out of the public repository.
-  export RC=v0.3.0   # the release candidate tag, on main @ 262fa2f6 (section 3 confirms it is published)
+  export RC=v0.3.0   # the release candidate tag, on main @ 262fa2f6 (section 3 checks the release and the tag's commit)
   export N1=v0.2.1   # the release before it (the rollback rehearsal of the game day)
   export HR_RG=hookrelay-staging
   export HR_STAGING_HOST_AGEKEY=      # local path of the staging host identity
@@ -182,12 +182,16 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
 Workstation:
 
 ```bash
-gh release view "$RC" --repo Lord-Lava/hookrelay --json tagName,isPrerelease,publishedAt,targetCommitish,assets \
-  --jq '{tag: .tagName, prerelease: .isPrerelease, published: .publishedAt, assets: [.assets[].name]}'
+gh release view "$RC" --repo Lord-Lava/hookrelay --json tagName,isDraft,isPrerelease,publishedAt,assets \
+  --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, published: .publishedAt, assets: [.assets[].name]}'
+git ls-remote --tags https://github.com/Lord-Lava/hookrelay.git "refs/tags/$RC^{}"
 gh run list --repo Lord-Lava/hookrelay --workflow release.yml --limit 3
 ```
 
-Expected: the tag exists, its assets include `image-digest.txt`, `postgres-image-digest.txt`,
+Expected: the release exists and is not a draft; the annotated tag's commit (the `^{}` line, the
+commit the tag points to; release-process.md: a release is an annotated tag on a commit of `main`)
+is `262fa2f66f80b7d87f049a013078b8dd7308f18c` for v0.3.0 (a checkout of the repository may use
+`origin` in place of the URL); its assets include `image-digest.txt`, `postgres-image-digest.txt`,
 `keycloak-image-digest.txt`, `frontend-image-digest.txt` and the SBOM and Trivy files of
 [release-process.md](../release-process.md#release-artefacts); the newest `Release` run for the tag
 succeeded. Stop if R9.1's gate is not PASS on `main` (README status row and

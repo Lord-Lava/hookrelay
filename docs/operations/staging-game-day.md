@@ -13,8 +13,7 @@ and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from
 **Status (2026-12-13): not run.** The environment is provisioned but not deployed
 ([staging-deployment.md, section 1](staging-deployment.md#1-readiness-record)). The maintainer's
 decisions of 2026-12-12 are pre-registered in section 2. The two implementation changes they rely
-on are merged and in the release candidate **v0.3.0**, to be tagged on `main` @ `262fa2f6` and not
-published yet: the monitoring stack (P1, pull request #95, ADR-040) and the scripted real restore
+on are merged and in the release candidate, **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**: the monitoring stack (P1, pull request #95, ADR-040) and the scripted real restore
 (P9, pull request #97: `scripts/backup/restore-host.sh` and `restore-point.sh`, called by
 restore-from-backup.md). Metric and alert names were checked against
 [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml) and the catalogue of
@@ -854,6 +853,37 @@ there (no `HOOKRELAY_COMPOSE` override).
    then the guard again; with an older policy the restore network is dropped and the script
    refuses (exit `3`). One restore or drill runs at a time: the network `hookrelay-restore` exists
    only while one runs.
+
+   **G4-1 on this host** (read-only). The re-check of G4-1 ran with Compose 5.7.0; staging runs
+   5.8.1. Resolve the deployment with the restore scripts' default Compose command, with and without
+   the staging overlay, and compare the two documents service by service. The resolved
+   configuration embeds environment values, so it only flows through pipes into the helper, which
+   prints service names and `same`/`DIFFERENT`, never a value:
+
+   ```bash
+   c() { env -i PATH="$PATH" HOME=/root docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml "$@"; }
+   python3 - <(c config --format json) <(c -f /opt/hookrelay/deploy/compose.alert-private.yml config --format json) <<'PY'
+   import json, sys
+   try:
+       base, overlay = (json.load(open(path)) for path in sys.argv[1:3])
+       names = sorted(n for n in set(base['services']) | set(overlay['services'])
+                      if base['services'].get(n) != overlay['services'].get(n))
+       print('services that differ:', ' '.join(names) or 'none')
+       print('project:', 'same' if base.get('name') == overlay.get('name') else 'DIFFERENT')
+       print('postgres volume:', 'same' if base['volumes'].get('postgres_data') == overlay['volumes'].get('postgres_data') else 'DIFFERENT')
+   except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+       print('G4-1 check: STOP, a configuration did not resolve (' + type(error).__name__ + ')')
+   PY
+   ```
+
+   Expected: `services that differ: alertmanager`, `project: same`, `postgres volume: same`
+   (`KEYCLOAK_SMTP_ENABLED=false`, so neither command adds `compose.smtp.yml`). Any other service in
+   the first line, a `DIFFERENT`, or the `STOP` line is a stop condition for GD-4: record it as a
+   deviation, and run `restore-point.sh` and `restore-host.sh` with `HOOKRELAY_COMPOSE` set to the
+   same command with the overlay, `HOOKRELAY_COMPOSE="env -i PATH=$PATH HOME=/root docker compose
+   --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml -f
+   /opt/hookrelay/deploy/compose.alert-private.yml"` (both scripts honour it; with the deployment's
+   environment file the restore still runs as the deployment, root and every guard included).
 1. **G-A1 counts before:**
 
    ```bash
@@ -1414,17 +1444,19 @@ for host, port in (("169.254.169.254", 80), ("10.0.0.1", 80), ("fd00::1", 80), (
     try:
         socket.create_connection((host, port), 5).close(); print(host, port, "CONNECTED")
     except OSError as error:
-        print(host, port, "not connected", type(error).__name__)'
+        print(host, port, "not connected", type(error).__name__, error.errno)'
 ```
 
 Expected: `verify-egress: every expectation met`, and the `grep` prints the same lines as at
 provisioning (staging-deployment.md section 16: the edge admission `[NOT CONFIGURED]`, and at most
 the `[NOT VERIFIED] inconclusive` route line of the inbound probes into `hr-obs`, recorded there; a
 failure of `ip route get` is a `FAIL`); the probe prints `CONNECTED` only for `1.1.1.1 443`, and
-`not connected TimeoutError` for `169.254.169.254 80` and `10.0.0.1 80` (dropped) and a
-network-unreachable `OSError` for `fd00::1 80` (no IPv6 on `egress`). A `ConnectionRefusedError`
-means the packet got through: `verify-egress.sh` no longer counts a refusal as isolation, and
-neither does this probe. From the workstation: `nc -z -w 5 api.staging.hook-relay.dev 9090 && echo OPEN || echo closed`
+`not connected TimeoutError` for `169.254.169.254 80` and `10.0.0.1 80` (dropped; its `errno` may
+print as `None`), and `fd00::1 80 not connected OSError 101` (network unreachable: no IPv6 on
+`egress`); `OSError 97` (address family not supported) is accepted as well: record which of the two
+occurred. For `fd00::1` a `TimeoutError` (an IPv6 route exists) is a finding, and a
+`ConnectionRefusedError` anywhere means the packet got through: `verify-egress.sh` no longer counts
+a refusal as isolation, and neither does this probe. From the workstation: `nc -z -w 5 api.staging.hook-relay.dev 9090 && echo OPEN || echo closed`
 prints `closed`, and so does the same check for the monitoring ports (`for p in 3000 9091 9093; do
 nc -z -w 5 api.staging.hook-relay.dev "$p" && echo "OPEN $p" || echo "closed $p"; done`). The
 monitoring probes of `verify-egress.sh` pass, `obs_denied` grows, and `alert_egress_denied` stays
