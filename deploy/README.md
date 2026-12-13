@@ -870,9 +870,11 @@ beta host and in production set `HOOKRELAY_ALERT_SMTP_HOST=smtp.resend.com`,
 `HOOKRELAY_ALERT_SMTP_FROM` to an address on the environment's notify domain, verified in Resend
 (maintainer decision 2026-12-12: `alerts@notify.beta.hook-relay.dev` on the beta host,
 `alerts@notify.hook-relay.dev` in production; the code is domain-agnostic). `deploy.sh` refuses
-another sender domain (compared in lower case): the beta host's must be `notify.beta.<domain>`, and
-production's `notify.<domain>` and never `notify.beta.` or `notify.staging.`, so an environment file
-copied between hosts cannot send as the other one; placeholders are refused too. The secret `alertmanager-smtp-password` is a Resend API key created
+another sender domain (compared in lower case), with the one rule it applies to Keycloak's SMTP sender
+as well (`check_notify_sender`): the beta host's must be `notify.beta.<domain>`, and production's
+`notify.<domain>` and never `notify.beta.` or `notify.staging.`, where `<domain>` has at least two
+labels, so an environment file copied between hosts cannot send as the other one; placeholders are
+refused too. The secret `alertmanager-smtp-password` is a Resend API key created
 for Alertmanager only (sending access, restricted to that domain); Keycloak and the backend get keys
 of their own, so each can be revoked alone. In `egress.conf` set `HOOKRELAY_ALERT_SMTP_PORT=465` and
 leave `HOOKRELAY_ALERT_SMTP_V4` empty: `smtp.resend.com` is a CNAME to an AWS load balancer (two

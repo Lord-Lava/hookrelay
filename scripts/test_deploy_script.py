@@ -526,6 +526,64 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode, label)
                 self.assertIn(message, result.stderr)
 
+    # ==================== NOTIFY-DOMAIN SENDER (decisions 22, 48 and 52: one helper) ====================
+
+    def test_givenTheSameSender_whenTheKeycloakAndTheAlertGatesCheckIt_thenBothDecideAlike(self):
+        # Given: one notify.<environment> rule for Keycloak's and Alertmanager's senders, on the beta host,
+        # where both send (Keycloak's gate refuses production, Alertmanager's receiver gate the staging host)
+        cases = (('notify.beta.hook-relay.dev', True), ('notify.beta.example-mail.dev', True),
+                 ('notify.beta.dev', False), ('notify.beta.hook_relay.dev', False),
+                 ('notify.staging.hook-relay.dev', False), ('notify-beta.hook-relay.dev', False),
+                 ('notify.hook-relay.dev', False), ('hook-relay.dev', False),
+                 ('notify.beta.example.com', False), ('notify.beta.hook-relay.test', False))
+        for domain, accepted in cases:
+            for gate, name in (('check_smtp_settings', 'KEYCLOAK_SMTP_FROM'),
+                               ('check_alert_sender', 'HOOKRELAY_ALERT_SMTP_FROM')):
+                with self.subTest(domain=domain, gate=gate):
+                    self.resend(HOOKRELAY_ENVIRONMENT='beta', HOOKRELAY_PUBLIC_HOST='api.hook-relay.dev',
+                                **{name: f'sender@{domain}'})
+
+                    # When
+                    result = self.run_function(gate)
+
+                    # Then
+                    self.assertEqual(0 if accepted else 1, result.returncode, result.stderr)
+                    if not accepted:
+                        self.assertIn(name, result.stderr)
+
+    def test_givenUnknownEnvironment_whenNotifySenderCheckedAlone_thenRefusedNamingTheEnvironment(self):
+        # Given: a name check_environment_name would refuse, passed straight to the helper with an
+        # address that is on that name's notify subdomain, so only an explicit match can refuse it
+        for environment in ('', 'smoke', 'Beta', 'prod', 'beta-1'):
+            with self.subTest(environment=environment):
+                label = environment.lower() or 'x'
+                self.settings(HOOKRELAY_ENVIRONMENT=environment,
+                              HOOKRELAY_ALERT_SMTP_FROM=f'alerts@notify.{label}.hook-relay.dev')
+
+                # When
+                result = self.run_function('check_notify_sender HOOKRELAY_ALERT_SMTP_FROM')
+
+                # Then
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn('HOOKRELAY_ENVIRONMENT must be beta, staging or production', result.stderr)
+
+    def test_givenDeployScript_whenRead_thenOneHelperHoldsTheNotifyDomainRule(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+
+        def body(function):
+            return text.split(f'\n{function}() {{\n', 1)[1].split('\n}\n', 1)[0] + '\n'
+
+        # When
+        helper = body('check_notify_sender')
+        outside = text.replace(helper, '')
+
+        # Then: every sender gate calls the helper, and no other code compares a notify domain
+        self.assertIn('\tcheck_notify_sender KEYCLOAK_SMTP_FROM\n', body('check_smtp_settings'))
+        self.assertIn('\tcheck_notify_sender HOOKRELAY_ALERT_SMTP_FROM\n', body('check_alert_sender'))
+        self.assertIn('^notify\\.', helper)
+        self.assertNotRegex(outside, r'(==|=~) *"?\^?notify')
+
     # ==================== KEYCLOAK DATABASE PASSWORD ROTATION (comment 13) ====================
 
     def running_keycloak(self, mounted, current):

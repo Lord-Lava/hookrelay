@@ -385,7 +385,7 @@ check_keycloak_settings() {
 #   - the four required values, and a sender and optional reply-to that are addresses on no
 #     placeholder domain of deploy/.env.prod.example; the sender's domain is the environment's notify
 #     domain verified at the relay, notify.<environment>.<domain>: notify.beta.hook-relay.dev,
-#     notify.staging.hook-relay.dev.
+#     notify.staging.hook-relay.dev (check_notify_sender, the rule Alertmanager's sender shares).
 # The only SMTP relay Keycloak may use (D-A23) and its port, the only one the host policy allows
 # Keycloak (D-A25, chain from_kc_egress of deploy/egress/hookrelay-egress.nft).
 # deploy/keycloak/bin/configure-realm.sh pins the same pair, and scripts/verify-compose-prod.py
@@ -397,8 +397,7 @@ check_smtp_settings() {
 	local name address
 	[[ $(setting KEYCLOAK_SMTP_ENABLED) =~ ^(true|false)$ ]] || fail "KEYCLOAK_SMTP_ENABLED must be true or false"
 	[ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ] || return 0
-	[[ $(setting HOOKRELAY_ENVIRONMENT) =~ ^(beta|staging|production)$ ]] ||
-		fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production"
+	check_environment_name
 	[ "$(setting HOOKRELAY_ENVIRONMENT)" != production ] ||
 		fail "KEYCLOAK_SMTP_ENABLED=true is refused on production (HOOKRELAY_ENVIRONMENT=production) until it has the abuse controls of decision D-A19: edge rate limits on the sign-in host or the edge allowlist of D-07 (docs/AUTH_PLAN.md)"
 	for name in KEYCLOAK_SMTP_HOST KEYCLOAK_SMTP_PORT KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_USER; do
@@ -413,15 +412,14 @@ check_smtp_settings() {
 		[ -n "$address" ] || continue # the reply-to is optional
 		[[ $address =~ ^[A-Za-z0-9._%+-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] ||
 			fail "$name is not an email address"
-		if [[ ${address#*@} =~ (^|\.)(example\.(com|net|org)|invalid|example|localhost|test)$ ]]; then
-			fail "$name is still a placeholder"
-		fi
 	done
+	address=$(setting KEYCLOAK_SMTP_REPLY_TO)
+	if [[ ${address#*@} =~ (^|\.)(example\.(com|net|org)|invalid|example|localhost|test)$ ]]; then
+		fail "KEYCLOAK_SMTP_REPLY_TO is still a placeholder"
+	fi
 	# The sender's domain names its environment (decision 8 of 2026-12-12, D-A19), so a staging file
-	# cannot send as the beta or production; production (notify.<domain>) is refused above.
-	address=$(setting KEYCLOAK_SMTP_FROM)
-	[[ ${address#*@} == "notify.$(setting HOOKRELAY_ENVIRONMENT)."* ]] ||
-		fail "KEYCLOAK_SMTP_FROM must be on the sending domain of HOOKRELAY_ENVIRONMENT=$(setting HOOKRELAY_ENVIRONMENT), notify.$(setting HOOKRELAY_ENVIRONMENT).<domain> (such as notify.staging.hook-relay.dev)"
+	# cannot send as the beta or production; production is refused above.
+	check_notify_sender KEYCLOAK_SMTP_FROM
 }
 
 # A Trivy exception of the Keycloak image whose statement says "Re-review before SMTP is enabled" rests
@@ -730,29 +728,43 @@ check_environment_name() {
 		fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production"
 }
 
-# The alert email's sender is on this environment's notify domain, verified at the relay (ADR-040,
-# decision 4): notify.beta.<domain> on the beta host, notify.<domain> in production, never the beta's or
-# the staging host's subdomain there; so a beta file copied to production, or the reverse, cannot send
-# as the other host. The same semantics as the Keycloak SMTP sender's check (notify.<environment>.<domain>),
-# apex-agnostic, compared in lower case. Placeholders are refused as there. The staging host (private)
-# sends no mail. Nothing of a secret is involved or printed.
-check_alert_sender() {
-	local environment domain
+# A sender address on this environment's own sending domain, the one rule for every component that
+# sends from a host (Keycloak's SMTP sender, decision 8 of 2026-12-12 with D-A19; Alertmanager's,
+# ADR-040 decision 4 and the maintainer's decision 48; coordinator's decision 52):
+# notify.<environment>.<domain> on the beta and the staging host (notify.beta.hook-relay.dev,
+# notify.staging.hook-relay.dev), notify.<domain> in production (notify.hook-relay.dev), where a beta or
+# staging subdomain is refused. So a file copied from another host cannot send as that host.
+# Apex-agnostic, but the apex has at least two labels of [a-z0-9-]; compared in lower case (domains are
+# case-insensitive). Reserved names (example.com, .test, ...) are placeholders. check_environment_file
+# checks HOOKRELAY_ENVIRONMENT (check_environment_name) first; the helper matches the three names
+# explicitly as well and refuses any other, so it fails closed on its own. Nothing of a secret is
+# involved or printed.
+#   check_notify_sender SETTING
+check_notify_sender() {
+	local name=$1 environment domain
 	environment=$(setting HOOKRELAY_ENVIRONMENT)
-	domain=$(printf '%s' "$(setting HOOKRELAY_ALERT_SMTP_FROM)" | sed 's/^[^@]*@//' | tr '[:upper:]' '[:lower:]')
-	if [[ $domain =~ (^|\.)(example\.(com|net|org)|invalid|example|localhost|test)$ ]]; then
-		fail "HOOKRELAY_ALERT_SMTP_FROM is still a placeholder"
+	domain=$(setting "$name" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+	domain=${domain#*@}
+	if [[ $domain =~ (^|\.)(example\.(com|net|org)|example|invalid|localhost|test)$ ]]; then
+		fail "$name is still a placeholder (use an address on the environment's sending domain)"
 	fi
 	case "$environment" in
-	beta)
-		[[ $domain == notify.beta.?* ]] ||
-			fail "HOOKRELAY_ALERT_SMTP_FROM must be on the sending domain of HOOKRELAY_ENVIRONMENT=beta, notify.beta.<domain> (such as notify.beta.hook-relay.dev)"
-		;;
 	production)
-		[[ $domain == notify.?* && $domain != notify.beta.* && $domain != notify.staging.* ]] ||
-			fail "HOOKRELAY_ALERT_SMTP_FROM must be on the sending domain of HOOKRELAY_ENVIRONMENT=production, notify.<domain> (such as notify.hook-relay.dev), never notify.beta.<domain> or notify.staging.<domain>"
+		[[ $domain =~ ^notify\.[a-z0-9-]+(\.[a-z0-9-]+)+$ && ! $domain =~ ^notify\.(beta|staging)\. ]] ||
+			fail "$name must be on the sending domain of HOOKRELAY_ENVIRONMENT=production, notify.<domain> (such as notify.hook-relay.dev), never notify.beta.<domain> or notify.staging.<domain>"
 		;;
+	beta | staging)
+		[[ $domain =~ ^notify\.$environment\.[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] ||
+			fail "$name must be on the sending domain of HOOKRELAY_ENVIRONMENT=$environment, notify.$environment.<domain> (such as notify.$environment.hook-relay.dev)"
+		;;
+	*) fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production: $name has no sending domain otherwise" ;;
 	esac
+}
+
+# The alert email's sender, verified at the relay (ADR-040, decision 4). The staging host (private)
+# sends no mail and never gets here (check_alert_receiver).
+check_alert_sender() {
+	check_notify_sender HOOKRELAY_ALERT_SMTP_FROM
 }
 
 check_alert_receiver() {
