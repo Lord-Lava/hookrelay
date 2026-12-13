@@ -14,6 +14,7 @@ import com.hookrelay.organization.repository.OrganizationRepository;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -51,6 +52,7 @@ public class OrganizationDeactivationService {
   private final OrganizationAuditService audit;
   private final ConsoleActionLimiter actionLimiter;
   private final InvitationMail mail;
+  private final SecurityMail security;
 
   public OrganizationDeactivationService(
       OrganizationRepository organizations,
@@ -59,8 +61,10 @@ public class OrganizationDeactivationService {
       OrganizationMutationGuard guard,
       OrganizationAuditService audit,
       ConsoleActionLimiter actionLimiter,
-      InvitationMail mail) {
+      InvitationMail mail,
+      SecurityMail security) {
     this.mail = mail;
+    this.security = Objects.requireNonNull(security, "security");
     this.organizations = organizations;
     this.invitations = invitations;
     this.apiKeys = apiKeys;
@@ -110,6 +114,9 @@ public class OrganizationDeactivationService {
             Integer.toString(revokedApiKeys),
             AuditAction.REVOKED_INVITATIONS,
             Integer.toString(revokedInvitations)));
+    // The owners and admins as they are now (memberships stay); never fails the deactivation
+    security.organizationDeactivated(
+        organizationId, current.name(), actor, revokedApiKeys, revokedInvitations);
     return new Deactivation(deactivatedAt, revokedApiKeys, revokedInvitations);
   }
 

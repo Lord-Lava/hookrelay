@@ -372,6 +372,46 @@ public class EmailMessageRepository {
       """;
 
   /**
+   * The security cap of Section 15: the organization's security-kind rows created since {@code
+   * :since}, saturating at {@code :cap} (idx_email_messages_org_created); no lock.
+   */
+  private static final String SECURITY_LOAD =
+      """
+      SELECT count(*) FROM (SELECT 1 FROM email_messages
+          WHERE organization_id = :organizationId AND subject_type <> 'INVITATION'
+            AND created_at > :since
+          LIMIT :cap) recent
+      """;
+
+  /**
+   * Erasure step 1 of Section 14.2: the deleted user's waiting rows except the deletion notice,
+   * and, for a confirmed address, the waiting invitation rows to it, cancelled and wiped.
+   */
+  private static final String ERASE_CANCEL_WAITING =
+      """
+      UPDATE email_messages AS m SET state = 'CANCELLED',
+      """
+          + TERMINAL_SET
+          + """
+          WHERE m.state IN ('PENDING', 'RETRY_SCHEDULED')
+            AND ((m.recipient_user_id = :userId AND m.kind <> 'ACCOUNT_DELETION_REQUESTED')
+                 OR (m.subject_type = 'INVITATION' AND m.recipient_address = :address))
+          RETURNING m.id, m.kind, m.state, m.last_error_code
+          """;
+
+  /**
+   * Erasure step 2 of Section 14.2: the address of the deleted user's terminal rows, and of the
+   * terminal invitation rows to a confirmed address (their recipient user is NULL).
+   */
+  private static final String ERASE_TERMINAL_ADDRESSES =
+      """
+      UPDATE email_messages SET recipient_address = NULL
+      WHERE state IN ('SENT', 'FAILED', 'CANCELLED') AND recipient_address IS NOT NULL
+        AND (recipient_user_id = :userId
+             OR (subject_type = 'INVITATION' AND recipient_address = :address))
+      """;
+
+  /**
    * Saturating counts of the queue and the oldest due waiting row. {@code pending} counts due rows
    * only: a reminder scheduled for later is not backlog until it is due.
    */
@@ -465,6 +505,46 @@ public class EmailMessageRepository {
             .addValue("code", reason.name())
             .addValue("now", Timestamp.from(now));
     return jdbc.query(CANCEL_WAITING_FOR_SUBJECTS, parameters, EmailMessageRepository::transition);
+  }
+
+  /**
+   * How many security-kind messages the organization had created after {@code since}, at most
+   * {@code cap} (the security cap of Section 15; a plain read, approximate under concurrency).
+   */
+  public int securityLoad(UUID organizationId, Instant since, int cap) {
+    Objects.requireNonNull(organizationId, "organizationId");
+    Integer count =
+        jdbc.queryForObject(
+            SECURITY_LOAD,
+            new MapSqlParameterSource()
+                .addValue("organizationId", organizationId)
+                .addValue("since", Timestamp.from(since))
+                .addValue("cap", cap),
+            Integer.class);
+    return count == null ? 0 : count;
+  }
+
+  /**
+   * Erases a deleted user's address from the queue (Section 14.2): cancels the user's waiting rows
+   * except the deletion notice and, with {@code confirmedAddress}, the waiting invitation rows to
+   * it ({@code RECIPIENT_DELETED}, content and fingerprint wiped), then clears the address of every
+   * terminal row of the user and, with the address, of every terminal invitation row to it.
+   *
+   * @param confirmedAddress the live-confirmed normalized address, or null
+   * @return the cancelled rows and how many terminal rows lost their address
+   */
+  public Erasure eraseForDeletedUser(UUID userId, String confirmedAddress, Instant now) {
+    Objects.requireNonNull(userId, "userId");
+    MapSqlParameterSource parameters =
+        new MapSqlParameterSource()
+            .addValue("userId", userId)
+            .addValue("address", confirmedAddress, Types.VARCHAR)
+            .addValue("code", CancelReason.RECIPIENT_DELETED.name())
+            .addValue("now", Timestamp.from(now));
+    List<Transition> cancelled =
+        jdbc.query(ERASE_CANCEL_WAITING, parameters, EmailMessageRepository::transition);
+    int erased = jdbc.update(ERASE_TERMINAL_ADDRESSES, parameters);
+    return new Erasure(cancelled, erased);
   }
 
   /**
@@ -905,4 +985,12 @@ public class EmailMessageRepository {
 
   /** The state of a message and when it last changed. */
   public record DeliveryState(EmailMessageState state, Instant updatedAt) {}
+
+  /**
+   * The outcome of {@link #eraseForDeletedUser}.
+   *
+   * @param cancelled the waiting rows cancelled
+   * @param addressesErased how many terminal rows lost their address
+   */
+  public record Erasure(List<Transition> cancelled, int addressesErased) {}
 }

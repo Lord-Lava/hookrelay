@@ -1,5 +1,6 @@
 package com.hookrelay.organization.application;
 
+import com.hookrelay.auth.TenantContext;
 import com.hookrelay.auth.console.ConsoleActionLimiter;
 import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleCaller;
@@ -49,16 +50,19 @@ public class ConsoleAuditMutationListeners
   private final ProjectRepository projects;
   private final OrganizationAuditService audit;
   private final ConsoleActionLimiter actionLimiter;
+  private final SecurityMail mail;
 
   public ConsoleAuditMutationListeners(
       ConsoleMutationGuard guard,
       ProjectRepository projects,
       OrganizationAuditService audit,
-      ConsoleActionLimiter actionLimiter) {
+      ConsoleActionLimiter actionLimiter,
+      SecurityMail mail) {
     this.guard = guard;
     this.projects = projects;
     this.audit = audit;
     this.actionLimiter = actionLimiter;
+    this.mail = Objects.requireNonNull(mail, "mail");
   }
 
   // ==================== ENDPOINTS AND SUBSCRIPTIONS ====================
@@ -97,9 +101,20 @@ public class ConsoleAuditMutationListeners
     recordEndpoint(projectId, endpointId, AuditAction.ENDPOINT_DELETED, Map.of());
   }
 
+  /**
+   * The audit row for a console rotation, and for every rotation, console or machine, the
+   * notification of the organization's owners and admins ({@code docs/EMAIL_PLAN.md} Section 8.1):
+   * the project's organization and the actor (a user, or an API key named by its prefix) come from
+   * the request's {@link TenantContext}. The notification never fails the rotation.
+   */
   @Override
-  public void onSecretRotated(UUID projectId, UUID endpointId) {
+  public void onSecretRotated(UUID projectId, UUID endpointId, String endpointHost) {
     recordEndpoint(projectId, endpointId, AuditAction.ENDPOINT_SECRET_ROTATED, Map.of());
+    TenantContext.current()
+        .filter(identity -> projectId.equals(identity.projectId()))
+        .ifPresent(identity ->
+            mail.secretRotated(
+                identity.organizationId(), projectId, endpointId, endpointHost, identity.actor()));
   }
 
   @Override

@@ -8,6 +8,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hookrelay.auth.ApiKeyActor;
+import com.hookrelay.auth.ProjectIdentity;
+import com.hookrelay.auth.TenantContext;
 import com.hookrelay.auth.console.ConsoleActionLimiter;
 import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.console.ConsoleAction;
@@ -60,17 +63,19 @@ class ConsoleAuditMutationListenersTest {
   @Mock private ProjectRepository projects;
   @Mock private OrganizationAuditService audit;
   @Mock private ConsoleActionLimiter actionLimiter;
+  @Mock private SecurityMail mail;
 
   private ConsoleAuditMutationListeners listeners;
 
   @BeforeEach
   void setUp() {
-    listeners = new ConsoleAuditMutationListeners(guard, projects, audit, actionLimiter);
+    listeners = new ConsoleAuditMutationListeners(guard, projects, audit, actionLimiter, mail);
   }
 
   @AfterEach
   void clearContext() {
     ConsoleContext.clear();
+    TenantContext.clear();
   }
 
   private static void consoleCaller(UUID project) {
@@ -119,7 +124,7 @@ class ConsoleAuditMutationListenersTest {
             Map.of()),
         recording(
             "secret rotated",
-            (l, p) -> l.onSecretRotated(p, ENDPOINT),
+            (l, p) -> l.onSecretRotated(p, ENDPOINT, "hooks.example.com"),
             AuditAction.ENDPOINT_SECRET_ROTATED,
             AuditTargetType.ENDPOINT,
             ENDPOINT,
@@ -355,5 +360,36 @@ class ConsoleAuditMutationListenersTest {
     assertThatThrownBy(() -> listeners.onReplayed(PROJECT, DELIVERY, cycle))
         .isInstanceOf(IllegalArgumentException.class);
     verifyNoInteractions(guard, projects, audit);
+  }
+
+  // ==================== ROTATION NOTIFICATIONS (docs/EMAIL_PLAN.md E4) ====================
+
+  @Test
+  void givenMachineRotation_whenRotated_thenNotifiedWithTheKeyActorAndNoAuditRow() {
+    // Given: a machine request of the project (no console caller)
+    UUID apiKey = UUID.randomUUID();
+    TenantContext.set(new ProjectIdentity(ORGANIZATION, PROJECT, new ApiKeyActor(apiKey)));
+
+    // When
+    listeners.onSecretRotated(PROJECT, ENDPOINT, "hooks.example.com");
+
+    // Then
+    verify(mail)
+        .secretRotated(
+            ORGANIZATION, PROJECT, ENDPOINT, "hooks.example.com", new ApiKeyActor(apiKey));
+    verifyNoInteractions(audit);
+  }
+
+  @Test
+  void givenRequestOfAnotherProject_whenRotated_thenNoNotification() {
+    // Given
+    TenantContext.set(
+        new ProjectIdentity(ORGANIZATION, OTHER_PROJECT, new ApiKeyActor(UUID.randomUUID())));
+
+    // When
+    listeners.onSecretRotated(PROJECT, ENDPOINT, "hooks.example.com");
+
+    // Then
+    verifyNoInteractions(mail);
   }
 }

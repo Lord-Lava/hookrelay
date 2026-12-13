@@ -8,6 +8,7 @@ import com.hookrelay.notification.domain.EmailKind;
 import com.hookrelay.notification.domain.EmailSubjectType;
 import com.hookrelay.notification.repository.EmailMessageRepository;
 import com.hookrelay.notification.repository.EmailMessageRepository.DeliveryState;
+import com.hookrelay.notification.repository.EmailMessageRepository.Erasure;
 import com.hookrelay.notification.repository.EmailMessageRepository.NewEmailMessage;
 import com.hookrelay.notification.repository.EmailMessageRepository.RecipientLoad;
 import com.hookrelay.notification.repository.EmailMessageRepository.Transition;
@@ -23,6 +24,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -65,6 +67,14 @@ public class EmailNotificationService {
   private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
 
   private static final Pattern FINGERPRINT = Pattern.compile("[a-f0-9]{64}");
+
+  /** The {@code reason} tag of a notification the security cap suppressed (Section 15). */
+  static final String SECURITY_CAP = "security_cap";
+
+  /** Organizations whose suppression WARN line was written within the last window, bounded. */
+  private static final int MAX_WARNED_ORGANIZATIONS = 10_000;
+
+  private final Map<UUID, Instant> capWarnedAt = new ConcurrentHashMap<>();
 
   private final EmailMessageRepository repository;
   private final EmailContentCipher cipher;
@@ -220,6 +230,90 @@ public class EmailNotificationService {
     return Optional.of(wait.compareTo(Duration.ofSeconds(1)) < 0 ? Duration.ofSeconds(1) : wait);
   }
 
+  // ==================== SECURITY NOTIFICATIONS (E4) ====================
+
+  /**
+   * Whether the organization's security notifications stay below the cap of Section 15 ({@code
+   * limits.security-emails-per-organization} per {@code limits.security-window}): a plain read of
+   * its recent security-kind rows, without a lock, so it is approximate under concurrency by design
+   * and never serializes the action (D-E23). Over the cap the event's {@code recipients} mails are
+   * counted as suppressed ({@code reason="security_cap"}) after the commit and one WARN line per
+   * organization and window is written; the action itself is never refused (D-E29, R10).
+   */
+  public boolean securityCapAllows(EmailKind kind, UUID organizationId, int recipients) {
+    if (organizationId == null || recipients <= 0) {
+      return true;
+    }
+    NotificationEmailProperties.Limits limits = properties.limits();
+    Instant now = clock.instant();
+    int cap = limits.securityEmailsPerOrganization();
+    int load = repository.securityLoad(organizationId, now.minus(limits.securityWindow()), cap);
+    if (load < cap) {
+      return true;
+    }
+    for (int recipient = 0; recipient < recipients; recipient++) {
+      countAfterCommit(kind, Outcome.SUPPRESSED, SECURITY_CAP);
+    }
+    Instant warned = capWarnedAt.get(organizationId);
+    if (warned == null || !warned.plus(limits.securityWindow()).isAfter(now)) {
+      if (capWarnedAt.size() >= MAX_WARNED_ORGANIZATIONS) {
+        capWarnedAt.clear();
+      }
+      capWarnedAt.put(organizationId, now);
+      LOG.atWarn()
+          .setMessage("Security notifications suppressed: the organization reached its hourly cap")
+          .addKeyValue("kind", kind.name())
+          .addKeyValue("organizationId", organizationId)
+          .log();
+    }
+    return false;
+  }
+
+  /**
+   * Counts and logs (without an address) a security notification that could not be prepared: a
+   * failed lookup, render or encryption of its caller. The action it notifies about is not affected
+   * (D-E29).
+   */
+  public void notificationFailed(EmailKind kind, UUID organizationId, RuntimeException failure) {
+    meters.count(kind, Outcome.ENQUEUE_FAILED, null);
+    LOG.atWarn()
+        .setMessage("Email not queued; the action it notifies about is not affected")
+        .addKeyValue("kind", kind.name())
+        .addKeyValue("organizationId", organizationId)
+        .addKeyValue("errorClass", failure.getClass().getSimpleName())
+        .log();
+  }
+
+  /**
+   * The erasure of Section 14.2, in offboarding transaction 2 under its locks: the deleted user's
+   * waiting mails other than the deletion notice, and with {@code confirmedAddress} the waiting
+   * invitation mails to it, are cancelled ({@code RECIPIENT_DELETED}); every terminal mail of the
+   * user, and with the address every terminal invitation mail to it, loses its address. The
+   * deletion notice keeps its address until it is terminal; that transition erases it because the
+   * user is {@code DELETED} by then.
+   *
+   * @param confirmedAddress the live-confirmed normalized address, or null
+   * @return how many waiting mails were cancelled
+   * @throws IllegalStateException outside a transaction
+   */
+  public int eraseForDeletedUser(UUID userId, String confirmedAddress) {
+    requireTransaction();
+    Erasure erasure =
+        repository.eraseForDeletedUser(
+            userId,
+            confirmedAddress == null ? null : confirmedAddress.toLowerCase(Locale.ROOT),
+            clock.instant());
+    for (Transition transition : erasure.cancelled()) {
+      countAfterCommit(transition.kind(), Outcome.CANCELLED, CancelReason.RECIPIENT_DELETED.name());
+    }
+    LOG.atInfo()
+        .setMessage("Deleted user's email addresses erased from the queue")
+        .addKeyValue("cancelled", erasure.cancelled().size())
+        .addKeyValue("erased", erasure.addressesErased())
+        .log();
+    return erasure.cancelled().size();
+  }
+
   // ==================== HELPERS ====================
 
   private Prepared prepare(QueuedEmail email) {
@@ -265,13 +359,7 @@ public class EmailNotificationService {
   }
 
   private void enqueueFailed(QueuedEmail email, RuntimeException failure) {
-    meters.count(email.kind(), Outcome.ENQUEUE_FAILED, null);
-    LOG.atWarn()
-        .setMessage("Email not queued; the action it notifies about is not affected")
-        .addKeyValue("kind", email.kind().name())
-        .addKeyValue("organizationId", email.organizationId())
-        .addKeyValue("errorClass", failure.getClass().getSimpleName())
-        .log();
+    notificationFailed(email.kind(), email.organizationId(), failure);
   }
 
   /** Counts after the caller's transaction committed, so a rollback counts nothing. */

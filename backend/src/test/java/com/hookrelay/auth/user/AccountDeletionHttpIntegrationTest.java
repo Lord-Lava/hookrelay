@@ -292,10 +292,72 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
     // When
     HttpResponse<String> response = deleteMe(fixtures.token(unverified));
 
-    // Then
+    // Then: no deletion notice to an address Keycloak never confirmed (docs/EMAIL_PLAN.md 8.1)
     OpenApiContract.expect(response, 204);
     assertThat(KEYCLOAK.hasUser(unverified.subject())).isFalse();
     assertAnonymised(unverified);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM email_messages WHERE kind = 'ACCOUNT_DELETION_REQUESTED'",
+                Integer.class))
+        .isZero();
+  }
+
+  // ==================== EMAIL (docs/EMAIL_PLAN.md E4, Section 14.2) ====================
+
+  @Test
+  void
+      givenAccountDeleted_whenTransactionTwoCommits_thenNoticeQueuedOtherMailsCancelledAndAddressesErased()
+          throws Exception {
+    // Given: a member with a waiting and a terminal security mail, and the owner's own mail
+    ConsoleUser owner = fixtures.user("owner");
+    ConsoleUser member = keycloakUser(fixtures.user("member"));
+    UUID organization = fixtures.organization("Acme", members(owner, "owner", member, "developer"));
+    String path = "/v1/console/organizations/" + organization + "/members/" + member.id();
+    for (String role : List.of("viewer", "developer")) {
+      OpenApiContract.expect(
+          http.send("PATCH", path, fixtures.token(owner), "{\"role\": \"" + role + "\"}"), 200);
+    }
+    UUID terminal =
+        jdbc.queryForObject(
+            "SELECT id FROM email_messages WHERE recipient_user_id = ? ORDER BY created_at LIMIT 1",
+            UUID.class,
+            member.id());
+    jdbc.update(
+        "UPDATE email_messages SET state = 'CANCELLED', last_error_code = 'EMAIL_DISABLED',"
+            + " terminal_at = now(), content_ciphertext = NULL, content_nonce = NULL,"
+            + " content_key_version = NULL WHERE id = ?",
+        terminal);
+
+    // When
+    OpenApiContract.expect(deleteMe(fixtures.token(member)), 204);
+
+    // Then: the member's mails keep no address; the waiting one is cancelled; the deletion notice
+    // waits with the confirmed address, without an organization; the owner's mails are untouched
+    List<Map<String, Object>> rows =
+        jdbc.queryForList(
+            "SELECT kind, state, last_error_code, recipient_address, organization_id"
+                + " FROM email_messages WHERE recipient_user_id = ? ORDER BY created_at",
+            member.id());
+    assertThat(rows).hasSize(3);
+    assertThat(rows.subList(0, 2))
+        .allSatisfy(row -> {
+          assertThat(row.get("state")).isEqualTo("CANCELLED");
+          assertThat(row.get("recipient_address")).isNull();
+        });
+    assertThat(rows.get(1)).containsEntry("last_error_code", "RECIPIENT_DELETED");
+    assertThat(rows.get(2))
+        .containsEntry("kind", "ACCOUNT_DELETION_REQUESTED")
+        .containsEntry("state", "PENDING")
+        .containsEntry("organization_id", null)
+        .containsEntry("recipient_address", member.email().toLowerCase(Locale.ROOT));
+    assertThat(
+            jdbc.queryForList(
+                "SELECT state FROM email_messages WHERE recipient_user_id = ?",
+                String.class,
+                owner.id()))
+        .containsOnly("PENDING")
+        .hasSize(2);
   }
 
   @Test

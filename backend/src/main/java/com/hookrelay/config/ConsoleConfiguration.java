@@ -41,6 +41,8 @@ import com.hookrelay.organization.application.OrganizationDeactivationService;
 import com.hookrelay.organization.application.OrganizationMutationGuard;
 import com.hookrelay.organization.application.OrganizationOffboardingAdapter;
 import com.hookrelay.organization.application.OrganizationService;
+import com.hookrelay.organization.application.SecurityMail;
+import com.hookrelay.organization.repository.EmailRecipientRepository;
 import com.hookrelay.organization.repository.InvitationRepository;
 import com.hookrelay.organization.repository.MembershipRepository;
 import com.hookrelay.organization.repository.OrganizationAuditRepository;
@@ -67,6 +69,7 @@ import org.springframework.security.oauth2.server.resource.web.authentication.Be
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.AuthenticationEntryPointFailureHandler;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
+import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -135,6 +138,7 @@ import tools.jackson.databind.ObjectMapper;
   OrganizationService.class,
   MembershipService.class,
   InvitationRepository.class,
+  EmailRecipientRepository.class,
   InvitationTokens.class,
   InvitationService.class,
   ConsoleMembershipQueryAdapter.class,
@@ -181,6 +185,35 @@ public class ConsoleConfiguration {
         composer,
         new DashboardLinks(console.dashboardBaseUrl()),
         email,
+        clock.getIfUnique(Clock::systemUTC));
+  }
+
+  /**
+   * The security notifications ({@code docs/EMAIL_PLAN.md} E4): links on the dashboard's origin
+   * only; every notification runs in a savepoint of its trigger's transaction.
+   */
+  @Bean
+  SecurityMail securityMail(
+      EmailNotificationService emails,
+      EmailComposer composer,
+      ConsoleProperties console,
+      NotificationEmailProperties email,
+      EmailRecipientRepository recipients,
+      OrganizationRepository organizations,
+      ProjectRepository projects,
+      MembershipRepository memberships,
+      PlatformTransactionManager transactionManager,
+      ObjectProvider<Clock> clock) {
+    return new SecurityMail(
+        emails,
+        composer,
+        new DashboardLinks(console.dashboardBaseUrl()),
+        email,
+        recipients,
+        organizations,
+        projects,
+        memberships,
+        transactionManager,
         clock.getIfUnique(Clock::systemUTC));
   }
 

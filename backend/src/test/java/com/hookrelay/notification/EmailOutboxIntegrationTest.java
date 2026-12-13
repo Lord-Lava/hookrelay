@@ -155,6 +155,109 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     RESEND.close();
   }
 
+  // ==================== ERASURE (SECTION 14.2, REVIEW M5) ====================
+
+  @Test
+  void givenAccountDeleted_whenErased_thenOtherMailsCancelledAndTerminalAddressesErased() {
+    // Given: two sent mails of the user, its deletion notice, a waiting mail, another user's mail
+    Recipient other = fixtures.user("other");
+    UUID joined = enqueue(security(EmailKind.MEMBER_JOINED));
+    UUID sent = enqueue(security(EmailKind.API_KEY_CREATED));
+    contextJob.tick();
+    UUID notice =
+        enqueue(
+            new QueuedEmail(
+                EmailKind.ACCOUNT_DELETION_REQUESTED,
+                null,
+                owner.id(),
+                owner.id(),
+                null,
+                "ACCOUNT_DELETION_REQUESTED:" + UUID.randomUUID() + ":" + owner.id(),
+                EmailFixtures.envelope(owner.address()),
+                null,
+                null));
+    UUID waitingAgain = enqueue(security(EmailKind.MEMBER_ROLE_CHANGED));
+    UUID othersMail = enqueue(EmailFixtures.security(EmailKind.MEMBER_LEFT, organization, other));
+
+    // When
+    int cancelled =
+        Objects.requireNonNull(
+            transactions.execute(
+                status -> service.eraseForDeletedUser(owner.id(), owner.address())));
+
+    // Then
+    assertThat(cancelled).isOne();
+    assertThat(fixtures.row(joined))
+        .containsEntry("state", "SENT")
+        .containsEntry("recipient_address", null);
+    assertThat(fixtures.row(sent))
+        .containsEntry("state", "SENT")
+        .containsEntry("recipient_address", null);
+    assertThat(fixtures.row(waitingAgain))
+        .containsEntry("state", "CANCELLED")
+        .containsEntry("last_error_code", "RECIPIENT_DELETED")
+        .containsEntry("recipient_address", null)
+        .containsEntry("content_ciphertext", null);
+    assertThat(fixtures.row(notice))
+        .containsEntry("state", "PENDING")
+        .containsEntry("recipient_address", owner.address());
+    assertThat(fixtures.row(othersMail))
+        .containsEntry("state", "PENDING")
+        .containsEntry("recipient_address", other.address());
+  }
+
+  @Test
+  void givenInvitationRowsToDeletedAddress_whenErased_thenAddressNullDespiteNoRecipientUser() {
+    // Given: a waiting and a terminal invitation mail to the user's confirmed address
+    Instant expiry = START.plus(Duration.ofDays(7));
+    UUID terminal =
+        enqueue(EmailFixtures.invitation(organization, UUID.randomUUID(), owner.address(), expiry));
+    contextJob.tick();
+    UUID waiting =
+        enqueue(EmailFixtures.invitation(organization, UUID.randomUUID(), owner.address(), expiry));
+
+    // When
+    transactions.executeWithoutResult(
+        status -> service.eraseForDeletedUser(owner.id(), owner.address()));
+
+    // Then
+    assertThat(fixtures.row(terminal)).containsEntry("recipient_address", null);
+    assertThat(fixtures.row(waiting))
+        .containsEntry("state", "CANCELLED")
+        .containsEntry("last_error_code", "RECIPIENT_DELETED")
+        .containsEntry("recipient_address", null)
+        .containsEntry("subject_fingerprint", null);
+  }
+
+  @Test
+  void givenDeletionNoticeSentAfterAnonymisation_whenTerminal_thenAddressErased() {
+    // Given: the notice waits while the account is anonymised
+    UUID notice =
+        enqueue(
+            new QueuedEmail(
+                EmailKind.ACCOUNT_DELETION_REQUESTED,
+                null,
+                owner.id(),
+                owner.id(),
+                null,
+                "ACCOUNT_DELETION_REQUESTED:" + UUID.randomUUID() + ":" + owner.id(),
+                EmailFixtures.envelope(owner.address()),
+                null,
+                null));
+    transactions.executeWithoutResult(
+        status -> service.eraseForDeletedUser(owner.id(), owner.address()));
+    fixtures.markDeleted(owner.id());
+
+    // When
+    contextJob.tick();
+
+    // Then: sent (the send-time check allows a deleted recipient) and the address erased
+    assertThat(fixtures.row(notice))
+        .containsEntry("state", "SENT")
+        .containsEntry("recipient_address", null);
+    assertThat(RESEND.mailbox()).hasSize(1);
+  }
+
   // ==================== ENQUEUE TESTS ====================
 
   @Test

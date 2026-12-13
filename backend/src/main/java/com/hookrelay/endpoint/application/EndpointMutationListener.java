@@ -57,8 +57,14 @@ public interface EndpointMutationListener {
   /** The endpoint was soft-deleted. */
   void onEndpointDeleted(UUID projectId, UUID endpointId);
 
-  /** The endpoint's signing secret was rotated. */
-  void onSecretRotated(UUID projectId, UUID endpointId);
+  /**
+   * The endpoint's signing secret was rotated, by a console or a machine request.
+   *
+   * @param endpointHost the host of the endpoint's stored URL only ({@code URI.getHost()}; no path,
+   *     query or user information, which can carry secrets), for the rotation notification of
+   *     {@code docs/EMAIL_PLAN.md} Section 8.5
+   */
+  void onSecretRotated(UUID projectId, UUID endpointId, String endpointHost);
 
   /** A new subscription of the endpoint to {@code eventType}, a validated event type. */
   void onSubscriptionAdded(UUID projectId, UUID endpointId, String eventType);

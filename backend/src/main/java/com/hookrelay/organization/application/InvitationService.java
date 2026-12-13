@@ -85,6 +85,7 @@ public class InvitationService {
   private final ConsoleActionLimiter actionLimiter;
   private final TransactionTemplate transactions;
   private final InvitationMail mail;
+  private final SecurityMail security;
 
   public InvitationService(
       InvitationRepository invitations,
@@ -96,7 +97,8 @@ public class InvitationService {
       ConsoleProperties properties,
       ConsoleActionLimiter actionLimiter,
       TransactionTemplate transactions,
-      InvitationMail mail) {
+      InvitationMail mail,
+      SecurityMail security) {
     this.invitations = invitations;
     this.organizations = organizations;
     this.memberships = memberships;
@@ -107,6 +109,7 @@ public class InvitationService {
     this.actionLimiter = actionLimiter;
     this.transactions = transactions;
     this.mail = Objects.requireNonNull(mail, "mail");
+    this.security = Objects.requireNonNull(security, "security");
   }
 
   /**
@@ -345,6 +348,8 @@ public class InvitationService {
         AuditTargetType.MEMBERSHIP,
         userId,
         details);
+    // The owners and admins are told (docs/EMAIL_PLAN.md E4); never fails the acceptance
+    security.memberJoined(organizationId, userId, invitation.role());
     return accepted;
   }
 

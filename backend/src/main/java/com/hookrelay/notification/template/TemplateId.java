@@ -9,7 +9,19 @@ import com.hookrelay.notification.domain.EmailKind;
  */
 public enum TemplateId {
   INVITATION(EmailKind.INVITATION),
-  INVITATION_REMINDER(EmailKind.INVITATION_REMINDER);
+  INVITATION_REMINDER(EmailKind.INVITATION_REMINDER),
+  MEMBER_JOINED(EmailKind.MEMBER_JOINED),
+  MEMBER_ROLE_CHANGED(EmailKind.MEMBER_ROLE_CHANGED),
+  /** The security group's copy of a removal, with the remover. */
+  MEMBER_REMOVED(EmailKind.MEMBER_REMOVED),
+  /** The removed user's copy, without the remover's address (review L9). */
+  MEMBER_REMOVED_SELF(EmailKind.MEMBER_REMOVED),
+  MEMBER_LEFT(EmailKind.MEMBER_LEFT),
+  ORGANIZATION_DEACTIVATED(EmailKind.ORGANIZATION_DEACTIVATED),
+  API_KEY_CREATED(EmailKind.API_KEY_CREATED),
+  API_KEY_REVOKED(EmailKind.API_KEY_REVOKED),
+  ENDPOINT_SIGNING_SECRET_ROTATED(EmailKind.ENDPOINT_SIGNING_SECRET_ROTATED),
+  ACCOUNT_DELETION_REQUESTED(EmailKind.ACCOUNT_DELETION_REQUESTED);
 
   private final EmailKind kind;
 

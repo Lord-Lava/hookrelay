@@ -56,18 +56,21 @@ public class OrganizationOffboardingAdapter implements OrganizationOffboardingPo
   private final InvitationRepository invitations;
   private final OrganizationAuditService audit;
   private final InvitationMail mail;
+  private final SecurityMail security;
 
   public OrganizationOffboardingAdapter(
       OrganizationRepository organizations,
       MembershipRepository memberships,
       InvitationRepository invitations,
       OrganizationAuditService audit,
-      InvitationMail mail) {
+      InvitationMail mail,
+      SecurityMail security) {
     this.organizations = organizations;
     this.memberships = memberships;
     this.invitations = invitations;
     this.audit = audit;
     this.mail = mail;
+    this.security = Objects.requireNonNull(security, "security");
   }
 
   @Override
@@ -116,6 +119,9 @@ public class OrganizationOffboardingAdapter implements OrganizationOffboardingPo
         CancelReason.INVITATION_CLOSED);
     if (confirmedAddress != null) {
       revoke(userId, confirmedAddress, locked);
+      // The deletion notice, only to a live-confirmed verified address (docs/EMAIL_PLAN.md
+      // Section 8.1); it never fails the deletion
+      security.accountDeletionRequested(userId, confirmedAddress);
     }
     return List.of();
   }

@@ -66,6 +66,7 @@ class OrganizationDeactivationServiceTest {
       UUID.fromString("9e8d7c6b-5a49-4382-a170-6f5e4d3c2b1a");
 
   @Mock private InvitationMail mail;
+  @Mock private SecurityMail security;
   @InjectMocks private OrganizationDeactivationService service;
 
   @BeforeEach

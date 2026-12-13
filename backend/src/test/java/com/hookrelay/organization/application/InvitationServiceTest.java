@@ -93,6 +93,7 @@ class InvitationServiceTest {
   @Mock private ConsoleActionLimiter actionLimiter;
   @Mock private PlatformTransactionManager transactionManager;
   @Mock private InvitationMail mail;
+  @Mock private SecurityMail security;
 
   private InvitationService service;
 
@@ -122,7 +123,8 @@ class InvitationServiceTest {
             properties,
             actionLimiter,
             new TransactionTemplate(transactionManager),
-            mail);
+            mail,
+            security);
   }
 
   private void organization() {

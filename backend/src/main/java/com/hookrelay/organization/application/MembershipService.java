@@ -19,6 +19,7 @@ import com.hookrelay.organization.repository.MembershipRepository;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -65,18 +66,21 @@ public class MembershipService {
   private final OrganizationMutationGuard guard;
   private final OrganizationAuditService audit;
   private final InvitationMail mail;
+  private final SecurityMail security;
 
   public MembershipService(
       MembershipRepository memberships,
       InvitationRepository invitations,
       OrganizationMutationGuard guard,
       OrganizationAuditService audit,
-      InvitationMail mail) {
+      InvitationMail mail,
+      SecurityMail security) {
     this.memberships = memberships;
     this.invitations = invitations;
     this.guard = guard;
     this.audit = audit;
     this.mail = mail;
+    this.security = Objects.requireNonNull(security, "security");
   }
 
   /**
@@ -132,6 +136,9 @@ public class MembershipService {
           AuditTargetType.MEMBERSHIP,
           userId,
           Map.of("from", target.role().databaseValue(), "to", newRole.databaseValue()));
+      // The member and the owners and admins are told (docs/EMAIL_PLAN.md E4); never fails
+      security.roleChanged(
+          organizationId, userId, target.role(), newRole, ConsoleContext.require().userId());
       if (newRole.rank() < target.role().rank()) {
         revokeInvitationsCreatedBy(
             organizationId,
@@ -180,6 +187,12 @@ public class MembershipService {
         userId,
         Map.of("role", target.role().databaseValue()));
     revokeInvitationsCreatedBy(organizationId, userId, List.of(Role.values()), CREATOR_REMOVED);
+    if (self) {
+      security.memberLeft(organizationId, userId, target.role());
+    } else {
+      security.memberRemoved(
+          organizationId, userId, target.role(), ConsoleContext.require().userId());
+    }
   }
 
   /**

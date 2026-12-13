@@ -116,6 +116,19 @@ public final class EmailTemplates {
     Map<TemplateId, Template> templates = new EnumMap<>(TemplateId.class);
     templates.put(TemplateId.INVITATION, InvitationTemplates.INVITATION);
     templates.put(TemplateId.INVITATION_REMINDER, InvitationTemplates.REMINDER);
+    templates.put(TemplateId.MEMBER_JOINED, SecurityTemplates.MEMBER_JOINED);
+    templates.put(TemplateId.MEMBER_ROLE_CHANGED, SecurityTemplates.MEMBER_ROLE_CHANGED);
+    templates.put(TemplateId.MEMBER_REMOVED, SecurityTemplates.MEMBER_REMOVED);
+    templates.put(TemplateId.MEMBER_REMOVED_SELF, SecurityTemplates.MEMBER_REMOVED_SELF);
+    templates.put(TemplateId.MEMBER_LEFT, SecurityTemplates.MEMBER_LEFT);
+    templates.put(TemplateId.ORGANIZATION_DEACTIVATED, SecurityTemplates.ORGANIZATION_DEACTIVATED);
+    templates.put(TemplateId.API_KEY_CREATED, SecurityTemplates.API_KEY_CREATED);
+    templates.put(TemplateId.API_KEY_REVOKED, SecurityTemplates.API_KEY_REVOKED);
+    templates.put(
+        TemplateId.ENDPOINT_SIGNING_SECRET_ROTATED,
+        SecurityTemplates.ENDPOINT_SIGNING_SECRET_ROTATED);
+    templates.put(
+        TemplateId.ACCOUNT_DELETION_REQUESTED, SecurityTemplates.ACCOUNT_DELETION_REQUESTED);
     for (TemplateId id : TemplateId.values()) {
       if (!templates.containsKey(id)) {
         throw new IllegalStateException("No template for " + id);
