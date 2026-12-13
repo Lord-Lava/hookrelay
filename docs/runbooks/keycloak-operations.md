@@ -243,6 +243,11 @@ Prerequisites, all before the window:
   file of its vault and never its database (D-A22, Accepted (maintainer, 2026-12-12)). Staging runs its
   verification window first, after the R9.2 game day (P7), as the evidence; the beta enables SMTP
   only after this change is merged and that window passed.
+- **On the beta host, the alert-email failure signal is proven** (maintainer decision 47, v0.3.1):
+  Keycloak's SMTP shares the Resend team with alert email, so the beta keeps
+  `KEYCLOAK_SMTP_ENABLED=false` until the proof of
+  [deploy/README.md, Prove the failure signal on the beta host](../../deploy/README.md#prove-the-failure-signal-on-the-beta-host)
+  is recorded. Staging sends no alert email and has no such proof.
 - **The Trivy exception is approved.** `deploy.sh` refuses `KEYCLOAK_SMTP_ENABLED=true` while an
   entry of [deploy/keycloak/trivyignore.yaml](../../deploy/keycloak/trivyignore.yaml) says "Re-review
   before SMTP", "pending", "proposed", "not approved", "not yet approved" or "withdrawn", or mentions

@@ -565,8 +565,10 @@ only through the opt-in overlay), and the machine API neither waits for it nor n
   it when `HOOKRELAY_ENVIRONMENT` is `beta` or `staging` (the abuse risk of
   open registration and password reset there: Accepted (maintainer, 2026-12-12)), refuses `production` until it has the abuse
   controls of D-A19, and refuses it unless the maintainer has approved the re-reviewed Trivy
-  exception; staging runs it for bounded verification windows, never during the R9.2 game day
-  ([keycloak-operations.md, SMTP settings](../docs/runbooks/keycloak-operations.md#smtp-settings-resend-question-q-a03)).
+  exception; staging runs it for bounded verification windows, never during the R9.2 game day, and
+  the beta enables it only after staging's window and its own `/fail` proof
+  ([Prove the failure signal on the beta host](#prove-the-failure-signal-on-the-beta-host);
+  [keycloak-operations.md, SMTP settings](../docs/runbooks/keycloak-operations.md#smtp-settings-resend-question-q-a03)).
   While `KEYCLOAK_SMTP_ENABLED=false` (the beta until it is enabled), registration stops at email
   verification, "Forgot password" is off (the operator reset of [identity-operations.md](../docs/identity-operations.md#resetting-a-users-password-or-authenticator)),
   and the runbook has a procedure (Accepted (maintainer, 2026-12-12)) for marking a known user's email as verified.
