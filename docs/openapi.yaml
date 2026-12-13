@@ -217,10 +217,10 @@ info:
     instead of the 400 of the first replay draft (PR #19; ruling X-14), and the replay
     response field is cycleNumber.
 
-    Changes in the first release after v0.3.0 (the console API is internal and released with the
-    dashboard, so the BFF and the backend deploy together): console: CreatedInvitation.acceptUrl
-    removed, the accept link is emailed to the invited address instead, and Invitation gains
-    delivery (E3 of docs/EMAIL_PLAN.md). The public machine API is unchanged.
+    Changes in v0.4.0 (the console API is internal and released with the dashboard, so the BFF and
+    the backend deploy together): console: CreatedInvitation.acceptUrl removed, the accept link is
+    emailed to the invited address instead, and Invitation gains delivery (E3 of
+    docs/EMAIL_PLAN.md). The public machine API is unchanged.
 servers:
   - url: http://localhost:8080
 tags:
