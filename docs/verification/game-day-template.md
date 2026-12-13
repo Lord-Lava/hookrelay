@@ -13,7 +13,7 @@ cookie, an identity, the storage account's name or the operator's address.
 | Item | Value |
 |---|---|
 | Dates and sessions (UTC) | `<date, start-end per session>` |
-| Conductor, operator (non-author), scribe | `<names>`; the operator confirms not having written any runbook of `docs/runbooks/` |
+| Conductor, operator (non-author), scribe | conductor and operator: the maintainer (P4; the runbooks were written by the remediation agents); scribe `<name>` |
 | Release candidate | `<tag>` at `<commit>`; Release run `<run id>` |
 | Images (from the release assets) | backend `<ghcr.io/lord-lava/hookrelay@sha256:...>`, PostgreSQL `<...>`, Keycloak `<...>`, dashboard `<...>`; N-1 backend `<...>` |
 | Signatures | `cosign verify` and `verify-attestation` results (staging-deployment.md section 6): `<six ok lines>` |
@@ -21,8 +21,32 @@ cookie, an identity, the storage account's name or the operator's address.
 | Hosts | `hr-staging` (`Standard_B2s_v2`), `hr-staging-receiver` (`Standard_B2ts_v2`), resource group `hookrelay-staging`, `centralindia` zone 2; Docker `<version>`, Compose `<version>`, kernel `<uname -r>` |
 | Clock offsets | `chronyc tracking` "System time": staging `<...>`, receiver `<...>` |
 | Profile and switches | `SPRING_PROFILES_ACTIVE=prod`; the `ports` and `SPRING_PROFILES_ACTIVE` lines of `docker compose ... config`: `<...>`; fan-out, dispatcher and console `true`, retention `false` |
-| Observability | `<P1 as decided: overlay commit, or "not available">` |
-| Pre-registered decisions | P1 `<...>`, P2 `<...>`, P3 `<...>`, P4 `<...>`, P5 `<...>`, P6 `<...>`, P7 `<...>`, P8 `<...>` (staging-game-day.md section 2), each with the maintainer's date |
+| Monitoring stack | Prometheus, Alertmanager, Grafana of `deploy/compose.prod.yml` at the candidate (P1), commit `<...>`; staging alert receiver `<the private receiver as configured>`; tunnel addresses `<...>` |
+| Restore script | `scripts/backup/restore-host.sh` at the candidate (P9), interface as merged: `<...>` |
+| Generators' slice | `MemoryMax=192M`; baseline `MemoryPeak` `<...>` |
+
+**Pre-registered decisions (maintainer, 2026-12-12; staging-game-day.md section 2), before any
+measurement:**
+
+- P1 monitoring in the standard stack, private alert receiver on staging; P2 criterion 3 judged at
+  the backend listener, Caddy's body-less 503 filed as R9.2-D2; P3 `Standard_B2s_v2`, no resize,
+  credit pause below 30, GD-1a diagnostic only; P4 the maintainer is the non-author operator;
+  P5 the 3-hour drill is a separate capacity follow-up; P6 two-JVM evidence not executed (integration
+  tests cited), carried to R9.3; P7 the test users created with kcadm and `emailVerified=true`,
+  deleted at cleanup; P8 G-A3 judged as re-sign-in without a password prompt, clean redirect,
+  Keycloak session intact; P9 the scripted real restore `restore-host.sh`.
+- C1 drained: `sum(hookrelay_outbox_backlog)` back at or below the baseline's p95 within `1.5 * P`
+  and staying there for 2 minutes, `P = r*T/(d - r) + 60 s`, `d` = 2,426 messages/s.
+- C2 TTA: condition-true to firing, against `for` + 30 s; TTD: injection to condition-true.
+- C7 restore to the named restore point `gd4-tb` taken with the counts in one transaction; counts
+  equal; checksum = `pgbackrest verify` plus the recorded SHA-256 of the backup manifest.
+
+| Decision record | Value |
+|---|---|
+| Baseline steady level `S` (C1) and its query | `<...>` |
+| GD-1 `r`, `T`, `P`, bound | `<...>` |
+| GD-1a `d_staging` (diagnostic) | `<...>` |
+| GD-4 restore point LSN and `T_b`, backup label, manifest SHA-256 | `<...>` |
 
 ## 2. Baseline (30 minutes, `<start>` to `<end>`)
 
@@ -53,8 +77,9 @@ Repeat this block per exercise and per re-run (a re-run is a new block; nothing 
 
   | Measure | Value | Bound | Result | Source |
   |---|---|---|---|---|
-  | TTD | `<s>` | | | `sampler.log` line `<...>` |
-  | TTA per rule | `<rule: s>` | `for + 30 s` | | `alerts.log` |
+  | TTD per rule (T0 to condition true) | `<rule: s>` | | | `gd-prom.py tta` |
+  | TTA per rule (condition true to firing) | `<rule: s>` | `for + 30 s` | | `gd-prom.py tta` |
+  | First visible change | `<s>` | | | `sampler.log` line `<...>` |
   | TTR | `<s>` | | | |
 
 - Runbooks executed by the operator: `<list>`; deviations: `<IDs>`.
@@ -64,9 +89,9 @@ Repeat this block per exercise and per re-run (a re-run is a new block; nothing 
 
 | Item | Value | Command |
 |---|---|---|
-| GD-4 backup label, `T_b`, `T_stop` | `<...>` | `pgbackrest.sh info`, GD-4 step 3 and 4 |
-| Repository verify (checksums) | `<ok>` | `pgbackrest.sh verify` |
-| Restore exit, comparison exit | `<0, 0>` | GD-4 steps 6 and 7 |
+| GD-4 backup label, restore point and `T_b`, `T_stop` | `<...>` | GD-4 steps 4 and 5 |
+| Repository verify (checksums), backup manifest SHA-256 | `<verify exit 0, sha256>` | GD-4 step 4 |
+| Restore exit and report status (counts equal the restore point's) | `<0, PASS>` | GD-4 steps 7 and 9 |
 | RTO (`T_stop` to the deployed line) | `<s>` against 7,200 s | timeline |
 | RPO: events lost, and `T_stop - T_b` | `<n events, s>` | GD-4 steps 4 and 9 |
 | Duplicates per exercise and endpoint | `<...>` | `gd-ledger.py` |
@@ -86,6 +111,8 @@ Copy the table of staging-game-day.md section 9 and add, per rule: fired live (U
 
 | ID | UTC | Runbook, section | Runbook says | Operator had to | Blocking | Owner step | Fix PR | Re-run |
 |---|---|---|---|---|---|---|---|---|
+| `R9.2-V1` | (preparation) | plan, Step R9.2 F.2 | tenants A and B provisioned by SQL | tenants created in the dashboard with the console API (README: SQL is break-glass only) | no | plan | | |
+| `R9.2-V2` | (preparation) | plan, Step R9.2 F.4 | GD-1 to GD-7 in order | GD-1a added; S-A1 to S-A5 before GD-4; GD-5's synthetic triggers after GD-7 (staging-game-day.md section 6) | no | plan | | |
 | `R9.2-V<n>` | | | | | | | | |
 
 Operator: `<name>`, `<date>`.
@@ -94,25 +121,30 @@ Operator: `<name>`, `<date>`.
 
 | ID | Observed (command, output) | Severity | Owner step | Blocking | Fix PR | Re-run |
 |---|---|---|---|---|---|---|
+| `R9.2-D1` | `unlock.sh` passes only `HOOKRELAY_ENV_FILE` to `deploy.sh` (`systemd-run --setenv`), so `HOOKRELAY_REQUIRE_SIGNATURE` cannot be set; no pinned cosign on the host (found in preparation) | medium | R8.2 / R8.4b | no for R9.2; before paid production | | |
+| `R9.2-D2` | Caddy's body-less 503 without `Retry-After` once readiness fails (GD-2 edge samples: `<distribution>`) | `<...>` | R8.3 | no (P2) | | |
+| `R9.2-D3` | no scripted real restore and no named-target restore (found in preparation) | high for GD-4 | R8.5 / R8.6 | yes for GD-4 | `<restore-host.sh PR>` | |
 | `R9.2-D<n>` | | | | | | |
 
 ## 9. Not executed or not measured
 
 | Item | Why | Owner |
 |---|---|---|
-| `<for example: two-JVM dispatcher evidence (P6)>` | | |
+| Live two-JVM dispatcher evidence (P6) | `compose.prod.yml` runs one backend; the cross-instance guarantees are covered by `TwoInstanceClaimExclusivityIntegrationTest` and `CompletionTriggeredDispatchIntegrationTest` | R9.3 |
+| The 3-hour broker drill (P5) | a separate capacity follow-up session | capacity follow-up |
+| `<...>` | | |
 
 ## 10. Criteria (plan, Step R9.2, section H)
 
 | # | Criterion | Result | Evidence |
 |---|---|---|---|
-| 1 | GD-1 durability (0 non-202, readiness up, drain within `1.5 * P`, every event in the ledger) | | |
-| 2 | GD-1 detection (TTA within `for` + 2 scrapes, reset after drain) | | |
-| 3 | GD-2 contract (100 % of at least 100 samples 503 problem+json with Retry-After, 0 status 500, RestartCount 0; evaluated where P2 decided) | | |
+| 1 | GD-1 durability (0 non-202, readiness up, drained as C1 within `1.5 * P`, every event in the ledger) | | |
+| 2 | GD-1 detection (TTA as C2 within `for` + 2 scrapes, reset after drain) | | |
+| 3 | GD-2 contract (100 % of at least 100 samples 503 problem+json with Retry-After, 0 status 500, RestartCount 0; at the backend listener, P2) | | |
 | 4 | GD-2 recovery (readiness within 60 s, 0 stale IN_PROGRESS after 2 min, DLQ unchanged) | | |
 | 5 | GD-3 isolation (B p99 at most 2x baseline in a, b, c; 0 LEASE_EXPIRED in b; A's gaps within D-04 plus or minus 50 %) | | |
 | 6 | GD-3 ordering (0 overlapping requests per endpoint) | | |
-| 7 | GD-4 restore (exit 0, checksum, counts, Flyway, keys, replay, RTO, RPO) | | |
+| 7 | GD-4 restore (exit 0, checksum as C7, counts equal the restore point's, Flyway, keys, replay, RTO, RPO) | | |
 | 8 | GD-5 alerts (every rule fired live or in promtool; every runbook_url resolves) | | |
 | 9 | GD-6 runbooks (nine, by a non-author, 0 blocking deviations after fixes) | | |
 | 10 | GD-7 egress (metadata, RFC 1918 and ULA refused; public 443 allowed; 9090 closed outside) | | |
