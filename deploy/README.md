@@ -333,7 +333,7 @@ the host's `deploy/.env.prod`. The steps, in their order, are the release notes
 (`HOOKRELAY_CONSOLE_ENABLED=true`, the beta host since v0.3.0) must set it to `true` with every
 prerequisite below, because `deploy.sh` and the backend refuse the console without email (rule
 CFG-21); until they are done it stays on the v0.3.x release with decision 47's `/fail` signal
-(planned: v0.3.1; decision D-E72 and its merge order, both PROPOSED). A host whose console is
+(v0.3.1; decision D-E72 and its merge order). A host whose console is
 disabled sets:
 
 ```text
@@ -383,7 +383,7 @@ needs, together:
 `HOOKRELAY_ALERT_RECEIVER=email` (the beta host, production), the stop gate of
 [EMAIL_PLAN.md](../docs/EMAIL_PLAN.md) E7 step 0 (Alertmanager's email failures reach the host's
 Healthchecks.io check through a receiver that does not use email, which needs the v0.3.x release
-with decision 47's `/fail` signal, planned: v0.3.1) must have a recorded pass on that host before
+with decision 47's `/fail` signal, v0.3.1) must have a recorded pass on that host before
 its backend email is enabled; `deploy.sh` cannot check it.
 The staging host, which sends no alert email, enables email under E7 steps 1 to 10 instead.
 

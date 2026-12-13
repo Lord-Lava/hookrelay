@@ -384,6 +384,20 @@ class ReleaseNotesGateTest(unittest.TestCase):
         # the timing of staging's window is the maintainer's: after R9.2, not only after its game day
         self.assertNotIn('after the game day', keycloak[1])
 
+    def test_givenV031Published_whenV040NotesChecked_thenTheyPassTheReleaseCheck(self):
+        # Given: v0.3.1, the release with decision 47's /fail signal, is published, so the v0.4.0 notes
+        # wait on nothing (decisions 60 and 61) and name it instead of a planned version
+        text = (NOTES / 'v0.4.0.md').read_text(encoding='utf-8')
+
+        # When: the script the workflow runs, from the repository root
+        result = subprocess.run([str(CHECK_SCRIPT), 'v0.4.0'], cwd=ROOT, capture_output=True, text=True)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.assertNotIn('**Placeholder', text)
+        self.assertNotIn('planned: v0.3.1', text)
+        self.assertIn("decision 47's `/fail` signal, v0.3.1", text)
+
 
 if __name__ == '__main__':
     unittest.main()
