@@ -733,4 +733,84 @@ ssh() { cat > "$FAKE_LOG/sas-stdin"; }
         for line in calls:
             self.assertRegex(line, r'(?<![-\w])timeout --foreground ')
 
+    # ==================== RECEIVER AND KEYCLOAK CHECK TESTS ====================
+
+    def ledger_check(self, entries, smoke='0123456789abcdef'):
+        start = SOURCE.index('import base64,json,sys\nsmoke,ledger=sys.argv[1:]')
+        code = SOURCE[start:SOURCE.index('\nPYCODE', start)]
+        ledger = self.root / 'requests.jsonl'
+        ledger.write_text(''.join(json.dumps(e) + '\n' for e in entries))
+        return subprocess.run(['python3', '-I', '-c', code, smoke, str(ledger)], capture_output=True, text=True)
+
+    @staticmethod
+    def smoke_entry(route, smoke='0123456789abcdef', body='e30='):
+        return {'path': f'/hook/{route}?smoke={smoke}', 'headers': {}, 'body_b64': body, 'received_at': '2026-12-13T10:00:00Z'}
+
+    def test_givenThisRunsSmokeRequests_whenLedgerChecked_thenOnlyThoseCount(self):
+        noise = [{'path': '/hook/ok', 'headers': {}, 'body_b64': 'e30=', 'received_at': 'x'},
+                 self.smoke_entry('ok', smoke='ffffffffffffffff'), self.smoke_entry('gone', smoke='ffffffffffffffff')]
+        ours = [self.smoke_entry(route) for route in ('ok', 'gone', 'http503')]
+        self.assertEqual(0, self.ledger_check(noise + ours + noise).returncode)
+
+    def test_givenMissingDuplicateOrAlteredSmokeRequest_whenLedgerChecked_thenFails(self):
+        ours = [self.smoke_entry(route) for route in ('ok', 'gone', 'http503')]
+        cases = {
+            'missing': ours[:2],
+            'duplicate': ours + [self.smoke_entry('gone')],
+            'other run only': [self.smoke_entry(route, smoke='ffffffffffffffff') for route in ('ok', 'gone', 'http503')],
+            'altered body': ours[:2] + [self.smoke_entry('http503', body='eyJ4IjoxfQ==')],
+        }
+        for name, entries in cases.items():
+            with self.subTest(case=name):
+                self.assertNotEqual(0, self.ledger_check(entries).returncode)
+
+    def test_givenReceiverSmoke_whenDeployReceiver_thenAllRequestsAndTheLedgerCheckShareOneMarker(self):
+        mocks = r"""
+make_receiver_env() { :; }
+scp() { :; }
+wait_for_verified_https() { :; }
+remote_script() { cat >/dev/null; printf '%s\n' "$*" >> "$FAKE_LOG/remote.calls"; }
+curl() {
+    local url=${*: -1}
+    printf '%s\n' "$url" >> "$FAKE_LOG/curl.urls"
+    case "$url" in
+        */hook/ok\?smoke=*) echo '200 0' ;;
+        */hook/gone\?smoke=*) echo 410 ;;
+        */hook/http503\?smoke=*) echo 503 ;;
+        *) echo 000 ;;
+    esac
+}
+"""
+        self.bash(mocks + 'deploy_receiver')
+        urls = (self.root / 'curl.urls').read_text().splitlines()
+        markers = {re.fullmatch(r'https://receiver\.staging\.hook-relay\.dev/hook/(?:ok|gone|http503)\?smoke=([0-9a-f]{16})', u)[1] for u in urls}
+        self.assertEqual(len(urls), 3)
+        self.assertEqual(len(markers), 1)
+        self.assertIn(f'hr-staging-receiver {markers.pop()}', (self.root / 'remote.calls').read_text().splitlines())
+
+    def keycloak_check(self, rows):
+        self.bash('remote_script() { cat > "$FAKE_LOG/keycloak.sh"; }; verify_keycloak_accounts')
+        host = self.root / 'kc-host'
+        (host / 'deploy').mkdir(parents=True, exist_ok=True)
+        (host / 'deploy/.env.prod').write_text('KEYCLOAK_SMTP_ENABLED=false\nACME_EMAIL=operator+acme@example.invalid\n')
+        prelude = ('cd() { builtin cd "$FAKE_ROOT"; }\n'
+                   'docker() { printf "%s\\n" "$@" > "$FAKE_LOG/psql.args"; cat > "$FAKE_LOG/psql.sql"; printf "%b\\n" "$FIX_ROWS"; }\n')
+        return subprocess.run(['bash', '-c', prelude + (self.root / 'keycloak.sh').read_text()], capture_output=True, text=True,
+                              env=dict(self.env, FAKE_ROOT=str(host), FIX_ROWS=rows), stdin=subprocess.DEVNULL, timeout=30)
+
+    def test_givenVerifiedAliasesWithoutRequiredAction_whenKeycloakChecked_thenPasses(self):
+        r = self.keycloak_check('2\\n0\\n0\\n0')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        args = (self.root / 'psql.args').read_text().splitlines()
+        self.assertIn('owner=operator+hookrelay-gd-owner@example.invalid', args)
+        self.assertIn('member=operator+hookrelay-gd-member@example.invalid', args)
+        self.assertIn('user_required_action', (self.root / 'psql.sql').read_text())
+
+    def test_givenPendingRequiredActionOrOtherDeviation_whenKeycloakChecked_thenFails(self):
+        for rows in ('2\\n0\\n0\\n1', '1\\n0\\n0\\n0', '2\\n1\\n0\\n0', '2\\n0\\n1\\n0', '2\\n0\\n0'):
+            with self.subTest(rows=rows):
+                r = self.keycloak_check(rows)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn('required-action check failed', r.stderr)
+
 if __name__ == '__main__': unittest.main(verbosity=2)

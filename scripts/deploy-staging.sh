@@ -1028,15 +1028,36 @@ free -m
 docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}'
 REMOTE
   wait_for_verified_https "$RECEIVER_HOST"
-  local result
+  local result smoke
+  # A per-run marker in the query (the receiver routes on the path only, and its ledger records the
+  # full path) identifies exactly these three requests; other ledger lines never count.
+  smoke=$(python3 -I -c 'import secrets; print(secrets.token_hex(8))')
   result=$(curl -sS -o /dev/null -w '%{http_code} %{ssl_verify_result}' -X POST \
-    -H 'Content-Type: application/json' --data '{}' "https://$RECEIVER_HOST/hook/ok")
+    -H 'Content-Type: application/json' --data '{}' "https://$RECEIVER_HOST/hook/ok?smoke=$smoke")
   [ "$result" = "200 0" ] || die "receiver /hook/ok returned $result, expected 200 0"
-  result=$(curl -sS -o /dev/null -w '%{http_code}' -X POST --data '{}' "https://$RECEIVER_HOST/hook/gone")
+  result=$(curl -sS -o /dev/null -w '%{http_code}' -X POST --data '{}' "https://$RECEIVER_HOST/hook/gone?smoke=$smoke")
   [ "$result" = 410 ] || die "receiver /hook/gone returned $result, expected 410"
-  result=$(curl -sS -o /dev/null -w '%{http_code}' -X POST --data '{}' "https://$RECEIVER_HOST/hook/http503")
+  result=$(curl -sS -o /dev/null -w '%{http_code}' -X POST --data '{}' "https://$RECEIVER_HOST/hook/http503?smoke=$smoke")
   [ "$result" = 503 ] || die "receiver /hook/http503 returned $result, expected 503"
-  ssh -n "$RECEIVER_VM" 'sudo -n tail -n 3 /srv/hookrelay-data/receiver-log/requests.jsonl | python3 -c "import json,sys; rows=[json.loads(x) for x in sys.stdin]; assert len(rows)==3; print(\"Three receiver ledger rows present\")"'
+  remote_script "$RECEIVER_VM" "$smoke" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+python3 -I - "$1" /srv/hookrelay-data/receiver-log/requests.jsonl <<'PYCODE'
+import base64,json,sys
+smoke,ledger=sys.argv[1:]
+wanted={f"/hook/{route}?smoke={smoke}" for route in ("ok","gone","http503")}
+seen={}
+with open(ledger,encoding="utf-8") as f:
+    for line in f:
+        if smoke not in line: continue
+        entry=json.loads(line)
+        if entry.get("path") not in wanted: continue
+        assert base64.b64decode(entry["body_b64"],validate=True)==b"{}","unexpected smoke request body"
+        seen[entry["path"]]=seen.get(entry["path"],0)+1
+assert seen=={path:1 for path in wanted},"expected exactly one ledger entry for each of this run's three smoke requests"
+print("Receiver ledger holds exactly this run's three smoke requests")
+PYCODE
+REMOTE
 }
 
 unlock_and_deploy() {
@@ -1296,10 +1317,12 @@ SELECT count(DISTINCT u.email) FROM user_entity u JOIN realm r ON r.id=u.realm_i
 WHERE r.name='hookrelay' AND u.email IN (:'owner', :'member') AND u.username=u.email AND u.enabled AND u.email_verified;
 SELECT count(*) FROM user_entity u JOIN realm r ON r.id=u.realm_id WHERE r.name='master' AND u.username='tmp-admin';
 SELECT count(*) FROM realm_smtp_config s JOIN realm r ON r.id=s.realm_id WHERE r.name='hookrelay';
+SELECT count(*) FROM user_required_action a JOIN user_entity u ON u.id=a.user_id JOIN realm r ON r.id=u.realm_id
+WHERE r.name='hookrelay' AND u.email IN (:'owner', :'member');
 SQL
 )
-[ "$result" = $'2\n0\n0' ] || { echo 'synthetic email aliases, temporary admin, or SMTP check failed' >&2; exit 1; }
-echo 'Two enabled, verified synthetic aliases; temporary administrator and SMTP configuration absent'
+[ "$result" = $'2\n0\n0\n0' ] || { echo 'synthetic email aliases, temporary admin, SMTP or required-action check failed' >&2; exit 1; }
+echo 'Two enabled, verified synthetic aliases without a required action; temporary administrator and SMTP configuration absent'
 REMOTE
 }
 
