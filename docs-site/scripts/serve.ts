@@ -28,9 +28,34 @@ const TYPES: Record<string, string> = {
 /** Media types the server compresses (text; the WebAssembly and Pagefind data are compressed or binary already). */
 const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg', '.txt', '.xml']);
 
+/** The longest Accept-Encoding value the server reads; a longer one is declined (no compression). */
+export const MAX_ACCEPT_ENCODING_LENGTH = 1024;
+
+/** A quality value of RFC 9110 section 12.4.2: 0 to 1 with at most three decimals. */
+const QUALITY = /^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
+
+/**
+ * Whether an Accept-Encoding value accepts gzip: a gzip entry with no q parameter or a valid q above
+ * zero. Parsed in linear time without a backtracking expression: the value is split on commas and
+ * each entry on semicolons, every part trimmed; only the short q token is matched, by an anchored
+ * expression with bounded repetition. A value longer than MAX_ACCEPT_ENCODING_LENGTH is declined.
+ */
+export function acceptsGzip(acceptEncoding: string | undefined): boolean {
+  if (acceptEncoding === undefined || acceptEncoding.length > MAX_ACCEPT_ENCODING_LENGTH) return false;
+  for (const entry of acceptEncoding.split(',')) {
+    const [coding = '', ...parameters] = entry.split(';').map((part) => part.trim());
+    if (coding.toLowerCase() !== 'gzip') continue;
+    const quality = parameters.find((parameter) => parameter.slice(0, 2).toLowerCase() === 'q=');
+    if (quality === undefined) return true;
+    const value = quality.slice(2).trim();
+    return QUALITY.test(value) && Number(value) > 0;
+  }
+  return false;
+}
+
 /** Whether a response of this file should be gzip-compressed for a client with this Accept-Encoding. */
 export function compresses(file: string, acceptEncoding: string | undefined): boolean {
-  return COMPRESSIBLE.has(path.extname(file)) && /(?:^|,)\s*gzip\s*(?:;\s*q=(?!0(?:\.0*)?\s*(?:,|$))[\d.]+)?\s*(?:,|$)/i.test(acceptEncoding ?? '');
+  return COMPRESSIBLE.has(path.extname(file)) && acceptsGzip(acceptEncoding);
 }
 
 function matches(pattern: string, pathname: string): boolean {
