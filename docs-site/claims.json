@@ -146,7 +146,7 @@
     },
     {
       "id": "response-body-not-stored",
-      "text": "{productName} stops reading your response body once it exceeds 8 KiB and stores none of it, so no response body appears in the API or the dashboard; do not return sensitive data in webhook responses.",
+      "text": "{productName} stores none of your response body, and none of it appears in the API or the dashboard: it holds at most the first 8 KiB in memory until the attempt ends and discards the rest as it reads.",
       "status": "published",
       "timing": false,
       "evidence": {
@@ -157,7 +157,8 @@
         "tests": [
           "WebhookTransportPropertiesTest",
           "SsrfSafeWebhookTransportTlsIntegrationTest",
-          "DeliveryStoreIntegrationTest"
+          "DeliveryStoreIntegrationTest",
+          "OpenApiContractTest"
         ]
       },
       "pages": [

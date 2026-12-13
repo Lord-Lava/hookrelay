@@ -723,7 +723,7 @@ Configuration lives in `DeliveryDispatcherProperties` (prefix `hookrelay.deliver
 | `hookrelay.delivery.transport.handshake-timeout` | `3s` | Socket read timeout during the TLS handshake |
 | `hookrelay.delivery.transport.response-timeout` | `5s` | Socket read timeout after the request was sent |
 | `hookrelay.delivery.transport.total-timeout` | `10s` | Bound of the whole attempt (watchdog abort); must be positive |
-| `hookrelay.delivery.transport.max-response-body-bytes` | `8192` | Response-body bytes read per attempt before reading stops (maximum 1 MiB); no body is stored |
+| `hookrelay.delivery.transport.max-response-body-bytes` | `8192` | Response-body bytes held per attempt (maximum 1 MiB); the rest is read and discarded, and no body is stored |
 | `hookrelay.delivery.transport.max-connections` | `16` | Connection pool size; connections are never reused |
 | `hookrelay.delivery.transport.max-connections-per-route` | `max-connections` | Per pinned `IP:port`; several endpoints can share one route |
 | `hookrelay.delivery.transport.ssl-bundle` | unset | Spring Boot SSL bundle that verifies receiver certificates |
@@ -930,8 +930,8 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
   `webhook-id`.
 - The total deadline starts when the request is handed to the HTTP client. DNS resolution and URL
   validation run before it and are bounded by the resolver's own timeout.
-- When a response body is longer than the preview cap, the rest of it is still read and discarded
-  until the connection closes; the total deadline bounds that drain.
+- When a response body is longer than the byte cap, the rest of it is still read and discarded
+  until the body ends; the total deadline bounds that drain.
 - Per-project admission limits are per instance and approximate (audit M-30, accepted): several
   instances together can exceed a project's limits, and a restart resets the counters. One claim
   can also take up to `max-concurrent-per-project` rows of a project that already has attempts in

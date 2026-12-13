@@ -16,7 +16,7 @@ public interface WebhookTransport {
    *
    * @param url the destination URL (HTTPS only, port 443)
    * @param body the request body bytes
-   * @return the transport result with the status code and the bounded body read
+   * @return the transport result with the status code and the bounded body
    * @throws TransportException if the request cannot be sent safely or fails
    */
   TransportResult send(String url, byte[] body) throws TransportException;
@@ -28,7 +28,7 @@ public interface WebhookTransport {
    * @param body the request body bytes
    * @param headers additional HTTP headers; only {@code webhook-id}, {@code webhook-timestamp} and
    *     {@code webhook-signature} are accepted
-   * @return the transport result with the status code and the bounded body read
+   * @return the transport result with the status code and the bounded body
    * @throws TransportException if the request cannot be sent safely or fails
    */
   TransportResult send(String url, byte[] body, Map<String, String> headers)

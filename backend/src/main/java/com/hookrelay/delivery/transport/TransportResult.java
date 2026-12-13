@@ -8,10 +8,11 @@ import java.time.Instant;
  *
  * <p>{@link SsrfSafeWebhookTransport} returns it when an HTTP response arrived. The delivery worker
  * also builds one, with status code {@code 0} and no body, from a classified {@link
- * TransportException}. The transport stops reading a response body once it exceeds {@link
- * WebhookTransportProperties#maxResponseBodyBytes()} bytes, which bounds the read. Nothing
- * downstream uses the body: the delivery worker neither stores nor logs it, the attempts table
- * refuses one ({@code ck_attempt_response} of migration V10) and no API returns one.
+ * TransportException}. The transport holds at most {@link
+ * WebhookTransportProperties#maxResponseBodyBytes()} bytes of a response body; closing the response
+ * reads and discards the rest within the total deadline. Nothing downstream uses the body: the
+ * delivery worker neither stores nor logs it, the attempts table refuses one ({@code
+ * ck_attempt_response} of migration V10) and no API returns one.
  *
  * @param statusCode HTTP status code, or {@code 0} when no response was received
  * @param body the response body as read, cut at the byte cap and then marked {@code [truncated]},

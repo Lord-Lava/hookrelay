@@ -223,8 +223,9 @@ sequenceDiagram
 
 The request carries exactly three extra headers, `webhook-id` (the delivery ID, stable across
 attempts and replays), `webhook-timestamp` and `webhook-signature`; the transport refuses any
-other header name. The response body is read only up to the byte cap, which bounds the read;
-`delivery_attempts` stores no response body (CHECK `ck_attempt_response` of V10). Sources:
+other header name. At most the byte cap of the response body is held; the rest is read and discarded
+within the total deadline, and `delivery_attempts` stores no response body (CHECK
+`ck_attempt_response` of V10). Sources:
 [`DeliveryWorker`](../../backend/src/main/java/com/hookrelay/delivery/application/DeliveryWorker.java),
 [`DeliveryTimingInvariants`](../../backend/src/main/java/com/hookrelay/delivery/application/DeliveryTimingInvariants.java),
 [`SsrfSafeWebhookTransport`](../../backend/src/main/java/com/hookrelay/delivery/transport/SsrfSafeWebhookTransport.java),

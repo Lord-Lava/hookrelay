@@ -3812,8 +3812,8 @@ duration of about 0 for HTTP responses (M-06, M-07); it classified every DNS fai
    `HTTP_4XX` permanent. `Retry-After` (delta-seconds counted from the response's receipt, or an
    RFC 1123 date) is honoured on retryable responses, bounded to 24 h here and to
    `max-retry-after` (1 h) by the retry policy (ADR-018); parsing never throws. At most
-   `max-response-body-bytes` (8 KiB) of a response are read, and no body is stored (V10
-   `ck_attempt_response`).
+   `max-response-body-bytes` (8 KiB) of a response body are held; the rest is read and discarded
+   within the total deadline, and no body is stored (V10 `ck_attempt_response`).
 8. **One classification table.** `TransportException.classify` maps the cause chain to a code:
    SSRF and TLS rules first, then DNS (`DNS_FAILURE`, `DNS_TIMEOUT`, `DNS_INTERRUPTED`,
    `DNS_CAPACITY_UNAVAILABLE`, all retryable), then `TIMEOUT` and `TRANSPORT_FAILURE` (R2.2).

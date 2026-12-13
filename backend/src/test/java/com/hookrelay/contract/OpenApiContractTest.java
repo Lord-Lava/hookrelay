@@ -2027,7 +2027,10 @@ class OpenApiContractTest {
     assertThat(declared).hasSize(22);
   }
 
-  /** Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport. */
+  /**
+   * Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport, end to
+   * end and, for the response body that is never stored, on the attempts table.
+   */
   private static final Map<String, List<String>> WEBHOOK_PROOFS =
       Map.of(
           "2XX",
@@ -2760,9 +2763,10 @@ class OpenApiContractTest {
   }
 
   @Test
-  void givenWebhook2xxResponse_whenDescribed_thenStatesTheTransportReadBoundAndNoStoredBody() {
-    // Given: the transport's default read bound, in KiB
-    long boundKib =
+  void givenWebhook2xxResponse_whenDescribed_thenStatesTheBodyCapAndNoStoredBody() {
+    // Given: the transport's response-body cap, in KiB (WebhookTransportPropertiesTest keeps the
+    // packaged application.yml equal to this default)
+    long capKib =
         new WebhookTransportProperties(null, null, null, 0, 0, 0).maxResponseBodyBytes() / 1024;
 
     // When
@@ -2772,10 +2776,12 @@ class OpenApiContractTest {
             .toString()
             .replaceAll("\\s+", " ");
 
-    // Then: the bound is the transport's, the body is never stored, and nothing says it is kept
-    // (the guide said "kept as a diagnostic preview" although no attempt stores a body)
+    // Then: the cap is the transport's, the rest is read and discarded, the body is never stored,
+    // and nothing says it is kept (the text said "kept as a diagnostic preview" although no
+    // attempt stores a body)
     assertThat(description)
-        .contains("stops reading the response body once it exceeds " + boundKib + " KiB")
+        .contains("holds at most the first " + capKib + " KiB in memory until the attempt ends")
+        .contains("discards the rest as it reads")
         .contains("stores none of it")
         .doesNotContainIgnoringCase("preview")
         .doesNotContainIgnoringCase("kept");

@@ -187,7 +187,7 @@ Each concept page states the rule, the numbers (from the claims register), the f
 - **Ordering.** Not guaranteed; order by `createdAt` and your own state.
 - **Replay and dead letters.** A dead-lettered delivery can be replayed into a new cycle; replay quota; idempotent repeat returns 200; the RabbitMQ dead-letter queue is not a customer concept and is not mentioned.
 - **Rate limits and quotas.** Project request quota (default 1000 per 60 s) and replay quota (default 10 per 60 s), `429` with `Retry-After`; "defaults that the deployment may change" is stated as such.
-- **Timeouts.** 3 s TCP connect, 3 s TLS handshake, 5 s response; acknowledge first, process later; reading of the response body stops once it exceeds 8 KiB, and none of it is stored.
+- **Timeouts.** 3 s TCP connect, 3 s TLS handshake, 5 s response; acknowledge first, process later; at most the first 8 KiB of the response body is held during the attempt, the rest is read and discarded, and none of it is stored.
 - **Endpoint URL rules (SSRF).** Which addresses and ports are refused, that DNS is re-checked at delivery time, that redirects are never followed and a `3xx` is a permanent failure. The page describes the rules, not the implementation.
 
 ### 5.5 Guides

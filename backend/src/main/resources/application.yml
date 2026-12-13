@@ -520,8 +520,8 @@ hookrelay:
       # (must be positive). A watchdog aborts the request when it expires; the attempt is then
       # recorded with TOTAL_DEADLINE_EXCEEDED.
       total-timeout: 10s
-      # The transport stops reading a response body once it exceeds this many bytes (maximum
-      # 1048576); no response body is stored.
+      # Response-body bytes the transport holds per attempt (maximum 1048576); it reads and
+      # discards the rest within total-timeout. No response body is stored.
       max-response-body-bytes: 8192
       # Connections are never reused, so the pool only limits concurrency: must be at least
       # dispatcher.max-concurrent-claims.
