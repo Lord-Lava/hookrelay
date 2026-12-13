@@ -305,6 +305,21 @@ job, and stay forward-only afterwards. The step-by-step cut-over, the recovery a
 overlap and the diagnosis queries are in
 [`runbooks/deploy-rollback-rollforward.md`](runbooks/deploy-rollback-rollforward.md) (section A).
 
+**Amendment (step E1 of `docs/EMAIL_PLAN.md`, 2026-12-12).** The master key of
+`hookrelay.signing.encryption-key` also encrypts the content of queued transactional email
+(`security.EmailContentCipher`, [ADR-041](#adr-041-transactional-email-postgresql-email-outbox-provider-port-resend-https-adapter-encrypted-content-at-rest)):
+AES-256-GCM with a fresh 96-bit nonce under the current key, the key version stored beside the
+ciphertext, and additional data that starts with the ASCII domain label
+`hookrelay.notification.email-content` and binds the message ID, so an email ciphertext can never
+authenticate as a signing secret (label `hookrelay.endpoint.signing-secret`) or as another row.
+`MasterKeyring` was extracted from `AesGcmSigningSecretService` without changing its bytes (pinned
+test vectors). The retired-key rule above applies to email too, but the window is short: queued
+content lives at most `retry.max-age` (23 hours) or until an invitation expires, so a retired key
+may be removed once no waiting row names its version (`SELECT DISTINCT content_key_version FROM
+email_messages WHERE content_ciphertext IS NOT NULL`); a row whose key is gone fails
+`CONTENT_UNAVAILABLE` without logging content
+(`EmailFailureInjectionIntegrationTest#givenRetiredKeyRemoved_whenSending_thenFailedContentUnavailableAndNothingLogged`).
+
 ## ADR-011: HTTP limits and management exposure
 
 All `/v1/` requests authenticate and consume a project request allowance before their bodies are
@@ -5756,3 +5771,63 @@ on a host yet.
     `http://localhost:9091/graph?g0.expr=...`. `scripts/verify-compose-prod.py` checks both flags
     (rule `monitoring-services`) and, with `--live`, Prometheus's flag and the alerts' source links.
     Rejected: the `obs` addresses, which no operator's browser reaches.
+
+## ADR-041: Transactional email: PostgreSQL email outbox, provider port, Resend HTTPS adapter, encrypted content at rest
+
+**Status.** Proposed (decision D-E26 of [EMAIL_PLAN.md](EMAIL_PLAN.md)), implemented by
+milestones E1 to E6 (2026-12-12) with the maintainer's answers to Q-E01 to Q-E06 and requirements
+R1 to R11; the decisions it rests on are D-E01 to D-E68 of that plan, of which those marked
+PROPOSED await the maintainer's confirmation.
+
+*Context.* HookRelay must send invitation links and security notifications by email. Sending from
+a request thread or inside a business transaction would tie the action to the provider's
+availability and break AGENTS.md rule 9 (no network call in a transaction); a broker queue would
+add a second source of truth for something PostgreSQL already holds; invitation links are
+secrets; and one Resend team (account) with shared quotas serves every environment (D-E58).
+
+*Decision.*
+
+1. **Outbox.** Every email is a row of `email_messages` (V36), one per recipient, inserted in the
+   triggering transaction; a rolled-back action sends nothing. The dispatch loop (`EmailDispatchJob`,
+   scheduler loop 7) claims due rows with `FOR UPDATE SKIP LOCKED` under a lease, sends outside any
+   transaction, and records the outcome with writes fenced on the lease. Delivery is at least once:
+   the provider's idempotency key is the message ID, so a retry after a crash or a lost outcome is
+   answered with the first ID and delivers no second email (R3, R5). Every timestamp of the table
+   comes from the application clock (D-E30), so the hosts' clocks are assumed NTP-synchronized to
+   within seconds; retention alone uses the database clock.
+2. **Fixed deadline.** A message expires at `min(first due + retry.max-age (23 h), kind deadline)`,
+   written once (R4); retries back off exponentially with jitter (counted failures only, D-E66);
+   rate limits, quota and authentication holds release rows unchanged and pause the instance in
+   memory; nothing ever moves the deadline.
+3. **Budget.** A per-environment daily (UTC calendar day) and rolling 31-day budget is counted
+   durably from the table under an advisory lock at claim time (D-E45); over it, rows wait, never
+   fail, until their deadline.
+4. **Content at rest.** The rendered envelope is frozen and encrypted at enqueue under the master
+   key (ADR-010 amendment); every terminal transition wipes content and the invitation token's hash;
+   terminal rows keep metadata for 30 days (retention rule R11, `SENT` rows at least 32 days for the
+   budget) and the address of a deleted user is erased (Section 14.2).
+5. **Provider port.** `EmailSender` with two adapters: Resend's HTTPS API through `RestClient` on
+   Apache HttpClient 5 with strict timeouts and a bounded response, and a local capture adapter
+   refused under `prod`. The base URL is pinned to `https://api.resend.com` in production (CFG-20);
+   the API key is a file secret only.
+6. **Policy.** Recipients are derived server-side (D-E14); a send-time check
+   (`OrganizationEmailSendPolicy`) re-reads eligibility and the invitation's token before each
+   send, backstopping the transactional cancellation of Section 8.4. Security notifications never
+   fail or roll back their action (savepoints, D-E29, R10); invitation emails are atomic with the
+   invitation. Per-address, per-inviter and per-organization caps bound abuse (Section 15).
+7. **Templates.** A JDK-only renderer with typed, sanitized, escaped parameters and an allowlist of
+   dashboard links; the invitation link is the only secret any mail carries.
+8. **Production rules.** Email enabled requires the organization's policy bean (D-E64); under
+   `prod`, the console requires email (CFG-21, D-E51), the provider must be Resend, and the loop must
+   be scheduled.
+
+*Consequences.* Email survives provider outages up to 23 hours without operator action and never
+blocks an API request; the queue adds one table, one loop and eleven kinds to observe
+(`hookrelay.email.*`, the alerts of `deploy/alerts/hookrelay.rules.yml`, the runbook
+[`runbooks/email-delivery.md`](runbooks/email-delivery.md)). Metadata (address, kind, organization)
+is readable by a database reader for up to 30 days. HookRelay sees only the provider's acceptance,
+not inbox delivery (no bounce feed yet). The dashboard and the backend must be deployed together
+for the invitation API change of E3 (D-E20). Evidence: `EmailOutboxIntegrationTest`,
+`EmailFailureInjectionIntegrationTest`, `InvitationEmailHttpIntegrationTest`,
+`SecurityNotificationHttpIntegrationTest`, and the fake provider of the e2e and live stacks
+(`scripts/fake-resend.py`).
