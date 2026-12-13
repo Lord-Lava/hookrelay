@@ -127,7 +127,8 @@ class VerifyDashboardE2eTest(unittest.TestCase):
             with self.subTest(phase=phase):
                 # When
                 command = e2e.playwright_command('caddy0123', '501:20', Path('/repo/frontend'), Path('/s'), Path('/l'),
-                                                 Path('/o'), phase, name=f'run0123-playwright-{phase}')
+                                                 Path('/o'), phase, name=f'run0123-playwright-{phase}',
+                                                 mailbox=Path('/m'))
 
                 # Then
                 self.assertEqual(['docker', 'run', '--rm', '--network', 'container:caddy0123', '--user', '501:20'],
@@ -146,6 +147,23 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                 self.assertEqual(['--project', 'chromium', '--project', 'firefox'], command[-6:-2])
                 self.assertFalse([argument for argument in command if 'PASSWORD=' in argument])
                 self.assertIn('HOOKRELAY_E2E_RECEIVER_URL=https://receiver.smoke.test', command)
+                # The fake email provider's mailbox, read-only (docs/EMAIL_PLAN.md E3)
+                self.assertIn('/m:/e2e-mailbox:ro', command)
+                self.assertIn('HOOKRELAY_E2E_MAILBOX_DIR=/e2e-mailbox', command)
+
+    def test_givenDeliveredInvitationEmails_whenTokensCollected_thenEachTokenOnceForTheLeakCheck(self):
+        # Given: the same link in the text and the HTML part, and a second email
+        first = 'hri_' + 'A' * 43
+        second = 'hri_' + 'B' * 43
+        messages = [{'text': f'https://dash/invitations/accept#token={first}', 'html': f'href="#token={first}"'},
+                    {'text': f'link {second}', 'html': None}, {'text': 'no link'}]
+
+        # When
+        tokens = e2e.mailbox_tokens(messages)
+
+        # Then
+        self.assertEqual({first, second}, set(tokens.values()))
+        self.assertEqual(2, len(tokens))
 
     # ==================== WEBHOOK RECEIVER (F.6) ====================
 
@@ -376,7 +394,8 @@ class VerifyDashboardE2eTest(unittest.TestCase):
             with self.subTest(projects=projects):
                 # When
                 command = e2e.playwright_command('caddy0123', '501:20', Path('/repo/frontend'), Path('/s'), Path('/l'),
-                                                 Path('/o'), 'main', name='run0123-playwright-main', projects=projects)
+                                                 Path('/o'), 'main', name='run0123-playwright-main', mailbox=Path('/m'),
+                                                 projects=projects)
 
                 # Then: the project flags come right before the phase's grep selection
                 tail = command[command.index('playwright.config.ts') + 1:]
@@ -385,7 +404,8 @@ class VerifyDashboardE2eTest(unittest.TestCase):
     def test_givenSelectedSpecs_whenCommandBuilt_thenAnchoredFileFiltersFollowSelection(self):
         # When
         command = e2e.playwright_command('caddy0123', '501:20', Path('/repo/frontend'), Path('/s'), Path('/l'),
-                                         Path('/o'), 'main', name='run0123-playwright-main', projects=('firefox',),
+                                         Path('/o'), 'main', name='run0123-playwright-main', mailbox=Path('/m'),
+                                         projects=('firefox',),
                                          specs=('auth.spec.ts', 'organizations.spec.ts'))
 
         # Then
@@ -864,7 +884,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: the counts the harness demands per browser, and the total the documentation states
         total = counts['main'] + counts['backend-401']
-        self.assertEqual({'main': 103, 'backend-401': 1}, counts)
+        self.assertEqual({'main': 104, 'backend-401': 1}, counts)
         readme = (REPOSITORY / 'frontend' / 'README.md').read_text(encoding='utf-8')
         self.assertIn(f'({total} tests, each in Chromium and Firefox)', readme)
         self.assertIn(f"`e2e/*.spec.ts`: {counts['main']} and {counts['backend-401']} per browser)", readme)

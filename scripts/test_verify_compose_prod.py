@@ -3308,17 +3308,89 @@ class LiveHelpersTest(unittest.TestCase):
             values = verify.generate_secrets(temp / 'secrets')
 
             # Then: exactly the secrets block of compose.prod.yml, rendered by the real script
+            # and the backend's Resend key of compose.email.yml (the stacks enable email, CFG-21)
             target = temp / 'secrets'
-            self.assertEqual(sorted(verify.secret_names()), sorted(path.name for path in target.iterdir()))
+            self.assertEqual(sorted([*verify.secret_names(), verify.EMAIL_SECRET]),
+                             sorted(path.name for path in target.iterdir()))
             self.assertEqual(['v0'], [path.name for path in (target / verify.KEYRING_SECRET).iterdir()])
             self.assertEqual(values['spring.datasource.password'],
                              (target / 'spring.datasource.password').read_text())
+            self.assertRegex(values[verify.EMAIL_SECRET], r'^re_[A-Za-z0-9_]{20,}$')
             self.assertFalse((temp / 'secrets-store').exists())
             # Decision 47: derived by render-secrets.sh, and known to the leak scans
             self.assertEqual(values['alertmanager-heartbeat-url'] + '/fail',
                              (target / 'alertmanager-heartbeat-fail-url').read_text())
             self.assertEqual(values['alertmanager-heartbeat-fail-url'],
                              (target / 'alertmanager-heartbeat-fail-url').read_text())
+
+    # ==================== FAKE EMAIL PROVIDER (docs/EMAIL_PLAN.md E3) ====================
+
+    def test_givenSmokeEnvironment_whenWritten_thenEmailEnabledWithTheSmokeSenderAndNoBudget(self):
+        with tempfile.TemporaryDirectory(prefix='verify-compose-prod-test-') as scratch:
+            # Given
+            path = Path(scratch) / 'env'
+
+            # When
+            verify.smoke_env_file(path, 'image:local', Path(scratch) / 'secrets', 'postgres:local')
+
+            # Then: the console requires email under prod (CFG-21), so the stacks send to the fake
+            values = dict(line.split('=', 1) for line in path.read_text().splitlines() if line and not line.startswith('#'))
+            self.assertEqual('true', values['HOOKRELAY_CONSOLE_ENABLED'])
+            self.assertEqual('true', values['HOOKRELAY_EMAIL_ENABLED'])
+            self.assertEqual(verify.SMOKE_FROM_ADDRESS, values['HOOKRELAY_EMAIL_FROM_ADDRESS'])
+            self.assertEqual(('0', '0'), (values['HOOKRELAY_EMAIL_BUDGET_DAILY'], values['HOOKRELAY_EMAIL_BUDGET_MONTHLY']))
+
+    def test_givenTlsMaterial_whenFakeResendOverrideRendered_thenHardenedAliasOnAnInternalNetwork(self):
+        # Given
+        helpers = mock.Mock(RECEIVER_IMAGE='python:3@' + DIGEST)
+        material = {'truststore': Path('/t/truststore.p12'),
+                    'leaves': {verify.RESEND_HOST: {'cert': Path('/t/api.crt'), 'key': Path('/t/api.key')}}}
+
+        # When
+        override = verify.json.loads(verify.fake_resend_override(helpers, material, Path('/s'), Path('/m'), '501:20'))
+
+        # Then: the fake answers the production base URL's host on a network without egress
+        fake = override['services'][verify.FAKE_RESEND_SERVICE]
+        self.assertEqual([verify.RESEND_HOST], fake['networks'][verify.FAKE_RESEND_NETWORK]['aliases'])
+        self.assertTrue(override['networks'][verify.FAKE_RESEND_NETWORK]['internal'])
+        self.assertNotIn('ports', fake)
+        self.assertEqual((True, ['ALL'], '501:20'), (fake['read_only'], fake['cap_drop'], fake['user']))
+        self.assertIn(f'/s/{verify.EMAIL_SECRET}:/run/fake-resend/api-key:ro', fake['volumes'])
+        self.assertIn('/t/api.crt:/run/fake-resend/tls.crt:ro', fake['volumes'])
+        self.assertIn('/m:/var/lib/fake-resend', fake['volumes'])
+        # Then: the backend trusts the run's CA through the JVM's properties and ticks every second;
+        # no email property is set, so production's base URL, key file and adapter stay in force
+        backend = override['services']['backend']
+        self.assertEqual(f'-Djavax.net.ssl.trustStore={verify.SMOKE_TRUSTSTORE} -Djavax.net.ssl.trustStoreType=PKCS12',
+                         backend['environment']['JAVA_TOOL_OPTIONS'])
+        self.assertEqual('1s', backend['environment']['HOOKRELAY_NOTIFICATION_EMAIL_WORKER_POLLINTERVAL'])
+        self.assertEqual({'JAVA_TOOL_OPTIONS', 'HOOKRELAY_NOTIFICATION_EMAIL_WORKER_POLLINTERVAL'},
+                         set(backend['environment']))
+        self.assertEqual([f'/t/truststore.p12:{verify.SMOKE_TRUSTSTORE}:ro'], backend['volumes'])
+        self.assertEqual({'condition': 'service_healthy'}, backend['depends_on'][verify.FAKE_RESEND_SERVICE])
+
+    def test_givenMailboxFiles_whenRead_thenOldestFirstAndPartialFilesSkipped(self):
+        with tempfile.TemporaryDirectory(prefix='verify-compose-prod-test-') as scratch:
+            # Given: two delivered messages and a file still being written
+            mailbox = Path(scratch)
+            (mailbox / 'b.json').write_text('{"id": "b", "receivedAt": "2026-12-12T10:00:02.000+00:00"}')
+            (mailbox / 'a.json').write_text('{"id": "a", "receivedAt": "2026-12-12T10:00:01.000+00:00"}')
+            (mailbox / 'c.json').write_text('{"id": ')
+
+            # When
+            messages = verify.mailbox_messages(mailbox)
+
+            # Then
+            self.assertEqual(['a', 'b'], [message['id'] for message in messages])
+
+    def test_givenOverrides_whenLiveConstructed_thenAfterTheSmokeFileInOrder(self):
+        # When
+        live = verify.Live('project', Path('/env'), (verify.EMAIL_FILE, Path('/t/compose.fake-resend.yml')))
+
+        # Then
+        files = [live.command[index + 1] for index, argument in enumerate(live.command) if argument == '-f']
+        self.assertEqual([str(verify.COMPOSE_FILE), str(verify.SMOKE_FILE), str(verify.EMAIL_FILE),
+                          '/t/compose.fake-resend.yml'], files)
 
     # ==================== RUNTIME OBSERVATIONS ====================
 

@@ -427,30 +427,41 @@ def tool(name):
     return found
 
 
-def generate_tls_material(directory):
-    """Ephemeral CA and leaf (EC P-256, 1 day) for receiver.smoke.test only, and a PKCS12 trust
-    store holding the CA certificate. Keys are mode 0600; the trust store and the certificate are
-    0644 so the backend (uid 10001) and the receiver can read them."""
+def generate_tls_material(directory, extra_hosts=()):
+    """Ephemeral CA and leaf (EC P-256, 1 day) for receiver.smoke.test, one more leaf of the same CA
+    for each of extra_hosts (for example api.resend.com for the fake email provider of
+    scripts/fake-resend.py), and a PKCS12 trust store holding the CA certificate. Keys are mode
+    0600; the trust store and the certificates are 0644 so the backend (uid 10001), the receiver and
+    the fake can read them. The result's 'leaves' maps each extra host to its cert and key."""
     openssl, keytool = tool('openssl'), tool('keytool')
     directory.mkdir(mode=0o700)
     ca_key, ca_cert = directory / 'ca.key', directory / 'ca.crt'
-    key, csr, cert = directory / 'receiver.key', directory / 'receiver.csr', directory / 'receiver.crt'
-    extensions = directory / 'leaf.ext'
-    extensions.write_text(f'subjectAltName=DNS:{RECEIVER_HOST}\nbasicConstraints=critical,CA:FALSE\n'
-                          'keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n')
 
     def run(*command):
         subprocess.run(command, check=True, capture_output=True)
+
+    def leaf(host, stem):
+        key, csr, cert = directory / f'{stem}.key', directory / f'{stem}.csr', directory / f'{stem}.crt'
+        extensions = directory / f'{stem}.ext'
+        extensions.write_text(f'subjectAltName=DNS:{host}\nbasicConstraints=critical,CA:FALSE\n'
+                              'keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n')
+        run(openssl, 'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
+            '-keyout', str(key), '-out', str(csr), '-subj', f'/CN={host}')
+        run(openssl, 'x509', '-req', '-in', str(csr), '-CA', str(ca_cert), '-CAkey', str(ca_key),
+            '-set_serial', '0x' + secrets.token_hex(16), '-days', '1', '-sha256',
+            '-extfile', str(extensions), '-out', str(cert))
+        for path in (key, csr):
+            path.chmod(0o600)
+        cert.chmod(0o644)
+        return {'cert': cert, 'key': key}
 
     run(openssl, 'req', '-x509', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
         '-nodes', '-keyout', str(ca_key), '-out', str(ca_cert), '-days', '1',
         '-subj', '/CN=HookRelay disposable smoke CA',
         '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign')
-    run(openssl, 'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
-        '-keyout', str(key), '-out', str(csr), '-subj', f'/CN={RECEIVER_HOST}')
-    run(openssl, 'x509', '-req', '-in', str(csr), '-CA', str(ca_cert), '-CAkey', str(ca_key),
-        '-set_serial', '0x' + secrets.token_hex(16), '-days', '1', '-sha256',
-        '-extfile', str(extensions), '-out', str(cert))
+    ca_key.chmod(0o600)
+    receiver = leaf(RECEIVER_HOST, 'receiver')
+    leaves = {host: leaf(host, host.replace('.', '-')) for host in extra_hosts}
     truststore = directory / 'truststore.p12'
     # No password: the store protects no secret, and the JVM echoes JAVA_TOOL_OPTIONS to stderr.
     # keytool still needs one to run; it reads it from its environment, never from argv.
@@ -461,11 +472,8 @@ def generate_tls_material(directory):
                     '-keystore', str(truststore), '-storetype', 'PKCS12',
                     '-storepass:env', 'HR_SMOKE_STOREPASS'],
                    check=True, capture_output=True, env=run_env)
-    for path in (ca_key, key, csr):
-        path.chmod(0o600)
-    for path in (cert, truststore):
-        path.chmod(0o644)
-    return {'cert': cert, 'key': key, 'truststore': truststore}
+    truststore.chmod(0o644)
+    return {'cert': receiver['cert'], 'key': receiver['key'], 'truststore': truststore, 'leaves': leaves}
 
 
 # ==================== RUNTIME ====================

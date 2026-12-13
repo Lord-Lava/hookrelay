@@ -8,10 +8,12 @@ import {
   acceptInvitation,
   createOrganization,
   DASHBOARD,
+  emailedInvitationLink,
   expectNoSeriousAxeViolations,
   invite,
   newPersonContext,
   openAcceptLinkAndSignIn,
+  ORGANIZATION_URL,
   reachSignIn,
   recordCspViolations,
   signIn,
@@ -20,8 +22,9 @@ import {
 } from './support.ts';
 
 /**
- * Invitations end to end (docs/FRONTEND_PLAN.md F.4 J, H.2 and H.3): the link shown once, the
- * invitee joining after sign-in in a second browser context with a second Keycloak user, the email
+ * Invitations end to end (docs/FRONTEND_PLAN.md F.4 J, H.2 and H.3; docs/EMAIL_PLAN.md E3): the link
+ * emailed to the invitee and never shown to the inviter, the delivery state and Resend, the invitee
+ * joining after sign-in in a second browser context with a second Keycloak user, the email
  * mismatch, and the accept page's handling of the token: read from the fragment, removed from the
  * address bar at once, posted to the stash and never part of any request URL. axe scans the signed-in
  * "Join this organization?" state, the email-mismatch outcome and the used link's state.
@@ -34,7 +37,7 @@ function syntheticToken(): string {
 
 // ==================== INVITE AND ACCEPT ====================
 
-test('givenOwner_whenInvitingDeveloper_thenLinkShownOnceAndInviteeJoinsAfterSignIn', async ({ page, browser }, testInfo) => {
+test('givenOwner_whenInvitingDeveloper_thenLinkEmailedAndInviteeJoinsAfterSignIn', async ({ page, browser }, testInfo) => {
   // Given: an owner's organization
   const owner = userFor(testInfo, 'inviter');
   const invitee = userFor(testInfo, 'invitee');
@@ -45,13 +48,18 @@ test('givenOwner_whenInvitingDeveloper_thenLinkShownOnceAndInviteeJoinsAfterSign
   // When: the owner invites a developer; the invitee opens the link in another browser, signs in, accepts
   const acceptUrl = await invite(page, organizationId, invitee.email, 'Developer');
   const token = new URL(acceptUrl).hash.slice('#token='.length);
-  await expect(page.getByText(acceptUrl, { exact: true })).toHaveCount(1);
-  // the warning takes focus (the submit button was disabled while pending)
-  await expect(page.getByText('Copy this link now; it cannot be shown again.')).toBeFocused();
-  // only a short line is announced; the link is in no live region, so no screen reader reads it out
-  await expect(page.getByRole('status').filter({ hasText: 'Invitation created. Copy the link below.' })).toHaveCount(1);
+  // the inviter's page confirms the email and never holds the link (it went to the invitee only)
+  await expect(page.getByRole('status').filter({ hasText: `Invitation sent to ${invitee.email} (Developer). It expires` })).toHaveCount(1);
+  await expect(page.locator('body')).not.toContainText('#token=');
   await expectNoElementHolds(page.getByRole('status'), token, 'a status region');
   await expectNoElementHolds(page.getByRole('alert'), token, 'an alert region');
+  // the provider accepted it: the row's delivery badge says Sent once the loop has recorded it
+  await expect
+    .poll(async () => {
+      await page.reload();
+      return page.getByRole('row', { name: new RegExp(invitee.email) }).getByText('Sent', { exact: true }).count();
+    }, { message: 'the invitation row does not show Sent', timeout: 30_000 })
+    .toBe(1);
   const inviteeContext = await newPersonContext(browser);
   const requests: Request[] = [];
   inviteeContext.on('request', (request) => requests.push(request));
@@ -113,6 +121,40 @@ test('givenInviteeWithOtherEmail_whenAccepting_thenEmailMismatchMessage', async 
   await expect(strangerPage.getByRole('heading', { level: 1, name: 'This invitation link has expired in this browser; open it again' })).toBeVisible();
   await expectNoSeriousAxeViolations(strangerPage, testInfo, 'invitation accept, expired in this browser');
   await strangerContext.close();
+});
+
+test('givenOpenInvitation_whenResent_thenNewLinkEmailedAndTheEarlierOneInvalid', async ({ page, browser }, testInfo) => {
+  // Given: an open invitation whose email went out
+  const owner = userFor(testInfo, 'inviter');
+  const invitee = userFor(testInfo, 'invitee');
+  await signIn(page, owner);
+  const organizationId = await createOrganization(page, uniqueName('Resend journey'));
+  const firstLink = await invite(page, organizationId, invitee.email, 'Viewer');
+
+  // When: the owner resends it from the table, confirming the dialog
+  const since = Date.now() - 1_000;
+  await page.getByRole('button', { name: `Resend the invitation to ${invitee.email}` }).click();
+  const dialog = page.getByRole('dialog', { name: `Send a new link to ${invitee.email}?` });
+  await expect(dialog).toContainText('The earlier link stops working.');
+  await dialog.getByRole('button', { name: 'Send new link' }).click();
+
+  // Then: a new link is emailed; the earlier one is no longer valid, the new one admits the invitee
+  await expect(page.getByRole('status').filter({ hasText: `Invitation sent to ${invitee.email} again.` })).toBeVisible();
+  const secondLink = await emailedInvitationLink(invitee.email, since);
+  expect(secondLink === firstLink, 'the resent link equals the first one').toBe(false);
+  const inviteeContext = await newPersonContext(browser);
+  const inviteePage = await inviteeContext.newPage();
+  await openAcceptLinkAndSignIn(inviteePage, firstLink, invitee);
+  await inviteePage.getByRole('button', { name: 'Accept invitation' }).click();
+  await expect(inviteePage.getByRole('heading', { level: 1, name: 'This invitation is not valid' })).toBeVisible();
+  // signed in already: the new link goes straight to "Join this organization?"
+  await inviteePage.goto('about:blank');
+  await inviteePage.goto(secondLink);
+  await expect(inviteePage.getByRole('heading', { level: 1, name: 'Join this organization?' })).toBeVisible();
+  await inviteePage.getByRole('button', { name: 'Accept invitation' }).click();
+  await inviteePage.waitForURL(ORGANIZATION_URL);
+  expect(new URL(inviteePage.url()).pathname).toBe(`/organizations/${organizationId}`);
+  await inviteeContext.close();
 });
 
 // ==================== THE TOKEN IN THE BROWSER ====================

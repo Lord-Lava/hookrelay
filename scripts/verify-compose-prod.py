@@ -120,6 +120,11 @@ with its volumes:
                               v0.1.0 socket check passes and the health check of compose.prod.yml
                               fails; after the release the health check passes on the permanent server
   live-stack-healthy          every service running; backend, PostgreSQL and RabbitMQ healthy
+  live-email-fake-provider    email is enabled (the console requires it, CFG-21) and the backend's Resend
+                              adapter, unchanged, reaches scripts/fake-resend.py as api.resend.com on an
+                              internal network of the run (a leaf of the run's ephemeral CA, trusted through
+                              the JVM's trust-store properties); the fake is healthy and nothing was sent yet;
+                              no request ever reaches the real provider
   live-fresh-start            on the new, empty volumes (PostgreSQL ran its initialisation): no
                               container restarted, the backend log has no HikariCP, Flyway or JDBC
                               connection failure, and the backend started after the permanent server
@@ -3074,7 +3079,7 @@ def load_compose_helpers():
     return module
 
 
-LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live-fresh-start', 'live-published-ports', 'live-tls-401-hsts',
+LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live-email-fake-provider', 'live-fresh-start', 'live-published-ports', 'live-tls-401-hsts',
                    'live-edge-hides-management', 'live-edge-hides-console', 'live-liveness-unpublished',
                    'live-read-only',
                    'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege',
@@ -3156,6 +3161,8 @@ def generate_secrets(directory):
         'alertmanager-smtp-password': 'smoke-' + secrets.token_urlsafe(24),
         # The dead man's switch's ping URL, with a host that never resolves, so nothing is contacted.
         'alertmanager-heartbeat-url': f'https://hc-ping.{SMOKE_SMTP_DOMAIN}/' + secrets.token_hex(16),
+        # The backend's Resend API key (docs/EMAIL_PLAN.md E3): only scripts/fake-resend.py accepts it.
+        EMAIL_SECRET: 're_smoke_' + secrets.token_hex(24),
     }
     store = directory.with_name(directory.name + '-store')
     store.mkdir(mode=0o700)
@@ -3203,6 +3210,93 @@ def render_alertmanager(env_file):
         raise RuntimeError('render-alertmanager.py failed: ' + rendered.stderr.strip()[-300:])
 
 
+# ==================== FAKE EMAIL PROVIDER (docs/EMAIL_PLAN.md E3, Section 18) ====================
+
+FAKE_RESEND_SCRIPT = ROOT / 'scripts' / 'fake-resend.py'
+FAKE_RESEND_SERVICE = 'fake-resend'
+FAKE_RESEND_NETWORK = 'fake-resend'
+# The backend's production base URL (CFG-20): the fake answers it as a network alias of the run.
+RESEND_HOST = 'api.resend.com'
+SMOKE_TRUSTSTORE = '/run/smoke-tls/truststore.p12'
+SMOKE_FROM_ADDRESS = 'notifications@notify.smoke.test'
+# The dispatch loop's tick in the stacks: journeys wait about a second per email, not five.
+EMAIL_POLL_INTERVAL = '1s'
+
+
+def fake_resend_override(helpers, material, secrets_dir, mailbox_dir, uid_gid, truststore_target=SMOKE_TRUSTSTORE):
+    """The Compose override (a temporary file, never committed) of the fake email provider:
+    scripts/fake-resend.py over HTTPS on 443 as the alias api.resend.com of an internal network of
+    the run, non-root, read-only and without capabilities, with the leaf for api.resend.com of the
+    run's ephemeral CA (material from verify-compose.py's generate_tls_material with extra_hosts
+    (RESEND_HOST,)) and the rendered resend-api-key as the only key it accepts. The backend joins the
+    network, trusts the CA through the JVM's standard trust-store properties (the same values as the
+    e2e receiver's, so both overrides merge) and ticks the email loop every EMAIL_POLL_INTERVAL;
+    every email property and its Resend adapter stay production's. Delivered messages land as JSON
+    files in mailbox_dir, which the e2e journeys read."""
+    leaf = material['leaves'][RESEND_HOST]
+    return json.dumps({
+        'services': {
+            'backend': {
+                'environment': {
+                    'JAVA_TOOL_OPTIONS': f'-Djavax.net.ssl.trustStore={truststore_target} -Djavax.net.ssl.trustStoreType=PKCS12',
+                    'HOOKRELAY_NOTIFICATION_EMAIL_WORKER_POLLINTERVAL': EMAIL_POLL_INTERVAL,
+                },
+                'volumes': [f'{material["truststore"]}:{truststore_target}:ro'],
+                'networks': {FAKE_RESEND_NETWORK: {}},
+                'depends_on': {FAKE_RESEND_SERVICE: {'condition': 'service_healthy'}},
+            },
+            FAKE_RESEND_SERVICE: {
+                'image': helpers.RECEIVER_IMAGE,
+                'user': uid_gid,
+                'command': ['python3', '/opt/fake-resend/fake-resend.py', '--cert', '/run/fake-resend/tls.crt',
+                            '--key', '/run/fake-resend/tls.key', '--api-key-file', '/run/fake-resend/api-key',
+                            '--mailbox', '/var/lib/fake-resend', '--port', '443'],
+                'volumes': [f'{FAKE_RESEND_SCRIPT}:/opt/fake-resend/fake-resend.py:ro',
+                            f'{leaf["cert"]}:/run/fake-resend/tls.crt:ro',
+                            f'{leaf["key"]}:/run/fake-resend/tls.key:ro',
+                            f'{Path(secrets_dir) / EMAIL_SECRET}:/run/fake-resend/api-key:ro',
+                            f'{mailbox_dir}:/var/lib/fake-resend'],
+                'environment': {'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1'},
+                'read_only': True,
+                'cap_drop': ['ALL'],
+                'security_opt': ['no-new-privileges:true'],
+                'sysctls': {'net.ipv4.ip_unprivileged_port_start': '443'},
+                'networks': {FAKE_RESEND_NETWORK: {'aliases': [RESEND_HOST]}},
+                'healthcheck': {'test': ['CMD', 'python3', '-c',
+                                         "import socket; socket.create_connection(('127.0.0.1', 443), 2).close()"],
+                                'interval': '1s', 'timeout': '3s', 'retries': 30},
+                'deploy': {'resources': {'limits': {'memory': '64m', 'pids': 64}}},
+            },
+        },
+        'networks': {FAKE_RESEND_NETWORK: {'driver': 'bridge', 'internal': True, 'enable_ipv6': False}},
+    }, indent=2) + '\n'
+
+
+def prepare_fake_resend(helpers, temp, secrets_dir, material=None, truststore_target=SMOKE_TRUSTSTORE):
+    """Writes the fake provider's override of this run into temp: the TLS material (generated here
+    unless the caller's, which must hold a leaf for api.resend.com) and the mailbox directory, owned
+    by the invoking user like the fake's process. Returns (override path, mailbox directory)."""
+    if material is None:
+        material = helpers.generate_tls_material(temp / 'email-tls', extra_hosts=(RESEND_HOST,))
+    mailbox = temp / 'mailbox'
+    mailbox.mkdir(mode=0o755)
+    override = temp / 'compose.fake-resend.yml'
+    override.write_text(fake_resend_override(helpers, material, secrets_dir, mailbox,
+                                             f'{os.getuid() or 65534}:{os.getgid() or 65534}', truststore_target))
+    return override, mailbox
+
+
+def mailbox_messages(mailbox):
+    """The fake provider's delivered messages, oldest first (unparseable or partial files skipped)."""
+    messages = []
+    for path in Path(mailbox).glob('*.json'):
+        try:
+            messages.append(json.loads(path.read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            continue
+    return sorted(messages, key=lambda message: message.get('receivedAt') or '')
+
+
 def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hookrelay-keycloak:local',
                    runtime_dir='/nonexistent', frontend_image='hookrelay-frontend:local',
                    postgres_volume='hookrelay-prod-smoke_postgres_data'):
@@ -3224,7 +3318,11 @@ def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hoo
                  'HOOKRELAY_ALERT_RECEIVER': 'email', 'HOOKRELAY_ALERT_SMTP_HOST': SMOKE_SMTP_HOST,
                  'HOOKRELAY_ALERT_SMTP_PORT': '587', 'HOOKRELAY_ALERT_SMTP_FROM': f'alerts@{SMOKE_SMTP_DOMAIN}',
                  'HOOKRELAY_ALERT_SMTP_TO': f'operations@{SMOKE_SMTP_DOMAIN}',
-                 'HOOKRELAY_ALERT_SMTP_USERNAME': f'alerts@{SMOKE_SMTP_DOMAIN}'}
+                 'HOOKRELAY_ALERT_SMTP_USERNAME': f'alerts@{SMOKE_SMTP_DOMAIN}',
+                 # The console requires email under prod (CFG-21): the stacks send through the fake
+                 # provider of fake_resend_override, without a budget (it has no team quota).
+                 'HOOKRELAY_EMAIL_ENABLED': 'true', 'HOOKRELAY_EMAIL_FROM_ADDRESS': SMOKE_FROM_ADDRESS,
+                 'HOOKRELAY_EMAIL_BUDGET_DAILY': '0', 'HOOKRELAY_EMAIL_BUDGET_MONTHLY': '0'}
     lines = []
     for line in ENV_EXAMPLE.read_text(encoding='utf-8').splitlines():
         key = line.split('=', 1)[0]
@@ -3237,8 +3335,10 @@ def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hoo
 class Live:
     """The running smoke project: compose, inspect and HTTPS helpers."""
 
-    def __init__(self, project, env_file):
-        self.command = compose_command([COMPOSE_FILE, SMOKE_FILE], env_file, project)
+    def __init__(self, project, env_file, overrides=()):
+        # overrides: compose.email.yml with the fake provider's override (never the email overlay
+        # alone, which would point the backend at the real provider), then any others.
+        self.command = compose_command([COMPOSE_FILE, SMOKE_FILE, *overrides], env_file, project)
         self.environment = isolated_compose_env()
         self.port = None
         self.cafile = None
@@ -4113,7 +4213,8 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', f
         postgres_volume = project + '_postgres_data'
         smoke_env_file(env_file, image, temp / 'secrets', postgres_image, keycloak_image, runtime, frontend_image,
                        postgres_volume)
-        live = Live(project, env_file)
+        fake_resend, mailbox = prepare_fake_resend(helpers, temp, temp / 'secrets')
+        live = Live(project, env_file, (EMAIL_FILE, fake_resend))
         # compose.prod.yml mounts an external volume: created here as on a new host, removed below.
         subprocess.run(['docker', 'volume', 'create', postgres_volume], check=True, capture_output=True)
         try:
@@ -4141,6 +4242,20 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', f
                          ', '.join(f'{name} {state["Status"]}/{(state.get("Health") or {}).get("Status", "no healthcheck")}'
                                    for name, state in states.items())
                          + ('' if started.returncode == 0 else f'; up failed: {started.stderr.strip()[-300:]}'))
+
+            fake_state = live.inspect(FAKE_RESEND_SERVICE)['State']
+            backend_inspected = live.inspect('backend')
+            backend_env = dict(item.split('=', 1) for item in backend_inspected['Config']['Env'] if '=' in item)
+            backend_networks = sorted(backend_inspected['NetworkSettings']['Networks'])
+            on_fake_network = any(name.endswith(f'_{FAKE_RESEND_NETWORK}') for name in backend_networks)
+            report.check('live-email-fake-provider',
+                         fake_state['Status'] == 'running' and (fake_state.get('Health') or {}).get('Status') == 'healthy'
+                         and backend_env.get('HOOKRELAY_EMAIL_ENABLED') == 'true' and on_fake_network
+                         and not mailbox_messages(mailbox),
+                         f'{FAKE_RESEND_SERVICE} {fake_state["Status"]}/{(fake_state.get("Health") or {}).get("Status")} '
+                         f'as {RESEND_HOST} on an internal network; backend email enabled '
+                         f'{backend_env.get("HOOKRELAY_EMAIL_ENABLED")}, on that network {on_fake_network}; '
+                         f'{len(mailbox_messages(mailbox))} message(s) delivered before any journey (expected 0)')
 
             inspected_start = {service: live.inspect(service) for service in ADDRESSES}
             restarts = {service: data.get('RestartCount', 0) for service, data in inspected_start.items()}
@@ -4254,8 +4369,10 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', f
             retired = live.exec('backend', 'ls', f'/run/secrets/{KEYRING_SECRET}').stdout.split()
             inspected = {service: json.dumps(live.inspect(service)) for service in ADDRESSES}
             refused = secret_variables(item.split('=', 1)[0] for item in live.inspect('backend')['Config']['Env'])
+            # With email enabled (CFG-21) the backend also holds the Resend key file of compose.email.yml.
+            expected_mounts = sorted((*BACKEND_SECRETS, posixpath.basename(EMAIL_SECRET_TARGET)))
             report.check('live-secrets-as-files',
-                         sorted(mounted) == sorted(BACKEND_SECRETS) and retired == ['v0']
+                         sorted(mounted) == expected_mounts and retired == ['v0']
                          and not find_leaks(inspected, values) and not refused,
                          f'backend /run/secrets: {sorted(mounted)}, key ring {retired} (rendered by '
                          f'render-secrets.sh); no generated secret value in docker inspect of any container; '

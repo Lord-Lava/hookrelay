@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import AxeBuilder from '@axe-core/playwright';
 import { expect } from '@playwright/test';
@@ -577,15 +578,64 @@ export async function postEvent(request: APIRequestContext, apiKey: string): Pro
   });
 }
 
-/** Creates an invitation on the organization's invitations page and returns the accept link it shows once. */
+/** One message of the fake email provider's mailbox (scripts/fake-resend.py). */
+interface DeliveredEmail {
+  readonly to?: readonly string[];
+  readonly subject?: string;
+  readonly text?: string;
+  readonly receivedAt?: string;
+}
+
+const ACCEPT_LINK = /https:\/\/[^\s"<>]+\/invitations\/accept#token=hri_[A-Za-z0-9_-]{43}/;
+
+/** The accept link of the newest invitation email to `email` received at or after `since` (epoch ms), or ''. */
+function newestInvitationLink(email: string, since: number): string {
+  const directory = requiredEnvironment('HOOKRELAY_E2E_MAILBOX_DIR');
+  const messages: DeliveredEmail[] = [];
+  for (const name of readdirSync(directory)) {
+    if (!name.endsWith('.json') || name.startsWith('.')) {
+      continue;
+    }
+    try {
+      messages.push(JSON.parse(readFileSync(join(directory, name), 'utf8')) as DeliveredEmail);
+    } catch {
+      // a file being replaced; the next poll reads it
+    }
+  }
+  const newest = messages
+    .filter((message) => (message.to ?? []).includes(email) && (message.subject ?? '').includes("You're invited to join"))
+    .filter((message) => Date.parse(message.receivedAt ?? '') >= since)
+    .sort((left, right) => Date.parse(right.receivedAt ?? '') - Date.parse(left.receivedAt ?? ''))[0];
+  return newest?.text?.match(ACCEPT_LINK)?.[0] ?? '';
+}
+
+/**
+ * The accept link HookRelay emailed to `email` (docs/EMAIL_PLAN.md E3): the backend's dispatch loop
+ * sends it to the fake email provider of scripts/verify-dashboard-e2e.py, whose mailbox this reads.
+ * Recorded as a created secret, so the run's log check looks for it.
+ */
+export async function emailedInvitationLink(email: string, since: number): Promise<string> {
+  let link = '';
+  await expect
+    .poll(() => (link = newestInvitationLink(email, since)) !== '', { message: `no invitation email to ${email}`, timeout: 60_000 })
+    .toBe(true);
+  recordCreatedSecret(new URL(link).hash.slice('#token='.length));
+  return link;
+}
+
+/**
+ * Creates an invitation on the organization's invitations page, waits for "Invitation sent to …"
+ * and returns the accept link from the invitee's email.
+ */
 export async function invite(page: Page, organizationId: string, email: string, role: 'Owner' | 'Admin' | 'Developer' | 'Viewer'): Promise<string> {
   await page.goto(`/organizations/${organizationId}/invitations`);
   await page.getByLabel('Email address').fill(email);
   await page.getByLabel('Role', { exact: true }).selectOption({ label: role });
+  // A second of slack: the fake provider's clock is the Docker host's, like this container's.
+  const since = Date.now() - 1_000;
   await page.getByRole('button', { name: 'Create invitation' }).click();
-  const link = page.locator('code', { hasText: '/invitations/accept#token=' });
-  await expect(link).toBeVisible();
-  return (await link.textContent()) ?? '';
+  await expect(page.getByRole('status').filter({ hasText: `Invitation sent to ${email}` })).toBeVisible();
+  return emailedInvitationLink(email, since);
 }
 
 /**
