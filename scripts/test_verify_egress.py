@@ -264,5 +264,53 @@ class AlertProbeTargetsTest(unittest.TestCase):
         self.assertEqual('', targets['reached'])
 
 
+
+class KeycloakSmtpPathTest(unittest.TestCase):
+    """Keycloak's own SMTP probes run only while the keycloak container is attached to kc-egress (review of
+    the rebase onto v0.3.1): Compose keeps the overlay's network after a deployment without
+    compose.smtp.yml, so once SMTP is off again the network alone would send every probe into a
+    container that has no route out."""
+
+    def attached(self, networks, container='hookrelay-prod-keycloak-1', network='hookrelay-prod_kc-egress'):
+        """keycloak_on_network with a docker that lists the given networks of the container."""
+        docker = ('docker() {\n'
+                  "  [ \"$1 $2 $3\" = 'inspect --format {{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{println}}{{end}}' ]"
+                  ' || return 64\n'
+                  f"  printf '%s' '{networks}'\n"
+                  '}\n')
+        script = docker + shell_function('keycloak_on_network') + f'\nkeycloak_on_network {container} {network}; echo "exit=$?"\n'
+        result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=30, check=False)
+        return result.stdout.strip()
+
+    def test_givenKeycloakOnKcEgress_whenAttachmentChecked_thenAttached(self):
+        # When / Then
+        self.assertEqual('exit=0', self.attached('hookrelay-prod_data\nhookrelay-prod_edge\nhookrelay-prod_kc-egress\n'))
+
+    def test_givenKeycloakWithoutKcEgress_whenAttachmentChecked_thenNotAttached(self):
+        # Given: the network still exists, but Keycloak was recreated without the overlay; a name that only
+        # contains kc-egress is not the network either
+        for networks in ('hookrelay-prod_data\nhookrelay-prod_edge\n', '', 'other_hookrelay-prod_kc-egress\n'):
+            with self.subTest(networks=networks):
+                # When / Then
+                self.assertEqual('exit=1', self.attached(networks))
+
+    def test_givenVerifyEgress_whenRead_thenKeycloaksOwnProbesNeedTheAttachmentNotTheNetwork(self):
+        # Given
+        text = script_text()
+
+        # When: the block of Keycloak's own SMTP path and the network's own probes
+        own = text.index('# Keycloak\'s own SMTP path')
+        guard = text.rindex('\n', 0, own)
+        before = text[:guard]
+
+        # Then: the relay and Keycloak's drops are probed only under keycloak_on_network, while the
+        # throwaway container's probes still need only the network
+        self.assertRegex(before[before.rindex('\n\t\tif '):],
+                         r'^\n\t\tif keycloak_on_network "\$keycloak" "\$\{project\}_kc-egress"; then')
+        self.assertIn('if docker network inspect "${project}_kc-egress" >/dev/null 2>&1; then\n'
+                      '\t\t\tkc_before=$(counter kc_egress_denied)\n'
+                      '\t\t\tkc_output=$(probe_from "${project}_kc-egress" 172.32.0.99', text)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -287,6 +287,14 @@ monitoring_inbound_targets() { # candidate targets (address:port) -> the array r
 		esac
 	done
 }
+# Whether a container is attached to a network now: Compose keeps a network of the SMTP overlay
+# (compose.smtp.yml) after a deployment without it, so the network's existence does not say that
+# Keycloak is on it (KEYCLOAK_SMTP_ENABLED=false again after a staging window).
+keycloak_on_network() { # container network -> exit status 0 when attached
+	docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{println}}{{end}}' "$1" 2>/dev/null |
+		grep -Fx -- "$2" >/dev/null # not -q: under pipefail an early exit could fail docker with SIGPIPE
+}
+
 expect_growth() { # counter, before, minimum
 	local after
 	after=$(counter "$1")
@@ -401,6 +409,8 @@ if [ -n "$backend" ]; then
 			echo "kc-egress inbound probe results (from egress 172.28.0.99): $kc_inbound_output"
 			expect_blocked "$kc_inbound_output" "egress into kc-egress" 172.32.0.30:443
 			expect_growth kc_egress_denied "$kc_before" 1
+		fi
+		if keycloak_on_network "$keycloak" "${project}_kc-egress"; then
 			# Keycloak's own SMTP path: its relay on 465, and nothing else (decision D-A19: no 587).
 			for target in 1.1.1.1:443 1.1.1.1:25 1.1.1.1:587 1.1.1.1:2465 1.1.1.1:2587 169.254.169.254:465 10.0.0.1:465; do
 				expect_dropped "kc-egress, Keycloak" kc_egress_denied "${target%:*}" "${target##*:}"
@@ -415,7 +425,8 @@ if [ -n "$backend" ]; then
 				failed "Keycloak cannot reach its SMTP relay $smtp_host:$smtp_port (DNS, the relay, or the host policy)"
 			fi
 		else
-			# Without the overlay Keycloak has no network with a gateway: the connection fails at once.
+			# Without the overlay Keycloak has no network with a gateway, also when kc-egress is left over
+			# from an earlier deployment with it: the connection fails at once.
 			outcome=$(keycloak_probe 1.1.1.1 443)
 			if [[ $outcome == error:* ]]; then pass "Keycloak has no route to the Internet ($outcome on 1.1.1.1:443)"; else failed "Keycloak on 1.1.1.1:443 without the SMTP overlay: $outcome (expected no route)"; fi
 		fi
