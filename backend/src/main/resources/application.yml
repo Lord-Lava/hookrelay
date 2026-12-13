@@ -445,8 +445,10 @@ hookrelay:
         # The governing bound (1h to 23h, approved 2026-12-12): a message fails EXPIRED this long
         # after it first became due, so every retry stays inside Resend's 24-hour idempotency window.
         max-age: 23h
-        # Safety stop on provider requests per message (1 to 100, approved 2026-12-12); must exceed
-        # the requests the nominal backoff fits into max-age (29 with these values).
+        # Safety stop on counted failures per message (errors, timeouts, unexpected failures,
+        # crashed attempts; rate limits and other uncounted outcomes are bounded by max-age only,
+        # D-E66), 1 to 100, approved 2026-12-12; must exceed the counted failures the nominal
+        # backoff fits into max-age (29 with these values).
         max-attempts: 40
         # Backoff after a counted failure n: min(cap, base x 2^(n-1)) with +/-50 % jitter. base 1s
         # to 10m; cap from base to 6h.

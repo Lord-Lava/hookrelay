@@ -21,8 +21,11 @@ import java.util.UUID;
 public interface EmailSendPolicy {
 
   /**
-   * Decides whether {@code message} may be sent now. One read-only statement at most; it runs
-   * outside any transaction, between the claim and the provider call.
+   * Decides whether {@code message} may be sent now, with a few short read-only statements (the
+   * organization's policy reads the invitation, or the recipient, the organization and the
+   * membership; for a reminder also the recipient caps). They run outside any transaction, between
+   * the claim and the provider call, so they must stay bounded: the lease is checked again after
+   * them.
    */
   Decision decide(EmailSendContext message);
 

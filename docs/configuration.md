@@ -332,7 +332,7 @@ email is disabled; the binding refuses unknown keys, every value outside its ran
 with a message that names the property, and the startup rules of the plan's Section 7.2 tie the
 worker, retry and Resend timeouts together (`worker.lease` at least `worker.batch-size` x
 (`resend.total-timeout` + `worker.min-send-interval`) + 10 s; `worker.tick-budget` plus that batch
-time at most 110 s; `retry.max-attempts` above the 29 provider requests the default backoff fits
+time at most 110 s; `retry.max-attempts` above the 29 counted failures the default backoff fits
 into `retry.max-age`). The values approved on 2026-12-12 (Q-E06 and requirement R2) are marked;
 the others are the plan's proposed defaults. Durations use Spring Boot's syntax.
 
@@ -354,7 +354,7 @@ the others are the plan's proposed defaults. Durations use Spring Boot's syntax.
 | `hookrelay.notification.email.worker.min-send-interval` | relaxed | `1s` (0 to 10 s): at most one request a second per instance, 3 of the shared team's 10 requests a second for three environments (D-E61) | = | = | = | = | = | internal | EMAIL E5 |
 | `hookrelay.notification.email.worker.scheduling-enabled` | relaxed | `true` (test-only switch) | = | `false` where a test ticks the loop itself | `true` (CFG-20 with email enabled; the hygiene check refuses `false`) | = | = | internal | EMAIL E5 |
 | `hookrelay.notification.email.retry.max-age` | relaxed | `23h` (1 h to 23 h; approved): from first due to the fixed deadline, inside Resend's 24-hour idempotency window | = | = | = | = | = | internal | EMAIL E5 |
-| `hookrelay.notification.email.retry.max-attempts` | relaxed | `40` (1 to 100; approved): safety stop on provider requests | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.retry.max-attempts` | relaxed | `40` (1 to 100; approved): safety stop on counted failures (errors, timeouts, unexpected failures, crashed attempts; rate limits are bounded by `max-age` only, D-E66) | = | = | = | = | = | internal | EMAIL E5 |
 | `hookrelay.notification.email.retry.base` | relaxed | `30s` (1 s to 10 min) | = | = | = | = | = | internal | EMAIL E5 |
 | `hookrelay.notification.email.retry.cap` | relaxed | `1h` (base to 6 h) | = | = | = | = | = | internal | EMAIL E5 |
 | `hookrelay.notification.email.retry.max-retry-after` | relaxed | `1h` (0 to 6 h) | = | = | = | = | = | internal | EMAIL E5 |

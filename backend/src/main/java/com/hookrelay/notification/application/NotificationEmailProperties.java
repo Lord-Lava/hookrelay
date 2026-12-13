@@ -130,7 +130,7 @@ public record NotificationEmailProperties(
     if (retry.maxAttempts() <= attemptsWithinMaxAge) {
       throw new IllegalArgumentException(
           PREFIX
-              + "retry.max-attempts must exceed the provider requests the nominal backoff fits into"
+              + "retry.max-attempts must exceed the counted failures the nominal backoff fits into"
               + " retry.max-age ("
               + attemptsWithinMaxAge
               + "), so that max-age governs");
@@ -224,8 +224,10 @@ public record NotificationEmailProperties(
    *
    * @param maxAge from a message's first due time to its fixed deadline (default 23 h, 1 h to 23 h;
    *     at most 23 h keeps every retry inside the provider's 24-hour idempotency window)
-   * @param maxAttempts a safety stop on provider requests, every request counting (default 40, 1 to
-   *     100); must exceed {@link #attemptsWithinMaxAge()}, so that the deadline governs
+   * @param maxAttempts a safety stop on counted failures ({@code retry_step}: errors, timeouts,
+   *     unexpected failures and crashed attempts; uncounted outcomes such as rate limits are
+   *     bounded by {@code maxAge} only, D-E66), default 40, 1 to 100; must exceed {@link
+   *     #attemptsWithinMaxAge()}, so that the deadline governs
    * @param base the first backoff step (default 30 s, 1 s to 10 min)
    * @param cap the longest backoff step (default 1 h, {@code base} to 6 h)
    * @param maxRetryAfter the longest provider {@code retry-after} honoured (default 1 h, 0 to 6 h)
@@ -279,9 +281,9 @@ public record NotificationEmailProperties(
     }
 
     /**
-     * The provider requests that fit into {@code maxAge} when each one ends in a counted failure
-     * and every delay is its nominal step: the first request plus every retry that starts before
-     * {@code maxAge} has passed (29 with the defaults).
+     * The counted failures that fit into {@code maxAge} when every attempt ends in one and every
+     * delay is its nominal step: the first attempt plus every retry that starts before {@code
+     * maxAge} has passed (29 with the defaults).
      */
     public int attemptsWithinMaxAge() {
       Duration elapsed = Duration.ZERO;

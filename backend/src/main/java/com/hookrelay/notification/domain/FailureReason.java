@@ -13,7 +13,11 @@ public enum FailureReason {
    * The provider saw the idempotency key with another body; should be impossible (frozen envelope).
    */
   PROVIDER_IDEMPOTENCY_CONFLICT,
-  /** {@code retry.max-attempts} provider requests were made. */
+  /**
+   * The message reached {@code retry.max-attempts} counted failures ({@code retry_step}: errors,
+   * timeouts, unexpected failures, crashed attempts; rate limits and other uncounted outcomes do
+   * not count, D-E66).
+   */
   MAX_ATTEMPTS,
   /** The fixed deadline {@code expires_at} passed before a provider accepted the message. */
   EXPIRED,

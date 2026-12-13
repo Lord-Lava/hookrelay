@@ -394,7 +394,7 @@ class NotificationEmailPropertiesTest {
             assertThat(messageChain(failure))
                 .contains(
                     PREFIX
-                        + "retry.max-attempts must exceed the provider requests the nominal"
+                        + "retry.max-attempts must exceed the counted failures the nominal"
                         + " backoff fits into retry.max-age (29)"));
     assertThat(bind(settings("retry.max-attempts=30")).retry().maxAttempts()).isEqualTo(30);
   }

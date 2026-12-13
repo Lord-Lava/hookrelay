@@ -47,8 +47,8 @@ CREATE TABLE email_messages (
     content_ciphertext BYTEA CHECK (octet_length(content_ciphertext) <= 65536),
     content_nonce BYTEA CHECK (octet_length(content_nonce) = 12),
     content_key_version VARCHAR(32) CHECK (content_key_version ~ '^[A-Za-z0-9_-]{1,32}$'),
-    -- Provider requests made (observability, and the safety stop retry.max-attempts) and counted
-    -- failures (the backoff exponent, D-E09).
+    -- attempts: provider requests made (observability only). retry_step: counted failures, the
+    -- backoff exponent (D-E09) and what the safety stop retry.max-attempts bounds (D-E66).
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     retry_step INTEGER NOT NULL DEFAULT 0 CHECK (retry_step >= 0),
     available_at TIMESTAMPTZ NOT NULL,

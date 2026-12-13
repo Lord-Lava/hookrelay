@@ -172,7 +172,8 @@ deactivate the organization (the queued mail is then cancelled).
 `HookRelayEmailFailures`: the third Diagnosis query names the cause. `EXPIRED` means the deadline
 passed (a long outage or hold); `PROVIDER_REJECTED` means Resend refused the message (an invalid
 address, a blocked sender: Resend's logs name the error, the backend logs only its name);
-`MAX_ATTEMPTS` means 40 provider requests were made without success; `CONTENT_UNAVAILABLE` means the
+`MAX_ATTEMPTS` means the message met 40 counted failures (errors, timeouts, unexpected failures,
+crashed attempts; rate limits do not count); `CONTENT_UNAVAILABLE` means the
 stored content could not be decrypted (a retired master key was removed too early, see
 [signing-master-key-rotation.md](signing-master-key-rotation.md)); `PROVIDER_IDEMPOTENCY_CONFLICT`
 should be impossible (the bytes are frozen) and is an error log: capture the message ID and ask the
