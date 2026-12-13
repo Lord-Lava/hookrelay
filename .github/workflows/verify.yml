@@ -238,6 +238,12 @@ jobs:
           [ "$(route severity=info alertname=HookRelayAlertingHeartbeat)" = heartbeat ]
           # Decision 47 of ADR-040: the email failure only to its /fail signal, never to page.
           [ "$(route severity=critical alertname=HookRelayAlertEmailFailing)" = heartbeat-fail ]
+          # Transactional email (docs/EMAIL_PLAN.md Section 13.3); amtool tests routes only, so the
+          # inhibitions are evaluated by scripts/test_verify_observability.py.
+          [ "$(route severity=critical alertname=HookRelayEmailProviderAuthFailing)" = page ]
+          [ "$(route severity=critical alertname=HookRelayEmailQueueAgeCritical)" = page ]
+          [ "$(route severity=warning alertname=HookRelayEmailQueueAgeWarning)" = ticket ]
+          [ "$(route severity=warning alertname=HookRelayEmailQuotaOrBudgetExhausted)" = ticket ]
           # The deployment hosts' monitoring (ADR-040): Prometheus's configuration with the rule directory
           # where it reads it, and Alertmanager's configuration as render-alertmanager.py writes it for
           # both receiver modes, email (beta, production) and private (staging), with the same routes.
@@ -256,6 +262,10 @@ jobs:
             [ "$(routed severity=warning alertname=HookRelayFanoutPaused)" = ticket ]
             [ "$(routed severity=info alertname=HookRelayAlertingHeartbeat)" = heartbeat ]
             [ "$(routed severity=critical alertname=HookRelayAlertEmailFailing)" = heartbeat-fail ]
+            [ "$(routed severity=critical alertname=HookRelayEmailProviderAuthFailing)" = page ]
+            [ "$(routed severity=critical alertname=HookRelayEmailQueueAgeCritical)" = page ]
+            [ "$(routed severity=warning alertname=HookRelayEmailQueueAgeWarning)" = ticket ]
+            [ "$(routed severity=warning alertname=HookRelayEmailQuotaOrBudgetExhausted)" = ticket ]
           done
           grep -qx '  smtp_force_implicit_tls: true' "$rendered/email/alertmanager.yml"
           grep -qx '      - url_file: /run/secrets/alertmanager-heartbeat-fail-url' "$rendered/email/alertmanager.yml"

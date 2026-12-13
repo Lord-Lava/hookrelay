@@ -5378,7 +5378,7 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    inhibition are copied byte for byte from `deploy/observability/alertmanager.yml`: first the
    heartbeat to `heartbeat` (decision 9), then `HookRelayAlertEmailFailing` to `heartbeat-fail`
    (decision 10), then `critical` to `page` (repeat 4 h), `warning` and `info` to `ticket` (24 h),
-   and the five inhibition rules. With
+   and the inhibition rules (five here; ADR-041 adds the two email holds). With
    `HOOKRELAY_ALERT_RECEIVER=email` `page` and `ticket` mail `HOOKRELAY_ALERT_SMTP_TO` through
    `HOOKRELAY_ALERT_SMTP_HOST`. TLS is always required; the subject names the receiver; the login is
    `HOOKRELAY_ALERT_SMTP_USERNAME`, and the password is the rendered secret file

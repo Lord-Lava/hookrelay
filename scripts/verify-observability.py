@@ -428,6 +428,58 @@ def load_rules(text):
     return rules
 
 
+# ==================== ALERTMANAGER INHIBITION ====================
+
+# One matcher of an Alertmanager matcher list: a label name, an operator and a double-quoted value.
+MATCHER = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"\s*$')
+
+
+def parse_matcher(text):
+    """(label, operator, value) of one matcher such as alertname=~"A|B"; ValueError otherwise."""
+    match = MATCHER.match(text) if isinstance(text, str) else None
+    if not match:
+        raise ValueError(f'unsupported matcher: {text!r}')
+    label, operator, value = match.groups()
+    return label, operator, re.sub(r'\\(.)', r'\1', value)
+
+
+def matches(matchers, labels):
+    """Whether the label set satisfies every matcher. As in Alertmanager, a missing label is the
+    empty string and a regular expression must match the whole value (it is anchored)."""
+    for text in matchers or []:
+        label, operator, value = parse_matcher(text)
+        actual = labels.get(label, '')
+        if operator == '=':
+            satisfied = actual == value
+        elif operator == '!=':
+            satisfied = actual != value
+        elif operator == '=~':
+            satisfied = re.fullmatch(value, actual) is not None
+        else:
+            satisfied = re.fullmatch(value, actual) is None
+        if not satisfied:
+            return False
+    return True
+
+
+def inhibiting_rules(config, target, firing):
+    """The inhibit_rules of a parsed Alertmanager configuration that silence the alert with the
+    label set target while the alerts with the label sets of firing fire: the target matches the
+    rule's target_matchers, a firing alert other than the target itself matches its source_matchers,
+    and the labels of the rule's equal list have the same value on both (missing counts as empty).
+    amtool tests routes only, so the unit tests check the inhibitions with this evaluation."""
+    found = []
+    for rule in config.get('inhibit_rules') or []:
+        if not matches(rule.get('target_matchers'), target):
+            continue
+        for source in firing:
+            if source != target and matches(rule.get('source_matchers'), source) and all(
+                    source.get(label, '') == target.get(label, '') for label in rule.get('equal') or []):
+                found.append(rule)
+                break
+    return found
+
+
 def runbook_name(url):
     """Return the runbook file name of a runbook_url, or None when it is not a repository runbook."""
     if not isinstance(url, str) or not url.startswith(RUNBOOK_URL_PREFIX):

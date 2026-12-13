@@ -459,8 +459,9 @@ docker compose --profile observability up --build
 - Alertmanager (`deploy/observability/alertmanager.yml`, remediation step R8.6) routes by the
   `severity` label: `critical` to the receiver `page`, `warning` and `info` to the receiver
   `ticket`, both generic webhooks that read their URL from a git-ignored file at send time
-  (`deploy/observability/alert-secrets/`), and four inhibition rules silence the symptoms of a
-  locked host, a scrape target down, a lost broker connection and database pool timeouts; a fifth
+  (`deploy/observability/alert-secrets/`), and six inhibition rules silence the symptoms of a
+  locked host, a scrape target down, a lost broker connection, database pool timeouts, and an
+  email quota or budget hold or a refused email API key (the two email queue-age alerts); a seventh
   holds the dead man's switch's heartbeat back while alert email fails (decision 47; locally the
   receivers `heartbeat` and `heartbeat-fail` have no integration). Without
   the URL files the notification fails and Alertmanager logs it; the alerts stay visible in
@@ -519,7 +520,7 @@ upgrade steps: [deploy/README.md, Monitoring](../deploy/README.md#monitoring-adr
   to `heartbeat` only (`group_wait` 10 s, `group_interval` 1 m, `repeat_interval` 4 m), then
   `HookRelayAlertEmailFailing` to `heartbeat-fail` only (the same timing; decision 47), then
   `critical` to `page` (repeat 4 h), `warning` and `info` to `ticket` (24 h), grouped by
-  `alertname`, with five inhibition rules. Only the fifth targets the heartbeat: while
+  `alertname`, with seven inhibition rules. Only the one of decision 47 targets the heartbeat: while
   `HookRelayAlertEmailFailing` fires it holds the heartbeat back, and it silences nothing else; the
   two catch-all rules exclude both alerts of the alert path. The rendered configuration copies the
   block from `route:` to `receivers:` byte for byte.

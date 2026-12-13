@@ -158,7 +158,9 @@ rows at least 32 days, so it never removes a row the window still counts.
 waited too long. Find the cause with the Diagnosis queries: a hold (`hookrelay_email_hold`), a used-up
 budget, a provider outage (`hookrelay_email_provider_requests_total` by outcome) or a stopped loop
 ([dispatcher-stalled.md](dispatcher-stalled.md), `loop="email"`). Scheduled invitation reminders do
-not count until they are due. Act as for the cause above.
+not count until they are due. Act as for the cause above. While `HookRelayEmailQuotaOrBudgetExhausted`
+or `HookRelayEmailProviderAuthFailing` fires, Alertmanager silences both queue-age alerts
+(`deploy/observability/alertmanager.yml`): the hold is the cause, and its own alert carries the action.
 
 ### Queue growth
 

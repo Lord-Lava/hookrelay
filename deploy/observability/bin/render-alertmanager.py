@@ -5,7 +5,7 @@ Alertmanager cannot read the environment, so deploy/bin/deploy.sh runs this befo
 takes the routing of deploy/observability/alertmanager.yml unchanged (everything from the line
 "route:" up to the line "receivers:": the always-firing HookRelayAlertingHeartbeat to the receiver
 heartbeat, HookRelayAlertEmailFailing to heartbeat-fail, critical to page, warning and info to ticket,
-grouped by alertname, and the five inhibition rules) and writes the receivers the environment file
+grouped by alertname, and the seven inhibition rules) and writes the receivers the environment file
 selects into ${HOOKRELAY_RUNTIME_DIR}/alertmanager/alertmanager.yml (directory 0755, file 0644), which
 compose.prod.yml mounts read-only at /etc/alertmanager/config.
 

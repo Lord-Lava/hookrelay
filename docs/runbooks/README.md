@@ -89,7 +89,7 @@ hygiene) run in CI.
 | `info` | Housekeeping that needs a decision but no urgent action, such as old dead letters. | Review weekly. |
 
 Alertmanager (`deploy/observability/alertmanager.yml`) routes by the `severity` label: `critical`
-to the `page` receiver, `warning` and `info` to the `ticket` receiver, with five inhibition rules
+to the `page` receiver, `warning` and `info` to the `ticket` receiver, with seven inhibition rules
 on the alert names below; the alert path's own two alerts have receivers of their own
 (`HookRelayAlertingHeartbeat` to `heartbeat`, `HookRelayAlertEmailFailing` to `heartbeat-fail`).
 Both receivers read their webhook URL from a git-ignored file; see
