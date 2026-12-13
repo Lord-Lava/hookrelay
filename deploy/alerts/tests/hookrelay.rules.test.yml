@@ -849,3 +849,313 @@ tests:
               summary: "HookRelay alerting heartbeat: always firing, pings the dead man's switch"
               description: "This alert always fires and is never mailed. Alertmanager routes it only to the heartbeat receiver, which pings the dead man's switch (Healthchecks.io) every 4 to 5 minutes; Healthchecks.io alerts the maintainer when the pings stop, so a host that is off, locked or cut off, or an alert path that is broken, is reported from outside the host."
               runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#dead-mans-switch-healthchecksio"
+  # Firing scenarios added by remediation step R9.2 (staging game-day preparation): every rule of
+  # hookrelay.rules.yml has at least one test in which it fires with its labels and runbook_url.
+  # rate() divides by the whole 5m window, so a rate rule starting from an empty history needs the
+  # window filled past its threshold before its for: starts (about 2.5 minutes at twice the threshold).
+  - name: givenHalfOfPublishAttemptsFailingForTwelveMinutes_whenEvaluated_thenHookRelayOutboxPublishFailureRatioFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_outbox_publish_failures_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", reason="send_failed"}'
+        values: '0+30x80'
+      - series: 'hookrelay_outbox_published_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0+30x80'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HookRelayOutboxPublishFailureRatio
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: HookRelayOutboxPublishFailureRatio
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "More than 10 % of outbox publish attempts fail"
+              description: "For 10 minutes more than one in ten outbox rows was not confirmed by the broker. Break the failures down by the reason label of hookrelay_outbox_publish_failures_total."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md#diagnosis"
+  - name: givenFanoutPausedForSixMinutes_whenEvaluated_thenHookRelayFanoutPausedFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_fanout_paused{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HookRelayFanoutPaused
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: HookRelayFanoutPaused
+        exp_alerts:
+          - exp_labels:
+              application: "hookrelay-api"
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              severity: "warning"
+            exp_annotations:
+              summary: "The fan-out consumer is paused"
+              description: "The fan-out listener container has been paused for 5 minutes after an infrastructure failure. Published events wait in hookrelay.events.ingested.v1 and no deliveries are created."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/fanout-paused.md#diagnosis"
+  - name: givenOneRejectionRecordFailure_whenEvaluated_thenHookRelayFanoutRejectionRecordFailureFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_fanout_messages_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="rejection_record_failure"}'
+        values: '0 0 0 0 1x20'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: HookRelayFanoutRejectionRecordFailure
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HookRelayFanoutRejectionRecordFailure
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "A fan-out rejection could not be recorded"
+              description: "In the last 15 minutes the fan-out consumer failed to write the fanout_rejections record of a rejected notification, so the rejection is not visible in PostgreSQL."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md#diagnosis"
+  - name: givenBrokerDlqHoldingMessagesForElevenMinutes_whenEvaluated_thenHookRelayBrokerDlqNotEmptyFires
+    interval: 15s
+    input_series:
+      - series: 'rabbitmq_detailed_queue_messages_ready{instance="rabbitmq:15692", job="rabbitmq", queue="hookrelay.events.ingested.dlq", vhost="/"}'
+        values: '3x60'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HookRelayBrokerDlqNotEmpty
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: HookRelayBrokerDlqNotEmpty
+        exp_alerts:
+          - exp_labels:
+              instance: "rabbitmq:15692"
+              job: "rabbitmq"
+              queue: "hookrelay.events.ingested.dlq"
+              severity: "warning"
+              vhost: "/"
+            exp_annotations:
+              summary: "The broker dead-letter queue holds messages"
+              description: "hookrelay.events.ingested.dlq has held ready messages for 10 minutes. The queue is bounded (drop-head, 7-day TTL), so old messages are lost to the broker; fanout_rejections keeps the durable record."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md#diagnosis"
+  - name: givenSamplerLastSuccessOlderThanThreeHundredSeconds_whenEvaluated_thenHookRelayMetricsSamplerFailingFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_metrics_sampler_last_success_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x40'
+      - series: 'process_start_time_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HookRelayMetricsSamplerFailing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: HookRelayMetricsSamplerFailing
+        exp_alerts:
+          - exp_labels:
+              application: "hookrelay-api"
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              severity: "warning"
+            exp_annotations:
+              summary: "The delivery queue sampler has not succeeded for 5 minutes"
+              description: "The delivery queue gauges of this instance are older than 300 seconds (ten 30-second samples). Queue and dispatch-lag alerts read stale values."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis"
+  - name: givenLeasesRecoveredSteadilyForFiveMinutes_whenEvaluated_thenHookRelayLeaseExpiryStormFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_delivery_leases_recovered_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HookRelayLeaseExpiryStorm
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: HookRelayLeaseExpiryStorm
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "More than 10 delivery leases expired in 15 minutes"
+              description: "Lease recovery returned more than 10 claimed deliveries in the last 15 minutes. Workers crash, hang or run past their lease."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/stuck-leases.md#diagnosis"
+  - name: givenDeliveryWorkersAboveNinetyPercentBusyForElevenMinutes_whenEvaluated_thenHookRelayWorkerSaturatedFires
+    interval: 15s
+    input_series:
+      - series: 'executor_active_threads{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", name="delivery-worker"}'
+        values: '15x60'
+      - series: 'executor_pool_max_threads{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", name="delivery-worker"}'
+        values: '16x60'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HookRelayWorkerSaturated
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: HookRelayWorkerSaturated
+        exp_alerts:
+          - exp_labels:
+              application: "hookrelay-api"
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              name: "delivery-worker"
+              severity: "warning"
+            exp_annotations:
+              summary: "Delivery workers are more than 90 % busy"
+              description: "More than 90 % of the delivery worker threads of this instance have been busy for 10 minutes. Dispatch is close to its concurrency limit."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md#diagnosis"
+  - name: givenAttemptsSlowerThanFiveSecondsForSeventeenMinutes_whenEvaluated_thenHookRelayAttemptLatencyP95HighFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_delivery_attempt_duration_seconds_bucket{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", le="1"}'
+        values: '0x100'
+      - series: 'hookrelay_delivery_attempt_duration_seconds_bucket{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", le="5"}'
+        values: '0x100'
+      - series: 'hookrelay_delivery_attempt_duration_seconds_bucket{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", le="10"}'
+        values: '0+10x100'
+      - series: 'hookrelay_delivery_attempt_duration_seconds_bucket{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", le="+Inf"}'
+        values: '0+10x100'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HookRelayAttemptLatencyP95High
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: HookRelayAttemptLatencyP95High
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Delivery attempt p95 latency is above 5 seconds"
+              description: "The 95th percentile of webhook attempt duration has exceeded 5 seconds for 15 minutes. Slow receivers hold workers and HTTP connections."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md#diagnosis"
+  - name: givenHalfOfTerminalDeliveriesDeadLetteredForSeventeenMinutes_whenEvaluated_thenHookRelayDeadLetterRatioFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_delivery_terminal_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", reason="HTTP_4XX", status="DEAD_LETTERED"}'
+        values: '0+3x100'
+      - series: 'hookrelay_delivery_terminal_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", reason="SUCCEEDED", status="DELIVERED"}'
+        values: '0+3x100'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HookRelayDeadLetterRatio
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: HookRelayDeadLetterRatio
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "More than 20 % of finished deliveries are dead-lettered"
+              description: "Over 30 minutes more than one in five deliveries that reached a terminal status was dead-lettered, for 15 minutes. Break it down by the reason label of hookrelay_delivery_terminal_total."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/delivery-dlq-growth.md#diagnosis"
+  - name: givenDeadLetterOlderThanOneDayForSixtyOneMinutes_whenEvaluated_thenHookRelayDeadLetterAgeFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_delivery_dead_lettered_oldest_age_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '90000+15x260'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: HookRelayDeadLetterAge
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: HookRelayDeadLetterAge
+        exp_alerts:
+          - exp_labels:
+              severity: "info"
+            exp_annotations:
+              summary: "Dead letters older than one day are waiting"
+              description: "The oldest dead-lettered delivery has been terminal for more than a day. Review it in the weekly dead-letter review; replay or accept it."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/delivery-dlq-growth.md#diagnosis"
+  - name: givenThreadsPendingForAConnectionForSixMinutes_whenEvaluated_thenHookRelayDbPoolPendingFires
+    interval: 15s
+    input_series:
+      - series: 'hikaricp_connections_pending{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", pool="HikariPool-1"}'
+        values: '3x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HookRelayDbPoolPending
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: HookRelayDbPoolPending
+        exp_alerts:
+          - exp_labels:
+              application: "hookrelay-api"
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              pool: "HikariPool-1"
+              severity: "warning"
+            exp_annotations:
+              summary: "Threads wait for a database connection"
+              description: "Threads of this instance have waited for a pooled PostgreSQL connection for 5 minutes. The pool is exhausted or the database is slow."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md#diagnosis"
+  - name: givenLastUsedWritesFailingForSeventeenMinutes_whenEvaluated_thenHookRelayApiKeyUsageWriteFailingFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_auth_last_used_write_failures_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0+1x100'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HookRelayApiKeyUsageWriteFailing
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: HookRelayApiKeyUsageWriteFailing
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "API key usage timestamps cannot be written"
+              description: "For 15 minutes the sampled last_used_at write of api_keys has failed. Authentication still works; the api_keys table is not writable."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md#diagnosis"
+  - name: givenOneErrorLinePerSecondForFifteenMinutes_whenEvaluated_thenHookRelayErrorLogRateFires
+    interval: 15s
+    input_series:
+      - series: 'logback_events_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", level="error"}'
+        values: '0+15x80'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HookRelayErrorLogRate
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: HookRelayErrorLogRate
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "The backend logs more than one ERROR line every 2 seconds"
+              description: "For 10 minutes the backend has logged more than 0.5 ERROR lines per second."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/api-error-rate.md#diagnosis"
+  - name: givenTenUnauthenticatedRequestsPerSecondForFifteenMinutes_whenEvaluated_thenHookRelayAuthFailureSpikeFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_auth_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="unauthenticated"}'
+        values: '0+150x80'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HookRelayAuthFailureSpike
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: HookRelayAuthFailureSpike
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "More than 5 requests per second fail authentication"
+              description: "For 10 minutes more than 5 requests per second were answered 401. A client uses a revoked key, or someone is guessing keys."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/auth-failure-spike.md#diagnosis"
+  - name: givenHeapNinetyFivePercentUsedForElevenMinutes_whenEvaluated_thenHookRelayJvmHeapHighFires
+    interval: 15s
+    input_series:
+      - series: 'jvm_memory_used_bytes{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", area="heap", id="G1 Old Gen"}'
+        values: '950x60'
+      - series: 'jvm_memory_max_bytes{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", area="heap", id="G1 Old Gen"}'
+        values: '1000x60'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HookRelayJvmHeapHigh
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: HookRelayJvmHeapHigh
+        exp_alerts:
+          - exp_labels:
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              severity: "warning"
+            exp_annotations:
+              summary: "Backend heap usage is above 90 %"
+              description: "More than 90 % of the maximum heap of this instance has been in use for 10 minutes."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/jvm-resources.md#diagnosis"
