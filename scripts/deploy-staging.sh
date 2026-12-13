@@ -1424,7 +1424,7 @@ REMOTE
 }
 
 final_host_checks() {
-  ssh "$APP_VM" 'sudo -n bash -s' <<'REMOTE'
+  ssh "$APP_VM" "sudo -n bash -c 'script=\$(cat); exec bash -c \"\$script\" </dev/null'" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay
@@ -1479,7 +1479,7 @@ REMOTE
 az() { timeout 30m "$(type -P az)" "$@" --subscription "$SUBSCRIPTION_ID"; }
 gh() { timeout 10m "$(type -P gh)" "$@"; }
 cosign() { timeout 5m "$(type -P cosign)" "$@"; }
-curl() { command curl --connect-timeout 15 --max-time 90 "$@"; }
+curl() { if [ "${1:-}" = --disable ]; then shift; fi; command curl --disable --connect-timeout 15 --max-time 90 "$@"; }
 sha_file() { python3 -c 'import hashlib,sys; print(hashlib.file_digest(open(sys.argv[1],"rb"),"sha256").hexdigest())' "$1"; }
 release_hashes() {
   python3 - "$GD_LOCAL/release-$RC" "$GD_LOCAL/release-$N1" <<'PYCODE'
