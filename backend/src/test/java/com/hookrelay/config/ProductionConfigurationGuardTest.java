@@ -115,6 +115,10 @@ class ProductionConfigurationGuardTest {
         "logging.level.org.apache.hc                     | DEBUG         | CFG-07 logging.level.org.apache.hc must not be DEBUG or TRACE",
         "logging.level.org.apache.hc.client5.http.headers | debug        | CFG-07 logging.level.org.apache.hc.client5.http.headers must not be DEBUG or TRACE",
         "logging.level.org.apache.hc.client5.http.wire   | TRACE         | CFG-07 logging.level.org.apache.hc.client5.http.wire must not be DEBUG or TRACE",
+        "logging.level.org.apache                        | DEBUG         | CFG-07 logging.level.org.apache must not be DEBUG or TRACE",
+        "logging.level.org                               | trace         | CFG-07 logging.level.org must not be DEBUG or TRACE",
+        "logging.level.org.springframework               | DEBUG         | CFG-07 logging.level.org.springframework must not be DEBUG or TRACE",
+        "logging.level.org.springframework.jdbc          | TRACE         | CFG-07 logging.level.org.springframework.jdbc must not be DEBUG or TRACE",
         "spring.datasource.password                      | <removed>     | CFG-08 spring.datasource.password must be set",
         "spring.datasource.password                      | local_only_change_me | CFG-08 spring.datasource.password must not be a local or default password",
         "spring.rabbitmq.password                        | guest         | CFG-08 spring.rabbitmq.password must not be a local or default password",
@@ -184,6 +188,25 @@ class ProductionConfigurationGuardTest {
             ProductionConfigurationGuard.FAILURE_PREFIX
                 + "CFG-07 logging.level.org.springframework.jdbc.core.StatementCreatorUtils"
                 + " must not be DEBUG or TRACE");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "org.apache.kafka",
+        "org.apache.hcx",
+        "org.springframework.web",
+        "org.springframework.jdbcx",
+        "com.hookrelay"
+      })
+  void givenVerboseLoggerUnrelatedToTheLeakyOnes_whenPostProcessEnvironment_thenAccepted(
+      String logger) {
+    // Given: a sibling, not an ancestor or child, of org.apache.hc and
+    // org.springframework.jdbc.core
+    properties.put("logging.level." + logger, "DEBUG");
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
   }
 
   // ==================== CONSOLE OIDC TESTS (CFG-AUTH-OIDC, step A.2) ====================
@@ -564,6 +587,32 @@ class ProductionConfigurationGuardTest {
             ProductionConfigurationGuard.FAILURE_PREFIX
                 + "CFG-20 hookrelay.notification.email.from-address must be set when email is"
                 + " enabled");
+  }
+
+  @Test
+  void
+      givenProdEmailEnabledWithLoopUnscheduled_whenPostProcessEnvironment_thenFailsWithCfgEmailResend() {
+    // Given: the test-only switch in production (decision D-E65)
+    emailEnabled(properties);
+    properties.put("hookrelay.notification.email.worker.scheduling-enabled", "false");
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-20 hookrelay.notification.email.worker.scheduling-enabled must be true when"
+                + " email is enabled");
+  }
+
+  @Test
+  void givenProdEmailDisabledWithLoopUnscheduled_whenPostProcessEnvironment_thenAccepted() {
+    // Given: no loop runs while email is disabled, so the switch is irrelevant
+    properties.put("hookrelay.notification.email.enabled", "false");
+    properties.put("hookrelay.notification.email.worker.scheduling-enabled", "false");
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
   }
 
   @Test

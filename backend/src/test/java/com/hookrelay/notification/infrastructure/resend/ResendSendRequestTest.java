@@ -35,7 +35,7 @@ class ResendSendRequestTest {
     // Then
     assertThat(new String(bytes, StandardCharsets.UTF_8))
         .isEqualTo(
-            "{\"from\":\"HookRelay <notifications@notify.example.com>\","
+            "{\"from\":\"\\\"HookRelay\\\" <notifications@notify.example.com>\","
                 + "\"to\":[\"invitee@example.com\"],"
                 + "\"subject\":\"HookRelay: You're invited to join Acme\","
                 + "\"html\":\"<p>Hello &amp; welcome</p>\","

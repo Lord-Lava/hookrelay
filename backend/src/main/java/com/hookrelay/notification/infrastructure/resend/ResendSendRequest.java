@@ -14,7 +14,9 @@ import tools.jackson.databind.json.JsonMapper;
  * gives the same bytes, whatever the application's JSON settings are (decision D-E38; pinned by a
  * golden test). {@code reply_to} is left out when there is none.
  *
- * @param from {@code Name <address>}
+ * @param from {@code "Name" <address>}: the display name as an RFC 5322 quoted string, so a name
+ *     with {@code :}, {@code @} or {@code (} cannot be read as an address (the envelope already
+ *     refuses {@code "}, {@code \}, {@code <}, {@code >}, {@code ,} and {@code ;} in it)
  * @param to the one recipient, as Resend's array form
  * @param subject the subject
  * @param html the HTML part
@@ -37,7 +39,7 @@ record ResendSendRequest(
   /** The request of {@code envelope}. */
   static ResendSendRequest of(EmailEnvelope envelope) {
     return new ResendSendRequest(
-        envelope.fromName() + " <" + envelope.fromAddress() + ">",
+        "\"" + envelope.fromName() + "\" <" + envelope.fromAddress() + ">",
         List.of(envelope.to()),
         envelope.subject(),
         envelope.html(),

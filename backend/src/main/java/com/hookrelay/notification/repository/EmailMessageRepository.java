@@ -16,8 +16,8 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -58,6 +58,14 @@ public class EmailMessageRepository {
   /** Most rows one claim takes. */
   public static final int MAX_CLAIM_BATCH = 20;
 
+  /**
+   * The monthly budget's window (decision D-E45 as changed by the maintainer on 2026-12-12): the 31
+   * days before now, rolling. Any calendar month or billing cycle of the provider lies within 31
+   * days, so the budget never allows more in one of them. Retention keeps SENT rows longer than
+   * this ({@code RetentionStore.SENT_EMAIL_MIN_AGE}), so it never deletes a row the budget counts.
+   */
+  public static final Duration MONTHLY_WINDOW = Duration.ofDays(31);
+
   /** Queue counts saturate above this value. */
   public static final int QUEUE_COUNT_CAP = 100_000;
 
@@ -94,6 +102,9 @@ public class EmailMessageRepository {
               'CANCELLED', NULL, NULL, NULL, :availableAt, :expiresAt, :reason, :requestId,
               :createdAt, :createdAt)
           """;
+
+  /** The code of a SENT row whose provider answer carried no message ID (review L2). */
+  public static final String PROVIDER_ID_MISSING = "PROVIDER_ID_MISSING";
 
   private static final String ON_CONFLICT_DO_NOTHING = " ON CONFLICT (dedupe_key) DO NOTHING";
 
@@ -166,10 +177,14 @@ public class EmailMessageRepository {
       " WHERE m.id = :id AND m.state = 'SENDING' AND m.locked_by = :owner"
           + " AND m.attempts = :attempts";
 
+  /**
+   * {@code :code} is null, or {@code PROVIDER_ID_MISSING} when the provider's answer carried no ID
+   * (review L2): a SENT row never keeps the code of an earlier attempt.
+   */
   private static final String MARK_SENT =
       "UPDATE email_messages AS m SET state = 'SENT', sent_at = :now, provider = :provider,"
           + " provider_message_id = :providerMessageId, "
-          + TERMINAL_SET.replace("last_error_code = :code, ", "")
+          + TERMINAL_SET
           + FENCE;
 
   /**
@@ -196,7 +211,9 @@ public class EmailMessageRepository {
   /**
    * Expired leases (a crash, or a lost database after a send): back to waiting, due at once, with
    * {@code LEASE_EXPIRED}, or failed when expired. The crashed attempt stays counted in {@code
-   * attempts} (a request may have been sent) but not in {@code retry_step}.
+   * attempts} (a request may have been sent) and is a counted failure ({@code retry_step + 1}), so
+   * a message that crashes its worker every time meets the safety stop (review L5; {@link
+   * #FAIL_EXHAUSTED_LEASES} runs first).
    */
   private static final String RECOVER_EXPIRED_LEASES =
       """
@@ -212,6 +229,29 @@ public class EmailMessageRepository {
           + WAITING_OR_EXPIRED_SET
           + """
           WHERE m.id = ANY (ARRAY(SELECT e.id FROM expired e))
+          RETURNING m.id, m.kind, m.state, m.last_error_code
+          """;
+
+  /**
+   * Expired leases whose crashed attempt is the counted failure that reaches the safety stop {@code
+   * retry.max-attempts}, and whose deadline has not passed (recovery fails those {@code EXPIRED}):
+   * failed {@code MAX_ATTEMPTS}, content wiped.
+   */
+  private static final String FAIL_EXHAUSTED_LEASES =
+      """
+      WITH exhausted AS MATERIALIZED (
+          SELECT id FROM email_messages
+          WHERE state = 'SENDING' AND locked_until <= :now AND expires_at > :now
+            AND retry_step + 1 >= :maxCountedFailures
+          ORDER BY locked_until
+          LIMIT :limit
+          FOR UPDATE SKIP LOCKED
+      )
+      UPDATE email_messages AS m SET state = 'FAILED', retry_step = m.retry_step + 1,
+      """
+          + TERMINAL_SET
+          + """
+          WHERE m.id = ANY (ARRAY(SELECT x.id FROM exhausted x))
           RETURNING m.id, m.kind, m.state, m.last_error_code
           """;
 
@@ -242,16 +282,17 @@ public class EmailMessageRepository {
   private static final String LOCK_BUDGET = "SELECT pg_advisory_xact_lock(:key)";
 
   /**
-   * The budget already used: SENT rows of the current UTC day and month, plus every SENDING row (an
-   * in-flight reservation; a crashed one stays reserved until recovery, never under-counted).
+   * The budget already used: SENT rows of the current UTC day and of the rolling window {@link
+   * #MONTHLY_WINDOW}, plus every SENDING row (an in-flight reservation; a crashed one stays
+   * reserved until recovery, never under-counted).
    */
   private static final String BUDGET_USE =
       """
       SELECT
           (SELECT count(*) FROM email_messages WHERE state = 'SENT' AND sent_at >= :dayStart)
               AS sent_today,
-          (SELECT count(*) FROM email_messages WHERE state = 'SENT' AND sent_at >= :monthStart)
-              AS sent_this_month,
+          (SELECT count(*) FROM email_messages WHERE state = 'SENT' AND sent_at > :windowStart)
+              AS sent_in_window,
           (SELECT count(*) FROM email_messages WHERE state = 'SENDING') AS sending
       """;
 
@@ -260,8 +301,9 @@ public class EmailMessageRepository {
    * the {@code LIMIT ... FOR UPDATE SKIP LOCKED} scan of {@code idx_email_messages_due} once,
    * before the UPDATE finds the rows by primary key (the {@code OutboxStore} idiom). It has no
    * {@code expires_at} predicate, which would steer the planner to {@code
-   * idx_email_messages_open_expiry} and a sort: the tick's expiry statement runs just before it,
-   * and the loop fails a claimed row whose deadline has passed instead of sending it (R4).
+   * idx_email_messages_open_expiry} and a sort (D-E63): the tick's expiry statement runs once at
+   * the start of the tick, so a claimed row may have passed its deadline since; the loop checks it
+   * right before the request and fails such a row instead of sending it (R4).
    */
   private static final String CLAIM =
       """
@@ -433,15 +475,37 @@ public class EmailMessageRepository {
   // ==================== THE DISPATCH LOOP ====================
 
   /**
-   * Returns up to {@code limit} sending rows whose lease expired to waiting (due at once) or, past
-   * their deadline, fails them as expired.
+   * Handles up to {@code limit} sending rows whose lease expired, counting the crashed attempt as a
+   * failure: those that reach {@code maxCountedFailures} fail {@code MAX_ATTEMPTS}; the others
+   * return to waiting (due at once) or, past their deadline, fail {@code EXPIRED}.
+   *
+   * @param maxCountedFailures {@code retry.max-attempts}
    */
-  public List<Transition> recoverExpiredLeases(Instant now, int limit) {
+  public List<Transition> recoverExpiredLeases(Instant now, int limit, int maxCountedFailures) {
     checkHousekeeping(limit);
+    if (maxCountedFailures < 1) {
+      throw new IllegalArgumentException("maxCountedFailures must be at least 1");
+    }
+    List<Transition> exhausted =
+        jdbc.query(
+            FAIL_EXHAUSTED_LEASES,
+            new MapSqlParameterSource()
+                .addValue("now", Timestamp.from(now))
+                .addValue("code", FailureReason.MAX_ATTEMPTS.name())
+                .addValue("maxCountedFailures", maxCountedFailures)
+                .addValue("limit", limit),
+            EmailMessageRepository::transition);
     MapSqlParameterSource parameters =
-        waitingOrExpired(new MapSqlParameterSource(), now, now, false, false, "LEASE_EXPIRED")
+        waitingOrExpired(new MapSqlParameterSource(), now, now, true, false, "LEASE_EXPIRED")
             .addValue("limit", limit);
-    return jdbc.query(RECOVER_EXPIRED_LEASES, parameters, EmailMessageRepository::transition);
+    List<Transition> recovered =
+        jdbc.query(RECOVER_EXPIRED_LEASES, parameters, EmailMessageRepository::transition);
+    if (exhausted.isEmpty()) {
+      return recovered;
+    }
+    List<Transition> all = new ArrayList<>(exhausted);
+    all.addAll(recovered);
+    return all;
   }
 
   /** Fails up to {@code limit} overdue rows as {@code EXPIRED}. */
@@ -457,13 +521,13 @@ public class EmailMessageRepository {
 
   /**
    * Under the fleet-wide budget lock, in a transaction of its own that commits before this method
-   * returns: counts the budget used in the current UTC day and month and claims at most {@code
-   * min(batch, daily remaining, monthly remaining)} due rows for {@code owner}, leased until {@code
-   * now + lease}, each with {@code attempts + 1}. With the budget used up nothing is claimed: the
-   * rows are held, untouched (Section 7.5).
+   * returns: counts the budget used in the current UTC day and the rolling 31-day window and claims
+   * at most {@code min(batch, daily remaining, monthly remaining)} due rows for {@code owner},
+   * leased until {@code now + lease}, each with {@code attempts + 1}. With the budget used up
+   * nothing is claimed: the rows are held, untouched (Section 7.5).
    *
    * @param dailyLimit emails per UTC day, 0 for no daily window
-   * @param monthlyLimit emails per UTC month, 0 for no monthly window
+   * @param monthlyLimit emails per rolling {@link #MONTHLY_WINDOW}, 0 for no monthly window
    */
   public Claim claim(
       String owner, Instant now, Duration lease, int batch, int dailyLimit, int monthlyLimit) {
@@ -475,7 +539,7 @@ public class EmailMessageRepository {
       jdbc.queryForList(LOCK_BUDGET, Map.of("key", BUDGET_LOCK_KEY));
       BudgetUse use = budgetUse(now);
       int allowed = Math.min(batch, remaining(dailyLimit, use.sentToday() + use.sending()));
-      allowed = Math.min(allowed, remaining(monthlyLimit, use.sentThisMonth() + use.sending()));
+      allowed = Math.min(allowed, remaining(monthlyLimit, use.sentInWindow() + use.sending()));
       if (allowed <= 0) {
         return new Claim(List.of(), use);
       }
@@ -490,23 +554,21 @@ public class EmailMessageRepository {
     });
   }
 
-  /** The budget used in the UTC day and month of {@code now}, read without the lock. */
+  /**
+   * The budget used in the UTC day of {@code now} and in the {@link #MONTHLY_WINDOW} before it (a
+   * row sent exactly 31 days ago no longer counts), read without the lock.
+   */
   public BudgetUse budgetUse(Instant now) {
     Instant dayStart = now.truncatedTo(ChronoUnit.DAYS);
-    Instant monthStart =
-        now.atOffset(ZoneOffset.UTC)
-            .toLocalDate()
-            .withDayOfMonth(1)
-            .atStartOfDay()
-            .toInstant(ZoneOffset.UTC);
+    Instant windowStart = now.minus(MONTHLY_WINDOW);
     return jdbc.queryForObject(
         BUDGET_USE,
         new MapSqlParameterSource()
             .addValue("dayStart", Timestamp.from(dayStart))
-            .addValue("monthStart", Timestamp.from(monthStart)),
+            .addValue("windowStart", Timestamp.from(windowStart)),
         (rs, row) ->
             new BudgetUse(
-                rs.getLong("sent_today"), rs.getLong("sent_this_month"), rs.getLong("sending")));
+                rs.getLong("sent_today"), rs.getLong("sent_in_window"), rs.getLong("sending")));
   }
 
   /**
@@ -518,7 +580,9 @@ public class EmailMessageRepository {
     MapSqlParameterSource parameters =
         fenced(fence, now)
             .addValue("provider", provider)
-            .addValue("providerMessageId", providerMessageId);
+            .addValue("providerMessageId", providerMessageId)
+            .addValue(
+                "code", providerMessageId == null ? PROVIDER_ID_MISSING : null, Types.VARCHAR);
     return jdbc.update(MARK_SENT, parameters) == 1;
   }
 
@@ -777,8 +841,8 @@ public class EmailMessageRepository {
   /** The claimed rows and the budget use counted before the claim. */
   public record Claim(List<ClaimedEmail> messages, BudgetUse budgetUse) {}
 
-  /** SENT rows of the current UTC day and month, and the SENDING rows reserved. */
-  public record BudgetUse(long sentToday, long sentThisMonth, long sending) {}
+  /** SENT rows of the current UTC day and of the rolling window, and the SENDING rows reserved. */
+  public record BudgetUse(long sentToday, long sentInWindow, long sending) {}
 
   /** The sampled queue: saturating counts and the oldest due time (null when nothing is due). */
   public record QueueSample(long pending, long retryScheduled, long sending, Instant oldestDue) {}

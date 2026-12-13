@@ -344,6 +344,11 @@ the signed data-processing agreement with Resend (decision D-E31) and, before th
 enabled, Keycloak's SMTP. `deploy.sh` then adds `compose.email.yml`, which mounts the key into the
 backend.
 
+The release also adds a seventh scheduler thread (the email dispatch loop), so the connection
+budget's minimum rises from 20 to 21 connections with every component on. A host that keeps the
+default `DB_POOL_MAX_SIZE=24` needs nothing; a host that lowered it to 20 must raise it to at least
+21 first, or the backend refuses to start ("Invalid connection budget").
+
 ## Host prerequisites
 
 On Azure, [azure/README.md](azure/README.md) provides all of this: its network security group is

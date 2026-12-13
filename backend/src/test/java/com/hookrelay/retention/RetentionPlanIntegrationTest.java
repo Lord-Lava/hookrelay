@@ -504,8 +504,8 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
             "email-messages-" + planCacheMode,
             planCacheMode,
             RetentionStore.emailMessagePurgeStatement(),
-            "bigint, integer",
-            "2592000, 500");
+            "bigint, bigint, integer",
+            "2592000, 2764800, 500");
 
     // Then: the selection walks idx_email_messages_terminal and stops at its limit
     List<JsonNode> nodes = nodes(explain);

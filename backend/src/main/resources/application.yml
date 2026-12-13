@@ -462,9 +462,9 @@ hookrelay:
       budget:
         # This environment's share of the one Resend team that staging, the beta and production
         # share with Keycloak and Alertmanager (docs/EMAIL_PLAN.md Section 7.5, D-E58 and D-E60):
-        # emails per UTC calendar day (0 = off, up to 1,000,000) and per UTC calendar month (0 =
-        # off, up to 100,000,000). The backends' shares sum to at most 60 per day and 1,500 per
-        # month across every environment; the defaults are a third of that, the beta sets 40 and
+        # emails per UTC calendar day (0 = off, up to 1,000,000) and per rolling 31 days (0 = off,
+        # up to 100,000,000; D-E45). The backends' shares sum to at most 60 per day and 1,500 per
+        # 31 days across every environment; the defaults are a third of that, the beta sets 40 and
         # 1000. Messages beyond the budget wait, unchanged, for the next window, and fail EXPIRED
         # only at their deadline.
         daily-limit: ${HOOKRELAY_EMAIL_BUDGET_DAILY:20}

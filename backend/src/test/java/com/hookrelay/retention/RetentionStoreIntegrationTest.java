@@ -10,6 +10,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.hookrelay.delivery.repository.AbstractDeliveryIntegrationTest;
 import com.hookrelay.delivery.repository.FanoutStore;
+import com.hookrelay.notification.repository.EmailMessageRepository;
 import com.hookrelay.retention.RetentionFixtures.Outbox;
 import com.hookrelay.retention.RetentionFixtures.SeededEvent;
 import com.hookrelay.retention.RetentionStore.BatchResult;
@@ -677,11 +678,13 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   @Test
   void givenTerminalEmailOlderThanThirtyDays_whenRetentionRuns_thenDeleted() {
-    // Given: terminal rows 31 and 29 days past their terminal transition, and a message that is
-    // still waiting or sending although it was created 90 days ago
-    UUID sentOld = emailRow("SENT", days(31));
+    // Given: terminal rows 33, 31 and 29 days past their terminal transition, and a message that
+    // is still waiting or sending although it was created 90 days ago; a SENT row 31 days old still
+    // counts towards the budget's rolling 31-day window
+    UUID sentOld = emailRow("SENT", days(33));
     UUID failedOld = emailRow("FAILED", days(31));
     UUID cancelledOld = emailRow("CANCELLED", days(31));
+    UUID sentCounted = emailRow("SENT", days(31));
     UUID sentYoung = emailRow("SENT", days(29));
     UUID failedYoung = emailRow("FAILED", days(29));
     UUID pending = emailRow("PENDING", null);
@@ -698,7 +701,8 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     for (UUID gone : List.of(sentOld, failedOld, cancelledOld)) {
       assertThat(fixtures.exists("email_messages", "id", gone)).isFalse();
     }
-    for (UUID kept : List.of(sentYoung, failedYoung, pending, retryScheduled, sending)) {
+    for (UUID kept :
+        List.of(sentCounted, sentYoung, failedYoung, pending, retryScheduled, sending)) {
       assertThat(fixtures.exists("email_messages", "id", kept)).isTrue();
     }
     assertThat(
@@ -713,9 +717,9 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   @Test
   void givenTerminalEmailAroundTheAge_whenPurged_thenOnlyThoseStrictlyOlderGo() {
     // Given: ages one hour either side of a 30-day cut-off, and one a minute inside it
-    UUID before = emailRow("SENT", days(30).plusHours(1));
-    UUID inside = emailRow("SENT", days(30).minusMinutes(1));
-    UUID after = emailRow("SENT", days(30).minusHours(1));
+    UUID before = emailRow("FAILED", days(30).plusHours(1));
+    UUID inside = emailRow("CANCELLED", days(30).minusMinutes(1));
+    UUID after = emailRow("FAILED", days(30).minusHours(1));
 
     // When
     BatchResult result = store.purgeEmailMessages(Duration.ofDays(30), 500);
@@ -725,6 +729,42 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(fixtures.exists("email_messages", "id", before)).isFalse();
     assertThat(fixtures.exists("email_messages", "id", inside)).isTrue();
     assertThat(fixtures.exists("email_messages", "id", after)).isTrue();
+  }
+
+  @Test
+  void givenSentEmailAroundTheBudgetFloor_whenPurged_thenKeptUntilOlderThanThirtyTwoDays() {
+    // Given: SENT rows an hour either side of the 32-day floor, all past a 30-day age (D-E45)
+    UUID older = emailRow("SENT", RetentionStore.SENT_EMAIL_MIN_AGE.plusHours(1));
+    UUID younger = emailRow("SENT", RetentionStore.SENT_EMAIL_MIN_AGE.minusHours(1));
+
+    // When
+    BatchResult result = store.purgeEmailMessages(Duration.ofDays(30), 500);
+
+    // Then: the floor, not the age, keeps the younger one
+    assertThat(result.deleted()).containsExactly(Map.entry(RetentionTable.EMAIL_MESSAGES, 1));
+    assertThat(fixtures.exists("email_messages", "id", older)).isFalse();
+    assertThat(fixtures.exists("email_messages", "id", younger)).isTrue();
+  }
+
+  @Test
+  void givenAgeAboveTheBudgetFloor_whenPurged_thenTheAgeGovernsSentRows() {
+    // Given: SENT rows on either side of a 40-day age
+    UUID older = emailRow("SENT", days(41));
+    UUID younger = emailRow("SENT", days(39));
+
+    // When
+    store.purgeEmailMessages(Duration.ofDays(40), 500);
+
+    // Then
+    assertThat(fixtures.exists("email_messages", "id", older)).isFalse();
+    assertThat(fixtures.exists("email_messages", "id", younger)).isTrue();
+  }
+
+  @Test
+  void givenBudgetWindow_whenComparedWithTheRetentionFloor_thenTheFloorIsLonger() {
+    // Given / When / Then: retention never deletes a SENT row the budget still counts (D-E45)
+    assertThat(RetentionStore.SENT_EMAIL_MIN_AGE)
+        .isGreaterThan(EmailMessageRepository.MONTHLY_WINDOW);
   }
 
   @Test

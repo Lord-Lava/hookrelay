@@ -27,6 +27,7 @@ import com.hookrelay.notification.domain.CancelReason;
 import com.hookrelay.notification.domain.EmailKind;
 import com.hookrelay.notification.domain.EmailMessageState;
 import com.hookrelay.notification.domain.EmailSubjectType;
+import com.hookrelay.notification.infrastructure.capture.CaptureEmailSender;
 import com.hookrelay.notification.infrastructure.resend.ResendClient;
 import com.hookrelay.notification.infrastructure.resend.ResendEmailSender;
 import com.hookrelay.notification.infrastructure.resend.ResendProperties;
@@ -47,6 +48,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -66,6 +68,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -332,7 +335,8 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(row.get("state")).isEqualTo("SENT");
     assertThat(row.get("provider_message_id")).isEqualTo(firstProviderId);
     assertThat(row.get("attempts")).isEqualTo(2);
-    assertThat(row.get("retry_step")).isEqualTo(0);
+    // the crash is a counted failure, so a message that crashes every time meets max-attempts
+    assertThat(row.get("retry_step")).isEqualTo(1);
     List<RecordedRequest> requests = RESEND.requestsWithKey(id.toString());
     assertThat(requests).hasSize(2);
     assertThat(requests.get(1).body()).isEqualTo(requests.get(0).body());
@@ -563,8 +567,22 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
   static Stream<Arguments> providerAnswers() {
     return Stream.of(
         Arguments.of("2xx with an ID", Answer.ok("re-accepted"), "SENT", null, 1, 0, true),
-        Arguments.of("oversized 2xx", Answer.oversized(200, 70_000), "SENT", null, 1, 0, false),
-        Arguments.of("unparseable 2xx", Answer.json(200, "not json"), "SENT", null, 1, 0, false),
+        Arguments.of(
+            "oversized 2xx",
+            Answer.oversized(200, 70_000),
+            "SENT",
+            "PROVIDER_ID_MISSING",
+            1,
+            0,
+            false),
+        Arguments.of(
+            "unparseable 2xx",
+            Answer.json(200, "not json"),
+            "SENT",
+            "PROVIDER_ID_MISSING",
+            1,
+            0,
+            false),
         Arguments.of(
             "500",
             Answer.error(500, "application_error"),
@@ -679,6 +697,67 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
       assertThat(row.get("retry_step")).isEqualTo(1);
       assertThat(loop.providerRequests("timeout")).isOne();
     }
+  }
+
+  @Test
+  void givenFortyFiveRateLimitsInARow_whenRetried_thenSentWithoutReachingTheSafetyStop() {
+    // Given: 45 rate-limit answers before the provider accepts (review L1)
+    UUID id = enqueue(security(EmailKind.API_KEY_CREATED));
+    for (int answer = 0; answer < 45; answer++) {
+      RESEND.script(Answer.error(429, "rate_limit_exceeded").withHeader("retry-after", "1"));
+    }
+    Loop loop = loop("worker-b");
+
+    // When: a tick every two seconds of clock time
+    for (int tick = 0; tick < 46; tick++) {
+      loop.tick();
+      clock.advance(Duration.ofSeconds(2));
+    }
+
+    // Then: uncounted outcomes never meet max-attempts (40); only the deadline bounds them
+    Map<String, Object> row = fixtures.row(id);
+    assertThat(row.get("state")).isEqualTo("SENT");
+    assertThat(row.get("attempts")).isEqualTo(46);
+    assertThat(row.get("retry_step")).isEqualTo(0);
+    assertThat(row.get("last_error_code")).isNull();
+    assertThat(loop.lifecycle("failed", "max_attempts")).isZero();
+  }
+
+  @Test
+  void
+      givenSenderThrowingForOneMessageEveryTime_whenTicked_thenOthersSentAndItStopsAtMaxAttempts() {
+    // Given: a sender that fails unexpectedly for one message, every time (review L5)
+    UUID poison = enqueue(security(EmailKind.API_KEY_CREATED));
+    UUID healthy = enqueue(security(EmailKind.API_KEY_REVOKED));
+    Loop loop =
+        loop(
+            "worker-b",
+            NO_BUDGET,
+            new InterceptingSender(
+                sender,
+                email -> {
+                  if (email.messageId().equals(poison)) {
+                    throw new IllegalStateException("unexpected");
+                  }
+                }));
+
+    // When: the first tick, then a tick every hour of clock time for a day
+    TickResult first = loop.tick();
+    for (int tick = 0; tick < 24; tick++) {
+      clock.advance(Duration.ofHours(1));
+      loop.tick();
+    }
+
+    // Then: the batch went on at once; the poison message retried as counted failures until the
+    // deadline or the safety stop ended it, never stalling a lease
+    assertThat(first.sent()).isOne();
+    assertThat(fixtures.state(healthy)).isEqualTo("SENT");
+    Map<String, Object> row = fixtures.row(poison);
+    assertThat(row.get("state")).isEqualTo("FAILED");
+    assertThat(row.get("last_error_code")).isIn("EXPIRED", "MAX_ATTEMPTS");
+    assertThat((Integer) row.get("retry_step")).isPositive();
+    assertThat(RESEND.requestsWithKey(poison.toString())).isEmpty();
+    assertThat(loop.loopFailures()).isZero();
   }
 
   // ==================== BUDGET TESTS (R1, R2) ====================
@@ -1090,7 +1169,7 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
                 email -> {
                   if (first.getAndSet(false)) {
                     clock.advance(Duration.ofSeconds(121));
-                    repository.recoverExpiredLeases(clock.instant(), 10);
+                    repository.recoverExpiredLeases(clock.instant(), 10, 40);
                     repository.claim("worker-c", clock.instant(), Duration.ofSeconds(120), 1, 0, 0);
                   }
                 }));
@@ -1222,9 +1301,9 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   @Test
-  void givenEmailLifecycle_whenLogsCaptured_thenNoAddressContentOrKey() {
-    // Given: every application logger at DEBUG while mail is sent, retried, refused, failed and
-    // cancelled
+  void givenEmailLifecycle_whenLogsCaptured_thenNoAddressContentOrKey(@TempDir Path capture) {
+    // Given: every application logger at DEBUG while mail is sent, retried, refused, failed,
+    // cancelled, unreadable, quota-held, rate-limited, recovered after a crash and captured
     LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
     Logger application = context.getLogger("com.hookrelay");
     Level previous = application.getLevel();
@@ -1253,6 +1332,26 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
       clock.advance(Duration.ofHours(1));
       RESEND.script(Answer.error(401, "validation_error"));
       loop.tick();
+      // content that cannot be decrypted
+      UUID unreadable = enqueue(security(EmailKind.API_KEY_CREATED));
+      jdbc.update(
+          "UPDATE email_messages SET content_key_version = 'retired' WHERE id = ?", unreadable);
+      loop("worker-c").tick();
+      // a daily quota hold, then a rate limit
+      enqueueSecurity(1);
+      RESEND.script(Answer.error(429, "daily_quota_exceeded"));
+      loop("worker-d").tick();
+      RESEND.script(Answer.error(429, "rate_limit_exceeded").withHeader("retry-after", "1"));
+      loop("worker-e").tick();
+      // a crash after the provider accepted, and the recovery of its lease
+      clock.advance(Duration.ofSeconds(2));
+      assertThatThrownBy(loop("crashed-node", NO_BUDGET, new CrashingSender(sender))::tick)
+          .isInstanceOf(SimulatedCrash.class);
+      clock.advance(Duration.ofMinutes(3));
+      loop("worker-f").tick();
+      // the capture sender of local runs
+      enqueueSecurity(1);
+      loop("worker-g", NO_BUDGET, new CaptureEmailSender(capture, 10, false)).tick();
     } finally {
       application.setLevel(previous);
       root.detachAppender(appender);
@@ -1493,7 +1592,11 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     }
   }
 
-  private static final class SimulatedCrash extends RuntimeException {
+  /**
+   * An {@link Error}, not a {@code RuntimeException}: the loop retries a message whose processing
+   * throws a runtime exception (review L5), while a crash ends the tick as a dead process would.
+   */
+  private static final class SimulatedCrash extends Error {
 
     private static final long serialVersionUID = 1L;
 

@@ -394,9 +394,11 @@ check_email_settings() {
 		fail "HOOKRELAY_EMAIL_REPLY_TO must be empty or an email address"
 	# The example.com values of deploy/.env.prod.example are placeholders, as for the host names
 	# (decision D-E62): each environment sends from its own verified domain (decision D-E59).
-	local name
+	# Domains are case-insensitive, so the comparison is too (review L8).
+	local name value
 	for name in HOOKRELAY_EMAIL_FROM_ADDRESS HOOKRELAY_EMAIL_REPLY_TO; do
-		if [[ $(setting "$name") =~ @(.+\.)?(example\.(com|net|org)|example|invalid|localhost)$ ]]; then
+		value=$(setting "$name" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+		if [[ $value =~ @(.+\.)?(example\.(com|net|org)|example|invalid|localhost)$ ]]; then
 			fail "$name is still a placeholder (use an address on the environment's sending domain)"
 		fi
 	done

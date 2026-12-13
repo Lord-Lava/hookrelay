@@ -49,8 +49,10 @@ class EmailRetryPolicyTest {
 
     // Then: max-age governs (D-E09)
     assertThat(attempts).isEqualTo(29);
-    assertThat(new EmailRetryPolicy(retry, holds, fixed(0)).attemptsExhausted(attempts)).isFalse();
-    assertThat(new EmailRetryPolicy(retry, holds, fixed(0)).attemptsExhausted(40)).isTrue();
+    EmailRetryPolicy policy = new EmailRetryPolicy(retry, holds, fixed(0));
+    assertThat(policy.countedFailuresExhausted(attempts)).isFalse();
+    assertThat(policy.countedFailuresExhausted(39)).isFalse();
+    assertThat(policy.countedFailuresExhausted(40)).isTrue();
   }
 
   // ==================== RATE LIMIT AND CONCURRENT REQUEST TESTS ====================

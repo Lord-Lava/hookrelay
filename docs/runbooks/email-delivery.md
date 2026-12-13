@@ -71,11 +71,11 @@ SELECT kind, state, last_error_code, attempts, retry_step, available_at, expires
 SELECT kind, last_error_code, count(*) FROM email_messages WHERE state IN ('FAILED', 'CANCELLED') AND terminal_at > now() - interval '1 day' GROUP BY kind, last_error_code ORDER BY count(*) DESC;
 ```
 
-The budget used today and this month (accepted mail, in the UTC day and UTC month the budget uses),
-and the messages in flight:
+The budget used today and in the rolling 31 days (accepted mail, in the UTC day and the 31-day
+window the budget uses, decision D-E45), and the messages in flight:
 
 ```sql
-SELECT count(*) FILTER (WHERE sent_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS sent_today, count(*) FILTER (WHERE sent_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS sent_this_month, count(*) FILTER (WHERE state = 'SENDING') AS sending FROM email_messages WHERE state IN ('SENT', 'SENDING');
+SELECT count(*) FILTER (WHERE sent_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS sent_today, count(*) FILTER (WHERE sent_at > now() - interval '31 days') AS sent_in_window, count(*) FILTER (WHERE state = 'SENDING') AS sending FROM email_messages WHERE state IN ('SENT', 'SENDING');
 ```
 
 What the backend says (messages are identified by `emailMessageId`; no line holds an address, a
@@ -122,8 +122,21 @@ owners (security notices are informational).
 
 `HookRelayEmailQuotaOrBudgetExhausted`: either the provider answered `daily_quota_exceeded` or
 `monthly_quota_exceeded` (the loop holds until the next 00:00 UTC, or re-checks hourly for the
-month), or this environment's budget (`budget.daily-limit`, `budget.monthly-limit`) is used up and
-the rest of the queue waits for the next UTC day or month.
+month), or this environment's budget (`budget.daily-limit` per UTC day, `budget.monthly-limit` per
+rolling 31 days) is used up and the rest of the queue waits until the UTC day rolls over or the
+oldest counted send leaves the 31-day window.
+
+How exact the budget is. Every instance counts the budget inside the claim's transaction under one
+PostgreSQL advisory lock, from the `SENT` rows of the window plus every `SENDING` row (a reservation
+until its outcome is recorded), so two instances never both take the last unit, and a crash leaves
+its `SENDING` rows counted until lease recovery. It can still count fewer mails than the provider
+did, in these cases only: a send the provider accepted whose outcome was never recorded (a crash or
+a lost database), once lease recovery has made the row waiting again and until its retry, which the
+provider answers from its idempotency key without a second mail; such a row that passed its deadline
+before the retry (it ends `FAILED` `EXPIRED`, although the provider sent it); seconds of clock skew
+between instances at the day boundary; and every mail of other senders on the shared team (other
+environments, Keycloak, Alertmanager), which the budget never sees by design. Retention keeps `SENT`
+rows at least 32 days, so it never removes a row the window still counts.
 
 1. Compare the team's usage on Resend's usage page with the shares of every environment
    ([EMAIL_PLAN.md](../EMAIL_PLAN.md) Section 7.5): the backends' shares sum to at most 60 per day and

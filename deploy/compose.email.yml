@@ -16,8 +16,8 @@ services:
       HOOKRELAY_EMAIL_FROM_NAME: ${HOOKRELAY_EMAIL_FROM_NAME:-HookRelay}
       HOOKRELAY_EMAIL_REPLY_TO: ${HOOKRELAY_EMAIL_REPLY_TO:-}
       # This environment's share of the Resend team that every environment shares
-      # (docs/EMAIL_PLAN.md Section 7.5, decisions D-E58 and D-E60): emails per UTC day and per UTC
-      # month. The defaults are a third of the backends' 60 and 1,500; 0 turns a window off (no
+      # (docs/EMAIL_PLAN.md Section 7.5, decisions D-E58 and D-E60): emails per UTC day and per
+      # rolling 31 days. The defaults are a third of the backends' 60 and 1,500; 0 turns a window off (no
       # limit), it never means "no email".
       HOOKRELAY_EMAIL_BUDGET_DAILY: ${HOOKRELAY_EMAIL_BUDGET_DAILY:-20}
       HOOKRELAY_EMAIL_BUDGET_MONTHLY: ${HOOKRELAY_EMAIL_BUDGET_MONTHLY:-500}

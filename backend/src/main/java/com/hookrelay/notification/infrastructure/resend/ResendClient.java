@@ -169,6 +169,14 @@ public final class ResendClient implements AutoCloseable {
       // A body cut off (deadline, reset): the status still decides (status first).
       bytes = null;
     }
+    if (bytes != null && bytes.length > properties.maxResponseBytes()) {
+      // Oversized: abort the request, so closing the response does not read the rest of the body
+      // (HttpClient consumes an entity on close); the connection is discarded, not reused
+      Deadline deadline = CURRENT_DEADLINE.get();
+      if (deadline != null) {
+        deadline.abort();
+      }
+    }
     return reader.response(status, retryAfter, bytes);
   }
 
@@ -259,6 +267,7 @@ public final class ResendClient implements AutoCloseable {
     private final Duration timeout;
     private final AtomicBoolean fired = new AtomicBoolean();
     private ScheduledFuture<?> scheduled;
+    private Cancellable request;
 
     Deadline(ScheduledThreadPoolExecutor watchdog, Duration timeout) {
       this.watchdog = watchdog;
@@ -266,6 +275,7 @@ public final class ResendClient implements AutoCloseable {
     }
 
     void arm(Cancellable request) {
+      this.request = request;
       scheduled =
           watchdog.schedule(
               () -> {
@@ -278,6 +288,13 @@ public final class ResendClient implements AutoCloseable {
 
     boolean fired() {
       return fired.get();
+    }
+
+    /** Aborts the request at once, without counting as the deadline. */
+    void abort() {
+      if (request != null) {
+        request.cancel();
+      }
     }
 
     void cancel() {

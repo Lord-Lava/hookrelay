@@ -56,6 +56,12 @@ public final class EmailErrorCodes {
   /** Any other client error. */
   public static final String HTTP_4XX = "HTTP_4XX";
 
+  /**
+   * The dispatch loop met an unexpected exception while it processed a message (the policy check or
+   * the sender); retried as a counted failure (review L5).
+   */
+  public static final String UNEXPECTED_FAILURE = "UNEXPECTED_FAILURE";
+
   /** Transient codes: retried with backoff. */
   public static final Set<String> TRANSIENT =
       Set.of(

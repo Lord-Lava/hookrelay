@@ -16,6 +16,8 @@ import com.hookrelay.notification.repository.EmailMessageRepository.Fence;
 import com.hookrelay.notification.repository.EmailMessageRepository.NewEmailMessage;
 import com.hookrelay.notification.repository.EmailMessageRepository.Transition;
 import com.hookrelay.security.EmailContentCipher.EncryptedContent;
+import com.hookrelay.testsupport.email.EmailFixtures;
+import com.hookrelay.testsupport.email.EmailFixtures.Recipient;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -67,7 +69,7 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     Instant later = START.plus(Duration.ofDays(2));
 
     // When / Then: nothing finds the row, so nothing changes it
-    assertThat(repository.recoverExpiredLeases(later, 200)).isEmpty();
+    assertThat(repository.recoverExpiredLeases(later, 200, 40)).isEmpty();
     assertThat(repository.expireOverdue(later, 200)).isEmpty();
     assertThat(repository.claim("worker-b", later, LEASE, 20, 0, 0).messages()).isEmpty();
     assertThat(repository.markSent(fence, "resend", "id", later)).isFalse();
@@ -85,6 +87,119 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
                 later))
         .isEmpty();
     assertThat(snapshot(id)).isEqualTo(before);
+  }
+
+  // ==================== ERASURE TESTS (docs/EMAIL_PLAN.md Section 14.2, review M2) ==========
+
+  /** Every statement that makes a row terminal, applied to the rows of {@code ids}. */
+  enum TerminalStatement {
+    MARK_SENT,
+    FAIL_CLAIMED,
+    CANCEL_CLAIMED,
+    RETRY_PAST_DEADLINE,
+    RELEASE_PAST_DEADLINE,
+    EXPIRE_OVERDUE,
+    RECOVER_PAST_DEADLINE,
+    CANCEL_FOR_SUBJECTS
+  }
+
+  @ParameterizedTest
+  @EnumSource(TerminalStatement.class)
+  void givenDeletedRecipientUser_whenRowMadeTerminal_thenAddressErasedAndOthersKept(
+      TerminalStatement statement) {
+    // Given: one message to a user whose account was deleted, and one to an active user
+    EmailFixtures fixtures = new EmailFixtures(jdbc);
+    Recipient deleted = fixtures.user("deleted");
+    Recipient active = fixtures.user("active");
+    UUID subject = UUID.randomUUID();
+    UUID toDeleted = insertFor(deleted, subject);
+    UUID toActive = insertFor(active, subject);
+    fixtures.markDeleted(deleted.id());
+
+    // When
+    terminate(statement, subject);
+
+    // Then: the terminal row of the deleted user holds no address; the other keeps its own
+    assertThat(state(toDeleted)).isIn("SENT", "FAILED", "CANCELLED");
+    assertThat(state(toActive)).isEqualTo(state(toDeleted));
+    assertThat(address(toDeleted)).isNull();
+    assertThat(address(toActive)).isEqualTo(active.address());
+  }
+
+  private void terminate(TerminalStatement statement, UUID subject) {
+    Instant late = START.plus(MAX_AGE).plusSeconds(1);
+    switch (statement) {
+      case EXPIRE_OVERDUE -> assertThat(repository.expireOverdue(late, 10)).hasSize(2);
+      case CANCEL_FOR_SUBJECTS ->
+          assertThat(
+                  repository.cancelWaitingForSubjects(
+                      organizationId,
+                      EmailSubjectType.API_KEY,
+                      List.of(subject),
+                      CancelReason.RECIPIENT_DELETED,
+                      START))
+              .hasSize(2);
+      case RECOVER_PAST_DEADLINE -> {
+        claimAll();
+        assertThat(repository.recoverExpiredLeases(late, 10, 40)).hasSize(2);
+      }
+      default -> {
+        for (ClaimedEmail claimed : claimAll()) {
+          Fence fence = claimed.fence(OWNER);
+          switch (statement) {
+            case MARK_SENT ->
+                assertThat(repository.markSent(fence, "resend", "provider-id", START)).isTrue();
+            case FAIL_CLAIMED ->
+                assertThat(
+                        repository.failClaimed(
+                            fence, FailureReason.PROVIDER_REJECTED, "resend", START))
+                    .isTrue();
+            case CANCEL_CLAIMED ->
+                assertThat(
+                        repository.cancelClaimed(fence, CancelReason.RECIPIENT_INELIGIBLE, START))
+                    .isTrue();
+            case RETRY_PAST_DEADLINE ->
+                assertThat(repository.scheduleRetry(fence, late, true, "HTTP_5XX", START))
+                    .contains(EmailMessageState.FAILED);
+            case RELEASE_PAST_DEADLINE ->
+                assertThat(repository.releaseUnchanged(fence, "PROVIDER_AUTH", late))
+                    .contains(EmailMessageState.FAILED);
+            default -> throw new IllegalArgumentException(statement.name());
+          }
+        }
+      }
+    }
+  }
+
+  private List<ClaimedEmail> claimAll() {
+    List<ClaimedEmail> claimed = repository.claim(OWNER, START, LEASE, 2, 0, 0).messages();
+    assertThat(claimed).hasSize(2);
+    return claimed;
+  }
+
+  private UUID insertFor(Recipient recipient, UUID subject) {
+    UUID id = UUID.randomUUID();
+    repository.insertPending(
+        new NewEmailMessage(
+            id,
+            EmailKind.API_KEY_CREATED,
+            organizationId,
+            recipient.id(),
+            recipient.address(),
+            subject,
+            null,
+            "API_KEY_CREATED:" + id,
+            new EncryptedContent(new byte[] {1, 2, 3}, new byte[12], "v1"),
+            START,
+            START.plus(MAX_AGE),
+            null,
+            START));
+    return id;
+  }
+
+  private String address(UUID id) {
+    return jdbc.queryForObject(
+        "SELECT recipient_address FROM email_messages WHERE id = ?", String.class, id);
   }
 
   // ==================== FENCE TESTS ====================
@@ -158,7 +273,7 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     assertExpiresAt(deadline, retried, crashed, sent);
     assertExpiresAt(cancelledDeadline, cancelled);
     Instant afterLease = START.plus(LEASE).plusSeconds(1);
-    repository.recoverExpiredLeases(afterLease, 200);
+    repository.recoverExpiredLeases(afterLease, 200, 40);
     assertExpiresAt(deadline, retried, crashed, sent);
     List<ClaimedEmail> second = repository.claim(OWNER, afterLease, LEASE, 20, 0, 0).messages();
     repository.releaseUnchanged(fenceOf(second, retried), "PROVIDER_AUTH", afterLease);
@@ -240,29 +355,130 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     assertThat(state(id)).isEqualTo("FAILED");
   }
 
+  // ==================== RECOVERY SAFETY STOP TESTS (review L5) ====================
+
+  @Test
+  void givenCrashedAttemptsAroundTheSafetyStop_whenRecovered_thenOnlyTheFortiethFails() {
+    // Given: two crashed messages with 38 and 39 counted failures before the crash
+    UUID belowStop = insert(START, MAX_AGE);
+    UUID atStop = insert(START, MAX_AGE);
+    repository.claim(OWNER, START, LEASE, 2, 0, 0);
+    jdbc.update("UPDATE email_messages SET retry_step = 38 WHERE id = ?", belowStop);
+    jdbc.update("UPDATE email_messages SET retry_step = 39 WHERE id = ?", atStop);
+
+    // When: their leases expire
+    List<Transition> recovered =
+        repository.recoverExpiredLeases(START.plus(LEASE).plusSeconds(1), 10, 40);
+
+    // Then: the crash is a counted failure; the 40th fails MAX_ATTEMPTS, content wiped
+    assertThat(recovered).hasSize(2);
+    assertThat(state(belowStop)).isEqualTo("RETRY_SCHEDULED");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT retry_step FROM email_messages WHERE id = ?", Integer.class, belowStop))
+        .isEqualTo(39);
+    assertThat(state(atStop)).isEqualTo("FAILED");
+    assertThat(
+            jdbc.queryForMap(
+                "SELECT last_error_code, retry_step, content_ciphertext FROM email_messages WHERE id = ?",
+                atStop))
+        .containsEntry("last_error_code", "MAX_ATTEMPTS")
+        .containsEntry("retry_step", 40)
+        .containsEntry("content_ciphertext", null);
+  }
+
+  @Test
+  void givenCrashedAttemptAtTheSafetyStopPastTheDeadline_whenRecovered_thenFailedExpired() {
+    // Given
+    UUID id = insert(START, MAX_AGE);
+    repository.claim(OWNER, START, LEASE, 1, 0, 0);
+    jdbc.update("UPDATE email_messages SET retry_step = 39 WHERE id = ?", id);
+
+    // When: recovered after the deadline
+    repository.recoverExpiredLeases(START.plus(MAX_AGE).plusSeconds(1), 10, 40);
+
+    // Then: the deadline is the reason
+    assertThat(state(id)).isEqualTo("FAILED");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_error_code FROM email_messages WHERE id = ?", String.class, id))
+        .isEqualTo("EXPIRED");
+  }
+
+  // ==================== SENT CODE TESTS (review L2) ====================
+
+  @Test
+  void givenEarlierRateLimit_whenMarkedSent_thenNoStaleCodeAndMissingIdRecorded() {
+    // Given: two messages rate limited once, then claimed again
+    UUID withId = insert(START, MAX_AGE);
+    UUID withoutId = insert(START, MAX_AGE);
+    for (ClaimedEmail claimed : repository.claim(OWNER, START, LEASE, 2, 0, 0).messages()) {
+      repository.scheduleRetry(claimed.fence(OWNER), START, false, "RATE_LIMITED", START);
+    }
+    List<ClaimedEmail> again = repository.claim(OWNER, START, LEASE, 2, 0, 0).messages();
+
+    // When
+    repository.markSent(fenceOf(again, withId), "resend", "provider-id", START);
+    repository.markSent(fenceOf(again, withoutId), "resend", null, START);
+
+    // Then
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_error_code FROM email_messages WHERE id = ?", String.class, withId))
+        .isNull();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_error_code FROM email_messages WHERE id = ?", String.class, withoutId))
+        .isEqualTo(EmailMessageRepository.PROVIDER_ID_MISSING);
+  }
+
   // ==================== BUDGET WINDOW TESTS (R1, R2) ====================
 
   @Test
-  void givenSentAroundUtcMidnightAndMonthStart_whenBudgetRead_thenWindowsStartAtTheirBoundaries() {
-    // Given: sends one millisecond either side of the UTC day start and of the month start
+  void givenSentAroundUtcMidnightAndWindowStart_whenBudgetRead_thenWindowsStartAtTheirBoundaries() {
+    // Given: sends one millisecond either side of the UTC day start and of the start of the
+    // rolling 31-day window (decision D-E45), and one exactly at the window's start
     Instant now = Instant.parse("2026-12-14T10:00:00Z");
     Instant dayStart = Instant.parse("2026-12-14T00:00:00Z");
-    Instant monthStart = Instant.parse("2026-12-01T00:00:00Z");
+    Instant windowStart = now.minus(EmailMessageRepository.MONTHLY_WINDOW);
     seedSent(dayStart.minusMillis(1));
     seedSent(dayStart);
-    seedSent(monthStart.minusMillis(1));
-    seedSent(monthStart);
+    seedSent(windowStart.minusMillis(1));
+    seedSent(windowStart);
+    seedSent(windowStart.plusMillis(1));
     insert(START, MAX_AGE);
     claimOne(START);
 
     // When
     BudgetUse use = repository.budgetUse(now);
 
-    // Then: the day holds the send at its start, the month the two from its start on, and the
-    // message in flight is reserved
+    // Then: the day holds the send at its start; the window holds the sends after its start (a send
+    // exactly 31 days ago has left it) and the two of today and yesterday; the message in flight is
+    // reserved
     assertThat(use.sentToday()).isEqualTo(1);
-    assertThat(use.sentThisMonth()).isEqualTo(3);
+    assertThat(use.sentInWindow()).isEqualTo(3);
     assertThat(use.sending()).isEqualTo(1);
+  }
+
+  @Test
+  void givenMonthlyBudgetUsedUpThirtyOneDaysAgo_whenTheThirtyFirstDayEnds_thenTheBudgetReturns() {
+    // Given: a monthly budget of 3, used up by sends at 10:00 on 13 November (D-E45)
+    Instant sent = Instant.parse("2026-11-13T10:00:00Z");
+    seedSent(sent);
+    seedSent(sent);
+    seedSent(sent);
+    Instant before = sent.plus(EmailMessageRepository.MONTHLY_WINDOW).minusSeconds(1);
+    Instant at = sent.plus(EmailMessageRepository.MONTHLY_WINDOW);
+    insert(before.minus(Duration.ofMinutes(1)), MAX_AGE);
+
+    // When: claimed one second before the sends are 31 days old, and when they are
+    int claimedBefore = repository.claim(OWNER, before, LEASE, 1, 0, 3).messages().size();
+    int claimedAt = repository.claim(OWNER, at, LEASE, 1, 0, 3).messages().size();
+
+    // Then: a calendar month (1 December) would have freed the budget twelve days earlier; the
+    // rolling window frees it on the 31st day only
+    assertThat(claimedBefore).isZero();
+    assertThat(claimedAt).isOne();
   }
 
   // ==================== LIMIT TESTS (R1) ====================
@@ -286,7 +502,7 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
   @ValueSource(ints = {0, 201})
   void givenHousekeepingLimitOutsideOneToTwoHundred_whenRun_thenRefused(int limit) {
     // When / Then
-    assertThatThrownBy(() -> repository.recoverExpiredLeases(START, limit))
+    assertThatThrownBy(() -> repository.recoverExpiredLeases(START, limit, 40))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> repository.expireOverdue(START, limit))
         .isInstanceOf(IllegalArgumentException.class);
@@ -296,7 +512,7 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
   @ValueSource(ints = {1, 200})
   void givenHousekeepingLimitAtTheBounds_whenRun_thenAccepted(int limit) {
     // When / Then
-    assertThat(repository.recoverExpiredLeases(START, limit)).isEmpty();
+    assertThat(repository.recoverExpiredLeases(START, limit, 40)).isEmpty();
     assertThat(repository.expireOverdue(START, limit)).isEmpty();
   }
 

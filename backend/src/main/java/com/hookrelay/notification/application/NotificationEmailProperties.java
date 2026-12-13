@@ -337,13 +337,13 @@ public record NotificationEmailProperties(
 
   /**
    * This environment's share of the provider account's quota ({@code budget.*}, Section 7.5,
-   * decisions D-E35 and D-E45): emails per UTC calendar day and per UTC calendar month; 0 turns a
-   * window off.
+   * decisions D-E35 and D-E45): emails per UTC calendar day and per rolling 31-day window; 0 turns
+   * a window off.
    *
    * @param dailyLimit emails per UTC day (default 20, a third of the backends' 60 on the shared
    *     team, D-E60; 0 to 1,000,000)
-   * @param monthlyLimit emails per UTC month (default 500, a third of the backends' 1,500, D-E60; 0
-   *     to 100,000,000)
+   * @param monthlyLimit emails per rolling 31 days (default 500, a third of the backends' 1,500,
+   *     D-E60; 0 to 100,000,000)
    */
   public record Budget(Integer dailyLimit, Integer monthlyLimit) {
 

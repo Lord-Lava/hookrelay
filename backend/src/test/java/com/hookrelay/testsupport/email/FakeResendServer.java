@@ -214,6 +214,19 @@ public final class FakeResendServer implements AutoCloseable {
     answer.headers().forEach((name, value) -> exchange.getResponseHeaders().add(name, value));
     exchange.getResponseHeaders().add("Content-Type", "application/json");
     byte[] body = answer.body();
+    if (!answer.stallAfterBody().isZero()) {
+      exchange.sendResponseHeaders(answer.status(), body.length + 1L);
+      try (OutputStream output = exchange.getResponseBody()) {
+        output.write(body);
+        output.flush();
+        if (!awaitClosedFor(answer.stallAfterBody())) {
+          output.write('x');
+        }
+      } catch (IOException aborted) {
+        // the client aborted the connection: what the test wants to see
+      }
+      return;
+    }
     exchange.sendResponseHeaders(answer.status(), body.length == 0 ? -1 : body.length);
     if (body.length == 0) {
       return;
@@ -304,6 +317,8 @@ public final class FakeResendServer implements AutoCloseable {
    * @param dripInterval when positive, the body is written one byte per interval
    * @param hold when set, the answer waits for it (at most 30 s)
    * @param dropConnection whether the connection is closed without an answer
+   * @param stallAfterBody when positive, the body is announced one byte longer than written and the
+   *     last byte is withheld this long (at most until the fake closes)
    */
   public record Answer(
       int status,
@@ -312,7 +327,8 @@ public final class FakeResendServer implements AutoCloseable {
       Duration delay,
       Duration dripInterval,
       CountDownLatch hold,
-      boolean dropConnection) {
+      boolean dropConnection,
+      Duration stallAfterBody) {
 
     /** {@code 200 {"id": id}}. */
     public static Answer ok(String id) {
@@ -335,41 +351,56 @@ public final class FakeResendServer implements AutoCloseable {
           Duration.ZERO,
           Duration.ZERO,
           null,
-          false);
+          false,
+          Duration.ZERO);
     }
 
     /** {@code status} with a body of {@code bytes} bytes of filler. */
     public static Answer oversized(int status, int bytes) {
       byte[] body = new byte[bytes];
       Arrays.fill(body, (byte) 'x');
-      return new Answer(status, Map.of(), body, Duration.ZERO, Duration.ZERO, null, false);
+      return new Answer(
+          status, Map.of(), body, Duration.ZERO, Duration.ZERO, null, false, Duration.ZERO);
+    }
+
+    /**
+     * This answer with its body announced one byte longer than written, the last byte withheld for
+     * {@code stall}: a client that reads the whole body waits that long.
+     */
+    public Answer stallingAfterBody(Duration stall) {
+      return new Answer(status, headers, body, delay, dripInterval, hold, dropConnection, stall);
     }
 
     /** Closes the connection without an answer. */
     public static Answer drop() {
-      return new Answer(0, Map.of(), new byte[0], Duration.ZERO, Duration.ZERO, null, true);
+      return new Answer(
+          0, Map.of(), new byte[0], Duration.ZERO, Duration.ZERO, null, true, Duration.ZERO);
     }
 
     /** This answer with an extra header. */
     public Answer withHeader(String name, String value) {
       Map<String, String> merged = new LinkedHashMap<>(headers);
       merged.put(name, value);
-      return new Answer(status, merged, body, delay, dripInterval, hold, dropConnection);
+      return new Answer(
+          status, merged, body, delay, dripInterval, hold, dropConnection, stallAfterBody);
     }
 
     /** This answer after {@code wait}. */
     public Answer after(Duration wait) {
-      return new Answer(status, headers, body, wait, dripInterval, hold, dropConnection);
+      return new Answer(
+          status, headers, body, wait, dripInterval, hold, dropConnection, stallAfterBody);
     }
 
     /** This answer with its body written one byte per {@code interval}. */
     public Answer dripping(Duration interval) {
-      return new Answer(status, headers, body, delay, interval, hold, dropConnection);
+      return new Answer(
+          status, headers, body, delay, interval, hold, dropConnection, stallAfterBody);
     }
 
     /** This answer once {@code latch} is counted down. */
     public Answer heldUntil(CountDownLatch latch) {
-      return new Answer(status, headers, body, delay, dripInterval, latch, dropConnection);
+      return new Answer(
+          status, headers, body, delay, dripInterval, latch, dropConnection, stallAfterBody);
     }
   }
 

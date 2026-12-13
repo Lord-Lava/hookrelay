@@ -236,7 +236,9 @@ public class EmailDispatchJob {
 
   private TickResult runTick(long started) {
     int housekeeping = housekeepingBatch();
-    List<Transition> recovered = repository.recoverExpiredLeases(clock.instant(), housekeeping);
+    List<Transition> recovered =
+        repository.recoverExpiredLeases(
+            clock.instant(), housekeeping, properties.retry().maxAttempts());
     recovered.forEach(this::countHousekeeping);
     List<Transition> expired = repository.expireOverdue(clock.instant(), housekeeping);
     expired.forEach(this::countHousekeeping);
@@ -282,55 +284,88 @@ public class EmailDispatchJob {
       try (LogContext _ =
           LogContext.of(LogContext.EMAIL_MESSAGE_ID, message.id())
               .and(LogContext.REQUEST_ID, message.requestId())) {
-        Instant now = clock.instant();
-        if (Duration.between(now, message.lockedUntil()).compareTo(leaseBudget) < 0) {
-          releaseUnchanged(batch.subList(index, batch.size()), LEASE_BUDGET);
-          return new BatchResult(sent, true);
-        }
-        Fence fence = message.fence(properties.worker().instanceId());
-        Decision decision = policy.decide(sendContext(message, now));
-        if (decision instanceof Decision.Refuse refuse) {
-          boolean held = repository.cancelClaimed(fence, refuse.reason(), now);
-          recordTerminal(held, message, Outcome.CANCELLED, refuse.reason().name());
+        Next next;
+        try {
+          next = processOne(message);
+        } catch (RuntimeException unexpected) {
+          // One bad message never stalls the batch (review L5): it is retried as a counted
+          // failure, so max-attempts bounds a message that fails like this every time. A failure
+          // to record that propagates and fails the tick; lease recovery then takes the rows.
+          unexpectedFailure(message, unexpected);
           continue;
         }
-        EmailEnvelope envelope = envelope(message);
-        if (envelope == null) {
-          boolean held =
-              repository.failClaimed(
-                  fence, FailureReason.CONTENT_UNAVAILABLE, null, clock.instant());
-          recordTerminal(held, message, Outcome.FAILED, FailureReason.CONTENT_UNAVAILABLE.name());
-          continue;
-        }
-        if (!paced()) {
-          releaseUnchanged(batch.subList(index, batch.size()), INTERRUPTED);
-          return new BatchResult(sent, true);
-        }
-        if (!clock.instant().isBefore(message.expiresAt())) {
-          // The deadline passed since the claim: never request past it (R4); the release fails
-          // the row EXPIRED
-          releaseUnchanged(List.of(message), FailureReason.EXPIRED.name());
-          continue;
-        }
-        long requestStarted = nanoTime.getAsLong();
-        SendOutcome outcome = sender.send(new OutgoingEmail(message.id(), envelope));
-        long requestEnded = nanoTime.getAsLong();
-        lastSendNanos = requestEnded;
-        sentBefore = true;
-        providerDuration.record(requestEnded - requestStarted, TimeUnit.NANOSECONDS);
-        providerRequests.get(ProviderOutcome.of(outcome)).increment();
-        long durationMs = TimeUnit.NANOSECONDS.toMillis(requestEnded - requestStarted);
-        boolean stop = record(message, fence, outcome, durationMs);
-        if (outcome instanceof Accepted) {
+        if (next.sent()) {
           sent++;
         }
-        if (stop) {
-          releaseUnchanged(batch.subList(index + 1, batch.size()), outcome.errorCode());
+        if (next.stopCode() != null) {
+          int from = next.releaseCurrent() ? index : index + 1;
+          releaseUnchanged(batch.subList(from, batch.size()), next.stopCode());
           return new BatchResult(sent, true);
         }
       }
     }
     return new BatchResult(sent, false);
+  }
+
+  /** The policy check, the decryption, the provider request and its outcome for one message. */
+  private Next processOne(ClaimedEmail message) {
+    Instant now = clock.instant();
+    if (Duration.between(now, message.lockedUntil()).compareTo(leaseBudget) < 0) {
+      return Next.stopAt(LEASE_BUDGET);
+    }
+    Fence fence = message.fence(properties.worker().instanceId());
+    Decision decision = policy.decide(sendContext(message, now));
+    if (decision instanceof Decision.Refuse refuse) {
+      boolean held = repository.cancelClaimed(fence, refuse.reason(), now);
+      recordTerminal(held, message, Outcome.CANCELLED, refuse.reason().name());
+      return Next.CONTINUE;
+    }
+    EmailEnvelope envelope = envelope(message);
+    if (envelope == null) {
+      boolean held =
+          repository.failClaimed(fence, FailureReason.CONTENT_UNAVAILABLE, null, clock.instant());
+      recordTerminal(held, message, Outcome.FAILED, FailureReason.CONTENT_UNAVAILABLE.name());
+      return Next.CONTINUE;
+    }
+    if (!paced()) {
+      return Next.stopAt(INTERRUPTED);
+    }
+    if (!clock.instant().isBefore(message.expiresAt())) {
+      // The deadline passed since the claim: never request past it (R4); the release fails the
+      // row EXPIRED
+      releaseUnchanged(List.of(message), FailureReason.EXPIRED.name());
+      return Next.CONTINUE;
+    }
+    long requestStarted = nanoTime.getAsLong();
+    SendOutcome outcome = sender.send(new OutgoingEmail(message.id(), envelope));
+    long requestEnded = nanoTime.getAsLong();
+    lastSendNanos = requestEnded;
+    sentBefore = true;
+    providerDuration.record(requestEnded - requestStarted, TimeUnit.NANOSECONDS);
+    providerRequests.get(ProviderOutcome.of(outcome)).increment();
+    long durationMs = TimeUnit.NANOSECONDS.toMillis(requestEnded - requestStarted);
+    boolean stop = record(message, fence, outcome, durationMs);
+    return new Next(outcome instanceof Accepted, stop ? outcome.errorCode() : null, false);
+  }
+
+  /**
+   * An unexpected exception while one message was processed: logged by class only (a message may
+   * quote content) and retried as a counted failure.
+   */
+  private void unexpectedFailure(ClaimedEmail message, RuntimeException unexpected) {
+    LOG.atError()
+        .setMessage("Email processing failed unexpectedly; the message is retried")
+        .addKeyValue("kind", message.kind().name())
+        .addKeyValue("errorClass", unexpected.getClass().getSimpleName())
+        .log();
+    Instant now = clock.instant();
+    retry(
+        message,
+        message.fence(properties.worker().instanceId()),
+        true,
+        retryPolicy.afterCountedFailure(message.retryStep() + 1, now),
+        EmailErrorCodes.UNEXPECTED_FAILURE,
+        now);
   }
 
   /**
@@ -346,7 +381,20 @@ public class EmailDispatchJob {
             repository.markSent(fence, sender.provider(), accepted.providerMessageId(), now);
         holds.accepted();
         if (held) {
-          meters.count(message.kind(), Outcome.SENT, null);
+          boolean idMissing = accepted.providerMessageId() == null;
+          // An accepted message without the provider's ID is still sent and never retried; the
+          // row's code and the counter's reason say so (review L2)
+          meters.count(
+              message.kind(),
+              Outcome.SENT,
+              idMissing ? EmailMessageRepository.PROVIDER_ID_MISSING : null);
+          if (idMissing) {
+            LOG.atWarn()
+                .setMessage("Email accepted without a provider message ID")
+                .addKeyValue("kind", message.kind().name())
+                .addKeyValue("errorCode", EmailMessageRepository.PROVIDER_ID_MISSING)
+                .log();
+          }
           LOG.atInfo()
               .setMessage("Email sent")
               .addKeyValue("kind", message.kind().name())
@@ -425,7 +473,9 @@ public class EmailDispatchJob {
       Instant availableAt,
       String errorCode,
       Instant now) {
-    if (retryPolicy.attemptsExhausted(message.attempts())) {
+    // The safety stop bounds counted failures only (review L1): rate limits and concurrent
+    // requests are bounded by the deadline, however many there are
+    if (counted && retryPolicy.countedFailuresExhausted(message.retryStep() + 1)) {
       boolean held =
           repository.failClaimed(fence, FailureReason.MAX_ATTEMPTS, sender.provider(), now);
       recordTerminal(held, message, Outcome.FAILED, FailureReason.MAX_ATTEMPTS.name());
@@ -507,7 +557,8 @@ public class EmailDispatchJob {
 
   private void countHousekeeping(Transition transition) {
     if (transition.state() == EmailMessageState.FAILED) {
-      meters.count(transition.kind(), Outcome.FAILED, FailureReason.EXPIRED.name());
+      // EXPIRED, or MAX_ATTEMPTS when a crashed attempt reached the safety stop
+      meters.count(transition.kind(), Outcome.FAILED, transition.errorCode());
     } else if (transition.state() == EmailMessageState.RETRY_SCHEDULED) {
       meters.count(transition.kind(), Outcome.RETRIED, null);
     }
@@ -620,8 +671,8 @@ public class EmailDispatchJob {
       Gauge.builder(
               HookRelayMeters.EMAIL_BUDGET_MONTHLY_REMAINING,
               lastBudget,
-              budget -> remaining(budget, monthly, BudgetUse::sentThisMonth))
-          .description("Email budget left in the current UTC month (NaN before a sample)")
+              budget -> remaining(budget, monthly, BudgetUse::sentInWindow))
+          .description("Email budget left in the rolling 31-day window (NaN before a sample)")
           .register(registry);
     }
   }
@@ -666,6 +717,19 @@ public class EmailDispatchJob {
   }
 
   private record BatchResult(int sent, boolean stop) {}
+
+  /**
+   * What follows one message: whether it was accepted, and the code under which the rest of the
+   * batch is released (null to go on), from this message on or after it.
+   */
+  private record Next(boolean sent, String stopCode, boolean releaseCurrent) {
+
+    static final Next CONTINUE = new Next(false, null, false);
+
+    static Next stopAt(String code) {
+      return new Next(false, code, true);
+    }
+  }
 
   /**
    * The instance-wide holds of Section 7.5, in memory: an escalating pause after provider

@@ -57,6 +57,12 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
    */
   private static final String HTTP_CLIENT_LOGGER = "org.apache.hc";
 
+  /**
+   * The loggers CFG-07 keeps below DEBUG, with their children and ancestors: the bound JDBC
+   * parameters and the HTTP client's request headers.
+   */
+  private static final List<String> LEAKY_LOGGERS = List.of(JDBC_CORE_LOGGER, HTTP_CLIENT_LOGGER);
+
   private static final String HEALTH_GROUPS = "management.endpoint.health.group";
 
   /**
@@ -221,14 +227,20 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
       String logger = level.getKey();
       boolean guarded =
           logger.equalsIgnoreCase("root")
-              || logger.equals(JDBC_CORE_LOGGER)
-              || logger.startsWith(JDBC_CORE_LOGGER + ".")
-              || logger.equals(HTTP_CLIENT_LOGGER)
-              || logger.startsWith(HTTP_CLIENT_LOGGER + ".");
+              || LEAKY_LOGGERS.stream().anyMatch(leaky -> related(logger, leaky));
       if (guarded && VERBOSE_LEVELS.contains(level.getValue().trim().toLowerCase(Locale.ROOT))) {
         violations.add("CFG-07 logging.level." + logger + " must not be DEBUG or TRACE");
       }
     }
+  }
+
+  /**
+   * Whether a level set on {@code logger} reaches {@code leaky}: the logger itself, one of its
+   * children, or one of its ancestors (a level on {@code org} or {@code org.apache} is inherited by
+   * {@code org.apache.hc}, decision D-E55 and review L4).
+   */
+  private static boolean related(String logger, String leaky) {
+    return logger.equals(leaky) || logger.startsWith(leaky + ".") || leaky.startsWith(logger + ".");
   }
 
   private static void checkPasswords(Settings settings, List<String> violations) {
@@ -445,6 +457,12 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     String fromAddress = EMAIL + "from-address";
     if (settings.text(fromAddress).isEmpty()) {
       violations.add("CFG-20 " + fromAddress + " must be set when email is enabled");
+    }
+    // The test-only switch (decision D-E65, review L3): an enabled instance whose loop never runs
+    // would queue mail that is never sent
+    String scheduling = EMAIL + "worker.scheduling-enabled";
+    if (!settings.bool(scheduling).orElse(true)) {
+      violations.add("CFG-20 " + scheduling + " must be true when email is enabled");
     }
   }
 

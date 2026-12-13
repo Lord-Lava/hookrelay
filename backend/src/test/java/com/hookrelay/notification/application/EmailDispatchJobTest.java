@@ -79,7 +79,9 @@ class EmailDispatchJobTest {
   @BeforeEach
   void setUp() {
     lenient().when(sender.provider()).thenReturn("resend");
-    lenient().when(repository.recoverExpiredLeases(any(), anyInt())).thenReturn(List.of());
+    lenient()
+        .when(repository.recoverExpiredLeases(any(), anyInt(), anyInt()))
+        .thenReturn(List.of());
     lenient().when(repository.expireOverdue(any(), anyInt())).thenReturn(List.of());
     lenient().when(repository.queueSample(any())).thenReturn(new QueueSample(0, 0, 0, null));
     lenient().when(repository.budgetUse(any())).thenReturn(new BudgetUse(0, 0, 0));
@@ -212,9 +214,9 @@ class EmailDispatchJobTest {
   }
 
   @Test
-  void givenAttemptsAtTheSafetyStop_whenRetryable_thenFailedMaxAttempts() {
-    // Given: the 40th provider request failed
-    ClaimedEmail message = claimed(START.plus(Duration.ofMinutes(2)), 40, 25);
+  void givenCountedFailuresAtTheSafetyStop_whenRetryable_thenFailedMaxAttempts() {
+    // Given: the 40th counted failure (39 before it)
+    ClaimedEmail message = claimed(START.plus(Duration.ofMinutes(2)), 45, 39);
     claims(message);
     when(sender.send(any())).thenReturn(new Retryable(EmailErrorCodes.TIMEOUT));
     when(repository.failClaimed(any(), any(), any(), any())).thenReturn(true);
@@ -226,6 +228,91 @@ class EmailDispatchJobTest {
     verify(repository)
         .failClaimed(message.fence(OWNER), FailureReason.MAX_ATTEMPTS, "resend", START);
     verify(repository, never()).scheduleRetry(any(), any(), anyBoolean(), anyString(), any());
+  }
+
+  @Test
+  void givenManyUncountedOutcomes_whenRateLimitedAgain_thenRetriedNotStopped() {
+    // Given: the 60th provider request, after 59 rate limits and no counted failure (review L1)
+    ClaimedEmail message = claimed(START.plus(Duration.ofMinutes(2)), 60, 0);
+    claims(message);
+    when(sender.send(any())).thenReturn(new RateLimited(Duration.ofSeconds(2)));
+
+    // When
+    job(EmailTestProperties.enabled("https://api.resend.com", OWNER)).tick();
+
+    // Then: still waiting; only the deadline bounds uncounted outcomes
+    verify(repository)
+        .scheduleRetry(
+            message.fence(OWNER), START.plusSeconds(2), false, EmailErrorCodes.RATE_LIMITED, START);
+    verify(repository, never()).failClaimed(any(), any(), any(), any());
+  }
+
+  @Test
+  void givenSenderThrowsForOneMessage_whenTicked_thenRetriedCountedAndTheBatchGoesOn() {
+    // Given: two claimed messages; the sender fails unexpectedly for the first (review L5)
+    ClaimedEmail first = claimed(START.plus(Duration.ofMinutes(2)));
+    ClaimedEmail second = claimed(START.plus(Duration.ofMinutes(2)));
+    claims(first, second);
+    when(sender.send(any()))
+        .thenThrow(new IllegalStateException("unexpected"))
+        .thenReturn(new Accepted("resend-id-2"));
+
+    // When
+    TickResult result = job(EmailTestProperties.enabled("https://api.resend.com", OWNER)).tick();
+
+    // Then: the first is retried as a counted failure, the second is sent, the tick succeeds
+    verify(repository)
+        .scheduleRetry(
+            first.fence(OWNER),
+            START.plusSeconds(15),
+            true,
+            EmailErrorCodes.UNEXPECTED_FAILURE,
+            START);
+    verify(repository).markSent(second.fence(OWNER), "resend", "resend-id-2", START);
+    assertThat(result.sent()).isOne();
+    assertThat(loopFailures()).isZero();
+  }
+
+  @Test
+  void givenPolicyThrows_whenTicked_thenRetriedCountedWithoutARequest() {
+    // Given: a send-time policy that fails unexpectedly
+    ClaimedEmail message = claimed(START.plus(Duration.ofMinutes(2)));
+    claims(message);
+    EmailDispatchJob job =
+        job(
+            EmailTestProperties.enabled("https://api.resend.com", OWNER),
+            context -> {
+              throw new IllegalStateException("policy failed");
+            });
+
+    // When
+    job.tick();
+
+    // Then
+    verify(sender, never()).send(any());
+    verify(repository)
+        .scheduleRetry(
+            message.fence(OWNER),
+            START.plusSeconds(15),
+            true,
+            EmailErrorCodes.UNEXPECTED_FAILURE,
+            START);
+  }
+
+  @Test
+  void givenUnexpectedFailureAtTheSafetyStop_whenTicked_thenFailedMaxAttempts() {
+    // Given: a message that failed unexpectedly 39 times before
+    ClaimedEmail message = claimed(START.plus(Duration.ofMinutes(2)), 39, 39);
+    claims(message);
+    when(sender.send(any())).thenThrow(new IllegalStateException("unexpected"));
+    when(repository.failClaimed(any(), any(), any(), any())).thenReturn(true);
+
+    // When
+    job(EmailTestProperties.enabled("https://api.resend.com", OWNER)).tick();
+
+    // Then
+    verify(repository)
+        .failClaimed(message.fence(OWNER), FailureReason.MAX_ATTEMPTS, "resend", START);
   }
 
   @Test
@@ -429,13 +516,13 @@ class EmailDispatchJobTest {
     job.scheduledTick();
 
     // Then
-    verify(repository, never()).recoverExpiredLeases(any(), anyInt());
+    verify(repository, never()).recoverExpiredLeases(any(), anyInt(), anyInt());
   }
 
   @Test
   void givenDatabaseFailure_whenTicked_thenTheTickFailsAndIsCounted() {
     // Given
-    when(repository.recoverExpiredLeases(any(), anyInt()))
+    when(repository.recoverExpiredLeases(any(), anyInt(), anyInt()))
         .thenThrow(new QueryTimeoutException("statement timeout"));
     EmailDispatchJob job = job(EmailTestProperties.enabled("https://api.resend.com", OWNER));
 
@@ -447,11 +534,15 @@ class EmailDispatchJobTest {
   // ==================== HELPERS ====================
 
   private EmailDispatchJob job(NotificationEmailProperties properties) {
+    return job(properties, EmailSendPolicy.securityKindsOnly());
+  }
+
+  private EmailDispatchJob job(NotificationEmailProperties properties, EmailSendPolicy policy) {
     return new EmailDispatchJob(
         repository,
         sender,
         cipher,
-        EmailSendPolicy.securityKindsOnly(),
+        policy,
         properties,
         new EmailMeters(registry),
         registry,

@@ -100,8 +100,12 @@ public final class EmailRetryPolicy {
     return pause.compareTo(holds.authPauseMax()) > 0 ? holds.authPauseMax() : pause;
   }
 
-  /** Whether {@code attempts} provider requests reached the safety stop {@code max-attempts}. */
-  public boolean attemptsExhausted(int attempts) {
-    return attempts >= retry.maxAttempts();
+  /**
+   * Whether {@code countedFailures} (the backoff's counted failures, {@code retry_step}, with the
+   * one being recorded) reached the safety stop {@code max-attempts}. Uncounted outcomes (rate
+   * limits, concurrent requests, holds) never reach it; the deadline bounds them (review L1).
+   */
+  public boolean countedFailuresExhausted(int countedFailures) {
+    return countedFailures >= retry.maxAttempts();
   }
 }

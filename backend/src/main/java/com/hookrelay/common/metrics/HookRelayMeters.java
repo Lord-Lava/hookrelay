@@ -219,7 +219,7 @@ public final class HookRelayMeters {
   public static final String EMAIL_BUDGET_DAILY_REMAINING =
       "hookrelay.email.budget.daily_remaining";
 
-  /** Gauge, no tags: budget left in the current UTC month (absent while the window is off). */
+  /** Gauge, no tags: budget left in the rolling 31-day window (absent while the window is off). */
   public static final String EMAIL_BUDGET_MONTHLY_REMAINING =
       "hookrelay.email.budget.monthly_remaining";
 

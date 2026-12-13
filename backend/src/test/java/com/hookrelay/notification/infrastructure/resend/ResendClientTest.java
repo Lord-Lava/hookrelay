@@ -219,6 +219,27 @@ class ResendClientTest {
   }
 
   @Test
+  void givenOversizedBodyStillStreaming_whenSend_thenRequestAbortedWithoutReadingTheRest()
+      throws IOException {
+    // Given: 70 KB at once, then a last byte withheld for 20 s; deadlines far beyond the test's
+    // bound, so only the abort can end the request early
+    resend.script(Answer.oversized(200, 70_000).stallingAfterBody(Duration.ofSeconds(20)));
+    try (ResendClient patient =
+        client(Duration.ofSeconds(1), Duration.ofSeconds(25), Duration.ofSeconds(30))) {
+      ResendEmailSender oversized = new ResendEmailSender(patient);
+
+      // When
+      long started = System.nanoTime();
+      SendOutcome outcome = oversized.send(email());
+      Duration took = Duration.ofNanos(System.nanoTime() - started);
+
+      // Then: accepted without an ID (status first), and closing did not wait for the rest
+      assertThat(outcome).isEqualTo(new SendOutcome.Accepted(null));
+      assertThat(took).isLessThan(Duration.ofSeconds(10));
+    }
+  }
+
+  @Test
   void givenOversizedErrorBody_whenSend_thenClassifiedByStatus() {
     // Given
     resend.script(Answer.oversized(401, 70_000));

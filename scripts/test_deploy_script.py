@@ -1354,7 +1354,9 @@ class DeployScriptTest(unittest.TestCase):
                  'example.org sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@example.org'),
                  'invalid sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@mail.invalid'),
                  'localhost sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@localhost'),
-                 'example reply-to': ('HOOKRELAY_EMAIL_REPLY_TO', 'support@example.com')}
+                 'example reply-to': ('HOOKRELAY_EMAIL_REPLY_TO', 'support@example.com'),
+                 'upper-case example sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@Notify.EXAMPLE.Com'),
+                 'upper-case invalid reply-to': ('HOOKRELAY_EMAIL_REPLY_TO', 'support@Mail.INVALID')}
         for label, (name, value) in cases.items():
             with self.subTest(label):
                 # Given

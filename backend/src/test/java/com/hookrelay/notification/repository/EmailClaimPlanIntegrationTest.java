@@ -92,14 +92,14 @@ class EmailClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
   @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
   void givenMostlyTerminalRows_whenExplainBudgetCount_thenOnlyTheSentAndSendingIndexes(
       String planCacheMode) throws SQLException {
-    // When: the budget of a day that started three days into the month
+    // When: the budget of a day and of the 31-day window before it
     JsonNode plan =
         explain(
             EmailMessageRepository.budgetUseStatement(),
             planCacheMode,
             new String[][] {
               {"dayStart", "timestamptz", "'2026-12-14 00:00:00+00'"},
-              {"monthStart", "timestamptz", "'2026-12-11 00:00:00+00'"}
+              {"windowStart", "timestamptz", "'2026-11-13 10:00:00+00'"}
             });
 
     // Then: the counts come from the partial indexes, never from a scan of the table
