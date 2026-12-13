@@ -415,7 +415,9 @@ gets no host policy ([deploy/azure/README.md, receiver variant](../../deploy/azu
 If the operator's address changes later, move both NSG rules, this allowlist and the storage
 firewall to it ([deploy/azure/README.md, Operating](../../deploy/azure/README.md#operating), "Your
 address changed"), then let the runner record it: `scripts/deploy-staging.sh --update-operator-ip`
-repeats this section's allowlist check over SSH from the new address before it updates its state.
+(with `GD_LOCAL` set to the deployment's directory) repeats this section's allowlist check over SSH
+from the new address, and checks that the loaded SSH sets hold exactly that address, before it
+updates its state.
 
 ## 9. SOPS and age on the staging host
 
@@ -665,6 +667,7 @@ compose exec -T backend sh -c '[ -z "${JAVA_TOOL_OPTIONS:-}" ] && echo "JAVA_TOO
 compose exec -T backend env | grep -c -i -E 'SSLBUNDLE|SSL_BUNDLE|SPRING_SSL|TRUSTSTORE'
 grep -n 'ssl-bundle:' backend/src/main/resources/application*.yml
 compose config | grep -nE "ports|profiles|SPRING_PROFILES_ACTIVE"
+compose config --profiles
 prom /api/v1/targets | python3 -c 'import json, sys; print(sorted((t["labels"]["job"], t["health"]) for t in json.load(sys.stdin)["data"]["activeTargets"]))'
 am /api/v2/alerts | python3 -c 'import json, sys; print([(a["labels"]["alertname"], a["status"]["state"], [r["name"] for r in a["receivers"]]) for a in json.load(sys.stdin) if a["labels"]["alertname"] == "HookRelayAlertingHeartbeat"])'
 compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093
@@ -681,7 +684,8 @@ variable; the count, never a value, is printed); `ssl-bundle:` only in a comment
 `application.yml` (the receiver README's acceptance check: `hookrelay.delivery.transport.ssl-bundle`
 unset, so the JDK trust store applies); the plan's step F.1 check: `ports` lines only under `caddy`
 (80/tcp, 443/tcp, 443/udp; the monitoring services publish none), `SPRING_PROFILES_ACTIVE: prod`,
-and no `profiles` line; the targets `[('hookrelay-backend', 'up'), ('prometheus', 'up'),
+and no `profiles` line, and `compose config --profiles` prints nothing (`compose config` leaves out
+a service whose profile is not enabled, so the `grep` alone cannot show one); the targets `[('hookrelay-backend', 'up'), ('prometheus', 'up'),
 ('rabbitmq', 'up')]`; `[('HookRelayAlertingHeartbeat', 'active', ['heartbeat'])]`, the positive check
 that rule evaluation, Prometheus to Alertmanager and the private routing work end to end (ADR-040:
 the heartbeat always fires, severity `info`, routed only to the receiver `heartbeat`, never to `page`
@@ -689,12 +693,15 @@ or `ticket`, exempt from every inhibition; on staging that receiver pings nothin
 `amtool` lists `HookRelayAlertingHeartbeat`; Grafana's health JSON with `"database": "ok"`. A
 restart above 0 is a finding: keep the logs (deploy/README.md, step 5).
 
-**Re-check.** `scripts/deploy-staging.sh --recheck 13` (workstation, with section 2's variables)
-repeats these checks on the started and unlocked host: one `PASS` or `FAIL` line per check, then
+**Re-check.** `scripts/deploy-staging.sh --recheck 13` (workstation, with section 2's variables but
+`GD_LOCAL` set to the directory the deployment used, which holds the runner's state) repeats these
+checks on the started and unlocked host: one `PASS` or `FAIL` line per check, then
 `SECTION 13: ALL PASS`. It is read-only, writes no checkpoint and only logs its result. It leaves out
 the first start's container count and restart check, since later operations may restart a container
-legitimately, and reads the PostgreSQL volume from `HOOKRELAY_PG_VOLUME`, which a real restore
-changes.
+legitimately; it reads the PostgreSQL volume from `HOOKRELAY_PG_VOLUME`, which a real restore
+changes, and requires the running postgres container to mount it; and it adds `release-pins`: the
+checkout at the release commit and clean, and the backend, PostgreSQL, Keycloak and dashboard
+containers running the release's pinned images.
 
 ## 14. Publicly trusted certificates
 
@@ -996,9 +1003,15 @@ az storage container policy list --account-name "$HR_STAGING_BACKUP_ACCOUNT" --c
 
 Expected: one policy left, the store's `rwdl`. If the runner's section 19 is interrupted, its
 private drill-policy-name marker stays; once no drill or restore runs,
-`scripts/deploy-staging.sh --revoke-drill` deletes exactly that read-and-list policy, never the
-`rwdl` one, and the host's drill credential directory. The runner revokes the policy itself after a
-drill that failed with a known outcome. This is the first host drill of
+`scripts/deploy-staging.sh --revoke-drill` (with `GD_LOCAL` set to the deployment's directory)
+deletes exactly that read-and-list policy, never the `rwdl` one, removes the host's drill credential
+directory and the marker; when the `rwdl` policy is already the only one, it deletes nothing and
+removes the marker. It refuses, naming what remains, while drill containers or volumes (`hrdrill-*`),
+the network `hookrelay-restore` or a `/run/hookrelay/.drill.*` directory exist or a restore runs:
+once no drill runs, remove what it names (`docker rm -f`, `docker volume rm`,
+`docker network rm hookrelay-restore`, `rm -rf` of the directory) and run it again. The runner
+revokes the policy itself after a drill that failed with a known outcome. This is the first host
+drill of
 [backup-restore.md](backup-restore.md#schedules-private-beta-host) ("monthly (first run: step R9.2)")
 for staging. The drill restores into a throwaway volume and leaves the deployment untouched; the
 game day's GD-4 then runs the real restore of the deployment (`restore-host.sh`) to a named restore

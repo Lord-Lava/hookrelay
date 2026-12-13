@@ -43,9 +43,10 @@ An independent review of the runner found that its own section 13 assertions did
   `docker compose exec -T`, which forwards standard input: it read the rest of the script, so the
   remote shell reached the end of its input and exited 0 without running the remaining checks.
 - **Did not run:** Flyway at the release's newest migration, the Keycloak realm row, backend
-  readiness 200, the PostgreSQL volume on the data disk, the host unlocked, no `.unlock.*` or
-  `.render-secrets.*` residue, an empty `JAVA_TOOL_OPTIONS` with no SSL-bundle or trust-store
-  variable, the Prometheus targets, the private heartbeat route and Grafana's health.
+  readiness 200, the PostgreSQL volume on the data disk, the host unlocked, no `.unlock.*`,
+  `.render-secrets.*`, `.restore.*` or `.drill.*` residue, an empty `JAVA_TOOL_OPTIONS` with no
+  SSL-bundle or trust-store variable, the Prometheus targets, the private heartbeat route, the
+  `amtool` listing and Grafana's health.
 - **Did run:** the unlock and `deploy.sh`'s own deployment smoke (API 401 with HSTS, the monitoring
   stack, the sign-in host's discovery document, the dashboard's `/healthz`), the runner's check of
   nine running, healthy containers without a restart, and `deploy.sh --check` itself (the remote
