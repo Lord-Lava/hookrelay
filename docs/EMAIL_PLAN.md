@@ -1,6 +1,6 @@
 # HookRelay — Transactional Email Plan (backend-owned email: invitations, reminders, security notifications; Resend HTTPS API)
 
-**Plan date:** 2026-12-12 · **Revised:** 2026-12-12 (independent review APPROVE WITH CHANGES; findings H1 to H4, M1 to M8, L1 to L11 applied, see the Appendix) · **Baseline:** `main` @ `e30ea851` (Phase A and F.1 to F.9 merged; latest Flyway migration V35) · **Status:** open questions Q-E01 to Q-E06 answered by the maintainer on 2026-12-12, each with the recommended option (Section 21); implementation in progress · **Nature:** engineering execution plan; it changes no code. Milestones E1 to E6 are implemented as **one feature pull request** against `main` (maintainer decision D-E06) by a coding agent that reads this document, `AGENTS.md`, [`AUTH_PLAN.md`](AUTH_PLAN.md) and the files each milestone names. E7 is the operator's staging verification, performed later with the procedure of Section 18.
+**Plan date:** 2026-12-12 · **Revised:** 2026-12-12 (independent review APPROVE WITH CHANGES, findings H1 to H4, M1 to M8, L1 to L11 applied; maintainer requirements R1 to R11 of 2026-12-12 applied, D-E34 to D-E44; see the Appendix) · **Baseline:** `main` @ `e30ea851` (Phase A and F.1 to F.9 merged; latest Flyway migration V35) · **Status:** open questions Q-E01 to Q-E06 answered by the maintainer on 2026-12-12, each with the recommended option (Section 21); implementation in progress · **Nature:** engineering execution plan; it changes no code. Milestones E1 to E6 are implemented as **one feature pull request** against `main` (maintainer decision D-E06) by a coding agent that reads this document, `AGENTS.md`, [`AUTH_PLAN.md`](AUTH_PLAN.md) and the files each milestone names. E7 is the operator's staging verification, performed later with the procedure of Section 18.
 
 **Companion plans.** [`AUTH_PLAN.md`](AUTH_PLAN.md) owns the architecture, trust boundaries, roles and permissions (Section 6), the console API conventions, the lock order (Section 5.6), the typed problem URNs (Section 5.9), the audit log (ADR-031) and the invitation design (step A.4, decision D-A11, open question Q-A03). [`FRONTEND_PLAN.md`](FRONTEND_PLAN.md) owns the dashboard's invitation pages (step F.4). [`BILLING_PLAN.md`](BILLING_PLAN.md) step B.4 plans its own email path for billing notifications; question Q-E05 recommends that B.4 reuse this subsystem instead. This document does not repeat those plans; it references them by section and step ID.
 
@@ -8,7 +8,7 @@
 
 **Production-guard rule labels.** Rules added by this plan carry the labels `CFG-EMAIL-EXPLICIT`, `CFG-EMAIL-PROVIDER`, `CFG-EMAIL-RESEND` and `CFG-EMAIL-CONSOLE`. `ProductionConfigurationGuard` uses CFG-01 to CFG-17 on `main`; each label takes the next free number when E2 is implemented (CFG-18 onward at the time of writing, unless a billing step lands first). The number is written into the guard and `docs/configuration.md`; test names use the label, never a number.
 
-**ADR numbers.** ADR-028 to ADR-038 are fixed by the three product plans and ADR-039 by [`DEVELOPER_DOCS_PLAN.md`](DEVELOPER_DOCS_PLAN.md). This plan writes **ADR-040** and amends ADR-030 (invitations) and ADR-010 (master-key use) with dated "Amendment (step E.n)" paragraphs.
+**ADR numbers.** ADR-028 to ADR-038 are fixed by the three product plans, ADR-039 by [`DEVELOPER_DOCS_PLAN.md`](DEVELOPER_DOCS_PLAN.md) and ADR-040 by the monitoring-stack branch (D-E50). This plan writes **ADR-041** and amends ADR-030 (invitations) and ADR-010 (master-key use) with dated "Amendment (step E.n)" paragraphs.
 
 **Coordination.** The monitoring-stack branch and the restore branch also edit `deploy/compose.prod.yml`, `deploy/bin/render-secrets.sh` and the nftables policy. This plan therefore keeps the deploy wiring minimal and additive: one environment line and one comment in `compose.prod.yml`, a new overlay file `deploy/compose.email.yml` (the pattern of `compose.smtp.yml`), one optional store name and one format case in `render-secrets.sh`, and a comment-only change to `deploy/egress/hookrelay-egress.nft` (Section 12.4). Whichever branch merges second rebases. Two CI jobs start the stack under the `prod` profile with the console enabled and are therefore affected by `CFG-EMAIL-CONSOLE`: the dashboard e2e (`scripts/verify-dashboard-e2e.py`) and the live topology check (`scripts/verify-compose-prod.py --live`, the `image-topology` step of `verify.yml`); both get the generated fake-Resend override of Section 18, E3, and `deploy/compose.smoke.yml` is not changed.
 
@@ -110,14 +110,32 @@ Recommendation recorded for the Keycloak PR: use a **separate** Resend API key (
 | D-E23 | lead, **APPROVED 2026-12-12** (Q-E06; revised by review M2, M3) | Abuse limits of Section 15: A.8's per-organization `invitation-create` quota, a per-inviter `invitation-email-user` quota (an authenticated subject), a per-(organization, address) cap and a higher global per-address cap counted from `email_messages` under the address advisory lock the creation already holds (no limiter row keyed by request content), and a per-organization hourly cap on security notifications counted from `email_messages` without a lock (approximate by design; over the cap the notification is not enqueued and is counted). |
 | D-E24 | lead, **PROPOSED** (worded by review L7) | No open or click tracking: Resend documents both as disabled by default per domain and configured per domain with a tracking subdomain; its send API has no per-request tracking field (verified, Section 17). The domain is created without a tracking subdomain and with tracking left off; **E7 verifies** the domain's configuration and that a received message's links are not rewritten, rather than relying on the documented default alone. |
 | D-E25 | lead, **PROPOSED** | Deploy wiring of Section 12: a new overlay `deploy/compose.email.yml` (added by `deploy.sh` when `HOOKRELAY_EMAIL_ENABLED=true`), the store name `resend-api-key` optional in `render-secrets.sh` and required by `deploy.sh` when enabled (the `keycloak-smtp-password` pattern), and no nftables rule change: `from_egress` already admits TCP 443 to public addresses only. |
-| D-E26 | plan, **PROPOSED** | ADR-040 "Transactional email: PostgreSQL email outbox, provider port, Resend HTTPS adapter, encrypted content at rest"; ADR-030 amendment (invitations delivered by email; link not returned); ADR-010 amendment (the master key also encrypts email content under a distinct AAD domain; retired-key rule of Section 9.4). |
+| D-E26 | plan, **PROPOSED** | ADR-041 "Transactional email: PostgreSQL email outbox, provider port, Resend HTTPS adapter, encrypted content at rest"; ADR-030 amendment (invitations delivered by email; link not returned); ADR-010 amendment (the master key also encrypts email content under a distinct AAD domain; retired-key rule of Section 9.4). |
 | D-E27 | plan, **PROPOSED, deviation** | Commit order inside the PR is E1, E2, E5, E3, E4, E6 (Section 19): invitation and security emails (E3, E4) need the durable queue and worker (E5) to exist first. The milestone numbering is kept as the maintainer gave it. |
 | D-E28 | review H2, **APPROVED 2026-12-12** (Q-E01, Q-E03) | Beta upgrade: the release that ships E2 requires `HOOKRELAY_EMAIL_ENABLED` in every host's `deploy/.env.prod`. The beta sets `HOOKRELAY_EMAIL_ENABLED=false` while `HOOKRELAY_CONSOLE_ENABLED=false` (its state today), recorded in `deploy/README.md` "Upgrading" and the release notes; `deploy.sh --check` names the missing variable. Enabling the beta console later requires, together: the backend's Resend key in the beta store, the verified `notify.hook-relay.dev` domain, the signed data-processing agreement (Q-E03) and the Keycloak SMTP PR (A.2's verified-email rule blocks every console route until a user can verify an address; [`AUTH_PLAN.md`](AUTH_PLAN.md) A.1 B). |
 | D-E29 | review M4, **PROPOSED** | Enqueueing a security notification never rolls back the security action: its envelopes are rendered and encrypted **before** any SQL, recipients are read with plain reads, the insert runs inside a savepoint (`PROPAGATION_NESTED`) with `ON CONFLICT (dedupe_key) DO NOTHING`, and any failure of these steps is counted and logged (no address) instead of thrown. Dedupe keys carry a per-event ID (`<KIND>:<eventId>:<recipient>`), so repeated events (a second role change, a second rotation) never collide. Invitation kinds keep failing atomically: the email is the product there. |
-| D-E30 | review H4, **PROPOSED** | Every time value of `email_messages` (`created_at`, `available_at`, `expires_at`, `locked_until`, `sent_at`, `terminal_at`) is written from an injected `Clock` (UTC) and every email statement compares with a bound `now` parameter, not the database's `now()`. This departs from the database-clock idiom of the console limiters and the outbox, deliberately: it lets tests move time (`MutableClock`) through a multi-hour outage without sleeps, and email timing needs no cross-instance precision beyond seconds (NTP on the host is assumed; documented in ADR-040). Retention R11 keeps the database clock (30-day bound). |
+| D-E30 | review H4, **PROPOSED** | Every time value of `email_messages` (`created_at`, `available_at`, `expires_at`, `locked_until`, `sent_at`, `terminal_at`) is written from an injected `Clock` (UTC) and every email statement compares with a bound `now` parameter, not the database's `now()`. This departs from the database-clock idiom of the console limiters and the outbox, deliberately: it lets tests move time (`MutableClock`) through a multi-hour outage without sleeps, and email timing needs no cross-instance precision beyond seconds (NTP on the host is assumed; documented in ADR-041). Retention R11 keeps the database clock (30-day bound). |
 | D-E31 | maintainer, 2026-12-12 (Q-E03) | Resend is accepted as a subprocessor (its account data is stored in the United States). The maintainer reviews and signs Resend's data-processing agreement **before** E7 sends to any real recipient other than the operator, and before the beta console is enabled (D-E28). |
 | D-E32 | maintainer, 2026-12-12 (Q-E04) | No break-glass mechanism to obtain an accept link when email fails. Key and provider problems do not fail queued invitations (they wait up to `max-age`); after a fix, the operator or an admin re-invites. |
 | D-E33 | maintainer, 2026-12-12 (Q-E05) | Billing notifications ([`BILLING_PLAN.md`](BILLING_PLAN.md) B.4) reuse this subsystem: B.4 keeps its in-app notification rows and sends email through `EmailNotificationService` instead of its own `billing_notifications` email path and `EmailSender`; `BILLING_PLAN.md` Section 2 carries the cross-reference, and B.4 is amended when it is next revised. |
+| D-E34 | maintainer, 2026-12-12 (R1) | Every limit is a `@ConfigurationProperties` setting whose default, unit and meaning are documented (Section 11), with boundary tests at limit − 1, limit and limit + 1 (Section 18). |
+| D-E35 | maintainer, 2026-12-12 (R2) | A global **backend sending budget** per environment, starting at **60 emails per day** while the Resend account is on the free plan, leaving headroom for Keycloak's mails; one provider account (team quota) may be shared by staging, beta and production, so the budget is a per-environment setting and Section 7.5 documents how to split the team quota. When the budget is used up, messages are **held, not failed**, until the window resets; the absolute deadline still applies (D-E37), so a message that cannot be sent before it expires ends `FAILED` `EXPIRED`, counted. The budget is counted durably across instances from `email_messages`, never in memory only. |
+| D-E36 | maintainer, 2026-12-12 (R3) | A provider rate-limit 429 (short wait, `retry-after` honoured within bounds) is classified separately from a daily or monthly **quota exhaustion** 429 (Resend's documented `daily_quota_exceeded` and `monthly_quota_exceeded`, Section 17). Quota exhaustion holds the loop instance-wide like the auth pause: messages are released unchanged and the operator is alerted. |
+| D-E37 | maintainer, 2026-12-12 (R4) | The 23 h deadline is absolute: `expires_at` is fixed at enqueue (`min(first_due + max-age, kind deadline)`) and never moved. Auth pauses, rate limits, quota holds, budget holds and concurrent-idempotency 409s never extend it; tested for each hold type. |
+| D-E38 | maintainer, 2026-12-12 (R5) | Every retry reuses the same idempotency key and a byte-identical request payload; tested for attempt N against attempt 1, including the provider-relevant headers. |
+| D-E39 | maintainer, 2026-12-12 (R6) | Invitation reminders count towards the recipient limits (the per-(organization, address) cap and the global per-address cap) wherever those caps are evaluated. A reminder that would exceed a cap is cancelled (D-E47). |
+| D-E40 | maintainer, 2026-12-12 (R7) | Obsolete queued emails are cancelled transactionally when an invitation is revoked, replaced or accepted, or when account deletion makes them unnecessary (M5, M8); every path is covered and tested (Section 8.4). |
+| D-E41 | maintainer, 2026-12-12 (R8) | Sensitive contents and invitation token material are cleared once no longer needed: on the terminal transition, on cancellation and on token rotation; for the 30-day retention only the delivery metadata of Section 14.3 is kept, each column justified; deleted users' addresses are cleared per M5. |
+| D-E42 | maintainer, 2026-12-12 (R9) | Operator alerts with promtool tests and runbook entries: provider authentication failures (pause active), sustained provider unavailability, quota or budget exhaustion, abnormal queue growth or age; bounded tags only; metric names are stable because the monitoring stack (ADR-040, another branch) scrapes them (Section 13). |
+| D-E43 | maintainer, 2026-12-12 (R10) | Suppressing a security email (caps, budget, no verified recipient, render or enqueue failure, cancellation) never suppresses or rolls back the underlying audit event or action; tested. |
+| D-E44 | maintainer, 2026-12-12 (R11) | Provider-plan independence: no design element depends on Resend's current free-plan limits; a plan upgrade needs configuration changes only (budget, rates, windows). Provider-specific classification stays in the Resend adapter; the hold types are provider-neutral in the core (Section 7.5). |
+| D-E45 | lead, **PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation** | Budget windows are the **UTC calendar day** and the **UTC calendar month**: Resend counts its daily quota per UTC calendar day, resetting at midnight UTC, not as a rolling 24 h window (verified, Section 17), so a matching window never lets HookRelay plan sends that Resend would refuse. Default monthly budget 1,500 (half the free team quota, Section 7.5). `0` turns a window off (for a paid plan without a daily quota). Alternative: rolling 24 h windows, which would disagree with Resend's reset and strand messages after midnight. |
+| D-E46 | lead, **PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation** | Ordering under a constrained budget: by kind **priority**, then oldest first (`available_at`, `created_at`) within a priority. Priority 1: `API_KEY_CREATED`, `API_KEY_REVOKED`, `ENDPOINT_SIGNING_SECRET_ROTATED`, `MEMBER_ROLE_CHANGED`, `MEMBER_REMOVED`, `ORGANIZATION_DEACTIVATED`, `ACCOUNT_DELETION_REQUESTED` (takeover and access-loss signals); 2: `INVITATION` (a user is waiting; an admin can resend); 3: `MEMBER_JOINED`, `MEMBER_LEFT`; 4: `INVITATION_REMINDER`. The priority is stored per row at enqueue. Alternative: strict oldest first, which lets a burst of invitations or reminders delay a key-compromise notice. |
+| D-E47 | lead, **PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation** | A reminder that would exceed a recipient cap at its send time is **cancelled** (`CANCELLED`, `last_error_code = RECIPIENT_LIMIT`, counted with reason `recipient_limit`), not deferred: the invitation email itself already reached the address, and a deferred reminder would compete with the next invitation for the same capped slots. Alternative: skip it and retry later until the invitation expires. |
+| D-E48 | lead, **PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation** | Quota holds: after `daily_quota_exceeded` the instance holds until the next 00:00 UTC (Resend's documented reset) plus up to 60 s of jitter; after `monthly_quota_exceeded` it re-checks every `holds.quota-recheck` (1 h), because the reset date of a billing cycle is not exposed by the API. Alternative: a fixed hold for both. |
+| D-E49 | lead, **PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation** | A non-2xx answer whose body is oversized or unparseable is classified by its **status**, with the error name unknown (status first, M6); an unknown-name 409 is treated as `concurrent_idempotent_requests` (retrying it is harmless under the frozen payload). This replaces the earlier row "oversized non-2xx: retryable". Alternative: retry every oversized non-2xx, which would turn an oversized 401 into repeated key failures. |
+| D-E50 | lead, **PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation** | This plan's ADR is **ADR-041**, because the monitoring-stack branch takes ADR-040. |
+| D-E51 | lead, **PROPOSED (lead's recommendation, 2026-12-12), pending maintainer confirmation** | `CFG-EMAIL-CONSOLE` lands in E3, together with the invitation change and the fake-Resend override of the CI stacks, not in E2: introducing it earlier would stop the live topology check and the dashboard e2e (both run the prod profile with the console enabled) before their fake exists. E2 adds the other three rules. |
 
 ---
 
@@ -227,7 +245,7 @@ The import-hygiene test that encodes AUTH_PLAN Section 5.11 gains the `notificat
 ### 6.1 `V36__email_messages.sql`
 
 ```sql
--- Transactional email outbox (docs/EMAIL_PLAN.md, D-E07; ADR-040). One row per recipient and message.
+-- Transactional email outbox (docs/EMAIL_PLAN.md, D-E07; ADR-041). One row per recipient and message.
 -- The rendered envelope (from, reply-to, recipient, subject, text, HTML, tags) is stored only as
 -- AES-256-GCM ciphertext bound to the row's ID (AAD domain hookrelay.notification.email-content) and
 -- wiped in the statement that makes the row terminal. Never holds a plaintext token or link.
@@ -255,6 +273,8 @@ CREATE TABLE email_messages (
     subject_fingerprint CHAR(64) CHECK (subject_fingerprint ~ '^[a-f0-9]{64}$'),
     -- <KIND>:<invitationId> for invitation kinds; <KIND>:<eventId>:<recipient> otherwise (D-E29).
     dedupe_key VARCHAR(160) NOT NULL,
+    -- 1 (first) to 4: the kind's priority under a constrained budget (D-E46).
+    priority SMALLINT NOT NULL CHECK (priority BETWEEN 1 AND 9),
     state VARCHAR(16) NOT NULL DEFAULT 'PENDING'
         CHECK (state IN ('PENDING', 'SENDING', 'RETRY_SCHEDULED', 'SENT', 'FAILED', 'CANCELLED')),
     content_ciphertext BYTEA CHECK (octet_length(content_ciphertext) <= 65536),
@@ -290,13 +310,19 @@ CREATE TABLE email_messages (
     CONSTRAINT ck_email_terminal CHECK (
         (state IN ('SENT', 'FAILED', 'CANCELLED')) = (terminal_at IS NOT NULL)),
     CONSTRAINT ck_email_sent CHECK ((state = 'SENT') = (sent_at IS NOT NULL)),
+    -- Invitation rows hold the token's hash while they wait or send; it is cleared at the terminal
+    -- transition (R8). Other kinds never hold one.
     CONSTRAINT ck_email_fingerprint CHECK (
-        (subject_type = 'INVITATION') = (subject_fingerprint IS NOT NULL))
+        (subject_type <> 'INVITATION' AND subject_fingerprint IS NULL)
+        OR (subject_type = 'INVITATION'
+            AND (subject_fingerprint IS NOT NULL OR state IN ('SENT', 'FAILED', 'CANCELLED'))))
 );
 
--- The claim: due waiting rows in due order (partial, so terminal rows cost nothing).
-CREATE INDEX idx_email_messages_due ON email_messages (available_at)
+-- The claim: due waiting rows by priority, then due order (partial, so terminal rows cost nothing).
+CREATE INDEX idx_email_messages_due ON email_messages (priority, available_at, created_at)
     WHERE state IN ('PENDING', 'RETRY_SCHEDULED');
+-- The sending budget: SENT rows by send time (Section 7.5).
+CREATE INDEX idx_email_messages_sent ON email_messages (sent_at) WHERE state = 'SENT';
 -- Lease recovery.
 CREATE INDEX idx_email_messages_sending ON email_messages (locked_until)
     WHERE state = 'SENDING';
@@ -306,10 +332,10 @@ CREATE INDEX idx_email_messages_open_expiry ON email_messages (expires_at)
 -- Status per invitation (organization-scoped) and transactional cancellation by subject.
 CREATE INDEX idx_email_messages_subject
     ON email_messages (organization_id, subject_type, subject_id, created_at DESC);
--- The caps of Section 15 (per organization; per address).
+-- The caps of Section 15: security mails per organization; invitation mails per address.
 CREATE INDEX idx_email_messages_org_created ON email_messages (organization_id, created_at);
-CREATE INDEX idx_email_messages_address_created ON email_messages (recipient_address, created_at)
-    WHERE recipient_address IS NOT NULL;
+CREATE INDEX idx_email_messages_invitation_address ON email_messages (recipient_address)
+    WHERE subject_type = 'INVITATION' AND recipient_address IS NOT NULL;
 -- Retention R11 and erasure.
 CREATE INDEX idx_email_messages_terminal ON email_messages (terminal_at)
     WHERE terminal_at IS NOT NULL;
@@ -363,28 +389,30 @@ Rules:
 2. **No statement moves an expired row back to waiting** (review H1). Recovery, every release and every retry decision are one `UPDATE … SET state = CASE WHEN expires_at <= :now THEN 'FAILED' ELSE 'RETRY_SCHEDULED' END, last_error_code = CASE … 'EXPIRED' …, terminal_at = CASE …, content… = CASE …` statement, so `ck_email_expiry` can never be violated and a bad row can never abort a batch. The expiry statement also covers `SENDING` rows whose lease has expired, so a row whose recovery is skipped still terminates.
 3. Every write after a claim is fenced: `WHERE id = ? AND state = 'SENDING' AND locked_by = ? AND attempts = ?`. Zero rows updated means the lease was lost; the outcome is dropped and counted (`hookrelay.email.fenced`), never applied to someone else's attempt.
 4. `EmailMessageState.canTransition(from, to)` mirrors the diagram; `EmailMessageStateTest` checks every pair, and `EmailMessageRepositoryIntegrationTest` checks that each statement refuses an illegal source state.
-5. `CANCELLED` and `FAILED` carry `last_error_code` (`CancelReason`: `EMAIL_DISABLED`, `INVITATION_CLOSED`, `TOKEN_REPLACED`, `ORGANIZATION_DEACTIVATED`, `RECIPIENT_INELIGIBLE`, `RECIPIENT_DELETED`; `FailureReason`: `PROVIDER_REJECTED`, `PROVIDER_IDEMPOTENCY_CONFLICT`, `MAX_ATTEMPTS`, `EXPIRED`, `CONTENT_UNAVAILABLE`).
+5. **`expires_at` is written once, by the insert, and never updated** (R4, D-E37): no statement of the loop, the holds, the releases or the retries sets it, and `EmailMessageRepositoryIntegrationTest` asserts that every statement leaves it unchanged.
+6. `CANCELLED` and `FAILED` carry `last_error_code` (`CancelReason`: `EMAIL_DISABLED`, `INVITATION_CLOSED`, `TOKEN_REPLACED`, `ORGANIZATION_DEACTIVATED`, `RECIPIENT_INELIGIBLE`, `RECIPIENT_DELETED`, `RECIPIENT_LIMIT`; `FailureReason`: `PROVIDER_REJECTED`, `PROVIDER_IDEMPOTENCY_CONFLICT`, `MAX_ATTEMPTS`, `EXPIRED`, `CONTENT_UNAVAILABLE`).
 
 ### 7.2 One tick of the loop
 
-All statements bind `:now` from the injected clock (D-E30).
+All statements bind `:now` from the injected clock (D-E30). None of them writes `expires_at` (R4).
 
 1. **Recover** (own statement): `SENDING` rows with `locked_until <= :now` → `RETRY_SCHEDULED` (`available_at = :now`, `last_error_code = 'LEASE_EXPIRED'`, lease cleared) or, when `expires_at <= :now`, `FAILED` `EXPIRED` with content wiped; at most `batch-size × 10` rows, `SKIP LOCKED`. The crashed attempt stays counted in `attempts` (a request may have been sent) but not in `retry_step`.
-2. **Expire** (own statement): waiting rows with `expires_at <= :now`, and `SENDING` rows with `expires_at <= :now AND locked_until <= :now` → `FAILED` (`EXPIRED`), content wiped.
-3. **Auth pause.** While the instance's pause (Section 7.3) is active the tick claims nothing, still records a successful tick (`LoopMetrics`), so `HookRelaySchedulerLoopStalled` does not fire, and sets the gauge `hookrelay.email.paused` to 1. The pause is per instance; every instance discovers a bad key on its own first request.
-4. **Claim** (own `REQUIRES_NEW` transaction): at most `batch-size` due rows, `ORDER BY available_at, created_at`, `FOR UPDATE SKIP LOCKED` in a `MATERIALIZED` CTE, then `state = 'SENDING'`, `locked_by = instance-id`, `locked_until = :now + lease`, `attempts = attempts + 1`, returning the row. Commit.
+2. **Expire** (own statement): waiting rows with `expires_at <= :now`, and `SENDING` rows with `expires_at <= :now AND locked_until <= :now` → `FAILED` (`EXPIRED`), content wiped, counted as `hookrelay.email.messages{outcome="failed", reason="expired"}`. This is how held messages end when a hold outlasts their deadline.
+3. **Loop-wide holds** (Section 7.5): while this instance's provider-auth pause or quota hold is active, the tick claims nothing, still records a successful tick (`LoopMetrics`, so `HookRelaySchedulerLoopStalled` does not fire) and keeps `hookrelay.email.hold{reason}` at 1. Holds are per instance and in memory; every instance discovers a bad key or an exhausted quota with its own first request, whose message is released unchanged.
+4. **Budget and claim** (own `REQUIRES_NEW` transaction): `pg_advisory_xact_lock` on the budget key serializes claimers fleet-wide; the statement counts the budget already used in the current UTC day and UTC month (Section 7.5) and claims at most `min(batch-size, daily remaining, monthly remaining)` due rows, `ORDER BY priority, available_at, created_at` (D-E46), `FOR UPDATE SKIP LOCKED` in a `MATERIALIZED` CTE, then `state = 'SENDING'`, `locked_by = instance-id`, `locked_until = :now + lease`, `attempts = attempts + 1`, returning the row. Commit. With the budget used up nothing is claimed: the rows are **held**, untouched, until the window resets.
 5. **Per claimed row**, sequentially, with `TransactionSynchronizationManager.isActualTransactionActive() == false` asserted:
-   1. lease budget: if `locked_until - :now < total-timeout + 5 s`, release (the CASE statement of rule 2, `attempts - 1`: no request was made) and stop the tick;
-   2. `EmailSendPolicy.check(message)`: one read-only statement; a refusal → `CANCELLED` with its reason;
+   1. lease budget: if `locked_until - :now < total-timeout + 5 s`, release it unchanged (rule 2 of Section 7.1; `attempts` restored: no request was made) and stop the tick;
+   2. `EmailSendPolicy.check(message)`: one read-only statement; a refusal → `CANCELLED` with its reason; for `INVITATION_REMINDER` also the recipient caps of Section 15 (a reminder that would exceed one is `CANCELLED` `RECIPIENT_LIMIT`, D-E39, D-E47);
    3. decrypt the envelope (failure → `FAILED` `CONTENT_UNAVAILABLE`, an error log without content, metric);
    4. `EmailSender.send(envelope, idempotencyKey = id)`; pacing of at least `min-send-interval` between two sends of this instance;
-   5. record the outcome (short transaction, fenced), using the CASE statement for every non-terminal outcome; a provider-auth outcome also releases the rest of the batch unchanged and starts or escalates the pause.
-6. The tick stops claiming when a claim returns fewer rows than `batch-size`, after `max-batches-per-tick` claims, or once `tick-budget` (60 s) has passed since the tick began.
+   5. record the outcome (short transaction, fenced), using the CASE statement for every non-terminal outcome; a provider-auth or quota-exhaustion outcome also releases the rest of the batch unchanged and starts, extends or escalates the loop-wide hold.
+6. The tick stops claiming when a claim returns fewer rows than it asked for, after `max-batches-per-tick` claims, or once `tick-budget` (60 s) has passed since the tick began.
 
 Startup rules (`NotificationEmailProperties` validation), with `batch time = batch-size × (total-timeout + min-send-interval)`:
 - `lease ≥ batch time + 10 s` (defaults: 120 s ≥ 3 × 15.2 s + 10 s = 55.6 s);
 - `tick-budget + batch time ≤ 110 s`, so the longest tick ends before the 120 s stall alert (defaults: 60 s + 45.6 s = 105.6 s);
-- `max-attempts` above the number of counted failures the backoff can fit into `max-age` (with the defaults about 29; so 40), so `max-age` governs (D-E09).
+- `max-attempts` above the number of counted failures the backoff can fit into `max-age` (with the defaults about 29; so 40), so `max-age` governs (D-E09);
+- `budget.daily-limit` and `budget.monthly-limit` are 0 (off) or positive, and a positive daily limit is at most the monthly one when both are set.
 
 ### 7.3 Classification and backoff
 
@@ -395,13 +423,13 @@ Startup rules (`NotificationEmailProperties` validation), with `batch time = bat
 | any 2xx | accepted | — | `SENT` | `provider_message_id` from `{"id": …}` when the body parses within 64 KiB and the ID is at most 128 characters; an oversized, unparseable or ID-less 2xx is still `SENT`, with `PROVIDER_ID_MISSING` logged and counted, **never retried** |
 | connection refused, DNS failure, TLS failure, connect or response timeout, total deadline | retryable | yes | `RETRY_SCHEDULED` | backoff |
 | 408, 500, 502, 503 (`service_unavailable`, `dns_lookup_failed`), 504, other 5xx | retryable | yes | `RETRY_SCHEDULED` | backoff |
-| non-2xx answer whose body exceeds 64 KiB | retryable | yes | `RETRY_SCHEDULED` | the body is never read past the cap nor logged |
-| 429 `rate_limit_exceeded` | retryable | **no** | `RETRY_SCHEDULED` | `retry-after` clamped to `[1 s, max-retry-after]`, else 1 s plus jitter |
-| 429 `daily_quota_exceeded` | retryable, alerting | **no** | `RETRY_SCHEDULED` | until the next 00:00 UTC plus jitter (Resend resets the daily quota at midnight UTC); past `expires_at` → `FAILED` `EXPIRED` |
-| 429 `monthly_quota_exceeded` | retryable, alerting | **no** | `RETRY_SCHEDULED` | `retry.cap` (1 h); the alert asks the operator to raise the plan |
-| 409 `concurrent_idempotent_requests` | retryable | **no** | `RETRY_SCHEDULED` | 5 s plus jitter |
+| non-2xx answer whose body is oversized (over 64 KiB) or not the expected JSON | by its status, error name unknown (D-E49) | as its status | as its status | the body is never read past the cap nor logged |
+| 429 `rate_limit_exceeded`, or a 429 without a known name | rate limit (short wait) | **no** | `RETRY_SCHEDULED` | `retry-after` clamped to `[1 s, max-retry-after]`, else 1 s plus jitter; never past `expires_at` |
+| 429 `daily_quota_exceeded` | **quota exhaustion** (D-E36) | **no** | released unchanged (`available_at`, `attempts`, `retry_step` as before the claim) | instance quota hold until the next 00:00 UTC (D-E48); alert; past `expires_at` the row ends `FAILED` `EXPIRED` by the expiry step |
+| 429 `monthly_quota_exceeded` | **quota exhaustion** (D-E36) | **no** | released unchanged | instance quota hold, re-checked every `holds.quota-recheck` (1 h); alert asks the operator to raise the plan |
+| 409 `concurrent_idempotent_requests`, or a 409 without a known name | retryable | **no** | `RETRY_SCHEDULED` | 5 s plus jitter; never past `expires_at` |
 | 409 `invalid_idempotent_request` | permanent, alerting | — | `FAILED` `PROVIDER_IDEMPOTENCY_CONFLICT` | should be impossible (frozen envelope); the original request may have been sent; an error log names the message ID |
-| 401 (`missing_api_key`, `validation_error` "API key is invalid", `restricted_api_key`) | provider auth | **no** | `RETRY_SCHEDULED` (released, `attempts` unchanged) | instance pause 5, 10, 20, then 30 min (reset by the next 2xx); alert `HookRelayEmailProviderAuthFailing` |
+| 401 (`missing_api_key`, `validation_error` "API key is invalid", `restricted_api_key`) | provider auth | **no** | released unchanged | instance auth pause 5, 10, 20, then 30 min (reset by the next 2xx); alert `HookRelayEmailProviderAuthFailing` |
 | 403 (`restricted_api_key` "not active", `suspended_api_key`, `validation_error` for an unverified or mismatched from-domain, missing `User-Agent`) | provider auth | **no** | as 401 | as 401 |
 | 400, 422 (validation, `invalid_idempotency_key`, missing fields) | permanent | — | `FAILED` `PROVIDER_REJECTED` | error log with Resend's error `name` only (never the message text, which may echo input) |
 | other 4xx | permanent | — | `FAILED` `PROVIDER_REJECTED` | |
@@ -418,6 +446,35 @@ Backoff after counted failure n (`retry_step = n`, 1-based): `step = min(retry.c
 - A crash after Resend accepted and before the outcome commit leaves the row `SENDING`; recovery makes it `RETRY_SCHEDULED` (or `FAILED` `EXPIRED` past its expiry); the next attempt sends the same key and body, and Resend answers 200 with the same ID without a second email (E6 proves this against the fake).
 
 ---
+
+### 7.5 Holds and the sending budget (D-E35 to D-E37, D-E44 to D-E48)
+
+**Hold types are provider-neutral** (R11). The Resend adapter maps its answers to `SendOutcome` values; the core decides what each means:
+
+| Hold | Trigger (`SendOutcome`) | Scope | Effect on the message | Ends | Counted in `retry_step` |
+|---|---|---|---|---|---|
+| Auth pause | `ProviderAuthFailure` | instance, in memory | released unchanged | 5, 10, 20, then 30 min (`holds.auth-pause`, `holds.auth-pause-max`), reset by the next 2xx | no |
+| Quota hold | `QuotaExhausted(window = DAY \| MONTH \| UNKNOWN)` | instance, in memory | released unchanged | `DAY`: next window start (00:00 UTC) plus jitter; `MONTH` and `UNKNOWN`: re-check after `holds.quota-recheck` | no |
+| Budget hold | none: the claim finds the budget used up | fleet, durable (`email_messages`) | not claimed (untouched) | when the UTC day or month rolls over | no |
+| Rate limit | `RateLimited(retryAfter)` | message | `RETRY_SCHEDULED`, delay `retry-after` within `[1 s, max-retry-after]` | its delay | no |
+| Concurrent request | `ConcurrentRequest` | message | `RETRY_SCHEDULED`, 5 s plus jitter | its delay | no |
+
+**Absolute deadline** (R4). None of these touches `expires_at`; a held message that outlasts its deadline ends `FAILED` `EXPIRED` at the expiry step, counted with `reason="expired"`. A per-message delay that would reach `expires_at` fails the row at once instead. E5 tests each hold type with a message near its deadline and asserts `expires_at` is unchanged from enqueue to the terminal state.
+
+**The budget** (R2). Two windows, each with its own limit (D-E45): the UTC calendar day (`budget.daily-limit`, 60) and the UTC calendar month (`budget.monthly-limit`, 1,500). Used budget in a window = the `SENT` rows whose `sent_at` lies in the window **plus** every `SENDING` row (an in-flight reservation). Counting happens inside the claim transaction under one advisory lock, so two instances never both take the last unit; a crash leaves its `SENDING` rows counted until recovery, never under-counted. Only accepted sends consume budget: a request that answered 4xx, 5xx or quota 429 sends nothing at Resend ("Resend doesn't queue or retry that email", Section 17) and frees its reservation.
+
+**Splitting one Resend team quota** (R2, R11). The free plan gives a **team** 100 emails per UTC day and 3,000 per month, sent and received together, shared by every API key and every environment of the team, Keycloak's SMTP mails included (verified, Section 17). HookRelay sees only its own sends, so each environment's budget is a static share:
+
+| Consumer (one free team) | Daily share | Monthly share | Set by |
+|---|---|---|---|
+| beta backend | 60 (maintainer, R2) | 1,500 (PROPOSED, D-E45) | `HOOKRELAY_EMAIL_BUDGET_DAILY`, `HOOKRELAY_EMAIL_BUDGET_MONTHLY` |
+| staging backend | 10 (example) | 300 (example) | the same variables on the staging host |
+| Keycloak (both environments; verification and reset) | the rest: 30 | the rest: 1,200 | not enforced by HookRelay; watch Resend's usage page |
+| **Total** | **100** ≤ team daily quota | **3,000** ≤ team monthly quota | |
+
+Rules: the sum of every environment's daily budget plus Keycloak's expected daily volume stays at or below the team's daily quota, and likewise per month; 60 per day for 31 days is 1,860, so the monthly budget, not the daily one, binds in a busy month. When production gets its own team or a paid plan, only the budget variables change (a paid plan has no daily quota: set `budget.daily-limit` to 0 and the monthly budget below the plan's allowance). No code depends on these numbers (R11).
+
+**Order under a constrained budget** (D-E46): priority 1 to 4 as recorded per row, then `available_at`, then `created_at`.
 
 ## 8. Template catalogue
 
@@ -478,7 +535,7 @@ The port's default implementation (no console) allows security kinds and **refus
 | `OrganizationDeactivationService` (`revokeAllOpen`) | `ORGANIZATION_DEACTIVATED` |
 | A.7's sweep of a deleting user's verified address, and offboarding transaction 2 (Section 14.2) | `RECIPIENT_DELETED` |
 
-A `SENDING` row is not touched (its worker owns it); the send-time check is the backstop for it and for operator SQL. Each revocation statement of `InvitationRepository` that returns the revoked IDs passes them on; `revokeAllOpen` gains a `RETURNING id`.
+A `SENDING` row is not touched (its worker owns it); the send-time check is the backstop for it and for operator SQL. Every row of this table has its own integration test (R7, Section 18 E3 and E4); cancellation wipes the content and the token hash in the same statement (R8). Each revocation statement of `InvitationRepository` that returns the revoked IDs passes them on; `revokeAllOpen` gains a `RETURNING id`.
 
 ### 8.5 Parameter lookups (review L3)
 
@@ -573,7 +630,7 @@ Compatibility (AGENTS.md section 11, D-E20): the console API is internal and ver
 
 ## 11. Configuration
 
-All keys are bound by `NotificationEmailProperties` (`@ConfigurationProperties("hookrelay.notification.email")`, `ignoreUnknownFields = false`; invalid values fail start-up). The values listed under Q-E06 (retention, reminder, `max-age`, `max-attempts`, the uncounted outcomes, the address, inviter and security caps, the auth pause) are **APPROVED 2026-12-12**; the other defaults are PROPOSED and configuration-only.
+All keys are bound by `NotificationEmailProperties` (`@ConfigurationProperties("hookrelay.notification.email")`, `ignoreUnknownFields = false`; invalid values fail start-up). The values listed under Q-E06 (retention, reminder, `max-age`, `max-attempts`, the uncounted outcomes, the address, inviter and security caps, the auth pause) are **APPROVED 2026-12-12**, and the daily budget of 60 is the maintainer's (R2); the other defaults are PROPOSED and configuration-only. **Every limit** below has a documented default, unit and meaning (R1), is validated at start-up, and has boundary tests at limit − 1, limit and limit + 1 (Section 18).
 
 | Key | Default | Unit / range | Sensitivity | Notes |
 |---|---|---|---|---|
@@ -596,14 +653,19 @@ All keys are bound by `NotificationEmailProperties` (`@ConfigurationProperties("
 | `retry.base` | `30s` | 1 s..10 min | — | |
 | `retry.cap` | `1h` | ≥ base, ≤ 6 h | — | |
 | `retry.max-retry-after` | `1h` | 0..6 h | — | clamp of `retry-after` |
-| `retry.auth-pause` | `5m` | 1 min..1 h | — | first pause after a 401/403; doubles per repeat |
-| `retry.auth-pause-max` | `30m` | ≥ auth-pause, ≤ 6 h | — | |
+| `holds.auth-pause` | `5m` | 1 min..1 h | — | first instance pause after a 401/403; doubles per repeat |
+| `holds.auth-pause-max` | `30m` | ≥ auth-pause, ≤ 6 h | — | longest auth pause |
+| `holds.quota-recheck` | `1h` | 1 min..6 h | — | re-check interval of a monthly or unknown-window quota hold (D-E48) |
+| `budget.daily-limit` | `60` (`HOOKRELAY_EMAIL_BUDGET_DAILY`) | emails per UTC calendar day, 0 (off) to 1,000,000 | — | this environment's share of the team's daily quota (Section 7.5); maintainer's value (R2) |
+| `budget.monthly-limit` | `1500` (`HOOKRELAY_EMAIL_BUDGET_MONTHLY`) | emails per UTC calendar month, 0 (off) to 100,000,000 | — | this environment's share of the monthly quota (D-E45) |
 | `invitations.reminder-after` | `72h` | 1 h..29 d; `0` disables reminders | — | |
 | `invitations.reminder-min-remaining` | `24h` | 1 h..7 d | — | |
-| `limits.recipients-per-event` | `25` | 1..100 | — | D-E14 |
-| `limits.invitation-emails-per-organization-address` | `3` per 24 h | 1..100 | — | Section 15 |
-| `limits.invitation-emails-per-address` | `10` per 24 h | ≥ the per-organization value, ≤ 1000 | — | global, across organizations |
-| `limits.security-emails-per-organization-per-hour` | `100` | 1..10000 | — | approximate (Section 15) |
+| `limits.recipients-per-event` | `25` | recipients, 1..100 | — | most recipients of one security event (D-E14) |
+| `limits.invitation-emails-per-organization-address` | `3` | invitation-kind emails (invitations and reminders) to one address from one organization per `limits.recipient-window`, 1..100 | — | Section 15, R6 |
+| `limits.invitation-emails-per-address` | `10` | the same, across all organizations, ≥ the per-organization value, ≤ 1000 | — | Section 15, R6 |
+| `limits.recipient-window` | `24h` | 1 h..7 d | — | trailing window of both address caps |
+| `limits.security-emails-per-organization` | `100` | security-kind emails enqueued per organization per `limits.security-window`, 1..10000 | — | approximate under concurrency (Section 15) |
+| `limits.security-window` | `1h` | 1 min..24 h | — | trailing window of the security cap |
 | `resend.base-url` | `https://api.resend.com` | https URI, no path, query, fragment, user info | — | prod: exactly this value (`CFG-EMAIL-RESEND`); there is no SSL-bundle or trust-store setting (D-E17) |
 | `resend.api-key` | — | `re_` + letters, digits, `_`; **VERIFY AT IMPLEMENTATION** the exact shape | **secret**, file only | `/run/secrets/hookrelay.notification.email.resend.api-key` |
 | `resend.connect-timeout` | `3s` | 100 ms..10 s | — | |
@@ -623,7 +685,7 @@ Guard rules (labels; numbers at implementation):
 | `CFG-EMAIL-EXPLICIT` | `hookrelay.notification.email.enabled` must be set to true or false | `givenProdWithoutEmailEnabled_whenPostProcessEnvironment_thenFailsWithCfgEmailExplicit` |
 | `CFG-EMAIL-PROVIDER` | enabled ⇒ `provider` is `resend`; `capture` and `capture.directory` refused | `givenProdWithCaptureProvider_whenPostProcessEnvironment_thenFailsWithCfgEmailProvider` |
 | `CFG-EMAIL-RESEND` | enabled ⇒ `resend.api-key` non-blank, `resend.base-url` exactly `https://api.resend.com`, `from-address` set | `givenProdWithoutResendKey_whenPostProcessEnvironment_thenFailsWithCfgEmailResend`, `givenProdWithOtherResendBaseUrl_whenPostProcessEnvironment_thenFailsWithCfgEmailResend` |
-| `CFG-EMAIL-CONSOLE` | `hookrelay.console.enabled=true` ⇒ email enabled (Q-E01) | `givenProdConsoleEnabledEmailDisabled_whenPostProcessEnvironment_thenFailsWithCfgEmailConsole` |
+| `CFG-EMAIL-CONSOLE` | `hookrelay.console.enabled=true` ⇒ email enabled (Q-E01; lands in E3, D-E51) | `givenProdConsoleEnabledEmailDisabled_whenPostProcessEnvironment_thenFailsWithCfgEmailConsole` |
 
 The guard's messages name properties only, never values (G11). The capture sender additionally refuses construction when the `prod` profile is active (defence in depth, tested).
 
@@ -654,6 +716,9 @@ services:
       HOOKRELAY_EMAIL_FROM_ADDRESS: ${HOOKRELAY_EMAIL_FROM_ADDRESS:?set the sender address on the sending domain}
       HOOKRELAY_EMAIL_FROM_NAME: ${HOOKRELAY_EMAIL_FROM_NAME:-HookRelay}
       HOOKRELAY_EMAIL_REPLY_TO: ${HOOKRELAY_EMAIL_REPLY_TO:-}
+      # This environment's share of the Resend team quota (docs/EMAIL_PLAN.md Section 7.5).
+      HOOKRELAY_EMAIL_BUDGET_DAILY: ${HOOKRELAY_EMAIL_BUDGET_DAILY:-60}
+      HOOKRELAY_EMAIL_BUDGET_MONTHLY: ${HOOKRELAY_EMAIL_BUDGET_MONTHLY:-1500}
     secrets:
       - source: resend-api-key
         target: hookrelay.notification.email.resend.api-key
@@ -667,7 +732,7 @@ secrets:
 ### 12.3 `deploy/bin/deploy.sh`, `.env.prod.example`, upgrade note, checks
 
 - `required_settings` gains `HOOKRELAY_EMAIL_ENABLED`; it must be `true` or `false`; when true: `HOOKRELAY_EMAIL_FROM_ADDRESS` set and of address shape, the secret file `resend-api-key` present, non-empty, root-owned, mode 0444 (the `keycloak-smtp-password` checks), and `compose_files+=(-f "$email_file")`. With `HOOKRELAY_CONSOLE_ENABLED=true` and email false, `deploy.sh --check` fails with the same message as `CFG-EMAIL-CONSOLE`, before any container starts.
-- `deploy/.env.prod.example` (placeholders only): `HOOKRELAY_EMAIL_ENABLED=false`, `HOOKRELAY_EMAIL_FROM_ADDRESS=notifications@notify.example.com`, `HOOKRELAY_EMAIL_FROM_NAME=HookRelay`, `HOOKRELAY_EMAIL_REPLY_TO=`.
+- `deploy/.env.prod.example` (placeholders only): `HOOKRELAY_EMAIL_ENABLED=false`, `HOOKRELAY_EMAIL_FROM_ADDRESS=notifications@notify.example.com`, `HOOKRELAY_EMAIL_FROM_NAME=HookRelay`, `HOOKRELAY_EMAIL_REPLY_TO=`, `HOOKRELAY_EMAIL_BUDGET_DAILY=60`, `HOOKRELAY_EMAIL_BUDGET_MONTHLY=1500`, with a comment pointing to Section 7.5's split of the team quota.
 - **Upgrade note** (D-E28, review H2) in `deploy/README.md` ("Upgrading to the release with transactional email") and the release notes: add `HOOKRELAY_EMAIL_ENABLED=false` to the host's `deploy/.env.prod` before deploying while the console stays disabled (the beta today); a host that enables the console needs the four prerequisites of D-E28 first. `docs/release-process.md`'s release-notes template gains an "Operator actions" line for it.
 - `scripts/verify-compose-prod.py`: static rules for the overlay (secret target name, no API key in any environment value) and the merged model; its tests cover enabled and disabled; its `--live` mode runs with email enabled through the generated fake-Resend override (Section 18, E3).
 - `docs/secrets.md`: inventory row for `resend-api-key` (owner operator; rotation on a trigger and yearly; blast radius: sending mail as the notify domain; runbook `docs/runbooks/email-delivery.md`), environment matrix and injection table rows.
@@ -682,18 +747,21 @@ secrets:
 
 ### 13.1 Meters (all tags bounded; no address, ID or free text)
 
+The names are stable (R9): the monitoring stack (ADR-040, another branch) scrapes them. One new tag key, `kind`, joins `HookRelayMeters.TAG_KEYS`; every other tag uses an existing key.
+
 | Meter | Type | Tags | Meaning |
 |---|---|---|---|
-| `hookrelay.email.messages` | counter | `kind` (11 values), `outcome` = `enqueued`, `sent`, `retried`, `failed`, `cancelled`, `suppressed`, `enqueue_failed` | lifecycle transitions; `enqueue_failed` counts D-E29's swallowed failures |
-| `hookrelay.email.provider.requests` | counter | `provider`, `outcome` = `accepted`, `retryable`, `rate_limited`, `quota_exceeded`, `auth_failure`, `rejected`, `timeout`, `connection_error`, `idempotency_conflict` | one per provider call |
-| `hookrelay.email.provider.duration` | timer | `provider` | provider call latency (histogram on) |
-| `hookrelay.email.queue.depth` | gauge (sampled) | `state` = `pending`, `retry_scheduled`, `sending` | saturating counts (cap 100,000) through the partial indexes |
-| `hookrelay.email.queue.oldest_age_seconds` | gauge (sampled) | — | age of the oldest **due** waiting row (`:now - available_at` of rows due now; scheduled reminders do not count until due) |
-| `hookrelay.email.paused` | gauge | — | 1 while this instance's auth pause is active |
+| `hookrelay.email.messages` | counter | `kind` (11 values), `outcome` = `enqueued`, `sent`, `retried`, `failed`, `cancelled`, `suppressed`, `enqueue_failed`, `reason` (the bounded cancel, failure and suppression reasons in lower case, `none` otherwise) | lifecycle transitions; `suppressed` and `enqueue_failed` count D-E29's and Section 15's skipped notifications |
+| `hookrelay.email.provider.requests` | counter | `outcome` = `accepted`, `rate_limited`, `quota_exceeded`, `auth_failure`, `rejected`, `idempotency_conflict`, `server_error`, `connection_error`, `timeout` | one per provider call |
+| `hookrelay.email.provider.duration` | timer | — | provider call latency |
+| `hookrelay.email.queue.depth` | gauge (sampled) | `status` = `pending`, `retry_scheduled`, `sending` | saturating counts (cap 100,000) |
+| `hookrelay.email.queue.oldest_due_age_seconds` | gauge (sampled) | — | age of the oldest **due** waiting row (scheduled reminders do not count until due) |
+| `hookrelay.email.hold` | gauge | `reason` = `auth`, `quota` | 1 while this instance's hold of that type is active |
+| `hookrelay.email.budget.daily_remaining`, `hookrelay.email.budget.monthly_remaining` | gauge (sampled) | — | budget left in the current UTC day and month; not registered while that window is off |
 | `hookrelay.email.fenced` | counter | — | outcomes dropped because the lease was lost |
-| `hookrelay.scheduler.loop.*` | existing | `loop="email"` | through `LoopMetrics`; paused ticks count as successful |
+| `hookrelay.scheduler.loop.*` | existing | `loop="email"` | through `LoopMetrics`; held ticks count as successful |
 
-The queue gauges are sampled at the end of a tick at most every 30 s (the outbox's `metrics-sample-interval` idiom), never per request.
+The sampled gauges are refreshed at the end of a tick at most every 30 s (the outbox's `metrics-sample-interval` idiom), never per request.
 
 ### 13.2 Logs
 
@@ -701,18 +769,22 @@ Structured lines at INFO for sent, retried, failed and cancelled messages with `
 
 ### 13.3 Alert rules (`deploy/alerts/hookrelay.rules.yml`) and `promtool` tests
 
+The rules live in a separate `hookrelay-email` group of the rules file (coordination with the monitoring branch), each with a firing and a non-firing `promtool` scenario in `deploy/alerts/tests/hookrelay.rules.test.yml` and a runbook anchor (R9).
+
 | Alert | Expression (sketch) | Severity | Runbook anchor |
 |---|---|---|---|
-| `HookRelayEmailProviderAuthFailing` | `increase(hookrelay_email_provider_requests_total{outcome="auth_failure"}[10m]) > 0` or `max(hookrelay_email_paused) == 1` | critical | `#provider-authentication` (key revoked, suspended, domain unverified) |
+| `HookRelayEmailProviderAuthFailing` | `max(hookrelay_email_hold{reason="auth"}) == 1` or `increase(hookrelay_email_provider_requests_total{outcome="auth_failure"}[10m]) > 0` | critical | `#provider-authentication` (key revoked, suspended, domain unverified) |
+| `HookRelayEmailProviderUnavailable` | `sum(increase(hookrelay_email_provider_requests_total{outcome=~"server_error\|connection_error\|timeout"}[15m])) >= 5` and `sum(increase(hookrelay_email_provider_requests_total{outcome="accepted"}[15m])) == 0`, for 15 m | warning | `#provider-unavailable` |
+| `HookRelayEmailQuotaOrBudgetExhausted` | `max(hookrelay_email_hold{reason="quota"}) == 1`, or `min(hookrelay_email_budget_daily_remaining) == 0` (or monthly) while `sum(hookrelay_email_queue_depth{status=~"pending\|retry_scheduled"}) > 0`, for 10 m | warning | `#quota-and-budget` |
+| `HookRelayEmailQueueAge` | `max(hookrelay_email_queue_oldest_due_age_seconds) > 900` for 10 m (warning) and `> 3600` for 10 m (critical) | warning / critical | `#queue-age` |
+| `HookRelayEmailQueueGrowth` | `sum(hookrelay_email_queue_depth{status=~"pending\|retry_scheduled"}) > 200` for 15 m | warning | `#queue-growth` |
 | `HookRelayEmailFailures` | `sum(increase(hookrelay_email_messages_total{outcome=~"failed\|enqueue_failed"}[1h])) > 0` | warning | `#failed-messages` |
-| `HookRelayEmailQueueAge` | `max(hookrelay_email_queue_oldest_age_seconds) > 900` for 10 m (warning) and `> 3600` for 10 m (critical) | warning / critical | `#queue-age` |
-| `HookRelayEmailQuotaExceeded` | `increase(hookrelay_email_provider_requests_total{outcome="quota_exceeded"}[30m]) > 0` | warning | `#quota` |
 
-`deploy/alerts/tests/hookrelay.rules.test.yml` gets a firing and a non-firing series per rule. `HookRelaySchedulerLoopStalled` already covers the loop: its 120 s bound exceeds the longest tick, which the startup rule of Section 7.2 keeps at or below 110 s, and a paused tick still records success.
+`HookRelaySchedulerLoopStalled` already covers the loop: its 120 s bound exceeds the longest tick, which the startup rule of Section 7.2 keeps at or below 110 s, and a held tick still records success.
 
 ### 13.4 Runbook `docs/runbooks/email-delivery.md`
 
-Sections: diagnosis (meters, the `email_messages` queries by state and error code, Resend's dashboard logs), provider authentication (rotate the key: create a new sending-access key restricted to the domain, update the SOPS store, `unlock.sh`/`render-secrets.sh`, `deploy.sh --recreate-backend`, revoke the old key; released messages resume on their own within `max-age`), queue age (Resend outage: check the status page; the queue keeps retrying about hourly until `max-age`), quota, domain verification and DNS, suppressed recipients (Resend's suppression list; the dashboard may show "Sent"), abuse (phishing-shaped organization names, Section 16 T4), leaked key (Section 16, T1), and "a recipient says they got two copies" (Section 7.4). `docs/runbooks/README.md` and `scripts/check-runbooks.py` gain the entry; `signing-master-key-rotation.md` gains Section 9.4's step.
+Sections: diagnosis (meters, the `email_messages` queries by state and error code, Resend's dashboard logs), provider authentication (rotate the key: create a new sending-access key restricted to the domain, update the SOPS store, `unlock.sh`/`render-secrets.sh`, `deploy.sh --recreate-backend`, revoke the old key; released messages resume on their own within `max-age`), queue age and growth (Resend outage: check the status page; the queue keeps retrying about hourly until `max-age`), provider unavailable, quota and budget (raise the plan or the environment's budget share; held messages resume at the next window and expire after their deadline), domain verification and DNS, suppressed recipients (Resend's suppression list; the dashboard may show "Sent"), abuse (phishing-shaped organization names, Section 16 T4), leaked key (Section 16, T1), and "a recipient says they got two copies" (Section 7.4). `docs/runbooks/README.md` and `scripts/check-runbooks.py` gain the entry; `signing-master-key-rotation.md` gains Section 9.4's step.
 
 ---
 
@@ -749,6 +821,25 @@ Erasure does not depend on retention (which is off on the beta until the backup 
 
 ---
 
+### 14.3 What a terminal row keeps for 30 days (R8)
+
+The terminal transition (sent, failed, cancelled, expired) clears `content_ciphertext`, `content_nonce`, `content_key_version` (the rendered mail and, for invitations, the token), `subject_fingerprint` (the token's hash) and `locked_by`/`locked_until`. Token rotation (re-invitation) cancels the replaced invitation's mails in the same transaction, so it clears them too. What stays, each needed:
+
+| Column | Why it is kept |
+|---|---|
+| `id` | correlates the row with log lines and with Resend's own records |
+| `kind`, `template_version` | which mail and which template a support request is about; metrics by kind |
+| `priority` | none after the terminal state; kept because it is not personal data and a column-level update would cost a write per row |
+| `organization_id` | tenant scoping of the delivery-status query and of support access |
+| `recipient_user_id` | targets erasure when that user is deleted (Section 14.2); NULL for invitations |
+| `recipient_address` | the recipient caps count invitation-kind mails per address over 24 h (Section 15); support ("was it sent to me?") and abuse reports for 30 days; cleared for deleted users (Section 14.2) |
+| `subject_type`, `subject_id` | the invitation's delivery status in the dashboard; no personal data |
+| `dedupe_key` | the unique constraint against double enqueue; it holds identifiers only |
+| `state`, `last_error_code`, `attempts`, `retry_step` | the outcome and its cause, for support and the runbook |
+| `provider`, `provider_message_id` | lets support find the message in the provider's logs |
+| `request_id` | correlates with the request that caused the mail |
+| `created_at`, `available_at`, `expires_at`, `sent_at`, `terminal_at` | timeline, the sending budget (`sent_at`), the caps and retention (`terminal_at`) |
+
 ## 15. Abuse limits
 
 Goal: a compromised or malicious admin cannot use HookRelay as a spam relay, a third party cannot block an address across organizations cheaply, and a compromised API key cannot flood an organization's owners.
@@ -757,13 +848,15 @@ Goal: a compromised or malicious admin cannot use HookRelay as a spam relay, a t
 |---|---|---|---|---|
 | `invitation-create` (existing, A.8) | organization | 30 per hour | `ConsoleActionLimiter`, charge-on-success | 429 `console-rate-limited` |
 | `invitation-email-user` (new `ConsoleAction`, subject `USER`) | inviting user | 50 per 24 h | `ConsoleActionLimiter`, charge-on-success, after `invitation-create` | 429 `console-rate-limited` |
-| Per (organization, address) | invited address in this organization | 3 per 24 h | count of this organization's invitation-kind rows to the address created in the last 24 h, read **under the address advisory lock** the creation already holds (exact: the lock serializes every creation for the address) | 429 `console-rate-limited`, `Retry-After` from the oldest counted row |
-| Global per address | invited address, all organizations | 10 per 24 h | same count without the organization predicate, under the same lock | 429 `console-rate-limited` with the same generic detail |
+| Per (organization, address) | invited address in this organization | 3 per `limits.recipient-window` (24 h) | the address's **recipient load** (below) from this organization, at creation **under the address advisory lock** the creation already holds, and again at each reminder's send time (R6) | creation: 429 `console-rate-limited`, `Retry-After` from the oldest counted row; reminder: `CANCELLED` `RECIPIENT_LIMIT` (D-E47) |
+| Global per address | invited address, all organizations | 10 per 24 h | the same load without the organization predicate | as above, with the same generic detail |
 | `organization-create` (existing) | user | 5 per 24 h | — | bounds how many organizations one user can spread invitations over |
 | Verified inviter | — | the console requires a verified email for every route except `/me` (A.2) | interceptor | 403 `email-not-verified` |
 | Security notifications | organization | 100 per hour | count of the organization's security-kind rows created in the last hour (`LIMIT cap + 1`), **without a lock**, before the insert; approximate under concurrency by design | notification not enqueued; `hookrelay.email.messages{outcome="suppressed"}`; one throttled WARN line per organization and hour; the business action is never refused (D-E29) |
 | Recipients per event | event | 25 | enqueue | owners first, then admins, by membership age |
 | Provider pacing | instance | `min-send-interval` 200 ms | worker | — |
+
+**Recipient load** (R6): the number of invitation-kind rows (`INVITATION` and `INVITATION_REMINDER`) to the address that are either `SENT` with `sent_at` inside the trailing window, or waiting or sending with `available_at <= :now` (due now). A reminder scheduled for later is not counted at creation; it is checked, counting itself as the next mail, when it becomes due. At creation the new invitation email is the next mail; so a creation is refused when `load + 1 > cap`. The send-time check of a reminder runs without the address lock and may overshoot by one under a concurrent creation (accepted, documented).
 
 Lock order (AUTH_PLAN Section 5.6, "Combined order") is unchanged for invitations: the limiter rows (`invitation-create`, then `invitation-email-user`), then the address advisory lock, then the organization row; the address counts are plain reads after the lock. The security cap takes no lock and adds none to `ApiKeyManagementService`, `EndpointService` or the machine rotation path (review M3), so machine rotations are not serialized by it. Machine signing-secret rotations have no console quota (A.8); the security cap is what bounds their emails. Resend's own team limit (10 requests/s) and quotas are a last line, not a control.
 
@@ -806,6 +899,8 @@ Read on **2026-12-12** from Resend's official documentation (the Markdown form o
 | Error body shape `{"message": …, "name": …, "statusCode": …}` | observed (an unauthenticated `POST /emails` answered 401 `missing_api_key` with this body) | live request, 2026-12-12 |
 | Rate limit: default **10 requests per second per team**, across all keys; headers `ratelimit-limit`, `ratelimit-remaining`, `ratelimit-reset`, `retry-after` (seconds); 429 when exceeded | verified | https://resend.com/docs/api-reference/rate-limit |
 | Quotas: daily quota only on the Free plan, a UTC calendar day resetting at midnight UTC; monthly quota on all plans; headers `x-resend-daily-quota`, `x-resend-monthly-quota` | verified | same |
+| Free plan: **100 emails per day and 3,000 per month** per team, sent and received together; each `To`, `CC` and `BCC` recipient counts; the daily quota is a UTC calendar day, "not a rolling 24-hour window"; the rate limit is per team, shared by every API key; on a quota 429 "Resend doesn't queue or retry that email" | verified (accessed 2026-12-12) | https://resend.com/docs/knowledge-base/account-quotas-and-limits |
+| Whether the free plan's monthly quota is a calendar month or a billing cycle | **VERIFY AT IMPLEMENTATION** (E7, Resend's usage page); the budget's calendar month is a conservative approximation either way | same |
 | Open and click tracking are documented as **disabled by default for all domains** and configured per domain together with a tracking subdomain; the send API has no tracking field | verified as documented; **E7 verifies the domain and a received message** rather than relying on the default (review L7) | https://resend.com/docs/dashboard/domains/tracking, https://resend.com/docs/api-reference/domains/update-domain, send-email page |
 | API keys: `full_access` or `sending_access`; a sending-access key can be restricted to one domain | verified | https://resend.com/docs/create-an-api-key, https://resend.com/docs/api-reference/api-keys/create-api-key |
 | Domain DNS: DKIM and SPF records (`TXT` and `MX`, values generated per domain, to be copied exactly); the Return-Path defaults to the `send.` subdomain of the sending domain (so `send.notify.staging.hook-relay.dev`); verification usually within 15 minutes, up to 72 hours; DMARC as a `_dmarc` TXT record, start with `p=none`, then `quarantine`/`reject` | verified | https://resend.com/docs/add-a-domain, https://resend.com/docs/dashboard/domains/dmarc |
@@ -831,38 +926,39 @@ Each milestone lists objective, files, acceptance criteria and tests. All tests 
 **Objective.** The provider-agnostic core types, the Resend adapter and the capture sender, with no caller yet.
 **Files.** `notification.domain.*`, `notification.application.EmailSender`, `SendOutcome`; `notification.infrastructure.resend.{ResendClient, ResendEmailSender, ResendProperties, ResendErrors}`; `notification.infrastructure.capture.CaptureEmailSender`; `testsupport/email/FakeResendServer` (loopback HTTPS on `com.sun.net.httpserver`, permitted in test code by AGENTS.md section 3.4, with the existing `testsupport/tls` material and a test trust store; implements Resend's idempotency semantics: same key and body → same ID and no new mailbox entry; same key, other body → 409 `invalid_idempotent_request`; scripted statuses, delays, `retry-after` and oversized bodies).
 **Acceptance.** Every row of Section 7.3's table maps to exactly one `SendOutcome`, classified by status first; requests carry `Authorization`, `Idempotency-Key`, `User-Agent`, `Content-Type: application/json`; redirects are not followed; the response body is capped; the API key never appears in logs or `toString`; the client refuses to run inside a transaction.
-**Tests.** `ResendErrorsTest` (parameterized over the table: `givenResendStatusAndName_whenClassified_thenOutcomeMatchesPlanTable`); `ResendClientTest` against `FakeResendServer`: `givenAccepted_whenSend_thenProviderIdReturned`, `givenOversizedOrUnparseable2xx_whenSend_thenAcceptedWithoutProviderId`, `givenRateLimitedWithRetryAfter_whenSend_thenUncountedRetryWithClampedDelay`, `givenServerError_whenSend_thenCountedRetry`, `givenSlowResponse_whenSend_thenTimeoutRetryable`, `givenUnauthorized_whenSend_thenProviderAuth`, `givenUnverifiedDomain403_whenSend_thenProviderAuth`, `givenUnprocessable_whenSend_thenPermanentRejected`, `givenRedirect_whenSend_thenNotFollowedAndRetryable`, `givenOversizedErrorBody_whenSend_thenBodyNotReadBeyondCapAndRetryable`, `givenSameKeyTwice_whenSend_thenOneMailboxEntryAndSameId`, `givenActiveTransaction_whenSend_thenIllegalState`, `givenDebugLogging_whenSend_thenNoAuthorizationHeaderOrKeyLogged`; `CaptureEmailSenderTest`: `givenCapturedMessage_whenWritten_thenFilesOwnerOnlyAndLinkNotLogged`, `givenMaxFilesReached_whenCaptured_thenOldestDeleted`, `givenProdProfile_whenCaptureSenderCreated_thenRefused`.
+**Acceptance (R3, R5, R11).** Rate limit, daily quota and monthly quota are three different `SendOutcome` values, chosen only from Resend's documented error names; the request bytes for a fixed envelope are pinned by a golden test, so any serializer change is deliberate.
+**Tests.** `ResendErrorsTest` (parameterized over the table: `givenResendStatusAndName_whenClassified_thenOutcomeMatchesPlanTable`); `givenFixedEnvelope_whenSerialized_thenBytesEqualGoldenFile`; `ResendClientTest` against `FakeResendServer`: `givenAccepted_whenSend_thenProviderIdReturned`, `givenOversizedOrUnparseable2xx_whenSend_thenAcceptedWithoutProviderId`, `givenRateLimitedWithRetryAfter_whenSend_thenUncountedRetryWithClampedDelay`, `givenServerError_whenSend_thenCountedRetry`, `givenSlowResponse_whenSend_thenTimeoutRetryable`, `givenUnauthorized_whenSend_thenProviderAuth`, `givenUnverifiedDomain403_whenSend_thenProviderAuth`, `givenUnprocessable_whenSend_thenPermanentRejected`, `givenRedirect_whenSend_thenNotFollowedAndRetryable`, `givenOversizedErrorBody_whenSend_thenBodyNotReadBeyondCapAndRetryable`, `givenSameKeyTwice_whenSend_thenOneMailboxEntryAndSameId`, `givenActiveTransaction_whenSend_thenIllegalState`, `givenDebugLogging_whenSend_thenNoAuthorizationHeaderOrKeyLogged`; `CaptureEmailSenderTest`: `givenCapturedMessage_whenWritten_thenFilesOwnerOnlyAndLinkNotLogged`, `givenMaxFilesReached_whenCaptured_thenOldestDeleted`, `givenProdProfile_whenCaptureSenderCreated_thenRefused`.
 
 ### E2 — Secret injection and configuration
 
 **Objective.** Properties, profiles, guard rules, the encryption of envelopes, the deploy wiring and the upgrade note.
-**Files.** `NotificationEmailProperties`, `config/NotificationConfiguration`, `security/EmailContentCipher`, `security/MasterKeyring` (extraction, signing format unchanged), `ProductionConfigurationGuard` (four rules), `application.yml`, `application-prod.yml`, `application-local.yml`, the local `docker-compose.yml` (capture bind mount, `.gitignore` entry), `deploy/compose.prod.yml` (one line and the topology comment), `deploy/compose.email.yml`, `deploy/bin/render-secrets.sh`, `deploy/bin/deploy.sh`, `deploy/.env.prod.example`, `deploy/egress/hookrelay-egress.nft` (comment only), `scripts/verify-compose-prod.py` (+ tests), `docs/configuration.md`, `docs/secrets.md`, `deploy/README.md` (upgrade note), `docs/release-process.md`.
-**Acceptance.** The guard's four rules fail and pass as Section 11 says; the configtree binds `/run/secrets/hookrelay.notification.email.resend.api-key`; the signing service's AAD bytes and ciphertexts are byte-identical to before (pinned test vectors); `render-secrets.sh` renders `resend-api-key` when present and refuses a malformed one; `deploy.sh --check` refuses a missing `HOOKRELAY_EMAIL_ENABLED`, email enabled without the file, and console enabled with email disabled, each naming the variable.
-**Tests.** `ProductionConfigurationGuardTest` (the label tests of Section 11 plus passing cases); `NotificationEmailPropertiesTest` (`givenLeaseShorterThanBatchBudget_whenBound_thenStartupFails`, `givenTickBudgetPlusBatchAbove110Seconds_whenBound_thenStartupFails`, `givenMaxAttemptsBelowMaxAgeReach_whenBound_thenStartupFails`, `givenMaxAgeAbove23Hours_whenBound_thenStartupFails`, `givenCaptureWithoutDirectory_whenBound_thenStartupFails`, `givenUnknownKey_whenBound_thenStartupFails`); `EmailContentCipherTest` (`givenEnvelope_whenEncryptedAndDecrypted_thenRoundTrips`, `givenCiphertextOfOtherMessage_whenDecrypted_thenTagFails`, `givenSigningSecretCiphertext_whenDecryptedAsEmailContent_thenTagFails`, `givenRetiredKeyVersion_whenDecrypted_thenUsesKeyring`, `givenAad_whenBuilt_thenFiftyThreePinnedBytes`); `AesGcmSigningSecretServiceTest` unchanged and green plus `givenPinnedVectors_whenEncryptedAfterKeyringExtraction_thenBytesUnchanged`; `ResendApiKeyBindingTest` (configtree file → property, `toString` redacted); render-secrets and `test_verify_compose_prod.py` cases; `bash -n` and `shellcheck` of the changed scripts; `nft -c -f` of the policy.
+**Files.** `NotificationEmailProperties`, `config/NotificationConfiguration`, `security/EmailContentCipher`, `security/MasterKeyring` (extraction, signing format unchanged), `ProductionConfigurationGuard` (three rules), `application.yml`, `application-prod.yml`, `application-local.yml`, the local `docker-compose.yml` (capture bind mount, `.gitignore` entry), `deploy/compose.prod.yml` (one line and the topology comment), `deploy/compose.email.yml`, `deploy/bin/render-secrets.sh`, `deploy/bin/deploy.sh`, `deploy/.env.prod.example`, `deploy/egress/hookrelay-egress.nft` (comment only), `scripts/verify-compose-prod.py` (+ tests), `docs/configuration.md`, `docs/secrets.md`, `deploy/README.md` (upgrade note), `docs/release-process.md`.
+**Acceptance.** The guard's rules `CFG-EMAIL-EXPLICIT`, `CFG-EMAIL-PROVIDER` and `CFG-EMAIL-RESEND` fail and pass as Section 11 says (`CFG-EMAIL-CONSOLE` follows in E3, D-E51); the configtree binds `/run/secrets/hookrelay.notification.email.resend.api-key`; the signing service's AAD bytes and ciphertexts are byte-identical to before (pinned test vectors); `render-secrets.sh` renders `resend-api-key` when present and refuses a malformed one; `deploy.sh --check` refuses a missing `HOOKRELAY_EMAIL_ENABLED`, email enabled without the file, and console enabled with email disabled, each naming the variable.
+**Tests.** `ProductionConfigurationGuardTest` (the label tests of Section 11 plus passing cases); `NotificationEmailPropertiesTest` (`givenLeaseShorterThanBatchBudget_whenBound_thenStartupFails`, `givenTickBudgetPlusBatchAbove110Seconds_whenBound_thenStartupFails`, `givenMaxAttemptsBelowMaxAgeReach_whenBound_thenStartupFails`, `givenMaxAgeAbove23Hours_whenBound_thenStartupFails`, `givenCaptureWithoutDirectory_whenBound_thenStartupFails`, `givenUnknownKey_whenBound_thenStartupFails`); `EmailContentCipherTest` (`givenEnvelope_whenEncryptedAndDecrypted_thenRoundTrips`, `givenCiphertextOfOtherMessage_whenDecrypted_thenTagFails`, `givenSigningSecretCiphertext_whenDecryptedAsEmailContent_thenTagFails`, `givenRetiredKeyVersion_whenDecrypted_thenUsesKeyring`, `givenAad_whenBuilt_thenFiftyThreePinnedBytes`); `AesGcmSigningSecretServiceTest` unchanged and green plus `givenPinnedVectors_whenEncryptedAfterKeyringExtraction_thenBytesUnchanged`; `ResendApiKeyBindingTest` (configtree file → property, `toString` redacted); R1 binding tests for every limit and window (`givenLimitAtBound_whenBound_thenAccepted`, `givenLimitBeyondBound_whenBound_thenStartupFails`, parameterized); render-secrets and `test_verify_compose_prod.py` cases; `bash -n` and `shellcheck` of the changed scripts; `nft -c -f` of the policy.
 
 ### E5 — Async delivery, retries and idempotency (implemented before E3, D-E27)
 
 **Objective.** The outbox table, the enqueue and cancel services, the loop, the state machine, backoff, expiry, recovery, the auth pause, the send-time policy port, the status query, meters and the alert rules.
 **Files.** `V36__email_messages.sql`; `notification.repository.EmailMessageRepository`; `notification.application.{EmailNotificationService, EmailDispatchJob, EmailRetryPolicy, EmailSendPolicy, EmailDeliveryStatusQuery}`; `EmailMessageState`; `config/SchedulerLoops` (loop 7), `ConnectionBudgetValidator` comment, `application.yml` pool size; `common/metrics/HookRelayMeters` names; `deploy/alerts/hookrelay.rules.yml` and tests; `docs/observability.md`; `docs/runbooks/email-delivery.md`.
-**Acceptance.** Enqueue requires an active transaction and rolls back with it (invitation kinds) or is swallowed into a savepoint failure (security kinds, D-E29); the loop sends outside transactions; two instances never send one message concurrently under normal operation; every transition of Section 7.1 is reachable and every other refused; no statement ever violates `ck_email_expiry`; outcomes are fenced; metrics carry only the bounded tags.
-**Tests.** Unit: `EmailMessageStateTest` (`givenEveryStatePair_whenTransitionChecked_thenOnlyDiagramEdgesAllowed`), `EmailRetryPolicyTest` (`givenRetrySteps_whenBackoffComputed_thenWithinJitterBoundsAndCapped`, `givenRetryAfterAboveMax_whenComputed_thenClamped`, `givenDelayReachingExpiry_whenComputed_thenFailsExpired`, `givenDailyQuota_whenComputed_thenNextUtcMidnight`, `givenUncountedOutcome_whenComputed_thenRetryStepUnchanged`, `givenDefaults_whenStepsFittedIntoMaxAge_thenBelowMaxAttempts`), `EmailDispatchJobTest` (mocked repository and sender: lease budget release does not count an attempt; auth failure releases the batch, escalates 5, 10, 20, 30 min and records successful paused ticks; a 2xx resets the pause). Integration (`notification/EmailOutboxIntegrationTest`, `MutableClock`): *red first* `givenEnqueuedInRolledBackTransaction_whenLoopRuns_thenNothingSent`; `givenEnqueued_whenLoopRuns_thenSentOnceWithProviderId`; `givenNoTransaction_whenEnqueue_thenIllegalState`; `givenTwoWorkersAndFiftyMessages_whenClaimingConcurrently_thenEachSentExactlyOnceByFake` (`Races`); `givenExpiredLease_whenRecovered_thenRetriedWithSameIdempotencyKey`; *red first* `givenCrashedSendPastExpiry_whenRecoveryRuns_thenFailedExpiredContentWipedAndBatchContinues` (review H1: a `SENDING` row with an expired lease and `expires_at` in the past next to healthy rows; recovery must not abort and must terminate it); `givenReleaseOfExpiredRow_whenLeaseBudgetShort_thenFailedExpiredNotConstraintViolation`; `givenRetryable_whenSendFails_thenRetryScheduledWithBackoff`; *red first* `givenSixHourProviderOutage_whenClockAdvancedThroughIt_thenQueueDrainsAfterRecoveryAndNothingFailed` (review H4: the fake answers 503 for six hours of `MutableClock` time while ticks run; every message is `SENT` afterwards, each with at most one mailbox entry); `givenOutageLongerThanMaxAge_whenExpired_thenFailedExpired`; `givenRateLimitedAndConcurrent409_whenRetried_thenRetryStepNotIncremented`; `givenRevokedKey_whenSending_thenMessagesReleasedUnchangedAndLoopPaused`; `givenTerminalTransition_whenCommitted_thenContentWiped`; `givenFencedOutcome_whenLeaseLost_thenNotApplied`; `givenEmailDisabled_whenEnqueued_thenCancelledEmailDisabled`; `givenPolicyRefuses_whenClaimed_thenCancelledWithoutProviderCall`; `givenConsoleEnabledWithoutOrganizationPolicy_whenContextStarts_thenFails`; `givenDefaultPolicy_whenInvitationKindClaimed_thenCancelled`; `givenStatusQueryForOtherOrganization_whenRead_thenNoRows`; `givenSendingStatement_whenRunOnTerminalRow_thenNoRowChanged`; `EmailClaimPlanIntegrationTest` (`EXPLAIN` uses `idx_email_messages_due`); `SchedulerLoopsTest` and `ConnectionBudgetValidatorTest` updated; `promtool test rules`.
+**Acceptance.** Enqueue requires an active transaction and rolls back with it (invitation kinds) or is swallowed into a savepoint failure (security kinds, D-E29, R10); the budget holds (never fails) messages and is exact across instances; quota and auth holds release messages unchanged; no statement moves `expires_at` (R4); retries send byte-identical payloads with the same key (R5); the loop sends outside transactions; two instances never send one message concurrently under normal operation; every transition of Section 7.1 is reachable and every other refused; no statement ever violates `ck_email_expiry`; outcomes are fenced; metrics carry only the bounded tags.
+**Tests.** Unit: `EmailMessageStateTest` (`givenEveryStatePair_whenTransitionChecked_thenOnlyDiagramEdgesAllowed`), `EmailRetryPolicyTest` (`givenRetrySteps_whenBackoffComputed_thenWithinJitterBoundsAndCapped`, `givenRetryAfterAboveMax_whenComputed_thenClamped`, `givenDelayReachingExpiry_whenComputed_thenFailsExpired`, `givenDailyQuota_whenComputed_thenNextUtcMidnight`, `givenUncountedOutcome_whenComputed_thenRetryStepUnchanged`, `givenDefaults_whenStepsFittedIntoMaxAge_thenBelowMaxAttempts`), `EmailDispatchJobTest` (mocked repository and sender: lease budget release does not count an attempt; auth failure releases the batch, escalates 5, 10, 20, 30 min and records successful paused ticks; a 2xx resets the pause). Integration (`notification/EmailOutboxIntegrationTest`, `MutableClock`): *red first* `givenEnqueuedInRolledBackTransaction_whenLoopRuns_thenNothingSent`; `givenEnqueued_whenLoopRuns_thenSentOnceWithProviderId`; `givenNoTransaction_whenEnqueue_thenIllegalState`; `givenTwoWorkersAndFiftyMessages_whenClaimingConcurrently_thenEachSentExactlyOnceByFake` (`Races`); `givenExpiredLease_whenRecovered_thenRetriedWithSameIdempotencyKey`; *red first* `givenCrashedSendPastExpiry_whenRecoveryRuns_thenFailedExpiredContentWipedAndBatchContinues` (review H1: a `SENDING` row with an expired lease and `expires_at` in the past next to healthy rows; recovery must not abort and must terminate it); `givenReleaseOfExpiredRow_whenLeaseBudgetShort_thenFailedExpiredNotConstraintViolation`; `givenRetryable_whenSendFails_thenRetryScheduledWithBackoff`; *red first* `givenSixHourProviderOutage_whenClockAdvancedThroughIt_thenQueueDrainsAfterRecoveryAndNothingFailed` (review H4: the fake answers 503 for six hours of `MutableClock` time while ticks run; every message is `SENT` afterwards, each with at most one mailbox entry); `givenOutageLongerThanMaxAge_whenExpired_thenFailedExpired`; budget (R2, R1): `givenDailyBudgetMinusOne_whenClaiming_thenOneMoreClaimed`, `givenDailyBudgetReached_whenClaiming_thenNothingClaimedAndRowsUntouched`, `givenDailyBudgetPlusOneDue_whenClaiming_thenExactlyBudgetSent`, `givenTwoInstancesAtLastBudgetUnit_whenClaimingConcurrently_thenOnlyOneClaims` (`Races`), `givenBudgetUsedUp_whenUtcMidnightPasses_thenHeldRowsSent`, `givenMonthlyBudgetReached_whenDailyLeft_thenHeld`, `givenBudgetHeldPastDeadline_whenTick_thenFailedExpiredCounted`, `givenConstrainedBudget_whenClaiming_thenPriorityThenOldestFirst`; holds and the deadline (R3, R4): `givenDailyQuota429_whenSending_thenReleasedUnchangedAndInstanceHeldUntilUtcMidnight`, `givenMonthlyQuota429_whenSending_thenHeldAndRecheckedHourly`, `givenRateLimited429_whenSending_thenDelayedNotHeld`, and for each of auth pause, rate limit, quota hold, budget hold and concurrent 409 `given<Hold>NearDeadline_whenClockPassesExpiry_thenFailedExpiredAndExpiresAtUnchanged`; bytes (R5): `givenThreeRetries_whenFakeRecordsRequests_thenBodiesAndProviderHeadersByteIdenticalToFirst`; `givenRateLimitedAndConcurrent409_whenRetried_thenRetryStepNotIncremented`; `givenRevokedKey_whenSending_thenMessagesReleasedUnchangedAndLoopPaused`; `givenTerminalTransition_whenCommitted_thenContentWiped`; `givenFencedOutcome_whenLeaseLost_thenNotApplied`; `givenEmailDisabled_whenEnqueued_thenCancelledEmailDisabled`; `givenPolicyRefuses_whenClaimed_thenCancelledWithoutProviderCall`; `givenConsoleEnabledWithoutOrganizationPolicy_whenContextStarts_thenFails`; `givenDefaultPolicy_whenInvitationKindClaimed_thenCancelled`; `givenStatusQueryForOtherOrganization_whenRead_thenNoRows`; `givenSendingStatement_whenRunOnTerminalRow_thenNoRowChanged`; `EmailClaimPlanIntegrationTest` (`EXPLAIN` uses `idx_email_messages_due`); `SchedulerLoopsTest` and `ConnectionBudgetValidatorTest` updated; `promtool test rules`.
 
 ### E3 — Invitation emails
 
 **Objective.** The deliberate product change: invitations email the invitee; reminders; transactional cancellation; delivery status; the dashboard; limits; the e2e and live stacks.
 **Files.**
-- Backend: `InvitationService` (enqueue `INVITATION` and `INVITATION_REMINDER` after the insert; the link exists only in the envelope; address caps under the address lock; cancellation on replace and accept), `InvitationRepository` (revocation statements return IDs), `MembershipService` and `OrganizationDeactivationService` (cancellation, Section 8.4), `InvitationService.CreatedInvitation` (no link), `CreatedInvitationResponse` (no `acceptUrl`), `InvitationResponse` (+ `delivery`), `organization.application.OrganizationEmailSendPolicy`, `ConsoleAction` (+ `invitation-email-user`), `application.yml`, templates for the two kinds, `docs/openapi.yaml`, `OpenApiContractTest`, `docs/architecture.md` (ADR-030 amendment, ADR-040), `docs/identity-operations.md` (revoking invitations now also stops queued mail).
+- Backend: `ProductionConfigurationGuard` (`CFG-EMAIL-CONSOLE`, D-E51); `InvitationService` (enqueue `INVITATION` and `INVITATION_REMINDER` after the insert; the link exists only in the envelope; address caps under the address lock; cancellation on replace and accept), `InvitationRepository` (revocation statements return IDs), `MembershipService` and `OrganizationDeactivationService` (cancellation, Section 8.4), `InvitationService.CreatedInvitation` (no link), `CreatedInvitationResponse` (no `acceptUrl`), `InvitationResponse` (+ `delivery`), `organization.application.OrganizationEmailSendPolicy`, `ConsoleAction` (+ `invitation-email-user`), `application.yml`, templates for the two kinds, `docs/openapi.yaml`, `OpenApiContractTest`, `docs/architecture.md` (ADR-030 amendment, ADR-041), `docs/identity-operations.md` (revoking invitations now also stops queued mail).
 - Frontend: Section 10.2.
 - E2E and live stacks (review H3): a shared helper in `scripts/verify-compose-prod.py` (beside `generate_tls_material`) that writes a generated, **uncommitted** override, the pattern of `receiver_override` in `scripts/verify-dashboard-e2e.py`: a fake Resend container (`scripts/fake-resend.py`, standard library, idempotency semantics as `FakeResendServer`, mailbox written to a run directory) on an internal network of the run with the network alias `api.resend.com`; a leaf certificate for `api.resend.com` from the run's ephemeral CA; the backend joins that network, trusts only that CA through `JAVA_TOOL_OPTIONS -Djavax.net.ssl.trustStore=…` (the receiver override's mechanism; if the backend already gets a run trust store, both leaves come from the same CA), gets `HOOKRELAY_EMAIL_ENABLED=true`, a generated `resend-api-key` file and `worker.poll-interval` 1 s. The base URL stays `https://api.resend.com` and the guard is unchanged: if the alias ever failed to resolve, the replaced trust store would reject Resend's real certificate (fail closed). `verify-dashboard-e2e.py` and `verify-compose-prod.py --live` both use the helper (the live job runs the console enabled and would otherwise stop at `CFG-EMAIL-CONSOLE`). `deploy/compose.smoke.yml` is not changed. Bulk specs that only need a member (for example `audit.spec.ts`'s seeded invitations) keep seeding by SQL with known tokens; at least one journey per browser project uses the real email path.
 **Acceptance.** The create response contains no token or link (asserted on every invitation response and on captured logs); the invitee receives one email with the accept link; a reminder is sent at 72 h only while the invitation is open and at least 24 h remain; revoking, accepting, replacing, deactivating or removing the creator cancels the waiting mails in the same transaction, and the send-time check catches operator SQL; the list shows the delivery status; resend issues a new link and the earlier one answers 404 `invitation-invalid`; the address caps answer 429; both CI stacks pass with the fake.
-**Tests.** HTTP (`InvitationEmailHttpIntegrationTest`, fake Resend): *red first* `givenOwner_whenInvites_thenResponseHasNoLinkAndInviteeReceivesEmailWithLink`; `givenInvitationEmail_whenRendered_thenLinkIsDashboardFragmentAndAcceptWorks`; `givenOpenInvitation_whenReminderDue_thenReminderSentWithSameLink`; `givenShortTtl_whenInvited_thenNoReminderScheduled`; `givenRevoked_whenCommitted_thenWaitingMailsCancelledInSameTransaction`; `givenRevokedByOperatorSql_whenLoopRuns_thenCancelledBySendTimeCheck`; `givenReplacedInvitation_whenCommitted_thenOldMailsCancelledTokenReplaced`; `givenAccepted_whenCommitted_thenReminderCancelled`; `givenCreatorRemoved_whenCommitted_thenTheirInvitationMailsCancelled`; `givenDeactivatedOrganization_whenCommitted_thenInvitationMailsCancelled`; `givenResend_whenOldLinkAccepted_then404InvitationInvalid`; `givenFourthInvitationToSameAddressInOrganization_whenCreated_then429AndNoEmail`; `givenEleventhInvitationToAddressAcrossOrganizations_whenCreated_then429SameDetail`; `givenInviterAtDailyEmailQuota_whenCreated_then429`; `givenInvitationList_whenMessagesInEachState_thenDeliveryStatusMapped`; `givenInvitationFlow_whenLogsCaptured_thenTokenLinkAndAddressAbsent`; matrix and contract proofs updated. Frontend unit tests for the form, table, actions and DAL; Playwright: `givenOwner_whenInvitingDeveloper_thenSentBannerAndInviteeJoinsFromEmailLink`, `givenFailedDelivery_whenOwnerResends_thenNewLinkWorksAndOldLinkInvalid`, axe and keyboard scans of the invitation page; the live check asserts one captured mail for its invitation.
+**Tests.** HTTP (`InvitationEmailHttpIntegrationTest`, fake Resend): *red first* `givenOwner_whenInvites_thenResponseHasNoLinkAndInviteeReceivesEmailWithLink`; `givenInvitationEmail_whenRendered_thenLinkIsDashboardFragmentAndAcceptWorks`; `givenOpenInvitation_whenReminderDue_thenReminderSentWithSameLink`; `givenShortTtl_whenInvited_thenNoReminderScheduled`; `givenRevoked_whenCommitted_thenWaitingMailsCancelledInSameTransaction`; `givenRevokedByOperatorSql_whenLoopRuns_thenCancelledBySendTimeCheck`; `givenReplacedInvitation_whenCommitted_thenOldMailsCancelledTokenReplaced`; `givenAccepted_whenCommitted_thenReminderCancelled`; `givenCreatorRemoved_whenCommitted_thenTheirInvitationMailsCancelled`; `givenDeactivatedOrganization_whenCommitted_thenInvitationMailsCancelled`; `givenResend_whenOldLinkAccepted_then404InvitationInvalid`; `givenFourthInvitationToSameAddressInOrganization_whenCreated_then429AndNoEmail`; `givenEleventhInvitationToAddressAcrossOrganizations_whenCreated_then429SameDetail`; caps at limit − 1, limit and limit + 1 for both address caps and the inviter quota (R1); reminders (R6): `givenReminderDueAtAddressCap_whenClaimed_thenCancelledRecipientLimitAndCounted`, `givenReminderBelowCap_whenClaimed_thenSent`, `givenSentReminders_whenNextInvitationCreated_thenCountedTowardsCap`; cancellation coverage (R7, R8): one test per row of Section 8.4, each asserting the content and the token hash are cleared; `givenInviterAtDailyEmailQuota_whenCreated_then429`; `givenInvitationList_whenMessagesInEachState_thenDeliveryStatusMapped`; `givenInvitationFlow_whenLogsCaptured_thenTokenLinkAndAddressAbsent`; matrix and contract proofs updated. Frontend unit tests for the form, table, actions and DAL; Playwright: `givenOwner_whenInvitingDeveloper_thenSentBannerAndInviteeJoinsFromEmailLink`, `givenFailedDelivery_whenOwnerResends_thenNewLinkWorksAndOldLinkInvalid`, axe and keyboard scans of the invitation page; the live check asserts one captured mail for its invitation.
 
 ### E4 — Security notification templates
 
 **Objective.** The remaining **nine** kinds of Section 8, their triggers, lookups, recipient resolution, the never-roll-back enqueue, erasure and the per-organization cap.
 **Files.** `MembershipRepository.verifiedRecipients`; `ConsoleAuditLogAdapter` (API key kinds), `ConsoleAuditMutationListeners.onSecretRotated` (console and machine), `EndpointMutationListener.onSecretRotated(projectId, endpointId, endpointHost)` with `EndpointService` and `NoOpEndpointMutationListener` (Section 8.5), `MembershipService`, `InvitationService.accept`, `OrganizationDeactivationService`, `UserOffboardingService` (transaction 1 enqueue; transaction 2 erasure, Section 14.2); templates and variants.
 **Acceptance.** Each kind is enqueued exactly in its trigger's transaction, to exactly the recipients of Section 8 (verified, unconflicted, active, deduplicated, at most 25), never to an unverified address; a render, encryption or insert failure never rolls back the action (counted, logged without address); repeated events each produce their own mails; API key mails show the prefix only; rotation mails show the host only; the removed user's copy omits the remover; machine rotations are notified; a deactivated organization's mails are cancelled except `ORGANIZATION_DEACTIVATED`; the cap suppresses without refusing the action or taking a lock.
-**Tests.** `EmailTemplatesTest` (parameterized over all kinds and variants: `givenEveryKind_whenRenderedWithSampleValues_thenTextAndHtmlHaveNoUnresolvedPlaceholders`, `givenHostileName_whenRendered_thenEscapedIsolatedAndSubjectSanitized` with `<script>`, `"><img`, CR/LF, U+202E, U+2066, a 120-character name; `givenRemovedUserVariant_whenRendered_thenNoRemoverAddress`; `givenEmptyReplyTo_whenRendered_thenRepliesNotReadSentence`); `HtmlTest`, `SingleLineTest` (`@ParameterizedTest` over control, format, bidi and surrogate inputs); `DashboardLinksTest` (`givenPathOutsideAllowlist_whenLinked_thenRefused`, `givenOtherOrigin_whenLinked_thenRefused`); HTTP integration per kind, for example `givenDeveloperCreatesKey_whenCommitted_thenOwnersAdminsAndActorNotifiedWithPrefixOnly`, `givenUnverifiedAdmin_whenKeyCreated_thenNotARecipient`, `givenConflictedEmailOwner_whenKeyRevoked_thenNotARecipient`, `givenMachineRotation_whenCommitted_thenSecurityGroupNotifiedWithKeyPrefixActor`, `givenRotationRolledBack_whenLoopRuns_thenNoEmail`, *red first* `givenEnqueueInsertFails_whenKeyCreated_thenKeyCommittedAndFailureCounted` (a savepoint failure injected through the repository), `givenSecondRoleChange_whenCommitted_thenSecondMailEnqueued`, `givenMemberRemoved_whenCommitted_thenRemovedUserAndOwnersNotified`, `givenOrganizationDeactivated_whenLoopRuns_thenOnlyDeactivationMailSent`, `givenAccountDeletion_whenRequested_thenUserNotifiedAndOtherMailsCancelled`, the erasure tests of Section 14.2, `givenHundredAndOneRotationsInAnHour_whenCommitted_thenAboutHundredNotifiedAndRestSuppressed` (bounds, not an exact count), `givenThirtyAdmins_whenNotified_thenTwentyFiveRecipients`.
+**Tests.** `EmailTemplatesTest` (parameterized over all kinds and variants: `givenEveryKind_whenRenderedWithSampleValues_thenTextAndHtmlHaveNoUnresolvedPlaceholders`, `givenHostileName_whenRendered_thenEscapedIsolatedAndSubjectSanitized` with `<script>`, `"><img`, CR/LF, U+202E, U+2066, a 120-character name; `givenRemovedUserVariant_whenRendered_thenNoRemoverAddress`; `givenEmptyReplyTo_whenRendered_thenRepliesNotReadSentence`); `HtmlTest`, `SingleLineTest` (`@ParameterizedTest` over control, format, bidi and surrogate inputs); `DashboardLinksTest` (`givenPathOutsideAllowlist_whenLinked_thenRefused`, `givenOtherOrigin_whenLinked_thenRefused`); HTTP integration per kind, for example `givenDeveloperCreatesKey_whenCommitted_thenOwnersAdminsAndActorNotifiedWithPrefixOnly`, `givenUnverifiedAdmin_whenKeyCreated_thenNotARecipient`, `givenConflictedEmailOwner_whenKeyRevoked_thenNotARecipient`, `givenMachineRotation_whenCommitted_thenSecurityGroupNotifiedWithKeyPrefixActor`, `givenRotationRolledBack_whenLoopRuns_thenNoEmail`, *red first* `givenEnqueueInsertFails_whenKeyCreated_thenKeyCommittedAndFailureCounted` (a savepoint failure injected through the repository), `givenSecondRoleChange_whenCommitted_thenSecondMailEnqueued`, `givenMemberRemoved_whenCommitted_thenRemovedUserAndOwnersNotified`, `givenOrganizationDeactivated_whenLoopRuns_thenOnlyDeactivationMailSent`, `givenAccountDeletion_whenRequested_thenUserNotifiedAndOtherMailsCancelled`, the erasure tests of Section 14.2, `givenHundredAndOneRotationsInAnHour_whenCommitted_thenAboutHundredNotifiedAndRestSuppressed` (bounds, not an exact count), `givenThirtyAdmins_whenNotified_thenTwentyFiveRecipients`; recipients at limit − 1, limit and limit + 1, and the security cap at limit − 1, limit and limit + 1 (sequential, so exact; R1); audit independence (R10): `givenSecurityCapReached_whenKeyCreated_thenKeyAndAuditRowCommittedAndMailSuppressed`, `givenNoVerifiedRecipient_whenSecretRotated_thenAuditRowCommittedAndNoMail`, `givenRenderFailure_whenRoleChanged_thenAuditRowCommittedAndFailureCounted`, `givenMailCancelled_whenMemberRemoved_thenAuditRowsIntact`.
 
 ### E6 — Unit, integration and failure-injection tests
 
@@ -888,10 +984,11 @@ Performed by the operator on `hr-staging` when it is next allocated; recorded in
 3. **API key.** Create a key named for the backend and environment with **sending access restricted to that domain**; add it to `hookrelay.staging.enc.yaml` as `resend-api-key` with `sops` (editor, never `echo`); unlock or render the secrets; confirm `render-secrets: rendered resend-api-key` (a name only).
 4. **Deploy.** In `deploy/.env.prod` on the host: `HOOKRELAY_EMAIL_ENABLED=true`, `HOOKRELAY_EMAIL_FROM_ADDRESS=notifications@notify.staging.hook-relay.dev`, `HOOKRELAY_EMAIL_REPLY_TO=<monitored support mailbox>`; `deploy.sh --check`, then deploy; `verify-egress.sh` shows the backend's 443 connection accepted and no new denial counter.
 5. **Invitation journey.** Invite a test mailbox the operator controls; the dashboard shows "Invitation sent" and then "Sent"; the mail arrives with HTML and text parts, `Authentication-Results` showing `spf=pass`, `dkim=pass`, `dmarc=pass`; the link host is the dashboard host (no rewritten tracking link) and contains `#token=`; accept it with the matching verified account. Resend from the dashboard: the old link answers "invalid", the new one works.
-6. **Security mails.** Create and revoke an API key, rotate an endpoint secret through the console and through the machine API, change a role, remove a member: each recipient of Section 8 gets one mail; an unverified test user gets none.
-7. **Failure paths.** Temporarily render a revoked staging key: `HookRelayEmailProviderAuthFailing` fires, messages stay queued (not failed), the loop pauses and `HookRelaySchedulerLoopStalled` stays silent; restore the key and `--recreate-backend`: the queue drains. Stop egress briefly on staging only: messages go `RETRY_SCHEDULED` and drain afterwards; no duplicate in the mailbox. Send to Resend's documented test address for suppressed recipients, if one exists, to settle the suppression VERIFY item.
-8. **Observability and hygiene.** Meters and alerts visible; `docker compose logs backend` contains no address, link or key (a scripted grep for `@`, `#token=` and `re_` over the run's log lines, printing counts only).
-9. **Record** the date, commit, results and any deviations; DMARC moves to `p=quarantine` after a clean week.
+6. **Budget and quota.** Confirm on Resend's usage page that the team's daily and monthly use matches `hookrelay_email_budget_*_remaining` plus Keycloak's mails, and record whether the monthly quota follows the calendar month or the billing cycle (Section 17).
+7. **Security mails.** Create and revoke an API key, rotate an endpoint secret through the console and through the machine API, change a role, remove a member: each recipient of Section 8 gets one mail; an unverified test user gets none.
+8. **Failure paths.** Temporarily render a revoked staging key: `HookRelayEmailProviderAuthFailing` fires, messages stay queued (not failed), the loop pauses and `HookRelaySchedulerLoopStalled` stays silent; restore the key and `--recreate-backend`: the queue drains. Stop egress briefly on staging only: messages go `RETRY_SCHEDULED` and drain afterwards; no duplicate in the mailbox. Send to Resend's documented test address for suppressed recipients, if one exists, to settle the suppression VERIFY item.
+9. **Observability and hygiene.** Meters and alerts visible; `docker compose logs backend` contains no address, link or key (a scripted grep for `@`, `#token=` and `re_` over the run's log lines, printing counts only).
+10. **Record** the date, commit, results and any deviations; DMARC moves to `p=quarantine` after a clean week.
 
 ---
 
@@ -910,7 +1007,7 @@ One PR, branch `feature/transactional-email`, merge commit. Suggested commits (e
 9. `feat(frontend): show invitation delivery status and resend` (E3, frontend and e2e specs)
 10. `feat(notification): add security notification templates and triggers` (E4)
 11. `test(notification): prove idempotent retries under injected failures` (E6)
-12. `docs(email): record ADR-040 and update configuration, secrets and observability docs`
+12. `docs(email): record ADR-041 and update configuration, secrets and observability docs`
 
 ---
 
@@ -965,18 +1062,18 @@ No new dependency. The HTTP client is Spring's `RestClient` over Apache HttpClie
 
 ## 24. Estimate summary
 
-Revised after the review (L11), which suggested 18 to 22 days; the added work is the erasure and cancellation paths, the never-roll-back enqueue, the outage and expiry tests and the shared CI override.
+Revised after the review (L11), which suggested 18 to 22 days, and again for the maintainer requirements R1 to R11 (budget, holds, ordering, reminder caps, boundary tests, extra alerts).
 
 | Milestone | Effort | Risk | Notes |
 |---|---|---|---|
 | E1 | M (about 2 days) | LOW | client, status-first classification, fake server |
-| E2 | M (about 2.5 days) | MEDIUM | guard, cipher with byte-pinned signing format, deploy scripts and their tests, upgrade note, local capture mount |
-| E5 | L (about 4 days) | HIGH | concurrency, fencing, expiry-safe recovery, pause, application clock; independent review required (AUTH_PLAN Section 0 rule for HIGH) |
-| E3 | L (about 5 days) | MEDIUM | backend change and cancellation paths, OpenAPI, frontend, the shared fake-Resend override for e2e and the live check |
-| E4 | L (about 3.5 days) | MEDIUM | nine kinds, lookups, listener signature, savepoint enqueue, erasure, cap |
+| E2 | M (about 3 days) | MEDIUM | guard, cipher with byte-pinned signing format, deploy scripts and their tests, upgrade note, local capture mount |
+| E5 | L (about 5.5 days) | HIGH | concurrency, fencing, expiry-safe recovery, holds, the durable budget and its ordering, application clock; independent review required (AUTH_PLAN Section 0 rule for HIGH) |
+| E3 | L (about 5.5 days) | MEDIUM | backend change and cancellation paths, OpenAPI, frontend, the shared fake-Resend override for e2e and the live check |
+| E4 | L (about 4 days) | MEDIUM | nine kinds, lookups, listener signature, savepoint enqueue, erasure, cap |
 | E6 | M (about 2.5 days) | MEDIUM | failure injection with `ContainerPause` and `MutableClock` |
 | E7 | S (about half a day of operator time, plus DNS propagation) | LOW | staging, later |
-| **Total** | about 19 to 22 working days for E1 to E6 | | one PR, reviewed commit by commit |
+| **Total** | about 22 to 25 working days for E1 to E6 | | one PR, reviewed commit by commit |
 
 ---
 
@@ -1009,3 +1106,19 @@ Independent review of 2026-12-12: **APPROVE WITH CHANGES**, no blockers. It conf
 | L9 Removed user's copy | Applied: variant without the remover's address | §8.1, §18 E4 |
 | L10 Master key reuse | Accepted by the review; keyring extraction byte-pinned | D-E11, §9.1, §18 E2 |
 | L11 Estimate | Applied: 19 to 22 days | §24 |
+
+### Maintainer requirements of 2026-12-12 (R1 to R11)
+
+| Requirement | Decision | Where |
+|---|---|---|
+| R1 limits configurable, documented, boundary-tested | D-E34 | §11, §18 E2 to E5 |
+| R2 global sending budget, 60 per day, shared team quota | D-E35, D-E45, D-E46 | §6.1, §7.2, §7.5, §11, §13, §18 E5, E7 |
+| R3 rate limit vs quota exhaustion | D-E36, D-E48 | §7.3, §7.5, §18 E1, E5 |
+| R4 absolute 23 h deadline | D-E37 | §7.1 rule 5, §7.2, §7.5, §18 E5 |
+| R5 same key, same bytes | D-E38 | §18 E1, E5 |
+| R6 reminders count against recipient caps | D-E39, D-E47 | §7.2, §15, §18 E3 |
+| R7 cancel obsolete mail | D-E40 | §8.4, §18 E3, E4 |
+| R8 keep only what is needed | D-E41 | §6.1, §14.3 |
+| R9 operator alerts | D-E42 | §13.1, §13.3, §13.4 |
+| R10 suppression never suppresses the audit event | D-E43 | §15, §18 E4 |
+| R11 provider-plan independence | D-E44 | §7.5, §11 |
