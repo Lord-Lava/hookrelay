@@ -148,13 +148,16 @@ through the SMTP relay of the environment file (Resend, TLS required, the passwo
 `deploy.sh` refuses to deploy without it. On the staging host they send nothing and the alerts are
 read in Alertmanager's API. Locally (profile `observability`) they are webhooks whose URL is read from
 the git-ignored files `deploy/observability/alert-secrets/page-webhook-url` and `ticket-webhook-url`.
-Five inhibition rules silence symptoms: `HookRelayHostLocked` (the beta host locked after a boot, step
-R8.4b) silences every other HookRelay alert, `HookRelayTargetDown` every other one except
+Seven inhibition rules silence symptoms: `HookRelayHostLocked` (the beta host locked after a boot,
+step R8.4b) silences every other HookRelay alert, `HookRelayTargetDown` every other one except
 `HookRelayHostLocked` (neither silences the alert path's own alerts, `HookRelayAlertingHeartbeat`
 and `HookRelayAlertEmailFailing`), `HookRelayBrokerDisconnected` silences the outbox-age,
 publish-failure and fan-out-paused alerts, `HookRelayDbPoolTimeouts` silences the dispatch-lag,
-scheduler, lease-expiry and sampler alerts, and `HookRelayAlertEmailFailing` silences
-`HookRelayAlertingHeartbeat` and nothing else (decision 47). Every alert carries the label `environment` (beta, staging or
+scheduler, lease-expiry and sampler alerts, `HookRelayAlertEmailFailing` silences
+`HookRelayAlertingHeartbeat` and nothing else (decision 47), and each of the two email holds,
+`HookRelayEmailQuotaOrBudgetExhausted` and `HookRelayEmailProviderAuthFailing`, silences the email
+queue-age alerts `HookRelayEmailQueueAgeWarning` and `HookRelayEmailQueueAgeCritical` (a hold makes
+the queue wait by design; [email-delivery.md](email-delivery.md)). Every alert carries the label `environment` (beta, staging or
 production), so one mailbox can receive several hosts.
 
 Accepted risk (ADR-040, Consequences): alert e-mail depends on Resend's availability and on the
