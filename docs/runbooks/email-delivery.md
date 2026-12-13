@@ -13,6 +13,14 @@ and its daily and monthly quotas are shared by every environment, by Keycloak an
 (EMAIL_PLAN decision D-E58). Each backend has a static share of the quota (`HOOKRELAY_EMAIL_BUDGET_DAILY`,
 `HOOKRELAY_EMAIL_BUDGET_MONTHLY`), so a quota or rate-limit answer may follow another sender's mail.
 
+Blind spot: Alertmanager's alert mail uses the same team. When the team's quota is used up, or
+Resend is down or has suspended the team, the alerts of this runbook may never arrive by email, and
+the Healthchecks.io dead man's switch does not notice (it proves that alerting runs, not that a mail
+arrived). When mail seems quiet, look at the alerts themselves (Prometheus's alerts page, the
+Alertmanager UI) and at Resend's status and usage pages. The mitigation, routing
+sustained Alertmanager email-notification failures to Healthchecks.io's `/fail`, is EMAIL_PLAN
+decision D-E70 (PROPOSED), required before Keycloak SMTP or the backend's email is enabled on the beta.
+
 SQL runs in `psql` as the schema owner (on the beta host
 `docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml exec -T postgres psql -U postgres -d hookrelay`).
 No query below selects an address or the encrypted content, and none should: the address is personal
