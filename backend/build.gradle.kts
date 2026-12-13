@@ -498,9 +498,15 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
         // it only through the console leaf interfaces, for example ConsoleMutationGuard). Step A.6
         // adds the "listener interfaces only" edges of organization: from endpoint and delivery it
         // may import EndpointMutationListener and DeliveryMutationListener (with their nested
-        // types) and nothing else.
+        // types) and nothing else. docs/EMAIL_PLAN.md Section 5.3 adds notification: feature packages
+        // depend on it, and it imports only common, console, security and itself.
         data class PackageRule(val source: String, val forbidden: Regex, val rule: String)
         val packageRules = listOf(
+            PackageRule(
+                "/src/main/java/com/hookrelay/notification/",
+                Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.(?!(?:common|console|security|notification)\.)"""),
+                "com.hookrelay.notification may import only com.hookrelay.common, console, security and notification"
+            ),
             PackageRule(
                 "/src/main/java/com/hookrelay/console/",
                 Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.(?!(?:common|console)\.)"""),
