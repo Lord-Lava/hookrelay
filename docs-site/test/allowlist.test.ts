@@ -71,6 +71,23 @@ describe('allowlist', () => {
     assert.ok(violations.some((violation) => violation.includes('missing.mjs does not exist')), violations.join('\n'));
   });
 
+  test('givenListedPageMissingOrADirectory_whenAllowlistChecked_thenFailsOncePerPage', () => {
+    // Given: one listed page that does not exist and one that is a directory
+    const root = repository({ 'docs-site/src/content/docs/guide.mdx/index.mdx': CONTENT });
+    const pages = [{ file: 'docs-site/src/content/docs/index.mdx', route: '/' },
+      { file: 'docs-site/src/content/docs/missing.mdx', route: '/missing/' },
+      { file: 'docs-site/src/content/docs/guide.mdx', route: '/guide/' }];
+
+    // When
+    const violations = run(root, { pages }).filter((violation) => violation.includes('listed page'));
+
+    // Then
+    assert.deepEqual(violations, [
+      'allowlist: listed page docs-site/src/content/docs/missing.mdx does not exist or is not a regular file',
+      'allowlist: listed page docs-site/src/content/docs/guide.mdx does not exist or is not a regular file',
+    ]);
+  });
+
   test('givenPageImportingOutsideTheSite_whenAllowlistChecked_thenFails', () => {
     // Given: a page that imports a repository file directly, around the public-content loader
     const root = repository({ 'docs-site/src/content/docs/index.mdx': `${CONTENT}\nimport x from '../../../../docs/architecture.md';\n` });

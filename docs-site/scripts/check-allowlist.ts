@@ -58,7 +58,8 @@ function checkSourceFiles(sources: PublicSources, root: string, violations: stri
       violations.push(`allowlist: content file ${relative} is not listed in public-sources.json`);
     }
   }
-  for (const file of [...listed, ...sources.published]) {
+  // Listed pages are checked by checkPageSources, which reads them.
+  for (const file of sources.published) {
     if (!existsSync(path.join(root, file))) {
       violations.push(`allowlist: listed file ${file} does not exist`);
     }
@@ -84,6 +85,7 @@ function checkPageSources(sources: PublicSources, root: string, violations: stri
   for (const page of sources.pages) {
     const content = readRegularFile(path.join(root, page.file));
     if (content === null) {
+      violations.push(`allowlist: listed page ${page.file} does not exist or is not a regular file`);
       continue;
     }
     const text = content.toString('utf8');
