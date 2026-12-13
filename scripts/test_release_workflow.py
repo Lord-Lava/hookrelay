@@ -259,15 +259,27 @@ class ReleaseNotesGateTest(unittest.TestCase):
             self.assertRegex(name.removesuffix('.md'), TAG, name)
             self.assertTrue(name.endswith('.md'), name)
 
-    def test_givenCommittedNotes_whenChecked_thenEachPassesTheReleaseCheck(self):
-        for path in sorted(NOTES.glob('*.md')):
+    def test_givenCommittedNotes_whenChecked_thenOnlyTheNextReleaseMayWaitOnAPlaceholder(self):
+        # Given: oldest first; docs/release-process.md lets text that depends on unmerged work start with
+        # **Placeholder, which the release refuses until it is final (the v0.4.0 notes wait on v0.3.1)
+        paths = sorted(NOTES.glob('*.md'), key=lambda path: tuple(int(part) for part in TAG.match(
+            path.name.removesuffix('.md')).groups()))
+        for path in paths:
             with self.subTest(path.name):
                 # When: the script the workflow runs, from the repository root
                 result = subprocess.run([str(CHECK_SCRIPT), path.name.removesuffix('.md')], cwd=ROOT,
                                         capture_output=True, text=True)
 
-                # Then: no placeholder is left in a committed file
-                self.assertEqual(0, result.returncode, result.stdout)
+                # Then: every earlier release's notes are final; the newest passes, or is refused for a
+                # placeholder alone, each of which says when it is removed
+                if path != paths[-1] or result.returncode == 0:
+                    self.assertEqual(0, result.returncode, result.stdout)
+                    continue
+                self.assertIn('still holds a placeholder', result.stdout)
+                placeholders = [line for line in path.read_text(encoding='utf-8').splitlines() if '**Placeholder' in line]
+                self.assertTrue(placeholders)
+                for line in placeholders:
+                    self.assertRegex(line, r'\*\*Placeholder, to remove once ')
 
     def test_givenV030Notes_whenRead_thenTheyHoldTheUpgradeStepsOfMonitoringAndOfTheRestore(self):
         # Given / When
