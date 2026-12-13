@@ -1340,7 +1340,7 @@ REMOTE
     ssh "$APP_VM" 'sudo -n bash -c "umask 077; set -e; test \$(findmnt -n -o FSTYPE --target /run/hookrelay) = tmpfs; mkdir -m 0700 /run/hookrelay/drill-secrets; cat > /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key; chmod 0400 /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key; test -s /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key"'
   DRILL_REMOTE_ACTIVE=1
   # shellcheck disable=SC2029 # The arguments are deliberately expanded and validated locally.
-  ssh "$APP_VM" "sudo -n bash -s -- '$attempt'" <<'REMOTE'
+  ssh "$APP_VM" "sudo -n bash -c 'script=\$(cat); exec bash -c \"\$script\" -- \"\$@\" </dev/null' -- '$attempt'" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay
