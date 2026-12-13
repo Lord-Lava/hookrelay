@@ -336,15 +336,52 @@ HOOKRELAY_EMAIL_ENABLED=false
 
 Without the line `deploy.sh --check` stops with "HOOKRELAY_EMAIL_ENABLED is not set", and the
 backend's production guard would refuse to start (rule CFG-18). The release also edits a comment of
-`egress/hookrelay-egress.nft`, so the reload above comes first. Turning email on later
-(`HOOKRELAY_EMAIL_ENABLED=true`) needs, together: the backend's own Resend API key in the secret
-store as `resend-api-key` (sending access, restricted to the sending domain; render it with
-`unlock.sh --render-only`), the verified sending domain and the `HOOKRELAY_EMAIL_FROM_ADDRESS` on it
-(`deploy.sh` requires the environment's own: `notify.<HOOKRELAY_ENVIRONMENT>.<domain>` on the beta and
-staging hosts, `notify.<domain>` in production),
-the signed data-processing agreement with Resend (decision D-E31) and, before the console is
-enabled, Keycloak's SMTP. `deploy.sh` then adds `compose.email.yml`, which mounts the key into the
-backend.
+`egress/hookrelay-egress.nft`, so the reload above comes first. Add the line right after the checkout,
+without a pause: `compose.prod.yml` requires the variable, so a scheduled job (backup, dump, export)
+that runs between the checkout and the new line fails with Compose's message "required variable
+HOOKRELAY_EMAIL_ENABLED is missing a value: set true or false" (it runs again on its schedule, or now
+with `host-state.py run-overdue`).
+
+```bash
+cd /opt/hookrelay
+git fetch --tags && git checkout vX.Y.Z                    # 1. this release (then the firewall reload above)
+echo 'HOOKRELAY_EMAIL_ENABLED=false' >> deploy/.env.prod   # 2. at once
+deploy/bin/deploy.sh                                       # 3.
+```
+
+Turning email on later (`HOOKRELAY_EMAIL_ENABLED=true`) needs, together:
+
+- the verified sending domain of the environment, with the DNS records Resend's Records tab shows:
+  DKIM TXT, SPF TXT and MX on `send.<sending domain>`, and `_dmarc.<sending domain>` TXT with
+  `p=none` first ([EMAIL_PLAN.md](../docs/EMAIL_PLAN.md) E7 steps 1 and 2; the runbook's
+  [Domain verification and DNS](../docs/runbooks/email-delivery.md#domain-verification-and-dns));
+- `HOOKRELAY_EMAIL_FROM_ADDRESS` on it: `deploy.sh` requires the environment's own domain,
+  `notify.<HOOKRELAY_ENVIRONMENT>.<domain>` on the beta and staging hosts (`notify.beta.hook-relay.dev`),
+  `notify.<domain>` in production;
+- the environment's share of the shared Resend team (EMAIL_PLAN Section 7.5, D-E60): the beta sets
+  `HOOKRELAY_EMAIL_BUDGET_DAILY=40` and `HOOKRELAY_EMAIL_BUDGET_MONTHLY=1000`, staging keeps the
+  defaults 20 and 500; the monthly budget must be greater than 0 while email is enabled (`deploy.sh`
+  refuses 0, which would mean no limit), a daily 0 disables the daily window;
+- the backend's own Resend API key in the host's secret store as `resend-api-key` (sending access,
+  restricted to the sending domain; never Keycloak's), added only once this host runs this release
+  (an earlier release's `render-secrets.sh` stops at the unknown store name), and rendered with the
+  identity piped in, as every unlock:
+  `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey`;
+- the signed data-processing agreement with Resend (decision D-E31) and, before the console is
+  enabled, Keycloak's SMTP.
+
+`deploy.sh` then adds `compose.email.yml`, which mounts the key into the backend.
+
+**Going back to a release before this one.** That release's `deploy.sh` refuses every key its
+example lacks, and its `render-secrets.sh` refuses every store name it does not know, so first remove
+the `HOOKRELAY_EMAIL_*` lines (`sed -i '/^HOOKRELAY_EMAIL_/d' deploy/.env.prod`) and the store entry
+`resend-api-key` (with `sops`, then render again). On a host with the console enabled, do not use
+`deploy.sh --rollback`: `.last-good` records the backend's image only, so it would start the earlier
+backend under this release's dashboard, whose invitation pages need the backend's new `delivery`
+field (EMAIL_PLAN D-E20). Check out the earlier release and deploy it with both of its images
+(`HOOKRELAY_IMAGE` and `HOOKRELAY_FRONTEND_IMAGE` from its digest files), after the schema rules of
+[deploy-rollback-rollforward.md](../docs/runbooks/deploy-rollback-rollforward.md). Mail that was still
+queued stays in `email_messages`, encrypted, until this release runs again.
 
 The release also adds a seventh scheduler thread (the email dispatch loop), so the connection
 budget's minimum rises from 20 to 21 connections with every component on. A host that keeps the

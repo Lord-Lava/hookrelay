@@ -157,7 +157,9 @@ operator's own project, subscribed to a test event type, on the staging receiver
    ```
 
    No row means none: this happens on its own within the invitation lifetime (7 days) plus the
-   23-hour mail deadline after step 2. In an emergency rotation you may remove the key earlier; the
+   23-hour mail deadline after step 2, while email is enabled. With `HOOKRELAY_EMAIL_ENABLED=false`
+   the dispatch loop does not run, so waiting rows keep their content and key version until email is
+   enabled again ([email-delivery.md](email-delivery.md#rollback)). In an emergency rotation you may remove the key earlier; the
    remaining messages fail and the affected invitations are re-sent by re-inviting. Then, in
    `sops edit hookrelay.prod.enc.yaml`, delete
    `hookrelay.signing.decryption-keys.v1`, commit, copy to the host, then from the workstation:

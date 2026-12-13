@@ -103,8 +103,10 @@ problem, and every message keeps its 23-hour deadline.
 2. If the key is revoked or leaked, create a **new** key with sending access restricted to this
    environment's sending domain (never a full-access key, and never Keycloak's key). Put it into the
    environment's SOPS store with `sops` (an editor, never `echo`) as `resend-api-key`, then render and
-   deploy: `sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only` (from the workstation, as in
-   [host-unlock.md](host-unlock.md)) and `sudo /opt/hookrelay/deploy/bin/deploy.sh --recreate-backend`.
+   deploy from the workstation that holds the host's identity, which goes in on standard input as in
+   [host-unlock.md](host-unlock.md):
+   `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey`, then
+   `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/deploy.sh --recreate-backend'`.
    Revoke the old key in Resend after the new one works. Never print the key.
 3. The released messages resume on their own at the next unpaused tick, in priority order.
 
@@ -244,7 +246,15 @@ slow database or process. The content is idempotent for the reader (the same lin
 - To stop all mail from an environment without data loss, set `HOOKRELAY_EMAIL_ENABLED=false` and
   deploy: new messages are recorded as `CANCELLED` (`EMAIL_DISABLED`) and no loop runs; a host with
   the console enabled refuses this setting (`deploy.sh --check`), because invitations would then be
-  undeliverable. Queued rows stay in the table until they expire.
+  undeliverable. Queued rows keep their encrypted content in the table until email is enabled
+  again: the expiry step belongs to the dispatch loop, which does not run while email is disabled.
+  At the first tick after email is enabled again, rows past their deadline end `FAILED` `EXPIRED`
+  (content wiped) and the rest are sent; closing an invitation meanwhile still cancels its rows and
+  wipes their content. While such rows exist, keep the master-key versions they name
+  ([signing-master-key-rotation.md](signing-master-key-rotation.md), step 6).
+- Going back to a release before transactional email: [deploy/README.md](../../deploy/README.md),
+  "Going back to a release before this one" (remove the `HOOKRELAY_EMAIL_*` lines and the store
+  entry `resend-api-key` first; no `deploy.sh --rollback` on a host with the console enabled).
 
 ## Escalation
 
