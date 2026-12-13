@@ -44,13 +44,32 @@ FAKE_UNAME=$host exec bash -c "$command"
 SECTION13_FAKES = r"""
 cd() { builtin cd "$FAKE_ROOT"; }
 find() { printf '%s' "${FIX_RESIDUE:-}"; }
+cat() { if [ "$1" = /var/lib/hookrelay/releases/image-digest.txt ]; then command cat "$FAKE_ROOT/releases/image-digest.txt"; else command cat "$@"; fi; }
+git() {
+    case "$*" in
+        *rev-parse*) echo "${FIX_HEAD:-262fa2f66f80b7d87f049a013078b8dd7308f18c}" ;;
+        *status*) printf '%s' "${FIX_DIRTY:-}" ;;
+        *) return 94 ;;
+    esac
+}
+pinned() { case "$1" in backend) command cat "$FAKE_ROOT/releases/image-digest.txt" ;; *) command cat "$FAKE_ROOT/deploy/$1-image-digest.txt" ;; esac; }
 docker() {
-    if [ "$1" = volume ]; then printf '/srv/hookrelay-data/docker/volumes/%s/_data\n' "$3"; return; fi
+    if [ "$1" = volume ]; then printf '%s\n' "${FIX_MOUNTPOINT:-/srv/hookrelay-data/docker/volumes/$3/_data}"; return; fi
+    if [ "$1" = inspect ]; then
+        local service=${4#id-}
+        case "$3" in
+            *Config.Image*) if [ "$service" = "${FIX_OTHER_IMAGE:-}" ]; then echo ghcr.io/lord-lava/other@sha256:0000; else pinned "$service"; fi ;;
+            *Mounts*) echo "${FIX_MOUNTED:-hookrelay-prod_postgres_data}" ;;
+            *) return 95 ;;
+        esac
+        return
+    fi
     [ "$1" = compose ] || return 90
     shift
     while [ "$1" = --env-file ] || [ "$1" = -f ]; do shift 2; done
     case "$1" in
-        config) printf '%s\n' "$FIX_COMPOSE_JSON"; return ;;
+        config) if [ "${2:-}" = --profiles ]; then printf '%s' "${FIX_PROFILES:-}"; else printf '%s\n' "$FIX_COMPOSE_JSON"; fi; return ;;
+        ps) [ "$2" = -q ] || return 96; [ "$3" = "${FIX_STOPPED:-}" ] || echo "id-$3"; return ;;
         exec) [ "$2" = -T ] || return 93; shift 2 ;;
         *) return 91 ;;
     esac
@@ -58,14 +77,14 @@ docker() {
     shift
     case "$service:$*" in
         postgres:*flyway_schema_history*) echo "${FIX_FLYWAY:-61}" ;;
-        postgres:*realm*) echo 1 ;;
-        backend:bash*) printf 'HTTP/1.1 200 \r\n' ;;
+        postgres:*realm*) echo "${FIX_REALM_ROWS:-1}" ;;
+        backend:bash*) printf 'HTTP/1.1 %s \r\n' "${FIX_READINESS:-200}" ;;
         backend:sh*) return "${FIX_JAVA_TOOL_OPTIONS_STATUS:-0}" ;;
         backend:env) [ -z "${FIX_ENV_FAILS:-}" ] || return 1; printf 'PATH=/usr/bin\nHOSTNAME=backend\n%s' "${FIX_EXTRA_ENV:-}" ;;
-        prometheus:*) printf '%s' '{"data":{"activeTargets":[{"labels":{"job":"hookrelay-backend"},"health":"up"},{"labels":{"job":"prometheus"},"health":"up"},{"labels":{"job":"rabbitmq"},"health":"up"}]}}' ;;
-        alertmanager:wget*) printf '%s' '[{"labels":{"alertname":"HookRelayAlertingHeartbeat"},"status":{"state":"active"},"receivers":[{"name":"heartbeat"}]}]' ;;
-        alertmanager:amtool*) printf 'Alertname                   Starts At\nHookRelayAlertingHeartbeat  2026-12-14 08:00:00 UTC\n' ;;
-        grafana:*) printf '%s' '{"database":"ok"}' ;;
+        prometheus:*) printf '{"data":{"activeTargets":[{"labels":{"job":"hookrelay-backend"},"health":"up"},{"labels":{"job":"prometheus"},"health":"up"},{"labels":{"job":"rabbitmq"},"health":"%s"}]}}' "${FIX_RABBITMQ_TARGET:-up}" ;;
+        alertmanager:wget*) printf '[{"labels":{"alertname":"HookRelayAlertingHeartbeat"},"status":{"state":"active"},"receivers":[{"name":"%s"}]}]' "${FIX_HEARTBEAT_RECEIVER:-heartbeat}" ;;
+        alertmanager:amtool*) printf 'Alertname                   Starts At\n%s  2026-12-14 08:00:00 UTC\n' "${FIX_AMTOOL_ALERT:-HookRelayAlertingHeartbeat}" ;;
+        grafana:*) printf '{"database":"%s"}' "${FIX_GRAFANA_DB:-ok}" ;;
         *) echo "unexpected fake docker call: $service $*" >&2; return 92 ;;
     esac
 }
@@ -269,11 +288,23 @@ docker() {
         self.assertIn('AFTER_DRAIN', new.stdout)
         self.assertNotIn('hookrelay-remote-done-', new.stdout)
 
-    def test_givenTruncatedTransfer_whenRemoteScriptRuns_thenFailsClosedWithoutToken(self):
+    def test_givenTruncatedTransfer_whenRemoteScriptRuns_thenNothingRunsAndItFailsClosed(self):
         r = self.bash("remote_script hr-staging <<'REMOTE'\necho STARTED\nREMOTE\n", success=False,
                       env=dict(FAKE_SSH_TRUNCATE='1'))
+        self.assertNotIn('STARTED', r.stdout)
+        self.assertIn('incomplete script; not run', r.stderr)
+        self.assertEqual(r.returncode, 98)
+
+    def test_givenRemoteExitWithoutToken_whenRemoteScriptRuns_thenOutcomeIsUnknown(self):
+        r = self.bash("remote_script hr-staging <<'REMOTE'\necho STARTED\nexit 0\necho NEVER\nREMOTE\n", success=False)
         self.assertIn('STARTED', r.stdout)
+        self.assertNotIn('NEVER', r.stdout)
         self.assertIn('ended without its completion token', r.stderr)
+
+    def test_givenOutputWithoutFinalNewline_whenRemoteScriptRuns_thenOutputKeptAndTokenStillAccepted(self):
+        r = self.bash("live=$(remote_script hr-staging <<'REMOTE'\nprintf S256\nREMOTE\n)\necho \"[$live]\"\n")
+        self.assertIn('[S256]', r.stdout)
+        self.assertNotIn('hookrelay-remote-done-', r.stdout)
 
     def test_givenFailingRemoteScript_whenRemoteScriptRuns_thenReturnsTheRemoteExitStatus(self):
         r = self.bash("status=0\nremote_script hr-staging <<'REMOTE' || status=$?\necho BEFORE\nexit 7\necho AFTER\nREMOTE\necho \"status=$status\"\n")
@@ -304,10 +335,14 @@ docker() {
     def section13(self, compose=None, files=None, **fixtures):
         """Runs the real §13 remote script locally against fake Docker and host tools."""
         self.bash('remote_script() { cat > "$FAKE_LOG/section13.sh"; }; verify_section13')
-        host = self.root / 'host'
+        host = Path(tempfile.mkdtemp(dir=self.root))
         defaults = {
             'deploy/bin/deploy.sh': '#!/bin/sh\n[ -z "$FIX_DEPLOY_FAILS" ] || exit 1\necho "deploy: environment, secrets, host firewall and Compose configuration are valid"\n',
-            'deploy/bin/host-state.py': '#!/bin/sh\necho "host: unlocked at 2026-12-14T08:00:00Z"\necho "backup-full: OVERDUE"\n',
+            'deploy/bin/host-state.py': '#!/bin/sh\necho "host: ${FIX_HOST_STATE:-unlocked at 2026-12-14T08:00:00Z}"\necho "backup-full: OVERDUE"\n',
+            'releases/image-digest.txt': 'ghcr.io/lord-lava/hookrelay@sha256:' + 'c' * 64 + '\n',
+            'deploy/postgres-image-digest.txt': 'ghcr.io/lord-lava/hookrelay-postgres@sha256:' + 'c' * 64 + '\n',
+            'deploy/keycloak-image-digest.txt': 'ghcr.io/lord-lava/hookrelay-keycloak@sha256:' + 'c' * 64 + '\n',
+            'deploy/frontend-image-digest.txt': 'ghcr.io/lord-lava/hookrelay-frontend@sha256:' + 'c' * 64 + '\n',
             'deploy/.env.prod': 'HOOKRELAY_ENVIRONMENT=staging\nHOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data\n',
             'backend/src/main/resources/application.yml': 'hookrelay:\n  delivery:\n    transport:\n      # ssl-bundle: optional bundle\n',
             'backend/src/main/resources/db/migration/V7__early.sql': '',
@@ -327,25 +362,26 @@ docker() {
         env = dict(self.env, FAKE_ROOT=str(host), FIX_COMPOSE_JSON=json.dumps(config), FIX_DEPLOY_FAILS='')
         env.update(fixtures)
         body = (self.root / 'section13.sh').read_text()
-        return subprocess.run(['bash', '-c', SECTION13_FAKES + body], env=env, capture_output=True, text=True,
-                              timeout=60, stdin=subprocess.DEVNULL)
+        return subprocess.run(['bash', '-c', SECTION13_FAKES + body, 'remote-script', '262fa2f66f80b7d87f049a013078b8dd7308f18c'],
+                              env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
 
-    def test_givenHealthyHost_whenSection13Runs_thenEverySeventeenChecksPass(self):
+    SECTION13_CHECKS = ('deploy-check', 'flyway', 'keycloak-realm', 'readiness', 'pg-volume', 'host-unlocked',
+                        'no-residue', 'java-tool-options', 'no-ssl-env', 'prom-targets', 'heartbeat-route', 'grafana',
+                        'ssl-bundle-config', 'compose-ports', 'compose-profiles', 'spring-profile', 'amtool-heartbeat',
+                        'release-pins')
+
+    def test_givenHealthyHost_whenSection13Runs_thenAllEighteenChecksPassInOrder(self):
         r = self.section13()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(r.stdout.count('PASS  '), 17, r.stdout)
+        self.assertEqual(re.findall(r'(?m)^PASS  (\S+) ', r.stdout), list(self.SECTION13_CHECKS), r.stdout)
         self.assertIn('SECTION 13: ALL PASS', r.stdout)
-        for name in ('deploy-check', 'flyway', 'keycloak-realm', 'readiness', 'pg-volume', 'host-unlocked',
-                     'no-residue', 'java-tool-options', 'no-ssl-env', 'prom-targets', 'heartbeat-route', 'grafana',
-                     'ssl-bundle-config', 'compose-ports', 'compose-profiles', 'spring-profile', 'amtool-heartbeat'):
-            self.assertRegex(r.stdout, rf'(?m)^PASS  {re.escape(name)} ')
         self.assertIn('V61 (newest in the release: V61)', r.stdout)
 
     def test_givenOneFailingCheck_whenSection13Runs_thenOtherChecksStillRunAndScriptFails(self):
         r = self.section13(FIX_DEPLOY_FAILS='1')
         self.assertNotEqual(r.returncode, 0)
         self.assertRegex(r.stdout, r'(?m)^FAIL  deploy-check ')
-        self.assertEqual(r.stdout.count('PASS  '), 16, r.stdout)
+        self.assertEqual(r.stdout.count('PASS  '), 17, r.stdout)
         self.assertIn('SECTION 13: 1 FAILED', r.stdout)
 
     def test_givenUnreadableBackendEnvironment_whenSection13Runs_thenSslCheckFailsInsteadOfCountingZero(self):
@@ -370,11 +406,17 @@ docker() {
             'java-tool-options': dict(FIX_JAVA_TOOL_OPTIONS_STATUS='1'),
             'compose-ports': dict(compose={'services': {'caddy': {'ports': ports}, 'backend': {
                 'ports': [{'published': '9090', 'protocol': 'tcp'}], 'environment': {'SPRING_PROFILES_ACTIVE': 'prod'}}}}),
-            'compose-profiles': dict(compose={'services': {'caddy': {'ports': ports}, 'backend': {
-                'profiles': ['debug'], 'environment': {'SPRING_PROFILES_ACTIVE': 'prod'}}}}),
+            'compose-profiles': dict(FIX_PROFILES='debug\n'),
             'spring-profile': dict(compose={'services': {'caddy': {'ports': ports}, 'backend': {
                 'environment': {'SPRING_PROFILES_ACTIVE': 'dev'}}}}),
             'ssl-bundle-config': dict(files={'backend/src/main/resources/application-prod.yml': 'x:\n  ssl-bundle: custom\n'}),
+            'keycloak-realm': dict(FIX_REALM_ROWS='0'),
+            'readiness': dict(FIX_READINESS='503'),
+            'host-unlocked': dict(FIX_HOST_STATE='LOCKED since 2026-12-14T07:00:00Z'),
+            'prom-targets': dict(FIX_RABBITMQ_TARGET='down'),
+            'heartbeat-route': dict(FIX_HEARTBEAT_RECEIVER='page'),
+            'grafana': dict(FIX_GRAFANA_DB='failing'),
+            'amtool-heartbeat': dict(FIX_AMTOOL_ALERT='HookRelayBackendDown'),
         }
         for name, fixture in cases.items():
             with self.subTest(check=name):
@@ -385,8 +427,36 @@ docker() {
 
     def test_givenRestoredVolumeName_whenSection13Runs_thenThePgVolumeIsReadFromTheEnvironmentFile(self):
         env_file = 'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data-20261214T101500Z\n'
-        r = self.section13(files={'deploy/.env.prod': env_file})
-        self.assertRegex(r.stdout, r'(?m)^PASS  pg-volume +hookrelay-prod_postgres_data-20261214T101500Z on the data disk')
+        r = self.section13(files={'deploy/.env.prod': env_file}, FIX_MOUNTED='hookrelay-prod_postgres_data-20261214T101500Z')
+        self.assertRegex(r.stdout, r'(?m)^PASS  pg-volume +hookrelay-prod_postgres_data-20261214T101500Z on the data disk, mounted by postgres')
+
+    def test_givenVolumeDeviation_whenSection13Runs_thenPgVolumeFails(self):
+        cases = {
+            'off the data disk': dict(FIX_MOUNTPOINT='/var/lib/docker/volumes/hookrelay-prod_postgres_data/_data'),
+            'not the mounted volume': dict(FIX_MOUNTED='hookrelay-prod_postgres_data-old'),
+            'missing name': dict(files={'deploy/.env.prod': 'HOOKRELAY_ENVIRONMENT=staging\n'}),
+            'invalid name': dict(files={'deploy/.env.prod': 'HOOKRELAY_PG_VOLUME=../escape\n'}),
+            'postgres stopped': dict(FIX_STOPPED='postgres'),
+        }
+        for name, fixture in cases.items():
+            with self.subTest(case=name):
+                r = self.section13(**fixture)
+                self.assertRegex(r.stdout, r'(?m)^FAIL  pg-volume ')
+                self.assertNotEqual(r.returncode, 0)
+
+    def test_givenOtherReleaseOnTheHost_whenSection13Runs_thenReleasePinsFails(self):
+        cases = {
+            'other checkout': dict(FIX_HEAD='ffffffffffffffffffffffffffffffffffffffff'),
+            'dirty checkout': dict(FIX_DIRTY=' M deploy/compose.prod.yml\n'),
+            'rolled-back backend': dict(FIX_OTHER_IMAGE='backend'),
+            'other frontend': dict(FIX_OTHER_IMAGE='frontend'),
+            'keycloak stopped': dict(FIX_STOPPED='keycloak'),
+        }
+        for name, fixture in cases.items():
+            with self.subTest(case=name):
+                r = self.section13(**fixture)
+                self.assertRegex(r.stdout, r'(?m)^FAIL  release-pins ')
+                self.assertNotEqual(r.returncode, 0)
 
     def recheck_state(self):
         self.checkpoint('03').write_text('2026-12-13T08:00:00Z ATTESTED\n')
@@ -607,7 +677,7 @@ ssh() { cat > "$FAKE_LOG/sas-stdin"; }
     def test_givenUnexpectedPolicies_whenRevokeDrill_thenRefusesAndNeverDeletes(self):
         owned = f'{self.MARKER}|rl|2026-12-14T00:00:00Z'
         cases = {
-            'no owned rl policy': [self.RWDL],
+            'no owned rl policy, other policy': [self.RWDL, 'other|r|2026-12-20T00:00:00Z'],
             'two rwdl policies': [owned, self.RWDL, 'second-rw|rwdl|2027-01-01T00:00:00Z'],
             'unknown policy': [owned, self.RWDL, 'other|r|2026-12-20T00:00:00Z'],
             'foreign rl policy': ['drill-20261201000000-ffffffff|rl|2026-12-02T00:00:00Z', self.RWDL],
@@ -620,6 +690,16 @@ ssh() { cat > "$FAKE_LOG/sas-stdin"; }
                 self.assertEqual(self.deleted(), '')
                 self.assertTrue((self.state / 'drill-policy-name').exists())
                 self.assertIn('refusing deletion', r.stderr)
+
+    def test_givenOnlyTheRwdlPolicyLeft_whenRevokeDrill_thenNothingIsDeletedAndMarkerCleared(self):
+        # The create never took effect, or the delete did and the run stopped before clearing the marker.
+        r = self.revoke([self.RWDL], success=True)
+        self.assertEqual(self.deleted(), '')
+        self.assertFalse((self.state / 'drill-policy-name').exists())
+        self.assertIn('nothing was deleted', r.stdout)
+        self.assertIn('step=revoke-drill status=PASS detail=already-absent', (self.state / 'deploy.log').read_text())
+        r = self.revoke([self.RWDL], success=False, FAKE_REMOTE_STATUS='1')
+        self.assertTrue((self.state / 'drill-policy-name').exists())
 
     def test_givenActiveDrillOrForeignMarker_whenRevokeDrill_thenRefusesBeforeAnyDeletion(self):
         owned = [f'{self.MARKER}|rl|2026-12-14T00:00:00Z', self.RWDL]
@@ -651,7 +731,7 @@ ssh() { cat > "$FAKE_LOG/sas-stdin"; }
         self.assertFalse((self.state / 'drill-policy-name').exists())
 
     def test_givenDefiniteDrillFailure_whenRestoreDrill_thenPolicyIsRevokedAndStageFails(self):
-        for status in (1, 3, 97):
+        for status in (1, 3, 98):
             with self.subTest(exit=status):
                 for name in ('deleted', 'created'):
                     (self.root / name).unlink(missing_ok=True)
@@ -660,6 +740,17 @@ ssh() { cat > "$FAKE_LOG/sas-stdin"; }
                 self.assertEqual(self.deleted().count('policy delete'), 1)
                 self.assertFalse((self.state / 'drill-policy-name').exists())
                 self.assertNotIn('NEVERPRINTSAS', r.stdout + r.stderr)
+
+    def test_givenHostOrBootGuardStop_whenRestoreDrill_thenPolicyAndMarkerAreKeptForRecovery(self):
+        for status in (96, 97):
+            with self.subTest(exit=status):
+                for name in ('deleted', 'created'):
+                    (self.root / name).unlink(missing_ok=True)
+                (self.state / 'drill-policy-name').unlink(missing_ok=True)
+                r = self.drill(status, success=False)
+                self.assertIn('did not start', r.stderr)
+                self.assertEqual(self.deleted(), '')
+                self.assertTrue((self.state / 'drill-policy-name').exists())
 
     def test_givenUncertainDrillOutcome_whenRestoreDrill_thenPolicyAndMarkerAreKept(self):
         for status in (255, 124, 130):
@@ -823,9 +914,9 @@ curl() {
     # ==================== ATTESTATION AND PROCESS TESTS ====================
 
     def test_givenUnknownOrMissingLabel_whenManualStageAttested_thenRefusedWithoutCheckpoint(self):
-        for label in ('Snehil', 'operator@example.invalid', 'delegated', ''):
+        for label in ('Some Operator', 'operator@example.invalid', 'delegated', ''):
             with self.subTest(label=label):
-                r = self.bash(f"ok() {{ :; }}; run_step 15 test ok <<< {label!r}", success=False)
+                r = self.bash(f"ok() {{ :; }}; printf '%s\\n' {label!r} {label!r} {label!r} | run_step 15 test ok", success=False)
                 self.assertIn('attestation label', r.stderr)
                 self.assertFalse(self.checkpoint('15').exists())
         self.bash('ok() { :; }; run_step 20 test ok < /dev/null', success=False)
@@ -873,7 +964,7 @@ curl() {
         self.assertEqual(after, dict(before, operator_ip='198.51.100.20'))
         self.assertIn('hr-staging 198.51.100.20', (self.root / 'remote.calls').read_text())
         self.assertIn('-n hr-staging-receiver true', (self.root / 'ssh.calls').read_text())
-        self.assertIn('step=operator-ip status=UPDATED', (self.state / 'deploy.log').read_text())
+        self.assertIn('step=update-operator-ip status=PASS', (self.state / 'deploy.log').read_text())
         self.assertNotIn('198.51.100.20', (self.state / 'deploy.log').read_text())
 
     def test_givenHostAllowlistMismatch_whenUpdateOperatorIp_thenManifestUnchanged(self):
@@ -918,7 +1009,6 @@ curl() {
             'maintainer recipient': (dict(HR_STAGING_MAINTAINER_RECIPIENT='age1pq1' + 'q' * 10), 'maintainer recipient must be'),
             'shared recipient': (dict(HR_STAGING_DUMPS_RECIPIENT='age1' + 'a' * 58), 'recipients must be distinct'),
             'acme email': (dict(HR_ACME_EMAIL='not-an-address'), 'invalid ACME email'),
-            'private address': (dict(HR_OPERATOR_IP='10.0.0.8'), 'public IPv4 address allowlisted'),
             'documentation address': (dict(HR_OPERATOR_IP='192.0.2.10'), 'public IPv4 address allowlisted'),
             'IPv6 address': (dict(HR_OPERATOR_IP='2001:db8::10'), 'public IPv4 address allowlisted'),
             'not an address': (dict(HR_OPERATOR_IP='staging-laptop'), 'must be an IPv4 address'),
@@ -1033,5 +1123,49 @@ az() {
             with self.subTest(entry=entry):
                 r = self.bash('validate_store', success=False, env=self.store(extra_entries=(entry,)))
                 self.assertIn('unexpected staging store entry', r.stderr)
+
+    # ==================== REVIEW FOLLOW-UP TESTS ====================
+
+    def test_givenRunnerSource_whenScanned_thenOnlyTheUnlockSasAndRemoteScriptGiveSshInput(self):
+        code = [line for line in SOURCE.splitlines() if not line.lstrip().startswith('#')]
+        with_input = [line.strip() for line in code
+                      if re.search(r'(?<![-\w])ssh "\$', line) and 'ssh -n' not in line]
+        self.assertEqual(len(with_input), 3, with_input)
+        self.assertTrue(any('| ssh "$host" "$command" |' in line for line in with_input))
+        self.assertTrue(any("unlock.sh --defer-overdue' < \"$HR_STAGING_HOST_AGEKEY\"" in line for line in with_input))
+        self.assertTrue(any('drill-secrets/pgbackrest-repo1-azure-key' in line for line in with_input))
+
+    def test_givenMistypedLabel_whenAttested_thenAskedAgainAndTheValidLabelIsRecorded(self):
+        r = self.bash("ok() { :; }; printf 'maintainr\\nmaintainer\\n' | run_step 21 test ok")
+        self.assertIn('attempt 1 of 3', r.stderr)
+        self.assertTrue(self.checkpoint('21').read_text().strip().endswith(' ATTESTED by=maintainer'))
+
+    def test_givenNoDeploymentState_whenOperatorModeRuns_thenRefusedBeforeAnyCheck(self):
+        for args in (['--recheck', '13'], ['--revoke-drill'], ['--update-operator-ip']):
+            with self.subTest(args=args):
+                r = subprocess.run(['bash', str(SCRIPT), *args], env=self.env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn('set GD_LOCAL to the directory the deployment used', r.stderr)
+                self.assertFalse((self.root / '.hookrelay-staging-deploy.lock').exists())
+
+    def loaded_allowlist(self, v4, v6=''):
+        start = SOURCE.index('import ipaddress,re,subprocess,sys\ndef loaded(name):')
+        code = SOURCE[start:SOURCE.index('\nPYCODE', start)]
+        nft = self.fakes / 'nft'
+        nft.write_text('#!/usr/bin/env bash\n[ "$1 $2 $3 $4" = "list set inet hookrelay_egress" ] || exit 2\n'
+                       'case "$5" in ssh_allowed_v4) e=$FIX_V4 ;; ssh_allowed_v6) e=$FIX_V6 ;; *) exit 3 ;; esac\n'
+                       'printf "table inet hookrelay_egress {\\n\\tset %s {\\n\\t\\ttype ipv4_addr\\n\\t\\tflags interval\\n" "$5"\n'
+                       '[ -z "$e" ] || printf "\\t\\telements = { %s }\\n" "$e"\n'
+                       'printf "\\t}\\n}\\n"\n')
+        nft.chmod(0o755)
+        return subprocess.run(['python3', '-I', '-c', code, '198.51.100.20'], capture_output=True, text=True,
+                              env=dict(self.env, FIX_V4=v4, FIX_V6=v6))
+
+    def test_givenLoadedSshSets_whenOperatorAddressChecked_thenOnlyExactlyTheNewAddressPasses(self):
+        self.assertEqual(0, self.loaded_allowlist('198.51.100.20').returncode)
+        for v4, v6 in (('192.0.2.10, 198.51.100.20', ''), ('198.51.100.0/24', ''), ('', ''),
+                       ('198.51.100.20', '2001:db8::10'), ('192.0.2.10', '')):
+            with self.subTest(v4=v4, v6=v6):
+                self.assertNotEqual(0, self.loaded_allowlist(v4, v6).returncode)
 
 if __name__ == '__main__': unittest.main(verbosity=2)

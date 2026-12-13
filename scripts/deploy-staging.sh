@@ -117,6 +117,7 @@ on_exit() {
     case "$CURRENT_STEP" in
       recheck-13) printf '\ndeploy-staging: the §13 re-verification failed; no checkpoint was changed.\n' >&2 ;;
       revoke-drill) printf '\ndeploy-staging: the drill revocation did not complete; its marker is kept.\n' >&2 ;;
+      update-operator-ip) printf '\ndeploy-staging: the operator address was not recorded; the deployment state is unchanged.\n' >&2 ;;
       *) printf '\ndeploy-staging: stopped in section %s; successful earlier sections remain checkpointed.\n' "$CURRENT_STEP" >&2 ;;
     esac
   fi
@@ -170,13 +171,16 @@ is_done() {
 
 # Who attests a manual or operator-confirmed section, from a fixed set: never a name or an address.
 attestation_label() {
-  local label
-  printf '\nWho attests §%s? Type maintainer, or delegated:assistant for work done on behalf of the maintainer: ' "$1" >&2
-  IFS= read -r label || die "no attestation label for §$1"
-  case "$label" in
-    maintainer|delegated:assistant) printf '%s\n' "$label" ;;
-    *) die "attestation label must be maintainer or delegated:assistant" ;;
-  esac
+  local label attempt
+  for attempt in 1 2 3; do
+    printf '\nWho attests §%s? Type maintainer, or delegated:assistant for work done on behalf of the maintainer: ' "$1" >&2
+    IFS= read -r label || die "no attestation label for §$1"
+    case "$label" in
+      maintainer|delegated:assistant) printf '%s\n' "$label"; return 0 ;;
+      *) warn "attestation label must be maintainer or delegated:assistant (attempt $attempt of 3)" ;;
+    esac
+  done
+  die "attestation label must be maintainer or delegated:assistant"
 }
 
 mark_done() {
@@ -513,9 +517,10 @@ scp() {
 # input (`docker compose exec -T` forwards it, as deploy.sh --check does) consumed the rest of the
 # script; bash then reached EOF and exited 0 without running the remaining checks. Here the remote
 # side reads the whole script first and runs it with /dev/null as standard input. The script's last
-# command prints a per-call random token, which must be the last output line: a script that stops
-# early without failing, or arrives truncated, fails closed. Errexit is off inside the `if`, so the
-# pipeline's members must fail explicitly. Arguments become positional parameters ($1, $2, ...).
+# command prints a per-call random token. The remote side refuses (exit 98) a script that does not
+# end with that command, so a truncated transfer runs nothing; locally the token must end the last
+# output line, so a script that stops early without failing fails closed too. Errexit is off inside
+# the `if`, so the pipeline's members must fail explicitly. Arguments become $1, $2, ...
 remote_script() {
   local host=$1 token body arg command
   local -a statuses
@@ -524,7 +529,7 @@ remote_script() {
     die "could not create a completion token"
   [[ "$token" =~ ^hookrelay-remote-done-[0-9a-f]{32}$ ]] || die "invalid completion token"
   body=$(cat) || die "could not read the remote script"
-  command="sudo -n bash -c 'script=\$(cat); exec bash -c \"\$script\" remote-script \"\$@\" </dev/null' remote-script"
+  command="sudo -n bash -c 'script=\$(cat); token=\$1; shift; case \$script in *\"\$token\") ;; *) echo \"remote-script: incomplete script; not run\" >&2; exit 98 ;; esac; exec bash -c \"\$script\" remote-script \"\$@\" </dev/null' remote-script '$token'"
   for arg in "$@"; do
     [[ "$arg" =~ ^[A-Za-z0-9._:/@+=-]+$ ]] || die "unsafe remote script argument"
     command+=" '$arg'"
@@ -539,14 +544,16 @@ remote_script() {
   die "the remote script on $host ended without its completion token; its outcome is unknown"
 }
 
-# Passes every line through except the token, and succeeds only if the token was the last line.
+# Passes the output through without the token and succeeds only if the token ends the last line
+# (it follows output that lacked a final newline on the same line).
 require_token() {
   local token=$1 line last=""
   while IFS= read -r line || [ -n "$line" ]; do
     last=$line
-    [ "$line" = "$token" ] || printf '%s\n' "$line"
+    line=${line%"$token"}
+    [ -z "$line" ] && [ "$last" != "$line" ] || printf '%s\n' "$line"
   done
-  [ "$last" = "$token" ]
+  [[ "$last" == *"$token" ]]
 }
 
 check_one_host() {
@@ -1137,11 +1144,12 @@ REMOTE
 # §13's assertions (runbook section 13), read-only so that --recheck 13 can repeat them on a live
 # host. Every check runs and prints one PASS or FAIL line; any FAIL fails the script. Each check
 # fails explicitly (no errexit inside `if`), and the output holds versions, status lines, counts
-# and fixed messages, never an environment value or a secret.
+# and fixed messages, never an environment value or a secret. $1 is the release commit.
 verify_section13() {
-  remote_script "$APP_VM" <<'REMOTE'
+  remote_script "$APP_VM" "$EXPECTED_RC_SHA" <<'REMOTE'
 set -uo pipefail
 unset PYTHONOPTIMIZE
+release_commit=${1:?}
 cd /opt/hookrelay || exit 1
 compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml -f deploy/compose.alert-private.yml "$@"; }
 fails=0
@@ -1170,19 +1178,32 @@ c_realm() {
   echo "realm hookrelay present"
 }
 c_readiness() {
-  compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET /actuator/health/readiness HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; sed -n 1p <&3' |
-    tr -d '\r' | grep -E '^HTTP/1\.[01] 200'
+  local status
+  status=$(compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET /actuator/health/readiness HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; sed -n 1p <&3' | tr -d '\r') || return 1
+  grep -Eq '^HTTP/1\.[01] 200' <<< "$status" || { echo "backend readiness answered: ${status:-nothing}"; return 1; }
+  echo "$status"
 }
 c_pg_volume() {
-  # The volume the environment file names: a real restore (GD-4) switches it to a new volume.
-  local volume mountpoint
+  # The volume the environment file names (a real restore, GD-4, switches it), and the one the
+  # running postgres container actually mounts.
+  local volume mountpoint id mounted
   volume=$(sed -n 's/^HOOKRELAY_PG_VOLUME=//p' deploy/.env.prod | tail -n 1)
   [[ "$volume" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "HOOKRELAY_PG_VOLUME is missing or invalid"; return 1; }
   mountpoint=$(docker volume inspect "$volume" --format '{{.Mountpoint}}') || return 1
   [[ "$mountpoint" == /srv/hookrelay-data/docker/volumes/* ]] || { echo "$volume is not on the data disk"; return 1; }
-  echo "$volume on the data disk"
+  id=$(compose ps -q postgres) || return 1
+  [ -n "$id" ] || { echo "postgres is not running"; return 1; }
+  mounted=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Name}}{{end}}{{end}}' "$id") || return 1
+  [ "$mounted" = "$volume" ] || { echo "the running postgres mounts another volume than HOOKRELAY_PG_VOLUME"; return 1; }
+  echo "$volume on the data disk, mounted by postgres"
 }
-c_unlocked() { deploy/bin/host-state.py status | grep '^host: unlocked'; }
+c_unlocked() {
+  local state line
+  state=$(deploy/bin/host-state.py status) || return 1
+  line=$(grep -m 1 '^host: ' <<< "$state" || true)
+  [[ "$line" == 'host: unlocked'* ]] || { echo "${line:-no host state line}"; return 1; }
+  echo "$line"
+}
 c_no_residue() {
   local residue
   residue=$(find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' -o -name '.restore.*' -o -name '.drill.*' \) -print -quit) || return 1
@@ -1234,11 +1255,11 @@ assert got==[("443","tcp","0.0.0.0"),("443","udp","0.0.0.0"),("80","tcp","0.0.0.
 print("only caddy publishes: 80/tcp, 443/tcp, 443/udp on 0.0.0.0")'
 }
 c_compose_profiles() {
-  compose config --format json | python3 -I -c 'import json,sys
-s=json.load(sys.stdin)["services"]
-named=sorted(n for n,v in s.items() if v.get("profiles"))
-assert not named,"services with Compose profiles: "+" ".join(named)
-print("no Compose profiles (%d services)" % len(s))'
+  # `compose config` omits a service whose profile is not enabled, so ask for the profiles directly.
+  local profiles
+  profiles=$(compose config --profiles) || return 1
+  [ -z "$profiles" ] || { echo "Compose profiles defined: $(printf '%s' "$profiles" | tr '\n' ' ')"; return 1; }
+  echo "no Compose profiles"
 }
 c_spring_profile() {
   compose config --format json | python3 -I -c 'import json,sys
@@ -1251,6 +1272,24 @@ c_amtool_heartbeat() {
   listing=$(compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093) || return 1
   grep -q 'HookRelayAlertingHeartbeat' <<< "$listing" || { echo "amtool does not list HookRelayAlertingHeartbeat"; return 1; }
   echo "amtool lists HookRelayAlertingHeartbeat"
+}
+c_release_pins() {
+  # Ties the result to the reviewed release: the checkout, and the four pinned images actually running.
+  local head dirty pair service file pinned id running
+  head=$(git -C /opt/hookrelay rev-parse HEAD) || return 1
+  [ "$head" = "$release_commit" ] || { echo "the checkout is not at the release commit"; return 1; }
+  dirty=$(git -C /opt/hookrelay status --porcelain) || return 1
+  [ -z "$dirty" ] || { echo "the release checkout is not clean"; return 1; }
+  for pair in backend:/var/lib/hookrelay/releases/image-digest.txt postgres:deploy/postgres-image-digest.txt \
+    keycloak:deploy/keycloak-image-digest.txt frontend:deploy/frontend-image-digest.txt; do
+    service=${pair%%:*} file=${pair#*:}
+    pinned=$(cat "$file") || return 1
+    id=$(compose ps -q "$service") || return 1
+    [ -n "$id" ] || { echo "$service is not running"; return 1; }
+    running=$(docker inspect --format '{{.Config.Image}}' "$id") || return 1
+    [ "$running" = "$pinned" ] || { echo "$service does not run the release's pinned image"; return 1; }
+  done
+  echo "checkout at the release commit and clean; backend, postgres, keycloak, frontend run the pinned images"
 }
 check deploy-check       c_deploy_check
 check flyway             c_flyway
@@ -1269,6 +1308,7 @@ check compose-ports      c_compose_ports
 check compose-profiles   c_compose_profiles
 check spring-profile     c_spring_profile
 check amtool-heartbeat   c_amtool_heartbeat
+check release-pins       c_release_pins
 date -u '+checked at %Y-%m-%dT%H:%M:%SZ'
 if [ "$fails" = 0 ]; then echo 'SECTION 13: ALL PASS'; else echo "SECTION 13: $fails FAILED"; exit 1; fi
 REMOTE
@@ -1547,24 +1587,7 @@ cleanup_drill_on_exit() {
   [ "$DRILL_POLICY_ACTIVE" -eq 1 ] || die "no owned drill policy"
   [ "$DRILL_REMOTE_ACTIVE" -eq 0 ] || die "drill still active or uncertain"
   assert_storage_scope
-  remote_script "$APP_VM" <<'REMOTE'
-set -euo pipefail
-unset PYTHONOPTIMIZE
-drill_containers=$(docker ps -a --filter name=hrdrill- --format '{{.Names}}')
-[ -z "$drill_containers" ]
-drill_volumes=$(docker volume ls --filter name=hrdrill- -q)
-[ -z "$drill_volumes" ]
-restore_network=$(docker network ls --filter name=hookrelay-restore -q)
-[ -z "$restore_network" ]
-drill_dirs=$(find /run/hookrelay -maxdepth 1 -name '.drill.*' -print -quit)
-[ -z "$drill_dirs" ]
-if pgrep -f '[/]opt/hookrelay/scripts/backup/restore-(drill|host)\.sh|[s]cripts/backup/restore-(drill|host)\.sh' >/dev/null; then
-  echo "a restore process is active" >&2; exit 1
-else
-  rc=$?; [ "$rc" = 1 ]
-fi
-rm -rf /run/hookrelay/drill-secrets
-REMOTE
+  clear_idle_drill_host
   local rows
   rows=$(policy_entries)
   printf '%s\n' "$rows" | awk -F'|' -v n="$DRILL_POLICY" '$1==n && $2=="rl"{a++} $2=="rwdl"{b++} END{exit !(NR==2 && a==1 && b==1)}' || die "policy ownership/permissions changed; refusing deletion"
@@ -1577,6 +1600,30 @@ REMOTE
   DRILL_POLICY_ACTIVE=0
 }
 
+# Refuses while a drill or restore runs or left anything behind on the host, then removes the drill's
+# tmpfs credential directory. Each refusal names what remains; remove it only once no drill runs.
+clear_idle_drill_host() {
+  remote_script "$APP_VM" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+drill_containers=$(docker ps -a --filter name=hrdrill- --format '{{.Names}}')
+[ -z "$drill_containers" ] || { echo "drill containers remain (hrdrill-*)" >&2; exit 1; }
+drill_volumes=$(docker volume ls --filter name=hrdrill- -q)
+[ -z "$drill_volumes" ] || { echo "drill volumes remain (hrdrill-*)" >&2; exit 1; }
+restore_network=$(docker network ls --filter name=hookrelay-restore -q)
+[ -z "$restore_network" ] || { echo "the network hookrelay-restore remains" >&2; exit 1; }
+drill_dirs=$(find /run/hookrelay -maxdepth 1 -name '.drill.*' -print -quit)
+[ -z "$drill_dirs" ] || { echo "a /run/hookrelay/.drill.* directory remains" >&2; exit 1; }
+if pgrep -f '[/]opt/hookrelay/scripts/backup/restore-(drill|host)\.sh|[s]cripts/backup/restore-(drill|host)\.sh' >/dev/null; then
+  echo "a restore process is active" >&2; exit 1
+else
+  rc=$?; [ "$rc" = 1 ] || { echo "could not check for restore processes" >&2; exit 1; }
+fi
+rm -rf /run/hookrelay/drill-secrets
+printf 'no drill or restore on the host; drill credential directory removed\n'
+REMOTE
+}
+
 restore_drill() {
   local rows expiry attempt drill_status=0
   assert_storage_scope
@@ -1586,19 +1633,19 @@ restore_drill() {
   remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
-[ ! -e /run/hookrelay/drill-secrets ]
+[ ! -e /run/hookrelay/drill-secrets ] || { echo "/run/hookrelay/drill-secrets already exists" >&2; exit 1; }
 restore_network=$(docker network ls --filter name=hookrelay-restore -q)
-[ -z "$restore_network" ]
+[ -z "$restore_network" ] || { echo "the network hookrelay-restore exists" >&2; exit 1; }
 drill_containers=$(docker ps -a --filter name=hrdrill- --format '{{.Names}}')
-[ -z "$drill_containers" ]
+[ -z "$drill_containers" ] || { echo "drill containers exist (hrdrill-*)" >&2; exit 1; }
 drill_volumes=$(docker volume ls --filter name=hrdrill- -q)
-[ -z "$drill_volumes" ]
+[ -z "$drill_volumes" ] || { echo "drill volumes exist (hrdrill-*)" >&2; exit 1; }
 drill_dirs=$(find /run/hookrelay -maxdepth 1 -name '.drill.*' -print -quit)
-[ -z "$drill_dirs" ]
+[ -z "$drill_dirs" ] || { echo "a /run/hookrelay/.drill.* directory exists" >&2; exit 1; }
 if pgrep -f '[/]opt/hookrelay/scripts/backup/restore-(drill|host)\.sh|[s]cripts/backup/restore-(drill|host)\.sh' >/dev/null; then
   echo "a restore process is active" >&2; exit 1
 else
-  rc=$?; [ "$rc" = 1 ]
+  rc=$?; [ "$rc" = 1 ] || { echo "could not check for restore processes" >&2; exit 1; }
 fi
 REMOTE
   confirm "Run the isolated read-only restore drill before creating any synthetic tenants?"
@@ -1647,6 +1694,11 @@ REMOTE
     # 255 is an SSH failure, 124 and above a local timeout or signal: the drill may still be running.
     [ "$drill_status" -lt 124 ] ||
       die "the restore drill's outcome is unknown (exit $drill_status); its policy and marker are kept. Once no drill runs: --revoke-drill"
+    # 96/97: the host's name or boot changed, so the drill never started; the same guard would stop
+    # the cleanup. Investigate (--recover-boot after a reboot), then revoke without the boot guard.
+    case "$drill_status" in 96|97)
+      die "the restore drill did not start: the host's name or boot changed (exit $drill_status); its policy and marker are kept. Investigate, then --revoke-drill" ;;
+    esac
     # The drill script itself exited non-zero: it has ended, so revoke now (the guards still apply).
     DRILL_REMOTE_ACTIVE=0
     warn "the restore drill failed (exit $drill_status); revoking its read/list policy"
@@ -1659,9 +1711,11 @@ REMOTE
 
 # --revoke-drill: recovery after an interrupted §19, with cleanup_drill_on_exit's guards: no drill
 # or restore runs on the host, the container holds exactly the marker's own rl policy and one rwdl
-# policy, and only the marker's policy is deleted. The rwdl policy is never deleted.
+# policy, and only the marker's policy is deleted. The rwdl policy is never deleted. When the rwdl
+# policy is the only one left (the create never took effect, or the delete did and the run stopped
+# before clearing the marker), nothing is deleted: the host is cleared and the marker removed.
 revoke_interrupted_drill() {
-  local marker="$STATE_DIR/drill-policy-name"
+  local marker="$STATE_DIR/drill-policy-name" rows
   [ -f "$marker" ] && [ ! -L "$marker" ] || die "no interrupted-drill marker at $marker; nothing to revoke"
   [ -s "$KNOWN_HOSTS" ] && [ ! -L "$KNOWN_HOSTS" ] || die "missing SSH trust state; investigate"
   DRILL_POLICY=$(cat "$marker")
@@ -1670,6 +1724,17 @@ revoke_interrupted_drill() {
   DRILL_REMOTE_ACTIVE=0
   CURRENT_STEP=revoke-drill
   event revoke-drill STARTED
+  assert_storage_scope
+  rows=$(policy_entries)
+  if printf '%s\n' "$rows" | awk -F'|' '$2=="rwdl"{a++} END{exit !(NR==1 && a==1)}'; then
+    clear_idle_drill_host
+    rm -f "$marker"
+    DRILL_POLICY_ACTIVE=0
+    event revoke-drill PASS already-absent
+    CURRENT_STEP=""
+    printf 'The drill policy no longer exists; nothing was deleted, the marker was removed. Resume runs a fresh §19 drill.\n'
+    return 0
+  fi
   cleanup_drill_on_exit
   event revoke-drill PASS
   CURRENT_STEP=""
@@ -1881,25 +1946,39 @@ assert_live_prereqs() {
 
 # --update-operator-ip: after the operator's public address changed and the NSGs, the storage firewall
 # and the host's §8 allowlist were moved to it (deploy/azure/README.md, "Your address changed"). The
-# manifest records the new HR_OPERATOR_IP only after §8's own check passes for it (egress.conf allows
-# exactly that /32, and the loaded policy is the checkout's) over SSH from the new address, which the
-# host's input chain admits only when the loaded allowlist does. Nobody edits the state by hand.
+# manifest records the new HR_OPERATOR_IP only after §8's check passes for it over SSH from the new
+# address: egress.conf allows exactly that /32, the loaded policy is the checkout's, and the loaded
+# SSH sets hold exactly that address and no IPv6 entry. Nobody edits the state by hand.
 update_operator_ip() {
   [ -f "$MANIFEST" ] && [ -s "$KNOWN_HOSTS" ] && [ ! -L "$KNOWN_HOSTS" ] || die "no deployment state with SSH trust at $STATE_DIR"
   is_done 08 || die "§8 has not installed the host allowlist yet; nothing to update"
   initialise_manifest operator-ip-check
   assert_scope
+  CURRENT_STEP=update-operator-ip
+  event update-operator-ip STARTED
   ssh -n "$RECEIVER_VM" true
   remote_script "$APP_VM" "$HR_OPERATOR_IP" <<'REMOTE'
 set -euo pipefail
+unset PYTHONOPTIMIZE
 operator_ip=$1
 allowed=$(sed -n 's/^HOOKRELAY_SSH_ALLOW_V4=//p' /etc/hookrelay/egress.conf | tail -n 1)
 [ "$allowed" = "${operator_ip}/32" ] || { echo "HOOKRELAY_SSH_ALLOW_V4 is not the new operator address; update §8's allowlist first" >&2; exit 1; }
 /opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded
-printf 'host allowlist names exactly the new operator address and the loaded policy matches it\n'
+# What the kernel enforces, independent of how the loader reads egress.conf.
+python3 -I - "$operator_ip" <<'PYCODE'
+import ipaddress,re,subprocess,sys
+def loaded(name):
+    out=subprocess.run(["nft","list","set","inet","hookrelay_egress",name],capture_output=True,text=True,check=True).stdout
+    m=re.search(r"elements\s*=\s*\{([^}]*)\}",out)
+    return {ipaddress.ip_network(x.strip()) for x in m[1].split(",") if x.strip()} if m else set()
+assert loaded("ssh_allowed_v4")=={ipaddress.ip_network(sys.argv[1]+"/32")},"the loaded SSH allowlist is not exactly the new operator address"
+assert loaded("ssh_allowed_v6")==set(),"the loaded IPv6 SSH allowlist is not empty"
+PYCODE
+printf 'host allowlist, loaded policy and loaded SSH sets name exactly the new operator address\n'
 REMOTE
   initialise_manifest operator-ip-write
-  event operator-ip UPDATED
+  event update-operator-ip PASS
+  CURRENT_STEP=""
   printf 'Deployment state now records the new operator address.\n'
 }
 
@@ -1934,6 +2013,9 @@ main() {
     --update-operator-ip) mode=update-operator-ip ;;
     *) usage >&2; return 2 ;;
   esac
+  if [ "$mode" != deploy ] && [ ! -f "$MANIFEST" ]; then
+    die "no deployment state at $STATE_DIR; set GD_LOCAL to the directory the deployment used"
+  fi
   require_env
   SUBSCRIPTION_ID=$(timeout --foreground 30s "$(type -P az)" account show --query id -o tsv </dev/null)
   [[ "$SUBSCRIPTION_ID" =~ ^[a-fA-F0-9-]{36}$ ]] || die "invalid Azure subscription ID"
