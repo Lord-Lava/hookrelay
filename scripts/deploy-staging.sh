@@ -1024,6 +1024,22 @@ compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health | python3 -c 
 REMOTE
 }
 
+verify_oidc_discovery() {
+  curl -fsS --connect-timeout 10 --max-time 20 "https://$AUTH_HOST/realms/hookrelay/.well-known/openid-configuration" |
+    python3 -c 'import json,sys; d=json.load(sys.stdin); expected="https://"+sys.argv[1]+"/realms/hookrelay"; methods=d.get("code_challenge_methods_supported"); assert d.get("issuer")==expected and isinstance(methods,list) and "S256" in methods,"expected staging issuer and S256 support"; print(d["issuer"],methods)' "$AUTH_HOST"
+}
+
+verify_dashboard_pkce() {
+  local live
+  live=$(ssh "$APP_VM" 'sudo -n docker exec -i hookrelay-prod-postgres-1 psql -U postgres -d keycloak -At -v ON_ERROR_STOP=1' <<'SQL'
+SELECT a.value FROM client c JOIN realm r ON r.id=c.realm_id JOIN client_attributes a ON a.client_id=c.id
+WHERE r.name='hookrelay' AND c.client_id='hookrelay-dashboard' AND a.name='pkce.code.challenge.method';
+SQL
+)
+  [ "$live" = S256 ] || die "staging dashboard client does not require S256"
+  printf '%s\n' "Staging dashboard client requires S256"
+}
+
 verify_certificates() {
   local host cert_file headers code sans
   TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/hookrelay-staging-certs.XXXXXX")
@@ -1052,8 +1068,8 @@ PYCODE
   grep -qi '^strict-transport-security:' "$headers" || die "API response lacks HSTS"
   code=$(curl -sS -o /dev/null -w '%{http_code}' "https://$APP_HOST/actuator/health")
   [ "$code" = 404 ] || die "public actuator returned $code, expected 404"
-  curl -fsS "https://$AUTH_HOST/realms/hookrelay/.well-known/openid-configuration" |
-    python3 -c 'import json,sys; d=json.load(sys.stdin); expected="https://"+sys.argv[1]+"/realms/hookrelay"; assert d.get("issuer")==expected and d.get("code_challenge_methods_supported")==["S256"]; print(d["issuer"],d["code_challenge_methods_supported"])' "$AUTH_HOST"
+  verify_oidc_discovery
+  verify_dashboard_pkce
   code=$(curl -sS -o /dev/null -w '%{http_code}' "https://$AUTH_HOST/admin/")
   [ "$code" = 404 ] || die "Keycloak admin console returned $code, expected 404"
   code=$(curl -sS -o /dev/null -w '%{http_code}' "https://$DASH_HOST/healthz")

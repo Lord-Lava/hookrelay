@@ -167,6 +167,18 @@ docker() {
                 if receiver:
                     self.bash(mock+actual,env=dict(env,MEMORY='0'),success=False)
 
+    def test_discovery_needs_s256_but_can_advertise_plain(self):
+        mock = r"""curl() { printf '{"issuer":"https://%s/realms/hookrelay","code_challenge_methods_supported":%s}' "$ISSUER_HOST" "$METHODS"; }"""
+        env = dict(ISSUER_HOST='auth.staging.hook-relay.dev', METHODS='["plain","S256"]')
+        self.bash(mock+'\nverify_oidc_discovery', env=env)
+        self.bash(mock+'\nverify_oidc_discovery', env=dict(env,METHODS='["plain"]'), success=False)
+        self.bash(mock+'\nverify_oidc_discovery', env=dict(env,ISSUER_HOST='wrong.invalid'), success=False)
+
+    def test_dashboard_client_must_require_s256(self):
+        self.bash('ssh() { echo S256; }; verify_dashboard_pkce')
+        self.bash('ssh() { echo plain; }; verify_dashboard_pkce', success=False)
+        self.bash('ssh() { printf "S256\\nS256\\n"; }; verify_dashboard_pkce', success=False)
+
     def test_initial_tls_wait_is_read_only_and_retries_handshake(self):
         mock = r"""
 n=0

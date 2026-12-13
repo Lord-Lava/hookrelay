@@ -686,7 +686,9 @@ option.) Expected: for each name an issuer with `O=Let's Encrypt` (or `O = Let's
 `issuer ok`, the name itself as the only DNS entry of
 the subject alternative name, and an end date about 90 days ahead; `HTTP/2 401` (or `HTTP/1.1 401`)
 with `strict-transport-security`; `404`; `https://auth.staging.hook-relay.dev/realms/hookrelay
-['S256']`; `404`; `200`; `308` (Caddy's redirect to HTTPS). Keep the `caddy_data` volumes:
+with `S256` advertised (realm discovery may also list `plain`); `404`; `200`; `308`
+(Caddy's redirect to HTTPS). Independently verify that the live `hookrelay-dashboard` client sets
+`pkce.code.challenge.method=S256`; realm-wide discovery does not establish client enforcement. Keep the `caddy_data` volumes:
 Let's Encrypt allows 5 duplicate certificates per week per name set
 ([certificate-acme-failure.md](../runbooks/certificate-acme-failure.md)).
 
