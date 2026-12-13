@@ -156,6 +156,7 @@ costs one line either way.
 |---|---|---|
 | v0.3.0 | [docs/release-notes/v0.3.0.md](release-notes/v0.3.0.md) | PostgreSQL's external data volume (`HOOKRELAY_PG_VOLUME`, `HOOKRELAY_HOST_NAME`; the scripted restore); the dashboard's first deployment (`HOOKRELAY_FRONTEND_IMAGE`, `frontend-image-digest.txt`, `HOOKRELAY_CONSOLE_ENABLED=true`); on-host monitoring (ADR-040): secrets, `egress.conf`, settings, the Healthchecks.io checks |
 | v0.3.1 | [docs/release-notes/v0.3.1.md](release-notes/v0.3.1.md) | before the checkout, confirm in `sops edit` that `alertmanager-heartbeat-url` ends with the check's UUID or slug; deploy with `unlock.sh` (it renders the derived secret `alertmanager-heartbeat-fail-url` of decision 47); then prove the alert-email failure signal once on the beta host |
+| v0.4.0 | [docs/release-notes/v0.4.0.md](release-notes/v0.4.0.md) | reload the firewall right after the checkout (Keycloak's SMTP chain admits TCP 465 alone); Keycloak's SMTP through Resend stays off until the operator enables it (the beta and staging only, after staging's verification window and the beta's `/fail` proof) |
 
 ## Dry run
 
