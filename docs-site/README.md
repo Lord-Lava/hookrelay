@@ -44,7 +44,8 @@ file system, and with the repository and the installed tree mounted read-only, s
 can write code that your host would execute later. Each run first probes that isolation and stops if
 a write succeeds (`scripts/run-in-container.sh --self-test` runs the probe alone). `npm run lint` and
 `npm test` stop on the host with a message that names this command: they need the marker that only
-the container sets (`scripts/require-container.ts`). The scripts run
+the container sets (`scripts/require-container.ts`). That guard does not cover an editor's ESLint
+integration, which would load the plugin on your host: keep it off for `docs-site/`. The scripts run
 on the image's Node.js 26.14.0, not the pinned 26.15.0. The script needs an installed tree for Linux
 with glibc on your machine's architecture. On Linux (glibc) that is the `npm ci` above; elsewhere,
 install one in a separate directory and pass it in:

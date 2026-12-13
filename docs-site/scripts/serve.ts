@@ -36,8 +36,9 @@ const QUALITY = /^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
 
 /**
  * Whether an Accept-Encoding value accepts gzip: a gzip entry with no parameter, or with exactly one
- * parameter that is a valid q above zero (RFC 9110 section 12.4.2: `OWS ";" OWS "q=" qvalue`; any
- * other parameter, or a space around "=", makes the entry invalid, so it does not count). Parsed in
+ * parameter that is a valid q above zero (RFC 9110 section 12.4.2: `OWS ";" OWS "q=" qvalue`). The
+ * first gzip entry decides: any other parameter, or a space around "=", makes it invalid, and the
+ * server does not compress. Parsed in
  * linear time without a backtracking expression: the value is split on commas and each entry on
  * semicolons, every part trimmed; only the short q token is matched, by an anchored expression with
  * bounded repetition. A value longer than MAX_ACCEPT_ENCODING_LENGTH is declined.
