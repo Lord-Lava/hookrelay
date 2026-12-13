@@ -40,6 +40,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param organizationAuditAge age from which {@code organization_audit_events} rows are deleted
  *     (default 400 days, approved 2026-12-05), at least {@value #MIN_ORGANIZATION_AUDIT_AGE_DAYS}
  *     days (step A.3 of {@code docs/AUTH_PLAN.md}, ADR-031)
+ * @param emailMessageAge age after reaching a terminal state from which an {@code email_messages}
+ *     row is deleted (default 30 days, approved 2026-12-12; rule R11 of {@code docs/EMAIL_PLAN.md}
+ *     Section 14.1), at least {@value #MIN_EMAIL_MESSAGE_AGE_DAYS} days; the content was wiped at
+ *     the terminal transition, so only delivery metadata ages out
  */
 @ConfigurationProperties(prefix = "hookrelay.retention", ignoreUnknownFields = false)
 public record RetentionProperties(
@@ -53,7 +57,8 @@ public record RetentionProperties(
     Duration deletedRowAge,
     Duration auditAge,
     Duration fanoutRejectionAge,
-    Duration organizationAuditAge) {
+    Duration organizationAuditAge,
+    Duration emailMessageAge) {
 
   /** Largest {@code batch-size}. */
   public static final int MAX_BATCH_SIZE = 1000;
@@ -70,6 +75,9 @@ public record RetentionProperties(
   /** Shortest {@code organization-audit-age}, in days. */
   public static final int MIN_ORGANIZATION_AUDIT_AGE_DAYS = 90;
 
+  /** Shortest {@code email-message-age}, in days. */
+  public static final int MIN_EMAIL_MESSAGE_AGE_DAYS = 7;
+
   public RetentionProperties {
     enabled = enabled != null && enabled;
     interval = interval == null ? Duration.ofMinutes(10) : interval;
@@ -83,6 +91,7 @@ public record RetentionProperties(
     fanoutRejectionAge = fanoutRejectionAge == null ? Duration.ofDays(30) : fanoutRejectionAge;
     organizationAuditAge =
         organizationAuditAge == null ? Duration.ofDays(400) : organizationAuditAge;
+    emailMessageAge = emailMessageAge == null ? Duration.ofDays(30) : emailMessageAge;
 
     if (!isPositive(interval) || initialDelay.isNegative()) {
       throw new IllegalArgumentException(
@@ -127,12 +136,18 @@ public record RetentionProperties(
               + MIN_ORGANIZATION_AUDIT_AGE_DAYS
               + " days");
     }
+    if (emailMessageAge.compareTo(Duration.ofDays(MIN_EMAIL_MESSAGE_AGE_DAYS)) < 0) {
+      throw new IllegalArgumentException(
+          "hookrelay.retention.email-message-age must be at least "
+              + MIN_EMAIL_MESSAGE_AGE_DAYS
+              + " days");
+    }
   }
 
   /** The defaults of every setting (the job disabled). */
   public static RetentionProperties defaults() {
     return new RetentionProperties(
-        null, null, null, null, null, null, null, null, null, null, null);
+        null, null, null, null, null, null, null, null, null, null, null, null);
   }
 
   private static boolean isPositive(Duration duration) {

@@ -471,6 +471,51 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertNoWholeTableWork(nodes);
   }
 
+  @ParameterizedTest(name = "plan_cache_mode={0}")
+  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  void givenEmailMessages_whenExplainEmailPurge_thenTerminalIndexInOrder(String planCacheMode)
+      throws SQLException, IOException {
+    // Given: 20,000 email rows (rule R11, docs/EMAIL_PLAN.md Section 14.1): half terminal 60 days
+    // ago, a quarter terminal 3 days ago, a quarter still waiting
+    jdbc.update(
+        """
+        INSERT INTO email_messages(id, kind, template_version, organization_id, recipient_address,
+          subject_type, subject_id, dedupe_key, priority, state, content_ciphertext, content_nonce,
+          content_key_version, available_at, expires_at, created_at, sent_at, terminal_at)
+        SELECT gen_random_uuid(), 'API_KEY_CREATED', 1, ?, 'plan@example.com', 'API_KEY',
+          gen_random_uuid(), 'API_KEY_CREATED:' || g, 1,
+          CASE WHEN g % 4 = 3 THEN 'PENDING' ELSE 'SENT' END,
+          CASE WHEN g % 4 = 3 THEN '\\x00'::bytea END,
+          CASE WHEN g % 4 = 3 THEN decode('000000000000000000000000', 'hex') END,
+          CASE WHEN g % 4 = 3 THEN 'v1' END,
+          t.moment, t.moment + interval '23 hours', t.moment,
+          CASE WHEN g % 4 <> 3 THEN t.moment END, CASE WHEN g % 4 <> 3 THEN t.moment END
+        FROM generate_series(1, 20000) g
+        CROSS JOIN LATERAL (
+          SELECT clock_timestamp() - CASE WHEN g % 4 < 2 THEN interval '60 days'
+            ELSE interval '3 days' END + g * interval '10 milliseconds' AS moment) t
+        """,
+        organizationId);
+    jdbc.execute("ANALYZE email_messages");
+
+    // When: rule R11 with its 30-day age and a batch of 500
+    JsonNode explain =
+        explain(
+            "email-messages-" + planCacheMode,
+            planCacheMode,
+            RetentionStore.emailMessagePurgeStatement(),
+            "bigint, integer",
+            "2592000, 500");
+
+    // Then: the selection walks idx_email_messages_terminal and stops at its limit
+    List<JsonNode> nodes = nodes(explain);
+    assertThat(nodes).anyMatch(n -> isIndexScan(n, "idx_email_messages_terminal"));
+    assertThat(nodes)
+        .filteredOn(n -> n.path("Node Type").asString().equals("Seq Scan"))
+        .noneMatch(n -> n.path("Relation Name").asString().equals("email_messages"));
+    assertNoWholeTableWork(nodes);
+  }
+
   // ==================== GATE SELF-TESTS ====================
 
   /**

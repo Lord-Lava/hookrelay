@@ -464,6 +464,7 @@ The files hold invitation links, which are secrets; they disappear with the cont
 | `hookrelay.retention.audit-age` | `HOOKRELAY_RETENTION_AUDITAGE` (relaxed) | `90d` | = | = | = | = | = | internal | R5.2 |
 | `hookrelay.retention.fanout-rejection-age` | `HOOKRELAY_RETENTION_FANOUTREJECTIONAGE` (relaxed) | `30d` | = | = | = | = | = | internal | R5.5 |
 | `hookrelay.retention.organization-audit-age` | `HOOKRELAY_RETENTION_ORGANIZATIONAUDITAGE` (relaxed) | `400d` (APPROVED 2026-12-05); at least `90d`; rule R8 purges `organization_audit_events` rows older than this | = | = | = | = | = | internal | A.3 |
+| `hookrelay.retention.email-message-age` | `HOOKRELAY_RETENTION_EMAILMESSAGEAGE` (relaxed) | `30d` (APPROVED 2026-12-12); at least `7d`; rule R11 purges terminal `email_messages` rows (sent, failed, cancelled) this long after their terminal transition; their content was wiped at that transition, so only delivery metadata ages out; a waiting or sending row is never purged | = | = | = | = | = | internal | EMAIL E5 |
 
 ### Local Compose and tooling variables
 

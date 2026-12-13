@@ -74,6 +74,7 @@ class RetentionPropertiesBindingTest {
         "deleted-row-age=6d",
         "audit-age=0s",
         "fanout-rejection-age=0s",
+        "email-message-age=6d23h",
         "interval=0s",
         "initial-delay=-1s",
         "event-retension=30d"
@@ -98,6 +99,7 @@ class RetentionPropertiesBindingTest {
             PREFIX + "event-retention=30d",
             PREFIX + "outbox-published-age=1h",
             PREFIX + "deleted-row-age=7d",
+            PREFIX + "email-message-age=7d",
             PREFIX + "batch-size=1000",
             PREFIX + "max-batches-per-run=1",
             PREFIX + "initial-delay=0s")
@@ -108,6 +110,7 @@ class RetentionPropertiesBindingTest {
           assertThat(properties.eventRetention()).isEqualTo(Duration.ofDays(30));
           assertThat(properties.outboxPublishedAge()).isEqualTo(Duration.ofHours(1));
           assertThat(properties.deletedRowAge()).isEqualTo(Duration.ofDays(7));
+          assertThat(properties.emailMessageAge()).isEqualTo(Duration.ofDays(7));
           assertThat(properties.batchSize()).isEqualTo(1000);
         });
   }
@@ -131,6 +134,7 @@ class RetentionPropertiesBindingTest {
       assertThat(properties.outboxPublishedAge()).isEqualTo(Duration.ofHours(24));
       assertThat(properties.deletedRowAge()).isEqualTo(Duration.ofDays(30));
       assertThat(properties.auditAge()).isEqualTo(Duration.ofDays(90));
+      assertThat(properties.emailMessageAge()).isEqualTo(Duration.ofDays(30));
     });
   }
 

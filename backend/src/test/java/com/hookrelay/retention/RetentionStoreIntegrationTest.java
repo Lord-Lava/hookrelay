@@ -673,6 +673,77 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(fixtures.count("organization_invitations")).isZero();
   }
 
+  // ==================== EMAIL MESSAGE RULE TESTS (R11, docs/EMAIL_PLAN.md Section 14.1) ====
+
+  @Test
+  void givenTerminalEmailOlderThanThirtyDays_whenRetentionRuns_thenDeleted() {
+    // Given: terminal rows 31 and 29 days past their terminal transition, and a message that is
+    // still waiting or sending although it was created 90 days ago
+    UUID sentOld = emailRow("SENT", days(31));
+    UUID failedOld = emailRow("FAILED", days(31));
+    UUID cancelledOld = emailRow("CANCELLED", days(31));
+    UUID sentYoung = emailRow("SENT", days(29));
+    UUID failedYoung = emailRow("FAILED", days(29));
+    UUID pending = emailRow("PENDING", null);
+    UUID retryScheduled = emailRow("RETRY_SCHEDULED", null);
+    UUID sending = emailRow("SENDING", null);
+
+    // When
+    RetentionRun run = job.runOnce();
+
+    // Then: rule R11 deletes only terminal rows past the age
+    assertThat(run.failedRules()).isEmpty();
+    assertThat(run.deletedFrom(RetentionTable.EMAIL_MESSAGES)).isEqualTo(3);
+    assertThat(run.batches()).containsEntry(RetentionRule.EMAIL_MESSAGES, 1);
+    for (UUID gone : List.of(sentOld, failedOld, cancelledOld)) {
+      assertThat(fixtures.exists("email_messages", "id", gone)).isFalse();
+    }
+    for (UUID kept : List.of(sentYoung, failedYoung, pending, retryScheduled, sending)) {
+      assertThat(fixtures.exists("email_messages", "id", kept)).isTrue();
+    }
+    assertThat(
+            registry
+                .get(RetentionJob.DELETED_METRIC)
+                .tag("table", "email_messages")
+                .counter()
+                .count())
+        .isEqualTo(3.0);
+  }
+
+  @Test
+  void givenTerminalEmailAroundTheAge_whenPurged_thenOnlyThoseStrictlyOlderGo() {
+    // Given: ages one hour either side of a 30-day cut-off, and one a minute inside it
+    UUID before = emailRow("SENT", days(30).plusHours(1));
+    UUID inside = emailRow("SENT", days(30).minusMinutes(1));
+    UUID after = emailRow("SENT", days(30).minusHours(1));
+
+    // When
+    BatchResult result = store.purgeEmailMessages(Duration.ofDays(30), 500);
+
+    // Then
+    assertThat(result.deleted()).containsExactly(Map.entry(RetentionTable.EMAIL_MESSAGES, 1));
+    assertThat(fixtures.exists("email_messages", "id", before)).isFalse();
+    assertThat(fixtures.exists("email_messages", "id", inside)).isTrue();
+    assertThat(fixtures.exists("email_messages", "id", after)).isTrue();
+  }
+
+  @Test
+  void givenTerminalEmailsPastAge_whenPurgeInBatches_thenAtMostBatchRowsPerStatement() {
+    // Given: five cancelled messages 40 days past their terminal transition
+    for (int index = 0; index < 5; index++) {
+      emailRow("CANCELLED", days(40));
+    }
+
+    // When
+    BatchResult first = store.purgeEmailMessages(Duration.ofDays(30), 2);
+    BatchResult rest = store.purgeEmailMessages(Duration.ofDays(30), 10);
+
+    // Then
+    assertThat(first.selected()).isEqualTo(2);
+    assertThat(rest.selected()).isEqualTo(3);
+    assertThat(fixtures.count("email_messages")).isZero();
+  }
+
   // ==================== EXPIRED CONSOLE LIMIT RULE TESTS (R10, STEP A.8) ====================
 
   @Test
@@ -890,6 +961,48 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   }
 
   /** A console user for the invitations' user references. */
+  /**
+   * An {@code email_messages} row of the base organization in {@code state}, created 90 days ago;
+   * terminal rows reached their terminal state {@code terminalAgo} ago.
+   */
+  private UUID emailRow(String state, Duration terminalAgo) {
+    UUID id = UUID.randomUUID();
+    boolean terminal = terminalAgo != null;
+    boolean waiting = !terminal;
+    jdbc.update(
+        """
+        INSERT INTO email_messages(id, kind, template_version, organization_id, recipient_address,
+          subject_type, subject_id, dedupe_key, priority, state, content_ciphertext, content_nonce,
+          content_key_version, available_at, expires_at, locked_by, locked_until, created_at,
+          sent_at, terminal_at)
+        VALUES (?, 'API_KEY_CREATED', 1, ?, 'recipient@example.com', 'API_KEY', ?, ?, 1, ?,
+          CASE WHEN ? THEN '\\x00'::bytea END,
+          CASE WHEN ? THEN decode('000000000000000000000000', 'hex') END,
+          CASE WHEN ? THEN 'v1' END,
+          now() - interval '90 days', now() + interval '23 hours',
+          CASE WHEN ? = 'SENDING' THEN 'worker' END,
+          CASE WHEN ? = 'SENDING' THEN now() + interval '2 minutes' END,
+          now() - interval '90 days',
+          CASE WHEN ? = 'SENT' THEN now() - (?::bigint * interval '1 second') END,
+          CASE WHEN ? THEN now() - (?::bigint * interval '1 second') END)
+        """,
+        id,
+        organizationId,
+        UUID.randomUUID(),
+        "API_KEY_CREATED:" + id,
+        state,
+        waiting,
+        waiting,
+        waiting,
+        state,
+        state,
+        state,
+        terminal ? terminalAgo.toSeconds() : 0L,
+        terminal,
+        terminal ? terminalAgo.toSeconds() : 0L);
+    return id;
+  }
+
   private UUID consoleUser() {
     UUID id = UUID.randomUUID();
     jdbc.update(
@@ -983,7 +1096,7 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private static RetentionProperties properties(int batchSize, int maxBatches) {
     return new RetentionProperties(
-        true, null, null, batchSize, maxBatches, null, null, null, null, null, null);
+        true, null, null, batchSize, maxBatches, null, null, null, null, null, null, null);
   }
 
   private double blockedCounter(String reason) {

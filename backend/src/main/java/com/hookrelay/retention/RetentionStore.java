@@ -495,6 +495,29 @@ public class RetentionStore {
       WHERE l.action = d.action AND l.subject_id = d.subject_id
       """;
 
+  /**
+   * Rule R11 ({@code docs/EMAIL_PLAN.md} Section 14.1): terminal email rows (SENT, FAILED,
+   * CANCELLED) whose terminal transition is older than the age. The {@code IS NOT NULL} predicate
+   * lets the selection walk the partial index {@code idx_email_messages_terminal}; a row that is
+   * still waiting or sending has no {@code terminal_at} and is never selected. Their content was
+   * wiped at the terminal transition. Nothing references these rows. Placeholders: age in seconds,
+   * batch size.
+   */
+  private static final String PURGE_EMAIL_MESSAGES =
+      """
+      WITH doomed AS MATERIALIZED (
+          SELECT m.id
+          FROM email_messages m
+          WHERE m.terminal_at IS NOT NULL
+            AND m.terminal_at < statement_timestamp() - (? * interval '1 second')
+          ORDER BY m.terminal_at
+          LIMIT ?
+          FOR UPDATE OF m SKIP LOCKED
+      )
+      DELETE FROM email_messages m
+      WHERE m.id = ANY (ARRAY(SELECT d.id FROM doomed d))
+      """;
+
   private final JdbcTemplate jdbc;
   private final TransactionTemplate batchTransaction;
 
@@ -752,6 +775,22 @@ public class RetentionStore {
               actions),
           0);
     });
+  }
+
+  /**
+   * Rule R11: deletes at most {@code batch} terminal email rows whose terminal transition is older
+   * than {@code age}. A waiting or sending row is never selected, whatever its age.
+   */
+  public BatchResult purgeEmailMessages(Duration age, int batch) {
+    checkBatch(batch);
+    return inBatch(() ->
+        BatchResult.single(
+            RetentionTable.EMAIL_MESSAGES, jdbc.update(PURGE_EMAIL_MESSAGES, seconds(age), batch)));
+  }
+
+  /** Rule R11's statement exactly as it is issued (for the plan test). */
+  static String emailMessagePurgeStatement() {
+    return PURGE_EMAIL_MESSAGES;
   }
 
   /** Rule R9's statement exactly as it is issued (for the plan test). */

@@ -151,6 +151,11 @@ public class RetentionJob {
         RetentionRule.EXPIRED_CONSOLE_LIMITS,
         batch,
         size -> store.purgeExpiredConsoleLimits(RetentionStore.EXPIRED_CONSOLE_LIMIT_AGE, size));
+    rule(
+        tally,
+        RetentionRule.EMAIL_MESSAGES,
+        batch,
+        size -> store.purgeEmailMessages(properties.emailMessageAge(), size));
     sampleBlocked(tally, eventRetention, auditAge, batch);
 
     Duration duration = Duration.ofNanos(System.nanoTime() - started);

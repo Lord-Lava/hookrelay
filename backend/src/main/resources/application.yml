@@ -248,6 +248,11 @@ hookrelay:
     # hookrelay.audit_purge = 'on', the only way past the table's append-only trigger. At least 90d;
     # 400d approved 2026-12-05.
     organization-audit-age: 400d
+    # email_messages rows (the transactional email outbox, docs/EMAIL_PLAN.md Section 14.1, rule R11)
+    # older than this after their terminal transition (sent, failed, cancelled) are deleted; their
+    # content was wiped at that transition, so only delivery metadata ages out. At least 7d; 30d
+    # approved 2026-12-12. Rows that are not terminal are never deleted.
+    email-message-age: 30d
   auth:
     # ApiKeyAuthService (remediation step R5.3, audit M-13); 60 is also the in-code default
     # (approved after the R5.4 benchmark). api_keys.last_used_at is rewritten only when it is unset or
