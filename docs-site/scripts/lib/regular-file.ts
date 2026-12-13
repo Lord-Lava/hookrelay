@@ -1,6 +1,7 @@
 // Reading a file that a request or a URL names, without a check-then-use race on its path: the file
 // is opened once and inspected and read through that one descriptor, so what is read is what was
-// checked. Used by the local server (scripts/serve.ts) and the Lighthouse runner (scripts/lighthouse.ts).
+// checked. Used by the local server (scripts/serve.ts), the Lighthouse runner (scripts/lighthouse.ts),
+// the completeness and allowlist checks, the publication scanner and the third-party notices.
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 
 /**

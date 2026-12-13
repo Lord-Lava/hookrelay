@@ -27,6 +27,7 @@ import { parseArgs } from 'node:util';
 import { contacts, wireContract } from '../src/brand.ts';
 import { internalReferences } from './lib/internal-references.ts';
 import { REPO_ROOT, SITE_ROOT, report } from './lib/paths.ts';
+import { readRegularFile } from './lib/regular-file.ts';
 import { loadPublicSources, readCheckOnlyFile, type PublicSources } from './lib/sources.ts';
 import { parseVectors } from './lib/vectors.ts';
 
@@ -251,10 +252,11 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const files: { name: string; bytes: Buffer; kind?: Kind }[] = built.map((file) => ({
     name: path.relative(values.dist, file).split(path.sep).join('/'), bytes: readFileSync(file) }));
   const reportFile = path.join(SITE_ROOT, 'build', 'reports', 'bundle-modules.json');
-  if (!existsSync(reportFile)) {
+  const bundleReport = readRegularFile(reportFile);
+  if (bundleReport === null) {
     return report('scanner', [`scanner: ${reportFile} is missing; build the site first (it decides which bundles are first-party)`]);
   }
-  const origins = provenance(JSON.parse(readFileSync(reportFile, 'utf8')) as BundleRecord[]);
+  const origins = provenance(JSON.parse(bundleReport.toString('utf8')) as BundleRecord[]);
   if (!values['no-sources']) {
     // The site's own code: its strings can reach the pages and the bundles, so every rule applies.
     const code = [...walk(path.join(SITE_ROOT, 'src')).filter((file) => !file.includes(`${path.sep}content${path.sep}`)),

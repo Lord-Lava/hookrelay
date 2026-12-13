@@ -16,6 +16,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { SITE_ROOT, report } from './lib/paths.ts';
+import { readRegularFile } from './lib/regular-file.ts';
 
 interface BundleRecord {
   environment: string;
@@ -103,11 +104,12 @@ export function notices(root: string, records: BundleRecord[], shipped: string[]
   for (const [name, reasons] of [...packages].sort(([first], [second]) => first.localeCompare(second))) {
     const directory = path.join(root, 'node_modules', name);
     const locked = lock.packages[`node_modules/${name}`];
-    if (!existsSync(path.join(directory, 'package.json')) || locked === undefined) {
+    const manifest = readRegularFile(path.join(directory, 'package.json'));
+    if (manifest === null || locked === undefined) {
       problems.push(`notices: ${name} is not installed or not in the lock file`);
       continue;
     }
-    const installed = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8')) as { version: string; license?: string };
+    const installed = JSON.parse(manifest.toString('utf8')) as { version: string; license?: string };
     if (installed.version !== locked.version) {
       problems.push(`notices: ${name} is installed at ${installed.version}, the lock file has ${locked.version}`);
       continue;
@@ -148,10 +150,11 @@ export function main(argv: string[] = process.argv.slice(2)): number {
     manifest: { type: 'boolean', default: false },
   } });
   const reportFile = path.join(SITE_ROOT, 'build', 'reports', 'bundle-modules.json');
-  if (!existsSync(reportFile)) {
+  const bundleReport = readRegularFile(reportFile);
+  if (bundleReport === null) {
     return report('notices', [`notices: ${reportFile} is missing; build the site first`]);
   }
-  const records = JSON.parse(readFileSync(reportFile, 'utf8')) as BundleRecord[];
+  const records = JSON.parse(bundleReport.toString('utf8')) as BundleRecord[];
   const shipped = walk(values.dist).filter((file) => file !== 'third-party-notices.txt');
   const { entries, problems } = notices(SITE_ROOT, records, shipped);
   if (values.manifest) {

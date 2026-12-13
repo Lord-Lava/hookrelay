@@ -16,6 +16,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { brand } from '../src/brand.ts';
 import { REPO_ROOT, SITE_DIRECTORY, SITE_ROOT, report } from './lib/paths.ts';
+import { readRegularFile } from './lib/regular-file.ts';
 import { loadPublicSources, type PublicSources } from './lib/sources.ts';
 
 const CONTENT_DIRECTORY = `${SITE_DIRECTORY}/src/content/docs`;
@@ -81,11 +82,11 @@ function checkSourceFiles(sources: PublicSources, root: string, violations: stri
 
 function checkPageSources(sources: PublicSources, root: string, violations: string[]): void {
   for (const page of sources.pages) {
-    const file = path.join(root, page.file);
-    if (!existsSync(file)) {
+    const content = readRegularFile(path.join(root, page.file));
+    if (content === null) {
       continue;
     }
-    const text = readFileSync(file, 'utf8');
+    const text = content.toString('utf8');
     for (const match of text.matchAll(/^import\s[^'"]*['"]([^'"]+)['"]/gm)) {
       if (!ALLOWED_IMPORTS.test(match[1]!)) {
         violations.push(`allowlist: ${page.file} imports ${match[1]}, outside docs-site/src/ and Starlight's components`);
