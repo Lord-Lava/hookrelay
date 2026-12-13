@@ -242,6 +242,26 @@ class ConsoleActionQuotaHttpIntegrationTest extends AbstractHookRelayIntegration
   }
 
   @Test
+  void givenInviterOneBelowTheEmailQuota_whenInvitingTwice_thenCreatedThenLimited()
+      throws Exception {
+    // Given: limit - 1 invitation emails of the owner in the window (R1, features review L5)
+    Team team = team();
+    int limit = ConsoleAction.INVITATION_EMAIL_USER.defaultLimit();
+    seed(ConsoleAction.INVITATION_EMAIL_USER, team.owner().id(), limit - 1);
+    String token = fixtures.token(team.owner());
+
+    // When: the invitation that reaches the quota, then one above it
+    HttpResponse<String> last = invite(token, team.organization(), "last-one@example.com");
+    HttpResponse<String> over = invite(token, team.organization(), "one-more@example.com");
+
+    // Then
+    OpenApiContract.expect(last, 201);
+    OpenApiContract.expect(over, 429);
+    OpenApiContract.expectExample(over, "ConsoleRateLimited");
+    assertThat(count(ConsoleAction.INVITATION_EMAIL_USER, team.owner().id())).isEqualTo(limit);
+  }
+
+  @Test
   void givenMachineRotations_whenRotated_thenNotCharged() throws Exception {
     // Given: a project's API key
     Team team = team();
@@ -419,6 +439,15 @@ class ConsoleActionQuotaHttpIntegrationTest extends AbstractHookRelayIntegration
   private HttpResponse<String> createKey(String token, UUID project) throws Exception {
     return http.send(
         "POST", "/v1/console/projects/" + project + "/api-keys", token, "{\"name\":\"CI key\"}");
+  }
+
+  private HttpResponse<String> invite(String token, UUID organization, String email)
+      throws Exception {
+    return http.send(
+        "POST",
+        "/v1/console/organizations/" + organization + "/invitations",
+        token,
+        "{\"email\":\"" + email + "\",\"role\":\"viewer\"}");
   }
 
   /** The action's window of {@code subject}, used to {@code count}, ending in 30 minutes. */

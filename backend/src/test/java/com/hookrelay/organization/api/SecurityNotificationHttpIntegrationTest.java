@@ -3,7 +3,11 @@ package com.hookrelay.organization.api;
 import static com.hookrelay.testsupport.console.ConsoleFixtures.members;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.auth.ApiKeyActor;
+import com.hookrelay.auth.ProjectIdentity;
+import com.hookrelay.auth.TenantContext;
 import com.hookrelay.common.metrics.HookRelayMeters;
+import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.notification.application.EmailDispatchJob;
 import com.hookrelay.notification.application.NotificationEmailProperties;
 import com.hookrelay.notification.domain.EmailKind;
@@ -53,6 +57,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -102,6 +107,8 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
   @Autowired private EmailDispatchJob job;
   @Autowired private MutableClock clock;
   @Autowired private MeterRegistry registry;
+  @Autowired private EndpointService endpoints;
+  @Autowired private TransactionTemplate transactions;
   private ConsoleFixtures fixtures;
   private ConsoleHttp http;
   private MachineHttp machine;
@@ -374,6 +381,30 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
     assertThat(counter("endpoint_signing_secret_rotated", "enqueue_failed") - failedBefore)
         .isEqualTo(1.0);
     assertThat(recipientsOf("ENDPOINT_SIGNING_SECRET_ROTATED")).isEmpty();
+  }
+
+  @Test
+  void givenRotationRolledBack_whenLoopRuns_thenNoEmail() throws Exception {
+    // Given: a machine rotation whose transaction rolls back after its notification was queued
+    Team team = team();
+    UUID endpoint = UUID.fromString(createEndpoint(team.key()));
+    TenantContext.set(
+        new ProjectIdentity(team.organization(), team.project(), new ApiKeyActor(team.key().id())));
+    try {
+      transactions.executeWithoutResult(status -> {
+        endpoints.rotateSigningSecret(endpoint, team.project());
+        status.setRollbackOnly();
+      });
+    } finally {
+      TenantContext.clear();
+    }
+
+    // When
+    job.tick();
+
+    // Then: the queued mails rolled back with the rotation (D-E07)
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM email_messages", Long.class)).isZero();
+    assertThat(RESEND.mailbox()).isEmpty();
   }
 
   @Test

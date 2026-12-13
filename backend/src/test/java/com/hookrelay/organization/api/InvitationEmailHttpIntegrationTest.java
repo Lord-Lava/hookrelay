@@ -28,6 +28,11 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -464,6 +469,57 @@ class InvitationEmailHttpIntegrationTest extends AbstractHookRelayIntegrationTes
 
     // Then
     OpenApiContract.expect(later, 201);
+  }
+
+  @Test
+  void givenOneUnitLeftOfTheGlobalAddressCap_whenTwoOrganizationsInviteAtOnce_thenOneAdmitted()
+      throws Exception {
+    // Given: limit - 1 invitation emails to the address, and two more organizations ready
+    // (features review L5: the address advisory lock serializes concurrent creations)
+    String address = "contested@example.com";
+    for (int index = 0; index < PER_ADDRESS - 1; index++) {
+      OpenApiContract.expect(inviteFromNewOrganization(index, address), 201);
+    }
+    ConsoleUser first = fixtures.user("owner-a");
+    ConsoleUser second = fixtures.user("owner-b");
+    UUID firstOrganization = fixtures.organization("Org A", members(first, "owner"));
+    UUID secondOrganization = fixtures.organization("Org B", members(second, "owner"));
+    String firstToken = fixtures.token(first);
+    String secondToken = fixtures.token(second);
+    String body = "{\"email\": \"" + address + "\", \"role\": \"viewer\"}";
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    List<Integer> statuses;
+    try {
+      // When: both create at once
+      Future<HttpResponse<String>> fromFirst =
+          executor.submit(() -> {
+            start.await();
+            return http.send("POST", invitationsPath(firstOrganization), firstToken, body);
+          });
+      Future<HttpResponse<String>> fromSecond =
+          executor.submit(() -> {
+            start.await();
+            return http.send("POST", invitationsPath(secondOrganization), secondToken, body);
+          });
+      start.countDown();
+      statuses =
+          List.of(
+              fromFirst.get(60, TimeUnit.SECONDS).statusCode(),
+              fromSecond.get(60, TimeUnit.SECONDS).statusCode());
+    } finally {
+      executor.shutdownNow();
+    }
+
+    // Then: exactly one is admitted; the address has exactly the cap's emails
+    assertThat(statuses).containsExactlyInAnyOrder(201, 429);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM email_messages WHERE kind = 'INVITATION'"
+                    + " AND recipient_address = ?",
+                Long.class,
+                address))
+        .isEqualTo(PER_ADDRESS);
   }
 
   @Test
