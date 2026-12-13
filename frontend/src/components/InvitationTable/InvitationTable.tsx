@@ -16,6 +16,8 @@ import { ROLE_LABELS } from '#lib/roles.ts';
 import type { Role } from '#lib/roles.ts';
 
 import styles from './InvitationTable.module.css';
+import { runRowAction } from './row-actions.ts';
+import type { RowActionKind } from './row-actions.ts';
 
 export interface InvitationRow {
   readonly id: string;
@@ -48,7 +50,7 @@ export interface InvitationTableProps {
 /** What the confirm dialog asks about. */
 interface Pending {
   readonly row: InvitationRow;
-  readonly kind: 'revoke' | 'resend';
+  readonly kind: RowActionKind;
 }
 
 /**
@@ -65,21 +67,14 @@ export function InvitationTable({ rows, revoke, resend, empty }: InvitationTable
 
   function confirm({ row, kind }: Pending): void {
     startTransition(async () => {
-      const data = new FormData();
-      if (kind === 'revoke') {
-        data.set('invitationId', row.id);
-      } else {
-        data.set('email', row.email);
-        data.set('role', row.role);
-      }
-      const result = kind === 'revoke' ? await revoke(data) : await resend(data);
-      if (result.status === 'error') {
-        setError(result.message ?? (kind === 'revoke' ? 'The invitation was not revoked.' : 'The invitation was not sent again.'));
+      const outcome = await runRowAction(kind, row, { revoke, resend });
+      if (outcome.kind === 'error') {
+        setError(outcome.message);
         return;
       }
       focusStatusOnClose.current = true;
       setTarget(null);
-      setStatus(kind === 'revoke' ? `Invitation for ${row.email} revoked.` : `Invitation sent to ${row.email} again. The earlier link no longer works.`);
+      setStatus(outcome.status);
     });
   }
 
