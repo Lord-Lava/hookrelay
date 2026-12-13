@@ -1504,7 +1504,7 @@ class DeployScriptTest(unittest.TestCase):
 
     def test_givenEmailEnabledWithoutAKnownEnvironment_whenChecked_thenRefused(self):
         # Given: the environment names the sending domain; check_environment_file refuses an unknown name
-        # first (check_environment_name), and the sender gate alone still fails closed
+        # first (check_environment_name), and the sender gate alone refuses it too (check_notify_sender)
         for environment in (None, '', 'smoke', 'Production'):
             with self.subTest(environment=environment):
                 values = {} if environment is None else {'HOOKRELAY_ENVIRONMENT': environment}
@@ -1516,7 +1516,7 @@ class DeployScriptTest(unittest.TestCase):
 
                 # Then
                 self.assertEqual(1, result.returncode)
-                self.assertIn('HOOKRELAY_EMAIL_FROM_ADDRESS must be on the sending domain', result.stderr)
+                self.assertIn('HOOKRELAY_ENVIRONMENT must be beta, staging or production', result.stderr)
 
     def test_givenDeployScript_whenTheEnvironmentFileIsChecked_thenTheNameIsCheckedBeforeEitherSender(self):
         # Given
