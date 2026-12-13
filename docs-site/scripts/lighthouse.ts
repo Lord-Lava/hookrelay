@@ -103,9 +103,12 @@ export function runtimeFailure(outcome: { result?: LighthouseResult; error?: unk
   const failed = (code: string, message: string): LighthouseResult => ({
     ...outcome.result, runtimeError: { code, message }, categories: outcome.result?.categories ?? {}, audits: outcome.result?.audits ?? {},
   });
-  if (outcome.error !== undefined) {
-    const error = outcome.error as { code?: unknown; message?: unknown };
-    return failed(typeof error.code === 'string' ? error.code : 'LIGHTHOUSE_ERROR', String(error.message ?? outcome.error));
+  if ('error' in outcome) {
+    // Anything may be thrown, null and strings included; only an object can carry a code and a message.
+    const error = typeof outcome.error === 'object' && outcome.error !== null
+      ? outcome.error as { code?: unknown; message?: unknown } : {};
+    return failed(typeof error.code === 'string' ? error.code : 'LIGHTHOUSE_ERROR',
+      typeof error.message === 'string' ? error.message : String(outcome.error));
   }
   if (outcome.result === undefined) return failed('NO_RESULT', 'Lighthouse returned no result');
   if (outcome.result.runtimeError) return outcome.result;

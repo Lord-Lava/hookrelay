@@ -171,6 +171,27 @@ describe('Lighthouse runner', () => {
       ['lighthouse: /api/schemas/: Lighthouse could not audit the page (NO_NAVSTART: Something went wrong with recording the trace)']);
   });
 
+  test('givenNoResultOrANonErrorThrown_whenAudited_thenRetriedAsRuntimeFailures', async () => {
+    // Given: a run that returns no result, then one that throws null, then a good run
+    let calls = 0;
+    const nothing: unknown = null;
+    const run = async (): Promise<LighthouseResult | undefined> => {
+      calls += 1;
+      if (calls === 1) return undefined;
+      if (calls === 2) throw nothing;
+      return result();
+    };
+    const log: string[] = [];
+
+    // When
+    const { result: audited, attempts } = await auditWithRetries('/api/', run, (line) => log.push(line));
+
+    // Then: both runtime failures are retried and logged with their codes, and the page passes
+    assert.equal(attempts, 3);
+    assert.deepEqual(log.map((line) => /\(([A-Z_]+)\)/.exec(line)?.[1]), ['NO_RESULT', 'LIGHTHOUSE_ERROR']);
+    assert.deepEqual(lighthouseProblems('/api/', audited), []);
+  });
+
   test('givenLowScore_whenAudited_thenNotRetriedAndFailsOnTheFirstMeasurement', async () => {
     // Given: a result with scores, one of them below the budget, then a run that would pass
     const low = result((value) => { value.categories.performance = { score: 0.6 }; });
