@@ -1163,12 +1163,14 @@ grep -qi 'cipher: aes-256-cbc' "$GD_DIR/pgbackrest-info-provisioning.txt"
 backup_json=$(compose exec -T postgres pgbackrest --stanza=hookrelay --output=json info)
 printf '%s\n' "$backup_json" | python3 -c 'import json,sys,time; d=json.load(sys.stdin); backups=[b for s in d for b in s.get("backup",[]) if b.get("type")=="full" and not b.get("error",False)]; assert backups,"no successful full backup"; newest=max(b["timestamp"]["stop"] for b in backups); assert 0<=time.time()-newest<=7*86400,"full backup older than seven days"; print("Full backup verified")'
 archiver=$(compose exec -T postgres psql -U postgres -d hookrelay -At -c \
-  "SELECT archived_count, failed_count, last_archived_time FROM pg_stat_archiver")
+  "SELECT archived_count, failed_count, last_archived_time, last_failed_time, COALESCE(last_archived_time >= now() - interval '15 minutes' AND (last_failed_time IS NULL OR last_archived_time > last_failed_time), false) FROM pg_stat_archiver")
 printf 'pg_stat_archiver=%s\n' "$archiver"
-IFS='|' read -r archived failed last_archived <<EOF
+IFS='|' read -r archived _failed _last_archived _last_failed currently_healthy <<EOF
 $archiver
 EOF
-[ "$failed" = 0 ] && [ -n "$last_archived" ] || { echo "WAL archiver is not healthy" >&2; exit 1; }
+[[ "$archived" =~ ^[1-9][0-9]*$ ]] && [ "$currently_healthy" = t ] || {
+  echo "WAL archiver has no recent success or has failed since its last success" >&2; exit 1;
+}
 ready=$(compose exec -T postgres psql -U postgres -d hookrelay -At -c \
   "SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'")
 [ "$ready" = 0 ] || { echo "unarchived WAL segments remain" >&2; exit 1; }
