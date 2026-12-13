@@ -96,6 +96,15 @@ docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/depl
 Resend's own dashboard (Emails, Logs) shows what the provider received per request; its usage page
 shows the team's daily and monthly use across every environment and sender.
 
+Whether the backend reaches the provider at all, through its own resolver and the `hr-egress`
+policy: the addresses `api.resend.com` resolves to (public ones), then a TCP connection to port 443.
+It sends no request and uses no credential; `connected` is the only success line, and a timeout
+(exit status 124) or a refusal points at the path rather than at Resend:
+
+```shell
+docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml exec -T backend bash -c 'getent ahostsv4 api.resend.com | cut -d " " -f 1 | sort -u; timeout 10 bash -c "exec 3<>/dev/tcp/api.resend.com/443" && echo connected'
+```
+
 ## Actions
 
 ### Provider authentication
@@ -125,8 +134,9 @@ server error, a connection failure or a timeout in the last 2 hours, and nothing
 that time, for 30 minutes. The rule reads the waiting retries rather than a failure rate because
 the backoff (30 seconds, doubling, at most hourly) spaces one message's requests up to an hour
 apart, and the queue-age alerts stay quiet meanwhile: between two retries a message is not due.
-Check Resend's status page and the host's egress (TCP 443 to `api.resend.com` from the backend
-through `hr-egress`, `deploy/bin/verify-egress.sh`). The queue retries each message until its
+Check Resend's status page and the host's egress: the backend's probe of `api.resend.com:443` in
+[Diagnosis](#diagnosis), and `sudo /opt/hookrelay/deploy/egress/verify-egress.sh` for the policy of
+the egress network (TCP 443 to public addresses only). The queue retries each message until its
 deadline; there is nothing to do but wait unless the cause is on the host. If the outage outlasts
 23 hours the messages fail `EXPIRED`: re-invite the invitees afterwards (invitations) and tell the
 owners (security notices are informational).
