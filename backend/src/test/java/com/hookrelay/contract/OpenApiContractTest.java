@@ -2223,8 +2223,7 @@ class OpenApiContractTest {
     assertThat(at(spec, "info").get("description").toString()).doesNotContain("/v1/console");
   }
 
-  // ==================== PUBLIC REFERENCE (step DD.2 of docs/DEVELOPER_DOCS_PLAN.md)
-  // ====================
+  // ==================== PUBLIC REFERENCE (developer docs step DD.2) ====================
 
   /** The operationId form of a machine operation: lower camel case, never the console's prefix. */
   private static final Pattern MACHINE_OPERATION_ID =
