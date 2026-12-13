@@ -19,8 +19,20 @@ export const BYTE_BUDGET = {
   fonts: 0,
 } as const;
 
-/** Requests of the first load that do not count against the budget: Pagefind's search index. */
-const ON_DEMAND = /\/pagefind\//;
+/**
+ * Whether a request of the first load is Pagefind's search index, fetched on demand and not counted:
+ * a request to the audited page's own origin under /pagefind/. A request to another origin, or with
+ * /pagefind/ elsewhere in its URL, counts; without the requested URL nothing is exempt.
+ */
+function onDemand(url: string, requestedUrl: string | undefined): boolean {
+  if (requestedUrl === undefined) return false;
+  try {
+    const request = new URL(url);
+    return request.origin === new URL(requestedUrl).origin && request.pathname.startsWith('/pagefind/');
+  } catch {
+    return false;
+  }
+}
 
 /** The parts of a Lighthouse result that the verdict reads. */
 export interface LighthouseResult {
@@ -68,7 +80,7 @@ export function lighthouseProblems(route: string, result: LighthouseResult,
     problems.push(`${label}: the result has no network-requests audit`);
     return problems;
   }
-  const firstLoad = requests.filter((request) => !ON_DEMAND.test(request.url));
+  const firstLoad = requests.filter((request) => !onDemand(request.url, result.requestedUrl));
   const sum = (entries: NetworkRequest[]) => entries.reduce((total, request) => total + request.transferSize, 0);
   const total = sum(firstLoad);
   const scripts = firstLoad.filter((request) => request.resourceType === 'Script')

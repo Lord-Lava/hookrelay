@@ -12,6 +12,7 @@ import { tree } from './support.ts';
 
 function result(change: (value: LighthouseResult) => void = () => {}): LighthouseResult {
   const value: LighthouseResult = {
+    requestedUrl: 'http://127.0.0.1:1/',
     categories: { performance: { score: 0.99 }, accessibility: { score: 1 }, 'best-practices': { score: 1 }, seo: { score: 1 } },
     audits: {
       'network-requests': { details: { items: [
@@ -33,6 +34,20 @@ describe('Lighthouse budget', () => {
   test('givenScoresAndBytesWithinTheBudget_whenJudged_thenNoProblems', () => {
     // Pagefind's on-demand index does not count against the first load
     assert.deepEqual(lighthouseProblems('/', result()), []);
+  });
+
+  test('givenPagefindPathOnAnotherOriginOrDeeperInTheUrl_whenJudged_thenItCounts', () => {
+    // Given: only the audited origin's /pagefind/ prefix is the on-demand search index
+    const elsewhere = result((value) => {
+      items(value).push({ url: 'https://cdn.example.com/pagefind/pagefind-ui.js', transferSize: 30_000, resourceType: 'Script' });
+      items(value).push({ url: 'http://127.0.0.1:1/_astro/pagefind/x.js', transferSize: 1_000, resourceType: 'Script' });
+    });
+
+    // When
+    const problems = lighthouseProblems('/', elsewhere);
+
+    // Then: 30000 + 30000 + 1000 bytes of script exceed the 40 KB budget
+    assert.deepEqual(problems, [`lighthouse: /: 61000 bytes of JavaScript transferred, the budget is ${BYTE_BUDGET.scriptTransferBytes}`]);
   });
 
   test('givenPageOverTheBudget_whenJudged_thenEveryOverrunFails', () => {
