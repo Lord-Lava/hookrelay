@@ -85,7 +85,7 @@ check of this table was re-run for this document.
 | Live backup access (stanza, first full backup, WAL archiving, logical dump upload) | not started; the SAS has never been used | operator | 17, 18 |
 | Restore drill on the staging host | not started; needs a read-and-list drill credential that does not exist yet (created at drill time, section 19) | operator, with the maintainer for Azure access | 19 |
 | Staging receiver deployment and its R8.3 acceptance check (criterion 13) | not started | operator | 12, 20 |
-| Monitoring stack (Prometheus, Alertmanager, Grafana) | decided 2026-12-12 (P1): always-on services of `deploy/compose.prod.yml` in every environment, no published port, reachable through SSH tunnels; on staging, alerts go to a private receiver selected in the environment file. Branch `deploy/staging-observability-overlay` (may become `deploy/monitoring-stack`), **pending merge of the monitoring branch**; today's `compose.prod.yml` has none of them | implementation step | [game day, section 2](staging-game-day.md#2-prerequisites-and-pre-registered-decisions) |
+| Monitoring stack (Prometheus, Alertmanager, Grafana) | decided 2026-12-12 (P1): always-on services of `deploy/compose.prod.yml` in every environment, no published port, reachable through SSH tunnels; on staging, alerts go to a private receiver selected in the environment file. Branch `deploy/staging-observability-overlay` (may become `deploy/monitoring-stack`), **pending merge of the monitoring branch**; today's `compose.prod.yml` has none of them | implementation step | [game day, section 2](staging-game-day.md#2-pre-registered-decisions) |
 | Staging SOPS entries of the monitoring stack (an SMTP password and the Grafana admin password; names pending merge of the monitoring branch) | not in the staging store yet; the SMTP password may be omitted or a placeholder on staging if the private receiver needs none (pending the monitoring branch's final interface) | maintainer | 10, 11 |
 | Scripted real restore (`scripts/backup/restore-host.sh`) | decided 2026-12-12 (P9): owned by R8.5/R8.6, **pending merge**; GD-4 needs it | implementation step | [game day, GD-4](staging-game-day.md#gd-4-restore-under-load-destructive--runbook-restore-from-backup-g-a1) |
 | Operator of the runbooks (criterion 9) | decided 2026-12-12 (P4): the maintainer, who wrote none of them (agent-authored), with a signed deviation log | maintainer | [game day, section 1](staging-game-day.md#1-roles-rules-and-authority) |
@@ -564,8 +564,10 @@ Caddy for its own name. From the workstation:
 ```bash
 for h in api.staging.hook-relay.dev auth.staging.hook-relay.dev app.staging.hook-relay.dev receiver.staging.hook-relay.dev; do
   echo "== $h"
-  openssl s_client -connect "$h:443" -servername "$h" -verify_return_error </dev/null 2>/dev/null \
-    | openssl x509 -noout -text | grep -E 'Issuer:|Subject:|DNS:|Not After'
+  cert=$(openssl s_client -connect "$h:443" -servername "$h" -verify_return_error </dev/null 2>/dev/null | openssl x509 -noout -text)
+  printf '%s\n' "$cert" | grep -E 'Issuer:|Subject:|DNS:|Not After'
+  # OpenSSL prints "O=Let's Encrypt", LibreSSL and older OpenSSL "O = Let's Encrypt"
+  if printf '%s\n' "$cert" | grep -E 'Issuer:' | grep -qE "O ?= ?Let's Encrypt"; then echo "issuer ok"; else echo "ISSUER IS NOT LET'S ENCRYPT"; fi
 done
 curl -sS -o /dev/null -D - https://api.staging.hook-relay.dev/v1/endpoints | grep -i -E '^(HTTP|strict-transport-security)'
 curl -sS -o /dev/null -w '%{http_code}\n' https://api.staging.hook-relay.dev/actuator/health
@@ -577,7 +579,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://api.staging.hook-relay.dev/v1/e
 ```
 
 (`-text` and `grep` work with both OpenSSL and the LibreSSL of macOS, whose `x509` has no `-ext`
-option.) Expected: for each name an issuer with `O=Let's Encrypt`, the name itself as the only DNS entry of
+option.) Expected: for each name an issuer with `O=Let's Encrypt` (or `O = Let's Encrypt`) and
+`issuer ok`, the name itself as the only DNS entry of
 the subject alternative name, and an end date about 90 days ahead; `HTTP/2 401` (or `HTTP/1.1 401`)
 with `strict-transport-security`; `404`; `https://auth.staging.hook-relay.dev/realms/hookrelay
 ['S256']`; `404`; `200`; `308` (Caddy's redirect to HTTPS). Keep the `caddy_data` volumes:
@@ -819,8 +822,8 @@ for staging; the game day's GD-4 repeats a destructive point-in-time restore und
 ## 20. Synthetic tenants and end-to-end delivery acceptance
 
 The tenants are created the way a customer would create them: in the dashboard with the test
-account `gd-owner` (section 15), organizations `gd-tenant-a`, `gd-tenant-b` and `gd-tenant-c` with
-one project each (`gd-a`, `gd-b`, `gd-c`) and one API key per project
+account `gd-owner` (section 15), organizations `gd-tenant-a`, `gd-tenant-b`, `gd-tenant-c` and
+`gd-tenant-d` with one project each (`gd-a` to `gd-d`) and one API key per project
 ([README, Creating API keys](../../README.md#creating-api-keys)). Each key is shown once: paste it
 straight into its file on the receiver host, in the root-owned tmpfs directory `/run/hr-gameday`, and
 nowhere else (synthetic staging keys; the same handling as a real key). Every receiver command of the
@@ -831,7 +834,7 @@ gone at every deallocation:
 ```bash
 # receiver, as root
 install -d -m 0700 /run/hr-gameday
-for t in a b c; do
+for t in a b c d; do
   read -rs -p "paste the API key of tenant $t (not echoed), then Enter: " key; echo
   (umask 077; printf '%s\n' "$key" > "/run/hr-gameday/key-$t"; printf 'X-Api-Key: %s\n' "$key" > "/run/hr-gameday/hdr-$t")
 done
@@ -839,7 +842,7 @@ unset key
 wc -c /run/hr-gameday/key-?
 ```
 
-Expected: three key files of 65 bytes (`hr_live_<12>_<43>` plus a newline); nothing echoed.
+Expected: four key files of 65 bytes (`hr_live_<12>_<43>` plus a newline); nothing echoed.
 **A later session** after a deallocation finds `/run/hr-gameday` empty: the raw keys and the
 endpoint secrets cannot be shown again. Re-key then: in the dashboard revoke each tenant's key and
 create a new one (paste it as above), and rotate each endpoint's signing secret, saving the new one
@@ -863,10 +866,12 @@ create a a1 /hook/ok gd.load
 create b b1 /hook/ok gd.load
 create a a-dlq /hook/gone gd.dlq
 create c c1 /hook/ok gd.load
+create d d1 /hook/ok gd.load
 ```
 
-Expected: four lines `<name> <uuid> https://receiver.staging.hook-relay.dev/hook/...?ep=<name> True`
-and four `subscription <name> 201`. The query `?ep=<name>` keeps each endpoint's URL unique in its
+Expected: five lines `<name> <uuid> https://receiver.staging.hook-relay.dev/hook/...?ep=<name> True`
+and five `subscription <name> 201`. Tenant D exists only for S-A5 of the game day, which deactivates
+its organization; tenant C stays active for GD-6's stuck-lease injection. The query `?ep=<name>` keeps each endpoint's URL unique in its
 project and names the endpoint in the receiver's ledger; the receiver routes on the path only.
 
 The acceptance check of [deploy/staging-receiver/README.md](../../deploy/staging-receiver/README.md#acceptance-check-criterion-13-of-remediation-step-r83)

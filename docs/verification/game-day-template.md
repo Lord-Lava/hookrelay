@@ -113,6 +113,8 @@ Copy the table of staging-game-day.md section 9 and add, per rule: fired live (U
 |---|---|---|---|---|---|---|---|---|
 | `R9.2-V1` | (preparation) | plan, Step R9.2 F.2 | tenants A and B provisioned by SQL | tenants created in the dashboard with the console API (README: SQL is break-glass only) | no | plan | | |
 | `R9.2-V2` | (preparation) | plan, Step R9.2 F.4 | GD-1 to GD-7 in order | GD-1a added; S-A1 to S-A5 before GD-4; GD-5's synthetic triggers after GD-7 (staging-game-day.md section 6) | no | plan | | |
+| `R9.2-V3` | (preparation) | plan, Step R9.2 F.4, GD-7 | clients see only connection errors or `503` during the restart window | `502` accepted as well: while the backend container is replaced, Caddy answers `502` for a request it cannot hand to any backend (connection refused) and `503` once the readiness check fails; both are the proxy's answer for a backend that is briefly absent, not an application error (staging-game-day.md, GD-7) | no | plan | | |
+| `R9.2-V4` | (preparation) | plan, Step R9.2 F.4, GD-5 | `HookRelayTargetDown` fired live by GD-7's restart window | fired by a synthetic trigger after GD-7 (`compose stop backend` for 4 minutes): the rule needs `up == 0` for 2 minutes, and GD-7's graceful restart is ready again within 60 s, so it cannot fire there and must not (staging-game-day.md, sections 7 GD-5 and 9) | no | plan | | |
 | `R9.2-V<n>` | | | | | | | | |
 
 Operator: `<name>`, `<date>`.

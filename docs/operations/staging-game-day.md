@@ -230,7 +230,7 @@ All generators share one systemd slice with a single cap, so together they can n
 ```bash
 export GDR="/var/lib/hr-gameday/$(date -u +%F)"; install -d -m 0700 "$GDR"
 printf '[Slice]\nMemoryMax=192M\nCPUQuota=60%%\n' > /run/systemd/system/hr-gameday.slice && systemctl daemon-reload
-gen() {  # gen <tenant a|b|c> <events per second> <seconds> <label> [event type]
+gen() {  # gen <tenant a|b|c|d> <events per second> <seconds> <label> [event type]
   HR_GD_KEY="$(tr -d '\n' < "/run/hr-gameday/key-$1")" \
   systemd-run --scope --quiet --slice=hr-gameday.slice \
     python3 /opt/hookrelay/scripts/bench/ingest_load.py --base https://api.staging.hook-relay.dev \
@@ -244,7 +244,7 @@ systemctl show hr-gameday.slice --property=MemoryMax,MemoryCurrent,MemoryPeak
 `ingest_load.py` writes its report only when a run ends, so a generator that the slice's cap kills
 leaves no report: that run is void and is repeated (record it). Making the report survive a kill
 would be a change to `ingest_load.py`, a code change outside this preparation. The baseline records
-the slice's `MemoryPeak` with two generators; with four (S-A5 and GD-6 add tenant C) check it again.
+the slice's `MemoryPeak` with two generators; when more run at once (S-A5 adds tenant D) check it again.
 
 The fixed ingest rate is **20 events per second, 10 to tenant A and 10 to tenant B** (the plan's
 default; R5.4 published no different beta target). It stays below the project request limit
@@ -271,7 +271,7 @@ def rank(values, p):
     return ordered[max(1, math.ceil(p * len(ordered) / 100)) - 1] if ordered else None
 keys, since, until = Path(sys.argv[1]), instant(sys.argv[3]), instant(sys.argv[4])
 names = {}
-for name in ('a1', 'b1', 'a-dlq', 'c1'):
+for name in ('a1', 'b1', 'a-dlq', 'c1', 'd1'):
     if (keys / f'endpoint-{name}').exists():
         names[(keys / f'endpoint-{name}').read_text().strip()] = name
 secrets = {name: (keys / f'secret-{name}').read_text().strip() for name in names.values()}
@@ -308,51 +308,93 @@ PY
 # host: attempt analysis (per-endpoint overlap, D-04 gaps, outcomes)
 cat > "$GD_DIR/gd-attempts.py" <<'PY'
 """Attempt analysis of the staging game day (docs/operations/staging-game-day.md, section 3).
-usage: python3 gd-attempts.py <attempts.csv> [endpoint id for the D-04 gap check]"""
+usage: python3 gd-attempts.py <attempts.csv> [<endpoint id> <phase b start UTC>]
+The optional pair runs the D-04 gap check for one endpoint over phase a only: a gap counts when both
+attempts started before <phase b start>."""
 import csv, json, sys
 from collections import defaultdict
 from datetime import datetime
 def instant(text): return datetime.fromisoformat(text.replace('Z', '+00:00')) if text else None
 rows = list(csv.DictReader(open(sys.argv[1], newline='')))
-by_endpoint, by_delivery, outcomes = defaultdict(list), defaultdict(list), defaultdict(int)
+by_endpoint, by_cycle, outcomes = defaultdict(list), defaultdict(list), defaultdict(int)
 for row in rows:
     start, end = instant(row['started_at']), instant(row['completed_at'])
     by_endpoint[row['endpoint_id']].append((start, end, row['delivery_id']))
-    by_delivery[row['delivery_id']].append(start)
+    by_cycle[(row['endpoint_id'], row['delivery_id'], row['cycle_number'])].append((start, end, int(row['attempt_number'])))
     outcomes[(row['outcome'], row['error_code'] or '')] += 1
 overlaps = {}
 for endpoint, spans in by_endpoint.items():
-    spans.sort(); count = 0
+    spans.sort(key=lambda s: (s[0], s[2])); count = 0  # completed_at may be NULL: never compared in the sort
     for (s1, e1, _), (s2, _, _) in zip(spans, spans[1:]):
         if e1 is None or s2 < e1:
             count += 1
     overlaps[endpoint] = count
 result = {'attempts': len(rows), 'overlapping_pairs_per_endpoint': overlaps,
           'outcomes': {f'{o} {c}'.strip(): n for (o, c), n in sorted(outcomes.items())}}
-if len(sys.argv) > 2:
+if len(sys.argv) > 3:
+    endpoint, phase_b = sys.argv[2], instant(sys.argv[3])
     steps = [(5, 15), (30, 90), (150, 450)]  # D-04: 10 s, 1 min, 5 min, each +/- 50 %
-    within, outside = 0, []
-    for delivery in {r['delivery_id'] for r in rows if r['endpoint_id'] == sys.argv[2]}:
-        starts = sorted(by_delivery[delivery])
-        for index, (a, b) in enumerate(zip(starts, starts[1:])):
-            if index < len(steps):
-                gap = (b - a).total_seconds(); low, high = steps[index]
-                if low <= gap <= high: within += 1
-                else: outside.append((delivery, index + 1, round(gap, 1)))
-    result['d04_gaps_within'] = within; result['d04_gaps_outside'] = outside[:20]; result['d04_gaps_outside_count'] = len(outside)
+    within, outside, slow, partial = 0, [], [], 0
+    for (endpoint_id, delivery, cycle), attempts in by_cycle.items():
+        if endpoint_id != endpoint:
+            continue
+        attempts.sort(key=lambda a: a[2])
+        numbers = [a[2] for a in attempts]
+        if numbers != list(range(numbers[0], numbers[0] + len(numbers))) or (cycle == '0' and numbers[0] != 1):
+            partial += 1; continue  # the cycle's first attempt (or one in between) lies outside the export
+        for index, ((s1, e1, _), (s2, _, _)) in enumerate(zip(attempts, attempts[1:])):
+            if index >= len(steps) or s2 >= phase_b:
+                break
+            gap = (s2 - s1).total_seconds(); low, high = steps[index]
+            if e1 is None or (e1 - s1).total_seconds() > 1:
+                slow.append((delivery, index + 1, round(gap, 1))); continue  # the step counts from the failure, not the start
+            if low <= gap <= high: within += 1
+            else: outside.append((delivery, index + 1, round(gap, 1)))
+    result.update(d04_phase_b_start=sys.argv[3], d04_gaps_within=within, d04_gaps_outside=outside[:20],
+                  d04_gaps_outside_count=len(outside), d04_gaps_excluded_slow_attempt=slow[:20],
+                  d04_gaps_excluded_slow_attempt_count=len(slow), d04_cycles_skipped_partial=partial)
 print(json.dumps(result, indent=2))
 PY
 ```
 
-Exports for the analysis (host, root), with `<since>` the UTC start of the window:
+Exports for the analysis (host, root), with `<since>` the UTC start of the window and the optional
+`<until>` its end (events created and attempts started before it; without it the window stays open):
 
 ```bash
-export_window() {  # export_window <label> <since UTC>
-  psql_app -c "\copy (SELECT d.id AS delivery_id, d.project_id, d.endpoint_id, d.status, d.last_error_code, to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS event_created_at FROM deliveries d JOIN events e ON e.project_id = d.project_id AND e.id = d.event_id WHERE e.created_at >= '$2') TO STDOUT WITH CSV HEADER" > "$GD_DIR/deliveries-$1.csv"
-  psql_app -c "\copy (SELECT a.delivery_id, d.endpoint_id, a.attempt_number, a.cycle_number, to_char(a.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at, to_char(a.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS completed_at, a.outcome, a.error_code, a.http_status FROM delivery_attempts a JOIN deliveries d ON d.project_id = a.project_id AND d.id = a.delivery_id WHERE a.started_at >= '$2') TO STDOUT WITH CSV HEADER" > "$GD_DIR/attempts-$1.csv"
+export_window() {  # export_window <label> <since UTC> [<until UTC>]: events created, attempts started, in [since, until)
+  local until_events="" until_attempts=""
+  if [ -n "${3:-}" ]; then until_events=" AND e.created_at < '$3'"; until_attempts=" AND a.started_at < '$3'"; fi
+  psql_app -c "\copy (SELECT d.id AS delivery_id, d.project_id, d.endpoint_id, d.status, d.last_error_code, to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS event_created_at FROM deliveries d JOIN events e ON e.project_id = d.project_id AND e.id = d.event_id WHERE e.created_at >= '$2'$until_events) TO STDOUT WITH CSV HEADER" > "$GD_DIR/deliveries-$1.csv"
+  psql_app -c "\copy (SELECT a.delivery_id, d.endpoint_id, a.attempt_number, a.cycle_number, to_char(a.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at, to_char(a.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS completed_at, a.outcome, a.error_code, a.http_status FROM delivery_attempts a JOIN deliveries d ON d.project_id = a.project_id AND d.id = a.delivery_id WHERE a.started_at >= '$2'$until_attempts) TO STDOUT WITH CSV HEADER" > "$GD_DIR/attempts-$1.csv"
   wc -l "$GD_DIR/deliveries-$1.csv" "$GD_DIR/attempts-$1.csv"
 }
 ```
+
+Before any ledger check, wait until no delivery of the window is still on its way, bounded (host,
+root; `<timeout>` in seconds, per exercise):
+
+```bash
+wait_terminal() {  # wait_terminal <since UTC> <timeout seconds>; returns 1 on timeout
+  local deadline=$(( $(date +%s) + $2 )) open
+  while :; do
+    open=$(psql_app -c "SELECT count(*) FROM deliveries d JOIN events e ON e.project_id = d.project_id AND e.id = d.event_id WHERE e.created_at >= '$1' AND d.status NOT IN ('DELIVERED', 'DEAD_LETTERED', 'CANCELLED')")
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) non-terminal=$open"
+    if [ "$open" = 0 ]; then return 0; fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "wait_terminal: timeout after $2 s, $open deliveries not terminal"
+      psql_app -c "SELECT d.status, d.endpoint_id, count(*) FROM deliveries d JOIN events e ON e.project_id = d.project_id AND e.id = d.event_id WHERE e.created_at >= '$1' AND d.status NOT IN ('DELIVERED', 'DEAD_LETTERED', 'CANCELLED') GROUP BY 1, 2"
+      return 1
+    fi
+    sleep 15
+  done
+}
+```
+
+A timeout does not skip the ledger check: export and analyse what is there, and record the
+non-terminal count and the status breakdown the function printed. In GD-1 and GD-2, where every
+event answered `202` must be delivered, the ledger check is then a **FAIL**; in GD-3, where the plan
+asks only to record what remains after 50 minutes, it is a deviation (section 10). Without the wait,
+deliveries still in a retry step would count as `missing`.
 
 Move an export to the receiver for the ledger analysis, from the workstation (the CSV holds
 identifiers and times only):
@@ -491,12 +533,13 @@ generators' achieved rates if they differ from 20). `tta_within_bound` true for 
 `last_firing_sample` after which the alert is gone, is criterion 2. Then, once the generators ended:
 
 ```bash
+wait_terminal "<T0 minus 2 minutes>" 900
 psql_app -c "SELECT count(*) FROM outbox_messages WHERE status <> 'PUBLISHED'"
 psql_app -c "SELECT count(*) FROM events e WHERE NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = e.project_id AND f.event_id = e.id)"
 export_window gd1 <T0 minus 2 minutes>
 ```
 
-Expected `0` and `0`. Ledger analysis for the window: `missing` 0 for `a1` and `b1` (every event in
+Expected `wait_terminal` to return within 15 minutes, then `0` and `0`. Ledger analysis for the window: `missing` 0 for `a1` and `b1` (every event in
 the ledger), duplicates counted. TTR = from T1 to `drained_at`.
 
 **Runbooks.** The operator follows [broker-outage.md](../runbooks/broker-outage.md) from its Trigger
@@ -536,8 +579,9 @@ const worker = async (w) => {
       const r = await fetch("http://backend:8080/v1/events", { method: "POST", signal: AbortSignal.timeout(5000),
         headers: { "x-api-key": process.env.HR_GD_KEY, "content-type": "application/json" },
         body: JSON.stringify({ eventType: "gd.load", data: { gd2probe: w * 100000 + i } }) });
-      await r.arrayBuffer();
-      sample = [r.status, (r.headers.get("content-type") || "-").split(";")[0], r.headers.get("retry-after") ? "retry-after" : "no-retry-after"].join(" ");
+      const body = await r.text();   // never an exception class name, Java source or stack frame in it
+      sample = [r.status, (r.headers.get("content-type") || "-").split(";")[0], r.headers.get("retry-after") ? "retry-after" : "no-retry-after",
+        /Exception|\.java|at com\./.test(body) ? "BODY-LEAK" : "body-clean"].join(" ");
     } catch (e) { sample = "error " + ((e.cause && e.cause.code) || e.name); }
     console.log(at, "w" + w, sample);
   }
@@ -546,7 +590,7 @@ Promise.all([0, 1, 2, 3].map(worker)).then(() => console.log("done"));' > "$GD_D
 unset HR_GD_KEY HR_GD_UNTIL_MS
 sleep $(( T1_EPOCH - $(date +%s) )); T1=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T1=$T1"
 compose start postgres
-awk '$NF != "done" {print $3, $4, $5}' "$GD_DIR/gd2-backend-contract.log" | sort | uniq -c
+awk '$NF != "done" {print $3, $4, $5, $6}' "$GD_DIR/gd2-backend-contract.log" | sort | uniq -c
 ```
 
 At the same time, the edge sampler on the receiver (four parallel loops, each request bounded by
@@ -554,22 +598,27 @@ At the same time, the edge sampler on the receiver (four parallel loops, each re
 
 ```bash
 END=<edge sampler end epoch>
-edge() { while [ "$(date +%s)" -lt "$END" ]; do
-  at=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
-  sample=$(curl -sS -m 5 -o /dev/null -D - -H @/run/hr-gameday/hdr-a -H 'Content-Type: application/json' \
+edge() { local body="$GDR/gd2-edge-body-w$1"; while [ "$(date +%s)" -lt "$END" ]; do
+  at=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ); : > "$body"
+  sample=$(curl -sS -m 5 -o "$body" -D - -H @/run/hr-gameday/hdr-a -H 'Content-Type: application/json' \
     --data '{"eventType":"gd.load","data":{"gd2edge":true}}' https://api.staging.hook-relay.dev/v1/events 2>/dev/null \
     | tr -d '\r' | awk '{l = tolower($0)} l ~ /^http/ {s = $2} l ~ /^content-type:/ {split($2, c, ";")} l ~ /^retry-after:/ {r = "retry-after"} END {print (s ? s : "error"), (c[1] ? c[1] : "-"), (r ? r : "no-retry-after")}')
-  echo "$at w$1 $sample"   # one write per sample, so the four workers' lines never interleave
-done; }
+  if grep -qE 'Exception|\.java|at com\.' "$body"; then leak=BODY-LEAK; else leak=body-clean; fi
+  echo "$at w$1 $sample $leak"   # one write per sample, so the four workers' lines never interleave
+done; rm -f "$body"; }
 for w in 1 2 3 4; do edge "$w" & done > "$GDR/gd2-edge-contract.log"; wait
-awk '{print $3, $4, $5}' "$GDR/gd2-edge-contract.log" | sort | uniq -c
+awk '{print $3, $4, $5, $6}' "$GDR/gd2-edge-contract.log" | sort | uniq -c
 ```
 
 A request to the backend waits up to the pool's 2-second connection timeout before its `503`, so
 each worker yields about one sample per 2 seconds: about 500 samples per path in the 5 minutes,
-well above 100. Criterion 3 (P2): at the backend listener, every sample `503 application/problem+json
-retry-after`, no `500`, no `error` (a sample in the first or last seconds that ends in `error` is
-recorded with its timestamp, not dropped). The edge distribution is defect evidence for R9.2-D2
+well above 100. Criterion 3 (P2): at the backend listener, **every** sample `503
+application/problem+json retry-after body-clean`, no `500`. A sample with no response at all
+(`error <code>`, a refused connection or the 5-second timeout) is a sample that did not meet the
+contract: it counts against the 100 %, wherever it falls in the window, and is recorded with its
+timestamp, never dropped. `BODY-LEAK` (the body contains `Exception`, `.java` or `at com.`: an
+exception class name, a source file or a stack frame) fails the criterion's "never an exception
+class name" in any sample. The edge distribution is defect evidence for R9.2-D2
 (expected: about 5 s of the backend's problem responses, then Caddy's `503 - no-retry-after`).
 During the outage also:
 
@@ -596,8 +645,15 @@ compose exec -T rabbitmq rabbitmqctl list_queues name messages
 ```
 
 Expected `0` stale rows; the recovered attempts counted (they are re-sent: duplicates in the
-ledger); the Flyway line equal to the one before T0; the DLQ depth unchanged. Ledger analysis of the
-window: every event answered `202` is delivered at least once.
+ledger); the Flyway line equal to the one before T0; the DLQ depth unchanged. Once the generators
+ended:
+
+```bash
+wait_terminal "<T0 minus 2 minutes>" 900
+export_window gd2 "<T0 minus 2 minutes>"
+```
+
+Ledger analysis of the window: every event answered `202` is delivered at least once.
 
 **Runbook.** [database-outage.md](../runbooks/database-outage.md) by the operator from its Trigger.
 
@@ -629,20 +685,30 @@ gen a 10 1500 gd3 & gen b 10 1500 gd3 &
 - **Phase c:** `mode_a ok`. Expected: A drains. A's retries are scheduled by D-04, so the drain is
   bounded by the schedule (up to the 30-minute step within 50 % for the oldest deliveries), not by
   capacity: record the time until A's last delivery of the window is `DELIVERED`, and B's p99 during
-  it. Stop observing after 50 minutes and record what remains.
+  it. Stop observing after 50 minutes and record what remains: on the host, at the start of phase c,
+  `wait_terminal "<T0>" 3000` is that observation (the time it returns is the drain's end; its
+  timeout is the 50 minutes, recorded as described in section 3).
 
-Measurements (host; `<T0>` of phase a):
+Measurements (host; `<T0>` of phase a), after `wait_terminal` returned:
 
 ```bash
 export_window gd3 <T0>
-python3 "$GD_DIR/gd-attempts.py" "$GD_DIR/attempts-gd3.csv" "<endpoint id of a1>"
+python3 "$GD_DIR/gd-attempts.py" "$GD_DIR/attempts-gd3.csv" "<endpoint id of a1>" "<phase b start>"
 psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at BETWEEN '<phase b start>' AND '<phase b end>'"
 psql_app -c "SELECT status, count(*) FROM deliveries d WHERE d.endpoint_id = '<endpoint id of a1>' AND d.created_at >= '<T0>' GROUP BY 1"
 ```
 
 Criterion 5, as the plan states it (FAIL on any violation): B's p99 (`gd-ledger.py` per phase
 window, `b1`) at most twice the baseline's in phases a, b and c; 0 `LEASE_EXPIRED` in phase b; every
-gap of A's attempts within D-04 plus or minus 50 % (`d04_gaps_outside_count` 0). Criterion 6:
+gap of A's attempts within D-04 plus or minus 50 % (`d04_gaps_outside_count` 0). The gap check
+covers phase a only, the one phase whose receiver answers at once: a gap counts when both attempts
+started before phase b, so the slowdrip timeouts of phase b and the drain of phase c (which reaches
+the 30-minute step) never enter it. `RetryScheduler` counts a step from the moment it sees the
+failure, not from the attempt's start, so a gap whose earlier attempt lasted more than 1 s is left
+out of the check and listed in `d04_gaps_excluded_slow_attempt` (record the count and the list; a
+`503` from the receiver takes milliseconds, so a long list in phase a is itself a finding to
+explain). A cycle whose first attempt started before the export window is counted in
+`d04_cycles_skipped_partial`. Criterion 6:
 `overlapping_pairs_per_endpoint` 0 for every endpoint. Alerts: `HookRelayDispatchLagWarning` if its
 threshold is crossed (record); `HookRelayLeaseExpiryStorm` and `HookRelayDeliveryResultFenced` must
 **not** fire.
@@ -828,7 +894,9 @@ P1). Synthetic live triggers after GD-7, with durations derived from each rule's
 
 - `HookRelayTargetDown` (`up == 0` for 2m): `compose stop backend` for **4 minutes** without load
   (the first failed scrape comes within 15 s, the condition then holds 2 minutes, plus an
-  evaluation), then `deploy/bin/deploy.sh --recreate-backend`; Caddy answers 503 meanwhile.
+  evaluation), then `deploy/bin/deploy.sh --recreate-backend`; Caddy answers 503 meanwhile. The
+  plan expects this rule from GD-7's restart window, which is too short for its 2 minutes: plan
+  deviation `R9.2-V4` of the template.
 - `HookRelayAuthFailureSpike` (`sum(rate(...unauthenticated...[5m])) > 5` for 10m): from the
   receiver, about 7 unauthenticated requests per second for **17 minutes** (at 7 per second the
   5-minute rate passes 5 after about 3.6 minutes; then 10 minutes of `for`; the rest is margin; no
@@ -859,40 +927,75 @@ The operator (P4) executes each runbook **verbatim** from `docs/runbooks/` at th
 | [signing-master-key-rotation.md](../runbooks/signing-master-key-rotation.md) | the rotation below |
 | [deploy-rollback-rollforward.md](../runbooks/deploy-rollback-rollforward.md) | the rollback below |
 
-**Stuck leases (fault injection, staging only).** Receiver: eleven extra endpoints in tenant C on
-the `hold` route, subscribed to `gd.hold`, then one event, so eleven deliveries are `IN_PROGRESS` at
-once (each endpoint allows one attempt at a time; `hold` never answers and the 10 s total deadline
-ends each attempt):
+**Stuck leases (fault injection, staging only).** One project runs at most
+`hookrelay.delivery.dispatcher.max-concurrent-per-project` (4, `application.yml`) deliveries at once,
+and each endpoint one attempt at a time (ADR-017), so one round puts **4** deliveries of tenant C
+`IN_PROGRESS`, never eleven. `HookRelayLeaseExpiryStorm` needs more than 10 recovered leases in
+15 minutes: **three rounds**, each an event and the injection within the 10 seconds that follow it,
+one round per minute, give 12. Receiver: four extra endpoints in tenant C on the `hold` route,
+subscribed to `gd.hold` (`hold` never answers and the 10 s total deadline ends each attempt):
 
 ```bash
 cd /run/hr-gameday
-for n in $(seq 1 11); do create c "c-hold-$n" /hook/hold gd.hold; done   # create() of staging-deployment.md section 20
+for n in 1 2 3 4; do create c "c-hold-$n" /hook/hold gd.hold; done   # create() of staging-deployment.md section 20
+```
+
+Each round, receiver then host, the host command within 10 seconds of the event (the conductor
+announces the event's time; DANGEROUS: the `UPDATE` mutates delivery state; the plan's injection,
+never an operator action):
+
+```bash
+# receiver: the round's event (one delivery per hold endpoint)
 curl -fsS -o /dev/null -w '%{http_code}\n' -H @hdr-c -H 'Content-Type: application/json' --data '{"eventType":"gd.hold","data":{"gd6":"leases"}}' https://api.staging.hook-relay.dev/v1/events
 ```
 
-Within the 10 seconds after the event, on the host (DANGEROUS: mutates delivery state; the plan's
-injection, never an operator action):
-
 ```bash
+# host: expire the leases of the round's in-flight attempts
 psql_app <<'SQL'
 UPDATE deliveries SET lease_expires_at = clock_timestamp() - interval '1 minute'
 WHERE status = 'IN_PROGRESS' AND endpoint_id IN (SELECT id FROM endpoints WHERE url LIKE '%/hook/hold?ep=c-hold-%');
 SQL
 ```
 
-Expected: `UPDATE 11` (or fewer: repeat with a new event until 11 rows in total were expired within
-15 minutes); the dispatcher recovers them (`LEASE_EXPIRED`, outcome `UNKNOWN`), the stale workers'
-results are fenced; `HookRelayLeaseExpiryStorm` (more than 10 in 15m, no `for`) and
-`HookRelayDeliveryResultFenced` fire. The operator follows stuck-leases.md from its Trigger.
-Afterwards disable the eleven endpoints (`PATCH` with `{"enabled":false}`).
+Expected: `UPDATE 4` per round (a recovered delivery is rescheduled and may be the one in flight in
+the next round; the count is per round either way). Record each round's count; when the three rounds
+total fewer than 11, run another round, all within 15 minutes of the first. Then the dispatcher
+recovers them (`LEASE_EXPIRED`, outcome `UNKNOWN`) within its 5-second recovery interval, the stale
+workers' results are fenced, and `HookRelayLeaseExpiryStorm` (more than 10 in 15m, no `for`) and
+`HookRelayDeliveryResultFenced` fire. On the host:
+
+```bash
+psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at >= '<first round UTC>'"
+```
+
+Expected at least 11. The operator follows stuck-leases.md from its Trigger. Afterwards disable the
+four endpoints (`PATCH` with `{"enabled":false}`).
 
 **Dead-letter growth.** `HookRelayDeadLetterRatio` compares dead-lettered with all terminal
 deliveries over **30 minutes**, above 20 % for 15 minutes, so it can fire live only after a quiet
 period: no other load for at least 30 minutes before (schedule it after GD-4, with the master-key
-rotation's few canary deliveries the only other terminal deliveries), then on the receiver
-`gen a 1 1200 gd6dlq gd.dlq` (20 minutes, 1,200 events to `a-dlq` on `/hook/gone`, dead-lettered at
-once with `HTTP_4XX`): the ratio is near 1 from the first minutes and the alert fires about 15 to
-16 minutes after the generator starts. The operator follows delivery-dlq-growth.md (its replay steps
+rotation's few canary deliveries the only other terminal deliveries). GD-4's replay step left
+`a-dlq` on `/hook/ok`, so first point it back at `/hook/gone` and confirm one `410` (receiver,
+root):
+
+```bash
+cd /run/hr-gameday
+curl -fsS -o /dev/null -w 'a-dlq -> gone %{http_code}\n' -X PATCH -H @hdr-a -H 'Content-Type: application/json' \
+  --data '{"url":"https://receiver.staging.hook-relay.dev/hook/gone?ep=a-dlq"}' \
+  "https://api.staging.hook-relay.dev/v1/endpoints/$(cat endpoint-a-dlq)"
+since=$(date -u +%Y-%m-%dT%H:%M:%S)
+curl -fsS -o /dev/null -w 'probe %{http_code}\n' -H @hdr-a -H 'Content-Type: application/json' \
+  --data '{"eventType":"gd.dlq","data":{"gd6":"dlq-probe"}}' https://api.staging.hook-relay.dev/v1/events
+sleep 20
+python3 -c 'import json, sys; print("gone requests for a-dlq since", sys.argv[1], sum(1 for line in open("/srv/hookrelay-data/receiver-log/requests.jsonl") if (e := json.loads(line))["received_at"] >= sys.argv[1] and e["path"] == "/hook/gone?ep=a-dlq"))' "$since"
+```
+
+Expected `a-dlq -> gone 200`, `probe 202` and one request on `/hook/gone?ep=a-dlq` (the route always
+answers `410`; on the host the probe's attempt shows `http_status` 410 and the delivery
+`DEAD_LETTERED`). Anything else: stop and fix the endpoint before the generator. Then on the
+receiver `gen a 1 1200 gd6dlq gd.dlq` (20 minutes, 1,200 events to `a-dlq` on `/hook/gone`,
+dead-lettered at once with `HTTP_4XX`): the ratio is near 1 from the first minutes and the alert
+fires about 15 to 16 minutes after the generator starts. The operator follows delivery-dlq-growth.md (its replay steps
 included, after `PATCH` of `a-dlq` to `/hook/ok?ep=a-dlq`). If the quiet period cannot be had,
 record that the rule was covered by `promtool` only.
 
@@ -914,17 +1017,30 @@ workstation variables):
 ```bash
 RC=$(git -C /opt/hookrelay describe --tags --exact-match HEAD); N1=v0.2.1; echo "RC=$RC N1=$N1"
 git -C /opt/hookrelay diff --stat "$N1".."$RC" -- backend/src/main/resources/db/migration | tail -n 1
-HOOKRELAY_IMAGE="$(cat /var/lib/hookrelay/releases/n1-image-digest.txt)" /opt/hookrelay/deploy/bin/deploy.sh; echo "exit=$?"
+HOOKRELAY_IMAGE="$(cat /var/lib/hookrelay/releases/n1-image-digest.txt)" /opt/hookrelay/deploy/bin/deploy.sh; n1_status=$?; echo "N-1 exit=$n1_status"
 mgmt /actuator/health/readiness | head -n 1
-/opt/hookrelay/deploy/bin/deploy.sh --rollback; echo "exit=$?"
+if [ "$n1_status" -eq 0 ]; then
+  # N-1 is recorded in .last-good, the candidate in .last-good.previous: --rollback rolls forward
+  /opt/hookrelay/deploy/bin/deploy.sh --rollback; echo "roll-forward exit=$?"
+else
+  # a failed deployment records nothing, so --rollback would redeploy the release BEFORE the
+  # candidate; redeploy the candidate itself, the image .env.prod names (the one deploy.sh printed)
+  [ "$(sed -n 's/^HOOKRELAY_IMAGE=//p' /opt/hookrelay/deploy/.env.prod)" = "$(cat /opt/hookrelay/deploy/.last-good)" ] \
+    && echo ".env.prod names the recorded candidate" || echo "MISMATCH: stop, compare with deploy.sh's printed command"
+  /opt/hookrelay/deploy/bin/deploy.sh; echo "candidate redeploy exit=$?"
+fi
 cat /opt/hookrelay/deploy/.last-good /opt/hookrelay/deploy/.last-good.previous
 ```
 
 On the workstation, the candidate's release notes:
 `gh release view "$RC" --repo Lord-Lava/hookrelay --json body --jq .body | grep -i 'no-rollback' || echo "no no-rollback label"`.
 Expected: the release notes and the migration diff say whether N-1 may run on the candidate's
-schema (the runbook's step 2); record whether N-1 starts (exit status and readiness); the second
-`deploy.sh` (`--rollback`) rolls forward to the candidate (`.last-good` the candidate again). If N-1
+schema (the runbook's step 2); record whether N-1 starts (exit status and readiness). When N-1's
+`deploy.sh` succeeded, `--rollback` rolls forward to the candidate (`.last-good` the candidate again,
+`.last-good.previous` N-1). When it failed, `--rollback` is **not** run (it would redeploy the release
+before the candidate, because a failed deployment records nothing): the plain `deploy.sh` redeploys
+the candidate from `.env.prod`, as the command `deploy.sh` printed on failure does, and the failure is
+recorded as a deviation; readiness `200` and `.last-good` the candidate afterwards either way. If N-1
 does not start, the runbook must say so: a deviation if it does not. Run it with the operator
 following deploy-rollback-rollforward.md's "Rollback and roll-forward procedure".
 
@@ -949,7 +1065,8 @@ lines may be gone with it: read them from the sampler's last lines before the ne
 if the old container is still listed, from its log as above. Expected: `Commencing graceful
 shutdown` followed by `Graceful shutdown complete` within the 20 s phase, the backend ready again
 within 60 s (sampler), clients saw only `202` or connection errors and `502`/`503` in the window
-(generator histograms). Two minutes later:
+(generator histograms; the plan names connection errors and `503` only: accepting Caddy's `502` for
+the moment no backend container exists is plan deviation `R9.2-V3` of the template). Two minutes later:
 
 ```bash
 psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at BETWEEN '<T0 minus 60 s>' AND '<T0 plus 60 s>'"
@@ -1009,7 +1126,7 @@ sampler).
 | S-A2 | `docker network disconnect hookrelay-prod_data "$(compose ps -q keycloak)"`; after 5 minutes `docker network connect --ip 172.29.0.12 hookrelay-prod_data "$(compose ps -q keycloak)"` | `compose ps keycloak` shows Keycloak `unhealthy`; sign-in fails; record the time from the reconnect until a sign-in succeeds and whether Keycloak needed a restart ([keycloak-outage.md](../runbooks/keycloak-outage.md)) |
 | S-A3 | delay Keycloak's `edge` interface by 5 s, then a wave of more than 48 console requests with unknown `kid` from inside the dashboard container (block below) while the console loop and the machine API are measured | every unknown-`kid` request `401` in about `jwks-unknown-kid-wait` (100 ms) plus queueing, never after 5 s; cached-`kid` console requests (console loop) and machine requests (`curl -w '%{time_total}'` of `GET /v1/endpoints` with tenant B's key) below 1 s; `hookrelay_console_jwks_unknown_kid_wait_expiries_total` grows; `tomcat_threads_busy_threads` may touch its maximum; no `5xx`. Without `sch_netem` (`modprobe sch_netem` fails on the Azure kernel), record S-A3 as "not executed on staging" with the R9.1 in-process result |
 | S-A4 | `gd-owner` adds `gd-member` to `gd-tenant-a` as a developer; `gd-member` signs in; then `gd-owner` lowers the role to viewer in the dashboard, and later removes the member | `gd-member`'s next console page: `403` `insufficient-role` for a write after the lowering, `404` for the organization after the removal, with the same session; the organization's audit log shows both changes |
-| S-A5 | `gen c 10 300 sa5` (tenant C); after 2 minutes `gd-owner` deactivates `gd-tenant-c` in the dashboard (the exact name) | the generator's histogram: `202` until the commit, then `401`; no `5xx`; every event answered `202` reaches a terminal delivery (`export_window sa5 <start>` and the status counts for C's endpoint); the deactivation time from the organization audit log. GD-6's stuck-lease injection needs tenant C active: run GD-6 before S-A5, or use a fourth synthetic organization for S-A5 (record which) |
+| S-A5 | `gen d 10 300 sa5` (tenant D, which exists only for this scenario); after 2 minutes `gd-owner` deactivates `gd-tenant-d` in the dashboard (the exact name) | the generator's histogram: `202` until the commit, then `401`; no `5xx`; every event answered `202` reaches a terminal delivery (`wait_terminal <start> 900`, then `export_window sa5 <start>` and the status counts for `d1`); the deactivation time from the organization audit log. Tenant C is not touched, so GD-6's stuck-lease injection in tenant C can follow in slot 8 |
 | G-A1 | GD-4 steps 1 and 9 | as GD-4 |
 | G-A2 | [keycloak-operations.md](../runbooks/keycloak-operations.md#bootstrap-administrator): the temporary administrator and the admin console through the SSH tunnel (`ssh -N -L 8081:172.30.0.30:8080 hr-staging`, then `http://localhost:8081/admin/master/console/`), by the operator from the runbook alone | every deviation logged; at the end `kcadm.sh get users -r master -q username=tmp-admin` lists nothing |
 | G-A3 | [keycloak-operations.md, Client-secret rotation](../runbooks/keycloak-operations.md#client-secret-rotation) for `keycloak-dashboard-client-secret`: the conductor edits the staging store; the operator renders (`unlock.sh --render-only` from the conductor's workstation), runs `configure-realm.sh`, then `deploy.sh --recreate-frontend` | P8: `gd-owner`'s open dashboard, on its next page, goes through Keycloak and back **without a password prompt**, with a clean redirect (no error page, no `token_exchange_failed` in the dashboard's log) and the Keycloak session intact (the account console at `https://auth.staging.hook-relay.dev/realms/hookrelay/account` still shows the same session) |
@@ -1020,7 +1137,7 @@ S-A3's injection (host, root):
 ```bash
 pid=$(docker inspect --format '{{.State.Pid}}' "$(compose ps -q keycloak)")
 iface=$(nsenter -t "$pid" -n ip -o -4 addr show | awk '/172\.30\.0\.30/ {print $2}'); echo "edge interface: $iface"
-modprobe sch_netem && nsenter -t "$pid" -n tc qdisc add dev "$iface" root netem delay 5s
+if modprobe sch_netem && nsenter -t "$pid" -n tc qdisc add dev "$iface" root netem delay 5s; then
 compose exec -T frontend node -e '
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const now = Math.floor(Date.now() / 1000);
@@ -1037,7 +1154,10 @@ const token = (i) => [b64({ alg: "RS256", typ: "JWT", kid: "gd-unknown-" + i }),
   for (const s in by) { const v = by[s].sort((x, y) => x - y); console.log(s, "n=" + v.length, "p50=" + v[Math.floor(v.length / 2)], "max=" + v[v.length - 1]); }
   console.log("wave ms", Date.now() - t0);
 })();'
-nsenter -t "$pid" -n tc qdisc del dev "$iface" root
+nsenter -t "$pid" -n tc qdisc del dev "$iface" root; echo "S-A3 delay removed"
+else
+  echo "S-A3 not executed on staging: no netem delay (record the R9.1 in-process result)"
+fi
 ```
 
 The tokens are fabricated, unsigned values that no key verifies; they exist only in the container's
@@ -1110,10 +1230,12 @@ game day; that is possible only for the rules with a live trigger above: record 
   be quoted.
 - **Hygiene check (criterion 12)**, run before every commit of the evidence file. The plan's
   pattern, written so that it cannot match its own command line when that line is quoted in the
-  file (P10), extended by an age identity and a SAS signature parameter:
+  file (P10), extended by an age identity, a SAS signature parameter, a JWT (an access, ID or
+  refresh token starts with the base64 of `{"`) and a session or login cookie with its value (the
+  bare cookie name in prose is not a secret, `__Host-hr_session=` followed by a value is):
 
   ```bash
-  grep -nE "whsec[_]|hr_live[_]|SIGNING_ENCRYPTION_KEY[=].+|AGE-SECRET-KEY[-]|[?&]sig[=]" docs/verification/GAME_DAY_*.md; echo "matches: $?"
+  grep -nE "whsec[_]|hr_live[_]|SIGNING_ENCRYPTION_KEY[=].+|AGE-SECRET-KEY[-]|[?&]sig[=]|eyJ[A-Za-z0-9_-]{20,}|__Host-hr[_][a-z_]+[=]" docs/verification/GAME_DAY_*.md; echo "matches: $?"
   python3 scripts/check-docs-placeholders.py
   ```
 
