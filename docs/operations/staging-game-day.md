@@ -964,28 +964,47 @@ request #95 before the release candidate is tagged.
    **6a. Leak check of the restore's outputs** (G4-2), before anything of them is quoted, copied or
    transferred. The script prints no secret, but a failing step's last log lines are pgBackRest's.
    First the hygiene pattern of section 10, then a check against the actual values of the two
-   pgBackRest secret files; both print **counts only**:
+   pgBackRest secret files: the whole value, and its first and its last 16 characters, because
+   `restore-host.sh` cuts the log lines it prints for a failing step at 300 characters, so a value
+   near the end of such a line can be left as a prefix. Everything prints **counts only**; the
+   slices exist only in a pipe (`<(head -c ...)`, `<(tail -c ...)`), never in a variable or a file:
 
    ```bash
+   : "${RUN:?}" "${RP:?}"
    secrets_dir=$(sed -n 's/^HOOKRELAY_SECRETS_DIR=//p' /opt/hookrelay/deploy/.env.prod)
-   grep -cE "whsec[_]|hr_live[_]|SIGNING_ENCRYPTION_KEY[=].+|AGE-SECRET-KEY[-]|[?&]sig[=]|eyJ[A-Za-z0-9_-]{20,}|__Host-hr[_][a-z_]+[=][^[:space:]\`;]+|[a-z0-9]{3,24}[.]blob[.]core[.]windows[.]net" \
-     "$RUN/$RP.restore.log" "$RUN/$RP.restore-report.json"
-   # WARNING: never run the grep below without -c or -q: it would print the line that holds a secret.
-   for name in pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key; do
-     f=$secrets_dir/$name
-     # exactly one non-empty line: an empty pattern line would match every line
-     if [ -f "$f" ] && [ "$(grep -c '' "$f")" = 1 ] && [ "$(grep -c -x '' "$f")" = 0 ]; then
-       echo "$name: $(grep -c -F -f "$f" "$RUN/$RP.restore.log" "$RUN/$RP.restore-report.json" | tr '\n' ' ')"
-     else
-       echo "$name: NOT CHECKED (missing, or not exactly one non-empty line)"
-     fi
-   done
+   log=$RUN/$RP.restore.log report=$RUN/$RP.restore-report.json
+   if [ -f "$log" ] && [ -f "$report" ]; then
+     grep -cE "whsec[_]|hr_live[_]|SIGNING_ENCRYPTION_KEY[=].+|AGE-SECRET-KEY[-]|[?&]sig[=]|eyJ[A-Za-z0-9_-]{20,}|__Host-hr[_][a-z_]+[=][^[:space:]\`;]+|[a-z0-9]{3,24}[.]blob[.]core[.]windows[.]net" \
+       "$log" "$report"
+     # WARNING: never run the greps below without -c or -q: they would print the line that holds a secret.
+     for name in pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key; do
+       f=$secrets_dir/$name
+       # exactly one line (an empty file has none, a lone newline is too short), no carriage return,
+       # and at least 32 bytes, so neither slice can be an empty pattern, which would match every line
+       if [ -f "$f" ] && [ "$(grep -c '' "$f")" = 1 ] && ! grep -q $'\r' "$f" && [ "$(( $(wc -c < "$f") ))" -ge 32 ]; then
+         echo "$name whole: $(grep -c -F -f "$f" "$log" "$report" | tr '\n' ' ')"
+         echo "$name first 16: $(grep -c -F -f <(head -c 16 "$f") "$log" "$report" | tr '\n' ' ')"
+         echo "$name last 16: $(grep -c -F -f <(tail -c 16 "$f" | tr -d '\n') "$log" "$report" | tr '\n' ' ')"
+       else
+         echo "$name: NOT CHECKED (missing, not exactly one line, a carriage return, or shorter than 32 bytes)"
+       fi
+     done
+   else
+     echo "NOT CHECKED: $log or $report is missing"
+   fi
    ```
 
    Expected: `...restore.log:0` and `...restore-report.json:0` from the pattern grep, and for each
-   secret file `<name>: ...restore.log:0 ...restore-report.json:0`. `render-secrets.sh` writes each
-   value as one line without its trailing newline, so both files pass the one-line check;
-   `NOT CHECKED` is a finding (record it; nothing leaves tmpfs until it is resolved). Only when every
+   secret file three lines, `whole`, `first 16` and `last 16`, each with
+   `...restore.log:0 ...restore-report.json:0`. `render-secrets.sh` writes each value as one line of
+   at least 32 characters without its trailing newline, so both files pass the one-line check;
+   `NOT CHECKED` is a finding (record it; nothing leaves tmpfs until it is resolved). **Residual
+   risk:** a fragment shorter than 16 characters (a value that starts within the last 15
+   characters of a cut line) is not detected. For the SAS token the leading part is its parameters
+   (`sv=`, `sp=`, `sr=c`, `si=`, ...), not secret, and the signature comes last, where the cut
+   removes it; for the cipher passphrase it is at most 15 of its 32 or more random characters.
+   The `first 16` slice of the SAS token can also match a log line that quotes the same parameters:
+   that is a false positive in the safe direction (the stop condition applies, no value leaves). Only when every
    count is 0, copy the two files to the evidence directory:
    `install -m 0600 "$RUN/$RP.restore.log" "$RUN/$RP.restore-report.json" "$GD_DIR/"`. Any count
    above 0: the stop condition "secret value in an output" below applies.
@@ -1123,6 +1142,10 @@ a global stop (section 5). So is any count above 0 in step 6a. Then:
   (`rm -f "$RUN/$RP.restore.log" "$RUN/$RP.restore-report.json"` on tmpfs, and the same names in
   `$GD_DIR` if they were already copied), and delete a leftover `.restore.*` directory with `rm -rf`;
   the affected files never go to the private operations repository (section 10);
+- clear the operator's terminal scrollback (`clear && printf '\033[3J'`, and the terminal
+  application's own buffer, for example `tmux clear-history`) and stop and delete any terminal or
+  session recording that captured it (`script`, tmux or screen logging, a screen recorder):
+  step 6's `tee` also echoed the output to the terminal;
 - record the event in the timeline: which file and which secret name, never the value;
 - escalate to the conductor, who treats it as a compromise of that secret
   ([secret-compromise.md](../runbooks/secret-compromise.md)): the store's backup token
@@ -1521,8 +1544,8 @@ game day; that is possible only for the rules with a live trigger above: record 
   account's name, the operator's address. GD-4 restores with the host's full secrets directory
   (G4-2), so the store's `rwdl` backup token and the cipher passphrase are in use during the
   restore: they stay on tmpfs (`HOOKRELAY_SECRETS_DIR` and the script's `.restore.*` copies, deleted
-  on every exit) and no command of this procedure prints them. Run the hygiene grep below on
-  `restore.log` and the restore report before anything of them is quoted. Delivery and event identifiers of the synthetic tenants may
+  on every exit) and no command of this procedure prints them. GD-4 step 6a checks `restore.log`
+  and the restore report, on tmpfs, before anything of them is quoted, copied or transferred. Delivery and event identifiers of the synthetic tenants may
   be quoted.
 - **Hygiene check (criterion 12)**, run before every commit of the evidence file. The plan's
   pattern, written so that it cannot match its own command line when that line is quoted in the
@@ -1561,7 +1584,10 @@ After the last exercise of a session:
 
 - receiver: every endpoint back to `/hook/ok` or disabled; generators ended
   (`systemctl list-units --type=scope | grep run-` shows none in `hr-gameday.slice`);
-- host: no drill policy or drill directory exists (GD-4 uses none; a leftover is a finding);
+- host: no drill directory exists (GD-4 uses none; a leftover is a finding):
+  `[ ! -e /run/hookrelay/drill-secrets ] && echo "no drill directory"`. The drill policy cannot be checked from the
+  game day, because the Azure CLI for the storage account is out of its scope: a leftover policy is
+  a provisioning-side finding of staging-deployment.md section 19, which deletes it;
   `find /run/hookrelay -maxdepth 1 \( -name '.restore.*' -o -name '.drill.*' \)` prints nothing (the
   scripts' copies of the backup secrets); `docker network ls --filter name=hookrelay-restore -q`
   prints nothing (no restore left its network);

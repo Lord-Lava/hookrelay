@@ -110,7 +110,7 @@ Repeat this block per exercise and per re-run (a re-run is a new block; nothing 
 | Report `started_at`, `restored_at`, `finished_at`, `rto_seconds`, `rto_ends_at`, `state` | `<..., full_backup, switched>` | GD-4 step 6 |
 | `.restore.*` leftover check after the restore (the `find` of step 6) | `<nothing, or the finding>` | GD-4 step 6 |
 | Restore log and report hygiene: pattern grep counts (`restore.log`, `restore-report.json`) | `<0, 0>` | GD-4 step 6a |
-| Restore log and report: value-free counts per secret file (`pgbackrest-repo1-cipher-pass`, `pgbackrest-repo1-azure-key`) | `<0 0, 0 0; or NOT CHECKED and why>` | GD-4 step 6a |
+| Restore log and report: value-free counts per secret file (`pgbackrest-repo1-cipher-pass`, `pgbackrest-repo1-azure-key`), whole value, first 16 and last 16 characters | `<all 0; or NOT CHECKED and why>` | GD-4 step 6a |
 | Outbox reconciliation: candidates per project, `UPDATE` counts | `<...>` | GD-4 step 7 |
 | `deploy.sh` after the restore, `T_ready` | `<exit 0, UTC>` | GD-4 step 8 |
 | RTO (`T_stop` to `T_ready`: before the script, the script's `rto_seconds`, reconciliation and `deploy.sh`) | `<s = s + s + s>` against 7,200 s | GD-4 steps 5 to 8 |
