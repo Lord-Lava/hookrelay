@@ -10,6 +10,7 @@ import com.hookrelay.notification.infrastructure.resend.ResendEmailSender;
 import com.hookrelay.organization.application.OrganizationOffboardingAdapter;
 import com.hookrelay.security.EmailContentCipher;
 import com.hookrelay.testsupport.OpenApiContract;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.console.ConsoleFixtures;
 import com.hookrelay.testsupport.console.ConsoleFixtures.ConsoleUser;
 import com.hookrelay.testsupport.console.ConsoleHttp;
@@ -508,7 +509,7 @@ class InvitationEmailHttpIntegrationTest extends AbstractHookRelayIntegrationTes
               fromFirst.get(60, TimeUnit.SECONDS).statusCode(),
               fromSecond.get(60, TimeUnit.SECONDS).statusCode());
     } finally {
-      executor.shutdownNow();
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10));
     }
 
     // Then: exactly one is admitted; the address has exactly the cap's emails

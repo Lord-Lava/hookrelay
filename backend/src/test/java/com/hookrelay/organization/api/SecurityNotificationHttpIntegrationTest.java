@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -438,9 +439,15 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
     UUID endpoint = UUID.fromString(createEndpoint(team.key()));
     TenantContext.set(
         new ProjectIdentity(team.organization(), team.project(), new ApiKeyActor(team.key().id())));
+    AtomicLong queuedInside = new AtomicLong();
     try {
       transactions.executeWithoutResult(status -> {
         endpoints.rotateSigningSecret(endpoint, team.project());
+        // read in the rotation's own transaction: the notification was queued there
+        queuedInside.set(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM email_messages WHERE kind = 'ENDPOINT_SIGNING_SECRET_ROTATED'",
+                Long.class));
         status.setRollbackOnly();
       });
     } finally {
@@ -450,7 +457,8 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
     // When
     job.tick();
 
-    // Then: the queued mails rolled back with the rotation (D-E07)
+    // Then: mails were queued inside the transaction and rolled back with the rotation (D-E07)
+    assertThat(queuedInside).hasPositiveValue();
     assertThat(jdbc.queryForObject("SELECT count(*) FROM email_messages", Long.class)).isZero();
     assertThat(RESEND.mailbox()).isEmpty();
   }
@@ -579,6 +587,37 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
         .satisfies(mail ->
             assertThat(mail.path("subject").asString())
                 .isEqualTo("HookRelay: You were removed from Acme"));
+  }
+
+  @Test
+  void givenMemberOfTwoOrganizations_whenRemovedFromOne_thenTheOthersWaitingMailIsUntouched()
+      throws Exception {
+    // Given: the developer is also a viewer of a second organization, with a waiting mail there
+    Team team = team();
+    ConsoleUser otherOwner = fixtures.user("other-owner");
+    UUID other =
+        fixtures.organization("Other", members(otherOwner, "owner", team.developer(), "viewer"));
+    OpenApiContract.expect(
+        http.send(
+            "PATCH",
+            "/v1/console/organizations/" + other + "/members/" + team.developer().id(),
+            fixtures.token(otherOwner),
+            "{\"role\": \"developer\"}"),
+        200);
+
+    // When: the developer is removed from the first organization
+    OpenApiContract.expect(
+        http.delete(memberPath(team, team.developer()), fixtures.token(team.owner())), 204);
+
+    // Then: the second organization's mail to the developer still waits (features re-review N3)
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT state FROM email_messages WHERE organization_id = ?"
+                    + " AND recipient_user_id = ? AND kind = 'MEMBER_ROLE_CHANGED'",
+                String.class,
+                other,
+                team.developer().id()))
+        .isEqualTo("PENDING");
   }
 
   @Test
