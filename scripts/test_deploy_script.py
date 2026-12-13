@@ -1503,7 +1503,8 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertIn(expected, result.stderr)
 
     def test_givenEmailEnabledWithoutAKnownEnvironment_whenChecked_thenRefused(self):
-        # Given: the environment names the sending domain
+        # Given: the environment names the sending domain; check_environment_file refuses an unknown name
+        # first (check_environment_name), and the sender gate alone still fails closed
         for environment in (None, '', 'smoke', 'Production'):
             with self.subTest(environment=environment):
                 values = {} if environment is None else {'HOOKRELAY_ENVIRONMENT': environment}
@@ -1515,7 +1516,43 @@ class DeployScriptTest(unittest.TestCase):
 
                 # Then
                 self.assertEqual(1, result.returncode)
-                self.assertIn('HOOKRELAY_ENVIRONMENT must be beta, staging or production', result.stderr)
+                self.assertIn('HOOKRELAY_EMAIL_FROM_ADDRESS must be on the sending domain', result.stderr)
+
+    def test_givenDeployScript_whenTheEnvironmentFileIsChecked_thenTheNameIsCheckedBeforeEitherSender(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+        body = text.split('\ncheck_environment_file() {\n', 1)[1].split('\n}\n', 1)[0] + '\n'
+
+        # When
+        name = body.index('\tcheck_environment_name\n')
+
+        # Then: the alert sender and the email sender gates read a known HOOKRELAY_ENVIRONMENT
+        self.assertLess(name, body.index('\tcheck_alert_receiver\n'))
+        self.assertLess(name, body.index('\tcheck_email_settings\n'))
+
+    def test_givenTheSameSender_whenTheEmailAndTheAlertGatesCheckIt_thenBothDecideAlike(self):
+        # Given: decision 52, one notify.<environment> rule for the backend's and Alertmanager's senders
+        cases = (('beta', 'notify.beta.hook-relay.dev', True), ('beta', 'Notify.BETA.Hook-Relay.dev', True),
+                 ('production', 'notify.hook-relay.dev', True), ('production', 'notify.betamax.example-mail.dev', True),
+                 ('beta', 'notify.beta.dev', False), ('production', 'notify.dev', False),
+                 ('beta', 'notify.beta.hook_relay.dev', False), ('beta', 'notify.staging.hook-relay.dev', False),
+                 ('beta', 'notify-beta.hook-relay.dev', False), ('production', 'notify.beta.hook-relay.dev', False),
+                 ('production', 'notify.staging.hook-relay.dev', False), ('production', 'hook-relay.dev', False),
+                 ('beta', 'notify.beta.example.com', False), ('production', 'notify.hook-relay.test', False))
+        for environment, domain, accepted in cases:
+            for gate, name in (('check_email_settings', 'HOOKRELAY_EMAIL_FROM_ADDRESS'),
+                               ('check_alert_sender', 'HOOKRELAY_ALERT_SMTP_FROM')):
+                with self.subTest(environment=environment, domain=domain, gate=gate):
+                    self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                                  HOOKRELAY_ENVIRONMENT=environment, **{name: f'sender@{domain}'})
+
+                    # When
+                    result = self.run_function(gate)
+
+                    # Then
+                    self.assertEqual(0 if accepted else 1, result.returncode, result.stderr)
+                    if not accepted:
+                        self.assertIn(name, result.stderr)
 
     def test_givenEmailDisabled_whenEnvironmentIsNotADeploymentName_thenTheSenderIsNotChecked(self):
         # Given: the gate applies only with email enabled

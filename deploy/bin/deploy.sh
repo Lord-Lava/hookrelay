@@ -398,33 +398,15 @@ check_email_settings() {
 		fail "HOOKRELAY_EMAIL_ENABLED=true requires HOOKRELAY_EMAIL_FROM_ADDRESS, an address on the sending domain"
 	[[ $(setting HOOKRELAY_EMAIL_REPLY_TO) =~ ^([A-Za-z0-9._+-]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)?$ ]] ||
 		fail "HOOKRELAY_EMAIL_REPLY_TO must be empty or an email address"
-	# The example.com values of deploy/.env.prod.example are placeholders, as for the host names
-	# (decision D-E62), and so is every reserved name, .test included (review M1, as for Keycloak's
-	# SMTP sender). Domains are case-insensitive, so the comparisons are too (review L8).
-	local name value environment domain
-	for name in HOOKRELAY_EMAIL_FROM_ADDRESS HOOKRELAY_EMAIL_REPLY_TO; do
-		value=$(setting "$name" | LC_ALL=C tr '[:upper:]' '[:lower:]')
-		if [[ $value =~ @(.+\.)?(example\.(com|net|org)|example|invalid|localhost|test)$ ]]; then
-			fail "$name is still a placeholder (use an address on the environment's sending domain)"
-		fi
-	done
-	# Each environment sends from its own verified sending domain (decision D-E59, review M1), as
-	# Keycloak's SMTP sender does: notify.<environment>.<domain> on the beta and the staging host
-	# (notify.beta.hook-relay.dev, notify.staging.hook-relay.dev), notify.<domain> in production
-	# (notify.hook-relay.dev), where a beta or staging sending domain is refused. So a file copied from
-	# another host cannot send as that host's domain. The reply-to is a support mailbox, not checked.
-	environment=$(setting HOOKRELAY_ENVIRONMENT)
-	[[ $environment =~ ^(beta|staging|production)$ ]] ||
-		fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production (with HOOKRELAY_EMAIL_ENABLED=true it names the sending domain)"
-	domain=$(setting HOOKRELAY_EMAIL_FROM_ADDRESS | LC_ALL=C tr '[:upper:]' '[:lower:]')
-	domain=${domain#*@}
-	if [ "$environment" = production ]; then
-		[[ $domain =~ ^notify\.[a-z0-9-]+(\.[a-z0-9-]+)+$ && ! $domain =~ ^notify\.(beta|staging)\. ]] ||
-			fail "HOOKRELAY_EMAIL_FROM_ADDRESS must be on production's sending domain, notify.<domain> (such as notify.hook-relay.dev), never on a beta or staging one"
-	else
-		[[ $domain =~ ^notify\.$environment\.[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] ||
-			fail "HOOKRELAY_EMAIL_FROM_ADDRESS must be on the sending domain of HOOKRELAY_ENVIRONMENT=$environment, notify.$environment.<domain> (such as notify.$environment.hook-relay.dev)"
+	# The reply-to is a support mailbox on any domain, but the example.com values of
+	# deploy/.env.prod.example are placeholders (decision D-E62), as every reserved name is (review M1).
+	# The sender is on this environment's sending domain (check_notify_sender).
+	local name value
+	value=$(setting HOOKRELAY_EMAIL_REPLY_TO | LC_ALL=C tr '[:upper:]' '[:lower:]')
+	if [[ $value =~ @(.+\.)?(example\.(com|net|org)|example|invalid|localhost|test)$ ]]; then
+		fail "HOOKRELAY_EMAIL_REPLY_TO is still a placeholder (use a monitored support mailbox)"
 	fi
+	check_notify_sender HOOKRELAY_EMAIL_FROM_ADDRESS
 	for name in HOOKRELAY_EMAIL_BUDGET_DAILY HOOKRELAY_EMAIL_BUDGET_MONTHLY; do
 		[[ $(setting "$name") =~ ^[0-9]{0,9}$ ]] || fail "$name must be empty or a whole number (0 turns the window off)"
 	done
@@ -812,16 +794,16 @@ check_environment_name() {
 
 # A sender address on this environment's own sending domain, the one rule for every component that
 # sends from a host (Keycloak's SMTP sender, decision 8 of 2026-12-12 with D-A19; Alertmanager's,
-# ADR-040 decision 4 and the maintainer's decision 48; coordinator's decision 52):
-# notify.<environment>.<domain> on the beta and the staging host (notify.beta.hook-relay.dev,
-# notify.staging.hook-relay.dev), notify.<domain> in production (notify.hook-relay.dev), where a beta or
-# staging subdomain is refused. So a file copied from another host cannot send as that host.
-# Apex-agnostic, but the apex has at least two DNS labels (letters, digits and inner hyphens), and the
-# address one @ with a part on each side; compared in lower case (domains are case-insensitive).
-# Reserved names (example.com, .test, ...) are placeholders. check_environment_file
-# checks HOOKRELAY_ENVIRONMENT (check_environment_name) first; the helper matches the three names
-# explicitly as well and refuses any other, so it fails closed on its own. Nothing of a secret is
-# involved or printed.
+# ADR-040 decision 4 and the maintainer's decision 48; the backend's transactional email, decision
+# D-E59; coordinator's decision 52): notify.<environment>.<domain> on the beta and the staging host
+# (notify.beta.hook-relay.dev, notify.staging.hook-relay.dev), notify.<domain> in production
+# (notify.hook-relay.dev), where a beta or staging subdomain is refused. So a file copied from another
+# host cannot send as that host. Apex-agnostic, but the apex has at least two DNS labels (letters,
+# digits and inner hyphens), and the address one @ with a part on each side; compared in lower case
+# (domains are case-insensitive, review L8). Reserved names (example.com, .test, ...) are
+# placeholders. check_environment_file checks HOOKRELAY_ENVIRONMENT (check_environment_name) first;
+# the helper matches the three names explicitly as well and refuses any other, so it fails closed on
+# its own. Nothing of a secret is involved or printed.
 #   check_notify_sender SETTING
 check_notify_sender() {
 	local name=$1 environment address domain label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
