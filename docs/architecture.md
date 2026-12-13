@@ -5215,9 +5215,10 @@ Release never calls (D-DD25).
 
 *Style exception (Section 9).* Starlight and Expressive Code emit style attributes (syntax colours,
 icon sizes) that `build.inlineStylesheets: 'never'` cannot remove. They are allowed by
-`style-src 'self' 'unsafe-hashes'` with the hash of each measured value (17 on 2026-12-11; the
-policy line is 1,835 of Cloudflare's 2,000 characters). Scripts get no exception. When the measured
-set no longer fits on the line (the API reference of DD.2 will add more), the plan's fallback is
+`style-src 'self' 'unsafe-hashes'` with the hash of each measured value (17 on 2026-12-11; 18 with
+DD.2's API reference on 2026-12-13, whose nested sidebar groups add one; the policy line is 1,889 of
+Cloudflare's 2,000 characters). Scripts get no exception. When the measured
+set no longer fits on the line, the plan's fallback is
 `style-src 'unsafe-inline'`, limited to styles; `docs-site/scripts/csp.ts` fails instead of switching,
 so that change is a reviewed amendment of this ADR.
 
@@ -5246,9 +5247,11 @@ Starlight minor upgrades (0.x) and Astro upgrades are individually reviewed, and
 reviewed inline-script hashes; the documentation is unavailable when Cloudflare is, with the release
 artefact on GitHub as the fallback. There is no API-reference renderer (D-DD18, 2026-12-12): the
 DD.1 evaluation found no candidate that passes every criterion of Section 7.3, so DD.2 renders the
-reference from the public projection with Starlight's own components. ESLint and Lighthouse CI join
-the gates in DD.2 through dependency admission (D-DD15 amendment); until then the lint step is the
-brand check and content lint, and the performance budget is measured by the Playwright suite.
+reference from the public projection with Starlight's own components. Since DD.2 the lint step also
+runs ESLint with Astro support, and `docs-site-e2e` runs Lighthouse on every page with the scores and
+byte budget of the plan's Section 10, through Lighthouse's Node API without Lighthouse CI (D-DD15
+amendment; the admissions and the PROPOSED decisions D-DD31 and D-DD32 are in
+[dependency-review.md](dependency-review.md) and the plan).
 
 ## ADR-040: On-host monitoring in every environment, with email alerting
 
