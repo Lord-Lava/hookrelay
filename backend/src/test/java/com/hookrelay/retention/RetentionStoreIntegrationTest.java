@@ -1017,7 +1017,6 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     REVOKED
   }
 
-  /** A console user for the invitations' user references. */
   /**
    * An {@code email_messages} row of the base organization in {@code state}, created 90 days ago;
    * terminal rows reached their terminal state {@code terminalAgo} ago.
@@ -1066,6 +1065,7 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     return id;
   }
 
+  /** A console user for the invitations' user references. */
   private UUID consoleUser() {
     UUID id = UUID.randomUUID();
     jdbc.update(
