@@ -1020,6 +1020,41 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   @Test
+  void givenMonthlyBudgetMinusOne_whenClaiming_thenOneMoreClaimed() {
+    // Given: 19 of a monthly budget of 20 sent earlier this month, no daily window, 3 due
+    fixtures.sentRows(19, organization, owner, Instant.parse("2026-12-02T12:00:00Z"));
+    List<UUID> due = enqueueSecurity(3);
+    Loop loop = loop("worker-b", new Budget(0, 20));
+
+    // When
+    TickResult result = loop.tick();
+
+    // Then: the last unit is used; the rest is held untouched
+    assertThat(result.claimed()).isOne();
+    assertThat(result.sent()).isOne();
+    assertThat(due.stream().map(fixtures::state))
+        .containsExactlyInAnyOrder("SENT", "PENDING", "PENDING");
+    assertThat(loop.gauge(HookRelayMeters.EMAIL_BUDGET_MONTHLY_REMAINING)).isZero();
+  }
+
+  @Test
+  void givenMonthlyBudgetPlusOneDue_whenClaiming_thenExactlyBudgetSent() {
+    // Given: 18 of a monthly budget of 20 sent earlier this month, and 3 due (one too many)
+    fixtures.sentRows(18, organization, owner, Instant.parse("2026-12-02T12:00:00Z"));
+    enqueueSecurity(3);
+    Loop loop = loop("worker-b", new Budget(0, 20));
+
+    // When
+    TickResult result = loop.tick();
+
+    // Then: exactly the budget, also when ticked again
+    assertThat(result.sent()).isEqualTo(2);
+    assertThat(fixtures.count("SENT")).isEqualTo(20);
+    assertThat(fixtures.count("PENDING")).isOne();
+    assertThat(loop.tick().claimed()).isZero();
+  }
+
+  @Test
   void givenBudgetHeldPastDeadline_whenTick_thenFailedExpiredCounted() {
     // Given: a monthly budget used up for the rest of the month
     fixtures.sentRows(20, organization, owner, Instant.parse("2026-12-02T12:00:00Z"));
