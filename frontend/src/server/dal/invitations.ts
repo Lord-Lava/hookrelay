@@ -4,7 +4,6 @@ import { isInvitationToken } from '#lib/invitation-token.ts';
 import type { Role } from '#lib/roles.ts';
 import { consolePath, withKeysetPage } from '#server/backend/client.ts';
 import type { BackendResult, KeysetPage } from '#server/backend/client.ts';
-import { BackendError } from '#server/backend/problems.ts';
 import {
   createdInvitationSchema,
   invitationAcceptedSchema,
@@ -14,10 +13,14 @@ import { mapResult } from '#server/dal/organizations.ts';
 import type { ConsoleCaller } from '#server/dal/render.ts';
 
 /**
- * Invitations (docs/AUTH_PLAN.md A.4): the open invitations of an organization as a keyset list,
- * creation (the only answer that holds the accept link, shown once), revocation and acceptance.
- * The token is never logged and never part of a URL the BFF requests.
+ * Invitations (docs/AUTH_PLAN.md A.4): the open invitations of an organization as a keyset list
+ * with the state of each one's email, creation (HookRelay emails the accept link to the invited
+ * address; no response holds it, docs/EMAIL_PLAN.md E3), revocation and acceptance. The token is
+ * never logged and never part of a URL the BFF requests.
  */
+
+/** The state of an invitation's newest invitation email (docs/EMAIL_PLAN.md section 10.1). */
+export type InvitationDeliveryStatus = 'QUEUED' | 'SENT' | 'FAILED' | 'NOT_SENT';
 
 export interface InvitationView {
   readonly id: string;
@@ -28,6 +31,8 @@ export interface InvitationView {
   readonly expiresAt: string;
   /** The inviter's email; null for an inviter whose account deletion is pending or done. */
   readonly createdByEmail: string | null;
+  /** The invitation email's state; SENT means the provider accepted it, not that it arrived. */
+  readonly delivery: InvitationDeliveryStatus;
 }
 
 export interface InvitationPage {
@@ -37,8 +42,6 @@ export interface InvitationPage {
 
 export interface CreatedInvitationView {
   readonly invitation: InvitationView;
-  /** `<dashboard origin>/invitations/accept#token=hri_…`, checked against the configured origin. */
-  readonly acceptUrl: string;
 }
 
 export interface AcceptedInvitationView {
@@ -58,6 +61,7 @@ interface InvitationRecord {
   readonly createdAt: string;
   readonly expiresAt: string;
   readonly createdBy: { readonly email: string | null };
+  readonly delivery: { readonly status: InvitationDeliveryStatus };
 }
 
 function toView(invitation: InvitationRecord): InvitationView {
@@ -69,17 +73,8 @@ function toView(invitation: InvitationRecord): InvitationView {
     createdAt: invitation.createdAt,
     expiresAt: invitation.expiresAt,
     createdByEmail: invitation.createdBy.email,
+    delivery: invitation.delivery.status,
   };
-}
-
-/**
- * The accept link must be the dashboard's own accept page with a well-formed token in the
- * fragment; any other value is a broken contract (the backend's dashboard-base-url equals the
- * dashboard origin, scripts/verify-compose-prod.py), never a link to show.
- */
-export function isAcceptUrl(value: string, dashboardOrigin: string): boolean {
-  const prefix = `${dashboardOrigin}/invitations/accept#token=`;
-  return value.startsWith(prefix) && isInvitationToken(value.slice(prefix.length));
 }
 
 /** `GET …/invitations?limit&cursor`: open invitations (pending and expired-unrevoked), newest first. */
@@ -96,12 +91,14 @@ export async function listInvitations(
   return mapResult(result, (list) => ({ invitations: list.invitations.map(toView), nextCursor: list.nextCursor }));
 }
 
-/** `POST …/invitations`: a new invitation; an open one to the same address is replaced. */
+/**
+ * `POST …/invitations`: a new invitation, whose email HookRelay sends to the address; an open one
+ * to the same address is replaced (its link stops working), which is also how the page resends.
+ */
 export async function createInvitation(
   call: ConsoleCaller,
   organizationId: string,
   request: { readonly email: string; readonly role: Role },
-  dashboardOrigin: string,
 ): Promise<BackendResult<CreatedInvitationView>> {
   const result = await call({
     method: 'POST',
@@ -109,10 +106,7 @@ export async function createInvitation(
     body: { email: request.email, role: request.role },
     schema: createdInvitationSchema,
   });
-  if (result.ok && !isAcceptUrl(result.value.acceptUrl, dashboardOrigin)) {
-    throw new BackendError('invalid_response');
-  }
-  return mapResult(result, (created) => ({ invitation: toView(created.invitation), acceptUrl: created.acceptUrl }));
+  return mapResult(result, (created) => ({ invitation: toView(created.invitation) }));
 }
 
 /** `DELETE …/invitations/{id}`: the link stops working at once. */

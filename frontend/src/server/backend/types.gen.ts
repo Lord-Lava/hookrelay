@@ -995,7 +995,7 @@ export interface paths {
         put?: never;
         /**
          * Invite a person to the organization (console)
-         * @description Invites an email address to a role and returns the invitation with its accept link, the dashboard's /invitations/accept page with the token in the URL fragment (#token=hri_...): this response is the only one that ever contains the token, which HookRelay stores only as its SHA-256 and never sends by email (step A.4). Requires INVITATION_MANAGE (owner, admin) and the rank rule on the new role: an owner may invite to any role, an admin to developer or viewer. An open invitation of the same address (pending or expired) is replaced: it is revoked (audit INVITATION_REVOKED with reason replaced) when the caller may revoke its role, otherwise the call is refused with 403 and it stays as it is. An organization holds at most hookrelay.console.invitations.max-pending-per-organization pending invitations (50 by default), counted after a replacement; an expired one does not count. The address is trimmed and stored in lower case; an active member's address is refused, and so is an address whose verified account is being deleted, until that deletion is finalized. The invitation expires hookrelay.console.invitations.ttl (7 days by default) after its creation, by the database clock. Creations of one address are serialized with that address's deletion. Records INVITATION_CREATED with the role only. BFF only.
+         * @description Invites an email address to a role, returns the invitation and queues, in the same transaction, the invitation email to that address with the accept link (the dashboard's /invitations/accept page with the token in the URL fragment, #token=hri_...) and, when at least hookrelay.notification.email.invitations.reminder-min-remaining (24 hours by default) of the invitation would remain then, one reminder hookrelay.notification.email.invitations.reminder-after (72 hours by default) later. The token exists only in those encrypted emails; HookRelay stores its SHA-256, and no response carries the token or the link (docs/EMAIL_PLAN.md E3, decision D-E05). The email is sent asynchronously; the invitation's delivery shows its state. A create that fails sends nothing. Requires INVITATION_MANAGE (owner, admin) and the rank rule on the new role: an owner may invite to any role, an admin to developer or viewer. An open invitation of the same address (pending or expired) is replaced: it is revoked (audit INVITATION_REVOKED with reason replaced) when the caller may revoke its role, otherwise the call is refused with 403 and it stays as it is, and the replaced invitation's waiting emails are cancelled, so its link and its reminder stop working; this is how the dashboard resends an invitation. An organization holds at most hookrelay.console.invitations.max-pending-per-organization pending invitations (50 by default), counted after a replacement; an expired one does not count. The address is trimmed and stored in lower case; an active member's address is refused, and so is an address whose verified account is being deleted, until that deletion is finalized. The invitation expires hookrelay.console.invitations.ttl (7 days by default) after its creation, by the database clock. Creations of one address are serialized with that address's deletion. Records INVITATION_CREATED with the role only. BFF only.
          */
         post: {
             parameters: {
@@ -1016,10 +1016,10 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description The invitation and its accept link; shown once. */
+                /** @description The invitation, with delivery QUEUED; it carries no token and no link. */
                 201: {
                     headers: {
-                        /** @description Console responses are never stored; this one holds the token. */
+                        /** @description Console responses are never stored. */
                         "Cache-Control": "no-store";
                         "X-Content-Type-Options": "nosniff";
                         "X-Frame-Options": "DENY";
@@ -1041,7 +1041,7 @@ export interface paths {
                 413: components["responses"]["PayloadTooLarge"];
                 /** @description Unsupported content type; use application/json */
                 415: components["responses"]["ConsoleUnsupportedMediaType"];
-                /** @description The caller's console request window, or the organization's invitation-create quota (default 30 per hour), is used; Retry-After gives the seconds until the window ends. A creation that fails is not charged. */
+                /** @description The caller's console request window, the organization's invitation-create quota (default 30 per hour), the inviter's invitation-email-user quota (default 50 per 24 hours), or one of the invited address's recipient caps is used: invitation and reminder emails to one address from one organization (default 3) or from all organizations (default 10) per hookrelay.notification.email.limits.recipient-window (default 24 hours), counted under the address's lock, with emails sent or still due; Retry-After gives the seconds until the window ends or until a counted email stops counting. A creation that fails is not charged and queues nothing. */
                 429: components["responses"]["ConsoleRateLimited"];
                 500: components["responses"]["ConsoleInternalError"];
                 503: components["responses"]["ServiceUnavailable"];
@@ -1065,7 +1065,7 @@ export interface paths {
         post?: never;
         /**
          * Revoke an open invitation (console)
-         * @description Revokes an open invitation (pending or expired) and records INVITATION_REVOKED with its role. Requires INVITATION_MANAGE and the rank rule on the invitation's role: an owner may revoke any invitation, an admin only developer and viewer invitations. An invitation that is unknown, another organization's, accepted or revoked already answers 404. A revoked invitation can no longer be accepted. BFF only.
+         * @description Revokes an open invitation (pending or expired) and records INVITATION_REVOKED with its role. Requires INVITATION_MANAGE and the rank rule on the invitation's role: an owner may revoke any invitation, an admin only developer and viewer invitations. An invitation that is unknown, another organization's, accepted or revoked already answers 404. A revoked invitation can no longer be accepted; its waiting invitation and reminder emails are cancelled in the same transaction. BFF only.
          */
         delete: {
             parameters: {
@@ -2131,6 +2131,17 @@ export interface components {
             /** Format: date-time */
             expiresAt: string;
             createdBy: components["schemas"]["InvitationCreator"];
+            delivery: components["schemas"]["InvitationDelivery"];
+        };
+        /** @description The state of the invitation's newest invitation email (the reminder's is not shown). QUEUED while it waits, is being sent or waits for a retry; SENT once the email provider accepted it, which does not confirm delivery to the inbox; FAILED when it could not be sent; NOT_SENT when it was cancelled or there is none (an invitation created before invitation emails, or while email was disabled). */
+        InvitationDelivery: {
+            /** @enum {string} */
+            status: "QUEUED" | "SENT" | "FAILED" | "NOT_SENT";
+            /**
+             * Format: date-time
+             * @description When the email reached its state: when it was queued while QUEUED, when the provider accepted it, when it failed or was cancelled; null when there is no email.
+             */
+            updatedAt: string | null;
         };
         InvitationCreator: {
             /**
@@ -2141,14 +2152,9 @@ export interface components {
             /** @description The inviting user's stored email; null for a user whose account deletion is pending or done. */
             email: string | null;
         };
+        /** @description A new invitation. The accept link goes to the invited address by email only; the acceptUrl of earlier releases is removed (docs/EMAIL_PLAN.md D-E05, D-E20). */
         CreatedInvitation: {
             invitation: components["schemas"]["Invitation"];
-            /**
-             * Format: uri
-             * @description The dashboard's accept page (hookrelay.console.dashboard-base-url) with the token in the fragment, which browsers send to no server. Shown to the inviter once; HookRelay does not send it by email.
-             * @example https://app.example.com/invitations/accept#token=hri_V8tqf3J6m9aGkZx0q1Wl2bN4cYp7rS5uE_hDiK-oLwA
-             */
-            acceptUrl: string;
         };
         InvitationList: {
             invitations: components["schemas"]["Invitation"][];

@@ -16,3 +16,16 @@
 .status:focus {
   outline: none;
 }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--hr-space-2);
+}
+
+.note {
+  margin-top: var(--hr-space-2);
+  color: var(--hr-color-text-secondary);
+  font-size: var(--hr-font-size-sm);
+}

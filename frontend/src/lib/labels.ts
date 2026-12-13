@@ -24,6 +24,23 @@ export function invitationStatusLabel(status: string): StatusLabel {
     : { label: status, tone: 'neutral' };
 }
 
+const INVITATION_DELIVERY: Readonly<Record<string, StatusLabel>> = {
+  QUEUED: { label: 'Queued', tone: 'info' },
+  SENT: { label: 'Sent', tone: 'success' },
+  FAILED: { label: 'Failed', tone: 'danger' },
+  NOT_SENT: { label: 'Not sent', tone: 'neutral' },
+};
+
+/**
+ * The state of an invitation's email (docs/EMAIL_PLAN.md section 10.2). "Sent" means the email
+ * provider accepted the message; delivery to the inbox is not confirmed.
+ */
+export function invitationDeliveryLabel(status: string): StatusLabel {
+  return Object.hasOwn(INVITATION_DELIVERY, status)
+    ? (INVITATION_DELIVERY[status] as StatusLabel)
+    : { label: status, tone: 'neutral' };
+}
+
 const ENVIRONMENT: Readonly<Record<string, StatusLabel>> = {
   development: { label: 'Development', tone: 'neutral' },
   staging: { label: 'Staging', tone: 'neutral' },
