@@ -312,10 +312,22 @@ public class EmailMessageRepository {
       "state IN ('FAILED', 'CANCELLED') AND outcome_unknown";
 
   /**
+   * A waiting row the budget reserves, as it reserves a SENDING row (core final re-check 1): one of
+   * its requests may have been accepted ({@code outcome_unknown}) and it waits for a retry. When it
+   * ends it leaves this predicate for {@link #BUDGET_COUNTED_UNSENT} or SENT, and when it is
+   * claimed again it is a SENDING row, so a query counts it once. Its retry is claimed like any
+   * other row, which needs a free unit, so at the limit it waits for the window to free one or
+   * expires: the budget is then under-used by at most these rows, never exceeded. The partial index
+   * {@code idx_email_messages_waiting_outcome_unknown} of V36 has this same predicate (tested).
+   */
+  public static final String BUDGET_RESERVED_WAITING =
+      "state IN ('PENDING', 'RETRY_SCHEDULED') AND outcome_unknown";
+
+  /**
    * The budget already used: SENT rows of the current UTC day and of the rolling window {@link
-   * #MONTHLY_WINDOW} and the terminal rows of {@link #BUDGET_COUNTED_UNSENT} in them, plus every
-   * SENDING row (an in-flight reservation; a crashed one stays reserved until recovery, never
-   * under-counted).
+   * #MONTHLY_WINDOW} and the terminal rows of {@link #BUDGET_COUNTED_UNSENT} in them, plus the
+   * reserved rows: every SENDING row (an in-flight reservation; a crashed one stays reserved until
+   * recovery, never under-counted) and every waiting row of {@link #BUDGET_RESERVED_WAITING}.
    */
   private static final String BUDGET_USE =
       """
@@ -326,9 +338,10 @@ public class EmailMessageRepository {
           (SELECT count(*) FROM email_messages WHERE state = 'SENT' AND sent_at > :windowStart)
           + (SELECT count(*) FROM email_messages
               WHERE %1$s AND terminal_at > :windowStart) AS sent_in_window,
-          (SELECT count(*) FROM email_messages WHERE state = 'SENDING') AS sending
+          (SELECT count(*) FROM email_messages WHERE state = 'SENDING')
+          + (SELECT count(*) FROM email_messages WHERE %2$s) AS reserved
       """
-          .formatted(BUDGET_COUNTED_UNSENT);
+          .formatted(BUDGET_COUNTED_UNSENT, BUDGET_RESERVED_WAITING);
 
   /**
    * The claim: due waiting rows by priority and then due order (D-E46), except a row whose erasure
@@ -808,8 +821,8 @@ public class EmailMessageRepository {
     return claimTransaction.execute(status -> {
       jdbc.queryForList(LOCK_BUDGET, Map.of("key", BUDGET_LOCK_KEY));
       BudgetUse use = budgetUse(now);
-      int allowed = Math.min(batch, remaining(dailyLimit, use.sentToday() + use.sending()));
-      allowed = Math.min(allowed, remaining(monthlyLimit, use.sentInWindow() + use.sending()));
+      int allowed = Math.min(batch, remaining(dailyLimit, use.sentToday() + use.reserved()));
+      allowed = Math.min(allowed, remaining(monthlyLimit, use.sentInWindow() + use.reserved()));
       if (allowed <= 0) {
         return new Claim(List.of(), use);
       }
@@ -838,7 +851,7 @@ public class EmailMessageRepository {
             .addValue("windowStart", Timestamp.from(windowStart)),
         (rs, row) ->
             new BudgetUse(
-                rs.getLong("sent_today"), rs.getLong("sent_in_window"), rs.getLong("sending")));
+                rs.getLong("sent_today"), rs.getLong("sent_in_window"), rs.getLong("reserved")));
   }
 
   /**
@@ -1192,8 +1205,11 @@ public class EmailMessageRepository {
   /** The claimed rows and the budget use counted before the claim. */
   public record Claim(List<ClaimedEmail> messages, BudgetUse budgetUse) {}
 
-  /** SENT rows of the current UTC day and of the rolling window, and the SENDING rows reserved. */
-  public record BudgetUse(long sentToday, long sentInWindow, long sending) {}
+  /**
+   * The rows counted as sent in the current UTC day and in the rolling window, and the rows
+   * reserved (SENDING, and waiting with an unknown outcome).
+   */
+  public record BudgetUse(long sentToday, long sentInWindow, long reserved) {}
 
   /** The sampled queue: saturating counts and the oldest due time (null when nothing is due). */
   public record QueueSample(long pending, long retryScheduled, long sending, Instant oldestDue) {}

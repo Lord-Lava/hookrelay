@@ -106,6 +106,7 @@ class EmailClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     List<JsonNode> nodes = nodes(plan);
     assertThat(nodes).anyMatch(n -> usesIndex(n, "idx_email_messages_sent"));
     assertThat(nodes).anyMatch(n -> usesIndex(n, "idx_email_messages_outcome_unknown"));
+    assertThat(nodes).anyMatch(n -> usesIndex(n, "idx_email_messages_waiting_outcome_unknown"));
     assertThat(nodes).anyMatch(n -> usesIndex(n, "idx_email_messages_sending"));
     assertThat(nodes).noneMatch(n -> isSeqScanOfEmailMessages(n));
   }

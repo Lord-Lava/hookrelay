@@ -833,7 +833,7 @@ public class EmailDispatchJob {
     if (use == null) {
       return Double.NaN;
     }
-    return Math.max(0, limit - sent.applyAsLong(use) - use.sending());
+    return Math.max(0, limit - sent.applyAsLong(use) - use.reserved());
   }
 
   /** The holds of this instance (for tests). */

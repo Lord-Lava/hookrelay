@@ -25,10 +25,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 
@@ -480,7 +483,7 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     // reserved
     assertThat(use.sentToday()).isEqualTo(1);
     assertThat(use.sentInWindow()).isEqualTo(3);
-    assertThat(use.sending()).isEqualTo(1);
+    assertThat(use.reserved()).isEqualTo(1);
   }
 
   /**
@@ -513,14 +516,50 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
   }
 
   @Test
-  void givenTheBudgetPredicate_whenComparedWithTheMigrationsPartialIndex_thenTheyAreTheSame() {
+  void
+      givenWaitingRetryWithAnUnknownOutcome_whenBudgetRead_thenReservedUntilItEndsAndCountedOnce() {
+    // Given: one message whose request timed out, waiting for its retry, and one whose answer was a
+    // server error, waiting too (core final re-check 1)
+    insert(START, Duration.ofHours(1));
+    repository.scheduleRetryOutcomeUnknown(
+        claimOne(START).fence(OWNER), START.plusSeconds(60), "TIMEOUT", START);
+    insert(START, Duration.ofHours(1));
+    repository.scheduleRetry(
+        claimOne(START).fence(OWNER), START.plusSeconds(60), true, "HTTP_5XX", START);
+
+    // When
+    BudgetUse waiting = repository.budgetUse(START);
+    repository.expireOverdue(START.plus(Duration.ofHours(2)), 200);
+    BudgetUse ended = repository.budgetUse(START.plus(Duration.ofHours(2)));
+
+    // Then: the possibly sent one holds its unit while it waits, as a SENDING row does, and only
+    // once it has ended does the terminal count take it over: never both, never neither
+    assertThat(waiting.sentToday()).isZero();
+    assertThat(waiting.reserved()).isEqualTo(1);
+    assertThat(ended.sentToday()).isEqualTo(1);
+    assertThat(ended.sentInWindow()).isEqualTo(1);
+    assertThat(ended.reserved()).isZero();
+  }
+
+  static Stream<Arguments> budgetPredicates() {
+    return Stream.of(
+        Arguments.of(
+            "idx_email_messages_outcome_unknown", EmailMessageRepository.BUDGET_COUNTED_UNSENT),
+        Arguments.of(
+            "idx_email_messages_waiting_outcome_unknown",
+            EmailMessageRepository.BUDGET_RESERVED_WAITING));
+  }
+
+  @ParameterizedTest
+  @MethodSource("budgetPredicates")
+  void givenABudgetPredicate_whenComparedWithItsPartialIndex_thenTheyAreTheSame(
+      String index, String predicate) {
     // Given: PostgreSQL's own form of the shared predicate, from a scratch index dropped below
     jdbc.execute(
-        "CREATE INDEX scratch_budget_predicate ON email_messages (terminal_at) WHERE "
-            + EmailMessageRepository.BUDGET_COUNTED_UNSENT);
+        "CREATE INDEX scratch_budget_predicate ON email_messages (terminal_at) WHERE " + predicate);
     try {
       // When
-      String migration = indexPredicate("idx_email_messages_outcome_unknown");
+      String migration = indexPredicate(index);
       String shared = indexPredicate("scratch_budget_predicate");
 
       // Then: the budget's count can walk the index of V36 (EmailClaimPlanIntegrationTest), and the
@@ -645,7 +684,7 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
         .isEqualTo(history.state);
     assertThat(use.sentToday()).isEqualTo(history.counted);
     assertThat(use.sentInWindow()).isEqualTo(history.counted);
-    assertThat(use.sending()).isZero();
+    assertThat(use.reserved()).isZero();
   }
 
   @Test
