@@ -753,6 +753,7 @@ See FRONTEND_PLAN section 5.2. After step F.9:
   Firefox scans and the dialog-contrast scan load) and `headers.ts` (the security headers of a
   response) from F.9,
   `network-log.ts`, `secret-forms.ts`, `leak-safe.ts` (assertions that never quote a secret),
+  `mailbox.ts` (the accept link of an invitation email in the fake email provider's mailbox),
   `support.ts` (hosts, users, sign-in, invitation, project, API key and axe steps, the table-width
   check, the created secrets for the log scan, the CSP violation recorder), `global-setup.ts` (Keycloak test users per browser project);
   `playwright.config.ts` (Chromium and Firefox, `*.localhost` mapped to Caddy).

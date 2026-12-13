@@ -6,6 +6,8 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect } from '@playwright/test';
 import type { APIRequestContext, APIResponse, Browser, BrowserContext, Locator, Page, Response, TestInfo } from '@playwright/test';
 
+import { newestInvitationLink } from './mailbox.ts';
+import type { DeliveredEmail, InvitationEmailQuery } from './mailbox.ts';
 import { serveOnce, snapshotDocument, snapshotUrl } from './snapshot.ts';
 
 /** The hosts of the end-to-end stack (deploy/compose.smoke.yml, Caddyfile.smoke). */
@@ -578,18 +580,8 @@ export async function postEvent(request: APIRequestContext, apiKey: string): Pro
   });
 }
 
-/** One message of the fake email provider's mailbox (scripts/fake-resend.py). */
-interface DeliveredEmail {
-  readonly to?: readonly string[];
-  readonly subject?: string;
-  readonly text?: string;
-  readonly receivedAt?: string;
-}
-
-const ACCEPT_LINK = /https:\/\/[^\s"<>]+\/invitations\/accept#token=hri_[A-Za-z0-9_-]{43}/;
-
-/** The accept link of the newest invitation email to `email` received at or after `since` (epoch ms), or ''. */
-function newestInvitationLink(email: string, since: number): string {
+/** The messages of the fake email provider's mailbox (scripts/fake-resend.py), one JSON file each. */
+function mailboxMessages(): DeliveredEmail[] {
   const directory = requiredEnvironment('HOOKRELAY_E2E_MAILBOX_DIR');
   const messages: DeliveredEmail[] = [];
   for (const name of readdirSync(directory)) {
@@ -602,22 +594,22 @@ function newestInvitationLink(email: string, since: number): string {
       // a file being replaced; the next poll reads it
     }
   }
-  const newest = messages
-    .filter((message) => (message.to ?? []).includes(email) && (message.subject ?? '').includes("You're invited to join"))
-    .filter((message) => Date.parse(message.receivedAt ?? '') >= since)
-    .sort((left, right) => Date.parse(right.receivedAt ?? '') - Date.parse(left.receivedAt ?? ''))[0];
-  return newest?.text?.match(ACCEPT_LINK)?.[0] ?? '';
+  return messages;
 }
 
 /**
  * The accept link HookRelay emailed to `email` (docs/EMAIL_PLAN.md E3): the backend's dispatch loop
  * sends it to the fake email provider of scripts/verify-dashboard-e2e.py, whose mailbox this reads.
- * Recorded as a created secret, so the run's log check looks for it.
+ * The newest invitation email received at or after `since` (epoch ms) counts; after a resend, pass
+ * the earlier link as `excluding`, so the poll waits for the new email. Recorded as a created
+ * secret, so the run's log check looks for it.
  */
-export async function emailedInvitationLink(email: string, since: number): Promise<string> {
+export async function emailedInvitationLink(email: string, since: number, options: { readonly excluding?: string } = {}): Promise<string> {
+  const query: InvitationEmailQuery = { to: email, since, ...options };
+  const awaited = options.excluding === undefined ? 'an invitation email' : 'a new invitation email';
   let link = '';
   await expect
-    .poll(() => (link = newestInvitationLink(email, since)) !== '', { message: `no invitation email to ${email}`, timeout: 60_000 })
+    .poll(() => (link = newestInvitationLink(mailboxMessages(), query)) !== '', { message: `no ${awaited} to ${email}`, timeout: 60_000 })
     .toBe(true);
   recordCreatedSecret(new URL(link).hash.slice('#token='.length));
   return link;

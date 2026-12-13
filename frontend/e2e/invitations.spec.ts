@@ -138,10 +138,11 @@ test('givenOpenInvitation_whenResent_thenNewLinkEmailedAndTheEarlierOneInvalid',
   await expect(dialog).toContainText('The earlier link stops working.');
   await dialog.getByRole('button', { name: 'Send new link' }).click();
 
-  // Then: a new link is emailed; the earlier one is no longer valid, the new one admits the invitee
+  // Then: a new link is emailed (the first email may still lie within `since`'s slack, so the poll
+  // leaves the first link out and waits for another); the earlier one is no longer valid, the new
+  // one admits the invitee
   await expect(page.getByRole('status').filter({ hasText: `Invitation sent to ${invitee.email} again.` })).toBeVisible();
-  const secondLink = await emailedInvitationLink(invitee.email, since);
-  expect(secondLink === firstLink, 'the resent link equals the first one').toBe(false);
+  const secondLink = await emailedInvitationLink(invitee.email, since, { excluding: firstLink });
   const inviteeContext = await newPersonContext(browser);
   const inviteePage = await inviteeContext.newPage();
   await openAcceptLinkAndSignIn(inviteePage, firstLink, invitee);
