@@ -21,14 +21,14 @@ cookie, an identity, the storage account's name or the operator's address.
 | Hosts | `hr-staging` (`Standard_B2s_v2`), `hr-staging-receiver` (`Standard_B2ts_v2`), resource group `hookrelay-staging`, `centralindia` zone 2; Docker `<version>`, Compose `<version>`, kernel `<uname -r>` |
 | Clock offsets | `chronyc tracking` "System time": staging `<...>`, receiver `<...>` |
 | Profile and switches | `SPRING_PROFILES_ACTIVE=prod`; the `ports` and `SPRING_PROFILES_ACTIVE` lines of `docker compose ... config`: `<...>`; fan-out, dispatcher and console `true`, retention `false` |
-| Monitoring stack | Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana `172.33.0.30` of `deploy/compose.prod.yml` at the candidate (P1, ADR-040), commit `<...>`; `HOOKRELAY_ALERT_RECEIVER=private` with `compose.alert-private.yml` (receivers `page` and `ticket`, no integration); SSH tunnel `-L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093` worked `<yes, or no and the fallback used>` (first use on a host); `HookRelayAlertingHeartbeat` active for `ticket` at the session start `<UTC>`; deploy smoke line `<...>` |
-| Restore script | `scripts/backup/restore-host.sh` at the candidate (P9), interface as merged: `<...>` |
+| Monitoring stack | Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana `172.33.0.30` of `deploy/compose.prod.yml` at the candidate (P1, pull request #95, ADR-040), merge commit `<...>`; `HOOKRELAY_ALERT_RECEIVER=private` with `compose.alert-private.yml` (receivers `page` and `ticket`, no integration); SSH tunnel `-L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093` worked `<yes, or no and the fallback used>` (first use on a host); `HookRelayAlertingHeartbeat` active for `ticket` at the session start `<UTC>`; deploy smoke line `<...>` |
+| Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `<...>`), run by restore-from-backup.md, step 3; `.env.prod` keys `<count>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
 | Generators' slice | `MemoryMax=192M`; baseline `MemoryPeak` `<...>` |
 
 **Pre-registered decisions (maintainer, 2026-12-12; staging-game-day.md section 2), before any
 measurement:**
 
-- P1 monitoring in the standard stack (`deploy/monitoring-stack`, ADR-040), private alert receiver on
+- P1 monitoring in the standard stack (pull request #95, ADR-040), private alert receiver on
   staging; P2 criterion 3 judged at
   the backend listener, Caddy's body-less 503 filed as R9.2-D2; P3 `Standard_B2s_v2`, no resize,
   credit pause below 30, GD-1a diagnostic only; P4 the maintainer is the non-author operator;
@@ -36,20 +36,23 @@ measurement:**
   tests cited), carried to R9.3; P7 the test users created with kcadm and `emailVerified=true`,
   deleted at cleanup (Keycloak SMTP off for the game day; its bounded verification window, E7, only
   after it); P8 G-A3 judged as re-sign-in without a password prompt, clean redirect,
-  Keycloak session intact; P9 the scripted real restore `restore-host.sh`.
+  Keycloak session intact; P9 the scripted real restore `restore-host.sh` with `restore-point.sh`
+  (pull request #97).
 - C1 drained: `sum(hookrelay_outbox_backlog)` back at or below the baseline's p95 within `1.5 * P`
   and staying there for 2 minutes, `P = r*T/(d - r) + 60 s`, `d` = 2,426 messages/s.
 - C2 TTA: condition-true to firing, against `for` + 30 s; TTD: injection to condition-true. Evidence:
   Prometheus's `activeAt`, Alertmanager's `startsAt`, `updatedAt` and receiver (`alerts.log`).
-- C7 restore to the named restore point `gd4-tb` taken with the counts in one transaction; counts
-  equal; checksum = `pgbackrest verify` plus the recorded SHA-256 of the backup manifest.
+- C7 restore to the named restore point `gd4-tb`, taken by `restore-point.sh` with the counts in one
+  transaction; `restore-host.sh --target-name --expected`; counts equal (the report's `comparison`
+  `exact`, no problem); checksum = `pgbackrest verify` (`repository_verified` `true`) plus the
+  recorded SHA-256 of the backup manifest (`backup_manifest_sha256`).
 
 | Decision record | Value |
 |---|---|
 | Baseline steady level `S` (C1) and its query | `<...>` |
 | GD-1 `r`, `T`, `P`, bound | `<...>` |
 | GD-1a `d_staging` (diagnostic) | `<...>` |
-| GD-4 restore point LSN and `T_b`, backup label, manifest SHA-256 | `<...>` |
+| GD-4 restore point name, LSN, `T_b` and WAL segment (the `restore-point:` line), backup label `LABEL` | `<...>` |
 
 ## 2. Baseline (30 minutes, `<start>` to `<end>`)
 
@@ -93,10 +96,18 @@ Repeat this block per exercise and per re-run (a re-run is a new block; nothing 
 | Item | Value | Command |
 |---|---|---|
 | GD-4 backup label, restore point and `T_b`, `T_stop` | `<...>` | GD-4 steps 4 and 5 |
-| Repository verify (checksums), backup manifest SHA-256 | `<verify exit 0, sha256>` | GD-4 step 4 |
-| Restore exit and report status (counts equal the restore point's) | `<0, PASS>` | GD-4 steps 7 and 9 |
-| RTO (`T_stop` to the deployed line) | `<s>` against 7,200 s | timeline |
-| RPO: events lost, and `T_stop - T_b` | `<n events, s>` | GD-4 steps 4 and 9 |
+| Restore exit and report `status`, `mode`, `recovery_target` | `<0, PASS, name, gd4-tb>` | GD-4 step 6 |
+| Report `set` and `backup_label` (both `LABEL`) | `<...>` | GD-4 step 6 |
+| Report `repository_verified` (`pgbackrest verify`), `backup_manifest_sha256` | `<true, sha256>` | GD-4 step 6 |
+| Report `comparison`, `problems`, counts equal the restore point's manifest | `<exact, [], True>` | GD-4 step 6 |
+| Report `volume`, `previous_volume` | `<new volume (hookrelay-prod_postgres_data-UTC), previous volume>` | GD-4 steps 6 and 9 |
+| Report `timeline`, `history_archived`; `last_archived_wal` of the new timeline | `<2, true, 00000002...>` | GD-4 steps 6 and 9 |
+| Report `started_at`, `restored_at`, `finished_at`, `rto_seconds`, `rto_ends_at`, `state` | `<..., full_backup, switched>` | GD-4 step 6 |
+| Outbox reconciliation: candidates per project, `UPDATE` counts | `<...>` | GD-4 step 7 |
+| `deploy.sh` after the restore, `T_ready` | `<exit 0, UTC>` | GD-4 step 8 |
+| RTO (`T_stop` to `T_ready`: before the script, the script's `rto_seconds`, reconciliation and `deploy.sh`) | `<s = s + s + s>` against 7,200 s | GD-4 steps 5 to 8 |
+| RPO: events lost, and `T_stop - T_b` | `<n events, s>` | GD-4 steps 4, 5 and 9 |
+| Previous volume removed after the maintainer's confirmation | `<UTC, by whom>` | section 11 of the procedure |
 | Duplicates per exercise and endpoint | `<...>` | `gd-ledger.py` |
 
 ## 5. Alert inventory
@@ -129,7 +140,7 @@ Operator: `<name>`, `<date>`.
 |---|---|---|---|---|---|---|
 | `R9.2-D1` | `unlock.sh` passes only `HOOKRELAY_ENV_FILE` to `deploy.sh` (`systemd-run --setenv`), so `HOOKRELAY_REQUIRE_SIGNATURE` cannot be set; no pinned cosign on the host (found in preparation) | medium | R8.2 / R8.4b | no for R9.2; before paid production | | |
 | `R9.2-D2` | Caddy's body-less 503 without `Retry-After` once readiness fails (GD-2 edge samples: `<distribution>`) | `<...>` | R8.3 | no (P2) | | |
-| `R9.2-D3` | no scripted real restore and no named-target restore (found in preparation) | high for GD-4 | R8.5 / R8.6 | yes for GD-4 | `<restore-host.sh PR>` | |
+| `R9.2-D3` | no scripted real restore and no named-target restore (found in preparation) | high for GD-4 | R8.5 / R8.6 | yes for GD-4 | #97 (merged 2026-12-12) | `<GD-4 run>` |
 | `R9.2-D<n>` | | | | | | |
 
 ## 9. Not executed or not measured
@@ -150,7 +161,7 @@ Operator: `<name>`, `<date>`.
 | 4 | GD-2 recovery (readiness within 60 s, 0 stale IN_PROGRESS after 2 min, DLQ unchanged) | | |
 | 5 | GD-3 isolation (B p99 at most 2x baseline in a, b, c; 0 LEASE_EXPIRED in b; A's gaps within D-04 plus or minus 50 %) | | |
 | 6 | GD-3 ordering (0 overlapping requests per endpoint) | | |
-| 7 | GD-4 restore (exit 0, checksum as C7, counts equal the restore point's, Flyway, keys, replay, RTO, RPO) | | |
+| 7 | GD-4 restore (exit 0, checksum as C7: `repository_verified` and `backup_manifest_sha256`; counts equal the restore point's: `comparison` `exact`; Flyway, keys, replay, RTO including `deploy.sh`, RPO) | | |
 | 8 | GD-5 alerts (every rule fired live or in promtool; every runbook_url resolves) | | |
 | 9 | GD-6 runbooks (nine, by a non-author, 0 blocking deviations after fixes) | | |
 | 10 | GD-7 egress (metadata, RFC 1918 and ULA refused; public 443 allowed; 9090 closed outside) | | |

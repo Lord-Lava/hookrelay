@@ -77,7 +77,7 @@ check of this table was re-run for this document.
 | Item | State | Owner | Section |
 |---|---|---|---|
 | Offline backup of the new staging identities (host and dumps) | **NOT confirmed. Never mark it done without the maintainer's confirmation** | maintainer | handoff |
-| R9.1 gate PASS and a published release candidate | pending (pull request #92) | maintainer | 3 |
+| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); no release candidate published yet (it waits for pull request #95) | maintainer | 3 |
 | Application deployment on `hr-staging` | not started | operator | 6 to 13 |
 | Publicly trusted certificates (four names) | not issued | operator | 12, 14 |
 | Keycloak realm configuration, test accounts | not started | operator | 15 |
@@ -85,9 +85,9 @@ check of this table was re-run for this document.
 | Live backup access (stanza, first full backup, WAL archiving, logical dump upload) | not started; the SAS has never been used | operator | 17, 18 |
 | Restore drill on the staging host | not started; needs a read-and-list drill credential that does not exist yet (created at drill time, section 19) | operator, with the maintainer for Azure access | 19 |
 | Staging receiver deployment and its R8.3 acceptance check (criterion 13) | not started | operator | 12, 20 |
-| Monitoring stack (Prometheus, Alertmanager, Grafana) | decided 2026-12-12 (P1); branch `deploy/monitoring-stack` (ADR-040) reviewed on 2026-12-12, interface final; the release candidate must include it. Always-on services of `deploy/compose.prod.yml` on network `obs`: Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50` for its scrapes), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; no published port. Staging selects `HOOKRELAY_ALERT_RECEIVER=private` (`deploy/compose.alert-private.yml`: receivers `page` and `ticket` without integrations, no SMTP network); the SSH tunnel to `obs` is not yet exercised on a host | implementation step (merge) | [game day, section 2](staging-game-day.md#2-pre-registered-decisions), sections 2, 11, 13 |
+| Monitoring stack (Prometheus, Alertmanager, Grafana) | decided 2026-12-12 (P1); pull request #95 (branch `feature/monitoring-stack`, ADR-040) reviewed on 2026-12-12, interface final, **not merged yet**; the release candidate must include it. Always-on services of `deploy/compose.prod.yml` on network `obs`: Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50` for its scrapes), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; no published port. Staging selects `HOOKRELAY_ALERT_RECEIVER=private` (`deploy/compose.alert-private.yml`: receivers `page` and `ticket` without integrations, no SMTP network); the SSH tunnel to `obs` is not yet exercised on a host | implementation step (merge) | [game day, section 2](staging-game-day.md#2-pre-registered-decisions), sections 2, 11, 13 |
 | Staging SOPS entry of the monitoring stack: `grafana-admin-password` (32 or more letters or digits, different from every other password; required on every host) | not in the staging store yet. `alertmanager-smtp-password` exists only in email mode (beta, production) and is **not** added on staging | maintainer | 10, 11 |
-| Scripted real restore (`scripts/backup/restore-host.sh`) | decided 2026-12-12 (P9): owned by R8.5/R8.6, **pending merge**; GD-4 needs it | implementation step | [game day, GD-4](staging-game-day.md#gd-4-restore-under-load-destructive--runbook-restore-from-backup-g-a1) |
+| Scripted real restore (`scripts/backup/restore-host.sh`, `restore-point.sh`) | decided 2026-12-12 (P9); merged on 2026-12-12 (pull request #97, R8.5/R8.6) and called by [restore-from-backup.md](../runbooks/restore-from-backup.md). It needs `HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME` (section 11), the volume created before the first deployment (section 11) and the loaded firewall of the checkout (sections 7, 8); not yet run on a host | operator | [game day, GD-4](staging-game-day.md#gd-4-restore-under-load-destructive--runbook-restore-from-backup-g-a1) |
 | Operator of the runbooks (criterion 9) | decided 2026-12-12 (P4): the maintainer, who wrote none of them (agent-authored), with a signed deviation log | maintainer | [game day, section 1](staging-game-day.md#1-roles-rules-and-authority) |
 | Game day GD-1 to GD-7, S-A1 to S-A5, G-A1 to G-A4 | not run | operators | [staging-game-day.md](staging-game-day.md) |
 
@@ -339,6 +339,21 @@ ssh hr-staging 'cd /opt/hookrelay && for f in /var/lib/hookrelay/releases/image-
 
 Expected: no `REFUSED` line.
 
+**A later candidate** (a re-run after a fix, section 10 of the game day) checks out the new tag the
+same way. Its host firewall can differ, and the systemd unit reads the policy only when it starts
+or reloads, so before `deploy.sh` and before any restore or drill, on the host as root
+([deploy/README.md, Upgrades](../../deploy/README.md#upgrades)):
+
+```bash
+systemctl reload hookrelay-egress
+/opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded
+```
+
+Expected: the loaded table names the checkout's `egress/hookrelay-egress.nft`. Without the reload
+`deploy.sh` refuses to deploy, and `restore-host.sh` and `restore-drill.sh` fail at their first
+repository read: an older policy has no chain `from_restore` and drops the restore network
+`hr-restore` (`restore-host.sh` then exits `3`, nothing stopped or changed).
+
 ## 8. Host firewall (egress policy)
 
 On the host as root, [deploy/README.md, step 2](../../deploy/README.md#provisioning-order) with the
@@ -419,10 +434,11 @@ identity can decrypt it (isolation check of section 1.1). Never copy a decrypted
 
 ## 11. The staging environment file
 
-As root on the host. Every key of [`deploy/.env.prod.example`](../../deploy/.env.prod.example) (36
-keys with the monitoring stack of ADR-040), each once, with the staging value; values may hold only
-letters, digits and `. _ : / @ + -` (`deploy.sh` refuses everything else, so a leftover `<...>`
-placeholder stops the deployment):
+As root on the host. Every key of [`deploy/.env.prod.example`](../../deploy/.env.prod.example) (38
+keys: 32 on `main`, with the real restore's `HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME`, plus
+the six of the monitoring stack, pull request #95, ADR-040), each once, with the staging value;
+values may hold only letters, digits and `. _ : / @ + -` (`deploy.sh` refuses everything else, so a
+leftover `<...>` placeholder stops the deployment):
 
 ```bash
 install -m 0600 /dev/null /opt/hookrelay/deploy/.env.prod
@@ -430,6 +446,7 @@ cat > /opt/hookrelay/deploy/.env.prod <<EOF
 HOOKRELAY_IMAGE=$(cat /var/lib/hookrelay/releases/image-digest.txt)
 HOOKRELAY_POSTGRES_IMAGE=$(cat /opt/hookrelay/deploy/postgres-image-digest.txt)
 HOOKRELAY_FRONTEND_IMAGE=$(cat /opt/hookrelay/deploy/frontend-image-digest.txt)
+HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data
 HOOKRELAY_BACKUP_AZURE_ACCOUNT=<the staging backup storage account>
 HOOKRELAY_PGBACKREST_REPO_PATH=
 HOOKRELAY_DUMP_RECIPIENT=<the staging dump recipient, age1rpzdpked...>
@@ -455,6 +472,7 @@ DELIVERY_DISPATCHER_ENABLED=true
 RETENTION_ENABLED=false
 HOOKRELAY_ENVIRONMENT=staging
 HOOKRELAY_INSTANCE_ID=staging-1
+HOOKRELAY_HOST_NAME=$(uname -n)
 HOOKRELAY_ALERT_RECEIVER=private
 HOOKRELAY_ALERT_SMTP_HOST=
 HOOKRELAY_ALERT_SMTP_PORT=
@@ -466,12 +484,32 @@ HOOKRELAY_CONSOLE_ENABLED=true
 EOF
 editor /opt/hookrelay/deploy/.env.prod   # replace the three <...> values
 grep -c . /opt/hookrelay/deploy/.env.prod; grep -n '[<>]' /opt/hookrelay/deploy/.env.prod; stat -c '%U %a' /opt/hookrelay/deploy/.env.prod
+grep -cE '^[A-Z][A-Z0-9_]*=' /opt/hookrelay/deploy/.env.prod.example
+diff <(grep -oE '^[A-Z][A-Z0-9_]*' /opt/hookrelay/deploy/.env.prod.example | sort) <(grep -oE '^[A-Z][A-Z0-9_]*' /opt/hookrelay/deploy/.env.prod | sort) && echo "same keys"
+grep -E '^HOOKRELAY_(HOST_NAME|PG_VOLUME)=' /opt/hookrelay/deploy/.env.prod; uname -n
+docker volume create hookrelay-prod_postgres_data && docker volume inspect hookrelay-prod_postgres_data --format '{{.Name}} {{.Mountpoint}}'
 ```
 
-Expected: `36`; no line with `<` or `>`; `root 600`. Recount against the release's
-`deploy/.env.prod.example` (`grep -cE '^[A-Z][A-Z0-9_]*=' deploy/.env.prod.example`): the restore
-branch adds one key, `HOOKRELAY_PG_VOLUME` (**pending**; its value follows that branch's final
-interface), and every key the release adds is set here too. Notes:
+Expected: `38`; no line with `<` or `>`; `root 600`. The count is the one of this release: recount
+against the release's `deploy/.env.prod.example` (the second line; `38` at the candidate) and
+`same keys`; every key the release adds is set here too, and a key the example lacks makes
+`deploy.sh` refuse. Then `HOOKRELAY_HOST_NAME=hr-staging`,
+`HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data` and `hr-staging`; the volume's name and a mount
+point under `/srv/hookrelay-data/docker/volumes/`. Notes:
+
+- **The PostgreSQL volume** is external to Compose: `deploy/compose.prod.yml` mounts the volume
+  `HOOKRELAY_PG_VOLUME` names, Compose never creates or deletes it, and `deploy.sh` refuses a name
+  without a volume, so it is created here, once, before the first deployment
+  ([deploy/README.md, step 4](../../deploy/README.md#provisioning-order) and
+  [Mandatory upgrade](../../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)). It stays empty
+  until the first deployment initialises it. A real restore (`restore-host.sh`, GD-4) fills a new
+  volume `hookrelay-prod_postgres_data-<UTC>`, rewrites this one line atomically and keeps the
+  previous volume untouched; after GD-4 the line names the restored volume, so read the current
+  name from the file (`grep '^HOOKRELAY_PG_VOLUME=' deploy/.env.prod`), never assume it. Never run
+  `docker volume prune` on the host: it would delete the kept previous volume.
+- **`HOOKRELAY_HOST_NAME`** is the host's `uname -n` (`hr-staging`). Compose does not use it;
+  `restore-host.sh` refuses to run on a machine with another name and asks the operator to confirm
+  exactly this name.
 
 - **Monitoring (ADR-040).** `HOOKRELAY_ALERT_RECEIVER=private` is the staging mode: Alertmanager
   routes, groups and inhibits as on the beta host and shows each alert with its receiver (`page` or
@@ -563,7 +601,7 @@ psql_app -c "SELECT max(version::int) FROM flyway_schema_history WHERE success"
 mgmt /actuator/health/readiness | head -n 1
 /opt/hookrelay/deploy/bin/deploy.sh --check
 /opt/hookrelay/deploy/bin/host-state.py status
-find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' \)
+find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' -o -name '.restore.*' -o -name '.drill.*' \)
 compose exec -T backend sh -c '[ -z "${JAVA_TOOL_OPTIONS:-}" ] && echo "JAVA_TOOL_OPTIONS empty" || echo "JAVA_TOOL_OPTIONS SET"'
 compose exec -T backend env | grep -c -i -E 'SSLBUNDLE|SSL_BUNDLE|SPRING_SSL|TRUSTSTORE'
 grep -n 'ssl-bundle:' backend/src/main/resources/application*.yml
@@ -707,9 +745,18 @@ VERIFIED` (the dashboard, Keycloak and the monitoring stack are running). The mo
 and Alertmanager, Grafana only Prometheus, Alertmanager neither Prometheus nor any outside address
 (private receivers: no `alert-egress` network on staging), and a throwaway container on `obs` none
 of the three; the counter `obs_denied` grows. `alert_egress_denied` is the email mode's counter: on
-staging nothing reaches it (record its value, unchanged). The probes and the SSH tunnel to `obs`
-have not run on a host before this one: record their first result. If the first run fails during an
-image pull, run it again unchanged (as on the beta host, deployment log 2026-12-06).
+staging nothing reaches it (record its value, unchanged). The restore network's probe (pull
+request #97) creates the network `hookrelay-restore` (bridge `hr-restore`, `172.35.0.0/24`) for a
+moment and probes from `172.35.0.99`: the metadata address, an RFC 1918 address, the platform
+address and a port other than 443 are all blocked and the counter `restore_denied` grows by at
+least 4 (chain `from_restore`, which admits only TCP 443 to public addresses, name resolution and
+the containers of one restore among themselves; its chain `restore_targets` stays empty and jumps
+to `restore_targets_only` only with pinned backup ranges, `HOOKRELAY_BACKUP_EGRESS_V4`, which
+staging does not set). That probe reports `[NOT VERIFIED]` while the network exists (a restore or
+drill runs, or a killed one left it: `docker network rm hookrelay-restore` once none runs), so run
+this section with no restore or drill running. The probes and the SSH tunnel to `obs` have not run
+on a host before this one: record their first result. If the first run fails during an image pull,
+run it again unchanged (as on the beta host, deployment log 2026-12-06).
 
 ## 17. pgBackRest: stanza, schedules, first full backup
 
@@ -843,10 +890,14 @@ rm -rf /run/hookrelay/drill-secrets
 unset HOOKRELAY_PGBACKREST_REPO_TYPE HOOKRELAY_PGBACKREST_AZURE_ACCOUNT HOOKRELAY_PGBACKREST_REPO_PATH
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["status"], r["mode"], r["rto_seconds"], r["flyway_version"], r["app_readiness_http_status"], r["keycloak_realm_rows"], r["problems"])' "$GD_DIR/drill-report-provisioning.json"
 docker ps -a --filter name=hrdrill- --format '{{.Names}}'; docker volume ls --filter name=hrdrill- -q
+docker network ls --filter name=hookrelay-restore -q; find /run/hookrelay -maxdepth 1 -name '.drill.*'
 ```
 
 Expected: exactly the two files; `restore-drill: PASS (latest), rto_seconds=...`, `exit=0`; the
-report line `PASS latest <seconds> <version> 200 1 []`; no `hrdrill-` container or volume left. Then
+report line `PASS latest <seconds> <version> 200 1 []`; no `hrdrill-` container or volume left, no
+network `hookrelay-restore` (the drill runs on it, filtered by chain `from_restore` of the host
+firewall, and removes it; one drill or restore at a time) and no `.drill.*` directory (the drill's
+copies of the secrets, next to `/run/hookrelay/drill-secrets` on tmpfs). Then
 revoke the drill credential from the workstation and wait for revocation (at most 30 seconds):
 
 ```bash
@@ -862,7 +913,9 @@ az storage container policy list --account-name "$HR_STAGING_BACKUP_ACCOUNT" --c
 
 Expected: one policy left, the store's `rwdl`. This is the first host drill of
 [backup-restore.md](backup-restore.md#schedules-private-beta-host) ("monthly (first run: step R9.2)")
-for staging; the game day's GD-4 repeats a destructive point-in-time restore under load.
+for staging. The drill restores into a throwaway volume and leaves the deployment untouched; the
+game day's GD-4 then runs the real restore of the deployment (`restore-host.sh`) to a named restore
+point under load.
 
 ## 20. Synthetic tenants and end-to-end delivery acceptance
 
@@ -984,8 +1037,8 @@ On the host as root:
 
 ```bash
 docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml stop
-rm -rf /run/hookrelay/secrets /run/hookrelay/gameday
-find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' \) -exec rm -rf -- {} +
+rm -rf /run/hookrelay/secrets /run/hookrelay/drill-secrets /run/hookrelay/gameday
+find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' -o -name '.restore.*' -o -name '.drill.*' \) -exec rm -rf -- {} +
 /opt/hookrelay/deploy/bin/host-state.py lock
 ```
 
