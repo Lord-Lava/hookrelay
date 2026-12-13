@@ -5,7 +5,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Base64;
-import java.util.HashMap;
 import java.util.Map;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -48,9 +47,8 @@ public class AesGcmSigningSecretService implements SigningSecretService, Initial
 
   private final String encryptionKeyBase64;
   private final String keyVersion;
-  private SecretKeySpec secretKey;
   private final Map<String, String> previousKeys;
-  private Map<String, SecretKeySpec> decryptionKeys = Map.of();
+  private MasterKeyring keyring;
 
   public AesGcmSigningSecretService(String key, String version) {
     this(new SigningProperties(key, version, Map.of()));
@@ -65,35 +63,12 @@ public class AesGcmSigningSecretService implements SigningSecretService, Initial
 
   @Override
   public void afterPropertiesSet() {
-    if (!keyVersion.matches("[A-Za-z0-9_-]{1,32}"))
-      throw new IllegalStateException("Invalid signing key version");
-    if (encryptionKeyBase64 == null || encryptionKeyBase64.isBlank()) return;
-    secretKey = decodeKey(encryptionKeyBase64);
-    Map<String, SecretKeySpec> keys = new HashMap<>();
-    previousKeys.forEach((version, value) -> {
-      if (!version.matches("[A-Za-z0-9_-]{1,32}") || version.equals(keyVersion))
-        throw new IllegalStateException("Invalid or duplicate signing key version");
-      keys.put(version, decodeKey(value));
-    });
-    keys.put(keyVersion, secretKey);
-    decryptionKeys = Map.copyOf(keys);
-  }
-
-  private static SecretKeySpec decodeKey(String value) {
-    final byte[] bytes;
-    try {
-      bytes = Base64.getDecoder().decode(value);
-    } catch (IllegalArgumentException exception) {
-      throw new IllegalStateException("Signing encryption keys must be base64-encoded");
-    }
-    if (bytes.length != 32)
-      throw new IllegalStateException("Signing encryption keys must decode to exactly 32 bytes");
-    return new SecretKeySpec(bytes, "AES");
+    keyring = MasterKeyring.load(encryptionKeyBase64, keyVersion, previousKeys);
   }
 
   @Override
   public boolean isConfigured() {
-    return secretKey != null;
+    return keyring != null && keyring.configured();
   }
 
   @Override
@@ -128,7 +103,8 @@ public class AesGcmSigningSecretService implements SigningSecretService, Initial
     SECURE_RANDOM.nextBytes(nonce);
     try {
       Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-      cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_BITS, nonce));
+      cipher.init(
+          Cipher.ENCRYPT_MODE, keyring.currentKey(), new GCMParameterSpec(GCM_TAG_BITS, nonce));
       cipher.updateAAD(additionalData(binding));
       byte[] ciphertext = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
       return new EncryptedSecret(
@@ -159,7 +135,7 @@ public class AesGcmSigningSecretService implements SigningSecretService, Initial
     // A disabled legacy row may have a nonce but no key version (V6); the immutable keyring map
     // rejects a null lookup key, so a missing version is handled like an unknown one.
     String version = stored.keyVersion();
-    SecretKeySpec key = version == null ? null : decryptionKeys.get(version);
+    SecretKeySpec key = keyring.forVersion(version);
     if (key == null) {
       throw new IllegalStateException("Unsupported key version: " + version);
     }
