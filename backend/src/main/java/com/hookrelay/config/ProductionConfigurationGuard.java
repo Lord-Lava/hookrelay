@@ -428,7 +428,11 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
    * included, to files, so production never configures its directory and an enabled instance uses
    * the resend provider (CFG-19). An enabled instance has the Resend API key (a file secret, {@code
    * /run/secrets/hookrelay.notification.email.resend.api-key}), the exact Resend API origin and a
-   * sender address (CFG-20). The record's own binding rules apply in every profile.
+   * sender address (CFG-20). The record's own binding rules apply in every profile. An enabled
+   * instance keeps a monthly budget (CFG-22, rule CFG-EMAIL-BUDGET, review M2 of the deployment):
+   * {@code budget.monthly-limit=0} turns the window off, but every Resend plan has a monthly quota,
+   * so production never runs without one; a daily limit of 0 stays allowed (a plan without a daily
+   * quota).
    */
   private static void checkEmail(Settings settings, List<String> violations) {
     Optional<Boolean> enabled = settings.bool(EMAIL_ENABLED);
@@ -464,11 +468,24 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     if (settings.text(fromAddress).isEmpty()) {
       violations.add("CFG-20 " + fromAddress + " must be set when email is enabled");
     }
+    String monthlyLimit = EMAIL + "budget.monthly-limit";
+    if (settings.text(monthlyLimit).filter(ProductionConfigurationGuard::isZero).isPresent()) {
+      violations.add("CFG-22 " + monthlyLimit + " must be above 0 when email is enabled");
+    }
     // The test-only switch (decision D-E65, review L3): an enabled instance whose loop never runs
     // would queue mail that is never sent
     String scheduling = EMAIL + "worker.scheduling-enabled";
     if (!settings.bool(scheduling).orElse(true)) {
       violations.add("CFG-20 " + scheduling + " must be true when email is enabled");
+    }
+  }
+
+  /** Whether {@code value} is a whole number equal to 0 (as the integer binding reads it). */
+  private static boolean isZero(String value) {
+    try {
+      return Integer.parseInt(value.strip()) == 0;
+    } catch (NumberFormatException notAnInteger) {
+      return false;
     }
   }
 

@@ -630,6 +630,40 @@ class ProductionConfigurationGuardTest {
                 + " email is enabled");
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"0", "00", " 0 "})
+  void givenProdEmailEnabledWithMonthlyBudgetOff_whenPostProcessEnvironment_thenFailsWithCfg22(
+      String monthly) {
+    // Given: 0 turns the monthly window off, but every Resend plan has a monthly quota
+    emailEnabled(properties);
+    properties.put("hookrelay.notification.email.budget.monthly-limit", monthly);
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-22 hookrelay.notification.email.budget.monthly-limit must be above 0 when"
+                + " email is enabled");
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true, 0, 1000", "true, 40, 1000", "false, 0, 0"})
+  void givenProdBudgetsTheGuardAllows_whenPostProcessEnvironment_thenPasses(
+      boolean enabled, int daily, int monthly) {
+    // Given: a daily window may be off (0); the monthly one only while email is disabled
+    if (enabled) {
+      emailEnabled(properties);
+    } else {
+      properties.put("hookrelay.notification.email.enabled", "false");
+    }
+    properties.put("hookrelay.notification.email.budget.daily-limit", String.valueOf(daily));
+    properties.put("hookrelay.notification.email.budget.monthly-limit", String.valueOf(monthly));
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+  }
+
   @Test
   void givenProdEmailDisabledWithLoopUnscheduled_whenPostProcessEnvironment_thenAccepted() {
     // Given: no loop runs while email is disabled, so the switch is irrelevant
