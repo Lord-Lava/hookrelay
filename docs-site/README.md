@@ -37,12 +37,13 @@ node ../frontend/scripts/audit-gate.mjs
 
 Run the lint step and the unit tests with `scripts/run-in-container.sh lint test`, not with
 `npm run lint` and `npm test` on the host: ESLint's Astro plugin has a single maintainer and no
-security policy (`docs/dependency-review.md`, D-DD32), so it runs only in the digest-pinned
-Playwright image, as CI runs it: without network access, with a read-only root file system, and with
-the repository and the installed tree mounted read-only, so nothing it runs can write code that
-your host would execute later. Each run first probes that isolation and stops if a write succeeds
-(`scripts/run-in-container.sh --self-test` runs the probe alone). The scripts run on the image's
-Node.js 26.14.0, not the pinned 26.15.0. The script needs an installed tree for Linux
+security policy, and the maintainer approved it on 2026-12-14 as an AGENTS.md section 2.1 exception
+on condition that it runs only in this container (`docs/dependency-review.md`, D-DD32). It runs only
+in the digest-pinned Playwright image, as CI runs it: without network access, with a read-only root
+file system, and with the repository and the installed tree mounted read-only, so nothing it runs
+can write code that your host would execute later. Each run first probes that isolation and stops if
+a write succeeds (`scripts/run-in-container.sh --self-test` runs the probe alone). The scripts run
+on the image's Node.js 26.14.0, not the pinned 26.15.0. The script needs an installed tree for Linux
 with glibc on your machine's architecture. On Linux (glibc) that is the `npm ci` above; elsewhere,
 install one in a separate directory and pass it in:
 

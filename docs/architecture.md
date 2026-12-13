@@ -5250,7 +5250,8 @@ DD.1 evaluation found no candidate that passes every criterion of Section 7.3, s
 reference from the public projection with Starlight's own components. Since DD.2 the lint step also
 runs ESLint with Astro support, and `docs-site-e2e` runs Lighthouse on every page with the scores and
 byte budget of the plan's Section 10, through Lighthouse's Node API without Lighthouse CI (D-DD15
-amendment; the admissions and the PROPOSED decisions D-DD31 and D-DD32 are in
+amendment; the admissions and decisions D-DD31 and D-DD32, which the maintainer confirmed on
+2026-12-14, the latter as an AGENTS.md section 2.1 exception, are in
 [dependency-review.md](dependency-review.md) and the plan).
 
 ## ADR-040: On-host monitoring in every environment, with email alerting
