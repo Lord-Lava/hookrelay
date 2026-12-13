@@ -111,6 +111,10 @@ public class EmailDispatchJob {
   private final Duration leaseBudgetBeforePacing;
   private long lastSendNanos;
   private boolean sentBefore;
+
+  /** Whether the message being processed reached its provider request. */
+  private boolean requestMade;
+
   private long lastSampleNanos;
   private boolean sampledBefore;
 
@@ -318,6 +322,7 @@ public class EmailDispatchJob {
 
   /** The policy check, the decryption, the provider request and its outcome for one message. */
   private Next processOne(ClaimedEmail message) {
+    requestMade = false;
     Instant now = clock.instant();
     if (leaseLeft(message, now).compareTo(leaseBudgetBeforePacing) < 0) {
       return Next.stopAt(LEASE_BUDGET);
@@ -351,6 +356,7 @@ public class EmailDispatchJob {
       return Next.stopAt(LEASE_BUDGET);
     }
     long requestStarted = nanoTime.getAsLong();
+    requestMade = true;
     SendOutcome outcome = sender.send(new OutgoingEmail(message.id(), envelope));
     long requestEnded = nanoTime.getAsLong();
     lastSendNanos = requestEnded;
@@ -368,13 +374,15 @@ public class EmailDispatchJob {
 
   /**
    * An unexpected exception while one message was processed: logged by class only (a message may
-   * quote content) and retried as a counted failure.
+   * quote content) and retried as a counted failure; when it came before the provider request, the
+   * claim's attempt is given back ({@code attempts} counts provider requests).
    */
   private void unexpectedFailure(ClaimedEmail message, RuntimeException unexpected) {
     LOG.atError()
         .setMessage("Email processing failed unexpectedly; the message is retried")
         .addKeyValue("kind", message.kind().name())
         .addKeyValue("errorClass", unexpected.getClass().getSimpleName())
+        .addKeyValue("requestMade", requestMade)
         .log();
     Instant now = clock.instant();
     retry(
@@ -383,7 +391,8 @@ public class EmailDispatchJob {
         true,
         retryPolicy.afterCountedFailure(message.retryStep() + 1, now),
         EmailErrorCodes.UNEXPECTED_FAILURE,
-        now);
+        now,
+        requestMade);
   }
 
   /**
@@ -491,16 +500,29 @@ public class EmailDispatchJob {
       Instant availableAt,
       String errorCode,
       Instant now) {
+    retry(message, fence, counted, availableAt, errorCode, now, true);
+  }
+
+  private void retry(
+      ClaimedEmail message,
+      Fence fence,
+      boolean counted,
+      Instant availableAt,
+      String errorCode,
+      Instant now,
+      boolean afterRequest) {
     // The safety stop bounds counted failures only (review L1): rate limits and concurrent
     // requests are bounded by the deadline, however many there are
     if (counted && retryPolicy.countedFailuresExhausted(message.retryStep() + 1)) {
       boolean held =
-          repository.failClaimed(fence, FailureReason.MAX_ATTEMPTS, sender.provider(), now);
+          repository.failClaimed(
+              fence, FailureReason.MAX_ATTEMPTS, afterRequest ? sender.provider() : null, now);
       recordTerminal(held, message, Outcome.FAILED, FailureReason.MAX_ATTEMPTS.name());
       return;
     }
-    repository
-        .scheduleRetry(fence, availableAt, counted, errorCode, now)
+    (afterRequest
+            ? repository.scheduleRetry(fence, availableAt, counted, errorCode, now)
+            : repository.scheduleRetryWithoutRequest(fence, availableAt, errorCode, now))
         .ifPresentOrElse(
             state -> {
               if (state == EmailMessageState.FAILED) {

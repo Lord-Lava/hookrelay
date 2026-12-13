@@ -760,6 +760,20 @@ public class EmailMessageRepository {
   }
 
   /**
+   * Schedules a retry of a claimed row for which no provider request was made (the processing
+   * failed before it): a counted failure ({@code retry_step + 1}) with the claim's attempt given
+   * back, or {@code FAILED EXPIRED} when its deadline is not after {@code availableAt}.
+   *
+   * @return the row's new state, or empty when the fence failed
+   */
+  public Optional<EmailMessageState> scheduleRetryWithoutRequest(
+      Fence fence, Instant availableAt, String errorCode, Instant now) {
+    Objects.requireNonNull(availableAt, "availableAt");
+    return retryOrRelease(
+        waitingOrExpired(fenced(fence, now), now, availableAt, true, true, errorCode));
+  }
+
+  /**
    * Releases a claimed row unchanged: due as before, its attempt and retry step as before the claim
    * (no request was made, or the outcome holds the instance), or fails it as expired.
    *

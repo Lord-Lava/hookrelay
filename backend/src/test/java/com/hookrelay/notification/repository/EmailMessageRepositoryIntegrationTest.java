@@ -22,6 +22,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -74,6 +75,8 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     assertThat(repository.claim("worker-b", later, LEASE, 20, 0, 0).messages()).isEmpty();
     assertThat(repository.markSent(fence, "resend", "id", later)).isFalse();
     assertThat(repository.scheduleRetry(fence, later, true, "HTTP_5XX", later)).isEmpty();
+    assertThat(repository.scheduleRetryWithoutRequest(fence, later, "UNEXPECTED_FAILURE", later))
+        .isEmpty();
     assertThat(repository.releaseUnchanged(fence, "PROVIDER_AUTH", later)).isEmpty();
     assertThat(repository.failClaimed(fence, FailureReason.PROVIDER_REJECTED, "resend", later))
         .isFalse();
@@ -291,6 +294,26 @@ class EmailMessageRepositoryIntegrationTest extends AbstractDeliveryIntegrationT
     assertThat(state(crashed)).isEqualTo("FAILED");
     assertThat(state(cancelled)).isEqualTo("CANCELLED");
     assertThat(state(sent)).isEqualTo("SENT");
+  }
+
+  @Test
+  void givenFailureBeforeAnyRequest_whenRetryScheduled_thenCountedWithTheAttemptGivenBack() {
+    // Given: a claimed row (attempts 1)
+    UUID id = insert(START, MAX_AGE);
+    ClaimedEmail claimed = claimOne(START);
+
+    // When
+    Optional<EmailMessageState> state =
+        repository.scheduleRetryWithoutRequest(
+            claimed.fence(OWNER), START.plusSeconds(15), "UNEXPECTED_FAILURE", START);
+
+    // Then: waiting again, one counted failure, no provider request counted
+    assertThat(state).contains(EmailMessageState.RETRY_SCHEDULED);
+    Map<String, Object> row = jdbc.queryForMap("SELECT * FROM email_messages WHERE id = ?", id);
+    assertThat(row)
+        .containsEntry("attempts", 0)
+        .containsEntry("retry_step", 1)
+        .containsEntry("last_error_code", "UNEXPECTED_FAILURE");
   }
 
   @Test

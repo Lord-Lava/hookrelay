@@ -93,6 +93,9 @@ class EmailDispatchJobTest {
     lenient()
         .when(repository.scheduleRetry(any(), any(), anyBoolean(), anyString(), any()))
         .thenReturn(Optional.of(EmailMessageState.RETRY_SCHEDULED));
+    lenient()
+        .when(repository.scheduleRetryWithoutRequest(any(), any(), anyString(), any()))
+        .thenReturn(Optional.of(EmailMessageState.RETRY_SCHEDULED));
     lenient().when(repository.markSent(any(), anyString(), any(), any())).thenReturn(true);
   }
 
@@ -338,15 +341,12 @@ class EmailDispatchJobTest {
     // When
     job.tick();
 
-    // Then
+    // Then: a counted failure, but no request was made, so the claim's attempt is given back
     verify(sender, never()).send(any());
     verify(repository)
-        .scheduleRetry(
-            message.fence(OWNER),
-            START.plusSeconds(15),
-            true,
-            EmailErrorCodes.UNEXPECTED_FAILURE,
-            START);
+        .scheduleRetryWithoutRequest(
+            message.fence(OWNER), START.plusSeconds(15), EmailErrorCodes.UNEXPECTED_FAILURE, START);
+    verify(repository, never()).scheduleRetry(any(), any(), anyBoolean(), anyString(), any());
   }
 
   @Test
