@@ -179,7 +179,7 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
                                              'keycloak-db-password', 'keycloak-dashboard-client-secret',
                                              'hookrelay.console.keycloak-admin.client-secret',
                                              'grafana-admin-password', 'alertmanager-smtp-password',
-                                             'alertmanager-heartbeat-url'}
+                                             'alertmanager-heartbeat-url', 'alertmanager-heartbeat-fail-url'}
         self.assertEqual(expected, properties)
         # and the top level is exactly the secrets block of the beta Compose file
         self.assertEqual(compose_secret_names(), sorted(path.name for path in self.target.iterdir()))
@@ -305,10 +305,93 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
                 # When
                 result = self.render_file_provider(values)
 
-                # Then
+                # Then: its derived /fail URL with it, and neither without it
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(present, (self.target / 'alertmanager-heartbeat-url').exists())
+                self.assertEqual(present, (self.target / 'alertmanager-heartbeat-fail-url').exists())
                 self.assertNoValuePrinted(result, values)
+
+    def test_givenHeartbeatUrl_whenRendered_thenTheFailSignalUrlIsDerivedWithoutPrintingIt(self):
+        for label, suffix in (('without a newline', ''), ('with a trailing newline', '\n')):
+            with self.subTest(label):
+                # Given: decision 47, no new store secret
+                url = ping_url()
+                values = store_values(**{'alertmanager-heartbeat-url': url + suffix})
+
+                # When
+                result = self.render_file_provider(values)
+
+                # Then: Healthchecks.io's failure signal of the same check, the ping URL with /fail, 0444
+                self.assertEqual(0, result.returncode, result.stderr)
+                derived = self.target / 'alertmanager-heartbeat-fail-url'
+                self.assertEqual(url + '/fail', derived.read_text())
+                self.assertEqual(url, (self.target / 'alertmanager-heartbeat-url').read_text())
+                self.assertEqual(0o444, mode(derived))
+                self.assertIn('rendered alertmanager-heartbeat-fail-url', result.stdout)
+                self.assertNotIn(url.rsplit('/', 1)[-1], result.stdout + result.stderr)
+
+    def test_givenPreviousRenderWithAHeartbeatUrl_whenRenderedWithoutIt_thenTheFailSignalUrlIsRemoved(self):
+        # Given: a host that pinged, and then a store without the ping URL
+        self.assertEqual(0, self.render_file_provider(store_values(**{'alertmanager-heartbeat-url': ping_url()})).returncode)
+        self.assertTrue((self.target / 'alertmanager-heartbeat-fail-url').exists())
+
+        # When
+        result = self.render_file_provider(store_values())
+
+        # Then: stale derived files go with the name they come from
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse((self.target / 'alertmanager-heartbeat-url').exists())
+        self.assertFalse((self.target / 'alertmanager-heartbeat-fail-url').exists())
+
+    def test_givenFailSignalUrlInTheStore_whenRendered_thenRefusedAsDerivedWithoutPrintingIt(self):
+        # Given: the derived name copied into the store by hand
+        url = ping_url()
+        values = store_values(**{'alertmanager-heartbeat-url': url, 'alertmanager-heartbeat-fail-url': url + '/fail'})
+
+        # When
+        result = self.render_file_provider(values)
+
+        # Then
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn('alertmanager-heartbeat-fail-url is derived from alertmanager-heartbeat-url; remove it from the store',
+                      result.stderr)
+        self.assertNotIn(url.rsplit('/', 1)[-1], result.stdout + result.stderr)
+        self.assertFalse(self.target.exists())
+
+    def test_givenHeartbeatSignalUrlInsteadOfThePingUrl_whenRendered_thenRefusedWithoutPrintingIt(self):
+        uuid_path = str(uuid.uuid4())
+        cases = {
+            'the failure signal': f'https://hc-ping.example.test/{uuid_path}/fail',
+            'the start signal': f'https://hc-ping.example.test/{uuid_path}/start',
+            'the log signal': f'https://hc-ping.example.test/{uuid_path}/log',
+            'an exit status': f'https://hc-ping.example.test/{uuid_path}/0',
+            'a trailing slash': f'https://hc-ping.example.test/{uuid_path}/',
+        }
+        for label, value in cases.items():
+            with self.subTest(label):
+                # Given: /fail appended to any of these is not the check's failure signal
+                values = store_values(**{'alertmanager-heartbeat-url': value})
+
+                # When
+                result = self.render_file_provider(values)
+
+                # Then
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn("alertmanager-heartbeat-url must be the check's ping URL itself", result.stderr)
+                self.assertNotIn(uuid_path, result.stdout + result.stderr)
+                self.assertFalse(self.target.exists())
+
+    def test_givenSlugPingUrl_whenRendered_thenAcceptedAndItsFailSignalDerived(self):
+        # Given: Healthchecks.io's slug form, https://hc-ping.com/<ping key>/<slug>
+        url = 'https://hc-ping.example.test/' + secrets.token_urlsafe(16).replace('_', '-') + '/hookrelay-beta'
+        values = store_values(**{'alertmanager-heartbeat-url': url})
+
+        # When
+        result = self.render_file_provider(values)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(url + '/fail', (self.target / 'alertmanager-heartbeat-fail-url').read_text())
 
     def test_givenHeartbeatUrlOfTheWrongShape_whenRendered_thenRefusedWithoutPrintingIt(self):
         uuid_path = str(uuid.uuid4())

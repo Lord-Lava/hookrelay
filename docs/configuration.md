@@ -446,7 +446,8 @@ store by `deploy/bin/render-secrets.sh`, which `deploy/bin/unlock.sh` runs after
 | `hookrelay.console.keycloak-admin.client-secret` | `configure-realm.sh` (client `hookrelay-backend-admin`); the backend from step A.7 (offboarding) | at least 43 base64url characters |
 | `keycloak-smtp-password` | `configure-realm.sh` when `KEYCLOAK_SMTP_ENABLED=true` | the SMTP provider's password; optional |
 | `alertmanager-smtp-password` | Alertmanager (`smtp_auth_password_file`, ADR-040) when `HOOKRELAY_ALERT_RECEIVER=email` | the Resend API key of Alertmanager; required in email mode |
-| `alertmanager-heartbeat-url` | Alertmanager (`url_file` of the receiver `heartbeat`, read at send time, ADR-040) when `HOOKRELAY_ALERT_RECEIVER=email` | the ping URL of the host's Healthchecks.io check (dead man's switch): one line, `https://`, port 443 only, no credentials or query; it holds the check's secret UUID; required in email mode |
+| `alertmanager-heartbeat-url` | Alertmanager (`url_file` of the receiver `heartbeat`, read at send time, ADR-040) when `HOOKRELAY_ALERT_RECEIVER=email` | the ping URL of the host's Healthchecks.io check (dead man's switch): one line, `https://`, port 443 only, no credentials or query, the ping URL itself (no trailing `/`, `/fail`, `/start`, `/log` or exit status); it holds the check's secret UUID; required in email mode |
+| `alertmanager-heartbeat-fail-url` | Alertmanager (`url_file` of the receiver `heartbeat-fail`, decision 47 of ADR-040) when `HOOKRELAY_ALERT_RECEIVER=email` | `<alertmanager-heartbeat-url>/fail`, the check's failure signal (derived by the script; never in the store); required in email mode |
 | `grafana-admin-password` | Grafana (`GF_SECURITY_ADMIN_PASSWORD__FILE`, ADR-040) | at least 32 letters or digits, different from every other password; required |
 
 ## Metric names in `application.yml`

@@ -8,10 +8,12 @@ networks, generated credentials, the image under test instead of a build, and ep
 ports. It never touches the developer's normal Compose project, its volumes or its ports, and it
 never publishes the backend's private management port 9090.
 
-It then ingests one event and asserts: the hookrelay-backend and rabbitmq scrape targets are up;
-the ingest counter has a sample; every alert rule of deploy/alerts is loaded and evaluates, with a
-severity and a runbook that exists; every metric an alert reads is emitted; Alertmanager is ready,
-has exactly the receivers page and ticket (step R8.6) and is an active Alertmanager of Prometheus;
+It then ingests one event and asserts: the hookrelay-backend, rabbitmq and alertmanager scrape
+targets are up; the ingest counter has a sample; every alert rule of deploy/alerts is loaded and
+evaluates, with a severity and a runbook that exists; every metric an alert reads is emitted;
+Alertmanager is ready, has exactly the receivers page and ticket (step R8.6), heartbeat and
+heartbeat-fail (ADR-040, decision 47; locally without integration) and is an active Alertmanager of
+Prometheus;
 Grafana provisions the three dashboards and its datasource reaches Prometheus; every dashboard
 panel expression and every PromQL block of docs/runbooks evaluates. The project is always torn
 down.
@@ -58,7 +60,10 @@ SEVERITIES = ('critical', 'warning', 'info')
 # healthy scenario of the rule tests asserts every other rule silent and these firing.
 ALWAYS_FIRING = frozenset({'HookRelayAlertingHeartbeat'})
 # The receivers of the local profile's Alertmanager (deploy/observability/alertmanager.yml).
-LOCAL_RECEIVERS = ('page', 'ticket', 'heartbeat')
+LOCAL_RECEIVERS = ('page', 'ticket', 'heartbeat', 'heartbeat-fail')
+# The receivers of the dead man's switch (ADR-040) and its failure signal (decision 47): no integration
+# locally, a Healthchecks.io webhook on the deployment hosts only.
+PING_RECEIVERS = ('heartbeat', 'heartbeat-fail')
 RUNBOOK_URL_PREFIX = 'https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/'
 RUNBOOK_SECTIONS = ('Trigger', 'Severity', 'Diagnosis', 'Actions', 'Verification', 'Rollback',
                     'Escalation')
@@ -724,17 +729,17 @@ def http(method, url, auth=None, body=None, headers=None, timeout=10):
         return response.status, response.read()
 
 
-def heartbeat_receiver_block(original):
-    """The lines of receiver heartbeat in Alertmanager's reported configuration (config.original of
-    /api/v2/status, top-level list items at column 0): '' for a receiver without any line, None when
-    there is no such receiver."""
+def heartbeat_receiver_block(original, name='heartbeat'):
+    """The lines of receiver name (the dead man's switch's heartbeat by default) in Alertmanager's
+    reported configuration (config.original of /api/v2/status, top-level list items at column 0): ''
+    for a receiver without any line, None when there is no such receiver."""
     receivers = ('\n' + original).split('\nreceivers:\n', 1)
     if len(receivers) != 2:
         return None
     block, found, inside = [], False, False
     for line in receivers[1].splitlines():
         if line.startswith('- name: '):
-            inside = line == '- name: heartbeat'
+            inside = line == f'- name: {name}'
             found = found or inside
             continue
         if line and not line.startswith(' '):
@@ -865,7 +870,7 @@ def verify(rules, dashboards, api_key, grafana_auth, backend, prometheus, grafan
         targets = json.loads(http('GET', prometheus + '/api/v1/targets')[1])['data']['activeTargets']
         health = {target['labels']['job']: target['health'] for target in targets}
         return health if all(health.get(job) == 'up' for job in
-                             ('hookrelay-backend', 'rabbitmq', 'prometheus')) else None
+                             ('hookrelay-backend', 'rabbitmq', 'prometheus', 'alertmanager')) else None
     health = wait_for('scrape targets up', targets_up, 60)
     print('Prometheus targets: ' + ', '.join(f'{job}={state}' for job, state in sorted(health.items())),
           flush=True)
@@ -924,12 +929,14 @@ def verify(rules, dashboards, api_key, grafana_auth, backend, prometheus, grafan
     wait_for('Alertmanager ready', lambda: http('GET', alertmanager + '/-/ready')[0] == 200, 60)
     receivers = [receiver['name'] for receiver in
                  json.loads(http('GET', alertmanager + '/api/v2/receivers')[1])]
-    # page and ticket (remediation step R8.6), and since ADR-040 the dead man's switch's heartbeat.
+    # page and ticket (remediation step R8.6), since ADR-040 the dead man's switch's heartbeat and since
+    # decision 47 its failure signal heartbeat-fail.
     assert sorted(receivers) == sorted(LOCAL_RECEIVERS), receivers
-    # Locally the heartbeat receiver has no integration: no URL file, nothing sent anywhere.
+    # Locally neither ping receiver has an integration: no URL file, nothing sent anywhere.
     original = json.loads(http('GET', alertmanager + '/api/v2/status')[1])['config']['original']
-    heartbeat = heartbeat_receiver_block(original)
-    assert heartbeat is not None and '_configs' not in heartbeat, heartbeat
+    for name in PING_RECEIVERS:
+        block = heartbeat_receiver_block(original, name)
+        assert block is not None and '_configs' not in block, (name, block)
 
     def heartbeat_routed():
         # The always-firing HookRelayAlertingHeartbeat is active in Alertmanager for heartbeat alone.

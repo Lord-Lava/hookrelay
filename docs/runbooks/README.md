@@ -88,8 +88,10 @@ hygiene) run in CI.
 | `info` | Housekeeping that needs a decision but no urgent action, such as old dead letters. | Review weekly. |
 
 Alertmanager (`deploy/observability/alertmanager.yml`) routes by the `severity` label: `critical`
-to the `page` receiver, `warning` and `info` to the `ticket` receiver, with four inhibition rules
-on the alert names below. Both receivers read their webhook URL from a git-ignored file; see
+to the `page` receiver, `warning` and `info` to the `ticket` receiver, with five inhibition rules
+on the alert names below; the alert path's own two alerts have receivers of their own
+(`HookRelayAlertingHeartbeat` to `heartbeat`, `HookRelayAlertEmailFailing` to `heartbeat-fail`).
+Both receivers read their webhook URL from a git-ignored file; see
 [incident-response.md](incident-response.md#alert-routing-and-paging) for the routing, the
 provider decision and the support levels (no 24/7 coverage in the beta).
 
@@ -132,6 +134,7 @@ provider decision and the support levels (no 24/7 coverage in the beta).
 | `HookRelayHostStateMissing` | critical | immediate (15 minutes without the host state) | [host-unlock.md](host-unlock.md) |
 | `HookRelayHostSecretStorageUnsafe` | warning | next business day; at once when swap is the cause | [host-unlock.md](host-unlock.md) |
 | `HookRelayAlertingHeartbeat` | info | immediate (always firing; pings the dead man's switch, never mailed) | [incident-response.md](incident-response.md) |
+| `HookRelayAlertEmailFailing` | critical | 10m (signals the dead man's switch's `/fail`, never mailed; decision 47) | [incident-response.md](incident-response.md#alert-email-failing-healthchecksio-fail) |
 | Beta host check failed (workflow `.github/workflows/beta-host-check.yml`, not a Prometheus rule; the external check that stays when the host cannot report itself, ADR-040) | critical | each failed run (every 15 minutes) | [host-unlock.md](host-unlock.md#trigger) |
 
 "Immediate" rules have no `for` clause: they fire on the first evaluation whose expression holds.

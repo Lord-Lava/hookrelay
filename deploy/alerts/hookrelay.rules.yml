@@ -372,8 +372,8 @@ groups:
       # only to the receiver heartbeat, which pings Healthchecks.io every 4 to 5 minutes on the beta
       # host and in production. When the pings stop (the host off, locked or cut off, Prometheus or
       # Alertmanager down, or the path between them broken), Healthchecks.io alerts the maintainer from
-      # outside (incident-response.md, Dead man's switch). No inhibition rule targets it, so an alert in
-      # progress never silences it.
+      # outside (incident-response.md, Dead man's switch). One inhibition rule targets it, the one below
+      # (decision 47), so that no other alert in progress ever silences it.
       - alert: HookRelayAlertingHeartbeat
         expr: vector(1)
         labels:
@@ -382,3 +382,25 @@ groups:
           summary: "HookRelay alerting heartbeat: always firing, pings the dead man's switch"
           description: "This alert always fires and is never mailed. Alertmanager routes it only to the heartbeat receiver, which pings the dead man's switch (Healthchecks.io) every 4 to 5 minutes; Healthchecks.io alerts the maintainer when the pings stop, so a host that is off, locked or cut off, or an alert path that is broken, is reported from outside the host."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#dead-mans-switch-healthchecksio
+      # Alert email fails (decision 47 of ADR-040): Alertmanager's own counter, scraped by Prometheus (job
+      # alertmanager). alertmanager_notifications_failed_total counts a notification once, after every
+      # retry of it failed: Alertmanager v0.35.1 retries an email until the group interval of its route
+      # (5 minutes for page and ticket) has passed, so a relay error that a retry overcomes never counts,
+      # and a broken path adds one failure per pending alert group about every 5 minutes. The series
+      # exist with value 0 from Alertmanager's start, so the first failure counts. One failure keeps the
+      # 10-minute increase above 0 for less than 10 minutes and never satisfies "for: 10m"; a sustained
+      # failure fires about 10 minutes after the first failed notification, about 15 minutes after the
+      # first failed attempt. Alertmanager routes it only to the receiver heartbeat-fail, never to page or
+      # ticket, which signals /fail to the host's Healthchecks.io check, and it inhibits
+      # HookRelayAlertingHeartbeat, so no success ping turns the check up again until alert email works.
+      # It sees only mail Alertmanager tries to send: with nothing to mail, a broken path stays
+      # invisible until the next alert or test alert (deploy/README.md, Monitoring).
+      - alert: HookRelayAlertEmailFailing
+        expr: sum(increase(alertmanager_notifications_failed_total{job="alertmanager", integration="email"}[10m])) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Alertmanager cannot deliver alert email"
+          description: "For 10 minutes every 10-minute window has held an alert email that Alertmanager could not deliver after retrying it for 5 minutes: the SMTP relay is down, refuses the login, has exhausted the quota, or its port is blocked, so pages and tickets do not reach the maintainer. This alert is never mailed: it signals a failure to the host's Healthchecks.io check, whose own email notifies the maintainer, and it holds the heartbeat back until alert email works again."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/incident-response.md#alert-email-failing-healthchecksio-fail

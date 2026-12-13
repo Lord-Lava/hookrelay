@@ -1870,3 +1870,14 @@ decision log (D-DD32), this admission is pending, and the pull request that adds
 | Alternatives | Lighthouse CI (`@lhci/cli` 0.17.0, 2026-12-09) was measured in a scratch copy and **not admitted**: it adds 333 entries instead of 153 (180 more than Lighthouse alone, which it pins exactly), among them `proxy-agent` with `pac-proxy-agent`, `pac-resolver` and `socks-proxy-agent`, `express`, `inquirer` and `argparse` (PSF-2.0, not on the allowlist), and its value over the Node API is the upload and server workflow that the plan does not want (no result leaves the job). The Node API with a 150-line runner gives the scores, the per-page byte budget and the reports without them. For ESLint, the dashboard's 9.39.5 would keep one line in the repository, but every `eslint-plugin-astro` release since 2.0 requires `eslint >=10.0.0`; the last one that accepts ESLint 9 is 1.7.0 (2026-04-07), which no longer receives fixes. |
 | Install scripts | None among the new entries; `fsevents` stays the only allowlisted entry. Scripts never run (`ignore-scripts`). |
 | Provenance | sha512 `integrity` for every entry; `npm audit signatures` (host npm against the public registry, 2026-12-13): 590 installed packages with verified registry signatures, 193 with verified provenance attestations, among them `lighthouse`, `typescript-eslint` and `eslint-plugin-astro`. No `overrides`, `legacy-peer-deps` or `force`. |
+
+**The failure signal (maintainer decision 47, 2026-12-13; ADR-040 decision 10).** While alert email
+fails, the same check also receives `POST <ping URL>/fail` (the receiver `heartbeat-fail`, at most
+every 4 to 5 minutes): the same headers and Alertmanager's default webhook message for the one alert
+`HookRelayAlertEmailFailing` (labels `alertname`, `environment` and `severity` (`critical`), the
+fixed annotations of `deploy/alerts/hookrelay.rules.yml`, the same two tunnel URLs), never tenant data
+or a credential. Nothing else changes: no new service, account, credential, address or port. The
+`/fail` endpoint and its methods are documented in Healthchecks.io's "Pinging API" and "Signaling
+failures" pages (checked 2026-12-13); how a failure signal changes a check's state was read in the
+open-source code (v5.0.3, `hc/api/models.py`), not verified against the hosted service; the beta host's
+procedure in deploy/README.md proves it once.
