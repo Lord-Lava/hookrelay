@@ -4190,10 +4190,11 @@ the user who accepted. The invitation flows are drawn in
    the address lookup of step A.7. Nothing references its rows, so they are locked `FOR UPDATE`.
 2. **Tokens.** `InvitationTokens.generate` draws 32 bytes from `SecureRandom` and returns `hri_`
    and their unpadded base64url form (47 characters); only `hash` (hex SHA-256 of the whole token)
-   is stored. The token travels only in the 201 response's `acceptUrl`,
-   `<hookrelay.console.dashboard-base-url>/invitations/accept#token=…`, with `Cache-Control:
-   no-store`; the request, response and service records redact it from `toString()`, and the
-   acceptance looks it up by an equality on the unique hash.
+   is stored. The token travels only in the accept link
+   `<hookrelay.console.dashboard-base-url>/invitations/accept#token=…`, which since step E3 is
+   emailed to the invited address and no longer returned (see the amendment below); the request,
+   response and service records redact it from `toString()`, and the acceptance looks it up by an
+   equality on the unique hash.
 3. **Creation** (one transaction): `pg_advisory_xact_lock` on the address key
    (`InvitationAddressLock`: the first eight bytes, big-endian, of SHA-256 over the normalized
    address's UTF-8 bytes, as a signed 64-bit value), then `OrganizationMutationGuard.lockForCaller`
@@ -4374,6 +4375,34 @@ an admission.
    equals the owned-organization limit (5), so a user who owns five organizations created in the
    last day gets 429 before the 409 `organization-limit-reached`; the 409 still answers once the
    window ended, or for organizations created over more than a day.
+
+**Amendment (step E3, 2026-12-12).** Invitations are delivered by email
+(`docs/EMAIL_PLAN.md` E3, decisions D-E05, D-E12, D-E20, D-E39, D-E40, D-E51, D-E64). The 201 of
+`POST …/invitations` no longer carries `acceptUrl`; the accept link exists only inside the two
+encrypted messages that the creation queues in its own transaction through
+`organization.application.InvitationMail`: the `INVITATION` email, due at once, and an
+`INVITATION_REMINDER` due `hookrelay.notification.email.invitations.reminder-after` (72 h) later
+when at least `reminder-min-remaining` (24 h) of the invitation would remain then. Both carry the
+token's SHA-256 as `subject_fingerprint` and expire with the invitation at the latest; a create
+that rolls back queues nothing, and a failure to queue rolls the invitation back. Every list item
+gains `delivery`, the state of its newest `INVITATION` message read with the authorized
+organization in the predicate. Creation is also charged to the inviter's
+`invitation-email-user` quota (50 per 24 h, charge-on-success, right after `invitation-create`)
+and, under the address's advisory lock after the pending limit, to the address's recipient caps
+(invitation-kind emails sent or still due: 3 per organization and 10 across organizations per
+24 h; the replaced invitation's cancelled messages do not count, its sent ones do); a cap answers
+429 before a token is drawn. Every path that closes an invitation cancels its waiting messages in
+the same transaction and wipes their content and fingerprint: revocation (`INVITATION_CLOSED`),
+replacement (`TOKEN_REPLACED`), acceptance (the reminder), the creator-authority revocations of
+removal, lowering and leaving, deactivation (`ORGANIZATION_DEACTIVATED`) and both offboarding
+sweeps (`INVITATION_CLOSED` for the creator's, `RECIPIENT_DELETED` for the deleted invitee's).
+`OrganizationEmailSendPolicy`, the send-time check of every claimed message, repeats the rule as a
+backstop that also catches operator SQL: an invitation message is sent only while its invitation
+is open, unexpired, of an active organization and still holds the fingerprinted token, and a
+reminder only within the caps counting itself. With email enabled the context refuses to start
+without this policy bean, and under `prod` the guard rule CFG-21 refuses
+`hookrelay.console.enabled=true` with email explicitly disabled (D-E51). The dashboard resends
+an invitation by repeating the create (no new route).
 
 **Cross-links (step A.9, 2026-12-06).** Authentication: [ADR-029](#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission); audit rows of every mutation: [ADR-031](#adr-031-human-actors-and-the-organization-audit-log); offboarding and the last-owner rule at deletion: [ADR-032](#adr-032-account-deletion-and-organization-deactivation). Coverage evidence for the permission matrix (all 40 console operations for all four roles, the running application's console mappings equal to the documented operations) and the cross-tenant tests (every console route): [verification/phase-a-identity.md](verification/phase-a-identity.md).
 

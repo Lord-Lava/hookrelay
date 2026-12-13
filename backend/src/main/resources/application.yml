@@ -368,6 +368,10 @@ hookrelay:
         invitation-create:
           limit: 30
           window: 1h
+        # Per inviting user (docs/EMAIL_PLAN.md Section 15, D-E23): every invitation sends an email.
+        invitation-email-user:
+          limit: 50
+          window: 24h
         # Per user, charged on attempt.
         invitation-accept:
           limit: 20

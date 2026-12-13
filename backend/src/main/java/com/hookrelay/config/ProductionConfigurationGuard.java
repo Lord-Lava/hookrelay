@@ -421,8 +421,9 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
   }
 
   /**
-   * Rules CFG-EMAIL-EXPLICIT, CFG-EMAIL-PROVIDER and CFG-EMAIL-RESEND ({@code docs/EMAIL_PLAN.md}
-   * Section 11, decision D-E19), assigned CFG-18 to CFG-20. Whether an instance sends transactional
+   * Rules CFG-EMAIL-EXPLICIT, CFG-EMAIL-PROVIDER, CFG-EMAIL-RESEND and CFG-EMAIL-CONSOLE ({@code
+   * docs/EMAIL_PLAN.md} Section 11, decisions D-E19 and D-E51), assigned CFG-18 to CFG-21. A
+   * console-enabled instance sends email (CFG-21, E3). Whether an instance sends transactional
    * email is an explicit decision (CFG-18). The capture provider writes messages, invitation links
    * included, to files, so production never configures its directory and an enabled instance uses
    * the resend provider (CFG-19). An enabled instance has the Resend API key (a file secret, {@code
@@ -437,6 +438,11 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     String captureDirectory = EMAIL + "capture.directory";
     if (settings.text(captureDirectory).isPresent()) {
       violations.add("CFG-19 " + captureDirectory + " must not be set in production");
+    }
+    // CFG-EMAIL-CONSOLE (Q-E01, fail closed; D-E51): since E3 an invitation reaches its invitee
+    // by email only, so a console without email could invite nobody
+    if (settings.isTrue(CONSOLE_ENABLED) && enabled.isPresent() && !enabled.get()) {
+      violations.add("CFG-21 " + CONSOLE_ENABLED + "=true requires " + EMAIL_ENABLED + "=true");
     }
     if (!enabled.orElse(false)) {
       return;

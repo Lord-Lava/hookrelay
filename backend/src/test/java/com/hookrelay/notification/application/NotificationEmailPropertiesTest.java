@@ -50,7 +50,8 @@ class NotificationEmailPropertiesTest {
   private static final String FAST_BATCH =
       "resend.response-timeout=1s,resend.total-timeout=1s,worker.min-send-interval=0s";
 
-  private final ApplicationContextRunner emailContext =
+  /** The notification wiring without the organization module's send-time policy. */
+  private final ApplicationContextRunner withoutPolicy =
       new ApplicationContextRunner()
           .withUserConfiguration(NotificationConfiguration.class)
           .withBean(
@@ -60,6 +61,10 @@ class NotificationEmailPropertiesTest {
           .withBean(EmailMessageRepository.class, () -> mock(EmailMessageRepository.class))
           .withBean(PlatformTransactionManager.class, () -> mock(PlatformTransactionManager.class))
           .withPropertyValues(PREFIX + "worker.scheduling-enabled=false");
+
+  /** The same with a send-time policy, as EmailPolicyConfiguration provides it. */
+  private final ApplicationContextRunner emailContext =
+      withoutPolicy.withBean(EmailSendPolicy.class, EmailSendPolicy::securityKindsOnly);
 
   // ==================== DEFAULT TESTS ====================
 
@@ -488,6 +493,33 @@ class NotificationEmailPropertiesTest {
           assertThat(context.getBean(NotificationEmailProperties.class).toString())
               .doesNotContain("re_synthetic_context_test_key_not_a_secret");
         });
+  }
+
+  @Test
+  void givenEmailEnabledWithoutOrganizationPolicy_whenContextStarts_thenFails() {
+    // When: email on, but no EmailSendPolicy bean (decision D-E64 as changed by the maintainer)
+    withoutPolicy
+        .withPropertyValues(
+            PREFIX + "enabled=true",
+            PREFIX + "from-address=notifications@notify.example.com",
+            PREFIX + "resend.api-key=re_synthetic_context_test_key_not_a_secret")
+        .run(context -> {
+          // Then
+          assertThat(context).hasFailed();
+          assertThat(messageChain(context.getStartupFailure()))
+              .contains(
+                  "hookrelay.notification.email.enabled=true requires the organization module's"
+                      + " EmailSendPolicy");
+        });
+  }
+
+  @Test
+  void givenEmailDisabledWithoutOrganizationPolicy_whenContextStarts_thenStarts() {
+    // When
+    withoutPolicy.run(context -> {
+      // Then: no loop runs, so no policy is needed
+      assertThat(context).hasNotFailed().doesNotHaveBean(EmailDispatchJob.class);
+    });
   }
 
   @Test

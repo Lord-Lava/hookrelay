@@ -2,6 +2,7 @@ package com.hookrelay.config;
 
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
+import com.hookrelay.notification.application.EmailComposer;
 import com.hookrelay.notification.application.EmailDispatchJob;
 import com.hookrelay.notification.application.EmailMeters;
 import com.hookrelay.notification.application.EmailNotificationService;
@@ -83,6 +84,12 @@ public class NotificationConfiguration {
     };
   }
 
+  /** The envelope builder of every caller that queues mail (Section 8.3). */
+  @Bean
+  EmailComposer emailComposer(NotificationEmailProperties properties) {
+    return new EmailComposer(properties);
+  }
+
   @Bean
   EmailMeters emailMeters(MeterRegistry registry) {
     return new EmailMeters(registry);
@@ -103,8 +110,10 @@ public class NotificationConfiguration {
   /**
    * The dispatch loop. One scheduler thread per scheduled loop: start-up fails when {@code
    * spring.task.scheduling.pool.size} is below the loops this instance runs, the email loop
-   * included ({@link SchedulerLoops}). Without the organization module's {@link EmailSendPolicy}
-   * the loop uses {@link EmailSendPolicy#securityKindsOnly()}, which refuses invitation kinds.
+   * included ({@link SchedulerLoops}). Start-up also fails without the organization module's {@link
+   * EmailSendPolicy} ({@link EmailPolicyConfiguration}; decision D-E64 as changed by the
+   * maintainer): machine-API secret rotations queue security mail with the console disabled, and
+   * only that policy re-checks a recipient's eligibility at send time.
    */
   @Bean
   @ConditionalOnBooleanProperty("hookrelay.notification.email.enabled")
@@ -136,11 +145,17 @@ public class NotificationConfiguration {
           consoleProperties != null && consoleProperties.enabled(),
           true);
     }
+    EmailSendPolicy sendPolicy = policy.getIfUnique();
+    if (sendPolicy == null) {
+      throw new IllegalStateException(
+          "hookrelay.notification.email.enabled=true requires the organization module's"
+              + " EmailSendPolicy (EmailPolicyConfiguration)");
+    }
     return new EmailDispatchJob(
         repository,
         sender,
         cipher,
-        policy.getIfAvailable(EmailSendPolicy::securityKindsOnly),
+        sendPolicy,
         properties,
         meters,
         registry,

@@ -1348,6 +1348,30 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode, name)
                 self.assertIn(name, result.stderr)
 
+    def test_givenConsoleEnabledWithEmailDisabled_whenChecked_thenRefusedAsTheBackendWould(self):
+        # Given: CFG-EMAIL-CONSOLE (docs/EMAIL_PLAN.md E3)
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_CONSOLE_ENABLED='true',
+                      HOOKRELAY_EMAIL_ENABLED='false')
+
+        # When
+        result = self.run_function('check_email_settings')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('CFG-21', result.stderr)
+        self.assertIn('HOOKRELAY_EMAIL_ENABLED=true', result.stderr)
+
+    def test_givenConsoleAndEmailDisabled_whenChecked_thenAccepted(self):
+        # Given: the beta's state (decision D-E28)
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_CONSOLE_ENABLED='false',
+                      HOOKRELAY_EMAIL_ENABLED='false')
+
+        # When
+        result = self.run_function('check_email_settings')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def test_givenPlaceholderSenderOrReplyTo_whenChecked_thenRefusedNamingTheVariable(self):
         # The .env.prod.example values and the other reserved names (decision D-E62)
         cases = {'example sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@notify.example.com'),

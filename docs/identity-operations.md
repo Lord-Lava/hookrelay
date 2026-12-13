@@ -439,6 +439,25 @@ created is removed by an owner through the console (or with the owner procedures
    log (above) shows one `INVITATION_REVOKED` row per invitation with actor `OPERATOR`. Then
    review the organization's members and recent `MEMBERSHIP_ADDED` rows with the owner.
 
+Invitation emails (since `docs/EMAIL_PLAN.md` E3). The links reach invitees by email, so the
+revocation must also stop mail that has not gone out yet. It does without a further statement:
+the dispatch loop checks every invitation and reminder email when it claims it and cancels it
+(`last_error_code` `INVITATION_CLOSED`, content and token hash wiped) once its invitation is no
+longer open, so no link of a revoked or expired invitation is mailed after the commit. An email
+the provider has already accepted cannot be recalled; its link answers 404 like any other. To see
+what is still waiting, which the loop will cancel at its next claim:
+
+```sql
+SELECT kind, state, count(*)
+FROM email_messages
+WHERE organization_id = CAST(:'organization_id' AS uuid) AND subject_type = 'INVITATION'
+  AND state IN ('PENDING', 'RETRY_SCHEDULED', 'SENDING')
+GROUP BY kind, state;
+```
+
+The same holds for the procedure below. Revocation through the console, and every other path that
+closes an invitation, cancels the waiting emails in its own transaction.
+
 When HookRelay itself has to stop the links and no owner can be reached (for example the only
 owner's account is the compromised one), end their validity instead; this needs no user, writes no
 audit row (`AuditAction` has no such action; the change record is the record) and leaves the rows

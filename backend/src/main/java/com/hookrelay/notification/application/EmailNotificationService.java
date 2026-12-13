@@ -9,10 +9,12 @@ import com.hookrelay.notification.domain.EmailSubjectType;
 import com.hookrelay.notification.repository.EmailMessageRepository;
 import com.hookrelay.notification.repository.EmailMessageRepository.DeliveryState;
 import com.hookrelay.notification.repository.EmailMessageRepository.NewEmailMessage;
+import com.hookrelay.notification.repository.EmailMessageRepository.RecipientLoad;
 import com.hookrelay.notification.repository.EmailMessageRepository.Transition;
 import com.hookrelay.security.EmailContentCipher;
 import com.hookrelay.security.EmailContentCipher.EncryptedContent;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
@@ -179,6 +181,43 @@ public class EmailNotificationService {
   public Map<UUID, DeliveryState> invitationDeliveryStates(
       UUID organizationId, Collection<UUID> invitationIds) {
     return repository.invitationDeliveryStates(organizationId, invitationIds);
+  }
+
+  /**
+   * Whether one more invitation-kind mail to {@code address} from {@code organizationId} stays
+   * within both recipient caps of Section 15 (R6): the per-(organization, address) cap and the
+   * global per-address cap, over {@code limits.recipient-window}. Invitations and reminders count
+   * alike; {@code excluded} leaves a reminder that checks itself out of the count.
+   *
+   * @return empty when the mail is allowed, otherwise how long until a counted mail stops counting
+   *     (at least one second)
+   */
+  public Optional<Duration> invitationRecipientLimit(
+      String address, UUID organizationId, UUID excluded) {
+    NotificationEmailProperties.Limits limits = properties.limits();
+    Instant now = clock.instant();
+    RecipientLoad load =
+        repository.recipientLoad(
+            address.toLowerCase(Locale.ROOT),
+            organizationId,
+            now,
+            limits.recipientWindow(),
+            excluded);
+    Instant oldest = null;
+    if (load.inOrganization() + 1 > limits.invitationEmailsPerOrganizationAddress()) {
+      oldest = load.oldestInOrganization();
+    }
+    if (load.everywhere() + 1 > limits.invitationEmailsPerAddress()) {
+      oldest =
+          oldest == null || load.oldestEverywhere().isAfter(oldest)
+              ? load.oldestEverywhere()
+              : oldest;
+    }
+    if (oldest == null) {
+      return Optional.empty();
+    }
+    Duration wait = Duration.between(now, oldest.plus(limits.recipientWindow()));
+    return Optional.of(wait.compareTo(Duration.ofSeconds(1)) < 0 ? Duration.ofSeconds(1) : wait);
   }
 
   // ==================== HELPERS ====================

@@ -22,13 +22,17 @@ import com.hookrelay.auth.user.UserProvisioningService;
 import com.hookrelay.auth.user.UserRepository;
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
+import com.hookrelay.notification.application.EmailComposer;
+import com.hookrelay.notification.application.EmailNotificationService;
 import com.hookrelay.notification.application.NotificationEmailProperties;
+import com.hookrelay.notification.template.DashboardLinks;
 import com.hookrelay.organization.api.ConsolePermissionCoverageValidator;
 import com.hookrelay.organization.api.ConsolePermissionInterceptor;
 import com.hookrelay.organization.application.ConsoleAccessService;
 import com.hookrelay.organization.application.ConsoleAuditLogAdapter;
 import com.hookrelay.organization.application.ConsoleAuditMutationListeners;
 import com.hookrelay.organization.application.ConsoleMembershipQueryAdapter;
+import com.hookrelay.organization.application.InvitationMail;
 import com.hookrelay.organization.application.InvitationService;
 import com.hookrelay.organization.application.InvitationTokens;
 import com.hookrelay.organization.application.MembershipService;
@@ -160,6 +164,24 @@ public class ConsoleConfiguration {
       return new KeycloakAdminClaimsLookup(keycloak);
     }
     return new OidcUserInfoClaimsLookup(properties, mapper);
+  }
+
+  /**
+   * The invitation's mails ({@code docs/EMAIL_PLAN.md} E3): links on the dashboard's origin only.
+   */
+  @Bean
+  InvitationMail invitationMail(
+      EmailNotificationService emails,
+      EmailComposer composer,
+      ConsoleProperties console,
+      NotificationEmailProperties email,
+      ObjectProvider<Clock> clock) {
+    return new InvitationMail(
+        emails,
+        composer,
+        new DashboardLinks(console.dashboardBaseUrl()),
+        email,
+        clock.getIfUnique(Clock::systemUTC));
   }
 
   /**

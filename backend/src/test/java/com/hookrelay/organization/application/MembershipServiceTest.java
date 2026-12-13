@@ -53,6 +53,7 @@ class MembershipServiceTest {
   @Mock private InvitationRepository invitations;
   @Mock private OrganizationMutationGuard guard;
   @Mock private OrganizationAuditService audit;
+  @Mock private InvitationMail mail;
   @InjectMocks private MembershipService service;
 
   @AfterEach

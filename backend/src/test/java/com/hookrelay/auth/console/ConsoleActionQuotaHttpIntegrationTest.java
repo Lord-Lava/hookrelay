@@ -359,7 +359,7 @@ class ConsoleActionQuotaHttpIntegrationTest extends AbstractHookRelayIntegration
         switch (action) {
           case ORGANIZATION_CREATE ->
               http.send("POST", "/v1/console/organizations", token, "{\"name\":\"Second\"}");
-          case INVITATION_CREATE ->
+          case INVITATION_CREATE, INVITATION_EMAIL_USER ->
               http.send(
                   "POST",
                   "/v1/console/organizations/" + team.organization() + "/invitations",

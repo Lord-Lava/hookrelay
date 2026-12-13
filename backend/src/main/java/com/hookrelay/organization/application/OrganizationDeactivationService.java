@@ -5,12 +5,14 @@ import com.hookrelay.auth.console.ConsoleActionLimiter;
 import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleContext;
+import com.hookrelay.notification.domain.CancelReason;
 import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditTargetType;
 import com.hookrelay.organization.domain.Organization;
 import com.hookrelay.organization.repository.InvitationRepository;
 import com.hookrelay.organization.repository.OrganizationRepository;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.transaction.annotation.Transactional;
@@ -48,6 +50,7 @@ public class OrganizationDeactivationService {
   private final OrganizationMutationGuard guard;
   private final OrganizationAuditService audit;
   private final ConsoleActionLimiter actionLimiter;
+  private final InvitationMail mail;
 
   public OrganizationDeactivationService(
       OrganizationRepository organizations,
@@ -55,7 +58,9 @@ public class OrganizationDeactivationService {
       ApiKeyRepository apiKeys,
       OrganizationMutationGuard guard,
       OrganizationAuditService audit,
-      ConsoleActionLimiter actionLimiter) {
+      ConsoleActionLimiter actionLimiter,
+      InvitationMail mail) {
+    this.mail = mail;
     this.organizations = organizations;
     this.invitations = invitations;
     this.apiKeys = apiKeys;
@@ -90,7 +95,10 @@ public class OrganizationDeactivationService {
             .deactivate(organizationId, actor)
             .orElseThrow(OrganizationNotFoundException::new);
     int revokedApiKeys = apiKeys.revokeAllOfOrganization(organizationId, actor);
-    int revokedInvitations = invitations.revokeAllOpen(organizationId, actor);
+    List<UUID> revoked = invitations.revokeAllOpen(organizationId, actor);
+    // Their waiting mails go with them (docs/EMAIL_PLAN.md Section 8.4, R7)
+    mail.cancel(organizationId, revoked, CancelReason.ORGANIZATION_DEACTIVATED);
+    int revokedInvitations = revoked.size();
     audit.record(
         organizationId,
         null,

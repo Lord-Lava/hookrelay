@@ -351,6 +351,27 @@ public class EmailMessageRepository {
       """;
 
   /**
+   * The recipient load of an address (Section 15, R6): the invitation-kind rows to it that were
+   * sent inside the trailing window, or are waiting or sending and due; a reminder scheduled for
+   * later is not counted until it is due. {@code freed_*} is when the first counted row stops
+   * counting: a sent row at {@code sent_at + window}, a due row not before {@code now + window}.
+   */
+  private static final String RECIPIENT_LOAD =
+      """
+      SELECT count(*) FILTER (WHERE organization_id = :organizationId) AS in_organization,
+          count(*) AS everywhere,
+          min(CASE WHEN state = 'SENT' THEN sent_at ELSE CAST(:now AS timestamptz) END)
+              FILTER (WHERE organization_id = :organizationId) AS oldest_in_organization,
+          min(CASE WHEN state = 'SENT' THEN sent_at ELSE CAST(:now AS timestamptz) END)
+              AS oldest_everywhere
+      FROM email_messages
+      WHERE subject_type = 'INVITATION' AND recipient_address = :address
+        AND id IS DISTINCT FROM CAST(:excluded AS uuid)
+        AND ((state = 'SENT' AND sent_at > :windowStart)
+             OR (state IN ('PENDING', 'RETRY_SCHEDULED', 'SENDING') AND available_at <= :now))
+      """;
+
+  /**
    * Saturating counts of the queue and the oldest due waiting row. {@code pending} counts due rows
    * only: a reminder scheduled for later is not backlog until it is due.
    */
@@ -636,6 +657,34 @@ public class EmailMessageRepository {
     return jdbc.update(CANCEL_CLAIMED, fenced(fence, now).addValue("code", reason.name())) == 1;
   }
 
+  /**
+   * The recipient load of {@code address} at {@code now} over the trailing {@code window}, in
+   * {@code organizationId} and everywhere, leaving out {@code excluded} (a reminder checking
+   * itself), read without a lock.
+   */
+  public RecipientLoad recipientLoad(
+      String address, UUID organizationId, Instant now, Duration window, UUID excluded) {
+    Objects.requireNonNull(address, "address");
+    Objects.requireNonNull(organizationId, "organizationId");
+    return jdbc.queryForObject(
+        RECIPIENT_LOAD,
+        new MapSqlParameterSource()
+            .addValue("address", address)
+            .addValue("organizationId", organizationId)
+            .addValue("now", Timestamp.from(now))
+            .addValue("windowStart", Timestamp.from(now.minus(window)))
+            .addValue("excluded", excluded, Types.OTHER),
+        (rs, row) -> {
+          Timestamp inOrganization = rs.getTimestamp("oldest_in_organization");
+          Timestamp everywhere = rs.getTimestamp("oldest_everywhere");
+          return new RecipientLoad(
+              rs.getInt("in_organization"),
+              rs.getInt("everywhere"),
+              inOrganization == null ? null : inOrganization.toInstant(),
+              everywhere == null ? null : everywhere.toInstant());
+        });
+  }
+
   /** Samples the queue gauges. */
   public QueueSample queueSample(Instant now) {
     return jdbc.queryForObject(
@@ -846,6 +895,13 @@ public class EmailMessageRepository {
 
   /** The sampled queue: saturating counts and the oldest due time (null when nothing is due). */
   public record QueueSample(long pending, long retryScheduled, long sending, Instant oldestDue) {}
+
+  /**
+   * Invitation-kind mails counted against an address's caps, and the start of the oldest counted
+   * one (null when none counts).
+   */
+  public record RecipientLoad(
+      int inOrganization, int everywhere, Instant oldestInOrganization, Instant oldestEverywhere) {}
 
   /** The state of a message and when it last changed. */
   public record DeliveryState(EmailMessageState state, Instant updatedAt) {}

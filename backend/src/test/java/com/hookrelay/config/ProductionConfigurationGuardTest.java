@@ -591,6 +591,31 @@ class ProductionConfigurationGuardTest {
 
   @Test
   void
+      givenProdConsoleEnabledEmailDisabled_whenPostProcessEnvironment_thenFailsWithCfgEmailConsole() {
+    // Given: the console on and email explicitly off (Q-E01: fail closed)
+    consoleEnabled(properties);
+    properties.put("hookrelay.notification.email.enabled", "false");
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-21 hookrelay.console.enabled=true requires"
+                + " hookrelay.notification.email.enabled=true");
+  }
+
+  @Test
+  void givenProdConsoleAndEmailEnabled_whenPostProcessEnvironment_thenPasses() {
+    // Given
+    consoleEnabled(properties);
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+  }
+
+  @Test
+  void
       givenProdEmailEnabledWithLoopUnscheduled_whenPostProcessEnvironment_thenFailsWithCfgEmailResend() {
     // Given: the test-only switch in production (decision D-E65)
     emailEnabled(properties);
@@ -842,6 +867,7 @@ class ProductionConfigurationGuardTest {
     // Step A.7 (CFG-16): the Keycloak admin client of account deletion.
     map.put("hookrelay.console.keycloak-admin.base-url", "http://keycloak:8080");
     map.put("hookrelay.console.keycloak-admin.client-secret", ADMIN_SECRET);
-    return map;
+    // Step E3 of docs/EMAIL_PLAN.md (CFG-EMAIL-CONSOLE): a console needs email.
+    return emailEnabled(map);
   }
 }

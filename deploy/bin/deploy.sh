@@ -387,6 +387,12 @@ check_keycloak_settings() {
 # add_compose_overlays and checked by check_email_secret.
 check_email_settings() {
 	[[ $(setting HOOKRELAY_EMAIL_ENABLED) =~ ^(true|false)$ ]] || fail "HOOKRELAY_EMAIL_ENABLED must be true or false"
+	# The backend's rule CFG-21 (CFG-EMAIL-CONSOLE, docs/EMAIL_PLAN.md E3): invitations reach their
+	# invitee by email only, so a console without email could invite nobody. Refused here first, with
+	# the backend's message, before any container starts.
+	if [ "$(setting HOOKRELAY_CONSOLE_ENABLED)" = true ] && [ "$(setting HOOKRELAY_EMAIL_ENABLED)" != true ]; then
+		fail "CFG-21 hookrelay.console.enabled=true requires hookrelay.notification.email.enabled=true: set HOOKRELAY_EMAIL_ENABLED=true with HOOKRELAY_CONSOLE_ENABLED=true"
+	fi
 	[ "$(setting HOOKRELAY_EMAIL_ENABLED)" = true ] || return 0
 	[[ $(setting HOOKRELAY_EMAIL_FROM_ADDRESS) =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] ||
 		fail "HOOKRELAY_EMAIL_ENABLED=true requires HOOKRELAY_EMAIL_FROM_ADDRESS, an address on the sending domain"

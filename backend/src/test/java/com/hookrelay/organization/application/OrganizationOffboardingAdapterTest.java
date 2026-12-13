@@ -59,6 +59,7 @@ class OrganizationOffboardingAdapterTest {
   @Mock private MembershipRepository memberships;
   @Mock private InvitationRepository invitations;
   @Mock private OrganizationAuditService audit;
+  @Mock private InvitationMail mail;
   @InjectMocks private OrganizationOffboardingAdapter adapter;
 
   @Captor private ArgumentCaptor<Collection<UUID>> lockedIds;

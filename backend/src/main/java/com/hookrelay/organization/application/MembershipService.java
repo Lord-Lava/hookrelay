@@ -7,6 +7,7 @@ import com.hookrelay.common.pagination.PageLimits;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.Permission;
 import com.hookrelay.console.Role;
+import com.hookrelay.notification.domain.CancelReason;
 import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditTargetType;
 import com.hookrelay.organization.domain.Member;
@@ -63,16 +64,19 @@ public class MembershipService {
   private final InvitationRepository invitations;
   private final OrganizationMutationGuard guard;
   private final OrganizationAuditService audit;
+  private final InvitationMail mail;
 
   public MembershipService(
       MembershipRepository memberships,
       InvitationRepository invitations,
       OrganizationMutationGuard guard,
-      OrganizationAuditService audit) {
+      OrganizationAuditService audit,
+      InvitationMail mail) {
     this.memberships = memberships;
     this.invitations = invitations;
     this.guard = guard;
     this.audit = audit;
+    this.mail = mail;
   }
 
   /**
@@ -196,5 +200,10 @@ public class MembershipService {
           invitation.id(),
           Map.of("role", invitation.role().databaseValue(), "reason", reason));
     }
+    // Their waiting mails go with them (docs/EMAIL_PLAN.md Section 8.4, R7)
+    mail.cancel(
+        organizationId,
+        revoked.stream().map(RevokedInvitation::id).toList(),
+        CancelReason.INVITATION_CLOSED);
   }
 }
