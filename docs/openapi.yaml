@@ -2,6 +2,15 @@ openapi: 3.1.0
 info:
   title: HookRelay API
   version: 0.2.0
+  # The description below is the machine API's public text: the developer documentation site
+  # publishes it through its public projection (docs-site/scripts/public-openapi.ts; Section 6.3 of
+  # docs/DEVELOPER_DOCS_PLAN.md), which refuses internal references, so they are kept here:
+  # - canonical request paths: refusing the forms that admission used to resolve and serve was a
+  #   pre-release contract change of step A.2 of docs/AUTH_PLAN.md (decision D-A16, ADR-029);
+  # - transport security: the reference edge is deploy/caddy;
+  # - delivery history: ADR-023.
+  # The console API, the contract tests and the change notes follow in x-internal-description,
+  # which the projection drops with every x- extension.
   description: |
     Project-scoped event ingestion and webhook endpoint management. All machine /v1 requests
     require X-Api-Key. The default body cap is 270336 bytes (264 KiB), enforced while
@@ -27,11 +36,10 @@ info:
     and a request path that is not canonical (empty or dot segments, encoded separators or
     control characters, malformed escapes) is rejected with 400 before authentication.
     Request paths must be canonical: path parameters (;), encoded slashes or backslashes and
-    dot segments are rejected with 400. A pre-release contract change of step A.2 of
-    docs/AUTH_PLAN.md (decision D-A16, ADR-029) extends this to forms admission used to resolve
+    dot segments are rejected with 400. The same holds for forms that admission used to resolve
     and serve: a ;-parameter in any segment (for example
     /v1;x/events), an encoded percent sign (%25), period (%2E) or semicolon (%3B), and a line or
-    paragraph separator; with a valid key such a request is now refused with 400 (detail
+    paragraph separator; with a valid key such a request is refused with 400 (detail
     "Request path is not acceptable") after admission, so it still counts against the project's
     request quota. A request method outside DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT is
     refused the same way, and a request header or query parameter name, or a header value, that
@@ -56,11 +64,11 @@ info:
     A client may send its own X-Request-Id (components.parameters.RequestId) of 1 to 64
     characters from A-Z a-z 0-9 . _ : - to correlate its request with HookRelay's logs; it is
     echoed unchanged. Any other value, or none, is replaced by a random UUID.
-    Transport security is the edge's: a deployment behind the reference edge (deploy/caddy; the
-    staging, beta and production topology) is served over HTTPS only, and the edge adds
+    Transport security is the edge's: a deployment behind the reference edge (the staging, beta
+    and production topology) is served over HTTPS only, and the edge adds
     Strict-Transport-Security (max-age=31536000; includeSubDomains) to every response. The
     application does not set that header, so a plain-HTTP local or test run has none.
-    Delivery history (ADR-023): GET /v1/deliveries, GET /v1/deliveries/{deliveryId} with its
+    Delivery history: GET /v1/deliveries, GET /v1/deliveries/{deliveryId} with its
     attempts and cycles, and GET /v1/events/{eventId}/deliveries read the authenticated project's
     deliveries; GET /v1/events/{eventId}/deliveries is how a client finds the delivery IDs of an
     event it sent. Dead letters are the status=DEAD_LETTERED filter of GET /v1/deliveries; there is
@@ -87,6 +95,9 @@ info:
     retention period (30 days by default), the event, its deliveries, attempts and cycles answer
     404.
 
+  # The rest of the description is for HookRelay's own developers: the console API (BFF only), the
+  # contract tests and the change notes. The public projection drops it with every x- extension.
+  x-internal-description: |
     Console routes (/v1/console/..., tag console) are the dashboard's API: only the dashboard's
     backend-for-frontend calls them, on the internal network, with a Keycloak access token
     (Authorization: Bearer, security scheme consoleBearer), never with X-Api-Key, and the public
@@ -184,9 +195,21 @@ servers:
 tags:
   - name: console
     description: "The dashboard's console API. BFF only: called by the dashboard's backend-for-frontend on the internal network with a Keycloak access token; Caddy answers 404 for /v1/console/* on the public API host. Not part of the public machine API."
+  - name: events
+    description: Send events, read an accepted event and find the deliveries it fanned out to.
+  - name: endpoints
+    description: Register, read, change, enable, disable and delete webhook endpoints, and rotate their signing secrets.
+  - name: subscriptions
+    description: Subscribe an endpoint to event types, and list and remove its subscriptions.
+  - name: deliveries
+    description: Read deliveries with their attempts and cycles; dead letters are the deliveries in status DEAD_LETTERED.
+  - name: replay
+    description: Replay a dead-lettered delivery in a new delivery cycle.
 paths:
   /v1/events:
     post:
+      operationId: sendEvent
+      tags: [events]
       summary: Accept an event for asynchronous processing
       security:
         - ProjectApiKey: []
@@ -201,8 +224,8 @@ paths:
             the original event with Idempotent-Replayed true, and different content returns 409.
             Data is compared in canonical form (keys sorted, each float as its arbitrary-precision
             decimal), so 1.10 and 1.1 are different content: resend the same numeric literals.
-            After the retention job has deleted the event (event-retention, 30 days by default)
-            the key is free and the same request is accepted as a new event.
+            After the retention job has deleted the event (the event retention period, 30 days by
+            default) the key is free and the same request is accepted as a new event.
           schema:
             type: string
             minLength: 1
@@ -272,6 +295,8 @@ paths:
 
   /v1/events/{eventId}:
     get:
+      operationId: getEvent
+      tags: [events]
       summary: Get an event of the authenticated project, with its data
       description: >-
         The only operation that returns event data: the stored object exactly as the delivered
@@ -317,6 +342,8 @@ paths:
 
   /v1/events/{eventId}/deliveries:
     get:
+      operationId: listEventDeliveries
+      tags: [events]
       summary: List the deliveries of one event, newest first
       description: >-
         The deliveries fan-out created for the event, at most one per endpoint (1,000 at most), in
@@ -364,6 +391,8 @@ paths:
 
   /v1/endpoints:
     get:
+      operationId: listEndpoints
+      tags: [endpoints]
       summary: List the authenticated project's endpoints
       security:
         - ProjectApiKey: []
@@ -410,6 +439,8 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
     post:
+      operationId: createEndpoint
+      tags: [endpoints]
       summary: Create a webhook endpoint and return its signing secret once
       security:
         - ProjectApiKey: []
@@ -454,6 +485,8 @@ paths:
 
   /v1/endpoints/{endpointId}:
     get:
+      operationId: getEndpoint
+      tags: [endpoints]
       summary: Get a single endpoint owned by the authenticated project
       security:
         - ProjectApiKey: []
@@ -492,6 +525,8 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
     patch:
+      operationId: updateEndpoint
+      tags: [endpoints]
       summary: Update an endpoint's URL, description, or enabled state
       description: >-
         Omitted or null fields keep their current values. Changing `url` (compared in canonical
@@ -554,6 +589,8 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
     delete:
+      operationId: deleteEndpoint
+      tags: [endpoints]
       summary: Soft-delete an endpoint owned by the authenticated project
       description: >-
         Soft-deletes the endpoint; queued deliveries (PENDING, RETRY_SCHEDULED) are cancelled with
@@ -594,6 +631,8 @@ paths:
 
   /v1/endpoints/{endpointId}/enable:
     post:
+      operationId: enableEndpoint
+      tags: [endpoints]
       summary: Enable delivery to an endpoint (requires a configured signing secret)
       description: >-
         Resumes claiming of this endpoint's queued deliveries and includes it in new fan-out again.
@@ -631,6 +670,8 @@ paths:
 
   /v1/endpoints/{endpointId}/disable:
     post:
+      operationId: disableEndpoint
+      tags: [endpoints]
       summary: Disable delivery to an endpoint
       description: >-
         Pauses claiming of this endpoint's queued deliveries and excludes it from new fan-out;
@@ -669,6 +710,8 @@ paths:
 
   /v1/endpoints/{endpointId}/rotate-secret:
     post:
+      operationId: rotateEndpointSecret
+      tags: [endpoints]
       summary: Rotate the endpoint's webhook signing secret (disclosed once)
       security:
         - ProjectApiKey: []
@@ -708,6 +751,8 @@ paths:
 
   /v1/endpoints/{endpointId}/subscriptions/{eventType}:
     put:
+      operationId: subscribeEndpoint
+      tags: [subscriptions]
       summary: Subscribe an endpoint to an event type (idempotent)
       security:
         - ProjectApiKey: []
@@ -756,7 +801,8 @@ paths:
           description: 'Unknown endpoint or endpoint owned by another project'
         '409':
           $ref: '#/components/responses/Conflict'
-          description: 'The endpoint already has the maximum number of active subscriptions (hookrelay.endpoints.max-subscriptions-per-endpoint, default 100); soft-deleted subscriptions do not count, and an existing subscription is still returned with 200'
+          # The limit is hookrelay.endpoints.max-subscriptions-per-endpoint.
+          description: 'The endpoint already has the maximum number of active subscriptions (100 by default; deployment configuration can change it); soft-deleted subscriptions do not count, and an existing subscription is still returned with 200'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -764,6 +810,8 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
     delete:
+      operationId: unsubscribeEndpoint
+      tags: [subscriptions]
       summary: Remove an endpoint's subscription to an event type
       security:
         - ProjectApiKey: []
@@ -799,6 +847,8 @@ paths:
 
   /v1/endpoints/{endpointId}/subscriptions:
     get:
+      operationId: listEndpointSubscriptions
+      tags: [subscriptions]
       summary: List active subscriptions for an endpoint owned by this project
       security:
         - ProjectApiKey: []
@@ -845,9 +895,12 @@ paths:
 
   /v1/deliveries/{deliveryId}/replay:
     post:
+      operationId: replayDelivery
+      tags: [replay]
       summary: Replay a dead-lettered delivery in a new delivery cycle
+      # Replay design: ADR-020.
       description: |
-        Opens cycle n+1 of a DEAD_LETTERED delivery of the authenticated project (ADR-020). The new
+        Opens cycle n+1 of a DEAD_LETTERED delivery of the authenticated project. The new
         cycle takes the current retry policy (a fresh attempt budget and a deadline 24 h ahead, never
         later than 30 days after the event was accepted) and the endpoint's current URL; earlier
         cycles and attempts are kept unchanged. The delivery is due at once and is sent by the
@@ -922,6 +975,8 @@ paths:
 
   /v1/deliveries:
     get:
+      operationId: listDeliveries
+      tags: [deliveries]
       summary: List the authenticated project's deliveries, newest first
       description: >-
         A keyset page of the project's deliveries ordered by createdAt and then id, both
@@ -985,6 +1040,8 @@ paths:
 
   /v1/deliveries/{deliveryId}:
     get:
+      operationId: getDelivery
+      tags: [deliveries]
       summary: Get a delivery of the authenticated project
       security:
         - ProjectApiKey: []
@@ -1025,6 +1082,8 @@ paths:
 
   /v1/deliveries/{deliveryId}/attempts:
     get:
+      operationId: listDeliveryAttempts
+      tags: [deliveries]
       summary: List a delivery's attempts across all its cycles
       description: >-
         Every attempt of the delivery, in every cycle, by ascending attemptNumber (numbers continue
@@ -1071,6 +1130,8 @@ paths:
 
   /v1/deliveries/{deliveryId}/cycles:
     get:
+      operationId: listDeliveryCycles
+      tags: [deliveries]
       summary: List a delivery's cycles
       description: >-
         The delivery's cycles by ascending cycleNumber: cycle 0 is the fan-out and each replay
@@ -3631,6 +3692,7 @@ webhooks:
   eventDelivered:
     post:
       summary: An event delivered to a subscribed endpoint (sent by HookRelay, served by the receiver)
+      # The receiver guide is docs/receiving-webhooks.md.
       description: |
         For every endpoint subscribed to an event's type, HookRelay creates one delivery and sends
         this request to the endpoint's URL (HTTPS on port 443 only; redirects are never followed)
@@ -3647,7 +3709,7 @@ webhooks:
 
         Verify webhook-signature over the raw body bytes before parsing JSON, reject a
         webhook-timestamp more than 300 seconds from your clock, and deduplicate by webhook-id:
-        docs/receiving-webhooks.md has the algorithm, known-answer vectors and examples.
+        the receiver guide has the algorithm, known-answer vectors and examples.
       parameters:
         - in: header
           name: webhook-id
@@ -3762,8 +3824,7 @@ components:
       required: false
       description: Only deliveries in this status (case-sensitive). DEAD_LETTERED lists the dead letters.
       schema:
-        type: string
-        enum: [PENDING, IN_PROGRESS, RETRY_SCHEDULED, DELIVERED, DEAD_LETTERED, CANCELLED]
+        $ref: '#/components/schemas/DeliveryStatus'
     organizationId:
       in: path
       name: organizationId
@@ -4861,7 +4922,7 @@ components:
           pattern: '^hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$'
           minLength: 64
           maxLength: 64
-          example: 'hr_live_Q7mZx2Lk9pTb_V8tqf3J6m9aGkZx0q1Wl2bN4cYp7rS5uE_hDiK-oLwA'
+          example: 'hr_live_XXXXXXXXXXXX_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX'
           description: >-
             The whole key for the X-Api-Key header of the machine API. Shown once: HookRelay
             stores only its SHA-256 and cannot show it again; a lost key is revoked and replaced.
@@ -4893,7 +4954,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         projectId: { type: string, format: uuid }
-        url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook' }
+        url: { type: string, format: uri, maxLength: 2048, example: 'https://receiver.example.com/webhooks' }
         description: { type: [string, 'null'], maxLength: 160 }
         enabled: { type: boolean }
         createdAt: { type: string, format: date-time }
@@ -4902,7 +4963,7 @@ components:
       type: object
       required: [url]
       properties:
-        url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook', description: 'At most 2048 UTF-8 bytes in canonical form (lowercase host without a trailing dot or default port, / for an empty path; path and query bytes preserved). maxLength is the character pre-check of the same limit.' }
+        url: { type: string, format: uri, maxLength: 2048, example: 'https://receiver.example.com/webhooks', description: 'At most 2048 UTF-8 bytes in canonical form (lowercase host without a trailing dot or default port, / for an empty path; path and query bytes preserved). maxLength is the character pre-check of the same limit.' }
         description: { type: [string, 'null'], maxLength: 160 }
     CreatedEndpointResult:
       type: object
@@ -4910,9 +4971,10 @@ components:
       properties:
         id: { type: string, format: uuid }
         projectId: { type: string, format: uuid }
-        url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook' }
+        url: { type: string, format: uri, maxLength: 2048, example: 'https://receiver.example.com/webhooks' }
         description: { type: [string, 'null'], maxLength: 160 }
-        signingSecret: { type: string, example: 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=', description: 'Signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key. See docs/receiving-webhooks.md.' }
+        # Format and verification: docs/receiving-webhooks.md, sections 4 and 5.
+        signingSecret: { type: string, example: 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=', description: 'Signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key.' }
         enabled: { type: boolean }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -4922,8 +4984,9 @@ components:
       properties:
         id: { type: string, format: uuid }
         projectId: { type: string, format: uuid }
-        url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook' }
-        signingSecret: { type: string, example: 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=', description: 'New signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key. See docs/receiving-webhooks.md.' }
+        url: { type: string, format: uri, maxLength: 2048, example: 'https://receiver.example.com/webhooks' }
+        # Format and verification: docs/receiving-webhooks.md, sections 4 and 5.
+        signingSecret: { type: string, example: 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=', description: 'New signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key.' }
         enabled: { type: boolean }
         updatedAt: { type: string, format: date-time }
     ReplayRequest:
@@ -5006,6 +5069,25 @@ components:
         | `RETRY_HORIZON_EXPIRED` | delivery | final | No retry fitted before the cycle deadline, or the deadline passed while the delivery was queued. |
         | `ENDPOINT_DISABLED_HORIZON_EXPIRED` | delivery | final | The cycle deadline passed while the endpoint was disabled. |
         | `ENDPOINT_DELETED` | delivery | final | The endpoint was deleted: the delivery was cancelled, or dead-lettered when its cycle deadline had already passed. |
+    DeliveryStatus:
+      # The list of legal transitions is kept equal to DeliveryStatus.canTransitionTo by
+      # OpenApiContractTest; the documentation site draws the delivery lifecycle from it.
+      type: string
+      enum: [PENDING, IN_PROGRESS, RETRY_SCHEDULED, DELIVERED, DEAD_LETTERED, CANCELLED]
+      description: |
+        The state of a delivery. DELIVERED, DEAD_LETTERED and CANCELLED end the current cycle
+        (DeliveryCycle.terminalStatus). DELIVERED and CANCELLED are final; a DEAD_LETTERED delivery
+        can be replayed (POST /v1/deliveries/{deliveryId}/replay), which opens a new cycle in
+        PENDING.
+
+        Legal transitions, each state with the states it can move to:
+
+        - PENDING: IN_PROGRESS, DEAD_LETTERED, CANCELLED
+        - IN_PROGRESS: DELIVERED, RETRY_SCHEDULED, DEAD_LETTERED, CANCELLED
+        - RETRY_SCHEDULED: IN_PROGRESS, DEAD_LETTERED, CANCELLED
+        - DELIVERED: none
+        - DEAD_LETTERED: PENDING
+        - CANCELLED: none
     Delivery:
       description: >-
         A delivery: one event to one endpoint, with its current cycle. Lease fields, signing
@@ -5021,20 +5103,20 @@ components:
           type: string
           format: uri
           maxLength: 2048
-          example: 'https://8.8.8.8/hook'
+          example: 'https://receiver.example.com/webhooks'
+          # Retargeting on a URL change: ADR-019.
           description: >-
             The URL the delivery's current cycle is sent to: the endpoint's URL when the cycle
             started, moved to the new URL when the endpoint's URL changes while the delivery is
-            queued or in flight (ADR-019); a replay takes the endpoint's URL at that moment. An
+            queued or in flight; a replay takes the endpoint's URL at that moment. An
             earlier cycle may have targeted another URL; attempts record no URL.
-        status:
-          type: string
-          enum: [PENDING, IN_PROGRESS, RETRY_SCHEDULED, DELIVERED, DEAD_LETTERED, CANCELLED]
+        status: { $ref: '#/components/schemas/DeliveryStatus' }
         attemptCount: { type: integer, minimum: 0, description: 'Attempts over all cycles.' }
         cycleNumber: { type: integer, minimum: 0, description: 'The current cycle; 0 is the fan-out, each replay adds one.' }
         cycleAttemptCount: { type: integer, minimum: 0, description: 'Attempts in the current cycle.' }
         maxAttempts: { type: integer, minimum: 1, maximum: 100, description: 'Attempt budget of the current cycle.' }
-        policyVersion: { type: string, maxLength: 32, description: 'Retry policy version of the current cycle (ADR-018).' }
+        # Retry policy versions: ADR-018.
+        policyVersion: { type: string, maxLength: 32, description: 'Retry policy version of the current cycle.' }
         cycleStartedAt: { type: string, format: date-time }
         cycleDeadline: { type: string, format: date-time, description: 'The current cycle ends dead-lettered if not delivered before this instant.' }
         nextAttemptAt: { type: string, format: date-time, description: 'When a PENDING or RETRY_SCHEDULED delivery is due; absent otherwise.' }
@@ -5131,11 +5213,13 @@ components:
         projectId: { type: string, format: uuid }
         eventType: { type: string, maxLength: 128 }
         idempotencyKey: { type: string, maxLength: 128, description: 'The Idempotency-Key the event was sent with; absent when there was none.' }
-        data: { type: object, description: 'The stored data, as the delivered webhook body carries it: numbers keep every digit (see README, Numbers in event data); key order is not significant.' }
+        # Numbers: README.md, "Numbers in event data".
+        data: { type: object, description: 'The stored data, as the delivered webhook body carries it: numbers keep every digit; key order is not significant.' }
         createdAt: { type: string, format: date-time, description: 'When the event was accepted; equals createdAt of the 202 response.' }
     WebhookDeliveryBody:
+      # Envelope v1: ADR-013.
       description: >-
-        Body of a webhook request (envelope v1, ADR-013). The bytes are frozen when the event is
+        Body of a webhook request (envelope v1). The bytes are frozen when the event is
         fanned out: verify the signature over them before parsing.
       type: object
       additionalProperties: false

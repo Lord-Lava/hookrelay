@@ -92,6 +92,14 @@ public final class OpenApiContract {
   public static final String PROBLEM_ALTERNATIVES = "x-problem-alternatives";
 
   /**
+   * Info extension: the part of the API description for HookRelay's own developers (the console
+   * API, the contract tests and the change notes). {@code info.description} is the machine API's
+   * public text, which the developer documentation site publishes; this extension continues it and
+   * is never published (step DD.2 of docs/DEVELOPER_DOCS_PLAN.md).
+   */
+  public static final String INTERNAL_DESCRIPTION = "x-internal-description";
+
+  /**
    * Response headers whose presence is part of the contract: when the application sends one, the
    * documented response must declare it.
    */

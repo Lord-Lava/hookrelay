@@ -14,61 +14,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Accept an event for asynchronous processing */
-        post: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                    /** @description Project-scoped key that makes the request idempotent. Honoured for at least 30 days after the first acceptance: within that window a repeat with the same event type and data returns the original event with Idempotent-Replayed true, and different content returns 409. Data is compared in canonical form (keys sorted, each float as its arbitrary-precision decimal), so 1.10 and 1.1 are different content: resend the same numeric literals. After the retention job has deleted the event (event-retention, 30 days by default) the key is free and the same request is accepted as a new event. */
-                    "Idempotency-Key"?: string;
-                };
-                path?: never;
-                cookie?: never;
-            };
-            requestBody: {
-                content: {
-                    "application/json": {
-                        eventType: string;
-                        data: Record<string, never>;
-                    };
-                };
-            };
-            responses: {
-                /** @description Event committed to PostgreSQL and transactional outbox. */
-                202: {
-                    headers: {
-                        /** @description true when this request repeated an earlier one with the same Idempotency-Key and content and the original event is returned; false for a new event. */
-                        "Idempotent-Replayed": boolean;
-                        "Cache-Control": "no-store";
-                        "X-Request-Id": components["headers"]["RequestId"];
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": {
-                            /** Format: uuid */
-                            eventId: string;
-                            /** Format: date-time */
-                            createdAt: string;
-                            /** @constant */
-                            status: "ACCEPTED";
-                        };
-                    };
-                };
-                /** @description Invalid JSON, invalid request fields, an invalid Idempotency-Key, a NUL character in a data string or object key, or a number with more than 1000 digits in plain notation */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Idempotency key reused with different content */
-                409: components["responses"]["Conflict"];
-                /** @description The request body exceeds the body cap (270336 bytes by default); the serialized data exceeds 262144 bytes; the delivered body built from the stored data would exceed 270336 bytes, judged before anything is stored from a lower bound of the numbers' plain-notation rendering; or that rendering of all numbers of the event would exceed 1048576 bytes. In each case nothing is stored. */
-                413: components["responses"]["PayloadTooLarge"];
-                /** @description Unsupported content type; use application/json */
-                415: components["responses"]["UnsupportedMediaType"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        post: operations["sendEvent"];
         delete?: never;
         options?: never;
         head?: never;
@@ -86,41 +32,7 @@ export interface paths {
          * Get an event of the authenticated project, with its data
          * @description The only operation that returns event data: the stored object exactly as the delivered webhook body's data member carries it (numbers keep every digit; key order is the database's and not significant), with the event type, the Idempotency-Key it was sent with (omitted when there was none) and the acceptance time. The response may hold customer payload and is sent with Cache-Control: no-store.
          */
-        get: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    eventId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description The event. */
-                200: {
-                    headers: {
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["Event"];
-                    };
-                };
-                /** @description eventId is not a UUID */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown event, an event of another project, or an event the retention job deleted (the detail is the same fixed sentence) */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        get: operations["getEvent"];
         put?: never;
         post?: never;
         delete?: never;
@@ -140,49 +52,7 @@ export interface paths {
          * List the deliveries of one event, newest first
          * @description The deliveries fan-out created for the event, at most one per endpoint (1,000 at most), in the shape and order of GET /v1/deliveries with the event as filter. Use it to find the delivery IDs of an event, for example to read attempts or to replay a dead letter.
          */
-        get: {
-            parameters: {
-                query?: {
-                    /** @description Only deliveries in this status (case-sensitive). DEAD_LETTERED lists the dead letters. */
-                    status?: components["parameters"]["deliveryStatus"];
-                    /** @description Most items in the page; at most 100. */
-                    limit?: components["parameters"]["limit"];
-                    /** @description The nextCursor of the previous page, unchanged. Opaque: its content is not part of the contract. It is bound to the project, the list and its filters (see the API description): a cursor of another project, other filters or another list, or a value that is not exactly what HookRelay writes, is refused with 400 and the detail Invalid cursor. */
-                    cursor?: components["parameters"]["cursor"];
-                };
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    eventId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description A page of the event's deliveries; an event without deliveries has an empty page. */
-                200: {
-                    headers: {
-                        /** @description Project-specific response at a URL shared across projects; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["DeliveryListResponse"];
-                    };
-                };
-                /** @description eventId is not a UUID; status is not a delivery status; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, status or list */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown event, an event of another project, or an event the retention job deleted (never an empty page) */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        get: operations["listEventDeliveries"];
         put?: never;
         post?: never;
         delete?: never;
@@ -199,87 +69,10 @@ export interface paths {
             cookie?: never;
         };
         /** List the authenticated project's endpoints */
-        get: {
-            parameters: {
-                query?: {
-                    page?: number;
-                    size?: number;
-                };
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description A page of endpoints (signing secrets are not returned). */
-                200: {
-                    headers: {
-                        /** @description Project-specific response; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": {
-                            endpoints: components["schemas"]["WebhookEndpoint"][];
-                            page: number;
-                            size: number;
-                            total: number;
-                        };
-                    };
-                };
-                /** @description page is not an integer of at least 0, or size is not an integer from 1 to 100 */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        get: operations["listEndpoints"];
         put?: never;
         /** Create a webhook endpoint and return its signing secret once */
-        post: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path?: never;
-                cookie?: never;
-            };
-            requestBody: {
-                content: {
-                    "application/json": components["schemas"]["CreateEndpointRequest"];
-                };
-            };
-            responses: {
-                /** @description Endpoint created; signingSecret is disclosed only once. */
-                201: {
-                    headers: {
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["CreatedEndpointResult"];
-                    };
-                };
-                /** @description Invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy) or invalid request fields */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Endpoint URL already exists for this project, or the project has reached its 1000 nondeleted endpoint limit */
-                409: components["responses"]["Conflict"];
-                413: components["responses"]["PayloadTooLarge"];
-                /** @description Unsupported content type; use application/json */
-                415: components["responses"]["UnsupportedMediaType"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["SigningUnavailable"];
-            };
-        };
+        post: operations["createEndpoint"];
         delete?: never;
         options?: never;
         head?: never;
@@ -294,130 +87,21 @@ export interface paths {
             cookie?: never;
         };
         /** Get a single endpoint owned by the authenticated project */
-        get: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    endpointId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Endpoint details without signing secrets. */
-                200: {
-                    headers: {
-                        /** @description Project-specific response; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["WebhookEndpoint"];
-                    };
-                };
-                /** @description endpointId is not a UUID */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown endpoint or endpoint owned by another project */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        get: operations["getEndpoint"];
         put?: never;
         post?: never;
         /**
          * Soft-delete an endpoint owned by the authenticated project
          * @description Soft-deletes the endpoint; queued deliveries (PENDING, RETRY_SCHEDULED) are cancelled with lastErrorCode ENDPOINT_DELETED, and large backlogs finish asynchronously within seconds (one request cancels at most 10,000; the engine cancels the rest on its next housekeeping tick). In-flight attempts complete and are recorded as delivered (a success) or cancelled (any other result); a webhook already being sent may still arrive. Delivery, cycle and attempt history is kept. A deleted endpoint is excluded from new fan-out and from replay. The request waits at most 5 seconds for a concurrent dispatch or endpoint change and is then answered 503 with Retry-After, without deleting anything.
          */
-        delete: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    endpointId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Endpoint soft-deleted. At most 10,000 queued deliveries are cancelled before the response; any beyond that are cancelled asynchronously by the engine housekeeping tick, so a 204 does not mean every queued delivery is already CANCELLED. */
-                204: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description endpointId is not a UUID */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown endpoint, endpoint already deleted, or endpoint owned by another project */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        delete: operations["deleteEndpoint"];
         options?: never;
         head?: never;
         /**
          * Update an endpoint's URL, description, or enabled state
          * @description Omitted or null fields keep their current values. Changing `url` (compared in canonical form) retargets this endpoint's non-terminal deliveries (pending, scheduled and in-flight) to the new URL in the same transaction; attempts already sent are unaffected and keep their history, an attempt in flight completes against the URL it started with, and terminal deliveries keep their URL. A delivery whose row is locked at that moment (for example while an attempt records its result), or beyond the first 10,000, is retargeted by background reconciliation within seconds. Every accepted URL (at most 2048 UTF-8 bytes in canonical form) is applied to the queued deliveries. Setting `enabled` has the effect of the enable and disable operations. A patch that changes nothing (no field, or the current values again, a URL compared in canonical form) answers 200 with the endpoint unchanged and writes nothing; updatedAt does not move.
          */
-        patch: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    endpointId: string;
-                };
-                cookie?: never;
-            };
-            requestBody: {
-                content: {
-                    "application/json": components["schemas"]["UpdateEndpointRequest"];
-                };
-            };
-            responses: {
-                /** @description Endpoint details without signing secrets. */
-                200: {
-                    headers: {
-                        /** @description Project-specific response; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["WebhookEndpoint"];
-                    };
-                };
-                /** @description endpointId is not a UUID, invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy), invalid request fields, or enabled=true without a configured signing secret */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown endpoint or endpoint owned by another project */
-                404: components["responses"]["NotFound"];
-                /** @description Endpoint URL already exists for this project */
-                409: components["responses"]["Conflict"];
-                413: components["responses"]["PayloadTooLarge"];
-                /** @description Unsupported content type; use application/json */
-                415: components["responses"]["UnsupportedMediaType"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        patch: operations["updateEndpoint"];
         trace?: never;
     };
     "/v1/endpoints/{endpointId}/enable": {
@@ -433,38 +117,7 @@ export interface paths {
          * Enable delivery to an endpoint (requires a configured signing secret)
          * @description Resumes claiming of this endpoint's queued deliveries and includes it in new fan-out again. Attempt budgets, due times and retry horizons are not reset: a delivery that became due while the endpoint was disabled is attempted on the next dispatch cycle, and deliveries dead-lettered while it was disabled stay dead-lettered. Enabling an enabled endpoint changes nothing.
          */
-        post: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    endpointId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Endpoint enabled */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description endpointId is not a UUID, or the endpoint has no configured signing secret */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown endpoint or endpoint owned by another project */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        post: operations["enableEndpoint"];
         delete?: never;
         options?: never;
         head?: never;
@@ -484,38 +137,7 @@ export interface paths {
          * Disable delivery to an endpoint
          * @description Pauses claiming of this endpoint's queued deliveries and excludes it from new fan-out; events fanned out while it is disabled create no delivery for it. An attempt already in flight completes and records its result. Queued deliveries keep their retry horizon: one whose horizon passes while the endpoint is disabled is dead-lettered with `ENDPOINT_DISABLED_HORIZON_EXPIRED`. Enabling resumes delivery without resetting budgets. Disabling a disabled endpoint changes nothing.
          */
-        post: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    endpointId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Endpoint disabled */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description endpointId is not a UUID */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown endpoint or endpoint owned by another project */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        post: operations["disableEndpoint"];
         delete?: never;
         options?: never;
         head?: never;
@@ -532,41 +154,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Rotate the endpoint's webhook signing secret (disclosed once) */
-        post: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    endpointId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Signing secret rotated; new value disclosed only once. */
-                200: {
-                    headers: {
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["RotateSecretResult"];
-                    };
-                };
-                /** @description endpointId is not a UUID */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown endpoint or endpoint owned by another project */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["SigningUnavailable"];
-            };
-        };
+        post: operations["rotateEndpointSecret"];
         delete?: never;
         options?: never;
         head?: never;
@@ -582,91 +170,10 @@ export interface paths {
         };
         get?: never;
         /** Subscribe an endpoint to an event type (idempotent) */
-        put: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    endpointId: string;
-                    eventType: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Subscription already exists; returned without duplication. */
-                200: {
-                    headers: {
-                        /** @description Project-specific response; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["EndpointSubscription"];
-                    };
-                };
-                /** @description Subscription created. */
-                201: {
-                    headers: {
-                        /** @description Project-specific response; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["EndpointSubscription"];
-                    };
-                };
-                /** @description endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown endpoint or endpoint owned by another project */
-                404: components["responses"]["NotFound"];
-                /** @description The endpoint already has the maximum number of active subscriptions (hookrelay.endpoints.max-subscriptions-per-endpoint, default 100); soft-deleted subscriptions do not count, and an existing subscription is still returned with 200 */
-                409: components["responses"]["Conflict"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        put: operations["subscribeEndpoint"];
         post?: never;
         /** Remove an endpoint's subscription to an event type */
-        delete: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    endpointId: string;
-                    eventType: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Subscription removed */
-                204: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown endpoint, subscription, or wrong project */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        delete: operations["unsubscribeEndpoint"];
         options?: never;
         head?: never;
         patch?: never;
@@ -680,45 +187,7 @@ export interface paths {
             cookie?: never;
         };
         /** List active subscriptions for an endpoint owned by this project */
-        get: {
-            parameters: {
-                query?: {
-                    page?: number;
-                    size?: number;
-                };
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    endpointId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description A page of active subscriptions. */
-                200: {
-                    headers: {
-                        /** @description Project-specific response; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["SubscriptionListResponse"];
-                    };
-                };
-                /** @description endpointId is not a UUID, page is not an integer of at least 0, or size is not an integer from 1 to 100 */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown endpoint or wrong project */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        get: operations["listEndpointSubscriptions"];
         put?: never;
         post?: never;
         delete?: never;
@@ -738,7 +207,7 @@ export interface paths {
         put?: never;
         /**
          * Replay a dead-lettered delivery in a new delivery cycle
-         * @description Opens cycle n+1 of a DEAD_LETTERED delivery of the authenticated project (ADR-020). The new
+         * @description Opens cycle n+1 of a DEAD_LETTERED delivery of the authenticated project. The new
          *     cycle takes the current retry policy (a fresh attempt budget and a deadline 24 h ahead, never
          *     later than 30 days after the event was accepted) and the endpoint's current URL; earlier
          *     cycles and attempts are kept unchanged. The delivery is due at once and is sent by the
@@ -752,60 +221,7 @@ export interface paths {
          *     seconds by default, idempotent repeats included) is charged; the repeat-or-conflict decision
          *     is taken under the delivery's row lock.
          */
-        post: {
-            parameters: {
-                query?: never;
-                header: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                    /** @description Client-chosen key, unique per delivery; together with the reason it decides between a new replay, a repeat and a conflict. */
-                    "Idempotency-Key": string;
-                };
-                path: {
-                    deliveryId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: {
-                content: {
-                    "application/json": components["schemas"]["ReplayRequest"];
-                };
-            };
-            responses: {
-                /** @description Idempotent repeat of an earlier request with the same Idempotency-Key and reason (replayed false); nothing was changed. */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["ReplayResponse"];
-                    };
-                };
-                /** @description A new cycle was opened (replayed true); the delivery is PENDING and due now. */
-                202: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["ReplayResponse"];
-                    };
-                };
-                /** @description Missing or invalid Idempotency-Key; invalid deliveryId; malformed JSON; a body that is not an object, has a member other than reason, or a reason that is not a string, is longer than 160 characters as sent, is blank after trimming or contains control characters */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown delivery, a delivery of another project, or a delivery whose endpoint was deleted */
-                404: components["responses"]["NotFound"];
-                /** @description The delivery is not DEAD_LETTERED; its endpoint is disabled; its event is outside the 30-day retention window; or the Idempotency-Key was already used for this delivery with a different reason */
-                409: components["responses"]["Conflict"];
-                413: components["responses"]["PayloadTooLarge"];
-                /** @description Unsupported content type; use application/json */
-                415: components["responses"]["UnsupportedMediaType"];
-                /** @description The project's replay quota (default 10 requests per 60 seconds) or its request quota is used for the current window; Retry-After gives the seconds until it ends. */
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["SigningUnavailable"];
-            };
-        };
+        post: operations["replayDelivery"];
         delete?: never;
         options?: never;
         head?: never;
@@ -823,53 +239,7 @@ export interface paths {
          * List the authenticated project's deliveries, newest first
          * @description A keyset page of the project's deliveries ordered by createdAt and then id, both descending, optionally filtered; filters combine with AND. status=DEAD_LETTERED is the dead-letter view: deliveries whose attempts or retry horizon ran out, which can be replayed with POST /v1/deliveries/{deliveryId}/replay. An endpointId or eventId of another project matches nothing (an empty page, not 404). Read the next page by sending nextCursor as cursor with the same filters.
          */
-        get: {
-            parameters: {
-                query?: {
-                    /** @description Only deliveries in this status (case-sensitive). DEAD_LETTERED lists the dead letters. */
-                    status?: components["parameters"]["deliveryStatus"];
-                    /** @description Only deliveries to this endpoint, including a deleted one. */
-                    endpointId?: string;
-                    /** @description Only deliveries of this event. */
-                    eventId?: string;
-                    /** @description Only deliveries created at or after this instant (inclusive). createdAt has microsecond precision; an instant with finer digits is compared exactly, so a delivery created before it is never included. */
-                    createdAfter?: string;
-                    /** @description Only deliveries created before this instant (exclusive); must be later than createdAfter when both are sent. An instant with digits finer than a microsecond is compared exactly, so a delivery created before it is never excluded. */
-                    createdBefore?: string;
-                    /** @description Most items in the page; at most 100. */
-                    limit?: components["parameters"]["limit"];
-                    /** @description The nextCursor of the previous page, unchanged. Opaque: its content is not part of the contract. It is bound to the project, the list and its filters (see the API description): a cursor of another project, other filters or another list, or a value that is not exactly what HookRelay writes, is refused with 400 and the detail Invalid cursor. */
-                    cursor?: components["parameters"]["cursor"];
-                };
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description A page of deliveries; nextCursor is present while more match. */
-                200: {
-                    headers: {
-                        /** @description Project-specific response at a URL shared across projects; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["DeliveryListResponse"];
-                    };
-                };
-                /** @description status is not a delivery status; endpointId or eventId is not a UUID; createdAfter or createdBefore is not an ISO-8601 instant between the years 1 and 9999; createdAfter is not earlier than createdBefore; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, filter set or list */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        get: operations["listDeliveries"];
         put?: never;
         post?: never;
         delete?: never;
@@ -886,42 +256,7 @@ export interface paths {
             cookie?: never;
         };
         /** Get a delivery of the authenticated project */
-        get: {
-            parameters: {
-                query?: never;
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    deliveryId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description The delivery's current state; no payload, secret or lease field. */
-                200: {
-                    headers: {
-                        /** @description Project-specific response at a URL shared across projects; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["Delivery"];
-                    };
-                };
-                /** @description deliveryId is not a UUID */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown delivery, a delivery of another project, or a delivery the retention job deleted */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        get: operations["getDelivery"];
         put?: never;
         post?: never;
         delete?: never;
@@ -941,47 +276,7 @@ export interface paths {
          * List a delivery's attempts across all its cycles
          * @description Every attempt of the delivery, in every cycle, by ascending attemptNumber (numbers continue across replays). An attempt still in flight has outcome STARTED and no result fields yet. Response bodies of receivers are never stored.
          */
-        get: {
-            parameters: {
-                query?: {
-                    /** @description Most attempts or cycles in the page; at most 100. */
-                    limit?: components["parameters"]["historyLimit"];
-                    /** @description The nextCursor of the previous page, unchanged. Opaque: its content is not part of the contract. It is bound to the project, the list and its filters (see the API description): a cursor of another project, other filters or another list, or a value that is not exactly what HookRelay writes, is refused with 400 and the detail Invalid cursor. */
-                    cursor?: components["parameters"]["cursor"];
-                };
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    deliveryId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description A page of attempts; a delivery not yet attempted has an empty page. */
-                200: {
-                    headers: {
-                        /** @description Project-specific response at a URL shared across projects; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["DeliveryAttemptListResponse"];
-                    };
-                };
-                /** @description deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the attempts of this delivery */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page) */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        get: operations["listDeliveryAttempts"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1001,47 +296,7 @@ export interface paths {
          * List a delivery's cycles
          * @description The delivery's cycles by ascending cycleNumber: cycle 0 is the fan-out and each replay opens the next, with its own attempt budget, deadline and policy version.
          */
-        get: {
-            parameters: {
-                query?: {
-                    /** @description Most attempts or cycles in the page; at most 100. */
-                    limit?: components["parameters"]["historyLimit"];
-                    /** @description The nextCursor of the previous page, unchanged. Opaque: its content is not part of the contract. It is bound to the project, the list and its filters (see the API description): a cursor of another project, other filters or another list, or a value that is not exactly what HookRelay writes, is refused with 400 and the detail Invalid cursor. */
-                    cursor?: components["parameters"]["cursor"];
-                };
-                header?: {
-                    /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
-                    "X-Request-Id"?: components["parameters"]["RequestId"];
-                };
-                path: {
-                    deliveryId: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description A page of cycles. */
-                200: {
-                    headers: {
-                        /** @description Project-specific response at a URL shared across projects; never stored. */
-                        "Cache-Control": "no-store";
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["DeliveryCycleListResponse"];
-                    };
-                };
-                /** @description deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the cycles of this delivery */
-                400: components["responses"]["BadRequest"];
-                401: components["responses"]["Unauthorized"];
-                /** @description Unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page) */
-                404: components["responses"]["NotFound"];
-                413: components["responses"]["PayloadTooLarge"];
-                429: components["responses"]["RateLimited"];
-                500: components["responses"]["InternalError"];
-                503: components["responses"]["ServiceUnavailable"];
-            };
-        };
+        get: operations["listDeliveryCycles"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2652,7 +1907,7 @@ export interface webhooks {
          *
          *     Verify webhook-signature over the raw body bytes before parsing JSON, reject a
          *     webhook-timestamp more than 300 seconds from your clock, and deduplicate by webhook-id:
-         *     docs/receiving-webhooks.md has the algorithm, known-answer vectors and examples.
+         *     the receiver guide has the algorithm, known-answer vectors and examples.
          */
         post: {
             parameters: {
@@ -2981,7 +2236,7 @@ export interface components {
             apiKey: components["schemas"]["ApiKey"];
             /**
              * @description The whole key for the X-Api-Key header of the machine API. Shown once: HookRelay stores only its SHA-256 and cannot show it again; a lost key is revoked and replaced.
-             * @example hr_live_Q7mZx2Lk9pTb_V8tqf3J6m9aGkZx0q1Wl2bN4cYp7rS5uE_hDiK-oLwA
+             * @example hr_live_XXXXXXXXXXXX_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
              */
             secret: string;
         };
@@ -3011,7 +2266,7 @@ export interface components {
             projectId: string;
             /**
              * Format: uri
-             * @example https://8.8.8.8/hook
+             * @example https://receiver.example.com/webhooks
              */
             url: string;
             description?: string | null;
@@ -3025,7 +2280,7 @@ export interface components {
             /**
              * Format: uri
              * @description At most 2048 UTF-8 bytes in canonical form (lowercase host without a trailing dot or default port, / for an empty path; path and query bytes preserved). maxLength is the character pre-check of the same limit.
-             * @example https://8.8.8.8/hook
+             * @example https://receiver.example.com/webhooks
              */
             url: string;
             description?: string | null;
@@ -3037,12 +2292,12 @@ export interface components {
             projectId: string;
             /**
              * Format: uri
-             * @example https://8.8.8.8/hook
+             * @example https://receiver.example.com/webhooks
              */
             url: string;
             description?: string | null;
             /**
-             * @description Signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key. See docs/receiving-webhooks.md.
+             * @description Signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key.
              * @example whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=
              */
             signingSecret: string;
@@ -3059,11 +2314,11 @@ export interface components {
             projectId: string;
             /**
              * Format: uri
-             * @example https://8.8.8.8/hook
+             * @example https://receiver.example.com/webhooks
              */
             url: string;
             /**
-             * @description New signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key. See docs/receiving-webhooks.md.
+             * @description New signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key.
              * @example whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=
              */
             signingSecret: string;
@@ -3156,6 +2411,23 @@ export interface components {
          *     | `ENDPOINT_DELETED` | delivery | final | The endpoint was deleted: the delivery was cancelled, or dead-lettered when its cycle deadline had already passed. |
          */
         DeliveryErrorCode: string;
+        /**
+         * @description The state of a delivery. DELIVERED, DEAD_LETTERED and CANCELLED end the current cycle
+         *     (DeliveryCycle.terminalStatus). DELIVERED and CANCELLED are final; a DEAD_LETTERED delivery
+         *     can be replayed (POST /v1/deliveries/{deliveryId}/replay), which opens a new cycle in
+         *     PENDING.
+         *
+         *     Legal transitions, each state with the states it can move to:
+         *
+         *     - PENDING: IN_PROGRESS, DEAD_LETTERED, CANCELLED
+         *     - IN_PROGRESS: DELIVERED, RETRY_SCHEDULED, DEAD_LETTERED, CANCELLED
+         *     - RETRY_SCHEDULED: IN_PROGRESS, DEAD_LETTERED, CANCELLED
+         *     - DELIVERED: none
+         *     - DEAD_LETTERED: PENDING
+         *     - CANCELLED: none
+         * @enum {string}
+         */
+        DeliveryStatus: "PENDING" | "IN_PROGRESS" | "RETRY_SCHEDULED" | "DELIVERED" | "DEAD_LETTERED" | "CANCELLED";
         /** @description A delivery: one event to one endpoint, with its current cycle. Lease fields, signing secrets and the event data are never included; nullable values are omitted when absent. */
         Delivery: {
             /** Format: uuid */
@@ -3168,12 +2440,11 @@ export interface components {
             endpointId: string;
             /**
              * Format: uri
-             * @description The URL the delivery's current cycle is sent to: the endpoint's URL when the cycle started, moved to the new URL when the endpoint's URL changes while the delivery is queued or in flight (ADR-019); a replay takes the endpoint's URL at that moment. An earlier cycle may have targeted another URL; attempts record no URL.
-             * @example https://8.8.8.8/hook
+             * @description The URL the delivery's current cycle is sent to: the endpoint's URL when the cycle started, moved to the new URL when the endpoint's URL changes while the delivery is queued or in flight; a replay takes the endpoint's URL at that moment. An earlier cycle may have targeted another URL; attempts record no URL.
+             * @example https://receiver.example.com/webhooks
              */
             destinationUrl: string;
-            /** @enum {string} */
-            status: "PENDING" | "IN_PROGRESS" | "RETRY_SCHEDULED" | "DELIVERED" | "DEAD_LETTERED" | "CANCELLED";
+            status: components["schemas"]["DeliveryStatus"];
             /** @description Attempts over all cycles. */
             attemptCount: number;
             /** @description The current cycle; 0 is the fan-out, each replay adds one. */
@@ -3182,7 +2453,7 @@ export interface components {
             cycleAttemptCount: number;
             /** @description Attempt budget of the current cycle. */
             maxAttempts: number;
-            /** @description Retry policy version of the current cycle (ADR-018). */
+            /** @description Retry policy version of the current cycle. */
             policyVersion: string;
             /** Format: date-time */
             cycleStartedAt: string;
@@ -3276,7 +2547,7 @@ export interface components {
             eventType: string;
             /** @description The Idempotency-Key the event was sent with; absent when there was none. */
             idempotencyKey?: string;
-            /** @description The stored data, as the delivered webhook body carries it: numbers keep every digit (see README, Numbers in event data); key order is not significant. */
+            /** @description The stored data, as the delivered webhook body carries it: numbers keep every digit; key order is not significant. */
             data: Record<string, never>;
             /**
              * Format: date-time
@@ -3284,7 +2555,7 @@ export interface components {
              */
             createdAt: string;
         };
-        /** @description Body of a webhook request (envelope v1, ADR-013). The bytes are frozen when the event is fanned out: verify the signature over them before parsing. */
+        /** @description Body of a webhook request (envelope v1). The bytes are frozen when the event is fanned out: verify the signature over them before parsing. */
         WebhookDeliveryBody: {
             /**
              * Format: uuid
@@ -3944,7 +3215,7 @@ export interface components {
         /** @description The nextCursor of the previous page, unchanged. Opaque: its content is not part of the contract. It is bound to the project, the list and its filters (see the API description): a cursor of another project, other filters or another list, or a value that is not exactly what HookRelay writes, is refused with 400 and the detail Invalid cursor. */
         cursor: string;
         /** @description Only deliveries in this status (case-sensitive). DEAD_LETTERED lists the dead letters. */
-        deliveryStatus: "PENDING" | "IN_PROGRESS" | "RETRY_SCHEDULED" | "DELIVERED" | "DEAD_LETTERED" | "CANCELLED";
+        deliveryStatus: components["schemas"]["DeliveryStatus"];
         /** @description The organization, honoured only through a membership of the caller; an unknown ID, another organization's ID and a deactivated organization answer 404 alike. */
         organizationId: string;
         /** @description The member's user ID (the id of GET /v1/console/me and of the member list). */
@@ -3971,6 +3242,770 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    sendEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+                /** @description Project-scoped key that makes the request idempotent. Honoured for at least 30 days after the first acceptance: within that window a repeat with the same event type and data returns the original event with Idempotent-Replayed true, and different content returns 409. Data is compared in canonical form (keys sorted, each float as its arbitrary-precision decimal), so 1.10 and 1.1 are different content: resend the same numeric literals. After the retention job has deleted the event (the event retention period, 30 days by default) the key is free and the same request is accepted as a new event. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    eventType: string;
+                    data: Record<string, never>;
+                };
+            };
+        };
+        responses: {
+            /** @description Event committed to PostgreSQL and transactional outbox. */
+            202: {
+                headers: {
+                    /** @description true when this request repeated an earlier one with the same Idempotency-Key and content and the original event is returned; false for a new event. */
+                    "Idempotent-Replayed": boolean;
+                    "Cache-Control": "no-store";
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        eventId: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** @constant */
+                        status: "ACCEPTED";
+                    };
+                };
+            };
+            /** @description Invalid JSON, invalid request fields, an invalid Idempotency-Key, a NUL character in a data string or object key, or a number with more than 1000 digits in plain notation */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Idempotency key reused with different content */
+            409: components["responses"]["Conflict"];
+            /** @description The request body exceeds the body cap (270336 bytes by default); the serialized data exceeds 262144 bytes; the delivered body built from the stored data would exceed 270336 bytes, judged before anything is stored from a lower bound of the numbers' plain-notation rendering; or that rendering of all numbers of the event would exceed 1048576 bytes. In each case nothing is stored. */
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Unsupported content type; use application/json */
+            415: components["responses"]["UnsupportedMediaType"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The event. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Event"];
+                };
+            };
+            /** @description eventId is not a UUID */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown event, an event of another project, or an event the retention job deleted (the detail is the same fixed sentence) */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listEventDeliveries: {
+        parameters: {
+            query?: {
+                /** @description Only deliveries in this status (case-sensitive). DEAD_LETTERED lists the dead letters. */
+                status?: components["parameters"]["deliveryStatus"];
+                /** @description Most items in the page; at most 100. */
+                limit?: components["parameters"]["limit"];
+                /** @description The nextCursor of the previous page, unchanged. Opaque: its content is not part of the contract. It is bound to the project, the list and its filters (see the API description): a cursor of another project, other filters or another list, or a value that is not exactly what HookRelay writes, is refused with 400 and the detail Invalid cursor. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of the event's deliveries; an event without deliveries has an empty page. */
+            200: {
+                headers: {
+                    /** @description Project-specific response at a URL shared across projects; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryListResponse"];
+                };
+            };
+            /** @description eventId is not a UUID; status is not a delivery status; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, status or list */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown event, an event of another project, or an event the retention job deleted (never an empty page) */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listEndpoints: {
+        parameters: {
+            query?: {
+                page?: number;
+                size?: number;
+            };
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of endpoints (signing secrets are not returned). */
+            200: {
+                headers: {
+                    /** @description Project-specific response; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        endpoints: components["schemas"]["WebhookEndpoint"][];
+                        page: number;
+                        size: number;
+                        total: number;
+                    };
+                };
+            };
+            /** @description page is not an integer of at least 0, or size is not an integer from 1 to 100 */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createEndpoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateEndpointRequest"];
+            };
+        };
+        responses: {
+            /** @description Endpoint created; signingSecret is disclosed only once. */
+            201: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedEndpointResult"];
+                };
+            };
+            /** @description Invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy) or invalid request fields */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Endpoint URL already exists for this project, or the project has reached its 1000 nondeleted endpoint limit */
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Unsupported content type; use application/json */
+            415: components["responses"]["UnsupportedMediaType"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["SigningUnavailable"];
+        };
+    };
+    getEndpoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Endpoint details without signing secrets. */
+            200: {
+                headers: {
+                    /** @description Project-specific response; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookEndpoint"];
+                };
+            };
+            /** @description endpointId is not a UUID */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown endpoint or endpoint owned by another project */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteEndpoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Endpoint soft-deleted. At most 10,000 queued deliveries are cancelled before the response; any beyond that are cancelled asynchronously by the engine housekeeping tick, so a 204 does not mean every queued delivery is already CANCELLED. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description endpointId is not a UUID */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown endpoint, endpoint already deleted, or endpoint owned by another project */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateEndpoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateEndpointRequest"];
+            };
+        };
+        responses: {
+            /** @description Endpoint details without signing secrets. */
+            200: {
+                headers: {
+                    /** @description Project-specific response; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookEndpoint"];
+                };
+            };
+            /** @description endpointId is not a UUID, invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy), invalid request fields, or enabled=true without a configured signing secret */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown endpoint or endpoint owned by another project */
+            404: components["responses"]["NotFound"];
+            /** @description Endpoint URL already exists for this project */
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Unsupported content type; use application/json */
+            415: components["responses"]["UnsupportedMediaType"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    enableEndpoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Endpoint enabled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description endpointId is not a UUID, or the endpoint has no configured signing secret */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown endpoint or endpoint owned by another project */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    disableEndpoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Endpoint disabled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description endpointId is not a UUID */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown endpoint or endpoint owned by another project */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    rotateEndpointSecret: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signing secret rotated; new value disclosed only once. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotateSecretResult"];
+                };
+            };
+            /** @description endpointId is not a UUID */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown endpoint or endpoint owned by another project */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["SigningUnavailable"];
+        };
+    };
+    subscribeEndpoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                endpointId: string;
+                eventType: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Subscription already exists; returned without duplication. */
+            200: {
+                headers: {
+                    /** @description Project-specific response; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EndpointSubscription"];
+                };
+            };
+            /** @description Subscription created. */
+            201: {
+                headers: {
+                    /** @description Project-specific response; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EndpointSubscription"];
+                };
+            };
+            /** @description endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown endpoint or endpoint owned by another project */
+            404: components["responses"]["NotFound"];
+            /** @description The endpoint already has the maximum number of active subscriptions (100 by default; deployment configuration can change it); soft-deleted subscriptions do not count, and an existing subscription is still returned with 200 */
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    unsubscribeEndpoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                endpointId: string;
+                eventType: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Subscription removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown endpoint, subscription, or wrong project */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listEndpointSubscriptions: {
+        parameters: {
+            query?: {
+                page?: number;
+                size?: number;
+            };
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of active subscriptions. */
+            200: {
+                headers: {
+                    /** @description Project-specific response; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionListResponse"];
+                };
+            };
+            /** @description endpointId is not a UUID, page is not an integer of at least 0, or size is not an integer from 1 to 100 */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown endpoint or wrong project */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    replayDelivery: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+                /** @description Client-chosen key, unique per delivery; together with the reason it decides between a new replay, a repeat and a conflict. */
+                "Idempotency-Key": string;
+            };
+            path: {
+                deliveryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReplayRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent repeat of an earlier request with the same Idempotency-Key and reason (replayed false); nothing was changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayResponse"];
+                };
+            };
+            /** @description A new cycle was opened (replayed true); the delivery is PENDING and due now. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayResponse"];
+                };
+            };
+            /** @description Missing or invalid Idempotency-Key; invalid deliveryId; malformed JSON; a body that is not an object, has a member other than reason, or a reason that is not a string, is longer than 160 characters as sent, is blank after trimming or contains control characters */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown delivery, a delivery of another project, or a delivery whose endpoint was deleted */
+            404: components["responses"]["NotFound"];
+            /** @description The delivery is not DEAD_LETTERED; its endpoint is disabled; its event is outside the 30-day retention window; or the Idempotency-Key was already used for this delivery with a different reason */
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Unsupported content type; use application/json */
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description The project's replay quota (default 10 requests per 60 seconds) or its request quota is used for the current window; Retry-After gives the seconds until it ends. */
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["SigningUnavailable"];
+        };
+    };
+    listDeliveries: {
+        parameters: {
+            query?: {
+                /** @description Only deliveries in this status (case-sensitive). DEAD_LETTERED lists the dead letters. */
+                status?: components["parameters"]["deliveryStatus"];
+                /** @description Only deliveries to this endpoint, including a deleted one. */
+                endpointId?: string;
+                /** @description Only deliveries of this event. */
+                eventId?: string;
+                /** @description Only deliveries created at or after this instant (inclusive). createdAt has microsecond precision; an instant with finer digits is compared exactly, so a delivery created before it is never included. */
+                createdAfter?: string;
+                /** @description Only deliveries created before this instant (exclusive); must be later than createdAfter when both are sent. An instant with digits finer than a microsecond is compared exactly, so a delivery created before it is never excluded. */
+                createdBefore?: string;
+                /** @description Most items in the page; at most 100. */
+                limit?: components["parameters"]["limit"];
+                /** @description The nextCursor of the previous page, unchanged. Opaque: its content is not part of the contract. It is bound to the project, the list and its filters (see the API description): a cursor of another project, other filters or another list, or a value that is not exactly what HookRelay writes, is refused with 400 and the detail Invalid cursor. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of deliveries; nextCursor is present while more match. */
+            200: {
+                headers: {
+                    /** @description Project-specific response at a URL shared across projects; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryListResponse"];
+                };
+            };
+            /** @description status is not a delivery status; endpointId or eventId is not a UUID; createdAfter or createdBefore is not an ISO-8601 instant between the years 1 and 9999; createdAfter is not earlier than createdBefore; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, filter set or list */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getDelivery: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                deliveryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The delivery's current state; no payload, secret or lease field. */
+            200: {
+                headers: {
+                    /** @description Project-specific response at a URL shared across projects; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Delivery"];
+                };
+            };
+            /** @description deliveryId is not a UUID */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown delivery, a delivery of another project, or a delivery the retention job deleted */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listDeliveryAttempts: {
+        parameters: {
+            query?: {
+                /** @description Most attempts or cycles in the page; at most 100. */
+                limit?: components["parameters"]["historyLimit"];
+                /** @description The nextCursor of the previous page, unchanged. Opaque: its content is not part of the contract. It is bound to the project, the list and its filters (see the API description): a cursor of another project, other filters or another list, or a value that is not exactly what HookRelay writes, is refused with 400 and the detail Invalid cursor. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                deliveryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of attempts; a delivery not yet attempted has an empty page. */
+            200: {
+                headers: {
+                    /** @description Project-specific response at a URL shared across projects; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryAttemptListResponse"];
+                };
+            };
+            /** @description deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the attempts of this delivery */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page) */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listDeliveryCycles: {
+        parameters: {
+            query?: {
+                /** @description Most attempts or cycles in the page; at most 100. */
+                limit?: components["parameters"]["historyLimit"];
+                /** @description The nextCursor of the previous page, unchanged. Opaque: its content is not part of the contract. It is bound to the project, the list and its filters (see the API description): a cursor of another project, other filters or another list, or a value that is not exactly what HookRelay writes, is refused with 400 and the detail Invalid cursor. */
+                cursor?: components["parameters"]["cursor"];
+            };
+            header?: {
+                /** @description Optional client correlation identifier. A value of 1 to 64 characters from A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as requestId; any other value is ignored and replaced by a random UUID. Accepted by every operation. */
+                "X-Request-Id"?: components["parameters"]["RequestId"];
+            };
+            path: {
+                deliveryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of cycles. */
+            200: {
+                headers: {
+                    /** @description Project-specific response at a URL shared across projects; never stored. */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryCycleListResponse"];
+                };
+            };
+            /** @description deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the cycles of this delivery */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page) */
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     consoleListEndpoints: {
         parameters: {
             query?: {
