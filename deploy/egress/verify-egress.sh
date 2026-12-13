@@ -66,7 +66,7 @@
 set -uo pipefail
 
 project=hookrelay-prod
-env_file=${HOOKRELAY_ENV_FILE:-$(dirname "$0")/../.env.prod}
+env_file=${HOOKRELAY_ENV_FILE:-$(cd "$(dirname "$0")/.." && pwd)/.env.prod}
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--project) project=${2:?--project needs a Compose project name}; shift ;;
@@ -706,8 +706,7 @@ if [ -n "$alertmanager" ]; then
 	relay_port=$(sed -n -E 's/.*tcp dport ([0-9]+) accept/\1/p' <<<"$relay_rule")
 	relay_pinned=false
 	case "$relay_rule" in *@alert_smtp_v4*) relay_pinned=true ;; esac
-	# The relay's name (not a secret) from the environment file deploy.sh uses.
-	env_file=${HOOKRELAY_ENV_FILE:-$(cd "$(dirname "$0")/.." && pwd)/.env.prod}
+	# The relay's name (not a secret) from the environment file deploy.sh uses (env_file, above).
 	relay_host=$(sed -n 's/^HOOKRELAY_ALERT_SMTP_HOST=//p' "$env_file" 2>/dev/null | tail -n 1)
 	# The dead man's switch (HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true): HTTPS to public addresses.
 	heartbeat_https=false
