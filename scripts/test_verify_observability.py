@@ -485,6 +485,32 @@ class RepositoryRulesTest(unittest.TestCase):
                 # Then
                 self.assertEqual([], silencing)
 
+    def test_given_alert_email_failing_with_email_alerts_when_inhibition_evaluated_then_each_rule_keeps_to_its_targets(self):
+        # Given: decision 47's failure signal and the transactional email alerts (ADR-041) fire together,
+        # as when the Resend team that alert email and the backend share is exhausted or down
+        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+        failing = alert('HookRelayAlertEmailFailing', 'critical')
+        heartbeat = alert('HookRelayAlertingHeartbeat', 'info')
+        holds = (alert('HookRelayEmailQuotaOrBudgetExhausted', 'warning'),
+                 alert('HookRelayEmailProviderAuthFailing', 'critical'))
+        others = (alert('HookRelayEmailProviderUnavailable', 'warning'), alert('HookRelayEmailQueueGrowth', 'warning'),
+                  alert('HookRelayEmailFailures', 'warning'))
+        ages = (alert('HookRelayEmailQueueAgeWarning', 'warning'), alert('HookRelayEmailQueueAgeCritical', 'critical'))
+        firing = [failing, heartbeat, *holds, *others, *ages]
+
+        # When / Then: the failure signal holds back the heartbeat, through its own rule only
+        self.assertEqual([['alertname="HookRelayAlertEmailFailing"']],
+                         [rule['source_matchers'] for rule in observability.inhibiting_rules(config, heartbeat, firing)])
+        # no email alert silences the failure signal, and the failure signal silences no email alert
+        for target in (failing, *holds, *others):
+            with self.subTest(target=target['alertname']):
+                self.assertEqual([], observability.inhibiting_rules(config, target, firing))
+        # the email holds silence the email queue-age alerts, each through its own rule
+        for age in ages:
+            with self.subTest(target=age['alertname']):
+                self.assertEqual([[f'alertname="{hold["alertname"]}"'] for hold in holds],
+                                 [rule['source_matchers'] for rule in observability.inhibiting_rules(config, age, firing)])
+
     def test_given_locked_host_or_target_down_when_inhibition_evaluated_then_symptoms_silenced_one_way(self):
         # Given: the existing rules, evaluated the same way (steps R8.4b and R8.6)
         config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
