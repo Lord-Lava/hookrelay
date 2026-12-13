@@ -1915,7 +1915,12 @@ which found nothing left to cover), D-A22, D-A23, D-A24, D-A25 and D-A26 are eac
   reviewed). Open points for that review: the sending region chosen for the domain
   (https://resend.com/docs/dashboard/domains/regions), international transfer terms, retention of
   message content, and the obligations of AUTH_PLAN Q-A08 (India's Digital Personal Data Protection
-  Act, 2023).
+  Act, 2023). **Completed by the maintainer on 2026-12-13:** Resend's Terms of Service were accepted
+  when the account was created (confirmed on 2026-12-13); the DPA was reviewed and is accepted through
+  them (DPA sections 1 and 12), not signed separately; the published subprocessors were reviewed and
+  accepted; all three notify domains send from Asia Pacific (Tokyo), `ap-northeast-1`, and Resend
+  stores account data in the United States. How long Resend keeps message content, and Q-A08, stay
+  open; the privacy notice is updated before external onboarding.
 - Security posture: Resend publishes a security page (https://resend.com/security, HTTP 200 on
   2026-12-12, content not reviewed). Credentials are API keys; each sending component gets its own
   "Sending access" key restricted to its sending domain (D-A19), so one key can be revoked without
