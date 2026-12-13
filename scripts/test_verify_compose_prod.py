@@ -71,6 +71,7 @@ COMPLIANT_CONFIG = {
                 'DELIVERY_DISPATCHER_ENABLED': 'false',
                 'RETENTION_ENABLED': 'false',
                 'HOOKRELAY_CONSOLE_ENABLED': 'false',
+                'HOOKRELAY_EMAIL_ENABLED': 'false',
                 'HOOKRELAY_OIDC_ISSUER': 'https://auth.example.com/realms/hookrelay',
                 'HOOKRELAY_OIDC_JWKS_URI': 'http://keycloak-edge:8080/realms/hookrelay/protocol/openid-connect/certs',
                 'HOOKRELAY_DASHBOARD_BASE_URL': 'https://app.example.com',
@@ -868,7 +869,7 @@ class ComposePolicyTest(unittest.TestCase):
 
     def test_givenOperatorSwitchMissing_whenChecked_thenViolation(self):
         for name in ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'HOOKRELAY_CONSOLE_ENABLED',
-                     'SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP'):
+                     'HOOKRELAY_EMAIL_ENABLED', 'SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP'):
             with self.subTest(name=name):
                 # Given
                 config = compliant()
@@ -1745,6 +1746,20 @@ def keycloak_scripts():
     return {path.name: path.read_text(encoding='utf-8') for path in verify.KEYCLOAK_DB_SCRIPTS}
 
 
+def compliant_email():
+    """compose.prod.yml with compose.email.yml (HOOKRELAY_EMAIL_ENABLED=true, docs/EMAIL_PLAN.md)."""
+    config = compliant()
+    backend = config['services']['backend']
+    backend['environment'].update({'HOOKRELAY_EMAIL_ENABLED': 'true',
+                                   'HOOKRELAY_EMAIL_FROM_ADDRESS': 'notifications@notify.example.com',
+                                   'HOOKRELAY_EMAIL_FROM_NAME': 'HookRelay', 'HOOKRELAY_EMAIL_REPLY_TO': '',
+                                   'HOOKRELAY_EMAIL_BUDGET_DAILY': '60', 'HOOKRELAY_EMAIL_BUDGET_MONTHLY': '1500'})
+    backend['secrets'].append({'source': 'resend-api-key',
+                               'target': '/run/secrets/hookrelay.notification.email.resend.api-key'})
+    config['secrets']['resend-api-key'] = {'file': '/run/hookrelay/secrets/resend-api-key'}
+    return config
+
+
 def compliant_smtp():
     config = compliant()
     config['networks']['kc-egress'] = {'driver': 'bridge', 'enable_ipv6': False,
@@ -2080,6 +2095,98 @@ class KeycloakPolicyTest(unittest.TestCase):
 
         # Then
         self.assertIn(verify.Violation('internal-networks', 'unexpected network kc-egress'), violations)
+
+    # ==================== EMAIL OVERLAY (docs/EMAIL_PLAN.md Section 12) ====================
+
+    def test_givenCompliantEmailOverlay_whenChecked_thenNoViolation(self):
+        # Given
+        config, base = compliant_email(), compliant()
+
+        # When
+        violations = (verify.check_email_overlay(config, base)
+                      + verify.check_email_overlay_text(verify.EMAIL_FILE.read_text(encoding='utf-8')))
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenEmailOverlayDeviation_whenChecked_thenViolation(self):
+        target = '/run/secrets/hookrelay.notification.email.resend.api-key'
+        mutations = {
+            'mounted into postgres as well': lambda config: config['services']['postgres']['secrets'].append(
+                {'source': 'resend-api-key', 'target': '/run/secrets/resend-api-key'}),
+            'wrong target': lambda config: config['services']['backend']['secrets'].__setitem__(
+                -1, {'source': 'resend-api-key', 'target': '/run/secrets/resend-api-key'}),
+            'not mounted': lambda config: config['services']['backend']['secrets'].remove(
+                {'source': 'resend-api-key', 'target': target}),
+            'another file': lambda config: config['secrets'].__setitem__(
+                'resend-api-key', {'file': '/run/hookrelay/secrets/keycloak-smtp-password'}),
+            'no sender': lambda config: config['services']['backend']['environment'].pop('HOOKRELAY_EMAIL_FROM_ADDRESS'),
+            'empty sender': lambda config: config['services']['backend']['environment'].update(
+                HOOKRELAY_EMAIL_FROM_ADDRESS=''),
+            'key in the environment': lambda config: config['services']['backend']['environment'].update(
+                HOOKRELAY_NOTIFICATION_EMAIL_RESEND_APIKEY='re_value'),
+            'switch not a boolean': lambda config: config['services']['backend']['environment'].update(
+                HOOKRELAY_EMAIL_ENABLED='yes'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = compliant_email()
+                mutate(config)
+
+                # When
+                violations = verify.check_email_overlay(config, compliant())
+
+                # Then
+                self.assertIn('email-overlay', rules(violations))
+
+    def test_givenResendSecretInTheBaseFile_whenChecked_thenViolation(self):
+        # Given: compose.prod.yml itself declares the secret, so a host with email disabled could not start
+        base = compliant_email()
+
+        # When
+        violations = verify.check_email_overlay(compliant_email(), base)
+
+        # Then
+        self.assertIn(verify.Violation(
+            'email-overlay', 'compose.prod.yml declares resend-api-key; only compose.email.yml may (a missing '
+                             'secret file would stop the stack on a host with email disabled)'), violations)
+
+    def test_givenRelaxedResendKeyVariable_whenChecked_thenViolation(self):
+        # Spring's relaxed binding of hookrelay.notification.email.resend.api-key: the key belongs in a file.
+        for name in ('HOOKRELAY_NOTIFICATION_EMAIL_RESEND_APIKEY', 'hookrelay.notification.email.resend.api-key',
+                     'HOOKRELAY_NOTIFICATION_EMAIL_RESEND_API_KEY'):
+            with self.subTest(name=name):
+                # Given
+                config = compliant()
+                config['services']['backend']['environment'][name] = 'value'
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(verify.Violation('secret-in-environment', f'backend sets {name} in its environment'),
+                              violations)
+
+    def test_givenEmailOverlayWithoutStopGuards_whenChecked_thenViolation(self):
+        text = verify.EMAIL_FILE.read_text(encoding='utf-8')
+        mutations = {
+            'sender with a default': text.replace(
+                '${HOOKRELAY_EMAIL_FROM_ADDRESS:?set the sender address on the sending domain}',
+                '${HOOKRELAY_EMAIL_FROM_ADDRESS:-notifications@notify.example.com}'),
+            'secrets directory without a guard': text.replace(
+                '${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}', '${HOOKRELAY_SECRETS_DIR}'),
+        }
+        for label, mutated in mutations.items():
+            with self.subTest(label):
+                # Given
+                self.assertNotEqual(text, mutated)
+
+                # When
+                violations = verify.check_email_overlay_text(mutated)
+
+                # Then
+                self.assertIn('email-overlay', rules(violations))
 
     # ==================== SIGN-IN SITE AND SNIPPETS ====================
 

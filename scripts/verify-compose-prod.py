@@ -30,7 +30,7 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
   backend-hardening     read-only root filesystem, every capability dropped and none added,
                         no-new-privileges, a /tmp tmpfs, a memory limit, stop_grace_period >= 30 s,
                         SPRING_PROFILES_ACTIVE=prod, the operator switches (fan-out, dispatcher,
-                        console) true or false, the console's issuer https://<auth host>/realms/hookrelay
+                        console, transactional email) true or false, the console's issuer https://<auth host>/realms/hookrelay
                         and its JWKS URI on the internal Keycloak listener, no trust store override,
                         not privileged
   container-hardening   every service: read-only, no capability, no-new-privileges, a memory limit,
@@ -47,6 +47,14 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
   host-guards           every interpolation of HOOKRELAY_PUBLIC_HOST, HOOKRELAY_AUTH_HOST and
                         HOOKRELAY_DASHBOARD_HOST in compose.prod.yml is the required form ${NAME:?message}:
                         a missing host name stops Compose instead of yielding https:// or a default
+  email-overlay         compose.prod.yml with deploy/compose.email.yml (HOOKRELAY_EMAIL_ENABLED=true,
+                        docs/EMAIL_PLAN.md Section 12): every compose rule still holds; only the
+                        backend mounts the file secret resend-api-key, at
+                        /run/secrets/hookrelay.notification.email.resend.api-key (its configuration-tree
+                        property); the sender address is interpolated with a stop guard and set; no
+                        variable binds the API key (HOOKRELAY_NOTIFICATION_EMAIL_RESEND_APIKEY once
+                        relaxed); compose.prod.yml alone declares no such secret, because a missing
+                        secret file would stop the stack on a host with email disabled
   postgres-logging      PostgreSQL logs statements without bound parameter values
   postgres-readiness    PostgreSQL's health check connects over TCP to 127.0.0.1:5432 (never the Unix
                         socket, on which the entrypoint's temporary initialisation server also
@@ -204,6 +212,7 @@ ALERT_PRIVATE_FILE = DEPLOY / 'compose.alert-private.yml'
 PROMETHEUS_PROD_CONFIG = DEPLOY / 'observability' / 'prometheus' / 'prometheus.prod.yml'
 ALERTMANAGER_ROUTING = DEPLOY / 'observability' / 'alertmanager.yml'
 RENDER_ALERTMANAGER = DEPLOY / 'observability' / 'bin' / 'render-alertmanager.py'
+EMAIL_FILE = DEPLOY / 'compose.email.yml'
 ENV_EXAMPLE = DEPLOY / '.env.prod.example'
 CADDYFILE = DEPLOY / 'caddy' / 'Caddyfile'
 SMOKE_CADDYFILE = DEPLOY / 'caddy' / 'Caddyfile.smoke'
@@ -241,8 +250,8 @@ RULES = ('published-ports', 'internal-networks', 'static-addresses', 'service-ne
          'secret-in-environment', 'secret-files', 'backend-hardening', 'container-hardening',
          'image-digest', 'postgres-logging', 'postgres-readiness', 'postgres-volume', 'backup-repository', 'keycloak-service',
          'frontend-service', 'monitoring-services', 'monitoring-config', 'monitoring-validate', 'alert-receivers',
-         'memory-budget', 'host-guards', 'smtp-overlay', 'caddy-edge', 'caddy-auth-site', 'caddy-dashboard-site',
-         'caddy-structure', 'caddy-validate', 'egress-policy', 'keycloak-database',
+         'memory-budget', 'host-guards', 'smtp-overlay', 'email-overlay', 'caddy-edge', 'caddy-auth-site',
+         'caddy-dashboard-site', 'caddy-structure', 'caddy-validate', 'egress-policy', 'keycloak-database',
          'render-secrets', 'staging-receiver', 'deploy-scripts', 'secret-storage')
 
 # The topology the host policy keys on (deploy/compose.prod.yml header).
@@ -308,7 +317,14 @@ NOT_SECRET = frozenset({'SIGNING_KEY_VERSION',
 # the rendered configuration-tree file (SigningPropertiesBindingTest), so it would put the master key
 # into docker inspect or silently replace a file or a placeholder. Matched after relaxed_name().
 RELAXED_SIGNING = re.compile(r'^HOOKRELAY_SIGNING($|_)')
-OPERATOR_SWITCHES = ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'HOOKRELAY_CONSOLE_ENABLED')
+# The Resend API key of the backend is a file secret only (docs/EMAIL_PLAN.md Section 9.6): a variable
+# that Spring's relaxed binding reads as hookrelay.notification.email.resend.api-key would put it into
+# docker inspect and outrank the file. Matched after relaxed_name().
+RELAXED_RESEND_KEY = re.compile(r'^HOOKRELAY_NOTIFICATION_EMAIL_RESEND_API_?KEY$')
+EMAIL_SECRET = 'resend-api-key'
+EMAIL_SECRET_TARGET = '/run/secrets/hookrelay.notification.email.resend.api-key'
+OPERATOR_SWITCHES = ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'HOOKRELAY_CONSOLE_ENABLED',
+                     'HOOKRELAY_EMAIL_ENABLED')
 # The console API (step A.2 of docs/AUTH_PLAN.md, D): Caddy's block of the API site, which must match
 # the unescaped, cleaned path (path_regexp), and the backend's token issuer and key source.
 CONSOLE_PATH_REGEXP = '^/v1(;[^/]*)?/console(;[^/]*)?(/|$)'
@@ -509,7 +525,8 @@ def secret_variables(variables):
         upper = variable.upper()
         secret_like = SECRET_NAME.search(upper) and not upper.endswith('_FILE') and upper not in NOT_SECRET
         if (upper in FORBIDDEN_ENVIRONMENT or FORBIDDEN_ENVIRONMENT_PATTERN.match(upper) or secret_like
-                or RELAXED_SIGNING.match(relaxed_name(variable))):
+                or RELAXED_SIGNING.match(relaxed_name(variable))
+                or RELAXED_RESEND_KEY.match(relaxed_name(variable))):
             refused.append(variable)
     return refused
 
@@ -1425,6 +1442,48 @@ def check_smtp_settings(env_example, dockerfile, scripts):
     if len(set(FINGERPRINT.findall(final))) != 7:
         problem(f'the final stage of deploy/keycloak/Dockerfile blocks {len(set(FINGERPRINT.findall(final)))} '
                 'intermediates, expected the 7 eMudhra intermediates that USERTrust certifies (CCADB, 2026-12-12)')
+    return found
+
+
+def check_email_overlay(config, base=None):
+    """compose.prod.yml with compose.email.yml (HOOKRELAY_EMAIL_ENABLED=true): every compose rule, only
+    the backend mounts resend-api-key at the API key's configuration-tree path, the sender is set, and
+    base (compose.prod.yml alone) declares no such secret."""
+    found = [Violation('email-overlay', violation.detail) for violation in check_config(config)]
+
+    def problem(detail):
+        found.append(Violation('email-overlay', detail))
+
+    services = config.get('services', {})
+    users = sorted(name for name, service in services.items()
+                   if any(item.get('source') == EMAIL_SECRET for item in service.get('secrets') or []))
+    if users != ['backend']:
+        problem(f'secret {EMAIL_SECRET} is mounted into {users or "no service"}, expected backend only')
+    backend = services.get('backend') or {}
+    if not any(item.get('source') == EMAIL_SECRET and item.get('target') == EMAIL_SECRET_TARGET
+               for item in backend.get('secrets') or []):
+        problem(f'backend does not mount {EMAIL_SECRET} at {EMAIL_SECRET_TARGET}')
+    secret_file = str(((config.get('secrets') or {}).get(EMAIL_SECRET) or {}).get('file') or '')
+    if not secret_file.endswith(f'/{EMAIL_SECRET}'):
+        problem(f'secret {EMAIL_SECRET} is not the file {EMAIL_SECRET} of HOOKRELAY_SECRETS_DIR')
+    if not environment_of(backend).get('HOOKRELAY_EMAIL_FROM_ADDRESS'):
+        problem('backend HOOKRELAY_EMAIL_FROM_ADDRESS is not set')
+    if base is not None and EMAIL_SECRET in (base.get('secrets') or {}):
+        problem(f'compose.prod.yml declares {EMAIL_SECRET}; only compose.email.yml may (a missing secret file '
+                'would stop the stack on a host with email disabled)')
+    return found
+
+
+def check_email_overlay_text(text):
+    """compose.email.yml interpolates the sender and the secrets directory only with stop guards."""
+    found = []
+    for name in ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'HOOKRELAY_SECRETS_DIR'):
+        for match in re.finditer(r'\$\{' + name + r'([^}]*)\}', text):
+            if not re.fullmatch(r':\?\S.*', match.group(1)):
+                found.append(Violation('email-overlay', f'compose.email.yml interpolates {match.group(0)}, not the '
+                                                        f'required form ${{{name}:?message}}'))
+        if not re.search(r'\$\{' + name + r':\?', text):
+            found.append(Violation('email-overlay', f'compose.email.yml does not require {name}'))
     return found
 
 
@@ -2908,6 +2967,8 @@ def run_static():
         config = resolved_config([COMPOSE_FILE], ENV_EXAMPLE, secrets_dir)
         smtp_config = resolved_config([COMPOSE_FILE, SMTP_FILE], ENV_EXAMPLE, secrets_dir)
         private_config = resolved_config([COMPOSE_FILE, ALERT_PRIVATE_FILE], ENV_EXAMPLE, secrets_dir)
+        (secrets_dir / EMAIL_SECRET).write_text('placeholder')
+        email_config = resolved_config([COMPOSE_FILE, EMAIL_FILE], ENV_EXAMPLE, secrets_dir)
         override_env = Path(scratch) / 'env-repository-path'
         override_env.write_text(with_postgres_volume(with_repository_path(ENV_EXAMPLE.read_text(encoding='utf-8'),
                                                                           OVERRIDE_REPOSITORY_PATH),
@@ -2958,6 +3019,8 @@ def run_static():
                        + check_alert_private(private_config)
                        + monitoring_validate((services.get('prometheus') or {}).get('image'),
                                              (services.get('alertmanager') or {}).get('image'), render_module)),
+        'email': (check_email_overlay(email_config, config)
+                  + check_email_overlay_text(EMAIL_FILE.read_text(encoding='utf-8'))),
         'backup-repository': (check_backup_repository(config, DEFAULT_REPOSITORY_PATH)
                               + check_backup_repository(override_config, OVERRIDE_REPOSITORY_PATH)),
         'caddy': caddy,
@@ -2983,7 +3046,7 @@ def run_static():
     print(f'Static policy: {len(RULES) - len(failing)} of {len(RULES)} rules pass over '
           f'{len(config["services"])} services, {len(config["networks"])} networks and '
           f'{len(config.get("secrets", {}))} file secrets of {COMPOSE_FILE.relative_to(ROOT)} (and with '
-          f'{SMTP_FILE.relative_to(ROOT)} and {ALERT_PRIVATE_FILE.relative_to(ROOT)}; memory limits '
+          f'{SMTP_FILE.relative_to(ROOT)}, {ALERT_PRIVATE_FILE.relative_to(ROOT)} or {EMAIL_FILE.relative_to(ROOT)}; memory limits '
           f'{memory_total_mib(config)} MiB of {HOST_MEMORY_MIB} MiB, at least {HOST_RESERVE_MIB} MiB kept free), '
           f'both Caddyfiles (caddy validate), the '
           f'{len(staging["services"])} services of {STAGING_COMPOSE.relative_to(ROOT)} and '

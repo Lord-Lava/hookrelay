@@ -74,6 +74,10 @@
 # re-review still awaits the maintainer's approval. The smoke also
 # checks the sign-in host's discovery document and its 404 for the admin console.
 #
+# Transactional email (docs/EMAIL_PLAN.md Section 12): HOOKRELAY_EMAIL_ENABLED must be true or false;
+# with true the script checks the sender, requires the secret file resend-api-key and adds
+# deploy/compose.email.yml, which mounts it into the backend.
+#
 # The dashboard (FRONTEND_PLAN step F.3): HOOKRELAY_FRONTEND_IMAGE must equal the release asset
 # deploy/frontend-image-digest.txt (root-owned, like the PostgreSQL and Keycloak digest files), and the
 # smoke requires https://<HOOKRELAY_DASHBOARD_HOST>/healthz to answer 200 through Caddy.
@@ -114,6 +118,7 @@ repository=$(dirname "$deploy_dir")
 env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 compose_file=$deploy_dir/compose.prod.yml
 smtp_file=$deploy_dir/compose.smtp.yml
+email_file=$deploy_dir/compose.email.yml
 alert_private_file=$deploy_dir/compose.alert-private.yml
 # The staging host's DNS zone (ADR-040): HOOKRELAY_ALERT_RECEIVER=private needs a HOOKRELAY_PUBLIC_HOST
 # that is exactly one label under it (api.staging.hook-relay.dev).
@@ -152,7 +157,7 @@ keyring_dir=hookrelay.signing.decryption-keys
 required_settings=(HOOKRELAY_IMAGE HOOKRELAY_POSTGRES_IMAGE HOOKRELAY_PG_VOLUME HOOKRELAY_BACKUP_AZURE_ACCOUNT HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
 	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_CONSOLE_ENABLED HOOKRELAY_ENVIRONMENT
 	HOOKRELAY_AUTH_HOST HOOKRELAY_DASHBOARD_HOST HOOKRELAY_RUNTIME_DIR KEYCLOAK_IMAGE KEYCLOAK_SMTP_ENABLED
-	HOOKRELAY_FRONTEND_IMAGE HOOKRELAY_ALERT_RECEIVER)
+	HOOKRELAY_FRONTEND_IMAGE HOOKRELAY_ALERT_RECEIVER HOOKRELAY_EMAIL_ENABLED)
 # Rule CFG-08 of the production configuration guard refuses these passwords as well.
 forbidden_passwords='^(local_only_change_me|guest|postgres|hookrelay)$'
 
@@ -292,6 +297,7 @@ check_environment_file() {
 	check_repository_path
 	check_keycloak_settings
 	check_frontend_settings
+	check_email_settings
 }
 
 # The dashboard's image (FRONTEND_PLAN step F.3): the release's hookrelay-frontend digest, recorded in a
@@ -373,6 +379,23 @@ check_keycloak_settings() {
 	fi
 	check_smtp_settings
 	check_smtp_premises
+}
+
+# Transactional email of the backend (docs/EMAIL_PLAN.md Section 12.3, decision D-E25): an explicit
+# switch (rule CFG-18 of the backend refuses an unset one as well); with true, a sender address on
+# the sending domain and whole-number budgets. The overlay and its secret file are added by
+# add_compose_overlays and checked by check_email_secret.
+check_email_settings() {
+	[[ $(setting HOOKRELAY_EMAIL_ENABLED) =~ ^(true|false)$ ]] || fail "HOOKRELAY_EMAIL_ENABLED must be true or false"
+	[ "$(setting HOOKRELAY_EMAIL_ENABLED)" = true ] || return 0
+	[[ $(setting HOOKRELAY_EMAIL_FROM_ADDRESS) =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] ||
+		fail "HOOKRELAY_EMAIL_ENABLED=true requires HOOKRELAY_EMAIL_FROM_ADDRESS, an address on the sending domain"
+	[[ $(setting HOOKRELAY_EMAIL_REPLY_TO) =~ ^([A-Za-z0-9._+-]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)?$ ]] ||
+		fail "HOOKRELAY_EMAIL_REPLY_TO must be empty or an email address"
+	local name
+	for name in HOOKRELAY_EMAIL_BUDGET_DAILY HOOKRELAY_EMAIL_BUDGET_MONTHLY; do
+		[[ $(setting "$name") =~ ^[0-9]{0,9}$ ]] || fail "$name must be empty or a whole number (0 turns the window off)"
+	done
 }
 
 # The SMTP settings that configure-realm.sh writes into the realm (AUTH_PLAN Q-A03, decisions D-A19,
@@ -622,6 +645,7 @@ check_secrets() {
 	done
 	[ "$database" != "$superuser" ] || fail "postgres-superuser-password must differ from spring.datasource.password"
 	check_keycloak_secrets "$directory"
+	check_email_secret "$directory"
 	[ "$(cat "$directory/rabbitmq-application-password.conf")" = "default_pass = $broker" ] ||
 		fail "rabbitmq-application-password.conf must be the single line 'default_pass = <spring.rabbitmq.password>'"
 	check_keyring "$directory/$keyring_dir"
@@ -679,6 +703,24 @@ sys.exit(0 if b"\n" not in ping and signal == ping + b"/fail" else 1)' \
 	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
 		[ -f "$directory/keycloak-smtp-password" ] && [ -s "$directory/keycloak-smtp-password" ] ||
 			fail "KEYCLOAK_SMTP_ENABLED=true requires the secret file keycloak-smtp-password"
+	fi
+}
+
+# The backend's Resend API key (docs/EMAIL_PLAN.md Section 12): with email enabled add_compose_overlays
+# adds it to secret_files, so check_secrets requires the file (root-owned, mode 0444, like every secret
+# file); here it must have the Resend key shape (render-secrets.sh checks the same) and differ from
+# Keycloak's SMTP password. Without email the file may exist (the store keeps it), but nothing
+# mounts it.
+check_email_secret() {
+	local directory=$1 path
+	[ "$(setting HOOKRELAY_EMAIL_ENABLED)" = true ] || return 0
+	path=$directory/resend-api-key
+	[ -f "$path" ] && [ -s "$path" ] ||
+		fail "HOOKRELAY_EMAIL_ENABLED=true requires the secret file resend-api-key (deploy/bin/render-secrets.sh)"
+	[[ $(tr -d '\n' <"$path") =~ ^re_[A-Za-z0-9_]{20,}$ ]] || fail "resend-api-key must be a Resend API key (re_...)"
+	if [ -f "$directory/keycloak-smtp-password" ] &&
+		[ "$(tr -d '\n' <"$path")" = "$(tr -d '\n' <"$directory/keycloak-smtp-password")" ]; then
+		fail "resend-api-key must differ from keycloak-smtp-password: use separate Resend keys for the backend and Keycloak"
 	fi
 }
 
@@ -792,13 +834,19 @@ check_alert_receiver() {
 }
 
 # The overlays of compose.prod.yml that the environment file selects: compose.smtp.yml with
-# KEYCLOAK_SMTP_ENABLED=true, compose.alert-private.yml with HOOKRELAY_ALERT_RECEIVER=private.
+# KEYCLOAK_SMTP_ENABLED=true, compose.alert-private.yml with HOOKRELAY_ALERT_RECEIVER=private and
+# compose.email.yml with HOOKRELAY_EMAIL_ENABLED=true.
 add_compose_overlays() {
 	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
 		compose_files+=(-f "$smtp_file")
 	fi
 	if ! alert_email; then
 		compose_files+=(-f "$alert_private_file")
+	fi
+	if [ "$(setting HOOKRELAY_EMAIL_ENABLED)" = true ]; then
+		# The overlay mounts the backend's Resend key, so check_secrets checks that file as well.
+		compose_files+=(-f "$email_file")
+		secret_files+=(resend-api-key)
 	fi
 	return 0
 }

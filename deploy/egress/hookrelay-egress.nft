@@ -9,7 +9,9 @@
 # (change both together; scripts/verify-compose-prod.py checks that they agree):
 #   - egress (hr-egress, 172.28.0.0/24, the backend's outbound network): never a special-purpose or
 #     platform address, TCP 443 to public addresses, nothing else, and no IPv6 at all. SSRF is therefore enforced twice: by the application's connection-time
-#     checks (ADR-026) and here, independently of the JVM (guarantee G13).
+#     checks (ADR-026) and here, independently of the JVM (guarantee G13). The backend's
+#     transactional email API calls (api.resend.com, a fixed destination; overlay compose.email.yml,
+#     docs/EMAIL_PLAN.md) leave the same way, with no rule of their own.
 #   - data (hr-data): the backend (172.29.0.20) may open PostgreSQL (172.29.0.10:5432) and AMQP
 #     (172.29.0.11:5672) only; Keycloak (172.29.0.12, step A.1) may open PostgreSQL only; Prometheus
 #     (172.29.0.50, ADR-040) may open RabbitMQ's metrics listener (172.29.0.11:15692) only; PostgreSQL
@@ -240,7 +242,7 @@ table inet hookrelay_egress {
 		iifname "hr-*" counter name "unknown_bridge_denied" drop
 	}
 
-	# The backend's outbound webhooks (172.28.0.20) and nothing else.
+	# The backend's outbound webhooks and email API calls (172.28.0.20) and nothing else.
 	chain from_egress {
 		meta nfproto ipv6 counter name "egress_denied_ipv6" drop
 		ip saddr != 172.28.0.0/24 counter name "egress_denied_special" drop

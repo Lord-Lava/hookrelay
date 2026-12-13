@@ -121,6 +121,15 @@ with any materials it requires, before a package is made public or shared outsid
    ([deploy-rollback-rollforward.md](runbooks/deploy-rollback-rollforward.md), remediation step
    R8.6).
 
+4. If the release needs an action on the hosts before `deploy.sh` (a new required setting in
+   `deploy/.env.prod`, a firewall reload, a new secret), edit the generated notes of the GitHub
+   Release and add an **Operator actions** section that lists each action, linking the matching
+   entry under [Upgrades](../deploy/README.md#upgrades). For example, the release with
+   transactional email from the backend: "Add `HOOKRELAY_EMAIL_ENABLED=false` to
+   `deploy/.env.prod` (required; `true` only with the Resend prerequisites of
+   [deploy/README.md](../deploy/README.md#upgrading-to-the-release-with-transactional-email)), and
+   reload the host firewall."
+
 Tags should be protected by a repository ruleset (only maintainers may create `v*` tags; no
 update or deletion). That is a repository setting and an operator task; it is not configured yet.
 

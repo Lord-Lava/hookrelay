@@ -52,7 +52,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `ingress` | bridge | `172.27.0.0/24`, `hr-ingress` | Caddy `.10`; the only published ports: 80/tcp, 443/tcp, 443/udp, on IPv4 only |
 | `edge` | internal | `172.30.0.0/24`, `hr-edge` | Caddy `.10` to backend `.20`: API 8080, readiness on 9090; Caddy and backend to Keycloak `.30`: 8080; Caddy to the dashboard (`frontend`) `.40`: 3000; the dashboard to backend 8080 and Keycloak 8080 |
 | `data` | internal | `172.29.0.0/24`, `hr-data` | PostgreSQL `.10`, RabbitMQ `.11`, backend `.20`, Keycloak `.12` |
-| `egress` | bridge, IPv6 off | `172.28.0.0/24`, `hr-egress` | backend `.20` only: outbound webhooks |
+| `egress` | bridge, IPv6 off | `172.28.0.0/24`, `hr-egress` | backend `.20` only: outbound webhooks, and with `compose.email.yml` the transactional email API (`api.resend.com`, TCP 443) |
 | `backup` | bridge, IPv6 off | `172.31.0.0/24`, `hr-backup` | PostgreSQL `.10` only: Azure Blob Storage backups over TCP 443 |
 | `kc-egress` | bridge, IPv6 off; only with `compose.smtp.yml` | `172.32.0.0/24`, `hr-kc-egress` | Keycloak `.30` only: SMTP submission (TCP 465, implicit TLS) |
 | `obs` | internal | `172.33.0.0/24`, `hr-obs` | Prometheus `.10`, Alertmanager `.20`, Grafana `.30` (ADR-040); Prometheus also on `edge` `.50` and `data` `.50` for its two scrapes |
@@ -323,6 +323,26 @@ It then mounts `hookrelay-prod_postgres_data` again. That volume holds
 the current database only while `HOOKRELAY_PG_VOLUME` still names it: after a real restore it is the
 pre-restore copy, so do not go back past this release after a restore without first moving the
 database (dump and restore).
+
+### Upgrading to the release with transactional email
+
+The release that adds transactional email from the backend ([EMAIL_PLAN.md](../docs/EMAIL_PLAN.md),
+decision D-E28) makes `HOOKRELAY_EMAIL_ENABLED` a required setting: before running `deploy.sh`,
+add it to the host's `deploy/.env.prod`. While the console is disabled (the beta today) set:
+
+```text
+HOOKRELAY_EMAIL_ENABLED=false
+```
+
+Without the line `deploy.sh --check` stops with "HOOKRELAY_EMAIL_ENABLED is not set", and the
+backend's production guard would refuse to start (rule CFG-18). The release also edits a comment of
+`egress/hookrelay-egress.nft`, so the reload above comes first. Turning email on later
+(`HOOKRELAY_EMAIL_ENABLED=true`) needs, together: the backend's own Resend API key in the secret
+store as `resend-api-key` (sending access, restricted to the sending domain; render it with
+`unlock.sh --render-only`), the verified sending domain and the `HOOKRELAY_EMAIL_FROM_ADDRESS` on it,
+the signed data-processing agreement with Resend (decision D-E31) and, before the console is
+enabled, Keycloak's SMTP. `deploy.sh` then adds `compose.email.yml`, which mounts the key into the
+backend.
 
 ## Host prerequisites
 

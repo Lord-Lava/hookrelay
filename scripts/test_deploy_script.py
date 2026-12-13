@@ -1262,6 +1262,168 @@ class DeployScriptTest(unittest.TestCase):
         self.assertLess(checked, first_compose)
         self.assertIn('HOOKRELAY_PG_VOLUME', text.split('required_settings=(', 1)[1].split(')', 1)[0])
 
+    # ==================== TRANSACTIONAL EMAIL (docs/EMAIL_PLAN.md Section 12.3) ====================
+
+    def test_givenEmailSwitchUnsetOrNotABoolean_whenChecked_thenRefusedNamingTheVariable(self):
+        for value in (None, '', 'yes', 'TRUE'):
+            with self.subTest(value=value):
+                # Given: the switch is required (decision D-E28); the beta sets false
+                if value is None:
+                    self.settings(KEYCLOAK_SMTP_ENABLED='false')
+                else:
+                    self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED=value)
+
+                # When
+                result = self.run_function('check_email_settings')
+
+                # Then
+                self.assertEqual(1, result.returncode)
+                self.assertIn('HOOKRELAY_EMAIL_ENABLED must be true or false', result.stderr)
+
+    def test_givenDeployScript_whenRequiredSettingsListed_thenTheEmailSwitchIsRequired(self):
+        # When
+        result = self.run_function('printf "%s\\n" "${required_settings[@]}"')
+
+        # Then: check_environment_file reports "HOOKRELAY_EMAIL_ENABLED is not set" for a missing line
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('HOOKRELAY_EMAIL_ENABLED', result.stdout.split())
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+        body = text.split('\ncheck_environment_file() {\n', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('\tcheck_email_settings\n', body + '\n')
+
+    def test_givenEmailDisabled_whenChecked_thenNoSenderOrKeyRequired(self):
+        # Given
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='false')
+
+        # When
+        result = self.run_function('check_environment_syntax; check_email_settings; check_email_secret "$1"',
+                                   f'set -- {self.secrets_dir}')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenEmailEnabledWithASender_whenChecked_thenAccepted(self):
+        # Given
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                      HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.example.com',
+                      HOOKRELAY_EMAIL_FROM_NAME='HookRelay', HOOKRELAY_EMAIL_REPLY_TO='support@example.com',
+                      HOOKRELAY_EMAIL_BUDGET_DAILY='60', HOOKRELAY_EMAIL_BUDGET_MONTHLY='1500')
+
+        # When
+        result = self.run_function('check_environment_syntax; check_email_settings')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenEmailEnabledWithoutAValidSender_whenChecked_thenRefused(self):
+        cases = {'': 'no sender', 'notifications': 'no domain', 'a@b@example.com': 'two at signs',
+                 'notifications@-example.com': 'a domain starting with a dash'}
+        for address, label in cases.items():
+            with self.subTest(label):
+                # Given
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                              HOOKRELAY_EMAIL_FROM_ADDRESS=address)
+
+                # When
+                result = self.run_function('check_email_settings')
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('HOOKRELAY_EMAIL_ENABLED=true requires HOOKRELAY_EMAIL_FROM_ADDRESS', result.stderr)
+
+    def test_givenEmailEnabledWithAnInvalidReplyToOrBudget_whenChecked_thenRefusedNamingTheVariable(self):
+        cases = {'HOOKRELAY_EMAIL_REPLY_TO': 'support', 'HOOKRELAY_EMAIL_BUDGET_DAILY': '-1',
+                 'HOOKRELAY_EMAIL_BUDGET_MONTHLY': '1e3'}
+        for name, value in cases.items():
+            with self.subTest(name=name):
+                # Given
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                              HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.example.com', **{name: value})
+
+                # When
+                result = self.run_function('check_email_settings')
+
+                # Then
+                self.assertEqual(1, result.returncode, name)
+                self.assertIn(name, result.stderr)
+
+    def test_givenEmailEnabledWithoutTheKeyFile_whenSecretChecked_thenRefusedNamingTheFile(self):
+        # Given
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true')
+
+        # When
+        result = self.run_function('check_email_secret "$1"', f'set -- {self.secrets_dir}')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('HOOKRELAY_EMAIL_ENABLED=true requires the secret file resend-api-key', result.stderr)
+
+    def test_givenMalformedOrSharedResendKey_whenSecretChecked_thenRefusedWithoutTheValue(self):
+        shared = 're_' + secrets.token_hex(8) + '_' + secrets.token_hex(12)
+        cases = {'no prefix': (secrets.token_hex(20), None, 'must be a Resend API key'),
+                 'short': ('re_' + 'a' * 19, None, 'must be a Resend API key'),
+                 'Keycloak SMTP password reused': (shared, shared, 'must differ from keycloak-smtp-password')}
+        for label, (key, smtp_password, message) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true')
+                (self.secrets_dir / 'resend-api-key').write_text(key + '\n')
+                smtp_file = self.secrets_dir / 'keycloak-smtp-password'
+                if smtp_password is None:
+                    smtp_file.unlink(missing_ok=True)
+                else:
+                    smtp_file.write_text(smtp_password + '\n')
+
+                # When
+                result = self.run_function('check_email_secret "$1"', f'set -- {self.secrets_dir}')
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn(key, result.stdout + result.stderr)
+
+    def test_givenEmailEnabledWithAWellFormedKey_whenSecretChecked_thenAccepted(self):
+        # Given: a synthetic key of the documented shape, and Keycloak's own SMTP password
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true')
+        (self.secrets_dir / 'resend-api-key').write_text('re_' + secrets.token_hex(8) + '_' + secrets.token_hex(12))
+        (self.secrets_dir / 'keycloak-smtp-password').write_text('re_' + secrets.token_hex(16) + '\n')
+
+        # When
+        result = self.run_function('check_email_secret "$1"', f'set -- {self.secrets_dir}')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenEmailSwitch_whenOverlaysSelected_thenOnlyTrueAddsTheOverlayAndItsSecret(self):
+        for enabled, expected in (('true', True), ('false', False)):
+            with self.subTest(enabled=enabled):
+                # Given
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED=enabled)
+
+                # When
+                result = self.run_function('add_compose_overlays; printf "%s\\n" "${compose_files[@]}" "${secret_files[@]}"')
+
+                # Then: check_secrets then requires the key file with the overlay that mounts it
+                self.assertEqual(0, result.returncode, result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertEqual(expected, f'{REPOSITORY}/deploy/compose.email.yml' in lines)
+                self.assertEqual(expected, 'resend-api-key' in lines)
+
+    def test_givenDeployScript_whenRun_thenTheOverlaysAndTheirSecretsAreAddedBeforeComposeRuns(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+        main = text.split('if [ "${BASH_SOURCE[0]}" != "$0" ]; then\n\treturn 0\nfi\n', 1)[1]
+        secrets_body = text.split('\ncheck_secrets() {\n', 1)[1].split('\n}\n', 1)[0]
+
+        # When
+        overlays = main.index('\nadd_compose_overlays\n')
+
+        # Then
+        self.assertLess(overlays, main.index('\ncheck_secrets\n'))
+        self.assertLess(overlays, main.index('compose config --quiet'))
+        self.assertIn('email_file=$deploy_dir/compose.email.yml', text)
+        self.assertIn('\tcheck_email_secret "$directory"', secrets_body)
+
     # ==================== UNLOCK RECORD (PR #51 review, comment 1) ====================
 
     def test_givenSelectedEnvironmentFile_whenTheUnlockIsRecorded_thenHostStateGetsThatFile(self):
