@@ -9,7 +9,6 @@ import com.hookrelay.security.SigningSecretService.EncryptedSecret;
 import com.hookrelay.security.SigningSecretService.SecretBinding;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
-import java.net.URI;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -413,7 +412,7 @@ public class EndpointService {
 
     // Record audit event without storing any secret material.
     recordSecretRotationAudit(projectId, id);
-    mutationListener.onSecretRotated(projectId, id, URI.create(updated.url()).getHost());
+    mutationListener.onSecretRotated(projectId, id, updated.url());
 
     return new RotateSecretResult(updated, plaintextSecret);
   }

@@ -356,6 +356,27 @@ class SecurityNotificationHttpIntegrationTest extends AbstractHookRelayIntegrati
   }
 
   @Test
+  void givenStoredUrlWithoutAParsableHost_whenSecretRotated_thenRotatedAndFailureCounted()
+      throws Exception {
+    // Given: an endpoint whose stored URL no longer parses (operator SQL; features review L1)
+    Team team = team();
+    String endpoint = createEndpoint(team.key());
+    jdbc.update(
+        "UPDATE endpoints SET url = 'https://bad host.example.com/' WHERE id = ?",
+        UUID.fromString(endpoint));
+    double failedBefore = counter("endpoint_signing_secret_rotated", "enqueue_failed");
+
+    // When
+    HttpResponse<String> rotated = rotate(team.key(), endpoint);
+
+    // Then: the rotation commits; only its notification fails, counted
+    OpenApiContract.expect(rotated, 200);
+    assertThat(counter("endpoint_signing_secret_rotated", "enqueue_failed") - failedBefore)
+        .isEqualTo(1.0);
+    assertThat(recipientsOf("ENDPOINT_SIGNING_SECRET_ROTATED")).isEmpty();
+  }
+
+  @Test
   void givenNoVerifiedRecipient_whenSecretRotatedByMachine_thenRotatedAndNoMail() throws Exception {
     // Given: the only owner is unverified
     ConsoleUser owner = fixtures.user("owner", false);

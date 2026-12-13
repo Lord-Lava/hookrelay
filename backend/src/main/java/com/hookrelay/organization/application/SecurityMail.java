@@ -21,6 +21,7 @@ import com.hookrelay.organization.repository.MembershipRepository;
 import com.hookrelay.organization.repository.OrganizationRepository;
 import com.hookrelay.project.domain.Project;
 import com.hookrelay.project.repository.ProjectRepository;
+import java.net.URI;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -274,10 +275,12 @@ public class SecurityMail {
    * {@code ENDPOINT_SIGNING_SECRET_ROTATED}, for console and machine rotations: the security group
    * and, for a console rotation, the acting user. A machine rotation names its API key by prefix.
    *
-   * @param endpointHost the host of the endpoint's URL only (a URL can carry secrets)
+   * @param endpointUrl the endpoint's stored URL; only its host is rendered (a URL can carry
+   *     secrets), parsed inside the notification's failure handling, so an unparsable URL is a
+   *     counted notification failure and never fails the rotation (features review L1)
    */
   public void secretRotated(
-      UUID organizationId, UUID projectId, UUID endpointId, String endpointHost, Actor actor) {
+      UUID organizationId, UUID projectId, UUID endpointId, String endpointUrl, Actor actor) {
     notify(
         EmailKind.ENDPOINT_SIGNING_SECRET_ROTATED,
         organizationId,
@@ -292,7 +295,7 @@ public class SecurityMail {
           parameters.put("organization", EmailParameter.text(organization.get()));
           parameters.put("project", EmailParameter.text(project.get().name()));
           parameters.put("endpointId", EmailParameter.fixed(endpointId.toString()));
-          parameters.put("host", EmailParameter.host(endpointHost));
+          parameters.put("host", EmailParameter.host(URI.create(endpointUrl).getHost()));
           parameters.put("actor", actor(organizationId, projectId, actor));
           parameters.put("time", now());
           parameters.put(

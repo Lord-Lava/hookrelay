@@ -199,13 +199,21 @@ class SecurityMailTest {
     when(recipients.securityGroup(ORGANIZATION, 25)).thenReturn(List.of(OWNER_RECIPIENT));
 
     // When
-    mail.secretRotated(ORGANIZATION, PROJECT, endpoint, "Hooks.Example.com", new ApiKeyActor(KEY));
+    mail.secretRotated(
+        ORGANIZATION,
+        PROJECT,
+        endpoint,
+        "https://user:pass@Hooks.Example.com/path?token=x",
+        new ApiKeyActor(KEY));
 
     // Then: the host only, lower case; the key named by its prefix
     QueuedEmail queued = queued(1).getFirst();
     assertThat(queued.envelope().text())
         .contains("API key hr_live_Q7mZx2Lk9pTb rotated the signing secret")
-        .contains("(hooks.example.com)");
+        .contains("(hooks.example.com)")
+        .doesNotContain("/path")
+        .doesNotContain("token=")
+        .doesNotContain("pass");
     assertThat(queued.subjectId()).isEqualTo(endpoint);
   }
 
@@ -217,7 +225,11 @@ class SecurityMailTest {
 
     // When
     mail.secretRotated(
-        ORGANIZATION, PROJECT, UUID.randomUUID(), "hooks.example.com", new UserActor(MEMBER));
+        ORGANIZATION,
+        PROJECT,
+        UUID.randomUUID(),
+        "https://hooks.example.com/",
+        new UserActor(MEMBER));
 
     // Then
     assertThat(queued(2)).extracting(QueuedEmail::recipientUserId).containsExactly(MEMBER, OWNER);

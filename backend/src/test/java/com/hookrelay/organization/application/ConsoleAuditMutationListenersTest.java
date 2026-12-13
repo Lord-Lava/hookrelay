@@ -124,7 +124,7 @@ class ConsoleAuditMutationListenersTest {
             Map.of()),
         recording(
             "secret rotated",
-            (l, p) -> l.onSecretRotated(p, ENDPOINT, "hooks.example.com"),
+            (l, p) -> l.onSecretRotated(p, ENDPOINT, "https://hooks.example.com/hooks?token=x"),
             AuditAction.ENDPOINT_SECRET_ROTATED,
             AuditTargetType.ENDPOINT,
             ENDPOINT,
@@ -371,12 +371,16 @@ class ConsoleAuditMutationListenersTest {
     TenantContext.set(new ProjectIdentity(ORGANIZATION, PROJECT, new ApiKeyActor(apiKey)));
 
     // When
-    listeners.onSecretRotated(PROJECT, ENDPOINT, "hooks.example.com");
+    listeners.onSecretRotated(PROJECT, ENDPOINT, "https://hooks.example.com/hooks?token=x");
 
     // Then
     verify(mail)
         .secretRotated(
-            ORGANIZATION, PROJECT, ENDPOINT, "hooks.example.com", new ApiKeyActor(apiKey));
+            ORGANIZATION,
+            PROJECT,
+            ENDPOINT,
+            "https://hooks.example.com/hooks?token=x",
+            new ApiKeyActor(apiKey));
     verifyNoInteractions(audit);
   }
 
@@ -387,7 +391,7 @@ class ConsoleAuditMutationListenersTest {
         new ProjectIdentity(ORGANIZATION, OTHER_PROJECT, new ApiKeyActor(UUID.randomUUID())));
 
     // When
-    listeners.onSecretRotated(PROJECT, ENDPOINT, "hooks.example.com");
+    listeners.onSecretRotated(PROJECT, ENDPOINT, "https://hooks.example.com/hooks?token=x");
 
     // Then
     verifyNoInteractions(mail);

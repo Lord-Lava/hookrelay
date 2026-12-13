@@ -108,13 +108,13 @@ public class ConsoleAuditMutationListeners
    * the request's {@link TenantContext}. The notification never fails the rotation.
    */
   @Override
-  public void onSecretRotated(UUID projectId, UUID endpointId, String endpointHost) {
+  public void onSecretRotated(UUID projectId, UUID endpointId, String endpointUrl) {
     recordEndpoint(projectId, endpointId, AuditAction.ENDPOINT_SECRET_ROTATED, Map.of());
     TenantContext.current()
         .filter(identity -> projectId.equals(identity.projectId()))
         .ifPresent(identity ->
             mail.secretRotated(
-                identity.organizationId(), projectId, endpointId, endpointHost, identity.actor()));
+                identity.organizationId(), projectId, endpointId, endpointUrl, identity.actor()));
   }
 
   @Override
