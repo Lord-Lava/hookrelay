@@ -3343,6 +3343,67 @@ class LiveHelpersTest(unittest.TestCase):
             self.assertEqual(('0', '100000000'),
                              (values['HOOKRELAY_EMAIL_BUDGET_DAILY'], values['HOOKRELAY_EMAIL_BUDGET_MONTHLY']))
 
+    # ==================== ONE CAPTURED MAIL (docs/EMAIL_PLAN.md E3, review L7) ====================
+
+    @staticmethod
+    def rotation_notice(**fields):
+        return {'id': 'm-1', 'to': [verify.SMOKE_OWNER_ADDRESS],
+                'subject': 'HookRelay: Signing secret rotated for an endpoint in Smoke / Smoke',
+                'text': 'API key hr_live_prodsmke rotated the signing secret.', 'html': '<p>rotated</p>', **fields}
+
+    def test_givenExactlyTheRotationNoticeToTheOwner_whenChecked_thenNoProblem(self):
+        # When
+        problems = verify.single_mail_problems([self.rotation_notice()], verify.SMOKE_OWNER_ADDRESS,
+                                               verify.ROTATION_SUBJECT, absent=('whsec_rotated',))
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_givenNoneOrTwoMessages_whenChecked_thenTheCountIsReported(self):
+        for messages in ([], [self.rotation_notice(), self.rotation_notice(id='m-2')]):
+            with self.subTest(count=len(messages)):
+                # When
+                problems = verify.single_mail_problems(messages, verify.SMOKE_OWNER_ADDRESS, verify.ROTATION_SUBJECT)
+
+                # Then
+                self.assertEqual([f'{len(messages)} message(s) delivered (expected exactly 1)'], problems)
+
+    def test_givenTheMessageIsNotTheRotationNoticeToTheOwnerAlone_whenChecked_thenEachDefectIsReported(self):
+        cases = {'another recipient': (dict(to=['someone@smoke.test']), 'not addressed to the owner alone'),
+                 'a second recipient': (dict(to=[verify.SMOKE_OWNER_ADDRESS, 'someone@smoke.test']),
+                                        'not addressed to the owner alone'),
+                 'no recipient': (dict(to=None), 'not addressed to the owner alone'),
+                 'another kind': (dict(subject='HookRelay: You are invited'), 'does not name the rotation'),
+                 'the rotated secret in the text': (dict(text='secret whsec_rotated'), 'carries a secret'),
+                 'the rotated secret in the HTML': (dict(html='<b>whsec_rotated</b>'), 'carries a secret')}
+        for label, (fields, expected) in cases.items():
+            with self.subTest(label):
+                # When
+                problems = verify.single_mail_problems([self.rotation_notice(**fields)], verify.SMOKE_OWNER_ADDRESS,
+                                                       verify.ROTATION_SUBJECT, absent=('whsec_rotated', ''))
+
+                # Then
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn(expected, problems[0])
+
+    def test_givenLiveRun_whenItsJourneysEnd_thenExactlyOneMailIsAssertedBeforeTheBackendStops(self):
+        # Given
+        source = Path(spec.origin).read_text(encoding='utf-8')
+        body = source.split('\ndef run_live(', 1)[1].split('\ndef main(', 1)[0]
+
+        # When
+        positions = {step: body.find(step) for step in (
+            "report.check('live-email-fake-provider'", 'INSERT INTO organization_memberships',
+            "'/rotate-secret'", 'error_log_checks(live, helpers, report)', "report.check('live-email-one-mail'",
+            "live.compose('stop', 'backend')")}
+
+        # Then: nothing is mailed before the journeys; the owner exists before the rotation; the count is
+        # taken after every journey and while the backend still runs
+        self.assertNotIn(-1, positions.values(), positions)
+        self.assertEqual(sorted(positions.values()), list(positions.values()))
+        self.assertIn('live-email-one-mail', verify.LIVE_ASSERTIONS)
+        self.assertIn('  live-email-one-mail ', verify.__doc__)
+
     def test_givenTlsMaterial_whenFakeResendOverrideRendered_thenHardenedAliasOnAnInternalNetwork(self):
         # Given
         helpers = mock.Mock(RECEIVER_IMAGE='python:3@' + DIGEST)

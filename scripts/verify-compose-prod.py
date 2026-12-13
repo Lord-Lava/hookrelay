@@ -176,6 +176,11 @@ with its volumes:
                               synthetic credentials in the query string (and a Referer on the dashboard host)
                               answer 502/503/504; Caddy's error log (the default logger, PR #53 review
                               DEPLOY 1) has entries of both hosts and none of the values
+  live-email-one-mail         after every journey the fake provider holds exactly one message: the
+                              security notice of a machine-API signing-secret rotation, to the smoke
+                              organization's one verified owner (seeded by SQL) alone, without a secret
+                              of the run; email_messages has that one row, SENT, and none waiting
+                              (docs/EMAIL_PLAN.md E3, review L7)
   live-no-secrets-in-logs     no generated secret or the API key appears in any container log
 Each assertion prints [PASS]/[FAIL]; the first failure stops the run and the rest are listed as NOT
 VERIFIED. Secret values are generated per run, kept in mode-0444 files of a 0700 temporary directory
@@ -3089,8 +3094,8 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-backend-keycloak-by-name',
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-dashboard-edge', 'live-dashboard-stash-cap', 'live-dashboard-log-redaction',
-                   'live-frontend-hardening', 'live-monitoring', 'live-grafana', 'live-alert-routed',
-                   'live-email-failure-signal', 'live-no-secrets-in-logs')
+                   'live-frontend-hardening', 'live-monitoring', 'live-grafana', 'live-email-one-mail',
+                   'live-alert-routed', 'live-email-failure-signal', 'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
 AUTH_HOST = 'auth.localhost'
@@ -3219,6 +3224,14 @@ FAKE_RESEND_NETWORK = 'fake-resend'
 RESEND_HOST = 'api.resend.com'
 SMOKE_TRUSTSTORE = '/run/smoke-tls/truststore.p12'
 SMOKE_FROM_ADDRESS = 'notifications@notify.smoke.test'
+# The one mail of the live run (docs/EMAIL_PLAN.md E3, review L7): the smoke organization's owner,
+# seeded by SQL as an active user with a verified address, receives the security notice of a
+# machine-API rotation of a new endpoint's signing secret. The live stack has no dashboard session to
+# invite with (the dashboard e2e proves the invitation mail), and no other journey mails anyone. The
+# endpoint receives nothing: it has no subscription and the dispatcher is off.
+SMOKE_OWNER_ADDRESS = 'smoke-owner@smoke.test'
+SMOKE_ENDPOINT_URL = 'https://8.8.8.8/live-email-check'
+ROTATION_SUBJECT = 'Signing secret rotated for an endpoint'
 # The dispatch loop's tick in the stacks: journeys wait about a second per email, not five.
 EMAIL_POLL_INTERVAL = '1s'
 
@@ -3295,6 +3308,24 @@ def mailbox_messages(mailbox):
         except (OSError, ValueError):
             continue
     return sorted(messages, key=lambda message: message.get('receivedAt') or '')
+
+
+def single_mail_problems(messages, recipient, subject_part, absent=()):
+    """Why the fake provider's delivered messages are not exactly one, to recipient alone, whose
+    subject contains subject_part and whose fields contain none of the absent values (the run's
+    secrets); [] when they are. No problem names an address or a value."""
+    if len(messages) != 1:
+        return [f'{len(messages)} message(s) delivered (expected exactly 1)']
+    message = messages[0]
+    problems = []
+    if message.get('to') != [recipient]:
+        problems.append('the message is not addressed to the owner alone')
+    if subject_part not in (message.get('subject') or ''):
+        problems.append(f'the subject does not name the rotation ("{subject_part}")')
+    content = json.dumps(message)
+    if any(value and value in content for value in absent):
+        problems.append('the message carries a secret of the run')
+    return problems
 
 
 def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hookrelay-keycloak:local',
@@ -4424,6 +4455,28 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
                          f'restricted user: {bool(fanout)}; spoofed X-Forwarded-Prefix stripped (404 instance '
                          f'{instance == unknown and "unprefixed" or instance})')
 
+            # The run's one mail (SMOKE_OWNER_ADDRESS above): a verified owner, then a machine-API
+            # rotation, whose notice the dispatch loop (1 s ticks) sends to the fake provider.
+            owner_id = uuid.uuid4()
+            live.psql(f"""INSERT INTO users (id, subject, email, email_normalized, email_verified)
+VALUES ('{owner_id}', '{uuid.uuid4()}', '{SMOKE_OWNER_ADDRESS}', '{SMOKE_OWNER_ADDRESS}', true);
+INSERT INTO organization_memberships (organization_id, user_id, role)
+VALUES ('{SMOKE_ORGANIZATION_ID}', '{owner_id}', 'owner');""")
+            created_status, _, created = live.https('POST', '/v1/endpoints', authenticated, {'url': SMOKE_ENDPOINT_URL})
+            endpoint = json.loads(created) if created_status == 201 else {}
+            rotated_status, rotated = None, {}
+            if endpoint.get('id'):
+                rotated_status, _, body = live.https(
+                    'POST', '/v1/endpoints/' + str(uuid.UUID(endpoint['id'])) + '/rotate-secret', authenticated)
+                rotated = json.loads(body) if rotated_status == 200 else {}
+            for label, value in (('endpoint signing secret', endpoint.get('signingSecret')),
+                                 ('rotated endpoint signing secret', rotated.get('signingSecret'))):
+                if value:
+                    sensitive[label] = value
+            def mailed(remaining):
+                return bool(mailbox_messages(mailbox))
+            helpers.poll_until(mailed, 90, interval=0.5)
+
             imported = live.exec('rabbitmq', 'rabbitmqctl', '-q', 'import_definitions', '/etc/rabbitmq/definitions.json')
             policies = json.loads(live.exec('rabbitmq', 'rabbitmqctl', '-q', 'list_policies', '-p', '/',
                                             '--formatter', 'json').stdout or '[]')
@@ -4439,6 +4492,21 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
             monitoring_checks(live, helpers, report, values, rule_names)
             keycloak_checks(live, helpers, report, env_file, values, api_key, admin_password, bearer, cookie)
             error_log_checks(live, helpers, report)
+
+            # After every journey, while the backend still runs: the rotation notice is the only mail.
+            waiting = live.psql("SELECT count(*) FROM email_messages WHERE state IN ('PENDING', 'SENDING', 'RETRY_SCHEDULED');")
+            outbox = live.psql('SELECT kind, state FROM email_messages ORDER BY created_at;').splitlines()
+            problems = single_mail_problems(mailbox_messages(mailbox), SMOKE_OWNER_ADDRESS, ROTATION_SUBJECT,
+                                            absent=[value for value in sensitive.values() if value])
+            report.check('live-email-one-mail',
+                         created_status == 201 and rotated_status == 200 and not problems and waiting == '0'
+                         and outbox == ['ENDPOINT_SIGNING_SECRET_ROTATED|SENT'],
+                         f'POST /v1/endpoints HTTP {created_status}, machine-API rotate-secret HTTP {rotated_status}; '
+                         f'after every journey the fake provider holds '
+                         + ('; '.join(problems) if problems else
+                            "exactly one message, the rotation notice to the smoke organization's verified owner, "
+                            'without a secret of the run')
+                         + f'; email_messages {outbox}, {waiting} waiting')
 
             # Force a proxy error with X-Api-Key sent so Caddy's default/error logger is also verified.
             live.compose('stop', 'backend')
