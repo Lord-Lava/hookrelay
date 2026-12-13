@@ -1,0 +1,888 @@
+# Staging environment: readiness record and deployment procedure (R9.2)
+
+Remediation step R9.2 runs its game day on a dedicated staging environment (ruling X-20,
+[ADR-024](../architecture.md#adr-024-beta-deployment-topology--hardened-single-host-compose-kubernetes-deferred)
+amendment of R8.3a), never on the beta host `hr-beta`. This document is the readiness record of that
+environment (section 1) and the ordered procedure that takes it from "provisioned and deallocated"
+to "deployed, backed up, restore-verified and delivering end to end" (sections 3 to 22). The game
+day itself is [staging-game-day.md](staging-game-day.md).
+
+**Status (2026-12-12):** the Azure resources, DNS, the backup storage and the staging secret store
+were provisioned and verified by the maintainer on 2026-12-11 (section 1.1). Nothing of sections 3
+to 22 has been executed: both staging VMs stay deallocated until R9.1 has passed and a release
+candidate is published. Every command below was checked against the repository's scripts and
+documents on `main` @ `e30ea851`, not run.
+
+**Public-repository hygiene.** This repository is public. Following the convention of the
+[deployment log](deployment-log.md) (its header, and how `hr-beta` is recorded there), this
+document names resource groups, VM names and sizes, networks, disks, regions and the public host
+names, and it does **not** name the public IPv4 addresses, the operator's allowlisted address, the
+backup storage account, the stored access policy and its expiry, the commit of the private
+operations repository, or the paths of the operator's identity files. The commands read those values
+from shell variables that the operator sets from the private record (the maintainer handoff and the
+private operations repository). Some beta entries of the deployment log name stored access
+policies, their expiries and commits of the operations repository; for staging these stay in the
+private record as well.
+
+## Contents
+
+1. [Readiness record](#1-readiness-record)
+2. [Conventions for the commands](#2-conventions-for-the-commands)
+3. [Preconditions](#3-preconditions)
+4. [Start both VMs](#4-start-both-vms)
+5. [SSH and host verification](#5-ssh-and-host-verification)
+6. [Release: download, digests and signatures](#6-release-download-digests-and-signatures)
+7. [Release checkout on both hosts](#7-release-checkout-on-both-hosts)
+8. [Host firewall (egress policy)](#8-host-firewall-egress-policy)
+9. [SOPS and age on the staging host](#9-sops-and-age-on-the-staging-host)
+10. [The encrypted staging store](#10-the-encrypted-staging-store)
+11. [The staging environment file](#11-the-staging-environment-file)
+12. [The staging receiver on hr-staging-receiver](#12-the-staging-receiver-on-hr-staging-receiver)
+13. [First unlock and first deployment](#13-first-unlock-and-first-deployment)
+14. [Publicly trusted certificates](#14-publicly-trusted-certificates)
+15. [Keycloak realm and clients](#15-keycloak-realm-and-clients)
+16. [Egress verification](#16-egress-verification)
+17. [pgBackRest: stanza, schedules, first full backup](#17-pgbackrest-stanza-schedules-first-full-backup)
+18. [Encrypted logical backups](#18-encrypted-logical-backups)
+19. [Restore verification with a scoped drill credential](#19-restore-verification-with-a-scoped-drill-credential)
+20. [Synthetic tenants and end-to-end delivery acceptance](#20-synthetic-tenants-and-end-to-end-delivery-acceptance)
+21. [Host security, egress, resources and health](#21-host-security-egress-resources-and-health)
+22. [Lock and deallocate](#22-lock-and-deallocate)
+
+## 1. Readiness record
+
+### 1.1 Provisioned and verified by the maintainer (2026-12-11)
+
+Verified means: checked by the maintainer with the commands of
+[deploy/azure/README.md](../../deploy/azure/README.md) steps 1 to 10 and reported on 2026-12-11. No
+check of this table was re-run for this document.
+
+| Item | State |
+|---|---|
+| Subscription, region | Azure for Students; resource group `hookrelay-staging`, region `centralindia`, availability zone 2 |
+| Application host | `hr-staging`, `Standard_B2s_v2` (2 vCPU, 8 GiB); static public IPv4 (redacted); VNet `hr-staging-vnet`, subnet `hr-staging-subnet`, NSG `hr-staging-nsg`; OS disk 30 GiB; data disk `hr-staging-data-z2` (64 GiB, LUN 0, delete option Detach) |
+| Receiver host | `hr-staging-receiver`, `Standard_B2ts_v2` (2 vCPU, 1 GiB: about 835 MiB usable, about 502 MiB free after provisioning); public IPv4 (redacted); VNet `hr-staging-receiver-vnet`, subnet `hr-staging-receiver-subnet`, NSG `hr-staging-receiver-nsg`; data disk `hr-staging-receiver-data` (16 GiB) |
+| Both hosts | Ubuntu 24.04 image `24.04.202612030`, Trusted Launch with Secure Boot and vTPM; SSH by public key only, from the operator's address only; inbound otherwise only 80/tcp, 443/tcp and 443/udp; `deploy/azure/cloud-init.yaml` ran with 0 errors; Docker Engine 29.10.1 and Compose 5.8.1, Docker's data root `/srv/hookrelay-data/docker` on the ext4 data disk at `/srv/hookrelay-data`; auto-shutdown 19:00 UTC; both deallocated |
+| Host checks | `hr-staging`: SSH hardening (`sshd -T`) and the four Docker package holds verified. `hr-staging-receiver`: cloud-init, Docker and the data-disk mount verified |
+| DNS (checked through 1.1.1.1) | `api.staging.hook-relay.dev`, `app.staging.hook-relay.dev`, `auth.staging.hook-relay.dev` resolve to the application host's address; `receiver.staging.hook-relay.dev` to the receiver host's address. No certificate issued yet |
+| Backup storage | the staging backup storage account (name redacted): StorageV2, Standard LRS, Hot, TLS 1.2 minimum, HTTPS only, anonymous access off; network default deny, no trusted-service bypass, allowing only the staging subnet and the operator's address; container `hookrelay-backups`; blob and container soft delete 7 days; lifecycle rule deleting `hookrelay-backups/logical/` after 21 days |
+| Backup credential | a container SAS (`rwdl`, HTTPS only) under a stored access policy whose name and expiry are in the private record (rotate before the expiry: [deploy/azure/README.md, step 10](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta)); the token exists only encrypted in the staging SOPS store |
+| Staging SOPS store | `hookrelay.staging.enc.yaml` in the private operations repository (branch `main`; commit in the private record); beta and escrow stores unchanged. Nine secrets: `hookrelay.signing.encryption-key`, `spring.datasource.password`, `postgres-superuser-password`, `spring.rabbitmq.password`, `keycloak-db-password`, `keycloak-dashboard-client-secret`, `hookrelay.console.keycloak-admin.client-secret`, `pgbackrest-repo1-azure-key`, `pgbackrest-repo1-cipher-pass`. SMTP stays disabled (no `keycloak-smtp-password`) |
+| Identities | classic X25519 age identities kept on the operator's workstation only: the staging host identity (recipient `age1p9w06d2x...`) and the staging logical-dump identity (recipient `age1rpzdpked...`); the maintainer identity in the maintainer's custody |
+| Store isolation | 9 of 9 checks passed: the maintainer identity decrypts all three stores, the beta host identity only the beta store, the staging host identity only the staging store |
+| Quota | 6 of 6 regional vCPUs used (beta 2, staging 2, receiver 2); Bsv2 family 6 of 10. No increase is possible and deallocating does not free quota: the sizes above are final for R9.2 ([staging-game-day.md, section 12](staging-game-day.md#12-measurement-window-review-standard_b4s_v2)) |
+
+### 1.2 Pending
+
+| Item | State | Owner | Section |
+|---|---|---|---|
+| Offline backup of the new staging identities (host and dumps) | **NOT confirmed. Never mark it done without the maintainer's confirmation** | maintainer | handoff |
+| R9.1 gate PASS and a published release candidate | pending (pull request #92) | maintainer | 3 |
+| Application deployment on `hr-staging` | not started | operator | 6 to 13 |
+| Publicly trusted certificates (four names) | not issued | operator | 12, 14 |
+| Keycloak realm configuration, test accounts | not started | operator | 15 |
+| Host egress policy on `hr-staging` | not installed | operator | 8, 16 |
+| Live backup access (stanza, first full backup, WAL archiving, logical dump upload) | not started; the SAS has never been used | operator | 17, 18 |
+| Restore drill on the staging host | not started; needs a read-and-list drill credential that does not exist yet (created at drill time, section 19) | operator, with the maintainer for Azure access | 19 |
+| Staging receiver deployment and its R8.3 acceptance check (criterion 13) | not started | operator | 12, 20 |
+| Prometheus and Alertmanager on the staging stack | **not available**: `deploy/compose.prod.yml` has no observability services (prerequisite P1 of the game day) | implementation step, maintainer decision | [game day, section 2](staging-game-day.md#2-prerequisites-and-pre-registered-decisions) |
+| Non-author operator for GD-6 | not named | maintainer | [game day, section 1](staging-game-day.md#1-roles-rules-and-authority) |
+| Game day GD-1 to GD-7, S-A1 to S-A5, G-A1 to G-A4 | not run | operators | [staging-game-day.md](staging-game-day.md) |
+
+### 1.3 Resource budget
+
+**Application host (8 GiB).** The memory limits of `deploy/compose.prod.yml` add up to 5,632 MiB
+(Caddy 256, backend 1,536, PostgreSQL 1,280, RabbitMQ 1,024, Keycloak 1,024, dashboard 512), which
+leaves about 2.4 GiB for the kernel, Docker and any observability services (prerequisite P1). The
+limits are upper bounds, not usage: G-A4 measures the real headroom (at least 512 MiB) under load.
+CPU is burstable: `Standard_B2s_v2` has a base performance of 40 % of its two vCPUs, 60 initial
+credits, 48 credits banked per hour and at most 1,152 banked
+([Bsv2-series](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/bsv2-series),
+consulted 2026-12-12); section 21 and the game day monitor `CPU Credits Remaining`.
+
+**Receiver host (1 GiB, about 502 MiB free after provisioning).**
+[`deploy/staging-receiver/compose.yml`](../../deploy/staging-receiver/compose.yml) limits the
+receiver to 128 MiB and its Caddy to 128 MiB: 256 MiB of limits against about 502 MiB free, which
+**fits without a change**, leaving about 246 MiB for Docker's per-container shims, image pulls and
+the game day's load generator (run there under its own 128 MiB cap, game day section 3). Two
+operational settings keep it inside the budget and need no repository change: the request log
+(`RECEIVER_LOG_DIR`) lives on the data disk (`/srv/hookrelay-data/receiver-log`), not on the OS disk,
+because a 7-hour game day writes roughly 1 to 2 GiB of JSON lines; and section 12 records `free -m`
+after the start (stop if `available` falls below 200 MiB). The base performance of
+`Standard_B2ts_v2` is 20 % (60 initial credits, 24 banked per hour).
+
+## 2. Conventions for the commands
+
+- **Where.** "Workstation" is the operator's machine (Bash, Azure CLI, `gh`, `ssh`, `cosign` 3.1.6,
+  age 1.3 or later, Python 3.11 or later, Docker). "Host" is `hr-staging` as root (`sudo -i`) with the
+  release checkout in `/opt/hookrelay`; "receiver" is `hr-staging-receiver` as `deploy`.
+- **Private values** come from the maintainer handoff and the private operations repository. Set
+  them once per workstation shell; they are never written into this repository or an evidence file:
+
+  ```bash
+  # In bash on the workstation. The values are in the private record; nothing here is a secret
+  # value, but the account name, the paths and the addresses stay out of the public repository.
+  export RC=v0.3.0   # the published release candidate tag (confirm the tag in section 3)
+  export N1=v0.2.1   # the release before it (the rollback rehearsal of the game day)
+  export HR_RG=hookrelay-staging
+  export HR_STAGING_HOST_AGEKEY=      # local path of the staging host identity
+  export HR_STAGING_DUMPS_AGEKEY=     # local path of the staging logical-dump identity
+  export HR_STAGING_HOST_RECIPIENT=   # age1p9w06d2x... (full value in the private record)
+  export HR_STAGING_DUMPS_RECIPIENT=  # age1rpzdpked... (full value in the private record)
+  export HR_STAGING_BACKUP_ACCOUNT=   # the staging backup storage account
+  export HR_OPERATOR_IP=              # the operator's public IPv4, as allowlisted
+  export GD_LOCAL="$HOME/hookrelay-gameday/$(date -u +%F)"; mkdir -p -m 0700 "$GD_LOCAL"
+  for v in RC N1 HR_STAGING_HOST_AGEKEY HR_STAGING_DUMPS_AGEKEY HR_STAGING_HOST_RECIPIENT \
+    HR_STAGING_DUMPS_RECIPIENT HR_STAGING_BACKUP_ACCOUNT HR_OPERATOR_IP; do
+    [ -n "${!v:-}" ] || echo "unset: $v"
+  done
+  ```
+
+  Expected: no `unset:` line.
+- **SSH aliases.** `hr-staging` and `hr-staging-receiver` are entries of the operator's
+  `~/.ssh/config` (`HostName` `api.staging.hook-relay.dev` and `receiver.staging.hook-relay.dev`,
+  `User deploy`, the staging SSH key, `IdentitiesOnly yes`); the exact stanzas are in the handoff.
+- **Host helpers.** Paste this block into every root shell on the host:
+
+  ```bash
+  cd /opt/hookrelay
+  compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml "$@"; }
+  psql_app() { compose exec -T postgres psql -U hookrelay -d hookrelay -At -v ON_ERROR_STOP=1 "$@"; }
+  mgmt() { compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET %s HTTP/1.0\r\n\r\n" "$1" >&3; cat <&3' mgmt "$1"; }
+  export GD_DIR="/var/lib/hookrelay/gameday/$(date -u +%F)"; install -d -m 0700 "$GD_DIR"
+  install -d -m 0700 /run/hookrelay/gameday   # tmpfs: synthetic credentials only, gone at reboot
+  ```
+
+  `mgmt /actuator/health/readiness` reads the private management port from inside the backend
+  container (deploy/README.md, "Operating"); 9090 is never published.
+- **Identities** go from their local file to `unlock.sh` on standard input, never as an argument,
+  never through a terminal, never copied to a VM.
+- **Expected output** follows each block. A different output is a stop: record it in the deployment
+  log draft and fix the cause before going on.
+
+## 3. Preconditions
+
+Workstation:
+
+```bash
+gh release view "$RC" --repo Lord-Lava/hookrelay --json tagName,isPrerelease,publishedAt,targetCommitish,assets \
+  --jq '{tag: .tagName, prerelease: .isPrerelease, published: .publishedAt, assets: [.assets[].name]}'
+gh run list --repo Lord-Lava/hookrelay --workflow release.yml --limit 3
+```
+
+Expected: the tag exists, its assets include `image-digest.txt`, `postgres-image-digest.txt`,
+`keycloak-image-digest.txt`, `frontend-image-digest.txt` and the SBOM and Trivy files of
+[release-process.md](../release-process.md#release-artefacts); the newest `Release` run for the tag
+succeeded. Stop if R9.1's gate is not PASS on `main` (README status row and
+`docs/verification/FAILURE_INJECTION_EVIDENCE.md`), or if `hr-beta` would be touched by any step:
+nothing in this document names its resource group.
+
+## 4. Start both VMs
+
+```bash
+az account show --query "{name:name, state:state}" --output table
+for vm in hr-staging hr-staging-receiver; do az vm start --resource-group "$HR_RG" --name "$vm"; done
+for vm in hr-staging hr-staging-receiver; do
+  az vm get-instance-view --resource-group "$HR_RG" --name "$vm" \
+    --query "instanceView.statuses[?starts_with(code, 'PowerState/')].displayStatus" --output tsv
+done
+az vm list --resource-group "$HR_RG" --query "[].{name:name, size:hardwareProfile.vmSize}" --output table
+```
+
+Expected: `Azure for Students`, `Enabled`; `VM running` twice; sizes `Standard_B2s_v2` and
+`Standard_B2ts_v2`. For a session past 19:00 UTC turn the auto-shutdown off and set it again in
+section 22:
+
+```bash
+az vm auto-shutdown --resource-group "$HR_RG" --name hr-staging --off
+az vm auto-shutdown --resource-group "$HR_RG" --name hr-staging-receiver --off
+```
+
+CPU credits at the start (section 21 repeats it):
+
+```bash
+az monitor metrics list --resource "$(az vm show -g "$HR_RG" -n hr-staging --query id -o tsv)" \
+  --metric "CPU Credits Remaining" --interval PT5M --offset 1h --output table
+```
+
+## 5. SSH and host verification
+
+Confirm each host key out of band before the first SSH connection (Azure's agent runs the command
+as root; the output is a public-key fingerprint):
+
+```bash
+for vm in hr-staging hr-staging-receiver; do
+  az vm run-command invoke --resource-group "$HR_RG" --name "$vm" --command-id RunShellScript \
+    --scripts "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub" --query "value[0].message" --output tsv
+done
+ssh hr-staging true; ssh hr-staging-receiver true   # accept only the fingerprint printed above
+```
+
+Then, for each of `hr-staging` and `hr-staging-receiver`, the checks of
+[deploy/azure/README.md, step 8](../../deploy/azure/README.md#8-wait-for-cloud-init-and-check-the-host):
+
+```bash
+for h in hr-staging hr-staging-receiver; do
+  ssh "$h" 'cloud-init status --long | head -n 3; dpkg-query --show docker-ce docker-ce-cli containerd.io docker-compose-plugin; apt-mark showhold; docker info --format "{{.DockerRootDir}} {{.ServerVersion}}"; docker compose version --short; findmnt --target /srv/hookrelay-data --output SOURCE,FSTYPE,OPTIONS; sudo sshd -T | grep -E "^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) "; systemctl is-enabled nftables.service; free -m; swapon --show; test -f /var/run/reboot-required && echo REBOOT-REQUIRED || true'
+  ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive "$h" true
+done
+```
+
+Expected per host: `status: done`; the four pinned versions, all four held; `/srv/hookrelay-data/docker
+29.10.1`; `5.8.1`; an ext4 filesystem; `no` three times; `masked`; no swap line; the password login
+fails with `Permission denied (publickey)`. On `REBOOT-REQUIRED`, `ssh <host> sudo reboot` and repeat.
+From the workstation, the NSG check (every line `closed`):
+
+```bash
+for h in api.staging.hook-relay.dev receiver.staging.hook-relay.dev; do
+  for port in 8080 9090 5432 5672 15672 3000 8081 9000; do
+    nc -z -w 5 "$h" "$port" && echo "OPEN $h $port" || echo "closed $h $port"
+  done
+done
+```
+
+## 6. Release: download, digests and signatures
+
+On the workstation (`cosign` 3.1.6 as pinned in [stack-versions.md](../stack-versions.md); the
+repository pins no host-install checksum for cosign, so it runs on the workstation, not on the VM):
+
+```bash
+cd "$GD_LOCAL" && mkdir -p "release-$RC" && cd "release-$RC"
+gh release download "$RC" --repo Lord-Lava/hookrelay --pattern '*-digest.txt'
+gh api "repos/Lord-Lava/hookrelay/releases/tags/$RC" \
+  --jq '.assets[] | select(.name | endswith("-digest.txt")) | "\(.digest | sub("^sha256:"; ""))  \(.name)"' > assets.sha256
+wc -l < assets.sha256
+shasum -a 256 -c assets.sha256          # sha256sum -c on Linux
+cat image-digest.txt postgres-image-digest.txt keycloak-image-digest.txt frontend-image-digest.txt
+```
+
+Expected: `4`; four `OK` lines from `shasum` (the asset digests GitHub recorded at upload); four
+references of the form `ghcr.io/lord-lava/<name>@sha256:<64 hex>`. If the API returns no `digest`
+for an asset, record "asset digest not available" and rely on the signatures below, which bind the
+image digests themselves.
+
+Signatures with the identity a deployment requires
+([release-process.md, Consuming a release](../release-process.md#consuming-a-release-deployments)):
+
+```bash
+identity='^https://github\.com/Lord-Lava/hookrelay/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'
+issuer=https://token.actions.githubusercontent.com
+for f in image-digest.txt frontend-image-digest.txt; do
+  cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" "$(cat "$f")" >/dev/null && echo "signature ok $f"
+  cosign verify-attestation --type cyclonedx --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" "$(cat "$f")" >/dev/null && echo "attestation ok $f"
+done
+for f in postgres-image-digest.txt keycloak-image-digest.txt; do
+  cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" "$(cat "$f")" >/dev/null && echo "signature ok $f"
+done
+```
+
+Expected: six `ok` lines. `deploy.sh` verifies the backend and dashboard images itself only with
+`HOOKRELAY_REQUIRE_SIGNATURE=true`, which `unlock.sh` does not pass through; this workstation check
+is therefore the signature evidence of the staging deployment. The release commit:
+
+```bash
+gh api "repos/Lord-Lava/hookrelay/commits/$RC" --jq .sha | tee rc-commit.txt
+```
+
+Do the same for `$N1` (into `release-$N1`, `image-digest.txt` only, signature and attestation): the
+game day's rollback rehearsal deploys it.
+
+## 7. Release checkout on both hosts
+
+Copy the verified digest files (no secret) and check out the tag:
+
+```bash
+for f in image-digest.txt postgres-image-digest.txt keycloak-image-digest.txt frontend-image-digest.txt; do
+  scp "$GD_LOCAL/release-$RC/$f" hr-staging:
+done
+scp "$GD_LOCAL/release-$N1/image-digest.txt" hr-staging:n1-image-digest.txt
+for h in hr-staging hr-staging-receiver; do
+  ssh "$h" "sudo test -d /opt/hookrelay/.git || sudo git clone https://github.com/Lord-Lava/hookrelay.git /opt/hookrelay
+            sudo git -C /opt/hookrelay fetch --tags --force && sudo git -C /opt/hookrelay checkout --detach '$RC'
+            sudo git -C /opt/hookrelay rev-parse HEAD; sudo git -C /opt/hookrelay status --porcelain | wc -l"
+done
+cat "$GD_LOCAL/release-$RC/rc-commit.txt"
+```
+
+Expected: both hosts print the commit of `rc-commit.txt` and `0`. On `hr-staging`, install the
+assets as [deploy/README.md, step 4](../../deploy/README.md#provisioning-order) requires:
+
+```bash
+ssh hr-staging 'sudo install -d -m 0700 /var/lib/hookrelay/releases && \
+  sudo install -o root -g root -m 0644 ~/image-digest.txt ~/n1-image-digest.txt /var/lib/hookrelay/releases/ && \
+  for f in postgres keycloak frontend; do sudo install -o root -g root -m 0644 ~/$f-image-digest.txt /opt/hookrelay/deploy/$f-image-digest.txt; done && \
+  rm -f ~/image-digest.txt ~/n1-image-digest.txt ~/postgres-image-digest.txt ~/keycloak-image-digest.txt ~/frontend-image-digest.txt && \
+  sudo cat /var/lib/hookrelay/releases/image-digest.txt /opt/hookrelay/deploy/postgres-image-digest.txt /opt/hookrelay/deploy/keycloak-image-digest.txt /opt/hookrelay/deploy/frontend-image-digest.txt'
+```
+
+Expected: the four references of section 6, unchanged. Then, on the host, the repository's own
+reference check of every digest:
+
+```bash
+ssh hr-staging 'cd /opt/hookrelay && for f in /var/lib/hookrelay/releases/image-digest.txt deploy/postgres-image-digest.txt deploy/keycloak-image-digest.txt deploy/frontend-image-digest.txt; do sudo python3 scripts/check-image-pins.py --reference "$(sudo cat "$f")" || echo "REFUSED $f"; done'
+```
+
+Expected: no `REFUSED` line.
+
+## 8. Host firewall (egress policy)
+
+On the host as root, [deploy/README.md, step 2](../../deploy/README.md#provisioning-order) with the
+operator's address. Keep a second SSH session open while the policy loads the first time.
+
+```bash
+install -d -m 0755 /etc/hookrelay
+install -m 0644 /opt/hookrelay/deploy/egress/egress.conf.example /etc/hookrelay/egress.conf
+sed -i "s#^HOOKRELAY_SSH_ALLOW_V4=.*#HOOKRELAY_SSH_ALLOW_V4=<operator address>/32#" /etc/hookrelay/egress.conf
+grep -E '^HOOKRELAY_(SSH_ALLOW_V4|SSH_ALLOW_V6|DNS_RESOLVERS_V4|EDGE_SOURCES_V4|BACKUP_EGRESS_V4)=' /etc/hookrelay/egress.conf
+/opt/hookrelay/deploy/egress/load-egress-policy.sh --check
+install -m 0644 /opt/hookrelay/deploy/egress/hookrelay-egress.service /etc/systemd/system/
+install -D -m 0644 /opt/hookrelay/deploy/egress/docker-requires-egress.conf /etc/systemd/system/docker.service.d/hookrelay-egress.conf
+systemctl daemon-reload && systemctl enable --now hookrelay-egress.service
+nft list table inet hookrelay_egress >/dev/null && echo loaded
+/opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded
+```
+
+Replace `<operator address>` with `$HR_OPERATOR_IP` of the workstation (type it; it is not a secret,
+but it stays out of this repository). Expected: the SSH line with that `/32`, the other four empty
+(no DNS override, no edge provider: decision D-07 stays open for staging, no pinned backup ranges);
+`--check` and `--verify-loaded` succeed; `loaded`. Then from a new workstation terminal
+`ssh hr-staging true` still works. This host only: the receiver host runs no HookRelay service and
+gets no host policy ([deploy/azure/README.md, receiver variant](../../deploy/azure/README.md#variant-the-staging-webhook-receiver-host)).
+
+## 9. SOPS and age on the staging host
+
+As root on the host, the pinned tools of [docs/secrets.md](../secrets.md#the-secret-store-sops-with-age-private-beta):
+
+```bash
+cd /root
+curl -fsSLO https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64 && \
+  echo 'e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  sops-v3.13.3.linux.amd64' | sha256sum --check && \
+  install -m 0755 sops-v3.13.3.linux.amd64 /usr/local/bin/sops && \
+  rm sops-v3.13.3.linux.amd64
+apt-get update && apt-get install --no-install-recommends -y age
+sops --version 2>&1 | head -n 1
+dpkg-query --show age
+```
+
+Expected: `sops-v3.13.3.linux.amd64: OK`; SOPS `3.13.3`; `age 1.1.1-1ubuntu0.24.04.3` or a later
+noble-security build of 1.1.1 (record the exact version in the deployment log).
+
+## 10. The encrypted staging store
+
+Only the ciphertext travels. On the workstation, from the private operations repository's checkout
+at the commit of the private record:
+
+```bash
+ops=<checkout of the private operations repository>
+git -C "$ops" log -1 --format=%H -- hookrelay.staging.enc.yaml
+grep -c 'ENC\[' "$ops/hookrelay.staging.enc.yaml"
+scp "$ops/hookrelay.staging.enc.yaml" hr-staging:hookrelay.staging.enc.yaml
+```
+
+Expected: the commit of the private record; `9` encrypted values or more (one per secret; SOPS also
+encrypts its own MAC). On the host as root, install it at the path `unlock.sh` reads by default, so
+every runbook command applies verbatim:
+
+```bash
+install -o root -g root -m 0600 ~deploy/hookrelay.staging.enc.yaml /etc/hookrelay/hookrelay.prod.enc.yaml
+rm -f ~deploy/hookrelay.staging.enc.yaml
+awk '/^sops:/{exit} /^[^ #]/ && !/ENC\[/' /etc/hookrelay/hookrelay.prod.enc.yaml
+awk '/^sops:/{exit} /^[^ #]/{sub(":.*", ""); print}' /etc/hookrelay/hookrelay.prod.enc.yaml | sort
+grep -o 'recipient: age1[0-9a-z]*' /etc/hookrelay/hookrelay.prod.enc.yaml | cut -c1-30
+ls -l /etc/hookrelay
+```
+
+Expected: the first `awk` prints nothing (no plaintext value); the second prints the nine names of
+section 1.1; the recipients are the staging host's (`age1p9w06d2x...`) and the maintainer's, and
+never the beta host's; `/etc/hookrelay` holds `egress.conf` and `hookrelay.prod.enc.yaml` (0600)
+and no identity. The file name is the default of `unlock.sh` and says nothing about the environment:
+only the staging identity can decrypt it (isolation check of section 1.1). Never copy a decrypted
+store anywhere.
+
+## 11. The staging environment file
+
+As root on the host. Every key of [`deploy/.env.prod.example`](../../deploy/.env.prod.example)
+(30 keys), each once, with the staging value; values may hold only letters, digits and `. _ : / @ + -`
+(`deploy.sh` refuses everything else, so a leftover `<...>` placeholder stops the deployment):
+
+```bash
+install -m 0600 /dev/null /opt/hookrelay/deploy/.env.prod
+cat > /opt/hookrelay/deploy/.env.prod <<EOF
+HOOKRELAY_IMAGE=$(cat /var/lib/hookrelay/releases/image-digest.txt)
+HOOKRELAY_POSTGRES_IMAGE=$(cat /opt/hookrelay/deploy/postgres-image-digest.txt)
+HOOKRELAY_FRONTEND_IMAGE=$(cat /opt/hookrelay/deploy/frontend-image-digest.txt)
+HOOKRELAY_BACKUP_AZURE_ACCOUNT=<the staging backup storage account>
+HOOKRELAY_PGBACKREST_REPO_PATH=
+HOOKRELAY_DUMP_RECIPIENT=<the staging dump recipient, age1rpzdpked...>
+HOOKRELAY_PUBLIC_HOST=api.staging.hook-relay.dev
+HOOKRELAY_AUTH_HOST=auth.staging.hook-relay.dev
+HOOKRELAY_DASHBOARD_HOST=app.staging.hook-relay.dev
+ACME_EMAIL=<the operator mailbox for ACME notices>
+HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets
+HOOKRELAY_RUNTIME_DIR=/etc/hookrelay/runtime
+KEYCLOAK_IMAGE=$(cat /opt/hookrelay/deploy/keycloak-image-digest.txt)
+KEYCLOAK_SMTP_ENABLED=false
+KEYCLOAK_SMTP_HOST=
+KEYCLOAK_SMTP_PORT=587
+KEYCLOAK_SMTP_FROM=
+KEYCLOAK_SMTP_USER=
+SIGNING_KEY_VERSION=v1
+SIGNING_REENCRYPT_ON_STARTUP=false
+SIGNING_VERIFY_ON_STARTUP=false
+FANOUT_ENABLED=true
+FANOUT_ROLLOUT_REVIEWED=true
+FANOUT_ACCEPT_EVENTS_FROM=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+DELIVERY_DISPATCHER_ENABLED=true
+RETENTION_ENABLED=false
+HOOKRELAY_ENVIRONMENT=staging
+HOOKRELAY_INSTANCE_ID=staging-1
+DB_POOL_MAX_SIZE=24
+HOOKRELAY_CONSOLE_ENABLED=true
+EOF
+editor /opt/hookrelay/deploy/.env.prod   # replace the three <...> values
+grep -c . /opt/hookrelay/deploy/.env.prod; grep -n '[<>]' /opt/hookrelay/deploy/.env.prod; stat -c '%U %a' /opt/hookrelay/deploy/.env.prod
+```
+
+Expected: `30`; no line with `<` or `>`; `root 600`. Notes:
+
+- `HOOKRELAY_BACKUP_AZURE_ACCOUNT` is held only by this file on the host (and the private record).
+- `HOOKRELAY_PGBACKREST_REPO_PATH` empty is the repository `/hookrelay` in the staging container.
+- `FANOUT_ACCEPT_EVENTS_FROM` is the moment the file is written: events accepted earlier would be
+  rejected as `HISTORICAL_EVENT`, and there are none on a new host. Read
+  [PHASE_3_STEP_2_VERIFICATION.md](../PHASE_3_STEP_2_VERIFICATION.md) once before setting
+  `FANOUT_ROLLOUT_REVIEWED=true`.
+- `SIGNING_KEY_VERSION=v1` labels the store's first signing key; the game day's master-key rotation
+  (GD-6) moves it to `v2`.
+- `RETENTION_ENABLED=false` for the whole game day: the data set is synthetic and new, and the
+  restore exercise compares row counts that a retention run would change.
+- `HOOKRELAY_CONSOLE_ENABLED=true` with the dashboard, because S-A1 to S-A5 and G-A1 to G-A4 use
+  the console.
+
+## 12. The staging receiver on hr-staging-receiver
+
+On the receiver as `deploy`, [deploy/staging-receiver/README.md](../../deploy/staging-receiver/README.md#host-preparation)
+with the log on the data disk:
+
+```bash
+free -m
+sudo install -d -o 10003 -g 10003 -m 0750 /srv/hookrelay-data/receiver-log
+cd /opt/hookrelay
+sudo install -m 0644 deploy/staging-receiver/.env.example deploy/staging-receiver/.env
+sudo sed -i -e 's#^RECEIVER_PUBLIC_HOST=.*#RECEIVER_PUBLIC_HOST=receiver.staging.hook-relay.dev#' \
+  -e 's#^RECEIVER_LOG_DIR=.*#RECEIVER_LOG_DIR=/srv/hookrelay-data/receiver-log#' deploy/staging-receiver/.env
+sudo editor deploy/staging-receiver/.env   # ACME_EMAIL: the same operator mailbox as section 11
+sudo docker compose --env-file deploy/staging-receiver/.env -f deploy/staging-receiver/compose.yml up -d --wait
+sudo docker compose --env-file deploy/staging-receiver/.env -f deploy/staging-receiver/compose.yml ps
+sudo docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}'
+free -m
+```
+
+Expected: both services `healthy`; each container well under its 128 MiB limit; `free -m`
+`available` at least 200 MiB (otherwise stop the project and record it: the budget of section 1.3
+does not hold). From the workstation:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code} %{ssl_verify_result}\n' -X POST -H 'Content-Type: application/json' \
+  --data '{}' https://receiver.staging.hook-relay.dev/hook/ok
+for p in gone http503; do curl -sS -o /dev/null -w "$p %{http_code}\n" -X POST --data '{}' "https://receiver.staging.hook-relay.dev/hook/$p"; done
+ssh hr-staging-receiver 'sudo tail -n 3 /srv/hookrelay-data/receiver-log/requests.jsonl | cut -c1-120'
+```
+
+Expected: `200 0` (a publicly trusted certificate), `gone 410`, `http503 503`, three request lines.
+The `slowdrip` and `hold` routes are exercised by the game day (GD-3), not here.
+
+## 13. First unlock and first deployment
+
+From the workstation, with the staging host identity on standard input
+([host-unlock.md](../runbooks/host-unlock.md#actions), Action 1) and the first-deployment flag
+`--defer-overdue` (no stanza and no job unit exist yet; [deploy/README.md, step 5](../../deploy/README.md#provisioning-order)):
+
+```bash
+[ "$(age-keygen -y "$HR_STAGING_HOST_AGEKEY")" = "$HR_STAGING_HOST_RECIPIENT" ] && echo "identity matches"
+ssh hr-staging 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < "$HR_STAGING_HOST_AGEKEY"
+```
+
+Expected: `identity matches`; then `deploy: environment, secrets, host firewall and Compose
+configuration are valid`, `deploy: broker policies hookrelay-events and hookrelay-dlq applied`, the
+three `deploy: smoke passed` lines (API 401 with HSTS, the sign-in host's discovery document, the
+dashboard's `/healthz`), `deploy: deployed ghcr.io/lord-lava/hookrelay@sha256:...`, and
+`unlock: unlocked`. The first start includes PostgreSQL's initialisation and Keycloak's realm import
+(about two minutes). Certificates are issued during this start (section 14). If the smoke fails only
+because a certificate is still being issued, wait two minutes and run the same command again.
+
+On the host (root, helpers of section 2):
+
+```bash
+docker inspect --format '{{.Name}} restarts={{.RestartCount}} health={{if .State.Health}}{{.State.Health.Status}}{{end}}' $(compose ps -q)
+compose logs backend | grep -E 'HikariPool-1 - (Start completed|Default transaction isolation)|Flyway|Successfully applied' | cut -c1-200 | tail -n 5
+compose logs keycloak | grep -E "Realm 'hookrelay' (imported|already exists)" | cut -c1-200
+docker volume inspect hookrelay-prod_postgres_data --format '{{.Mountpoint}}'
+psql_app -c "SELECT max(version::int) FROM flyway_schema_history WHERE success"
+mgmt /actuator/health/readiness | head -n 1
+/opt/hookrelay/deploy/bin/deploy.sh --check
+/opt/hookrelay/deploy/bin/host-state.py status
+find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' \)
+compose exec backend sh -c 'echo "[$JAVA_TOOL_OPTIONS]"'
+```
+
+Expected: six containers (`caddy`, `backend`, `postgres`, `rabbitmq`, `keycloak`, `frontend`) with
+`restarts=0` and `healthy`; Hikari started and Flyway applied every migration of the release
+without an error; `Realm 'hookrelay' imported`; a mount point under
+`/srv/hookrelay-data/docker/volumes/`; the release's newest migration version; `HTTP/1.1 200`;
+`deploy: environment, secrets, ... are valid`; `host: unlocked at ...` with every job `OVERDUE`
+(deferred); `find` prints nothing; `[]` (no trust-store override). A restart above 0 is a finding:
+keep the logs (deploy/README.md, step 5).
+
+## 14. Publicly trusted certificates
+
+Caddy obtains Let's Encrypt certificates for the three names over HTTP-01 on port 80; the receiver's
+Caddy for its own name. From the workstation:
+
+```bash
+for h in api.staging.hook-relay.dev auth.staging.hook-relay.dev app.staging.hook-relay.dev receiver.staging.hook-relay.dev; do
+  echo "== $h"
+  openssl s_client -connect "$h:443" -servername "$h" -verify_return_error </dev/null 2>/dev/null \
+    | openssl x509 -noout -issuer -subject -ext subjectAltName -enddate
+done
+curl -sS -o /dev/null -D - https://api.staging.hook-relay.dev/v1/endpoints | grep -i -E '^(HTTP|strict-transport-security)'
+curl -sS -o /dev/null -w '%{http_code}\n' https://api.staging.hook-relay.dev/actuator/health
+curl -fsS https://auth.staging.hook-relay.dev/realms/hookrelay/.well-known/openid-configuration \
+  | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["issuer"], d["code_challenge_methods_supported"])'
+curl -sS -o /dev/null -w '%{http_code}\n' https://auth.staging.hook-relay.dev/admin/
+curl -sS -o /dev/null -w '%{http_code}\n' https://app.staging.hook-relay.dev/healthz
+curl -sS -o /dev/null -w '%{http_code}\n' http://api.staging.hook-relay.dev/v1/endpoints
+```
+
+Expected: for each name an issuer with `O=Let's Encrypt`, the name itself as the only DNS entry of
+the subject alternative name, and an end date about 90 days ahead; `HTTP/2 401` (or `HTTP/1.1 401`)
+with `strict-transport-security`; `404`; `https://auth.staging.hook-relay.dev/realms/hookrelay
+['S256']`; `404`; `200`; `308` (Caddy's redirect to HTTPS). Keep the `caddy_data` volumes:
+Let's Encrypt allows 5 duplicate certificates per week per name set
+([certificate-acme-failure.md](../runbooks/certificate-acme-failure.md)).
+
+## 15. Keycloak realm and clients
+
+On the host, [deploy/README.md, Keycloak](../../deploy/README.md#keycloak-dashboard-identity-step-a1)
+steps 4 to 6 with the runbook's commands ([keycloak-operations.md](../runbooks/keycloak-operations.md#bootstrap-administrator)),
+in an SSH session with a terminal (`ssh -t hr-staging sudo -i`): Keycloak prompts for the temporary
+administrator's password, which the operator chooses at random and keeps only for this session.
+
+```bash
+cd /opt/hookrelay
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml stop keycloak
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml run --rm --no-deps keycloak \
+  --config-file=/run/secrets/keycloak.conf bootstrap-admin user --optimized --username tmp-admin
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml start keycloak
+until [ "$(docker inspect --format '{{.State.Health.Status}}' "$(compose ps -q keycloak)")" = healthy ]; do sleep 5; done
+deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin
+```
+
+Expected: `configure-realm.sh` names the two clients whose secrets it set, the two
+service-account roles, `admin-cli` and the default roles, and SMTP cleared, and prints no value.
+Delete the temporary administrator with the runbook's block (end of "Bootstrap administrator").
+The dashboard needs no recreate: it read its client-secret file at start, and `configure-realm.sh`
+has now set the same value in Keycloak. Check the sign-in path:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' https://app.staging.hook-relay.dev/
+```
+
+Expected: the dashboard's start page answers with its sign-in page or a redirect to
+`https://auth.staging.hook-relay.dev/realms/hookrelay/...` (record which); a sign-in that ends on the
+dashboard's error page with `token_exchange_failed` in its log means the client secret was not set
+([deploy/README.md, step 7](../../deploy/README.md#provisioning-order)). Then, in a browser,
+register the two synthetic test accounts the game day needs (`gd-owner` and `gd-member`, on
+addresses of a mailbox the operator controls). SMTP is deferred, so each stops at email
+verification; marking them verified uses the **PROPOSED** procedure of
+[keycloak-operations.md](../runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-while-smtp-is-deferred-proposed),
+which needs the maintainer's approval for staging (handoff). This also exercises G-A2 (the temporary
+administrator from the runbook alone) when the operator is the non-author: record every deviation.
+
+## 16. Egress verification
+
+On the host as root:
+
+```bash
+/opt/hookrelay/deploy/egress/verify-egress.sh | tee "$GD_DIR/verify-egress-provisioning.txt"
+tail -n 1 "$GD_DIR/verify-egress-provisioning.txt"
+grep -E 'NOT CONFIGURED|NOT VERIFIED|FAIL' "$GD_DIR/verify-egress-provisioning.txt"
+```
+
+Expected: the last line `verify-egress: every expectation met`; the only `[NOT CONFIGURED]` line is
+the edge admission (decision D-07 has no provider for staging either); no `FAIL` and no
+`NOT VERIFIED` (the dashboard and Keycloak are running). If the first run fails during an image
+pull, run it again unchanged (as on the beta host, deployment log 2026-12-06).
+
+## 17. pgBackRest: stanza, schedules, first full backup
+
+On the host as root ([backup-restore.md, First setup on the host](backup-restore.md#first-setup-on-the-host)
+steps 3 and 4; [deploy/README.md, step 9](../../deploy/README.md#provisioning-order)):
+
+```bash
+/opt/hookrelay/scripts/backup/pgbackrest.sh stanza-create
+/opt/hookrelay/scripts/backup/pgbackrest.sh check
+install -m 0644 /opt/hookrelay/deploy/systemd/hookrelay-* /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now hookrelay-host-state.service
+systemctl enable --now hookrelay-backup-full.timer hookrelay-backup-diff.timer hookrelay-backup-verify.timer \
+  hookrelay-logical-dump.timer hookrelay-rabbitmq-export.timer hookrelay-storage-check.timer
+/opt/hookrelay/deploy/bin/host-state.py run-overdue; echo "exit=$?"
+/opt/hookrelay/deploy/bin/host-state.py status
+/opt/hookrelay/scripts/backup/pgbackrest.sh info
+compose exec -T postgres psql -U postgres -d hookrelay -At -c \
+  "SELECT archived_count, failed_count, last_archived_time FROM pg_stat_archiver"
+compose exec -T postgres psql -U postgres -d hookrelay -At -c \
+  "SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'"
+systemctl list-timers --all 'hookrelay-*' --no-pager
+```
+
+Expected: `stanza-create` and `check` succeed (a certificate error is
+[the CA bundle](backup-restore.md#tls-to-azure-blob-storage-the-ca-bundle-v011); a `403` means the
+storage firewall does not admit the staging subnet, which the maintainer fixes in Azure); `exit=0`;
+`host: unlocked` with a recent success for `backup-full`, `logical-dump`, `rabbitmq-export` and
+`backup-verify` and nothing `OVERDUE`; `info` lists one full backup with `status: ok` and the
+`aes-256-cbc` cipher; `failed_count` 0 and a recent `last_archived_time`; `0` `.ready` segments; six
+timers. The live backup access (the `rwdl` SAS from the store) is now verified; record the backup
+label (for example `20261213-...F`).
+
+## 18. Encrypted logical backups
+
+`host-state.py run-overdue` above ran the `logical-dump` job: `scripts/backup/pg-dump.sh` encrypted
+the dumps to `HOOKRELAY_DUMP_RECIPIENT` and uploaded them under `logical/`. Check on the host that no
+plaintext remains, then off the host that the uploaded files decrypt with the dump identity, which
+never leaves the workstation:
+
+```bash
+# host, root
+ls -l /var/backups/hookrelay/ | tail -n 8
+find /var/backups/hookrelay -name '*.dump' -print
+```
+
+Expected: `hookrelay-<UTC>.dump.age`, `keycloak-<UTC>.dump.age`, the two manifests and the `.sha256`
+of one stamp; `find` prints nothing (no unencrypted dump).
+
+```bash
+# workstation (the storage firewall admits the operator's address; --auth-mode key fetches the
+# account key from the management plane and never prints it)
+az storage blob list --account-name "$HR_STAGING_BACKUP_ACCOUNT" --container-name hookrelay-backups \
+  --prefix logical/ --auth-mode key --query "[].{name:name, size:properties.contentLength}" --output table
+stamp=<the UTC stamp listed, for example 20261213T091502Z>
+mkdir -p -m 0700 "$GD_LOCAL/dump-check" && cd "$GD_LOCAL/dump-check"
+for f in "hookrelay-$stamp.dump.age" "keycloak-$stamp.dump.age" "hookrelay-$stamp.sha256" \
+  "hookrelay-$stamp.manifest.json" "hookrelay-$stamp.manifest-after.json"; do
+  az storage blob download --account-name "$HR_STAGING_BACKUP_ACCOUNT" --container-name hookrelay-backups \
+    --name "logical/$f" --file "$f" --auth-mode key --no-progress --output none
+done
+shasum -a 256 -c "hookrelay-$stamp.sha256"
+pg_image=$(cat "$GD_LOCAL/release-$RC/postgres-image-digest.txt")
+for db in hookrelay keycloak; do
+  age -d -i "$HR_STAGING_DUMPS_AGEKEY" "$db-$stamp.dump.age" \
+    | docker run --rm -i --network none --entrypoint pg_restore "$pg_image" --list >/dev/null && echo "$db dump readable"
+done
+cd "$GD_LOCAL" && rm -rf "$GD_LOCAL/dump-check"
+```
+
+Expected: the files of the stamp under `logical/`; every `shasum` line `OK`; `hookrelay dump
+readable`, `keycloak dump readable`. The decrypted stream only passes through the pipe. A blob name
+that differs (the path prefix inside the container) is read from the listing; `pg-dump.sh`
+documents the naming.
+
+## 19. Restore verification with a scoped drill credential
+
+A repository drill only reads the repository, so it must not use the `rwdl` token of the store
+([deploy/azure/README.md, step 10](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta),
+"Restore drills use their own, read-only credential"). **Staging has no drill credential yet.** What
+is needed, and created here for the duration of the drill only: a second stored access policy on
+container `hookrelay-backups` of the staging backup storage account with permissions `rl` (read and
+list) and an expiry at most 24 hours ahead, a service SAS bound to it, and a drill-only directory
+in tmpfs holding that token and a copy of `pgbackrest-repo1-cipher-pass`, nothing else. The
+container then holds two of its five possible policies.
+
+Before tenants exist the host is idle, so the drill is `--latest`
+([backup-restore.md, Which repository drill](backup-restore.md#the-drill)). On the host as root:
+
+```bash
+compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT pg_switch_wal()'
+/opt/hookrelay/scripts/backup/pgbackrest.sh check
+compose exec -T postgres psql -U postgres -d hookrelay -At -f - < scripts/backup/manifest.sql > "$GD_DIR/expected.manifest.json"
+```
+
+On the workstation (the policy name is chosen here and kept in the private record only):
+
+```bash
+drill_policy="drill-$(date -u +%Y%m%d%H%M)"
+drill_expiry=$(date -u -v+12H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+12 hours' +%Y-%m-%dT%H:%M:%SZ)
+az storage container policy create --account-name "$HR_STAGING_BACKUP_ACCOUNT" --container-name hookrelay-backups \
+  --name "$drill_policy" --permissions rl --expiry "$drill_expiry" --auth-mode key
+(umask 077 && az storage container generate-sas --account-name "$HR_STAGING_BACKUP_ACCOUNT" --name hookrelay-backups \
+  --policy-name "$drill_policy" --https-only --auth-mode key --output tsv > "$GD_LOCAL/hookrelay-drill.sas")
+ssh hr-staging 'sudo install -d -m 0700 /run/hookrelay/drill-secrets && sudo tee /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key >/dev/null && sudo chmod 0400 /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key' < "$GD_LOCAL/hookrelay-drill.sas"
+rm -f "$GD_LOCAL/hookrelay-drill.sas"
+az storage container policy list --account-name "$HR_STAGING_BACKUP_ACCOUNT" --container-name hookrelay-backups --auth-mode key --output table
+```
+
+Expected: two policies, `rwdl` (the store's) and `rl` (the drill's) with the intended expiries. The
+token went from the workstation file to the host's tmpfs through the SSH session's standard input;
+nothing printed it. On the host as root:
+
+```bash
+install -m 0400 /run/hookrelay/secrets/pgbackrest-repo1-cipher-pass /run/hookrelay/drill-secrets/pgbackrest-repo1-cipher-pass
+ls /run/hookrelay/drill-secrets
+export HOOKRELAY_PGBACKREST_REPO_TYPE=azure
+export HOOKRELAY_PGBACKREST_AZURE_ACCOUNT=$(sed -n 's/^HOOKRELAY_BACKUP_AZURE_ACCOUNT=//p' /opt/hookrelay/deploy/.env.prod)
+export HOOKRELAY_PGBACKREST_REPO_PATH=$(sed -n 's/^HOOKRELAY_PGBACKREST_REPO_PATH=//p' /opt/hookrelay/deploy/.env.prod)
+scripts/backup/restore-drill.sh --image "$(cat deploy/postgres-image-digest.txt)" --latest \
+  --secrets-dir /run/hookrelay/drill-secrets --expected "$GD_DIR/expected.manifest.json" \
+  --app-check "$(cat /var/lib/hookrelay/releases/image-digest.txt)" --expect-keycloak-realm \
+  --report "$GD_DIR/drill-report-provisioning.json" --max-rto 7200; echo "exit=$?"
+rm -rf /run/hookrelay/drill-secrets
+unset HOOKRELAY_PGBACKREST_REPO_TYPE HOOKRELAY_PGBACKREST_AZURE_ACCOUNT HOOKRELAY_PGBACKREST_REPO_PATH
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["status"], r["mode"], r["rto_seconds"], r["flyway_version"], r["app_readiness_http_status"], r["keycloak_realm_rows"], r["problems"])' "$GD_DIR/drill-report-provisioning.json"
+docker ps -a --filter name=hrdrill- --format '{{.Names}}'; docker volume ls --filter name=hrdrill- -q
+```
+
+Expected: exactly the two files; `restore-drill: PASS (latest), rto_seconds=...`, `exit=0`; the
+report line `PASS latest <seconds> <version> 200 1 []`; no `hrdrill-` container or volume left. Then
+revoke the drill credential from the workstation and wait for revocation (at most 30 seconds):
+
+```bash
+az storage container policy delete --account-name "$HR_STAGING_BACKUP_ACCOUNT" --container-name hookrelay-backups \
+  --name "$drill_policy" --auth-mode key
+sleep 35
+az storage container policy list --account-name "$HR_STAGING_BACKUP_ACCOUNT" --container-name hookrelay-backups --auth-mode key --output table
+```
+
+Expected: one policy left, the store's `rwdl`. This is the first host drill of
+[backup-restore.md](backup-restore.md#schedules-private-beta-host) ("monthly (first run: step R9.2)")
+for staging; the game day's GD-4 repeats a destructive point-in-time restore under load.
+
+## 20. Synthetic tenants and end-to-end delivery acceptance
+
+The tenants are created the way a customer would create them: in the dashboard with the test
+account `gd-owner` (section 15), organizations `gd-tenant-a`, `gd-tenant-b` and `gd-tenant-c` with
+one project each (`gd-a`, `gd-b`, `gd-c`) and one API key per project
+([README, Creating API keys](../../README.md#creating-api-keys)). Each key is shown once: paste it
+straight into its file on the receiver host, in tmpfs, and nowhere else (synthetic staging keys; the
+same handling as a real key):
+
+```bash
+# receiver, as deploy
+install -d -m 0700 "$XDG_RUNTIME_DIR/hr-gameday"
+for t in a b c; do (umask 077; printf 'paste key %s, then Ctrl-D: ' "$t"; cat > "$XDG_RUNTIME_DIR/hr-gameday/key-$t"); done
+for t in a b c; do (umask 077; printf 'X-Api-Key: %s\n' "$(tr -d '\n' < "$XDG_RUNTIME_DIR/hr-gameday/key-$t")" > "$XDG_RUNTIME_DIR/hr-gameday/hdr-$t"); done
+wc -c "$XDG_RUNTIME_DIR"/hr-gameday/key-?
+```
+
+Expected: three key files of 65 bytes or so (`hr_live_<12>_<43>` plus a newline); nothing echoed.
+`curl -H @file` reads the header from the file, so no key appears on a command line. Endpoints and
+subscriptions (one per tenant for the game day, plus a dead-letter endpoint for tenant A), each
+endpoint's signing secret saved once, in the same directory:
+
+```bash
+cd "$XDG_RUNTIME_DIR/hr-gameday"
+API=https://api.staging.hook-relay.dev
+R=https://receiver.staging.hook-relay.dev
+create() {  # create <tenant> <name> <path> <event type>
+  curl -fsS -H @"hdr-$1" -H 'Content-Type: application/json' \
+    --data "{\"url\":\"$R$3?ep=$2\",\"description\":\"game day $2\"}" "$API/v1/endpoints" \
+    | python3 -c 'import json,sys,os; d=json.load(sys.stdin); n=sys.argv[1]; os.umask(0o077); open("secret-"+n,"w").write(d["signingSecret"]); open("endpoint-"+n,"w").write(d["id"]); print(n, d["id"], d["url"], d["enabled"])' "$2"
+  curl -fsS -o /dev/null -w "subscription $2 %{http_code}\n" -X PUT -H @"hdr-$1" "$API/v1/endpoints/$(cat "endpoint-$2")/subscriptions/$4"
+}
+create a a1 /hook/ok gd.load
+create b b1 /hook/ok gd.load
+create a a-dlq /hook/gone gd.dlq
+create c c1 /hook/ok gd.load
+```
+
+Expected: four lines `<name> <uuid> https://receiver.staging.hook-relay.dev/hook/...?ep=<name> True`
+and four `subscription <name> 201`. The query `?ep=<name>` keeps each endpoint's URL unique in its
+project and names the endpoint in the receiver's ledger; the receiver routes on the path only.
+
+The acceptance check of [deploy/staging-receiver/README.md](../../deploy/staging-receiver/README.md#acceptance-check-criterion-13-of-remediation-step-r83)
+(R8.3 criterion 13), with the signature verified independently of the receiver:
+
+```bash
+event=$(curl -fsS -H @hdr-a -H 'Content-Type: application/json' -H "Idempotency-Key: gd-accept-$(date -u +%s)" \
+  --data '{"eventType":"gd.load","data":{"acceptance":true}}' "$API/v1/events" | python3 -c 'import json,sys; print(json.load(sys.stdin)["eventId"])')
+sleep 5
+curl -fsS -H @hdr-a "$API/v1/events/$event/deliveries" | python3 -c 'import json,sys; d=json.load(sys.stdin)["deliveries"][0]; print(d["id"], d["status"]); open("acceptance-delivery","w").write(d["id"])'
+curl -fsS -H @hdr-a "$API/v1/deliveries/$(cat acceptance-delivery)/attempts" | python3 -c 'import json,sys; a=json.load(sys.stdin)["attempts"]; print(len(a), [(x["outcome"], x.get("httpStatus")) for x in a])'
+sudo grep -c -F "\"webhook-id\":\"$(cat acceptance-delivery)\"" /srv/hookrelay-data/receiver-log/requests.jsonl
+sudo python3 - "$(cat acceptance-delivery)" "$PWD/secret-a1" <<'PY'
+import base64, importlib.util, json, sys
+spec = importlib.util.spec_from_file_location('vc', '/opt/hookrelay/scripts/verify-compose.py')
+vc = importlib.util.module_from_spec(spec); spec.loader.exec_module(vc)
+delivery, secret = sys.argv[1], open(sys.argv[2]).read().strip()
+for line in open('/srv/hookrelay-data/receiver-log/requests.jsonl'):
+    entry = json.loads(line)
+    if entry['headers'].get('webhook-id') == delivery:
+        body = base64.b64decode(entry['body_b64'])
+        ok = vc.verify_webhook_signature(secret, entry['headers'], body, now=int(entry['headers']['webhook-timestamp']))
+        print(entry['path'], 'signature', 'valid' if ok else 'INVALID')
+PY
+```
+
+Expected: `<delivery id> DELIVERED`; `1 [('SUCCEEDED', 200)]`; `1` ledger line; `/hook/ok?ep=a1
+signature valid`. (Field names follow [`docs/openapi.yaml`](../openapi.yaml); if a field differs in
+the release, use the release's contract and record the difference.) The empty `JAVA_TOOL_OPTIONS`
+of section 13 completes criterion 13; a `TLS_FAILURE` attempt fails it. Copy the delivery and
+attempt JSON (no secret is in them) to the evidence file of the game day.
+
+## 21. Host security, egress, resources and health
+
+On the host as root (and after every later redeploy):
+
+```bash
+ss -lntup | grep -v -E '127\.0\.0\.(1|53)|::1' | awk '{print $1, $5, $7}'
+nft list table inet hookrelay_egress | grep -c counter
+/opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded
+/opt/hookrelay/deploy/bin/deploy.sh --check
+/opt/hookrelay/deploy/bin/host-state.py status
+cat /run/hookrelay/state/hookrelay-host.prom | grep -E '^hookrelay_host_(unlocked|secret_storage_ok) '
+docker inspect --format '{{.Name}} ro={{.HostConfig.ReadonlyRootfs}} caps={{.HostConfig.CapDrop}} user={{.Config.User}} restarts={{.RestartCount}}' $(compose ps -q)
+compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
+docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
+free -m; df -h / /srv/hookrelay-data
+mgmt /actuator/health/readiness | head -n 1; mgmt /actuator/health/liveness | head -n 1
+unattended-upgrade --dry-run 2>&1 | tail -n 2; apt-mark showhold
+```
+
+Expected: listening sockets only for SSH (22) and Caddy's `0.0.0.0:80`, `0.0.0.0:443` (TCP and UDP)
+besides loopback; the counters present; `--verify-loaded` and `--check` pass; `host: unlocked`,
+`hookrelay_host_unlocked 1`, `hookrelay_host_secret_storage_ok 1`; every container `ro=true`,
+`caps=[ALL]` and a non-root user; only Caddy with ports; each container below its limit; at least
+2 GiB `available` while idle; disks below 80 %; readiness and liveness `200`; the four Docker
+packages held. From the workstation, the section 5 port check again (every line `closed`) and the CPU
+credits of section 4.
+
+## 22. Lock and deallocate
+
+Lock the host before a deallocation that is not the end of the environment's life, so that no
+rendered secret is in memory when the VM stops ([host-unlock.md, Rollback](../runbooks/host-unlock.md#rollback)).
+On the host as root:
+
+```bash
+docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml stop
+rm -rf /run/hookrelay/secrets /run/hookrelay/gameday
+find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' \) -exec rm -rf -- {} +
+/opt/hookrelay/deploy/bin/host-state.py lock
+```
+
+On the receiver as `deploy`: `rm -rf "$XDG_RUNTIME_DIR/hr-gameday"` (or keep it until the evidence is
+analysed; it is tmpfs and gone at the deallocation anyway), then the receiver project may keep
+running until the deallocation. From the workstation:
+
+```bash
+for vm in hr-staging hr-staging-receiver; do az vm deallocate --resource-group "$HR_RG" --name "$vm"; done
+for vm in hr-staging hr-staging-receiver; do
+  az vm get-instance-view --resource-group "$HR_RG" --name "$vm" \
+    --query "instanceView.statuses[?starts_with(code, 'PowerState/')].displayStatus" --output tsv
+done
+az vm auto-shutdown --resource-group "$HR_RG" --name hr-staging --time 1900 --email <operator mailbox>
+az vm auto-shutdown --resource-group "$HR_RG" --name hr-staging-receiver --time 1900 --email <operator mailbox>
+```
+
+Expected: `VM deallocated` twice (`VM stopped` means it is still billed: deallocate again). Never
+deallocate with `--hibernate true`: hibernation writes memory, and with it the rendered secrets, to
+the OS disk. Record the session in the [deployment log](deployment-log.md) with the commands run
+and their results, sanitized as that log's header says.
