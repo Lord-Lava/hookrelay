@@ -566,7 +566,7 @@ for h in api.staging.hook-relay.dev auth.staging.hook-relay.dev app.staging.hook
   echo "== $h"
   cert=$(openssl s_client -connect "$h:443" -servername "$h" -verify_return_error </dev/null 2>/dev/null | openssl x509 -noout -text)
   printf '%s\n' "$cert" | grep -E 'Issuer:|Subject:|DNS:|Not After'
-  # OpenSSL prints "O=Let's Encrypt", LibreSSL and older OpenSSL "O = Let's Encrypt"
+  # OpenSSL 3 prints "O = Let's Encrypt", LibreSSL "O=Let's Encrypt"
   if printf '%s\n' "$cert" | grep -E 'Issuer:' | grep -qE "O ?= ?Let's Encrypt"; then echo "issuer ok"; else echo "ISSUER IS NOT LET'S ENCRYPT"; fi
 done
 curl -sS -o /dev/null -D - https://api.staging.hook-relay.dev/v1/endpoints | grep -i -E '^(HTTP|strict-transport-security)'

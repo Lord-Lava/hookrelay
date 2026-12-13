@@ -1025,9 +1025,12 @@ if [ "$n1_status" -eq 0 ]; then
 else
   # a failed deployment records nothing, so --rollback would redeploy the release BEFORE the
   # candidate; redeploy the candidate itself, the image .env.prod names (the one deploy.sh printed)
-  [ "$(sed -n 's/^HOOKRELAY_IMAGE=//p' /opt/hookrelay/deploy/.env.prod)" = "$(cat /opt/hookrelay/deploy/.last-good)" ] \
-    && echo ".env.prod names the recorded candidate" || echo "MISMATCH: stop, compare with deploy.sh's printed command"
-  /opt/hookrelay/deploy/bin/deploy.sh; echo "candidate redeploy exit=$?"
+  if [ "$(sed -n 's/^HOOKRELAY_IMAGE=//p' /opt/hookrelay/deploy/.env.prod)" = "$(cat /opt/hookrelay/deploy/.last-good)" ]; then
+    echo ".env.prod names the recorded candidate"
+    /opt/hookrelay/deploy/bin/deploy.sh; echo "candidate redeploy exit=$?"
+  else
+    echo "MISMATCH: stop, nothing redeployed; compare with deploy.sh's printed command"
+  fi
 fi
 cat /opt/hookrelay/deploy/.last-good /opt/hookrelay/deploy/.last-good.previous
 ```
@@ -1235,7 +1238,7 @@ game day; that is possible only for the rules with a live trigger above: record 
   bare cookie name in prose is not a secret, `__Host-hr_session=` followed by a value is):
 
   ```bash
-  grep -nE "whsec[_]|hr_live[_]|SIGNING_ENCRYPTION_KEY[=].+|AGE-SECRET-KEY[-]|[?&]sig[=]|eyJ[A-Za-z0-9_-]{20,}|__Host-hr[_][a-z_]+[=]" docs/verification/GAME_DAY_*.md; echo "matches: $?"
+  grep -nE "whsec[_]|hr_live[_]|SIGNING_ENCRYPTION_KEY[=].+|AGE-SECRET-KEY[-]|[?&]sig[=]|eyJ[A-Za-z0-9_-]{20,}|__Host-hr[_][a-z_]+[=][^[:space:]\`;]+" docs/verification/GAME_DAY_*.md; echo "matches: $?"
   python3 scripts/check-docs-placeholders.py
   ```
 
