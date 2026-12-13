@@ -1,6 +1,6 @@
 # HookRelay v0.3.0 staging deployment report
 
-**2026-12-13 (UTC) · R9.2 staging preparation · PASS on the current VM boot**
+**2026-12-13 (UTC) · R9.2 staging preparation · PASS on the current VM boot, except the runner's own section 13 assertions, which did not run and are pending re-verification ([correction of 2026-12-14](#correction-2026-12-14))**
 
 The initial staging deployment completed sections 3–21 of the [staging deployment runbook](staging-deployment.md). The staging app and receiver were left running; the application host was left unlocked. Beta and production were not changed. The actual game-day exercises and section 22 cleanup were not run.
 
@@ -29,6 +29,31 @@ The runner passed **29 offline tests** and ShellCheck after the final code chang
 
 ## Known limits and handoff
 
-- **No unresolved failures in the readiness checks run.** SMTP is intentionally off on staging, so self-registration does not send verification mail. Use the pre-verified synthetic accounts. Source-IP admission at the public web edge was not configured for this staging run; the egress checks passed as configured.
+- **No unresolved failures in the readiness checks that ran.** The runner's own section 13 assertions did not run; they are pending re-verification (see the correction below). SMTP is intentionally off on staging, so self-registration does not send verification mail. Use the pre-verified synthetic accounts. Source-IP admission at the public web edge was not configured for this staging run; the egress checks passed as configured.
 - The existing **19:00 UTC** auto-shutdown was left in place. A reboot or deallocation clears the receiver's in-memory test keys and signing secrets. Before game day after a reboot, follow the runbook's unlock, receiver restart, re-key, and acceptance replay steps.
 - Keycloak setup and webhook acceptance were performed by the assistant on the maintainer's behalf. These results are delegated preparation evidence, not an independently executed maintainer game day. No failure-injection exercise or live database restore was run.
+
+## Correction (2026-12-14)
+
+An independent review of the runner found that its own section 13 assertions did not run on
+2026-12-13, although the runner recorded section 13 as passed. This record is otherwise unchanged.
+
+- **Cause.** The runner sent section 13's check script to the host on standard input
+  (`sudo -n bash -s`). `deploy.sh --check`, the first check after the container checks, runs
+  `docker compose exec -T`, which forwards standard input: it read the rest of the script, so the
+  remote shell reached the end of its input and exited 0 without running the remaining checks.
+- **Did not run:** Flyway at the release's newest migration, the Keycloak realm row, backend
+  readiness 200, the PostgreSQL volume on the data disk, the host unlocked, no `.unlock.*` or
+  `.render-secrets.*` residue, an empty `JAVA_TOOL_OPTIONS` with no SSL-bundle or trust-store
+  variable, the Prometheus targets, the private heartbeat route and Grafana's health.
+- **Did run:** the unlock and `deploy.sh`'s own deployment smoke (API 401 with HSTS, the monitoring
+  stack, the sign-in host's discovery document, the dashboard's `/healthz`), the runner's check of
+  nine running, healthy containers without a restart, and `deploy.sh --check` itself (the remote
+  shell's exit status 0 was its status). Static
+  inspection of the runner's other remote scripts found no other command that forwards its standard
+  input this way.
+- **Status.** Section 13 is pending re-verification with `scripts/deploy-staging.sh --recheck 13`,
+  which also adds the runbook's `ssl-bundle:` and `compose config` checks. Until it passes, the
+  `JAVA_TOOL_OPTIONS` part of criterion 13 is unverified. The runner now reads every remote script
+  completely before running it, with standard input from `/dev/null`, and requires a per-call
+  completion token as the script's last output line.

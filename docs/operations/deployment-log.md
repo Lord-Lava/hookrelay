@@ -132,3 +132,22 @@ policy, its expiry and the operations repository's commits are kept in the priva
 - **Backup storage:** `<staging-backup-storage-account>`, StorageV2, Standard LRS, Hot, TLS 1.2 minimum, HTTPS only, anonymous access off; default action deny, bypass none, network rules for `hr-staging-subnet` and the operator's address; container `hookrelay-backups`; blob and container soft delete 7 days; lifecycle rule `hookrelay-backups/logical/` deleted after 21 days. Credential: a container SAS (`rwdl`, HTTPS only) under a stored access policy whose name and expiry are in the private record (rotate it before the expiry: deploy/azure/README.md step 10), stored only encrypted in SOPS. pgBackRest initialisation, backup and restore: not done yet.
 - **Secrets:** `hookrelay.staging.enc.yaml` in the private operations repository (branch `main`) with nine secrets at provisioning (2026-12-11; eleven since 2026-12-13, when `grafana-admin-password` and `keycloak-smtp-password` were added: [staging-deployment.md, section 1.1](staging-deployment.md#11-provisioned-and-verified-by-the-maintainer-2026-12-11)); Keycloak SMTP disabled; beta and escrow stores unchanged. Classic X25519 identities off the VMs: staging host (recipient `age1p9w06d2x...`) and staging logical dumps (recipient `age1rpzdpked...`). Isolation `9/9` passed (maintainer decrypts all three stores; the beta host identity only beta; the staging host identity only staging). **The offline backup of the new staging identities is not confirmed** (2026-12-11). *Closed on 2026-12-13 by a maintainer-approved deviation:* the three identities (the staging host and logical-dump age identities and the staging SSH key) were verified and copied to a protected local laptop backup; the maintainer accepted the residual risk.
 - **Not yet done:** everything of [staging-deployment.md](staging-deployment.md) sections 3 to 22, and the game day.
+
+---
+
+## Staging `v0.3.0` deployment (`hookrelay-staging`, `2026-12-13`)
+
+Sections 3 to 21 of [staging-deployment.md](staging-deployment.md) on `hr-staging` and
+`hr-staging-receiver`, run with the guided runner `scripts/deploy-staging.sh` from the operator
+workstation. The full record is [staging-deployment-report-2026-12-13.md](staging-deployment-report-2026-12-13.md).
+Sanitized as this log's header says; the staging backup account, the drill's stored access policy,
+its expiry and the operator's address stay in the private record. Beta and production were not
+changed.
+
+- **Release:** `v0.3.0` at `262fa2f66f80b7d87f049a013078b8dd7308f18c` checked out on both hosts; the release image digests, their signatures and the applicable SBOM attestations verified; the `v0.2.1` rollback image's signature and SBOM attestation verified.
+- **Edge and identity:** Let's Encrypt certificates for the four names; API `401` with HSTS, public actuator `404`, OIDC discovery advertising `S256` with the dashboard client requiring it. Realm configured, `gd-owner` and `gd-member` created with verified synthetic aliases, temporary administrator removed, Keycloak SMTP off (delegated: done by the assistant on the maintainer's behalf).
+- **Backups and restore:** first encrypted pgBackRest full backup; WAL archiving recovered from startup retries with no segment queued; HookRelay and Keycloak logical dumps verified off-host by checksum and a streamed `pg_restore --list` without a plaintext file; isolated `--latest` restore drill `PASS` in 30 seconds (readiness `200`, Keycloak realm present), its read-and-list credential revoked afterwards.
+- **Delivery acceptance:** one synthetic event gave exactly one successful attempt (HTTP `200`) and one receiver ledger entry; the signature verified independently (delegated).
+- **Final audit:** nine application containers hardened and healthy; all 20 internal-port probes from outside closed or filtered; 5,803 MiB available; root and data disks at 28 % and 1 %.
+- **Left as:** both VMs running and `hr-staging` unlocked at the end of the run, with the 19:00 UTC auto-shutdown kept; section 22 not run.
+- **Correction (`2026-12-14`):** the runner's own section 13 assertions did not run (a `docker compose exec -T` inside `deploy.sh --check` read the rest of the check script from standard input), while `deploy.sh`'s deployment smoke did. Section 13 is pending re-verification with `scripts/deploy-staging.sh --recheck 13` ([report, correction](staging-deployment-report-2026-12-13.md#correction-2026-12-14)).
