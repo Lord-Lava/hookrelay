@@ -70,7 +70,7 @@ class NotificationEmailPropertiesTest {
     assertThat(properties.worker().maxBatchesPerTick()).isEqualTo(4);
     assertThat(properties.worker().tickBudget()).isEqualTo(Duration.ofSeconds(60));
     assertThat(properties.worker().lease()).isEqualTo(Duration.ofSeconds(120));
-    assertThat(properties.worker().minSendInterval()).isEqualTo(Duration.ofMillis(200));
+    assertThat(properties.worker().minSendInterval()).isEqualTo(Duration.ofSeconds(1));
     assertThat(properties.worker().instanceId()).matches("[A-Za-z0-9._:-]{1,80}");
     assertThat(properties.retry().maxAge()).isEqualTo(Duration.ofHours(23));
     assertThat(properties.retry().maxAttempts()).isEqualTo(40);
@@ -80,8 +80,8 @@ class NotificationEmailPropertiesTest {
     assertThat(properties.holds().authPause()).isEqualTo(Duration.ofMinutes(5));
     assertThat(properties.holds().authPauseMax()).isEqualTo(Duration.ofMinutes(30));
     assertThat(properties.holds().quotaRecheck()).isEqualTo(Duration.ofHours(1));
-    assertThat(properties.budget().dailyLimit()).isEqualTo(60);
-    assertThat(properties.budget().monthlyLimit()).isEqualTo(1500);
+    assertThat(properties.budget().dailyLimit()).isEqualTo(20);
+    assertThat(properties.budget().monthlyLimit()).isEqualTo(500);
     assertThat(properties.invitations().reminderAfter()).isEqualTo(Duration.ofHours(72));
     assertThat(properties.invitations().reminderMinRemaining()).isEqualTo(Duration.ofHours(24));
     assertThat(properties.invitations().remindersEnabled()).isTrue();
@@ -195,6 +195,7 @@ class NotificationEmailPropertiesTest {
         "budget.daily-limit=1000000,budget.monthly-limit=0",
         "budget.daily-limit=1000000,budget.monthly-limit=1000000",
         "budget.monthly-limit=0",
+        "budget.monthly-limit=20",
         "budget.monthly-limit=60",
         "budget.monthly-limit=61",
         "budget.monthly-limit=99999999",
@@ -297,7 +298,7 @@ class NotificationEmailPropertiesTest {
         "budget.daily-limit=1000001,budget.monthly-limit=0|budget.daily-limit",
         "budget.monthly-limit=-1|budget.monthly-limit",
         "budget.monthly-limit=100000001|budget.monthly-limit",
-        "budget.monthly-limit=59|budget.daily-limit must not exceed budget.monthly-limit",
+        "budget.monthly-limit=19|budget.daily-limit must not exceed budget.monthly-limit",
         "invitations.reminder-after=59m|invitations.reminder-after",
         "invitations.reminder-after=2505601s|invitations.reminder-after",
         "invitations.reminder-min-remaining=59m|invitations.reminder-min-remaining",
@@ -338,8 +339,8 @@ class NotificationEmailPropertiesTest {
 
   @Test
   void givenLeaseShorterThanBatchBudget_whenBound_thenStartupFails() {
-    // Given: 3 x (15 s + 200 ms) + 10 s = 55.6 s
-    Map<String, String> settings = settings("worker.lease=55s");
+    // Given: 3 x (15 s + 1 s) + 10 s = 58 s
+    Map<String, String> settings = settings("worker.lease=57s");
 
     // When & Then
     assertThatThrownBy(() -> bind(settings))
@@ -349,14 +350,14 @@ class NotificationEmailPropertiesTest {
                     PREFIX
                         + "worker.lease must be at least worker.batch-size x (resend.total-timeout"
                         + " + worker.min-send-interval) + 10s"));
-    assertThat(bind(settings("worker.lease=56s")).worker().lease())
-        .isEqualTo(Duration.ofSeconds(56));
+    assertThat(bind(settings("worker.lease=58s")).worker().lease())
+        .isEqualTo(Duration.ofSeconds(58));
   }
 
   @Test
   void givenTickBudgetPlusBatchAbove110Seconds_whenBound_thenStartupFails() {
-    // Given: 65 s + 3 x 15.2 s = 110.6 s
-    Map<String, String> settings = settings("worker.tick-budget=65s");
+    // Given: 63 s + 3 x 16 s = 111 s
+    Map<String, String> settings = settings("worker.tick-budget=63s");
 
     // When & Then
     assertThatThrownBy(() -> bind(settings))
@@ -364,8 +365,8 @@ class NotificationEmailPropertiesTest {
             assertThat(messageChain(failure))
                 .contains(PREFIX + "worker.tick-budget + worker.batch-size x")
                 .contains("must be at most 110s"));
-    assertThat(bind(settings("worker.tick-budget=64s")).worker().tickBudget())
-        .isEqualTo(Duration.ofSeconds(64));
+    assertThat(bind(settings("worker.tick-budget=62s")).worker().tickBudget())
+        .isEqualTo(Duration.ofSeconds(62));
   }
 
   @Test

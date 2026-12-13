@@ -392,7 +392,14 @@ check_email_settings() {
 		fail "HOOKRELAY_EMAIL_ENABLED=true requires HOOKRELAY_EMAIL_FROM_ADDRESS, an address on the sending domain"
 	[[ $(setting HOOKRELAY_EMAIL_REPLY_TO) =~ ^([A-Za-z0-9._+-]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)?$ ]] ||
 		fail "HOOKRELAY_EMAIL_REPLY_TO must be empty or an email address"
+	# The example.com values of deploy/.env.prod.example are placeholders, as for the host names
+	# (decision D-E62): each environment sends from its own verified domain (decision D-E59).
 	local name
+	for name in HOOKRELAY_EMAIL_FROM_ADDRESS HOOKRELAY_EMAIL_REPLY_TO; do
+		if [[ $(setting "$name") =~ @(.+\.)?(example\.(com|net|org)|example|invalid|localhost)$ ]]; then
+			fail "$name is still a placeholder (use an address on the environment's sending domain)"
+		fi
+	done
 	for name in HOOKRELAY_EMAIL_BUDGET_DAILY HOOKRELAY_EMAIL_BUDGET_MONTHLY; do
 		[[ $(setting "$name") =~ ^[0-9]{0,9}$ ]] || fail "$name must be empty or a whole number (0 turns the window off)"
 	done

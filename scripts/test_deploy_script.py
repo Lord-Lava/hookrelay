@@ -1305,9 +1305,9 @@ class DeployScriptTest(unittest.TestCase):
     def test_givenEmailEnabledWithASender_whenChecked_thenAccepted(self):
         # Given
         self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
-                      HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.example.com',
-                      HOOKRELAY_EMAIL_FROM_NAME='HookRelay', HOOKRELAY_EMAIL_REPLY_TO='support@example.com',
-                      HOOKRELAY_EMAIL_BUDGET_DAILY='60', HOOKRELAY_EMAIL_BUDGET_MONTHLY='1500')
+                      HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.beta.hook-relay.dev',
+                      HOOKRELAY_EMAIL_FROM_NAME='HookRelay', HOOKRELAY_EMAIL_REPLY_TO='support@hook-relay.dev',
+                      HOOKRELAY_EMAIL_BUDGET_DAILY='40', HOOKRELAY_EMAIL_BUDGET_MONTHLY='1000')
 
         # When
         result = self.run_function('check_environment_syntax; check_email_settings')
@@ -1338,7 +1338,8 @@ class DeployScriptTest(unittest.TestCase):
             with self.subTest(name=name):
                 # Given
                 self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
-                              HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.example.com', **{name: value})
+                              HOOKRELAY_EMAIL_FROM_ADDRESS='notifications@notify.staging.hook-relay.dev',
+                              **{name: value})
 
                 # When
                 result = self.run_function('check_email_settings')
@@ -1346,6 +1347,50 @@ class DeployScriptTest(unittest.TestCase):
                 # Then
                 self.assertEqual(1, result.returncode, name)
                 self.assertIn(name, result.stderr)
+
+    def test_givenPlaceholderSenderOrReplyTo_whenChecked_thenRefusedNamingTheVariable(self):
+        # The .env.prod.example values and the other reserved names (decision D-E62)
+        cases = {'example sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@notify.example.com'),
+                 'example.org sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@example.org'),
+                 'invalid sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@mail.invalid'),
+                 'localhost sender': ('HOOKRELAY_EMAIL_FROM_ADDRESS', 'notifications@localhost'),
+                 'example reply-to': ('HOOKRELAY_EMAIL_REPLY_TO', 'support@example.com')}
+        for label, (name, value) in cases.items():
+            with self.subTest(label):
+                # Given
+                values = {'HOOKRELAY_EMAIL_FROM_ADDRESS': 'notifications@notify.beta.hook-relay.dev', name: value}
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true', **values)
+
+                # When
+                result = self.run_function('check_email_settings')
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn(f'{name} is still a placeholder', result.stderr)
+
+    def test_givenDomainsMerelyContainingExample_whenChecked_thenAccepted(self):
+        for address in ('notifications@counterexample.com', 'notifications@example-mail.dev'):
+            with self.subTest(address):
+                # Given
+                self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_EMAIL_ENABLED='true',
+                              HOOKRELAY_EMAIL_FROM_ADDRESS=address)
+
+                # When
+                result = self.run_function('check_email_settings')
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenEnvironmentExample_whenRead_thenEmailBudgetsAreTheOverlayDefaults(self):
+        # Given
+        example = (DEPLOY_SCRIPT.parent.parent / '.env.prod.example').read_text(encoding='utf-8')
+        overlay = (DEPLOY_SCRIPT.parent.parent / 'compose.email.yml').read_text(encoding='utf-8')
+
+        # When / Then: one documented default per window (a third of the backends' share, D-E60)
+        self.assertIn('\nHOOKRELAY_EMAIL_BUDGET_DAILY=20\n', example)
+        self.assertIn('\nHOOKRELAY_EMAIL_BUDGET_MONTHLY=500\n', example)
+        self.assertIn('${HOOKRELAY_EMAIL_BUDGET_DAILY:-20}', overlay)
+        self.assertIn('${HOOKRELAY_EMAIL_BUDGET_MONTHLY:-500}', overlay)
 
     def test_givenEmailEnabledWithoutTheKeyFile_whenSecretChecked_thenRefusedNamingTheFile(self):
         # Given

@@ -155,8 +155,9 @@ public record NotificationEmailProperties(
    * @param maxBatchesPerTick claims per tick (default 4, 1 to 20)
    * @param tickBudget no new claim after this much of a tick (default 60 s, 1 s to 100 s)
    * @param lease lease of a claimed row (default 120 s, 30 s to 10 min)
-   * @param minSendInterval least time between two sends of this instance (default 200 ms, 0 to 10
-   *     s)
+   * @param minSendInterval least time between two sends of this instance (default 1 s, 0 to 10 s;
+   *     at most one request a second per instance, so three environments of one shared team use 3
+   *     of its 10 requests a second, D-E61)
    */
   public record Worker(
       String instanceId,
@@ -202,7 +203,7 @@ public record NotificationEmailProperties(
       minSendInterval =
           within(
               minSendInterval,
-              Duration.ofMillis(200),
+              Duration.ofSeconds(1),
               Duration.ZERO,
               Duration.ofSeconds(10),
               "worker.min-send-interval");
@@ -334,15 +335,16 @@ public record NotificationEmailProperties(
    * decisions D-E35 and D-E45): emails per UTC calendar day and per UTC calendar month; 0 turns a
    * window off.
    *
-   * @param dailyLimit emails per UTC day (default 60, the maintainer's starting value; 0 to
-   *     1,000,000)
-   * @param monthlyLimit emails per UTC month (default 1,500; 0 to 100,000,000)
+   * @param dailyLimit emails per UTC day (default 20, a third of the backends' 60 on the shared
+   *     team, D-E60; 0 to 1,000,000)
+   * @param monthlyLimit emails per UTC month (default 500, a third of the backends' 1,500, D-E60; 0
+   *     to 100,000,000)
    */
   public record Budget(Integer dailyLimit, Integer monthlyLimit) {
 
     public Budget {
-      dailyLimit = within(dailyLimit, 60, 0, 1_000_000, "budget.daily-limit");
-      monthlyLimit = within(monthlyLimit, 1_500, 0, 100_000_000, "budget.monthly-limit");
+      dailyLimit = within(dailyLimit, 20, 0, 1_000_000, "budget.daily-limit");
+      monthlyLimit = within(monthlyLimit, 500, 0, 100_000_000, "budget.monthly-limit");
       if (dailyLimit > 0 && monthlyLimit > 0 && dailyLimit > monthlyLimit) {
         throw new IllegalArgumentException(
             PREFIX + "budget.daily-limit must not exceed budget.monthly-limit");

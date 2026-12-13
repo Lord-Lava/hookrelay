@@ -424,9 +424,10 @@ hookrelay:
         tick-budget: 60s
         # Lease of a claimed row (30s to 10m), at least the batch time plus 10s.
         lease: 120s
-        # Least time between two provider requests of this instance (0 to 10s); Resend's team limit
-        # is 10 requests per second.
-        min-send-interval: 200ms
+        # Least time between two provider requests of this instance (0 to 10s). At most one request
+        # a second per instance leaves most of the shared Resend team's 10 requests per second to
+        # the other environments, Keycloak and Alertmanager (docs/EMAIL_PLAN.md D-E61).
+        min-send-interval: 1s
       retry:
         # The governing bound (1h to 23h, approved 2026-12-12): a message fails EXPIRED this long
         # after it first became due, so every retry stays inside Resend's 24-hour idempotency window.
@@ -450,12 +451,15 @@ hookrelay:
         # next 00:00 UTC.
         quota-recheck: 1h
       budget:
-        # This environment's share of the provider account's quota (docs/EMAIL_PLAN.md Section 7.5):
-        # emails per UTC calendar day (0 = off, up to 1,000,000; 60 is the maintainer's starting
-        # value) and per UTC calendar month (0 = off, up to 100,000,000). Messages beyond it wait,
-        # unchanged, for the next window, and fail EXPIRED only at their deadline.
-        daily-limit: ${HOOKRELAY_EMAIL_BUDGET_DAILY:60}
-        monthly-limit: ${HOOKRELAY_EMAIL_BUDGET_MONTHLY:1500}
+        # This environment's share of the one Resend team that staging, the beta and production
+        # share with Keycloak and Alertmanager (docs/EMAIL_PLAN.md Section 7.5, D-E58 and D-E60):
+        # emails per UTC calendar day (0 = off, up to 1,000,000) and per UTC calendar month (0 =
+        # off, up to 100,000,000). The backends' shares sum to at most 60 per day and 1,500 per
+        # month across every environment; the defaults are a third of that, the beta sets 40 and
+        # 1000. Messages beyond the budget wait, unchanged, for the next window, and fail EXPIRED
+        # only at their deadline.
+        daily-limit: ${HOOKRELAY_EMAIL_BUDGET_DAILY:20}
+        monthly-limit: ${HOOKRELAY_EMAIL_BUDGET_MONTHLY:500}
       invitations:
         # When an invitation reminder is due after creation (1h to 29d; 0 disables reminders), and
         # the validity that must remain at that time (1h to 7d); approved 2026-12-12.
