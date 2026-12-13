@@ -368,7 +368,8 @@ public class EmailMessageRepository {
 
   /**
    * Transactional cancellation of a former member's waiting mails of an organization (features
-   * review M2): the user was removed or left.
+   * review M2): the user was removed or left. The deactivation notice is kept, as the send-time
+   * check keeps it (features re-review N2).
    */
   private static final String CANCEL_WAITING_FOR_RECIPIENT =
       """
@@ -377,6 +378,7 @@ public class EmailMessageRepository {
           + TERMINAL_SET
           + """
           WHERE m.organization_id = :organizationId AND m.recipient_user_id = :userId
+            AND m.kind <> 'ORGANIZATION_DEACTIVATED'
             AND m.state IN ('PENDING', 'RETRY_SCHEDULED')
           RETURNING m.id, m.kind, m.state, m.last_error_code
           """;

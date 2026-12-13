@@ -568,7 +568,7 @@ The port's default implementation (no console) allows security kinds and **refus
 | `InvitationService.accept` (the reminder) | `INVITATION_CLOSED` |
 | `MembershipService` revoking a removed or demoted creator's invitations | `INVITATION_CLOSED` |
 | `OrganizationDeactivationService` (`revokeAllOpen`) | `ORGANIZATION_DEACTIVATED` |
-| `MembershipService.remove` (a removed or departing member's own waiting mails of the organization, `EmailNotificationService.cancelForRecipient`, before the removal's notices are queued; features review M2) | `RECIPIENT_INELIGIBLE` |
+| `MembershipService.remove` (a removed or departing member's own waiting mails of the organization except the deactivation notice, `EmailNotificationService.cancelForRecipient`, before the removal's notices are queued; features review M2 and re-review N2) | `RECIPIENT_INELIGIBLE` |
 | A.7's sweep of a deleting user's verified address, and offboarding transaction 2 (Section 14.2) | `RECIPIENT_DELETED` |
 
 A `SENDING` row is not touched (its worker owns it); the send-time check is the backstop for it and for operator SQL. Every row of this table has its own integration test (R7, Section 18 E3 and E4); cancellation wipes the content and the token hash in the same statement (R8). Each revocation statement of `InvitationRepository` that returns the revoked IDs passes them on; `revokeAllOpen` gains a `RETURNING id`.

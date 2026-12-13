@@ -345,6 +345,25 @@ class EmailOutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   @Test
+  void givenFormerMembersWaitingMails_whenCancelled_thenTheDeactivationNoticeIsKept() {
+    // Given: a member notice and the organization's deactivation notice wait for the owner
+    UUID joined = enqueue(security(EmailKind.MEMBER_JOINED));
+    UUID deactivated = enqueue(security(EmailKind.ORGANIZATION_DEACTIVATED));
+
+    // When: the owner is no longer a member (features re-review N2)
+    int cancelled =
+        Objects.requireNonNull(
+            transactions.execute(status ->
+                service.cancelForRecipient(
+                    organization, owner.id(), CancelReason.RECIPIENT_INELIGIBLE)));
+
+    // Then: like the send-time check, the cancellation leaves the deactivation notice alone
+    assertThat(cancelled).isOne();
+    assertThat(fixtures.state(joined)).isEqualTo("CANCELLED");
+    assertThat(fixtures.state(deactivated)).isEqualTo("PENDING");
+  }
+
+  @Test
   void givenDeletionNoticeSentAfterAnonymisation_whenTerminal_thenAddressErased() {
     // Given: the notice waits while the account is anonymised
     UUID notice =
