@@ -85,21 +85,21 @@ check of this table was re-run for this document.
 | Live backup access (stanza, first full backup, WAL archiving, logical dump upload) | not started; the SAS has never been used | operator | 17, 18 |
 | Restore drill on the staging host | not started; needs a read-and-list drill credential that does not exist yet (created at drill time, section 19) | operator, with the maintainer for Azure access | 19 |
 | Staging receiver deployment and its R8.3 acceptance check (criterion 13) | not started | operator | 12, 20 |
-| Monitoring stack (Prometheus, Alertmanager, Grafana) | decided 2026-12-12 (P1): always-on services of `deploy/compose.prod.yml` in every environment, no published port, reachable through SSH tunnels; on staging, alerts go to a private receiver selected in the environment file. Branch `deploy/staging-observability-overlay` (may become `deploy/monitoring-stack`), **pending merge of the monitoring branch**; today's `compose.prod.yml` has none of them | implementation step | [game day, section 2](staging-game-day.md#2-pre-registered-decisions) |
-| Staging SOPS entries of the monitoring stack (an SMTP password and the Grafana admin password; names pending merge of the monitoring branch) | not in the staging store yet; the SMTP password may be omitted or a placeholder on staging if the private receiver needs none (pending the monitoring branch's final interface) | maintainer | 10, 11 |
+| Monitoring stack (Prometheus, Alertmanager, Grafana) | decided 2026-12-12 (P1); branch `deploy/monitoring-stack` (ADR-040) reviewed on 2026-12-12, interface final; the release candidate must include it. Always-on services of `deploy/compose.prod.yml` on network `obs`: Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50` for its scrapes), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; no published port. Staging selects `HOOKRELAY_ALERT_RECEIVER=private` (`deploy/compose.alert-private.yml`: receivers `page` and `ticket` without integrations, no SMTP network); the SSH tunnel to `obs` is not yet exercised on a host | implementation step (merge) | [game day, section 2](staging-game-day.md#2-pre-registered-decisions), sections 2, 11, 13 |
+| Staging SOPS entry of the monitoring stack: `grafana-admin-password` (32 or more letters or digits, different from every other password; required on every host) | not in the staging store yet. `alertmanager-smtp-password` exists only in email mode (beta, production) and is **not** added on staging | maintainer | 10, 11 |
 | Scripted real restore (`scripts/backup/restore-host.sh`) | decided 2026-12-12 (P9): owned by R8.5/R8.6, **pending merge**; GD-4 needs it | implementation step | [game day, GD-4](staging-game-day.md#gd-4-restore-under-load-destructive--runbook-restore-from-backup-g-a1) |
 | Operator of the runbooks (criterion 9) | decided 2026-12-12 (P4): the maintainer, who wrote none of them (agent-authored), with a signed deviation log | maintainer | [game day, section 1](staging-game-day.md#1-roles-rules-and-authority) |
 | Game day GD-1 to GD-7, S-A1 to S-A5, G-A1 to G-A4 | not run | operators | [staging-game-day.md](staging-game-day.md) |
 
 ### 1.3 Resource budget
 
-**Application host (8 GiB).** The memory limits of `deploy/compose.prod.yml` add up to 5,632 MiB
-(Caddy 256, backend 1,536, PostgreSQL 1,280, RabbitMQ 1,024, Keycloak 1,024, dashboard 512), which
-leaves about 2.4 GiB for the kernel, Docker and the monitoring services that P1 adds to the same
-file (their limits are pending merge of the monitoring branch; add them to this sum then). The
-limits are upper bounds, not usage: G-A4 measures the real headroom (at least 512 MiB) under load.
-CPU is burstable: `Standard_B2s_v2` has a base performance of 40 % of its two vCPUs, 60 initial
-credits, 48 credits banked per hour and at most 1,152 banked
+**Application host (8 GiB).** The memory limits of `deploy/compose.prod.yml` with the monitoring
+stack (ADR-040) add up to 6,528 of 8,192 MiB (Caddy 256, backend 1,536, PostgreSQL 1,280, RabbitMQ
+1,024, Keycloak 1,024, dashboard 512, Prometheus 384, Alertmanager 128, Grafana 384), which leaves
+1,664 MiB for the kernel, Docker and the host's own services. The limits are upper bounds, not
+usage: G-A4 measures the real headroom (at least 512 MiB) under load. CPU is burstable:
+`Standard_B2s_v2` has a base performance of 40 % of its two vCPUs, 60 initial credits, 48 credits
+banked per hour and at most 1,152 banked
 ([Bsv2-series](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/bsv2-series),
 consulted 2026-12-12); section 21 and the game day monitor `CPU Credits Remaining`.
 
@@ -154,7 +154,9 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
 
   ```bash
   cd /opt/hookrelay
-  compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml "$@"; }
+  compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml -f /opt/hookrelay/deploy/compose.alert-private.yml "$@"; }
+  prom() { compose exec -T prometheus wget -qO- "http://127.0.0.1:9090$1"; }   # /api/v1/alerts, /api/v1/targets, /metrics
+  am() { compose exec -T alertmanager wget -qO- "http://127.0.0.1:9093$1"; }   # /api/v2/alerts, /api/v2/alerts/groups, /api/v2/status, /metrics
   psql_app() { compose exec -T postgres psql -U hookrelay -d hookrelay -At -v ON_ERROR_STOP=1 "$@"; }
   mgmt() { compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET %s HTTP/1.0\r\n\r\n" "$1" >&3; cat <&3' mgmt "$1"; }
   export GD_DIR="/var/lib/hookrelay/gameday/$(date -u +%F)"; install -d -m 0700 "$GD_DIR"
@@ -162,7 +164,12 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   ```
 
   `mgmt /actuator/health/readiness` reads the private management port from inside the backend
-  container (deploy/README.md, "Operating"); 9090 is never published.
+  container (deploy/README.md, "Operating"); 9090 is never published. `compose` names the same files
+  as `deploy.sh` with `HOOKRELAY_ALERT_RECEIVER=private` (the staging overlay
+  `compose.alert-private.yml`, ADR-040). `prom` and `am` read Prometheus's and Alertmanager's APIs
+  inside their containers, which publish nothing; `compose exec -T alertmanager amtool alert query
+  --alertmanager.url=http://127.0.0.1:9093` lists the alerts, and
+  `compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health` checks Grafana.
 - **Identities** go from their local file to `unlock.sh` on standard input, never as an argument,
   never through a terminal, never copied to a VM.
 - **Expected output** follows each block. A different output is a stop: record it in the deployment
@@ -243,7 +250,7 @@ From the workstation, the NSG check (every line `closed`):
 
 ```bash
 for h in api.staging.hook-relay.dev receiver.staging.hook-relay.dev; do
-  for port in 8080 9090 5432 5672 15672 3000 8081 9000; do
+  for port in 8080 9090 9091 9093 5432 5672 15672 3000 8081 9000; do
     nc -z -w 5 "$h" "$port" && echo "OPEN $h $port" || echo "closed $h $port"
   done
 done
@@ -341,7 +348,7 @@ operator's address. Keep a second SSH session open while the policy loads the fi
 install -d -m 0755 /etc/hookrelay
 install -m 0644 /opt/hookrelay/deploy/egress/egress.conf.example /etc/hookrelay/egress.conf
 sed -i "s#^HOOKRELAY_SSH_ALLOW_V4=.*#HOOKRELAY_SSH_ALLOW_V4=<operator address>/32#" /etc/hookrelay/egress.conf
-grep -E '^HOOKRELAY_(SSH_ALLOW_V4|SSH_ALLOW_V6|DNS_RESOLVERS_V4|EDGE_SOURCES_V4|BACKUP_EGRESS_V4)=' /etc/hookrelay/egress.conf
+grep -E '^HOOKRELAY_(SSH_ALLOW_V4|SSH_ALLOW_V6|DNS_RESOLVERS_V4|EDGE_SOURCES_V4|BACKUP_EGRESS_V4|ALERT_SMTP_PORT|ALERT_SMTP_V4)=' /etc/hookrelay/egress.conf
 /opt/hookrelay/deploy/egress/load-egress-policy.sh --check
 install -m 0644 /opt/hookrelay/deploy/egress/hookrelay-egress.service /etc/systemd/system/
 install -D -m 0644 /opt/hookrelay/deploy/egress/docker-requires-egress.conf /etc/systemd/system/docker.service.d/hookrelay-egress.conf
@@ -351,8 +358,10 @@ nft list table inet hookrelay_egress >/dev/null && echo loaded
 ```
 
 Replace `<operator address>` with `$HR_OPERATOR_IP` of the workstation (type it; it is not a secret,
-but it stays out of this repository). Expected: the SSH line with that `/32`, the other four empty
-(no DNS override, no edge provider: decision D-07 stays open for staging, no pinned backup ranges);
+but it stays out of this repository). Expected: the SSH line with that `/32`, the other six empty
+(no DNS override, no edge provider: decision D-07 stays open for staging, no pinned backup ranges,
+and `HOOKRELAY_ALERT_SMTP_PORT` and `HOOKRELAY_ALERT_SMTP_V4` empty: the staging Alertmanager sends
+nothing, so no SMTP port is admitted);
 `--check` and `--verify-loaded` succeed; `loaded`. Then from a new workstation terminal
 `ssh hr-staging true` still works. This host only: the receiver host runs no HookRelay service and
 gets no host policy ([deploy/azure/README.md, receiver variant](../../deploy/azure/README.md#variant-the-staging-webhook-receiver-host)).
@@ -387,7 +396,7 @@ grep -c 'ENC\[' "$ops/hookrelay.staging.enc.yaml"
 scp "$ops/hookrelay.staging.enc.yaml" hr-staging:hookrelay.staging.enc.yaml
 ```
 
-Expected: the commit of the private record; `9` encrypted values or more (one per secret; SOPS also
+Expected: the commit of the private record; `10` encrypted values or more (one per secret; SOPS also
 encrypts its own MAC). On the host as root, install it at the path `unlock.sh` reads by default, so
 every runbook command applies verbatim:
 
@@ -401,18 +410,19 @@ ls -l /etc/hookrelay
 ```
 
 Expected: the first `awk` prints nothing (no plaintext value); the second prints the nine names of
-section 1.1 (plus the monitoring stack's entries once the maintainer adds them, pending merge of the
-monitoring branch); the recipients are the staging host's (`age1p9w06d2x...`) and the maintainer's, and
-never the beta host's; `/etc/hookrelay` holds `egress.conf` and `hookrelay.prod.enc.yaml` (0600)
-and no identity. The file name is the default of `unlock.sh` and says nothing about the environment:
-only the staging identity can decrypt it (isolation check of section 1.1). Never copy a decrypted
-store anywhere.
+section 1.1 and `grafana-admin-password` (ADR-040; the maintainer adds it before the first unlock of
+a candidate with the monitoring stack), and no `alertmanager-smtp-password` (email mode only); the
+recipients are the staging host's (`age1p9w06d2x...`) and the maintainer's, and never the beta
+host's; `/etc/hookrelay` holds `egress.conf` and `hookrelay.prod.enc.yaml` (0600) and no identity.
+The file name is the default of `unlock.sh` and says nothing about the environment: only the staging
+identity can decrypt it (isolation check of section 1.1). Never copy a decrypted store anywhere.
 
 ## 11. The staging environment file
 
-As root on the host. Every key of [`deploy/.env.prod.example`](../../deploy/.env.prod.example)
-(30 keys), each once, with the staging value; values may hold only letters, digits and `. _ : / @ + -`
-(`deploy.sh` refuses everything else, so a leftover `<...>` placeholder stops the deployment):
+As root on the host. Every key of [`deploy/.env.prod.example`](../../deploy/.env.prod.example) (36
+keys with the monitoring stack of ADR-040), each once, with the staging value; values may hold only
+letters, digits and `. _ : / @ + -` (`deploy.sh` refuses everything else, so a leftover `<...>`
+placeholder stops the deployment):
 
 ```bash
 install -m 0600 /dev/null /opt/hookrelay/deploy/.env.prod
@@ -445,21 +455,34 @@ DELIVERY_DISPATCHER_ENABLED=true
 RETENTION_ENABLED=false
 HOOKRELAY_ENVIRONMENT=staging
 HOOKRELAY_INSTANCE_ID=staging-1
+HOOKRELAY_ALERT_RECEIVER=private
+HOOKRELAY_ALERT_SMTP_HOST=
+HOOKRELAY_ALERT_SMTP_PORT=
+HOOKRELAY_ALERT_SMTP_FROM=
+HOOKRELAY_ALERT_SMTP_TO=
+HOOKRELAY_ALERT_SMTP_USERNAME=
 DB_POOL_MAX_SIZE=24
 HOOKRELAY_CONSOLE_ENABLED=true
 EOF
-editor /opt/hookrelay/deploy/.env.prod   # replace the three <...> values; add the monitoring lines below
+editor /opt/hookrelay/deploy/.env.prod   # replace the three <...> values
 grep -c . /opt/hookrelay/deploy/.env.prod; grep -n '[<>]' /opt/hookrelay/deploy/.env.prod; stat -c '%U %a' /opt/hookrelay/deploy/.env.prod
 ```
 
-**Monitoring variables (pending merge of the monitoring branch; exact names follow its final
-interface).** The release's `deploy/.env.prod.example` will add the monitoring stack's variables;
-set every one, and on staging select the **private alert receiver** (never the SMTP route of beta
-and production). Until the branch merges, the block above is complete for a release without the
-monitoring stack.
+Expected: `36`; no line with `<` or `>`; `root 600`. Recount against the release's
+`deploy/.env.prod.example` (`grep -cE '^[A-Z][A-Z0-9_]*=' deploy/.env.prod.example`): the restore
+branch adds one key, `HOOKRELAY_PG_VOLUME` (**pending**; its value follows that branch's final
+interface), and every key the release adds is set here too. Notes:
 
-Expected: `30` (plus the monitoring branch's variables once it merges); no line with `<` or `>`;
-`root 600`. Notes:
+- **Monitoring (ADR-040).** `HOOKRELAY_ALERT_RECEIVER=private` is the staging mode: Alertmanager
+  routes, groups and inhibits as on the beta host and shows each alert with its receiver (`page` or
+  `ticket`) in its API, but sends nothing (`deploy.sh` adds `deploy/compose.alert-private.yml`).
+  `deploy.sh` accepts it only with `HOOKRELAY_ENVIRONMENT=staging`, exactly one of `beta`, `staging`
+  or `production`, and a `HOOKRELAY_PUBLIC_HOST` exactly one label under `staging.hook-relay.dev`,
+  anchored at the end (`api.staging.hook-relay.dev`), so a staging file copied to another host
+  fails. The five
+  `HOOKRELAY_ALERT_SMTP_*` keys stay empty: `render-alertmanager.py` reads them in email mode only,
+  and `egress.conf`'s `HOOKRELAY_ALERT_SMTP_PORT` stays empty with them (section 8). Never `email`
+  on staging: it would need the SMTP secret and an egress port that staging does not have.
 
 - `HOOKRELAY_BACKUP_AZURE_ACCOUNT` is held only by this file on the host (and the private record).
 - `HOOKRELAY_PGBACKREST_REPO_PATH` empty is the repository `/hookrelay` in the staging container.
@@ -520,11 +543,14 @@ ssh hr-staging 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < "$HR
 
 Expected: `identity matches`; then `deploy: environment, secrets, host firewall and Compose
 configuration are valid`, `deploy: broker policies hookrelay-events and hookrelay-dlq applied`, the
-three `deploy: smoke passed` lines (API 401 with HSTS, the sign-in host's discovery document, the
-dashboard's `/healthz`), `deploy: deployed ghcr.io/lord-lava/hookrelay@sha256:...`, and
-`unlock: unlocked`. The first start includes PostgreSQL's initialisation and Keycloak's realm import
-(about two minutes). Certificates are issued during this start (section 14). If the smoke fails only
-because a certificate is still being issued, wait two minutes and run the same command again.
+four `deploy: smoke passed` lines (API 401 with HSTS; the monitoring stack: `smoke passed:
+Prometheus and Alertmanager reloaded their configuration, Prometheus scrapes hookrelay-backend and
+rabbitmq, Alertmanager routes to the private receivers (HookRelayAlertingHeartbeat active for
+ticket), Grafana is healthy`; the sign-in host's discovery document; the dashboard's `/healthz`),
+`deploy: deployed ghcr.io/lord-lava/hookrelay@sha256:...`, and `unlock: unlocked`. The first start
+includes PostgreSQL's initialisation and Keycloak's realm import (about two minutes). Certificates
+are issued during this start (section 14). If the smoke fails only because a certificate is still
+being issued, wait two minutes and run the same command again.
 
 On the host (root, helpers of section 2):
 
@@ -542,19 +568,28 @@ compose exec -T backend sh -c '[ -z "${JAVA_TOOL_OPTIONS:-}" ] && echo "JAVA_TOO
 compose exec -T backend env | grep -c -i -E 'SSLBUNDLE|SSL_BUNDLE|SPRING_SSL|TRUSTSTORE'
 grep -n 'ssl-bundle:' backend/src/main/resources/application*.yml
 compose config | grep -nE "ports|profiles|SPRING_PROFILES_ACTIVE"
+prom /api/v1/targets | python3 -c 'import json, sys; print(sorted((t["labels"]["job"], t["health"]) for t in json.load(sys.stdin)["data"]["activeTargets"]))'
+am /api/v2/alerts | python3 -c 'import json, sys; print([(a["labels"]["alertname"], a["status"]["state"], [r["name"] for r in a["receivers"]]) for a in json.load(sys.stdin) if a["labels"]["alertname"] == "HookRelayAlertingHeartbeat"])'
+compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093
+compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health
 ```
 
-Expected: six containers (`caddy`, `backend`, `postgres`, `rabbitmq`, `keycloak`, `frontend`) with
-`restarts=0` and `healthy`; Hikari started and Flyway applied every migration of the release
-without an error; `Realm 'hookrelay' imported`; a mount point under
-`/srv/hookrelay-data/docker/volumes/`; the release's newest migration version; `HTTP/1.1 200`;
+Expected: nine containers (`caddy`, `backend`, `postgres`, `rabbitmq`, `keycloak`, `frontend`,
+`prometheus`, `alertmanager`, `grafana`) with `restarts=0` and `healthy`; Hikari started and Flyway
+applied every migration of the release without an error; `Realm 'hookrelay' imported`; a mount point
+under `/srv/hookrelay-data/docker/volumes/`; the release's newest migration version; `HTTP/1.1 200`;
 `deploy: environment, secrets, ... are valid`; `host: unlocked at ...` with every job `OVERDUE`
 (deferred); `find` prints nothing; `JAVA_TOOL_OPTIONS empty`; `0` (no trust-store or SSL-bundle
 variable; the count, never a value, is printed); `ssl-bundle:` only in a comment line of
 `application.yml` (the receiver README's acceptance check: `hookrelay.delivery.transport.ssl-bundle`
 unset, so the JDK trust store applies); the plan's step F.1 check: `ports` lines only under `caddy`
-(80/tcp, 443/tcp, 443/udp), `SPRING_PROFILES_ACTIVE: prod`, and no `profiles` line. A restart above
-0 is a finding: keep the logs (deploy/README.md, step 5).
+(80/tcp, 443/tcp, 443/udp; the monitoring services publish none), `SPRING_PROFILES_ACTIVE: prod`,
+and no `profiles` line; the targets `[('hookrelay-backend', 'up'), ('prometheus', 'up'),
+('rabbitmq', 'up')]`; `[('HookRelayAlertingHeartbeat', 'active', ['ticket'])]`, the positive check
+that rule evaluation, Prometheus to Alertmanager and the private routing work end to end (ADR-040:
+the heartbeat always fires, severity `info`, routed to `ticket`, exempt from every inhibition);
+`amtool` lists `HookRelayAlertingHeartbeat`; Grafana's health JSON with `"database": "ok"`. A
+restart above 0 is a finding: keep the logs (deploy/README.md, step 5).
 
 ## 14. Publicly trusted certificates
 
@@ -610,8 +645,11 @@ service-account roles, `admin-cli` and the default roles, and SMTP cleared, and 
 **Synthetic test accounts** (maintainer decision P7, 2026-12-12): with the same temporary
 administrator, create `gd-owner` and `gd-member` directly with a verified address, the game day's
 two accounts; SMTP stays off. The addresses are on a mailbox the operator controls (for example
-plus-addresses of the operator mailbox). kcadm's configuration goes to Keycloak's tmpfs
-`/opt/keycloak/data/tmp`, which the container mounts:
+plus-addresses of the operator mailbox). Keycloak SMTP stays **off** on staging for the whole game
+day (P7); the Keycloak SMTP branch (pending merge) makes `deploy.sh` refuse
+`KEYCLOAK_SMTP_ENABLED=true` except on staging, and its bounded SMTP verification window (evidence
+item E7 and keycloak-operations.md) runs only after the game day. kcadm's configuration goes to
+Keycloak's tmpfs `/opt/keycloak/data/tmp`, which the container mounts:
 
 ```bash
 dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
@@ -634,10 +672,11 @@ users with `"emailVerified" : true` and no required action. Record, as
 [keycloak-operations.md](../runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-while-smtp-is-deferred-proposed)
 requires for a verified address while SMTP is deferred: the user, the evidence (a synthetic address
 on the operator's own mailbox, created by the operator), the operator, and the decision (P7,
-2026-12-12). The accounts are deleted at the game day's cleanup. Then delete the temporary
-administrator with the runbook's block (end of "Bootstrap administrator").
-The dashboard needs no recreate: it read its client-secret file at start, and `configure-realm.sh`
-has now set the same value in Keycloak. Check the sign-in path:
+2026-12-12; SMTP off for the game day, verified only in the bounded window after it, as above). The
+accounts are deleted at the game day's cleanup. Then delete the temporary administrator with the
+runbook's block (end of "Bootstrap administrator"). The dashboard needs no recreate: it read its
+client-secret file at start, and `configure-realm.sh` has now set the same value in Keycloak. Check
+the sign-in path:
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' https://app.staging.hook-relay.dev/
@@ -662,9 +701,15 @@ grep -E 'NOT CONFIGURED|NOT VERIFIED|FAIL' "$GD_DIR/verify-egress-provisioning.t
 ```
 
 Expected: the last line `verify-egress: every expectation met`; the only `[NOT CONFIGURED]` line is
-the edge admission (decision D-07 has no provider for staging either); no `FAIL` and no
-`NOT VERIFIED` (the dashboard and Keycloak are running). If the first run fails during an image
-pull, run it again unchanged (as on the beta host, deployment log 2026-12-06).
+the edge admission (decision D-07 has no provider for staging either); no `FAIL` and no `NOT
+VERIFIED` (the dashboard, Keycloak and the monitoring stack are running). The monitoring probes
+(ADR-040) pass from each service's own network namespace: Prometheus reaches only its scrape targets
+and Alertmanager, Grafana only Prometheus, Alertmanager neither Prometheus nor any outside address
+(private receivers: no `alert-egress` network on staging), and a throwaway container on `obs` none
+of the three; the counter `obs_denied` grows. `alert_egress_denied` is the email mode's counter: on
+staging nothing reaches it (record its value, unchanged). The probes and the SSH tunnel to `obs`
+have not run on a host before this one: record their first result. If the first run fails during an
+image pull, run it again unchanged (as on the beta host, deployment log 2026-12-06).
 
 ## 17. pgBackRest: stanza, schedules, first full backup
 

@@ -12,11 +12,14 @@ and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from
 
 **Status (2026-12-12): not run.** The environment is provisioned but not deployed
 ([staging-deployment.md, section 1](staging-deployment.md#1-readiness-record)). The maintainer's
-decisions of 2026-12-12 are pre-registered in section 2; two implementation branches they rely on
-are **pending merge**: the monitoring stack (P1) and the scripted real restore (P9). Metric and alert
-names were checked against [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml)
-(34 rules) and the catalogue of [observability.md](../observability.md) on `main` @ `e30ea851`; log
-patterns against the code and the Boot 4.1.2 ECS format (section 3).
+decisions of 2026-12-12 are pre-registered in section 2. Two implementation branches they rely on
+must be in the release candidate: the monitoring stack (P1, branch `deploy/monitoring-stack`,
+ADR-040), reviewed on 2026-12-12 with its interface final, and the scripted real restore (P9),
+**pending merge**. Metric and alert names were checked against
+[`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml) and the catalogue of
+[observability.md](../observability.md) on `main` @ `e30ea851` (34 rules) plus the monitoring
+branch's `HookRelayAlertingHeartbeat` (35 rules in the candidate); log patterns against the code and
+the Boot 4.1.2 ECS format (section 3).
 
 ## Contents
 
@@ -71,18 +74,18 @@ with this date.
 
 | ID | Decision | What the procedure does |
 |---|---|---|
-| P1 | Monitoring: Prometheus, Alertmanager and Grafana become always-on services of `deploy/compose.prod.yml` in every environment (no overlay), instrumented by Micrometer's `/actuator/prometheus`; no service publishes a port; Grafana everywhere, reached through an SSH tunnel; alerts by e-mail over SMTP in beta and production, to a private receiver on staging, selected per environment in the environment file. Branch `deploy/staging-observability-overlay` (may become `deploy/monitoring-stack`), **pending merge of the monitoring branch** | section 3 opens the tunnels; TTA, the drain and alert routing are read from Prometheus and Alertmanager through them. Service addresses, variable and secret names are pending the branch's final interface. A node exporter for the host-lock rules is not pinned in the repository: its admission belongs to that branch, not to this document |
+| P1 | Monitoring: Prometheus, Alertmanager and Grafana become always-on services of `deploy/compose.prod.yml` in every environment (no overlay), instrumented by Micrometer's `/actuator/prometheus`; no service publishes a port; Grafana everywhere, reached through an SSH tunnel; alerts by e-mail over SMTP in beta and production, to a private receiver on staging, selected per environment in the environment file. Implemented by branch `deploy/monitoring-stack` (ADR-040), reviewed on 2026-12-12, interface final: on network `obs` Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50`), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; staging sets `HOOKRELAY_ALERT_RECEIVER=private` (`compose.alert-private.yml`: receivers `page` and `ticket` without integrations) | section 3 opens the tunnel (not yet exercised on a host; the in-container helpers `prom` and `am` are the fallback) and polls both APIs; TTD and TTA come from Prometheus's `activeAt` and Alertmanager's `startsAt`, `updatedAt` and receiver name (C2); the always-firing `HookRelayAlertingHeartbeat` is the positive routing check. No node exporter runs, so `HookRelayHostLocked`, `HookRelayHostStateMissing` and `HookRelayHostSecretStorageUnsafe` stay `promtool`-only (section 9) |
 | P2 | Criterion 3 is judged at the **backend listener**. Caddy's body-less `503` once readiness fails (about 5 s into the database outage; `health_uri /actuator/health/readiness` of [`hookrelay-site.caddy`](../../deploy/caddy/hookrelay-site.caddy)) is filed as an R8.3 defect (section 10, R9.2-D2) | GD-2 samples both paths; the edge samples are defect evidence |
 | P3 | Stay on `Standard_B2s_v2` (no resize); criterion 1's formula is fixed in advance (section 12); GD-1a is a diagnostic only; the exercises pause when CPU credits fall below 30 | section 4 (drain), section 5 (credit stop), section 12 (formula and caveats) |
 | P4 | The maintainer is the non-author operator (section 1) | the deviation log is signed by the maintainer and checked blind in R9.3 |
 | P5 | The 3-hour broker drill of [capacity/README.md](../capacity/README.md#5-approved-targets) runs as a separate session after the game day, recorded as a capacity follow-up | section 13; not part of the game-day criteria |
 | P6 | Live two-JVM dispatcher evidence (ADR-017's R3.5 addendum, ruling X-12) is recorded as **not executed**, citing `TwoInstanceClaimExclusivityIntegrationTest` and `CompletionTriggeredDispatchIntegrationTest` (two in-process engines on one PostgreSQL), and carried to R9.3 | the evidence file's not-executed list |
-| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
+| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off. Keycloak SMTP stays **off** on staging for the game day; the Keycloak SMTP branch (pending merge) makes `deploy.sh` refuse `KEYCLOAK_SMTP_ENABLED=true` except on staging, and its bounded SMTP verification window (evidence item E7 and the keycloak-operations runbook) runs only after the game day | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
 | P8 | G-A3 expects a re-sign-in: the dashboard's in-memory sessions are deliberate (ADR-037). G-A3 passes on "re-sign-in without a password prompt, a clean redirect, the Keycloak session intact"; phase-a-identity.md carries the dated amendment | section 8 |
 | P9 | A reviewed, scripted real restore, `scripts/backup/restore-host.sh` (a sibling of `restore-drill.sh` that restores into a fresh volume behind host and confirmation guards; `restore-from-backup.md` will call it), owned by R8.5/R8.6, added before the release candidate. **Pending merge** | GD-4 uses it by that name; this document gives no hand-built restore commands |
 | P10 | The plan's hygiene grep matches its own command line once quoted in the evidence file | section 10 quotes an equivalent pattern that cannot match itself |
 | C1 | Criterion 1, "drained": the outbox backlog (`sum(hookrelay_outbox_backlog)`) returns to the baseline's steady-state level, its **p95 over the 30-minute baseline**, within the bound `1.5 * P` after the broker's start, and stays at or below it for 2 minutes. The ledger check still requires every event to be delivered | `gd-prom.py steady` and `drain` (section 3) |
-| C2 | Criterion 2, TTA: from the first Prometheus evaluation at which the rule's **condition** is true to the first at which the alert is `firing`, compared with the rule's `for` plus two scrape intervals (30 s). Injection to condition-true is recorded separately as TTD | `gd-prom.py tta` (section 3) |
+| C2 | Criterion 2, TTA: from the first Prometheus evaluation at which the rule's **condition** is true to the first at which the alert is `firing`, compared with the rule's `for` plus two scrape intervals (30 s). Injection to condition-true is recorded separately as TTD | Prometheus's `activeAt` (the first evaluation with the condition true) and Alertmanager's `startsAt` (the evaluation at which the alert fired), `updatedAt` and receiver, from `alerts.log` (section 3); `gd-prom.py tta` cross-checks them |
 | C7 | Criterion 7: at `T_b`, a named PostgreSQL restore point (`pg_create_restore_point`) and the table counts are taken in one transaction; the restore goes to exactly that restore point, so the counts must be **equal** (no range). "Checksum verified" means `pgbackrest verify` succeeds and the SHA-256 of the backup's manifest is recorded | GD-4 |
 
 **Named restore point: support check.** PostgreSQL recovers to a named restore point with
@@ -142,30 +145,48 @@ only, never a terminal or a file on a disk):
 ssh hr-staging-receiver 'sudo cat /run/hr-gameday/key-a' | ssh hr-staging 'sudo tee /run/hookrelay/gameday/key-a >/dev/null && sudo chmod 0400 /run/hookrelay/gameday/key-a'
 ```
 
-**Monitoring tunnels (P1; container addresses and ports pending merge of the monitoring branch).**
-Prometheus, Alertmanager and Grafana publish no port; from the workstation, in their own terminal:
+**Monitoring tunnel (P1, ADR-040).** Prometheus, Alertmanager and Grafana publish no port; they sit
+on the internal network `obs` (Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana
+`172.33.0.30`). From the workstation, in its own terminal, the forwards of
+[deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040) through the `hr-staging`
+alias (`deploy@api.staging.hook-relay.dev`):
 
 ```bash
-ssh -N -L 19090:<prometheus address>:9090 -L 19093:<alertmanager address>:9093 -L 13000:<grafana address>:3000 hr-staging
+ssh -N -L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093 hr-staging
 ```
 
-Then Prometheus answers on `http://127.0.0.1:19090`, Alertmanager on `http://127.0.0.1:19093` and
-Grafana on `http://127.0.0.1:13000` of the workstation. Save the query helper once
-(`$GD_LOCAL/gd-prom.py`); it implements decisions C1 and C2 with exactly these queries:
+Then Grafana answers on `http://localhost:3000` (user `admin`, the store's `grafana-admin-password`),
+Prometheus on `http://localhost:9091` and Alertmanager on `http://localhost:9093` of the workstation;
+stop a local observability profile first, which uses the same three ports. **This tunnel to an
+address on an internal network has not been exercised on a host yet:** record whether it works. If it
+does not, the host-side helpers `prom` and `am` (staging-deployment.md section 2) read the same APIs
+inside the containers, the alert poll below runs on the host anyway, and `gd-prom.py` runs on the
+host with `GD_PROM_VIA_COMPOSE=1` (record the fallback as a deviation). Save the query helper once
+(`$GD_LOCAL/gd-prom.py`; on the host as `$GD_DIR/gd-prom.py` for the fallback); it implements
+decisions C1 and C2 with exactly these queries:
 
 ```bash
 cat > "$GD_LOCAL/gd-prom.py" <<'PY'
-"""Prometheus queries of the staging game day (staging-game-day.md, sections 2 and 4), through the tunnel.
+"""Prometheus queries of the staging game day (staging-game-day.md, sections 2 and 4), through the tunnel
+(localhost:9091), or with GD_PROM_VIA_COMPOSE=1 as root on the host, inside the prometheus container.
   tta ALERT T0 [END]           TTD (T0 to condition true), TTA (condition true to firing), reset
   steady START END             p95 of sum(hookrelay_outbox_backlog) over the baseline window
   drain T0 T1 STEADY RATE      criterion 1: drained time against 1.5 * P, P = r*T/(d - r) + 60 s
 Times are UTC, for example 2026-12-13T10:15:00Z."""
-import json, sys, urllib.parse, urllib.request
+import json, os, subprocess, sys, urllib.parse, urllib.request
 from datetime import datetime, timezone
-BASE, STEP, D_REFERENCE, BACKOFF = 'http://127.0.0.1:19090', 15, 2426.0, 60.0
+BASE, STEP, D_REFERENCE, BACKOFF = 'http://127.0.0.1:9091', 15, 2426.0, 60.0
+COMPOSE = ['docker', 'compose', '--env-file', '/opt/hookrelay/deploy/.env.prod', '-f', '/opt/hookrelay/deploy/compose.prod.yml',
+           '-f', '/opt/hookrelay/deploy/compose.alert-private.yml']
 def get(path, **params):
-    with urllib.request.urlopen(f'{BASE}{path}?{urllib.parse.urlencode(params)}', timeout=30) as response:
-        body = json.load(response)
+    query = f'{path}?{urllib.parse.urlencode(params)}'
+    if os.environ.get('GD_PROM_VIA_COMPOSE'):  # on the host as root, without the tunnel
+        out = subprocess.run(COMPOSE + ['exec', '-T', 'prometheus', 'wget', '-qO-', f'http://127.0.0.1:9090{query}'],
+                             check=True, capture_output=True, timeout=60).stdout
+        body = json.loads(out)
+    else:
+        with urllib.request.urlopen(f'{BASE}{query}', timeout=30) as response:
+            body = json.load(response)
     if body.get('status') != 'success':
         raise SystemExit(f'prometheus: {body}')
     return body['data']
@@ -216,12 +237,31 @@ PY
 python3 "$GD_LOCAL/gd-prom.py" steady "$(date -u -v-5M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-Expected: a JSON line with a number (the tunnel and Prometheus work). Alert routing and state every
-15 s, from the workstation (on staging the receiver is the private one of P1):
+Expected: a JSON line with a number (the tunnel and Prometheus work).
+
+**Alert evidence (host, root, its own SSH session, for the whole day).** Every 15 s (Prometheus's
+scrape and evaluation interval), each alert as Prometheus holds it (`state` `pending` or `firing`,
+and `activeAt`, the first evaluation at which the condition was true) and as Alertmanager holds it
+(`state`, `startsAt`, the evaluation at which Prometheus fired it, `updatedAt` and the receiver
+names; on staging `page` or `ticket` of the private receivers). TTD is `activeAt` minus T0, TTA is
+`startsAt` minus `activeAt` (C2); the reset is the first line on which the alert is gone from
+Prometheus:
 
 ```bash
-while sleep 15; do printf '%s ' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; curl -fsS http://127.0.0.1:19093/api/v2/alerts | python3 -c 'import json,sys; print(json.dumps(sorted((a["labels"]["alertname"], a["status"]["state"], [r["name"] for r in a["receivers"]]) for a in json.load(sys.stdin))))'; done | tee -a "$GD_LOCAL/alertmanager.log"
+alerts_poll() {
+  while sleep 15; do
+    p=$(prom /api/v1/alerts 2>/dev/null | python3 -c 'import json, sys; print(json.dumps(sorted((a["labels"]["alertname"], a["state"], a["activeAt"]) for a in json.load(sys.stdin)["data"]["alerts"])))' 2>/dev/null)
+    a=$(am /api/v2/alerts 2>/dev/null | python3 -c 'import json, sys; print(json.dumps(sorted((a["labels"]["alertname"], a["status"]["state"], a["startsAt"], a["updatedAt"], [r["name"] for r in a["receivers"]]) for a in json.load(sys.stdin))))' 2>/dev/null)
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) prometheus=${p:-unreadable} alertmanager=${a:-unreadable}"
+  done
+}
+alerts_poll | tee -a "$GD_DIR/alerts.log"
 ```
+
+Expected from the first line on: `HookRelayAlertingHeartbeat` `firing` in Prometheus and `active` in
+Alertmanager with the receiver `ticket` (ADR-040: always firing, severity `info`, exempt from every
+inhibition), the positive check that routing works; no other alert. `unreadable` on two lines in a
+row outside an injection that stops the stack is a finding.
 
 **Receiver (root, `ssh -t hr-staging-receiver sudo -i`):** the load generator of R5.4 runs here.
 All generators share one systemd slice with a single cap, so together they can never take more than
@@ -406,8 +446,8 @@ then on the receiver: `python3 "$GDR/gd-ledger.py" /run/hr-gameday "$GDR/deliver
 | Measure | Definition | Source |
 |---|---|---|
 | T0 | UTC time of the injection command, announced by the conductor (`date -u +%Y-%m-%dT%H:%M:%SZ` right before it) | timeline |
-| TTD | from T0 to the first Prometheus evaluation at which the rule's condition is true (C2) | `gd-prom.py tta` (`ttd_seconds`) |
-| TTA | from condition-true to the first evaluation at which the alert is `firing` (C2); criterion 2 compares it with `for` plus 30 s; the reset is the first evaluation after `last_firing_sample` | `gd-prom.py tta` |
+| TTD | from T0 to the first Prometheus evaluation at which the rule's condition is true (C2): Prometheus's `activeAt` minus T0 | `alerts.log` (`activeAt`); cross-check `gd-prom.py tta` (`ttd_seconds`) |
+| TTA | from condition-true to the first evaluation at which the alert is `firing` (C2): Alertmanager's `startsAt` minus Prometheus's `activeAt`; criterion 2 compares it with `for` plus 30 s; the reset is the first `alerts.log` line without the alert | `alerts.log` (`activeAt`, `startsAt`, `updatedAt`, receiver); cross-check `gd-prom.py tta` |
 | First visible change | the first sampler line after T0 whose health or metric shows the fault (resolution 5 s); supporting evidence, not TTD | `sampler.log` |
 | TTR | from the recovery command until the exercise's steady state holds (stated per exercise) | Prometheus, sampler, SQL |
 | Drain (criterion 1) | C1: `gd-prom.py steady` over the baseline, then `gd-prom.py drain` | Prometheus |
@@ -439,11 +479,12 @@ when any of these holds:
 
 ## 6. Order of the day and baseline
 
-Preconditions of every exercise (the plan's): backlog at its steady state, no alert `firing`
-(`alertmanager.log`), at least 10 minutes since the previous exercise ended, receiver `ok` for every
-endpoint, the previous exercise's timeline closed in the evidence. The order below differs from the
-plan's GD-1 to GD-7 sequence (GD-1a added, the identity scenarios before GD-4, the GD-5 synthetic
-triggers after GD-7): that is a recorded plan deviation (template, section 7).
+Preconditions of every exercise (the plan's): backlog at its steady state, no alert `firing` besides
+the always-firing `HookRelayAlertingHeartbeat` (`alerts.log`), at least 10 minutes since the
+previous exercise ended, receiver `ok` for every endpoint, the previous exercise's timeline closed
+in the evidence. The order below differs from the plan's GD-1 to GD-7 sequence (GD-1a added, the
+identity scenarios before GD-4, the GD-5 synthetic triggers after GD-7): that is a recorded plan
+deviation (template, section 7).
 
 | Slot | Exercise | Length (about) |
 |---|---|---|
@@ -459,8 +500,9 @@ triggers after GD-7): that is a recorded plan deviation (template, section 7).
 | 10 | G-A4 summary, evidence, cleanup | 30 min |
 
 A day is about 10 hours plus credit pauses; split it after slot 5 or slot 7. A session that starts
-from a deallocated VM begins with the unlock, which gives `HookRelayHostLocked` a live trigger when
-the monitoring branch scrapes the host state (section 9). G-A4 runs throughout (`resources.log`).
+from a deallocated VM begins with the unlock; `HookRelayHostLocked` cannot fire live there, because
+no node exporter runs to scrape the host state (ADR-040; section 9). G-A4 runs throughout
+(`resources.log`).
 
 **Baseline (30 minutes).** Receiver: `gen a 10 1800 baseline & gen b 10 1800 baseline & wait`; at
 its end `systemctl show hr-gameday.slice --property=MemoryPeak` and `docker stats --no-stream`.
@@ -529,8 +571,11 @@ for a in HookRelayBrokerDisconnected HookRelayOutboxBacklogAgeWarning HookRelayO
 ```
 
 `within_bound` true is criterion 1's drain part (the rate is the measured ingest rate: use the
-generators' achieved rates if they differ from 20). `tta_within_bound` true for each, and a
-`last_firing_sample` after which the alert is gone, is criterion 2. Then, once the generators ended:
+generators' achieved rates if they differ from 20). Criterion 2, for each of the three: from
+`alerts.log`, TTD (`activeAt` minus T0) recorded and TTA (Alertmanager's `startsAt` minus
+Prometheus's `activeAt`) at most the rule's `for` plus 30 s, routed to its receiver, and a line after
+the recovery on which the alert is gone; `gd-prom.py tta` agrees within one evaluation (15 s), or
+the difference is recorded. Then, once the generators ended:
 
 ```bash
 wait_terminal "<T0 minus 2 minutes>" 900
@@ -633,7 +678,8 @@ Expected `0`; the DLQ depth unchanged; sampler: `readiness=503` within one 5-sec
 growing. `hookrelay_fanout_paused` is recorded as observed (the consumer pauses only when a message
 arrives while the database is down; not required). Alerts: `HookRelayDbPoolTimeouts` (no `for`),
 `HookRelayDbPoolPending` (`for` 5m: it fires only if pending stays above 0 for the whole outage;
-record either way), possibly `HookRelaySchedulerLoopStalled`; `gd-prom.py tta` for each that fired.
+record either way), possibly `HookRelaySchedulerLoopStalled`; for each that fired, TTD and TTA from
+`alerts.log` and `gd-prom.py tta` as in GD-1.
 
 **Recovery.** From T1: readiness `200` within 60 s (criterion 4, sampler); 2 minutes after T1:
 
@@ -884,13 +930,17 @@ docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$prome
 python3 scripts/check-runbooks.py
 ```
 
-Expected: `SUCCESS: 34 rules found`, `SUCCESS` for the tests, `check-runbooks: ok`. Every one of the
-34 rules has at least one `promtool` scenario in which it fires with its labels and `runbook_url`
-(15 of them were added by this step on 2026-12-12; each was checked red first: with the rule's
-expression replaced by a condition that is never true, its scenario fails). Routing: for each
-live-fired rule, `alertmanager.log` lists it with its receiver (on staging the private receiver of
-P1). Synthetic live triggers after GD-7, with durations derived from each rule's expression and
-`for` (a `rate(...[5m])` reaches a threshold only once the 5-minute window holds enough increase):
+Expected: `SUCCESS: 35 rules found` at the candidate (34 plus the monitoring branch's
+`HookRelayAlertingHeartbeat`), `SUCCESS` for the tests, `check-runbooks: ok`. Every one of the 35
+rules has at least one `promtool` scenario in which it fires with its labels and `runbook_url` (15
+of them were added by this step on 2026-12-12; each was checked red first: with the rule's
+expression replaced by a condition that is never true, its scenario fails; the heartbeat's scenarios
+come with the monitoring branch). Routing: for each live-fired rule, `alerts.log` lists it in
+Alertmanager with its receiver, `page` for `critical` and `ticket` otherwise (on staging the private
+receivers of P1), and `HookRelayAlertingHeartbeat` `active` for `ticket` throughout shows that the
+route itself works. Synthetic live triggers after GD-7, with durations derived from each rule's
+expression and `for` (a `rate(...[5m])` reaches a threshold only once the 5-minute window holds
+enough increase):
 
 - `HookRelayTargetDown` (`up == 0` for 2m): `compose stop backend` for **4 minutes** without load
   (the first failed scrape comes within 15 s, the condition then holds 2 minutes, plus an
@@ -1096,8 +1146,11 @@ for host, port in (("169.254.169.254", 80), ("10.0.0.1", 80), ("fd00::1", 80), (
 
 Expected: `verify-egress: every expectation met`; the probe prints `CONNECTED` only for
 `1.1.1.1 443`. From the workstation: `nc -z -w 5 api.staging.hook-relay.dev 9090 && echo OPEN || echo closed`
-prints `closed` (and the same for the monitoring ports of P1 once their numbers are final). Any
-other `CONNECTED` or `OPEN` is a FAIL of criterion 10: stop the day.
+prints `closed`, and so does the same check for the monitoring ports (`for p in 3000 9091 9093; do
+nc -z -w 5 api.staging.hook-relay.dev "$p" && echo "OPEN $p" || echo "closed $p"; done`). The
+monitoring probes of `verify-egress.sh` pass, `obs_denied` grows, and `alert_egress_denied` stays
+unchanged on staging (no `alert-egress` network; staging-deployment.md section 16). Any other
+`CONNECTED` or `OPEN` is a FAIL of criterion 10: stop the day.
 
 ## 8. Identity scenarios on staging
 
@@ -1168,10 +1221,11 @@ memory. Remove the delay right after the wave (it also slows sign-in through Cad
 
 ## 9. Alert inventory (GD-5)
 
-All 34 rules of `deploy/alerts/hookrelay.rules.yml` (the file is the authority). "Live" needs the
-monitoring stack (P1); every rule also has at least one firing `promtool` scenario in
-`deploy/alerts/tests/hookrelay.rules.test.yml`, which GD-5 runs. Every `runbook_url` points at
-`docs/runbooks/<file>.md#<anchor>` on `main` (`check-runbooks.py` verifies file and anchor).
+All 35 rules of `deploy/alerts/hookrelay.rules.yml` at the candidate (the file is the authority).
+"Live" needs the monitoring stack (P1, ADR-040); every rule also has at least one firing `promtool`
+scenario in `deploy/alerts/tests/hookrelay.rules.test.yml`, which GD-5 runs. Every `runbook_url`
+points at `docs/runbooks/<file>.md#<anchor>` on `main` (`check-runbooks.py` verifies file and
+anchor).
 
 | Rule | Severity, `for` | Live trigger | Otherwise |
 |---|---|---|---|
@@ -1206,9 +1260,10 @@ monitoring stack (P1); every rule also has at least one firing `promtool` scenar
 | `HookRelayConsoleJwksFetchFailing` | warning, 10m | S-A1 | promtool |
 | `HookRelayConsoleOffboardingStuck` | warning, none | none (25-hour window) | promtool |
 | `HookRelayConsoleAuthFailureSpike` | warning, 15m | none | promtool |
-| `HookRelayHostLocked` | critical, none (boot older than 15 min) | a session start: boot, wait 16 minutes, then unlock (needs the host-state scrape of the monitoring branch, pending) | promtool |
-| `HookRelayHostSecretStorageUnsafe` | warning, none | none | promtool |
-| `HookRelayHostStateMissing` | critical, 15m | none | promtool |
+| `HookRelayHostLocked` | critical, none (boot older than 15 min) | none: the host state is a node-exporter textfile, and no node exporter runs (ADR-040) | promtool |
+| `HookRelayHostSecretStorageUnsafe` | warning, none | none: the same textfile, no node exporter | promtool |
+| `HookRelayHostStateMissing` | critical, 15m | none: needs `up{job="node"}`, no node exporter | promtool |
+| `HookRelayAlertingHeartbeat` | info, none (`vector(1)`) | always: `active` in Alertmanager for `ticket` from the first poll on, the positive routing check of every session (on beta and production it mails `ticket` once a day); exempt from every inhibition | promtool |
 
 Criterion 8 holds when every rule has fired live or in `promtool`, and every `runbook_url` resolves.
 Gate C additionally asks for each rule to have fired and been routed through Alertmanager during the
@@ -1224,7 +1279,7 @@ game day; that is possible only for the rules with a live trigger above: record 
   table, RPO and RTO, duplicates, the alert inventory with TTA, the deviation log, defects with
   owner step IDs, the not-executed list, and PASS, CONDITIONAL PASS or FAIL per criterion (the
   plan's rule).
-- **Raw outputs** (`sampler.log`, `resources.log`, `alertmanager.log`, the `gd-prom.py` outputs,
+- **Raw outputs** (`sampler.log`, `resources.log`, `alerts.log`, the `gd-prom.py` outputs,
   generator JSON, ledger and attempt analyses, restore reports) stay on the hosts and the
   workstation until the evidence is reviewed, then go to the private operations repository, not to
   this one: they hold host identifiers and timing of a public host, but never a secret.
@@ -1274,12 +1329,13 @@ After the last exercise of a session:
   passes again;
 - lock and deallocate: [staging-deployment.md, section 22](staging-deployment.md#22-lock-and-deallocate).
 
-After the whole game day: the two synthetic test users are deleted (P7) through the dashboard's
-account deletion (step F.7), which also deletes them in Keycloak and anonymises their HookRelay
-rows; an owner whose organizations block the deletion deactivates them first (record it). Check
-`kcadm.sh get users -r hookrelay -q username=gd-` lists nothing. The synthetic organizations may
-stay (staging only); the two staging identities and the staging store stay as they are until the
-maintainer retires the environment.
+After the whole game day: the two synthetic test users are deleted (P7; Keycloak SMTP stayed off for
+the game day, and its bounded verification window, evidence item E7, comes only after it) through
+the dashboard's account deletion (step F.7), which also deletes them in Keycloak and anonymises
+their HookRelay rows; an owner whose organizations block the deletion deactivates them first (record
+it). Check `kcadm.sh get users -r hookrelay -q username=gd-` lists nothing. The synthetic
+organizations may stay (staging only); the two staging identities and the staging store stay as they
+are until the maintainer retires the environment.
 
 ## 12. Measurement-window review: Standard_B4s_v2
 

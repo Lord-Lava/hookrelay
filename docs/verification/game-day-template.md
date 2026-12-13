@@ -21,23 +21,26 @@ cookie, an identity, the storage account's name or the operator's address.
 | Hosts | `hr-staging` (`Standard_B2s_v2`), `hr-staging-receiver` (`Standard_B2ts_v2`), resource group `hookrelay-staging`, `centralindia` zone 2; Docker `<version>`, Compose `<version>`, kernel `<uname -r>` |
 | Clock offsets | `chronyc tracking` "System time": staging `<...>`, receiver `<...>` |
 | Profile and switches | `SPRING_PROFILES_ACTIVE=prod`; the `ports` and `SPRING_PROFILES_ACTIVE` lines of `docker compose ... config`: `<...>`; fan-out, dispatcher and console `true`, retention `false` |
-| Monitoring stack | Prometheus, Alertmanager, Grafana of `deploy/compose.prod.yml` at the candidate (P1), commit `<...>`; staging alert receiver `<the private receiver as configured>`; tunnel addresses `<...>` |
+| Monitoring stack | Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana `172.33.0.30` of `deploy/compose.prod.yml` at the candidate (P1, ADR-040), commit `<...>`; `HOOKRELAY_ALERT_RECEIVER=private` with `compose.alert-private.yml` (receivers `page` and `ticket`, no integration); SSH tunnel `-L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093` worked `<yes, or no and the fallback used>` (first use on a host); `HookRelayAlertingHeartbeat` active for `ticket` at the session start `<UTC>`; deploy smoke line `<...>` |
 | Restore script | `scripts/backup/restore-host.sh` at the candidate (P9), interface as merged: `<...>` |
 | Generators' slice | `MemoryMax=192M`; baseline `MemoryPeak` `<...>` |
 
 **Pre-registered decisions (maintainer, 2026-12-12; staging-game-day.md section 2), before any
 measurement:**
 
-- P1 monitoring in the standard stack, private alert receiver on staging; P2 criterion 3 judged at
+- P1 monitoring in the standard stack (`deploy/monitoring-stack`, ADR-040), private alert receiver on
+  staging; P2 criterion 3 judged at
   the backend listener, Caddy's body-less 503 filed as R9.2-D2; P3 `Standard_B2s_v2`, no resize,
   credit pause below 30, GD-1a diagnostic only; P4 the maintainer is the non-author operator;
   P5 the 3-hour drill is a separate capacity follow-up; P6 two-JVM evidence not executed (integration
   tests cited), carried to R9.3; P7 the test users created with kcadm and `emailVerified=true`,
-  deleted at cleanup; P8 G-A3 judged as re-sign-in without a password prompt, clean redirect,
+  deleted at cleanup (Keycloak SMTP off for the game day; its bounded verification window, E7, only
+  after it); P8 G-A3 judged as re-sign-in without a password prompt, clean redirect,
   Keycloak session intact; P9 the scripted real restore `restore-host.sh`.
 - C1 drained: `sum(hookrelay_outbox_backlog)` back at or below the baseline's p95 within `1.5 * P`
   and staying there for 2 minutes, `P = r*T/(d - r) + 60 s`, `d` = 2,426 messages/s.
-- C2 TTA: condition-true to firing, against `for` + 30 s; TTD: injection to condition-true.
+- C2 TTA: condition-true to firing, against `for` + 30 s; TTD: injection to condition-true. Evidence:
+  Prometheus's `activeAt`, Alertmanager's `startsAt`, `updatedAt` and receiver (`alerts.log`).
 - C7 restore to the named restore point `gd4-tb` taken with the counts in one transaction; counts
   equal; checksum = `pgbackrest verify` plus the recorded SHA-256 of the backup manifest.
 
@@ -99,7 +102,8 @@ Repeat this block per exercise and per re-run (a re-run is a new block; nothing 
 ## 5. Alert inventory
 
 Copy the table of staging-game-day.md section 9 and add, per rule: fired live (UTC) or in
-`promtool`, TTA, back to inactive (UTC), routed receiver (Alertmanager), `runbook_url` resolves.
+`promtool`, `activeAt` and TTD, `startsAt` and TTA, `updatedAt`, back to inactive (UTC), routed receiver
+(Alertmanager), `runbook_url` resolves.
 
 ## 6. Identity scenarios
 
