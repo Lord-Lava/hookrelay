@@ -1,18 +1,17 @@
 // The public OpenAPI projection (docs/DEVELOPER_DOCS_PLAN.md Section 6.3, D-DD21).
 //
-// Usage (from docs-site/): node scripts/public-openapi.ts [--contract FILE] [--out FILE] [--baseline FILE]
+// Usage (from docs-site/): node scripts/public-openapi.ts [--contract FILE] [--out FILE]
 //
 // Reads docs/openapi.yaml (at DOCS_CONTRACT_REF when set) and writes build/public-openapi.json:
 // every path under /v1/console/, the console tag, the consoleBearer scheme, every x- extension and
 // every component that is no longer referenced are removed; servers becomes the public API origin;
 // every description, summary and title goes through the brand substitution step of src/brand.ts.
-// It then fails on any internal reference left in the projection (scripts/lib/internal-references.ts).
-//
-// Until DD.2 moves the contract's internal references into YAML comments, the references the
-// contract carries today are listed in openapi-internal-references.baseline.json, and only those
-// are tolerated: a new reference fails, and so does a baseline entry that no longer occurs, so the
-// list can only shrink. DD.2 empties it and deletes the option; the projection is not published
-// before then (DD.1 publishes no API reference).
+// It then fails when the projection still holds a console path, tag or scheme (also in text), an
+// x- extension, a server other than the public API origin or any internal reference
+// (scripts/lib/internal-references.ts). There is no tolerated reference: since DD.2 the contract
+// keeps its internal references in YAML comments, which the projection never sees. The API
+// reference pages are built from the same projection (src/reference/model.ts), so a build fails on
+// the same problems.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -22,8 +21,8 @@ import { internalReferences } from './lib/internal-references.ts';
 import { SITE_ROOT, report } from './lib/paths.ts';
 import { readPublishedFile } from './lib/sources.ts';
 
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-type JsonObject = { [key: string]: Json };
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+export type JsonObject = { [key: string]: Json };
 
 export interface ProjectionFinding {
   pointer: string;
@@ -159,37 +158,77 @@ export function findInternalReferences(value: Json, pointer = ''): ProjectionFin
   return internalReferences(value).map((finding) => ({ pointer, ...finding }));
 }
 
-/** The violations of the projection against the ratchet baseline (an empty list: no tolerance). */
-export function compareWithBaseline(findings: ProjectionFinding[], baseline: ProjectionFinding[]): string[] {
-  const key = (finding: ProjectionFinding) => `${finding.pointer} ${finding.rule} ${finding.match}`;
-  const found = new Set(findings.map(key));
-  const tolerated = new Set(baseline.map(key));
-  const violations = [...found].filter((entry) => !tolerated.has(entry))
-    .map((entry) => `public-openapi: internal reference in the projection: ${entry}`);
-  violations.push(...[...tolerated].filter((entry) => !found.has(entry))
-    .map((entry) => `public-openapi: baseline entry no longer occurs (remove it): ${entry}`));
-  return violations;
+/** Every string of a document with its JSON pointer. */
+function strings(value: Json, pointer = ''): { pointer: string; text: string }[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) => strings(item, `${pointer}/${index}`));
+  }
+  if (isObject(value)) {
+    return Object.entries(value).flatMap(([name, child]) => strings(child, `${pointer}/${escapePointer(name)}`));
+  }
+  return typeof value === 'string' ? [{ pointer, text: value }] : [];
+}
+
+/** Every key of a document with its JSON pointer. */
+function keys(value: Json, pointer = ''): { pointer: string; key: string }[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) => keys(item, `${pointer}/${index}`));
+  }
+  if (!isObject(value)) {
+    return [];
+  }
+  return Object.entries(value).flatMap(([name, child]) => [{ pointer, key: name },
+    ...keys(child, `${pointer}/${escapePointer(name)}`)]);
+}
+
+/**
+ * The problems of a projection (acceptance criterion 1 of DD.2): a console path, tag or security
+ * scheme, a mention of a console path in any text, an x- extension, servers other than exactly the
+ * public API origin, and every internal reference. An empty list is the only acceptable result.
+ */
+export function projectionProblems(projection: JsonObject): string[] {
+  const problems: string[] = [];
+  for (const route of Object.keys(isObject(projection.paths) ? projection.paths : {})) {
+    if (route.startsWith(CONSOLE_PATH_PREFIX)) problems.push(`public-openapi: console path ${route}`);
+  }
+  const tags = Array.isArray(projection.tags) ? projection.tags : [];
+  if (tags.some((tag) => isObject(tag) && tag.name === CONSOLE_TAG)) problems.push('public-openapi: the console tag');
+  const components = isObject(projection.components) ? projection.components : {};
+  if (isObject(components.securitySchemes) && CONSOLE_SCHEME in components.securitySchemes) {
+    problems.push(`public-openapi: the ${CONSOLE_SCHEME} security scheme`);
+  }
+  for (const { pointer, text } of strings(projection)) {
+    if (text.includes('/v1/console')) problems.push(`public-openapi: console path in the text at ${pointer}`);
+  }
+  for (const { pointer, key } of keys(projection)) {
+    if (key.startsWith('x-')) problems.push(`public-openapi: extension ${key} at ${pointer || '/'}`);
+  }
+  if (JSON.stringify(projection.servers) !== JSON.stringify([{ url: origins.api }])) {
+    problems.push(`public-openapi: servers must be exactly ${origins.api}, found ${JSON.stringify(projection.servers)}`);
+  }
+  for (const finding of findInternalReferences(projection)) {
+    problems.push(`public-openapi: internal reference in the projection: ${finding.pointer} ${finding.rule} ${finding.match}`);
+  }
+  return problems;
+}
+
+/** The projection of the contract text (docs/openapi.yaml at DOCS_CONTRACT_REF by default) and its problems. */
+export function publicProjection(text: string = readPublishedFile('docs/openapi.yaml')): { projection: JsonObject; problems: string[] } {
+  const projection = project(parse(text) as JsonObject);
+  return { projection, problems: projectionProblems(projection) };
 }
 
 export function main(argv: string[] = process.argv.slice(2)): number {
   const { values } = parseArgs({ args: argv, options: {
     contract: { type: 'string' },
     out: { type: 'string', default: path.join(SITE_ROOT, 'build', 'public-openapi.json') },
-    baseline: { type: 'string', default: path.join(SITE_ROOT, 'openapi-internal-references.baseline.json') },
-    'write-baseline': { type: 'boolean', default: false },
   } });
-  const text = values.contract ? readFileSync(values.contract, 'utf8') : readPublishedFile('docs/openapi.yaml');
-  const projection = project(parse(text) as JsonObject);
+  const { projection, problems } = publicProjection(values.contract ? readFileSync(values.contract, 'utf8') : undefined);
   mkdirSync(path.dirname(values.out), { recursive: true });
   writeFileSync(values.out, JSON.stringify(projection, null, 2) + '\n');
-  const findings = findInternalReferences(projection);
-  if (values['write-baseline']) {
-    writeFileSync(values.baseline, JSON.stringify(findings, null, 2) + '\n');
-  }
-  const baseline = JSON.parse(readFileSync(values.baseline, 'utf8')) as ProjectionFinding[];
   const paths = Object.keys((projection.paths as JsonObject | undefined) ?? {}).length;
-  console.log(`public-openapi: ${paths} paths, ${findings.length} internal references (${baseline.length} tolerated until DD.2)`);
-  return report('public-openapi', compareWithBaseline(findings, baseline));
+  console.log(`public-openapi: ${paths} paths, ${problems.length} problems`);
+  return report('public-openapi', problems);
 }
 
 if (import.meta.main) {
