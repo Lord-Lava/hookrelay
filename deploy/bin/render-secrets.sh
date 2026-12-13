@@ -63,10 +63,15 @@
 #   alertmanager-heartbeat-url             optional  monitoring (ADR-040): the Healthchecks.io ping URL of
 #                                                    the host's dead man's switch, one https:// URL on the
 #                                                    default port without query or credentials (it holds
-#                                                    the check's secret UUID); deploy.sh requires it with
+#                                                    the check's secret UUID), the ping URL itself and not
+#                                                    one of its signal URLs (no trailing /, /fail, /start,
+#                                                    /log or exit status); deploy.sh requires it with
 #                                                    HOOKRELAY_ALERT_RECEIVER=email
-# The script derives rabbitmq-application-password.conf ("default_pass = <spring.rabbitmq.password>")
-# and keycloak.conf (the single line "db-password=<keycloak-db-password>", Keycloak's --config-file).
+# The script derives rabbitmq-application-password.conf ("default_pass = <spring.rabbitmq.password>"),
+# keycloak.conf (the single line "db-password=<keycloak-db-password>", Keycloak's --config-file) and,
+# when the store holds alertmanager-heartbeat-url, alertmanager-heartbeat-fail-url: that URL with /fail
+# appended, the check's failure signal, which Alertmanager sends while alert email fails (decision 47
+# of ADR-040). Derived files are refused in the store.
 # The key version is SIGNING_KEY_VERSION in deploy/.env.prod and never a file here: an imported
 # hookrelay.signing.key-version file would override it (SigningPropertiesBindingTest).
 #
@@ -141,10 +146,11 @@ optional=(keycloak-smtp-password alertmanager-smtp-password alertmanager-heartbe
 keyring=hookrelay.signing.decryption-keys
 derived=rabbitmq-application-password.conf
 keycloak_conf=keycloak.conf
+heartbeat_fail=alertmanager-heartbeat-fail-url
 
 # Standard library helpers; none prints a value: "explode" writes a decrypted SOPS map read from
 # stdin into one file per name, "copy" copies a value without its trailing newline, "key" checks a
-# 32-byte standard base64 key.
+# 32-byte standard base64 key, "fail-url" writes a checked ping URL with /fail appended.
 # shellcheck disable=SC2016 # the program is Python, not shell
 helper='
 import base64, binascii, json, os, re, sys
@@ -180,6 +186,11 @@ elif command == "copy":
         data = value_bytes(file.read(), arguments[2])
     with open(arguments[1], "xb") as file:
         file.write(data)
+elif command == "fail-url":
+    with open(arguments[0], "rb") as file:
+        data = value_bytes(file.read(), arguments[2])
+    with open(arguments[1], "xb") as file:
+        file.write(data + b"/fail")
 elif command == "key":
     with open(arguments[0], "rb") as file:
         data = file.read()
@@ -316,6 +327,10 @@ for path in "$store"/* "$store"/.[!.]*; do
 		# Port 443 only (the host policy admits no other for it), no credentials, no query.
 		LC_ALL=C grep -Eqx 'https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:443)?/[A-Za-z0-9._~/-]+' "$path" ||
 			fail "$name must be one https:// URL on port 443 without credentials or query (the Healthchecks.io ping URL of the check)"
+		# The check's ping URL itself: alertmanager-heartbeat-fail-url appends /fail to it (decision 47).
+		if LC_ALL=C grep -Eq '/(fail|start|log|[0-9]+)?$' "$path"; then
+			fail "$name must be the check's ping URL itself, not one of its signal URLs: no trailing /, /fail, /start, /log or exit status"
+		fi
 		;;
 	grafana-admin-password)
 		LC_ALL=C grep -Eqx '[A-Za-z0-9]{32,}' "$path" || fail "$name must be 32 or more letters or digits (openssl rand -hex 32)"
@@ -328,6 +343,9 @@ for path in "$store"/* "$store"/.[!.]*; do
 		;;
 	"$keycloak_conf")
 		fail "$name is derived from keycloak-db-password; remove it from the store"
+		;;
+	"$heartbeat_fail")
+		fail "$name is derived from alertmanager-heartbeat-url; remove it from the store"
 		;;
 	*) fail "unknown name in the store: $name (docs/secrets.md, inventory)" ;;
 	esac
@@ -382,6 +400,9 @@ done
 	cat "$store/keycloak-db-password"
 	printf '\n'
 } >"$render/$keycloak_conf"
+if [ -f "$store/alertmanager-heartbeat-url" ]; then
+	py fail-url "$store/alertmanager-heartbeat-url" "$render/$heartbeat_fail" alertmanager-heartbeat-url
+fi
 
 # Update the target in place (see Output above). Only regular files and the key-ring directory may
 # be in it, owned by the caller and writable by nobody else.

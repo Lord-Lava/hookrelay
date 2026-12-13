@@ -11,6 +11,10 @@ Procedure runbook for running an incident (remediation steps R6.3 and R8.6).
 - A notification from Healthchecks.io that a host's check is down: the always-firing
   `HookRelayAlertingHeartbeat` (ADR-040) has not pinged for 15 minutes, so that host's alerts may
   be silent too ([Dead man's switch (Healthchecks.io)](#dead-mans-switch-healthchecksio)).
+- A Healthchecks.io notification that a host's check is down because it *received a failure
+  signal*: `HookRelayAlertEmailFailing` (decision 47 of ADR-040) fires, so that host's alert email
+  has not been delivered for at least 10 minutes and every page and ticket of it may be unseen
+  ([Alert email failing (Healthchecks.io /fail)](#alert-email-failing-healthchecksio-fail)).
 
 ## Severity
 
@@ -134,27 +138,31 @@ not assume) and whether any replay is needed.
 | `critical` rules of `deploy/alerts/` | the host's Prometheus (ADR-040) | Alertmanager receiver `page`: an e-mail with the subject `[HookRelay page] ...` to `HOOKRELAY_ALERT_SMTP_TO`, repeated every 4 hours, and again when resolved | every deployment host ([deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040)); on the staging host the receiver sends nothing (`HOOKRELAY_ALERT_RECEIVER=private`); locally the Compose profile `observability` (webhooks) |
 | `warning` and `info` rules | the host's Prometheus | Alertmanager receiver `ticket`: an e-mail with the subject `[HookRelay ticket] ...`, repeated every 24 hours, and again when resolved | the same |
 | `HookRelayAlertingHeartbeat` (always firing) | the host's Prometheus | Alertmanager receiver `heartbeat`: a ping to the host's Healthchecks.io check every 4 to 5 minutes, never an e-mail; Healthchecks.io notifies the maintainer when the pings stop | the beta host and production; on the staging host and locally the receiver pings nothing |
+| `HookRelayAlertEmailFailing` (`critical`, alert e-mail undeliverable for 10 minutes; decision 47) | the host's Prometheus, from Alertmanager's own metrics | Alertmanager receiver `heartbeat-fail`: the host's Healthchecks.io check's `/fail` signal, at once and every 4 to 5 minutes, never an e-mail; it also holds the heartbeat back, so Healthchecks.io's own e-mail notifies the maintainer and the check stays down until alert e-mail works | the beta host and production; on the staging host and locally the receiver signals nothing (and nothing is mailed, so it never fires) |
 
 Alertmanager routes `critical` alerts to the `page` receiver and `warning` and `info` alerts to the
-`ticket` receiver, and `HookRelayAlertingHeartbeat` only to the `heartbeat` receiver; the routing
-lives in `deploy/observability/alertmanager.yml` and is the same on every host and in the local
-profile. On the beta host and in production `page` and `ticket` send e-mail
+`ticket` receiver, `HookRelayAlertingHeartbeat` only to the `heartbeat` receiver and
+`HookRelayAlertEmailFailing` only to the `heartbeat-fail` receiver; the routing lives in
+`deploy/observability/alertmanager.yml` and is the same on every host and in the local profile. On the beta host and in production `page` and `ticket` send e-mail
 through the SMTP relay of the environment file (Resend, TLS required, the password a rendered secret file);
 `deploy.sh` refuses to deploy without it. On the staging host they send nothing and the alerts are
 read in Alertmanager's API. Locally (profile `observability`) they are webhooks whose URL is read from
 the git-ignored files `deploy/observability/alert-secrets/page-webhook-url` and `ticket-webhook-url`.
-Four inhibition rules silence symptoms: `HookRelayHostLocked` (the beta host locked after a boot, step
+Five inhibition rules silence symptoms: `HookRelayHostLocked` (the beta host locked after a boot, step
 R8.4b) silences every other HookRelay alert, `HookRelayTargetDown` every other one except
-`HookRelayHostLocked` (neither silences `HookRelayAlertingHeartbeat`), `HookRelayBrokerDisconnected` silences the outbox-age, publish-failure and
-fan-out-paused alerts, and `HookRelayDbPoolTimeouts` silences the dispatch-lag, scheduler,
-lease-expiry and sampler alerts. Every alert carries the label `environment` (beta, staging or
+`HookRelayHostLocked` (neither silences the alert path's own alerts, `HookRelayAlertingHeartbeat`
+and `HookRelayAlertEmailFailing`), `HookRelayBrokerDisconnected` silences the outbox-age,
+publish-failure and fan-out-paused alerts, `HookRelayDbPoolTimeouts` silences the dispatch-lag,
+scheduler, lease-expiry and sampler alerts, and `HookRelayAlertEmailFailing` silences
+`HookRelayAlertingHeartbeat` and nothing else (decision 47). Every alert carries the label `environment` (beta, staging or
 production), so one mailbox can receive several hosts.
 
 Accepted risk (ADR-040, Consequences): alert e-mail depends on Resend's availability and on the
-shared Resend team's quota, and the dead man's switch does not detect a failing e-mail path; a
-Resend outage silently drops alert e-mail. The planned mitigation (decision 47, accepted 2026-12-13) will
-signal sustained e-mail notification failures to the Healthchecks.io check's `/fail`; until then
-check `alertmanager_notifications_failed_total{integration="email"}` when alert mail seems quiet.
+shared Resend team's quota. Decision 47 (accepted 2026-12-13) turns a sustained failure of it into a
+Healthchecks.io notification: `HookRelayAlertEmailFailing` signals the host's check `/fail`
+([below](#alert-email-failing-healthchecksio-fail)). What remains is that Healthchecks.io's own
+e-mail is then the only notification path, and that only mail Alertmanager tries to send can fail:
+while no alert needs mailing, a broken path stays unseen until the next alert or test alert.
 
 Known gaps. On-host monitoring dies with its host: a host that is off, locked or out of disk sends
 nothing, and a locked host starts neither Alertmanager (its SMTP password is a tmpfs secret) nor
@@ -165,9 +173,10 @@ connection reads as the VM being off, which passes during the nightly auto-shutd
 they never fire, but the dead man's switch below reports a host that is off, locked or cut off
 from outside. Alert e-mail depends on the SMTP provider: a relay outage, a revoked API key or a
 blocked port shows up as `alertmanager_notifications_failed_total{integration="email"}` and in
-Alertmanager's log, never as an alert mail, and the dead man's switch does not cover it (the
-heartbeat is not mailed): send a test alert after every change to the e-mail settings
-(deploy/README.md, Monitoring, "Test the email path"). Host memory is not monitored either: no node
+Alertmanager's log, never as an alert mail; once e-mail has failed for 10 minutes,
+`HookRelayAlertEmailFailing` reports it through Healthchecks.io (decision 47). It sees only mail
+that Alertmanager tries to send, so still send a test alert after every change to the e-mail
+settings (deploy/README.md, Monitoring, "Test the email path"). Host memory is not monitored either: no node
 exporter or cAdvisor runs; a follow-up of the R9.2 game day, G-A4.
 
 ### Dead man's switch (Healthchecks.io)
@@ -200,9 +209,11 @@ Healthchecks.io UI; a paused check resumes with the first ping after the next st
 - A manual deallocation inside 04:00 to 18:59 UTC makes the check go down as well, unless the check
   is paused right after the VM is off. Pausing it before the deallocation is undone by the next ping.
 
-No inhibition rule targets the heartbeat. Every deployment's smoke check requires it to be active in
-Alertmanager for `heartbeat`. On the staging host (`HOOKRELAY_ALERT_RECEIVER=private`) and locally
-it is routed but pings nothing.
+One inhibition rule targets the heartbeat, by design: while `HookRelayAlertEmailFailing` fires, the
+heartbeat sends no success ping ([Alert email failing](#alert-email-failing-healthchecksio-fail)).
+No other alert silences it. Every deployment's smoke check requires it to be active in Alertmanager
+for `heartbeat`, or inhibited by `HookRelayAlertEmailFailing` active for `heartbeat-fail`. On the
+staging host (`HOOKRELAY_ALERT_RECEIVER=private`) and locally it is routed but pings nothing.
 
 **What a "down" notification means:** the host's alert path is not working. It could be any of
 these, and until it is found, every other alert of that host is unseen:
@@ -214,6 +225,8 @@ these, and until it is found, every other alert of that host is unseen:
 - Prometheus or Alertmanager is down, or Prometheus does not reach Alertmanager;
 - the firewall does not admit port 443;
 - the ping URL is wrong or rotated;
+- alert e-mail fails: Healthchecks.io then says the check *received a failure signal*, not that
+  pings are late ([Alert email failing](#alert-email-failing-healthchecksio-fail));
 - Healthchecks.io itself has a problem (its status page).
 
 Work from the host outwards. `compose` is `docker compose --env-file deploy/.env.prod -f
@@ -228,10 +241,13 @@ deploy/compose.prod.yml`:
    ```shell
    compose ps prometheus alertmanager
    compose exec -T alertmanager amtool alert query alertname=HookRelayAlertingHeartbeat --alertmanager.url=http://127.0.0.1:9093
+   compose exec -T alertmanager amtool alert query --inhibited alertname=HookRelayAlertingHeartbeat --alertmanager.url=http://127.0.0.1:9093
    compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/alertmanagers
    ```
 
-   No alert: Prometheus does not reach Alertmanager. Check the `obs` firewall rules
+   Listed by the second query only (inhibited): `HookRelayAlertEmailFailing` fires and holds it back
+   on purpose ([Alert email failing](#alert-email-failing-healthchecksio-fail)). In neither:
+   Prometheus does not reach Alertmanager. Check the `obs` firewall rules
    (`deploy/egress/verify-egress.sh`) and Prometheus's log.
 3. *Alertmanager to Healthchecks.io.* Did the pings fail? Alertmanager redacts the URL in its
    errors, so its log is safe to read. Never print the secret file itself.
@@ -254,6 +270,65 @@ deploy/compose.prod.yml`:
 
 Until the path works again, read
 `compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/alerts` by hand at least daily.
+
+### Alert email failing (Healthchecks.io /fail)
+
+`HookRelayAlertEmailFailing` (`deploy/alerts/hookrelay.rules.yml`, decision 47 of ADR-040) fires when
+every 10-minute window of the last 10 minutes holds an alert e-mail that Alertmanager could not
+deliver. Alertmanager v0.35.1 counts a notification as failed only after retrying it for its
+route's group interval (5 minutes for `page` and `ticket`), so a relay error that a retry overcomes
+never counts, and one failed notification alone never fires it. It fires about 15 minutes after
+the first failed attempt (measured on the pinned images: an alert posted at 0:00, the first attempt
+at 0:30, the first failed notification at 5:30, the `/fail` signal at 15:51).
+
+It is routed only to `heartbeat-fail`, never to `page` or `ticket` (their mail is what fails). On
+the beta host and in production that receiver POSTs Alertmanager's default webhook message for this
+alert to the host's ping URL with `/fail` appended, the secret file
+`alertmanager-heartbeat-fail-url` that `render-secrets.sh` derives from `alertmanager-heartbeat-url`,
+10 seconds after the alert arrives and again every 4 to 5 minutes while it fires. Healthchecks.io
+marks the check down at once and notifies the maintainer through its own e-mail, which does not
+depend on Resend. While the alert fires it inhibits `HookRelayAlertingHeartbeat`, so no success
+ping turns the check up again. When alert e-mail works again, the alert resolves at most 10 minutes
+after the last failed notification, the heartbeat's next ping (about 5 minutes later at most) turns
+the check up, and Healthchecks.io notifies again. The beta host's schedule does not delay any of
+this: a failure signal marks the check down at any time of day, and a down check stays down until
+a success ping, whatever its schedule says.
+
+**What a "received a failure signal" notification means:** pages and tickets of that host are not
+reaching the maintainer, so treat every alert of the host as unseen. Read them by hand:
+
+```shell
+compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/alerts
+compose exec -T alertmanager wget -qO- http://127.0.0.1:9093/metrics | grep -E 'alertmanager_notifications(_failed)?_total\{integration="email"'
+compose logs --since 1h alertmanager | grep -E 'integration=email'
+nft list chain inet hookrelay_egress alert_smtp_targets
+```
+
+```promql
+sum by (reason) (increase(alertmanager_notifications_failed_total{job="alertmanager", integration="email"}[30m]))
+ALERTS{alertname="HookRelayAlertEmailFailing"}
+```
+
+Alertmanager's log names the cause of each failed attempt (it never logs the SMTP password):
+
+- *the relay refuses the login* (`535`, "auth"): the Resend API key `alertmanager-smtp-password`
+  was revoked or `HOOKRELAY_ALERT_SMTP_USERNAME` is wrong. Create a new key in Resend, put it into
+  the store, and run `unlock.sh` (or `render-secrets.sh`, then `deploy.sh`): `deploy.sh` recreates
+  Alertmanager with the new file (deploy/README.md, Monitoring, "Alertmanager secret rotation");
+- *the relay refuses the sender or answers a quota or rate-limit error*: the shared Resend team's
+  quota or the notify domain's verification in Resend;
+- *no connection* (a time-out, "connection refused", "no such host"): a Resend outage (its status
+  page), DNS, or the firewall: an empty `alert_smtp_targets` chain means `HOOKRELAY_ALERT_SMTP_PORT`
+  is missing from `/etc/hookrelay/egress.conf` (`systemctl reload hookrelay-egress` after setting it);
+- *a TLS error*: the relay's certificate does not match `HOOKRELAY_ALERT_SMTP_HOST`, or the port's
+  TLS mode (465 implicit, 587 STARTTLS) is wrong.
+
+Until alert e-mail works, the deployment smoke still passes and says "ALERT EMAIL IS FAILING", so a
+fix or a rollback can be deployed. Prove the fix with a test alert (deploy/README.md, Monitoring,
+"Test the email path"): its `ticket` mail arrives, the alert resolves within 10 minutes, and the
+check turns "up" with the heartbeat's next ping. Do not pause the check meanwhile: the repeated
+`/fail` signal turns a paused check down again (Healthchecks.io leaves the paused state on any
+signal unless the check's "Pinging a Paused Check" option is set to stay paused).
 
 ### Post-incident review
 

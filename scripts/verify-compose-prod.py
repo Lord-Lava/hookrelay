@@ -342,12 +342,14 @@ SECRET_CONSUMERS = {'keycloak.conf': ('keycloak', '/run/secrets/keycloak.conf'),
                     'keycloak-dashboard-client-secret':
                         ('frontend', '/run/secrets/keycloak-dashboard-client-secret'),
                     # Monitoring (ADR-040): Grafana's administrator password, the alert email's relay
-                    # password and the dead man's switch's ping URL, each in its one service.
+                    # password, the dead man's switch's ping URL and its /fail URL (decision 47, derived
+                    # by render-secrets.sh), each in its one service.
                     'grafana-admin-password': ('grafana', '/run/secrets/grafana-admin-password'),
                     'alertmanager-smtp-password': ('alertmanager', '/run/secrets/alertmanager-smtp-password'),
-                    'alertmanager-heartbeat-url': ('alertmanager', '/run/secrets/alertmanager-heartbeat-url')}
-# Alertmanager's two secret files (ADR-040), both absent with the staging host's compose.alert-private.yml.
-ALERTMANAGER_SECRETS = ('alertmanager-smtp-password', 'alertmanager-heartbeat-url')
+                    'alertmanager-heartbeat-url': ('alertmanager', '/run/secrets/alertmanager-heartbeat-url'),
+                    'alertmanager-heartbeat-fail-url': ('alertmanager', '/run/secrets/alertmanager-heartbeat-fail-url')}
+# Alertmanager's three secret files (ADR-040), all absent with the staging host's compose.alert-private.yml.
+ALERTMANAGER_SECRETS = ('alertmanager-smtp-password', 'alertmanager-heartbeat-url', 'alertmanager-heartbeat-fail-url')
 # The dashboard's settings of FRONTEND_PLAN section 8 that are the same on every host (step F.3, H.2):
 # the internal origins of the backend and of Keycloak's edge alias (decision D-A18), the client and
 # the secret file. Its origin, issuer and account URL derive from the host names and are compared
@@ -916,6 +918,8 @@ GRAFANA_DISABLED_PLUGINS = frozenset({
 PROMETHEUS_BACKEND_SCRAPE = (ADDRESSES['prometheus']['edge'], ADDRESSES['backend']['edge'], 9090)
 PROMETHEUS_RABBITMQ_SCRAPE = (ADDRESSES['prometheus']['data'], ADDRESSES['rabbitmq']['data'], 15692)
 PROMETHEUS_TO_ALERTMANAGER = (ADDRESSES['prometheus']['obs'], ADDRESSES['alertmanager']['obs'], 9093)
+# Prometheus also scrapes Alertmanager's own metrics over that flow (decision 47 of ADR-040).
+ALERTMANAGER_INSTANCE = 'alertmanager:9093'
 # Decision 11 of ADR-040: the operator's ends of the SSH tunnel of deploy/README.md, Monitoring (local
 # ports 9091 and 9093), so alert links open through it and no notification names a container. No
 # path: the route prefix stays /, which the probes, the smoke's API paths and Grafana's data source use.
@@ -1080,9 +1084,9 @@ def _relabelled_instance(job):
 
 
 def check_prometheus_config(config):
-    """prometheus.prod.yml (parsed): exactly the three jobs at the addresses the host policy admits,
-    alerts to Alertmanager's obs address, the mounted rule files, the environment label, no remote
-    storage."""
+    """prometheus.prod.yml (parsed): exactly the four jobs at the addresses the host policy admits
+    (Alertmanager's own metrics at the address it takes alerts on, decision 47), alerts to
+    Alertmanager's obs address, the mounted rule files, the environment label, no remote storage."""
     found = []
 
     def problem(detail):
@@ -1099,14 +1103,16 @@ def check_prometheus_config(config):
     if config.get('alerting') != {'alertmanagers': [{'static_configs': [{'targets': [target]}]}]}:
         problem(f'alerting {config.get("alerting")}, expected only Alertmanager {target}')
     jobs = {job.get('job_name'): job for job in config.get('scrape_configs') or []}
-    if sorted(jobs) != ['hookrelay-backend', 'prometheus', 'rabbitmq'] or len(jobs) != len(config.get('scrape_configs') or []):
-        problem(f'scrape jobs {sorted(jobs)}, expected hookrelay-backend, prometheus and rabbitmq')
+    if (sorted(jobs) != ['alertmanager', 'hookrelay-backend', 'prometheus', 'rabbitmq']
+            or len(jobs) != len(config.get('scrape_configs') or [])):
+        problem(f'scrape jobs {sorted(jobs)}, expected alertmanager, hookrelay-backend, prometheus and rabbitmq')
     expected = {
         'hookrelay-backend': ([f'{PROMETHEUS_BACKEND_SCRAPE[1]}:{PROMETHEUS_BACKEND_SCRAPE[2]}'], '/actuator/prometheus',
                               BACKEND_INSTANCE),
         'prometheus': (['localhost:9090'], None, None),
         'rabbitmq': ([f'{PROMETHEUS_RABBITMQ_SCRAPE[1]}:{PROMETHEUS_RABBITMQ_SCRAPE[2]}'], '/metrics/detailed',
                      RABBITMQ_INSTANCE),
+        'alertmanager': ([f'{PROMETHEUS_TO_ALERTMANAGER[1]}:{PROMETHEUS_TO_ALERTMANAGER[2]}'], None, ALERTMANAGER_INSTANCE),
     }
     for name, (targets, path, instance) in expected.items():
         job = jobs.get(name) or {}
@@ -1124,10 +1130,31 @@ def check_prometheus_config(config):
     return found
 
 
+def receiver_blocks(text):
+    """{name: the indented lines below '  - name: <name>'} of a rendered configuration's receivers."""
+    blocks, name = {}, None
+    for line in text.split('\nreceivers:\n', 1)[-1].splitlines():
+        match = re.fullmatch(r'  - name: (\S+)', line)
+        if match:
+            name = match.group(1)
+            blocks[name] = ''
+        elif name is not None:
+            blocks[name] += line + '\n'
+    return blocks
+
+
+# Receiver -> the URL file of its Healthchecks.io webhook in email mode: the dead man's switch's ping and
+# its failure signal (decision 47 of ADR-040).
+PING_RECEIVERS = {'heartbeat': '/run/secrets/alertmanager-heartbeat-url',
+                  'heartbeat-fail': '/run/secrets/alertmanager-heartbeat-fail-url'}
+RENDERED_RECEIVERS = ['page', 'ticket', 'heartbeat', 'heartbeat-fail']
+
+
 def check_alert_receivers(render_module, routing_text, env_text):
     """render-alertmanager.py (ADR-040): the routing of alertmanager.yml unchanged; email receivers with
-    TLS and the password as a file; private receivers without integration on staging only; placeholders
-    (the example environment file itself) and private outside staging refused."""
+    TLS and the password as a file; the heartbeat and its failure signal as webhooks whose URL is a
+    file; private receivers without integration on staging only; placeholders (the example environment
+    file itself) and private outside staging refused."""
     found = []
 
     def problem(detail):
@@ -1147,17 +1174,24 @@ def check_alert_receivers(render_module, routing_text, env_text):
                 problem(f'the {label} configuration lacks {required}')
         if email.count('email_configs:') != 2 or re.search(r'smtp_auth_password:|auth_password:', email):
             problem(f'the {label} configuration does not send both receivers by email with the password as a file only')
-        # The dead man's switch: one webhook, whose URL is a file (the URL holds the check's secret), no
-        # resolved pings, at most the one heartbeat alert in Alertmanager's default message (no custom
+        # The dead man's switch and its failure signal (decision 47): one webhook each, whose URL is a file
+        # (the URL holds the check's secret), no resolved pings (a resolved HookRelayAlertEmailFailing must
+        # not signal /fail), at most the route's one alert in Alertmanager's default message (no custom
         # payload, maintainer decision 2026-12-12), and never an email.
         receivers = email.split('\nreceivers:\n', 1)[-1]
-        heartbeat = receivers.split('  - name: heartbeat\n', 1)[-1] if '  - name: heartbeat\n' in receivers else ''
-        if (receivers.count('webhook_configs:') != 1 or 'email_configs' in heartbeat
-                or 'url_file: /run/secrets/alertmanager-heartbeat-url' not in heartbeat
-                or 'send_resolved: false' not in heartbeat or 'max_alerts: 1' not in heartbeat or 'payload:' in heartbeat
-                or re.search(r'^\s+url:|https?://', receivers, re.MULTILINE)):
-            problem(f'the {label} configuration does not ping the dead man\'s switch with a webhook of the receiver '
-                    'heartbeat (url_file, send_resolved false, max_alerts 1, the default message, no URL in the file)')
+        blocks = receiver_blocks(email)
+        if list(blocks) != RENDERED_RECEIVERS:
+            problem(f'the {label} configuration has the receivers {list(blocks)}, expected {RENDERED_RECEIVERS}')
+        for name, url_file in PING_RECEIVERS.items():
+            block = blocks.get(name, '')
+            if (block.count('webhook_configs:') != 1 or block.count('- url_file:') != 1 or 'email_configs' in block
+                    or f'url_file: {url_file}\n' not in block
+                    or 'send_resolved: false' not in block or 'max_alerts: 1' not in block or 'payload:' in block
+                    or receivers.count('webhook_configs:') != len(PING_RECEIVERS)
+                    or re.search(r'^\s+url:|https?://', receivers, re.MULTILINE)):
+                problem(f'the {label} configuration does not ping the dead man\'s switch with a webhook of the receiver '
+                        f'{name} (url_file {url_file}, send_resolved false, max_alerts 1, the default message, no URL '
+                        'in the file)')
 
     # Every render is checked on its own (CodeRabbit review of PR #95, comment 4897865885): the beta
     # host and production both send email, and beta's port 465 render dials the configured relay.
@@ -1174,8 +1208,8 @@ def check_alert_receivers(render_module, routing_text, env_text):
             problem(f'the {label} configuration does not carry alertmanager.yml\'s routing unchanged')
         if mode == 'email':
             check_email(label, text, port)
-        elif '_configs:' in text.split('receivers:')[-1]:
-            problem(f'the {label} configuration has an integration')
+        elif '_configs:' in text.split('receivers:')[-1] or list(receiver_blocks(text)) != RENDERED_RECEIVERS:
+            problem(f'the {label} configuration has an integration, or not the receivers {RENDERED_RECEIVERS}')
     refused = {
         'private on the beta host': dict(base, HOOKRELAY_ALERT_RECEIVER='private', HOOKRELAY_ENVIRONMENT='beta'),
         'private in production': dict(base, HOOKRELAY_ALERT_RECEIVER='private', HOOKRELAY_ENVIRONMENT='production'),
@@ -1189,6 +1223,70 @@ def check_alert_receivers(render_module, routing_text, env_text):
         except render_module.RenderError:
             continue
         problem(f'{label} is rendered instead of refused')
+    return found
+
+
+MATCHER = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)(=~|!~|!=|=)"(.*)"$')
+
+
+def matchers_match(matchers, labels):
+    """Whether every Alertmanager matcher of the list (name="v", name!="v", name=~"re", name!~"re",
+    regular expressions anchored as Alertmanager anchors them) holds for the labels."""
+    for matcher in matchers or []:
+        parsed = MATCHER.match(str(matcher).strip())
+        if not parsed:
+            raise ValueError(f'unsupported matcher {matcher!r}')
+        name, operator, value = parsed.groups()
+        actual = labels.get(name, '')
+        holds = {'=': actual == value, '!=': actual != value,
+                 '=~': re.fullmatch(value, actual) is not None, '!~': re.fullmatch(value, actual) is None}[operator]
+        if not holds:
+            return False
+    return True
+
+
+HEARTBEAT_ALERT = 'HookRelayAlertingHeartbeat'
+EMAIL_FAILING_ALERT = 'HookRelayAlertEmailFailing'
+
+
+def check_alert_routing(routing, alerts):
+    """deploy/observability/alertmanager.yml (parsed) against the rule file's alerts ({alertname:
+    severity}): decision 47 of ADR-040. HookRelayAlertEmailFailing has its own route to heartbeat-fail
+    before every other route that could match it, and no other route names heartbeat-fail; exactly one
+    inhibition rule mutes the heartbeat, with HookRelayAlertEmailFailing as its source, and it mutes no
+    other alert; no rule mutes HookRelayAlertEmailFailing (it reports that a page was not delivered)."""
+    found = []
+
+    def problem(detail):
+        found.append(Violation('alert-receivers', f'alertmanager.yml {detail}'))
+
+    routes = (routing.get('route') or {}).get('routes') or []
+    failing = {'alertname': EMAIL_FAILING_ALERT, 'severity': alerts.get(EMAIL_FAILING_ALERT, '')}
+    first = next((route for route in routes if matchers_match(route.get('matchers'), failing)), None)
+    if (first is None or first.get('receiver') != 'heartbeat-fail' or first.get('continue')
+            or first.get('matchers') != [f'alertname="{EMAIL_FAILING_ALERT}"']):
+        problem(f'does not route {EMAIL_FAILING_ALERT} first and only to heartbeat-fail: {first}')
+    others = [route.get('receiver') for route in routes if route is not first and route.get('receiver') == 'heartbeat-fail']
+    if others or (routing.get('route') or {}).get('receiver') == 'heartbeat-fail':
+        problem(f'routes something other than {EMAIL_FAILING_ALERT} to heartbeat-fail')
+    rules = routing.get('inhibit_rules') or []
+
+    def muted_by(alertname):
+        labels = {'alertname': alertname, 'severity': alerts.get(alertname, '')}
+        return [rule for rule in rules if matchers_match(rule.get('target_matchers'), labels)]
+
+    heartbeat = muted_by(HEARTBEAT_ALERT)
+    if [rule.get('source_matchers') for rule in heartbeat] != [[f'alertname="{EMAIL_FAILING_ALERT}"']]:
+        problem(f'mutes {HEARTBEAT_ALERT} by {[rule.get("source_matchers") for rule in heartbeat]}, expected by '
+                f'{EMAIL_FAILING_ALERT} alone (decision 47)')
+    for rule in heartbeat:
+        silenced = sorted(name for name, severity in alerts.items()
+                          if name != HEARTBEAT_ALERT and matchers_match(rule.get('target_matchers'),
+                                                                        {'alertname': name, 'severity': severity}))
+        if silenced or rule.get('equal'):
+            problem(f'the inhibition rule of {rule.get("source_matchers")} also mutes {silenced} or sets equal')
+    if muted_by(EMAIL_FAILING_ALERT):
+        problem(f'mutes {EMAIL_FAILING_ALERT} by {[rule.get("source_matchers") for rule in muted_by(EMAIL_FAILING_ALERT)]}')
     return found
 
 
@@ -2412,12 +2510,23 @@ def load_render_alertmanager():
     return module
 
 
-def load_yaml_subset():
-    """parse_yaml of scripts/verify-observability.py (the YAML subset of the observability files)."""
+def load_observability():
+    """scripts/verify-observability.py as a module (its YAML subset parser and rule loader)."""
     module_spec = importlib.util.spec_from_file_location('verify_observability', Path(__file__).with_name('verify-observability.py'))
     module = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(module)
-    return module.parse_yaml
+    return module
+
+
+def load_yaml_subset():
+    """parse_yaml of scripts/verify-observability.py (the YAML subset of the observability files)."""
+    return load_observability().parse_yaml
+
+
+def rule_severities():
+    """{alertname: severity} of deploy/alerts/hookrelay.rules.yml."""
+    rules = load_observability().load_rules((DEPLOY / 'alerts' / 'hookrelay.rules.yml').read_text(encoding='utf-8'))
+    return {rule['alert']: (rule.get('labels') or {}).get('severity', '') for rule in rules}
 
 
 ROUTE_EXPECTATIONS = (('severity=critical alertname=HookRelayTargetDown', 'page'),
@@ -2425,7 +2534,9 @@ ROUTE_EXPECTATIONS = (('severity=critical alertname=HookRelayTargetDown', 'page'
                       ('severity=info alertname=HookRelayDeadLetterAge', 'ticket'),
                       # The dead man's switch (ADR-040): the always-firing heartbeat goes only to its own receiver,
                       # never to ticket (it would be mailed) and never to page.
-                      ('severity=info alertname=HookRelayAlertingHeartbeat', 'heartbeat'))
+                      ('severity=info alertname=HookRelayAlertingHeartbeat', 'heartbeat'),
+                      # Decision 47: the email failure goes only to the /fail signal, never to page (whose mail fails).
+                      ('severity=critical alertname=HookRelayAlertEmailFailing', 'heartbeat-fail'))
 
 
 def monitoring_validate(prometheus_image, alertmanager_image, render_module):
@@ -2728,6 +2839,8 @@ def run_static():
                        + check_memory_budget(smtp_config)
                        + check_prometheus_config(load_yaml_subset()(PROMETHEUS_PROD_CONFIG.read_text(encoding='utf-8')))
                        + check_alert_receivers(render_module, ALERTMANAGER_ROUTING.read_text(encoding='utf-8'), env_text)
+                       + check_alert_routing(load_yaml_subset()(ALERTMANAGER_ROUTING.read_text(encoding='utf-8')),
+                                             rule_severities())
                        + check_alert_private(private_config)
                        + monitoring_validate((services.get('prometheus') or {}).get('image'),
                                              (services.get('alertmanager') or {}).get('image'), render_module)),
@@ -2785,7 +2898,7 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-dashboard-edge', 'live-dashboard-stash-cap', 'live-dashboard-log-redaction',
                    'live-frontend-hardening', 'live-monitoring', 'live-grafana', 'live-alert-routed',
-                   'live-no-secrets-in-logs')
+                   'live-email-failure-signal', 'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
 AUTH_HOST = 'auth.localhost'
@@ -2868,6 +2981,8 @@ def generate_secrets(directory):
     shutil.rmtree(store)
     if rendered.returncode != 0:
         raise RuntimeError('render-secrets.sh failed: ' + rendered.stderr.strip()[-300:])
+    # Derived by render-secrets.sh, never in the store (decision 47 of ADR-040): the check's /fail signal.
+    values['alertmanager-heartbeat-fail-url'] = values['alertmanager-heartbeat-url'] + '/fail'
     return values
 
 
@@ -3490,7 +3605,8 @@ def monitoring_checks(live, helpers, report, values, rule_names):
         except (RuntimeError, subprocess.TimeoutExpired, ValueError):
             return None
         health = {target['labels']['job']: (target['health'], target['labels'].get('instance')) for target in found}
-        return health if health.get('hookrelay-backend', ('',))[0] == 'up' and health.get('rabbitmq', ('',))[0] == 'up' else None
+        jobs = ('hookrelay-backend', 'rabbitmq', 'alertmanager')
+        return health if all(health.get(job, ('',))[0] == 'up' for job in jobs) else None
     health = helpers.poll_until(targets, 120, interval=3)
     groups = monitoring_json(live, helpers, 'prometheus', f'{prometheus}/api/v1/rules')['data']['groups']
     loaded = {rule['name'] for group in groups for rule in group['rules']}
@@ -3505,13 +3621,23 @@ def monitoring_checks(live, helpers, report, values, rule_names):
              and 'smtp_auth_password_file: /run/secrets/alertmanager-smtp-password' in original
              and f'smtp_smarthost: {SMOKE_SMTP_HOST}:587' in original
              and values['alertmanager-smtp-password'] not in original)
-    # The dead man's switch: a webhook that reads its URL from the secret file; the URL (it holds the
-    # check's secret) is in neither the configuration Alertmanager reports nor its log.
+    # The dead man's switch and its failure signal (decision 47): webhooks that read their URL from the
+    # secret files; neither URL (each holds the check's secret) is in the configuration Alertmanager
+    # reports or in its log, and the mounted /fail URL is the ping URL with /fail (render-secrets.sh).
     heartbeat_url = values['alertmanager-heartbeat-url']
+    fail_url = values['alertmanager-heartbeat-fail-url']
     heartbeat_log = live.compose('logs', '--no-color', 'alertmanager', check=False).stdout
-    pinging = (original.count('webhook_configs:') == 1 and 'url_file: /run/secrets/alertmanager-heartbeat-url' in original
-               and 'send_resolved: false' in original and 'max_alerts: 1' in original and 'payload:' not in original
-               and heartbeat_url not in original and heartbeat_url.rsplit('/', 1)[-1] not in original + heartbeat_log)
+    pinging = (original.count('webhook_configs:') == 2 and 'url_file: /run/secrets/alertmanager-heartbeat-url' in original
+               and 'url_file: /run/secrets/alertmanager-heartbeat-fail-url' in original
+               and original.count('send_resolved: false') == 2 and original.count('max_alerts: 1') == 2
+               and 'payload:' not in original and heartbeat_url not in original + heartbeat_log
+               and heartbeat_url.rsplit('/', 1)[-1] not in original + heartbeat_log)
+    derived = live.exec('alertmanager', 'cat', '/run/secrets/alertmanager-heartbeat-fail-url').stdout == fail_url
+    # The input of HookRelayAlertEmailFailing: Alertmanager's email counter, scraped, from Alertmanager's start.
+    query = urllib.parse.urlencode(
+        {'query': 'count(alertmanager_notifications_failed_total{job="alertmanager",integration="email"})'})
+    counted = monitoring_json(live, helpers, 'prometheus', f'{prometheus}/api/v1/query?{query}')['data']['result']
+    scraped = bool(counted) and int(counted[0]['value'][1]) > 0
     mounted = sorted(live.exec('alertmanager', 'ls', '/run/secrets').stdout.split())
     # The limits the engine applied (docker inspect), compared with the resolved configuration. docker
     # stats is a usage sample only: under some runtimes (sysbox) it prints the host's memory as the limit.
@@ -3528,22 +3654,27 @@ def monitoring_checks(live, helpers, report, values, rule_names):
                            text=True, capture_output=True, check=False, timeout=60).stdout.split('\n')
     report.check('live-monitoring',
                  health and health.get('hookrelay-backend') == ('up', BACKEND_INSTANCE)
-                 and health.get('rabbitmq') == ('up', RABBITMQ_INSTANCE) and loaded == rule_names
+                 and health.get('rabbitmq') == ('up', RABBITMQ_INSTANCE)
+                 and health.get('alertmanager') == ('up', ALERTMANAGER_INSTANCE) and scraped and loaded == rule_names
                  and active == [f'http://{PROMETHEUS_TO_ALERTMANAGER[1]}:{PROMETHEUS_TO_ALERTMANAGER[2]}/api/v2/alerts']
                  and 'environment: smoke' in configured and flags.get('storage.tsdb.retention.time') == '15d'
                  # Prometheus's size units are binary: 2GB is printed as 2GiB.
                  and flags.get('storage.tsdb.retention.size') in ('2GB', '2GiB') and flags.get('web.enable-lifecycle') == 'false'
                  and flags.get('web.enable-admin-api') == 'false' and flags.get('web.external-url') == PROMETHEUS_EXTERNAL_URL
-                 and email and pinging
-                 and mounted == ['alertmanager-heartbeat-url', 'alertmanager-smtp-password'] and limits_applied,
+                 and email and pinging and derived
+                 and mounted == ['alertmanager-heartbeat-fail-url', 'alertmanager-heartbeat-url', 'alertmanager-smtp-password']
+                 and limits_applied,
                  f'targets {health}; {len(loaded)} of {len(rule_names)} rules loaded; active Alertmanagers {active}; '
                  f'external label environment: {"smoke" if "environment: smoke" in configured else "missing"}; retention '
                  f'{flags.get("storage.tsdb.retention.time")}/{flags.get("storage.tsdb.retention.size")}, lifecycle API '
                  f'{flags.get("web.enable-lifecycle")}, admin API {flags.get("web.enable-admin-api")}, external URL '
                  f'{flags.get("web.external-url")}; Alertmanager runs '
                  f'the rendered email receivers with TLS required and the password as a file: {email}; the heartbeat '
-                 f'receiver pings through url_file, with the URL in neither its configuration nor its log: {pinging}; its /run/secrets '
-                 f'{mounted}; applied limits (bytes, nano-CPUs) as configured: {limits_applied} '
+                 f'and heartbeat-fail receivers ping through url_file, with neither URL in its configuration or its log: '
+                 f'{pinging}; the mounted /fail URL is the ping URL with /fail: {derived}; Prometheus holds '
+                 f'alertmanager_notifications_failed_total{{integration="email"}} of job alertmanager: '
+                 f'{counted[0]["value"][1] if counted else "no"} series; its /run/secrets {mounted}; applied '
+                 f'limits (bytes, nano-CPUs) as configured: {limits_applied} '
                  f'{ {name: applied[name] for name in MONITORING_USERS} }; docker stats (one sample; memory used, CPU): '
                  + '; '.join(' '.join([next((n for n in MONITORING_USERS if f'-{n}-' in fields[0]), fields[0]),
                                        fields[1], fields[-1]])
@@ -3648,6 +3779,88 @@ def alert_routing_check(live, helpers, report):
                  f'page in Alertmanager\'s log since it started at {(alert or {}).get("startsAt")}); '
                  f'HookRelayAlertingHeartbeat meanwhile (state, receivers, environment): {heartbeat}, not inhibited; '
                  f'generatorURL bases {links}')
+
+
+def failed_signal_attempts(log_text, since, parse_instant):
+    """The lines of Alertmanager's log (v0.35.1, without the Compose prefix) in which the webhook of the
+    receiver heartbeat-fail failed at or after since: the smoke's ping URL never resolves, so every
+    attempt of the /fail signal fails and is retried."""
+    found = []
+    for line in log_text.splitlines():
+        stamp = re.match(r'time=(\S+) ', line)
+        if not (stamp and 'msg="Notify attempt failed, will retry later"' in line and ' receiver=heartbeat-fail ' in line
+                and ' integration=webhook[0]' in line and f'alertname=\\"{EMAIL_FAILING_ALERT}\\"' in line):
+            continue
+        try:
+            if parse_instant(stamp.group(1)) >= since:
+                found.append(line)
+        except ValueError:
+            continue
+    return found
+
+
+def email_failure_signal_check(live, helpers, report, values):
+    """Decision 47 of ADR-040 on the running topology, after alert_routing_check (the backend stopped,
+    HookRelayTargetDown active for page): a HookRelayAlertEmailFailing posted to Alertmanager is active
+    for heartbeat-fail alone; it inhibits HookRelayAlertingHeartbeat and nothing else (HookRelayTargetDown
+    stays active for page); Alertmanager tries the /fail signal, which fails because the smoke's ping URL
+    never resolves (so Healthchecks.io is not contacted); neither ping URL is in its configuration or log.
+    The rule itself (sustained email failures for 10 minutes) is promtool's to prove."""
+    posted_at = time.time()
+    ends = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(posted_at + 900))
+    posted = live.exec('alertmanager', 'amtool', 'alert', 'add', EMAIL_FAILING_ALERT, 'severity=critical', 'environment=smoke',
+                       '--annotation=summary=smoke test of decision 47', f'--end={ends}',
+                       '--alertmanager.url=http://127.0.0.1:9093', timeout=60)
+
+    def state(remaining):
+        try:
+            alerts = monitoring_json(live, helpers, 'alertmanager', 'http://127.0.0.1:9093/api/v2/alerts')
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+            return None
+        found = {}
+        for item in alerts:
+            name = (item.get('labels') or {}).get('alertname')
+            found.setdefault(name, []).append((item.get('status', {}).get('state'),
+                                               sorted(receiver.get('name') for receiver in item.get('receivers') or []),
+                                               sorted(item.get('status', {}).get('inhibitedBy') or []),
+                                               item.get('fingerprint')))
+        failing = found.get(EMAIL_FAILING_ALERT) or []
+        heartbeat = found.get(HEARTBEAT_ALERT) or []
+        if failing and failing[0][0] == 'active' and heartbeat and heartbeat[0][0] == 'suppressed':
+            return found
+        return None
+    found = helpers.poll_until(state, 90, interval=3) or {}
+    failing = found.get(EMAIL_FAILING_ALERT) or []
+    heartbeat = found.get(HEARTBEAT_ALERT) or []
+    target_down = found.get('HookRelayTargetDown') or []
+    fingerprint = failing[0][3] if failing else None
+    since = helpers.parse_instant(time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(posted_at - 1)))
+
+    def signal_failed(remaining):
+        log = live.compose('logs', '--no-color', '--no-log-prefix', 'alertmanager', check=False,
+                           timeout=helpers.call_timeout(remaining)).stdout
+        return failed_signal_attempts(log, since, helpers.parse_instant)
+    attempts = helpers.poll_until(signal_failed, 90, interval=5) or []
+    original = monitoring_json(live, helpers, 'alertmanager', 'http://127.0.0.1:9093/api/v2/status')['config']['original']
+    log = live.compose('logs', '--no-color', 'alertmanager', check=False).stdout
+    token = values['alertmanager-heartbeat-url'].rsplit('/', 1)[-1]
+    hidden = all(secret not in original + log for secret in (values['alertmanager-heartbeat-fail-url'],
+                                                             values['alertmanager-heartbeat-url'], token))
+    # Inhibited by the failure alert: the heartbeat alone (another alert may be suppressed by
+    # HookRelayTargetDown, which is not this rule's business).
+    others = sorted(name for name, entries in found.items()
+                    if name != HEARTBEAT_ALERT and any(fingerprint and fingerprint in entry[2] for entry in entries))
+    report.check('live-email-failure-signal',
+                 posted.returncode == 0 and [entry[:2] for entry in failing] == [('active', ['heartbeat-fail'])]
+                 and [entry[:3] for entry in heartbeat] == [('suppressed', ['heartbeat'], [fingerprint])]
+                 and [entry[:2] for entry in target_down] == [('active', ['page'])] and not others
+                 and bool(attempts) and hidden,
+                 f'{EMAIL_FAILING_ALERT} posted (amtool exit {posted.returncode}): (state, receivers) {[e[:2] for e in failing]}; '
+                 f'{HEARTBEAT_ALERT} (state, receivers, inhibited by the failure alert) '
+                 f'{[(e[0], e[1], e[2] == [fingerprint]) for e in heartbeat]}; HookRelayTargetDown meanwhile '
+                 f'{[e[:2] for e in target_down]}; other alerts it inhibits: {others or "none"}; {len(attempts)} failed '
+                 f'attempt(s) of the /fail signal of heartbeat-fail in Alertmanager\'s log (its URL never resolves); '
+                 f'neither ping URL in its configuration or log: {hidden}')
 
 
 def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', frontend_image='hookrelay-frontend:local'):
@@ -3885,6 +4098,7 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
             # The stopped backend is also the smoke's alert (ADR-040): before the log scan below, so
             # Alertmanager's failed delivery to the smoke relay is scanned too.
             alert_routing_check(live, helpers, report)
+            email_failure_signal_check(live, helpers, report, values)
 
             texts = {f'{service} logs': live.compose('logs', '--no-color', service).stdout for service in ADDRESSES}
             leaks = find_leaks(texts, sensitive)

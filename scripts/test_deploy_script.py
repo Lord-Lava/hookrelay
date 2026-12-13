@@ -275,13 +275,16 @@ class DeployScriptTest(unittest.TestCase):
 
     def test_givenRotatedAlertmanagerSecret_whenChecked_thenItIsRecreatedWithoutPrintingTheSecret(self):
         smtp, url = 're_' + secrets.token_hex(16), 'https://hc-ping.example.test/' + secrets.token_hex(8)
+        current = {'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url,
+                   'alertmanager-heartbeat-fail-url': url + '/fail'}
         cases = {
-            'the SMTP password': ({'alertmanager-smtp-password': 're_' + secrets.token_hex(16), 'alertmanager-heartbeat-url': url},
-                                  {'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url}),
-            'the ping URL': ({'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url + 'x'},
-                             {'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url}),
-            'an unreadable mounted file': ({'alertmanager-smtp-password': None, 'alertmanager-heartbeat-url': url},
-                                           {'alertmanager-smtp-password': smtp, 'alertmanager-heartbeat-url': url}),
+            'the SMTP password': (dict(current, **{'alertmanager-smtp-password': 're_' + secrets.token_hex(16)}), current),
+            'the ping URL': (dict(current, **{'alertmanager-heartbeat-url': url + 'x'}), current),
+            'an unreadable mounted file': (dict(current, **{'alertmanager-smtp-password': None}), current),
+            # Decision 47: the /fail URL is a mounted file of its own, rendered again with the ping URL.
+            'the failure signal URL': (dict(current, **{'alertmanager-heartbeat-fail-url': url + 'x/fail'}), current),
+            'a container started before the failure signal (none mounted)':
+                (dict(current, **{'alertmanager-heartbeat-fail-url': None}), current),
         }
         for label, (mounted, current) in cases.items():
             with self.subTest(label):
@@ -303,8 +306,9 @@ class DeployScriptTest(unittest.TestCase):
 
     def test_givenUnchangedAlertmanagerSecrets_whenChecked_thenNotRecreated(self):
         # Given: render-secrets.sh renamed files with the same content over the host paths
-        current = {'alertmanager-smtp-password': 're_' + secrets.token_hex(16),
-                   'alertmanager-heartbeat-url': 'https://hc-ping.example.test/' + secrets.token_hex(8)}
+        url = 'https://hc-ping.example.test/' + secrets.token_hex(8)
+        current = {'alertmanager-smtp-password': 're_' + secrets.token_hex(16), 'alertmanager-heartbeat-url': url,
+                   'alertmanager-heartbeat-fail-url': url + '/fail'}
         self.running_alertmanager(dict(current), current)
 
         # When
@@ -957,6 +961,8 @@ RELAY_CHAIN = 'table inet hookrelay_egress {{\n\tchain alert_smtp_targets {{\n{r
 # The dead man's switch's chain (HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true fills it with this rule).
 HEARTBEAT_CHAIN = 'table inet hookrelay_egress {{\n\tchain alert_heartbeat_targets {{\n{rule}\t}}\n}}\n'
 HEARTBEAT_ADMITTED = '\t\ttcp dport 443 accept\n'
+# alert_secrets: the /fail URL as render-secrets.sh derives it (decision 47).
+DERIVED = object()
 FAKE_RELAY_NFT = """#!/usr/bin/env bash
 state=$(dirname "$0")/state
 case "$*" in
@@ -1329,9 +1335,10 @@ class MonitoringDeployTest(unittest.TestCase):
         # Then
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def alert_secrets(self, heartbeat, **settings):
+    def alert_secrets(self, heartbeat, failure=DERIVED, **settings):
         """A secrets directory that passes every check of check_keycloak_secrets except possibly the
-        monitoring ones; heartbeat is the ping URL's content, or None for no file."""
+        monitoring ones; heartbeat is the ping URL's content, or None for no file; failure is the /fail
+        URL's content, None for no file, or DERIVED for what render-secrets.sh writes (heartbeat/fail)."""
         directory = self.work / 'alert-secrets'
         subprocess.run(['rm', '-rf', str(directory)], check=True)
         directory.mkdir(mode=0o700)
@@ -1343,6 +1350,10 @@ class MonitoringDeployTest(unittest.TestCase):
                  'alertmanager-smtp-password': 'smtp-password-of-the-test'}
         if heartbeat is not None:
             files['alertmanager-heartbeat-url'] = heartbeat
+        if failure is DERIVED and heartbeat is not None:
+            files['alertmanager-heartbeat-fail-url'] = heartbeat + '/fail'
+        elif failure is not None and failure is not DERIVED:
+            files['alertmanager-heartbeat-fail-url'] = failure
         for name, content in files.items():
             (directory / name).write_text(content + '\n')
         self.settings(**dict(VALID_EMAIL, KEYCLOAK_SMTP_ENABLED='false', **settings))
@@ -1359,6 +1370,11 @@ class MonitoringDeployTest(unittest.TestCase):
             'a query': f'https://hc-ping.example.test/{uuid_path}?create=1',
             'a template': 'https://hc-ping.example.test/{{ .GroupLabels }}',
             'two lines': f'https://hc-ping.example.test/{uuid_path}\nhttps://hc-ping.example.test/{uuid_path}',
+            # Decision 47: the check's ping URL itself, so that /fail appended is its failure signal.
+            'the failure signal': f'https://hc-ping.example.test/{uuid_path}/fail',
+            'the start signal': f'https://hc-ping.example.test/{uuid_path}/start',
+            'an exit status': f'https://hc-ping.example.test/{uuid_path}/1',
+            'a trailing slash': f'https://hc-ping.example.test/{uuid_path}/',
         }
         for label, content in cases.items():
             with self.subTest(label):
@@ -1369,6 +1385,29 @@ class MonitoringDeployTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode, label)
                 self.assertIn('requires the secret file alertmanager-heartbeat-url', result.stderr)
                 self.assertNotIn(uuid_path, result.stdout + result.stderr)
+
+    def test_givenEmailModeWithoutTheDerivedFailSignalUrl_whenSecretsChecked_thenDeployRefusedNamingTheRender(self):
+        url = 'https://hc-ping.example.test/4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10'
+        cases = {
+            # A host unlocked before this release: rendered by the old render-secrets.sh.
+            'no secret file': None,
+            'an empty file': '',
+            'the ping URL without /fail': url,
+            "another check's failure signal": 'https://hc-ping.example.test/0b7a1e2f-7f1d-4c8e-8a51-3c2b9d0e6f21/fail',
+            'the failure signal twice': url + '/fail/fail',
+            'two lines': url + '/fail\n' + url + '/fail',
+        }
+        for label, failure in cases.items():
+            with self.subTest(label):
+                # When
+                result = self.alert_secrets(url, failure)
+
+                # Then: fail closed, before anything changes, and never printed
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('requires the secret file alertmanager-heartbeat-fail-url', result.stderr)
+                self.assertIn('render the secrets with this checkout (deploy/bin/unlock.sh, or render-secrets.sh)', result.stderr)
+                self.assertNotIn('4d5d3a4e', result.stdout + result.stderr)
+                self.assertNotIn('0b7a1e2f', result.stdout + result.stderr)
 
     def test_givenEmailModeWithAHeartbeatUrl_whenSecretsChecked_thenAccepted(self):
         for label, content in (('the default port', 'https://hc-ping.example.test/4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10'),
@@ -1397,6 +1436,19 @@ class MonitoringDeployTest(unittest.TestCase):
         # Then
         self.assertEqual(1, result.returncode, result.stderr)
         self.assertIn('has no dead man\'s switch: remove alertmanager-heartbeat-url', result.stderr)
+        self.assertNotIn(uuid_path, result.stdout + result.stderr)
+
+    def test_givenPrivateModeWithOnlyAFailSignalUrl_whenSecretsChecked_thenDeployRefusedWithoutPrintingIt(self):
+        # Given: decision 47's derived file on the staging host (no ping URL), from a store of another host
+        uuid_path = '4d5d3a4e-6f0a-4c52-9c63-2f2a1c1e7b10'
+
+        # When
+        result = self.alert_secrets(None, f'https://hc-ping.example.test/{uuid_path}/fail', **STAGING_PRIVATE)
+
+        # Then
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("has no dead man's switch: remove alertmanager-heartbeat-url", result.stderr)
+        self.assertIn('alertmanager-heartbeat-fail-url is rendered', result.stderr)
         self.assertNotIn(uuid_path, result.stdout + result.stderr)
 
     def test_givenPrivateReceivers_whenEgressChecked_thenNoRelayIsRequired(self):
@@ -1442,12 +1494,28 @@ class MonitoringDeployTest(unittest.TestCase):
     # ==================== MONITORING SMOKE ====================
 
     def monitoring_docker(self, receivers_with_email, prometheus_reload=(1, 2000000000), alertmanager_reload=(1, 2000000000),
-                          heartbeat_receivers=('heartbeat',)):
-        original = ('route: {}\\nreceivers:\\n- name: page\\n  email_configs: []\\n' if receivers_with_email
-                    else 'route: {}\\nreceivers:\\n- name: page\\n')
-        alerts = json.dumps([{'labels': {'alertname': 'HookRelayAlertingHeartbeat', 'severity': 'info'},
-                              'status': {'state': 'active'},
-                              'receivers': [{'name': name} for name in heartbeat_receivers]}] if heartbeat_receivers else [])
+                          heartbeat_receivers=('heartbeat',), heartbeat_state='active', failing_receivers=(),
+                          jobs=('hookrelay-backend', 'rabbitmq', 'alertmanager'), failure_signal=None,
+                          heartbeat_inhibited_by='f1'):
+        # Alertmanager's config.original as /api/v2/status reports it: in email mode the mail receivers and
+        # the two webhooks of the dead man's switch (decision 47: the /fail URL file).
+        failure_signal = receivers_with_email if failure_signal is None else failure_signal
+        original = 'route: {}\\nreceivers:\\n- name: page\\n' + ('  email_configs: []\\n' if receivers_with_email else '')
+        if failure_signal:
+            original += '- name: heartbeat-fail\\n  webhook_configs:\\n  - url_file: /run/secrets/alertmanager-heartbeat-fail-url\\n'
+        alerts = []
+        if heartbeat_receivers:
+            # Suppressed: inhibited by the fingerprint of heartbeat_inhibited_by (v0.35.1's status.inhibitedBy)
+            alerts.append({'labels': {'alertname': 'HookRelayAlertingHeartbeat', 'severity': 'info'}, 'fingerprint': 'a1',
+                           'status': {'state': heartbeat_state,
+                                      'inhibitedBy': [heartbeat_inhibited_by] if heartbeat_state == 'suppressed' else []},
+                           'receivers': [{'name': name} for name in heartbeat_receivers]})
+        if failing_receivers:
+            alerts.append({'labels': {'alertname': 'HookRelayAlertEmailFailing', 'severity': 'critical'}, 'fingerprint': 'f1',
+                           'status': {'state': 'active', 'inhibitedBy': []},
+                           'receivers': [{'name': name} for name in failing_receivers]})
+        alerts = json.dumps(alerts)
+        targets = json.dumps({'data': {'activeTargets': [{'labels': {'job': job}, 'health': 'up'} for job in jobs]}})
         metrics = {
             'prometheus': ('prometheus_config_last_reload_success_timestamp_seconds {1:.6e}\\n'
                            'prometheus_config_last_reload_successful {0}\\n').format(*prometheus_reload),
@@ -1456,7 +1524,7 @@ class MonitoringDeployTest(unittest.TestCase):
         }
         self.fake('docker', f"""#!/usr/bin/env bash
 case "$*" in
-*"exec -T prometheus wget"*"/api/v1/targets"*) echo '{{"data": {{"activeTargets": [{{"labels": {{"job": "hookrelay-backend"}}, "health": "up"}}, {{"labels": {{"job": "rabbitmq"}}, "health": "up"}}]}}}}' ;;
+*"exec -T prometheus wget"*"/api/v1/targets"*) echo '{targets}' ;;
 *"exec -T prometheus wget"*"/api/v1/alertmanagers"*) echo '{{"data": {{"activeAlertmanagers": [{{"url": "http://172.33.0.20:9093/api/v2/alerts"}}]}}}}' ;;
 *"exec -T prometheus wget"*"9090/metrics"*) printf '{metrics['prometheus']}' ;;
 *"exec -T alertmanager wget"*"/api/v2/status"*) echo '{{"config": {{"original": "{original}"}}}}' ;;
@@ -1482,6 +1550,22 @@ esac
                 self.assertIn(f'Alertmanager routes to the {mode} receivers (HookRelayAlertingHeartbeat active for heartbeat)',
                               result.stdout)
                 self.assertIn('Prometheus and Alertmanager reloaded their configuration', result.stdout)
+                self.assertIn('Prometheus scrapes hookrelay-backend, rabbitmq and alertmanager', result.stdout)
+                self.assertNotIn('ALERT EMAIL IS FAILING', result.stdout)
+
+    def test_givenAlertEmailFailing_whenSmoked_thenPassedSayingTheCheckIsHeldDown(self):
+        # Given: decision 47, a relay outage during the deployment: HookRelayAlertEmailFailing active for
+        # heartbeat-fail alone inhibits the heartbeat; a provider outage must not fail a deployment
+        self.monitoring_docker(True, heartbeat_state='suppressed', failing_receivers=('heartbeat-fail',))
+        self.settings(HOOKRELAY_ALERT_RECEIVER='email')
+
+        # When
+        result = self.run_function('smoke_monitoring', 'monitoring_reloaded_after=1900000000')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('ALERT EMAIL IS FAILING: HookRelayAlertEmailFailing is active for heartbeat-fail and inhibits '
+                      "HookRelayAlertingHeartbeat, so this host's Healthchecks.io check stays down", result.stdout)
 
     def test_givenMonitoringNotProven_whenSmoked_thenRefused(self):
         cases = {
@@ -1495,6 +1579,16 @@ esac
             # ADR-040: the heartbeat must no longer be mailed, so ticket, alone or besides heartbeat, fails.
             'the heartbeat routed to ticket (mailed)': dict(heartbeat_receivers=('ticket',)),
             'the heartbeat routed to both ticket and heartbeat': dict(heartbeat_receivers=('ticket', 'heartbeat')),
+            # Decision 47: Alertmanager's metrics feed HookRelayAlertEmailFailing.
+            'Alertmanager not scraped': dict(jobs=('hookrelay-backend', 'rabbitmq')),
+            'email without the failure signal': dict(failure_signal=False),
+            'the heartbeat suppressed by something else': dict(heartbeat_state='suppressed'),
+            'the email failure routed to page (mailed through the relay that fails)':
+                dict(heartbeat_state='suppressed', failing_receivers=('page',)),
+            'the email failure routed but the heartbeat still pinging':
+                dict(failing_receivers=('heartbeat-fail',)),
+            'the heartbeat silenced by something else while the email failure fires':
+                dict(heartbeat_state='suppressed', failing_receivers=('heartbeat-fail',), heartbeat_inhibited_by='s9'),
         }
         for label, overrides in cases.items():
             with self.subTest(label):
@@ -1509,6 +1603,18 @@ esac
                 # Then
                 self.assertEqual(1, result.returncode, label)
                 self.assertIn('did not reload its configuration after the deployment', result.stderr)
+
+    def test_givenPrivateModeWithAFailureSignalWebhook_whenSmoked_thenRefused(self):
+        # Given: the staging host must ping nothing, the /fail signal neither
+        self.monitoring_docker(False, failure_signal=True)
+        self.settings(HOOKRELAY_ALERT_RECEIVER='private')
+
+        # When
+        result = self.run_function('smoke_monitoring', 'monitoring_reloaded_after=1900000000',
+                                   'sleep() { SECONDS=$((SECONDS + 200)); }')
+
+        # Then
+        self.assertEqual(1, result.returncode, result.stdout)
 
 
 if __name__ == '__main__':
