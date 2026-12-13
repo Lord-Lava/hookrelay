@@ -16,13 +16,14 @@
 //     anchor on the schemas page.
 // The errors-reference rules (every status of every operation in the errors reference, every
 // DeliveryErrorCode row with a remedy) and the delivery-state rules start with DD.4 and DD.3.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { htmlText } from './check-claims.ts';
 import { MalformedMarkupError, decodeEntities, stripMarkup } from './lib/html.ts';
 import { numberedSection } from './lib/markdown.ts';
 import { SITE_ROOT, report } from './lib/paths.ts';
+import { readRegularFile } from './lib/regular-file.ts';
 import { loadPublicSources, readPublishedFile, type PublicSources } from './lib/sources.ts';
 import { referencedSchemas, reference, schemaAnchor, SCHEMAS_ROUTE, type Reference } from '../src/reference/model.ts';
 import { responseAnchor } from '../src/reference/format.ts';
@@ -214,7 +215,8 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const pages: Record<string, string> = {};
   for (const route of [...sources.pages.map((page) => page.route), ...sources.generatedRoutes]) {
     const file = route.endsWith('.html') ? path.join(values.dist, route) : path.join(values.dist, route, 'index.html');
-    if (existsSync(file)) pages[route] = readFileSync(file, 'utf8');
+    const page = readRegularFile(file);
+    if (page !== null) pages[route] = page.toString('utf8');
   }
   const model = reference();
   const samples = Object.fromEntries(model.operations.flatMap((operation) => Object.values(operation.samples))

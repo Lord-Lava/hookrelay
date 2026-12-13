@@ -20,7 +20,7 @@
 // header included, which HTTP/2 compresses on the host. The total transfer budget uses Lighthouse's
 // transfer sizes, headers included.
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
@@ -29,6 +29,7 @@ import lighthouse from 'lighthouse';
 import { chromium } from 'playwright-core';
 import { lighthouseProblems, MINIMUM_SCORES, type LighthouseResult } from './lib/lighthouse-budget.ts';
 import { SITE_ROOT, report } from './lib/paths.ts';
+import { readRegularFile } from './lib/regular-file.ts';
 import { loadPublicSources } from './lib/sources.ts';
 import { serve } from './serve.ts';
 
@@ -74,8 +75,9 @@ export function writeOverBudgetFixture(directory: string): void {
 export function compressedBodyBytes(dist: string, origin: string, url: string): number | null {
   if (!url.startsWith(`${origin}/`)) return null;
   const file = path.join(dist, decodeURIComponent(new URL(url).pathname));
-  if (path.relative(dist, file).startsWith('..') || !existsSync(file) || !statSync(file).isFile()) return null;
-  return gzipSync(readFileSync(file)).length;
+  if (path.relative(dist, file).startsWith('..')) return null;
+  const content = readRegularFile(file);
+  return content === null ? null : gzipSync(content).length;
 }
 
 async function audit(dist: string, routes: string[], preview: boolean): Promise<{ problems: string[]; summary: object[] }> {
@@ -130,10 +132,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       && problems.some((problem) => /bytes of JavaScript/.test(problem));
     return report('lighthouse self-test', caught ? [] : ['lighthouse self-test: the over-budget page passed the budget']);
   }
-  if (!existsSync(path.join(values.dist, 'release.json'))) {
+  const release = readRegularFile(path.join(values.dist, 'release.json'));
+  if (release === null) {
     return report('lighthouse', [`lighthouse: ${values.dist} has no release.json; build the site first`]);
   }
-  const preview = (JSON.parse(readFileSync(path.join(values.dist, 'release.json'), 'utf8')) as { preview: boolean }).preview;
+  const preview = (JSON.parse(release.toString('utf8')) as { preview: boolean }).preview;
   const sources = loadPublicSources();
   const routes = [...sources.pages.map((page) => page.route), ...sources.generatedRoutes];
   const { problems, summary } = await audit(path.resolve(values.dist), routes, preview);

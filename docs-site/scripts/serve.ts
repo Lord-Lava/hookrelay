@@ -7,13 +7,14 @@
 // behaviour after each deployment.
 //
 // Usage (from docs-site/): node scripts/serve.ts [--port 4321] [--dist DIR]
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseHeaders, type HeaderRule } from './lib/headers-policy.ts';
 import { SITE_ROOT } from './lib/paths.ts';
+import { readRegularFile } from './lib/regular-file.ts';
 
 export { parseHeaders };
 
@@ -67,17 +68,24 @@ export function serve(dist: string, port: number): Server {
   const rules = parseHeaders(readFileSync(path.join(dist, '_headers'), 'utf8'));
   return createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
-    let file = fileFor(dist, pathname);
+    const file = fileFor(dist, pathname);
     if (file === null) {
       response.writeHead(400).end();
       return;
     }
-    if (existsSync(file) && statSync(file).isDirectory()) file = path.join(file, 'index.html');
-    const found = existsSync(file) && statSync(file).isFile() && path.basename(file) !== '_headers';
-    const served = found ? file : path.join(dist, '404.html');
+    // The file itself, or the index.html of a directory; each is opened and read once
+    // (readRegularFile), so nothing is checked on a path before it is used.
+    let served = file;
+    let content = path.basename(file) === '_headers' ? null : readRegularFile(file);
+    if (content === null && path.basename(file) !== '_headers') {
+      served = path.join(file, 'index.html');
+      content = readRegularFile(served);
+    }
+    const found = content !== null;
+    if (!found) served = path.join(dist, '404.html');
     const headers = headersFor(rules, pathname);
     headers.set('content-type', TYPES[path.extname(served)] ?? 'application/octet-stream');
-    let body = readFileSync(served);
+    let body = content ?? readFileSync(served);
     if (compresses(served, request.headers['accept-encoding'])) {
       body = gzipSync(body);
       headers.set('content-encoding', 'gzip');
