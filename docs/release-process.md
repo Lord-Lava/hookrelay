@@ -121,15 +121,6 @@ with any materials it requires, before a package is made public or shared outsid
    ([deploy-rollback-rollforward.md](runbooks/deploy-rollback-rollforward.md), remediation step
    R8.6).
 
-4. If the release needs an action on the hosts before `deploy.sh` (a new required setting in
-   `deploy/.env.prod`, a firewall reload, a new secret), edit the generated notes of the GitHub
-   Release and add an **Operator actions** section that lists each action, linking the matching
-   entry under [Upgrades](../deploy/README.md#upgrades). For example, the release with
-   transactional email from the backend: "Add `HOOKRELAY_EMAIL_ENABLED=false` to
-   `deploy/.env.prod` (required; `true` only with the Resend prerequisites of
-   [deploy/README.md](../deploy/README.md#upgrading-to-the-release-with-transactional-email)), and
-   reload the host firewall."
-
 Tags should be protected by a repository ruleset (only maintainers may create `v*` tags; no
 update or deletion). That is a repository setting and an operator task; it is not configured yet.
 
@@ -165,7 +156,7 @@ costs one line either way.
 |---|---|---|
 | v0.3.0 | [docs/release-notes/v0.3.0.md](release-notes/v0.3.0.md) | PostgreSQL's external data volume (`HOOKRELAY_PG_VOLUME`, `HOOKRELAY_HOST_NAME`; the scripted restore); the dashboard's first deployment (`HOOKRELAY_FRONTEND_IMAGE`, `frontend-image-digest.txt`, `HOOKRELAY_CONSOLE_ENABLED=true`); on-host monitoring (ADR-040): secrets, `egress.conf`, settings, the Healthchecks.io checks |
 | v0.3.1 | [docs/release-notes/v0.3.1.md](release-notes/v0.3.1.md) | before the checkout, confirm in `sops edit` that `alertmanager-heartbeat-url` ends with the check's UUID or slug; deploy with `unlock.sh` (it renders the derived secret `alertmanager-heartbeat-fail-url` of decision 47); then prove the alert-email failure signal once on the beta host |
-| v0.4.0 | [docs/release-notes/v0.4.0.md](release-notes/v0.4.0.md) | reload the firewall right after the checkout (Keycloak's SMTP chain admits TCP 465 alone); Keycloak's SMTP through Resend stays off until the operator enables it (the beta and staging only, after staging's verification window and the beta's `/fail` proof) |
+| v0.4.0 | [docs/release-notes/v0.4.0.md](release-notes/v0.4.0.md) | reload the firewall right after the checkout (Keycloak's SMTP chain admits TCP 465 alone); transactional email (ADR-041): `HOOKRELAY_EMAIL_ENABLED` right after the checkout; on a console host `true`, after the E7 step 0 stop gate, the verified sending domain (DNS) and the backend's own Resend key, with the `HOOKRELAY_EMAIL_*` sender and budget settings (the beta 40 and 1,000) and `resend-api-key` added only once v0.4.0 is checked out; Keycloak's SMTP through Resend stays off until the operator enables it (the beta and staging only, after staging's verification window and the beta's `/fail` proof) |
 
 ## Dry run
 

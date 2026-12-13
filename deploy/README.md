@@ -324,11 +324,16 @@ the current database only while `HOOKRELAY_PG_VOLUME` still names it: after a re
 pre-restore copy, so do not go back past this release after a restore without first moving the
 database (dump and restore).
 
-### Upgrading to the release with transactional email
+### Mandatory upgrade: transactional email (v0.4.0)
 
-The release that adds transactional email from the backend ([EMAIL_PLAN.md](../docs/EMAIL_PLAN.md),
-decision D-E28) makes `HOOKRELAY_EMAIL_ENABLED` a required setting: before running `deploy.sh`,
-add it to the host's `deploy/.env.prod`. While the console is disabled (the beta today) set:
+v0.4.0 adds transactional email from the backend ([EMAIL_PLAN.md](../docs/EMAIL_PLAN.md), decision
+D-E28) and makes `HOOKRELAY_EMAIL_ENABLED` a required setting: before running `deploy.sh`, add it to
+the host's `deploy/.env.prod`. The steps, in their order, are the release notes
+[docs/release-notes/v0.4.0.md](../docs/release-notes/v0.4.0.md). A host with the console enabled
+(`HOOKRELAY_CONSOLE_ENABLED=true`, the beta host since v0.3.0) must set it to `true` with every
+prerequisite below, because `deploy.sh` and the backend refuse the console without email (rule
+CFG-21); until they are done it stays on v0.3.x (decision D-E72). A host whose console is disabled
+sets:
 
 ```text
 HOOKRELAY_EMAIL_ENABLED=false
@@ -344,12 +349,13 @@ with `host-state.py run-overdue`).
 
 ```bash
 cd /opt/hookrelay
-git fetch --tags && git checkout vX.Y.Z                    # 1. this release (then the firewall reload above)
+git fetch --tags && git checkout v0.4.0                    # 1. this release (then the firewall reload above)
 echo 'HOOKRELAY_EMAIL_ENABLED=false' >> deploy/.env.prod   # 2. at once
 deploy/bin/deploy.sh                                       # 3.
 ```
 
-Turning email on later (`HOOKRELAY_EMAIL_ENABLED=true`) needs, together:
+Turning email on (`HOOKRELAY_EMAIL_ENABLED=true`: a console host at this upgrade, any other host later)
+needs, together:
 
 - the verified sending domain of the environment, with the DNS records Resend's Records tab shows:
   DKIM TXT, SPF TXT and MX on `send.<sending domain>`, and `_dmarc.<sending domain>` TXT with
@@ -372,7 +378,10 @@ Turning email on later (`HOOKRELAY_EMAIL_ENABLED=true`) needs, together:
   sending region of every notify domain is `ap-northeast-1`) and, before the console is enabled,
   Keycloak's SMTP.
 
-`deploy.sh` then adds `compose.email.yml`, which mounts the key into the backend.
+`deploy.sh` then adds `compose.email.yml`, which mounts the key into the backend. Before the beta's
+backend email is enabled, the stop gate of [EMAIL_PLAN.md](../docs/EMAIL_PLAN.md) E7 step 0
+(Alertmanager's email failures reach the host's Healthchecks.io check through a receiver that does
+not use email) must have a recorded pass on the beta host.
 
 **Going back to a release before this one.** That release's `deploy.sh` refuses every key its
 example lacks, and its `render-secrets.sh` refuses every store name it does not know, so first remove
