@@ -441,10 +441,14 @@ created is removed by an owner through the console (or with the owner procedures
 
 Invitation emails (since `docs/EMAIL_PLAN.md` E3). The links reach invitees by email, so the
 revocation must also stop mail that has not gone out yet. It does without a further statement:
-the dispatch loop checks every invitation and reminder email when it claims it and cancels it
-(`last_error_code` `INVITATION_CLOSED`, content and token hash wiped) once its invitation is no
-longer open, so no link of a revoked or expired invitation is mailed after the commit. An email
-the provider has already accepted cannot be recalled; its link answers 404 like any other. To see
+the dispatch loop checks every invitation and reminder email after it claims it and before the
+provider request, and cancels it (`last_error_code` `INVITATION_CLOSED`, content and token hash
+wiped) once its invitation is no longer open, so a claim that starts after the commit mails no link
+of the revoked or expired invitation. A message that was already past that check when the commit
+landed may still reach the provider, and delivery is at least once (the message ID is the
+provider's idempotency key, so a retry is answered with the first send's ID instead of a second
+mail). An email the provider has already accepted cannot be recalled; its link answers 404 like
+any other. To see
 what is still waiting, which the loop will cancel at its next claim:
 
 ```sql

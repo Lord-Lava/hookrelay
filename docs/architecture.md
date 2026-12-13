@@ -5792,9 +5792,12 @@ secrets; and one Resend team (account) with shared quotas serves every environme
 1. **Outbox.** Every email is a row of `email_messages` (V36), one per recipient, inserted in the
    triggering transaction; a rolled-back action sends nothing. The dispatch loop (`EmailDispatchJob`,
    scheduler loop 7) claims due rows with `FOR UPDATE SKIP LOCKED` under a lease, sends outside any
-   transaction, and records the outcome with writes fenced on the lease. Delivery is at least once:
-   the provider's idempotency key is the message ID, so a retry after a crash or a lost outcome is
-   answered with the first ID and delivers no second email (R3, R5). Every timestamp of the table
+   transaction, and records the outcome with writes fenced on the lease. Delivery is at least once
+   with provider idempotency keys (D-E08, R5): every request carries the message ID as Resend's
+   idempotency key and a byte-identical body, and every retry falls within the key's 24-hour window,
+   so Resend answers a retry after a crash or a lost outcome with the first send's ID instead of
+   sending again; a second copy remains possible (a key the provider did not keep, a database
+   restored from before a send; EMAIL_PLAN Section 7.4). Every timestamp of the table
    comes from the application clock (D-E30), so the hosts' clocks are assumed NTP-synchronized to
    within seconds; retention alone uses the database clock.
 2. **Fixed deadline.** A message expires at `min(first due + retry.max-age (23 h), kind deadline)`,

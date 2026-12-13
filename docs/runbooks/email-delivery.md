@@ -3,8 +3,10 @@
 Runbook for the backend's transactional email ([EMAIL_PLAN.md](../EMAIL_PLAN.md)): a PostgreSQL
 outbox (`email_messages`), one dispatch loop per instance and the Resend HTTPS API. Queued mail
 waits for at most 23 hours from the time it was first due, then ends `FAILED` with the code
-`EXPIRED`; nothing is mailed twice by design (the same idempotency key and the same bytes on every
-retry), but delivery is at least once, not exactly once. Keycloak's own mails (verification, password
+`EXPIRED`. Delivery is at least once: every request of a message carries the message ID as Resend's
+idempotency key and the same bytes, so Resend answers a retry within its 24-hour key window with the
+first send's ID instead of mailing again; a second copy remains possible
+([Duplicate copies](#duplicate-copies)). Keycloak's own mails (verification, password
 reset) and Alertmanager's alert mails use the same Resend team but not this loop; this runbook covers
 the backend's mail only.
 
