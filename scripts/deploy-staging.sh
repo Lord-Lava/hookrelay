@@ -26,6 +26,8 @@
 set -Eeuo pipefail
 shopt -s inherit_errexit
 unset PYTHONOPTIMIZE
+# Docker is used locally only for the pg_restore of decrypted dumps (§18), always with
+# --host "$LOCAL_DOCKER_HOST"; the variables are refused as well, so no remote daemon is ever implied.
 [ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] || { echo "Refusing remote Docker context" >&2; exit 1; }
 set +o xtrace
 umask 077
@@ -64,6 +66,8 @@ DRILL_POLICY=""
 DRILL_POLICY_ACTIVE=0
 DRILL_REMOTE_ACTIVE=0
 TEMP_DIR=""
+LOCAL_DOCKER_HOST="unix:///var/run/docker.sock"
+LIST_DUMP=()
 
 usage() {
   cat <<'USAGE'
@@ -1417,24 +1421,33 @@ assert required<=set(names)<=allowed and len(names)==len(set(names)),'unexpected
 PYCODE
   (cd "$check_dir" && sha_check "$check_dir/hookrelay-$stamp.sha256")
   pg_image=$(cat "$GD_LOCAL/release-$RC/postgres-image-digest.txt")
-  local native_pg_restore pg_version
-  local -a list_dump
-  native_pg_restore=$(type -P pg_restore || true)
-  pg_version=""
-  if [ -n "$native_pg_restore" ]; then pg_version=$("$native_pg_restore" --version); fi
-  if [[ "$pg_version" =~ ^pg_restore\ \(PostgreSQL\)\ 18\.7(\ |$) ]]; then
-    list_dump=("$native_pg_restore" --list)
-  else
-    list_dump=(docker run --rm -i --network none --entrypoint pg_restore "$pg_image" --list)
-  fi
+  pg_restore_list_command "$pg_image"
   for db in hookrelay keycloak; do
     # Drain the stream even if pg_restore only needs its header: age must authenticate all bytes.
     age -d -i "$HR_STAGING_DUMPS_AGEKEY" "$check_dir/$db-$stamp.dump.age" |
-      { timeout 10m "${list_dump[@]}" >/dev/null && cat >/dev/null; } ||
+      { timeout 10m "${LIST_DUMP[@]}" >/dev/null && cat >/dev/null; } ||
       die "$db encrypted dump could not be decrypted and parsed by pg_restore"
     printf '%s dump readable (decrypted stream only; no plaintext file)\n' "$db"
   done
   rm -rf "$check_dir"
+}
+
+# Sets LIST_DUMP to the pinned PostgreSQL 18.7 pg_restore --list: the workstation's own, or the
+# release's image on the LOCAL Docker daemon. The decrypted dump streams into it, so --host pins the
+# local socket: it overrides DOCKER_CONTEXT and a context chosen with `docker context use`.
+pg_restore_list_command() {
+  local pg_image=$1 native version docker_bin
+  native=$(type -P pg_restore || true)
+  version=""
+  if [ -n "$native" ]; then version=$("$native" --version); fi
+  if [[ "$version" =~ ^pg_restore\ \(PostgreSQL\)\ 18\.7(\ |$) ]]; then
+    LIST_DUMP=("$native" --list)
+    return 0
+  fi
+  docker_bin=$(type -P docker) || die "docker is required for the pinned pg_restore"
+  [ -S "${LOCAL_DOCKER_HOST#unix://}" ] ||
+    die "the local Docker socket ${LOCAL_DOCKER_HOST#unix://} is missing; decrypted dumps go only to the local daemon"
+  LIST_DUMP=("$docker_bin" --host "$LOCAL_DOCKER_HOST" run --rm -i --network none --entrypoint pg_restore "$pg_image" --list)
 }
 
 policy_entries() {

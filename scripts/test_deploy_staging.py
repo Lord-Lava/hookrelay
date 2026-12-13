@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -503,5 +504,45 @@ az() {
         self.assertNotIn('CHANGED',keep.stdout)
         disable=self.bash(mock+'start_vms <<< $\'YES\\nDISABLE\'')
         self.assertEqual(2,disable.stdout.count('CHANGED'))
+
+    # ==================== LOCAL DOCKER TESTS ====================
+
+    def test_givenRemoteDockerVariable_whenRunnerSourced_thenRefused(self):
+        for name, value in (('DOCKER_HOST', 'tcp://192.0.2.15:2376'), ('DOCKER_CONTEXT', 'remote-builder')):
+            with self.subTest(variable=name):
+                r = self.bash('echo LOADED', success=False, env={name: value})
+                self.assertIn('Refusing remote Docker context', r.stderr)
+                self.assertNotIn('LOADED', r.stdout)
+
+    def pg_restore_list(self, *, native_version=None, with_socket=True, success=True):
+        tools = Path(tempfile.mkdtemp(dir=self.root))
+        (tools / 'docker').write_text('#!/bin/sh\nexit 0\n')
+        (tools / 'docker').chmod(0o755)
+        if native_version:
+            (tools / 'pg_restore').write_text(f'#!/bin/sh\necho "pg_restore (PostgreSQL) {native_version}"\n')
+            (tools / 'pg_restore').chmod(0o755)
+        sock = tools / 'docker.sock'
+        if with_socket:
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(str(sock))
+        image = 'ghcr.io/lord-lava/hookrelay-postgres@sha256:' + 'a' * 64
+        r = self.bash(f'LOCAL_DOCKER_HOST=unix://{sock}; pg_restore_list_command {image}; printf "%s\\n" "${{LIST_DUMP[@]}}"',
+                      env=dict(PATH=f'{tools}:/usr/bin:/bin'), success=success)
+        return r, tools, sock, image
+
+    def test_givenNoPinnedNativeTool_whenListCommandBuilt_thenDockerIsPinnedToTheLocalSocket(self):
+        for version in (None, '17.2'):
+            with self.subTest(native=version):
+                r, tools, sock, image = self.pg_restore_list(native_version=version)
+                self.assertEqual(r.stdout.splitlines(), [str(tools / 'docker'), '--host', f'unix://{sock}', 'run', '--rm', '-i',
+                                                         '--network', 'none', '--entrypoint', 'pg_restore', image, '--list'])
+
+    def test_givenPinnedNativeTool_whenListCommandBuilt_thenDockerIsNotUsed(self):
+        r, tools, _, _ = self.pg_restore_list(native_version='18.7')
+        self.assertEqual(r.stdout.splitlines(), [str(tools / 'pg_restore'), '--list'])
+
+    def test_givenNoLocalDockerSocket_whenListCommandBuilt_thenRefused(self):
+        r, _, _, _ = self.pg_restore_list(with_socket=False, success=False)
+        self.assertIn('local Docker socket', r.stderr)
 
 if __name__ == '__main__': unittest.main(verbosity=2)
