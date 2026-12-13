@@ -29,13 +29,12 @@ export interface VerificationCase {
   signatureHeader: string;
   now: number;
   expected: boolean;
-  /** True when the case uses a legacy URL-safe secret (section 4). */
-  legacySecret: boolean;
   /**
-   * True for header-format cases that the contract's own section 9 examples do not check (a
-   * non-ASCII timestamp); the published samples must reject them.
+   * True when the case uses a legacy URL-safe secret (section 4). The Java and Python examples of
+   * section 9 decode the standard alphabet only, as that section states, so these cases apply to the
+   * published samples and the section's Node.js example.
    */
-  strictFormat?: boolean;
+  legacySecret: boolean;
 }
 
 /** The v1 signature a secret gives a request, for cases the vectors do not cover. */
@@ -121,7 +120,7 @@ export function verificationCases(vectors: Vectors): VerificationCase[] {
     { ...a, name: 'givenGlobPatternSignature_whenVerified_thenRejected',
       signatureHeader: `${validItem.slice(0, validItem.lastIndexOf('/') + 1)}*`, expected: false },
     // Full-width digits: some parsers read them as a number. Correctly signed, still not a timestamp.
-    { ...a, name: 'givenNonAsciiDigitTimestamp_whenVerified_thenRejected', strictFormat: true,
+    { ...a, name: 'givenNonAsciiDigitTimestamp_whenVerified_thenRejected',
       timestamp: toFullWidth(vectors.timestamp),
       signatureHeader: sign(vectors.k1Secret, vectors.id, toFullWidth(vectors.timestamp), vectors.vectorABody), expected: false },
   ];

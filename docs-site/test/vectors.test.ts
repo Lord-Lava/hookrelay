@@ -2,7 +2,7 @@
 // section 9 examples, read from the real contract.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { section9Examples } from '../scripts/run-samples.ts';
+import { section9Cases, section9Examples } from '../scripts/run-samples.ts';
 import { readPublishedFile } from '../scripts/lib/sources.ts';
 import { casesTsv, parseVectors, verificationCases } from '../scripts/lib/vectors.ts';
 
@@ -41,10 +41,26 @@ describe('known-answer vectors', () => {
     assert.equal(casesTsv(cases).trim().split('\n').length, cases.length);
   });
 
-  test('givenReceiverContract_whenSection9Read_thenOneExamplePerLanguage', () => {
+  test('givenReceiverContract_whenSection9Read_thenOneExamplePerLanguageWithAClockParameter', () => {
     const examples = section9Examples(CONTRACT);
     assert.match(examples.java, /final class WebhookVerifier/);
-    assert.match(examples.node, /function verify\(/);
-    assert.match(examples.python, /def verify\(/);
+    assert.match(examples.java, /String signatureHeader, Instant now\)/);
+    assert.match(examples.node, /function verify\(secret, id, timestamp, rawBody, signatureHeader,\s+now = /);
+    assert.match(examples.python, /def verify\([^)]*now: float \| None = None\)/);
+  });
+
+  test('givenSection9Language_whenCasesSelected_thenEveryCaseAndLegacyAlphabetOnlyForNode', () => {
+    // Given
+    const cases = verificationCases(parseVectors(CONTRACT));
+
+    // When
+    const node = section9Cases(cases, 'node');
+    const java = section9Cases(cases, 'java');
+
+    // Then: Node.js runs every case; Java and Python every case but the legacy-alphabet ones
+    assert.deepEqual(node.map((entry) => entry.name), cases.map((entry) => entry.name));
+    assert.deepEqual(java.map((entry) => entry.name), cases.filter((entry) => !entry.legacySecret).map((entry) => entry.name));
+    assert.deepEqual(section9Cases(cases, 'python'), java);
+    assert.ok(java.some((entry) => entry.name === 'givenNonAsciiDigitTimestamp_whenVerified_thenRejected'));
   });
 });

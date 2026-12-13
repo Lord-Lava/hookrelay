@@ -198,7 +198,12 @@ The values above were computed with OpenSSL 3.6.2 and cross-checked with Python'
 ## 9. Verification examples
 
 The examples verify one request. They omit framework wiring; pass the raw body bytes, not parsed
-JSON. Each returns `true` only for a valid signature with a fresh timestamp.
+JSON. Each returns `true` only for a valid signature with a fresh timestamp. The current time is a
+parameter (`now`: an `Instant` in Java, Unix seconds in Node.js and Python, which default to the
+system clock), so you can test a verifier offline with the vectors of section 8 by passing their
+timestamp as `now`; in production pass the system clock. Only the ASCII digits 0 to 9 form a
+timestamp: some parsers also accept signs, spaces or other scripts' digits, so the examples check
+the header's form before they parse it.
 
 Java (JDK only):
 
@@ -215,9 +220,9 @@ final class WebhookVerifier {
   private static final long TOLERANCE_SECONDS = 300;
 
   static boolean verify(String secret, String id, String timestamp, byte[] body,
-      String signatureHeader) throws GeneralSecurityException {
-    long sentAt = Long.parseLong(timestamp);
-    if (Math.abs(Instant.now().getEpochSecond() - sentAt) > TOLERANCE_SECONDS) {
+      String signatureHeader, Instant now) throws GeneralSecurityException {
+    if (!timestamp.matches("[0-9]{1,18}")
+        || Math.abs(now.getEpochSecond() - Long.parseLong(timestamp)) > TOLERANCE_SECONDS) {
       return false;
     }
     byte[] key = Base64.getDecoder().decode(secret.substring("whsec_".length()));
@@ -242,9 +247,9 @@ Node.js (built-in `crypto`):
 ```js
 const crypto = require("node:crypto");
 
-function verify(secret, id, timestamp, rawBody, signatureHeader) {
-  const now = Math.floor(Date.now() / 1000);
-  if (Math.abs(now - Number(timestamp)) > 300) return false;
+function verify(secret, id, timestamp, rawBody, signatureHeader,
+    now = Math.floor(Date.now() / 1000)) {
+  if (!/^[0-9]+$/.test(timestamp) || Math.abs(now - Number(timestamp)) > 300) return false;
   const key = Buffer.from(secret.slice("whsec_".length), "base64");
   const expected = crypto
     .createHmac("sha256", key)
@@ -267,8 +272,10 @@ import hashlib
 import hmac
 import time
 
-def verify(secret: str, msg_id: str, timestamp: str, raw_body: bytes, signature_header: str) -> bool:
-    if abs(time.time() - int(timestamp)) > 300:
+def verify(secret: str, msg_id: str, timestamp: str, raw_body: bytes, signature_header: str,
+           now: float | None = None) -> bool:
+    now = time.time() if now is None else now
+    if not (timestamp.isascii() and timestamp.isdigit()) or abs(now - int(timestamp)) > 300:
         return False
     key = base64.b64decode(secret.removeprefix("whsec_"))
     signed = msg_id.encode() + b"." + timestamp.encode() + b"." + raw_body

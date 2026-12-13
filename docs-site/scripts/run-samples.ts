@@ -1,7 +1,7 @@
 // Executes every published verification sample in its pinned toolchain image, offline, against the
 // known-answer vectors of docs/receiving-webhooks.md section 8 (docs/DEVELOPER_DOCS_PLAN.md Section
-// 6.5, D-DD09), and runs the examples of section 9 of the same file through the same cases. The
-// two receiver samples run too: each on its container's loopback, sent signed requests, with its log
+// 6.5, D-DD09), and runs the examples of section 9 of the same file through the same cases, with
+// the clock passed as their `now` parameter. The two receiver samples run too: each on its container's loopback, sent signed requests, with its log
 // checked (RECEIVER_CASES).
 //
 // Usage (from docs-site/): node scripts/run-samples.ts [--only node,python,...] [--samples DIR] [--no-pull]
@@ -46,8 +46,6 @@ interface Run {
   image: string;
   command: string[];
   cases: readonly { name: string }[];
-  /** How the harness names each case (the section 9 Java run adds a suffix). */
-  rename?: (name: string) => string;
   workMount?: string;
   env?: Record<string, string>;
 }
@@ -102,11 +100,16 @@ export const RECEIVER_CASES: readonly { name: string }[] = [
   'givenCrLfInWebhookId_whenSent_thenRefusedBeforeLoggingAndNoForgedLine',
 ].map((name) => ({ name }));
 
+/**
+ * The cases a section 9 example must pass: every case, except that the Java and Python examples
+ * decode the standard alphabet only (section 9 says so and names the URL-safe decoders for legacy
+ * secrets), so the legacy-alphabet cases apply to the Node.js example alone.
+ */
+export function section9Cases(cases: readonly VerificationCase[], language: 'java' | 'node' | 'python'): VerificationCase[] {
+  return language === 'node' ? [...cases] : cases.filter((entry) => !entry.legacySecret);
+}
+
 function runs(samples: string, cases: VerificationCase[]): (Run & { samples: string })[] {
-  // The contract's own examples do not check the timestamp's format (they accept full-width digits),
-  // so the strict-format cases apply to the published samples only; DD.2 tightens the examples.
-  const section9 = cases.filter((entry) => !entry.strictFormat);
-  const standardOnly = section9.filter((entry) => !entry.legacySecret);
   return [
     { name: 'node', image: TOOLCHAIN_IMAGES.node, cases,
       command: ['node', '/harness/node/harness.mjs', '/work/cases.tsv', '/samples/node/verify.mjs'] },
@@ -125,17 +128,16 @@ function runs(samples: string, cases: VerificationCase[]): (Run & { samples: str
         + '/harness/java/Harness.java && java -cp /tmp/classes Harness /work/cases.tsv'] },
     { name: 'shell', image: TOOLCHAIN_IMAGES.java, cases,
       command: ['sh', '/harness/shell/harness.sh', '/work/cases.tsv', '/samples/shell/verify.sh'] },
-    // docs/receiving-webhooks.md section 9: its Node.js example accepts both alphabets; its Python
-    // example decodes the standard alphabet only (the section says so), so the legacy cases do not
-    // apply to it; its Java example has no clock parameter (see test/samples/java/Section9Harness.java).
-    { name: 'section9-node', image: TOOLCHAIN_IMAGES.node, cases: section9,
-      command: ['node', '/harness/node/harness.mjs', '/work/cases-section9.tsv', '--section9', '/work/section9/verify.js'] },
-    { name: 'section9-python', image: TOOLCHAIN_IMAGES.python, cases: standardOnly,
-      command: ['python3', '-I', '/harness/python/harness.py', '/work/cases.tsv', '--section9', '/work/section9/verify.py'] },
-    { name: 'section9-java', image: TOOLCHAIN_IMAGES.java, cases: section9,
-      rename: (name: string) => `${name}_withSystemClock_thenRejectedAsStale`,
-      command: ['sh', '-c', 'javac -Xlint:all -d /tmp/classes /work/section9/WebhookVerifier.java '
-        + '/harness/java/Section9Harness.java && java -cp /tmp/classes Section9Harness /work/cases-section9.tsv'] },
+    // docs/receiving-webhooks.md section 9, each example with the case's clock as its `now`
+    // parameter: the Node.js example on every case, the Java and Python examples on every case but
+    // the legacy-alphabet ones (section9Cases).
+    { name: 'section9-node', image: TOOLCHAIN_IMAGES.node, cases: section9Cases(cases, 'node'),
+      command: ['node', '/harness/node/harness.mjs', '/work/cases.tsv', '--section9', '/work/section9/verify.js'] },
+    { name: 'section9-python', image: TOOLCHAIN_IMAGES.python, cases: section9Cases(cases, 'python'),
+      command: ['python3', '-I', '/harness/python/harness.py', '/work/cases-standard.tsv', '--section9', '/work/section9/verify.py'] },
+    { name: 'section9-java', image: TOOLCHAIN_IMAGES.java, cases: section9Cases(cases, 'java'),
+      command: ['sh', '-c', 'javac -Xlint:all -Werror -d /tmp/classes /work/section9/WebhookVerifier.java '
+        + '/harness/java/Section9Harness.java && java -cp /tmp/classes Section9Harness /work/cases-standard.tsv'] },
   ].map((run): Run & { samples: string } => ({ ...run, samples }));
 }
 
@@ -144,9 +146,7 @@ function prepare(samples: string, markdown: string): VerificationCase[] {
   rmSync(WORK, { recursive: true, force: true });
   mkdirSync(path.join(WORK, 'section9'), { recursive: true });
   writeFileSync(path.join(WORK, 'cases.tsv'), casesTsv(cases));
-  const section9 = cases.filter((entry) => !entry.strictFormat);
-  writeFileSync(path.join(WORK, 'cases-section9.tsv'), casesTsv(section9));
-  writeFileSync(path.join(WORK, 'cases-standard.tsv'), casesTsv(section9.filter((entry) => !entry.legacySecret)));
+  writeFileSync(path.join(WORK, 'cases-standard.tsv'), casesTsv(section9Cases(cases, 'java')));
   const examples = section9Examples(markdown);
   writeFileSync(path.join(WORK, 'section9', 'WebhookVerifier.java'), examples.java);
   writeFileSync(path.join(WORK, 'section9', 'verify.js'), examples.node);
@@ -188,17 +188,13 @@ function execute(run: Run & { samples: string }): string[] {
     mounts.push('-v', `${path.join(WORK, run.workMount)}:/module`);
   }
   const env = Object.entries(run.env ?? {}).flatMap(([key, value]) => ['-e', `${key}=${value}`]);
-  // The section 9 Python example is run on the standard-alphabet cases only.
-  const command = run.name === 'section9-python'
-    ? run.command.map((part) => (part === '/work/cases.tsv' ? '/work/cases-standard.tsv' : part))
-    : run.command;
   // No network, no capabilities and no privilege gain (the reachability statements of
   // sample-images.trivyignore.yaml rely on these flags).
   const result = spawnSync('docker', ['run', '--rm', '--network', 'none', '--read-only', '--tmpfs', '/tmp:exec',
-    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', ...user, ...mounts, ...env, run.image, ...command],
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', ...user, ...mounts, ...env, run.image, ...run.command],
     { encoding: 'utf8', timeout: 300_000 });
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
-  const expected = run.cases.map((entry) => (run.rename ? run.rename(entry.name) : entry.name));
+  const expected = run.cases.map((entry) => entry.name);
   const problems = verdict(run.name, result.error ? `docker could not run: ${result.error.message}` : result.status, output, expected);
   console.log(`--- ${run.name} (${run.image.split('@')[0]})\n${output.trimEnd()}`);
   return problems;
