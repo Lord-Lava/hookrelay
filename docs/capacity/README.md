@@ -352,7 +352,7 @@ run after the Phase 5 changes reach `main`.
 | B3 ingest, 1 KiB, one instance | >= 100 events/s with p99 <= 250 ms and 0 `5xx` | >= 200 events/s with p99 <= 100 ms | APPROVED | HookRelay maintainer (engineering), product sign-off | not measured again (R5.4: 200/s at p99 4 ms) | Floor and target met on laptop in R5.4; the outbox drains ~2,426 rows/s on one instance in B1 (`80496c8`). Compose ingest stays a manual check |
 | B4 dispatch, 1,000 endpoints, 20 ms receiver | >= 50 deliveries/s | one engine >= 90 % of the admission ceiling `projects x rate-per-project-per-second` (180 deliveries/s for B4); two engines >= 200 deliveries/s | APPROVED | HookRelay maintainer (engineering), product sign-off | one engine 188.3 deliveries/s (94 % of 200/s); two engines 363.2 deliveries/s | Reference (`80496c8`): **195.89 deliveries/s** one engine (`98 %` of 200/s ceiling), **327.595 deliveries/s** two engines. Floor and targets met |
 | B4 isolation, one endpoint sleeping 10 s | other tenants' p99 claim-to-attempt <= 2 s | <= 1 s | APPROVED | HookRelay maintainer (engineering) | 58.8 ms | Reference (`80496c8`): **250.951 ms** p99. Floor and target met |
-| B5 recovery, 3 h outage at 50 events/s (540,000 rows) | drains within 60 min | <= 20 min | APPROVED | HookRelay maintainer (engineering), product sign-off | drill extrapolation: at most 10.0 min (gross drain >= 946/s), plus at most the 60 s publish backoff of the oldest rows; R5.4b before: 22.9 min | Floor and target met on the laptop by extrapolation (missed before F1); accepted as Phase 5 evidence by the maintainer. The full 3-hour drill is part of the staging game day (R9.2) |
+| B5 recovery, 3 h outage at 50 events/s (540,000 rows) | drains within 60 min | <= 20 min | APPROVED | HookRelay maintainer (engineering), product sign-off | drill extrapolation: at most 10.0 min (gross drain >= 946/s), plus at most the 60 s publish backoff of the oldest rows; R5.4b before: 22.9 min | Floor and target met on the laptop by extrapolation (missed before F1); accepted as Phase 5 evidence by the maintainer. The full 3-hour drill is a capacity follow-up after the staging game day, not part of R9.2 (maintainer decision P5, 2026-12-12; [staging-game-day.md, section 13](../operations/staging-game-day.md#13-capacity-follow-up-the-3-hour-broker-drill)) |
 
 The approval also covers the defaults earlier steps asked R5.4 to measure (section 7). The master
 plan is frozen for the remediation programme, so its open-decisions list is not edited here; the
@@ -449,7 +449,8 @@ on one instance against Testcontainers RabbitMQ.
   B3 probes of R5.4, the near-limit payload run and the drills are single measurements.
 - B4's engines are in-process instances of the production classes (no Spring context, no HTTP
   ingress), use the execution suite's one-second retry step, and share the JVM with the receiver.
-  Two-JVM evidence comes from R7.3 and R9.2.
+  Two-JVM evidence comes from R7.3; R9.2 records the live two-JVM run as not executed and carries
+  it to R9.3 (maintainer decision P6, 2026-12-12).
 - B5 was run shortened (3 minutes instead of 10); section 6 extrapolates with the measured drain
   rate.
 - `docker build backend` cannot run on the implementer's machine; the images under test were

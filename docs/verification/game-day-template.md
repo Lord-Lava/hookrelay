@@ -1,0 +1,188 @@
+# Game day evidence template (R9.2)
+
+Copy this file to `docs/verification/GAME_DAY_<YYYY-MM-DD>.md` (the first day's UTC date) and fill
+every `<...>` as the day runs. The procedure is
+[staging-game-day.md](../operations/staging-game-day.md); the environment is
+[staging-deployment.md](../operations/staging-deployment.md). Keep the section order: R9.3 re-checks
+this record blind. Every number has the command that produced it; a value that could not be measured
+says "not measured" and why. Never paste an API key, an endpoint signing secret, a SAS token, a
+cookie, an identity, the storage account's name or the operator's address.
+
+## 1. Environment
+
+| Item | Value |
+|---|---|
+| Dates and sessions (UTC) | `<date, start-end per session>` |
+| Conductor, operator (non-author), scribe | conductor and operator: the maintainer (P4; the runbooks were written by the remediation agents); scribe `<name>` |
+| Release candidate | `<v0.3.0>` at `<commit, expected 262fa2f6>` (`git rev-parse v0.3.0^{commit}`); Release run `<run id>` |
+| Images (from the release assets) | backend `<ghcr.io/lord-lava/hookrelay@sha256:...>`, PostgreSQL `<...>`, Keycloak `<...>`, dashboard `<...>`; N-1 backend `<...>` |
+| Signatures | `cosign verify` and `verify-attestation` results (staging-deployment.md section 6): `<six ok lines>` |
+| SBOM, Trivy, Dependency-Check of the candidate | `<links to the release assets and the Verify run>` |
+| Hosts | `hr-staging` (`Standard_B2s_v2`), `hr-staging-receiver` (`Standard_B2ts_v2`), resource group `hookrelay-staging`, `centralindia` zone 2; Docker `<version>`, Compose `<version>`, kernel `<uname -r>` |
+| Clock offsets | `chronyc tracking` "System time": staging `<...>`, receiver `<...>` |
+| Profile and switches | `SPRING_PROFILES_ACTIVE=prod`; the `ports` and `SPRING_PROFILES_ACTIVE` lines of `docker compose ... config`: `<...>`; fan-out, dispatcher and console `true`, retention `false` |
+| Monitoring stack | Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana `172.33.0.30` of `deploy/compose.prod.yml` at the candidate v0.3.0 (P1, pull request #95, ADR-040, merged in `262fa2f6`); `HOOKRELAY_ALERT_RECEIVER=private` with `compose.alert-private.yml` (receivers `page`, `ticket` and `heartbeat`, no integration; no `alertmanager-heartbeat-url`, no rule in `alert_heartbeat_targets`); SSH tunnel `-L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093` worked `<yes, or no and the fallback used>` (first use on a host); `HookRelayAlertingHeartbeat` active for `heartbeat` alone at the session start `<UTC>`; deploy smoke line `<...>`; `verify-egress.sh` `[NOT VERIFIED] inconclusive` route lines for `hr-obs` `<none, or the lines>` |
+| Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `4548a12c`), run by restore-from-backup.md, step 3, with `--secrets-dir` left at its default `HOOKRELAY_SECRETS_DIR` (G4-2) and the secret-storage check of GD-4 step 3 `<exit 0>`; `.env.prod` keys `<count, 38 at v0.3.0>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
+| Generators' slice | `MemoryMax=192M`; baseline `MemoryPeak` `<...>` |
+
+**Pre-registered decisions (maintainer, 2026-12-12; staging-game-day.md section 2), before any
+measurement:**
+
+- P1 monitoring in the standard stack (pull request #95, ADR-040), private alert receiver on
+  staging; P2 criterion 3 judged at
+  the backend listener, Caddy's body-less 503 filed as R9.2-D2; P3 `Standard_B2s_v2`, no resize,
+  credit pause below 30, GD-1a diagnostic only; P4 the maintainer is the non-author operator;
+  P5 the 3-hour drill is a separate capacity follow-up; P6 two-JVM evidence not executed (integration
+  tests cited), carried to R9.3; P7 the test users created with kcadm and `emailVerified=true`,
+  deleted at cleanup (Keycloak SMTP disabled for the initial deployment and all of R9.2, extended
+  by the maintainer on 2026-12-13; its bounded verification window, E7, only after R9.2); P8 G-A3 judged as re-sign-in without a password prompt, clean redirect,
+  Keycloak session intact; P9 the scripted real restore `restore-host.sh` with `restore-point.sh`
+  (pull request #97).
+- GD-4 decisions (staging-game-day.md, GD-4): G4-1 the restore scripts' default Compose command,
+  Accepted (maintainer, 2026-12-12), re-checked against the merged pull request #95 on 2026-12-13
+  (`main` @ `262fa2f6`: only Alertmanager differs) and on the host in GD-4 step 0
+  (`services that differ: <alertmanager>`); G4-2 the host's full
+  secrets directory `HOOKRELAY_SECRETS_DIR`, no drill directory, Changed (maintainer, 2026-12-12);
+  G4-3 no destroy step, Accepted (maintainer, 2026-12-12); G4-4 the pre-restore volume removed
+  right after the restore passes (GD-4 step 10), Changed (maintainer, 2026-12-12).
+- C1 drained: `sum(hookrelay_outbox_backlog)` back at or below the baseline's p95 within `1.5 * P`
+  and staying there for 2 minutes, `P = r*T/(d - r) + 60 s`, `d` = 2,426 messages/s.
+- C2 TTA: condition-true to firing, against `for` + 30 s; TTD: injection to condition-true. Evidence:
+  Prometheus's `activeAt`, Alertmanager's `startsAt`, `updatedAt` and receiver (`alerts.log`).
+- C7 restore to the named restore point `gd4-tb`, taken by `restore-point.sh` with the counts in one
+  transaction; `restore-host.sh --target-name --expected`; counts equal (the report's `comparison`
+  `exact`, no problem); checksum = `pgbackrest verify` (`repository_verified` `true`) plus the
+  recorded SHA-256 of the backup manifest (`backup_manifest_sha256`).
+
+| Decision record | Value |
+|---|---|
+| Baseline steady level `S` (C1) and its query | `<...>` |
+| GD-1 `r`, `T`, `P`, bound | `<...>` |
+| GD-1a `d_staging` (diagnostic) | `<...>` |
+| GD-4 restore point name, LSN, `T_b` and WAL segment (the `restore-point:` line), backup label `LABEL` | `<...>` |
+
+## 2. Baseline (30 minutes, `<start>` to `<end>`)
+
+| Measure | Tenant A | Tenant B | Command |
+|---|---|---|---|
+| Generator statuses | `<{"202": n}>` | `<...>` | `histogram gen-baseline-<t>.json` |
+| End-to-end p50 / p99 (ms) | `<...>` | `<...>` | `gd-ledger.py` |
+| Missing, duplicates, invalid signatures | `<0, 0, 0>` | `<...>` | `gd-ledger.py` |
+| Steady-state outbox backlog | `<rows>` | | `sampler.log` |
+| `LEASE_EXPIRED` attempts, dead letters | `<0, 0>` | | SQL of section 6 |
+| CPU, memory (peak) | `<...>` | | `resources.log` |
+| CPU credits at start and end | `<...>` | | `az monitor metrics list` |
+
+## 3. Exercises
+
+Repeat this block per exercise and per re-run (a re-run is a new block; nothing is overwritten).
+
+### GD-<n> <title> (run <k>)
+
+- Preconditions checked at `<UTC>`: backlog `<...>`, alerts `<none firing>`, cooldown `<minutes>`.
+- Timeline:
+
+  | UTC | Actor | Command or observation | Output (trimmed) |
+  |---|---|---|---|
+  | `<T0>` | conductor | `<injection command>` | `<...>` |
+
+- Measurements:
+
+  | Measure | Value | Bound | Result | Source |
+  |---|---|---|---|---|
+  | TTD per rule (T0 to condition true) | `<rule: s>` | | | `gd-prom.py tta` |
+  | TTA per rule (condition true to firing) | `<rule: s>` | `for + 30 s` | | `gd-prom.py tta` |
+  | First visible change | `<s>` | | | `sampler.log` line `<...>` |
+  | TTR | `<s>` | | | |
+
+- Runbooks executed by the operator: `<list>`; deviations: `<IDs>`.
+- Result for the criteria of this exercise: `<PASS/FAIL with the evidence line>`.
+
+## 4. RPO, RTO and duplicates
+
+| Item | Value | Command |
+|---|---|---|
+| GD-4 backup label, restore point and `T_b`, `T_stop` | `<...>` | GD-4 steps 4 and 5 |
+| Restore exit and report `status`, `mode`, `recovery_target` | `<0, PASS, name, gd4-tb>` | GD-4 step 6 |
+| Report `set` and `backup_label` (both `LABEL`) | `<...>` | GD-4 step 6 |
+| Report `repository_verified` (`pgbackrest verify`), `backup_manifest_sha256` | `<true, sha256>` | GD-4 step 6 |
+| Report `comparison`, `problems`, counts equal the restore point's manifest | `<exact, [], True>` | GD-4 step 6 |
+| Report `volume`, `previous_volume` | `<new volume (hookrelay-prod_postgres_data-UTC), previous volume>` | GD-4 steps 6 and 9 |
+| Report `timeline`, `history_archived`; `last_archived_wal` of the new timeline | `<2, true, 00000002...>` | GD-4 steps 6 and 9 |
+| Report `started_at`, `restored_at`, `finished_at`, `rto_seconds`, `rto_ends_at`, `state` | `<..., full_backup, switched>` | GD-4 step 6 |
+| `.restore.*` leftover check after the restore (the `find` of step 6) | `<nothing, or the finding>` | GD-4 step 6 |
+| Restore log and report hygiene: pattern grep counts (`restore.log`, `restore-report.json`) | `<0, 0>` | GD-4 step 6a |
+| Restore log and report: value-free counts per secret file (`pgbackrest-repo1-cipher-pass`, `pgbackrest-repo1-azure-key`), whole value, first 16 and last 16 characters | `<all 0; or NOT CHECKED and why>` | GD-4 step 6a |
+| Outbox reconciliation: candidates per project, `UPDATE` counts | `<...>` | GD-4 step 7 |
+| `deploy.sh` after the restore, `T_ready` | `<exit 0, UTC>` | GD-4 step 8 |
+| RTO (`T_stop` to `T_ready`: before the script, the script's `rto_seconds`, reconciliation and `deploy.sh`) | `<s = s + s + s>` against 7,200 s | GD-4 steps 5 to 8 |
+| RPO: events lost, and `T_stop - T_b` | `<n events, s>` | GD-4 steps 4, 5 and 9 |
+| Pre-restore volume removed (G4-4): the four conditions held, the guard's line, `removed <volume> at <T_RM>`; from then on no rollback copy exists | `<volume, T_RM, by whom; or NOT removed and why>` | GD-4 step 10 |
+| Duplicates per exercise and endpoint | `<...>` | `gd-ledger.py` |
+
+## 5. Alert inventory
+
+Copy the table of staging-game-day.md section 9 and add, per rule: fired live (UTC) or in
+`promtool`, `activeAt` and TTD, `startsAt` and TTA, `updatedAt`, back to inactive (UTC), routed receiver
+(Alertmanager), `runbook_url` resolves.
+
+## 6. Identity scenarios
+
+| ID | Run (UTC) | Observed | Expected (phase-a-identity.md section 8) | Result |
+|---|---|---|---|---|
+| S-A1 to S-A5, G-A1 to G-A4 | `<...>` | `<...>` | `<...>` | `<...>` |
+
+## 7. Deviation log (signed by the operator)
+
+| ID | UTC | Runbook, section | Runbook says | Operator had to | Blocking | Owner step | Fix PR | Re-run |
+|---|---|---|---|---|---|---|---|---|
+| `R9.2-V1` | (preparation) | plan, Step R9.2 F.2 | tenants A and B provisioned by SQL | tenants created in the dashboard with the console API (README: SQL is break-glass only) | no | plan | | |
+| `R9.2-V2` | (preparation) | plan, Step R9.2 F.4 | GD-1 to GD-7 in order | GD-1a added; S-A1 to S-A5 before GD-4; GD-5's synthetic triggers after GD-7 (staging-game-day.md section 6) | no | plan | | |
+| `R9.2-V3` | (preparation) | plan, Step R9.2 F.4, GD-7 | clients see only connection errors or `503` during the restart window | `502` accepted as well: while the backend container is replaced, Caddy answers `502` for a request it cannot hand to any backend (connection refused) and `503` once the readiness check fails; both are the proxy's answer for a backend that is briefly absent, not an application error (staging-game-day.md, GD-7) | no | plan | | |
+| `R9.2-V4` | (preparation) | plan, Step R9.2 F.4, GD-5 | `HookRelayTargetDown` fired live by GD-7's restart window | fired by a synthetic trigger after GD-7 (`compose stop backend` for 4 minutes): the rule needs `up == 0` for 2 minutes, and GD-7's graceful restart is ready again within 60 s, so it cannot fire there and must not (staging-game-day.md, sections 7 GD-5 and 9) | no | plan | | |
+| `R9.2-V<n>` | | | | | | | | |
+
+Operator: `<name>`, `<date>`.
+
+## 8. Defects
+
+| ID | Observed (command, output) | Severity | Owner step | Blocking | Fix PR | Re-run |
+|---|---|---|---|---|---|---|
+| `R9.2-D1` | `unlock.sh` passes only `HOOKRELAY_ENV_FILE` to `deploy.sh` (`systemd-run --setenv`), so `HOOKRELAY_REQUIRE_SIGNATURE` cannot be set; no pinned cosign on the host (found in preparation) | medium | R8.2 / R8.4b | no for R9.2; before paid production | | |
+| `R9.2-D2` | Caddy's body-less 503 without `Retry-After` once readiness fails (GD-2 edge samples: `<distribution>`) | `<...>` | R8.3 | no (P2) | | |
+| `R9.2-D3` | no scripted real restore and no named-target restore (found in preparation) | high for GD-4 | R8.5 / R8.6 | yes for GD-4 | #97 (merged 2026-12-12) | `<GD-4 run>` |
+| `R9.2-D<n>` | | | | | | |
+
+## 9. Not executed or not measured
+
+| Item | Why | Owner |
+|---|---|---|
+| Live two-JVM dispatcher evidence (P6) | `compose.prod.yml` runs one backend; the cross-instance guarantees are covered by `TwoInstanceClaimExclusivityIntegrationTest` and `CompletionTriggeredDispatchIntegrationTest` | R9.3 |
+| The 3-hour broker drill (P5) | a separate capacity follow-up session | capacity follow-up |
+| `<...>` | | |
+
+## 10. Criteria (plan, Step R9.2, section H)
+
+| # | Criterion | Result | Evidence |
+|---|---|---|---|
+| 1 | GD-1 durability (0 non-202, readiness up, drained as C1 within `1.5 * P`, every event in the ledger) | | |
+| 2 | GD-1 detection (TTA as C2 within `for` + 2 scrapes, reset after drain) | | |
+| 3 | GD-2 contract (100 % of at least 100 samples 503 problem+json with Retry-After, 0 status 500, RestartCount 0; at the backend listener, P2) | | |
+| 4 | GD-2 recovery (readiness within 60 s, 0 stale IN_PROGRESS after 2 min, DLQ unchanged) | | |
+| 5 | GD-3 isolation (B p99 at most 2x baseline in a, b, c; 0 LEASE_EXPIRED in b; A's gaps within D-04 plus or minus 50 %) | | |
+| 6 | GD-3 ordering (0 overlapping requests per endpoint) | | |
+| 7 | GD-4 restore (exit 0, checksum as C7: `repository_verified` and `backup_manifest_sha256`; counts equal the restore point's: `comparison` `exact`; Flyway, keys, replay, RTO including `deploy.sh`, RPO) | | |
+| 8 | GD-5 alerts (every rule fired live or in promtool; every runbook_url resolves) | | |
+| 9 | GD-6 runbooks (nine, by a non-author, 0 blocking deviations after fixes) | | |
+| 10 | GD-7 egress (metadata, RFC 1918 and ULA refused; public 443 allowed; 9090 closed outside) | | |
+| 11 | GD-7 drain (restart-attributed LEASE_EXPIRED 0 or explained) | | |
+| 12 | Hygiene (the grep of staging-game-day.md section 10 finds nothing) | | `<command and "matches: 1">` |
+| 13 | Defects (all filed with owner step IDs; blocking ones fixed and re-run) | | |
+
+**Overall:** `<PASS | CONDITIONAL PASS | FAIL>` under the plan's rule (PASS: 1 to 13; CONDITIONAL
+PASS: 1 to 7 and 10 to 12, and at most two non-blocking deviations under 8, 9 and 13 fixed in
+open, linked pull requests with a dated re-run; FAIL: any 500 under the database outage, any
+missing event after the broker's recovery, any successful egress probe, a failed restore, or a
+runbook a non-author could not complete).
+
+Gate C/D link text for the orchestrator: `<one paragraph>`.

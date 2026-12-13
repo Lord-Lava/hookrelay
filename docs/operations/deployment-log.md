@@ -111,3 +111,24 @@ Every OS-disk-era secret from `v0.1.1` was rotated after re-keying `hookrelay.pr
 - **Application stack stopped:** Stopped all 5 `v0.2.1` Compose services via `docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml stop` (`caddy`, `postgres`, `rabbitmq` exited `0`; `backend`, `keycloak` exited `143`), leaving data volumes intact under `/srv/hookrelay-data/docker/volumes/`.
 - **Azure VM deallocated:** `az vm deallocate --resource-group hookrelay-beta --name hr-beta` completed; verified `VM deallocated` (`PowerState/deallocated`), and closed ephemeral `ssh-agent`.
 - **Next startup:** Run `az vm start -g hookrelay-beta -n hr-beta` and unlock tmpfs secrets via `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < <off-host-secrets>/hr-beta-host.agekey`.
+
+---
+
+## Staging environment provisioning (`hookrelay-staging`, maintainer-verified `2026-12-11`)
+
+Provisioned by the maintainer for the R9.2 game day (ruling X-20) with
+[deploy/azure/README.md](../../deploy/azure/README.md) steps 1 to 10 and the receiver variant;
+recorded here from the maintainer's verification report, not re-run. The readiness record, the
+deployment procedure and what is still pending are in
+[staging-deployment.md](staging-deployment.md#1-readiness-record). Sanitized as this log's header
+says; in addition, unlike some beta entries above, the staging backup credential's stored access
+policy, its expiry and the operations repository's commits are kept in the private record only.
+
+- **Region and quota:** `centralindia`, availability zone 2, resource group `hookrelay-staging`. Regional vCPUs `6/6` in use (beta 2, staging 2, receiver 2), Bsv2 family `6/10`; no increase possible, and deallocation does not free quota.
+- **Application VM:** `hr-staging` (`Standard_B2s_v2`, 2 vCPU, 8 GiB), static public IPv4 `<redacted>`, VNet `hr-staging-vnet`, subnet `hr-staging-subnet`, NSG `hr-staging-nsg`, OS disk 30 GiB, data disk `hr-staging-data-z2` (64 GiB, LUN 0, delete option Detach).
+- **Receiver VM:** `hr-staging-receiver` (`Standard_B2ts_v2`, 2 vCPU, 1 GiB: about 835 MiB usable, about 502 MiB free after provisioning), public IPv4 `<redacted>`, VNet `hr-staging-receiver-vnet`, subnet `hr-staging-receiver-subnet`, NSG `hr-staging-receiver-nsg`, data disk `hr-staging-receiver-data` (16 GiB).
+- **Both VMs:** Ubuntu `Canonical:ubuntu-24_04-lts:server:24.04.202612030`, Trusted Launch with Secure Boot and vTPM; SSH key only from the operator's address (`<redacted>`); inbound otherwise 80/tcp, 443/tcp, 443/udp only; `deploy/azure/cloud-init.yaml` with 0 errors; Docker `29.10.1`, Compose `5.8.1`, data root `/srv/hookrelay-data/docker` on the ext4 data disk; auto-shutdown `19:00 UTC`; both deallocated. Verified on `hr-staging`: SSH hardening and the Docker package holds; on `hr-staging-receiver`: cloud-init, Docker and the data-disk mount.
+- **DNS (checked through `1.1.1.1`):** `api.staging.hook-relay.dev`, `app.staging.hook-relay.dev`, `auth.staging.hook-relay.dev` `A -> <staging-host-static-ipv4>`; `receiver.staging.hook-relay.dev` `A -> <staging-receiver-ipv4>`. No certificate issued yet.
+- **Backup storage:** `<staging-backup-storage-account>`, StorageV2, Standard LRS, Hot, TLS 1.2 minimum, HTTPS only, anonymous access off; default action deny, bypass none, network rules for `hr-staging-subnet` and the operator's address; container `hookrelay-backups`; blob and container soft delete 7 days; lifecycle rule `hookrelay-backups/logical/` deleted after 21 days. Credential: a container SAS (`rwdl`, HTTPS only) under a stored access policy whose name and expiry are in the private record (rotate it before the expiry: deploy/azure/README.md step 10), stored only encrypted in SOPS. pgBackRest initialisation, backup and restore: not done yet.
+- **Secrets:** `hookrelay.staging.enc.yaml` in the private operations repository (branch `main`) with nine secrets at provisioning (2026-12-11; eleven since 2026-12-13, when `grafana-admin-password` and `keycloak-smtp-password` were added: [staging-deployment.md, section 1.1](staging-deployment.md#11-provisioned-and-verified-by-the-maintainer-2026-12-11)); Keycloak SMTP disabled; beta and escrow stores unchanged. Classic X25519 identities off the VMs: staging host (recipient `age1p9w06d2x...`) and staging logical dumps (recipient `age1rpzdpked...`). Isolation `9/9` passed (maintainer decrypts all three stores; the beta host identity only beta; the staging host identity only staging). **The offline backup of the new staging identities is not confirmed** (2026-12-11). *Closed on 2026-12-13 by a maintainer-approved deviation:* the three identities (the staging host and logical-dump age identities and the staging SSH key) were verified and copied to a protected local laptop backup; the maintainer accepted the residual risk.
+- **Not yet done:** everything of [staging-deployment.md](staging-deployment.md) sections 3 to 22, and the game day.

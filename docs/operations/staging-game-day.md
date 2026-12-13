@@ -1,0 +1,1743 @@
+# Staging game day (R9.2): execution procedure
+
+Remediation step R9.2 of
+[PRODUCTION_REMEDIATION_MASTER_PLAN.md](../PRODUCTION_REMEDIATION_MASTER_PLAN.md) (section "Step
+R9.2", its copy-paste prompt and Gates C and D) runs the hardened Compose stack through real
+outages on the staging environment and records what happened as Gate C/D evidence. This document is
+the executable form of that step: exercises GD-1 to GD-7, the identity scenarios that Phase A and
+R9.1 hand to staging (S-A1 to S-A5 on the Compose stack and G-A1 to G-A4,
+[phase-a-identity.md, section 8](../verification/phase-a-identity.md#8-scenarios-for-r91-and-r92-criterion-m6)),
+and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from the
+[template](../verification/game-day-template.md).
+
+**Status (2026-12-13): not run.** The environment is provisioned but not deployed
+([staging-deployment.md, section 1](staging-deployment.md#1-readiness-record)). The maintainer's
+decisions of 2026-12-12 are pre-registered in section 2. The two implementation changes they rely
+on are merged and in the release candidate, **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**: the monitoring stack (P1, pull request #95, ADR-040) and the scripted real restore
+(P9, pull request #97: `scripts/backup/restore-host.sh` and `restore-point.sh`, called by
+restore-from-backup.md). Metric and alert names were checked against
+[`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml) and the catalogue of
+[observability.md](../observability.md) on `main` @ `262fa2f6` (35 rules, with
+`HookRelayAlertingHeartbeat`); log patterns against the code and the Boot 4.1.2 ECS format
+(section 3).
+
+## Contents
+
+1. [Roles, rules and authority](#1-roles-rules-and-authority)
+2. [Pre-registered decisions](#2-pre-registered-decisions)
+3. [Session setup](#3-session-setup)
+4. [Measurements](#4-measurements)
+5. [Global stop conditions](#5-global-stop-conditions)
+6. [Order of the day and baseline](#6-order-of-the-day-and-baseline)
+7. [Exercises GD-1 to GD-7](#7-exercises-gd-1-to-gd-7)
+8. [Identity scenarios on staging](#8-identity-scenarios-on-staging)
+9. [Alert inventory (GD-5)](#9-alert-inventory-gd-5)
+10. [Evidence, deviation log and defects](#10-evidence-deviation-log-and-defects)
+11. [Cleanup](#11-cleanup)
+12. [Measurement-window review: Standard_B4s_v2](#12-measurement-window-review-standard_b4s_v2)
+13. [Capacity follow-up: the 3-hour broker drill](#13-capacity-follow-up-the-3-hour-broker-drill)
+
+## 1. Roles, rules and authority
+
+| Role | Who | Does |
+|---|---|---|
+| Conductor | the maintainer | holds the staging identities and the Azure access, starts and stops VMs, unlocks, edits the staging SOPS store (GD-6 master-key rotation, G-A3), announces every injection with its UTC time, decides stop and continue |
+| Operator (criterion 9) | the maintainer (decision P4) | executes the runbooks of GD-1, GD-2, GD-4 and GD-6 and G-A2 **verbatim** from `docs/runbooks/` at the release commit, and logs every ambiguity, missing step or step that had to be changed as a deviation; signs the deviation log, which R9.3 checks blind |
+| Scribe | the maintainer or a second person | keeps the UTC timeline, copies outputs into the evidence file, runs the hygiene grep |
+
+The runbooks were written by the remediation agents, not by the maintainer, so the maintainer is a
+non-author operator (P4), and is the conductor as well: one person holds both roles for the whole
+game day. The operator uses only the access the procedure needs: SSH to both hosts
+from the allowlisted address and the Azure CLI for VM power and metrics; no extra storage-firewall
+or Azure role is granted for the game day.
+
+Rules:
+
+- **Staging only.** `hookrelay-staging` and its two VMs. Nothing here names `hookrelay-beta` or
+  `hr-beta`; a command that would is a stop. GD-4 replaces the staging database with a restore and,
+  once the restore has passed its checks, removes the pre-restore volume (GD-4 step 10).
+- **Synthetic data only.** The tenants, keys, endpoints and accounts of
+  [staging-deployment.md, sections 15 and 20](staging-deployment.md#20-synthetic-tenants-and-end-to-end-delivery-acceptance).
+- **No fixes during the day.** A defect is logged with its owning step (section 10); a blocking one
+  stops the exercise, is fixed through a reviewed pull request and a new release candidate, and the
+  exercise is repeated as a new timeline entry (never overwritten).
+- **No weakening.** Never publish 9090 or a monitoring port, never add a trust store or private CA,
+  never relax the host policy or the SSRF rules to make a step pass.
+- **Criteria as the plan states them.** The decisions of section 2 fix how criteria 1, 2, 3 and 7
+  are measured; they change no bound. Every other criterion is judged as written in the plan's
+  section H.
+- **Every number has its command.** Where a value cannot be measured, write "not measured" and say
+  why.
+
+## 2. Pre-registered decisions
+
+Decided by the maintainer on 2026-12-12, before any measurement; the evidence file repeats them
+with this date.
+
+| ID | Decision | What the procedure does |
+|---|---|---|
+| P1 | Monitoring: Prometheus, Alertmanager and Grafana become always-on services of `deploy/compose.prod.yml` in every environment (no overlay), instrumented by Micrometer's `/actuator/prometheus`; no service publishes a port; Grafana everywhere, reached through an SSH tunnel; alerts by e-mail over SMTP in beta and production, to a private receiver on staging, selected per environment in the environment file. Implemented by pull request #95 (ADR-040), merged on 2026-12-12: on network `obs` Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50`), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; staging sets `HOOKRELAY_ALERT_RECEIVER=private` (`compose.alert-private.yml`: receivers `page`, `ticket` and `heartbeat` without integrations; `deploy.sh` refuses `email`, a ping URL and any rule in `alert_heartbeat_targets` on staging) | section 3 opens the tunnel (not yet exercised on a host; the in-container helpers `prom` and `am` are the fallback) and polls both APIs; TTD and TTA come from Prometheus's `activeAt` and Alertmanager's `startsAt`, `updatedAt` and receiver name (C2); the always-firing `HookRelayAlertingHeartbeat` is the positive routing check. No node exporter runs, so `HookRelayHostLocked`, `HookRelayHostStateMissing` and `HookRelayHostSecretStorageUnsafe` stay `promtool`-only (section 9) |
+| P2 | Criterion 3 is judged at the **backend listener**. Caddy's body-less `503` once readiness fails (about 5 s into the database outage; `health_uri /actuator/health/readiness` of [`hookrelay-site.caddy`](../../deploy/caddy/hookrelay-site.caddy)) is filed as an R8.3 defect (section 10, R9.2-D2) | GD-2 samples both paths; the edge samples are defect evidence |
+| P3 | Stay on `Standard_B2s_v2` (no resize); criterion 1's formula is fixed in advance (section 12); GD-1a is a diagnostic only; the exercises pause when CPU credits fall below 30 | section 4 (drain), section 5 (credit stop), section 12 (formula and caveats) |
+| P4 | The maintainer is the non-author operator (section 1) | the deviation log is signed by the maintainer and checked blind in R9.3 |
+| P5 | The 3-hour broker drill of [capacity/README.md](../capacity/README.md#5-approved-targets) runs as a separate session after the game day, recorded as a capacity follow-up | section 13; not part of the game-day criteria |
+| P6 | Live two-JVM dispatcher evidence (ADR-017's R3.5 addendum, ruling X-12) is recorded as **not executed**, citing `TwoInstanceClaimExclusivityIntegrationTest` and `CompletionTriggeredDispatchIntegrationTest` (two in-process engines on one PostgreSQL), and carried to R9.3 | the evidence file's not-executed list |
+| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off. Keycloak SMTP stays **off** on staging for the game day; the Keycloak SMTP branch (pending merge) makes `deploy.sh` refuse `KEYCLOAK_SMTP_ENABLED=true` except on staging, and its bounded SMTP verification window (evidence item E7 and the keycloak-operations runbook) runs only after the game day. **Extended by the maintainer on 2026-12-13:** Keycloak SMTP stays disabled for the initial deployment and all of R9.2, although the staging store holds `keycloak-smtp-password` (a Resend key restricted to `notify.staging.hook-relay.dev`), so E7 comes only after R9.2 | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
+| P8 | G-A3 expects a re-sign-in: the dashboard's in-memory sessions are deliberate (ADR-037). G-A3 passes on "re-sign-in without a password prompt, a clean redirect, the Keycloak session intact"; phase-a-identity.md carries the dated amendment | section 8 |
+| P9 | A reviewed, scripted real restore, `scripts/backup/restore-host.sh` (a sibling of `restore-drill.sh` that restores into a fresh volume behind host and confirmation guards; `restore-from-backup.md` calls it), owned by R8.5/R8.6, added before the release candidate. **Merged on 2026-12-12** (pull request #97, with `scripts/backup/restore-point.sh`) | GD-4 uses both by name through the runbook; this document gives no hand-built restore commands |
+| P10 | The plan's hygiene grep matches its own command line once quoted in the evidence file | section 10 quotes an equivalent pattern that cannot match itself |
+| C1 | Criterion 1, "drained": the outbox backlog (`sum(hookrelay_outbox_backlog)`) returns to the baseline's steady-state level, its **p95 over the 30-minute baseline**, within the bound `1.5 * P` after the broker's start, and stays at or below it for 2 minutes. The ledger check still requires every event to be delivered | `gd-prom.py steady` and `drain` (section 3) |
+| C2 | Criterion 2, TTA: from the first Prometheus evaluation at which the rule's **condition** is true to the first at which the alert is `firing`, compared with the rule's `for` plus two scrape intervals (30 s). Injection to condition-true is recorded separately as TTD | Prometheus's `activeAt` (the first evaluation with the condition true) and Alertmanager's `startsAt` (the evaluation at which the alert fired), `updatedAt` and receiver, from `alerts.log` (section 3); `gd-prom.py tta` cross-checks them |
+| C7 | Criterion 7: at `T_b`, a named PostgreSQL restore point (`pg_create_restore_point`) and the table counts are taken in one transaction; the restore goes to exactly that restore point, so the counts must be **equal** (no range). "Checksum verified" means `pgbackrest verify` succeeds and the SHA-256 of the backup's manifest is recorded | GD-4: `restore-point.sh` takes the point and the count snapshot in one transaction; `restore-host.sh --target-name --expected` restores to exactly it, and its report gives `comparison` `exact` with no problem (counts equal), `repository_verified` `true` (`pgbackrest verify`) and `backup_manifest_sha256` with `backup_label` |
+
+**Named restore point: support check.** PostgreSQL recovers to a named restore point with
+`recovery_target_name`, which pgBackRest sets for `pgbackrest restore --type=name --target=<name>`;
+the image runs with `wal_level=replica` and archiving on
+([`hookrelay-entrypoint.sh`](../../deploy/postgres/hookrelay-entrypoint.sh)), and
+`pg_create_restore_point` needs a superuser, which the operator's `postgres` role is. Since pull
+request #97, `scripts/backup/restore-point.sh --name NAME --manifest FILE` creates the point with
+the count snapshot in one transaction and checks that its WAL segment is archived, and
+`restore-host.sh --target-name NAME --expected FILE` restores to it (pgBackRest `--type=name`,
+`--target-action=promote`); the nightly CI drill (`drill-ci.sh`) restores to such a point twice and
+requires its counts exactly. `restore-drill.sh` still knows `--pitr` (time) and `--latest` only, so
+GD-4 uses `restore-host.sh`.
+
+## 3. Session setup
+
+Start, deploy and unlock as [staging-deployment.md](staging-deployment.md) sections 4 to 21 say
+(the first day), or start and unlock (later days). Then, at the start of every session, in this
+order.
+
+**Host (root):** the helpers of staging-deployment.md section 2 (they create `/run/hookrelay/gameday`
+in tmpfs), then the backend sampler in its own SSH session. One `docker exec` per sample reads
+readiness, liveness and the metrics; the container ID is cached and looked up again only after a
+failed exec (a recreate):
+
+```bash
+B=$(compose ps -q backend)
+snap() {
+  docker exec "$B" bash -c 'for p in "$@"; do exec 3<>/dev/tcp/127.0.0.1/9090 || exit 1; printf "GET %s HTTP/1.0\r\n\r\n" "$p" >&3; echo "== $p"; cat <&3; exec 3<&-; done' \
+    snap /actuator/health/readiness /actuator/health/liveness /actuator/prometheus
+}
+re='^(hookrelay_outbox_backlog|hookrelay_outbox_oldest_unpublished_age_seconds|hookrelay_broker_connected|hookrelay_fanout_paused|hookrelay_delivery_due_oldest_age_seconds|hookrelay_delivery_in_progress|hookrelay_delivery_leases_recovered_total|hookrelay_delivery_dead_lettered|hikaricp_connections_pending|hikaricp_connections_timeout_total|hookrelay_console_requests_total|hookrelay_console_jwks_fetch_failures_total|hookrelay_console_jwks_unknown_kid_wait_expiries_total|tomcat_threads_busy_threads)'
+while sleep 5; do
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  out=$(snap 2>/dev/null) || { B=$(compose ps -q backend); out=$(snap 2>/dev/null); }
+  printf '%s\n' "$out" | awk -v ts="$ts" -v re="$re" '/^== /{p = $2; next} p ~ /readiness/ && /^HTTP/ {r = $2} p ~ /liveness/ && /^HTTP/ {l = $2} p ~ /prometheus/ && $0 ~ re {m = m " " $0} END {print ts, "readiness=" (r ? r : "none"), "liveness=" (l ? l : "none") m}'
+done | tee -a "$GD_DIR/sampler.log"
+```
+
+A second host session samples Docker and memory every 30 s (G-A4 and the stop conditions); paste
+`oom` into every root shell that checks a stop condition:
+
+```bash
+oom() { docker inspect --format '{{.Name}} {{.State.OOMKilled}}' $(compose ps -q); }
+while sleep 30; do date -u +%Y-%m-%dT%H:%M:%SZ; free -m | sed -n 2p; docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}'; done | tee -a "$GD_DIR/resources.log"
+```
+
+Log patterns used below, checked against the code: an ERROR line of the backend is ECS JSON with
+`"log":{"level":"ERROR"` (Boot 4.1.2's nested `log` object, [observability.md](../observability.md#logs));
+the publisher's failure WARN is `Outbox row not published` (`OutboxPublisher`); the fan-out pause is
+`Fan-out paused; retrying consumer in` (`FanoutConsumer`); Tomcat's drain is `Commencing graceful
+shutdown. Waiting for active requests to complete` and `Graceful shutdown complete` (Boot 4.1.2's
+`GracefulShutdown`); Flyway 12.4.0 logs `Successfully validated <n> migrations`.
+
+**Workstation:** the variables of [staging-deployment.md, section 2](staging-deployment.md#2-conventions-for-the-commands).
+Copy tenant A's synthetic key to the host's tmpfs for the in-network probes (through the SSH pipes
+only, never a terminal or a file on a disk):
+
+```bash
+ssh hr-staging-receiver 'sudo cat /run/hr-gameday/key-a' | ssh hr-staging 'sudo tee /run/hookrelay/gameday/key-a >/dev/null && sudo chmod 0400 /run/hookrelay/gameday/key-a'
+```
+
+**Monitoring tunnel (P1, ADR-040).** Prometheus, Alertmanager and Grafana publish no port; they sit
+on the internal network `obs` (Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana
+`172.33.0.30`). From the workstation, in its own terminal, the forwards of
+[deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040) through the `hr-staging`
+alias (`deploy@api.staging.hook-relay.dev`):
+
+```bash
+ssh -N -L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093 hr-staging
+```
+
+Then Grafana answers on `http://localhost:3000` (user `admin`, the store's `grafana-admin-password`),
+Prometheus on `http://localhost:9091` and Alertmanager on `http://localhost:9093` of the workstation;
+stop a local observability profile first, which uses the same three ports. **This tunnel to an
+address on an internal network has not been exercised on a host yet:** record whether it works. If it
+does not, the host-side helpers `prom` and `am` (staging-deployment.md section 2) read the same APIs
+inside the containers, the alert poll below runs on the host anyway, and `gd-prom.py` runs on the
+host with `GD_PROM_VIA_COMPOSE=1` (record the fallback as a deviation). Save the query helper once
+(`$GD_LOCAL/gd-prom.py`; on the host as `$GD_DIR/gd-prom.py` for the fallback); it implements
+decisions C1 and C2 with exactly these queries:
+
+```bash
+cat > "$GD_LOCAL/gd-prom.py" <<'PY'
+"""Prometheus queries of the staging game day (staging-game-day.md, sections 2 and 4), through the tunnel
+(localhost:9091), or with GD_PROM_VIA_COMPOSE=1 as root on the host, inside the prometheus container.
+  tta ALERT T0 [END]           TTD (T0 to condition true), TTA (condition true to firing), reset
+  steady START END             p95 of sum(hookrelay_outbox_backlog) over the baseline window
+  drain T0 T1 STEADY RATE      criterion 1: drained time against 1.5 * P, P = r*T/(d - r) + 60 s
+Times are UTC, for example 2026-12-13T10:15:00Z."""
+import json, os, subprocess, sys, urllib.parse, urllib.request
+from datetime import datetime, timezone
+BASE, STEP, D_REFERENCE, BACKOFF = 'http://127.0.0.1:9091', 15, 2426.0, 60.0
+COMPOSE = ['docker', 'compose', '--env-file', '/opt/hookrelay/deploy/.env.prod', '-f', '/opt/hookrelay/deploy/compose.prod.yml',
+           '-f', '/opt/hookrelay/deploy/compose.alert-private.yml']
+def get(path, **params):
+    query = f'{path}?{urllib.parse.urlencode(params)}'
+    if os.environ.get('GD_PROM_VIA_COMPOSE'):  # on the host as root, without the tunnel
+        out = subprocess.run(COMPOSE + ['exec', '-T', 'prometheus', 'wget', '-qO-', f'http://127.0.0.1:9090{query}'],
+                             check=True, capture_output=True, timeout=60).stdout
+        body = json.loads(out)
+    else:
+        with urllib.request.urlopen(f'{BASE}{query}', timeout=30) as response:
+            body = json.load(response)
+    if body.get('status') != 'success':
+        raise SystemExit(f'prometheus: {body}')
+    return body['data']
+def at(text): return datetime.fromisoformat(text.replace('Z', '+00:00')).timestamp()
+def iso(seconds): return datetime.fromtimestamp(seconds, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+def samples(query, start, end):
+    data = get('/api/v1/query_range', query=query, start=start, end=end, step=f'{STEP}s')
+    return sorted((float(t), float(v)) for series in data['result'] for t, v in series['values'])
+mode = sys.argv[1]
+if mode == 'tta':
+    alert, t0 = sys.argv[2], at(sys.argv[3])
+    end = at(sys.argv[4]) if len(sys.argv) > 4 else t0 + 3600
+    rules = [r for g in get('/api/v1/rules', type='alert')['groups'] for r in g['rules'] if r['name'] == alert]
+    if len(rules) != 1:
+        raise SystemExit(f'{alert}: {len(rules)} rules found')
+    rule = rules[0]
+    condition = samples(rule['query'], t0, end)
+    firing = samples(f'ALERTS{{alertname="{alert}",alertstate="firing"}}', t0, end)
+    out = {'alert': alert, 'query': rule['query'], 'for_seconds': rule['duration'], 'T0': iso(t0),
+           'condition_true': iso(condition[0][0]) if condition else None, 'firing': iso(firing[0][0]) if firing else None,
+           'last_firing_sample': iso(firing[-1][0]) if firing else None}
+    if condition:
+        out['ttd_seconds'] = round(condition[0][0] - t0)
+    if condition and firing:
+        tta = firing[0][0] - condition[0][0]
+        out.update(tta_seconds=round(tta), tta_bound_seconds=rule['duration'] + 2 * STEP, tta_within_bound=tta <= rule['duration'] + 2 * STEP)
+    print(json.dumps(out, indent=2))
+elif mode == 'steady':
+    start, end = at(sys.argv[2]), at(sys.argv[3])
+    window = int(end - start)
+    query = f'quantile_over_time(0.95, sum(hookrelay_outbox_backlog)[{window}s:{STEP}s])'
+    result = get('/api/v1/query', query=query, time=end)['result']
+    print(json.dumps({'query': query, 'time': iso(end), 'steady_p95': float(result[0]['value'][1]) if result else None}))
+elif mode == 'drain':
+    t0, t1, steady, rate = at(sys.argv[2]), at(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
+    outage = t1 - t0
+    p = rate * outage / (D_REFERENCE - rate) + BACKOFF
+    series = samples('sum(hookrelay_outbox_backlog)', t1, t1 + 3600)
+    hold = 120 // STEP + 1
+    drained = next((t for i, (t, _) in enumerate(series)
+                    if len(series[i:i + hold]) == hold and all(v <= steady for _, v in series[i:i + hold])), None)
+    out = {'outage_seconds': round(outage), 'rate': rate, 'P_seconds': round(p, 1), 'bound_seconds': round(1.5 * p, 1), 'steady_p95': steady,
+           'drained_at': iso(drained) if drained else None}
+    if drained:
+        out.update(drain_seconds=round(drained - t1), within_bound=drained - t1 <= 1.5 * p)
+    print(json.dumps(out, indent=2))
+PY
+python3 "$GD_LOCAL/gd-prom.py" steady "$(date -u -v-5M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+Expected: a JSON line with a number (the tunnel and Prometheus work).
+
+**Alert evidence (host, root, its own SSH session, for the whole day).** Every 15 s (Prometheus's
+scrape and evaluation interval), each alert as Prometheus holds it (`state` `pending` or `firing`,
+and `activeAt`, the first evaluation at which the condition was true) and as Alertmanager holds it
+(`state`, `startsAt`, the evaluation at which Prometheus fired it, `updatedAt` and the receiver
+names; on staging `page`, `ticket` or `heartbeat` of the private receivers). TTD is `activeAt` minus T0, TTA is
+`startsAt` minus `activeAt` (C2); the reset is the first line on which the alert is gone from
+Prometheus:
+
+```bash
+alerts_poll() {
+  while sleep 15; do
+    p=$(prom /api/v1/alerts 2>/dev/null | python3 -c 'import json, sys; print(json.dumps(sorted((a["labels"]["alertname"], a["state"], a["activeAt"]) for a in json.load(sys.stdin)["data"]["alerts"])))' 2>/dev/null)
+    a=$(am /api/v2/alerts 2>/dev/null | python3 -c 'import json, sys; print(json.dumps(sorted((a["labels"]["alertname"], a["status"]["state"], a["startsAt"], a["updatedAt"], [r["name"] for r in a["receivers"]]) for a in json.load(sys.stdin))))' 2>/dev/null)
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) prometheus=${p:-unreadable} alertmanager=${a:-unreadable}"
+  done
+}
+alerts_poll | tee -a "$GD_DIR/alerts.log"
+```
+
+Expected from the first line on: `HookRelayAlertingHeartbeat` `firing` in Prometheus and `active` in
+Alertmanager with the receiver `heartbeat` only, never `page` or `ticket` (ADR-040: always firing,
+severity `info`, exempt from every inhibition; on staging `heartbeat` pings nothing), the positive
+check that routing works; no other alert. `unreadable` on two lines in a
+row outside an injection that stops the stack is a finding.
+
+**Receiver (root, `ssh -t hr-staging-receiver sudo -i`):** the load generator of R5.4 runs here.
+All generators share one systemd slice with a single cap, so together they can never take more than
+192 MiB of the receiver's budget ([staging-deployment.md, section 1.3](staging-deployment.md#13-resource-budget)):
+
+```bash
+export GDR="/var/lib/hr-gameday/$(date -u +%F)"; install -d -m 0700 "$GDR"
+printf '[Slice]\nMemoryMax=192M\nCPUQuota=60%%\n' > /run/systemd/system/hr-gameday.slice && systemctl daemon-reload
+gen() {  # gen <tenant a|b|c|d> <events per second> <seconds> <label> [event type]
+  HR_GD_KEY="$(tr -d '\n' < "/run/hr-gameday/key-$1")" \
+  systemd-run --scope --quiet --slice=hr-gameday.slice \
+    python3 /opt/hookrelay/scripts/bench/ingest_load.py --base https://api.staging.hook-relay.dev \
+      --key-env HR_GD_KEY --rate "$2" --duration "$3" --concurrency 16 --event-type "${5:-gd.load}" \
+      --out "$GDR/gen-$4-$1.json"
+}
+histogram() { python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(sys.argv[1], r["statusHistogram"], [x.get("errors") for x in r["runs"]])' "$1"; }
+systemctl show hr-gameday.slice --property=MemoryMax,MemoryCurrent,MemoryPeak
+```
+
+`ingest_load.py` writes its report only when a run ends, so a generator that the slice's cap kills
+leaves no report: that run is void and is repeated (record it). Making the report survive a kill
+would be a change to `ingest_load.py`, a code change outside this preparation. The baseline records
+the slice's `MemoryPeak` with two generators; when more run at once (S-A5 adds tenant D) check it again.
+
+The fixed ingest rate is **20 events per second, 10 to tenant A and 10 to tenant B** (the plan's
+default; R5.4 published no different beta target). It stays below the project request limit
+(1,000 requests per 60 s per project, about 16.7 per second). Each project's API reads count against
+the same limit: keep analysis reads off the load window or under 5 per second.
+
+Save the two analysis scripts once per receiver and host (no secret value reaches their output):
+
+```bash
+# receiver: ledger analysis (signatures, completeness, duplicates, end-to-end latency)
+cat > "$GDR/gd-ledger.py" <<'PY'
+"""Ledger analysis of the staging game day (docs/operations/staging-game-day.md, section 3).
+usage: python3 gd-ledger.py <key dir> <deliveries.csv> <since UTC> <until UTC>   (as root)"""
+import base64, csv, importlib.util, json, math, sys
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+spec = importlib.util.spec_from_file_location('vc', '/opt/hookrelay/scripts/verify-compose.py')
+vc = importlib.util.module_from_spec(spec); spec.loader.exec_module(vc)
+def instant(text): return datetime.fromisoformat(text.replace('Z', '+00:00'))
+def rank(values, p):
+    ordered = sorted(values)
+    return ordered[max(1, math.ceil(p * len(ordered) / 100)) - 1] if ordered else None
+keys, since, until = Path(sys.argv[1]), instant(sys.argv[3]), instant(sys.argv[4])
+names = {}
+for name in ('a1', 'b1', 'a-dlq', 'c1', 'd1'):
+    if (keys / f'endpoint-{name}').exists():
+        names[(keys / f'endpoint-{name}').read_text().strip()] = name
+secrets = {name: (keys / f'secret-{name}').read_text().strip() for name in names.values()}
+expected = {}
+with open(sys.argv[2], newline='') as handle:
+    for row in csv.DictReader(handle):
+        created = instant(row['event_created_at'])
+        if row['endpoint_id'] in names and since <= created < until:
+            expected[row['delivery_id']] = (names[row['endpoint_id']], created)
+seen, invalid, outside = defaultdict(list), defaultdict(int), 0
+for line in open('/srv/hookrelay-data/receiver-log/requests.jsonl', encoding='utf-8'):
+    entry = json.loads(line); headers = entry['headers']; webhook_id = headers.get('webhook-id', '')
+    if webhook_id not in expected:
+        outside += 1; continue
+    name = expected[webhook_id][0]
+    body = base64.b64decode(entry['body_b64'])
+    if not vc.verify_webhook_signature(secrets[name], headers, body, now=int(headers.get('webhook-timestamp', '0') or 0)):
+        invalid[name] += 1
+    seen[webhook_id].append((instant(entry['received_at']), urlsplit(entry['path']).path))
+report = {}
+for name in sorted({n for n, _ in expected.values()}):
+    ids = [d for d, (n, _) in expected.items() if n == name]
+    ok = {d: sorted(t for t, p in seen.get(d, []) if p == '/hook/ok') for d in ids}
+    latency = [(ok[d][0] - expected[d][1]).total_seconds() * 1000 for d in ids if ok[d]]
+    report[name] = {'deliveries': len(ids), 'received_on_ok_path': sum(1 for d in ids if ok[d]),
+                    'missing': sum(1 for d in ids if not ok[d]), 'duplicates': sum(len(ok[d]) - 1 for d in ids if len(ok[d]) > 1),
+                    'requests': sum(len(seen.get(d, [])) for d in ids), 'invalid_signatures': invalid[name],
+                    'e2e_ms_p50': rank(latency, 50), 'e2e_ms_p99': rank(latency, 99)}
+print(json.dumps({'since': sys.argv[3], 'until': sys.argv[4], 'endpoints': report, 'ledger_lines_not_in_window': outside}, indent=2))
+PY
+```
+
+```bash
+# host: attempt analysis (per-endpoint overlap, D-04 gaps, outcomes)
+cat > "$GD_DIR/gd-attempts.py" <<'PY'
+"""Attempt analysis of the staging game day (docs/operations/staging-game-day.md, section 3).
+usage: python3 gd-attempts.py <attempts.csv> [<endpoint id> <phase b start UTC>]
+The optional pair runs the D-04 gap check for one endpoint over phase a only: a gap counts when both
+attempts started before <phase b start>."""
+import csv, json, sys
+from collections import defaultdict
+from datetime import datetime
+def instant(text): return datetime.fromisoformat(text.replace('Z', '+00:00')) if text else None
+rows = list(csv.DictReader(open(sys.argv[1], newline='')))
+by_endpoint, by_cycle, outcomes = defaultdict(list), defaultdict(list), defaultdict(int)
+for row in rows:
+    start, end = instant(row['started_at']), instant(row['completed_at'])
+    by_endpoint[row['endpoint_id']].append((start, end, row['delivery_id']))
+    by_cycle[(row['endpoint_id'], row['delivery_id'], row['cycle_number'])].append((start, end, int(row['attempt_number'])))
+    outcomes[(row['outcome'], row['error_code'] or '')] += 1
+overlaps = {}
+for endpoint, spans in by_endpoint.items():
+    spans.sort(key=lambda s: (s[0], s[2])); count = 0  # completed_at may be NULL: never compared in the sort
+    for (s1, e1, _), (s2, _, _) in zip(spans, spans[1:]):
+        if e1 is None or s2 < e1:
+            count += 1
+    overlaps[endpoint] = count
+result = {'attempts': len(rows), 'overlapping_pairs_per_endpoint': overlaps,
+          'outcomes': {f'{o} {c}'.strip(): n for (o, c), n in sorted(outcomes.items())}}
+if len(sys.argv) > 3:
+    endpoint, phase_b = sys.argv[2], instant(sys.argv[3])
+    steps = [(5, 15), (30, 90), (150, 450)]  # D-04: 10 s, 1 min, 5 min, each +/- 50 %
+    within, outside, slow, partial = 0, [], [], 0
+    for (endpoint_id, delivery, cycle), attempts in by_cycle.items():
+        if endpoint_id != endpoint:
+            continue
+        attempts.sort(key=lambda a: a[2])
+        numbers = [a[2] for a in attempts]
+        if numbers != list(range(numbers[0], numbers[0] + len(numbers))) or (cycle == '0' and numbers[0] != 1):
+            partial += 1; continue  # the cycle's first attempt (or one in between) lies outside the export
+        for index, ((s1, e1, _), (s2, _, _)) in enumerate(zip(attempts, attempts[1:])):
+            if index >= len(steps) or s2 >= phase_b:
+                break
+            gap = (s2 - s1).total_seconds(); low, high = steps[index]
+            if e1 is None or (e1 - s1).total_seconds() > 1:
+                slow.append((delivery, index + 1, round(gap, 1))); continue  # the step counts from the failure, not the start
+            if low <= gap <= high: within += 1
+            else: outside.append((delivery, index + 1, round(gap, 1)))
+    result.update(d04_phase_b_start=sys.argv[3], d04_gaps_within=within, d04_gaps_outside=outside[:20],
+                  d04_gaps_outside_count=len(outside), d04_gaps_excluded_slow_attempt=slow[:20],
+                  d04_gaps_excluded_slow_attempt_count=len(slow), d04_cycles_skipped_partial=partial)
+print(json.dumps(result, indent=2))
+PY
+```
+
+Exports for the analysis (host, root), with `<since>` the UTC start of the window and the optional
+`<until>` its end (events created and attempts started before it; without it the window stays open):
+
+```bash
+export_window() {  # export_window <label> <since UTC> [<until UTC>]: events created, attempts started, in [since, until)
+  local until_events="" until_attempts=""
+  if [ -n "${3:-}" ]; then until_events=" AND e.created_at < '$3'"; until_attempts=" AND a.started_at < '$3'"; fi
+  psql_app -c "\copy (SELECT d.id AS delivery_id, d.project_id, d.endpoint_id, d.status, d.last_error_code, to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS event_created_at FROM deliveries d JOIN events e ON e.project_id = d.project_id AND e.id = d.event_id WHERE e.created_at >= '$2'$until_events) TO STDOUT WITH CSV HEADER" > "$GD_DIR/deliveries-$1.csv"
+  psql_app -c "\copy (SELECT a.delivery_id, d.endpoint_id, a.attempt_number, a.cycle_number, to_char(a.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at, to_char(a.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS completed_at, a.outcome, a.error_code, a.http_status FROM delivery_attempts a JOIN deliveries d ON d.project_id = a.project_id AND d.id = a.delivery_id WHERE a.started_at >= '$2'$until_attempts) TO STDOUT WITH CSV HEADER" > "$GD_DIR/attempts-$1.csv"
+  wc -l "$GD_DIR/deliveries-$1.csv" "$GD_DIR/attempts-$1.csv"
+}
+```
+
+Before any ledger check, wait until no delivery of the window is still on its way, bounded (host,
+root; `<timeout>` in seconds, per exercise):
+
+```bash
+wait_terminal() {  # wait_terminal <since UTC> <timeout seconds>; returns 1 on timeout
+  local deadline=$(( $(date +%s) + $2 )) open
+  while :; do
+    open=$(psql_app -c "SELECT count(*) FROM deliveries d JOIN events e ON e.project_id = d.project_id AND e.id = d.event_id WHERE e.created_at >= '$1' AND d.status NOT IN ('DELIVERED', 'DEAD_LETTERED', 'CANCELLED')")
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) non-terminal=$open"
+    if [ "$open" = 0 ]; then return 0; fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "wait_terminal: timeout after $2 s, $open deliveries not terminal"
+      psql_app -c "SELECT d.status, d.endpoint_id, count(*) FROM deliveries d JOIN events e ON e.project_id = d.project_id AND e.id = d.event_id WHERE e.created_at >= '$1' AND d.status NOT IN ('DELIVERED', 'DEAD_LETTERED', 'CANCELLED') GROUP BY 1, 2"
+      return 1
+    fi
+    sleep 15
+  done
+}
+```
+
+A timeout does not skip the ledger check: export and analyse what is there, and record the
+non-terminal count and the status breakdown the function printed. In GD-1 and GD-2, where every
+event answered `202` must be delivered, the ledger check is then a **FAIL**; in GD-3, where the plan
+asks only to record what remains after 50 minutes, it is a deviation (section 10). Without the wait,
+deliveries still in a retry step would count as `missing`.
+
+Move an export to the receiver for the ledger analysis, from the workstation (the CSV holds
+identifiers and times only):
+`ssh hr-staging "sudo cat $GD_DIR/deliveries-<label>.csv" | ssh hr-staging-receiver "sudo tee /var/lib/hr-gameday/<date>/deliveries-<label>.csv >/dev/null"`,
+then on the receiver: `python3 "$GDR/gd-ledger.py" /run/hr-gameday "$GDR/deliveries-<label>.csv" <since> <until>`.
+
+## 4. Measurements
+
+| Measure | Definition | Source |
+|---|---|---|
+| T0 | UTC time of the injection command, announced by the conductor (`date -u +%Y-%m-%dT%H:%M:%SZ` right before it) | timeline |
+| TTD | from T0 to the first Prometheus evaluation at which the rule's condition is true (C2): Prometheus's `activeAt` minus T0 | `alerts.log` (`activeAt`); cross-check `gd-prom.py tta` (`ttd_seconds`) |
+| TTA | from condition-true to the first evaluation at which the alert is `firing` (C2): Alertmanager's `startsAt` minus Prometheus's `activeAt`; criterion 2 compares it with `for` plus 30 s; the reset is the first `alerts.log` line without the alert | `alerts.log` (`activeAt`, `startsAt`, `updatedAt`, receiver); cross-check `gd-prom.py tta` |
+| First visible change | the first sampler line after T0 whose health or metric shows the fault (resolution 5 s); supporting evidence, not TTD | `sampler.log` |
+| TTR | from the recovery command until the exercise's steady state holds (stated per exercise) | Prometheus, sampler, SQL |
+| Drain (criterion 1) | C1: `gd-prom.py steady` over the baseline, then `gd-prom.py drain` | Prometheus |
+| RTO | GD-4: from `T_stop` (Caddy, the dashboard and the backend stopped) to `T_ready`, readiness `200` and `deploy.sh`'s smoke passed. The restore report's `rto_seconds` ends at the full backup (`rto_ends_at` `full_backup`, because `--no-start` is mandatory with fan-out), so the RTO adds the reconciliation and `deploy.sh`'s time to readiness | timeline (GD-4 steps 5 and 8), report |
+| RPO | GD-4: the number of events committed before the destruction and absent after the restore, and the time from the restore point to the destruction | SQL |
+| Duplicates | per endpoint, receiver requests on `/hook/ok` for a delivery beyond its first | `gd-ledger.py` |
+| End-to-end latency | first `/hook/ok` receipt of a delivery (receiver clock) minus its event's `created_at` (database clock); both VMs keep Azure's host time through chrony (record `chronyc tracking`, "System time", on both) | `gd-ledger.py` |
+| Overlap | pairs of attempts to one endpoint whose time spans overlap (`started_at` before the previous attempt's `completed_at`), from the database's attempt rows, which carry both times; cross-checked against the ledger | `gd-attempts.py` |
+| CPU credits | `CPU Credits Remaining` of `hr-staging` every 5 minutes | `az monitor metrics list` (staging-deployment.md, section 4) |
+
+Record both clocks' offsets at the start of each session:
+`ssh hr-staging chronyc tracking | grep -E 'System time|Leap'` and the same for `hr-staging-receiver`.
+
+## 5. Global stop conditions
+
+Stop the running exercise, restore the receiver to `ok`, let the backlog drain and record the reason
+when any of these holds:
+
+- a command would act on any resource outside `hookrelay-staging`;
+- `free -m` `available` on the application host below 512 MiB for two samples, or any container
+  `OOMKilled` (`oom`, section 3);
+- `CPU Credits Remaining` of `hr-staging` below 30 (decision P3): pause with the receiver `ok` and
+  no load until it is back above 90 (at the 48 credits banked per idle hour that takes 75 minutes
+  or more, so plan the day with margin), and record the pause and both credit readings;
+- the receiver host's `available` below 150 MiB, or a generator killed by the slice's cap;
+- the data disk above 80 % (`df -h /srv/hookrelay-data`);
+- any secret, signing-secret or API-key value appears in an output that is about to be copied;
+- an unexplained container restart (`RestartCount` above 0) outside an injection that causes one.
+
+## 6. Order of the day and baseline
+
+Preconditions of every exercise (the plan's): backlog at its steady state, no alert `firing` besides
+the always-firing `HookRelayAlertingHeartbeat` (`alerts.log`), at least 10 minutes since the
+previous exercise ended, receiver `ok` for every endpoint, the previous exercise's timeline closed
+in the evidence. The order below differs from the plan's GD-1 to GD-7 sequence (GD-1a added, the
+identity scenarios before GD-4, the GD-5 synthetic triggers after GD-7): that is a recorded plan
+deviation (template, section 7).
+
+| Slot | Exercise | Length (about) |
+|---|---|---|
+| 1 | setup, `verify-egress.sh`, acceptance check (if not done this session) | 45 min |
+| 2 | baseline | 30 min |
+| 3 | GD-1a calibration (diagnostic, section 12), then GD-1 | 15 + 35 min |
+| 4 | GD-2 | 25 min |
+| 5 | GD-3 | 25 min + drain (up to 50 min) |
+| 6 | S-A1, S-A2, S-A3, S-A4, S-A5 | 90 min |
+| 7 | GD-4 with G-A1 | 75 min |
+| 8 | GD-6 runbooks (stuck leases, DLQ growth after 30 quiet minutes, master-key rotation, rollback and roll-forward; G-A2 if not done at provisioning, G-A3) | 150 min |
+| 9 | GD-7, then the GD-5 synthetic triggers | 60 min |
+| 10 | G-A4 summary, evidence, cleanup | 30 min |
+
+A day is about 10 hours plus credit pauses; split it after slot 5 or slot 7. A session that starts
+from a deallocated VM begins with the unlock; `HookRelayHostLocked` cannot fire live there, because
+no node exporter runs to scrape the host state (ADR-040; section 9). G-A4 runs throughout
+(`resources.log`).
+
+**Baseline (30 minutes).** Receiver: `gen a 10 1800 baseline & gen b 10 1800 baseline & wait`; at
+its end `systemctl show hr-gameday.slice --property=MemoryPeak` and `docker stats --no-stream`.
+Host, at the end:
+
+```bash
+psql_app -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1 ORDER BY 1"
+psql_app -c "SELECT status, last_error_code, count(*) FROM deliveries GROUP BY 1, 2 ORDER BY 1, 2"
+psql_app -c "SELECT error_code, outcome, count(*) FROM delivery_attempts GROUP BY 1, 2 ORDER BY 1, 2"
+psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED'"
+psql_app -c "SELECT count(*) FROM deliveries WHERE status = 'DEAD_LETTERED'"
+compose exec -T rabbitmq rabbitmqctl list_queues name messages
+export_window baseline <baseline start UTC>
+```
+
+Workstation: `python3 "$GD_LOCAL/gd-prom.py" steady <baseline start> <baseline end>` gives the
+steady-state level `S` of C1 (record it with the query it printed).
+
+Record: the generator histograms (all `202`), the ledger analysis per endpoint (p50 and p99
+end-to-end latency, missing 0, duplicates 0, invalid signatures 0), `S`, `LEASE_EXPIRED` 0, dead
+letters 0, CPU and memory from `resources.log`, the slice's peak memory, and CPU credits. Every
+later relative criterion uses these numbers.
+
+## 7. Exercises GD-1 to GD-7
+
+Each exercise: preconditions (section 6), injection, observations, recovery, measurements, stop
+conditions, evidence, cleanup. Commands run on the host as root unless marked.
+
+### GD-1 Broker outage (15 minutes) — runbooks broker-outage, outbox-backlog, incident-response
+
+**GD-1a calibration (diagnostic only, P3).** The B5 method of
+[capacity/README.md](../capacity/README.md#b5-broker-outage-recovery-drill) at the fixed rate:
+receiver `gen a 10 600 gd1a & gen b 10 600 gd1a &`; after 2 minutes `compose stop rabbitmq`, 180 s
+later `compose start rabbitmq`; from Prometheus (`sum(hookrelay_outbox_backlog)`), the peak backlog,
+the time from the start until the backlog is back at `S`, and the gross drain rate
+`d_staging = (peak - S) / drain time + r`. It does not decide criterion 1; section 12 says why it
+matters for reading a failure.
+
+**Injection.** Receiver: `gen a 10 2100 gd1 & gen b 10 2100 gd1 &` (35 minutes). After 2 minutes of
+steady state, T0 and `compose stop rabbitmq`; after 15 minutes, T1 and `compose start rabbitmq`.
+
+**Observe** (expected per the plan):
+
+- generator: only `202` during the outage (criterion 1);
+- sampler: `readiness=200` and `liveness=200` throughout; `hookrelay_broker_connected 0`;
+  `hookrelay_outbox_backlog` grows by about 20 rows per second and
+  `hookrelay_outbox_oldest_unpublished_age_seconds` linearly;
+- backend log: bounded publisher WARNs, no ERROR loop (record both numbers):
+
+  ```bash
+  compose logs --since 20m backend | grep -c '"log":{"level":"ERROR"'
+  compose logs --since 20m backend | grep -c 'Outbox row not published'
+  ```
+
+- alerts: `HookRelayBrokerDisconnected` (`for` 2m), `HookRelayOutboxBacklogAgeWarning` (age above
+  120 s for 5m: condition true about 2 minutes after T0, firing about 7 minutes after T0),
+  `HookRelayOutboxPublishFailureRatio` (10m, about 10.5 minutes after T0).
+  `HookRelayOutboxBacklogAgeCritical` needs the age above 900 s for 5 minutes, about 20 minutes of
+  outage: it does **not** fire in a 15-minute outage and is covered by `promtool` (section 9).
+
+**Recovery and measurements.** Workstation, after the drain (C1, C2):
+
+```bash
+python3 "$GD_LOCAL/gd-prom.py" drain <T0> <T1> <S> 20
+for a in HookRelayBrokerDisconnected HookRelayOutboxBacklogAgeWarning HookRelayOutboxPublishFailureRatio; do python3 "$GD_LOCAL/gd-prom.py" tta "$a" <T0>; done
+```
+
+`within_bound` true is criterion 1's drain part (the rate is the measured ingest rate: use the
+generators' achieved rates if they differ from 20). Criterion 2, for each of the three: from
+`alerts.log`, TTD (`activeAt` minus T0) recorded and TTA (Alertmanager's `startsAt` minus
+Prometheus's `activeAt`) at most the rule's `for` plus 30 s, routed to its receiver, and a line after
+the recovery on which the alert is gone; `gd-prom.py tta` agrees within one evaluation (15 s), or
+the difference is recorded. Then, once the generators ended:
+
+```bash
+wait_terminal "<T0 minus 2 minutes>" 900
+psql_app -c "SELECT count(*) FROM outbox_messages WHERE status <> 'PUBLISHED'"
+psql_app -c "SELECT count(*) FROM events e WHERE NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = e.project_id AND f.event_id = e.id)"
+export_window gd1 <T0 minus 2 minutes>
+```
+
+Expected `wait_terminal` to return within 15 minutes, then `0` and `0`. Ledger analysis for the window: `missing` 0 for `a1` and `b1` (every event in
+the ledger), duplicates counted. TTR = from T1 to `drained_at`.
+
+**Runbooks.** The operator follows [broker-outage.md](../runbooks/broker-outage.md) from its Trigger
+(at T0 + 2 minutes) and [outbox-backlog.md](../runbooks/outbox-backlog.md) once the backlog alert
+fires, without acting beyond what the runbook's Actions say for a broker that is down on purpose
+(the conductor states "the broker is stopped deliberately; do not restart it before T1"); the
+conductor declares and runs the incident of [incident-response.md](../runbooks/incident-response.md)
+for this exercise. Deviations go to the log.
+
+**Stop conditions.** Any non-`202` response (FAIL of criterion 1: stop the injection, start the
+broker, keep the generator outputs); readiness not `200`.
+
+### GD-2 Database outage (5 minutes) — runbook database-outage
+
+**Before T0** (host): the broker DLQ depth and the Flyway history:
+
+```bash
+compose exec -T rabbitmq rabbitmqctl list_queues name messages
+psql_app -c "SELECT max(installed_rank), count(*) FROM flyway_schema_history"
+```
+
+**Injection and contract sampling.** Receiver: `gen a 10 1200 gd2 & gen b 10 1200 gd2 &`. After 2
+minutes, on the host:
+
+```bash
+T0=$(date -u +%Y-%m-%dT%H:%M:%SZ); T1_EPOCH=$(( $(date +%s) + 300 )); echo "T0=$T0 edge sampler end=$(( T1_EPOCH - 5 ))"
+compose stop postgres
+# the backend listener directly, from inside the dashboard container (the only edge peer besides Caddy
+# that the host policy lets open backend:8080); four workers, each sample timestamped, all ending at T1
+export HR_GD_KEY="$(cat /run/hookrelay/gameday/key-a)" HR_GD_UNTIL_MS=$(( (T1_EPOCH - 5) * 1000 ))
+compose exec -T -e HR_GD_KEY -e HR_GD_UNTIL_MS frontend node -e '
+const until = Number(process.env.HR_GD_UNTIL_MS);
+const worker = async (w) => {
+  for (let i = 0; Date.now() < until; i++) {
+    const at = new Date().toISOString(); let sample;
+    try {
+      const r = await fetch("http://backend:8080/v1/events", { method: "POST", signal: AbortSignal.timeout(5000),
+        headers: { "x-api-key": process.env.HR_GD_KEY, "content-type": "application/json" },
+        body: JSON.stringify({ eventType: "gd.load", data: { gd2probe: w * 100000 + i } }) });
+      const body = await r.text();   // never an exception class name, Java source or stack frame in it
+      sample = [r.status, (r.headers.get("content-type") || "-").split(";")[0], r.headers.get("retry-after") ? "retry-after" : "no-retry-after",
+        /Exception|\.java|at com\./.test(body) ? "BODY-LEAK" : "body-clean"].join(" ");
+    } catch (e) { sample = "error " + ((e.cause && e.cause.code) || e.name); }
+    console.log(at, "w" + w, sample);
+  }
+};
+Promise.all([0, 1, 2, 3].map(worker)).then(() => console.log("done"));' > "$GD_DIR/gd2-backend-contract.log"
+unset HR_GD_KEY HR_GD_UNTIL_MS
+sleep $(( T1_EPOCH - $(date +%s) )); T1=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T1=$T1"
+compose start postgres
+awk '$NF != "done" {print $3, $4, $5, $6}' "$GD_DIR/gd2-backend-contract.log" | sort | uniq -c
+```
+
+At the same time, the edge sampler on the receiver (four parallel loops, each request bounded by
+5 s, ending at the `edge sampler end` epoch the host printed):
+
+```bash
+END=<edge sampler end epoch>
+edge() { local body="$GDR/gd2-edge-body-w$1"; while [ "$(date +%s)" -lt "$END" ]; do
+  at=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ); : > "$body"
+  sample=$(curl -sS -m 5 -o "$body" -D - -H @/run/hr-gameday/hdr-a -H 'Content-Type: application/json' \
+    --data '{"eventType":"gd.load","data":{"gd2edge":true}}' https://api.staging.hook-relay.dev/v1/events 2>/dev/null \
+    | tr -d '\r' | awk '{l = tolower($0)} l ~ /^http/ {s = $2} l ~ /^content-type:/ {split($2, c, ";")} l ~ /^retry-after:/ {r = "retry-after"} END {print (s ? s : "error"), (c[1] ? c[1] : "-"), (r ? r : "no-retry-after")}')
+  if grep -qE 'Exception|\.java|at com\.' "$body"; then leak=BODY-LEAK; else leak=body-clean; fi
+  echo "$at w$1 $sample $leak"   # one write per sample, so the four workers' lines never interleave
+done; rm -f "$body"; }
+for w in 1 2 3 4; do edge "$w" & done > "$GDR/gd2-edge-contract.log"; wait
+awk '{print $3, $4, $5, $6}' "$GDR/gd2-edge-contract.log" | sort | uniq -c
+```
+
+A request to the backend waits up to the pool's 2-second connection timeout before its `503`, so
+each worker yields about one sample per 2 seconds: about 500 samples per path in the 5 minutes,
+well above 100. Criterion 3 (P2): at the backend listener, **every** sample `503
+application/problem+json retry-after body-clean`, no `500`. A sample with no response at all
+(`error <code>`, a refused connection or the 5-second timeout) is a sample that did not meet the
+contract: it counts against the 100 %, wherever it falls in the window, and is recorded with its
+timestamp, never dropped. `BODY-LEAK` (the body contains `Exception`, `.java` or `at com.`: an
+exception class name, a source file or a stack frame) fails the criterion's "never an exception
+class name" in any sample. The edge distribution is defect evidence for R9.2-D2
+(expected: about 5 s of the backend's problem responses, then Caddy's `503 - no-retry-after`).
+During the outage also:
+
+```bash
+docker inspect --format '{{.RestartCount}}' "$(compose ps -q backend)"
+compose exec -T rabbitmq rabbitmqctl list_queues name messages
+compose logs --since 10m backend | grep -c '"log":{"level":"ERROR"'
+```
+
+Expected `0`; the DLQ depth unchanged; sampler: `readiness=503` within one 5-second sample of T0,
+`liveness=200`, `hikaricp_connections_pending` above 0 and `hikaricp_connections_timeout_total`
+growing. `hookrelay_fanout_paused` is recorded as observed (the consumer pauses only when a message
+arrives while the database is down; not required). Alerts: `HookRelayDbPoolTimeouts` (no `for`),
+`HookRelayDbPoolPending` (`for` 5m: it fires only if pending stays above 0 for the whole outage;
+record either way), possibly `HookRelaySchedulerLoopStalled`; for each that fired, TTD and TTA from
+`alerts.log` and `gd-prom.py tta` as in GD-1.
+
+**Recovery.** From T1: readiness `200` within 60 s (criterion 4, sampler); 2 minutes after T1:
+
+```bash
+psql_app -c "SELECT count(*) FROM deliveries WHERE status = 'IN_PROGRESS' AND lease_expires_at < clock_timestamp() - interval '10 seconds'"
+psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at >= '$T0'"
+psql_app -c "SELECT max(installed_rank), count(*) FROM flyway_schema_history"
+compose exec -T rabbitmq rabbitmqctl list_queues name messages
+```
+
+Expected `0` stale rows; the recovered attempts counted (they are re-sent: duplicates in the
+ledger); the Flyway line equal to the one before T0; the DLQ depth unchanged. Once the generators
+ended:
+
+```bash
+wait_terminal "<T0 minus 2 minutes>" 900
+export_window gd2 "<T0 minus 2 minutes>"
+```
+
+Ledger analysis of the window: every event answered `202` is delivered at least once.
+
+**Runbook.** [database-outage.md](../runbooks/database-outage.md) by the operator from its Trigger.
+
+**Stop conditions.** Any `500` at the backend listener, any backend restart (FAIL of criterion 3).
+
+### GD-3 Backlog recovery and tenant isolation (25 minutes) — runbooks delivery-retry-storm, delivery-dlq-growth if triggered
+
+Receiver modes are paths ([staging-receiver README](../../deploy/staging-receiver/README.md#what-runs)),
+so switching tenant A's mode is a `PATCH` of its endpoint URL, which also retargets its queued
+deliveries (ADR-019). On the receiver:
+
+```bash
+cd /run/hr-gameday
+mode_a() {  # mode_a ok|http503|slowdrip|hold
+  curl -fsS -o /dev/null -w "a1 -> $1 %{http_code}\n" -X PATCH -H @hdr-a -H 'Content-Type: application/json' \
+    --data "{\"url\":\"https://receiver.staging.hook-relay.dev/hook/$1?ep=a1\"}" \
+    "https://api.staging.hook-relay.dev/v1/endpoints/$(cat endpoint-a1)"
+}
+gen a 10 1500 gd3 & gen b 10 1500 gd3 &
+```
+
+- **Phase a (10 min):** T0, `mode_a http503`. Expected: A's deliveries cycle `IN_PROGRESS` to
+  `RETRY_SCHEDULED`; the receiver answers `503` with `Retry-After: 5`, which never raises a delay
+  above the jittered step (ADR-018), so the gaps between A's attempts stay within D-04's first
+  three steps (10 s, 1 min, 5 min, each within 50 %); B's p99 at most 2x baseline.
+- **Phase b (5 min):** `mode_a slowdrip`. Expected: A's attempts end `RETRYABLE_FAILURE` with
+  `TIMEOUT` at the total deadline (10 s by default); `hookrelay_delivery_leases_recovered_total`
+  unchanged; B unaffected.
+- **Phase c:** `mode_a ok`. Expected: A drains. A's retries are scheduled by D-04, so the drain is
+  bounded by the schedule (up to the 30-minute step within 50 % for the oldest deliveries), not by
+  capacity: record the time until A's last delivery of the window is `DELIVERED`, and B's p99 during
+  it. Stop observing after 50 minutes and record what remains: on the host, at the start of phase c,
+  `wait_terminal "<T0>" 3000` is that observation (the time it returns is the drain's end; its
+  timeout is the 50 minutes, recorded as described in section 3).
+
+Measurements (host; `<T0>` of phase a), after `wait_terminal` returned:
+
+```bash
+export_window gd3 <T0>
+python3 "$GD_DIR/gd-attempts.py" "$GD_DIR/attempts-gd3.csv" "<endpoint id of a1>" "<phase b start>"
+psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at BETWEEN '<phase b start>' AND '<phase b end>'"
+psql_app -c "SELECT status, count(*) FROM deliveries d WHERE d.endpoint_id = '<endpoint id of a1>' AND d.created_at >= '<T0>' GROUP BY 1"
+```
+
+Criterion 5, as the plan states it (FAIL on any violation): B's p99 (`gd-ledger.py` per phase
+window, `b1`) at most twice the baseline's in phases a, b and c; 0 `LEASE_EXPIRED` in phase b; every
+gap of A's attempts within D-04 plus or minus 50 % (`d04_gaps_outside_count` 0). The gap check
+covers phase a only, the one phase whose receiver answers at once: a gap counts when both attempts
+started before phase b, so the slowdrip timeouts of phase b and the drain of phase c (which reaches
+the 30-minute step) never enter it. `RetryScheduler` counts a step from the moment it sees the
+failure, not from the attempt's start, so a gap whose earlier attempt lasted more than 1 s is left
+out of the check and listed in `d04_gaps_excluded_slow_attempt` (record the count and the list; a
+`503` from the receiver takes milliseconds, so a long list in phase a is itself a finding to
+explain). A cycle whose first attempt started before the export window is counted in
+`d04_cycles_skipped_partial`. Criterion 6:
+`overlapping_pairs_per_endpoint` 0 for every endpoint. Alerts: `HookRelayDispatchLagWarning` if its
+threshold is crossed (record); `HookRelayLeaseExpiryStorm` and `HookRelayDeliveryResultFenced` must
+**not** fire.
+
+**Stop conditions.** B's p99 above 2x baseline for more than two consecutive minutes (record, then
+continue to collect phase data: it is the criterion's FAIL evidence, not a safety stop).
+
+### GD-4 Restore under load (destructive) — runbook restore-from-backup; G-A1
+
+Staging only: this replaces the database of the deployment on `hr-staging` with a restore to the
+restore point `T_b`, and every write after `T_b` is lost (the RPO). The operator runs
+[restore-from-backup.md](../runbooks/restore-from-backup.md#actions) steps 1 to 5 verbatim (GD-4
+step 10 replaces the runbook's step 6, whose `docker volume rm` is unguarded); the
+restore itself is `scripts/backup/restore-host.sh` (P9, merged with pull request #97; contract:
+[backup-restore.md, Real restore on the host](backup-restore.md#real-restore-on-the-host)). No
+volume is destroyed before the restore: the script restores into a new volume `<volume>-<UTC>`,
+switches `HOOKRELAY_PG_VOLUME` of `deploy/.env.prod` to it atomically and keeps the previous volume
+untouched as the rollback copy, so the game day has no destroy step; step 10 removes that copy once
+the restore has passed every check. Staging runs `FANOUT_ENABLED=true`, so
+the script must stop before the backend starts (`--no-start`, mandatory with fan-out): the outbox
+reconciliation of the runbook's step 4 runs in between, then `deploy.sh` starts the stack.
+
+The operator runs the runbook in a root shell that has the helpers of section 3 and then the
+runbook's own (pasted as the runbook says), with `GD_DIR`, `LABEL` and `RP` of step 4 set. The
+runbook's `compose` then replaces this procedure's and lacks `compose.alert-private.yml`, and its
+`psql_app` connects as `postgres`; every Compose command of steps 6 to 10 names a single service or
+only reads, so neither difference changes them.
+
+`restore-host.sh` and `restore-point.sh` build their own Compose command
+(`deploy/compose.prod.yml`, plus `compose.smtp.yml` only with `KEYCLOAK_SMTP_ENABLED=true`) and do
+not add the staging overlay `compose.alert-private.yml` that `deploy.sh` adds (pull request #95).
+Their Compose operations (`config`, `ps`, `stop`, `exec` and `up --no-deps postgres`) name only the
+services they act on, and the overlay changes only Alertmanager; the stack start is `deploy.sh`'s,
+with the overlay. Checked locally with Compose 5.7.0 on 2026-12-12: `config` resolves while another
+service's secret file is absent, and `up --no-deps` of one service creates only that service's
+networks. **Re-checked against the merged tree, `main` @ `262fa2f6`, on 2026-12-13:** with a
+staging environment file built from the candidate's `deploy/.env.prod.example`
+(`HOOKRELAY_ENVIRONMENT=staging`, `HOOKRELAY_ALERT_RECEIVER=private`, the staging API host, an empty
+secrets directory), `docker compose config` of `compose.prod.yml` alone and of `compose.prod.yml`
+with `compose.alert-private.yml` resolve the same project `hookrelay-prod` and differ only in
+Alertmanager: its networks (`alert-egress` without the overlay) and its secrets
+(`alertmanager-smtp-password`, `alertmanager-heartbeat-url`). PostgreSQL (networks `data` and
+`backup`, its five secrets, the external volume `hookrelay-prod_postgres_data`) and the four
+services the restore stops (caddy, frontend, backend, keycloak) resolve identically, and no
+secret file has to exist for `config`. The restore never starts, stops or recreates Alertmanager,
+and `up --no-deps postgres` creates neither `alert-egress` nor Alertmanager's secrets, so the
+default command works for GD-4 on staging. Both scripts run with their default Compose command
+there (no `HOOKRELAY_COMPOSE` override).
+
+**GD-4 decisions (maintainer, 2026-12-12):**
+
+- G4-1, the restore scripts' default Compose command, as above: **Accepted (maintainer,
+  2026-12-12)**, with the re-check after pull request #95 merged: done on 2026-12-13 against
+  `main` @ `262fa2f6`, result above (no change needed).
+- G4-2, the secrets: **Changed (maintainer, 2026-12-12)**: GD-4 restores with the host's full
+  secrets directory, `HOOKRELAY_SECRETS_DIR` (the script's default for `--secrets-dir`), as a real
+  disaster restore would; the read-and-list drill directory of staging-deployment.md section 19 is
+  not used in GD-4. The secrets stay on tmpfs and are never printed (step 3).
+- G4-3, no destroy step: **Accepted (maintainer, 2026-12-12)**. The data loss the exercise recovers
+  from is the RPO window after `T_b`; the title keeps "destructive" because the deployment's
+  database is replaced.
+- G4-4, the previous volume: **Changed (maintainer, 2026-12-12)**: it is removed right after the
+  restore passes (report `PASS`, counts equal, readiness `200` and the verify steps passed), in
+  step 10, not at the game day's cleanup. From then on the rollback copy is gone.
+
+0. **Guard, before anything else.** In the host's root shell (the `if` never exits the shell):
+
+   ```bash
+   env_file=/opt/hookrelay/deploy/.env.prod
+   if [ "$(hostname)" = hr-staging ] && [ "$(sed -n 's/^HOOKRELAY_ENVIRONMENT=//p' "$env_file")" = staging ] \
+      && [ "$(sed -n 's/^HOOKRELAY_HOST_NAME=//p' "$env_file")" = "$(uname -n)" ] \
+      && [ "$(grep -c '^HOOKRELAY_PG_VOLUME=' "$env_file")" = 1 ] \
+      && docker volume inspect "$(sed -n 's/^HOOKRELAY_PG_VOLUME=//p' "$env_file")" >/dev/null 2>&1 \
+      && [ -x /opt/hookrelay/scripts/backup/restore-host.sh ] && [ -x /opt/hookrelay/scripts/backup/restore-point.sh ] \
+      && /opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded \
+      && ! docker network inspect hookrelay-restore >/dev/null 2>&1; then
+     echo "GD-4 guard: hr-staging, environment staging, host name and volume set, scripts present, firewall loaded, no restore running"
+   else
+     echo "GD-4 guard: STOP (not the staging host, a setting or script missing, the firewall not the checkout's, or a restore network exists)"
+   fi
+   grep '^HOOKRELAY_PG_VOLUME=' "$env_file"
+   docker volume ls --filter label=com.hookrelay.restore.created-by=restore-host.sh --format '{{.Name}}'
+   ```
+
+   Continue only after `GD-4 guard: hr-staging ...`; the conductor confirms in the timeline, in
+   words, that the host holds synthetic data only. Expected: `HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data`
+   on the first run (the volume of an earlier restore on a re-run) and no restored volume yet. A
+   firewall that is not the checkout's (a later candidate): `systemctl reload hookrelay-egress`
+   ([staging-deployment.md, section 7](staging-deployment.md#7-release-checkout-on-both-hosts)),
+   then the guard again; with an older policy the restore network is dropped and the script
+   refuses (exit `3`). One restore or drill runs at a time: the network `hookrelay-restore` exists
+   only while one runs.
+
+   **G4-1 on this host** (read-only). The re-check of G4-1 ran with Compose 5.7.0; staging runs
+   5.8.1. Resolve the deployment with the restore scripts' default Compose command, with and without
+   the staging overlay, and compare the two documents service by service. The resolved
+   configuration embeds environment values, so it only flows through pipes into the helper, which
+   prints service names and `same`/`DIFFERENT`, never a value:
+
+   ```bash
+   c() { env -i PATH="$PATH" HOME=/root docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml "$@"; }
+   python3 - <(c config --format json) <(c -f /opt/hookrelay/deploy/compose.alert-private.yml config --format json) <<'PY'
+   import json, sys
+   try:
+       base, overlay = (json.load(open(path)) for path in sys.argv[1:3])
+       names = sorted(n for n in set(base['services']) | set(overlay['services'])
+                      if base['services'].get(n) != overlay['services'].get(n))
+       print('services that differ:', ' '.join(names) or 'none')
+       print('project:', 'same' if base.get('name') == overlay.get('name') else 'DIFFERENT')
+       print('postgres volume:', 'same' if base['volumes'].get('postgres_data') == overlay['volumes'].get('postgres_data') else 'DIFFERENT')
+   except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+       print('G4-1 check: STOP, a configuration did not resolve (' + type(error).__name__ + ')')
+   PY
+   ```
+
+   Expected: `services that differ: alertmanager`, `project: same`, `postgres volume: same`
+   (`KEYCLOAK_SMTP_ENABLED=false`, so neither command adds `compose.smtp.yml`). Any other service in
+   the first line, a `DIFFERENT`, or the `STOP` line is a stop condition for GD-4: record it as a
+   deviation, and run `restore-point.sh` and `restore-host.sh` with `HOOKRELAY_COMPOSE` set to the
+   same command with the overlay, `HOOKRELAY_COMPOSE="env -i PATH=$PATH HOME=/root docker compose
+   --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml -f
+   /opt/hookrelay/deploy/compose.alert-private.yml"` (both scripts honour it; with the deployment's
+   environment file the restore still runs as the deployment, root and every guard included).
+1. **G-A1 counts before:**
+
+   ```bash
+   compose exec -T postgres psql -U postgres -d keycloak -At -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'"
+   psql_app -c "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM organization_memberships)"
+   ```
+
+2. **Dead letters to replay later.** Receiver: `gen a 0.5 20 gd4dlq gd.dlq` (10 events to `a-dlq`,
+   whose path answers 410); a minute later they are `DEAD_LETTERED` (`HTTP_4XX`).
+3. **The host's secrets** (G4-2). The restore uses the rendered secrets directory of the host,
+   `HOOKRELAY_SECRETS_DIR`, as a real disaster restore would: no drill credential and no drill
+   directory. Check that it is rendered and on tmpfs with no unencrypted swap
+   (`check-secret-storage.py`; names and counts only, never a value):
+
+   ```bash
+   secrets_dir=$(sed -n 's/^HOOKRELAY_SECRETS_DIR=//p' /opt/hookrelay/deploy/.env.prod); echo "$secrets_dir"
+   find "$secrets_dir" -maxdepth 1 -name 'pgbackrest-repo1-*' -type f -size +0 -printf '%f\n' | sort
+   python3 /opt/hookrelay/deploy/bin/check-secret-storage.py --path "$secrets_dir" >/dev/null; echo "secret storage exit=$?"
+   find /run/hookrelay -maxdepth 1 \( -name '.restore.*' -o -name '.drill.*' \); [ ! -e /run/hookrelay/drill-secrets ] && echo "no drill directory"
+   ```
+
+   Expected: `/run/hookrelay/secrets`; `pgbackrest-repo1-azure-key` and
+   `pgbackrest-repo1-cipher-pass`; `secret storage exit=0` (tmpfs, no unencrypted swap); nothing
+   from the first `find` and `no drill directory`. `restore-host.sh` reads only those two files: it
+   copies them into a 0700 directory `/run/hookrelay/.restore.XXXXXXXX` on the same tmpfs (after
+   `check-secret-storage.py` passed for it), mounts them read-only into its containers and never
+   prints them. It deletes the copies when it ends normally and when it ends on a trapped signal
+   (HUP, INT, TERM); a run killed by SIGKILL or the OOM killer leaves them until the next run
+   deletes them at its start, under the deployment lock (or section 22 of staging-deployment.md at
+   the lock). The `find` of step 6 catches that case, and the stop conditions below apply. The
+   repository reads of the restore (`info`, `restore`,
+   `verify`, `repo-get`, `repo-ls`) therefore use the store's `rwdl` token, the deployment's own
+   credential, which PostgreSQL also uses for archiving and the new full backup after the switch.
+4. **Backup under load, then the restore point `T_b`** (C7). Receiver:
+   `gen a 10 600 gd4 & gen b 10 600 gd4 &` (10 minutes). After 2 minutes, on the host:
+
+   ```bash
+   /opt/hookrelay/scripts/backup/pgbackrest.sh backup diff
+   /opt/hookrelay/scripts/backup/pgbackrest.sh info | tail -n 12          # record the newest backup label as LABEL
+   LABEL=<the label just listed>
+   RP=gd4-tb                     # a new name for every run: gd4-tb-r2 for the second run, and so on
+   /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" \
+     | tee "$GD_DIR/$RP.restore-point.txt"; echo "restore-point exit=${PIPESTATUS[0]}"
+   python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(len(m["tables"]), "tables,", m["tables"].get("events"), "events, flyway", m["flyway"]["version"])' "$GD_DIR/$RP.manifest.json"
+   ```
+
+   `restore-point.sh` takes, in one transaction of the superuser, `SHARE` locks on every table of
+   schema `public` (writers wait, readers do not), writes the counts of `manifest.sql` to the
+   manifest file and calls `pg_create_restore_point()`: every write committed before the point's
+   WAL record is in the manifest and none after it (C7). `lock_timeout`, `statement_timeout` and
+   `transaction_timeout` are 5 s (`--timeout`), so writers wait at most 5 s, and its
+   `deadlock_timeout` of 50 ms makes it, not an application transaction, the one cancelled in a
+   deadlock. Then it switches the WAL segment, runs `pgbackrest.sh check` and reads the segment
+   that holds the point back from the repository. Expected: `restore-point: created gd4-tb at
+   <LSN> (<UTC>), manifest ...; segment <WAL file> archived` (that UTC is `T_b`), `restore-point
+   exit=0`, and the table count, events and Flyway version of the manifest. On `exit=1` with "no
+   restore point was created" (a lock or the count took longer than 5 s), nothing was created: run
+   the same command again a few seconds later and record each attempt. Record any ingest `503` in
+   the lock window. The point lies after the end of `LABEL` (the backup ended before it), as a
+   named target requires. Ingest continues until the generators end, more than 5 minutes after
+   `T_b`.
+5. **Stop the writers and count** (no race: Caddy, the dashboard and the backend first, then the
+   count):
+
+   ```bash
+   compose stop caddy frontend backend
+   T_STOP=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T_stop=$T_STOP"
+   psql_app -c "SELECT count(*) FROM events"
+   psql_app -c "SELECT count(*) FROM events WHERE created_at > '<T_b>'"
+   ```
+
+   The generators have ended by `T_stop` (their 10 minutes); if one still runs, wait for it before
+   `compose stop caddy ...`. Keycloak and PostgreSQL keep running until the script stops them (step
+   6); RabbitMQ keeps running throughout (its queued notifications matter to the reconciliation of
+   step 7), and so does the monitoring stack, so `HookRelayTargetDown` fires during the restore
+   (record it in the inventory, section 9).
+6. **Restore** (the runbook's steps 1 to 3; the conductor agrees the target with the operator in
+   step 1: `--target-name`, the restore point of step 4). The confirmation is the host name typed
+   by the operator, never a value computed by the shell:
+
+   ```bash
+   cd /opt/hookrelay
+   RUN=/run/hookrelay/gameday   # tmpfs (section 2): the log and the report stay here until step 6a is clean
+   scripts/backup/restore-host.sh --target-name "$RP" --set "$LABEL" --expected "$GD_DIR/$RP.manifest.json" \
+     --stop-services --no-start --confirm-host hr-staging \
+     --report "$RUN/$RP.restore-report.json" 2>&1 | tee "$RUN/$RP.restore.log"; echo "restore exit=${PIPESTATUS[0]}"
+   find /run/hookrelay -maxdepth 1 -name '.restore.*'
+   python3 - "$RUN/$RP.restore-report.json" "$GD_DIR/$RP.manifest.json" <<'PY'
+   import json, sys
+   report = json.load(open(sys.argv[1]))
+   manifest = json.load(open(sys.argv[2]))
+   for key in ('status', 'mode', 'recovery_target', 'set', 'backup_label', 'backup_manifest_sha256',
+               'repository_verified', 'volume', 'previous_volume', 'timeline', 'history_archived',
+               'started_at', 'restored_at', 'finished_at', 'rto_seconds', 'rto_ends_at', 'flyway_version',
+               'comparison', 'keycloak_realm_rows', 'app_readiness_http_status', 'flyway_validated',
+               'started', 'state', 'problems'):
+       print(f'{key}: {report.get(key)}')
+   print('counts equal the restore point manifest:', report.get('counts') == manifest['tables'])
+   PY
+   ```
+
+   No `--secrets-dir`: the script's default is `HOOKRELAY_SECRETS_DIR` (G4-2). Expected: the plan lines
+   (stop `keycloak` (in this order), then postgres; restore into the new volume
+   `hookrelay-prod_postgres_data-<UTC>`; keep `hookrelay-prod_postgres_data` untouched; the rest
+   stays stopped (`--no-start`)), `current WAL segment switched and archived`, the step lines of the
+   runbook's step 3, `restore-host: PASS (name gd4-tb): backup set <LABEL>, timeline 2,
+   rto_seconds=... (until the full backup)` and `restore exit=0`. The report: `status: PASS`,
+   `mode: name`, `recovery_target: gd4-tb`, `set` and `backup_label` both `LABEL`, a 64-digit
+   `backup_manifest_sha256` and `repository_verified: True` (C7's checksum: `pgbackrest verify`
+   passed and the SHA-256 of the restored set's `backup.manifest`, as stored in the repository, is
+   recorded), `volume` the new volume and `previous_volume` the old one, `timeline: 2` and
+   `history_archived: True`, `rto_ends_at: full_backup`, `comparison: exact`,
+   `keycloak_realm_rows: 1`, `app_readiness_http_status: None`, `flyway_validated: False` and
+   `started: False` (`--no-start`: the backend has not run), `state: switched`, `problems: []`,
+   and `counts equal the restore point manifest: True` (C7: equal, no range); the `find` prints
+   nothing (the copies of the secrets are gone). Record `volume`, `previous_volume` and `timeline`
+   in the evidence.
+
+   **6a. Leak check of the restore's outputs** (G4-2), before anything of them is quoted, copied or
+   transferred. The script prints no secret, but a failing step's last log lines are pgBackRest's.
+   First the hygiene pattern of section 10, then a check against the actual values of the two
+   pgBackRest secret files: the whole value, and its first and its last 16 characters, because
+   `restore-host.sh` cuts the log lines it prints for a failing step at 300 characters, so a value
+   near the end of such a line can be left as a prefix. Everything prints **counts only**; the
+   slices exist only in a pipe (`<(head -c ...)`, `<(tail -c ...)`), never in a variable or a file:
+
+   ```bash
+   : "${RUN:?}" "${RP:?}"
+   secrets_dir=$(sed -n 's/^HOOKRELAY_SECRETS_DIR=//p' /opt/hookrelay/deploy/.env.prod)
+   log=$RUN/$RP.restore.log report=$RUN/$RP.restore-report.json
+   if [ -f "$log" ] && [ -f "$report" ]; then
+     grep -cE "whsec[_]|hr_live[_]|SIGNING_ENCRYPTION_KEY[=].+|AGE-SECRET-KEY[-]|[?&]sig[=]|eyJ[A-Za-z0-9_-]{20,}|__Host-hr[_][a-z_]+[=][^[:space:]\`;]+|[a-z0-9]{3,24}[.]blob[.]core[.]windows[.]net" \
+       "$log" "$report"
+     # WARNING: never run the greps below without -c or -q: they would print the line that holds a secret.
+     for name in pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key; do
+       f=$secrets_dir/$name
+       # exactly one line (an empty file has none, a lone newline is too short), no carriage return,
+       # and at least 32 bytes, so neither slice can be an empty pattern, which would match every line
+       if [ -f "$f" ] && [ "$(grep -c '' "$f")" = 1 ] && ! grep -q $'\r' "$f" && [ "$(( $(wc -c < "$f") ))" -ge 32 ]; then
+         echo "$name whole: $(grep -c -F -f "$f" "$log" "$report" | tr '\n' ' ')"
+         echo "$name first 16: $(grep -c -F -f <(head -c 16 "$f") "$log" "$report" | tr '\n' ' ')"
+         echo "$name last 16: $(grep -c -F -f <(tail -c 16 "$f" | tr -d '\n') "$log" "$report" | tr '\n' ' ')"
+       else
+         echo "$name: NOT CHECKED (missing, not exactly one line, a carriage return, or shorter than 32 bytes)"
+       fi
+     done
+   else
+     echo "NOT CHECKED: $log or $report is missing"
+   fi
+   ```
+
+   Expected: `...restore.log:0` and `...restore-report.json:0` from the pattern grep, and for each
+   secret file three lines, `whole`, `first 16` and `last 16`, each with
+   `...restore.log:0 ...restore-report.json:0`. `render-secrets.sh` writes each value as one line of
+   at least 32 characters without its trailing newline, so both files pass the one-line check;
+   `NOT CHECKED` is a finding (record it; nothing leaves tmpfs until it is resolved). **Residual
+   risk:** a fragment shorter than 16 characters (a value that starts within the last 15
+   characters of a cut line) is not detected. For the SAS token the leading part is its parameters
+   (`sv=`, `sp=`, `sr=c`, `si=`, ...), not secret, and the signature comes last, where the cut
+   removes it; for the cipher passphrase it is at most 15 of its 32 or more random characters.
+   The `first 16` slice of the SAS token can also match a log line that quotes the same parameters:
+   that is a false positive in the safe direction (the stop condition applies, no value leaves). Only when every
+   count is 0, copy the two files to the evidence directory:
+   `install -m 0600 "$RUN/$RP.restore.log" "$RUN/$RP.restore-report.json" "$GD_DIR/"`. Any count
+   above 0: the stop condition "secret value in an output" below applies.
+
+   **Timelines.** Each restore promotes the cluster to a new timeline, and the script archives
+   that timeline's history file and reads it back (`history_archived`) so that the next restore
+   picks a new number. The first restore of staging lands on timeline 2: the provisioning drill of
+   staging-deployment.md section 19 restores with archiving off and leaves no timeline in the
+   repository. A re-run of GD-4 lands on 3, and so on: read it from the report's `timeline` (and
+   the PASS line), not from this text. Recovery follows the newest timeline, so a re-run with a new
+   restore point needs no `--target-timeline`.
+
+   **Exit status.** `0` PASS. `3` REFUSED: a guard failed and the script stopped or changed nothing
+   (Caddy, the dashboard and the backend stay stopped from step 5, and the RTO keeps running):
+   fix the named precondition (for example `systemctl reload hookrelay-egress`), log it as a
+   deviation when the runbook did not say it, and run step 6 again. `2`: a usage error in the
+   command; correct it and run step 6 again. `1` FAIL: see the stop conditions below.
+7. **Reconcile the outbox before the backend starts** (the runbook's step 4, a to c), in
+   `psql_app`, with this deployment's `FANOUT_ACCEPT_EVENTS_FROM`
+   (`sed -n 's/^FANOUT_ACCEPT_EVENTS_FROM=//p' /opt/hookrelay/deploy/.env.prod`) in place of the
+   example instant and each listed project's ID in place of the example ID. Only PostgreSQL and
+   RabbitMQ of the application run now. Record the candidates per project and each `UPDATE` count,
+   until the query of step a returns no row.
+8. **Start the stack** (the runbook's step 5):
+
+   ```bash
+   /opt/hookrelay/deploy/bin/deploy.sh; echo "deploy exit=$?"
+   T_READY=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T_ready=$T_READY"
+   python3 -c 'import sys; from datetime import datetime; t = [datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ") for v in sys.argv[1:]]; print("RTO seconds", int((t[1] - t[0]).total_seconds()))' "$T_STOP" "$T_READY"
+   ```
+
+   Expected: `deploy: deployed ...` after the smoke (readiness `200` behind Caddy), `deploy exit=0`.
+   RTO = `T_ready` minus `T_stop`. The report's `rto_seconds` covers only the script's part, from
+   its first stop to the full backup (`rto_ends_at` `full_backup`); the RTO adds the time from
+   `T_stop` to the script's start, the reconciliation of step 7 and `deploy.sh`'s time to readiness
+   `200` and the smoke. Record the three parts and the total. Criterion 7 requires it within the
+   runbook target (backup-restore.md: 2 hours, 7,200 s, for the beta).
+9. **Verify** (criterion 7 and G-A1):
+
+   ```bash
+   grep '^HOOKRELAY_PG_VOLUME=' /opt/hookrelay/deploy/.env.prod
+   docker volume ls --filter label=com.hookrelay.restore.created-by=restore-host.sh --format '{{.Name}} {{.Label "com.hookrelay.restore.previous"}}'
+   psql_app -c "SELECT count(*) FROM events"
+   psql_app -c "SELECT max(version::int), bool_and(success) FROM flyway_schema_history"
+   compose logs backend | grep -E 'Successfully validated [0-9]+ migration' | tail -n 1
+   compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT last_archived_wal, last_failed_wal FROM pg_stat_archiver'
+   compose exec -T postgres psql -U postgres -d keycloak -At -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'"
+   psql_app -c "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM organization_memberships)"
+   ```
+
+   Expected: `HOOKRELAY_PG_VOLUME` names the report's `volume`, and that volume is listed with the
+   label `com.hookrelay.restore.previous` equal to `previous_volume`; `events` equals the manifest's
+   count; the backend validated every migration; `last_archived_wal` starts with the eight
+   hexadecimal digits of the report's `timeline` (`00000002` for 2) and `last_failed_wal` is empty.
+   RPO = `events` at `T_stop` (step 5) minus `events` now, and `T_stop` minus `T_b`. Receiver: a key
+   authenticates
+   (`curl -sS -o /dev/null -w '%{http_code}\n' -H @/run/hr-gameday/hdr-a https://api.staging.hook-relay.dev/v1/endpoints`
+   answers `200`); replay works: `PATCH` `a-dlq` to `/hook/ok?ep=a-dlq` (as `mode_a` does for
+   `a1`), list its dead letters (`GET /v1/deliveries?status=DEAD_LETTERED&endpointId=<a-dlq id>`)
+   and `POST /v1/deliveries/<id>/replay` with `Idempotency-Key: gd4-replay-<id>` for two of them;
+   each answers `202` and reaches `DELIVERED` with a new cycle (`GET /v1/deliveries/<id>/cycles`).
+   `IN_PROGRESS` rows of `T_b` are recovered by lease expiry (count the `LEASE_EXPIRED` attempts
+   since the restart; the duplicates appear in the ledger). After the backend has published and
+   fanned out the rows of step 7, the query of the runbook's step 4a returns no row (its
+   Verification). G-A1: run
+   [configure-realm.sh](../runbooks/keycloak-operations.md#first-configuration-of-the-realm) with a
+   temporary administrator, then `gd-owner` signs in to `https://app.staging.hook-relay.dev` and sees
+   the same organizations; realm `hookrelay` present once
+   (`SELECT count(*) FROM realm WHERE name = 'hookrelay'` in database `keycloak`: `1`); the counts
+   of step 1 equal.
+10. **Remove the pre-restore volume** (G4-4, with the maintainer's confirmation given in advance for
+    the game day; it replaces the runbook's step 6, whose `docker volume rm` is unguarded). Only
+    when **all** of these hold: step 6 printed `restore exit=0`, step 6a found nothing and copied the
+    report to `$GD_DIR`, step 8 printed `deploy exit=0` after `deploy: deployed ...` (readiness `200`
+    and the smoke), and every expectation of step 9 holds (the replay and G-A1 included). Any other
+    outcome: do not run this step; the stop conditions below apply. The guard fails closed: the
+    helper prints the volume to remove only from a readable report that says `PASS`, `exact`,
+    `switched`, with the counts equal to the restore point's manifest (the comparison of step 6)
+    and a `volume` equal to the one `HOOKRELAY_PG_VOLUME` names now; the shell then also requires
+    the name pattern of the deployment's PostgreSQL volumes (`restore-host.sh` names a restored
+    volume `<base>-<UTC>`, `<UTC>` as `%Y%m%dT%H%M%SZ`), the current volume's label
+    `com.hookrelay.restore.previous` (set by `restore-host.sh`) equal to it, no container using it,
+    and that it exists:
+
+    ```bash
+    current=$(sed -n 's/^HOOKRELAY_PG_VOLUME=//p' /opt/hookrelay/deploy/.env.prod)
+    prev=$(python3 - "$GD_DIR/$RP.restore-report.json" "$GD_DIR/$RP.manifest.json" "$current" <<'PY'
+    import json, sys
+    try:
+        report = json.load(open(sys.argv[1]))
+        manifest = json.load(open(sys.argv[2]))
+        previous = report.get('previous_volume')
+        ok = (bool(sys.argv[3]) and report.get('status') == 'PASS' and report.get('comparison') == 'exact'
+              and report.get('state') == 'switched' and report.get('counts') == manifest['tables']
+              and report.get('volume') == sys.argv[3] and isinstance(previous, str) and previous != sys.argv[3])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        ok = False
+    print(previous if ok else '')
+    PY
+    ) || prev=''
+    label=$(docker volume inspect -f '{{index .Labels "com.hookrelay.restore.previous"}}' "$current" 2>/dev/null) || label=''
+    users=error
+    [ -z "$prev" ] || users=$(docker ps -a -q --filter "volume=$prev") || users=error
+    echo "previous=${prev:-none} current=${current:-none} label=${label:-none} containers using previous: ${users:-none}"
+    if [ -n "$prev" ] && [[ $prev =~ ^hookrelay-prod_postgres_data(-[0-9]{8}T[0-9]{6}Z)?$ ]] && [ "$prev" != "$current" ] \
+       && [ "$label" = "$prev" ] && [ -z "$users" ] && docker volume inspect "$prev" >/dev/null 2>&1; then
+      T_RM=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      { docker volume rm "$prev" >/dev/null && echo "removed $prev at $T_RM"; } || echo "NOT removed: docker volume rm failed"
+    else
+      echo "NOT removed: the report, the volume names, the label or a container did not pass the guard"
+    fi
+    docker volume ls --filter name=hookrelay-prod_postgres_data --format '{{.Name}}'
+    ```
+
+    Expected: `previous=hookrelay-prod_postgres_data` on the first run (the volume of the earlier
+    restore on a re-run), `current=` the report's `volume`, `label=` the same name as `previous=`,
+    `containers using previous: none`, `removed hookrelay-prod_postgres_data at <UTC>`, and the
+    listing shows only the volume `HOOKRELAY_PG_VOLUME` names. `NOT removed` is a finding: record
+    the printed line, keep the volume and ask the conductor (a container on it means something still
+    mounts the pre-restore data; `error` means `docker ps` failed). Record the removal in the
+    evidence (template section 4: the guard's line, the volume, `T_RM`, who ran it).
+    **Consequence:** from this step on, the rollback copy is gone. The pre-restore state of the
+    database no longer exists anywhere; the runbook's Rollback ("putting the previous volume back
+    into service") is no longer possible, and any later problem with the restored database is
+    handled by a new restore from the repository (a new restore point or `--latest`), not by
+    switching back.
+
+**Stop conditions.** `restore exit` 1, a report other than `PASS`, `counts equal ...: False`, or a
+Flyway failure: FAIL of criterion 7; step 10 does not run, keep every volume and log, never retry
+over it by deleting volumes. A secret value in the script's output, or a `.restore.*` directory left
+after the script has ended (the `find` of step 6; it holds copies of the host's backup secrets), is
+a global stop (section 5). So is any count above 0 in step 6a. Then:
+
+- quote, copy and transfer nothing of the affected output; delete it where it is
+  (`rm -f "$RUN/$RP.restore.log" "$RUN/$RP.restore-report.json"` on tmpfs, and the same names in
+  `$GD_DIR` if they were already copied), and delete a leftover `.restore.*` directory with `rm -rf`;
+  the affected files never go to the private operations repository (section 10);
+- clear the operator's terminal scrollback (`clear && printf '\033[3J'`, and the terminal
+  application's own buffer, for example `tmux clear-history`) and stop and delete any terminal or
+  session recording that captured it (`script`, tmux or screen logging, a screen recorder):
+  step 6's `tee` also echoed the output to the terminal;
+- record the event in the timeline: which file and which secret name, never the value;
+- escalate to the conductor, who treats it as a compromise of that secret
+  ([secret-compromise.md](../runbooks/secret-compromise.md)): the store's backup token
+  (`pgbackrest-repo1-azure-key`) is rotated as
+  [deploy/azure/README.md, step 10, "Rotation"](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta)
+  says; the cipher passphrase (`pgbackrest-repo1-cipher-pass`) cannot be changed in place and is
+  rotated with a new repository as
+  [docs/secrets.md](../secrets.md#rotating-the-backup-cipher-passphrase-a-new-repository) says. A
+  leftover `.restore.*` directory with every count of step 6a at 0 is still a stop (delete it,
+  record it as a finding), but needs no rotation.
+
+The script's last line says where the data is. `HOOKRELAY_PG_VOLUME still names ..., which is
+UNTOUCHED`: the old database is intact and the new volume removed; `deploy/bin/deploy.sh` brings
+the stack back on it, and the day continues with GD-4 recorded as FAIL (a re-run after the fix is a
+new block with a new restore point). `HOOKRELAY_PG_VOLUME names the RESTORED volume`: the operator
+finishes what failed with the runbook's step 3, "Finishing a run that failed after the switch",
+then steps 4 and 5 (steps 7 and 8 here).
+
+### GD-5 Alert firing
+
+Section 9 is the inventory: each rule is fired live by the exercise named there or by `promtool`,
+and every `runbook_url` resolves. `promtool` (host or workstation, from the release checkout):
+
+```bash
+prometheus=$(python3 scripts/verify-observability.py --print-image prometheus)
+docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$prometheus" check rules /alerts/hookrelay.rules.yml
+docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$prometheus" test rules /alerts/tests/hookrelay.rules.test.yml
+python3 scripts/check-runbooks.py
+```
+
+Expected: `SUCCESS: 35 rules found` at the candidate (with `HookRelayAlertingHeartbeat`), `SUCCESS`
+for the tests, `check-runbooks: ok`. Every one of the 35 rules has at least one `promtool` scenario
+in which it fires with its labels and `runbook_url` (15 of them were added by this step on
+2026-12-12; each was checked red first: with the rule's expression replaced by a condition that is
+never true, its scenario fails; the check was repeated on `main` @ `262fa2f6` on 2026-12-13; the
+heartbeat's scenarios came with pull request #95). Routing: for each live-fired rule, `alerts.log`
+lists it in Alertmanager with its receiver, `page` for `critical` and `ticket` otherwise (on staging
+the private receivers of P1), and `HookRelayAlertingHeartbeat` `active` for `heartbeat` alone
+throughout shows that the route itself works. Synthetic live triggers after GD-7, with durations derived from each rule's
+expression and `for` (a `rate(...[5m])` reaches a threshold only once the 5-minute window holds
+enough increase):
+
+- `HookRelayTargetDown` (`up == 0` for 2m): `compose stop backend` for **4 minutes** without load
+  (the first failed scrape comes within 15 s, the condition then holds 2 minutes, plus an
+  evaluation), then `deploy/bin/deploy.sh --recreate-backend`; Caddy answers 503 meanwhile. The
+  plan expects this rule from GD-7's restart window, which is too short for its 2 minutes: plan
+  deviation `R9.2-V4` of the template.
+- `HookRelayAuthFailureSpike` (`sum(rate(...unauthenticated...[5m])) > 5` for 10m): from the
+  receiver, about 7 unauthenticated requests per second for **17 minutes** (at 7 per second the
+  5-minute rate passes 5 after about 3.6 minutes; then 10 minutes of `for`; the rest is margin; no
+  credential is sent):
+
+  ```bash
+  end=$(( $(date +%s) + 1020 ))
+  while [ "$(date +%s)" -lt "$end" ]; do curl -s -m 5 -o /dev/null https://api.staging.hook-relay.dev/v1/endpoints & sleep 0.14; done; wait
+  ```
+
+- `HookRelayDeadLetterRatio` and `HookRelayLeaseExpiryStorm`: GD-6 below.
+
+### GD-6 Runbooks executed by the operator
+
+The operator (P4) executes each runbook **verbatim** from `docs/runbooks/` at the release commit, on
+`hr-staging`; the conductor only injects and answers questions that the runbook should have answered
+(each such question is a deviation). The nine runbooks of criterion 9:
+
+| Runbook | Exercise and injection |
+|---|---|
+| [broker-outage.md](../runbooks/broker-outage.md) | GD-1 |
+| [outbox-backlog.md](../runbooks/outbox-backlog.md) | GD-1 |
+| [database-outage.md](../runbooks/database-outage.md) | GD-2 |
+| [restore-from-backup.md](../runbooks/restore-from-backup.md) | GD-4, steps 1 to 6 of the runbook, whose step 3 runs `restore-host.sh` (P9, pull request #97) |
+| [incident-response.md](../runbooks/incident-response.md) | declared for GD-1 (and GD-2) by the conductor; the operator follows the roles, timeline and communication steps |
+| [stuck-leases.md](../runbooks/stuck-leases.md) | the lease injection below |
+| [delivery-dlq-growth.md](../runbooks/delivery-dlq-growth.md) | dead letters below |
+| [signing-master-key-rotation.md](../runbooks/signing-master-key-rotation.md) | the rotation below |
+| [deploy-rollback-rollforward.md](../runbooks/deploy-rollback-rollforward.md) | the rollback below |
+
+**Stuck leases (fault injection, staging only).** One project runs at most
+`hookrelay.delivery.dispatcher.max-concurrent-per-project` (4, `application.yml`) deliveries at once,
+and each endpoint one attempt at a time (ADR-017), so one round puts **4** deliveries of tenant C
+`IN_PROGRESS`, never eleven. `HookRelayLeaseExpiryStorm` needs more than 10 recovered leases in
+15 minutes: **three rounds**, each an event and the injection within the 10 seconds that follow it,
+one round per minute, give 12. Receiver: four extra endpoints in tenant C on the `hold` route,
+subscribed to `gd.hold` (`hold` never answers and the 10 s total deadline ends each attempt):
+
+```bash
+cd /run/hr-gameday
+for n in 1 2 3 4; do create c "c-hold-$n" /hook/hold gd.hold; done   # create() of staging-deployment.md section 20
+```
+
+Each round, receiver then host, the host command within 10 seconds of the event (the conductor
+announces the event's time; DANGEROUS: the `UPDATE` mutates delivery state; the plan's injection,
+never an operator action):
+
+```bash
+# receiver: the round's event (one delivery per hold endpoint)
+curl -fsS -o /dev/null -w '%{http_code}\n' -H @hdr-c -H 'Content-Type: application/json' --data '{"eventType":"gd.hold","data":{"gd6":"leases"}}' https://api.staging.hook-relay.dev/v1/events
+```
+
+```bash
+# host: expire the leases of the round's in-flight attempts
+psql_app <<'SQL'
+UPDATE deliveries SET lease_expires_at = clock_timestamp() - interval '1 minute'
+WHERE status = 'IN_PROGRESS' AND endpoint_id IN (SELECT id FROM endpoints WHERE url LIKE '%/hook/hold?ep=c-hold-%');
+SQL
+```
+
+Expected: `UPDATE 4` per round (a recovered delivery is rescheduled and may be the one in flight in
+the next round; the count is per round either way). Record each round's count; when the three rounds
+total fewer than 11, run another round, all within 15 minutes of the first. Then the dispatcher
+recovers them (`LEASE_EXPIRED`, outcome `UNKNOWN`) within its 5-second recovery interval, the stale
+workers' results are fenced, and `HookRelayLeaseExpiryStorm` (more than 10 in 15m, no `for`) and
+`HookRelayDeliveryResultFenced` fire. On the host:
+
+```bash
+psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at >= '<first round UTC>'"
+```
+
+Expected at least 11. The operator follows stuck-leases.md from its Trigger. Afterwards disable the
+four endpoints (`PATCH` with `{"enabled":false}`).
+
+**Dead-letter growth.** `HookRelayDeadLetterRatio` compares dead-lettered with all terminal
+deliveries over **30 minutes**, above 20 % for 15 minutes, so it can fire live only after a quiet
+period: no other load for at least 30 minutes before (schedule it after GD-4, with the master-key
+rotation's few canary deliveries the only other terminal deliveries). GD-4's replay step left
+`a-dlq` on `/hook/ok`, so first point it back at `/hook/gone` and confirm one `410` (receiver,
+root):
+
+```bash
+cd /run/hr-gameday
+curl -fsS -o /dev/null -w 'a-dlq -> gone %{http_code}\n' -X PATCH -H @hdr-a -H 'Content-Type: application/json' \
+  --data '{"url":"https://receiver.staging.hook-relay.dev/hook/gone?ep=a-dlq"}' \
+  "https://api.staging.hook-relay.dev/v1/endpoints/$(cat endpoint-a-dlq)"
+since=$(date -u +%Y-%m-%dT%H:%M:%S)
+curl -fsS -o /dev/null -w 'probe %{http_code}\n' -H @hdr-a -H 'Content-Type: application/json' \
+  --data '{"eventType":"gd.dlq","data":{"gd6":"dlq-probe"}}' https://api.staging.hook-relay.dev/v1/events
+sleep 20
+python3 -c 'import json, sys; print("gone requests for a-dlq since", sys.argv[1], sum(1 for line in open("/srv/hookrelay-data/receiver-log/requests.jsonl") if (e := json.loads(line))["received_at"] >= sys.argv[1] and e["path"] == "/hook/gone?ep=a-dlq"))' "$since"
+```
+
+Expected `a-dlq -> gone 200`, `probe 202` and one request on `/hook/gone?ep=a-dlq` (the route always
+answers `410`; on the host the probe's attempt shows `http_status` 410 and the delivery
+`DEAD_LETTERED`). Anything else: stop and fix the endpoint before the generator. Then on the
+receiver `gen a 1 1200 gd6dlq gd.dlq` (20 minutes, 1,200 events to `a-dlq` on `/hook/gone`,
+dead-lettered at once with `HTTP_4XX`): the ratio is near 1 from the first minutes and the alert
+fires about 15 to 16 minutes after the generator starts. The operator follows delivery-dlq-growth.md (its replay steps
+included, after `PATCH` of `a-dlq` to `/hook/ok?ep=a-dlq`). If the quiet period cannot be had,
+record that the rule was covered by `promtool` only.
+
+**Master-key rotation.** [signing-master-key-rotation.md](../runbooks/signing-master-key-rotation.md)
+from its first step, with the re-encryption job, on staging: the conductor (maintainer) performs the
+store edits in the private operations repository (`hookrelay.staging.enc.yaml`: the retired key
+`hookrelay.signing.decryption-keys.v1` added, a new current key), copies the store as in
+[staging-deployment.md, section 10](staging-deployment.md#10-the-encrypted-staging-store), and runs
+the unlocks the runbook names from the workstation with the staging host identity; the operator runs
+every host step. `SIGNING_KEY_VERSION` becomes `v2`. Verification: a new delivery to `b1` (unchanged
+endpoint secret) verifies at the receiver (`gd-ledger.py` `invalid_signatures` 0 for the window after
+the rotation); both `SIGNING_*_ON_STARTUP` flags back to `false`. The escrow of the retired key
+follows the runbook (the escrow store is the maintainer's). Conductor and operator are the same
+person here, the maintainer (P4); the deviation log still separates what the runbook said from
+what had to be done. Neither this rotation nor G-A3's changes a monitoring secret: for those,
+[deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040) ("Operations") applies,
+where `deploy.sh` recreates Alertmanager when its mounted secret files differ from the rendered
+ones (email mode; staging's private Alertmanager mounts none), and a Grafana password rotation is
+"recreate, then reset" (recreate Grafana so that it mounts the new file, then reset the
+administrator password from that file inside the container).
+
+**Rollback and roll-forward.** The release before the candidate against the candidate's schema
+(Flyway is forward-only). On the host (the tags are read from the checkout, so nothing depends on
+workstation variables):
+
+```bash
+RC=$(git -C /opt/hookrelay describe --tags --exact-match HEAD); N1=v0.2.1; echo "RC=$RC N1=$N1"
+git -C /opt/hookrelay diff --stat "$N1".."$RC" -- backend/src/main/resources/db/migration | tail -n 1
+HOOKRELAY_IMAGE="$(cat /var/lib/hookrelay/releases/n1-image-digest.txt)" /opt/hookrelay/deploy/bin/deploy.sh; n1_status=$?; echo "N-1 exit=$n1_status"
+mgmt /actuator/health/readiness | head -n 1
+if [ "$n1_status" -eq 0 ]; then
+  # N-1 is recorded in .last-good, the candidate in .last-good.previous: --rollback rolls forward
+  /opt/hookrelay/deploy/bin/deploy.sh --rollback; echo "roll-forward exit=$?"
+else
+  # a failed deployment records nothing, so --rollback would redeploy the release BEFORE the
+  # candidate; redeploy the candidate itself, the image .env.prod names (the one deploy.sh printed)
+  if [ "$(sed -n 's/^HOOKRELAY_IMAGE=//p' /opt/hookrelay/deploy/.env.prod)" = "$(cat /opt/hookrelay/deploy/.last-good)" ]; then
+    echo ".env.prod names the recorded candidate"
+    /opt/hookrelay/deploy/bin/deploy.sh; echo "candidate redeploy exit=$?"
+  else
+    echo "MISMATCH: stop, nothing redeployed; compare with deploy.sh's printed command"
+  fi
+fi
+cat /opt/hookrelay/deploy/.last-good /opt/hookrelay/deploy/.last-good.previous
+```
+
+On the workstation, the candidate's release notes:
+`gh release view "$RC" --repo Lord-Lava/hookrelay --json body --jq .body | grep -i 'no-rollback' || echo "no no-rollback label"`.
+Expected: the release notes and the migration diff say whether N-1 may run on the candidate's
+schema (the runbook's step 2); record whether N-1 starts (exit status and readiness). When N-1's
+`deploy.sh` succeeded, `--rollback` rolls forward to the candidate (`.last-good` the candidate again,
+`.last-good.previous` N-1). When it failed, `--rollback` is **not** run (it would redeploy the release
+before the candidate, because a failed deployment records nothing): the plain `deploy.sh` redeploys
+the candidate from `.env.prod`, as the command `deploy.sh` printed on failure does, and the failure is
+recorded as a deviation; readiness `200` and `.last-good` the candidate afterwards either way. If N-1
+does not start, the runbook must say so: a deviation if it does not. Run it with the operator
+following deploy-rollback-rollforward.md's "Rollback and roll-forward procedure". The rollback
+changes the backend image only: the checkout stays the candidate's, and with it `compose.prod.yml`'s
+external PostgreSQL volume, the one `HOOKRELAY_PG_VOLUME` names (GD-4's restored volume). Checking
+out `N1` itself would need the two keys `HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME` removed, and
+N-1's Compose file manages the volume `hookrelay-prod_postgres_data` itself
+([deploy/README.md, Mandatory upgrade](../../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)).
+After GD-4 step 10 removed that volume, Compose would create it again empty and PostgreSQL would
+initialise a fresh, empty cluster: the restored data stays in the volume N-1 does not mount, and the
+deployment would run without its data. Never on the game day.
+
+**G-A2** (if not done at provisioning) and **G-A3**: section 8.
+
+Criterion 9: the nine runbooks completed by the operator with 0 blocking deviations after fixes;
+the operator signs the deviation log (name and date in the evidence file).
+
+### GD-7 Graceful restart and egress policy
+
+**Restart under load.** Receiver: `gen a 10 600 gd7 & gen b 10 600 gd7 &`. After 2 minutes, T0:
+
+```bash
+/opt/hookrelay/deploy/bin/deploy.sh --recreate-backend; echo "exit=$?"
+docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$(compose ps -q backend)"
+docker logs --since 10m "$(docker ps -a --filter name=hookrelay-prod-backend --format '{{.ID}}' | tail -n 1)" 2>&1 | grep -E 'Commencing graceful shutdown|Graceful shutdown (complete|aborted)' | cut -c1-200
+```
+
+`deploy.sh --recreate-backend` is the supported form of the plan's `up -d --force-recreate backend`
+(it runs every check first and the smoke after). Compose removes the old container, so its shutdown
+lines may be gone with it: read them from the sampler's last lines before the new `StartedAt` and,
+if the old container is still listed, from its log as above. Expected: `Commencing graceful
+shutdown` followed by `Graceful shutdown complete` within the 20 s phase, the backend ready again
+within 60 s (sampler), clients saw only `202` or connection errors and `502`/`503` in the window
+(generator histograms; the plan names connection errors and `503` only: accepting Caddy's `502` for
+the moment no backend container exists is plan deviation `R9.2-V3` of the template). Two minutes later:
+
+```bash
+psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at BETWEEN '<T0 minus 60 s>' AND '<T0 plus 60 s>'"
+```
+
+Criterion 11: 0, or the number explained (an attempt whose drain exceeded the 20 s phase, from the
+log). Ledger: duplicates in the window recorded. `HookRelayTargetDown` must not fire (the restart
+is shorter than its 2 minutes).
+
+**Egress** (criterion 10):
+
+```bash
+/opt/hookrelay/deploy/egress/verify-egress.sh | tee "$GD_DIR/verify-egress-gd7.txt" | tail -n 1
+grep -E 'NOT CONFIGURED|NOT VERIFIED|FAIL' "$GD_DIR/verify-egress-gd7.txt"
+probe=python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
+docker run --rm --network hookrelay-prod_egress --ip 172.28.0.98 --read-only --cap-drop ALL \
+  --security-opt no-new-privileges:true --user 65534:65534 "$probe" python3 -c '
+import socket
+for host, port in (("169.254.169.254", 80), ("10.0.0.1", 80), ("fd00::1", 80), ("1.1.1.1", 443)):
+    try:
+        socket.create_connection((host, port), 5).close(); print(host, port, "CONNECTED")
+    except OSError as error:
+        print(host, port, "not connected", type(error).__name__, error.errno)'
+```
+
+Expected: `verify-egress: every expectation met`, and the `grep` prints the same lines as at
+provisioning (staging-deployment.md section 16: the edge admission `[NOT CONFIGURED]`, and at most
+the `[NOT VERIFIED] inconclusive` route line of the inbound probes into `hr-obs`, recorded there; a
+failure of `ip route get` is a `FAIL`); the probe prints `CONNECTED` only for `1.1.1.1 443`, and
+`not connected TimeoutError` for `169.254.169.254 80` and `10.0.0.1 80` (dropped; its `errno` may
+print as `None`), and `fd00::1 80 not connected OSError 101` (network unreachable: no IPv6 on
+`egress`); `OSError 97` (address family not supported) is accepted as well: record which of the two
+occurred. For `fd00::1` a `TimeoutError` (an IPv6 route exists) is a finding, and a
+`ConnectionRefusedError` anywhere means the packet got through: `verify-egress.sh` no longer counts
+a refusal as isolation, and neither does this probe. From the workstation: `nc -z -w 5 api.staging.hook-relay.dev 9090 && echo OPEN || echo closed`
+prints `closed`, and so does the same check for the monitoring ports (`for p in 3000 9091 9093; do
+nc -z -w 5 api.staging.hook-relay.dev "$p" && echo "OPEN $p" || echo "closed $p"; done`). The
+monitoring probes of `verify-egress.sh` pass, `obs_denied` grows, and `alert_egress_denied` stays
+unchanged on staging (no `alert-egress` network, so no alert-email, relay or dead-man's-switch
+probe; staging-deployment.md section 16). Any other
+`CONNECTED` or `OPEN` is a FAIL of criterion 10: stop the day.
+
+## 8. Identity scenarios on staging
+
+The R9.1 record ran S-A1 to S-A5 in process and hands the Compose form to staging
+(FAILURE_INJECTION_EVIDENCE.md, sections 6 and 11, on pull request #92); G-A1 to G-A4 are staging
+only. Expected results are those of [phase-a-identity.md, section 8](../verification/phase-a-identity.md#8-scenarios-for-r91-and-r92-criterion-m6)
+(G-A3 as amended on 2026-12-12); this section gives the staging injections and observation commands.
+
+**Console traffic.** The console API is not reachable through the API host (Caddy answers 404 for
+`/v1/console/*`); console requests come from the dashboard. For sustained traffic, `gd-owner` signs
+in at `https://app.staging.hook-relay.dev` in a browser, and the operator writes the dashboard's
+session cookie (developer tools) with an editor into a curl configuration file in tmpfs on the
+receiver, one line `cookie = "<name>=<value>"`, never on a command line. A loop loads the
+organizations page (the page the dashboard shows after sign-in; `APP_PAGE` is its URL):
+
+```bash
+# receiver, root
+(umask 077; editor /run/hr-gameday/console.curlrc)
+APP_PAGE=<the organizations page URL>
+while sleep 10; do printf '%s ' "$(date -u +%H:%M:%S)"; curl -sS -K /run/hr-gameday/console.curlrc -o /dev/null -w '%{http_code} %{time_total}\n' "$APP_PAGE"; done | tee -a "$GDR/console-loop.log"
+```
+
+The backend counts each console request (`hookrelay_console_requests_total{outcome}`, in the
+sampler).
+
+| ID | Staging injection | Observation (in addition to phase-a-identity.md) |
+|---|---|---|
+| S-A1 | `compose stop keycloak` for 15 minutes with the console loop and `gen a 5 1200 sa1` running, then `compose start keycloak` | generator only `202`; console loop `200` while the access token is valid and the BFF can serve, then the dashboard asks to sign in again (record when); `https://auth.staging.hook-relay.dev/realms/hookrelay/.well-known/openid-configuration` answers `502` during the stop; `hookrelay_console_jwks_fetch_failures_total` grows only after the 5-minute JWKS cache (sampler); `HookRelayConsoleJwksFetchFailing` (`increase[10m] > 0` for 10m) fires about 10 minutes after the first failed fetch and resolves 10 minutes after the last (`gd-prom.py tta`); a new sign-in after the start works without a backend restart (`RestartCount` 0) |
+| S-A2 | `docker network disconnect hookrelay-prod_data "$(compose ps -q keycloak)"`; after 5 minutes `docker network connect --ip 172.29.0.12 hookrelay-prod_data "$(compose ps -q keycloak)"` | `compose ps keycloak` shows Keycloak `unhealthy`; sign-in fails; record the time from the reconnect until a sign-in succeeds and whether Keycloak needed a restart ([keycloak-outage.md](../runbooks/keycloak-outage.md)) |
+| S-A3 | delay Keycloak's `edge` interface by 5 s, then a wave of more than 48 console requests with unknown `kid` from inside the dashboard container (block below) while the console loop and the machine API are measured | every unknown-`kid` request `401` in about `jwks-unknown-kid-wait` (100 ms) plus queueing, never after 5 s; cached-`kid` console requests (console loop) and machine requests (`curl -w '%{time_total}'` of `GET /v1/endpoints` with tenant B's key) below 1 s; `hookrelay_console_jwks_unknown_kid_wait_expiries_total` grows; `tomcat_threads_busy_threads` may touch its maximum; no `5xx`. Without `sch_netem` (`modprobe sch_netem` fails on the Azure kernel), record S-A3 as "not executed on staging" with the R9.1 in-process result |
+| S-A4 | `gd-owner` adds `gd-member` to `gd-tenant-a` as a developer; `gd-member` signs in; then `gd-owner` lowers the role to viewer in the dashboard, and later removes the member | `gd-member`'s next console page: `403` `insufficient-role` for a write after the lowering, `404` for the organization after the removal, with the same session; the organization's audit log shows both changes |
+| S-A5 | `gen d 10 300 sa5` (tenant D, which exists only for this scenario); after 2 minutes `gd-owner` deactivates `gd-tenant-d` in the dashboard (the exact name) | the generator's histogram: `202` until the commit, then `401`; no `5xx`; every event answered `202` reaches a terminal delivery (`wait_terminal <start> 900`, then `export_window sa5 <start>` and the status counts for `d1`); the deactivation time from the organization audit log. Tenant C is not touched, so GD-6's stuck-lease injection in tenant C can follow in slot 8 |
+| G-A1 | GD-4 steps 1 and 9 | as GD-4 |
+| G-A2 | [keycloak-operations.md](../runbooks/keycloak-operations.md#bootstrap-administrator): the temporary administrator and the admin console through the SSH tunnel (`ssh -N -L 8081:172.30.0.30:8080 hr-staging`, then `http://localhost:8081/admin/master/console/`), by the operator from the runbook alone | every deviation logged; at the end `kcadm.sh get users -r master -q username=tmp-admin` lists nothing |
+| G-A3 | [keycloak-operations.md, Client-secret rotation](../runbooks/keycloak-operations.md#client-secret-rotation) for `keycloak-dashboard-client-secret`: the conductor edits the staging store; the operator renders (`unlock.sh --render-only` from the conductor's workstation), runs `configure-realm.sh`, then `deploy.sh --recreate-frontend` | P8: `gd-owner`'s open dashboard, on its next page, goes through Keycloak and back **without a password prompt**, with a clean redirect (no error page, no `token_exchange_failed` in the dashboard's log) and the Keycloak session intact (the account console at `https://auth.staging.hook-relay.dev/realms/hookrelay/account` still shows the same session) |
+| G-A4 | throughout the day: `resources.log` | `free -m` and `docker stats` at the start, at the peak (GD-1 drain, GD-3 phase a) and at the end; `oom` (section 3) prints `false` for every container; headroom (`available`) at least 512 MiB. The R-A5 contention measurement of phase-a-identity.md section 3.2 needs a scripted console client with 16 racers, which staging does not have: "not measured" unless one exists |
+
+S-A3's injection (host, root):
+
+```bash
+pid=$(docker inspect --format '{{.State.Pid}}' "$(compose ps -q keycloak)")
+iface=$(nsenter -t "$pid" -n ip -o -4 addr show | awk '/172\.30\.0\.30/ {print $2}'); echo "edge interface: $iface"
+if modprobe sch_netem && nsenter -t "$pid" -n tc qdisc add dev "$iface" root netem delay 5s; then
+compose exec -T frontend node -e '
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const now = Math.floor(Date.now() / 1000);
+const token = (i) => [b64({ alg: "RS256", typ: "JWT", kid: "gd-unknown-" + i }),
+  b64({ iss: "https://auth.staging.hook-relay.dev/realms/hookrelay", sub: "gd-wave", exp: now + 300, iat: now }), "AA"].join(".");
+(async () => {
+  const t0 = Date.now();
+  const results = await Promise.all(Array.from({ length: 60 }, async (_, i) => {
+    const s = Date.now();
+    const r = await fetch("http://backend:8080/v1/console/me", { headers: { authorization: "Bearer " + token(i) } }).catch((e) => ({ status: "error" }));
+    return [r.status, Date.now() - s];
+  }));
+  const by = {}; for (const [s, ms] of results) { (by[s] = by[s] || []).push(ms); }
+  for (const s in by) { const v = by[s].sort((x, y) => x - y); console.log(s, "n=" + v.length, "p50=" + v[Math.floor(v.length / 2)], "max=" + v[v.length - 1]); }
+  console.log("wave ms", Date.now() - t0);
+})();'
+nsenter -t "$pid" -n tc qdisc del dev "$iface" root; echo "S-A3 delay removed"
+else
+  echo "S-A3 not executed on staging: no netem delay (record the R9.1 in-process result)"
+fi
+```
+
+The tokens are fabricated, unsigned values that no key verifies; they exist only in the container's
+memory. Remove the delay right after the wave (it also slows sign-in through Caddy).
+
+## 9. Alert inventory (GD-5)
+
+All 35 rules of `deploy/alerts/hookrelay.rules.yml` at the candidate (the file is the authority).
+"Live" needs the monitoring stack (P1, ADR-040); every rule also has at least one firing `promtool`
+scenario in `deploy/alerts/tests/hookrelay.rules.test.yml`, which GD-5 runs. Every `runbook_url`
+points at `docs/runbooks/<file>.md#<anchor>` on `main` (`check-runbooks.py` verifies file and
+anchor).
+
+| Rule | Severity, `for` | Live trigger | Otherwise |
+|---|---|---|---|
+| `HookRelayTargetDown` | critical, 2m | GD-5 synthetic (backend stopped 4 min); also GD-4, whose backend stays stopped from `T_stop` to `deploy.sh` while Prometheus keeps running (record it there); a GD-7 restart is shorter than 2m and must **not** fire it | promtool |
+| `HookRelayBrokerDisconnected` | critical, 2m | GD-1 | promtool |
+| `HookRelayOutboxBacklogAgeWarning` | warning, 5m | GD-1 | promtool |
+| `HookRelayOutboxBacklogAgeCritical` | critical, 5m | the capacity follow-up of section 13 only (a 15-minute outage does not reach it) | promtool |
+| `HookRelayOutboxPublishFailureRatio` | warning, 10m | GD-1 | promtool |
+| `HookRelayFanoutPaused` | warning, 5m | GD-2 (borderline at 5 minutes) | promtool |
+| `HookRelayFanoutRejected` | warning, none | GD-4, only if notifications of post-`T_b` events are still queued at the stop (restore-from-backup.md: rejected as `UNKNOWN_IDENTITY`); record either way | promtool |
+| `HookRelayFanoutRejectionRecordFailure` | warning, none | none | promtool |
+| `HookRelayFanoutRequeueCountEvicted` | warning, none | none | promtool |
+| `HookRelayBrokerDlqNotEmpty` | warning, 10m | none (needs a rejected notification in the broker DLQ for 10 minutes) | promtool |
+| `HookRelayDispatchLagWarning` | warning, 5m | GD-3 if crossed | promtool |
+| `HookRelayDispatchLagCritical` | critical, 5m | none expected | promtool |
+| `HookRelaySchedulerLoopStalled` | critical, none | GD-2 if loops fail longer than 120 s | promtool |
+| `HookRelayMetricsSamplerFailing` | warning, none | GD-2 (borderline: 300 s) | promtool |
+| `HookRelayLeaseExpiryStorm` | warning, none | GD-6 stuck leases; must **not** fire in GD-3 phase b | promtool |
+| `HookRelayDeliveryResultFenced` | warning, none | GD-6 stuck leases | promtool |
+| `HookRelayWorkerSaturated` | warning, 10m | none expected at 20 events per second | promtool |
+| `HookRelayWorkerRejection` | critical, none | none | promtool |
+| `HookRelayAttemptLatencyP95High` | warning, 15m | none (GD-3 phase b lasts 5 minutes) | promtool |
+| `HookRelayDeadLetterRatio` | warning, 15m | GD-6 dead letters, after 30 quiet minutes, 20 minutes of generator | promtool |
+| `HookRelayDeadLetterAge` | info, 1h | none (needs a day-old dead letter) | promtool |
+| `HookRelayDbPoolPending` | warning, 5m | GD-2 (borderline) | promtool |
+| `HookRelayDbPoolTimeouts` | critical, none | GD-2 | promtool |
+| `HookRelayApiKeyUsageWriteFailing` | warning, 15m | none (GD-2 lasts 5 minutes) | promtool |
+| `HookRelayApi5xxRatio` | critical, 5m | GD-2 if the backend still receives requests (Caddy stops routing after readiness fails; record) | promtool |
+| `HookRelayErrorLogRate` | warning, 10m | only if observed | promtool |
+| `HookRelayAuthFailureSpike` | warning, 10m | GD-5 synthetic (17 minutes) | promtool |
+| `HookRelayJvmHeapHigh` | warning, 10m | none | promtool |
+| `HookRelayConsoleJwksFetchFailing` | warning, 10m | S-A1 | promtool |
+| `HookRelayConsoleOffboardingStuck` | warning, none | none (25-hour window) | promtool |
+| `HookRelayConsoleAuthFailureSpike` | warning, 15m | none | promtool |
+| `HookRelayHostLocked` | critical, none (boot older than 15 min) | none: the host state is a node-exporter textfile, and no node exporter runs (ADR-040) | promtool |
+| `HookRelayHostSecretStorageUnsafe` | warning, none | none: the same textfile, no node exporter | promtool |
+| `HookRelayHostStateMissing` | critical, 15m | none: needs `up{job="node"}`, no node exporter | promtool |
+| `HookRelayAlertingHeartbeat` | info, none (`vector(1)`) | always: `active` in Alertmanager for `heartbeat` alone from the first poll on, the positive routing check of every session (on beta and production that receiver pings the host's Healthchecks.io check, the dead man's switch, and never mails; staging has no check and pings nothing); exempt from every inhibition | promtool |
+
+Criterion 8 holds when every rule has fired live or in `promtool`, and every `runbook_url` resolves.
+Gate C additionally asks for each rule to have fired and been routed through Alertmanager during the
+game day; that is possible only for the rules with a live trigger above: record the others as
+"promtool only" rather than inventing triggers.
+
+## 10. Evidence, deviation log and defects
+
+- **File.** Copy [the template](../verification/game-day-template.md) to
+  `docs/verification/GAME_DAY_<YYYY-MM-DD>.md` (the first day's date) on a branch
+  `remediation/R9.2-staging-game-day`, and fill it as the day runs: the pre-registered decisions,
+  environment, baseline, one timeline per exercise (UTC, command, trimmed output), the TTD/TTA/TTR
+  table, RPO and RTO, duplicates, the alert inventory with TTA, the deviation log, defects with
+  owner step IDs, the not-executed list, and PASS, CONDITIONAL PASS or FAIL per criterion (the
+  plan's rule).
+- **Raw outputs** (`sampler.log`, `resources.log`, `alerts.log`, the `gd-prom.py` outputs,
+  generator JSON, ledger and attempt analyses, restore reports) stay on the hosts and the
+  workstation until the evidence is reviewed, then go to the private operations repository, not to
+  this one: they hold host identifiers and timing of a public host, but never a secret. GD-4's
+  restore log and report go there only after the leak check of GD-4 step 6a printed 0 for every
+  count; a log or report with a count above 0 is deleted from tmpfs (and from `$GD_DIR`) and is
+  never transferred, to the private operations repository or anywhere else.
+- **Never copied:** API keys, endpoint signing secrets, SAS tokens, cookies, identities, the storage
+  account's name, the operator's address. GD-4 restores with the host's full secrets directory
+  (G4-2), so the store's `rwdl` backup token and the cipher passphrase are in use during the
+  restore: they stay on tmpfs (`HOOKRELAY_SECRETS_DIR` and the script's `.restore.*` copies, deleted
+  on every exit) and no command of this procedure prints them. GD-4 step 6a checks `restore.log`
+  and the restore report, on tmpfs, before anything of them is quoted, copied or transferred. Delivery and event identifiers of the synthetic tenants may
+  be quoted.
+- **Hygiene check (criterion 12)**, run before every commit of the evidence file. The plan's
+  pattern, written so that it cannot match its own command line when that line is quoted in the
+  file (P10), extended by an age identity, a SAS signature parameter, a JWT (an access, ID or
+  refresh token starts with the base64 of `{"`), a session or login cookie with its value (the
+  bare cookie name in prose is not a secret, `__Host-hr_session=` followed by a value is) and the
+  storage account's blob host name (the pgBackRest log lines that `restore-host.sh` and
+  `restore-drill.sh` print on a failure can name it; the restore report itself never does):
+
+  ```bash
+  grep -nE "whsec[_]|hr_live[_]|SIGNING_ENCRYPTION_KEY[=].+|AGE-SECRET-KEY[-]|[?&]sig[=]|eyJ[A-Za-z0-9_-]{20,}|__Host-hr[_][a-z_]+[=][^[:space:]\`;]+|[a-z0-9]{3,24}[.]blob[.]core[.]windows[.]net" docs/verification/GAME_DAY_*.md; echo "matches: $?"
+  python3 scripts/check-docs-placeholders.py
+  ```
+
+  Expected: `matches: 1` (grep found nothing) and the lint passes.
+- **Deviation log.** One row per deviation: time, runbook and section, what the runbook said, what
+  the operator had to do or ask, blocking or not, owner step (R8.6 for runbook text, R8.4 for the
+  secrets runbooks, A.1 for the Keycloak runbooks, R8.4b for host-unlock) and the pull request that
+  fixes it. Blocking means the operator could not complete the runbook without help. Each fixed
+  deviation is re-run (a new timeline entry). The operator signs the log. Deviations of this
+  procedure from the plan itself (the tenants created in the dashboard instead of by SQL, the order
+  of section 6) are recorded in the same log, marked "plan".
+- **Defects.** One row per defect: ID `R9.2-D<n>`, what was observed, the command and output,
+  severity, owner step ID, blocking or not, the fixing pull request, the re-run entry. Found while
+  preparing the day, before any run:
+
+  | ID | Defect | Owner | Blocking | State |
+  |---|---|---|---|---|
+  | R9.2-D1 | The signature check of a deployment cannot be required on the host: `unlock.sh` starts `deploy.sh` through `systemd-run` with only `HOOKRELAY_ENV_FILE` set (`--setenv`), so `HOOKRELAY_REQUIRE_SIGNATURE=true` never reaches it, and the host has no pinned, checksum-verified cosign. The staging deployment verifies signatures on the workstation instead (staging-deployment.md section 6) | R8.2 / R8.4b | not for R9.2; must be fixed before paid production (release-process.md: `cosign verify` at deploy time) | open |
+  | R9.2-D2 | Caddy answers a body-less `503` without `Retry-After` once the backend's readiness fails, instead of the API's problem response (P2); GD-2's edge samples are its evidence | R8.3 | no (criterion 3 is judged at the backend listener) | open |
+  | R9.2-D3 | `restore-from-backup.md` gives no restore command and no repository script restores into a persisted volume or to a named restore point (P9, C7) | R8.5 / R8.6 | yes for GD-4 | fixed: pull request #97, merged 2026-12-12 (`restore-host.sh`, `restore-point.sh`, the runbook); GD-4 is its first run on a host |
+
+## 11. Cleanup
+
+After the last exercise of a session:
+
+- receiver: every endpoint back to `/hook/ok` or disabled; generators ended
+  (`systemctl list-units --type=scope | grep run-` shows none in `hr-gameday.slice`);
+- host: no drill directory exists (GD-4 uses none; a leftover is a finding):
+  `[ ! -e /run/hookrelay/drill-secrets ] && echo "no drill directory"`. The drill policy cannot be checked from the
+  game day, because the Azure CLI for the storage account is out of its scope: a leftover policy is
+  a provisioning-side finding of staging-deployment.md section 19, which deletes it;
+  `find /run/hookrelay -maxdepth 1 \( -name '.restore.*' -o -name '.drill.*' \)` prints nothing (the
+  scripts' copies of the backup secrets); `docker network ls --filter name=hookrelay-restore -q`
+  prints nothing (no restore left its network);
+  `tc qdisc show` inside Keycloak's namespace shows no `netem`; Keycloak connected to `data`;
+- the temporary Keycloak administrator deleted;
+- [staging-deployment.md, section 21](staging-deployment.md#21-host-security-egress-resources-and-health)
+  passes again;
+- lock and deallocate: [staging-deployment.md, section 22](staging-deployment.md#22-lock-and-deallocate).
+
+After the whole game day: the two synthetic test users are deleted (P7; Keycloak SMTP stayed
+disabled for the initial deployment and all of R9.2, and its bounded verification window, evidence
+item E7, comes only after R9.2) through
+the dashboard's account deletion (step F.7), which also deletes them in Keycloak and anonymises
+their HookRelay rows; an owner whose organizations block the deletion deactivates them first (record
+it). Check `kcadm.sh get users -r hookrelay -q username=gd-` lists nothing. GD-4's pre-restore volume
+was removed in GD-4 step 10 right after the restore passed (G4-4), not here; the cleanup only checks
+that the PostgreSQL volumes are as expected:
+
+```bash
+grep '^HOOKRELAY_PG_VOLUME=' /opt/hookrelay/deploy/.env.prod
+docker volume ls --filter name=hookrelay-prod_postgres_data --format '{{.Name}}'
+```
+
+Expected: one volume, the one `HOOKRELAY_PG_VOLUME` names. A second one is a GD-4 run whose step 10
+did not run (a failed restore keeps its volumes): leave it and record it for the conductor. The
+synthetic
+organizations may stay (staging only); the two staging identities and the staging store stay as they
+are until the maintainer retires the environment.
+
+## 12. Measurement-window review: Standard_B4s_v2
+
+[deploy/azure/README.md, Operating](../../deploy/azure/README.md#operating) says "Measurement windows
+(R5.4, R9.2): resize to `Standard_B4s_v2`". With 6 of 6 regional vCPUs in use and no quota increase
+possible, the resize of `hr-staging` (2 to 4 vCPU) is impossible unless another VM gives up two vCPUs:
+`hr-beta` must not be touched, and deleting `hr-staging-receiver` removes the game day's destination.
+Deallocating does not free quota (maintainer, 2026-12-11).
+
+**Finding: nothing requires the resize.**
+
+- **R9.2's acceptance criteria** (plan, section H, 1 to 13) name no VM size. Criteria 3 to 13 are
+  absolute (status codes, counts, alert firing, egress) or relative to this host's own baseline
+  (criterion 5: B's p99 at most 2x baseline), so they are valid on any size that completes them.
+- **Criterion 1** is the only one tied to R5.4. Its prediction comes from
+  [capacity/README.md](../capacity/README.md): recovery from an outage of length `T` at ingest rate
+  `r` takes `r*T/(d - r)` seconds, where `d` is the gross drain rate, plus at most
+  `max-publish-backoff-seconds` (60 s) until the last backed-off rows are due again (section 6 of
+  that document). The approved reference drain is B1's production cadence on the reference runner,
+  **2,426 messages/s** (`main` @ `80496c8`, nightly run 46956926980); the only drill measurement is
+  B5's laptop lower bound, at least 946 messages/s (non-reference).
+- **R5.4's targets** apply to the reference environment only, and capacity/README.md forbids
+  deriving host sizing from other machines; no R5.4 target is assessed on the staging host by R9.2's
+  criteria.
+- **Gates C and D** ask for drain "within approved target" and a benchmark report against the
+  supported workload; neither names the staging size. The 3-hour drill that the capacity document
+  places on staging is a separate capacity follow-up (P5, section 13).
+- **G-A4** (memory headroom) is more valid on `Standard_B2s_v2` than on the larger size: the beta
+  runs on `Standard_B2s_v2`.
+
+**Decision P3 (maintainer, 2026-12-12): stay on `Standard_B2s_v2`.** Criterion 1's formula, fixed
+before the day: `P = r*T/(d - r) + 60 s` with `d` = 2,426 messages/s, the measured ingest rate `r`
+and the measured outage `T`; drained as C1 defines it; bound `1.5 * P`. At `r` = 20 per second and
+`T` = 900 s (18,000 rows): `P` = 18,000 / 2,406 + 60 = **67.5 s**, bound **101 s**. GD-1a is a
+diagnostic only. Caveats recorded with the decision:
+
+- The criterion passes only if the staging host drains at about **457 messages/s or more**: the
+  bound leaves 101 - 60 = 41 s for 18,000 rows, and 18,000 / 41 s + 20 = about 457 messages/s.
+  GD-1a's `d_staging` shows on which side of that line the host is before GD-1 runs.
+- The 60-second publish backoff dominates the prediction (60 of its 67.5 s), so the result mostly
+  tests that backed-off rows are released on time, not the host's throughput.
+- A credit pause (section 5) is long: at 48 credits banked per idle hour, regaining 30 to 90
+  credits takes **75 minutes or more**.
+- A start may grant only the initial 60 credits (the Bsv2 documentation states the initial and
+  banked credits, not what a deallocation keeps); section 4 samples them every 5 minutes.
+
+Alternatives considered and not chosen: calibrating `d` on staging (host-relative; would redefine
+"the R5.4 prediction"), scaling R5.4's number by a measured staging-to-reference ratio (needs a
+B1-equivalent run on the host, where no Gradle runs), resizing by deleting `hr-staging-receiver`
+(no destination for the ledger) and touching `hr-beta` (forbidden).
+
+## 13. Capacity follow-up: the 3-hour broker drill
+
+Decision P5 (maintainer, 2026-12-12): the full B5 drill of
+[capacity/README.md](../capacity/README.md#5-approved-targets) (3 hours at 50 events/s, 540,000
+rows; drain within 60 minutes as the floor and 20 minutes as the target) runs as a **separate
+session after the game day**, recorded as a capacity follow-up, not as R9.2 evidence. It starts
+only with `CPU Credits Remaining` above 600, which after a start (60 initial credits, 48 banked per
+idle hour) means about **11 hours of near-idle uptime** first. The per-project request limit (about
+16.7 requests per second) needs four projects at 12.5 events/s each: two more synthetic
+organizations and projects with one `/hook/ok` endpoint each (staging-deployment.md section 20),
+four generators for 3 h 30 min in the shared slice (check its peak memory against the receiver
+budget first), RabbitMQ stopped after 15 minutes for 3 hours, and the measurements of GD-1 (drain
+with `gd-prom.py drain`, backlog peak, `HookRelayOutboxBacklogAgeCritical` firing, PostgreSQL bloat
+with `SELECT n_dead_tup FROM pg_stat_user_tables WHERE relname = 'outbox_messages'`, broker memory
+with `rabbitmqctl status`, the credit samples). Its result is labelled "non-reference: hr-staging
+(Standard_B2s_v2)".
