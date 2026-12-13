@@ -16,7 +16,7 @@ the secret store, the binding tests and the precedence between files and variabl
 validates its values when the application starts. These blocks also refuse unknown keys, so a
 misspelt key fails startup: `hookrelay.outbox`, `hookrelay.retention`, `hookrelay.endpoints`,
 `hookrelay.replay`, `hookrelay.metrics.sampler`, `hookrelay.delivery.dispatcher`,
-`hookrelay.delivery.retry` and `hookrelay.http.tomcat`.
+`hookrelay.delivery.retry`, `hookrelay.http.tomcat` and `hookrelay.notification.email`.
 
 The local-only variable file is [`.env.example`](../.env.example). The deployment counterpart is
 [`deploy/.env.prod.example`](../deploy/.env.prod.example) (remediation step R8.3, section
@@ -74,7 +74,7 @@ rule rejects a legitimate production configuration, change the rule and its test
 | CFG-04 | `spring.flyway.enabled`, `spring.flyway.clean-disabled` | both `true` |
 | CFG-05 | `management.server.port`, `management.endpoints.web.exposure.include` | a port that differs from `server.port` (`0`, a random port, is allowed); exposure lists only `health`, `prometheus`, `info` |
 | CFG-06 | `server.error.include-message`, `server.error.include-binding-errors`, `server.error.include-stacktrace` | `never`, `never`, unset or `never` |
-| CFG-07 | `logging.level.root`, `logging.level.org.springframework.jdbc.core` and its child loggers | not `DEBUG` or `TRACE` (SQL parameter logging would print payloads and ciphertexts) |
+| CFG-07 | `logging.level.root`, `logging.level.org.springframework.jdbc.core` and its child loggers, `logging.level.org.apache.hc` and its child loggers | not `DEBUG` or `TRACE` (SQL parameter logging would print payloads and ciphertexts; Apache HttpClient 5's header and wire logging would print request headers, among them the Resend API key, [EMAIL_PLAN.md](EMAIL_PLAN.md) Section 9.6) |
 | CFG-08 | `spring.datasource.password`, `spring.rabbitmq.password` | set, and not `local_only_change_me`, `guest`, `postgres` or `hookrelay` (any case) |
 | CFG-09 | `hookrelay.local.dev-api-key` | unset or empty |
 | CFG-10 | `hookrelay.fanout.enabled`, `hookrelay.delivery.dispatcher.enabled`, `hookrelay.console.enabled` | `true` or `false`; `false` is legal (for the first two: an API-only node, logged as a warning; for the console: no console API, not logged) |
@@ -84,6 +84,9 @@ rule rejects a legitimate production configuration, change the rule and its test
 | CFG-14 | `hookrelay.console.oidc.*`, only when `hookrelay.console.enabled=true` (the plan's symbolic rule CFG-AUTH-OIDC, step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md)) | `issuer` an `https://` URI; `jwks-uri` set, `https://`, or `http://` only to an internal service name: one label of letters, digits and hyphens starting with a letter (such as the edge-network alias `keycloak-edge`), never `localhost` or an IP literal (IPv4, an integer form or bracketed IPv6); `audience` and `authorized-party` not blank; `jwks-cache-ttl` at least `1m`; `jwks-min-refetch-interval` at least `5s` |
 | CFG-15 | `hookrelay.console.dashboard-base-url`, only when `hookrelay.console.enabled=true` (the plan's symbolic rule CFG-AUTH-DASHBOARD-URL, step A.4 of [AUTH_PLAN.md](AUTH_PLAN.md)) | an `https://` URI with a host (the base default `http://localhost:3001` is refused, so production sets `HOOKRELAY_DASHBOARD_BASE_URL`) |
 | CFG-16 | `hookrelay.console.keycloak-admin.client-secret` and `hookrelay.console.keycloak-admin.base-url`, only when `hookrelay.console.enabled=true` (the plan's symbolic rule CFG-AUTH-KEYCLOAK-ADMIN, step A.7 of [AUTH_PLAN.md](AUTH_PLAN.md)) | the secret set and not blank (the file secret `/run/secrets/hookrelay.console.keycloak-admin.client-secret`); the base URL `https://`, or `http://` only to an internal service name as for CFG-14 (decision D-A18), never `localhost` or an IP literal |
+| CFG-18 | `hookrelay.notification.email.enabled` (`HOOKRELAY_EMAIL_ENABLED`; the plan's symbolic rule CFG-EMAIL-EXPLICIT, [EMAIL_PLAN.md](EMAIL_PLAN.md) Section 11) | `true` or `false`; `false` is legal and not logged (no transactional email: queued messages are recorded as cancelled) |
+| CFG-19 | `hookrelay.notification.email.capture.directory` always; `hookrelay.notification.email.provider` when email is enabled (CFG-EMAIL-PROVIDER) | the capture directory unset (the capture provider writes messages, invitation links included, to files); the provider `resend` |
+| CFG-20 | `hookrelay.notification.email.resend.api-key`, `hookrelay.notification.email.resend.base-url` and `hookrelay.notification.email.from-address`, only when email is enabled (CFG-EMAIL-RESEND) | the API key set (the file secret `/run/secrets/hookrelay.notification.email.resend.api-key`); the base URL exactly `https://api.resend.com`; the sender set |
 | CFG-17 | `spring.datasource.hikari.data-source-properties.socketTimeout` (`DB_SOCKET_TIMEOUT_SECONDS`), and a `socketTimeout` parameter of `spring.datasource.url`, which wins in pgjdbc | a whole number of seconds from 1 to 2147483 (0 disables the read bound of defect R9.1-D1; a negative value is ignored by pgjdbc, a larger one overflows) |
 
 A value that still contains an unresolved `${...}` placeholder counts as not set. The guard reads
@@ -317,6 +320,84 @@ transaction and counts only when it commits. An unknown action key, an unknown s
 action, or a non-positive or out-of-range value fails start-up. The keys have no environment
 variable, because an environment variable cannot carry the dash of a map key; override them in an
 `application-<profile>.yml` or through `SPRING_APPLICATION_JSON`.
+
+### Transactional email
+
+The backend sends invitations, invitation reminders and security notifications through a durable
+email outbox in PostgreSQL and Resend's HTTPS API ([EMAIL_PLAN.md](EMAIL_PLAN.md), decision D-E07).
+`NotificationEmailProperties` binds `hookrelay.notification.email.*` in every context, also when
+email is disabled; the binding refuses unknown keys, every value outside its range stops start-up
+with a message that names the property, and the startup rules of the plan's Section 7.2 tie the
+worker, retry and Resend timeouts together (`worker.lease` at least `worker.batch-size` x
+(`resend.total-timeout` + `worker.min-send-interval`) + 10 s; `worker.tick-budget` plus that batch
+time at most 110 s; `retry.max-attempts` above the 29 provider requests the default backoff fits
+into `retry.max-age`). The values approved on 2026-12-12 (Q-E06 and requirement R2) are marked;
+the others are the plan's proposed defaults. Durations use Spring Boot's syntax.
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `hookrelay.notification.email.enabled` | `HOOKRELAY_EMAIL_ENABLED` | `false` | `true` (`application-local.yml`, capture provider) | `false`; tests enable it per class | required, no default (CFG-18); `false` while the console is disabled (D-E28) | `true` | `true` | internal | EMAIL E2 |
+| `hookrelay.notification.email.provider` | `HOOKRELAY_NOTIFICATION_EMAIL_PROVIDER` (relaxed) | `resend` | `capture` | `resend` against the test fake | `resend` only (CFG-19) | = | = | internal | EMAIL E2 |
+| `hookrelay.notification.email.from-address` | `HOOKRELAY_EMAIL_FROM_ADDRESS` | empty | `notifications@notify.example.com` | a placeholder | required when enabled (CFG-20): the sender on the verified sending domain, for example `notifications@notify.example.com` | = | = | internal | EMAIL E2 |
+| `hookrelay.notification.email.from-name` | `HOOKRELAY_EMAIL_FROM_NAME` | `HookRelay` | = | = | = | = | = | public | EMAIL E2 |
+| `hookrelay.notification.email.reply-to` | `HOOKRELAY_EMAIL_REPLY_TO` | empty (replies reach the unread sender; the mails say so) | = | = | a monitored support mailbox (recommended) | = | = | internal | EMAIL E2 |
+| `hookrelay.notification.email.product-name` | `HOOKRELAY_NOTIFICATION_EMAIL_PRODUCTNAME` (relaxed) | `HookRelay` (1 to 40 displayable characters; the only brand string of the templates) | = | = | = | = | = | public | EMAIL E2 |
+| `hookrelay.notification.email.environment-tag` | `HOOKRELAY_ENVIRONMENT` | `local` (1 to 32 of `[A-Za-z0-9_-]`): the provider tag and the footer of non-production mails | = | = | `beta` | `production` | `production` | public | EMAIL E2 |
+| `hookrelay.notification.email.worker.instance-id` | `HOOKRELAY_NOTIFICATION_EMAIL_WORKER_INSTANCEID` (relaxed) | blank: `<hostname>-<pid>` | = | = | = | a stable name per instance | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.worker.poll-interval` | relaxed | `5s` (1 s to 1 min) | = | `1s` in the end-to-end stacks | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.worker.batch-size` | relaxed | `3` (1 to 20) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.worker.max-batches-per-tick` | relaxed | `4` (1 to 20) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.worker.tick-budget` | relaxed | `60s` (1 s to 100 s) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.worker.lease` | relaxed | `120s` (30 s to 10 min) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.worker.min-send-interval` | relaxed | `200ms` (0 to 10 s) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.retry.max-age` | relaxed | `23h` (1 h to 23 h; approved): from first due to the fixed deadline, inside Resend's 24-hour idempotency window | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.retry.max-attempts` | relaxed | `40` (1 to 100; approved): safety stop on provider requests | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.retry.base` | relaxed | `30s` (1 s to 10 min) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.retry.cap` | relaxed | `1h` (base to 6 h) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.retry.max-retry-after` | relaxed | `1h` (0 to 6 h) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.holds.auth-pause` | relaxed | `5m` (1 min to 1 h; approved), doubling per repeat | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.holds.auth-pause-max` | relaxed | `30m` (auth-pause to 6 h; approved) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.holds.quota-recheck` | relaxed | `1h` (1 min to 6 h) | = | = | = | = | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.budget.daily-limit` | `HOOKRELAY_EMAIL_BUDGET_DAILY` | `60` (0 = off, up to 1,000,000; the maintainer's value, R2): emails per UTC calendar day | = | = | this environment's share of the Resend team quota ([EMAIL_PLAN.md](EMAIL_PLAN.md) Section 7.5) | the plan's share; `0` on a plan without a daily quota | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.budget.monthly-limit` | `HOOKRELAY_EMAIL_BUDGET_MONTHLY` | `1500` (0 = off, up to 100,000,000): emails per UTC calendar month | = | = | the environment's monthly share | the plan's share | = | internal | EMAIL E5 |
+| `hookrelay.notification.email.invitations.reminder-after` | relaxed | `72h` (1 h to 29 d, `0` disables; approved) | = | = | = | = | = | internal | EMAIL E3 |
+| `hookrelay.notification.email.invitations.reminder-min-remaining` | relaxed | `24h` (1 h to 7 d; approved) | = | = | = | = | = | internal | EMAIL E3 |
+| `hookrelay.notification.email.limits.recipients-per-event` | relaxed | `25` (1 to 100; approved) | = | = | = | = | = | internal | EMAIL E4 |
+| `hookrelay.notification.email.limits.invitation-emails-per-organization-address` | relaxed | `3` (1 to 100; approved) per `recipient-window` | = | = | = | = | = | internal | EMAIL E3 |
+| `hookrelay.notification.email.limits.invitation-emails-per-address` | relaxed | `10` (the per-organization value to 1000; approved) per `recipient-window` | = | = | = | = | = | internal | EMAIL E3 |
+| `hookrelay.notification.email.limits.recipient-window` | relaxed | `24h` (1 h to 7 d; approved) | = | = | = | = | = | internal | EMAIL E3 |
+| `hookrelay.notification.email.limits.security-emails-per-organization` | relaxed | `100` (1 to 10,000; approved) per `security-window` | = | = | = | = | = | internal | EMAIL E4 |
+| `hookrelay.notification.email.limits.security-window` | relaxed | `1h` (1 min to 24 h; approved) | = | = | = | = | = | internal | EMAIL E4 |
+| `hookrelay.notification.email.capture.directory` | `HOOKRELAY_EMAIL_CAPTURE_DIR` (local profile) | unset | `${java.io.tmpdir}/hookrelay-email-capture` | a temporary directory per test | refused (CFG-19) | refused | refused | local only (the files hold invitation links) | EMAIL E2 |
+| `hookrelay.notification.email.capture.max-files` | relaxed | `200` (1 to 10,000; the oldest messages are deleted beyond it) | = | = | unused | unused | unused | internal | EMAIL E2 |
+| `hookrelay.notification.email.resend.base-url` | relaxed | `https://api.resend.com` | = | the loopback test fake | exactly the default (CFG-20); no trust-store or proxy setting exists | = | = | internal | EMAIL E1, E2 |
+| `hookrelay.notification.email.resend.api-key` | none: file only | unset | unused (capture) | synthetic keys in tests | required when enabled (CFG-20); file secret `/run/secrets/hookrelay.notification.email.resend.api-key` from the store name `resend-api-key` (`deploy/compose.email.yml`), never a variable | as beta, a separate key per environment | = | secret (file) | EMAIL E2 |
+| `hookrelay.notification.email.resend.connect-timeout` | relaxed | `3s` (100 ms to 10 s) | = | shorter in failure tests | = | = | = | internal | EMAIL E1 |
+| `hookrelay.notification.email.resend.response-timeout` | relaxed | `10s` (1 s to 30 s) | = | shorter in failure tests | = | = | = | internal | EMAIL E1 |
+| `hookrelay.notification.email.resend.total-timeout` | relaxed | `15s` (response-timeout to 60 s) | = | shorter in failure tests | = | = | = | internal | EMAIL E1 |
+| `hookrelay.notification.email.resend.max-response-bytes` | relaxed | `65536` (1 KiB to 1 MiB) | = | = | = | = | = | internal | EMAIL E1 |
+| `hookrelay.notification.email.resend.max-connections` | relaxed | `4` (1 to 16) | = | = | = | = | = | internal | EMAIL E1 |
+
+"relaxed" means Spring Boot's relaxed environment variable name (for example
+`HOOKRELAY_NOTIFICATION_EMAIL_RETRY_MAXAGE`); the API key has no such form in a deployment
+(`scripts/verify-compose-prod.py` refuses a variable that would bind it).
+
+#### Local email capture
+
+The `local` profile enables email with the capture provider, so nothing reaches a mail provider:
+each message becomes `<message-id>.txt` and `<message-id>.html` (owner-only, at most 64 KiB, at
+most `capture.max-files` of them) in the capture directory, and the log line names the message ID
+only. Under `./gradlew bootRun` the directory is `hookrelay-email-capture` in the JVM's temporary
+directory. In the local `docker-compose.yml` it is `/tmp/hookrelay-email-capture` inside the backend
+container (the container's filesystem is writable; nothing is mounted). Follow an invitation link
+with the newest plain-text part:
+
+```bash
+docker compose exec backend sh -c 'cat "$(ls -t /tmp/hookrelay-email-capture/*.txt | head -n 1)"'
+```
+
+The files hold invitation links, which are secrets; they disappear with the container. Set
+`HOOKRELAY_EMAIL_ENABLED=false` to record queued messages as cancelled instead.
 
 ### Tuning: fan-out, outbox and broker
 

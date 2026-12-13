@@ -385,6 +385,117 @@ hookrelay:
         checkout-start:
           limit: 10
           window: 1h
+  notification:
+    email:
+      # Transactional email from the backend (docs/EMAIL_PLAN.md Section 11;
+      # NotificationEmailProperties, the values are its defaults). An invalid value or an unknown
+      # key under hookrelay.notification.email fails startup, also when email is disabled. While
+      # false (the default) an enqueued message is recorded as CANCELLED (EMAIL_DISABLED) and nothing
+      # is sent. Production must set it explicitly (CFG-18); true there requires the resend
+      # provider, the API key file and the exact Resend base URL (CFG-19, CFG-20).
+      enabled: ${HOOKRELAY_EMAIL_ENABLED:false}
+      # resend (Resend's HTTPS API, the only production provider) or capture (local files, the local
+      # profile and tests only).
+      provider: resend
+      # The sender on the verified sending domain, required when enabled, for example
+      # notifications@notify.example.com; the display name is from-name (1 to 64 displayable
+      # characters without " < > \ , ;).
+      from-address: ${HOOKRELAY_EMAIL_FROM_ADDRESS:}
+      from-name: ${HOOKRELAY_EMAIL_FROM_NAME:HookRelay}
+      # Where replies go; empty means the from-address, whose mailbox nobody reads (the footer then
+      # says so). A monitored support mailbox is recommended.
+      reply-to: ${HOOKRELAY_EMAIL_REPLY_TO:}
+      # The only brand string of the templates (1 to 40 displayable characters).
+      product-name: HookRelay
+      # Provider tag and footer of non-production mails naming the deployment (1 to 32 of
+      # [A-Za-z0-9_-]).
+      environment-tag: ${HOOKRELAY_ENVIRONMENT:local}
+      worker:
+        # Lease owner written to claimed rows ([A-Za-z0-9._:-]{1,80}); blank means <hostname>-<pid>.
+        instance-id: ""
+        # Pause between two ticks of the dispatch loop (1s to 1m).
+        poll-interval: 5s
+        # Rows one claim takes (1 to 20) and most claims per tick (1 to 20).
+        batch-size: 3
+        max-batches-per-tick: 4
+        # No new claim after this much of a tick (1s to 100s). With the batch time, batch-size x
+        # (resend.total-timeout + min-send-interval), it must stay at most 110s, below the 120 s
+        # stall alert.
+        tick-budget: 60s
+        # Lease of a claimed row (30s to 10m), at least the batch time plus 10s.
+        lease: 120s
+        # Least time between two provider requests of this instance (0 to 10s); Resend's team limit
+        # is 10 requests per second.
+        min-send-interval: 200ms
+      retry:
+        # The governing bound (1h to 23h, approved 2026-12-12): a message fails EXPIRED this long
+        # after it first became due, so every retry stays inside Resend's 24-hour idempotency window.
+        max-age: 23h
+        # Safety stop on provider requests per message (1 to 100, approved 2026-12-12); must exceed
+        # the requests the nominal backoff fits into max-age (29 with these values).
+        max-attempts: 40
+        # Backoff after a counted failure n: min(cap, base x 2^(n-1)) with +/-50 % jitter. base 1s
+        # to 10m; cap from base to 6h.
+        base: 30s
+        cap: 1h
+        # Longest Retry-After of a rate-limit answer that is honoured (0 to 6h).
+        max-retry-after: 1h
+      holds:
+        # Instance-wide pause after a provider authentication failure (1m to 1h), doubling per
+        # repeat up to auth-pause-max (auth-pause to 6h); the next accepted send resets it
+        # (5, 10, 20, then 30 min approved 2026-12-12).
+        auth-pause: 5m
+        auth-pause-max: 30m
+        # Re-check interval of a monthly quota hold (1m to 6h); a daily quota hold lasts until the
+        # next 00:00 UTC.
+        quota-recheck: 1h
+      budget:
+        # This environment's share of the provider account's quota (docs/EMAIL_PLAN.md Section 7.5):
+        # emails per UTC calendar day (0 = off, up to 1,000,000; 60 is the maintainer's starting
+        # value) and per UTC calendar month (0 = off, up to 100,000,000). Messages beyond it wait,
+        # unchanged, for the next window, and fail EXPIRED only at their deadline.
+        daily-limit: ${HOOKRELAY_EMAIL_BUDGET_DAILY:60}
+        monthly-limit: ${HOOKRELAY_EMAIL_BUDGET_MONTHLY:1500}
+      invitations:
+        # When an invitation reminder is due after creation (1h to 29d; 0 disables reminders), and
+        # the validity that must remain at that time (1h to 7d); approved 2026-12-12.
+        reminder-after: 72h
+        reminder-min-remaining: 24h
+      limits:
+        # Abuse limits (docs/EMAIL_PLAN.md Section 15, approved 2026-12-12). Most recipients of one
+        # security event (1 to 100).
+        recipients-per-event: 25
+        # Invitation-kind emails (invitations and reminders) to one address per recipient-window
+        # (1h to 7d): from one organization (1 to 100) and from all organizations (at least the
+        # per-organization value, at most 1000).
+        invitation-emails-per-organization-address: 3
+        invitation-emails-per-address: 10
+        recipient-window: 24h
+        # Security-kind emails enqueued per organization per security-window (1m to 24h); beyond
+        # it a notification is suppressed and counted, the action itself is never refused (1 to
+        # 10000).
+        security-emails-per-organization: 100
+        security-window: 1h
+      capture:
+        # The capture provider's directory (absolute; refused in production) and most files kept
+        # (1 to 10000, oldest deleted first). Set by the local profile.
+        directory: ""
+        max-files: 200
+      resend:
+        # Resend's API origin; production requires exactly this value (CFG-20). There is no TLS or
+        # proxy setting: the JVM's default trust store verifies the server.
+        base-url: https://api.resend.com
+        # The API key is a file secret only: /run/secrets/hookrelay.notification.email.resend.api-key
+        # through the prod profile's configuration tree (deploy/compose.email.yml). It is never set
+        # here or in an environment variable.
+        # Connect and TLS handshake (100ms to 10s), socket read (1s to 30s) and whole-request (at
+        # least response-timeout, at most 60s) bounds.
+        connect-timeout: 3s
+        response-timeout: 10s
+        total-timeout: 15s
+        # Most bytes of an answer that are read (1 KiB to 1 MiB) and pooled connections (1 to 16).
+        max-response-bytes: 65536
+        max-connections: 4
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}

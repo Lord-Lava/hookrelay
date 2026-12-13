@@ -50,6 +50,13 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
   private static final Set<String> VERBOSE_LEVELS = Set.of("debug", "trace", "all");
   private static final Set<String> SAFE_SHOW_DETAILS = Set.of("never", "when_authorized");
   private static final String JDBC_CORE_LOGGER = "org.springframework.jdbc.core";
+
+  /**
+   * Apache HttpClient 5: at DEBUG its header and wire loggers print request headers, which carry
+   * the Resend API key and other credentials ({@code docs/EMAIL_PLAN.md} Section 9.6).
+   */
+  private static final String HTTP_CLIENT_LOGGER = "org.apache.hc";
+
   private static final String HEALTH_GROUPS = "management.endpoint.health.group";
 
   /**
@@ -72,6 +79,11 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
   private static final String OIDC = "hookrelay.console.oidc.";
   private static final String DASHBOARD_BASE_URL = "hookrelay.console.dashboard-base-url";
   private static final String KEYCLOAK_ADMIN = "hookrelay.console.keycloak-admin.";
+  private static final String EMAIL = "hookrelay.notification.email.";
+  private static final String EMAIL_ENABLED = EMAIL + "enabled";
+
+  /** The only Resend API origin production accepts (CFG-20, {@code docs/EMAIL_PLAN.md} D-E19). */
+  private static final String RESEND_BASE_URL = "https://api.resend.com";
 
   private final Log log;
 
@@ -116,6 +128,7 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     checkDashboardBaseUrl(settings, violations);
     checkKeycloakAdmin(settings, violations);
     checkDatabaseSocketTimeout(settings, violations);
+    checkEmail(settings, violations);
     if (!violations.isEmpty()) {
       throw new IllegalStateException(FAILURE_PREFIX + String.join("; ", violations));
     }
@@ -209,7 +222,9 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
       boolean guarded =
           logger.equalsIgnoreCase("root")
               || logger.equals(JDBC_CORE_LOGGER)
-              || logger.startsWith(JDBC_CORE_LOGGER + ".");
+              || logger.startsWith(JDBC_CORE_LOGGER + ".")
+              || logger.equals(HTTP_CLIENT_LOGGER)
+              || logger.startsWith(HTTP_CLIENT_LOGGER + ".");
       if (guarded && VERBOSE_LEVELS.contains(level.getValue().trim().toLowerCase(Locale.ROOT))) {
         violations.add("CFG-07 logging.level." + logger + " must not be DEBUG or TRACE");
       }
@@ -390,6 +405,46 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
               + baseUrl
               + " must be set, https:// or http:// to an internal service name (no dot, not"
               + " localhost or an IP literal), when the console is enabled");
+    }
+  }
+
+  /**
+   * Rules CFG-EMAIL-EXPLICIT, CFG-EMAIL-PROVIDER and CFG-EMAIL-RESEND ({@code docs/EMAIL_PLAN.md}
+   * Section 11, decision D-E19), assigned CFG-18 to CFG-20. Whether an instance sends transactional
+   * email is an explicit decision (CFG-18). The capture provider writes messages, invitation links
+   * included, to files, so production never configures its directory and an enabled instance uses
+   * the resend provider (CFG-19). An enabled instance has the Resend API key (a file secret, {@code
+   * /run/secrets/hookrelay.notification.email.resend.api-key}), the exact Resend API origin and a
+   * sender address (CFG-20). The record's own binding rules apply in every profile.
+   */
+  private static void checkEmail(Settings settings, List<String> violations) {
+    Optional<Boolean> enabled = settings.bool(EMAIL_ENABLED);
+    if (enabled.isEmpty()) {
+      violations.add("CFG-18 " + EMAIL_ENABLED + " must be set to true or false");
+    }
+    String captureDirectory = EMAIL + "capture.directory";
+    if (settings.text(captureDirectory).isPresent()) {
+      violations.add("CFG-19 " + captureDirectory + " must not be set in production");
+    }
+    if (!enabled.orElse(false)) {
+      return;
+    }
+    String provider = EMAIL + "provider";
+    if (!settings.text(provider).map("resend"::equalsIgnoreCase).orElse(true)) {
+      violations.add("CFG-19 " + provider + " must be resend when email is enabled");
+    }
+    String apiKey = EMAIL + "resend.api-key";
+    if (settings.text(apiKey).isEmpty()) {
+      violations.add("CFG-20 " + apiKey + " must be set when email is enabled");
+    }
+    String baseUrl = EMAIL + "resend.base-url";
+    if (!settings.text(baseUrl).map(RESEND_BASE_URL::equals).orElse(true)) {
+      violations.add(
+          "CFG-20 " + baseUrl + " must be " + RESEND_BASE_URL + " when email is enabled");
+    }
+    String fromAddress = EMAIL + "from-address";
+    if (settings.text(fromAddress).isEmpty()) {
+      violations.add("CFG-20 " + fromAddress + " must be set when email is enabled");
     }
   }
 

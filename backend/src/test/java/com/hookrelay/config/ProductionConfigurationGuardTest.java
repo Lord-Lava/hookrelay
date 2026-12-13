@@ -36,6 +36,9 @@ class ProductionConfigurationGuardTest {
   /** A synthetic Keycloak admin client secret (step A.7); it protects nothing. */
   private static final String ADMIN_SECRET = "synthetic-admin-client-secret-for-guard-tests";
 
+  /** A synthetic Resend API key (docs/EMAIL_PLAN.md); it protects nothing. */
+  private static final String RESEND_KEY = "re_synthetic_guard_test_key_not_a_secret";
+
   @Mock private Log log;
 
   private ProductionConfigurationGuard guard;
@@ -109,6 +112,9 @@ class ProductionConfigurationGuardTest {
         "server.error.include-stacktrace                 | always        | CFG-06 server.error.include-stacktrace must be unset or never",
         "logging.level.root                              | DEBUG         | CFG-07 logging.level.root must not be DEBUG or TRACE",
         "logging.level.org.springframework.jdbc.core     | TRACE         | CFG-07 logging.level.org.springframework.jdbc.core must not be DEBUG or TRACE",
+        "logging.level.org.apache.hc                     | DEBUG         | CFG-07 logging.level.org.apache.hc must not be DEBUG or TRACE",
+        "logging.level.org.apache.hc.client5.http.headers | debug        | CFG-07 logging.level.org.apache.hc.client5.http.headers must not be DEBUG or TRACE",
+        "logging.level.org.apache.hc.client5.http.wire   | TRACE         | CFG-07 logging.level.org.apache.hc.client5.http.wire must not be DEBUG or TRACE",
         "spring.datasource.password                      | <removed>     | CFG-08 spring.datasource.password must be set",
         "spring.datasource.password                      | local_only_change_me | CFG-08 spring.datasource.password must not be a local or default password",
         "spring.rabbitmq.password                        | guest         | CFG-08 spring.rabbitmq.password must not be a local or default password",
@@ -126,6 +132,10 @@ class ProductionConfigurationGuardTest {
         "server.tomcat.max-swallow-size                  | 64KB          | CFG-12 server.tomcat.max-swallow-size must be set and at least hookrelay.http.max-request-bytes",
         "server.tomcat.max-swallow-size                  | <removed>     | CFG-12 server.tomcat.max-swallow-size must be set and at least hookrelay.http.max-request-bytes",
         "logging.structured.format.console               | ''            | CFG-13 logging.structured.format.console must be set (structured logs)",
+        "hookrelay.notification.email.enabled            | <removed>     | CFG-18 hookrelay.notification.email.enabled must be set to true or false",
+        "hookrelay.notification.email.enabled            | ${HOOKRELAY_EMAIL_ENABLED} | CFG-18 hookrelay.notification.email.enabled must be set to true or false",
+        "hookrelay.notification.email.enabled            | yes           | CFG-18 hookrelay.notification.email.enabled must be set to true or false",
+        "hookrelay.notification.email.capture.directory  | /tmp/capture  | CFG-19 hookrelay.notification.email.capture.directory must not be set in production",
         "spring.datasource.hikari.data-source-properties.socketTimeout | 0       | CFG-17 spring.datasource.hikari.data-source-properties.socketTimeout (and socketTimeout in spring.datasource.url) must be a whole number of seconds from 1 to 2147483",
         "spring.datasource.hikari.data-source-properties.socketTimeout | -60     | CFG-17 spring.datasource.hikari.data-source-properties.socketTimeout (and socketTimeout in spring.datasource.url) must be a whole number of seconds from 1 to 2147483",
         "spring.datasource.hikari.data-source-properties.socketTimeout | 2147484 | CFG-17 spring.datasource.hikari.data-source-properties.socketTimeout (and socketTimeout in spring.datasource.url) must be a whole number of seconds from 1 to 2147483",
@@ -465,6 +475,139 @@ class ProductionConfigurationGuardTest {
     assertThatCode(() -> run("prod")).doesNotThrowAnyException();
   }
 
+  // ==================== TRANSACTIONAL EMAIL TESTS (CFG-18 to CFG-20, docs/EMAIL_PLAN.md)
+  // ====================
+
+  @Test
+  void givenProdWithoutEmailEnabled_whenPostProcessEnvironment_thenFailsWithCfgEmailExplicit() {
+    // Given: the operator switch of transactional email is missing
+    properties.remove("hookrelay.notification.email.enabled");
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-18 hookrelay.notification.email.enabled must be set to true or false");
+  }
+
+  @Test
+  void givenProdWithCaptureProvider_whenPostProcessEnvironment_thenFailsWithCfgEmailProvider() {
+    // Given: email enabled with the file-writing capture provider
+    emailEnabled(properties);
+    properties.put("hookrelay.notification.email.provider", "capture");
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-19 hookrelay.notification.email.provider must be resend when email is"
+                + " enabled");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"<removed>", "", "   ", "${RESEND_API_KEY}"})
+  void givenProdWithoutResendKey_whenPostProcessEnvironment_thenFailsWithCfgEmailResend(
+      String apiKey) {
+    // Given: email enabled, the API key file missing, blank or unresolved
+    emailEnabled(properties);
+    if ("<removed>".equals(apiKey)) {
+      properties.remove("hookrelay.notification.email.resend.api-key");
+    } else {
+      properties.put("hookrelay.notification.email.resend.api-key", apiKey);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-20 hookrelay.notification.email.resend.api-key must be set when email is"
+                + " enabled");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "https://api.resend.com.example.com",
+        "https://127.0.0.1:8443",
+        "http://api.resend.com",
+        "https://API.resend.com",
+        "https://api.resend.com/"
+      })
+  void givenProdWithOtherResendBaseUrl_whenPostProcessEnvironment_thenFailsWithCfgEmailResend(
+      String baseUrl) {
+    // Given: email enabled against another origin than Resend's
+    emailEnabled(properties);
+    properties.put("hookrelay.notification.email.resend.base-url", baseUrl);
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-20 hookrelay.notification.email.resend.base-url must be"
+                + " https://api.resend.com when email is enabled");
+  }
+
+  @Test
+  void givenProdWithoutFromAddress_whenPostProcessEnvironment_thenFailsWithCfgEmailResend() {
+    // Given
+    emailEnabled(properties);
+    properties.put("hookrelay.notification.email.from-address", "");
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-20 hookrelay.notification.email.from-address must be set when email is"
+                + " enabled");
+  }
+
+  @Test
+  void givenProdEmailEnabledWithResend_whenPostProcessEnvironment_thenPassesWithoutTheKey() {
+    // Given: the complete email configuration, the base URL and provider left at their defaults
+    emailEnabled(properties);
+    properties.remove("hookrelay.notification.email.resend.base-url");
+    properties.remove("hookrelay.notification.email.provider");
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+    verify(log, never()).warn(any());
+  }
+
+  @Test
+  void givenProdEmailDisabled_whenPostProcessEnvironment_thenResendSettingsNotRequired() {
+    // Given: email off (the beta's state), no key and no sender
+    properties.put("hookrelay.notification.email.enabled", "false");
+    properties.remove("hookrelay.notification.email.resend.api-key");
+    properties.remove("hookrelay.notification.email.from-address");
+    properties.put("hookrelay.notification.email.provider", "capture");
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+  }
+
+  @Test
+  void givenProdEmailSettingsBroken_whenPostProcessEnvironment_thenMessageNamesNoValues() {
+    // Given: every email rule broken with distinctive values
+    emailEnabled(properties);
+    properties.put("hookrelay.notification.email.provider", "capture-" + FAKE_PASSWORD);
+    properties.put("hookrelay.notification.email.capture.directory", "/" + FAKE_PASSWORD);
+    properties.put("hookrelay.notification.email.resend.api-key", "");
+    properties.put("hookrelay.notification.email.resend.base-url", "https://" + FAKE_PASSWORD);
+    properties.put("hookrelay.notification.email.from-address", "");
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContainingAll("CFG-19", "CFG-20")
+        .message()
+        .doesNotContain(FAKE_PASSWORD);
+  }
+
   // ==================== MESSAGE CONTENT TESTS ====================
 
   @Test
@@ -489,6 +632,8 @@ class ProductionConfigurationGuardTest {
     properties.put(
         "hookrelay.console.keycloak-admin.base-url", "http://" + FAKE_PASSWORD + ".example");
     properties.put("spring.datasource.hikari.data-source-properties.socketTimeout", "0");
+    properties.put("hookrelay.notification.email.enabled", FAKE_PASSWORD);
+    properties.put("hookrelay.notification.email.capture.directory", "/" + FAKE_PASSWORD);
 
     // When / Then
     assertThatThrownBy(() -> run("prod", "local"))
@@ -496,7 +641,7 @@ class ProductionConfigurationGuardTest {
         .hasMessageContainingAll(
             "CFG-01", "CFG-02", "CFG-03", "CFG-04", "CFG-05", "CFG-06", "CFG-07", "CFG-08",
             "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13", "CFG-14", "CFG-15", "CFG-16",
-            "CFG-17")
+            "CFG-17", "CFG-18", "CFG-19")
         .message()
         .doesNotContain(FAKE_PASSWORD)
         .doesNotContain("guest")
@@ -615,6 +760,20 @@ class ProductionConfigurationGuardTest {
     map.put("hookrelay.console.enabled", "false");
     map.put("spring.datasource.url", "jdbc:postgresql://postgres:5432/hookrelay");
     map.put("spring.datasource.hikari.data-source-properties.socketTimeout", "60");
+    map.put("hookrelay.notification.email.enabled", "false");
+    map.put("hookrelay.notification.email.provider", "resend");
+    map.put("hookrelay.notification.email.resend.base-url", "https://api.resend.com");
+    return map;
+  }
+
+  /**
+   * The complete configuration with transactional email enabled: the resend provider, a synthetic
+   * API key (it protects nothing) and a sender on a placeholder domain.
+   */
+  private static Map<String, Object> emailEnabled(Map<String, Object> map) {
+    map.put("hookrelay.notification.email.enabled", "true");
+    map.put("hookrelay.notification.email.resend.api-key", RESEND_KEY);
+    map.put("hookrelay.notification.email.from-address", "notifications@notify.example.com");
     return map;
   }
 
