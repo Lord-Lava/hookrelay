@@ -1802,6 +1802,17 @@ action of deploy/README.md, Monitoring.
 Not verified: a ping from a deployment host (no host has run this release), and the hosted service's
 own security posture beyond its public repository.
 
+**The failure signal (maintainer decision 47, 2026-12-13; ADR-040 decision 10).** While alert email
+fails, the same check also receives `POST <ping URL>/fail` (the receiver `heartbeat-fail`, at most
+every 4 to 5 minutes): the same headers and Alertmanager's default webhook message for the one alert
+`HookRelayAlertEmailFailing` (labels `alertname`, `environment` and `severity` (`critical`), the
+fixed annotations of `deploy/alerts/hookrelay.rules.yml`, the same two tunnel URLs), never tenant data
+or a credential. Nothing else changes: no new service, account, credential, address or port. The
+`/fail` endpoint and its methods are documented in Healthchecks.io's "Pinging API" and "Signaling
+failures" pages (checked 2026-12-13); how a failure signal changes a check's state was read in the
+open-source code (v5.0.3, `hc/api/models.py`), not verified against the hosted service; the beta host's
+procedure in deploy/README.md proves it once.
+
 ## Developer documentation site: ESLint and Lighthouse - 2026-12-13 (step DD.2 of DEVELOPER_DOCS_PLAN.md)
 
 Admission of the two development tools that the D-DD15 amendment of 2026-12-12 requires in DD.2:
@@ -1865,7 +1876,7 @@ maintainer; it is reviewed on 2027-03-13; and the fallback below applies when it
 | Item | Record |
 |---|---|
 | Identity | The six packages above, from `https://registry.npmjs.org/` only (lock-file `resolved` URLs); names checked against the projects' repositories and ESLint's and Astro's documentation of flat configuration (`defineConfig` of `eslint/config`). |
-| Maintainer health | ESLint: an OpenJS Foundation project with a release on 2026-12-11 and the organisation-wide `SECURITY.md` of `eslint/.github`. typescript-eslint: releases weekly, security policy in the repository. Lighthouse: the Chrome team, release on 2026-12-09, an advisory process in use (two advisories published in December 2026). `globals`: released 2026-12-01, security policy in the repository. **`eslint-plugin-astro` and `astro-eslint-parser` have one maintainer and no security policy file** (checked through the GitHub API on 2026-12-13), which AGENTS.md section 2.1 admits only with the maintainer's explicit approval and a documented exception: see "Exception for `eslint-plugin-astro` (D-DD32)" below. |
+| Maintainer health | ESLint: an OpenJS Foundation project with a release on 2026-12-11 and the organisation-wide `SECURITY.md` of `eslint/.github`. typescript-eslint: releases weekly, security policy in the repository. Lighthouse: the Chrome team, release on 2026-12-09, an advisory process in use (two advisories published in December 2026). `globals`: released 2026-12-01, security policy in the repository. **`eslint-plugin-astro` and `astro-eslint-parser` have one maintainer and no security policy file** (checked through the GitHub API on 2026-12-13), which AGENTS.md section 2.1 admits only with the maintainer's explicit approval and a documented exception: the maintainer approved it on 2026-12-14, see "Exception for `eslint-plugin-astro` (D-DD32)" above. |
 | Compatibility | Node.js 26.15.0 in the pinned image: `npm ci --offline --ignore-scripts`, `npm ls --all` exit 0, `npm run lint` (brand check, content lint, ESLint with 0 warnings), `npm run typecheck`, `npm test` and `npm run build` pass; Lighthouse ran on the Playwright image's Node.js 26.14.0 over all 35 built pages. |
 | Vulnerabilities | `npm audit` (2026-12-13): 6 moderate, 0 high, 0 critical; the six are the `css-what` findings of the DD.1 record, unchanged; the new entries add none. The audit gate (`frontend/scripts/audit-gate.mjs` against `docs-site/`) passes with `audit-exceptions.json` `[]`. OSV and GitHub advisories for the six direct dependencies at these versions: none open (Lighthouse's two are fixed, above). |
 | Licence | The 153 new entries: MIT 111, Apache-2.0 22, BSD-2-Clause 6, BSD-3-Clause 6, ISC 4, BlueOak-1.0.0 3, `(MIT OR CC0-1.0)` 1 (`type-fest`); all development, all already on the allowlist of `scripts/check-docs-site.py`. Lighthouse depends on `axe-core` 4.14.1 (MPL-2.0), the copy the accessibility suite already has (deduplicated, no new entry). None ships. This record does not decide legal compatibility (Q-A04). |
@@ -1873,14 +1884,3 @@ maintainer; it is reviewed on 2027-03-13; and the fallback below applies when it
 | Alternatives | Lighthouse CI (`@lhci/cli` 0.17.0, 2026-12-09) was measured in a scratch copy and **not admitted**: it adds 333 entries instead of 153 (180 more than Lighthouse alone, which it pins exactly), among them `proxy-agent` with `pac-proxy-agent`, `pac-resolver` and `socks-proxy-agent`, `express`, `inquirer` and `argparse` (PSF-2.0, not on the allowlist), and its value over the Node API is the upload and server workflow that the plan does not want (no result leaves the job). The Node API with a 150-line runner gives the scores, the per-page byte budget and the reports without them. For ESLint, the dashboard's 9.39.5 would keep one line in the repository, but every `eslint-plugin-astro` release since 2.0 requires `eslint >=10.0.0`; the last one that accepts ESLint 9 is 1.7.0 (2026-04-07), which no longer receives fixes. |
 | Install scripts | None among the new entries; `fsevents` stays the only allowlisted entry. Scripts never run (`ignore-scripts`). |
 | Provenance | sha512 `integrity` for every entry; `npm audit signatures` (host npm against the public registry, 2026-12-13): 590 installed packages with verified registry signatures, 193 with verified provenance attestations, among them `lighthouse`, `typescript-eslint` and `eslint-plugin-astro`. No `overrides`, `legacy-peer-deps` or `force`. |
-
-**The failure signal (maintainer decision 47, 2026-12-13; ADR-040 decision 10).** While alert email
-fails, the same check also receives `POST <ping URL>/fail` (the receiver `heartbeat-fail`, at most
-every 4 to 5 minutes): the same headers and Alertmanager's default webhook message for the one alert
-`HookRelayAlertEmailFailing` (labels `alertname`, `environment` and `severity` (`critical`), the
-fixed annotations of `deploy/alerts/hookrelay.rules.yml`, the same two tunnel URLs), never tenant data
-or a credential. Nothing else changes: no new service, account, credential, address or port. The
-`/fail` endpoint and its methods are documented in Healthchecks.io's "Pinging API" and "Signaling
-failures" pages (checked 2026-12-13); how a failure signal changes a check's state was read in the
-open-source code (v5.0.3, `hc/api/models.py`), not verified against the hosted service; the beta host's
-procedure in deploy/README.md proves it once.
