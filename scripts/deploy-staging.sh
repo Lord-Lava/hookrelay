@@ -71,12 +71,15 @@ Usage:
   scripts/deploy-staging.sh --plan
   scripts/deploy-staging.sh --status
   scripts/deploy-staging.sh [--resume]
+  scripts/deploy-staging.sh --recheck 13
 
 Options:
   --plan     Print the ordered sections without changing anything.
   --status   Show local checkpoints and the last UTC event.
   --resume   Resume from the first section without a successful checkpoint (default).
   --recover-boot  Explicit operator-assisted recovery after a VM reboot.
+  --recheck 13    Re-run only §13's read-only assertions on the started, unlocked host. Changes no
+                  deployment state and no checkpoint; only the result is logged.
 
 If §19 was interrupted, inspect the private drill-policy-name marker. Verify no restore/drill
 is active and no drill containers/volumes/network remain; remove its tmpfs credential directory,
@@ -102,7 +105,11 @@ on_exit() {
   local rc=$?
   if [ -n "$CURRENT_STEP" ] && [ "$rc" -ne 0 ]; then
     event "$CURRENT_STEP" FAILED "exit=$rc"
-    printf '\ndeploy-staging: stopped in section %s; successful earlier sections remain checkpointed.\n' "$CURRENT_STEP" >&2
+    if [ "$CURRENT_STEP" = recheck-13 ]; then
+      printf '\ndeploy-staging: the §13 re-verification failed; no checkpoint was changed.\n' >&2
+    else
+      printf '\ndeploy-staging: stopped in section %s; successful earlier sections remain checkpointed.\n' "$CURRENT_STEP" >&2
+    fi
   fi
   if [ "$DRILL_POLICY_ACTIVE" -eq 1 ]; then
     warn "Drill policy may still exist. Do not revoke while a drill is active. Follow §19 recovery instructions; expiry is bounded to 12 hours."
@@ -227,8 +234,11 @@ PY
     die "staging dump identity does not match HR_STAGING_DUMPS_RECIPIENT"
 }
 
+# Modes: init (create, or require an identical manifest) and recheck (an existing manifest whose
+# inputs match except the store and the operator address, which the game day's rotations and the
+# operator's network change without making it another deployment; --recheck 13 changes nothing).
 initialise_manifest() {
-  local store_sha rc_sha
+  local mode=${1:-init} store_sha rc_sha
   store_sha=$(python3 - "$HR_STAGING_STORE_FILE" <<'PY'
 import hashlib, sys
 h=hashlib.sha256()
@@ -240,21 +250,31 @@ PY
   rc_sha=$(git ls-remote --tags https://github.com/Lord-Lava/hookrelay.git "refs/tags/$RC^{}" | awk 'NR==1 {print $1}')
   [ -n "$rc_sha" ] || die "could not resolve annotated tag $RC"
   [ "$rc_sha" = "$EXPECTED_RC_SHA" ] || die "$RC resolves to $rc_sha, expected $EXPECTED_RC_SHA"
-  python3 - "$MANIFEST" "$RC" "$N1" "$HR_RG" "$HR_STAGING_BACKUP_ACCOUNT" \
+  python3 - "$MANIFEST" "$mode" "$RC" "$N1" "$HR_RG" "$HR_STAGING_BACKUP_ACCOUNT" \
     "$HR_OPERATOR_IP" "$HR_STAGING_HOST_RECIPIENT" "$HR_STAGING_DUMPS_RECIPIENT" \
     "$store_sha" "$rc_sha" "$SUBSCRIPTION_ID" "$HR_ACME_EMAIL" "$HR_STAGING_MAINTAINER_RECIPIENT" "$SCHEMA" <<'PY'
 import json, os, sys
-path, rc, n1, rg, account, operator_ip, host_recipient, dump_recipient, store_sha, rc_sha, subscription, email, maintainer, schema = sys.argv[1:]
+path, mode, rc, n1, rg, account, operator_ip, host_recipient, dump_recipient, store_sha, rc_sha, subscription, email, maintainer, schema = sys.argv[1:]
 current = {
   "rc": rc, "n1": n1, "resource_group": rg, "backup_account": account,
   "operator_ip": operator_ip, "host_recipient": host_recipient,
   "dump_recipient": dump_recipient, "store_sha256": store_sha, "rc_commit": rc_sha,
   "subscription": subscription, "acme_email": email, "maintainer": maintainer, "schema": schema
 }
-if os.path.exists(path):
+different = "deployment state belongs to different inputs; do not reuse it. Choose a new GD_LOCAL after investigating."
+if mode == "recheck":
+    if not os.path.exists(path):
+        raise SystemExit("no deployment manifest; --recheck 13 needs the state of the deployment")
+    old = json.load(open(path, encoding="utf-8"))
+    stable = lambda d: {k: v for k, v in d.items() if k not in ("store_sha256", "operator_ip")}
+    if stable(old) != stable(current):
+        raise SystemExit(different)
+elif mode != "init":
+    raise SystemExit("unknown manifest mode")
+elif os.path.exists(path):
     old = json.load(open(path, encoding="utf-8"))
     if old != current:
-        raise SystemExit("deployment state belongs to different inputs; do not reuse it. Choose a new GD_LOCAL after investigating.")
+        raise SystemExit(different)
 else:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -1016,6 +1036,13 @@ unlock_and_deploy() {
     die "staging host identity no longer matches its recipient"
   confirm "Unlock and deploy v0.3.0 on hr-staging? The identity will be piped on stdin and never copied to the VM."
   ssh "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < "$HR_STAGING_HOST_AGEKEY"
+  verify_first_start
+  verify_section13
+}
+
+# The first start only: nine running, healthy containers, none restarted. Not part of --recheck 13,
+# because later operations (the game day's fault injections) legitimately restart containers.
+verify_first_start() {
   remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
@@ -1035,29 +1062,147 @@ for id in $ids; do
   esac
   [ "$restarts" = 0 ] || { echo "container restarted during first deployment" >&2; exit 1; }
 done
-deploy/bin/deploy.sh --check
-latest=$(python3 -c 'import pathlib,re; v=[int(m[1]) for p in pathlib.Path("backend/src/main/resources").rglob("V*__*.sql") if (m:=re.match(r"V(\d+)__",p.name))]; assert v; print(max(v))')
-actual=$(compose exec -T postgres psql -U hookrelay -d hookrelay -At -v ON_ERROR_STOP=1 -c 'SELECT max(version::int) FROM flyway_schema_history WHERE success')
-[ "$actual" = "$latest" ]
-[ "$(compose exec -T postgres psql -U postgres -d keycloak -At -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM realm WHERE name = 'hookrelay'")" = 1 ]
-compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET /actuator/health/readiness HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; cat <&3' | sed -n '1p' | grep -E '^HTTP/1\.[01] 200'
-[ "$(docker volume inspect hookrelay-prod_postgres_data --format '{{.Mountpoint}}' | cut -d/ -f2-5)" = 'srv/hookrelay-data/docker/volumes' ]
-state=$(deploy/bin/host-state.py status)
-printf '%s\n' "$state"
-grep -q '^host: unlocked' <<< "$state" || { echo "host is not unlocked" >&2; exit 1; }
-temporary_secrets=$(find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' -o -name '.restore.*' -o -name '.drill.*' \) -print -quit)
-if [ -n "$temporary_secrets" ]; then
-  echo "temporary secret/render directory remains" >&2; exit 1
-fi
-compose exec -T backend sh -c '[ -z "${JAVA_TOOL_OPTIONS:-}" ]'
-ssl_count=$(compose exec -T backend env | awk 'BEGIN{IGNORECASE=1} /SSLBUNDLE|SSL_BUNDLE|SPRING_SSL|TRUSTSTORE/{n++} END{print n+0}')
-[ "$ssl_count" = 0 ] || { echo "unexpected SSL bundle/truststore environment variable" >&2; exit 1; }
-prom() { compose exec -T prometheus wget -qO- "http://127.0.0.1:9090$1"; }
-am() { compose exec -T alertmanager wget -qO- "http://127.0.0.1:9093$1"; }
-prom /api/v1/targets | python3 -c 'import json,sys; d=json.load(sys.stdin); got=sorted((x["labels"]["job"],x["health"]) for x in d["data"]["activeTargets"]); print(got); assert got == [("hookrelay-backend","up"),("prometheus","up"),("rabbitmq","up")]'
-am /api/v2/alerts | python3 -c 'import json,sys; d=json.load(sys.stdin); a=[x for x in d if x["labels"].get("alertname")=="HookRelayAlertingHeartbeat"]; assert len(a)==1 and a[0]["status"]["state"]=="active" and [r["name"] for r in a[0]["receivers"]]==["heartbeat"]; print("private heartbeat route active")'
-compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093
-compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)["database"] == "ok"'
+printf 'nine application containers running and healthy, none restarted\n'
+REMOTE
+}
+
+# §13's assertions (runbook section 13), read-only so that --recheck 13 can repeat them on a live
+# host. Every check runs and prints one PASS or FAIL line; any FAIL fails the script. Each check
+# fails explicitly (no errexit inside `if`), and the output holds versions, status lines, counts
+# and fixed messages, never an environment value or a secret.
+verify_section13() {
+  remote_script "$APP_VM" <<'REMOTE'
+set -uo pipefail
+unset PYTHONOPTIMIZE
+cd /opt/hookrelay || exit 1
+compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml -f deploy/compose.alert-private.yml "$@"; }
+fails=0
+check() {
+  local name=$1 out
+  shift
+  if out=$("$@" 2>&1); then
+    printf 'PASS  %-20s %s\n' "$name" "$(printf '%s' "$out" | tail -n 1)"
+  else
+    printf 'FAIL  %-20s %s\n' "$name" "$(printf '%s' "$out" | tail -n 1)"
+    fails=$((fails + 1))
+  fi
+}
+c_deploy_check() { deploy/bin/deploy.sh --check | tail -n 1; }
+c_flyway() {
+  local latest actual
+  latest=$(python3 -I -c 'import pathlib,re; v=[int(m[1]) for p in pathlib.Path("backend/src/main/resources").rglob("V*__*.sql") if (m:=re.match(r"V(\d+)__",p.name))]; assert v; print(max(v))') || return 1
+  actual=$(compose exec -T postgres psql -U hookrelay -d hookrelay -At -v ON_ERROR_STOP=1 -c 'SELECT max(version::int) FROM flyway_schema_history WHERE success') || return 1
+  [ "$actual" = "$latest" ] || { echo "Flyway at V$actual, the release's newest migration is V$latest"; return 1; }
+  echo "V$actual (newest in the release: V$latest)"
+}
+c_realm() {
+  local rows
+  rows=$(compose exec -T postgres psql -U postgres -d keycloak -At -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM realm WHERE name = 'hookrelay'") || return 1
+  [ "$rows" = 1 ] || { echo "realm hookrelay rows: $rows"; return 1; }
+  echo "realm hookrelay present"
+}
+c_readiness() {
+  compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET /actuator/health/readiness HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; sed -n 1p <&3' |
+    tr -d '\r' | grep -E '^HTTP/1\.[01] 200'
+}
+c_pg_volume() {
+  # The volume the environment file names: a real restore (GD-4) switches it to a new volume.
+  local volume mountpoint
+  volume=$(sed -n 's/^HOOKRELAY_PG_VOLUME=//p' deploy/.env.prod | tail -n 1)
+  [[ "$volume" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "HOOKRELAY_PG_VOLUME is missing or invalid"; return 1; }
+  mountpoint=$(docker volume inspect "$volume" --format '{{.Mountpoint}}') || return 1
+  [[ "$mountpoint" == /srv/hookrelay-data/docker/volumes/* ]] || { echo "$volume is not on the data disk"; return 1; }
+  echo "$volume on the data disk"
+}
+c_unlocked() { deploy/bin/host-state.py status | grep '^host: unlocked'; }
+c_no_residue() {
+  local residue
+  residue=$(find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' -o -name '.restore.*' -o -name '.drill.*' \) -print -quit) || return 1
+  [ -z "$residue" ] || { echo "a temporary secret or render directory remains"; return 1; }
+  echo "no temporary secret directories"
+}
+c_java_tool_options() { compose exec -T backend sh -c '[ -z "${JAVA_TOOL_OPTIONS:-}" ]' && echo "JAVA_TOOL_OPTIONS empty"; }
+c_no_ssl_env() {
+  # The environment stays in this variable: only the count is printed, never a name or value.
+  local backend_env count
+  backend_env=$(compose exec -T backend env) || { echo "could not read the backend environment"; return 1; }
+  count=$(grep -ciE 'SSLBUNDLE|SSL_BUNDLE|SPRING_SSL|TRUSTSTORE' <<< "$backend_env" || true)
+  [ "$count" = 0 ] || { echo "$count SSL bundle or truststore variable(s)"; return 1; }
+  echo "no SSL bundle or truststore variable"
+}
+c_prom_targets() {
+  compose exec -T prometheus wget -qO- http://127.0.0.1:9090/api/v1/targets | python3 -I -c 'import json,sys
+got=sorted((x["labels"]["job"],x["health"]) for x in json.load(sys.stdin)["data"]["activeTargets"])
+assert got==[("hookrelay-backend","up"),("prometheus","up"),("rabbitmq","up")], got
+print(got)'
+}
+c_heartbeat_route() {
+  compose exec -T alertmanager wget -qO- http://127.0.0.1:9093/api/v2/alerts | python3 -I -c 'import json,sys
+a=[x for x in json.load(sys.stdin) if x["labels"].get("alertname")=="HookRelayAlertingHeartbeat"]
+assert len(a)==1 and a[0]["status"]["state"]=="active" and [r["name"] for r in a[0]["receivers"]]==["heartbeat"], "heartbeat route"
+print("private heartbeat route active")'
+}
+c_grafana() {
+  compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health | python3 -I -c 'import json,sys
+assert json.load(sys.stdin)["database"]=="ok", "Grafana database not ok"
+print("database ok")'
+}
+c_ssl_bundle_config() {
+  python3 -I - <<'PY'
+from pathlib import Path
+hits=[(p.name,line.strip()) for p in sorted(Path("backend/src/main/resources").glob("application*.yml")) for line in p.read_text(encoding="utf-8").splitlines() if "ssl-bundle:" in line]
+bad=sorted({name for name,line in hits if name!="application.yml" or not line.startswith("#")})
+assert not bad,"ssl-bundle: set outside a comment line of application.yml: "+" ".join(bad)
+print("ssl-bundle: only in comment lines of application.yml (%d)" % len(hits))
+PY
+}
+c_compose_ports() {
+  compose config --format json | python3 -I -c 'import json,sys
+s=json.load(sys.stdin)["services"]
+published=sorted(n for n,v in s.items() if v.get("ports"))
+assert published==["caddy"],"services with published ports: "+" ".join(published)
+got=sorted((str(p.get("published")),p.get("protocol","tcp"),p.get("host_ip","")) for p in s["caddy"]["ports"])
+assert got==[("443","tcp","0.0.0.0"),("443","udp","0.0.0.0"),("80","tcp","0.0.0.0")],"caddy publishes "+repr(got)
+print("only caddy publishes: 80/tcp, 443/tcp, 443/udp on 0.0.0.0")'
+}
+c_compose_profiles() {
+  compose config --format json | python3 -I -c 'import json,sys
+s=json.load(sys.stdin)["services"]
+named=sorted(n for n,v in s.items() if v.get("profiles"))
+assert not named,"services with Compose profiles: "+" ".join(named)
+print("no Compose profiles (%d services)" % len(s))'
+}
+c_spring_profile() {
+  compose config --format json | python3 -I -c 'import json,sys
+e=json.load(sys.stdin)["services"]["backend"].get("environment") or {}
+assert e.get("SPRING_PROFILES_ACTIVE")=="prod","backend SPRING_PROFILES_ACTIVE is not prod"
+print("backend SPRING_PROFILES_ACTIVE=prod")'
+}
+c_amtool_heartbeat() {
+  local listing
+  listing=$(compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093) || return 1
+  grep -q 'HookRelayAlertingHeartbeat' <<< "$listing" || { echo "amtool does not list HookRelayAlertingHeartbeat"; return 1; }
+  echo "amtool lists HookRelayAlertingHeartbeat"
+}
+check deploy-check       c_deploy_check
+check flyway             c_flyway
+check keycloak-realm     c_realm
+check readiness          c_readiness
+check pg-volume          c_pg_volume
+check host-unlocked      c_unlocked
+check no-residue         c_no_residue
+check java-tool-options  c_java_tool_options
+check no-ssl-env         c_no_ssl_env
+check prom-targets       c_prom_targets
+check heartbeat-route    c_heartbeat_route
+check grafana            c_grafana
+check ssl-bundle-config  c_ssl_bundle_config
+check compose-ports      c_compose_ports
+check compose-profiles   c_compose_profiles
+check spring-profile     c_spring_profile
+check amtool-heartbeat   c_amtool_heartbeat
+date -u '+checked at %Y-%m-%dT%H:%M:%SZ'
+if [ "$fails" = 0 ]; then echo 'SECTION 13: ALL PASS'; else echo "SECTION 13: $fails FAILED"; exit 1; fi
 REMOTE
 }
 
@@ -1618,13 +1763,33 @@ assert_live_prereqs() {
   fi
 }
 
+# --recheck 13: §13's read-only assertions again, for example after the §13 checkpoint was written
+# without them (the stdin drain fixed in remote_script). No boot guard: the host has normally been
+# started and unlocked again since §13. Writes no checkpoint and no deployment state; logs the result.
+recheck_section13() {
+  [ -f "$MANIFEST" ] && [ -f "$KNOWN_HOSTS" ] && [ ! -L "$KNOWN_HOSTS" ] && [ -s "$KNOWN_HOSTS" ] ||
+    die "no deployment state with SSH trust at $STATE_DIR; --recheck 13 runs only after §13"
+  is_done 13 || die "§13 has no checkpoint; run the deployment first"
+  initialise_manifest recheck
+  assert_scope
+  CURRENT_STEP=recheck-13
+  event recheck-13 STARTED
+  note "§13 re-verification (read-only; no checkpoint changes)"
+  verify_section13
+  event recheck-13 PASS
+  CURRENT_STEP=""
+  printf '\n§13 re-verification passed. No checkpoint or deployment state was changed.\n'
+}
+
 main() {
+  local mode=deploy
   case "${1:-}" in
     --help|-h) usage; return 0 ;;
     --plan) plan; return 0 ;;
     --status) status; return 0 ;;
     ""|--resume) ;;
     --recover-boot) RECOVER_BOOT=1 ;;
+    --recheck) [ "${2:-}" = 13 ] && [ "$#" = 2 ] || { usage >&2; return 2; }; mode=recheck ;;
     *) usage >&2; return 2 ;;
   esac
   require_env
@@ -1632,6 +1797,7 @@ main() {
   [[ "$SUBSCRIPTION_ID" =~ ^[a-fA-F0-9-]{36}$ ]] || die "invalid Azure subscription ID"
   [ ! -L "$MANIFEST" ] && [ ! -L "$BOOT_FILE" ] || die "symlinked manifest/boot state refused"
   if [ ! -f "$MANIFEST" ] && [ -n "$(ls -A "$CHECKPOINT_DIR")" ]; then die "orphaned checkpoints without a manifest"; fi
+  if [ "$mode" = recheck ]; then recheck_section13; return 0; fi
   initialise_manifest
   assert_scope
   validate_store

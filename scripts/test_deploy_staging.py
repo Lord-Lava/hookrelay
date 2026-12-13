@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline regression tests. No Azure, network, Docker or SSH operations are executed."""
+import json
 import os
 import re
 import subprocess
@@ -32,6 +33,38 @@ FAKE_UNAME=$host exec bash -c "$command"
     # Reads all of its standard input, as `docker compose exec -T` forwards it to the container.
     'drain': '#!/usr/bin/env bash\ncat >/dev/null\necho drained\n',
 }
+
+# Prepended to the real §13 remote script: the host checkout lives in FAKE_ROOT, and Docker answers
+# from fixtures. Each FIX_* variable injects one deviation.
+SECTION13_FAKES = r"""
+cd() { builtin cd "$FAKE_ROOT"; }
+find() { printf '%s' "${FIX_RESIDUE:-}"; }
+docker() {
+    if [ "$1" = volume ]; then printf '/srv/hookrelay-data/docker/volumes/%s/_data\n' "$3"; return; fi
+    [ "$1" = compose ] || return 90
+    shift
+    while [ "$1" = --env-file ] || [ "$1" = -f ]; do shift 2; done
+    case "$1" in
+        config) printf '%s\n' "$FIX_COMPOSE_JSON"; return ;;
+        exec) [ "$2" = -T ] || return 93; shift 2 ;;
+        *) return 91 ;;
+    esac
+    local service=$1
+    shift
+    case "$service:$*" in
+        postgres:*flyway_schema_history*) echo "${FIX_FLYWAY:-61}" ;;
+        postgres:*realm*) echo 1 ;;
+        backend:bash*) printf 'HTTP/1.1 200 \r\n' ;;
+        backend:sh*) return "${FIX_JAVA_TOOL_OPTIONS_STATUS:-0}" ;;
+        backend:env) [ -z "${FIX_ENV_FAILS:-}" ] || return 1; printf 'PATH=/usr/bin\nHOSTNAME=backend\n%s' "${FIX_EXTRA_ENV:-}" ;;
+        prometheus:*) printf '%s' '{"data":{"activeTargets":[{"labels":{"job":"hookrelay-backend"},"health":"up"},{"labels":{"job":"prometheus"},"health":"up"},{"labels":{"job":"rabbitmq"},"health":"up"}]}}' ;;
+        alertmanager:wget*) printf '%s' '[{"labels":{"alertname":"HookRelayAlertingHeartbeat"},"status":{"state":"active"},"receivers":[{"name":"heartbeat"}]}]' ;;
+        alertmanager:amtool*) printf 'Alertname                   Starts At\nHookRelayAlertingHeartbeat  2026-12-14 08:00:00 UTC\n' ;;
+        grafana:*) printf '%s' '{"database":"ok"}' ;;
+        *) echo "unexpected fake docker call: $service $*" >&2; return 92 ;;
+    esac
+}
+"""
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):
@@ -166,7 +199,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_caddy_without_healthcheck_must_still_be_running(self):
         for receiver in (True, False):
-            section='deploy_receiver()' if receiver else 'unlock_and_deploy()'
+            section='deploy_receiver()' if receiver else 'verify_first_start()'
             prefix='ids=$(docker compose' if receiver else 'ids=$(compose ps -q)'
             start=SOURCE.index(prefix, SOURCE.index(section))
             end=SOURCE.index('\ndone\n',start)+len('\ndone\n')
@@ -252,6 +285,164 @@ docker() {
         for line in heredocs:
             self.assertRegex(line, r"^\s*(\w+=\$\()?remote_script ")
         self.assertFalse([line for line in code if 'bash -s' in line])
+
+    # ==================== SECTION 13 ASSERTION TESTS ====================
+
+    def section13(self, compose=None, files=None, **fixtures):
+        """Runs the real §13 remote script locally against fake Docker and host tools."""
+        self.bash('remote_script() { cat > "$FAKE_LOG/section13.sh"; }; verify_section13')
+        host = self.root / 'host'
+        defaults = {
+            'deploy/bin/deploy.sh': '#!/bin/sh\n[ -z "$FIX_DEPLOY_FAILS" ] || exit 1\necho "deploy: environment, secrets, host firewall and Compose configuration are valid"\n',
+            'deploy/bin/host-state.py': '#!/bin/sh\necho "host: unlocked at 2026-12-14T08:00:00Z"\necho "backup-full: OVERDUE"\n',
+            'deploy/.env.prod': 'HOOKRELAY_ENVIRONMENT=staging\nHOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data\n',
+            'backend/src/main/resources/application.yml': 'hookrelay:\n  delivery:\n    transport:\n      # ssl-bundle: optional bundle\n',
+            'backend/src/main/resources/db/migration/V7__early.sql': '',
+            'backend/src/main/resources/db/migration/V61__latest.sql': '',
+        }
+        for name, body in dict(defaults, **(files or {})).items():
+            path = host / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+            path.chmod(0o755)
+        caddy_ports = [{'published': '80', 'target': 80, 'protocol': 'tcp', 'host_ip': '0.0.0.0'},
+                       {'published': '443', 'target': 443, 'protocol': 'tcp', 'host_ip': '0.0.0.0'},
+                       {'published': '443', 'target': 443, 'protocol': 'udp', 'host_ip': '0.0.0.0'}]
+        config = compose or {'services': {'caddy': {'ports': caddy_ports},
+                                          'backend': {'environment': {'SPRING_PROFILES_ACTIVE': 'prod'}},
+                                          'postgres': {}}}
+        env = dict(self.env, FAKE_ROOT=str(host), FIX_COMPOSE_JSON=json.dumps(config), FIX_DEPLOY_FAILS='')
+        env.update(fixtures)
+        body = (self.root / 'section13.sh').read_text()
+        return subprocess.run(['bash', '-c', SECTION13_FAKES + body], env=env, capture_output=True, text=True,
+                              timeout=60, stdin=subprocess.DEVNULL)
+
+    def test_givenHealthyHost_whenSection13Runs_thenEverySeventeenChecksPass(self):
+        r = self.section13()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count('PASS  '), 17, r.stdout)
+        self.assertIn('SECTION 13: ALL PASS', r.stdout)
+        for name in ('deploy-check', 'flyway', 'keycloak-realm', 'readiness', 'pg-volume', 'host-unlocked',
+                     'no-residue', 'java-tool-options', 'no-ssl-env', 'prom-targets', 'heartbeat-route', 'grafana',
+                     'ssl-bundle-config', 'compose-ports', 'compose-profiles', 'spring-profile', 'amtool-heartbeat'):
+            self.assertRegex(r.stdout, rf'(?m)^PASS  {re.escape(name)} ')
+        self.assertIn('V61 (newest in the release: V61)', r.stdout)
+
+    def test_givenOneFailingCheck_whenSection13Runs_thenOtherChecksStillRunAndScriptFails(self):
+        r = self.section13(FIX_DEPLOY_FAILS='1')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertRegex(r.stdout, r'(?m)^FAIL  deploy-check ')
+        self.assertEqual(r.stdout.count('PASS  '), 16, r.stdout)
+        self.assertIn('SECTION 13: 1 FAILED', r.stdout)
+
+    def test_givenUnreadableBackendEnvironment_whenSection13Runs_thenSslCheckFailsInsteadOfCountingZero(self):
+        r = self.section13(FIX_ENV_FAILS='1')
+        self.assertRegex(r.stdout, r'(?m)^FAIL  no-ssl-env ')
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_givenTruststoreVariable_whenSection13Runs_thenFailsWithCountOnly(self):
+        for variable in ('SPRING_SSL_BUNDLE_JKS_X=NEVER_PRINT_ME', 'javax_net_ssl_trustStore=NEVER_PRINT_ME'):
+            with self.subTest(variable=variable.split('=')[0]):
+                r = self.section13(FIX_EXTRA_ENV=variable + '\n')
+                self.assertRegex(r.stdout, r'(?m)^FAIL  no-ssl-env +1 SSL bundle')
+                self.assertNotIn('NEVER_PRINT_ME', r.stdout + r.stderr)
+
+    def test_givenRunbookDeviation_whenSection13Runs_thenTheMatchingCheckFails(self):
+        ports = [{'published': '80', 'protocol': 'tcp', 'host_ip': '0.0.0.0'},
+                 {'published': '443', 'protocol': 'tcp', 'host_ip': '0.0.0.0'},
+                 {'published': '443', 'protocol': 'udp', 'host_ip': '0.0.0.0'}]
+        cases = {
+            'flyway': dict(FIX_FLYWAY='60'),
+            'no-residue': dict(FIX_RESIDUE='/run/hookrelay/.unlock.x'),
+            'java-tool-options': dict(FIX_JAVA_TOOL_OPTIONS_STATUS='1'),
+            'compose-ports': dict(compose={'services': {'caddy': {'ports': ports}, 'backend': {
+                'ports': [{'published': '9090', 'protocol': 'tcp'}], 'environment': {'SPRING_PROFILES_ACTIVE': 'prod'}}}}),
+            'compose-profiles': dict(compose={'services': {'caddy': {'ports': ports}, 'backend': {
+                'profiles': ['debug'], 'environment': {'SPRING_PROFILES_ACTIVE': 'prod'}}}}),
+            'spring-profile': dict(compose={'services': {'caddy': {'ports': ports}, 'backend': {
+                'environment': {'SPRING_PROFILES_ACTIVE': 'dev'}}}}),
+            'ssl-bundle-config': dict(files={'backend/src/main/resources/application-prod.yml': 'x:\n  ssl-bundle: custom\n'}),
+        }
+        for name, fixture in cases.items():
+            with self.subTest(check=name):
+                r = self.section13(**fixture)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertRegex(r.stdout, rf'(?m)^FAIL  {re.escape(name)} ')
+                self.assertIn('SECTION 13: 1 FAILED', r.stdout)
+
+    def test_givenRestoredVolumeName_whenSection13Runs_thenThePgVolumeIsReadFromTheEnvironmentFile(self):
+        env_file = 'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data-20261214T101500Z\n'
+        r = self.section13(files={'deploy/.env.prod': env_file})
+        self.assertRegex(r.stdout, r'(?m)^PASS  pg-volume +hookrelay-prod_postgres_data-20261214T101500Z on the data disk')
+
+    def recheck_state(self):
+        self.checkpoint('03').write_text('2026-12-13T08:00:00Z ATTESTED\n')
+        self.checkpoint('13').write_text('2026-12-13T10:00:00Z PASS\n')
+        (self.state / 'manifest.json').write_text('{}\n')
+        (self.state / 'known_hosts').write_text('hr-staging ssh-ed25519 AAAAfixture\n')
+        return {p.name: p.read_text() for p in (self.state / 'checkpoints').iterdir()}
+
+    def test_givenSection13Checkpoint_whenRecheck_thenRunsAssertionsAndKeepsCheckpoints(self):
+        before = self.recheck_state()
+        r = self.bash('initialise_manifest() { [ "$1" = recheck ]; }; assert_scope() { :; }; verify_section13() { echo SECTION13_RAN; }; recheck_section13')
+        self.assertIn('SECTION13_RAN', r.stdout)
+        self.assertEqual(before, {p.name: p.read_text() for p in (self.state / 'checkpoints').iterdir()})
+        self.assertIn('step=recheck-13 status=PASS', (self.state / 'deploy.log').read_text())
+
+    def test_givenFailingAssertion_whenRecheck_thenLogsFailureAndKeepsCheckpoints(self):
+        before = self.recheck_state()
+        r = self.bash('initialise_manifest() { :; }; assert_scope() { :; }; verify_section13() { return 1; }; recheck_section13', success=False)
+        self.assertIn('no checkpoint was changed', r.stderr)
+        self.assertEqual(before, {p.name: p.read_text() for p in (self.state / 'checkpoints').iterdir()})
+        self.assertIn('step=recheck-13 status=FAILED', (self.state / 'deploy.log').read_text())
+
+    def test_givenNoSection13Checkpoint_whenRecheck_thenRefusedWithoutRunningAssertions(self):
+        self.recheck_state()
+        self.checkpoint('13').unlink()
+        r = self.bash('initialise_manifest() { :; }; assert_scope() { :; }; verify_section13() { echo SECTION13_RAN; }; recheck_section13', success=False)
+        self.assertNotIn('SECTION13_RAN', r.stdout)
+
+    def test_givenRecheckWithExtraArgument_whenMainParses_thenUsageError(self):
+        for args in (['--recheck'], ['--recheck', '12'], ['--recheck', '13', 'extra']):
+            with self.subTest(args=args):
+                r = subprocess.run(['bash', str(SCRIPT), *args], env=self.env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(r.returncode, 2, r.stderr)
+
+    def manifest_env(self, **overrides):
+        store = self.root / 'store.enc.yaml'
+        if not store.exists():
+            store.write_text('fixture: ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]\n')
+        values = dict(RC='v0.3.0', N1='v0.2.1', HR_RG='hookrelay-staging', HR_STAGING_BACKUP_ACCOUNT='exampleaccount',
+                      HR_OPERATOR_IP='192.0.2.10', HR_STAGING_HOST_RECIPIENT='age1' + 'a' * 58,
+                      HR_STAGING_DUMPS_RECIPIENT='age1' + 'd' * 58, HR_STAGING_STORE_FILE=str(store),
+                      HR_ACME_EMAIL='operator@example.invalid', HR_STAGING_MAINTAINER_RECIPIENT='age1' + 'b' * 58)
+        values.update(overrides)
+        return values
+
+    MANIFEST_MOCKS = ("SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000000\n"
+                      "git() { printf '262fa2f66f80b7d87f049a013078b8dd7308f18c\\trefs/tags/v0.3.0^{}\\n'; }\n")
+
+    def test_givenChangedStoreOrAddress_whenManifestRechecked_thenAcceptedWithoutRewriting(self):
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=self.manifest_env())
+        manifest = (self.state / 'manifest.json').read_text()
+        (self.root / 'store.enc.yaml').write_text('rotated: ENC[AES256_GCM,data:ZGVm,iv:YWJj,tag:YWJj,type:str]\n')
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', success=False, env=self.manifest_env())
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', env=self.manifest_env(HR_OPERATOR_IP='198.51.100.20'))
+        self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
+
+    def test_givenOtherChangedInput_whenManifestRechecked_thenRefused(self):
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=self.manifest_env())
+        for name, value in (('HR_STAGING_BACKUP_ACCOUNT', 'otheraccount'), ('HR_ACME_EMAIL', 'other@example.invalid'),
+                            ('HR_STAGING_DUMPS_RECIPIENT', 'age1' + 'e' * 58)):
+            with self.subTest(changed=name):
+                r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', success=False,
+                              env=self.manifest_env(**{name: value}))
+                self.assertIn('different inputs', r.stderr)
+
+    def test_givenNoManifest_whenManifestRechecked_thenRefusedAndNothingWritten(self):
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', success=False, env=self.manifest_env())
+        self.assertIn('no deployment manifest', r.stderr)
+        self.assertFalse((self.state / 'manifest.json').exists())
 
     def test_logical_backup_checksums_accept_lf_but_reject_unsafe_names(self):
         start=SOURCE.index("import re,sys\n"+"stamp=sys.argv[2]; names=[]")
