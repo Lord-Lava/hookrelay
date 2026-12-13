@@ -7,11 +7,13 @@ environment (section 1) and the ordered procedure that takes it from "provisione
 to "deployed, backed up, restore-verified and delivering end to end" (sections 3 to 22). The game
 day itself is [staging-game-day.md](staging-game-day.md).
 
-**Status (2026-12-12):** the Azure resources, DNS, the backup storage and the staging secret store
+**Status (2026-12-13):** the Azure resources, DNS, the backup storage and the staging secret store
 were provisioned and verified by the maintainer on 2026-12-11 (section 1.1). Nothing of sections 3
-to 22 has been executed: both staging VMs stay deallocated until R9.1 has passed and a release
-candidate is published. Every command below was checked against the repository's scripts and
-documents on `main` @ `e30ea851`, not run.
+to 22 has been executed: both staging VMs stay deallocated until the release candidate v0.3.0 is
+published. R9.1 has passed (Gate B), and the monitoring stack (pull request #95) and the scripted
+real restore (pull request #97) are merged. Every command below was checked against the
+repository's scripts and documents on `main` @ `262fa2f6`, the commit v0.3.0 is to be tagged on, not
+run.
 
 **Public-repository hygiene.** This repository is public. Following the convention of the
 [deployment log](deployment-log.md) (its header, and how `hr-beta` is recorded there), this
@@ -67,7 +69,7 @@ check of this table was re-run for this document.
 | DNS (checked through 1.1.1.1) | `api.staging.hook-relay.dev`, `app.staging.hook-relay.dev`, `auth.staging.hook-relay.dev` resolve to the application host's address; `receiver.staging.hook-relay.dev` to the receiver host's address. No certificate issued yet |
 | Backup storage | the staging backup storage account (name redacted): StorageV2, Standard LRS, Hot, TLS 1.2 minimum, HTTPS only, anonymous access off; network default deny, no trusted-service bypass, allowing only the staging subnet and the operator's address; container `hookrelay-backups`; blob and container soft delete 7 days; lifecycle rule deleting `hookrelay-backups/logical/` after 21 days |
 | Backup credential | a container SAS (`rwdl`, HTTPS only) under a stored access policy whose name and expiry are in the private record (rotate before the expiry: [deploy/azure/README.md, step 10](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta)); the token exists only encrypted in the staging SOPS store |
-| Staging SOPS store | `hookrelay.staging.enc.yaml` in the private operations repository (branch `main`; commit in the private record); beta and escrow stores unchanged. Nine secrets: `hookrelay.signing.encryption-key`, `spring.datasource.password`, `postgres-superuser-password`, `spring.rabbitmq.password`, `keycloak-db-password`, `keycloak-dashboard-client-secret`, `hookrelay.console.keycloak-admin.client-secret`, `pgbackrest-repo1-azure-key`, `pgbackrest-repo1-cipher-pass`. SMTP stays disabled (no `keycloak-smtp-password`) |
+| Staging SOPS store | `hookrelay.staging.enc.yaml` in the private operations repository (branch `main`; commit in the private record); beta and escrow stores unchanged. Eleven secrets (2026-12-13; the commit is in the private record): the ten required ones, `hookrelay.signing.encryption-key`, `spring.datasource.password`, `postgres-superuser-password`, `spring.rabbitmq.password`, `keycloak-db-password`, `keycloak-dashboard-client-secret`, `hookrelay.console.keycloak-admin.client-secret`, `pgbackrest-repo1-azure-key`, `pgbackrest-repo1-cipher-pass` and `grafana-admin-password` (monitoring, ADR-040), plus the optional `keycloak-smtp-password`, a Resend key restricted to `notify.staging.hook-relay.dev` (maintainer, 2026-12-13). Keycloak SMTP stays **disabled** (`KEYCLOAK_SMTP_ENABLED=false`) for the initial deployment and all of R9.2, so that key is rendered but unused. No `alertmanager-smtp-password` and no `alertmanager-heartbeat-url`: staging's private alert receivers send and ping nothing, and `deploy.sh` refuses a ping URL there |
 | Identities | classic X25519 age identities kept on the operator's workstation only: the staging host identity (recipient `age1p9w06d2x...`) and the staging logical-dump identity (recipient `age1rpzdpked...`); the maintainer identity in the maintainer's custody |
 | Store isolation | 9 of 9 checks passed: the maintainer identity decrypts all three stores, the beta host identity only the beta store, the staging host identity only the staging store |
 | Quota | 6 of 6 regional vCPUs used (beta 2, staging 2, receiver 2); Bsv2 family 6 of 10. No increase is possible and deallocating does not free quota: the sizes above are final for R9.2 ([staging-game-day.md, section 12](staging-game-day.md#12-measurement-window-review-standard_b4s_v2)) |
@@ -76,8 +78,8 @@ check of this table was re-run for this document.
 
 | Item | State | Owner | Section |
 |---|---|---|---|
-| Offline backup of the new staging identities (host and dumps) | **NOT confirmed. Never mark it done without the maintainer's confirmation** | maintainer | handoff |
-| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); no release candidate published yet (it waits for pull request #95) | maintainer | 3 |
+| Backup of the staging identities | **Maintainer-approved deviation (2026-12-13):** the three identities (the staging host and logical-dump age identities and the staging SSH key) were verified and copied to a protected local laptop backup, and the maintainer accepted the residual risk | maintainer | handoff |
+| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the candidate is **v0.3.0**, to be tagged on `main` @ `262fa2f6`, **not published yet** (its tag and release assets do not exist yet) | maintainer | 3 |
 | Application deployment on `hr-staging` | not started | operator | 6 to 13 |
 | Publicly trusted certificates (four names) | not issued | operator | 12, 14 |
 | Keycloak realm configuration, test accounts | not started | operator | 15 |
@@ -85,11 +87,11 @@ check of this table was re-run for this document.
 | Live backup access (stanza, first full backup, WAL archiving, logical dump upload) | not started; the SAS has never been used | operator | 17, 18 |
 | Restore drill on the staging host | not started; needs a read-and-list drill credential that does not exist yet (created at drill time, section 19) | operator, with the maintainer for Azure access | 19 |
 | Staging receiver deployment and its R8.3 acceptance check (criterion 13) | not started | operator | 12, 20 |
-| Monitoring stack (Prometheus, Alertmanager, Grafana) | decided 2026-12-12 (P1); pull request #95 (branch `feature/monitoring-stack`, ADR-040) reviewed on 2026-12-12, interface final, **not merged yet**; the release candidate must include it. Always-on services of `deploy/compose.prod.yml` on network `obs`: Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50` for its scrapes), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; no published port. Staging selects `HOOKRELAY_ALERT_RECEIVER=private` (`deploy/compose.alert-private.yml`: receivers `page` and `ticket` without integrations, no SMTP network); the SSH tunnel to `obs` is not yet exercised on a host | implementation step (merge) | [game day, section 2](staging-game-day.md#2-pre-registered-decisions), sections 2, 11, 13 |
-| Staging SOPS entry of the monitoring stack: `grafana-admin-password` (32 or more letters or digits, different from every other password; required on every host) | not in the staging store yet. `alertmanager-smtp-password` exists only in email mode (beta, production) and is **not** added on staging | maintainer | 10, 11 |
+| Monitoring stack (Prometheus, Alertmanager, Grafana) | decided 2026-12-12 (P1); merged on 2026-12-12 (pull request #95, ADR-040), so v0.3.0 includes it. Always-on services of `deploy/compose.prod.yml` on network `obs`: Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50` for its scrapes), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; no published port. Staging selects `HOOKRELAY_ALERT_RECEIVER=private` (`deploy/compose.alert-private.yml`: receivers `page` and `ticket` without integrations, no SMTP network); the SSH tunnel to `obs` is not yet exercised on a host | implementation step (merge) | [game day, section 2](staging-game-day.md#2-pre-registered-decisions), sections 2, 11, 13 |
+| Staging SOPS entry of the monitoring stack: `grafana-admin-password` (32 or more letters or digits, different from every other password; required on every host) | **in the staging store** (2026-12-13; the commit is in the private record). `alertmanager-smtp-password` and `alertmanager-heartbeat-url` exist only in email mode (beta, production) and are **not** in the staging store. The store is copied to the host only after the v0.3.0 checkout (section 10) | maintainer | 10, 11 |
 | Scripted real restore (`scripts/backup/restore-host.sh`, `restore-point.sh`) | decided 2026-12-12 (P9); merged on 2026-12-12 (pull request #97, R8.5/R8.6) and called by [restore-from-backup.md](../runbooks/restore-from-backup.md). It needs `HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME` (section 11), the volume created before the first deployment (section 11) and the loaded firewall of the checkout (sections 7, 8); not yet run on a host | operator | [game day, GD-4](staging-game-day.md#gd-4-restore-under-load-destructive--runbook-restore-from-backup-g-a1) |
-| Operator of the runbooks (criterion 9) | decided 2026-12-12 (P4): the maintainer, who wrote none of them (agent-authored), with a signed deviation log | maintainer | [game day, section 1](staging-game-day.md#1-roles-rules-and-authority) |
-| Game day GD-1 to GD-7, S-A1 to S-A5, G-A1 to G-A4 | not run | operators | [staging-game-day.md](staging-game-day.md) |
+| Operator of the runbooks (criterion 9) | decided 2026-12-12 (P4): the maintainer, who is both conductor and operator and wrote none of the runbooks (the remediation agents wrote them), with a signed deviation log | maintainer | [game day, section 1](staging-game-day.md#1-roles-rules-and-authority) |
+| Game day GD-1 to GD-7, S-A1 to S-A5, G-A1 to G-A4 | not run | the maintainer (conductor and operator, P4) | [staging-game-day.md](staging-game-day.md) |
 
 ### 1.3 Resource budget
 
@@ -130,7 +132,7 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   ```bash
   # In bash on the workstation. The values are in the private record; nothing here is a secret
   # value, but the account name, the paths and the addresses stay out of the public repository.
-  export RC=v0.3.0   # the published release candidate tag (confirm the tag in section 3)
+  export RC=v0.3.0   # the release candidate tag, on main @ 262fa2f6 (section 3 confirms it is published)
   export N1=v0.2.1   # the release before it (the rollback rehearsal of the game day)
   export HR_RG=hookrelay-staging
   export HR_STAGING_HOST_AGEKEY=      # local path of the staging host identity
@@ -363,7 +365,7 @@ operator's address. Keep a second SSH session open while the policy loads the fi
 install -d -m 0755 /etc/hookrelay
 install -m 0644 /opt/hookrelay/deploy/egress/egress.conf.example /etc/hookrelay/egress.conf
 sed -i "s#^HOOKRELAY_SSH_ALLOW_V4=.*#HOOKRELAY_SSH_ALLOW_V4=<operator address>/32#" /etc/hookrelay/egress.conf
-grep -E '^HOOKRELAY_(SSH_ALLOW_V4|SSH_ALLOW_V6|DNS_RESOLVERS_V4|EDGE_SOURCES_V4|BACKUP_EGRESS_V4|ALERT_SMTP_PORT|ALERT_SMTP_V4)=' /etc/hookrelay/egress.conf
+grep -E '^HOOKRELAY_(SSH_ALLOW_V4|SSH_ALLOW_V6|DNS_RESOLVERS_V4|EDGE_SOURCES_V4|BACKUP_EGRESS_V4|ALERT_SMTP_PORT|ALERT_SMTP_V4|ALERT_HEARTBEAT_EGRESS)=' /etc/hookrelay/egress.conf
 /opt/hookrelay/deploy/egress/load-egress-policy.sh --check
 install -m 0644 /opt/hookrelay/deploy/egress/hookrelay-egress.service /etc/systemd/system/
 install -D -m 0644 /opt/hookrelay/deploy/egress/docker-requires-egress.conf /etc/systemd/system/docker.service.d/hookrelay-egress.conf
@@ -373,10 +375,12 @@ nft list table inet hookrelay_egress >/dev/null && echo loaded
 ```
 
 Replace `<operator address>` with `$HR_OPERATOR_IP` of the workstation (type it; it is not a secret,
-but it stays out of this repository). Expected: the SSH line with that `/32`, the other six empty
-(no DNS override, no edge provider: decision D-07 stays open for staging, no pinned backup ranges,
-and `HOOKRELAY_ALERT_SMTP_PORT` and `HOOKRELAY_ALERT_SMTP_V4` empty: the staging Alertmanager sends
-nothing, so no SMTP port is admitted);
+but it stays out of this repository). Expected: the SSH line with that `/32`, the other seven empty
+(no DNS override, no edge provider: decision D-07 stays open for staging, no pinned backup ranges;
+`HOOKRELAY_ALERT_SMTP_PORT` and `HOOKRELAY_ALERT_SMTP_V4` empty: the staging Alertmanager sends
+nothing, so no SMTP port is admitted; and `HOOKRELAY_ALERT_HEARTBEAT_EGRESS` empty: staging has no
+dead man's switch, and `deploy.sh` refuses to deploy in private mode while the loaded chain
+`alert_heartbeat_targets` holds any rule);
 `--check` and `--verify-loaded` succeed; `loaded`. Then from a new workstation terminal
 `ssh hr-staging true` still works. This host only: the receiver host runs no HookRelay service and
 gets no host policy ([deploy/azure/README.md, receiver variant](../../deploy/azure/README.md#variant-the-staging-webhook-receiver-host)).
@@ -401,6 +405,10 @@ noble-security build of 1.1.1 (record the exact version in the deployment log).
 
 ## 10. The encrypted staging store
 
+**Order.** Copy the store to the host only after the v0.3.0 checkout of section 7: its eleven
+entries include `grafana-admin-password`, which the render scripts of releases before the
+monitoring stack refuse as an unknown name, so an older checkout cannot unlock with it.
+
 Only the ciphertext travels. On the workstation, from the private operations repository's checkout
 at the commit of the private record:
 
@@ -411,8 +419,8 @@ grep -c 'ENC\[' "$ops/hookrelay.staging.enc.yaml"
 scp "$ops/hookrelay.staging.enc.yaml" hr-staging:hookrelay.staging.enc.yaml
 ```
 
-Expected: the commit of the private record; `10` encrypted values or more (one per secret; SOPS also
-encrypts its own MAC). On the host as root, install it at the path `unlock.sh` reads by default, so
+Expected: the commit of the private record; `12` encrypted values or more (one per secret, eleven;
+SOPS also encrypts its own MAC). On the host as root, install it at the path `unlock.sh` reads by default, so
 every runbook command applies verbatim:
 
 ```bash
@@ -424,19 +432,27 @@ grep -o 'recipient: age1[0-9a-z]*' /etc/hookrelay/hookrelay.prod.enc.yaml | cut 
 ls -l /etc/hookrelay
 ```
 
-Expected: the first `awk` prints nothing (no plaintext value); the second prints the nine names of
-section 1.1 and `grafana-admin-password` (ADR-040; the maintainer adds it before the first unlock of
-a candidate with the monitoring stack), and no `alertmanager-smtp-password` (email mode only); the
+Expected: the first `awk` prints nothing (no plaintext value); the second prints the eleven names of
+section 1.1: the ten required ones (with `grafana-admin-password`, ADR-040) and
+`keycloak-smtp-password` (rendered but unused: Keycloak SMTP stays disabled for all of R9.2), and
+neither `alertmanager-smtp-password` nor `alertmanager-heartbeat-url` (email mode only; `deploy.sh`
+refuses a ping URL in private mode); the
 recipients are the staging host's (`age1p9w06d2x...`) and the maintainer's, and never the beta
 host's; `/etc/hookrelay` holds `egress.conf` and `hookrelay.prod.enc.yaml` (0600) and no identity.
 The file name is the default of `unlock.sh` and says nothing about the environment: only the staging
 identity can decrypt it (isolation check of section 1.1). Never copy a decrypted store anywhere.
 
+Rotation on staging follows [deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040)
+("Operations"): in private mode Alertmanager mounts no secret file, so `deploy.sh`'s recreation of
+Alertmanager after a rotation of its mounted secrets (email mode) does not apply here; a change of
+`grafana-admin-password` needs Grafana recreated, then its administrator password reset from the
+mounted file ("recreate, then reset"). The game day rotates neither.
+
 ## 11. The staging environment file
 
 As root on the host. Every key of [`deploy/.env.prod.example`](../../deploy/.env.prod.example) (38
-keys: 32 on `main`, with the real restore's `HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME`, plus
-the six of the monitoring stack, pull request #95, ADR-040), each once, with the staging value;
+keys on `main` @ `262fa2f6`, among them the real restore's `HOOKRELAY_PG_VOLUME` and
+`HOOKRELAY_HOST_NAME` and the six of the monitoring stack, ADR-040), each once, with the staging value;
 values may hold only letters, digits and `. _ : / @ + -` (`deploy.sh` refuses everything else, so a
 leftover `<...>` placeholder stops the deployment):
 
@@ -513,15 +529,19 @@ point under `/srv/hookrelay-data/docker/volumes/`. Notes:
   exactly this name.
 
 - **Monitoring (ADR-040).** `HOOKRELAY_ALERT_RECEIVER=private` is the staging mode: Alertmanager
-  routes, groups and inhibits as on the beta host and shows each alert with its receiver (`page` or
-  `ticket`) in its API, but sends nothing (`deploy.sh` adds `deploy/compose.alert-private.yml`).
+  routes, groups and inhibits as on the beta host and shows each alert with its receiver (`page`,
+  `ticket` or `heartbeat`) in its API, but sends and pings nothing (`deploy.sh` adds `deploy/compose.alert-private.yml`).
   `deploy.sh` accepts it only with `HOOKRELAY_ENVIRONMENT=staging`, exactly one of `beta`, `staging`
   or `production`, and a `HOOKRELAY_PUBLIC_HOST` exactly one label under `staging.hook-relay.dev`,
   anchored at the end (`api.staging.hook-relay.dev`), so a staging file copied to another host
   fails. The five
   `HOOKRELAY_ALERT_SMTP_*` keys stay empty: `render-alertmanager.py` reads them in email mode only,
-  and `egress.conf`'s `HOOKRELAY_ALERT_SMTP_PORT` stays empty with them (section 8). Never `email`
-  on staging: it would need the SMTP secret and an egress port that staging does not have.
+  and `egress.conf`'s `HOOKRELAY_ALERT_SMTP_PORT` and `HOOKRELAY_ALERT_HEARTBEAT_EGRESS` stay empty
+  with them (section 8). `deploy.sh` refuses `HOOKRELAY_ALERT_RECEIVER=email` on staging
+  (`HOOKRELAY_ENVIRONMENT=staging`), refuses the secret `alertmanager-heartbeat-url` in staging's
+  store, and refuses any rule in the loaded chain `alert_heartbeat_targets`: staging has no dead
+  man's switch. In private mode the always-firing `HookRelayAlertingHeartbeat` is routed to the
+  receiver `heartbeat` without an integration, like `page` and `ticket`.
 
 - `HOOKRELAY_BACKUP_AZURE_ACCOUNT` is held only by this file on the host (and the private record).
 - `HOOKRELAY_PGBACKREST_REPO_PATH` empty is the repository `/hookrelay` in the staging container.
@@ -571,6 +591,10 @@ The `slowdrip` and `hold` routes are exercised by the game day (GD-3), not here.
 
 ## 13. First unlock and first deployment
 
+Preconditions: the v0.3.0 checkout (section 7), then the eleven-entry store on the host (section 10),
+and the PostgreSQL volume `hookrelay-prod_postgres_data`, created once before this first deployment
+(section 11; `deploy.sh` refuses a missing one). `docker volume prune` is never used on this host.
+
 From the workstation, with the staging host identity on standard input
 ([host-unlock.md](../runbooks/host-unlock.md#actions), Action 1) and the first-deployment flag
 `--defer-overdue` (no stanza and no job unit exist yet; [deploy/README.md, step 5](../../deploy/README.md#provisioning-order)):
@@ -585,7 +609,7 @@ configuration are valid`, `deploy: broker policies hookrelay-events and hookrela
 four `deploy: smoke passed` lines (API 401 with HSTS; the monitoring stack: `smoke passed:
 Prometheus and Alertmanager reloaded their configuration, Prometheus scrapes hookrelay-backend and
 rabbitmq, Alertmanager routes to the private receivers (HookRelayAlertingHeartbeat active for
-ticket), Grafana is healthy`; the sign-in host's discovery document; the dashboard's `/healthz`),
+heartbeat), Grafana is healthy`; the sign-in host's discovery document; the dashboard's `/healthz`),
 `deploy: deployed ghcr.io/lord-lava/hookrelay@sha256:...`, and `unlock: unlocked`. The first start
 includes PostgreSQL's initialisation and Keycloak's realm import (about two minutes). Certificates
 are issued during this start (section 14). If the smoke fails only because a certificate is still
@@ -624,9 +648,10 @@ variable; the count, never a value, is printed); `ssl-bundle:` only in a comment
 unset, so the JDK trust store applies); the plan's step F.1 check: `ports` lines only under `caddy`
 (80/tcp, 443/tcp, 443/udp; the monitoring services publish none), `SPRING_PROFILES_ACTIVE: prod`,
 and no `profiles` line; the targets `[('hookrelay-backend', 'up'), ('prometheus', 'up'),
-('rabbitmq', 'up')]`; `[('HookRelayAlertingHeartbeat', 'active', ['ticket'])]`, the positive check
+('rabbitmq', 'up')]`; `[('HookRelayAlertingHeartbeat', 'active', ['heartbeat'])]`, the positive check
 that rule evaluation, Prometheus to Alertmanager and the private routing work end to end (ADR-040:
-the heartbeat always fires, severity `info`, routed to `ticket`, exempt from every inhibition);
+the heartbeat always fires, severity `info`, routed only to the receiver `heartbeat`, never to `page`
+or `ticket`, exempt from every inhibition; on staging that receiver pings nothing);
 `amtool` lists `HookRelayAlertingHeartbeat`; Grafana's health JSON with `"database": "ok"`. A
 restart above 0 is a finding: keep the logs (deploy/README.md, step 5).
 
@@ -684,10 +709,11 @@ service-account roles, `admin-cli` and the default roles, and SMTP cleared, and 
 **Synthetic test accounts** (maintainer decision P7, 2026-12-12): with the same temporary
 administrator, create `gd-owner` and `gd-member` directly with a verified address, the game day's
 two accounts; SMTP stays off. The addresses are on a mailbox the operator controls (for example
-plus-addresses of the operator mailbox). Keycloak SMTP stays **off** on staging for the whole game
-day (P7); the Keycloak SMTP branch (pending merge) makes `deploy.sh` refuse
-`KEYCLOAK_SMTP_ENABLED=true` except on staging, and its bounded SMTP verification window (evidence
-item E7 and keycloak-operations.md) runs only after the game day. kcadm's configuration goes to
+plus-addresses of the operator mailbox). Keycloak SMTP stays **disabled** on staging
+(`KEYCLOAK_SMTP_ENABLED=false`) for the initial deployment and all of R9.2 (P7), although the store
+holds `keycloak-smtp-password` (section 1.1); the Keycloak SMTP branch (pending merge) makes
+`deploy.sh` refuse `KEYCLOAK_SMTP_ENABLED=true` except on staging, and its bounded SMTP
+verification window (evidence item E7 and keycloak-operations.md) runs only after R9.2. kcadm's configuration goes to
 Keycloak's tmpfs `/opt/keycloak/data/tmp`, which the container mounts:
 
 ```bash
@@ -740,17 +766,29 @@ grep -E 'NOT CONFIGURED|NOT VERIFIED|FAIL' "$GD_DIR/verify-egress-provisioning.t
 ```
 
 Expected: the last line `verify-egress: every expectation met`; the only `[NOT CONFIGURED]` line is
-the edge admission (decision D-07 has no provider for staging either); no `FAIL` and no `NOT
-VERIFIED` (the dashboard, Keycloak and the monitoring stack are running). The monitoring probes
+the edge admission (decision D-07 has no provider for staging either); no `FAIL`; and no `NOT
+VERIFIED` line (the dashboard, Keycloak and the monitoring stack are running) except, possibly, the
+route check of the inbound probes below. "Blocked" means no answer before the timeout: a refused
+connection means the packet got through and is a `FAIL`, never isolation. The monitoring probes
 (ADR-040) pass from each service's own network namespace: Prometheus reaches only its scrape targets
 and Alertmanager, Grafana only Prometheus, Alertmanager neither Prometheus nor any outside address
-(private receivers: no `alert-egress` network on staging), and a throwaway container on `obs` none
-of the three; the counter `obs_denied` grows. `alert_egress_denied` is the email mode's counter: on
-staging nothing reaches it (record its value, unchanged). The restore network's probe (pull
-request #97) creates the network `hookrelay-restore` (bridge `hr-restore`, `172.35.0.0/24`) for a
-moment and probes from `172.35.0.99`: the metadata address, an RFC 1918 address, the platform
-address and a port other than 443 are all blocked and the counter `restore_denied` grows by at
-least 4 (chain `from_restore`, which admits only TCP 443 to public addresses, name resolution and
+(private receivers: no `alert-egress` network on staging, so it has no route to `1.1.1.1:443` or the
+SMTP ports, and the script prints no alert-email or dead-man's-switch line, which it prints only
+when that network exists), and a throwaway container on `obs` none of the three; the counter
+`obs_denied` grows. The inbound probes into `hr-obs` (Prometheus's `172.33.0.10:443` from the egress
+and the restore networks) first check with `ip route get` that the host routes the address into
+the bridge: without that route the script prints `[NOT VERIFIED] inconclusive: the host routes
+172.33.0.10 elsewhere or not at all, not into hr-obs (ip route get), so ... is not probed` and skips
+the probe, and a failure of `ip route get` itself is a `FAIL`. Docker gives an internal network's
+bridge its gateway address, so the route is expected; this is its first check on a host
+([deploy/README.md, What is verified](../../deploy/README.md#what-is-verified)): record the result,
+and an `inconclusive` line as a finding (the isolation of `hr-obs` from that network is then not
+verified). `alert_egress_denied` is the email mode's counter: on staging nothing reaches it (record
+its value, unchanged). The restore network's probe (pull request #97) creates the network
+`hookrelay-restore` (bridge `hr-restore`, `172.35.0.0/24`) for a moment and probes from
+`172.35.0.99`: the metadata address, an RFC 1918 address, the platform address and a port other
+than 443 are all blocked and the counter `restore_denied` grows by at least 4, and, with the route,
+Prometheus's `172.33.0.10:443` is blocked as well (`obs_denied`) (chain `from_restore`, which admits only TCP 443 to public addresses, name resolution and
 the containers of one restore among themselves; its chain `restore_targets` stays empty and jumps
 to `restore_targets_only` only with pinned backup ranges, `HOOKRELAY_BACKUP_EGRESS_V4`, which
 staging does not set). That probe reports `[NOT VERIFIED]` while the network exists (a restore or

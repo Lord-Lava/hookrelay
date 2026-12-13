@@ -14,15 +14,15 @@ cookie, an identity, the storage account's name or the operator's address.
 |---|---|
 | Dates and sessions (UTC) | `<date, start-end per session>` |
 | Conductor, operator (non-author), scribe | conductor and operator: the maintainer (P4; the runbooks were written by the remediation agents); scribe `<name>` |
-| Release candidate | `<tag>` at `<commit>`; Release run `<run id>` |
+| Release candidate | `<v0.3.0>` at `<commit, expected 262fa2f6>` (`git rev-parse v0.3.0^{commit}`); Release run `<run id>` |
 | Images (from the release assets) | backend `<ghcr.io/lord-lava/hookrelay@sha256:...>`, PostgreSQL `<...>`, Keycloak `<...>`, dashboard `<...>`; N-1 backend `<...>` |
 | Signatures | `cosign verify` and `verify-attestation` results (staging-deployment.md section 6): `<six ok lines>` |
 | SBOM, Trivy, Dependency-Check of the candidate | `<links to the release assets and the Verify run>` |
 | Hosts | `hr-staging` (`Standard_B2s_v2`), `hr-staging-receiver` (`Standard_B2ts_v2`), resource group `hookrelay-staging`, `centralindia` zone 2; Docker `<version>`, Compose `<version>`, kernel `<uname -r>` |
 | Clock offsets | `chronyc tracking` "System time": staging `<...>`, receiver `<...>` |
 | Profile and switches | `SPRING_PROFILES_ACTIVE=prod`; the `ports` and `SPRING_PROFILES_ACTIVE` lines of `docker compose ... config`: `<...>`; fan-out, dispatcher and console `true`, retention `false` |
-| Monitoring stack | Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana `172.33.0.30` of `deploy/compose.prod.yml` at the candidate (P1, pull request #95, ADR-040), merge commit `<...>`; `HOOKRELAY_ALERT_RECEIVER=private` with `compose.alert-private.yml` (receivers `page` and `ticket`, no integration); SSH tunnel `-L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093` worked `<yes, or no and the fallback used>` (first use on a host); `HookRelayAlertingHeartbeat` active for `ticket` at the session start `<UTC>`; deploy smoke line `<...>` |
-| Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `<...>`), run by restore-from-backup.md, step 3, with `--secrets-dir` left at its default `HOOKRELAY_SECRETS_DIR` (G4-2) and the secret-storage check of GD-4 step 3 `<exit 0>`; `.env.prod` keys `<count>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
+| Monitoring stack | Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana `172.33.0.30` of `deploy/compose.prod.yml` at the candidate v0.3.0 (P1, pull request #95, ADR-040, merged in `262fa2f6`); `HOOKRELAY_ALERT_RECEIVER=private` with `compose.alert-private.yml` (receivers `page`, `ticket` and `heartbeat`, no integration; no `alertmanager-heartbeat-url`, no rule in `alert_heartbeat_targets`); SSH tunnel `-L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093` worked `<yes, or no and the fallback used>` (first use on a host); `HookRelayAlertingHeartbeat` active for `heartbeat` alone at the session start `<UTC>`; deploy smoke line `<...>`; `verify-egress.sh` `[NOT VERIFIED] inconclusive` route lines for `hr-obs` `<none, or the lines>` |
+| Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `<...>`), run by restore-from-backup.md, step 3, with `--secrets-dir` left at its default `HOOKRELAY_SECRETS_DIR` (G4-2) and the secret-storage check of GD-4 step 3 `<exit 0>`; `.env.prod` keys `<count, 38 at v0.3.0>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
 | Generators' slice | `MemoryMax=192M`; baseline `MemoryPeak` `<...>` |
 
 **Pre-registered decisions (maintainer, 2026-12-12; staging-game-day.md section 2), before any
@@ -34,8 +34,8 @@ measurement:**
   credit pause below 30, GD-1a diagnostic only; P4 the maintainer is the non-author operator;
   P5 the 3-hour drill is a separate capacity follow-up; P6 two-JVM evidence not executed (integration
   tests cited), carried to R9.3; P7 the test users created with kcadm and `emailVerified=true`,
-  deleted at cleanup (Keycloak SMTP off for the game day; its bounded verification window, E7, only
-  after it); P8 G-A3 judged as re-sign-in without a password prompt, clean redirect,
+  deleted at cleanup (Keycloak SMTP disabled for the initial deployment and all of R9.2, extended
+  by the maintainer on 2026-12-13; its bounded verification window, E7, only after R9.2); P8 G-A3 judged as re-sign-in without a password prompt, clean redirect,
   Keycloak session intact; P9 the scripted real restore `restore-host.sh` with `restore-point.sh`
   (pull request #97).
 - GD-4 decisions (staging-game-day.md, GD-4): G4-1 the restore scripts' default Compose command,

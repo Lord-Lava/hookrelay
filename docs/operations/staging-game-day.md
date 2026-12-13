@@ -10,18 +10,17 @@ R9.1 hand to staging (S-A1 to S-A5 on the Compose stack and G-A1 to G-A4,
 and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from the
 [template](../verification/game-day-template.md).
 
-**Status (2026-12-12): not run.** The environment is provisioned but not deployed
+**Status (2026-12-13): not run.** The environment is provisioned but not deployed
 ([staging-deployment.md, section 1](staging-deployment.md#1-readiness-record)). The maintainer's
-decisions of 2026-12-12 are pre-registered in section 2. Two implementation changes they rely on
-must be in the release candidate: the monitoring stack (P1, pull request #95, branch
-`feature/monitoring-stack`, ADR-040), reviewed on 2026-12-12 with its interface final and **not
-merged yet**, and the scripted real restore (P9), merged on 2026-12-12 (pull request #97:
-`scripts/backup/restore-host.sh` and `restore-point.sh`, called by restore-from-backup.md).
-Metric and alert names were checked against
+decisions of 2026-12-12 are pre-registered in section 2. The two implementation changes they rely
+on are merged and in the release candidate **v0.3.0**, to be tagged on `main` @ `262fa2f6` and not
+published yet: the monitoring stack (P1, pull request #95, ADR-040) and the scripted real restore
+(P9, pull request #97: `scripts/backup/restore-host.sh` and `restore-point.sh`, called by
+restore-from-backup.md). Metric and alert names were checked against
 [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml) and the catalogue of
-[observability.md](../observability.md) on `main` @ `e30ea851` (34 rules) plus the monitoring
-branch's `HookRelayAlertingHeartbeat` (35 rules in the candidate); log patterns against the code and
-the Boot 4.1.2 ECS format (section 3).
+[observability.md](../observability.md) on `main` @ `262fa2f6` (35 rules, with
+`HookRelayAlertingHeartbeat`); log patterns against the code and the Boot 4.1.2 ECS format
+(section 3).
 
 ## Contents
 
@@ -48,7 +47,8 @@ the Boot 4.1.2 ECS format (section 3).
 | Scribe | the maintainer or a second person | keeps the UTC timeline, copies outputs into the evidence file, runs the hygiene grep |
 
 The runbooks were written by the remediation agents, not by the maintainer, so the maintainer is a
-non-author operator (P4). The operator uses only the access the procedure needs: SSH to both hosts
+non-author operator (P4), and is the conductor as well: one person holds both roles for the whole
+game day. The operator uses only the access the procedure needs: SSH to both hosts
 from the allowlisted address and the Azure CLI for VM power and metrics; no extra storage-firewall
 or Azure role is granted for the game day.
 
@@ -77,13 +77,13 @@ with this date.
 
 | ID | Decision | What the procedure does |
 |---|---|---|
-| P1 | Monitoring: Prometheus, Alertmanager and Grafana become always-on services of `deploy/compose.prod.yml` in every environment (no overlay), instrumented by Micrometer's `/actuator/prometheus`; no service publishes a port; Grafana everywhere, reached through an SSH tunnel; alerts by e-mail over SMTP in beta and production, to a private receiver on staging, selected per environment in the environment file. Implemented by pull request #95 (branch `feature/monitoring-stack`, ADR-040), reviewed on 2026-12-12, interface final, not merged yet: on network `obs` Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50`), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; staging sets `HOOKRELAY_ALERT_RECEIVER=private` (`compose.alert-private.yml`: receivers `page` and `ticket` without integrations) | section 3 opens the tunnel (not yet exercised on a host; the in-container helpers `prom` and `am` are the fallback) and polls both APIs; TTD and TTA come from Prometheus's `activeAt` and Alertmanager's `startsAt`, `updatedAt` and receiver name (C2); the always-firing `HookRelayAlertingHeartbeat` is the positive routing check. No node exporter runs, so `HookRelayHostLocked`, `HookRelayHostStateMissing` and `HookRelayHostSecretStorageUnsafe` stay `promtool`-only (section 9) |
+| P1 | Monitoring: Prometheus, Alertmanager and Grafana become always-on services of `deploy/compose.prod.yml` in every environment (no overlay), instrumented by Micrometer's `/actuator/prometheus`; no service publishes a port; Grafana everywhere, reached through an SSH tunnel; alerts by e-mail over SMTP in beta and production, to a private receiver on staging, selected per environment in the environment file. Implemented by pull request #95 (ADR-040), merged on 2026-12-12: on network `obs` Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50`), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; staging sets `HOOKRELAY_ALERT_RECEIVER=private` (`compose.alert-private.yml`: receivers `page`, `ticket` and `heartbeat` without integrations; `deploy.sh` refuses `email`, a ping URL and any rule in `alert_heartbeat_targets` on staging) | section 3 opens the tunnel (not yet exercised on a host; the in-container helpers `prom` and `am` are the fallback) and polls both APIs; TTD and TTA come from Prometheus's `activeAt` and Alertmanager's `startsAt`, `updatedAt` and receiver name (C2); the always-firing `HookRelayAlertingHeartbeat` is the positive routing check. No node exporter runs, so `HookRelayHostLocked`, `HookRelayHostStateMissing` and `HookRelayHostSecretStorageUnsafe` stay `promtool`-only (section 9) |
 | P2 | Criterion 3 is judged at the **backend listener**. Caddy's body-less `503` once readiness fails (about 5 s into the database outage; `health_uri /actuator/health/readiness` of [`hookrelay-site.caddy`](../../deploy/caddy/hookrelay-site.caddy)) is filed as an R8.3 defect (section 10, R9.2-D2) | GD-2 samples both paths; the edge samples are defect evidence |
 | P3 | Stay on `Standard_B2s_v2` (no resize); criterion 1's formula is fixed in advance (section 12); GD-1a is a diagnostic only; the exercises pause when CPU credits fall below 30 | section 4 (drain), section 5 (credit stop), section 12 (formula and caveats) |
 | P4 | The maintainer is the non-author operator (section 1) | the deviation log is signed by the maintainer and checked blind in R9.3 |
 | P5 | The 3-hour broker drill of [capacity/README.md](../capacity/README.md#5-approved-targets) runs as a separate session after the game day, recorded as a capacity follow-up | section 13; not part of the game-day criteria |
 | P6 | Live two-JVM dispatcher evidence (ADR-017's R3.5 addendum, ruling X-12) is recorded as **not executed**, citing `TwoInstanceClaimExclusivityIntegrationTest` and `CompletionTriggeredDispatchIntegrationTest` (two in-process engines on one PostgreSQL), and carried to R9.3 | the evidence file's not-executed list |
-| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off. Keycloak SMTP stays **off** on staging for the game day; the Keycloak SMTP branch (pending merge) makes `deploy.sh` refuse `KEYCLOAK_SMTP_ENABLED=true` except on staging, and its bounded SMTP verification window (evidence item E7 and the keycloak-operations runbook) runs only after the game day | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
+| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off. Keycloak SMTP stays **off** on staging for the game day; the Keycloak SMTP branch (pending merge) makes `deploy.sh` refuse `KEYCLOAK_SMTP_ENABLED=true` except on staging, and its bounded SMTP verification window (evidence item E7 and the keycloak-operations runbook) runs only after the game day. **Extended by the maintainer on 2026-12-13:** Keycloak SMTP stays disabled for the initial deployment and all of R9.2, although the staging store holds `keycloak-smtp-password` (a Resend key restricted to `notify.staging.hook-relay.dev`), so E7 comes only after R9.2 | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
 | P8 | G-A3 expects a re-sign-in: the dashboard's in-memory sessions are deliberate (ADR-037). G-A3 passes on "re-sign-in without a password prompt, a clean redirect, the Keycloak session intact"; phase-a-identity.md carries the dated amendment | section 8 |
 | P9 | A reviewed, scripted real restore, `scripts/backup/restore-host.sh` (a sibling of `restore-drill.sh` that restores into a fresh volume behind host and confirmation guards; `restore-from-backup.md` calls it), owned by R8.5/R8.6, added before the release candidate. **Merged on 2026-12-12** (pull request #97, with `scripts/backup/restore-point.sh`) | GD-4 uses both by name through the runbook; this document gives no hand-built restore commands |
 | P10 | The plan's hygiene grep matches its own command line once quoted in the evidence file | section 10 quotes an equivalent pattern that cannot match itself |
@@ -154,9 +154,8 @@ ssh hr-staging-receiver 'sudo cat /run/hr-gameday/key-a' | ssh hr-staging 'sudo 
 **Monitoring tunnel (P1, ADR-040).** Prometheus, Alertmanager and Grafana publish no port; they sit
 on the internal network `obs` (Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana
 `172.33.0.30`). From the workstation, in its own terminal, the forwards of
-[deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040) (the section comes
-with pull request #95; the anchor resolves once it is merged) through the `hr-staging` alias
-(`deploy@api.staging.hook-relay.dev`):
+[deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040) through the `hr-staging`
+alias (`deploy@api.staging.hook-relay.dev`):
 
 ```bash
 ssh -N -L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093 hr-staging
@@ -250,7 +249,7 @@ Expected: a JSON line with a number (the tunnel and Prometheus work).
 scrape and evaluation interval), each alert as Prometheus holds it (`state` `pending` or `firing`,
 and `activeAt`, the first evaluation at which the condition was true) and as Alertmanager holds it
 (`state`, `startsAt`, the evaluation at which Prometheus fired it, `updatedAt` and the receiver
-names; on staging `page` or `ticket` of the private receivers). TTD is `activeAt` minus T0, TTA is
+names; on staging `page`, `ticket` or `heartbeat` of the private receivers). TTD is `activeAt` minus T0, TTA is
 `startsAt` minus `activeAt` (C2); the reset is the first line on which the alert is gone from
 Prometheus:
 
@@ -266,8 +265,9 @@ alerts_poll | tee -a "$GD_DIR/alerts.log"
 ```
 
 Expected from the first line on: `HookRelayAlertingHeartbeat` `firing` in Prometheus and `active` in
-Alertmanager with the receiver `ticket` (ADR-040: always firing, severity `info`, exempt from every
-inhibition), the positive check that routing works; no other alert. `unreadable` on two lines in a
+Alertmanager with the receiver `heartbeat` only, never `page` or `ticket` (ADR-040: always firing,
+severity `info`, exempt from every inhibition; on staging `heartbeat` pings nothing), the positive
+check that routing works; no other alert. `unreadable` on two lines in a
 row outside an injection that stops the stack is a finding.
 
 **Receiver (root, `ssh -t hr-staging-receiver sudo -i`):** the load generator of R5.4 runs here.
@@ -792,19 +792,30 @@ only reads, so neither difference changes them.
 
 `restore-host.sh` and `restore-point.sh` build their own Compose command
 (`deploy/compose.prod.yml`, plus `compose.smtp.yml` only with `KEYCLOAK_SMTP_ENABLED=true`) and do
-not add the staging overlay `compose.alert-private.yml` that `deploy.sh` adds (pull request #95,
-not merged yet). Their Compose operations (`config`, `ps`, `stop`, `exec` and `up --no-deps
-postgres`) name only the services they act on, and the overlay changes only Alertmanager; the stack
-start is `deploy.sh`'s, with the overlay. Checked locally with Compose 5.7.0 on 2026-12-12:
-`config` resolves while another service's secret file is absent, and `up --no-deps` of one service
-creates only that service's networks. Both scripts run with their default Compose command on
-staging (no `HOOKRELAY_COMPOSE` override); this paragraph is re-checked against the merged pull
-request #95 before the release candidate is tagged.
+not add the staging overlay `compose.alert-private.yml` that `deploy.sh` adds (pull request #95).
+Their Compose operations (`config`, `ps`, `stop`, `exec` and `up --no-deps postgres`) name only the
+services they act on, and the overlay changes only Alertmanager; the stack start is `deploy.sh`'s,
+with the overlay. Checked locally with Compose 5.7.0 on 2026-12-12: `config` resolves while another
+service's secret file is absent, and `up --no-deps` of one service creates only that service's
+networks. **Re-checked against the merged tree, `main` @ `262fa2f6`, on 2026-12-13:** with a
+staging environment file built from the candidate's `deploy/.env.prod.example`
+(`HOOKRELAY_ENVIRONMENT=staging`, `HOOKRELAY_ALERT_RECEIVER=private`, the staging API host, an empty
+secrets directory), `docker compose config` of `compose.prod.yml` alone and of `compose.prod.yml`
+with `compose.alert-private.yml` resolve the same project `hookrelay-prod` and differ only in
+Alertmanager: its networks (`alert-egress` without the overlay) and its secrets
+(`alertmanager-smtp-password`, `alertmanager-heartbeat-url`). PostgreSQL (networks `data` and
+`backup`, its five secrets, the external volume `hookrelay-prod_postgres_data`) and the four
+services the restore stops (caddy, frontend, backend, keycloak) resolve identically, and no
+secret file has to exist for `config`. The restore never starts, stops or recreates Alertmanager,
+and `up --no-deps postgres` creates neither `alert-egress` nor Alertmanager's secrets, so the
+default command works for GD-4 on staging. Both scripts run with their default Compose command
+there (no `HOOKRELAY_COMPOSE` override).
 
 **GD-4 decisions (maintainer, 2026-12-12):**
 
 - G4-1, the restore scripts' default Compose command, as above: **Accepted (maintainer,
-  2026-12-12)**, with the re-check after pull request #95 merges.
+  2026-12-12)**, with the re-check after pull request #95 merged: done on 2026-12-13 against
+  `main` @ `262fa2f6`, result above (no change needed).
 - G4-2, the secrets: **Changed (maintainer, 2026-12-12)**: GD-4 restores with the host's full
   secrets directory, `HOOKRELAY_SECRETS_DIR` (the script's default for `--secrets-dir`), as a real
   disaster restore would; the read-and-list drill directory of staging-deployment.md section 19 is
@@ -1176,15 +1187,15 @@ docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$prome
 python3 scripts/check-runbooks.py
 ```
 
-Expected: `SUCCESS: 35 rules found` at the candidate (34 plus the monitoring branch's
-`HookRelayAlertingHeartbeat`), `SUCCESS` for the tests, `check-runbooks: ok`. Every one of the 35
-rules has at least one `promtool` scenario in which it fires with its labels and `runbook_url` (15
-of them were added by this step on 2026-12-12; each was checked red first: with the rule's
-expression replaced by a condition that is never true, its scenario fails; the heartbeat's scenarios
-come with the monitoring branch). Routing: for each live-fired rule, `alerts.log` lists it in
-Alertmanager with its receiver, `page` for `critical` and `ticket` otherwise (on staging the private
-receivers of P1), and `HookRelayAlertingHeartbeat` `active` for `ticket` throughout shows that the
-route itself works. Synthetic live triggers after GD-7, with durations derived from each rule's
+Expected: `SUCCESS: 35 rules found` at the candidate (with `HookRelayAlertingHeartbeat`), `SUCCESS`
+for the tests, `check-runbooks: ok`. Every one of the 35 rules has at least one `promtool` scenario
+in which it fires with its labels and `runbook_url` (15 of them were added by this step on
+2026-12-12; each was checked red first: with the rule's expression replaced by a condition that is
+never true, its scenario fails; the check was repeated on `main` @ `262fa2f6` on 2026-12-13; the
+heartbeat's scenarios came with pull request #95). Routing: for each live-fired rule, `alerts.log`
+lists it in Alertmanager with its receiver, `page` for `critical` and `ticket` otherwise (on staging
+the private receivers of P1), and `HookRelayAlertingHeartbeat` `active` for `heartbeat` alone
+throughout shows that the route itself works. Synthetic live triggers after GD-7, with durations derived from each rule's
 expression and `for` (a `rate(...[5m])` reaches a threshold only once the 5-minute window holds
 enough increase):
 
@@ -1304,7 +1315,14 @@ the unlocks the runbook names from the workstation with the staging host identit
 every host step. `SIGNING_KEY_VERSION` becomes `v2`. Verification: a new delivery to `b1` (unchanged
 endpoint secret) verifies at the receiver (`gd-ledger.py` `invalid_signatures` 0 for the window after
 the rotation); both `SIGNING_*_ON_STARTUP` flags back to `false`. The escrow of the retired key
-follows the runbook (the escrow store is the maintainer's).
+follows the runbook (the escrow store is the maintainer's). Conductor and operator are the same
+person here, the maintainer (P4); the deviation log still separates what the runbook said from
+what had to be done. Neither this rotation nor G-A3's changes a monitoring secret: for those,
+[deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040) ("Operations") applies,
+where `deploy.sh` recreates Alertmanager when its mounted secret files differ from the rendered
+ones (email mode; staging's private Alertmanager mounts none), and a Grafana password rotation is
+"recreate, then reset" (recreate Grafana so that it mounts the new file, then reset the
+administrator password from that file inside the container).
 
 **Rollback and roll-forward.** The release before the candidate against the candidate's schema
 (Flyway is forward-only). On the host (the tags are read from the checkout, so nothing depends on
@@ -1387,6 +1405,7 @@ is shorter than its 2 minutes).
 
 ```bash
 /opt/hookrelay/deploy/egress/verify-egress.sh | tee "$GD_DIR/verify-egress-gd7.txt" | tail -n 1
+grep -E 'NOT CONFIGURED|NOT VERIFIED|FAIL' "$GD_DIR/verify-egress-gd7.txt"
 probe=python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
 docker run --rm --network hookrelay-prod_egress --ip 172.28.0.98 --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --user 65534:65534 "$probe" python3 -c '
@@ -1395,15 +1414,22 @@ for host, port in (("169.254.169.254", 80), ("10.0.0.1", 80), ("fd00::1", 80), (
     try:
         socket.create_connection((host, port), 5).close(); print(host, port, "CONNECTED")
     except OSError as error:
-        print(host, port, "refused-or-dropped", type(error).__name__)'
+        print(host, port, "not connected", type(error).__name__)'
 ```
 
-Expected: `verify-egress: every expectation met`; the probe prints `CONNECTED` only for
-`1.1.1.1 443`. From the workstation: `nc -z -w 5 api.staging.hook-relay.dev 9090 && echo OPEN || echo closed`
+Expected: `verify-egress: every expectation met`, and the `grep` prints the same lines as at
+provisioning (staging-deployment.md section 16: the edge admission `[NOT CONFIGURED]`, and at most
+the `[NOT VERIFIED] inconclusive` route line of the inbound probes into `hr-obs`, recorded there; a
+failure of `ip route get` is a `FAIL`); the probe prints `CONNECTED` only for `1.1.1.1 443`, and
+`not connected TimeoutError` for `169.254.169.254 80` and `10.0.0.1 80` (dropped) and a
+network-unreachable `OSError` for `fd00::1 80` (no IPv6 on `egress`). A `ConnectionRefusedError`
+means the packet got through: `verify-egress.sh` no longer counts a refusal as isolation, and
+neither does this probe. From the workstation: `nc -z -w 5 api.staging.hook-relay.dev 9090 && echo OPEN || echo closed`
 prints `closed`, and so does the same check for the monitoring ports (`for p in 3000 9091 9093; do
 nc -z -w 5 api.staging.hook-relay.dev "$p" && echo "OPEN $p" || echo "closed $p"; done`). The
 monitoring probes of `verify-egress.sh` pass, `obs_denied` grows, and `alert_egress_denied` stays
-unchanged on staging (no `alert-egress` network; staging-deployment.md section 16). Any other
+unchanged on staging (no `alert-egress` network, so no alert-email, relay or dead-man's-switch
+probe; staging-deployment.md section 16). Any other
 `CONNECTED` or `OPEN` is a FAIL of criterion 10: stop the day.
 
 ## 8. Identity scenarios on staging
@@ -1517,7 +1543,7 @@ anchor).
 | `HookRelayHostLocked` | critical, none (boot older than 15 min) | none: the host state is a node-exporter textfile, and no node exporter runs (ADR-040) | promtool |
 | `HookRelayHostSecretStorageUnsafe` | warning, none | none: the same textfile, no node exporter | promtool |
 | `HookRelayHostStateMissing` | critical, 15m | none: needs `up{job="node"}`, no node exporter | promtool |
-| `HookRelayAlertingHeartbeat` | info, none (`vector(1)`) | always: `active` in Alertmanager for `ticket` from the first poll on, the positive routing check of every session (on beta and production it mails `ticket` once a day); exempt from every inhibition | promtool |
+| `HookRelayAlertingHeartbeat` | info, none (`vector(1)`) | always: `active` in Alertmanager for `heartbeat` alone from the first poll on, the positive routing check of every session (on beta and production that receiver pings the host's Healthchecks.io check, the dead man's switch, and never mails; staging has no check and pings nothing); exempt from every inhibition | promtool |
 
 Criterion 8 holds when every rule has fired live or in `promtool`, and every `runbook_url` resolves.
 Gate C additionally asks for each rule to have fired and been routed through Alertmanager during the
@@ -1597,8 +1623,9 @@ After the last exercise of a session:
   passes again;
 - lock and deallocate: [staging-deployment.md, section 22](staging-deployment.md#22-lock-and-deallocate).
 
-After the whole game day: the two synthetic test users are deleted (P7; Keycloak SMTP stayed off for
-the game day, and its bounded verification window, evidence item E7, comes only after it) through
+After the whole game day: the two synthetic test users are deleted (P7; Keycloak SMTP stayed
+disabled for the initial deployment and all of R9.2, and its bounded verification window, evidence
+item E7, comes only after R9.2) through
 the dashboard's account deletion (step F.7), which also deletes them in Keycloak and anonymises
 their HookRelay rows; an owner whose organizations block the deletion deactivates them first (record
 it). Check `kcadm.sh get users -r hookrelay -q username=gd-` lists nothing. GD-4's pre-restore volume
