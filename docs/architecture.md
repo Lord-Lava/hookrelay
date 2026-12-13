@@ -5778,8 +5778,10 @@ on a host yet.
 
 **Status.** Proposed (decision D-E26 of [EMAIL_PLAN.md](EMAIL_PLAN.md)), implemented by
 milestones E1 to E6 (2026-12-12) with the maintainer's answers to Q-E01 to Q-E06 and requirements
-R1 to R11; the decisions it rests on are D-E01 to D-E70 of that plan, of which those marked
-PROPOSED await the maintainer's confirmation.
+R1 to R11; the decisions it rests on are D-E01 to D-E70 of that plan, which the maintainer has
+approved or confirmed (the last on 2026-12-13); only the sender-domain extension of D-E62 is still
+PROPOSED. By the maintainer's decision of 2026-12-13 this ADR stays Proposed until the email pull
+request merges and becomes Accepted in that pull request.
 
 *Context.* HookRelay must send invitation links and security notifications by email. Sending from
 a request thread or inside a business transaction would tie the action to the provider's
@@ -5836,7 +5838,7 @@ quota is used up or Resend is down, the email alerts that report it cannot be de
 either, and the Healthchecks.io dead man's switch of the monitoring stack does not detect it, because
 it proves that alerting runs, not that a notification arrived. The mitigation, routing sustained
 Alertmanager email-notification failures to Healthchecks.io's `/fail` before Keycloak SMTP or the
-backend's email is enabled on the beta, is D-E70 (PROPOSED, a prerequisite of E7; review M6). The dashboard and the backend must be deployed together
+backend's email is enabled on the beta, is D-E70 (accepted by the maintainer on 2026-12-13, a prerequisite of E7; review M6). The dashboard and the backend must be deployed together
 for the invitation API change of E3 (D-E20). Evidence: `EmailOutboxIntegrationTest`,
 `EmailFailureInjectionIntegrationTest`, `InvitationEmailHttpIntegrationTest`,
 `SecurityNotificationHttpIntegrationTest`, and the fake provider of the e2e and live stacks

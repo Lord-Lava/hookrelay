@@ -208,7 +208,7 @@ tests use `test`; the private beta and every later environment run `prod`
 (`SPRING_PROFILES_ACTIVE=prod`, never together with `local`). Before any bean is created, `prod`
 refuses unsafe or incomplete configuration, such as a missing `SIGNING_ENCRYPTION_KEY`, a local or
 default password, the development API key, plain-text logs or test-only flags, and names every
-offending property without its value (rules CFG-01 to CFG-21). Every key, its default and its
+offending property without its value (rules CFG-01 to CFG-22). Every key, its default and its
 value per environment are in [`docs/configuration.md`](docs/configuration.md).
 
 ## API overview

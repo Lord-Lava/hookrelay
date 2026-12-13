@@ -21,7 +21,7 @@ the Healthchecks.io dead man's switch does not notice (it proves that alerting r
 arrived). When mail seems quiet, look at the alerts themselves (Prometheus's alerts page, the
 Alertmanager UI) and at Resend's status and usage pages. The mitigation, routing
 sustained Alertmanager email-notification failures to Healthchecks.io's `/fail`, is EMAIL_PLAN
-decision D-E70 (PROPOSED), required before Keycloak SMTP or the backend's email is enabled on the beta.
+decision D-E70 (accepted by the maintainer, 2026-12-13), required before Keycloak SMTP or the backend's email is enabled on the beta.
 
 SQL runs in `psql` as the schema owner (on the beta host
 `docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml exec -T postgres psql -U postgres -d hookrelay`).
