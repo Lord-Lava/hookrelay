@@ -504,9 +504,10 @@ point under `/srv/hookrelay-data/docker/volumes/`. Notes:
   [Mandatory upgrade](../../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)). It stays empty
   until the first deployment initialises it. A real restore (`restore-host.sh`, GD-4) fills a new
   volume `hookrelay-prod_postgres_data-<UTC>`, rewrites this one line atomically and keeps the
-  previous volume untouched; after GD-4 the line names the restored volume, so read the current
-  name from the file (`grep '^HOOKRELAY_PG_VOLUME=' deploy/.env.prod`), never assume it. Never run
-  `docker volume prune` on the host: it would delete the kept previous volume.
+  previous volume untouched; GD-4 removes that previous volume in its step 10 once the restore has
+  passed every check (decision G4-4). After GD-4 the line names the restored volume, so read the
+  current name from the file (`grep '^HOOKRELAY_PG_VOLUME=' deploy/.env.prod`), never assume it.
+  Never run `docker volume prune` on the host: it would delete a kept previous volume.
 - **`HOOKRELAY_HOST_NAME`** is the host's `uname -n` (`hr-staging`). Compose does not use it;
   `restore-host.sh` refuses to run on a machine with another name and asks the operator to confirm
   exactly this name.
@@ -915,7 +916,9 @@ Expected: one policy left, the store's `rwdl`. This is the first host drill of
 [backup-restore.md](backup-restore.md#schedules-private-beta-host) ("monthly (first run: step R9.2)")
 for staging. The drill restores into a throwaway volume and leaves the deployment untouched; the
 game day's GD-4 then runs the real restore of the deployment (`restore-host.sh`) to a named restore
-point under load.
+point under load. GD-4 is a disaster restore, not a drill: it uses the host's full secrets
+directory, `HOOKRELAY_SECRETS_DIR`, and no drill credential (decision G4-2, maintainer,
+2026-12-12).
 
 ## 20. Synthetic tenants and end-to-end delivery acceptance
 

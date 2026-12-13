@@ -22,7 +22,7 @@ cookie, an identity, the storage account's name or the operator's address.
 | Clock offsets | `chronyc tracking` "System time": staging `<...>`, receiver `<...>` |
 | Profile and switches | `SPRING_PROFILES_ACTIVE=prod`; the `ports` and `SPRING_PROFILES_ACTIVE` lines of `docker compose ... config`: `<...>`; fan-out, dispatcher and console `true`, retention `false` |
 | Monitoring stack | Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana `172.33.0.30` of `deploy/compose.prod.yml` at the candidate (P1, pull request #95, ADR-040), merge commit `<...>`; `HOOKRELAY_ALERT_RECEIVER=private` with `compose.alert-private.yml` (receivers `page` and `ticket`, no integration); SSH tunnel `-L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093` worked `<yes, or no and the fallback used>` (first use on a host); `HookRelayAlertingHeartbeat` active for `ticket` at the session start `<UTC>`; deploy smoke line `<...>` |
-| Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `<...>`), run by restore-from-backup.md, step 3; `.env.prod` keys `<count>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
+| Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `<...>`), run by restore-from-backup.md, step 3, with `--secrets-dir` left at its default `HOOKRELAY_SECRETS_DIR` (G4-2) and the secret-storage check of GD-4 step 3 `<exit 0>`; `.env.prod` keys `<count>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
 | Generators' slice | `MemoryMax=192M`; baseline `MemoryPeak` `<...>` |
 
 **Pre-registered decisions (maintainer, 2026-12-12; staging-game-day.md section 2), before any
@@ -38,6 +38,11 @@ measurement:**
   after it); P8 G-A3 judged as re-sign-in without a password prompt, clean redirect,
   Keycloak session intact; P9 the scripted real restore `restore-host.sh` with `restore-point.sh`
   (pull request #97).
+- GD-4 decisions (staging-game-day.md, GD-4): G4-1 the restore scripts' default Compose command,
+  Accepted (maintainer, 2026-12-12), re-checked after pull request #95 merges; G4-2 the host's full
+  secrets directory `HOOKRELAY_SECRETS_DIR`, no drill directory, Changed (maintainer, 2026-12-12);
+  G4-3 no destroy step, Accepted (maintainer, 2026-12-12); G4-4 the pre-restore volume removed
+  right after the restore passes (GD-4 step 10), Changed (maintainer, 2026-12-12).
 - C1 drained: `sum(hookrelay_outbox_backlog)` back at or below the baseline's p95 within `1.5 * P`
   and staying there for 2 minutes, `P = r*T/(d - r) + 60 s`, `d` = 2,426 messages/s.
 - C2 TTA: condition-true to firing, against `for` + 30 s; TTD: injection to condition-true. Evidence:
@@ -107,7 +112,7 @@ Repeat this block per exercise and per re-run (a re-run is a new block; nothing 
 | `deploy.sh` after the restore, `T_ready` | `<exit 0, UTC>` | GD-4 step 8 |
 | RTO (`T_stop` to `T_ready`: before the script, the script's `rto_seconds`, reconciliation and `deploy.sh`) | `<s = s + s + s>` against 7,200 s | GD-4 steps 5 to 8 |
 | RPO: events lost, and `T_stop - T_b` | `<n events, s>` | GD-4 steps 4, 5 and 9 |
-| Previous volume removed after the maintainer's confirmation | `<UTC, by whom>` | section 11 of the procedure |
+| Pre-restore volume removed (G4-4): the four conditions held, the guard's line, `removed <volume> at <T_RM>`; from then on no rollback copy exists | `<volume, T_RM, by whom; or NOT removed and why>` | GD-4 step 10 |
 | Duplicates per exercise and endpoint | `<...>` | `gd-ledger.py` |
 
 ## 5. Alert inventory
