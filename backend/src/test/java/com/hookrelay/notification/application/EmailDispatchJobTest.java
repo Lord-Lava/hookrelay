@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.notification.application.EmailDispatchJob.TickResult;
+import com.hookrelay.notification.application.EmailSendPolicy.Decision;
 import com.hookrelay.notification.application.NotificationEmailProperties.Budget;
 import com.hookrelay.notification.application.SendOutcome.Accepted;
 import com.hookrelay.notification.application.SendOutcome.ProviderAuthFailure;
@@ -42,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.random.RandomGenerator;
 import org.junit.jupiter.api.AfterEach;
@@ -141,6 +143,54 @@ class EmailDispatchJobTest {
     // Then: no request was made, so the attempt is restored (releaseUnchanged)
     verify(repository).releaseUnchanged(message.fence(OWNER), EmailDispatchJob.LEASE_BUDGET, START);
     verify(sender, never()).send(any());
+  }
+
+  @Test
+  void givenLeaseCoversTheSendButNotThePacing_whenTicked_thenReleasedBeforeThePolicyCheck() {
+    // Given: 20.5 s of lease left; the send needs 15 s plus 5 s, the pacing up to 1 s more
+    ClaimedEmail message = claimed(START.plusMillis(20_500));
+    claims(message);
+    NotificationEmailProperties.Worker worker =
+        new NotificationEmailProperties.Worker(
+            OWNER, null, 2, null, null, null, Duration.ofSeconds(1), false);
+    AtomicInteger decisions = new AtomicInteger();
+
+    // When
+    job(
+            EmailTestProperties.enabled("https://api.resend.com", worker, new Budget(0, 0)),
+            context -> {
+              decisions.incrementAndGet();
+              return Decision.ALLOW;
+            })
+        .tick();
+
+    // Then: released unchanged before the policy check, without a request
+    assertThat(decisions).hasValue(0);
+    verify(repository).releaseUnchanged(message.fence(OWNER), EmailDispatchJob.LEASE_BUDGET, START);
+    verify(sender, never()).send(any());
+  }
+
+  @Test
+  void givenSlowPolicyCheckUsesUpTheLease_whenTicked_thenReleasedRightBeforeTheRequest() {
+    // Given: 21 s of lease left at the claim; the policy check takes 2 s, leaving 19 s
+    ClaimedEmail message = claimed(START.plusSeconds(21));
+    claims(message);
+    EmailDispatchJob job =
+        job(
+            EmailTestProperties.enabled("https://api.resend.com", OWNER),
+            context -> {
+              clock.advance(Duration.ofSeconds(2));
+              return Decision.ALLOW;
+            });
+
+    // When
+    job.tick();
+
+    // Then: the lease is checked again right before the request, which is not made
+    verify(sender, never()).send(any());
+    verify(repository)
+        .releaseUnchanged(
+            message.fence(OWNER), EmailDispatchJob.LEASE_BUDGET, START.plusSeconds(2));
   }
 
   @Test

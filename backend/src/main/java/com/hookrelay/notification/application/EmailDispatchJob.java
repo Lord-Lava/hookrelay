@@ -74,7 +74,11 @@ public class EmailDispatchJob {
 
   private static final Logger LOG = LoggerFactory.getLogger(EmailDispatchJob.class);
 
-  /** The least lease a message must have left before its send: the total deadline plus 5 s. */
+  /**
+   * The margin above the provider call's total deadline: right before the request a message must
+   * have {@code resend.total-timeout} plus this left on its lease, and before the policy check and
+   * the pacing {@code worker.min-send-interval} more (review L1).
+   */
   static final Duration LEASE_MARGIN = Duration.ofSeconds(5);
 
   /** The shortest time between two samples of the queue gauges. */
@@ -104,6 +108,7 @@ public class EmailDispatchJob {
   private final AtomicReference<QueueSample> lastSample = new AtomicReference<>();
   private final AtomicReference<BudgetUse> lastBudget = new AtomicReference<>();
   private final Duration leaseBudget;
+  private final Duration leaseBudgetBeforePacing;
   private long lastSendNanos;
   private boolean sentBefore;
   private long lastSampleNanos;
@@ -184,6 +189,7 @@ public class EmailDispatchJob {
     retryPolicy = new EmailRetryPolicy(properties.retry(), properties.holds(), random);
     holds = new Holds(retryPolicy);
     leaseBudget = properties.resend().totalTimeout().plus(LEASE_MARGIN);
+    leaseBudgetBeforePacing = leaseBudget.plus(properties.worker().minSendInterval());
     loopMetrics = new LoopMetrics(registry, HookRelayMeters.LOOP_EMAIL, clock);
     for (ProviderOutcome outcome : ProviderOutcome.values()) {
       providerRequests.put(
@@ -310,7 +316,7 @@ public class EmailDispatchJob {
   /** The policy check, the decryption, the provider request and its outcome for one message. */
   private Next processOne(ClaimedEmail message) {
     Instant now = clock.instant();
-    if (Duration.between(now, message.lockedUntil()).compareTo(leaseBudget) < 0) {
+    if (leaseLeft(message, now).compareTo(leaseBudgetBeforePacing) < 0) {
       return Next.stopAt(LEASE_BUDGET);
     }
     Fence fence = message.fence(properties.worker().instanceId());
@@ -336,6 +342,11 @@ public class EmailDispatchJob {
       releaseUnchanged(List.of(message), FailureReason.EXPIRED.name());
       return Next.CONTINUE;
     }
+    if (leaseLeft(message, clock.instant()).compareTo(leaseBudget) < 0) {
+      // The policy check, the decryption or the pacing used up the lease: a request now could
+      // outlast it and race the recovery's resend
+      return Next.stopAt(LEASE_BUDGET);
+    }
     long requestStarted = nanoTime.getAsLong();
     SendOutcome outcome = sender.send(new OutgoingEmail(message.id(), envelope));
     long requestEnded = nanoTime.getAsLong();
@@ -346,6 +357,10 @@ public class EmailDispatchJob {
     long durationMs = TimeUnit.NANOSECONDS.toMillis(requestEnded - requestStarted);
     boolean stop = record(message, fence, outcome, durationMs);
     return new Next(outcome instanceof Accepted, stop ? outcome.errorCode() : null, false);
+  }
+
+  private static Duration leaseLeft(ClaimedEmail message, Instant now) {
+    return Duration.between(now, message.lockedUntil());
   }
 
   /**
