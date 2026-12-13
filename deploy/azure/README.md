@@ -12,8 +12,11 @@ decision 2026-12-03). Each step below gives the Azure portal path, the equivalen
 and a check. Nothing in this directory creates resources by itself, and nothing here holds a secret,
 an address or an account identifier.
 
-**Status (2026-12-04):** written and checked statically (see [What is verified](#what-is-verified));
-no Azure resource has been created from it yet.
+**Status (2026-12-12):** written and checked statically (see [What is verified](#what-is-verified)).
+The beta environment was created from it on 2026-12-05 and the staging environment (both VMs, DNS,
+backup storage) on 2026-12-11 ([deployment log](../../docs/operations/deployment-log.md)); the staging
+deployment procedure and its readiness record are
+[docs/operations/staging-deployment.md](../../docs/operations/staging-deployment.md).
 
 ## Contents
 
@@ -603,7 +606,11 @@ Check the costs of the past days in **Cost Management > Cost analysis**.
   checks) and the overdue backups. Run `verify-egress.sh` after the unlock. Unlock right after the
   start: a run of the beta host check (hand-off step 8) that sees the 503 fails and notifies. While
   the VM is deallocated the check passes with a notice; that is by design.
-- **Measurement windows** (R5.4, R9.2): `az vm deallocate`, then
+- **Measurement windows** (R5.4, R9.2). On the current Azure for Students subscription the regional
+  vCPU quota is fully used by the beta, staging and receiver VMs, so the resize below is not
+  possible for R9.2; whether R9.2 needs it, and the recommended alternative (pending maintainer
+  approval), is [staging-game-day.md, section 12](../../docs/operations/staging-game-day.md#12-measurement-window-review-standard_b4s_v2).
+  Where quota allows: `az vm deallocate`, then
   `az vm resize --resource-group <resource-group> --name <vm-name> --size Standard_B4s_v2`, then
   `az vm start`; afterwards back to the default size the same way. For a run past the shutdown time,
   `az vm auto-shutdown --resource-group <resource-group> --name <vm-name> --off`, and set it again
@@ -667,7 +674,7 @@ BSL 1.1, Bicep is Azure-only), as ADR-024 records.
 | The whole host script as cloud-init runs it (its own `set -euo pipefail`): first run with apt's list and frontend locks held by other processes (apt-get update and apt-get install retried until they are free), an empty data disk formatted, the pins installed and held, `deploy` in the `docker` group, sshd checked; a second run changes nothing (disk image byte for byte, one fstab line, nothing newly installed) | locally, privileged `ubuntu:24.04` container for linux/amd64 with openssh-server (systemctl, mounting, the key download and `docker info` stubbed; packages from the hash-checked repository copy) | exit 0 both times |
 | sshd check of the host script against the real `sshd -T` (4404 bytes of output, more than one pipe buffer) | locally, the same container, 100 runs | 100 passed; a drop-in enabling password or root login is refused |
 | Named volumes under the data root with Docker Engine 29.10.1 | locally, Docker-in-Docker with `--data-root /srv/hookrelay-data/docker` | `/srv/hookrelay-data/docker/volumes/hookrelay-prod_postgres_data/_data` |
-| Creating the resources and the checks of steps 1 to 11 | Azure | not run (needs the maintainer's subscription) |
+| Creating the resources and the checks of steps 1 to 11 | Azure | beta: run by the maintainer, 2026-12-05; staging and the receiver variant: steps 1 to 10 run and verified by the maintainer, 2026-12-11 (not re-run here; [deployment log](../../docs/operations/deployment-log.md)) |
 
 ## References
 
