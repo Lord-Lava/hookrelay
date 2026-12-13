@@ -498,7 +498,7 @@ class ProductionConfigurationGuardTest {
     assertThatCode(() -> run("prod")).doesNotThrowAnyException();
   }
 
-  // ==================== TRANSACTIONAL EMAIL TESTS (CFG-18 to CFG-20, docs/EMAIL_PLAN.md)
+  // ==================== TRANSACTIONAL EMAIL TESTS (CFG-18 to CFG-22, docs/EMAIL_PLAN.md)
   // ====================
 
   @Test

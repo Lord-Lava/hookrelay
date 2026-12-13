@@ -421,18 +421,18 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
   }
 
   /**
-   * Rules CFG-EMAIL-EXPLICIT, CFG-EMAIL-PROVIDER, CFG-EMAIL-RESEND and CFG-EMAIL-CONSOLE ({@code
-   * docs/EMAIL_PLAN.md} Section 11, decisions D-E19 and D-E51), assigned CFG-18 to CFG-21. A
-   * console-enabled instance sends email (CFG-21, E3). Whether an instance sends transactional
-   * email is an explicit decision (CFG-18). The capture provider writes messages, invitation links
-   * included, to files, so production never configures its directory and an enabled instance uses
-   * the resend provider (CFG-19). An enabled instance has the Resend API key (a file secret, {@code
+   * Rules CFG-EMAIL-EXPLICIT, CFG-EMAIL-PROVIDER, CFG-EMAIL-RESEND, CFG-EMAIL-CONSOLE and
+   * CFG-EMAIL-BUDGET ({@code docs/EMAIL_PLAN.md} Section 11, decisions D-E19 and D-E51), assigned
+   * CFG-18 to CFG-22. Whether an instance sends transactional email is an explicit decision
+   * (CFG-18). The capture provider writes messages, invitation links included, to files, so
+   * production never configures its directory and an enabled instance uses the resend provider
+   * (CFG-19). An enabled instance has the Resend API key (a file secret, {@code
    * /run/secrets/hookrelay.notification.email.resend.api-key}), the exact Resend API origin and a
-   * sender address (CFG-20). The record's own binding rules apply in every profile. An enabled
-   * instance keeps a monthly budget (CFG-22, rule CFG-EMAIL-BUDGET, review M2 of the deployment):
-   * {@code budget.monthly-limit=0} turns the window off, but every Resend plan has a monthly quota,
-   * so production never runs without one; a daily limit of 0 stays allowed (a plan without a daily
-   * quota).
+   * sender address (CFG-20). A console-enabled instance sends email (CFG-21, E3). An enabled
+   * instance keeps a monthly budget (CFG-22, review M2 of the deployment): {@code
+   * budget.monthly-limit=0} turns the window off, but every Resend plan has a monthly quota, so
+   * production never runs without one; a daily limit of 0 stays allowed (a plan without a daily
+   * quota). The record's own binding rules apply in every profile.
    */
   private static void checkEmail(Settings settings, List<String> violations) {
     Optional<Boolean> enabled = settings.bool(EMAIL_ENABLED);

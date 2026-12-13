@@ -14,8 +14,10 @@ import java.util.UUID;
  * operator SQL. Declared here and implemented by the module that owns the facts, so {@code
  * notification} depends on no feature module.
  *
- * <p>{@link #securityKindsOnly()} is the policy of an instance without that implementation: it
- * allows security kinds and refuses invitation kinds (fail closed).
+ * <p>No production instance runs without that implementation: with email enabled, start-up fails
+ * unless the organization module's policy is the unique bean (D-E64). {@link #securityKindsOnly()}
+ * is a fail-closed policy for tests of the notification module on its own: it allows security kinds
+ * and refuses invitation kinds.
  */
 @FunctionalInterface
 public interface EmailSendPolicy {
@@ -29,7 +31,9 @@ public interface EmailSendPolicy {
    */
   Decision decide(EmailSendContext message);
 
-  /** The default without the organization's implementation: invitation kinds are refused. */
+  /**
+   * A fail-closed policy for tests without the organization module: invitation kinds are refused.
+   */
   static EmailSendPolicy securityKindsOnly() {
     return message ->
         message.kind().invitation()
