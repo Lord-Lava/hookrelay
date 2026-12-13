@@ -116,9 +116,9 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(r.stdout.count('EXECUTED'),1)
         self.assertTrue(self.checkpoint('13').read_text().strip().endswith(' PASS'))
     def test_attestation_not_automated_pass(self):
-        self.bash('ok() { :; }; run_step 15 test ok; run_step 20 test ok')
-        for id in ('15','20'):
-            self.assertTrue(self.checkpoint(id).read_text().strip().endswith(' ATTESTED'))
+        self.bash("ok() { :; }; run_step 15 test ok <<< maintainer; run_step 20 test ok <<< delegated:assistant")
+        self.assertTrue(self.checkpoint('15').read_text().strip().endswith(' ATTESTED by=maintainer'))
+        self.assertTrue(self.checkpoint('20').read_text().strip().endswith(' ATTESTED by=delegated:assistant'))
     def test_legacy_checkpoint_rejected(self):
         self.checkpoint('13').write_text('2026-12-13T08:00:00Z\n')
         self.bash('ok() { :; }; run_step 13 test ok',success=False)
@@ -812,5 +812,84 @@ curl() {
                 r = self.keycloak_check(rows)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn('required-action check failed', r.stderr)
+
+    # ==================== ATTESTATION AND PROCESS TESTS ====================
+
+    def test_givenUnknownOrMissingLabel_whenManualStageAttested_thenRefusedWithoutCheckpoint(self):
+        for label in ('Snehil', 'operator@example.invalid', 'delegated', ''):
+            with self.subTest(label=label):
+                r = self.bash(f"ok() {{ :; }}; run_step 15 test ok <<< {label!r}", success=False)
+                self.assertIn('attestation label', r.stderr)
+                self.assertFalse(self.checkpoint('15').exists())
+        self.bash('ok() { :; }; run_step 20 test ok < /dev/null', success=False)
+        self.assertFalse(self.checkpoint('20').exists())
+
+    def test_givenCheckpointFormats_whenIsDone_thenOnlyKnownLabelsAndLegacyAttestationAccepted(self):
+        accepted = {'15': ('2026-12-13T08:00:00Z ATTESTED', '2026-12-13T08:00:00Z ATTESTED by=maintainer',
+                           '2026-12-13T08:00:00Z ATTESTED by=delegated:assistant'),
+                    '13': ('2026-12-13T08:00:00Z PASS',)}
+        refused = {'15': ('2026-12-13T08:00:00Z ATTESTED by=someone', '2026-12-13T08:00:00Z PASS',
+                          '2026-12-13T08:00:00Z ATTESTED by=maintainer extra'),
+                   '13': ('2026-12-13T08:00:00Z ATTESTED by=maintainer', '2026-12-13T08:00:00Z ATTESTED')}
+        for id, values in accepted.items():
+            for value in values:
+                with self.subTest(id=id, value=value):
+                    self.checkpoint(id).write_text(value + '\n')
+                    self.bash(f'is_done {id}')
+        for id, values in refused.items():
+            for value in values:
+                with self.subTest(id=id, value=value):
+                    self.checkpoint(id).write_text(value + '\n')
+                    self.bash(f'is_done {id}', success=False)
+
+    def test_givenRunnerSource_whenScanned_thenEmbeddedPythonIsIsolatedAndNoExportMasksAFailure(self):
+        code = [line for line in SOURCE.splitlines() if not line.lstrip().startswith('#')]
+        embedded = [line for line in code if re.search(r'python3 (-c|-)(\s|$)', line)]
+        self.assertEqual(embedded, [])
+        self.assertGreaterEqual(sum('python3 -I ' in line for line in code), 25)
+        self.assertEqual([line for line in code if re.search(r'\bexport\s+\w+=\$\(', line)], [])
+
+    def operator_ip_state(self):
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=self.manifest_env())
+        self.checkpoint('08').write_text('2026-12-13T08:00:00Z PASS\n')
+        (self.state / 'known_hosts').write_text('hr-staging ssh-ed25519 AAAAfixture\n')
+        return json.loads((self.state / 'manifest.json').read_text())
+
+    OPERATOR_IP_MOCKS = MANIFEST_MOCKS + ('assert_scope() { :; }\n'
+                                          'ssh() { printf "%s\\n" "$*" >> "$FAKE_LOG/ssh.calls"; }\n'
+                                          'remote_script() { cat >/dev/null; printf "%s\\n" "$*" >> "$FAKE_LOG/remote.calls"; return "${FAKE_REMOTE_STATUS:-0}"; }\n')
+
+    def test_givenHostAllowlistMatchesNewAddress_whenUpdateOperatorIp_thenOnlyTheAddressChanges(self):
+        before = self.operator_ip_state()
+        self.bash(self.OPERATOR_IP_MOCKS + 'update_operator_ip', env=self.manifest_env(HR_OPERATOR_IP='198.51.100.20'))
+        after = json.loads((self.state / 'manifest.json').read_text())
+        self.assertEqual(after, dict(before, operator_ip='198.51.100.20'))
+        self.assertIn('hr-staging 198.51.100.20', (self.root / 'remote.calls').read_text())
+        self.assertIn('-n hr-staging-receiver true', (self.root / 'ssh.calls').read_text())
+        self.assertIn('step=operator-ip status=UPDATED', (self.state / 'deploy.log').read_text())
+        self.assertNotIn('198.51.100.20', (self.state / 'deploy.log').read_text())
+
+    def test_givenHostAllowlistMismatch_whenUpdateOperatorIp_thenManifestUnchanged(self):
+        self.operator_ip_state()
+        manifest = (self.state / 'manifest.json').read_text()
+        self.bash(self.OPERATOR_IP_MOCKS + 'update_operator_ip', success=False,
+                  env=dict(self.manifest_env(HR_OPERATOR_IP='198.51.100.20'), FAKE_REMOTE_STATUS='1'))
+        self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
+
+    def test_givenOtherChangedInputOrSameAddress_whenUpdateOperatorIp_thenRefusedBeforeTheHostCheck(self):
+        self.operator_ip_state()
+        manifest = (self.state / 'manifest.json').read_text()
+        for name, env in (('other input', self.manifest_env(HR_OPERATOR_IP='198.51.100.20', HR_STAGING_BACKUP_ACCOUNT='otheraccount')),
+                          ('same address', self.manifest_env())):
+            with self.subTest(case=name):
+                self.bash(self.OPERATOR_IP_MOCKS + 'update_operator_ip', success=False, env=env)
+                self.assertFalse((self.root / 'remote.calls').exists())
+                self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
+
+    def test_givenNoFirewallCheckpoint_whenUpdateOperatorIp_thenRefused(self):
+        self.operator_ip_state()
+        self.checkpoint('08').unlink()
+        r = self.bash(self.OPERATOR_IP_MOCKS + 'update_operator_ip', success=False, env=self.manifest_env(HR_OPERATOR_IP='198.51.100.20'))
+        self.assertIn('§8', r.stderr)
 
 if __name__ == '__main__': unittest.main(verbosity=2)

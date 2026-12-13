@@ -77,6 +77,7 @@ Usage:
   scripts/deploy-staging.sh [--resume]
   scripts/deploy-staging.sh --recheck 13
   scripts/deploy-staging.sh --revoke-drill
+  scripts/deploy-staging.sh --update-operator-ip
 
 Options:
   --plan     Print the ordered sections without changing anything.
@@ -90,6 +91,9 @@ Options:
                   the marker. Refuses while a drill or restore runs, and unless exactly that policy
                   and the original rwdl policy exist; never deletes the rwdl policy. Resume then
                   runs a fresh drill. A drill that fails definitely is revoked automatically.
+  --update-operator-ip  After a new HR_OPERATOR_IP was allowed in both NSGs, the storage firewall and
+                  the host's §8 allowlist (deploy/azure/README.md, "Your address changed"): record it
+                  in the deployment state once SSH works and the loaded host allowlist matches it.
 Requires GNU timeout and flock (Linux/WSL). Set HR_STAGING_MAINTAINER_RECIPIENT from private handoff.
 
 Executes staging-deployment.md §§3–21 only. Does not run game-day exercises or §22.
@@ -154,9 +158,25 @@ is_done() {
   [ -e "$path" ] || return 1
   [ -f "$path" ] && [ ! -L "$path" ] || die "invalid checkpoint file"
   value=$(cat "$path") || die "cannot read checkpoint"
-  [[ "$value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\ (PASS|ATTESTED)$ ]] || die "invalid or legacy checkpoint; inspect state"
-  case "$1" in 03|15|20|21) [[ "$value" == *' ATTESTED' ]] || die "missing operator attestation" ;; *) [[ "$value" == *' PASS' ]] || die "invalid automated checkpoint" ;; esac
+  # ATTESTED without "by=" is the format before attestation labels existed (2026-12-13 run).
+  [[ "$value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\ (PASS|ATTESTED(\ by=(maintainer|delegated:assistant))?)$ ]] ||
+    die "invalid or legacy checkpoint; inspect state"
+  case "$1" in
+    03|15|20|21) [ "${BASH_REMATCH[1]%% *}" = ATTESTED ] || die "missing operator attestation" ;;
+    *) [ "${BASH_REMATCH[1]}" = PASS ] || die "invalid automated checkpoint" ;;
+  esac
   return 0
+}
+
+# Who attests a manual or operator-confirmed section, from a fixed set: never a name or an address.
+attestation_label() {
+  local label
+  printf '\nWho attests §%s? Type maintainer, or delegated:assistant for work done on behalf of the maintainer: ' "$1" >&2
+  IFS= read -r label || die "no attestation label for §$1"
+  case "$label" in
+    maintainer|delegated:assistant) printf '%s\n' "$label" ;;
+    *) die "attestation label must be maintainer or delegated:assistant" ;;
+  esac
 }
 
 mark_done() {
@@ -179,7 +199,7 @@ run_step() {
   # Never call a stage in an if/! / && / || condition: Bash suppresses errexit throughout it.
   "$fn"
   local result=PASS
-  case "$id" in 03|15|20|21) result=ATTESTED ;; esac
+  case "$id" in 03|15|20|21) result="ATTESTED by=$(attestation_label "$id")" ;; esac
   mark_done "$id" "$result"
   CURRENT_STEP=""
 }
@@ -201,7 +221,7 @@ require_env() {
     die "maintainer recipient must be a classic X25519 or hybrid post-quantum age recipient"
   [ "$HR_STAGING_HOST_RECIPIENT" != "$HR_STAGING_MAINTAINER_RECIPIENT" ] && [ "$HR_STAGING_HOST_RECIPIENT" != "$HR_STAGING_DUMPS_RECIPIENT" ] && [ "$HR_STAGING_DUMPS_RECIPIENT" != "$HR_STAGING_MAINTAINER_RECIPIENT" ] || die "recipients must be distinct"
   [[ "$HR_ACME_EMAIL" =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || die "invalid ACME email"
-  python3 - "$HR_OPERATOR_IP" <<'PY'
+  python3 -I - "$HR_OPERATOR_IP" <<'PY'
 import ipaddress, sys
 try:
     ip = ipaddress.ip_address(sys.argv[1])
@@ -215,7 +235,7 @@ PY
   [ -f "$HR_STAGING_STORE_FILE" ] || die "encrypted staging store does not exist"
   [ -f "$REPO_ROOT/deploy/.env.prod.example" ] || die "run this script from a HookRelay checkout"
   [ -f "$REPO_ROOT/docs/operations/staging-deployment.md" ] || die "staging runbook is missing from this checkout"
-  python3 - "$HR_STAGING_HOST_AGEKEY" "$HR_STAGING_DUMPS_AGEKEY" <<'PY'
+  python3 -I - "$HR_STAGING_HOST_AGEKEY" "$HR_STAGING_DUMPS_AGEKEY" <<'PY'
 import os, stat, sys
 for p in sys.argv[1:]:
     if stat.S_IMODE(os.stat(p).st_mode) & 0o077:
@@ -239,12 +259,13 @@ PY
     die "staging dump identity does not match HR_STAGING_DUMPS_RECIPIENT"
 }
 
-# Modes: init (create, or require an identical manifest) and recheck (an existing manifest whose
+# Modes: init (create, or require an identical manifest); recheck (an existing manifest whose
 # inputs match except the store and the operator address, which the game day's rotations and the
-# operator's network change without making it another deployment; --recheck 13 changes nothing).
+# operator's network change without making it another deployment; --recheck 13 changes nothing);
+# operator-ip-check and operator-ip-write (only the operator address differs; write records it).
 initialise_manifest() {
   local mode=${1:-init} store_sha rc_sha
-  store_sha=$(python3 - "$HR_STAGING_STORE_FILE" <<'PY'
+  store_sha=$(python3 -I - "$HR_STAGING_STORE_FILE" <<'PY'
 import hashlib, sys
 h=hashlib.sha256()
 with open(sys.argv[1], "rb") as f:
@@ -255,7 +276,7 @@ PY
   rc_sha=$(git ls-remote --tags https://github.com/Lord-Lava/hookrelay.git "refs/tags/$RC^{}" | awk 'NR==1 {print $1}')
   [ -n "$rc_sha" ] || die "could not resolve annotated tag $RC"
   [ "$rc_sha" = "$EXPECTED_RC_SHA" ] || die "$RC resolves to $rc_sha, expected $EXPECTED_RC_SHA"
-  python3 - "$MANIFEST" "$mode" "$RC" "$N1" "$HR_RG" "$HR_STAGING_BACKUP_ACCOUNT" \
+  python3 -I - "$MANIFEST" "$mode" "$RC" "$N1" "$HR_RG" "$HR_STAGING_BACKUP_ACCOUNT" \
     "$HR_OPERATOR_IP" "$HR_STAGING_HOST_RECIPIENT" "$HR_STAGING_DUMPS_RECIPIENT" \
     "$store_sha" "$rc_sha" "$SUBSCRIPTION_ID" "$HR_ACME_EMAIL" "$HR_STAGING_MAINTAINER_RECIPIENT" "$SCHEMA" <<'PY'
 import json, os, sys
@@ -274,6 +295,20 @@ if mode == "recheck":
     stable = lambda d: {k: v for k, v in d.items() if k not in ("store_sha256", "operator_ip")}
     if stable(old) != stable(current):
         raise SystemExit(different)
+elif mode in ("operator-ip-check", "operator-ip-write"):
+    if not os.path.exists(path):
+        raise SystemExit("no deployment manifest; nothing to update")
+    old = json.load(open(path, encoding="utf-8"))
+    if old.get("operator_ip") == operator_ip:
+        raise SystemExit("the deployment state already records this operator address")
+    if dict(old, operator_ip=operator_ip) != current:
+        raise SystemExit("inputs other than the operator address differ from the deployment state; refusing the update")
+    if mode == "operator-ip-write":
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(current, f, indent=2, sort_keys=True); f.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
 elif mode != "init":
     raise SystemExit("unknown manifest mode")
 elif os.path.exists(path):
@@ -576,7 +611,7 @@ check_closed_ports() {
   local app_ip receiver_ip
   app_ip=$(az vm list-ip-addresses -g "$STAGING_RG" -n "$APP_VM" --query '[0].virtualMachine.network.publicIpAddresses[0].ipAddress' -o tsv)
   receiver_ip=$(az vm list-ip-addresses -g "$STAGING_RG" -n "$RECEIVER_VM" --query '[0].virtualMachine.network.publicIpAddresses[0].ipAddress' -o tsv)
-  python3 - "$app_ip" "$receiver_ip" "$APP_HOST" "$AUTH_HOST" "$DASH_HOST" "$RECEIVER_HOST" <<'PYCODE'
+  python3 -I - "$app_ip" "$receiver_ip" "$APP_HOST" "$AUTH_HOST" "$DASH_HOST" "$RECEIVER_HOST" <<'PYCODE'
 import errno,ipaddress,socket,sys
 app,receiver=sys.argv[1:3]; hosts=sys.argv[3:]; assert app!=receiver
 for address in (app,receiver):
@@ -634,7 +669,7 @@ download_release() {
       die "GitHub returned only $count of four asset digests for $tag"
     fi
     for file in image-digest.txt frontend-image-digest.txt postgres-image-digest.txt keycloak-image-digest.txt; do
-      python3 - "$dir/$file" <<'PY'
+      python3 -I - "$dir/$file" <<'PY'
 import re, sys
 value=open(sys.argv[1], encoding="utf-8").read().strip()
 from pathlib import Path
@@ -652,7 +687,7 @@ PY
   else
     gh release download "$tag" --repo "$REPO" --pattern 'image-digest.txt' --dir "$dir" --clobber
     [ -s "$dir/image-digest.txt" ] || die "$tag image-digest.txt is missing"
-    python3 - "$dir/image-digest.txt" <<'PY'
+    python3 -I - "$dir/image-digest.txt" <<'PY'
 import re, sys
 value=open(sys.argv[1], encoding="utf-8").read().strip()
 if not re.fullmatch(r"ghcr\.io/lord-lava/hookrelay@sha256:[0-9a-f]{64}", value):
@@ -776,7 +811,7 @@ REMOTE
 }
 
 validate_store() {
-  python3 - "$HR_STAGING_STORE_FILE" "$HR_STAGING_HOST_RECIPIENT" "$HR_STAGING_MAINTAINER_RECIPIENT" <<'PYCODE'
+  python3 -I - "$HR_STAGING_STORE_FILE" "$HR_STAGING_HOST_RECIPIENT" "$HR_STAGING_MAINTAINER_RECIPIENT" <<'PYCODE'
 import re, sys
 from pathlib import Path
 p, host, maintainer = sys.argv[1:]
@@ -880,7 +915,7 @@ HOOKRELAY_CONSOLE_ENABLED=true
 EOF
   fi
   chmod 0600 "$env_file"
-  python3 - "$env_file" "$REPO_ROOT" "$RC" "$HR_STAGING_BACKUP_ACCOUNT" \
+  python3 -I - "$env_file" "$REPO_ROOT" "$RC" "$HR_STAGING_BACKUP_ACCOUNT" \
     "$HR_STAGING_DUMPS_RECIPIENT" "$HR_ACME_EMAIL" "$GD_LOCAL/release-$RC" <<'PY'
 import re, subprocess, sys
 path, repo, tag, account, recipient, email, release = sys.argv[1:]
@@ -958,7 +993,7 @@ RECEIVER_LOG_DIR=/srv/hookrelay-data/receiver-log
 EOF
   fi
   chmod 0600 "$env_file"
-  python3 - "$env_file" "$HR_ACME_EMAIL" <<'PY'
+  python3 -I - "$env_file" "$HR_ACME_EMAIL" <<'PY'
 import sys
 p,email=sys.argv[1:]
 d={}
@@ -1237,7 +1272,7 @@ REMOTE
 
 verify_oidc_discovery() {
   curl -fsS --connect-timeout 10 --max-time 20 "https://$AUTH_HOST/realms/hookrelay/.well-known/openid-configuration" |
-    python3 -c 'import json,sys; d=json.load(sys.stdin); expected="https://"+sys.argv[1]+"/realms/hookrelay"; methods=d.get("code_challenge_methods_supported"); assert d.get("issuer")==expected and isinstance(methods,list) and "S256" in methods,"expected staging issuer and S256 support"; print(d["issuer"],methods)' "$AUTH_HOST"
+    python3 -I -c 'import json,sys; d=json.load(sys.stdin); expected="https://"+sys.argv[1]+"/realms/hookrelay"; methods=d.get("code_challenge_methods_supported"); assert d.get("issuer")==expected and isinstance(methods,list) and "S256" in methods,"expected staging issuer and S256 support"; print(d["issuer"],methods)' "$AUTH_HOST"
 }
 
 verify_dashboard_pkce() {
@@ -1267,7 +1302,7 @@ verify_certificates() {
       die "$host certificate issuer is not Let's Encrypt"
     sans=$(grep -Eo 'DNS:[^, ]+' "$cert_file" | sort -u)
     [ "$sans" = "DNS:$host" ] || die "$host certificate SANs are not exactly DNS:$host"
-    python3 - "$cert_file" <<'PYCODE'
+    python3 -I - "$cert_file" <<'PYCODE'
 import re,sys
 from datetime import datetime,timezone
 s=open(sys.argv[1]).read(); m=re.search(r"Not After\s*:\s*(.+)",s); assert m,"certificate expiry missing"
@@ -1376,7 +1411,7 @@ scripts/backup/pgbackrest.sh info | tee "$GD_DIR/pgbackrest-info-provisioning.tx
 grep -qi 'status: ok' "$GD_DIR/pgbackrest-info-provisioning.txt"
 grep -qi 'cipher: aes-256-cbc' "$GD_DIR/pgbackrest-info-provisioning.txt"
 backup_json=$(compose exec -T postgres pgbackrest --stanza=hookrelay --output=json info)
-printf '%s\n' "$backup_json" | python3 -c 'import json,sys,time; d=json.load(sys.stdin); backups=[b for s in d for b in s.get("backup",[]) if b.get("type")=="full" and not b.get("error",False)]; assert backups,"no successful full backup"; newest=max(b["timestamp"]["stop"] for b in backups); assert 0<=time.time()-newest<=7*86400,"full backup older than seven days"; print("Full backup verified")'
+printf '%s\n' "$backup_json" | python3 -I -c 'import json,sys,time; d=json.load(sys.stdin); backups=[b for s in d for b in s.get("backup",[]) if b.get("type")=="full" and not b.get("error",False)]; assert backups,"no successful full backup"; newest=max(b["timestamp"]["stop"] for b in backups); assert 0<=time.time()-newest<=7*86400,"full backup older than seven days"; print("Full backup verified")'
 archiver=$(compose exec -T postgres psql -U postgres -d hookrelay -At -c \
   "SELECT archived_count, failed_count, last_archived_time, last_failed_time, COALESCE(last_archived_time >= now() - interval '15 minutes' AND (last_failed_time IS NULL OR last_archived_time > last_failed_time), false) FROM pg_stat_archiver")
 printf 'pg_stat_archiver=%s\n' "$archiver"
@@ -1416,7 +1451,7 @@ REMOTE
     --container-name "$CONTAINER_NAME" --prefix logical/ --auth-mode key --query '[].name' --output tsv)
   stamp=$(printf '%s\n' "$blobs" | sed -nE 's#^logical/hookrelay-([0-9]{8}T[0-9]{6}Z)\.dump\.age$#\1#p' | sort | tail -n 1)
   [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "no encrypted HookRelay logical dump stamp found in Azure"
-  python3 - "$stamp" "$STATE_DIR/staging.env" <<'PYCODE'
+  python3 -I - "$stamp" "$STATE_DIR/staging.env" <<'PYCODE'
 from datetime import datetime,timezone,timedelta
 import sys
 stamp=datetime.strptime(sys.argv[1],'%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
@@ -1436,7 +1471,7 @@ PYCODE
     az storage blob download --account-name "$HR_STAGING_BACKUP_ACCOUNT" --container-name "$CONTAINER_NAME" \
       --name "logical/$file" --file "$check_dir/$file" --overwrite --auth-mode key --no-progress --output none
   done
-  python3 - "$check_dir/hookrelay-$stamp.sha256" "$stamp" <<'PYCODE'
+  python3 -I - "$check_dir/hookrelay-$stamp.sha256" "$stamp" <<'PYCODE'
 import re,sys
 stamp=sys.argv[2]; names=[]
 for line in open(sys.argv[1]):
@@ -1480,7 +1515,7 @@ pg_restore_list_command() {
 policy_entries() {
   az storage container policy list --account-name "$HR_STAGING_BACKUP_ACCOUNT" \
     --container-name "$CONTAINER_NAME" --auth-mode key --output json |
-    python3 -c '
+    python3 -I -c '
 import json,sys
 d=json.load(sys.stdin)
 if isinstance(d,dict):
@@ -1497,7 +1532,7 @@ for x in rows:
 
 new_drill_policy() {
   [ ! -e "$STATE_DIR/drill-policy-name" ] || die "interrupted drill marker exists. Once no drill or restore runs, revoke its policy with --revoke-drill, then resume §19."
-  DRILL_POLICY="drill-$(date -u +%Y%m%d%H%M%S)-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+  DRILL_POLICY="drill-$(date -u +%Y%m%d%H%M%S)-$(python3 -I -c 'import secrets; print(secrets.token_hex(4))')"
   printf '%s\n' "$DRILL_POLICY" > "$STATE_DIR/drill-policy-name"
   chmod 0600 "$STATE_DIR/drill-policy-name"
 }
@@ -1565,13 +1600,13 @@ REMOTE
   confirm "Run the isolated read-only restore drill before creating any synthetic tenants?"
   new_drill_policy
   attempt=$DRILL_POLICY
-  expiry=$(python3 -c 'from datetime import datetime,timedelta,timezone; print((datetime.now(timezone.utc)+timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+  expiry=$(python3 -I -c 'from datetime import datetime,timedelta,timezone; print((datetime.now(timezone.utc)+timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
   # Mark intent BEFORE the Azure call; interrupted create has unknown outcome.
   DRILL_POLICY_ACTIVE=1
   az storage container policy create --account-name "$HR_STAGING_BACKUP_ACCOUNT" \
     --container-name "$CONTAINER_NAME" --name "$DRILL_POLICY" --permissions rl --expiry "$expiry" --auth-mode key >/dev/null
   rows=$(policy_entries)
-  printf '%s\n' "$rows" | python3 -c 'import sys; from datetime import datetime,timedelta,timezone; rows=[x.split("|") for x in sys.stdin.read().splitlines()]; assert len(rows)==2; assert sum(x[1]=="rwdl" for x in rows)==1; r=[x for x in rows if x[0]==sys.argv[1] and x[1]=="rl"]; assert len(r)==1; expiry=datetime.fromisoformat(r[0][2].replace("Z","+00:00")); now=datetime.now(timezone.utc); assert now+timedelta(hours=3)<expiry<=now+timedelta(hours=12,minutes=1)' "$DRILL_POLICY"
+  printf '%s\n' "$rows" | python3 -I -c 'import sys; from datetime import datetime,timedelta,timezone; rows=[x.split("|") for x in sys.stdin.read().splitlines()]; assert len(rows)==2; assert sum(x[1]=="rwdl" for x in rows)==1; r=[x for x in rows if x[0]==sys.argv[1] and x[1]=="rl"]; assert len(r)==1; expiry=datetime.fromisoformat(r[0][2].replace("Z","+00:00")); now=datetime.now(timezone.utc); assert now+timedelta(hours=3)<expiry<=now+timedelta(hours=12,minutes=1)' "$DRILL_POLICY"
   # No capture, echo or persistent local file for the SAS. Root creates it with 0400 directly.
   az storage container generate-sas --account-name "$HR_STAGING_BACKUP_ACCOUNT" \
     --name "$CONTAINER_NAME" --policy-name "$DRILL_POLICY" --https-only --auth-mode key --output tsv |
@@ -1588,14 +1623,17 @@ compose exec -T postgres psql -U postgres -d hookrelay -At -v ON_ERROR_STOP=1 -c
 scripts/backup/pgbackrest.sh check
 compose exec -T postgres psql -U postgres -d hookrelay -At -v ON_ERROR_STOP=1 -f - < scripts/backup/manifest.sql > "$GD_DIR/expected.manifest.json"
 install -m 0400 /run/hookrelay/secrets/pgbackrest-repo1-cipher-pass /run/hookrelay/drill-secrets/pgbackrest-repo1-cipher-pass
+# Assigned before the export, so a failing substitution stops the script (export would mask it).
+azure_account=$(sed -n 's/^HOOKRELAY_BACKUP_AZURE_ACCOUNT=//p' deploy/.env.prod)
+repo_path=$(sed -n 's/^HOOKRELAY_PGBACKREST_REPO_PATH=//p' deploy/.env.prod)
+[ -n "$azure_account" ] || { echo "HOOKRELAY_BACKUP_AZURE_ACCOUNT is missing from the environment file" >&2; exit 1; }
 export HOOKRELAY_PGBACKREST_REPO_TYPE=azure
-export HOOKRELAY_PGBACKREST_AZURE_ACCOUNT=$(sed -n 's/^HOOKRELAY_BACKUP_AZURE_ACCOUNT=//p' deploy/.env.prod)
-export HOOKRELAY_PGBACKREST_REPO_PATH=$(sed -n 's/^HOOKRELAY_PGBACKREST_REPO_PATH=//p' deploy/.env.prod)
+export HOOKRELAY_PGBACKREST_AZURE_ACCOUNT="$azure_account" HOOKRELAY_PGBACKREST_REPO_PATH="$repo_path"
 scripts/backup/restore-drill.sh --image "$(cat deploy/postgres-image-digest.txt)" --latest \
   --secrets-dir /run/hookrelay/drill-secrets --expected "$GD_DIR/expected.manifest.json" \
   --app-check "$(cat /var/lib/hookrelay/releases/image-digest.txt)" --expect-keycloak-realm \
   --report "$GD_DIR/drill-report-provisioning.json" --max-rto 7200
-python3 - "$GD_DIR/drill-report-provisioning.json" <<'PYCODE'
+python3 -I - "$GD_DIR/drill-report-provisioning.json" <<'PYCODE'
 import json,sys
 r=json.load(open(sys.argv[1])); assert r['status']=='PASS' and r['mode']=='latest' and 0<=r['rto_seconds']<=7200 and r['app_readiness_http_status']==200 and r['keycloak_realm_rows']==1 and not r['problems'] and r['flyway_version'] is not None
 print('Restore drill PASS; RTO seconds:',r['rto_seconds'])
@@ -1646,7 +1684,7 @@ unset PYTHONOPTIMIZE
 [ "$(findmnt -n -o FSTYPE --target /run/hr-gameday)" = tmpfs ]
 [ "$(stat -c '%U %a' /run/hr-gameday)" = 'root 700' ]
 cd /run/hr-gameday
-python3 - <<'PYCODE'
+python3 -I - <<'PYCODE'
 import os,re,stat,uuid
 from pathlib import Path
 def read(name):
@@ -1659,8 +1697,8 @@ uuid.UUID(read('acceptance-delivery'))
 print('Synthetic key/header, endpoint and acceptance-delivery files verified')
 PYCODE
 delivery=$(cat acceptance-delivery)
-curl --connect-timeout 15 --max-time 60 -fsS -H @hdr-a "https://api.staging.hook-relay.dev/v1/deliveries/$delivery/attempts" | python3 -c 'import json,sys; a=json.load(sys.stdin)["attempts"]; assert len(a)==1 and a[0]["outcome"]=="SUCCEEDED" and a[0]["httpStatus"]==200,"acceptance attempt did not succeed exactly once"; print("Exactly one successful acceptance attempt (HTTP 200)")'
-python3 - <<'PYCODE'
+curl --connect-timeout 15 --max-time 60 -fsS -H @hdr-a "https://api.staging.hook-relay.dev/v1/deliveries/$delivery/attempts" | python3 -I -c 'import json,sys; a=json.load(sys.stdin)["attempts"]; assert len(a)==1 and a[0]["outcome"]=="SUCCEEDED" and a[0]["httpStatus"]==200,"acceptance attempt did not succeed exactly once"; print("Exactly one successful acceptance attempt (HTTP 200)")'
+python3 -I - <<'PYCODE'
 import base64,importlib.util,json
 from pathlib import Path
 spec=importlib.util.spec_from_file_location('vc','/opt/hookrelay/scripts/verify-compose.py'); vc=importlib.util.module_from_spec(spec); spec.loader.exec_module(vc)
@@ -1689,7 +1727,7 @@ deploy/bin/host-state.py check-storage
 grep -x 'hookrelay_host_unlocked 1' /run/hookrelay/state/hookrelay-host.prom
 grep -x 'hookrelay_host_secret_storage_ok 1' /run/hookrelay/state/hookrelay-host.prom
 sockets=$(ss -H -lntup)
-printf '%s\n' "$sockets" | python3 -c 'import sys; bad=[]; allowed={"22","80","443"}; rows=[x.split() for x in sys.stdin if x.strip()];
+printf '%s\n' "$sockets" | python3 -I -c 'import sys; bad=[]; allowed={"22","80","443"}; rows=[x.split() for x in sys.stdin if x.strip()];
 for x in rows:
     proto,local=x[0],x[4]; addr,port=local.rsplit(":",1); addr=addr.split("%",1)[0];
     if addr in ("127.0.0.1","127.0.0.53","127.0.0.54","[::1]"): continue
@@ -1702,13 +1740,13 @@ ids=$(compose ps -q)
 # Only selected non-secret fields leave docker inspect.
 for id in $ids; do
   result=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.HostConfig.ReadonlyRootfs}}|{{json .HostConfig.CapDrop}}|{{.Config.User}}|{{.RestartCount}}|{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.HostConfig.Memory}}|{{json .HostConfig.PortBindings}}' "$id")
-  printf '%s\n' "$result" | python3 -c 'import json,sys; n,ro,caps,user,restarts,running,health,limit,ports=sys.stdin.read().strip().split("|"); assert ro=="true" and json.loads(caps)==["ALL"] and user.split(":")[0] not in ("","0","root") and restarts=="0" and running=="true" and (health=="healthy" or (n=="caddy" and health=="none")) and int(limit)>0, "container hardening/health failure: "+n; p=json.loads(ports); assert (n=="caddy" and set(p or {})=={"80/tcp","443/tcp","443/udp"} and all(b["HostIp"]=="0.0.0.0" for bindings in p.values() for b in bindings)) or (n!="caddy" and not p), "unexpected port binding: "+n; print(n,"hardening OK")'
+  printf '%s\n' "$result" | python3 -I -c 'import json,sys; n,ro,caps,user,restarts,running,health,limit,ports=sys.stdin.read().strip().split("|"); assert ro=="true" and json.loads(caps)==["ALL"] and user.split(":")[0] not in ("","0","root") and restarts=="0" and running=="true" and (health=="healthy" or (n=="caddy" and health=="none")) and int(limit)>0, "container hardening/health failure: "+n; p=json.loads(ports); assert (n=="caddy" and set(p or {})=={"80/tcp","443/tcp","443/udp"} and all(b["HostIp"]=="0.0.0.0" for bindings in p.values() for b in bindings)) or (n!="caddy" and not p), "unexpected port binding: "+n; print(n,"hardening OK")'
 done
 [ "$(free -m | awk '/^Mem:/{print $7}')" -ge 2048 ]
 df -P / /srv/hookrelay-data | awk 'NR>1 {sub(/%/,"",$5); if ($5>=80) bad=1; n++} END {exit !(n==2 && !bad)}'
 compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
 stats=$(docker stats --no-stream --format '{{.Name}}|{{.MemPerc}}' $ids)
-printf '%s\n' "$stats" | python3 -c 'import sys; rows=[x.strip().split("|") for x in sys.stdin if x.strip()]; assert len(rows)==9; assert all(0<=float(p.rstrip("%"))<100 for n,p in rows),"container memory limit reached"; print("All containers below memory limits")'
+printf '%s\n' "$stats" | python3 -I -c 'import sys; rows=[x.strip().split("|") for x in sys.stdin if x.strip()]; assert len(rows)==9; assert all(0<=float(p.rstrip("%"))<100 for n,p in rows),"container memory limit reached"; print("All containers below memory limits")'
 free -m
 df -h / /srv/hookrelay-data
 mgmt() { compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET %s HTTP/1.0\r\n\r\n" "$1" >&3; sed -n "1p" <&3' mgmt "$1"; }
@@ -1737,9 +1775,9 @@ az() { timeout --foreground 30m "$(type -P az)" "$@" --subscription "$SUBSCRIPTI
 gh() { timeout --foreground 10m "$(type -P gh)" "$@" </dev/null; }
 cosign() { timeout --foreground 5m "$(type -P cosign)" "$@" </dev/null; }
 curl() { if [ "${1:-}" = --disable ]; then shift; fi; command curl --disable --connect-timeout 15 --max-time 90 "$@"; }
-sha_file() { python3 -c 'import hashlib,sys; print(hashlib.file_digest(open(sys.argv[1],"rb"),"sha256").hexdigest())' "$1"; }
+sha_file() { python3 -I -c 'import hashlib,sys; print(hashlib.file_digest(open(sys.argv[1],"rb"),"sha256").hexdigest())' "$1"; }
 release_hashes() {
-  python3 - "$GD_LOCAL/release-$RC" "$GD_LOCAL/release-$N1" <<'PYCODE'
+  python3 -I - "$GD_LOCAL/release-$RC" "$GD_LOCAL/release-$N1" <<'PYCODE'
 import hashlib,sys
 from pathlib import Path
 rc,n1=map(Path,sys.argv[1:]); files={f:rc/f for f in ('image-digest.txt','postgres-image-digest.txt','keycloak-image-digest.txt','frontend-image-digest.txt','rc-commit.txt')}; files['n1-image-digest.txt']=n1/'image-digest.txt'
@@ -1837,6 +1875,30 @@ assert_live_prereqs() {
   fi
 }
 
+# --update-operator-ip: after the operator's public address changed and the NSGs, the storage firewall
+# and the host's §8 allowlist were moved to it (deploy/azure/README.md, "Your address changed"). The
+# manifest records the new HR_OPERATOR_IP only after §8's own check passes for it (egress.conf allows
+# exactly that /32, and the loaded policy is the checkout's) over SSH from the new address, which the
+# host's input chain admits only when the loaded allowlist does. Nobody edits the state by hand.
+update_operator_ip() {
+  [ -f "$MANIFEST" ] && [ -s "$KNOWN_HOSTS" ] && [ ! -L "$KNOWN_HOSTS" ] || die "no deployment state with SSH trust at $STATE_DIR"
+  is_done 08 || die "§8 has not installed the host allowlist yet; nothing to update"
+  initialise_manifest operator-ip-check
+  assert_scope
+  ssh -n "$RECEIVER_VM" true
+  remote_script "$APP_VM" "$HR_OPERATOR_IP" <<'REMOTE'
+set -euo pipefail
+operator_ip=$1
+allowed=$(sed -n 's/^HOOKRELAY_SSH_ALLOW_V4=//p' /etc/hookrelay/egress.conf | tail -n 1)
+[ "$allowed" = "${operator_ip}/32" ] || { echo "HOOKRELAY_SSH_ALLOW_V4 is not the new operator address; update §8's allowlist first" >&2; exit 1; }
+/opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded
+printf 'host allowlist names exactly the new operator address and the loaded policy matches it\n'
+REMOTE
+  initialise_manifest operator-ip-write
+  event operator-ip UPDATED
+  printf 'Deployment state now records the new operator address.\n'
+}
+
 # --recheck 13: §13's read-only assertions again, for example after the §13 checkpoint was written
 # without them (the stdin drain fixed in remote_script). No boot guard: the host has normally been
 # started and unlocked again since §13. Writes no checkpoint and no deployment state; logs the result.
@@ -1865,6 +1927,7 @@ main() {
     --recover-boot) RECOVER_BOOT=1 ;;
     --recheck) [ "${2:-}" = 13 ] && [ "$#" = 2 ] || { usage >&2; return 2; }; mode=recheck ;;
     --revoke-drill) mode=revoke-drill ;;
+    --update-operator-ip) mode=update-operator-ip ;;
     *) usage >&2; return 2 ;;
   esac
   require_env
@@ -1873,6 +1936,7 @@ main() {
   [ ! -L "$MANIFEST" ] && [ ! -L "$BOOT_FILE" ] || die "symlinked manifest/boot state refused"
   if [ ! -f "$MANIFEST" ] && [ -n "$(ls -A "$CHECKPOINT_DIR")" ]; then die "orphaned checkpoints without a manifest"; fi
   if [ "$mode" = recheck ]; then recheck_section13; return 0; fi
+  if [ "$mode" = update-operator-ip ]; then update_operator_ip; return 0; fi
   if [ "$mode" = revoke-drill ]; then
     [ -f "$MANIFEST" ] && [ -f "$STATE_DIR/drill-policy-name" ] || die "no interrupted drill in $STATE_DIR; nothing to revoke"
   fi
