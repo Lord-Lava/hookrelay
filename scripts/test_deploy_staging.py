@@ -81,10 +81,12 @@ class RunnerTests(unittest.TestCase):
             (self.fakes / name).write_text(body)
             (self.fakes / name).chmod(0o755)
         self.env = dict(os.environ, GD_LOCAL=str(self.root), HOME=str(self.root), FAKE_LOG=str(self.root),
-                        PATH=str(self.fakes) + os.pathsep + os.environ['PATH'])
+                        PATH=str(self.fakes) + os.pathsep + os.environ['PATH'], HR_STAGING_BACKUP_ACCOUNT='exampleaccount')
     def bash(self, body, *, success=True, env=None):
         r = subprocess.run(['bash','-c','source "$1"\n'+body,'test',str(SCRIPT)],env=dict(self.env,**(env or {})),capture_output=True,text=True,timeout=15)
         self.assertEqual(r.returncode == 0, success, r.stdout+r.stderr)
+        # A failure must come from the guard under test, never from an unset fixture variable.
+        self.assertNotIn('unbound variable', r.stderr)
         return r
     def checkpoint(self, id):
         return self.state / 'checkpoints' / (id+'.done')
@@ -544,5 +546,121 @@ az() {
     def test_givenNoLocalDockerSocket_whenListCommandBuilt_thenRefused(self):
         r, _, _, _ = self.pg_restore_list(with_socket=False, success=False)
         self.assertIn('local Docker socket', r.stderr)
+
+    # ==================== DRILL POLICY TESTS ====================
+
+    MARKER = 'drill-20261213120000-0a1b2c3d'
+    RWDL = 'hookrelay-backup-rw|rwdl|2027-03-09T09:12:20Z'
+
+    DRILL_MOCKS = r"""
+assert_storage_scope() { :; }
+confirm() { :; }
+sleep() { :; }
+remote_script() { cat >/dev/null; if [ "$#" -gt 1 ]; then return "${FAKE_DRILL_STATUS:-0}"; fi; return "${FAKE_REMOTE_STATUS:-0}"; }
+policy_entries() {
+    if [ -e "$FAKE_LOG/deleted" ]; then printf '%s\n' "$FIX_AFTER"; return; fi
+    if [ -n "${FIX_POLICIES:-}" ]; then printf '%s\n' "$FIX_POLICIES"; return; fi
+    if [ -e "$FAKE_LOG/created" ]; then
+        printf '%s|rl|%s\n' "$(cat "$STATE_DIR/drill-policy-name")" "$(python3 -I -c 'from datetime import datetime,timedelta,timezone; print((datetime.now(timezone.utc)+timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+    fi
+    printf '%s\n' "$FIX_AFTER"
+}
+az() {
+    case "$*" in
+        *"policy create"*) touch "$FAKE_LOG/created" ;;
+        *generate-sas*) printf '%s\n' "$FAKE_SAS" ;;
+        *"policy delete"*) printf '%s\n' "$*" >> "$FAKE_LOG/deleted" ;;
+        *) echo "unexpected az: $*" >&2; return 1 ;;
+    esac
+}
+ssh() { cat > "$FAKE_LOG/sas-stdin"; }
+"""
+
+    def deleted(self):
+        path = self.root / 'deleted'
+        return path.read_text() if path.exists() else ''
+
+    def revoke(self, policies, *, marker=MARKER, success, **env):
+        (self.state / 'drill-policy-name').write_text(marker + '\n')
+        (self.state / 'known_hosts').write_text('hr-staging ssh-ed25519 AAAAfixture\n')
+        return self.bash(self.DRILL_MOCKS + 'revoke_interrupted_drill', success=success,
+                         env=dict(FIX_POLICIES='\n'.join(policies), FIX_AFTER=self.RWDL, **env))
+
+    def test_givenOwnedRlAndOneRwdl_whenRevokeDrill_thenDeletesOnlyTheOwnedPolicy(self):
+        self.revoke([f'{self.MARKER}|rl|2026-12-14T00:00:00Z', self.RWDL], success=True)
+        self.assertEqual(self.deleted().count('policy delete'), 1)
+        self.assertIn(f'--name {self.MARKER} ', self.deleted() + ' ')
+        self.assertNotIn('hookrelay-backup-rw', self.deleted())
+        self.assertFalse((self.state / 'drill-policy-name').exists())
+        self.assertIn('step=revoke-drill status=PASS', (self.state / 'deploy.log').read_text())
+
+    def test_givenUnexpectedPolicies_whenRevokeDrill_thenRefusesAndNeverDeletes(self):
+        owned = f'{self.MARKER}|rl|2026-12-14T00:00:00Z'
+        cases = {
+            'no owned rl policy': [self.RWDL],
+            'two rwdl policies': [owned, self.RWDL, 'second-rw|rwdl|2027-01-01T00:00:00Z'],
+            'unknown policy': [owned, self.RWDL, 'other|r|2026-12-20T00:00:00Z'],
+            'foreign rl policy': ['drill-20261201000000-ffffffff|rl|2026-12-02T00:00:00Z', self.RWDL],
+            'owned name with rwdl': [f'{self.MARKER}|rwdl|2027-03-09T00:00:00Z', 'other|rl|2026-12-20T00:00:00Z'],
+        }
+        for name, policies in cases.items():
+            with self.subTest(case=name):
+                (self.root / 'deleted').unlink(missing_ok=True)
+                r = self.revoke(policies, success=False)
+                self.assertEqual(self.deleted(), '')
+                self.assertTrue((self.state / 'drill-policy-name').exists())
+                self.assertIn('refusing deletion', r.stderr)
+
+    def test_givenActiveDrillOrForeignMarker_whenRevokeDrill_thenRefusesBeforeAnyDeletion(self):
+        owned = [f'{self.MARKER}|rl|2026-12-14T00:00:00Z', self.RWDL]
+        self.revoke(owned, success=False, FAKE_REMOTE_STATUS='1')
+        self.assertEqual(self.deleted(), '')
+        r = self.revoke(owned, marker='hookrelay-backup-rw', success=False)
+        self.assertIn('does not name a drill policy', r.stderr)
+        self.assertEqual(self.deleted(), '')
+        self.assertTrue((self.state / 'drill-policy-name').exists())
+
+    def test_givenNoMarker_whenRevokeDrill_thenNothingToRevoke(self):
+        r = self.bash(self.DRILL_MOCKS + 'revoke_interrupted_drill', success=False)
+        self.assertIn('nothing to revoke', r.stderr)
+        self.assertEqual(self.deleted(), '')
+
+    SAS = 'sv=2026-02-06&si=drill&sr=c&spr=https&sig=NEVERPRINTSAS%2Bfixture'
+
+    def drill(self, status, *, success):
+        return self.bash(self.DRILL_MOCKS + 'restore_drill', success=success,
+                         env=dict(FIX_AFTER=self.RWDL, FAKE_SAS=self.SAS, FAKE_DRILL_STATUS=str(status)))
+
+    def test_givenSuccessfulDrill_whenRestoreDrill_thenSasOnlyReachesTheHostAndPolicyIsRevoked(self):
+        r = self.drill(0, success=True)
+        self.assertEqual((self.root / 'sas-stdin').read_text().strip(), self.SAS)
+        for text in (r.stdout, r.stderr, (self.state / 'deploy.log').read_text()):
+            self.assertNotIn('NEVERPRINTSAS', text)
+        self.assertEqual(self.deleted().count('policy delete'), 1)
+        self.assertNotIn('hookrelay-backup-rw', self.deleted())
+        self.assertFalse((self.state / 'drill-policy-name').exists())
+
+    def test_givenDefiniteDrillFailure_whenRestoreDrill_thenPolicyIsRevokedAndStageFails(self):
+        for status in (1, 3, 97):
+            with self.subTest(exit=status):
+                for name in ('deleted', 'created'):
+                    (self.root / name).unlink(missing_ok=True)
+                r = self.drill(status, success=False)
+                self.assertIn('its read/list policy was revoked', r.stderr)
+                self.assertEqual(self.deleted().count('policy delete'), 1)
+                self.assertFalse((self.state / 'drill-policy-name').exists())
+                self.assertNotIn('NEVERPRINTSAS', r.stdout + r.stderr)
+
+    def test_givenUncertainDrillOutcome_whenRestoreDrill_thenPolicyAndMarkerAreKept(self):
+        for status in (255, 124, 130):
+            with self.subTest(exit=status):
+                for name in ('deleted', 'created'):
+                    (self.root / name).unlink(missing_ok=True)
+                (self.state / 'drill-policy-name').unlink(missing_ok=True)
+                r = self.drill(status, success=False)
+                self.assertIn('outcome is unknown', r.stderr)
+                self.assertEqual(self.deleted(), '')
+                self.assertTrue((self.state / 'drill-policy-name').exists())
+                self.assertIn('--revoke-drill', r.stderr)
 
 if __name__ == '__main__': unittest.main(verbosity=2)

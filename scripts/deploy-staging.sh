@@ -76,6 +76,7 @@ Usage:
   scripts/deploy-staging.sh --status
   scripts/deploy-staging.sh [--resume]
   scripts/deploy-staging.sh --recheck 13
+  scripts/deploy-staging.sh --revoke-drill
 
 Options:
   --plan     Print the ordered sections without changing anything.
@@ -84,11 +85,11 @@ Options:
   --recover-boot  Explicit operator-assisted recovery after a VM reboot.
   --recheck 13    Re-run only §13's read-only assertions on the started, unlocked host. Changes no
                   deployment state and no checkpoint; only the result is logged.
-
-If §19 was interrupted, inspect the private drill-policy-name marker. Verify no restore/drill
-is active and no drill containers/volumes/network remain; remove its tmpfs credential directory,
-revoke only the named read/list policy in the staging account, verify the original rwdl policy
-is the sole remaining policy, then remove the marker. Resume will run a fresh drill.
+  --revoke-drill  After an interrupted §19 (the private drill-policy-name marker remains): revoke
+                  the drill's own read/list policy, remove the host's drill credential directory and
+                  the marker. Refuses while a drill or restore runs, and unless exactly that policy
+                  and the original rwdl policy exist; never deletes the rwdl policy. Resume then
+                  runs a fresh drill. A drill that fails definitely is revoked automatically.
 Requires GNU timeout and flock (Linux/WSL). Set HR_STAGING_MAINTAINER_RECIPIENT from private handoff.
 
 Executes staging-deployment.md §§3–21 only. Does not run game-day exercises or §22.
@@ -109,14 +110,14 @@ on_exit() {
   local rc=$?
   if [ -n "$CURRENT_STEP" ] && [ "$rc" -ne 0 ]; then
     event "$CURRENT_STEP" FAILED "exit=$rc"
-    if [ "$CURRENT_STEP" = recheck-13 ]; then
-      printf '\ndeploy-staging: the §13 re-verification failed; no checkpoint was changed.\n' >&2
-    else
-      printf '\ndeploy-staging: stopped in section %s; successful earlier sections remain checkpointed.\n' "$CURRENT_STEP" >&2
-    fi
+    case "$CURRENT_STEP" in
+      recheck-13) printf '\ndeploy-staging: the §13 re-verification failed; no checkpoint was changed.\n' >&2 ;;
+      revoke-drill) printf '\ndeploy-staging: the drill revocation did not complete; its marker is kept.\n' >&2 ;;
+      *) printf '\ndeploy-staging: stopped in section %s; successful earlier sections remain checkpointed.\n' "$CURRENT_STEP" >&2 ;;
+    esac
   fi
   if [ "$DRILL_POLICY_ACTIVE" -eq 1 ]; then
-    warn "Drill policy may still exist. Do not revoke while a drill is active. Follow §19 recovery instructions; expiry is bounded to 12 hours."
+    warn "Drill policy may still exist; it expires within 12 hours. Once no drill or restore runs, revoke it: scripts/deploy-staging.sh --revoke-drill"
     warn "Private recovery marker: $STATE_DIR/drill-policy-name"
   fi
   if [ -n "$TEMP_DIR" ] && [ -d "$TEMP_DIR" ]; then
@@ -1469,14 +1470,15 @@ for x in rows:
 }
 
 new_drill_policy() {
-  [ ! -e "$STATE_DIR/drill-policy-name" ] || die "interrupted drill marker exists. Verify no drill/restore is active, revoke its owned rl policy, remove drill-secrets, verify only rwdl remains, then remove the marker and resume §19."
+  [ ! -e "$STATE_DIR/drill-policy-name" ] || die "interrupted drill marker exists. Once no drill or restore runs, revoke its policy with --revoke-drill, then resume §19."
   DRILL_POLICY="drill-$(date -u +%Y%m%d%H%M%S)-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
   printf '%s\n' "$DRILL_POLICY" > "$STATE_DIR/drill-policy-name"
   chmod 0600 "$STATE_DIR/drill-policy-name"
 }
 
 cleanup_drill_on_exit() {
-  # Called only on the normal successful path, never on an uncertain SSH exit.
+  # Called after a drill with a known outcome (success or definite failure) and by --revoke-drill,
+  # never after an uncertain SSH exit. Deletes only the owned rl policy, never the rwdl policy.
   [ "$DRILL_POLICY_ACTIVE" -eq 1 ] || die "no owned drill policy"
   [ "$DRILL_REMOTE_ACTIVE" -eq 0 ] || die "drill still active or uncertain"
   assert_storage_scope
@@ -1511,9 +1513,9 @@ REMOTE
 }
 
 restore_drill() {
-  local rows expiry attempt
+  local rows expiry attempt drill_status=0
   assert_storage_scope
-  [ ! -e "$STATE_DIR/drill-policy-name" ] || die "interrupted drill marker exists; follow §19 recovery (see --help) before resuming"
+  [ ! -e "$STATE_DIR/drill-policy-name" ] || die "interrupted drill marker exists; run --revoke-drill (see --help) before resuming"
   rows=$(policy_entries)
   printf '%s\n' "$rows" | awk -F'|' '$2=="rwdl"{a++} END{exit !(NR==1 && a==1)}' || die "expected only the original rwdl policy before drill"
   remote_script "$APP_VM" <<'REMOTE'
@@ -1549,7 +1551,7 @@ REMOTE
     --name "$CONTAINER_NAME" --policy-name "$DRILL_POLICY" --https-only --auth-mode key --output tsv |
     ssh "$APP_VM" 'sudo -n bash -c "umask 077; set -e; test \$(findmnt -n -o FSTYPE --target /run/hookrelay) = tmpfs; mkdir -m 0700 /run/hookrelay/drill-secrets; cat > /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key; chmod 0400 /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key; test -s /run/hookrelay/drill-secrets/pgbackrest-repo1-azure-key"'
   DRILL_REMOTE_ACTIVE=1
-  remote_script "$APP_VM" "$attempt" <<'REMOTE'
+  remote_script "$APP_VM" "$attempt" <<'REMOTE' || drill_status=$?
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay
@@ -1573,8 +1575,37 @@ r=json.load(open(sys.argv[1])); assert r['status']=='PASS' and r['mode']=='lates
 print('Restore drill PASS; RTO seconds:',r['rto_seconds'])
 PYCODE
 REMOTE
+  if [ "$drill_status" -ne 0 ]; then
+    # 255 is an SSH failure, 124 and above a local timeout or signal: the drill may still be running.
+    [ "$drill_status" -lt 124 ] ||
+      die "the restore drill's outcome is unknown (exit $drill_status); its policy and marker are kept. Once no drill runs: --revoke-drill"
+    # The drill script itself exited non-zero: it has ended, so revoke now (the guards still apply).
+    DRILL_REMOTE_ACTIVE=0
+    warn "the restore drill failed (exit $drill_status); revoking its read/list policy"
+    cleanup_drill_on_exit
+    die "the restore drill failed (exit $drill_status); its read/list policy was revoked"
+  fi
   DRILL_REMOTE_ACTIVE=0
   cleanup_drill_on_exit
+}
+
+# --revoke-drill: recovery after an interrupted §19, with cleanup_drill_on_exit's guards: no drill
+# or restore runs on the host, the container holds exactly the marker's own rl policy and one rwdl
+# policy, and only the marker's policy is deleted. The rwdl policy is never deleted.
+revoke_interrupted_drill() {
+  local marker="$STATE_DIR/drill-policy-name"
+  [ -f "$marker" ] && [ ! -L "$marker" ] || die "no interrupted-drill marker at $marker; nothing to revoke"
+  [ -s "$KNOWN_HOSTS" ] && [ ! -L "$KNOWN_HOSTS" ] || die "missing SSH trust state; investigate"
+  DRILL_POLICY=$(cat "$marker")
+  [[ "$DRILL_POLICY" =~ ^drill-[0-9]{14}-[0-9a-f]{8}$ ]] || die "the marker does not name a drill policy this runner created; refusing"
+  DRILL_POLICY_ACTIVE=1
+  DRILL_REMOTE_ACTIVE=0
+  CURRENT_STEP=revoke-drill
+  event revoke-drill STARTED
+  cleanup_drill_on_exit
+  event revoke-drill PASS
+  CURRENT_STEP=""
+  printf 'Drill policy revoked; only the original rwdl policy remains. Resume runs a fresh §19 drill.\n'
 }
 
 manual_tenants() {
@@ -1803,6 +1834,7 @@ main() {
     ""|--resume) ;;
     --recover-boot) RECOVER_BOOT=1 ;;
     --recheck) [ "${2:-}" = 13 ] && [ "$#" = 2 ] || { usage >&2; return 2; }; mode=recheck ;;
+    --revoke-drill) mode=revoke-drill ;;
     *) usage >&2; return 2 ;;
   esac
   require_env
@@ -1811,9 +1843,13 @@ main() {
   [ ! -L "$MANIFEST" ] && [ ! -L "$BOOT_FILE" ] || die "symlinked manifest/boot state refused"
   if [ ! -f "$MANIFEST" ] && [ -n "$(ls -A "$CHECKPOINT_DIR")" ]; then die "orphaned checkpoints without a manifest"; fi
   if [ "$mode" = recheck ]; then recheck_section13; return 0; fi
+  if [ "$mode" = revoke-drill ]; then
+    [ -f "$MANIFEST" ] && [ -f "$STATE_DIR/drill-policy-name" ] || die "no interrupted drill in $STATE_DIR; nothing to revoke"
+  fi
   initialise_manifest
   assert_scope
   validate_store
+  if [ "$mode" = revoke-drill ]; then revoke_interrupted_drill; return 0; fi
   [ ! -L "$KNOWN_HOSTS" ] && [ ! -L "$MANIFEST" ] || die "symlinked trust/state file refused"
   if is_done 06; then [ -s "$BOOT_FILE" ] && [ -s "$KNOWN_HOSTS" ] || die "missing boot or SSH trust state; investigate"; fi
   touch "$KNOWN_HOSTS"; chmod 0600 "$KNOWN_HOSTS"
