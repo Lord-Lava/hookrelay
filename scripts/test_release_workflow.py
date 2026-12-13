@@ -10,6 +10,7 @@ only.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,17 @@ CREATE = 'Create the GitHub Release with the digest, SBOMs and scan report'
 def step(name, job='release'):
     steps = workflows.load('release.yml').jobs[job].steps
     return next(item for item in steps if item.fields.get('name') == name)
+
+
+def release_version(path):
+    """The (major, minor, patch) of a notes file named for its release tag."""
+    return tuple(int(part) for part in TAG.match(path.name.removesuffix('.md')).groups())
+
+
+def unconditioned_placeholders(text):
+    """Every **Placeholder in text that does not say when it is removed ("**Placeholder, to remove once
+    ..."), scanned over the whole text so one line cannot hide a bare marker behind a conditioned one."""
+    return re.findall(r'\*\*Placeholder(?!, to remove once )', text)
 
 
 def bash_major():
@@ -261,25 +273,51 @@ class ReleaseNotesGateTest(unittest.TestCase):
 
     def test_givenCommittedNotes_whenChecked_thenOnlyTheNextReleaseMayWaitOnAPlaceholder(self):
         # Given: oldest first; docs/release-process.md lets text that depends on unmerged work start with
-        # **Placeholder, which the release refuses until it is final (the v0.4.0 notes wait on v0.3.1)
-        paths = sorted(NOTES.glob('*.md'), key=lambda path: tuple(int(part) for part in TAG.match(
-            path.name.removesuffix('.md')).groups()))
+        # **Placeholder, which the release refuses until it is final (the v0.4.0 notes wait on the
+        # v0.3.x release with decision 47's /fail signal)
+        paths = sorted(NOTES.glob('*.md'), key=release_version)
         for path in paths:
             with self.subTest(path.name):
                 # When: the script the workflow runs, from the repository root
                 result = subprocess.run([str(CHECK_SCRIPT), path.name.removesuffix('.md')], cwd=ROOT,
                                         capture_output=True, text=True)
 
-                # Then: every earlier release's notes are final; the newest passes, or is refused for a
-                # placeholder alone, each of which says when it is removed
+                # Then: every earlier release's notes are final; the newest passes, or is refused for
+                # placeholders alone, every one of which says when it is removed
                 if path != paths[-1] or result.returncode == 0:
                     self.assertEqual(0, result.returncode, result.stdout)
                     continue
                 self.assertIn('still holds a placeholder', result.stdout)
-                placeholders = [line for line in path.read_text(encoding='utf-8').splitlines() if '**Placeholder' in line]
-                self.assertTrue(placeholders)
-                for line in placeholders:
-                    self.assertRegex(line, r'\*\*Placeholder, to remove once ')
+                self.assertEqual([], unconditioned_placeholders(path.read_text(encoding='utf-8')))
+
+    def test_givenPlaceholderTexts_whenScanned_thenOnlyThoseWithoutTheirRemovalConditionAreFound(self):
+        cases = {
+            'a conditioned placeholder': ('**Placeholder, to remove once v0.3.1 is published:** x\n', 0),
+            'a bare placeholder': ('**Placeholder:** x\n', 1),
+            'both on one line (ops final re-check)':
+                ('**Placeholder, to remove once v0.3.1 is published:** x **Placeholder** y\n', 1),
+            'a bare one on the next line': ('**Placeholder, to remove once v0.3.1 is published.**\n**Placeholder\n', 1),
+            'none': ('## Mandatory upgrade steps\n\nNone.\n', 0),
+        }
+        for label, (text, found) in cases.items():
+            with self.subTest(label):
+                # When / Then: the whole text is scanned, not line by line
+                self.assertEqual(found, len(unconditioned_placeholders(text)))
+
+    def test_givenReleasedTags_whenNotesRead_thenNoReleasedNotesHoldAPlaceholder(self):
+        # Given: the tags of this clone; a CI checkout has none, so the check needs a local clone
+        listed = subprocess.run(['git', '-C', str(ROOT), 'tag', '-l', 'v*'], capture_output=True, text=True,
+                                check=False) if shutil.which('git') else None
+        tags = set(listed.stdout.split()) if listed is not None and listed.returncode == 0 else set()
+        if not tags:
+            self.skipTest('no git or no release tags in this clone')
+
+        # When
+        held = [path.name for path in NOTES.glob('*.md')
+                if path.name.removesuffix('.md') in tags and '**Placeholder' in path.read_text(encoding='utf-8')]
+
+        # Then: a released tag's notes are final
+        self.assertEqual([], held)
 
     def test_givenV030Notes_whenRead_thenTheyHoldTheUpgradeStepsOfMonitoringAndOfTheRestore(self):
         # Given / When
