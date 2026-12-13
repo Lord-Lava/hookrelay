@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Offline regression tests. No Azure, network, Docker or SSH operations are executed."""
+"""Offline regression tests for scripts/deploy-staging.sh. No Azure, network, Docker or SSH operation
+is executed: fakes stand in for them. Test names follow givenX_whenY_thenZ. Needs bash 4.4 or later."""
 import json
 import os
 import re
@@ -93,7 +94,10 @@ class RunnerTests(unittest.TestCase):
         return r
     def checkpoint(self, id):
         return self.state / 'checkpoints' / (id+'.done')
-    def test_every_stage_intermediate_failure_never_checkpoints(self):
+
+    # ==================== CHECKPOINT AND STAGE TESTS ====================
+
+    def test_givenIntermediateCommandFailure_whenAnyStageRuns_thenNoCheckpointIsWritten(self):
         for i in range(3,22):
             id=f'{i:02d}'
             with self.subTest(stage=id):
@@ -101,33 +105,33 @@ class RunnerTests(unittest.TestCase):
                 self.assertNotIn('CONTINUED',r.stdout)
                 self.assertFalse(self.checkpoint(id).exists())
                 self.assertIn(f'step={id} status=FAILED',(self.state/'deploy.log').read_text())
-    def test_die_exits_and_never_checkpoints(self):
+    def test_givenStageCallsDie_whenRun_thenExitsWithoutCheckpoint(self):
         r=self.bash('bad() { die "injected"; echo CONTINUED; }; run_step 13 test bad',success=False)
         self.assertNotIn('CONTINUED',r.stdout)
         self.assertFalse(self.checkpoint('13').exists())
-    def test_pipeline_failure(self):
+    def test_givenFailingPipeline_whenStageRuns_thenNoCheckpointIsWritten(self):
         self.bash('bad() { false | cat; echo CONTINUED; }; run_step 16 test bad',success=False)
         self.assertFalse(self.checkpoint('16').exists())
-    def test_substitution_failure(self):
+    def test_givenFailingCommandSubstitution_whenStageRuns_thenNoCheckpointIsWritten(self):
         self.bash('bad() { result=$(false; echo hidden); echo CONTINUED; }; run_step 16 test bad',success=False)
         self.assertFalse(self.checkpoint('16').exists())
-    def test_success_and_resume(self):
+    def test_givenSuccessfulStage_whenRunTwice_thenRunsOnceAndRecordsPass(self):
         r=self.bash('ok() { echo EXECUTED; }; run_step 13 test ok; run_step 13 test ok')
         self.assertEqual(r.stdout.count('EXECUTED'),1)
         self.assertTrue(self.checkpoint('13').read_text().strip().endswith(' PASS'))
-    def test_attestation_not_automated_pass(self):
+    def test_givenManualStage_whenAttested_thenCheckpointRecordsAttestedWithItsLabel(self):
         self.bash("ok() { :; }; run_step 15 test ok <<< maintainer; run_step 20 test ok <<< delegated:assistant")
         self.assertTrue(self.checkpoint('15').read_text().strip().endswith(' ATTESTED by=maintainer'))
         self.assertTrue(self.checkpoint('20').read_text().strip().endswith(' ATTESTED by=delegated:assistant'))
-    def test_legacy_checkpoint_rejected(self):
+    def test_givenCheckpointWithoutStatus_whenResumed_thenRejected(self):
         self.checkpoint('13').write_text('2026-12-13T08:00:00Z\n')
         self.bash('ok() { :; }; run_step 13 test ok',success=False)
-    def test_boot_change_blocks_resume(self):
+    def test_givenChangedBootIdentity_whenCheckBoots_thenResumeIsBlocked(self):
         (self.state/'boot-ids').write_text('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\n')
         r=self.bash('ssh() { echo cccccccc-cccc-cccc-cccc-cccccccccccc; }; check_boots',success=False)
         self.assertIn('VM reboot detected',r.stderr)
         self.assertTrue((self.state/'boot-ids').read_text().startswith('aaaaaaaa'))
-    def test_release_hash_mutation_blocks_resume(self):
+    def test_givenMutatedReleaseAsset_whenReleaseHashesAsserted_thenRefused(self):
         rc=self.root/'release-v0.3.0'; n1=self.root/'release-v0.2.1'; rc.mkdir(); n1.mkdir()
         for f in ('image-digest.txt','postgres-image-digest.txt','keycloak-image-digest.txt','frontend-image-digest.txt','rc-commit.txt'):
             (rc/f).write_text('synthetic\n')
@@ -135,51 +139,54 @@ class RunnerTests(unittest.TestCase):
         self.bash('release_hashes > "$STATE_DIR/release-hashes"; assert_release_hashes')
         (rc/'image-digest.txt').write_text('changed\n')
         self.bash('assert_release_hashes',success=False)
-    def test_missing_release_asset_fails(self):
+    def test_givenMissingReleaseAsset_whenReleaseHashesComputed_thenFails(self):
         self.bash('release_hashes',success=False)
-    def store(self, *, plaintext=False, extra_recipient=False):
+    # ==================== STORE, RELEASE AND HOST CHECK TESTS ====================
+
+    def store(self, *, plaintext=False, extra_recipient=False, extra_entries=()):
         host='age1'+'a'*58; maintainer='age1'+'b'*58
         names='grafana-admin-password hookrelay.console.keycloak-admin.client-secret hookrelay.signing.encryption-key keycloak-dashboard-client-secret keycloak-db-password keycloak-smtp-password pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass postgres-superuser-password spring.datasource.password spring.rabbitmq.password'.split()
         cipher='ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]'
         lines=[f'{n}: '+('NEVER_PRINT_ME' if plaintext and i==0 else cipher) for i,n in enumerate(names)]
+        lines+=[f'{n}: {cipher}' for n in extra_entries]
         lines+=['sops:','    age:',f'        - recipient: {host}',f'        - recipient: {maintainer}']
         if extra_recipient: lines+=[f'        - recipient: age1'+ 'c'*58]
         lines+=['    mac: '+cipher]
         f=self.root/'store.yaml'; f.write_text('\n'.join(lines)+'\n')
         return dict(HR_STAGING_STORE_FILE=str(f),HR_STAGING_HOST_RECIPIENT=host,HR_STAGING_MAINTAINER_RECIPIENT=maintainer)
-    def test_store_plaintext_is_rejected_without_echo(self):
+    def test_givenPlaintextStoreEntry_whenValidateStore_thenRejectedWithoutEchoingTheValue(self):
         r=self.bash('validate_store',success=False,env=self.store(plaintext=True))
         self.assertNotIn('NEVER_PRINT_ME',r.stdout+r.stderr)
-    def test_store_extra_recipient_rejected(self):
+    def test_givenExtraSopsRecipient_whenValidateStore_thenRejected(self):
         self.bash('validate_store',success=False,env=self.store(extra_recipient=True))
-    def test_store_expected_ciphertext_accepted(self):
+    def test_givenExpectedCiphertextStore_whenValidateStore_thenAccepted(self):
         self.bash('validate_store',env=self.store())
-    def test_interrupted_drill_never_reuses_marker(self):
+    def test_givenInterruptedDrillMarker_whenNewDrillPolicy_thenRefusedAndMarkerKept(self):
         (self.state/'drill-policy-name').write_text('drill-existing\n')
         r=self.bash('new_drill_policy',success=False)
         self.assertIn('interrupted drill',r.stderr)
         self.assertEqual((self.state/'drill-policy-name').read_text(),'drill-existing\n')
-    def test_cleanup_unreachable_host_never_revokes_policy(self):
+    def test_givenUnreachableHost_whenDrillCleanup_thenPolicyIsNotRevoked(self):
         (self.state/'drill-policy-name').write_text('drill-test\n')
         r=self.bash('assert_storage_scope(){ :; }; ssh(){ return 255; }; az(){ echo REVOKED; }; DRILL_POLICY_ACTIVE=1; DRILL_POLICY=drill-test; cleanup_drill_on_exit',success=False)
         self.assertNotIn('REVOKED',r.stdout)
         self.assertTrue((self.state/'drill-policy-name').exists())
-    def test_failed_azure_revocation_keeps_marker(self):
+    def test_givenFailedAzureRevocation_whenDrillCleanup_thenMarkerIsKept(self):
         (self.state/'drill-policy-name').write_text('drill-test\n')
         self.bash('assert_storage_scope(){ :; }; remote_script(){ cat >/dev/null; }; policy_entries(){ printf "drill-test|rl|x\\nstore|rwdl|x\\n"; }; az(){ return 1; }; DRILL_POLICY_ACTIVE=1; DRILL_POLICY=drill-test; cleanup_drill_on_exit',success=False)
         self.assertTrue((self.state/'drill-policy-name').exists())
-    def test_exact_cosign_identity(self):
+    def test_givenReleaseTag_whenVerifySignature_thenUsesTheExactCertificateIdentity(self):
         r=self.bash('cosign(){ printf "%s\\n" "$@" >&2; }; verify_signature fake yes v0.3.0')
         self.assertIn('@refs/tags/v0.3.0',r.stderr)
         self.assertNotIn('identity-regexp',r.stderr)
-    def test_wrong_ssh_target_refused(self):
+    def test_givenUnexpectedHost_whenSsh_thenRefused(self):
         self.bash('ssh hr-beta true',success=False)
-    def test_plan_and_status_are_read_only(self):
+    def test_givenPlanStatusOrHelp_whenRun_thenNoStateIsWritten(self):
         for arg in ('--plan','--status','--help'):
             r=subprocess.run(['bash',str(SCRIPT),arg],env=self.env,capture_output=True,text=True,timeout=10)
             self.assertEqual(r.returncode,0,r.stderr)
         self.assertFalse(any((self.state/'checkpoints').iterdir()))
-    def test_all_embedded_shell_and_python_compile(self):
+    def test_givenEmbeddedScripts_whenParsed_thenAllShellAndPythonCompile(self):
         subprocess.run(['bash','-n',str(SCRIPT)],check=True)
         # Heredoc blocks in the script: remote shell blocks may contain nested Python heredocs.
         for match in re.finditer(r"<<'REMOTE'\n(.*?)\nREMOTE(?:\n|$)",SOURCE,re.S):
@@ -189,7 +196,7 @@ class RunnerTests(unittest.TestCase):
             compile(match[2],'<embedded-python>','exec')
 
 
-    def test_store_accepts_exact_hybrid_maintainer_recipient(self):
+    def test_givenHybridMaintainerRecipient_whenValidateStore_thenOnlyTheExactRecipientIsAccepted(self):
         env=self.store()
         p=Path(env['HR_STAGING_STORE_FILE'])
         hybrid='age1pq1'+'q'*1952
@@ -199,11 +206,11 @@ class RunnerTests(unittest.TestCase):
         p.write_text(p.read_text().replace('    mac:', '        - recipient: malformed\n    mac:'))
         self.bash('validate_store',success=False,env=dict(env,HR_STAGING_MAINTAINER_RECIPIENT=hybrid))
 
-    def test_large_backup_listing_exact_membership(self):
+    def test_givenLargeBlobListing_whenBackupObjectExists_thenMatchesOnlyTheExactName(self):
         self.bash('blobs=$(printf "%s\\n" logical/wanted; seq 1 100000); backup_object_exists logical/wanted "$blobs"')
         self.bash('blobs=$(printf "%s\\n" logical/wanted; seq 1 100000); backup_object_exists logical/want "$blobs"',success=False)
 
-    def test_caddy_without_healthcheck_must_still_be_running(self):
+    def test_givenCaddyWithoutHealthcheck_whenContainersChecked_thenItMustStillBeRunning(self):
         for receiver in (True, False):
             section='deploy_receiver()' if receiver else 'verify_first_start()'
             prefix='ids=$(docker compose' if receiver else 'ids=$(compose ps -q)'
@@ -235,14 +242,14 @@ docker() {
                 if receiver:
                     self.bash(mock+actual,env=dict(env,MEMORY='0'),success=False)
 
-    def test_discovery_needs_s256_but_can_advertise_plain(self):
+    def test_givenDiscoveryDocument_whenOidcVerified_thenS256IsRequiredAndPlainAllowed(self):
         mock = r"""curl() { printf '{"issuer":"https://%s/realms/hookrelay","code_challenge_methods_supported":%s}' "$ISSUER_HOST" "$METHODS"; }"""
         env = dict(ISSUER_HOST='auth.staging.hook-relay.dev', METHODS='["plain","S256"]')
         self.bash(mock+'\nverify_oidc_discovery', env=env)
         self.bash(mock+'\nverify_oidc_discovery', env=dict(env,METHODS='["plain"]'), success=False)
         self.bash(mock+'\nverify_oidc_discovery', env=dict(env,ISSUER_HOST='wrong.invalid'), success=False)
 
-    def test_dashboard_client_must_require_s256(self):
+    def test_givenDashboardClientPkce_whenVerified_thenOnlyExactlyS256IsAccepted(self):
         self.bash('remote_script() { cat >/dev/null; echo S256; }; verify_dashboard_pkce')
         self.bash('remote_script() { cat >/dev/null; echo plain; }; verify_dashboard_pkce', success=False)
         self.bash('remote_script() { cat >/dev/null; printf "S256\\nS256\\n"; }; verify_dashboard_pkce', success=False)
@@ -450,7 +457,7 @@ docker() {
         self.assertIn('no deployment manifest', r.stderr)
         self.assertFalse((self.state / 'manifest.json').exists())
 
-    def test_logical_backup_checksums_accept_lf_but_reject_unsafe_names(self):
+    def test_givenLogicalChecksumFile_whenParsed_thenAcceptsLfAndRejectsUnsafeNames(self):
         start=SOURCE.index("import re,sys\n"+"stamp=sys.argv[2]; names=[]")
         end=SOURCE.index("\nPYCODE",start)
         code=SOURCE[start:end]
@@ -465,7 +472,7 @@ docker() {
         self.assertNotEqual(0,run(names+["../outside"]))
         self.assertNotEqual(0,run(names[1:]))
 
-    def test_initial_tls_wait_is_read_only_and_retries_handshake(self):
+    def test_givenTlsHandshakeNotReady_whenWaitingForHttps_thenRetriesWithoutWriting(self):
         mock = r"""
 n=0
 curl() {
@@ -480,7 +487,7 @@ wait_for_verified_https receiver.staging.hook-relay.dev
 """
         self.bash(mock)
 
-    def test_initial_tls_wait_does_not_retry_untrusted_certificate(self):
+    def test_givenUntrustedCertificate_whenWaitingForHttps_thenFailsWithoutRetry(self):
         mock = r"""
 curl() { echo PROBE; return 60; }
 sleep() { echo UNEXPECTED_RETRY; }
@@ -491,7 +498,7 @@ wait_for_verified_https receiver.staging.hook-relay.dev
         self.assertNotIn('UNEXPECTED_RETRY', r.stdout)
         self.assertIn('curl 60', r.stderr)
 
-    def test_auto_shutdown_kept_unless_explicitly_disabled(self):
+    def test_givenShutdownChoice_whenVmsStarted_thenAutoShutdownChangesOnlyOnDisable(self):
         mock=r"""
 az() {
     case "$1 $2" in
@@ -891,5 +898,140 @@ curl() {
         self.checkpoint('08').unlink()
         r = self.bash(self.OPERATOR_IP_MOCKS + 'update_operator_ip', success=False, env=self.manifest_env(HR_OPERATOR_IP='198.51.100.20'))
         self.assertIn('§8', r.stderr)
+
+    # ==================== INPUT AND SCOPE REFUSAL TESTS ====================
+
+    def valid_inputs(self, **overrides):
+        values = self.manifest_env(HR_STAGING_HOST_AGEKEY=str(self.root / 'host.agekey'),
+                                   HR_STAGING_DUMPS_AGEKEY=str(self.root / 'dumps.agekey'))
+        values.update(overrides)
+        return values
+
+    def test_givenWrongInput_whenRequireEnv_thenRefusedWithItsReason(self):
+        cases = {
+            'resource group': (dict(HR_RG='hookrelay-beta'), 'HR_RG must be exactly hookrelay-staging'),
+            'release': (dict(RC='v0.3.1'), 'pinned to v0.3.0'),
+            'unset variable': (dict(HR_ACME_EMAIL=''), 'required environment variable is unset: HR_ACME_EMAIL'),
+            'backup account': (dict(HR_STAGING_BACKUP_ACCOUNT='Bad_Account'), 'backup account name is invalid'),
+            'host recipient': (dict(HR_STAGING_HOST_RECIPIENT='age1short'), 'host recipient is not a classic X25519'),
+            'dump recipient': (dict(HR_STAGING_DUMPS_RECIPIENT='age1pq1' + 'q' * 1952), 'dump recipient is not a classic X25519'),
+            'maintainer recipient': (dict(HR_STAGING_MAINTAINER_RECIPIENT='age1pq1' + 'q' * 10), 'maintainer recipient must be'),
+            'shared recipient': (dict(HR_STAGING_DUMPS_RECIPIENT='age1' + 'a' * 58), 'recipients must be distinct'),
+            'acme email': (dict(HR_ACME_EMAIL='not-an-address'), 'invalid ACME email'),
+            'private address': (dict(HR_OPERATOR_IP='10.0.0.8'), 'public IPv4 address allowlisted'),
+            'documentation address': (dict(HR_OPERATOR_IP='192.0.2.10'), 'public IPv4 address allowlisted'),
+            'IPv6 address': (dict(HR_OPERATOR_IP='2001:db8::10'), 'public IPv4 address allowlisted'),
+            'not an address': (dict(HR_OPERATOR_IP='staging-laptop'), 'must be an IPv4 address'),
+        }
+        for name, (overrides, reason) in cases.items():
+            with self.subTest(case=name):
+                r = self.bash('require_env', success=False, env=self.valid_inputs(**overrides))
+                self.assertIn(reason, r.stderr)
+                self.assertFalse((self.root / '.hookrelay-staging-deploy.lock').exists())
+
+    def test_givenIdentityNotMatchingItsRecipient_whenVerified_thenRefused(self):
+        (self.fakes / 'age-keygen').write_text('#!/usr/bin/env bash\n[ "$1" = -y ] && exec cat "$2"\n')
+        (self.fakes / 'age-keygen').chmod(0o755)
+        inputs = self.valid_inputs()
+        # The fake derives the "recipient" by reading the fixture file; no key material is involved.
+        (self.root / 'host.agekey').write_text(inputs['HR_STAGING_HOST_RECIPIENT'] + '\n')
+        (self.root / 'dumps.agekey').write_text(inputs['HR_STAGING_DUMPS_RECIPIENT'] + '\n')
+        self.bash('verify_local_identities', env=inputs)
+        (self.root / 'host.agekey').write_text('age1' + 'z' * 58 + '\n')
+        r = self.bash('verify_local_identities', success=False, env=inputs)
+        self.assertIn('staging host identity does not match', r.stderr)
+        (self.root / 'host.agekey').write_text(inputs['HR_STAGING_HOST_RECIPIENT'] + '\n')
+        (self.root / 'dumps.agekey').write_text('age1' + 'z' * 58 + '\n')
+        r = self.bash('verify_local_identities', success=False, env=inputs)
+        self.assertIn('staging dump identity does not match', r.stderr)
+
+    SCOPE_MOCKS = r"""
+assert_storage_scope() { :; }
+az() {
+    case "$*" in
+        *"account show"*state*) echo Enabled ;;
+        *"account show"*name*) echo "${FIX_SUBSCRIPTION:-Azure for Students}" ;;
+        *"vm show"*vmSize*) if [[ "$*" == *hr-staging-receiver* ]]; then echo Standard_B2ts_v2; else echo "${FIX_APP_SIZE:-Standard_B2s_v2}"; fi ;;
+        *"vm show"*vmId*) if [[ "$*" == *hr-staging-receiver* ]]; then echo 22222222-2222-2222-2222-222222222222; else echo "${FIX_APP_VM_ID:-11111111-1111-1111-1111-111111111111}"; fi ;;
+        *) echo "unexpected az: $*" >&2; return 1 ;;
+    esac
+}
+"""
+
+    def test_givenRecordedVmIdentities_whenScopeAsserted_thenAReplacedVmIsRefused(self):
+        self.bash(self.SCOPE_MOCKS + 'assert_scope')
+        bindings = (self.state / 'azure-vm-ids').read_text()
+        self.assertEqual(bindings, 'hr-staging 11111111-1111-1111-1111-111111111111\nhr-staging-receiver 22222222-2222-2222-2222-222222222222\n')
+        self.bash(self.SCOPE_MOCKS + 'assert_scope')
+        r = self.bash(self.SCOPE_MOCKS + 'assert_scope', success=False, env=dict(FIX_APP_VM_ID='33333333-3333-3333-3333-333333333333'))
+        self.assertIn('Azure VM identity changed', r.stderr)
+        self.assertEqual(bindings, (self.state / 'azure-vm-ids').read_text())
+
+    def test_givenWrongSubscriptionSizeOrMissingBinding_whenScopeAsserted_thenRefused(self):
+        self.bash(self.SCOPE_MOCKS + 'assert_scope', success=False, env=dict(FIX_SUBSCRIPTION='Pay-As-You-Go'))
+        self.bash(self.SCOPE_MOCKS + 'assert_scope', success=False, env=dict(FIX_APP_SIZE='Standard_B4s_v2'))
+        self.checkpoint('03').write_text('2026-12-13T08:00:00Z ATTESTED by=maintainer\n')
+        r = self.bash(self.SCOPE_MOCKS + 'assert_scope', success=False)
+        self.assertIn('missing Azure VM identity binding', r.stderr)
+        self.assertFalse((self.state / 'azure-vm-ids').exists())
+
+    def test_givenChangedInput_whenManifestInitialised_thenDeploymentStateIsNotReused(self):
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=self.manifest_env())
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=self.manifest_env())
+        for name, value in (('HR_OPERATOR_IP', '198.51.100.20'), ('HR_STAGING_BACKUP_ACCOUNT', 'otheraccount')):
+            with self.subTest(changed=name):
+                r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', success=False, env=self.manifest_env(**{name: value}))
+                self.assertIn('different inputs', r.stderr)
+        r = self.bash("SUBSCRIPTION_ID=x\ngit() { printf 'ffffffffffffffffffffffffffffffffffffffff\\trefs/tags/v0.3.0^{}\\n'; }\ninitialise_manifest",
+                      success=False, env=self.manifest_env())
+        self.assertIn('expected 262fa2f66f80b7d87f049a013078b8dd7308f18c', r.stderr)
+
+    # ==================== ENVIRONMENT FILE AND STORE POLICY TESTS ====================
+
+    def staging_env(self, mutate=None):
+        (self.fakes / 'git').write_text('#!/usr/bin/env bash\n[ "$1" = -C ] && [ "$3" = show ] && exec cat "$2/${4#*:}"\nexit 64\n')
+        (self.fakes / 'git').chmod(0o755)
+        release = self.root / 'release-v0.3.0'
+        release.mkdir(exist_ok=True)
+        for name, repo in (('image-digest.txt', 'hookrelay'), ('postgres-image-digest.txt', 'hookrelay-postgres'),
+                           ('frontend-image-digest.txt', 'hookrelay-frontend'), ('keycloak-image-digest.txt', 'hookrelay-keycloak')):
+            (release / name).write_text(f'ghcr.io/lord-lava/{repo}@sha256:' + 'b' * 64 + '\n')
+        env = self.manifest_env()
+        self.bash('make_env_file', env=env)
+        if mutate:
+            path = self.state / 'staging.env'
+            path.write_text(mutate(path.read_text()))
+        return env
+
+    def test_givenGeneratedStagingEnvironment_whenValidated_thenItHasTheReleaseKeysAndStagingPolicy(self):
+        env = self.staging_env()
+        r = self.bash('make_env_file', env=env)
+        self.assertIn('38 keys match release example', r.stdout)
+        text = (self.state / 'staging.env').read_text()
+        self.assertIn('KEYCLOAK_SMTP_ENABLED=false\n', text)
+        self.assertIn('HOOKRELAY_ALERT_RECEIVER=private\n', text)
+        self.assertEqual(oct((self.state / 'staging.env').stat().st_mode & 0o777), '0o600')
+
+    def test_givenSmtpOrEmailAlertsEnabled_whenStagingEnvironmentValidated_thenRefused(self):
+        cases = {
+            'Keycloak SMTP on': ('KEYCLOAK_SMTP_ENABLED=false', 'KEYCLOAK_SMTP_ENABLED=true', 'KEYCLOAK_SMTP_ENABLED does not match'),
+            'email alerts': ('HOOKRELAY_ALERT_RECEIVER=private', 'HOOKRELAY_ALERT_RECEIVER=email', 'HOOKRELAY_ALERT_RECEIVER does not match'),
+            'alert SMTP host': ('HOOKRELAY_ALERT_SMTP_HOST=', 'HOOKRELAY_ALERT_SMTP_HOST=smtp.example.invalid', 'HOOKRELAY_ALERT_SMTP_HOST must remain empty'),
+            'Keycloak SMTP host': ('KEYCLOAK_SMTP_HOST=', 'KEYCLOAK_SMTP_HOST=smtp.example.invalid', 'KEYCLOAK_SMTP_HOST must remain empty'),
+            'beta environment': ('HOOKRELAY_ENVIRONMENT=staging', 'HOOKRELAY_ENVIRONMENT=beta', 'HOOKRELAY_ENVIRONMENT does not match'),
+            'extra key': ('DB_POOL_MAX_SIZE=24', 'DB_POOL_MAX_SIZE=24\nEXTRA_SETTING=1', 'environment keys differ'),
+        }
+        for name, (old, new, reason) in cases.items():
+            with self.subTest(case=name):
+                env = self.staging_env(mutate=lambda text: text.replace(old + '\n', new + '\n', 1))
+                r = self.bash('make_env_file', success=False, env=env)
+                self.assertIn(reason, r.stderr)
+                (self.state / 'staging.env').unlink()
+
+    def test_givenAlertmanagerEntries_whenValidateStore_thenRefused(self):
+        for entry in ('alertmanager-smtp-password', 'alertmanager-heartbeat-url'):
+            with self.subTest(entry=entry):
+                r = self.bash('validate_store', success=False, env=self.store(extra_entries=(entry,)))
+                self.assertIn('unexpected staging store entry', r.stderr)
 
 if __name__ == '__main__': unittest.main(verbosity=2)

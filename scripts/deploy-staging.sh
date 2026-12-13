@@ -253,6 +253,10 @@ PY
   flock -n 9 || die "another staging deployment is running"
   touch "$LOG_FILE"
   chmod 0600 "$LOG_FILE"
+  verify_local_identities
+}
+
+verify_local_identities() {
   [ "$(age-keygen -y "$HR_STAGING_HOST_AGEKEY")" = "$HR_STAGING_HOST_RECIPIENT" ] ||
     die "staging host identity does not match HR_STAGING_HOST_RECIPIENT"
   [ "$(age-keygen -y "$HR_STAGING_DUMPS_AGEKEY")" = "$HR_STAGING_DUMPS_RECIPIENT" ] ||
