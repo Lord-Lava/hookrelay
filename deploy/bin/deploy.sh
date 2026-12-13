@@ -734,27 +734,30 @@ check_environment_name() {
 # notify.<environment>.<domain> on the beta and the staging host (notify.beta.hook-relay.dev,
 # notify.staging.hook-relay.dev), notify.<domain> in production (notify.hook-relay.dev), where a beta or
 # staging subdomain is refused. So a file copied from another host cannot send as that host.
-# Apex-agnostic, but the apex has at least two labels of [a-z0-9-]; compared in lower case (domains are
-# case-insensitive). Reserved names (example.com, .test, ...) are placeholders. check_environment_file
+# Apex-agnostic, but the apex has at least two DNS labels (letters, digits and inner hyphens), and the
+# address one @ with a part on each side; compared in lower case (domains are case-insensitive).
+# Reserved names (example.com, .test, ...) are placeholders. check_environment_file
 # checks HOOKRELAY_ENVIRONMENT (check_environment_name) first; the helper matches the three names
 # explicitly as well and refuses any other, so it fails closed on its own. Nothing of a secret is
 # involved or printed.
 #   check_notify_sender SETTING
 check_notify_sender() {
-	local name=$1 environment domain
+	local name=$1 environment address domain label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
 	environment=$(setting HOOKRELAY_ENVIRONMENT)
-	domain=$(setting "$name" | LC_ALL=C tr '[:upper:]' '[:lower:]')
-	domain=${domain#*@}
+	address=$(setting "$name" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+	# One @ with a part on each side, whatever the caller checked before.
+	[[ $address =~ ^[^@]+@[^@]+$ ]] || fail "$name is not an email address (one @, with a part on each side)"
+	domain=${address#*@}
 	if [[ $domain =~ (^|\.)(example\.(com|net|org)|example|invalid|localhost|test)$ ]]; then
 		fail "$name is still a placeholder (use an address on the environment's sending domain)"
 	fi
 	case "$environment" in
 	production)
-		[[ $domain =~ ^notify\.[a-z0-9-]+(\.[a-z0-9-]+)+$ && ! $domain =~ ^notify\.(beta|staging)\. ]] ||
+		[[ $domain =~ ^notify\.$label(\.$label)+$ && ! $domain =~ ^notify\.(beta|staging)\. ]] ||
 			fail "$name must be on the sending domain of HOOKRELAY_ENVIRONMENT=production, notify.<domain> (such as notify.hook-relay.dev), never notify.beta.<domain> or notify.staging.<domain>"
 		;;
 	beta | staging)
-		[[ $domain =~ ^notify\.$environment\.[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] ||
+		[[ $domain =~ ^notify\.$environment\.$label(\.$label)+$ ]] ||
 			fail "$name must be on the sending domain of HOOKRELAY_ENVIRONMENT=$environment, notify.$environment.<domain> (such as notify.$environment.hook-relay.dev)"
 		;;
 	*) fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production: $name has no sending domain otherwise" ;;

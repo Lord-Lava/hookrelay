@@ -567,6 +567,26 @@ class DeployScriptTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn('HOOKRELAY_ENVIRONMENT must be beta, staging or production', result.stderr)
 
+    def test_givenMalformedSender_whenNotifySenderCheckedAlone_thenRefused(self):
+        # Given: the helper fails closed on its own, whatever its caller checked before (independent review
+        # of the rebase): one @ with a part on each side, and DNS labels that neither start nor end with -
+        cases = (('sender@notify.beta.hook-relay.dev', True), ('Sender@Notify.Beta.Hook-Relay.Dev', True),
+                 ('notify.beta.hook-relay.dev', False), ('@notify.beta.hook-relay.dev', False),
+                 ('a@b@notify.beta.hook-relay.dev', False), ('sender@notify.beta.-relay.dev', False),
+                 ('sender@notify.beta.hook-relay-.dev', False), ('sender@notify.beta.hook-relay.dev-', False),
+                 ('sender@notify.beta..hook-relay.dev', False))
+        for address, accepted in cases:
+            with self.subTest(address=address):
+                self.settings(HOOKRELAY_ENVIRONMENT='beta', HOOKRELAY_ALERT_SMTP_FROM=address)
+
+                # When
+                result = self.run_function('check_notify_sender HOOKRELAY_ALERT_SMTP_FROM')
+
+                # Then
+                self.assertEqual(0 if accepted else 1, result.returncode, result.stderr)
+                if not accepted:
+                    self.assertIn('HOOKRELAY_ALERT_SMTP_FROM', result.stderr)
+
     def test_givenDeployScript_whenRead_thenOneHelperHoldsTheNotifyDomainRule(self):
         # Given
         text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
