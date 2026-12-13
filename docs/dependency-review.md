@@ -1817,11 +1817,16 @@ exact pins, install-script allowlist, licence allowlist). The pinned
 disabled and `--registry=https://registry.npmjs.org/`, resolved the new entries in a scratch copy and
 filled an npm cache (`npm ci --ignore-scripts --os=linux --cpu=arm64 --libc=musl`); npm 11.21.3 in the
 pinned image then wrote `package-lock.json` from that cache offline (`--network none`,
-`--ignore-scripts`). The four `@astrojs/compiler-binding-linux-*` entries had lost their `libc`
-field in a first resolution, which made `npm ls --all` fail on musl; they were re-resolved the same
-way, after which `npm ci --offline --ignore-scripts` and `npm ls --all` exit 0 in the pinned image.
-The 555 DD.1 entries are unchanged (no version, flag or integrity change); 153 entries were added,
-all development, 14 of them optional platform binaries, none with an install script.
+`--ignore-scripts`). The four `@astrojs/compiler-binding-linux-*` entries were re-resolved the same
+way until each carried its `libc` field (without it `npm ls --all` failed on musl), after which
+`npm ci --offline --ignore-scripts` and `npm ls --all` exit 0 in the pinned image. Of the 555 DD.1
+entries, 15 changed metadata only, as npm 11.21.3 writes them: those four gained `libc` (`glibc` or
+`musl`; DD.1's lock, written by the host's npm 11.6.2, had none), and 11 lost `"peer": true`
+(`@astrojs/markdown-remark`, `@emnapi/core`, `@emnapi/runtime`, `acorn`, `ajv`, `astro`,
+`playwright-core`, `postcss`, `prettier`, `typescript`, `vite`); no entry changed its version,
+`resolved` URL or integrity (corrected on 2026-12-13 after the independent review, finding L4; the
+first record said no entry changed). 153 entries were added, all development, 14 of them optional
+platform binaries, none with an install script.
 
 ### Direct dependencies
 

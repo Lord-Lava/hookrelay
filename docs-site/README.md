@@ -78,7 +78,8 @@ from the pinned one, which runs nothing here.)
   `samples/curl/<kebab>.sh`, `samples/node/requests/<kebab>.mjs`,
   `samples/python/requests/<snake>.py`, `samples/go/requests/<snake>.go` and
   `samples/java/requests/<Pascal>.java`, which read `API_BASE`, `API_KEY` and the path parameters
-  from environment variables. A new operation in the contract fails the gates until its samples
+  from environment variables, and the samples of operations that take an `Idempotency-Key` also
+  `IDEMPOTENCY_KEY` (the client's own stable ID; they stop when it is not set). A new operation in the contract fails the gates until its samples
   exist and are listed in `public-sources.json`.
 - **Public content.** Every page, every published repository file, every route and every output of
   the build is listed in [`public-sources.json`](public-sources.json); the build reads repository
