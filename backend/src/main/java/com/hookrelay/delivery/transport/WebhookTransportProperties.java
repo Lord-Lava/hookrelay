@@ -28,8 +28,11 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
  *
  * <p>{@code sslBundle} optionally names a Spring Boot SSL bundle ({@code spring.ssl.bundle.*})
  * whose trust material verifies receiver certificates. When it is absent or blank the JDK default
- * trust store is used. Hostname verification is unaffected by this setting. The transport does not
- * retain response bodies beyond the configured byte cap.
+ * trust store is used. Hostname verification is unaffected by this setting.
+ *
+ * <p>{@code maxResponseBodyBytes} (default 8192, at most 1 MiB) bounds how much of a response body
+ * the transport holds; closing the response reads and discards the rest within {@code
+ * totalTimeout}. No response body is stored.
  */
 @ConfigurationProperties("hookrelay.delivery.transport")
 public record WebhookTransportProperties(

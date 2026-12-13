@@ -1944,7 +1944,7 @@ export interface webhooks {
                     };
                     content?: never;
                 };
-                /** @description Delivered. Only a 2XX status line received within the attempt deadline marks the delivery DELIVERED; at most the first 8 KiB of the response body are kept as a diagnostic preview, the rest is discarded. */
+                /** @description Delivered. Only a 2XX status line received within the attempt deadline marks the delivery DELIVERED. Whatever the status, HookRelay reads the response body within the attempt's deadlines but stores none of it: it holds at most the first 8 KiB in memory until the attempt ends and discards the rest as it reads, and no response body appears in the API. */
                 "2XX": {
                     headers: {
                         [name: string]: unknown;

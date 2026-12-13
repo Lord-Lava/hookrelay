@@ -145,14 +145,20 @@
       ]
     },
     {
-      "id": "response-preview",
-      "text": "At most the first 8 KiB of your response body is kept as a diagnostic preview; do not return sensitive data in webhook responses.",
+      "id": "response-body-not-stored",
+      "text": "{productName} stores none of your response body, and none of it appears in the API or the dashboard: it holds at most the first 8 KiB in memory until the attempt ends and discards the rest as it reads.",
       "status": "published",
       "timing": false,
       "evidence": {
-        "contract": "receiving-webhooks.md#1",
+        "contract": [
+          "receiving-webhooks.md#1",
+          "openapi.yaml#/webhooks/eventDelivered/post/responses/2XX/description"
+        ],
         "tests": [
-          "WebhookTransportPropertiesTest"
+          "WebhookTransportPropertiesTest",
+          "SsrfSafeWebhookTransportTlsIntegrationTest",
+          "DeliveryStoreIntegrationTest",
+          "OpenApiContractTest"
         ]
       },
       "pages": [

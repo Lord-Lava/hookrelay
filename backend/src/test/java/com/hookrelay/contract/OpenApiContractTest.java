@@ -36,6 +36,7 @@ import com.hookrelay.delivery.application.DeliveryQueryService;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.domain.WebhookHeaders;
+import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.api.ConsoleEndpointController;
 import com.hookrelay.endpoint.api.ConsoleEndpointSubscriptionController;
 import com.hookrelay.endpoint.api.CreatedEndpointResponse;
@@ -2026,14 +2027,20 @@ class OpenApiContractTest {
     assertThat(declared).hasSize(22);
   }
 
-  /** Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport. */
+  /**
+   * Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport, end to
+   * end and, for the response body that is never stored, on the attempts table.
+   */
   private static final Map<String, List<String>> WEBHOOK_PROOFS =
       Map.of(
           "2XX",
           List.of(
               TRANSPORT + "givenHttpStatus_whenSend_thenOutcomeAndErrorCodeMatch",
               E2E
-                  + "givenSubscribedTlsReceiver_whenEventIngestedOverHttp_thenDeliveredAndSignatureVerifiedIndependently"),
+                  + "givenSubscribedTlsReceiver_whenEventIngestedOverHttp_thenDeliveredAndSignatureVerifiedIndependently",
+              TRANSPORT + "givenOversizedBody_whenSend_thenBodyTruncatedToCapAndStatusPreserved",
+              "com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest#"
+                  + "databaseRejectsCrossProjectReferencesInvalidStateAndRawResponseStorage"),
           "408",
           List.of(TRANSPORT + "givenHttpStatus_whenSend_thenOutcomeAndErrorCodeMatch"),
           "429",
@@ -2753,6 +2760,31 @@ class OpenApiContractTest {
     // Then: the receiver-response semantics are documented and proven on the transport
     assertThat(names(at(delivered, "responses")))
         .containsExactlyInAnyOrderElementsOf(WEBHOOK_PROOFS.keySet());
+  }
+
+  @Test
+  void givenWebhook2xxResponse_whenDescribed_thenStatesTheBodyCapAndNoStoredBody() {
+    // Given: the transport's response-body cap, in KiB (WebhookTransportPropertiesTest keeps the
+    // packaged application.yml equal to this default)
+    long capKib =
+        new WebhookTransportProperties(null, null, null, 0, 0, 0).maxResponseBodyBytes() / 1024;
+
+    // When
+    String description =
+        at(spec, "webhooks", "eventDelivered", "post", "responses", "2XX")
+            .get("description")
+            .toString()
+            .replaceAll("\\s+", " ");
+
+    // Then: the cap is the transport's, the rest is read and discarded, the body is never stored,
+    // and nothing says it is kept (the text said "kept as a diagnostic preview" although no
+    // attempt stores a body)
+    assertThat(description)
+        .contains("holds at most the first " + capKib + " KiB in memory until the attempt ends")
+        .contains("discards the rest as it reads")
+        .contains("stores none of it")
+        .doesNotContainIgnoringCase("preview")
+        .doesNotContainIgnoringCase("kept");
   }
 
   @Test
