@@ -89,6 +89,9 @@ public class EmailDispatchJob {
 
   static final String INTERRUPTED = "INTERRUPTED";
 
+  /** The code of the rows a failed tick had claimed but not reached. */
+  static final String TICK_ABORTED = "TICK_ABORTED";
+
   private final EmailMessageRepository repository;
   private final EmailSender sender;
   private final EmailContentCipher cipher;
@@ -114,6 +117,9 @@ public class EmailDispatchJob {
 
   /** Whether the message being processed reached its provider request. */
   private boolean requestMade;
+
+  /** The batch index of the message being processed. */
+  private int current;
 
   private long lastSampleNanos;
   private boolean sampledBefore;
@@ -290,9 +296,21 @@ public class EmailDispatchJob {
 
   // ==================== ONE BATCH ====================
 
+  /** One batch; a failure that aborts the tick first hands back the messages not yet reached. */
   private BatchResult process(List<ClaimedEmail> batch) {
+    current = 0;
+    try {
+      return processInOrder(batch);
+    } catch (RuntimeException aborted) {
+      releaseAfterAbort(batch.subList(current + 1, batch.size()));
+      throw aborted;
+    }
+  }
+
+  private BatchResult processInOrder(List<ClaimedEmail> batch) {
     int sent = 0;
     for (int index = 0; index < batch.size(); index++) {
+      current = index;
       ClaimedEmail message = batch.get(index);
       try (LogContext _ =
           LogContext.of(LogContext.EMAIL_MESSAGE_ID, message.id())
@@ -541,6 +559,28 @@ public class EmailDispatchJob {
               }
             },
             () -> fencedOutcome(message));
+  }
+
+  /**
+   * A database failure aborted the tick: the messages it had claimed but not reached go back
+   * unchanged (no request was made, nothing counted), so lease recovery does not count them as
+   * crashed attempts. Best effort: when the database is still unavailable the rest is left to the
+   * recovery.
+   */
+  private void releaseAfterAbort(List<ClaimedEmail> messages) {
+    String owner = properties.worker().instanceId();
+    for (ClaimedEmail message : messages) {
+      try {
+        repository.releaseUnchanged(message.fence(owner), TICK_ABORTED, clock.instant());
+      } catch (RuntimeException stillUnavailable) {
+        LOG.atWarn()
+            .setMessage("Email messages of a failed tick are left to lease recovery")
+            .addKeyValue("count", messages.size())
+            .addKeyValue("errorClass", stillUnavailable.getClass().getSimpleName())
+            .log();
+        return;
+      }
+    }
   }
 
   private void releaseUnchanged(List<ClaimedEmail> messages, String code) {

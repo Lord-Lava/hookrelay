@@ -52,6 +52,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -567,6 +568,27 @@ class EmailDispatchJobTest {
 
     // Then
     verify(repository, never()).recoverExpiredLeases(any(), anyInt(), anyInt());
+  }
+
+  @Test
+  void givenOutcomeWriteFailsMidBatch_whenTicked_thenTheTickFailsAndTheRestIsReleasedUncounted() {
+    // Given: three claimed messages; recording the first one's retry fails (a lost database)
+    ClaimedEmail first = claimed(START.plus(Duration.ofMinutes(2)));
+    ClaimedEmail second = claimed(START.plus(Duration.ofMinutes(2)));
+    ClaimedEmail third = claimed(START.plus(Duration.ofMinutes(2)));
+    claims(first, second, third);
+    when(sender.send(any())).thenReturn(new Retryable(EmailErrorCodes.HTTP_5XX));
+    when(repository.scheduleRetry(eq(first.fence(OWNER)), any(), anyBoolean(), anyString(), any()))
+        .thenThrow(new DataAccessResourceFailureException("database lost"));
+    EmailDispatchJob job = job(EmailTestProperties.enabled("https://api.resend.com", OWNER));
+
+    // When / Then: the tick fails; the two messages it never reached go back unchanged, so lease
+    // recovery does not count them as failures
+    assertThatThrownBy(job::tick).isInstanceOf(DataAccessResourceFailureException.class);
+    verify(sender, times(1)).send(any());
+    verify(repository).releaseUnchanged(second.fence(OWNER), EmailDispatchJob.TICK_ABORTED, START);
+    verify(repository).releaseUnchanged(third.fence(OWNER), EmailDispatchJob.TICK_ABORTED, START);
+    assertThat(loopFailures()).isEqualTo(1.0);
   }
 
   @Test
