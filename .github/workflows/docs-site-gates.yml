@@ -8,8 +8,8 @@ name: Docs site gates
 #
 # Jobs: docs-site installs the locked tree without lifecycle scripts, verifies signatures and the
 # tree, lints (the brand check of D-DD29, the content lint and ESLint with its Astro support, no
-# warning allowed), type-checks (astro check and tsc), runs the checks' unit tests with their
-# red-first fixtures, writes the public OpenAPI projection (and fails on any internal reference),
+# warning allowed) and runs the checks' unit tests with their red-first fixtures, both offline in the
+# pinned Playwright image (scripts/run-in-container.sh), type-checks (astro check and tsc), writes the public OpenAPI projection (and fails on any internal reference),
 # builds the site with its API reference (an unreleased preview of the commit unless a release tag
 # is given), runs the allowlist, claims-register, forbidden-claims, completeness, request-sample,
 # publication-scanner and CSP header checks over the build, D-DD29's rebrand test (a sentinel-brand
@@ -63,12 +63,15 @@ jobs:
         run: npm audit signatures
       - name: Require a consistent tree (no invalid, missing or extraneous package, no unmet peer)
         run: npm ls --all
-      - name: Lint (brand check, content lint, ESLint with Astro support, no warning)
-        run: npm run lint
+      - name: Lint (brand check, content lint, ESLint with Astro support, no warning), offline in the pinned Playwright image
+        # ESLint's plugins run only here, without network or credentials (D-DD32); the tree is the
+        # one installed above, npm is not run in the container.
+        run: scripts/run-in-container.sh lint
       - name: Type-check (astro check, tsc)
         run: npm run typecheck
-      - name: Unit tests of every check (node --test, red-first fixtures)
-        run: npm test
+      - name: Unit tests of every check (node --test, red-first fixtures), offline in the pinned Playwright image
+        # The ESLint tests load the plugins too, so the whole unit suite runs in the container.
+        run: scripts/run-in-container.sh test
       - name: Write the public OpenAPI projection and refuse console paths, extensions and internal references
         env:
           DOCS_CONTRACT_REF: ${{ inputs.release_tag }}

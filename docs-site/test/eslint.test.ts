@@ -1,6 +1,7 @@
 // Tests of the ESLint step (eslint.config.mjs; D-DD15 as amended on 2026-12-12): the configuration
-// fails a TypeScript fixture and an Astro fixture with a lint error, and passes clean ones, so the
-// lint step cannot pass on code it does not actually check.
+// fails a TypeScript fixture and Astro fixtures with a lint error (an unused variable, an HTML sink,
+// an inline script), and passes clean ones, so the lint step cannot pass on code it does not
+// actually check. In CI these tests run offline in a container (scripts/run-in-container.sh).
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, test } from 'node:test';
@@ -45,6 +46,16 @@ describe('ESLint', () => {
 
     // Then
     assert.deepEqual(rules, ['@typescript-eslint/no-unused-vars']);
+  });
+
+  test('givenAstroComponentWithHtmlSinkOrInlineScript_whenLinted_thenFails', async () => {
+    // Given: contract text rendered as HTML, and an inline script that the CSP would not list
+    const htmlSink = '---\nconst { text } = Astro.props;\n---\n\n<p set:html={text} />\n';
+    const inlineScript = '---\n---\n\n<script is:inline>console.log(1);</script>\n';
+
+    // When / Then
+    assert.deepEqual(await ruleIds(htmlSink, 'src/components/reference/Fixture.astro'), ['astro/no-set-html-directive']);
+    assert.deepEqual(await ruleIds(inlineScript, 'src/pages/api/fixture.astro'), ['astro/no-unsafe-inline-scripts']);
   });
 
   test('givenCleanTypeScriptAndAstro_whenLinted_thenNoProblems', async () => {
