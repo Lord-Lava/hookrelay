@@ -513,14 +513,45 @@ expect_no_route() { # JSON, label, targets...: dropped (no answer) or no route a
 		esac
 	done
 }
+set_elements() { # the output of `nft list set` on stdin: the set's elements, one per line
+	python3 -c '
+import re, sys
+match = re.search(r"elements = \{([^}]*)\}", sys.stdin.read())
+for element in (match.group(1).replace("\n", ",").split(",") if match else []):
+    if element.strip():
+        print(element.strip())'
+}
+# The first of the candidate addresses (one argument, separated by spaces) that lies in none of the
+# pinned elements (addresses, CIDRs or ranges a-b, as nft lists them), or nothing: also when an
+# element cannot be read, since then no candidate is known to lie outside.
+outside_pins() { # "candidates" elements...
+	python3 -c '
+import ipaddress, sys
+try:
+    pins = []
+    for element in sys.argv[2:]:
+        low, _, high = element.partition("-")
+        network = None if high else ipaddress.IPv4Network(element, strict=False)
+        pins.append((network[0], network[-1]) if network else (ipaddress.IPv4Address(low), ipaddress.IPv4Address(high)))
+except ValueError:
+    sys.exit(0)
+for candidate in map(ipaddress.IPv4Address, sys.argv[1].split()):
+    if not any(low <= candidate <= high for low, high in pins):
+        print(candidate)
+        break' "$@"
+}
 # The targets of the Alertmanager probes (sets other_ports, blocked, reached and https_reached): the
 # relay's port as admitted by the loaded rule, whether the rule is restricted to pinned addresses
-# (HOOKRELAY_ALERT_SMTP_V4), the relay's host name from the environment file, and whether the dead
-# man's switch's HTTPS is admitted. The positive probe is the configured relay in both modes: a pinned
-# set may hold CIDRs whose base address serves nothing (CodeRabbit review of PR #95, comment
-# 4897865861). With pinned addresses, a public address outside them on the relay's port is dropped.
-alert_probe_targets() { # relay_port pinned(true|false) relay_host heartbeat_https(true|false)
-	local relay_port=$1 pinned=$2 relay_host=$3 heartbeat_https=$4 port
+# (HOOKRELAY_ALERT_SMTP_V4), the relay's host name from the environment file, whether the dead man's
+# switch's HTTPS is admitted, and the loaded pinned elements. The positive probe is the configured
+# relay in both modes: a pinned set may hold CIDRs whose base address serves nothing (CodeRabbit review
+# of PR #95, comment 4897865861). With pinned addresses, a public address outside every pinned element
+# on the relay's port is dropped: the first of a few public candidates outside them, since an admitted
+# CIDR may contain the first; when all lie inside, that probe is reported as NOT VERIFIED, as it is
+# when the pinned elements could not be listed (pinned=unreadable, from alert_relay_targets).
+alert_probe_targets() { # relay_port pinned(true|false|unreadable) relay_host heartbeat_https(true|false) [pinned elements...]
+	local relay_port=$1 pinned=$2 relay_host=$3 heartbeat_https=$4 port outside candidates="1.1.1.1 8.8.8.8 9.9.9.9"
+	shift 4
 	other_ports=()
 	for port in 465 587; do
 		[ "$port" = "$relay_port" ] || other_ports+=("1.1.1.1:$port")
@@ -530,7 +561,16 @@ alert_probe_targets() { # relay_port pinned(true|false) relay_host heartbeat_htt
 	# address on the relay port, and without the dead man's switch any HTTPS.
 	blocked=(169.254.169.254:80 168.63.129.16:80 1.1.1.1:80 "${other_ports[@]}" "10.0.0.1:${relay_port:-465}"
 		"169.254.169.254:${relay_port:-465}" 10.0.0.1:443 169.254.169.254:443 168.63.129.16:443)
-	[ "$pinned" != true ] || [ -z "$relay_port" ] || blocked+=("1.1.1.1:$relay_port")
+	if [ "$pinned" = unreadable ] && [ -n "$relay_port" ]; then
+		echo "[NOT VERIFIED] alert email: the restriction to the pinned HOOKRELAY_ALERT_SMTP_V4 addresses on port $relay_port: nft list set inet hookrelay_egress alert_smtp_v4 failed, so the pinned addresses are unknown and none of the candidate addresses ${candidates// /, } can prove that other addresses are dropped"
+	elif [ "$pinned" = true ] && [ -n "$relay_port" ]; then
+		outside=$(outside_pins "$candidates" "$@")
+		if [ -n "$outside" ]; then
+			blocked+=("$outside:$relay_port")
+		else
+			echo "[NOT VERIFIED] alert email: the restriction to the pinned HOOKRELAY_ALERT_SMTP_V4 addresses on port $relay_port: each of the candidate addresses ${candidates// /, } lies within them (or an element could not be read), so none can prove that other addresses are dropped"
+		fi
+	fi
 	reached=()
 	if [ -n "$relay_port" ] && [ -n "$relay_host" ]; then
 		reached=("$relay_host:$relay_port")
@@ -542,6 +582,23 @@ alert_probe_targets() { # relay_port pinned(true|false) relay_host heartbeat_htt
 		https_reached=()
 		blocked+=(1.1.1.1:443)
 	fi
+}
+# alert_probe_targets with the pinned elements loaded in nft (set alert_smtp_v4) when the relay rule is
+# pinned. If nft cannot list that set, the pins are unknown: an empty list would make 1.1.1.1 look
+# outside them, so the probe is reported as NOT VERIFIED instead (review of the follow-up to CodeRabbit
+# comment 4897865861).
+alert_relay_targets() { # relay_port pinned(true|false) relay_host heartbeat_https(true|false)
+	local listing element pins=()
+	if [ "$2" = true ]; then
+		if ! listing=$(nft list set inet hookrelay_egress alert_smtp_v4 2>/dev/null); then
+			alert_probe_targets "$1" unreadable "$3" "$4"
+			return 0
+		fi
+		while IFS= read -r element; do
+			pins+=("$element")
+		done < <(set_elements <<<"$listing")
+	fi
+	alert_probe_targets "$1" "$2" "$3" "$4" ${pins[@]+"${pins[@]}"}
 }
 prometheus=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=prometheus)
 alertmanager=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=alertmanager)
@@ -614,7 +671,7 @@ if [ -n "$alertmanager" ]; then
 	heartbeat_https=false
 	heartbeat_rules=$(nft list chain inet hookrelay_egress alert_heartbeat_targets 2>/dev/null || true)
 	grep -Eq '^[[:space:]]*tcp dport 443 accept[[:space:]]*$' <<<"$heartbeat_rules" && heartbeat_https=true
-	alert_probe_targets "$relay_port" "$relay_pinned" "$relay_host" "$heartbeat_https"
+	alert_relay_targets "$relay_port" "$relay_pinned" "$relay_host" "$heartbeat_https"
 	alert_output=$(probe_in "$alertmanager" 172.33.0.10:9090 "${blocked[@]}" "${reached[@]}" "${https_reached[@]}")
 	echo "Alertmanager probe results (from 172.33.0.20 and 172.34.0.20): $alert_output"
 	expect_blocked "$alert_output" "Alertmanager, not the relay" 172.33.0.10:9090

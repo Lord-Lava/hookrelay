@@ -296,7 +296,7 @@ class DeployScriptTest(unittest.TestCase):
                 # Then
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertIn('changed=true', result.stdout)
-                self.assertIn('it is recreated after the stack starts', result.stdout)
+                self.assertIn('it is recreated after the stack, or the service of a --recreate-* option, starts', result.stdout)
                 for value in list(mounted.values()) + list(current.values()):
                     if value:
                         self.assertNotIn(value, result.stdout + result.stderr)
@@ -345,18 +345,49 @@ class DeployScriptTest(unittest.TestCase):
         self.assertTrue(calls[1].endswith('up --detach --wait --wait-timeout 300 --no-deps --force-recreate alertmanager'), calls)
         self.assertTrue(calls[2].endswith('kill -s SIGHUP prometheus alertmanager'), calls)
 
-    def test_givenRotatedAlertmanagerSecretsInARecreateMode_whenTheStackStarts_thenOnlyThatServiceIsRecreated(self):
-        # Given
+    RECREATE_MODES = {'recreate_backend=true': 'backend', 'recreate_frontend=true': 'frontend',
+                      'recreate_postgres=true': 'postgres', 'recreate_keycloak=true': 'keycloak'}
+
+    def recreated_in_mode(self, mode, *assignments):
+        """start_stack in one --recreate-* mode with a stub of ensure-keycloak-database.sh (postgres mode);
+        returns the result, the services force-recreated in order, and the docker calls."""
         self.recording_docker()
+        (self.state / 'docker.log').unlink(missing_ok=True)
+        stub = self.work / 'deploy-stub'
+        (stub / 'postgres' / 'bin').mkdir(parents=True, exist_ok=True)
+        ensure = stub / 'postgres' / 'bin' / 'ensure-keycloak-database.sh'
+        ensure.write_text('#!/usr/bin/env bash\nexit 0\n')
+        ensure.chmod(0o755)
+        result = self.run_function('deploy_dir=' + str(stub) + '; start_stack', mode, *assignments)
+        calls = (self.state / 'docker.log').read_text().splitlines() if (self.state / 'docker.log').exists() else []
+        recreated = [call.rsplit(' ', 1)[-1] for call in calls if '--force-recreate' in call]
+        return result, recreated, calls
 
-        # When
-        result = self.run_function('start_stack', 'alertmanager_secrets_changed=true', 'recreate_backend=true')
+    def test_givenRotatedAlertmanagerSecretsInARecreateMode_whenTheStackStarts_thenThatServiceAndAlertmanagerAreRecreated(self):
+        # CodeRabbit review of PR #95, comment 4897865838 (follow-up): a --recreate-* run must not pass its
+        # smoke while Alertmanager keeps the old SMTP key or ping URL
+        for mode, service in self.RECREATE_MODES.items():
+            with self.subTest(mode):
+                # When
+                result, recreated, calls = self.recreated_in_mode(mode, 'alertmanager_secrets_changed=true')
 
-        # Then
-        self.assertEqual(0, result.returncode, result.stderr)
-        calls = (self.state / 'docker.log').read_text().splitlines()
-        self.assertFalse(any('force-recreate alertmanager' in call for call in calls), calls)
-        self.assertIn('the next deployment without a --recreate-* option recreates it', result.stdout)
+                # Then: the mode's service, then Alertmanager, then the one SIGHUP
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([service, 'alertmanager'], recreated, calls)
+                self.assertTrue(calls[-1].endswith('kill -s SIGHUP prometheus alertmanager'), calls)
+                self.assertIn('alertmanager recreated with the rotated secret files', result.stdout)
+                self.assertNotIn('next deployment', result.stdout)
+
+    def test_givenUnchangedAlertmanagerSecretsInARecreateMode_whenTheStackStarts_thenOnlyThatServiceIsRecreated(self):
+        for mode, service in self.RECREATE_MODES.items():
+            with self.subTest(mode):
+                # When
+                result, recreated, calls = self.recreated_in_mode(mode)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([service], recreated, calls)
+                self.assertNotIn('alertmanager recreated', result.stdout)
 
     def test_givenDeployScript_whenRead_thenTheRotationCheckRunsBeforeAnyChange(self):
         # Given

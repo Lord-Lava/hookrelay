@@ -155,6 +155,7 @@ costs one line either way.
 | Release | Notes | Mandatory upgrade steps |
 |---|---|---|
 | v0.3.0 | [docs/release-notes/v0.3.0.md](release-notes/v0.3.0.md) | PostgreSQL's external data volume (`HOOKRELAY_PG_VOLUME`, `HOOKRELAY_HOST_NAME`; the scripted restore); the dashboard's first deployment (`HOOKRELAY_FRONTEND_IMAGE`, `frontend-image-digest.txt`, `HOOKRELAY_CONSOLE_ENABLED=true`); on-host monitoring (ADR-040): secrets, `egress.conf`, settings, the Healthchecks.io checks |
+| v0.3.1 | [docs/release-notes/v0.3.1.md](release-notes/v0.3.1.md) | None. |
 
 ## Dry run
 

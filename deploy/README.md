@@ -808,8 +808,9 @@ The `ticket` mail arrives after the 30-second group wait. `alertmanager_notifica
   (or `render-secrets.sh`, then `deploy.sh`): `deploy.sh` compares the running container's mounted
   files with the rendered ones through a pipe, without printing them, and recreates Alertmanager when
   they differ ("alertmanager recreated with the rotated secret files"). Then revoke the old Resend key,
-  and send a test alert. A `--recreate-*` mode recreates only its own service; the next deployment
-  without one recreates Alertmanager.
+  and send a test alert. Every mode recreates Alertmanager when they differ: a `--recreate-*` mode
+  recreates its own service and then Alertmanager, because its smoke tests no SMTP login and would
+  pass while Alertmanager kept the old key.
 - *Grafana password rotation.* Grafana reads `grafana-admin-password` only when it creates its
   database. After changing the secret in the store and rendering it, recreate Grafana so it mounts
   the new file (`docker compose ... up -d --no-deps --force-recreate grafana`), then run
