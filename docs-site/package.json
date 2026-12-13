@@ -13,9 +13,9 @@
   "scripts": {
     "dev": "astro dev --host 127.0.0.1",
     "build": "astro build && node scripts/third-party-notices.ts && node scripts/csp.ts",
-    "lint": "node scripts/lint.ts && eslint --max-warnings=0 .",
+    "lint": "node scripts/require-container.ts lint && node scripts/lint.ts && eslint --max-warnings=0 .",
     "typecheck": "astro check --minimumSeverity warning && tsc --noEmit",
-    "test": "node --test --experimental-test-coverage \"test/**/*.test.ts\"",
+    "test": "node scripts/require-container.ts test && node --test --experimental-test-coverage \"test/**/*.test.ts\"",
     "projection": "node scripts/public-openapi.ts",
     "gates": "node scripts/check-allowlist.ts && node scripts/check-claims.ts && node scripts/check-completeness.ts && node scripts/check-requests.ts && node scripts/scan-dist.ts && node scripts/csp.ts",
     "rebrand-test": "node scripts/rebrand-test.ts",

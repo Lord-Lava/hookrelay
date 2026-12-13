@@ -5,11 +5,13 @@ docs-site/scripts/run-in-container.sh runs the lint step and the unit tests, whi
 single-maintainer Astro plugin, in the pinned Playwright image. These tests keep the isolation that
 the exception of docs/dependency-review.md relies on: no network, a read-only root file system, no
 capabilities, no privilege gain, the repository and the installed tree mounted read-only, and the
-isolation probe run before any script; and they keep the workflow calling the script instead of
-running npm run lint or npm test on the runner. The probe itself (writes into the mounted repository
+isolation probe run before any script, the marker that the package's lint and test scripts require
+(they stop without it, scripts/require-container.ts); and they keep the workflow calling the script
+instead of running npm run lint or npm test on the runner. The probe itself (writes into the mounted repository
 must fail inside the container) runs on every call of the script, so in CI on every pull request.
 Standard library only.
 """
+import json
 import re
 import unittest
 from pathlib import Path
@@ -17,6 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'docs-site' / 'scripts' / 'run-in-container.sh'
 WORKFLOW = ROOT / '.github' / 'workflows' / 'docs-site-gates.yml'
+PACKAGE = ROOT / 'docs-site' / 'package.json'
+GUARD = 'node scripts/require-container.ts '
+MARKER = '-e DOCS_SITE_OFFLINE_CONTAINER=1'
 
 REQUIRED_FLAGS = ('--network none', '--read-only', '--tmpfs /tmp:exec', '--cap-drop ALL',
                   '--security-opt no-new-privileges', '--pull never')
@@ -38,7 +43,16 @@ def isolation_problems(script: str) -> list[str]:
     for target in ('/repo/docs-site/scripts', '/repo/docs-site/node_modules/.bin', '/repo/.git/hooks'):
         if target not in script:
             problems.append(f'the probe does not try to write {target}')
+    if MARKER not in script:
+        problems.append('the container does not set the marker that npm run lint and npm test require')
     return problems
+
+
+def guard_problems(package: dict) -> list[str]:
+    """The package scripts that load eslint-plugin-astro but do not stop outside the container."""
+    scripts = package.get('scripts', {})
+    return [f'npm run {name} does not start with the container guard' for name in ('lint', 'test')
+            if not scripts.get(name, '').startswith(GUARD + name + ' && ')]
 
 
 def workflow_problems(workflow: str) -> list[str]:
@@ -74,6 +88,17 @@ class DocsSiteContainerTest(unittest.TestCase):
     def test_givenProbeRemoved_whenInspected_thenReported(self):
         script = SCRIPT.read_text(encoding='utf-8').replace('container sh -c "$probe"', 'true')
         self.assertIn('the isolation probe is not run', isolation_problems(script))
+
+    def test_givenRepositoryPackage_whenInspected_thenLintAndTestStopOutsideTheContainer(self):
+        self.assertEqual([], guard_problems(json.loads(PACKAGE.read_text(encoding='utf-8'))))
+
+    def test_givenLintWithoutTheGuard_whenInspected_thenReported(self):
+        # Given: the package scripts as DD.2 first wrote them
+        package = json.loads(PACKAGE.read_text(encoding='utf-8'))
+        package['scripts']['lint'] = package['scripts']['lint'].replace(GUARD + 'lint && ', '')
+
+        # Then
+        self.assertEqual(['npm run lint does not start with the container guard'], guard_problems(package))
 
     def test_givenRepositoryWorkflow_whenInspected_thenLintAndTestsRunInTheContainer(self):
         self.assertEqual([], workflow_problems(WORKFLOW.read_text(encoding='utf-8')))

@@ -13,6 +13,8 @@
 # in CI, so ESLint and its plugins (docs/dependency-review.md, decision D-DD32) never execute with
 # network access, credentials or a writable checkout. npm itself is not run in the container. The
 # image's Node.js is the one that runs e2e and Lighthouse (26.14.0), not the pinned 26.15.0.
+# The container sets DOCS_SITE_OFFLINE_CONTAINER=1, without which `npm run lint` and `npm test` stop
+# (scripts/require-container.ts).
 #
 # Every run starts with an isolation probe in the same container configuration: writes into the
 # mounted repository, the installed tree and the Git directory must fail, /tmp must be writable and no
@@ -76,7 +78,7 @@ pull() {
 container() {
   docker run --rm --pull never --network none --read-only --tmpfs /tmp:exec \
     --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
-    -e HOME=/tmp -e CI=true -e ASTRO_TELEMETRY_DISABLED=1 \
+    -e HOME=/tmp -e CI=true -e ASTRO_TELEMETRY_DISABLED=1 -e DOCS_SITE_OFFLINE_CONTAINER=1 \
     -v "$repository:/repo:ro" -v "$modules:/repo/docs-site/node_modules:ro" -w /repo/docs-site \
     "$image" "$@"
 }
