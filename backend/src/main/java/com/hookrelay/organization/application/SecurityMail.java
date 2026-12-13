@@ -9,6 +9,7 @@ import com.hookrelay.notification.application.EmailNotificationService;
 import com.hookrelay.notification.application.EmailNotificationService.QueuedEmail;
 import com.hookrelay.notification.application.NotificationEmailProperties;
 import com.hookrelay.notification.domain.CancelReason;
+import com.hookrelay.notification.domain.EmailAddresses;
 import com.hookrelay.notification.domain.EmailKind;
 import com.hookrelay.notification.template.DashboardLinks;
 import com.hookrelay.notification.template.EmailParameter;
@@ -390,6 +391,15 @@ public class SecurityMail {
         UUID eventId = UUID.randomUUID();
         List<QueuedEmail> queued = new ArrayList<>(letters.size());
         for (Letter letter : letters) {
+          if (!EmailAddresses.isValid(letter.recipient().address())) {
+            // One recipient whose stored address cannot be mailed is skipped and counted; the
+            // event's other recipients are still notified (features review L2)
+            emails.notificationFailed(
+                kind,
+                organizationId,
+                new IllegalArgumentException("A recipient's stored address cannot be mailed"));
+            continue;
+          }
           queued.add(
               new QueuedEmail(
                   kind,
@@ -403,7 +413,7 @@ public class SecurityMail {
                   null,
                   null));
         }
-        if (!emails.securityCapAllows(kind, organizationId, queued.size())) {
+        if (queued.isEmpty() || !emails.securityCapAllows(kind, organizationId, queued.size())) {
           return;
         }
         queued.forEach(emails::enqueueBestEffort);

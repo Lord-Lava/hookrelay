@@ -322,6 +322,22 @@ class SecurityMailTest {
   }
 
   @Test
+  void givenOneRecipientWithAnUnmailableAddress_whenNotified_thenOnlyThatOneSkippedAndCounted() {
+    // Given: an admin whose stored address has a header character (features review L2)
+    Recipient unmailable = new Recipient(ADMIN, "admin(ops)@example.com");
+    when(recipients.securityGroup(ORGANIZATION, 25))
+        .thenReturn(List.of(OWNER_RECIPIENT, unmailable, MEMBER_RECIPIENT));
+
+    // When
+    mail.memberLeft(ORGANIZATION, UUID.randomUUID(), Role.VIEWER);
+
+    // Then: the others are queued; the one refused is counted, its address never logged
+    assertThat(queued(2)).extracting(QueuedEmail::recipientUserId).containsExactly(OWNER, MEMBER);
+    verify(emails).notificationFailed(eq(EmailKind.MEMBER_LEFT), eq(ORGANIZATION), any());
+    verify(emails).securityCapAllows(EmailKind.MEMBER_LEFT, ORGANIZATION, 2);
+  }
+
+  @Test
   void givenDeactivatedOrganization_whenMemberNotified_thenNothingQueued() {
     // Given
     when(organizations.findActive(ORGANIZATION)).thenReturn(Optional.empty());
