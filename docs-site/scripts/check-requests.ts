@@ -9,7 +9,9 @@
 //   operation fails), each path parameter read from the environment variable named after it;
 // - only declared headers: the security scheme's (X-Api-Key, required), the operation's header
 //   parameters (required ones present) and Content-Type exactly when a body is sent, with a media
-//   type the operation declares;
+//   type the operation declares; the API key read from API_KEY and, for an operation that takes an
+//   Idempotency-Key, that header always sent and read from IDEMPOTENCY_KEY (HEADER_VARIABLES), so a
+//   literal key or a key generated per run fails;
 // - only declared query parameters, each value valid against its schema;
 // - a body exactly when the operation has one (required ones present), valid JSON that the body
 //   schema accepts and that sends documented members only (scripts/lib/schema.ts).
@@ -26,8 +28,55 @@ export interface ParsedRequest {
   method: string;
   /** The URL after the API base, with every environment value as {NAME}: /v1/deliveries/{DELIVERY_ID}?limit=20. */
   url: string;
+  /** Each header's value as written, or {NAME} when it is read from the environment variable NAME. */
   headers: { name: string; value: string }[];
   body: string | null;
+}
+
+/**
+ * The headers whose value a sample must read from an environment variable: the API key (never a
+ * literal in a published sample) and the idempotency key (the client's own stable ID, sent again
+ * unchanged when a request is repeated; docs-site/src/content/docs/api/idempotency.mdx).
+ */
+export const HEADER_VARIABLES: Readonly<Record<string, string>> = {
+  'x-api-key': 'API_KEY',
+  'idempotency-key': 'IDEMPOTENCY_KEY',
+};
+
+/** The language's expression that reads an environment variable, with the name in its first or second group. */
+const ENVIRONMENT_READ: Readonly<Record<SampleLanguage, RegExp>> = {
+  curl: /^\$(?:([A-Z][A-Z_]*)|\{([A-Z][A-Z_]*)(?::\?[^}]*)?\})$/,
+  node: /^process\.env\.([A-Z][A-Z_]*)$/,
+  python: /^os\.environ(?:\["([A-Z][A-Z_]*)"\]|\.get\("([A-Z][A-Z_]*)"\))$/,
+  go: /^os\.Getenv\("([A-Z][A-Z_]*)"\)$/,
+  java: /^System\.getenv\("([A-Z][A-Z_]*)"\)$/,
+};
+
+/** A local variable assigned once from an environment read: name -> variable (Node.js: process.env's destructured names). */
+function environmentAliases(language: SampleLanguage, text: string): Map<string, string> {
+  const aliases = new Map<string, string>();
+  if (language === 'node') {
+    for (const name of /const \{([^}]*)\} = process\.env;/.exec(text)?.[1]?.split(',') ?? []) {
+      if (/^[A-Z][A-Z_]*$/.test(name.trim())) aliases.set(name.trim(), name.trim());
+    }
+    return aliases;
+  }
+  const assignment = { curl: null, python: /^(\w+) = (.+)$/gm, go: /^\t(\w+) := (.+)$/gm, java: /^\s*String (\w+) = (.+);$/gm }[language];
+  for (const match of assignment === null ? [] : text.matchAll(assignment)) {
+    const read = ENVIRONMENT_READ[language].exec(match[2]!.trim());
+    const name = read?.[1] ?? read?.[2];
+    // Only a variable assigned exactly once is an alias: a later reassignment could replace the value.
+    const assignments = text.match(new RegExp(`(?:^|[^\\w.])${match[1]!}\\s*(?::=|=(?!=))`, 'gm'))?.length ?? 0;
+    if (name !== undefined && assignments === 1) aliases.set(match[1]!, name);
+  }
+  return aliases;
+}
+
+/** A header value as {NAME} when it reads the environment variable NAME, directly or through an alias. */
+function headerValue(language: SampleLanguage, expression: string, aliases: Map<string, string>): string {
+  const read = ENVIRONMENT_READ[language].exec(expression);
+  const name = read?.[1] ?? read?.[2] ?? aliases.get(expression);
+  return name === undefined ? expression : `{${name}}`;
 }
 
 /** The concatenation `a + "b" + c(...)` as a template, with each environment read as {NAME}. */
@@ -50,6 +99,14 @@ function headerList(names: string[], values: string[]): { name: string; value: s
 
 /** The request a sample makes, or a reason why it cannot be read. */
 export function parseSample(language: SampleLanguage, text: string): ParsedRequest | string {
+  const parsed = parseShape(language, text);
+  if (typeof parsed === 'string') return parsed;
+  const aliases = environmentAliases(language, text);
+  return { ...parsed, headers: parsed.headers.map((header) => ({ ...header, value: headerValue(language, header.value, aliases) })) };
+}
+
+/** The request of a sample with each header value as written (quotes removed from literals). */
+function parseShape(language: SampleLanguage, text: string): ParsedRequest | string {
   if (language === 'curl') {
     if (/\s(?:-X|-H|-d|--data-raw|--data-binary|--json|--url)\b/.test(text)) {
       return 'use --request, --header and --data only';
@@ -162,6 +219,15 @@ export function checkSample(file: string, language: SampleLanguage, text: string
   if (parsed.headers.length !== sent.size) problems.push(`${label}: sends a header twice`);
   for (const [name, declared] of declaredHeaders) {
     if (declared.required && !sent.has(name)) problems.push(`${label}: does not send the required header ${name}`);
+    else if (!declared.required && name === 'idempotency-key' && !sent.has(name)) {
+      problems.push(`${label}: does not send ${name}, which the operation takes (a sample repeats its request safely)`);
+    }
+  }
+  for (const [name, variable] of Object.entries(HEADER_VARIABLES)) {
+    const value = sent.get(name);
+    if (value !== undefined && value !== `{${variable}}`) {
+      problems.push(`${label}: header ${name} must come from the environment variable ${variable}, found ${value}`);
+    }
   }
   if (parsed.body !== null && !sent.has('content-type')) problems.push(`${label}: sends a body without Content-Type`);
   if (parsed.body === null && sent.has('content-type')) problems.push(`${label}: sends Content-Type without a body`);

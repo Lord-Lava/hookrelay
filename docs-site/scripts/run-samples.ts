@@ -15,7 +15,7 @@
 // caller's user ID. --samples points at another samples directory, for example a copy holding an
 // older sample to show that a new case fails on it (red first).
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { codeBlocks, numberedSection } from './lib/markdown.ts';
@@ -121,12 +121,42 @@ export function requestSampleCases(published: readonly string[], language: 'curl
     .map((file) => ({ name: path.posix.basename(file) })).sort((first, second) => first.name.localeCompare(second.name));
 }
 
-/** A shell loop that runs `check` on every file of a directory and prints PASS or FAIL with the file name. */
-function eachFile(glob: string, check: string): string {
-  return `set -u; for f in ${glob}; do n=$(basename "$f"); if ${check}; then echo "PASS $n"; else echo "FAIL $n"; fi; done`;
+/**
+ * The request samples of one language that send an Idempotency-Key (their text reads
+ * IDEMPOTENCY_KEY; scripts/check-requests.ts requires that of every operation that takes the header).
+ */
+export function idempotentSampleCases(published: readonly string[], language: 'curl' | 'go' | 'java' | 'node' | 'python',
+  read: (file: string) => string): { name: string }[] {
+  const directory = language === 'curl' ? 'docs-site/samples/curl/' : `docs-site/samples/${language}/requests/`;
+  return requestSampleCases(published, language).filter((entry) => read(directory + entry.name).includes('IDEMPOTENCY_KEY'));
 }
 
-function runs(samples: string, cases: VerificationCase[], published: readonly string[]): (Run & { samples: string })[] {
+/** The idempotency key the runner sets for the second run of an idempotent sample. */
+export const IDEMPOTENCY_KEY = 'order-1234-created';
+
+/**
+ * A shell condition that runs an idempotent request sample twice (`runner "$f"`): without
+ * IDEMPOTENCY_KEY it must stop with a non-zero status and a message naming the variable, before any
+ * request; with the variable set it must get past that check and attempt its request, which the
+ * container's missing network refuses (`attempted`: the output that proves the attempt).
+ */
+export function idempotencyGuard(runner: string, attempted: string): string {
+  return `{ ! out=$(env -u IDEMPOTENCY_KEY ${runner} "$f" 2>&1) && printf '%s\\n' "$out" | grep -q IDEMPOTENCY_KEY `
+    + `&& ! printf '%s\\n' "$out" | grep -qiE '${attempted}' `
+    + `&& { out=$(env IDEMPOTENCY_KEY=${IDEMPOTENCY_KEY} ${runner} "$f" 2>&1); true; } `
+    + `&& ! printf '%s\\n' "$out" | grep -q IDEMPOTENCY_KEY && printf '%s\\n' "$out" | grep -qiE '${attempted}'; }`;
+}
+
+/** A shell loop that runs `check` on every file of a directory and prints PASS or FAIL with the file name. */
+function eachFile(glob: string, check: string, only = ''): string {
+  const filter = only === '' ? '' : `grep -q ${only} "$f" || continue; `;
+  return `set -u; for f in ${glob}; do ${filter}n=$(basename "$f"); if ${check}; then echo "PASS $n"; else echo "FAIL $n"; fi; done`;
+}
+
+/** What the idempotency runs give every sample besides IDEMPOTENCY_KEY: a closed loopback port (not one of fetch's blocked ports). */
+const REQUEST_ENVIRONMENT = { API_BASE: 'http://127.0.0.1:59999', API_KEY: 'sample-runner-key', DELIVERY_ID: '00000000-0000-4000-8000-000000000000' };
+
+function runs(samples: string, cases: VerificationCase[], published: readonly string[], read: (file: string) => string): (Run & { samples: string })[] {
   const list: Run[] = [
     { name: 'node', image: TOOLCHAIN_IMAGES.node, cases,
       command: ['node', '/harness/node/harness.mjs', '/work/cases.tsv', '/samples/node/verify.mjs'] },
@@ -171,6 +201,25 @@ function runs(samples: string, cases: VerificationCase[], published: readonly st
     { name: 'requests-java', image: TOOLCHAIN_IMAGES.java, cases: requestSampleCases(published, 'java'),
       command: ['sh', '-c', 'javac -Xlint:all -Werror -d /tmp/classes /samples/java/requests/*.java && '
         + eachFile('/samples/java/requests/*.java', 'true')] },
+    // The samples that send an Idempotency-Key read it from IDEMPOTENCY_KEY, the client's own stable
+    // ID: each must stop with a clear message when it is not set and attempt its request when it is
+    // (idempotencyGuard). The Temurin image has no curl, so the curl samples run against a stand-in
+    // on PATH (/work/bin/curl) that prints its arguments, which must carry the key.
+    { name: 'idempotency-curl', image: TOOLCHAIN_IMAGES.java, cases: idempotentSampleCases(published, 'curl', read),
+      env: { ...REQUEST_ENVIRONMENT, PATH: '/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' },
+      command: ['sh', '-c', eachFile('/samples/curl/*.sh', idempotencyGuard('sh', `curl-stand-in: Idempotency-Key: ${IDEMPOTENCY_KEY}`), 'IDEMPOTENCY_KEY')] },
+    { name: 'idempotency-node', image: TOOLCHAIN_IMAGES.node, cases: idempotentSampleCases(published, 'node', read),
+      env: REQUEST_ENVIRONMENT,
+      command: ['sh', '-c', eachFile('/samples/node/requests/*.mjs', idempotencyGuard('node', 'ECONNREFUSED'), 'IDEMPOTENCY_KEY')] },
+    { name: 'idempotency-python', image: TOOLCHAIN_IMAGES.python, cases: idempotentSampleCases(published, 'python', read),
+      env: REQUEST_ENVIRONMENT,
+      command: ['sh', '-c', eachFile('/samples/python/requests/*.py', idempotencyGuard('python3 -I', 'Connection refused'), 'IDEMPOTENCY_KEY')] },
+    { name: 'idempotency-go', image: TOOLCHAIN_IMAGES.go, cases: idempotentSampleCases(published, 'go', read),
+      env: { ...REQUEST_ENVIRONMENT, GOTOOLCHAIN: 'local', GOCACHE: '/tmp/go-cache', GOPATH: '/tmp/go', CGO_ENABLED: '0', HOME: '/tmp' },
+      command: ['sh', '-c', `cd /tmp && ${eachFile('/samples/go/requests/*.go', idempotencyGuard('go run', 'connection refused'), 'IDEMPOTENCY_KEY')}`] },
+    { name: 'idempotency-java', image: TOOLCHAIN_IMAGES.java, cases: idempotentSampleCases(published, 'java', read),
+      env: REQUEST_ENVIRONMENT,
+      command: ['sh', '-c', eachFile('/samples/java/requests/*.java', idempotencyGuard('java', 'ConnectException'), 'IDEMPOTENCY_KEY')] },
   ];
   return list.map((run) => ({ ...run, samples }));
 }
@@ -179,6 +228,11 @@ function prepare(samples: string, markdown: string): VerificationCase[] {
   const cases = verificationCases(parseVectors(markdown));
   rmSync(WORK, { recursive: true, force: true });
   mkdirSync(path.join(WORK, 'section9'), { recursive: true });
+  // The stand-in for curl of the idempotency-curl run: it prints its arguments and fails as an
+  // unreachable host would (curl's exit status 7).
+  mkdirSync(path.join(WORK, 'bin'), { recursive: true });
+  writeFileSync(path.join(WORK, 'bin', 'curl'), '#!/bin/sh\nfor argument in "$@"; do printf \'curl-stand-in: %s\\n\' "$argument"; done\nexit 7\n');
+  chmodSync(path.join(WORK, 'bin', 'curl'), 0o755);
   writeFileSync(path.join(WORK, 'cases.tsv'), casesTsv(cases));
   writeFileSync(path.join(WORK, 'cases-standard.tsv'), casesTsv(section9Cases(cases, 'java')));
   const examples = section9Examples(markdown);
@@ -247,7 +301,9 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const markdown = readPublishedFile('docs/receiving-webhooks.md');
   const cases = prepare(samples, markdown);
   const only = values.only?.split(',');
-  const selected = runs(samples, cases, loadPublicSources().published).filter((run) => !only || only.includes(run.name));
+  const sources = loadPublicSources();
+  const selected = runs(samples, cases, sources.published, (file) => readPublishedFile(file, sources))
+    .filter((run) => !only || only.includes(run.name));
   const unpulled = values['no-pull'] ? [] : pullImages(selected.map((run) => run.image));
   const problems = [...unpulled.map((image) => `docker could not pull ${image} after 3 attempts`), ...selected.flatMap(execute)];
   mkdirSync(path.join(SITE_ROOT, 'build', 'reports'), { recursive: true });

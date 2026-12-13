@@ -75,13 +75,91 @@ describe('request samples', () => {
       // When
       const parsed = parseSample(id, sample('replayDelivery', id));
 
-      // Then: method, URL, header names and body agree across the five languages
+      // Then: method, URL, headers (the keys as environment reads) and body agree across the five languages
       assert.ok(typeof parsed !== 'string', `${id}: ${String(parsed)}`);
       assert.equal(parsed.method, expected.method, id);
       assert.equal(parsed.url, expected.url, id);
-      assert.deepEqual(parsed.headers.map((header) => header.name), expected.headers.map((header) => header.name), id);
+      assert.deepEqual(parsed.headers, expected.headers, id);
       assert.equal(parsed.body, expected.body, id);
     }
+    assert.deepEqual(expected.headers, [
+      { name: 'X-Api-Key', value: '{API_KEY}' },
+      { name: 'Content-Type', value: 'application/json' },
+      { name: 'Idempotency-Key', value: '{IDEMPOTENCY_KEY}' },
+    ]);
+  });
+
+  // ==================== KEYS FROM THE ENVIRONMENT ====================
+
+  test('givenIdempotencyKeyGeneratedPerRun_whenRequestChecked_thenFails', () => {
+    // Given: each language's send-event sample with a key made up on every run, as the first DD.2
+    // samples had, which contradicts the idempotency page (a repeated request must send the same key)
+    const generated = {
+      curl: ['"Idempotency-Key: $IDEMPOTENCY_KEY"', '"Idempotency-Key: $(uuidgen)"', '$(uuidgen)'],
+      node: ["'Idempotency-Key': IDEMPOTENCY_KEY", "'Idempotency-Key': randomUUID()", 'randomUUID()'],
+      python: ['"Idempotency-Key": idempotency_key', '"Idempotency-Key": str(uuid.uuid4())', 'str(uuid.uuid4())'],
+      go: ['request.Header.Set("Idempotency-Key", idempotencyKey)', 'request.Header.Set("Idempotency-Key", rand.Text())', 'rand.Text()'],
+      java: ['.header("Idempotency-Key", idempotencyKey)', '.header("Idempotency-Key", UUID.randomUUID().toString())',
+        'UUID.randomUUID().toString()'],
+    } as const;
+    for (const { id } of SAMPLE_LANGUAGES) {
+      const [from, to, value] = generated[id];
+      const text = sample('sendEvent', id);
+      assert.ok(text.includes(from), id);
+
+      // When
+      const problems = checkSample(`send-event.${id}`, id, text.replace(from, to), operation('sendEvent'), MODEL);
+
+      // Then
+      assert.deepEqual(problems, [`requests: send-event.${id}: header idempotency-key must come from the environment `
+        + `variable IDEMPOTENCY_KEY, found ${value}`], id);
+    }
+  });
+
+  test('givenLiteralApiKey_whenRequestChecked_thenFails', () => {
+    // Given: each language's get-delivery sample with the API key written into the code
+    const literal = {
+      curl: ['"X-Api-Key: $API_KEY"', '"X-Api-Key: my-project-key"', 'my-project-key'],
+      node: ["'X-Api-Key': API_KEY", "'X-Api-Key': 'my-project-key'", 'my-project-key'],
+      python: ['"X-Api-Key": os.environ["API_KEY"]', '"X-Api-Key": "my-project-key"', 'my-project-key'],
+      go: ['request.Header.Set("X-Api-Key", os.Getenv("API_KEY"))', 'request.Header.Set("X-Api-Key", "my-project-key")', 'my-project-key'],
+      java: ['.header("X-Api-Key", System.getenv("API_KEY"))', '.header("X-Api-Key", "my-project-key")', 'my-project-key'],
+    } as const;
+    for (const { id } of SAMPLE_LANGUAGES) {
+      const [from, to, value] = literal[id];
+      const text = sample('getDelivery', id);
+      assert.ok(text.includes(from), id);
+
+      // When
+      const problems = checkSample(`get-delivery.${id}`, id, text.replace(from, to), operation('getDelivery'), MODEL);
+
+      // Then
+      assert.deepEqual(problems, [`requests: get-delivery.${id}: header x-api-key must come from the environment variable API_KEY, found ${value}`], id);
+    }
+  });
+
+  test('givenSendEventWithoutItsOptionalIdempotencyKey_whenRequestChecked_thenFails', () => {
+    // Given: the header is optional in the contract, but a sample models a request that can be repeated
+    const text = sample('sendEvent', 'curl').replace(/ {2}--header "Idempotency-Key: \$IDEMPOTENCY_KEY" \\\n/, '');
+    assert.notEqual(text, sample('sendEvent', 'curl'));
+
+    // When
+    const problems = checkSample('send-event.sh', 'curl', text, operation('sendEvent'), MODEL);
+
+    // Then
+    assert.deepEqual(problems, ['requests: send-event.sh: does not send idempotency-key, which the operation takes (a sample repeats its request safely)']);
+  });
+
+  test('givenEnvironmentAliasReassigned_whenRequestChecked_thenFails', () => {
+    // Given: the key is read from IDEMPOTENCY_KEY and then replaced by a generated one
+    const text = sample('sendEvent', 'python').replace('\nrequest = urllib.request.Request(',
+      '\nidempotency_key = str(uuid.uuid4())\nrequest = urllib.request.Request(');
+
+    // When
+    const problems = checkSample('send_event.py', 'python', text, operation('sendEvent'), MODEL);
+
+    // Then
+    assert.deepEqual(problems, ['requests: send_event.py: header idempotency-key must come from the environment variable IDEMPOTENCY_KEY, found idempotency_key']);
   });
 
   // ==================== FAILURE TESTS ====================
@@ -96,7 +174,8 @@ describe('request samples', () => {
 
   test('givenReplayWithoutItsRequiredIdempotencyKey_whenRequestChecked_thenFails', () => {
     // Given
-    const text = sample('replayDelivery', 'curl').replace(/ {2}--header "Idempotency-Key: \$\(uuidgen\)" \\\n/, '');
+    const text = sample('replayDelivery', 'curl').replace(/ {2}--header "Idempotency-Key: \$IDEMPOTENCY_KEY" \\\n/, '');
+    assert.notEqual(text, sample('replayDelivery', 'curl'));
 
     // When
     const problems = checkSample('replay-delivery.sh', 'curl', text, operation('replayDelivery'), MODEL);
