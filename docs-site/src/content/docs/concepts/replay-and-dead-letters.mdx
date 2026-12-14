@@ -1,0 +1,31 @@
+---
+title: Replay and dead letters
+description: What a dead-lettered delivery is, how to find dead letters, and how replaying sends one again.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+
+## Dead letters
+
+A delivery is dead-lettered when no attempt of its cycle succeeded, or at once after a failure that
+sending the same request again cannot fix, such as a `4xx` answer from your endpoint (the
+[error codes](/guides/troubleshoot-deliveries/) say which). A dead letter keeps its event, its
+attempts and its reason. Find dead letters with the `status=DEAD_LETTERED` filter of
+[`GET /v1/deliveries`](/api/deliveries/list-deliveries/), or in the dashboard's **Deliveries** with
+the status **Dead-lettered**.
+
+## Replaying a dead letter
+
+Fix the cause first, then replay the delivery with
+[`POST /v1/deliveries/{deliveryId}/replay`](/api/replay/replay-delivery/) or with **Replay** on the
+delivery's page in the dashboard. <Claim id="replay-new-cycle" /> <Claim id="cycles" />
+
+<Claim id="same-webhook-id" /> <Claim id="attempt-resigned" /> Your receiver may therefore see a
+replayed delivery as a repeat of one it already processed: deduplicate by `webhook-id`.
+
+<Claim id="replay-conditions" />
+
+## Replaying safely more than once
+
+<Claim id="replay-idempotent" /> <Claim id="replay-quota" />

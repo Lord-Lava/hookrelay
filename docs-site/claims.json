@@ -14,6 +14,7 @@
       },
       "pages": [
         "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/guides/idempotent-receiver.mdx",
         "docs-site/src/content/docs/index.mdx"
       ]
     },
@@ -29,7 +30,10 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
+        "docs-site/src/content/docs/concepts/replay-and-dead-letters.mdx",
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/guides/idempotent-receiver.mdx"
       ]
     },
     {
@@ -45,7 +49,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/guides/idempotent-receiver.mdx"
       ]
     },
     {
@@ -66,17 +71,24 @@
     },
     {
       "id": "retry-after",
-      "text": "A valid Retry-After of up to 1 hour is honoured, and a retry is never sent earlier than it asks.",
-      "status": "pending",
+      "text": "A valid Retry-After on a retried response, in seconds or as an HTTP date, is honoured up to 1 hour: the next attempt is not made before the time it asks for, unless the cycle's 24-hour limit comes first, and a longer Retry-After counts as 1 hour.",
+      "status": "published",
       "timing": true,
       "evidence": {
-        "contract": "receiving-webhooks.md#7",
+        "contract": [
+          "receiving-webhooks.md#7",
+          "openapi.yaml#/webhooks/eventDelivered/post/responses"
+        ],
         "tests": [
-          "RetrySchedulerTest"
+          "DeliveryWorkerTest",
+          "DeliveryWorkerIntegrationTest",
+          "RetrySchedulerTest",
+          "RetryAfterParserTest"
         ]
       },
-      "pending": "R9.1-D2 (a Retry-After retry scheduled up to one second early) is fixed by an open pull request; the claim is published from the first release tag that contains the fix, with its test as evidence (Section 6.4).",
-      "pages": []
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ]
     },
     {
       "id": "attempt-timeouts",
@@ -95,7 +107,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/guides/idempotent-receiver.mdx"
       ]
     },
     {
@@ -111,6 +124,7 @@
         ]
       },
       "pages": [
+        "docs-site/src/content/docs/concepts/endpoint-url-rules.mdx",
         "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
       ]
     },
@@ -128,7 +142,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/guides/idempotent-receiver.mdx"
       ]
     },
     {
@@ -141,7 +156,8 @@
         "tests": []
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/guides/idempotent-receiver.mdx"
       ]
     },
     {
@@ -207,7 +223,9 @@
         "tests": []
       },
       "pages": [
+        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
         "docs-site/src/content/docs/concepts/webhook-signatures.mdx",
+        "docs-site/src/content/docs/guides/rotate-signing-secret.mdx",
         "docs-site/src/content/docs/quickstart.mdx"
       ]
     },
@@ -240,7 +258,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/api/limits.mdx"
+        "docs-site/src/content/docs/api/limits.mdx",
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
       ]
     },
     {
@@ -272,7 +291,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/api/limits.mdx"
+        "docs-site/src/content/docs/api/limits.mdx",
+        "docs-site/src/content/docs/concepts/replay-and-dead-letters.mdx"
       ]
     },
     {
@@ -288,6 +308,9 @@
         ]
       },
       "pages": [
+        "docs-site/src/content/docs/concepts/endpoint-url-rules.mdx",
+        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
+        "docs-site/src/content/docs/guides/test-locally.mdx",
         "docs-site/src/content/docs/quickstart.mdx"
       ]
     },
@@ -298,7 +321,7 @@
       "timing": false,
       "evidence": {
         "contract": [
-          "openapi.yaml#/paths/~1v1~1events/post/responses/202/description",
+          "openapi.yaml#/paths/~1v1~1events/post/responses",
           "openapi.yaml#/info/description"
         ],
         "tests": [
@@ -307,7 +330,369 @@
         ]
       },
       "pages": [
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
         "docs-site/src/content/docs/quickstart.mdx"
+      ]
+    },
+    {
+      "id": "attempt-resigned",
+      "text": "Each attempt, retries and replays included, is signed afresh with a new webhook-timestamp and with the endpoint's signing secret at that moment.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": [
+          "receiving-webhooks.md#4",
+          "receiving-webhooks.md#7"
+        ],
+        "tests": [
+          "DeliveryWorkerTest",
+          "DeliveryOutcomeFailureInjectionTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/replay-and-dead-letters.mdx",
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/concepts/webhook-signatures.mdx"
+      ]
+    },
+    {
+      "id": "duplicate-causes",
+      "text": "A delivery can arrive again after you processed it: when your 2xx response is lost or arrives after the attempt's deadline, when a proxy in front of your application answers 5xx, 408 or 429 although your application processed the request, when {productName} stopped after sending a request and before recording your response, or when a dead-lettered delivery is replayed.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#7",
+        "tests": [
+          "DeliveryOutcomeFailureInjectionTest",
+          "ConsumerCrashFailureInjectionTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ]
+    },
+    {
+      "id": "secret-format",
+      "text": "A signing secret is whsec_ followed by the standard base64 encoding, with = padding, of 32 random bytes; the HMAC key is those 32 decoded bytes, never the printable secret.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#4",
+        "tests": [
+          "HmacSha256WebhookSignerTest",
+          "AesGcmSigningSecretServiceTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/webhook-signatures.mdx"
+      ]
+    },
+    {
+      "id": "rotation-immediate",
+      "text": "Rotating a signing secret replaces it at once, with no overlap: every request signed after the rotation, retries and replays included, uses the new secret, and {productName} never signs with the old one again.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#4",
+        "tests": [
+          "EndpointControllerIntegrationTest",
+          "DeliveryOutcomeFailureInjectionTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
+        "docs-site/src/content/docs/guides/rotate-signing-secret.mdx"
+      ]
+    },
+    {
+      "id": "rotation-overlap",
+      "text": "A request signed just before a rotation can still arrive after it, so keep accepting the old secret for 300 seconds after you rotate: after that, the timestamp tolerance rejects every request signed with it anyway.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": [
+          "receiving-webhooks.md#4",
+          "receiving-webhooks.md#6"
+        ],
+        "tests": [
+          "ReceivingWebhooksDocumentationTest",
+          "HmacSha256WebhookSignerTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/guides/rotate-signing-secret.mdx"
+      ]
+    },
+    {
+      "id": "endpoint-limits",
+      "text": "A project can have at most 1000 endpoints that are not deleted, and an endpoint URL may be at most 2048 bytes long in UTF-8, in its canonical form.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": [
+          "openapi.yaml#/paths/~1v1~1endpoints/post/responses/409/description",
+          "openapi.yaml#/components/schemas/CreateEndpointRequest/properties/url/description"
+        ],
+        "tests": [
+          "EndpointServiceSigningSecretIntegrationTest",
+          "EndpointLifecycleIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx"
+      ]
+    },
+    {
+      "id": "subscription-limit",
+      "text": "An endpoint can have at most 100 active subscriptions by default; the deployment's configuration can change that limit.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/paths/~1v1~1endpoints~1{endpointId}~1subscriptions~1{eventType}/put/responses/409/description",
+        "tests": [
+          "EndpointSubscriptionCapIntegrationTest",
+          "EndpointPropertiesBindingTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx"
+      ]
+    },
+    {
+      "id": "disable-keeps-deadline",
+      "text": "Disabling an endpoint pauses its queued deliveries without resetting them: a delivery whose cycle deadline passes while the endpoint is disabled is dead-lettered with ENDPOINT_DISABLED_HORIZON_EXPIRED, and enabling the endpoint resumes the others with their remaining attempts and deadlines.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": [
+          "openapi.yaml#/paths/~1v1~1endpoints~1{endpointId}~1disable/post/description",
+          "openapi.yaml#/paths/~1v1~1endpoints~1{endpointId}~1enable/post/description"
+        ],
+        "tests": [
+          "EndpointLifecycleIntegrationTest",
+          "DeliveryStoreIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx"
+      ]
+    },
+    {
+      "id": "delete-cancels",
+      "text": "Deleting an endpoint cancels its queued deliveries with ENDPOINT_DELETED and keeps their history; an attempt already in flight completes, so a request that was already being sent may still arrive.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/paths/~1v1~1endpoints~1{endpointId}/delete/description",
+        "tests": [
+          "EndpointDeletionIntegrationTest",
+          "EndpointDeletionHttpIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx"
+      ]
+    },
+    {
+      "id": "dns-rechecked",
+      "text": "{productName} checks the DNS answers for the endpoint's host name again at delivery time and refuses private, loopback, link-local and other reserved addresses.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#1",
+        "tests": [
+          "DnsPinningIntegrationTest",
+          "DnsRebindingFailureInjectionTest",
+          "DefaultSsrfUrlValidatorTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/endpoint-url-rules.mdx"
+      ]
+    },
+    {
+      "id": "event-type-format",
+      "text": "An event type is at most 128 characters: lower-case letters and digits in segments joined by dots, hyphens or underscores, for example order.created.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/paths/~1v1~1events/post/requestBody/content/application~1json/schema/properties/eventType",
+        "tests": [
+          "EventIngestionContractTest",
+          "EndpointSubscriptionServiceIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+      ]
+    },
+    {
+      "id": "delivered-body-limit",
+      "text": "The webhook body {productName} delivers is at most 270336 bytes: an event whose body would be larger is refused with 413 when you send it, before anything is stored.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": [
+          "EventIngestionHttpIntegrationTest",
+          "FanoutIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+      ]
+    },
+    {
+      "id": "idempotency-window",
+      "text": "An Idempotency-Key belongs to your project and is honoured for at least 30 days after the event was first accepted: a repeat with the same event type and data returns the original event with Idempotent-Replayed: true, and different content returns 409.",
+      "status": "published",
+      "timing": true,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": [
+          "EventIngestionIntegrationTest",
+          "EventIngestionHttpIntegrationTest",
+          "RetentionHttpIntegrationTest",
+          "RetentionPropertiesBindingTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+      ]
+    },
+    {
+      "id": "sender-unknown-outcome",
+      "text": "When sending an event gets no 202, after a timeout, a lost connection, a 500, or a 502, 503 or 504 from the edge, the outcome is unknown: send the same request again with the same Idempotency-Key, and the API answers with the original event and Idempotent-Replayed: true if it was committed, or accepts it now if it was not.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": [
+          "openapi.yaml#/paths/~1v1~1events/post/responses",
+          "openapi.yaml#/components/responses/ServiceUnavailable/description",
+          "openapi.yaml#/info/description"
+        ],
+        "tests": [
+          "EventIngestionIntegrationTest",
+          "DatabaseSocketTimeoutIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+      ]
+    },
+    {
+      "id": "sender-503-not-stored",
+      "text": "A 503 problem document from the API itself, with Retry-After, means that the event was not stored: send the request again after the seconds that Retry-After gives.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/components/responses/ServiceUnavailable/description",
+        "tests": [
+          "PoolExhaustionHttpIntegrationTest",
+          "DatabaseUnavailabilityTest",
+          "DatabaseSocketTimeoutIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+      ]
+    },
+    {
+      "id": "history-lifetime",
+      "text": "A delivery's history lives as long as its event: once the retention job has deleted an event after the retention period, 30 days by default, the event and its deliveries, attempts and cycles answer 404.",
+      "status": "published",
+      "timing": true,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": [
+          "RetentionStoreIntegrationTest",
+          "RetentionHttpIntegrationTest",
+          "RetentionPropertiesBindingTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/delivery-lifecycle.mdx"
+      ]
+    },
+    {
+      "id": "cycles",
+      "text": "Cycle 0 is the delivery created when the event fanned out, and each replay opens the next cycle with its own attempt budget, deadline and policy version; attempt numbers continue across cycles.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": [
+          "openapi.yaml#/paths/~1v1~1deliveries~1{deliveryId}~1cycles/get/description",
+          "openapi.yaml#/paths/~1v1~1deliveries~1{deliveryId}~1attempts/get/description"
+        ],
+        "tests": [
+          "DeliveryReplayIntegrationTest",
+          "DeliveryApiHttpIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/delivery-lifecycle.mdx",
+        "docs-site/src/content/docs/concepts/replay-and-dead-letters.mdx"
+      ]
+    },
+    {
+      "id": "replay-new-cycle",
+      "text": "A replay opens a new cycle of a dead-lettered delivery, with a fresh attempt budget and a deadline 24 hours ahead but never later than 30 days after the event was accepted; earlier cycles and attempts are kept, and the dispatcher sends the delivery, not the replay request.",
+      "status": "published",
+      "timing": true,
+      "evidence": {
+        "contract": "openapi.yaml#/paths/~1v1~1deliveries~1{deliveryId}~1replay/post/description",
+        "tests": [
+          "DeliveryReplayIntegrationTest",
+          "DeliveryReplayHttpIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/replay-and-dead-letters.mdx"
+      ]
+    },
+    {
+      "id": "replay-conditions",
+      "text": "Only a DEAD_LETTERED delivery can be replayed, while its endpoint exists and is enabled and its event is inside the 30-day retention window; any other replay is refused with 409, or with 404 when the endpoint was deleted.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/paths/~1v1~1deliveries~1{deliveryId}~1replay/post/responses",
+        "tests": [
+          "DeliveryReplayHttpIntegrationTest",
+          "DeliveryReplayServiceTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/replay-and-dead-letters.mdx"
+      ]
+    },
+    {
+      "id": "replay-idempotent",
+      "text": "The Idempotency-Key of a replay belongs to the delivery: the same key and reason again returns 200 with the cycle the first request opened, and the same key with another reason returns 409.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/paths/~1v1~1deliveries~1{deliveryId}~1replay/post/responses",
+        "tests": [
+          "DeliveryReplayHttpIntegrationTest",
+          "DeliveryReplayIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/replay-and-dead-letters.mdx"
+      ]
+    },
+    {
+      "id": "edge-limits",
+      "text": "Responses of the public edge in front of the API, for requests that never reach it, carry no problem body and no X-Request-Id: 404 for the management and internal paths the edge blocks, 413 for a request body above 1 MB, 431 or 400 for request headers above 16 KB or a malformed request, and 502, 503 or 504 while the API is unreachable.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/request-ids.mdx"
       ]
     }
   ],

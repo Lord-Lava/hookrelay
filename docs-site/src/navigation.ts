@@ -11,13 +11,25 @@ export const sidebar = [
   {
     label: 'Concepts',
     items: [
+      { label: 'Projects and API keys', slug: 'concepts/projects-and-api-keys' },
+      { label: 'Events and idempotency', slug: 'concepts/events-and-idempotency' },
+      { label: 'Endpoints and subscriptions', slug: 'concepts/endpoints-and-subscriptions' },
+      { label: 'Endpoint URL rules', slug: 'concepts/endpoint-url-rules' },
       { label: 'Webhook signatures', slug: 'concepts/webhook-signatures' },
+      { label: 'Delivery lifecycle', slug: 'concepts/delivery-lifecycle' },
       { label: 'Retries and duplicates', slug: 'concepts/retries-and-duplicates' },
+      { label: 'Replay and dead letters', slug: 'concepts/replay-and-dead-letters' },
     ],
   },
   {
     label: 'Guides',
-    items: [{ label: 'Verify signatures', slug: 'guides/verify-signatures' }],
+    items: [
+      { label: 'Verify signatures', slug: 'guides/verify-signatures' },
+      { label: 'Build an idempotent receiver', slug: 'guides/idempotent-receiver' },
+      { label: 'Rotate a signing secret', slug: 'guides/rotate-signing-secret' },
+      { label: 'Test locally', slug: 'guides/test-locally' },
+      { label: 'Troubleshoot deliveries', slug: 'guides/troubleshoot-deliveries' },
+    ],
   },
   {
     label: 'API reference',

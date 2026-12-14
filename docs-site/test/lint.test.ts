@@ -23,6 +23,14 @@ describe('content lint', () => {
     }
   });
 
+  test('givenGuaranteeOutsideClaimComponent_whenLinted_thenFails', () => {
+    // Given: a limit written as prose (the rule itself: test/guarantees.test.ts)
+    const violations = lintContent({ 'a.mdx': `${FRONTMATTER}\nAttempts end after 10 seconds.\n` });
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('guarantee-vocabulary (number with a unit)')), violations.join('\n'));
+  });
+
   test('givenPageWithoutDescription_whenLinted_thenFails', () => {
     assert.ok(lintContent({ 'a.mdx': '---\ntitle: Page\n---\nText\n' }).some((violation) => violation.includes('no description')));
   });

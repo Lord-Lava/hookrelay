@@ -1,0 +1,34 @@
+---
+title: Endpoint URL rules
+description: Which endpoint URLs and addresses are refused, what a receiver's certificate needs, and why redirects are never followed.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+import { brand } from '../../../brand.ts';
+
+{brand.productName} sends requests to public HTTPS endpoints only. These rules keep it from sending
+requests into private networks, yours or anyone else's, and they are checked when you register or
+change an endpoint and again for every delivery.
+
+## The URL
+
+<Claim id="endpoint-url-rules" /> A URL that breaks a rule is refused with `400` when you create or
+change the endpoint.
+
+## The addresses
+
+<Claim id="dns-rechecked" /> An endpoint whose host name starts to resolve to such an address after
+it was registered fails its deliveries with `SSRF_REJECTED`, and they are dead-lettered; fix the
+DNS record, then [replay](/concepts/replay-and-dead-letters/) them.
+
+## The certificate
+
+Your server's certificate must chain to a publicly trusted certificate authority and match the
+endpoint's host name. A self-signed certificate, a missing intermediate certificate or a wrong name
+fails the delivery with `TLS_FAILURE`.
+
+## Redirects
+
+<Claim id="only-2xx-delivered" /> Register the URL that answers the request itself, not one that
+redirects to it.

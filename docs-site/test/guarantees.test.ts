@@ -1,0 +1,131 @@
+// Unit tests of the guarantee-vocabulary rule of the content lint (scripts/lib/guarantees.ts): a
+// reliability or limit statement reaches a page only through <Claim id="…" />, so the register
+// (claims.json) holds every guarantee with its evidence (docs/DEVELOPER_DOCS_PLAN.md Section 6.4,
+// DD.3 acceptance criterion 1).
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { GUARANTEE_TERMS, guaranteeViolations, prose, remedyViolations } from '../scripts/lib/guarantees.ts';
+
+const FRONTMATTER = '---\ntitle: Retries and duplicates\ndescription: At-least-once delivery and the retry schedule.\nsince: 0.3.1\n---\n';
+
+function lint(body: string): string[] {
+  return guaranteeViolations({ 'src/content/docs/page.mdx': `${FRONTMATTER}\nimport Claim from '../Claim.astro';\n\n${body}\n` });
+}
+
+describe('guarantee vocabulary', () => {
+  test('givenGuaranteeOutsideClaimComponent_whenChecked_thenFails', () => {
+    // Given: guarantees written as prose instead of through the register
+    const cases: [string, string][] = [
+      ['at least once', 'Delivery is at least once, so expect a repeat.'],
+      ['exactly once', 'The secret is returned exactly once.'],
+      ['guarantee', 'We guarantee that your endpoint is called.'],
+      ['durable', 'Accepted events are stored durably.'],
+      ['ordering', 'Deliveries can arrive out of order.'],
+      ['retry', 'Each retry is signed again.'],
+      ['honour', 'A valid hint is honoured.'],
+      ['timeout', 'The attempt has a timeout.'],
+      ['quota', 'Replays have a quota of their own.'],
+      ['number with a unit', 'Answer within 10 seconds.'],
+      ['number with a unit', 'Bodies above 256 KiB are refused.'],
+      ['number with a unit', 'Keep ids for 24-hour periods.'],
+      ['percentage', 'Each interval varies by 50 %.'],
+      ['port', 'Endpoints listen on port 443.'],
+    ];
+
+    for (const [term, sentence] of cases) {
+      // When
+      const violations = lint(sentence);
+
+      // Then
+      assert.equal(violations.length, 1, `${term}: ${sentence}`);
+      assert.match(violations[0]!, new RegExp(`guarantee-vocabulary \\(${term}\\)`), sentence);
+      assert.match(violations[0]!, /src\/content\/docs\/page\.mdx:9:/, 'names the file and the line');
+    }
+  });
+
+  test('givenGuaranteeThroughClaimComponent_whenChecked_thenPasses', () => {
+    // Given: the same statements rendered from the register, with other prose around them
+    const body = '<Claim id="at-least-once" /> Build receivers that tolerate duplicates.\n\n'
+      + '- **Deduplicate.** <Claim id="deduplicate-24-hours" /> Keep them longer for replays.';
+
+    // When / Then
+    assert.deepEqual(lint(body), []);
+  });
+
+  test('givenVocabularyInHeadingsCodeLinksAndFrontmatter_whenChecked_thenPasses', () => {
+    // Given: topic labels and literal code, which state no guarantee
+    const body = [
+      '## At-least-once delivery and retries',
+      '',
+      'Read [retries and duplicates](/concepts/retries-and-duplicates/) first.',
+      '',
+      'The `Retry-After` header and the `retryAt` field.',
+      '',
+      '```sh',
+      'curl --max-time 10 --retry 3 "$API_BASE/v1/events"',
+      '```',
+      '',
+      '   ```sh',
+      '   sleep 300 # an indented fence inside a list item',
+      '   ```',
+      '',
+      '{/* A comment about the retry schedule. */}',
+      '',
+      '<LinkCard title="Retries" description="What at-least-once delivery means." href="/concepts/retries-and-duplicates/" />',
+      '',
+      'export const timeout = `30 seconds`;',
+    ].join('\n');
+
+    // When / Then
+    assert.deepEqual(lint(body), []);
+  });
+
+  test('givenNonGuaranteeNumbersAndPhrases_whenChecked_thenPasses', () => {
+    // Given: numbers without a unit, status codes and the phrase "in order to"
+    const body = 'Answer with a 2xx status; a 404 names the endpoint. Steps 1 to 3 run in order to set up the project.';
+
+    // When / Then
+    assert.deepEqual(lint(body), []);
+  });
+
+  test('givenTextOfJsxChildren_whenChecked_thenChecked', () => {
+    // Given: prose inside a component's children is published prose too
+    const violations = lint('<Aside title="Note">\n  Attempts end after 10 seconds.\n</Aside>');
+
+    // Then
+    assert.equal(violations.length, 1);
+    assert.match(violations[0]!, /number with a unit/);
+  });
+
+  test('givenPageProse_whenExtracted_thenOnlyPublishedSentencesRemain', () => {
+    // Given
+    const text = `${FRONTMATTER}import X from 'y';\n\n## Heading\n\nSee [the guide](/g/) and \`code\`. <Claim id="a" /> Done {brand.productName}.\n`;
+
+    // When
+    const paragraphs = prose(text).map((paragraph) => paragraph.text);
+
+    // Then: the heading, link text, code, the claim and the import are gone; the brand token is a word
+    assert.deepEqual(paragraphs, ['See and. Done Name.']);
+  });
+
+  test('givenGuaranteeInRemedy_whenChecked_thenFails', () => {
+    // Given: one remedy that promises a retry, one that only says what to do
+    const violations = remedyViolations({
+      TIMEOUT: 'Nothing to do: the attempt is retried within 24 hours.',
+      HTTP_4XX: 'Fix the endpoint, then replay the `DEAD_LETTERED` deliveries on {productName}.',
+    });
+
+    // Then: the promise fails twice (the retry and the number with its unit), the other passes
+    assert.deepEqual(violations.map((violation) => violation.split(':').slice(0, 3).join(':')), [
+      'lint: remedies.json#TIMEOUT: guarantee-vocabulary (retry)',
+      'lint: remedies.json#TIMEOUT: guarantee-vocabulary (number with a unit)',
+    ]);
+  });
+
+  test('givenTermList_whenRead_thenEveryTermHasANameAndAPattern', () => {
+    assert.ok(GUARANTEE_TERMS.length >= 10);
+    for (const term of GUARANTEE_TERMS) {
+      assert.ok(term.name.length > 0 && term.pattern instanceof RegExp);
+    }
+  });
+});

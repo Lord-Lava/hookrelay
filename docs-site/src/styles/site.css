@@ -49,3 +49,33 @@ site-search button[data-open-modal] > kbd {
   color: var(--sl-color-gray-2);
   font-size: var(--sl-text-sm);
 }
+
+/* The delivery lifecycle diagram (src/components/concepts/DeliveryStates.astro): classes only, so
+   the generated SVG needs no style attribute and the CSP no new hash. */
+.lifecycle svg {
+  width: 100%;
+  max-width: 40rem;
+  height: auto;
+}
+.lifecycle-node rect {
+  fill: var(--sl-color-gray-6);
+  stroke: var(--sl-color-accent);
+  stroke-width: 1.5;
+}
+.lifecycle-node text {
+  fill: var(--sl-color-white);
+  font-family: var(--sl-font-mono);
+  font-size: 13px;
+}
+.lifecycle-edge {
+  fill: none;
+  stroke: var(--sl-color-gray-2);
+  stroke-width: 1.5;
+}
+.lifecycle-arrowhead {
+  fill: var(--sl-color-gray-2);
+}
+.lifecycle figcaption {
+  font-size: var(--sl-text-sm);
+  color: var(--sl-color-gray-2);
+}

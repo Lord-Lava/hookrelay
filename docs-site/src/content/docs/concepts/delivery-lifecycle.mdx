@@ -1,0 +1,38 @@
+---
+title: Delivery lifecycle
+description: The states of a delivery and their transitions, its cycles and attempts, and how long its history is kept.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+import DeliveryStates from '../../../components/concepts/DeliveryStates.astro';
+import { brand } from '../../../brand.ts';
+
+When {brand.productName} accepts an event, it creates one delivery for each enabled endpoint that is
+subscribed to the event's type: the event's fan-out. A delivery carries that event to that endpoint,
+and its `webhook-id` header is the delivery's ID.
+
+## States
+
+<DeliveryStates />
+
+- `PENDING`: the delivery waits for its first attempt, or for the first attempt after a replay.
+- `IN_PROGRESS`: an attempt is being sent.
+- `RETRY_SCHEDULED`: the delivery waits for its next attempt.
+- `DELIVERED`: your endpoint answered an attempt with a `2xx` status.
+- `DEAD_LETTERED`: no attempt of the cycle succeeded, or an attempt failed in a way that sending
+  again cannot fix; the delivery can be [replayed](/concepts/replay-and-dead-letters/).
+- `CANCELLED`: the delivery was stopped before it finished, for example because its endpoint was
+  deleted.
+
+## Cycles and attempts
+
+<Claim id="cycles" /> Each attempt records its outcome, the HTTP status your endpoint answered, an
+error code when it failed, and how long it took; see the
+[attempts of a delivery](/api/deliveries/list-delivery-attempts/). A delivery's `lastErrorCode`
+names the reason of its last failure, or the reason its cycle ended: the
+[troubleshooting guide](/guides/troubleshoot-deliveries/) explains each code.
+
+## How long the history is kept
+
+<Claim id="history-lifetime" />

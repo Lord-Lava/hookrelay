@@ -5,12 +5,16 @@
 // Content lint over src/content/ (the rules of scripts/check-docs-placeholders.py that apply to
 // pages; that script also covers these files): no {{...}} template residue, no standalone TODO,
 // TBD, FIXME or XXX marker, no raw HTML <script> or <style> in a page (CSP, Section 9), no
-// set:html (an unescaped HTML sink), and no page without a title and a description. The components
+// set:html (an unescaped HTML sink), no page without a title and a description, and no guarantee
+// term outside <Claim id="…" /> (scripts/lib/guarantees.ts: every reliability or limit statement
+// comes from the register, claims.json; DD.3 acceptance criterion 1), which also covers the written
+// remedies of remedies.json. The components
 // and pages under src/ (.astro files) get the two sink rules without ESLint: no set:html and no
 // is:inline script, so they hold even if eslint-plugin-astro is removed (D-DD32's fallback).
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { check as checkBrand } from './check-brand.ts';
+import { guaranteeViolations, remedyViolations } from './lib/guarantees.ts';
 import { SITE_ROOT, report } from './lib/paths.ts';
 
 const RULES: readonly (readonly [string, RegExp])[] = [
@@ -51,7 +55,7 @@ export function lintContent(files: Record<string, string>): string[] {
       if (!new RegExp(`^${key}:\\s*\\S`, 'm').test(frontmatter)) violations.push(`lint: ${file}: frontmatter has no ${key}`);
     }
   }
-  return violations;
+  return [...violations, ...guaranteeViolations(files)];
 }
 
 function sourceFiles(root: string, subdirectory: string, name: RegExp): Record<string, string> {
@@ -65,6 +69,7 @@ function sourceFiles(root: string, subdirectory: string, name: RegExp): Record<s
 }
 
 if (import.meta.main) {
+  const remedies = (JSON.parse(readFileSync(path.join(SITE_ROOT, 'remedies.json'), 'utf8')) as { remedies: Record<string, string> }).remedies;
   process.exitCode = report('lint', [...checkBrand(SITE_ROOT), ...lintContent(sourceFiles(SITE_ROOT, 'src/content', /\.mdx?$/)),
-    ...lintComponents(sourceFiles(SITE_ROOT, 'src', /\.astro$/))]);
+    ...lintComponents(sourceFiles(SITE_ROOT, 'src', /\.astro$/)), ...remedyViolations(remedies)]);
 }

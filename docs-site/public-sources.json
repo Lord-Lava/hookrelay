@@ -22,6 +22,46 @@
       "route": "/guides/verify-signatures/"
     },
     {
+      "file": "docs-site/src/content/docs/concepts/projects-and-api-keys.mdx",
+      "route": "/concepts/projects-and-api-keys/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
+      "route": "/concepts/events-and-idempotency/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
+      "route": "/concepts/endpoints-and-subscriptions/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/endpoint-url-rules.mdx",
+      "route": "/concepts/endpoint-url-rules/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/delivery-lifecycle.mdx",
+      "route": "/concepts/delivery-lifecycle/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/replay-and-dead-letters.mdx",
+      "route": "/concepts/replay-and-dead-letters/"
+    },
+    {
+      "file": "docs-site/src/content/docs/guides/idempotent-receiver.mdx",
+      "route": "/guides/idempotent-receiver/"
+    },
+    {
+      "file": "docs-site/src/content/docs/guides/rotate-signing-secret.mdx",
+      "route": "/guides/rotate-signing-secret/"
+    },
+    {
+      "file": "docs-site/src/content/docs/guides/test-locally.mdx",
+      "route": "/guides/test-locally/"
+    },
+    {
+      "file": "docs-site/src/content/docs/guides/troubleshoot-deliveries.mdx",
+      "route": "/guides/troubleshoot-deliveries/"
+    },
+    {
       "file": "docs-site/src/content/docs/api/index.mdx",
       "route": "/api/"
     },

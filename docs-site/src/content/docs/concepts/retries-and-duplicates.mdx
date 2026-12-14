@@ -8,10 +8,7 @@ import Claim from '../../../components/Claim.astro';
 
 ## At-least-once delivery
 
-<Claim id="at-least-once" /> A delivery can arrive again after you processed it, for example when
-your `2xx` response is lost or arrives after the timeout, when a proxy in front of your application
-answers `5xx`, `408` or `429` although the application processed the request, or when a
-dead-lettered delivery is replayed.
+<Claim id="at-least-once" /> <Claim id="duplicate-causes" />
 
 <Claim id="same-webhook-id" />
 
@@ -29,4 +26,8 @@ dead-lettered delivery is replayed.
 
 <Claim id="only-2xx-delivered" /> <Claim id="retried-outcomes" />
 
-<Claim id="retry-schedule" /> Each retry is signed again with a fresh `webhook-timestamp`.
+<Claim id="retry-schedule" /> <Claim id="retry-after" /> <Claim id="attempt-resigned" />
+
+When the cycle ends without a successful attempt, the delivery is dead-lettered and can be
+[replayed](/concepts/replay-and-dead-letters/). The [idempotent receiver guide](/guides/idempotent-receiver/)
+shows how to build a receiver for all of this.

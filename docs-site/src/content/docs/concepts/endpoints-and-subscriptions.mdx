@@ -1,0 +1,48 @@
+---
+title: Endpoints and subscriptions
+description: Registering endpoints, subscribing them to event types, changing, disabling and deleting them, and rotating their signing secrets.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+import { brand } from '../../../brand.ts';
+
+An endpoint is an HTTPS URL of yours that receives deliveries, with a signing secret of its own.
+Manage endpoints in the dashboard's **Endpoints** or with the [endpoint operations](/api/endpoints/list-endpoints/).
+
+## Registering an endpoint
+
+<Claim id="endpoint-url-rules" /> The [endpoint URL rules](/concepts/endpoint-url-rules/) list the
+addresses that are refused. <Claim id="endpoint-limits" /> A URL can be registered once per project.
+
+Creating an endpoint returns its signing secret. <Claim id="secret-shown-once" />
+
+## Subscriptions
+
+An endpoint receives an event only while it is enabled and subscribed to the event's type. A
+subscription names one event type exactly: there are no wildcard or prefix subscriptions, so
+subscribe the endpoint to each type it needs. Subscribing again to a type changes nothing and returns
+the existing subscription. <Claim id="subscription-limit" />
+
+An event is delivered to the endpoints that are subscribed and enabled when it is fanned out, after
+it was accepted. An endpoint that subscribes later does not receive earlier events.
+
+## Changing the URL
+
+Changing an endpoint's URL also moves its queued deliveries to the new URL. Attempts already made
+keep their history, and an attempt in flight completes against the URL it started with.
+
+## Disabling and enabling
+
+<Claim id="disable-keeps-deadline" /> While an endpoint is disabled, new events create no delivery
+for it, and those events are not delivered to it after it is enabled again.
+
+## Deleting
+
+<Claim id="delete-cancels" /> A deleted endpoint receives no new deliveries, and its dead-lettered
+deliveries cannot be replayed.
+
+## Rotating the signing secret
+
+<Claim id="rotation-immediate" /> {brand.productName} sends no second signature during a rotation, so
+your receiver provides the overlap: the [rotation guide](/guides/rotate-signing-secret/) shows how.
