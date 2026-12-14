@@ -219,7 +219,10 @@ each one; [`docs/testing.md`](docs/testing.md), "API contract"). Before general 
 version's minor number goes up with every wire-visible change: a path, method, parameter, header,
 status or schema that changes what a request or response carries. Changes that only describe the
 wire, such as an `operationId`, a tag or description text, keep the version (they can still rename
-the methods of a generated client). Every route below needs
+the methods of a generated client). A deprecation is marked in the contract, announced in the
+developer documentation's changelog, and kept for at least 90 days before general availability and
+6 months after it; the contract's `info.description` states this policy, which the documentation's
+versioning page publishes (PROPOSED values, `docs/DEVELOPER_DOCS_PLAN.md` Q-DD06). Every route below needs
 `X-Api-Key`; the project comes from the key, never from the request (ADR-005).
 
 **Console API (internal).** `/v1/console/**` (step A.2 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md),

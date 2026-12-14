@@ -1,11 +1,37 @@
 ---
 title: Versioning
-description: The path version of the machine API and the version of the contract that these pages document.
+description: The path version of the machine API, the version of its contract, how deprecations are announced, and which releases these pages document.
 since: 0.3.1
 ---
 
+import Claim from '../../../components/Claim.astro';
 import ContractVersion from '../../../components/reference/ContractVersion.astro';
+import Since from '../../../components/Since.astro';
 
-Every path of the machine API starts with its version, `/v1`. The OpenAPI contract that these pages
-are generated from has the version <ContractVersion />; each page documents the release named in
-the banner at its top.
+## API version
+
+Every path of the machine API starts with its version, `/v1`. <Claim id="path-version" />
+
+## Contract version
+
+The OpenAPI contract that these pages are generated from has the version <ContractVersion />.
+<Claim id="contract-version-rule" /> A renamed `operationId` can still rename a method of a client
+that you generate from the contract; the [changelog](/changelog/) says when that happens.
+
+<Since version="0.3.3">
+
+<h2 id="deprecation">Deprecation</h2>
+
+<Claim id="deprecation-notice" /> The operation's page shows the deprecation, and the
+[changelog](/changelog/) entry of the release that announces it says what to use instead.
+
+</Since>
+
+## Documentation versions
+
+Each page documents the release named in the banner at its top, and only that release: content
+for a later release never appears in an earlier release's pages. The site's root documents the
+newest release. The newest patch release of each of the two minor lines before it stays under its
+own path, such as `/v0.2/`, with a banner that says it is not the latest release; search engines
+are asked not to index those copies. Older lines are removed. The [changelog](/changelog/) lists
+every documented release.

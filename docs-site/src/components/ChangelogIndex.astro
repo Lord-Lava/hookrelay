@@ -1,0 +1,19 @@
+---
+// The changelog's list of releases (Section 5.8, step DD.4): one link per changelog entry that this
+// build keeps, newest first, with the contract version it documents. The docs loader has already
+// dropped the entries of releases after the build's own (src/content.config.ts), so a release build
+// never lists a later release. scripts/check-changelog.ts requires an entry for every documented tag.
+import { getCollection } from 'astro:content';
+import { compareVersions } from '../release-filter.ts';
+
+const entries = (await getCollection('docs', (entry) => entry.data.release !== undefined))
+  .sort((first, second) => compareVersions(second.data.release!, first.data.release!));
+---
+
+<ul class="changelog-index">
+  {entries.map((entry) => (
+    <li data-release={entry.data.release}>
+      <a href={`/${entry.id}/`}>{entry.data.release}</a>: contract version <code>{entry.data.contractVersion}</code>
+    </li>
+  ))}
+</ul>

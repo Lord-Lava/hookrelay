@@ -4,11 +4,13 @@
 //
 // Fails when: a content file is not listed in public-sources.json or a listed file is missing; a
 // published or check-only repository file is missing; the built HTML routes differ from the listed
-// routes; the build emits a non-HTML file outside the listed outputs; a content page imports a
+// routes of the build's release (a listed page outside its since and until range must not be built;
+// dist/release.json names the release, Section 8.3); the build emits a non-HTML file outside the listed outputs; a content page imports a
 // module outside docs-site/src/ and Starlight's components, or includes a sample the allowlist does
 // not publish; a page links to a repository path other than the listed repository links (in
 // particular anything under docs/ on GitHub), to a relative path outside the site, or to an
-// external host outside the list; a file under docs-site/public/ other than PUBLIC_FILES exists
+// external host outside the list (a link to one of the published contacts of src/brand.ts, the
+// support address and the vulnerability-report form, is allowed exactly); a file under docs-site/public/ other than PUBLIC_FILES exists
 // (Astro copies public/ into dist/ unchanged, so a file there could carry a third-party asset's
 // name, such as pagefind/x.js, and get the scanner's lighter rules); a file under docs-site/src/assets/
 // (images a page imports into the build, such as the dashboard tour's screenshots) is not published,
@@ -16,10 +18,10 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { brand } from '../src/brand.ts';
+import { brand, contacts } from '../src/brand.ts';
 import { REPO_ROOT, SITE_DIRECTORY, SITE_ROOT, report } from './lib/paths.ts';
 import { readRegularFile } from './lib/regular-file.ts';
-import { loadPublicSources, type PublicSources } from './lib/sources.ts';
+import { builtTag, loadPublicSources, pagesInRelease, type PublicSources } from './lib/sources.ts';
 
 const CONTENT_DIRECTORY = `${SITE_DIRECTORY}/src/content/docs`;
 const ASSETS_DIRECTORY = `${SITE_DIRECTORY}/src/assets`;
@@ -142,6 +144,14 @@ export function linkProblem(href: string, sources: PublicSources): string | null
   if (!/^[a-z][a-z0-9+.-]*:/i.test(href)) {
     return /(?:^|\/)docs\/[\w./-]+\.(?:md|ya?ml)\b/.test(href) ? `links to the repository path ${href}` : null;
   }
+  // The published contacts of src/brand.ts (the support page, step DD.4): exactly the support
+  // address as a mailto: link without parameters, and exactly the vulnerability-report form.
+  if (/^mailto:/i.test(href)) {
+    return href === `mailto:${contacts.support}` ? null : `links to ${href}, which is not the published support address`;
+  }
+  if (href === contacts.securityReport) {
+    return null;
+  }
   let url: URL;
   try {
     url = new URL(href);
@@ -162,14 +172,33 @@ export function linkProblem(href: string, sources: PublicSources): string | null
   return sources.externalHosts.includes(url.hostname) ? null : `links to the host ${url.hostname}, which is not on the external host list`;
 }
 
-function checkDist(sources: PublicSources, dist: string, violations: string[]): void {
+function checkDist(sources: PublicSources, dist: string, root: string, violations: string[]): void {
   if (!existsSync(dist)) {
     violations.push(`allowlist: ${dist} does not exist; build the site first`);
     return;
   }
   const files = walk(dist).map((file) => toPosix(path.relative(dist, file)));
-  const expectedRoutes = new Set([...sources.pages.map((page) => page.route), ...sources.generatedRoutes]);
-  const builtRoutes = new Set(files.filter((file) => file.endsWith('.html')).map(routeOf));
+  // A page outside the build's release range (its since and until) must not be built (Section 8.3).
+  let tag: string | null;
+  try {
+    tag = builtTag(dist);
+  } catch (error) {
+    violations.push(`allowlist: ${(error as Error).message}`);
+    return;
+  }
+  const expectedRoutes = new Set([...pagesInRelease(sources, tag, root).map((page) => page.route), ...sources.generatedRoutes]);
+  // A combined tree (step DD.4) holds kept older versions under /vX.Y/, listed in its versions.json:
+  // each passed this check in its own release build, and its bytes are pinned by two SHA-256 records
+  // (scripts/assemble-versions.ts). Its routes are its own; its other files must still be listed outputs.
+  const manifest = readRegularFile(path.join(dist, 'versions.json'));
+  const older = manifest === null ? [] : ((JSON.parse(manifest.toString('utf8')) as { versions?: { prefix: string }[] }).versions ?? [])
+    .map((entry) => entry.prefix.replace(/^\/|\/$/g, ''));
+  const inOlder = (file: string) => older.find((prefix) => file.startsWith(`${prefix}/`));
+  const own = (file: string) => {
+    const prefix = inOlder(file);
+    return prefix === undefined ? file : file.slice(prefix.length + 1);
+  };
+  const builtRoutes = new Set(files.filter((file) => file.endsWith('.html') && inOlder(file) === undefined).map(routeOf));
   for (const route of builtRoutes) {
     if (!expectedRoutes.has(route)) {
       violations.push(`allowlist: the build emitted ${route}, which public-sources.json does not list`);
@@ -181,7 +210,8 @@ function checkDist(sources: PublicSources, dist: string, violations: string[]): 
     }
   }
   for (const file of files.filter((file) => !file.endsWith('.html'))) {
-    const allowed = sources.outputs.some((output) => (output.endsWith('/') ? file.startsWith(output) : file === output));
+    const relative = own(file);
+    const allowed = sources.outputs.some((output) => (output.endsWith('/') ? relative.startsWith(output) : relative === output));
     if (!allowed) {
       violations.push(`allowlist: the build emitted ${file}, which is not a listed output`);
     }
@@ -203,7 +233,7 @@ export function check(options: { root?: string; dist?: string; sources?: PublicS
   const violations: string[] = [];
   checkSourceFiles(sources, root, violations);
   checkPageSources(sources, root, violations);
-  checkDist(sources, options.dist ?? path.join(SITE_ROOT, 'dist'), violations);
+  checkDist(sources, options.dist ?? path.join(SITE_ROOT, 'dist'), root, violations);
   return violations;
 }
 

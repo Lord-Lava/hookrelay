@@ -106,6 +106,14 @@ info:
     event of another project answers 404 exactly like an unknown ID. History lives as long as its
     event: once the retention job has deleted an event after the event retention period (30 days
     by default), the event, its deliveries, attempts and cycles answer 404.
+    Versioning and deprecation: the path version /v1 changes only for a breaking change after
+    general availability. Before general availability, the version of this contract (info.version)
+    rises with every wire-visible change, a path, method, parameter, header, status or schema that
+    changes what a request or response carries; operationIds, tags and description text keep it. A
+    deprecated operation, field, header or error code is marked in this contract (deprecated: true
+    or its description) and announced in the documentation's changelog, and it stays for at least
+    90 days after the announcement before general availability and for at least 6 months after
+    it; its removal is a changelog entry of the release that removes it.
 
   # The rest of the description is for HookRelay's own developers: the console API (BFF only), the
   # contract tests and the change notes. The public projection drops it with every x- extension.

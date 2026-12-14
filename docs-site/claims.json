@@ -194,7 +194,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/changelog/v0.3.2.md"
       ]
     },
     {
@@ -422,7 +423,8 @@
       },
       "pages": [
         "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
-        "docs-site/src/content/docs/guides/rotate-signing-secret.mdx"
+        "docs-site/src/content/docs/guides/rotate-signing-secret.mdx",
+        "docs-site/src/content/docs/changelog/v0.3.2.md"
       ]
     },
     {
@@ -615,7 +617,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
+        "docs-site/src/content/docs/changelog/v0.3.2.md"
       ]
     },
     {
@@ -766,7 +769,8 @@
       },
       "pages": [
         "docs-site/src/content/docs/concepts/delivery-lifecycle.mdx",
-        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx"
+        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
+        "docs-site/src/content/docs/changelog/v0.3.2.md"
       ]
     },
     {
@@ -893,6 +897,49 @@
       "pages": [
         "docs-site/src/content/docs/concepts/projects-and-api-keys.mdx"
       ]
+    },
+    {
+      "id": "path-version",
+      "text": "The path version `/v1` changes only for a breaking change after general availability.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/versioning.mdx"
+      ]
+    },
+    {
+      "id": "contract-version-rule",
+      "text": "Before general availability, the contract's version rises with every wire-visible change: a path, method, parameter, header, status or schema that changes what a request or response carries. Operation IDs, tags and description text keep it.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": [
+          "OpenApiContractTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/versioning.mdx"
+      ]
+    },
+    {
+      "id": "deprecation-notice",
+      "text": "A deprecated operation, field, header or error code is marked in the contract and announced in the changelog, and it stays for at least 90 days after the announcement before general availability and for at least 6 months after it. Its removal is a changelog entry of the release that removes it.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/versioning.mdx",
+        "docs-site/src/content/docs/changelog/v0.3.3.md"
+      ],
+      "since": "0.3.3"
     }
   ],
   "allowedForbiddenPhrases": [

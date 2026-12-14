@@ -68,13 +68,15 @@ export const repositoryLinks = {
 } as const;
 
 /**
- * Support and security contacts. Security reports go through GitHub private vulnerability reporting,
- * as SECURITY.md states. The public support address is open question Q-DD09 (needed by DD.4); until
- * the maintainer decides it, the site names no support address.
+ * Support and security contacts (Q-DD09's recommendation, PROPOSED in DD.4): a dedicated support
+ * address on the brand's domain, monitored by the maintainer, and security reports through GitHub
+ * private vulnerability reporting, as SECURITY.md states. The publication scanner allows exactly the
+ * addresses listed here. Before launch the address must receive mail and be monitored, and private
+ * vulnerability reporting must be enabled (Section 12, criterion 10).
  */
 export const contacts = {
   securityReport: `${repositoryUrl}/security/advisories/new`,
-  support: null,
+  support: `support@${domain}`,
 } as const;
 
 /** Wire contracts shown verbatim (never brand text; see the header comment). */

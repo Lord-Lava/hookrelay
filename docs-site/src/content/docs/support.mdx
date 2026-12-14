@@ -1,0 +1,37 @@
+---
+title: Support and security
+description: How to get help with the API, the webhooks and the dashboard, how to report a vulnerability privately, and what never to send.
+since: 0.3.1
+---
+
+import { contacts, repositoryLinks } from '../../brand.ts';
+
+## Get help
+
+Write to <a href={"mailto:" + contacts.support}>{contacts.support}</a> with what you were doing,
+what you expected and what happened. Include the `X-Request-Id` of the response, the endpoint,
+event or delivery ID, and the time in UTC: they let us find your request without any of your data.
+
+Before you write, the [troubleshooting guide](/guides/troubleshoot-deliveries/) explains every
+delivery error code, and the [errors reference](/api/errors/) says what to do about every error
+status.
+
+## Report a vulnerability
+
+Do not report a vulnerability by email, in a public issue or in a pull request. Report it
+privately through GitHub's private vulnerability reporting:
+<a href={contacts.securityReport}>report a vulnerability</a>. The
+<a href={repositoryLinks.securityPolicy}>security policy</a> describes what is in scope, when to
+expect an answer and how disclosure works.
+
+## Supported versions
+
+The hosted service runs the newest release, which the root of these pages documents. Security
+fixes ship in a new release; an earlier release does not receive fixes.
+
+## Never send
+
+- Real customer data or real event payloads: describe the shape, or send a synthetic example.
+- A live API key or a signing secret: rotate any that you have shared by mistake, in the
+  dashboard, at once.
+- Passwords, session cookies or the contents of the `X-Api-Key` header.
