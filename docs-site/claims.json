@@ -911,7 +911,7 @@
       "pages": [
         "docs-site/src/content/docs/api/versioning.mdx"
       ],
-      "since": "0.3.3"
+      "since": "0.4.0"
     },
     {
       "id": "contract-version-rule",
@@ -927,7 +927,7 @@
       "pages": [
         "docs-site/src/content/docs/api/versioning.mdx"
       ],
-      "since": "0.3.3"
+      "since": "0.4.0"
     },
     {
       "id": "deprecation-notice",
@@ -940,9 +940,9 @@
       },
       "pages": [
         "docs-site/src/content/docs/api/versioning.mdx",
-        "docs-site/src/content/docs/changelog/v0.3.3.md"
+        "docs-site/src/content/docs/changelog/v0.4.0.md"
       ],
-      "since": "0.3.3"
+      "since": "0.4.0"
     },
     {
       "id": "security-response-targets",
