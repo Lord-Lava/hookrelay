@@ -93,3 +93,9 @@ site-search button[data-open-modal] > kbd {
   font-size: var(--sl-text-lg);
   overflow-wrap: anywhere;
 }
+
+/* A claim can name a long code such as ENDPOINT_DISABLED_HORIZON_EXPIRED, which must wrap at a
+   320-pixel width (WCAG 1.4.10, the narrow-viewport e2e test). */
+[data-claim] {
+  overflow-wrap: anywhere;
+}
