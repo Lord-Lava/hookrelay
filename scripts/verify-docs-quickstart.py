@@ -462,6 +462,26 @@ def pull_image(image, attempts=3, delays=(10, 30), run=None, sleep=time.sleep):
     return False
 
 
+def redact_reports(directory, values, vde=None):
+    """Rewrites every file under the report directory but the screenshots through the dashboard
+    harness's redaction (every value in each of its encoded forms, and anything of a run-time
+    secret's form), so the uploaded reports hold redacted evidence only: a failed test's page
+    snapshot (error-context.md) may show the API key the dashboard displayed once. Returns the files
+    it changed."""
+    vde = vde or load('verify_dashboard_e2e_redaction', 'verify-dashboard-e2e.py')
+    forms = [form for value in values if value for form in vde.encoded_forms(value)]
+    rewritten = []
+    for path in sorted(Path(directory).rglob('*')):
+        if not path.is_file() or path.suffix == '.png':
+            continue
+        text = path.read_text(encoding='utf-8', errors='replace')
+        redacted = vde.redact_output(text, forms)
+        if redacted != text:
+            path.write_text(redacted, encoding='utf-8')
+            rewritten.append(path)
+    return rewritten
+
+
 def junit_ok(path, expected_tests):
     """(passed, detail) of a phase's JUnit report: exactly the expected number of tests, none failed."""
     if not Path(path).is_file():
@@ -786,6 +806,8 @@ class Run:
                     report.not_verified()
                 if not vde.teardown(self.live, self.project):
                     failed = True
+                self.record_created_secrets()
+                redact_reports(self.report_dir, list(self.sensitive.values()), vde)
         print(f'Reports: {self.report_dir}', flush=True)
         return 1 if failed else 0
 

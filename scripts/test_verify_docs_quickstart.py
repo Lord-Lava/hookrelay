@@ -313,6 +313,31 @@ class IndexedPngTest(unittest.TestCase):
         self.assertEqual(harness.indexed_png(rgb_png(rows), colours=16), harness.indexed_png(rgb_png(rows), colours=16))
 
 
+class ReportRedactionTest(unittest.TestCase):
+
+    def test_givenReportsHoldingSecrets_whenRedacted_thenEveryTextFileRewrittenAndImagesKept(self):
+        # Given: a password as written and percent-encoded, a key in a failed test's page snapshot, a screenshot
+        password = 'Zx9-q' + 'Lw2' * 6
+        key = 'hr_live_' + 'a' * 12 + '_' + 'b' * 43
+        image = harness.PNG_SIGNATURE + b'IDAT'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'quickstart' / 'test-results' / 'x').mkdir(parents=True)
+            (root / 'tour' / 'screens').mkdir(parents=True)
+            (root / 'quickstart' / 'junit.xml').write_text(f'<failure>password={password} %2F{password.replace("-", "%2D")}</failure>')
+            (root / 'quickstart' / 'test-results' / 'x' / 'error-context.md').write_text(f'- code: {key}\n')
+            (root / 'tour' / 'screens' / 'api-keys.png').write_bytes(image)
+
+            # When
+            rewritten = harness.redact_reports(root, [password])
+
+            # Then
+            self.assertEqual(sorted(path.name for path in rewritten), ['error-context.md', 'junit.xml'])
+            texts = [path.read_text() for path in root.rglob('*') if path.is_file() and path.suffix != '.png']
+            self.assertFalse([text for text in texts if password in text or key in text], 'a secret is left in a report')
+            self.assertEqual((root / 'tour' / 'screens' / 'api-keys.png').read_bytes(), image)
+
+
 class PlaywrightCommandTest(unittest.TestCase):
 
     def test_givenPhase_whenCommandBuilt_thenRepositoryReadOnlyAndNoSecretInArguments(self):
@@ -328,6 +353,95 @@ class PlaywrightCommandTest(unittest.TestCase):
         self.assertEqual(command[command.index('--network') + 1], 'container:caddy-1')
         self.assertEqual(command[-2:], ['--grep', '@quickstart'])
         self.assertFalse([part for part in command if re.search(r'PASSWORD=|hr_live_|whsec_', part)])
+
+
+def job(workflow, name):
+    """The text of one job of a workflow file (from its key to the next job's)."""
+    start = workflow.index(f'\n  {name}:\n')
+    following = re.search(r'\n  [a-z0-9-]+:\n', workflow[start + 1:])
+    return workflow[start:start + 1 + following.start()] if following else workflow[start:]
+
+
+def isolation_problems(text):
+    """What a job of the scripted quickstart lacks of its isolation: contents: read only, no secret, no
+    environment, every action pinned to a commit, the checkout without persisted credentials."""
+    problems = []
+    permissions = re.search(r'\n    permissions:\n((?:      .*\n)+)', text)
+    if permissions is None or permissions.group(1).split() != ['contents:', 'read']:
+        problems.append('permissions are not contents: read alone')
+    if 'secrets.' in text or re.search(r'\n    environment:', text):
+        problems.append('the job uses a secret or an environment')
+    problems += [f'{action} is not pinned to a commit' for action in re.findall(r'uses: (\S+)', text)
+                 if not re.search(r'@[0-9a-f]{40}$', action)]
+    if 'actions/checkout@' not in text or 'persist-credentials: false' not in text:
+        problems.append('the checkout persists its credentials')
+    return problems
+
+
+class WorkflowTest(unittest.TestCase):
+    VERIFY = (REPOSITORY / '.github' / 'workflows' / 'verify.yml').read_text(encoding='utf-8')
+    NIGHTLY = (REPOSITORY / '.github' / 'workflows' / 'nightly.yml').read_text(encoding='utf-8')
+
+    def test_givenVerifyWorkflow_whenQuickstartJobRead_thenIsolatedAndOnTheImagesJobsImages(self):
+        # When
+        text = job(self.VERIFY, 'docs-site-quickstart')
+
+        # Then: on the images job's images, only when the changes call for it, never under Release
+        self.assertEqual(isolation_problems(text), [])
+        self.assertIn('needs: [changes, images]', text)
+        condition = re.search(r'\n    if: (.*)\n', text).group(1)
+        for part in ("needs.changes.outputs.docs_quickstart == 'true'", "needs.images.result == 'success'",
+                     "github.workflow != 'Release'"):
+            self.assertIn(part, condition)
+        self.assertIn('python3 scripts/verify-docs-quickstart.py --image hookrelay-review:local', text)
+        self.assertIn('path: docs-site/build/quickstart/', text)
+
+    def test_givenIsolationBroken_whenChecked_thenEachBreakReported(self):
+        # Given
+        text = job(self.VERIFY, 'docs-site-quickstart')
+        broken = {
+            'permissions': text.replace('      contents: read\n', '      contents: read\n      id-token: write\n', 1),
+            'secret': text + '        env:\n          TOKEN: ${{ secrets.TOKEN }}\n',
+            'environment': text.replace('\n    permissions:', '\n    environment: staging\n    permissions:', 1),
+            'pin': text.replace(re.search(r'actions/checkout@[0-9a-f]{40}', text).group(0), 'actions/checkout@v7', 1),
+            'credentials': text.replace('persist-credentials: false', 'persist-credentials: true'),
+        }
+        for name, variant in broken.items():
+            with self.subTest(name):
+                # When / Then
+                self.assertNotEqual(isolation_problems(variant), [])
+
+    def test_givenVerifyWorkflow_whenChangesAndImagesRead_thenTheQuickstartDecidesBoth(self):
+        # When
+        changes, images = job(self.VERIFY, 'changes'), job(self.VERIFY, 'images')
+
+        # Then: the decision is an output; a push classifies its head commit; images also runs for a
+        # documentation-only change that needs the scripted quickstart
+        self.assertIn('docs_quickstart: ${{ steps.classify.outputs.docs_quickstart }}', changes)
+        self.assertIn('python3 scripts/classify-changes.py --push --output "$GITHUB_OUTPUT"', changes)
+        self.assertIn("needs.changes.outputs.docs_quickstart == 'true'", re.search(r'\n    if: (.*)\n', images).group(1))
+
+    def test_givenBuildJob_whenRead_thenItRequiresTheQuickstartWheneverItIsExpected(self):
+        # When
+        text = job(self.VERIFY, 'build')
+
+        # Then
+        self.assertIn('docs-site-quickstart', re.search(r'needs: \[([^\]]*)\]', text).group(1))
+        self.assertIn('DOCS_SITE_QUICKSTART: ${{ needs.docs-site-quickstart.result }}', text)
+        self.assertIn('DOCS_QUICKSTART_NEEDED: ${{ needs.changes.outputs.docs_quickstart }}', text)
+        self.assertIn('"docs-site-quickstart $DOCS_SITE_QUICKSTART $quickstart"', text)
+
+    def test_givenNightlyWorkflow_whenQuickstartJobRead_thenIsolatedOnImagesItBuildsAndWithEverySample(self):
+        # When
+        text = job(self.NIGHTLY, 'docs-quickstart')
+
+        # Then: the same run, every night against the default branch, on images built from source
+        self.assertEqual(isolation_problems(text), [])
+        for image in ('hookrelay-review:local backend', 'hookrelay-postgres:local deploy/postgres',
+                      'hookrelay-keycloak:local deploy/keycloak', 'hookrelay-frontend:local frontend'):
+            self.assertIn(f'docker build --progress=plain -t {image}', text)
+        self.assertIn('python3 scripts/verify-docs-quickstart.py --image hookrelay-review:local', text)
+        self.assertNotIn('--skip-samples', text)
 
 
 if __name__ == '__main__':
