@@ -14,6 +14,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.delivery.application.EventFanoutService;
 import com.hookrelay.delivery.application.EventNotification;
 import com.hookrelay.delivery.application.FanoutProperties;
@@ -45,6 +46,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.AmqpConnectException;
 import org.springframework.amqp.AmqpException;
+import org.springframework.amqp.AmqpTimeoutException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
@@ -197,6 +199,7 @@ class FanoutConsumerTest {
         Arguments.of(
             new AmqpConnectException(new ConnectException("Connection refused")),
             "broker unreachable (AmqpConnectException)"),
+        Arguments.of(new AmqpTimeoutException("timed out"), "AMQP failure (AmqpTimeoutException)"),
         Arguments.of(
             new AlreadyClosedException(brokerStop),
             "connection closed by the broker, reply code 320 (AlreadyClosedException)"),
@@ -232,6 +235,32 @@ class FanoutConsumerTest {
                 .doesNotContain(BROKER_STOP_TEXT, "PRECONDITION_FAILED", BODY_MARKER));
     assertThat(outcome("acknowledgement_failure")).isOne();
     assertThat(outcome("created")).isZero();
+  }
+
+  @Test
+  void givenFannedOutNotification_whenAcknowledgementFails_thenWarnCarriesTheNotificationsIds()
+      throws IOException {
+    // Given
+    Message message = message();
+    EventNotification notification = notification();
+    when(parser.parse(message)).thenReturn(notification);
+    when(service.process(any())).thenReturn(EventFanoutService.Result.CREATED);
+    doThrow(new AmqpException("PublisherCallbackChannel is closed"))
+        .when(channel)
+        .basicAck(7L, false);
+
+    // When
+    consumer.handle(message, channel);
+
+    // Then: the WARN is logged inside the notification's log context (ADR-022)
+    assertThat(logs.list)
+        .filteredOn(line -> line.getLevel() == Level.WARN)
+        .singleElement()
+        .satisfies(line ->
+            assertThat(line.getMDCPropertyMap())
+                .containsEntry(LogContext.EVENT_ID, notification.eventId().toString())
+                .containsEntry(LogContext.OUTBOX_ID, notification.outboxId().toString())
+                .containsEntry(LogContext.PROJECT_ID, notification.projectId().toString()));
   }
 
   @Test

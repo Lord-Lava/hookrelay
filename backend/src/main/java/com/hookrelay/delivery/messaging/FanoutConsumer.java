@@ -279,18 +279,32 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
           LogContext.of(LogContext.OUTBOX_ID, notification.outboxId())
               .and(LogContext.PROJECT_ID, notification.projectId())
               .and(LogContext.EVENT_ID, notification.eventId())) {
-        process(channel, message, notification);
+        try {
+          process(channel, message, notification);
+        } catch (SettlementFailure failure) {
+          // Inside the notification's log context, so the WARN carries its identifiers
+          settlementFailed(failure);
+        }
       }
     } catch (SettlementFailure failure) {
-      log.warn(
-          "Fan-out could not settle a message with the broker ({}); left unacknowledged for"
-              + " redelivery, pausing the consumer",
-          failure.reason);
-      count(Outcome.ACKNOWLEDGEMENT_FAILURE);
-      pause();
+      settlementFailed(failure);
     } finally {
       MDC.clear();
     }
+  }
+
+  /**
+   * A settlement that did not reach the broker: the message stays unacknowledged, the broker
+   * redelivers it once the container has reconnected, and the pause closes this consumer's channels
+   * so that the redelivery happens even if the channel outlived the failure.
+   */
+  private void settlementFailed(SettlementFailure failure) {
+    log.warn(
+        "Fan-out could not settle a message with the broker ({}); left unacknowledged for"
+            + " redelivery, pausing the consumer",
+        failure.reason);
+    count(Outcome.ACKNOWLEDGEMENT_FAILURE);
+    pause();
   }
 
   /** Fans a parsed notification out, then acknowledges, rejects or requeues it. */
@@ -533,7 +547,12 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
     }
     if (failure instanceof IOException) return "I/O failure (" + type + ")";
     if (failure instanceof AmqpConnectException) return "broker unreachable (" + type + ")";
-    return "channel closed (" + type + ")";
+    // Spring AMQP's cached channel throws exactly these two for a closed channel; another
+    // AmqpException subtype (a timeout, an exhausted channel limit, a refused login) is named as is
+    if (failure instanceof IllegalStateException || failure.getClass() == AmqpException.class) {
+      return "channel closed (" + type + ")";
+    }
+    return "AMQP failure (" + type + ")";
   }
 
   /**
