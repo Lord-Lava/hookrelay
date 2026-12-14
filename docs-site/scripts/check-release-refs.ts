@@ -1,0 +1,182 @@
+// The future-reference check of a release build (docs/DEVELOPER_DOCS_PLAN.md Section 8.3, step DD.4).
+//
+// Usage (from docs-site/, after the build): node scripts/check-release-refs.ts [--dist DIR]
+//
+// A build for release tag R reads its contract sources at R, but its pages come from the docs commit
+// C, which can be later than R (an erratum). The `since` filter keeps content written for later
+// releases out of R's build; this check catches what the filter cannot: a page of R's build that
+// still names an operation, a path, a schema, a field, an error code or an enum value that C's
+// contract has and R's does not. The difference of the two public projections is the set of future
+// identifiers, and the build fails when any built page names one:
+//   - an operationId, a delivery error code or an enum value as a word anywhere in the page's text;
+//   - an operation's "METHOD path", or a path that R has no operation on in a code span;
+//   - a schema or a field name as the whole text of a code span (`Delivery`, `lastErrorCode`), or as
+//     `Schema.field`;
+//   - a link to the reference page of an operation that R does not have.
+// When C equals R the set is empty. An unreleased preview documents C itself and is not checked.
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { htmlText } from './check-claims.ts';
+import { MalformedMarkupError, decodeEntities, stripMarkup } from './lib/html.ts';
+import { REPO_ROOT, SITE_ROOT, report } from './lib/paths.ts';
+import { builtTag } from './lib/sources.ts';
+import { publicProjection, type Json, type JsonObject } from './public-openapi.ts';
+import { errorCodeRows } from '../src/reference/lifecycle.ts';
+import { referenceModel } from '../src/reference/model.ts';
+
+/** The identifiers that a public projection defines, by kind. */
+export interface ContractIdentifiers {
+  /** operationId -> "METHOD path". */
+  operations: Map<string, string>;
+  /** operationId -> reference route. */
+  routes: Map<string, string>;
+  /** The operations' path templates. */
+  paths: Set<string>;
+  schemas: Set<string>;
+  fields: Set<string>;
+  errorCodes: Set<string>;
+  enumValues: Set<string>;
+}
+
+function isObject(value: Json | undefined): value is JsonObject {
+  return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Every property name and every string enum value under a schema (depth-first). */
+function walkSchema(node: Json | undefined, fields: Set<string>, values: Set<string>): void {
+  if (Array.isArray(node)) {
+    node.forEach((item) => walkSchema(item, fields, values));
+    return;
+  }
+  if (!isObject(node)) return;
+  if (isObject(node.properties)) {
+    for (const [name, property] of Object.entries(node.properties)) {
+      fields.add(name);
+      walkSchema(property, fields, values);
+    }
+  }
+  if (Array.isArray(node.enum)) node.enum.filter((value): value is string => typeof value === 'string').forEach((value) => values.add(value));
+  for (const [key, value] of Object.entries(node)) {
+    if (key !== 'properties' && key !== 'enum') walkSchema(value, fields, values);
+  }
+}
+
+/** The identifiers of a public projection. */
+export function contractIdentifiers(projection: JsonObject): ContractIdentifiers {
+  const model = referenceModel(projection);
+  const fields = new Set<string>();
+  const enumValues = new Set<string>();
+  for (const schema of Object.values(model.schemas)) walkSchema(schema, fields, enumValues);
+  for (const operation of model.operations) {
+    for (const parameter of operation.parameters) {
+      fields.add(parameter.name);
+      walkSchema(parameter.schema, fields, enumValues);
+    }
+  }
+  return {
+    operations: new Map(model.operations.map((operation) => [operation.operationId, `${operation.method.toUpperCase()} ${operation.path}`])),
+    routes: new Map(model.operations.map((operation) => [operation.operationId, operation.route])),
+    paths: new Set(model.operations.map((operation) => operation.path)),
+    schemas: new Set(Object.keys(model.schemas)),
+    fields,
+    errorCodes: new Set(errorCodeRows(model.schemas).map((row) => row.code)),
+    enumValues,
+  };
+}
+
+/** What the docs commit's contract has and the release's does not. */
+export function futureIdentifiers(current: ContractIdentifiers, release: ContractIdentifiers): ContractIdentifiers {
+  const minus = (first: Set<string>, second: Set<string>) => new Set([...first].filter((value) => !second.has(value)));
+  const operations = new Map([...current.operations].filter(([operationId]) => !release.operations.has(operationId)));
+  return {
+    operations,
+    routes: new Map([...current.routes].filter(([operationId]) => operations.has(operationId))),
+    paths: minus(current.paths, release.paths),
+    schemas: minus(current.schemas, release.schemas),
+    fields: minus(current.fields, release.fields),
+    errorCodes: minus(current.errorCodes, release.errorCodes),
+    enumValues: minus(current.enumValues, release.enumValues),
+  };
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Whether `word` occurs in `text` as a whole word (not inside a longer identifier). */
+function hasWord(text: string, word: string): boolean {
+  return new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(word)}(?![A-Za-z0-9_])`).test(text);
+}
+
+/** The problems of one built page (its route and HTML) against the future identifiers. */
+export function pageProblems(route: string, html: string, future: ContractIdentifiers): string[] {
+  const problems: string[] = [];
+  let text: string;
+  let codes: string[];
+  try {
+    text = htmlText(html).replace(/\s+/g, ' ');
+    codes = [...html.matchAll(/<code\b[^>]*>([\s\S]*?)<\/code>/g)].map((match) => decodeEntities(stripMarkup(match[1]!)).trim());
+  } catch (error) {
+    if (!(error instanceof MalformedMarkupError)) throw error;
+    return [`release-refs: ${route}: ${error.message}`];
+  }
+  const found = (kind: string, name: string) => problems.push(`release-refs: ${route} names the ${kind} ${name}, which the documented release's contract does not have`);
+  for (const [operationId, signature] of future.operations) {
+    if (hasWord(text, operationId)) found('operation', operationId);
+    else if (text.includes(signature)) found('operation', signature);
+  }
+  for (const pathTemplate of future.paths) {
+    if (codes.some((code) => code.includes(pathTemplate))) found('path', pathTemplate);
+  }
+  for (const [operationId, route] of future.routes) {
+    if (html.includes(`href="${route}`)) found('reference page of', operationId);
+  }
+  for (const code of future.errorCodes) if (hasWord(text, code)) found('delivery error code', code);
+  for (const value of future.enumValues) if (hasWord(text, value)) found('value', value);
+  for (const code of new Set(codes)) {
+    const [schema, field] = code.split('.');
+    if (future.schemas.has(code)) found('schema', code);
+    else if (future.fields.has(code)) found('field', code);
+    else if (field !== undefined && schema !== undefined && /^[A-Z]\w*$/.test(schema) && future.fields.has(field)) found('field', code);
+  }
+  return problems;
+}
+
+function htmlFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(directory, entry.name);
+    return entry.isDirectory() ? htmlFiles(full) : entry.name.endsWith('.html') ? [full] : [];
+  });
+}
+
+export function check(pages: Record<string, string>, current: JsonObject, release: JsonObject): string[] {
+  const future = futureIdentifiers(contractIdentifiers(current), contractIdentifiers(release));
+  return Object.entries(pages).flatMap(([route, html]) => pageProblems(route, html, future));
+}
+
+export function main(argv: string[] = process.argv.slice(2)): number {
+  const { values } = parseArgs({ args: argv, options: { dist: { type: 'string', default: path.join(SITE_ROOT, 'dist') } } });
+  const dist = path.resolve(values.dist);
+  const tag = builtTag(dist);
+  if (tag === null) {
+    console.log('release-refs: an unreleased preview documents its own commit; nothing to compare');
+    return report('release-refs', []);
+  }
+  if (process.env.DOCS_CONTRACT_REF?.trim() !== tag) {
+    return report('release-refs', [`release-refs: the build documents ${tag}, but DOCS_CONTRACT_REF is not that tag`]);
+  }
+  // The docs commit's own contract is the working tree's (the checkout of C); R's is read at the tag.
+  const current = publicProjection(readFileSync(path.join(REPO_ROOT, 'docs/openapi.yaml'), 'utf8'));
+  const release = publicProjection();
+  const projectionProblems = [...current.problems, ...release.problems];
+  if (projectionProblems.length > 0) return report('release-refs', projectionProblems.map((problem) => `release-refs: ${problem}`));
+  const pages = Object.fromEntries(htmlFiles(dist).map((file) => [`/${path.relative(dist, file).split(path.sep).join('/')}`, readFileSync(file, 'utf8')]));
+  const problems = check(pages, current.projection, release.projection);
+  console.log(`release-refs: ${Object.keys(pages).length} pages of ${tag} checked against the docs commit's contract`);
+  return report('release-refs', problems);
+}
+
+if (import.meta.main) {
+  process.exitCode = main();
+}

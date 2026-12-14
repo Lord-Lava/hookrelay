@@ -4,13 +4,16 @@
 Step DD.1 of docs/DEVELOPER_DOCS_PLAN.md (Section 6.6). Reads every HTML file under the build
 directory (default docs-site/dist) and checks each href and src that points into the site: a path
 (/quickstart/, /_astro/x.css), a relative path, a #fragment on the same page, or an absolute URL on
-the site's own origin (the origin of the page's canonical link). A path must resolve to a built
+the site's own origin (the origin of the page's canonical link). A page's canonical link must name
+the page itself, or, for a page of an archived copy of an earlier release under /vX.Y/ (step DD.4),
+the same path of the latest documentation without the prefix. A path must resolve to a built
 file (a directory route to its index.html), and a fragment to an element id of the target page.
 External links (another origin, mailto:) are not fetched here: the allowlist check limits their hosts
 and the nightly external link check of Section 6.6 requests them. Output: one line per broken link;
 exit status 1 when any is found. Standard library only (Python 3.11+).
 """
 import argparse
+import re
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -51,6 +54,15 @@ def page_path(dist, html_file):
     return '/' + (relative[:-len('index.html')] if relative.endswith('/index.html') else relative)
 
 
+ARCHIVE_PREFIX = re.compile(r'^/v\d+\.\d+(?=/)')
+
+
+def archived_canonical(page, canonical):
+    """Whether a page of an archived copy (under /vX.Y/, step DD.4) names the same page of the latest documentation."""
+    prefix = ARCHIVE_PREFIX.match(page)
+    return prefix is not None and page[prefix.end():] == canonical
+
+
 def resolve(dist, path):
     """The built file a URL path names, or None."""
     target = dist / unquote(path).lstrip('/')
@@ -70,7 +82,7 @@ def check(dist):
     for html_file, parser in pages.items():
         base = page_path(dist, html_file)
         site = urlsplit(parser.canonical) if parser.canonical else None
-        if site and html_file.name == 'index.html' and site.path != base:
+        if site and html_file.name == 'index.html' and site.path != base and not archived_canonical(base, site.path):
             problems.append(f'{html_file.relative_to(dist).as_posix()}: canonical link {parser.canonical} does not name the page {base}')
         for link in parser.links:
             parts = urlsplit(link)

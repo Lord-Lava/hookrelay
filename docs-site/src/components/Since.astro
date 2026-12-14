@@ -1,0 +1,23 @@
+---
+// A part of a page that documents behaviour of some releases only (Section 8.3, step DD.4): its
+// children are rendered when the build's release is in [since, until) and dropped otherwise, by the
+// rule of src/release-filter.ts (an unreleased preview keeps every `since` and drops every `until`).
+// For a whole page use the `since` and `until` frontmatter fields instead.
+import { inRelease, validateRange } from '../release-filter.ts';
+import { releaseInfo } from '../release.ts';
+
+interface Props {
+  /** The first release that has what the children document (X.Y.Z). */
+  version?: string;
+  /** The first release without it (X.Y.Z). */
+  until?: string;
+}
+
+const { version, until } = Astro.props;
+const range = { ...(version === undefined ? {} : { since: version }), ...(until === undefined ? {} : { until }) };
+validateRange(range, 'Since');
+if (version === undefined && until === undefined) throw new Error('Since: give version, until or both');
+const shown = inRelease(range, releaseInfo().tag);
+---
+
+{shown && <slot />}

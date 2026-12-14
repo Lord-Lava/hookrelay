@@ -8,9 +8,14 @@
   text-align: center;
 }
 
-.release-banner--preview {
+.release-banner--preview,
+.release-banner--archive {
   background: var(--sl-color-orange-low);
   color: var(--sl-color-orange-high);
+}
+
+.release-banner--archive a {
+  color: inherit;
 }
 
 /*

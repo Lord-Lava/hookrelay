@@ -12,6 +12,8 @@ const release = releaseInfo();
 
 export default defineConfig({
   site: origins.docs,
+  // An archived copy of a release is served under /vX.Y/ (src/release.ts); every other build at the root.
+  ...(release.archive ? { base: release.prefix } : {}),
   output: 'static',
   trailingSlash: 'always',
   // No image processing: the passthrough service never loads sharp (Section 7.2, "Images").
@@ -38,8 +40,11 @@ export default defineConfig({
       // No favicon request to a file the site does not ship.
       favicon: '/favicon.svg',
       sidebar,
-      // An unreleased preview is never indexed (Section 8.3); a release build is indexed from DD.6 on.
-      head: release.preview ? [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex' } }] : [],
+      // An unreleased preview and an archived copy of a release are never indexed (Sections 8.3 and
+      // 10); the latest release is indexed from DD.6 on.
+      head: release.preview || release.archive ? [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex' } }] : [],
+      // An archived copy's canonical links name the latest documentation (src/route-data.ts).
+      routeMiddleware: './src/route-data.ts',
       components: {
         Banner: './src/components/ReleaseBanner.astro',
       },

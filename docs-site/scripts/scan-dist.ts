@@ -188,7 +188,20 @@ const THIRD_PARTY_ASSETS = [/^_astro\/ec\.[\w-]+\.(?:js|css)$/, /^_astro\/print\
  * when the module graph says so or a THIRD_PARTY_ASSETS pattern names it; a first-party chunk, and
  * any file nothing explains, is content.
  */
-export function kindOf(relative: string, origins: Map<string, 'first-party' | 'third-party'> = new Map()): Kind {
+export function kindOf(relative: string, origins: Map<string, 'first-party' | 'third-party'> = new Map(),
+  olderPrefixes: ReadonlySet<string> = new Set()): Kind {
+  // A kept older version of a combined tree (step DD.4: under /vX.Y/, listed in versions.json). Its
+  // bundles were classified by its own module graph and fully scanned in its own release build, and
+  // its bytes are pinned by two SHA-256 records since (scripts/assemble-versions.ts); here its
+  // scripts and styles get the secret rules, and everything else of it every rule.
+  const older = /^(v\d+\.\d+)\/(.+)$/.exec(relative);
+  if (older !== null && olderPrefixes.has(older[1]!)) {
+    const rest = older[2]!;
+    if (IMAGE.test(rest)) return 'image';
+    if (/^pagefind\/wasm\.[\w-]+\.pagefind$/.test(rest)) return 'binary';
+    if (rest === 'third-party-notices.txt' || /^(?:_astro|pagefind)\/.+\.(?:js|css)$/.test(rest)) return 'third-party';
+    return 'content';
+  }
   if (relative === 'third-party-notices.txt') return 'third-party';
   if (IMAGE.test(relative)) return 'image';
   if (/^pagefind\/wasm\.[\w-]+\.pagefind$/.test(relative)) return 'binary';
@@ -213,9 +226,9 @@ export function publishableCode(text: string): string {
 }
 
 export function scanFiles(files: { name: string; bytes: Buffer; kind?: Kind }[], context: ScanContext,
-  origins: Map<string, 'first-party' | 'third-party'> = new Map()): string[] {
+  origins: Map<string, 'first-party' | 'third-party'> = new Map(), olderPrefixes: ReadonlySet<string> = new Set()): string[] {
   return files.flatMap((file) => {
-    const kind = file.kind ?? kindOf(file.name, origins);
+    const kind = file.kind ?? kindOf(file.name, origins, olderPrefixes);
     const structure = kind === 'image' ? pngProblems(file.bytes).map((problem) => `scanner: ${file.name}: ${problem.rule}: ${problem.message}`) : [];
     return [...structure, ...scanText(file.name, fileText(file.bytes), kind, context)];
   });
@@ -286,7 +299,11 @@ export function main(argv: string[] = process.argv.slice(2)): number {
     const register = JSON.parse(readFileSync(path.join(SITE_ROOT, 'claims.json'), 'utf8')) as { claims: { text: string }[] };
     files.push({ name: 'docs-site/claims.json (texts)', bytes: Buffer.from(register.claims.map((claim) => claim.text).join('\n')) });
   }
-  const problems = scanFiles(files, context(), origins);
+  // The older versions of a combined tree (step DD.4), from its versions.json; none in a single build.
+  const manifest = readRegularFile(path.join(values.dist, 'versions.json'));
+  const olderPrefixes = new Set(manifest === null ? [] : ((JSON.parse(manifest.toString('utf8')) as { versions?: { prefix: string }[] }).versions ?? [])
+    .map((entry) => entry.prefix.replace(/^\/|\/$/g, '')));
+  const problems = scanFiles(files, context(), origins, olderPrefixes);
   console.log(`scanner: ${files.length} files (${built.length} built)`);
   return report('scanner', problems);
 }

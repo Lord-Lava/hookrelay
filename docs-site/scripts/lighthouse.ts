@@ -52,7 +52,7 @@ import { chromium } from 'playwright-core';
 import { lighthouseProblems, MINIMUM_SCORES, type LighthouseResult } from './lib/lighthouse-budget.ts';
 import { SITE_ROOT, report } from './lib/paths.ts';
 import { readRegularFile } from './lib/regular-file.ts';
-import { loadPublicSources } from './lib/sources.ts';
+import { builtTag, loadPublicSources, pagesInRelease } from './lib/sources.ts';
 import { serve } from './serve.ts';
 
 const OUT = path.join(SITE_ROOT, 'build', 'lighthouse');
@@ -231,7 +231,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
   const preview = (JSON.parse(release.toString('utf8')) as { preview: boolean }).preview;
   const sources = loadPublicSources();
-  const routes = [...sources.pages.map((page) => page.route), ...sources.generatedRoutes];
+  // The pages of the build's release only (their since and until, Section 8.3).
+  const routes = [...pagesInRelease(sources, builtTag(values.dist)).map((page) => page.route), ...sources.generatedRoutes];
   const { problems, summary } = await audit(path.resolve(values.dist), routes, preview);
   writeFileSync(path.join(OUT, 'summary.json'), JSON.stringify({ preview, skippedAudits: skippedAudits(preview), pages: summary }, null, 2) + '\n');
   return report('lighthouse', problems);

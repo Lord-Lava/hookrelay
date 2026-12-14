@@ -169,6 +169,24 @@ describe('publication scanner', () => {
     assert.deepEqual(thirdParty, []);
   });
 
+  test('givenOlderVersionOfACombinedTree_whenClassified_thenItsBundlesGetSecretRulesAndItsPagesEveryRule', () => {
+    // Given: a kept older version under /v0.3/ (step DD.4), whose bundles the latest build's module graph does not know
+    const older = new Set(['v0.3']);
+    const bundle = { name: 'v0.3/_astro/ui-core.B1.js', bytes: Buffer.from('jan@example.org {{x}}') };
+
+    // Then: its bundles get the secret rules, its pages and everything else of it every rule
+    assert.equal(kindOf('v0.3/_astro/ui-core.B1.js', new Map(), older), 'third-party');
+    assert.equal(kindOf('v0.3/pagefind/pagefind-ui.js', new Map(), older), 'third-party');
+    assert.equal(kindOf('v0.3/pagefind/wasm.en.pagefind', new Map(), older), 'binary');
+    assert.equal(kindOf('v0.3/api/index.html', new Map(), older), 'content');
+    assert.equal(kindOf('v0.3/release.json', new Map(), older), 'content');
+    assert.deepEqual(scanFiles([bundle], CONTEXT, new Map(), older), []);
+    assert.ok(scanFiles([{ ...bundle, bytes: Buffer.from('/home/user/') }], CONTEXT, new Map(), older).length > 0);
+    assert.ok(scanFiles([{ name: 'v0.3/api/index.html', bytes: Buffer.from('ops@example.org') }], CONTEXT, new Map(), older).length > 0);
+    // a directory that is not a listed older version is scanned as the latest build's own
+    assert.equal(kindOf('v0.2/_astro/ui-core.B1.js', new Map(), older), 'content');
+  });
+
   test('givenBundleTheModuleGraphDoesNotExplain_whenClassified_thenContent', () => {
     // Given: a script nothing attributes, and a stylesheet that carries the site's own styles
     const origins = provenance([{ environment: 'prerender', fileName: 'chunks/common.mjs', importedCss: ['_astro/common.css'],

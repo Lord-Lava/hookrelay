@@ -1,0 +1,77 @@
+// Unit tests of scripts/check-release-refs.ts (Section 8.3, step DD.4): a release build's pages must
+// not name what the docs commit's contract has and the release's contract does not.
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { check } from '../scripts/check-release-refs.ts';
+import { page } from './support.ts';
+
+const CODES = 'Codes.\n\n| Code | Fields | Retried | Meaning |\n|---|---|---|---|\n| `HTTP_5XX` | attempt | yes | A 5xx. |';
+
+/** A projection of the release's contract; `later` adds what a later docs commit's contract has. */
+function projection(later = false): Record<string, unknown> {
+  const delivery: Record<string, unknown> = { id: { type: 'string' }, status: { type: 'string', enum: ['PENDING', 'DELIVERED'] } };
+  const paths: Record<string, unknown> = {
+    '/v1/endpoints/{endpointId}': { get: { operationId: 'getEndpoint', tags: ['endpoints'], security: [], responses: { '200': { description: 'OK' } } } },
+  };
+  if (later) {
+    delivery.pausedAt = { type: 'string' };
+    (delivery.status as { enum: string[] }).enum.push('PAUSED');
+    paths['/v1/endpoints/{endpointId}/pause'] = { post: { operationId: 'pauseEndpoint', tags: ['endpoints'], security: [], responses: { '202': { description: 'Paused' } } } };
+    // A new method on a path the release already has.
+    (paths['/v1/endpoints/{endpointId}'] as Record<string, unknown>).patch = { operationId: 'patchEndpoint', tags: ['endpoints'], security: [],
+      responses: { '200': { description: 'OK' } } };
+  }
+  return {
+    openapi: '3.1.0', info: { title: 'API', version: '1.0.0' }, servers: [{ url: 'https://api.example.test' }],
+    tags: [{ name: 'endpoints', description: 'Endpoints.' }], paths,
+    components: { schemas: {
+      Delivery: { type: 'object', properties: delivery },
+      DeliveryErrorCode: { type: 'string', description: later ? `${CODES}\n| \`ENDPOINT_PAUSED\` | delivery | final | Paused. |` : CODES },
+    } },
+  };
+}
+
+function run(pages: Record<string, string>, current = projection(true)): string[] {
+  return check(pages, current as never, projection() as never);
+}
+
+describe('future references of a release build', () => {
+  test('givenPageReferencingFutureOperation_whenBuiltForOlderTag_thenFails', () => {
+    // Given: a page of the v0.3.1 build, written on a later commit, that documents pauseEndpoint
+    const pages = { '/guides/pause/index.html': page('<p>Call <code>pauseEndpoint</code> to stop deliveries.</p>'
+      + '<p>Or send <code>POST /v1/endpoints/{endpointId}/pause</code>, see <a href="/api/endpoints/pause-endpoint/">the reference</a>.</p>') };
+
+    // When
+    const problems = run(pages);
+
+    // Then
+    assert.deepEqual(problems, [
+      "release-refs: /guides/pause/index.html names the operation pauseEndpoint, which the documented release's contract does not have",
+      "release-refs: /guides/pause/index.html names the path /v1/endpoints/{endpointId}/pause, which the documented release's contract does not have",
+      "release-refs: /guides/pause/index.html names the reference page of pauseEndpoint, which the documented release's contract does not have",
+    ]);
+  });
+
+  test('givenPageNamingFutureFieldCodeOrValue_whenBuiltForOlderTag_thenFailsForEach', () => {
+    // Given
+    const pages = { '/x/index.html': page('<p>Read <code>Delivery.pausedAt</code> and <code>pausedAt</code>; '
+      + 'a paused delivery has the status PAUSED and the code ENDPOINT_PAUSED.</p>') };
+
+    // When
+    const problems = run(pages);
+
+    // Then
+    assert.deepEqual(problems.map((problem) => problem.split(' names ')[1]!.split(',')[0]), [
+      'the delivery error code ENDPOINT_PAUSED', 'the value PAUSED', 'the field Delivery.pausedAt', 'the field pausedAt']);
+  });
+
+  test('givenPageNamingOnlyWhatTheReleaseHas_whenChecked_thenPasses', () => {
+    // Given: existing identifiers, prose words and an existing path that the later contract extends
+    const pages = { '/y/index.html': page('<p><code>getEndpoint</code> reads <code>GET /v1/endpoints/{endpointId}</code>; '
+      + 'a pause in prose, the status DELIVERED, the code HTTP_5XX, <code>Delivery.status</code>, <code>/v1/endpoints/{endpointId}</code>.</p>') };
+
+    // Then: also no problem when the docs commit's contract is the release's own
+    assert.deepEqual(run(pages), []);
+    assert.deepEqual(run({ '/z/index.html': page('<p>pauseEndpoint</p>') }, projection()), []);
+  });
+});

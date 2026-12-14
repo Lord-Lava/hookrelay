@@ -7,7 +7,9 @@
 // a claim's text occurs in the cited contract text; every cited backend test class exists under
 // backend/src/test/ (of DOCS_CONTRACT_REF when set); a timing claim cites at least one test; a
 // pending claim says why and is used by no page; a configurable claim (a value deployment
-// configuration can change) says "by default"; the pages that use a claim are exactly its `pages`. Forbidden claims: the source pages and the built HTML must not promise more than the
+// configuration can change) says "by default"; the pages that use a claim are exactly its `pages`;
+// a claim with `since` later than the build's release (DD.4) is not checked against that release's
+// contract and must not appear in the build. Forbidden claims: the source pages and the built HTML must not promise more than the
 // product does ("exactly once" about delivery, "guaranteed delivery", "real-time", "SLA" and the
 // rest of Section 6.4), unless the whole sentence is registered in allowedForbiddenPhrases.
 import { execFileSync } from 'node:child_process';
@@ -16,10 +18,11 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { parse } from 'yaml';
 import { applyBrandTokens } from '../src/brand.ts';
+import { inRelease } from '../src/release-filter.ts';
 import { MalformedMarkupError, decodeEntities, stripMarkup } from './lib/html.ts';
 import { numberedSection } from './lib/markdown.ts';
 import { REPO_ROOT, SITE_ROOT, report } from './lib/paths.ts';
-import { loadPublicSources, readCheckOnlyFile, readPublishedFile, type PublicSources } from './lib/sources.ts';
+import { builtTag, loadPublicSources, readCheckOnlyFile, readPublishedFile, type PublicSources } from './lib/sources.ts';
 
 export interface Claim {
   id: string;
@@ -31,6 +34,8 @@ export interface Claim {
   evidence: { contract: string | string[]; tests: string[] };
   pending?: string;
   pages: string[];
+  /** The first release whose contract states the claim (X.Y.Z); a build of an earlier release never shows it. */
+  since?: string;
 }
 
 export interface Register {
@@ -48,6 +53,8 @@ export interface Inputs {
   pages: Record<string, string>;
   /** Built HTML file -> its text (tags removed). */
   built: Record<string, string>;
+  /** The build's release (null: an unreleased preview); omitted, every claim is in the build. */
+  release?: string | null;
 }
 
 const DELIVERY_WORDS = /\b(?:deliver\w*|process\w*|receiv\w*|events?|webhooks?|requests?|messages?)\b/i;
@@ -143,6 +150,24 @@ export function check(inputs: Inputs): string[] {
     const label = `claims: ${claim.id}`;
     if (claim.status !== 'published' && claim.status !== 'pending') {
       violations.push(`${label}: status must be published or pending`);
+    }
+    if (claim.since !== undefined && !/^\d+\.\d+\.\d+$/.test(claim.since)) {
+      violations.push(`${label}: since must be a version X.Y.Z`);
+      continue;
+    }
+    // A claim of a later release than the build's (Section 8.3): its evidence is in a later contract,
+    // so it is not checked against this one, and the build must not show it (the pages wrap it in
+    // <Since>, and Claim.astro refuses to render it).
+    if (claim.since !== undefined && inputs.release !== undefined && !inRelease({ since: claim.since }, inputs.release)) {
+      const shown = applyBrandTokens(claim.text).replace(/\s+/g, ' ');
+      for (const [file, text] of Object.entries(inputs.built)) {
+        if (text.replace(/\s+/g, ' ').includes(shown)) violations.push(`${label}: since ${claim.since}, but the build of ${inputs.release} shows it on ${file}`);
+      }
+      const users = [...(usage.get(claim.id) ?? [])].sort();
+      if (JSON.stringify(users) !== JSON.stringify([...claim.pages].sort())) {
+        violations.push(`${label}: used by [${users.join(', ')}], but its pages list [${[...claim.pages].sort().join(', ')}]`);
+      }
+      continue;
     }
     const pointers = Array.isArray(claim.evidence?.contract) ? claim.evidence.contract : [claim.evidence?.contract];
     const cited: string[] = [];
@@ -258,7 +283,8 @@ export function main(argv: string[] = process.argv.slice(2)): number {
     'openapi.yaml': readPublishedFile('docs/openapi.yaml', sources),
     'receiving-webhooks.md': readCheckOnlyFile('docs/receiving-webhooks.md', sources),
   };
-  return report('claims', [...unreadable, ...check({ register, contracts, testClasses: testClasses(sources), pages, built })]);
+  return report('claims', [...unreadable, ...check({ register, contracts, testClasses: testClasses(sources), pages, built,
+    release: builtTag(values.dist) })]);
 }
 
 if (import.meta.main) {
