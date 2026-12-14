@@ -3,7 +3,10 @@
 The public developer documentation: a static [Astro Starlight](https://starlight.astro.build/) site
 built from this repository (plan: [`docs/DEVELOPER_DOCS_PLAN.md`](../docs/DEVELOPER_DOCS_PLAN.md),
 decision record: ADR-039 in [`docs/architecture.md`](../docs/architecture.md)). Step DD.1 builds and
-checks it in CI and step DD.2 adds the API reference; nothing deploys it yet (deployment is step DD.5).
+checks it in CI, step DD.2 adds the API reference, step DD.3 the concepts, guides and the tested
+quickstart, and step DD.4 the errors reference by status, the changelog, the versioning and
+deprecation policy, the support page and the release-aligned builds with their older versions;
+nothing deploys it yet (deployment is step DD.5).
 
 ## Commands
 
@@ -20,6 +23,8 @@ npm run projection           # build/public-openapi.json from docs/openapi.yaml
 npm run build                # dist/, third-party notices, CSP hashes and _headers
 npm run gates                # allowlist, claims, completeness, request samples, publication scanner, CSP
 npm run rebrand-test         # a second build with a sentinel brand; no old-brand spelling may remain
+DOCS_RELEASE_TAG=vX.Y.Z DOCS_COMMIT=<sha> DOCS_BUILD_DATE=<ISO UTC> scripts/build-release.sh
+                             # a release's whole build: archived copy, latest, gates, combined tree, tars
 npm run samples              # every sample in its pinned toolchain image, offline (Docker)
 npm run e2e                  # Playwright in the pinned image: axe, CSP, keyboard, budget (Docker)
 npm run lighthouse           # Lighthouse scores and budget on every page, same image (Docker)
@@ -193,7 +198,45 @@ dashboard's pixels show the brand and no text check can read them.
   never uploaded).
 - **Releases.** `DOCS_RELEASE_TAG=vX.Y.Z` builds the documentation of a release (contract sources
   at that tag with `DOCS_CONTRACT_REF`); without it every build is an unreleased preview with a
-  banner and `noindex`.
+  banner and `noindex`. `release.json` names the tag, the docs commit (`DOCS_COMMIT`), the build
+  date (`DOCS_BUILD_DATE`, the commit's date, so a build is reproducible), whether it is an archived
+  copy and its prefix, and the SHA-256 of the contract sources.
+- **Content of a release.** A page's frontmatter `since: X.Y.Z` names the first release it
+  documents and `until: X.Y.Z` the first release without what it documents; `<Since version="X.Y.Z">`
+  (and `until`) does the same for a part of a page (`src/release-filter.ts`). A release build keeps
+  exactly the content with `since <= R < until`; a preview keeps every `since` and drops every
+  `until`. The docs loader, the sidebar and the checks apply the same rule, so a page outside the
+  range is neither built nor expected. A Markdown heading inside `<Since>` fails the content lint
+  (the table of contents would keep it): use an HTML heading. A claim whose contract text arrives in
+  a later release carries `since` in `claims.json` and is used only inside `<Since>`; the claims
+  check skips its evidence for earlier releases and fails if their build shows it. A release build
+  also fails when a page names an operation, path, schema, field, error code or enum value that the
+  docs commit's contract has and the release's does not (`scripts/check-release-refs.ts`).
+- **Changelog.** Every release tag from v0.3.1 needs `src/content/docs/changelog/vX.Y.Z.md`, written
+  in the pull request that prepares the release, with `title`, `release`, `since` and `slug` naming
+  the release, `contractVersion` equal to that tag's `info.version`, and only the sections Added,
+  Changed, Deprecated, Removed, Fixed and Security, once each and in that order
+  (`scripts/check-changelog.ts`, which reads the tags from git: CI checks out the whole history). An
+  entry for the next release can be written before the tag; earlier releases' builds leave it out.
+  The changelog page lists the entries that the build keeps.
+- **Errors reference.** The errors page lists every error status that a public operation answers
+  with, with the operations, their conditions and the contract's example details
+  (`src/reference/errors.ts`), and what a client should do about each status: the written text of
+  `remedies.json`'s `statusActions`, which needs an entry for every such status and none for another
+  (the same vocabulary rule as the remedies). It also shows every delivery error code with its remedy.
+- **Contacts.** The support address and the vulnerability-report form are `contacts` in
+  `src/brand.ts`; the allowlist admits exactly those two links, and the scanner exactly that address.
+- **Older versions.** `DOCS_ARCHIVE=1` builds a release's archived copy, served under `/vX.Y/` of
+  its minor line, with a "not the latest release" banner, `noindex` and canonical links to the latest
+  documentation (`src/route-data.ts`; `scripts/archive-links.ts` prefixes the links Astro's `base`
+  does not reach and drops the sitemap and `robots.txt`). The archived copy, packed as a
+  deterministic tar (`scripts/lib/tar.ts`), is the release's artefact. `scripts/assemble-versions.ts`
+  builds the combined tree: the latest release at the root and the newest documented patch of each of
+  the two previous minor lines under its prefix, each from its artefact, checked against its
+  `.sha256` file and against the served `versions.json`; a combined `_headers` gives each older
+  version its own policy and `noindex`; `versions.json` lists every version with its artefact's
+  SHA-256, and each version has its own `release.json`. It refuses server code or configuration
+  (`_worker.js`, `_routes.json`, `functions/`, `wrangler.*`, `.npmrc`) and symbolic links.
 
 ## Adding a dependency
 
