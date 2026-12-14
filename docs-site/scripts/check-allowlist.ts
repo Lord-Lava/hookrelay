@@ -11,7 +11,8 @@
 // external host outside the list; a file under docs-site/public/ other than PUBLIC_FILES exists
 // (Astro copies public/ into dist/ unchanged, so a file there could carry a third-party asset's
 // name, such as pagefind/x.js, and get the scanner's lighter rules); a file under docs-site/src/assets/
-// (images a page imports into the build, such as the dashboard tour's screenshots) is not published.
+// (images a page imports into the build, such as the dashboard tour's screenshots) is not published,
+// is larger than IMAGE_MAX_BYTES, or its directory's files together pass IMAGE_DIRECTORY_MAX_BYTES.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -22,6 +23,14 @@ import { loadPublicSources, type PublicSources } from './lib/sources.ts';
 
 const CONTENT_DIRECTORY = `${SITE_DIRECTORY}/src/content/docs`;
 const ASSETS_DIRECTORY = `${SITE_DIRECTORY}/src/assets`;
+/** Section 10's limit of one image. */
+export const IMAGE_MAX_BYTES = 200 * 1024;
+/**
+ * The images of one directory under src/assets/ together, such as the eight of the dashboard tour:
+ * a reader who opens every screenshot of the tour page loads them all, and the page's first load,
+ * with the first of them, stays within Section 10's 150 KB.
+ */
+export const IMAGE_DIRECTORY_MAX_BYTES = 120 * 1024;
 /** The only files docs-site/public/ may hold (copied verbatim into dist/). */
 export const PUBLIC_FILES: readonly string[] = [`${SITE_DIRECTORY}/public/favicon.svg`];
 // A page may import Starlight's components and the site's own components (also nested ones, every
@@ -77,10 +86,22 @@ function checkSourceFiles(sources: PublicSources, root: string, violations: stri
       violations.push(`allowlist: ${relative} is in public/, which may hold only ${PUBLIC_FILES.join(', ')}`);
     }
   }
+  const directories = new Map<string, number>();
   for (const file of walk(path.join(root, ASSETS_DIRECTORY))) {
     const relative = toPosix(path.relative(root, file));
     if (!sources.published.includes(relative)) {
       violations.push(`allowlist: ${relative} is under src/assets/, which may hold only files public-sources.json publishes`);
+    }
+    const bytes = statSync(file).size;
+    if (bytes > IMAGE_MAX_BYTES) {
+      violations.push(`allowlist: ${relative} has ${bytes} bytes, more than an image's ${IMAGE_MAX_BYTES}`);
+    }
+    const directory = `${path.posix.dirname(relative)}/`;
+    directories.set(directory, (directories.get(directory) ?? 0) + bytes);
+  }
+  for (const [directory, bytes] of [...directories].sort(([first], [second]) => first.localeCompare(second))) {
+    if (bytes > IMAGE_DIRECTORY_MAX_BYTES) {
+      violations.push(`allowlist: ${directory} holds ${bytes} bytes of images, more than ${IMAGE_DIRECTORY_MAX_BYTES}`);
     }
   }
   const routes = sources.pages.map((page) => page.route);

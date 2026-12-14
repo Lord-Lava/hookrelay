@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { brand } from '../src/brand.ts';
-import { check, linkProblem, routeOf } from '../scripts/check-allowlist.ts';
+import { check, IMAGE_DIRECTORY_MAX_BYTES, IMAGE_MAX_BYTES, linkProblem, routeOf } from '../scripts/check-allowlist.ts';
+import { SITE_ROOT as SITE } from '../scripts/lib/paths.ts';
 import { page, sources, tree } from './support.ts';
 
 const CONTENT = '---\ntitle: Home\ndescription: Home.\n---\n\nText.\n';
@@ -72,6 +73,35 @@ describe('allowlist', () => {
 
     // Then: only the unpublished image is refused
     assert.deepEqual(violations, ['allowlist: docs-site/src/assets/tour/stray.png is under src/assets/, which may hold only files public-sources.json publishes']);
+  });
+
+  test('givenOversizedImagesUnderAssets_whenAllowlistChecked_thenEachLimitFails', () => {
+    // Given: one image over the 200 KB of an image, and a directory whose images together pass 120 KB
+    const images = {
+      'docs-site/src/assets/big/one.png': Buffer.alloc(IMAGE_MAX_BYTES + 1),
+      'docs-site/src/assets/tour/a.png': Buffer.alloc(IMAGE_DIRECTORY_MAX_BYTES / 2),
+      'docs-site/src/assets/tour/b.png': Buffer.alloc(IMAGE_DIRECTORY_MAX_BYTES / 2 + 1),
+      'docs-site/src/assets/small/c.png': Buffer.alloc(1024),
+    };
+    const root = repository(images);
+
+    // When
+    const violations = run(root, { published: ['docs/receiving-webhooks.md', ...Object.keys(images)] });
+
+    // Then
+    assert.deepEqual(violations, [
+      `allowlist: docs-site/src/assets/big/one.png has ${IMAGE_MAX_BYTES + 1} bytes, more than an image's ${IMAGE_MAX_BYTES}`,
+      `allowlist: docs-site/src/assets/big/ holds ${IMAGE_MAX_BYTES + 1} bytes of images, more than ${IMAGE_DIRECTORY_MAX_BYTES}`,
+      `allowlist: docs-site/src/assets/tour/ holds ${IMAGE_DIRECTORY_MAX_BYTES + 1} bytes of images, more than ${IMAGE_DIRECTORY_MAX_BYTES}`,
+    ]);
+  });
+
+  test('givenRepositoryTourImages_whenMeasured_thenWithinTheLimits', () => {
+    // When: the committed screenshots (the same rule over the real tree)
+    const violations = check({ dist: path.join(SITE, 'dist-missing') }).filter((violation) => violation.includes('bytes'));
+
+    // Then
+    assert.deepEqual(violations, []);
   });
 
   test('givenListedFileMissing_whenAllowlistChecked_thenFails', () => {
