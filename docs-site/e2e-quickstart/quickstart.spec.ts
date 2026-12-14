@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { check } from '../scripts/check-quickstart.ts';
 import { executedText, isPageCommand, quickstartCommands, type QuickstartBlock, type QuickstartCommand, type RunValues } from '../scripts/lib/quickstart.ts';
+import { wireContract } from '../src/brand.ts';
 import { reference } from '../src/reference/model.ts';
 import {
   API, createApiKey, createOrganization, createProject, createSubscribedEndpoint, openProjectPage, required, signIn, users, writeState,
@@ -30,17 +32,39 @@ interface ReceivedRequest {
   body_b64: string;
 }
 
-/** Runs one step's commands with sh in `directory`; curl trusts the stack's internal CA. */
-function runStep(step: string, script: string, directory: string, secrets: readonly string[]): string {
+/** Runs one step's commands with sh in `directory` (curl trusts the stack's internal CA): its exit status and output. */
+function shell(script: string, directory: string): { status: number | null; output: string; stdout: string } {
   const result = spawnSync('sh', ['-s'], {
     input: `${script}\n`, cwd: directory, encoding: 'utf8', timeout: 30_000,
     env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: directory, CURL_CA_BUNDLE: required('DOCS_E2E_CA_FILE') },
   });
+  return { status: result.status, output: `${result.stdout}${result.stderr}`, stdout: result.stdout };
+}
+
+/** One step's commands, which must succeed; a failure reports the exit status and the redacted output only. */
+function runStep(step: string, script: string, directory: string, secrets: readonly string[]): string {
+  const result = shell(script, directory);
   const redact = (text: string) => secrets.reduce((redacted, secret) => redacted.replaceAll(secret, '[redacted]'), text);
   if (result.status !== 0) {
-    throw new Error(`${step} exited ${result.status ?? result.signal ?? 'without a status'}: ${redact(`${result.stdout}${result.stderr}`).slice(0, 600)}`);
+    throw new Error(`${step} exited ${result.status ?? 'without a status'}: ${redact(result.output).slice(0, 600)}`);
   }
   return result.stdout;
+}
+
+/**
+ * Whether the delivered request's webhook-signature holds a v1 HMAC-SHA256 of `id.timestamp.body`
+ * under the endpoint's secret (docs/receiving-webhooks.md section 5), computed here independently
+ * of the page's commands and the OpenSSL sample.
+ */
+function signatureValid(secret: string, request: ReceivedRequest): boolean {
+  const key = Buffer.from(secret.slice(wireContract.signingSecretPrefix.length), 'base64');
+  const signed = Buffer.concat([Buffer.from(`${request.headers['webhook-id']}.${request.headers['webhook-timestamp']}.`),
+    Buffer.from(request.body_b64, 'base64')]);
+  const expected = createHmac('sha256', key).update(signed).digest();
+  return (request.headers['webhook-signature'] ?? '').split(' ').some((item) => {
+    const given = Buffer.from(item.slice('v1,'.length), 'base64');
+    return item.startsWith('v1,') && given.length === expected.length && timingSafeEqual(given, expected);
+  });
 }
 
 /** The request the receiver logged for an event (scripts/smoke-receiver.py's requests.jsonl). */
@@ -57,15 +81,24 @@ async function receivedRequest(eventId: string): Promise<ReceivedRequest> {
   return found!;
 }
 
-/** Waits until the project's deliveries page shows a delivered delivery. */
-async function expectDelivered(page: Page): Promise<void> {
+/**
+ * Step 5 as the page describes it: the deliveries page shows the endpoint's delivery in the state
+ * Delivered (its badge in the table's row for `url`, not the status filter's option of that name),
+ * and the delivery's own page shows a succeeded attempt that got HTTP 200.
+ */
+async function expectDelivered(page: Page, url: string): Promise<void> {
+  const row = page.getByRole('table', { name: 'Deliveries, newest first' }).getByRole('row').filter({ hasText: url });
   await expect.poll(async () => {
     await page.reload();
-    // The page streams its table after the heading; count only once the table (or its empty state) is shown.
+    // The page streams its table after the heading; look only once the table (or its empty state) is shown.
     await expect(page.getByRole('heading', { level: 1, name: 'Deliveries' })).toBeVisible();
     await expect(page.getByRole('main').getByText('Loading…')).toHaveCount(0);
-    return page.getByRole('main').getByText('Delivered', { exact: true }).count();
-  }, { message: 'the dashboard shows the delivery as delivered', timeout: 30_000, intervals: [500, 1_000] }).toBeGreaterThan(0);
+    return row.getByText('Delivered', { exact: true }).count();
+  }, { message: 'the deliveries table shows the endpoint\'s delivery as Delivered', timeout: 30_000, intervals: [500, 1_000] }).toBe(1);
+  await row.getByRole('link', { name: /delivery/ }).click();
+  await page.waitForURL(/\/deliveries\/[0-9a-f-]{36}$/);
+  const succeeded = page.getByRole('table', { name: 'Attempts' }).getByRole('row').filter({ hasText: 'Succeeded' });
+  await expect(succeeded.getByRole('cell', { name: '200', exact: true }), 'a succeeded attempt that got HTTP 200').toBeVisible();
 }
 
 function command(commands: readonly QuickstartCommand[], id: QuickstartBlock): QuickstartCommand {
@@ -99,17 +132,20 @@ test('givenFreshAccount_whenQuickstartFollowed_thenSignatureVerifiedWithinBudget
   const apiKey = await createApiKey(page, 'Quickstart key');
   // step 3, an endpoint subscribed to order.created; its signing secret is shown once
   await openProjectPage(page, 'Endpoints');
-  const secret = await createSubscribedEndpoint(page, `${required('DOCS_E2E_RECEIVER_ORIGIN')}/hook/ok`, 'Order events', 'order.created');
+  const endpointUrl = `${required('DOCS_E2E_RECEIVER_ORIGIN')}/hook/ok`;
+  const secret = await createSubscribedEndpoint(page, endpointUrl, 'Order events', 'order.created');
   writeState('quickstart.json', { projectId, apiKey });
   // step 4, the page's export line and curl command
   const sendValues = { API_BASE: API, API_KEY: apiKey };
   const step4 = [executed(command(commands, 'environment'), sendValues), executed(command(commands, 'send-event'), sendValues)].join('\n');
   const accepted = JSON.parse(runStep('step 4', step4, work, [apiKey])) as { eventId?: string; status?: string };
-  // step 5, the delivery in the dashboard
+  expect(accepted.status, 'step 4 accepted the event').toBe('ACCEPTED');
+  expect(accepted.eventId, 'step 4 returned the event ID').toMatch(/^[0-9a-f-]{36}$/);
+  // step 5, the delivery in the dashboard, then the delivery's attempts
   await openProjectPage(page, 'Deliveries');
-  await expectDelivered(page);
+  await expectDelivered(page, endpointUrl);
   // step 6, the received request checked with the page's commands and the guide's OpenSSL script
-  const request = await receivedRequest(accepted.eventId ?? '');
+  const request = await receivedRequest(accepted.eventId!);
   writeFileSync(path.join(work, 'body.json'), Buffer.from(request.body_b64, 'base64'));
   writeFileSync(path.join(work, 'verify.sh'), readFileSync(VERIFY_SAMPLE));
   const verifyValues = {
@@ -122,8 +158,13 @@ test('givenFreshAccount_whenQuickstartFollowed_thenSignatureVerifiedWithinBudget
   writeFileSync(path.join(required('DOCS_E2E_OUTPUT_DIR'), 'quickstart-timing.json'),
     `${JSON.stringify({ elapsedMs, budgetMs: BUDGET_MS, projectId })}\n`);
 
-  // Then: the event was accepted, the signature verified, and within the plan's budget
-  expect(accepted.status).toBe('ACCEPTED');
+  // Then: the signature verified (by the page's commands, and here independently), a changed body
+  // fails the page's commands, and steps 1 to 6 took no longer than the plan's budget
   expect(verified.trim()).toBe('signature verified');
+  expect(signatureValid(secret, request), 'the delivered signature is the HMAC of the request under the endpoint secret').toBe(true);
+  const body = Buffer.from(request.body_b64, 'base64');
+  writeFileSync(path.join(work, 'body.json'), Buffer.concat([body, Buffer.from(' ')]));
+  const tampered = shell(step6, work);
+  expect(tampered.status !== 0 && !tampered.output.includes('signature verified'), 'a changed body does not verify').toBe(true);
   expect(elapsedMs, 'steps 1 to 6 in milliseconds of machine time').toBeLessThanOrEqual(BUDGET_MS);
 });
