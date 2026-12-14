@@ -313,8 +313,9 @@ variable: the documentation deploy is `workflow_dispatch` only.
    - Then the maintainer adds the Bulk Redirect without subdomains.
 3. **The invitation-only sentence, if needed.** If the DD.6 preparation pull request merged after
    the tag, the maintainer dispatches "Docs deploy" with `release_tag` = `v0.4.0` and its merge
-   commit as `docs_commit`. It is a content erratum: the quickstart now says that accounts are by
-   invitation.
+   commit as `docs_commit`. It is a content erratum: the quickstart now says that accounts are
+   enabled by invitation. It is also the rollback rehearsal's second deployment, and the rehearsal
+   ends with production back on it.
 4. **DD.6's criteria.** Fill them in `docs/verification/developer-docs-launch.md`, measured on
    `https://docs.hook-relay.dev` with `noindex` on:
    - the timed quickstart sessions;

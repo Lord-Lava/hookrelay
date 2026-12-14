@@ -154,7 +154,8 @@ Each item is a setting outside the repository; record the date in the table at t
    `curl -sSI https://release-check.hookrelay-docs.pages.dev/` still answers 200 with
    `X-Robots-Tag: noindex` (acceptance criterion 8).
 
-`noindex` stays on every host until the launch (DD.6, after the naming decision of #72):
+`noindex` stays on every host until the launch erratum (after DD.6, which passes with `noindex` on, and
+after the naming decision of #72 and #75):
 `docs-site/src/launch.ts` sets `launched = false`, so the release builds send `X-Robots-Tag:
 noindex` everywhere and Lighthouse skips only its `is-crawlable` audit for them. The `pages.dev`
 hosts keep `noindex` after the launch too (`docs-site/src/headers.template`).

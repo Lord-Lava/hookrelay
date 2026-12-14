@@ -63,9 +63,9 @@ Prepared with step DD.5 on 2026-12-15; nothing below has been measured on a depl
 4. The custom domain and its DNS record, then the Bulk Redirect.
 5. If this record's preparation (the DD.6 preparation pull request) merged after the tag: "Docs
    deploy" of its merge commit as a content erratum, so the quickstart's invitation-only sentence
-   (criterion 9) is served.
-6. The criteria 1 to 11, the rehearsal (criterion 8) and the independent review (criterion 12),
-   all with `noindex` on.
+   (criterion 9) is served. It is the rehearsal's second deployment.
+6. The criteria 1 to 11, the rehearsal (criterion 8, ending with production back on the newest
+   deployment) and the independent review (criterion 12), all with `noindex` on.
 7. DD.6 PASS: the v0.4.0 milestone is complete.
 8. Later, after the naming decision (#75, MW-Q20): the launch erratum.
 
@@ -97,9 +97,10 @@ Each row names its procedure, the evidence slot, the owner and the phase. The ph
   after the tag.
 - "post-release live": only a deployment or a person produces it.
 
-"The measured run" is the "Docs deploy" run that made the production deployment serving
-`https://docs.hook-relay.dev` when DD.6 is measured: the first deployment of v0.4.0, or the content
-erratum of chain step 5. The launch erratum's own run is never evidence here; its results go in the
+"The measured run" is the "Docs deploy" run whose deployment production serves on
+`https://docs.hook-relay.dev` when DD.6 is measured. After the rehearsal that is its second
+deployment: the content erratum of chain step 5, or else the redeploy of v0.4.0. The launch
+erratum's own run is never evidence here; its results go in the
 addendum at the end. The last cell of each row is its state, and the guard requires exactly one row
 per criterion, each at exactly `PASS`.
 
@@ -113,7 +114,7 @@ per criterion, each at exactly `PASS`.
 | 6 | The publication scanner, allowlist, forbidden-claims and claims-register checks pass on the deployed build, and Trivy's secret scan finds nothing. | Procedure: the measured run's `build` job, whose `npm run gates` and combined-tree checks run in `scripts/build-release.sh`, and `scripts/docs-site-secret-scan.sh build/release`. Evidence: the job's log lines. | maintainer | pre-tag ready; post-release live | Pending (deployment) |
 | 7 | The performance budget is met. | Procedure: the measured run's Lighthouse summary (every page at least 95 in each category, the byte budget, the retry count; `is-crawlable` is skipped while the build is `noindex`). Evidence: the run's `docs-site-e2e` artifact. | maintainer | pre-tag ready; post-release live | Pending (deployment) |
 | 8 | The deploy and rollback runbook was executed once, a rollback rehearsal, by someone other than its author. | Procedure: the rehearsal script below. Evidence: who ran it, when, the deployment IDs and the check outputs, also in the runbook's record table. | an operator who did not write the runbook | post-release live | Pending (manual) |
-| 9 | Onboarding is invitation-only, and the quickstart says so (maintainer decision, 2026-12-15). Self-service sign-up for an external address (Keycloak SMTP, `docs/AUTH_PLAN.md` Q-A03) is a later change, not a criterion of DD.6. | Procedure: the quickstart on `https://docs.hook-relay.dev/quickstart/` states that accounts are by invitation through the support address; an account is enabled through that route with the procedure "Mark a known user's email as verified where SMTP is off" of `docs/runbooks/keycloak-operations.md` (for example for a participant of criterion 3). Evidence: the page's URL and the date it was checked; the date of one account enabled that way, without the address. | maintainer | post-release live | Pending (deployment) |
+| 9 | Onboarding is invitation-only, and the quickstart says so (maintainer decision, 2026-12-15). Self-service sign-up for an external address (Keycloak SMTP, `docs/AUTH_PLAN.md` Q-A03) is a later change, not a criterion of DD.6. | Procedure: the quickstart on `https://docs.hook-relay.dev/quickstart/` states that accounts are enabled by invitation through the support address; an account is enabled through that route with the procedure "Mark a known user's email as verified where SMTP is off" of `docs/runbooks/keycloak-operations.md` (for example for a participant of criterion 3). Evidence: the page's URL and the date it was checked; the date of one account enabled that way, without the address. | maintainer | post-release live | Pending (deployment) |
 | 10 | The support and security contacts on the site are live and monitored (Q-DD09), and GitHub private vulnerability reporting, which `SECURITY.md` names, is enabled. | Procedure: a test message to `support@` the brand domain, answered; `gh api repos/Lord-Lava/hookrelay/private-vulnerability-reporting` returning `{"enabled": true}`. It returned `false` on 2026-12-11 and again on 2026-12-15. Evidence: the dates and the output. | maintainer | can be done before the tag | Pending (maintainer) |
 | 11 | `docs.hook-relay.dev` serves the deployed release over HTTPS with a valid certificate, and the credential-isolation test of Section 8.6 is green on `main`. | Procedure: the certificate's issuer and expiry; the post-deploy check; Verify's `checks` job on `main`. Evidence: the issuer, the expiry and the run ID. | maintainer | post-release live | Pending (deployment) |
 | 12 | An independent reviewer records APPROVE on this record. | Procedure: the review line at the end. Evidence: the reviewer's name and date. | independent reviewer | post-release live | Pending |
@@ -183,15 +184,18 @@ puts its steps in order. Never paste the token anywhere.
    - Production holds the first deployment of v0.4.0.
    - Note its deployment ID: Pages, Deployments, the one marked production.
    - Note the run ID of the "Docs deploy" run that made it.
-2. **Second deployment.** Dispatch "Docs deploy" again with `release_tag` = `v0.4.0`. The maintainer
-   approves both jobs. It builds the same bytes, so `attach-artefact` reports "already attached".
-   Note the new deployment ID.
+2. **Second deployment.** If chain step 5 applies, its content erratum is the second deployment.
+   Otherwise dispatch "Docs deploy" again with `release_tag` = `v0.4.0`. It builds the same bytes,
+   so `attach-artefact` reports "already attached". The maintainer approves both jobs. Note the new
+   deployment ID and its run.
 3. **Roll back.** In the dashboard, open the first deployment and choose "Rollback to this
    deployment".
 4. **Check.** From `docs-site/`, download the first run's `docs-dist`, unpack it and run
    `node scripts/check-deployment.ts --production` with that run's tag and commit (runbook,
    "Diagnosis"). It must print 0 problems.
-5. **Roll forward.** Do the same to return to the second deployment, then check again.
+5. **Roll forward.** Do the same to return to the second deployment, then check again with its
+   run's `docs-dist`, tag and commit. Production must end on the second deployment: its run is the
+   measured run.
 6. **Deletion.** Delete an older preview deployment that `release-check` does not point at:
    `wrangler pages deployment delete ID --project-name hookrelay-docs`, from `docs-site/deploy/` with
    your own login. Confirm that its URL no longer serves the site.
