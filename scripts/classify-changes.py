@@ -3,8 +3,10 @@
 
 Reads the changed paths (one per line, as git diff --name-only --no-renames prints them) from
 standard input and prints, per path, why it does or does not keep the change documentation-only,
-then "docs_site=true" or "docs_site=false" and, last, "docs_only=true" or "docs_only=false". With
---output FILE the two result lines are also appended to FILE (the job's $GITHUB_OUTPUT).
+then "docs_site=...", "docs_quickstart=..." and, last, "docs_only=..." (each true or false). With
+--output FILE the three result lines are also appended to FILE (the job's $GITHUB_OUTPUT). With
+--push (a push to main, which runs every job) docs_only is false and docs_site true whatever the
+paths, and only docs_quickstart depends on them.
 
 A path is documentation-only when no build, test, image, smoke test or scanner reads it, so the
 checks that do read it are the documentation checks alone, which every run executes
@@ -39,7 +41,15 @@ other repository file the site publishes or its checks read (the published and c
 docs-site/public-sources.json, for example SECURITY.md and docs/design/dashboard.md).
 
 Everything else (Markdown under backend/, scripts/, deploy/, postman/, config/ or .github/, and
-every non-Markdown file) needs the full run, and so does an empty list. Standard library only.
+every non-Markdown file) needs the full run, and so does an empty list.
+
+docs_quickstart decides the docs-site-quickstart job (step DD.3 of docs/DEVELOPER_DOCS_PLAN.md,
+scripts/verify-docs-quickstart.py): it is true when a path is one of QUICKSTART_INPUTS, the
+quickstart page, the samples, the contract and the code that turns them into the run's commands
+and statuses, the run itself, the stack helpers it imports and the workflow. It does not depend on
+docs_only: a change to the quickstart page alone is documentation-only for the backend's jobs and
+still runs the scripted quickstart, on the images job's images. Changes elsewhere (the dashboard's
+labels, the backend's behaviour) are covered by the nightly run. Standard library only.
 """
 import argparse
 import json
@@ -51,6 +61,14 @@ GRADLE_TEST_INPUTS = frozenset(
     {'docs/receiving-webhooks.md', 'docs/observability.md', 'docs/identity-operations.md'})
 GRADLE_TEST_INPUT_DIRECTORIES = ('docs/runbooks/',)
 DOCS_SITE_CONTENT_DIRECTORIES = ('docs-site/src/content/', 'docs-site/samples/')
+QUICKSTART_INPUTS = (
+    'docs-site/src/content/docs/quickstart.mdx', 'docs-site/samples/', 'docs/openapi.yaml', 'docs-site/src/brand.ts',
+    'docs-site/src/reference/', 'docs-site/scripts/lib/quickstart.ts', 'docs-site/scripts/check-quickstart.ts',
+    'docs-site/scripts/check-requests.ts', 'docs-site/scripts/run-samples.ts', 'docs-site/scripts/public-openapi.ts',
+    'docs-site/e2e-quickstart/', 'docs-site/playwright.quickstart.config.ts', 'docs-site/package.json',
+    'docs-site/package-lock.json', 'scripts/verify-docs-quickstart.py', 'scripts/verify-dashboard-e2e.py',
+    'scripts/verify-compose-prod.py', 'scripts/verify-compose.py', 'scripts/smoke-receiver.py', 'scripts/ci-images.py',
+    '.github/workflows/verify.yml')
 PUBLIC_SOURCES = Path(__file__).resolve().parent.parent / 'docs-site' / 'public-sources.json'
 
 
@@ -99,14 +117,25 @@ def docs_site_needed(paths, documentation_only, inputs=None):
     return not documentation_only or any(site_input(path.strip()) for path in paths if path.strip())
 
 
+def docs_quickstart_needed(paths):
+    """Whether the scripted quickstart and the live request samples run: a path of QUICKSTART_INPUTS."""
+    return any(path == entry or (entry.endswith('/') and path.startswith(entry))
+               for path in (path.strip() for path in paths) if path for entry in QUICKSTART_INPUTS)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--output', type=Path, help='file to append "docs_only=..." to')
+    parser.add_argument('--output', type=Path, help='file to append the three results to')
+    parser.add_argument('--push', action='store_true', help='a push to main: every job runs, docs_quickstart from the paths')
     args = parser.parse_args(argv)
     paths = sys.stdin.read().splitlines()
     documentation_only, lines = decide(paths)
-    results = [f'docs_site={"true" if docs_site_needed(paths, documentation_only) else "false"}',
-               f'docs_only={"true" if documentation_only else "false"}']
+    if args.push:
+        documentation_only = False
+    text = {True: 'true', False: 'false'}
+    results = [f'docs_site={text[docs_site_needed(paths, documentation_only)]}',
+               f'docs_quickstart={text[docs_quickstart_needed(paths)]}',
+               f'docs_only={text[documentation_only]}']
     for line in lines + results:
         print(line)
     if args.output:
