@@ -326,5 +326,44 @@ class DocsDeployGuardTest(unittest.TestCase):
         self.assertNotEqual(0, status, log)
         self.assertIn("the launch record does not say 'Verdict: PASS' exactly once", log)
 
+    def test_givenTagWhoseLaunchFileSaysTrueInAnotherForm_whenGuarded_thenRefused(self):
+        # Given: forms the build evaluates as launched (or cannot be sure about) that a line match misses
+        forms = {
+            'a space before the semicolon': 'export const launched = true ;\n',
+            'a trailing comment': 'export const launched = true; // launched\n',
+            'split over two lines': 'export const launched =\n  true;\n',
+            'the canonical line hidden in a block comment': '/*\nexport const launched = false;\n*/ export const launched = true;\n',
+        }
+        for case, body in forms.items():
+            with self.subTest(case):
+                self.tearDown()
+                self.setUp()
+                self.write('docs-site/src/launch.ts', '// Whether the developer documentation has launched.\n' + body)
+                self.commit('launched release')
+                self.git('tag', 'v0.4.1')
+                self.publish()
+
+                # When
+                status, _, log = self.run_guard('v0.4.1')
+
+                # Then
+                self.assertNotEqual(0, status, log)
+                self.assertIn('must hold only // comment lines, blank lines and exactly one line export const launched', log)
+
+    def test_givenRecordWithLooselyFormattedOrPlaceholderLines_whenGuarded_thenRefused(self):
+        cases = {
+            "does not say 'Verdict: PASS' exactly once": launch_record(extra_lines=('**Verdict:** FAIL',)),
+            'exactly one row for each of the 12 criteria': launch_record(extra_rows=('|  3 | Again. | Evidence. | FAIL |',)),
+            'does not record the naming decision (#75) exactly once': launch_record(naming='DECISION, on 2026-12-19'),
+            'has no single independent APPROVE': launch_record(review='APPROVE by NAME on 2026-12-20'),
+        }
+        for expected, record in cases.items():
+            with self.subTest(expected):
+                self.tearDown()
+                self.setUp()
+                status, _, log = self.run_guard(docs_commit=self.launch(record=record))
+                self.assertNotEqual(0, status, log)
+                self.assertIn(expected, log)
+
 if __name__ == '__main__':
     unittest.main()

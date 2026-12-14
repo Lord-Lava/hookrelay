@@ -84,7 +84,20 @@ jobs:
           launch_file=docs-site/src/launch.ts
           launched_line='export const launched = true;'
           unlaunched_line='export const launched = false;'
-          is_launched() { git show "$1:$launch_file" 2>/dev/null | grep -qx "$launched_line"; }
+          # Sets launch_state to the commit's launch state (false when it has no launch.ts). The file may
+          # hold only // comment lines, blank lines and exactly one canonical export line, in ASCII, so
+          # what the guard reads is what the build evaluates; any other form fails closed.
+          read_launch_state() {
+            launch_state=false
+            git cat-file -e "$1:$launch_file" 2>/dev/null || return 0
+            local text
+            text=$(git show "$1:$launch_file")
+            if LC_ALL=C grep -Evq -e '^$' -e '^//[ -~]*$' -e '^export const launched = (true|false);$' <<<"$text" \
+              || [ "$(LC_ALL=C grep -Ec '^export const launched = (true|false);$' <<<"$text" || true)" != 1 ]; then
+              fail "$launch_file at $1 must hold only // comment lines, blank lines and exactly one line export const launched = true|false;"
+            fi
+            if grep -qx "$launched_line" <<<"$text"; then launch_state=true; fi
+          }
           if [ "$docs_sha" != "$release_sha" ]; then
             # An erratum (Section 8.3, Q-DD04): later than the tag, and its docs-site/ differs from the
             # tag's only in the pages and the samples. docs-site/deploy/ at the erratum commit is never
@@ -109,37 +122,44 @@ jobs:
             fi
             [ -z "$outside" ] || fail "an erratum changes only docs-site/src/content/ and docs-site/samples/, not: $(echo "$outside" | tr '\n' ' ')"
           fi
-          # Once main is launched, no deploy may serve launched = false: unlaunching needs its own
-          # decision and a release. A launched build, by tag or erratum, needs the launch record of its
-          # own commit: one PASS verdict, the naming decision (#75), exactly one PASS row for each of
-          # the 12 criteria of Section 12, and one independent APPROVE.
-          if is_launched refs/remotes/origin/main && ! is_launched "$docs_sha"; then
-            fail "main is launched; deploying launched = false would unlaunch the site"
-          fi
-          if is_launched "$docs_sha"; then
-            record=$(git show "$docs_sha:docs/verification/developer-docs-launch.md" 2>/dev/null) \
-              || fail "a launched build needs docs/verification/developer-docs-launch.md in its commit"
-            if [ "$(grep -c '^Verdict:' <<<"$record" || true)" != 1 ] || ! grep -qx 'Verdict: PASS' <<<"$record"; then
-              fail "the launch record does not say 'Verdict: PASS' exactly once"
-            fi
-            if [ "$(grep -c '^Naming decision' <<<"$record" || true)" != 1 ] \
-              || ! grep -Eqx 'Naming decision \(#75\): [^ ].* on [0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$record"; then
-              fail "the launch record does not record the naming decision (#75) exactly once, with its date"
-            fi
-            rows=$(grep -E '^[|] (1[0-2]|[1-9]) [|]' <<<"$record" || true)
-            [ "$(sed -E 's/^[|] ([0-9]+) .*/\1/' <<<"$rows" | tr '\n' ' ')" = '1 2 3 4 5 6 7 8 9 10 11 12 ' ] \
-              || fail "the launch record must have exactly one row for each of the 12 criteria of Section 12, in order"
-            [ -z "$(grep -Ev '[|] PASS [|]$' <<<"$rows" || true)" ] \
-              || fail "the launch record has criteria of Section 12 that are not at PASS"
-            if [ "$(grep -c '^Independent review:' <<<"$record" || true)" != 1 ] \
-              || ! grep -Eqx 'Independent review: APPROVE by [^ ].* on [0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$record"; then
-              fail "the launch record has no single independent APPROVE"
-            fi
-          fi
           # The first deployable release is the first whose docs-site/ has the deploy contract (DD.5).
           for file in docs-site/scripts/build-release.sh docs-site/scripts/check-deployment.ts docs-site/src/launch.ts; do
             git cat-file -e "$docs_sha:$file" 2>/dev/null || fail "$docs_sha has no $file; only a release with step DD.5 can be deployed"
           done
+          # Once main is launched, no deploy may serve launched = false: unlaunching needs its own
+          # decision and a release. A launched build, by tag or erratum, needs the launch record of its
+          # own commit: one PASS verdict, the naming decision (#75), exactly one PASS row for each of
+          # the 12 criteria of Section 12, and one independent APPROVE.
+          read_launch_state refs/remotes/origin/main
+          main_state=$launch_state
+          read_launch_state "$docs_sha"
+          if [ "$main_state" = true ] && [ "$launch_state" != true ]; then
+            fail "main is launched; deploying launched = false would unlaunch the site"
+          fi
+          if [ "$launch_state" = true ]; then
+            record=$(git show "$docs_sha:docs/verification/developer-docs-launch.md" 2>/dev/null) \
+              || fail "a launched build needs docs/verification/developer-docs-launch.md in its commit"
+            # Each line is counted in any form (case, emphasis, spacing) and must then be in its exact form.
+            count() { grep -Eic "$1" <<<"$record" || true; }
+            if [ "$(count '^[^[:alnum:]]*verdict[^[:alnum:]]*:')" != 1 ] || ! grep -qx 'Verdict: PASS' <<<"$record"; then
+              fail "the launch record does not say 'Verdict: PASS' exactly once"
+            fi
+            if [ "$(count '^[^[:alnum:]]*naming decision')" != 1 ] \
+              || ! grep -Eqx 'Naming decision \(#75\): [^ ].* on [0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$record" \
+              || grep -Eiq '^Naming decision \(#75\): (decision|not yet)\b' <<<"$record"; then
+              fail "the launch record does not record the naming decision (#75) exactly once, with its date"
+            fi
+            rows=$(grep -E '^[|][[:space:]]*[0-9]+[[:space:]]*[|]' <<<"$record" || true)
+            [ "$(sed -E 's/^[|] ([0-9]+) [|].*/\1/' <<<"$rows" | tr '\n' ' ')" = '1 2 3 4 5 6 7 8 9 10 11 12 ' ] \
+              || fail "the launch record must have exactly one row for each of the 12 criteria of Section 12, in order"
+            [ -z "$(grep -Ev '[|] PASS [|]$' <<<"$rows" || true)" ] \
+              || fail "the launch record has criteria of Section 12 that are not at PASS"
+            if [ "$(count '^[^[:alnum:]]*independent review[^[:alnum:]]*:')" != 1 ] \
+              || ! grep -Eqx 'Independent review: APPROVE by [^ ].* on [0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$record" \
+              || grep -q '^Independent review: APPROVE by NAME ' <<<"$record"; then
+              fail "the launch record has no single independent APPROVE"
+            fi
+          fi
           build_date=$(TZ=UTC0 git show -s --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd "$docs_sha")
           {
             echo "release_tag=$RELEASE_TAG"
