@@ -258,7 +258,7 @@
     },
     {
       "id": "request-body-limit",
-      "text": "By default a request body may hold at most 270336 bytes (264 KiB) and the serialized event data at most 262144 bytes; a larger request is refused with 413, and nothing of it is stored.",
+      "text": "By default a request body may hold at most 270336 bytes (264 KiB) and the serialised event data at most 262144 bytes; a larger request is refused with 413, and nothing of it is stored.",
       "status": "published",
       "timing": false,
       "configurable": true,
@@ -297,7 +297,7 @@
     },
     {
       "id": "replay-quota",
-      "text": "Replays have a quota of their own on top of it, 10 per 60 seconds per project by default.",
+      "text": "Replays have a quota of their own on top of the project's request quota, 10 per 60 seconds per project by default.",
       "status": "published",
       "timing": true,
       "configurable": true,
@@ -496,7 +496,7 @@
     },
     {
       "id": "delete-cancels",
-      "text": "Deleting an endpoint cancels its queued deliveries with ENDPOINT_DELETED, or dead-letters with that code those whose cycle deadline had already passed, and keeps their history; an attempt already in flight completes, so a request that was already being sent may still arrive.",
+      "text": "Deleting an endpoint cancels its queued deliveries with ENDPOINT_DELETED, a large backlog within seconds, or dead-letters with that code those whose cycle deadline had already passed, and keeps their history; an attempt already in flight completes, so a request that was already being sent may still arrive. A deleted endpoint gets no deliveries of later events, and its deliveries cannot be replayed.",
       "status": "published",
       "timing": false,
       "evidence": {
@@ -601,7 +601,7 @@
     },
     {
       "id": "sender-503-not-stored",
-      "text": "A 503 problem document from the API itself, with Retry-After, means that this request stored nothing: send the same request again, with the same Idempotency-Key, after the seconds that Retry-After gives.",
+      "text": "A 503 problem document from the API itself, with Retry-After, means that this request stored no event: send the same request again, with the same Idempotency-Key, after the seconds that Retry-After gives.",
       "status": "published",
       "timing": false,
       "evidence": {
@@ -674,7 +674,7 @@
     },
     {
       "id": "replay-conditions",
-      "text": "Only a DEAD_LETTERED delivery can be replayed, while its endpoint exists and is enabled and its event is inside the 30-day retention window: a replay of a delivery that is not dead-lettered, whose endpoint is disabled or whose event is older is refused with 409, and one whose endpoint was deleted, or that no longer exists, with 404.",
+      "text": "Only a DEAD_LETTERED delivery can be replayed, while its endpoint exists and is enabled and within 30 days of the event's acceptance: a replay of a delivery that is not dead-lettered, whose endpoint is disabled or whose event was accepted longer ago is refused with 409, and one whose endpoint was deleted, or that no longer exists, with 404.",
       "status": "published",
       "timing": false,
       "evidence": {
@@ -706,7 +706,7 @@
     },
     {
       "id": "edge-limits",
-      "text": "Responses of the public edge in front of the API carry no problem body and no X-Request-Id: 404 for the management and internal paths the edge blocks, 413 for a request body above 1 MB, and 431 or 400 for request headers above 16 KB or a malformed request, all for requests that never reach the API; and 502, 503 or 504 when the API is unreachable or does not answer in time, when the request may still have been processed.",
+      "text": "Responses of the public edge in front of the API carry no problem body and no X-Request-Id: 404 for the management and internal paths the edge blocks, 413 for a request body above 1 MB, and 431 or 400 for request headers above 16 KB or a malformed request, all for requests that never reach the API; and 502, 503 or 504 when the API is unreachable or does not answer in time, in which case the request may still have been processed.",
       "status": "published",
       "timing": false,
       "evidence": {
@@ -763,12 +763,13 @@
         ]
       },
       "pages": [
+        "docs-site/src/content/docs/concepts/delivery-lifecycle.mdx",
         "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx"
       ]
     },
     {
       "id": "url-change-retargets",
-      "text": "Changing an endpoint's URL moves its queued and scheduled deliveries to the new URL; attempts already made keep their history, and an attempt in flight completes against the URL it started with.",
+      "text": "Changing an endpoint's URL moves its queued and scheduled deliveries to the new URL, a few of them, such as one that is recording an attempt's result at that moment, within seconds; attempts already made keep their history, and an attempt in flight completes against the URL it started with, so the old URL can still receive requests for a few seconds.",
       "status": "published",
       "timing": false,
       "evidence": {

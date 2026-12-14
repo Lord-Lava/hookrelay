@@ -18,8 +18,8 @@ and `order.shipped`: an endpoint subscribes to each type it wants by its exact n
 
 ## The webhook body
 
-Each delivery's body is a JSON object with four members: the event's `eventId`, its `eventType`,
-`createdAt` (when {brand.productName} accepted the event, in UTC) and `data`, the object you sent.
+Each delivery's body is a JSON object with the members `eventId` and `eventType` of the event,
+`createdAt` (when {brand.productName} accepted it, in UTC) and `data`, the object you sent.
 Numbers in `data` keep every digit, and the order of its keys is not significant.
 <Claim id="same-webhook-id" /> Verify the signature over those bytes before you parse the JSON
 ([webhook signatures](/concepts/webhook-signatures/)). The [webhook request](/api/webhooks/event-delivered/)

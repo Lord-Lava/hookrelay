@@ -21,7 +21,7 @@
     "WORKER_SATURATED": "Nothing to do: no request was sent and no attempt was used.",
     "SIGNING_UNAVAILABLE": "Nothing to do on your side: no request was sent and no attempt was used.",
     "PREFLIGHT_FAILED": "Nothing to do on your side: no request was sent and no attempt was used.",
-    "FANOUT_BODY_MISSING": "This delivery can never be sent. Sending the event again creates a new event, with a new `eventId` and new deliveries to every endpoint subscribed to its type, so do it only when those endpoints can recognise it as a repeat, for example by an ID of your own in its data.",
+    "FANOUT_BODY_MISSING": "This delivery can never be sent. Sending the event again with a new `Idempotency-Key` creates a new event, with a new `eventId` and new deliveries to every endpoint subscribed to its type (the same key returns the original event and delivers nothing), so do it only when those endpoints can recognise it as a repeat, for example by an ID of your own in its data.",
     "RETRY_EXHAUSTED": "No attempt of the cycle succeeded. Fix the cause that the attempts' own codes show, then replay the delivery. The last attempt may have reached your endpoint without its result being recorded, so deduplicate by `webhook-id`.",
     "RETRY_HORIZON_EXPIRED": "The cycle ended before an attempt succeeded. Fix the cause that the attempts' own codes show, then replay the delivery.",
     "ENDPOINT_DISABLED_HORIZON_EXPIRED": "The endpoint was disabled for longer than the cycle lasted. Enable the endpoint, then replay the dead-lettered deliveries.",

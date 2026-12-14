@@ -9,11 +9,14 @@
 //
 // Published prose is the page minus what states no guarantee: the frontmatter (title and
 // description are topic labels), ESM (import and export blocks), headings, fenced code blocks (also
-// when indented inside a list item), inline code (except a code span that holds only a number),
-// comments, link text (a reference to another page), HTML and component tags with their attributes
-// (a card's title or description is a label), and the <Claim /> elements themselves. The text
-// between tags, such as an Aside's children, and the text of a JSX string expression are prose.
-// Numbers count in digits and in words. Synonyms without these terms ("sent again", "at once") and
+// when indented inside a list item), inline code (except a code span of a number with its unit, such
+// as `10s`, and a code span of a number before a unit of time or size, such as `300` seconds; a
+// status code before a count, a `400` request, stays code), comments, link text (a reference to
+// another page), HTML and component tags with their attributes (a card's title or description is a
+// label), and the <Claim /> elements themselves. The text between tags, such as an Aside's children,
+// and the text of a JSX string expression or of a template literal without a substitution are prose.
+// Numbers count in digits and in words: in words, any number before a unit of time or size, and any
+// number but "one" before a count. Synonyms without these terms ("sent again", "at once") and
 // unit-less limits are not caught; the register's review covers them.
 
 export interface GuaranteeTerm {
@@ -28,8 +31,12 @@ const COUNT_UNITS = ['attempts?', 'requests?', 'replays?', 'characters?', 'endpo
   'deliveries', 'delivery', 'events?', 'cycles?', 'projects?', 'members?'];
 const UNITS = [...TIME_AND_SIZE_UNITS, ...COUNT_UNITS].join('|');
 
-const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
-  'fifteen', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'ninety', 'hundred', 'thousand'].join('|');
+// "one" states no limit before a count ("one delivery for each endpoint"); every other number does.
+const NUMBER_WORDS_ABOVE_ONE = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+  'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty', 'thirty', 'forty', 'fifty',
+  'sixty', 'seventy', 'eighty', 'ninety', 'hundred', 'thousand'];
+const NUMBER_WORDS = ['one', ...NUMBER_WORDS_ABOVE_ONE].join('|');
+const SEPARATOR = '(?:[ -]|\\u00a0)';
 
 /** The guarantee terms, each with the name a violation reports. */
 export const GUARANTEE_TERMS: readonly GuaranteeTerm[] = [
@@ -43,11 +50,15 @@ export const GUARANTEE_TERMS: readonly GuaranteeTerm[] = [
   { name: 'timeout', pattern: /\btime[- ]?outs?\b|\btimes out\b|\btimed out\b|\bdeadlines?\b/i },
   { name: 'quota', pattern: /\bquotas?\b|\brate[- ]limit\w*/i },
   { name: 'number with a unit', pattern: new RegExp(`(?<![\\w.])\\d[\\d,]*(?:\\.\\d+)?(?:[ -]|\\u00a0)?(?:${UNITS})\\b`, 'i') },
-  // In words only with a unit of time or size: "one delivery for each endpoint" states no limit.
-  { name: 'number in words with a unit', pattern: new RegExp(`\\b(?:${NUMBER_WORDS})(?:[ -]|\\u00a0)(?:${TIME_AND_SIZE_UNITS.join('|')})\\b`, 'i') },
+  // In words: any number before a unit of time or size, and any number but "one" before a count.
+  { name: 'number in words with a unit', pattern: new RegExp(`\\b(?:(?:${NUMBER_WORDS})${SEPARATOR}(?:${TIME_AND_SIZE_UNITS.join('|')})`
+    + `|(?:${NUMBER_WORDS_ABOVE_ONE.join('|')})${SEPARATOR}(?:${COUNT_UNITS.join('|')}))\\b`, 'i') },
   { name: 'percentage', pattern: /(?<![\w.])\d+(?:\.\d+)?[ \u00a0]?%/ },
   { name: 'port', pattern: /\bport \d+\b/i },
 ];
+
+const CODE_SPAN_NUMBER_AND_UNIT = new RegExp(`\`(\\d[\\d,]*(?:\\.\\d+)?${SEPARATOR}?(?:${UNITS}))\``, 'gi');
+const CODE_SPAN_NUMBER_BEFORE_TIME_OR_SIZE = new RegExp(`\`(\\d[\\d,.]*)\`(?=${SEPARATOR}?(?:${TIME_AND_SIZE_UNITS.join('|')})\\b)`, 'gi');
 
 export interface Paragraph {
   /** The 1-based line of the source where the paragraph starts. */
@@ -120,8 +131,13 @@ export function prose(source: string): Paragraph[] {
   text = blank(text, /\{\/\*[\s\S]*?\*\/\}|<!--[\s\S]*?-->/g);
   text = blank(text, /^[ \t]*#{1,6}[ \t][^\n]*$/gm);
   text = blank(text, /<Claim\b[^>]*\/>/g);
-  // A number in a code span still counts (`300` seconds); any other code span is not prose.
-  text = text.replace(/`(\d[\d,.]*)`/g, (_, number: string) => ` ${number} `);
+  // A template literal without a substitution, such as {`10 seconds`}, is published text.
+  text = text.replace(/\{\s*`([^`${}\n]*)`\s*\}/g, (_, value: string) => ` ${value} `);
+  // A code span of a number with its unit (`10s`, `300 seconds`) is prose, and so is a code span of
+  // a number before a unit of time or size (`300` seconds); a status code before a count (a `400`
+  // request) is not. Any other code span is not prose.
+  text = text.replace(CODE_SPAN_NUMBER_AND_UNIT, (_, value: string) => ` ${value} `);
+  text = text.replace(CODE_SPAN_NUMBER_BEFORE_TIME_OR_SIZE, (_, number: string) => ` ${number} `);
   text = blank(text, /`[^`\n]*`/g);
   // A JSX string expression such as {'10 seconds'} is published text.
   text = text.replace(/\{\s*(['"])([^'"{}\n]*)\1\s*\}/g, (_, _quote: string, value: string) => ` ${value} `);

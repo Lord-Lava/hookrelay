@@ -40,8 +40,9 @@ reach. <Claim id="endpoint-url-rules" /> To receive webhooks on your own machine
      <Code code={environment} lang="sh" />
    </div>
 
-   This puts the key into your shell's history; on a shared machine, set `API_KEY` with
-   `read -rs API_KEY` instead.
+   This line keeps the key in your shell's history. To keep it out, leave the placeholder in the
+   line and run `read -rs API_KEY` after it, then paste the key; do the same for `WEBHOOK_SECRET` in
+   step 6.
 
    Then send one event:
 

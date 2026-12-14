@@ -8,9 +8,9 @@ import Claim from '../../../components/Claim.astro';
 import DeliveryStates from '../../../components/concepts/DeliveryStates.astro';
 import { brand } from '../../../brand.ts';
 
-When {brand.productName} accepts an event, it creates one delivery for each enabled endpoint that is
-subscribed to the event's type: the event's fan-out. A delivery carries that event to that endpoint,
-and its `webhook-id` header is the delivery's ID.
+{brand.productName} fans out each event it accepts: it creates one delivery for each endpoint
+subscribed to the event's type. <Claim id="subscription-fanout" /> A delivery carries that event to
+that endpoint, and its `webhook-id` header is the delivery's ID.
 
 ## States
 

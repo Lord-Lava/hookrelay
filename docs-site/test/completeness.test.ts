@@ -254,6 +254,18 @@ describe('completeness of the lifecycle page and the troubleshooting guide', () 
     assert.deepEqual(problems, [`completeness: ${LIFECYCLE_ROUTE} does not draw the transition PENDING -> DELIVERED`]);
   });
 
+  test('givenLifecycleDiagramWithAnIllegalTransition_whenCompletenessChecked_thenFails', () => {
+    // Given: the diagram also draws DELIVERED -> PENDING, which the contract does not allow
+    const drawn = page('<p data-state="PENDING">PENDING</p><p data-state="DELIVERED">DELIVERED</p>'
+      + '<path data-from="PENDING" data-to="DELIVERED" /><path data-from="DELIVERED" data-to="PENDING" />');
+
+    // When
+    const problems = conceptProblems(schemas, { [LIFECYCLE_ROUTE]: drawn, [TROUBLESHOOTING_ROUTE]: troubleshooting }, remedies);
+
+    // Then
+    assert.deepEqual(problems, [`completeness: ${LIFECYCLE_ROUTE} draws DELIVERED -> PENDING, which is not a legal transition`]);
+  });
+
   test('givenRemedyShownOnlyInAnotherCodesSection_whenCompletenessChecked_thenFails', () => {
     // Given: both codes have the same remedy, and only the first section shows it
     const same = { HTTP_5XX: 'Nothing to do.', ENDPOINT_DELETED: 'Nothing to do.' };

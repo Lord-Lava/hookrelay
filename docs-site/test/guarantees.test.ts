@@ -125,10 +125,34 @@ describe('guarantee vocabulary', () => {
       // When / Then
       assert.equal(lint(sentence).length, 1, sentence);
     }
-    // And: a count in words states no limit ("one delivery for each endpoint")
-    for (const sentence of ['It creates one delivery for each endpoint.', 'The body has four members.']) {
+    // And: "one" before a count states no limit ("one delivery for each endpoint")
+    for (const sentence of ['It creates one delivery for each endpoint.', 'Each key belongs to one project.']) {
       assert.deepEqual(lint(sentence), [], sentence);
     }
+  });
+
+  test('givenNumberAndUnitInOneCodeSpan_whenChecked_thenFails', () => {
+    for (const sentence of ['Attempts end after `10s`.', 'Keep ids for `24h`.', 'Wait `300 seconds`.']) {
+      assert.equal(lint(sentence).length, 1, sentence);
+    }
+  });
+
+  test('givenCountInWordsWithACountUnit_whenChecked_thenFails', () => {
+    // Given: limits stated as counts in words, including the teens and the tens
+    for (const sentence of ['A cycle has eight attempts.', 'Up to five requests.', 'At most a thousand endpoints.',
+      'It waits thirteen days.', 'It waits seventy minutes.', 'After eighty seconds.']) {
+      // When / Then
+      assert.equal(lint(sentence).length, 1, sentence);
+    }
+  });
+
+  test('givenTemplateLiteralExpression_whenChecked_thenItsTextIsChecked', () => {
+    assert.equal(lint('Attempts end after {`10 seconds`}.').length, 1);
+  });
+
+  test('givenStatusCodeInCodeSpanBeforeACountUnit_whenChecked_thenPasses', () => {
+    // Given: a status code names a response, it states no limit
+    assert.deepEqual(lint('A `400` request is refused, and a `404` response names nothing.'), []);
   });
 
   test('givenTextOfJsxChildren_whenChecked_thenChecked', () => {

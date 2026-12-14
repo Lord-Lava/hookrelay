@@ -15,9 +15,10 @@
 //     every schema that a public operation or the webhook request references (transitively) has its
 //     anchor on the schemas page.
 //   - concepts and guides (DD.3): the lifecycle page shows every DeliveryStatus value, in its diagram
-//     (a data-state node) and its text; every DeliveryErrorCode row has a remedy in remedies.json,
-//     no remedy names a code the table does not have, and the troubleshooting guide has a row for
-//     every code (its code-… anchor) that shows the code's remedy.
+//     (a data-state node) and its text, and its diagram draws every legal transition and no other
+//     (data-from and data-to edges); every DeliveryErrorCode row has a remedy in remedies.json, no
+//     remedy names a code the table does not have, and the troubleshooting guide has a section for
+//     every code (its code-… anchor) that shows the code's own remedy.
 // The errors-reference rule (every status of every operation in the errors reference) starts with
 // DD.4.
 import { readdirSync, readFileSync } from 'node:fs';
@@ -174,7 +175,13 @@ export function conceptProblems(schemas: Record<string, JsonObject>, pages: Reco
     problems.push(`completeness: the lifecycle page ${LIFECYCLE_ROUTE} is not built`);
   } else {
     const text = readable(LIFECYCLE_ROUTE, () => flatText(lifecycle), problems);
-    for (const state of deliveryStates(schemas)) {
+    const states = deliveryStates(schemas);
+    for (const edge of lifecycle.matchAll(/data-from="([^"]*)" data-to="([^"]*)"/g)) {
+      if (!states.some((state) => state.name === edge[1] && state.next.includes(edge[2]!))) {
+        problems.push(`completeness: ${LIFECYCLE_ROUTE} draws ${edge[1]} -> ${edge[2]}, which is not a legal transition`);
+      }
+    }
+    for (const state of states) {
       if (text !== null && (!lifecycle.includes(`data-state="${state.name}"`) || !text.includes(state.name))) {
         problems.push(`completeness: ${LIFECYCLE_ROUTE} does not show the delivery state ${state.name}`);
       }

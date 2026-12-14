@@ -5,8 +5,8 @@
 // Content lint over src/content/ (the rules of scripts/check-docs-placeholders.py that apply to
 // pages; that script also covers these files): no {{...}} template residue, no standalone TODO,
 // TBD, FIXME or XXX marker, no raw HTML <script> or <style> in a page (CSP, Section 9), no
-// set:html (an unescaped HTML sink), no expression of the page's own imports inside a code span (MDX
-// shows it as written), no page without a title and a description, and no guarantee
+// set:html (an unescaped HTML sink), no expression of the page's own imports or exports inside a
+// code span or a fenced block (MDX shows both as written), no page without a title and a description, and no guarantee
 // term outside <Claim id="…" /> (scripts/lib/guarantees.ts: every reliability or limit statement
 // comes from the register, claims.json; DD.3 acceptance criterion 1), which also covers the written
 // remedies of remedies.json. The components
@@ -49,7 +49,8 @@ export function lintComponents(files: Record<string, string>): string[] {
  */
 export function pageBindings(text: string): string[] {
   const names = new Set<string>();
-  for (const match of text.matchAll(/^import\s+([^'"\n]+?)\s+from\s/gm)) {
+  // An import's names may span lines: import {\n  brand,\n} from '…'.
+  for (const match of text.matchAll(/^import\s+([^'"]+?)\s+from\s/gm)) {
     for (const part of match[1]!.replace(/[{}]/g, ',').split(',')) {
       const name = part.trim().split(/\s+as\s+/).pop()?.trim();
       if (name && /^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
@@ -63,7 +64,26 @@ export function lintContent(files: Record<string, string>): string[] {
   const violations: string[] = [];
   for (const [file, text] of Object.entries(files)) {
     const bindings = pageBindings(text);
+    let fence: { char: string; length: number } | null = null;
     text.split('\n').forEach((line, index) => {
+      // A fenced block is shown as written, expressions included.
+      const marker = /^[ \t]*(`{3,}|~{3,})/.exec(line);
+      if (fence !== null) {
+        if (marker && marker[1]![0] === fence.char && marker[1]!.length >= fence.length && /^[ \t]*[`~]+[ \t]*$/.test(line)) {
+          fence = null;
+          return;
+        }
+        for (const expression of line.matchAll(/\{\s*([A-Za-z_$][\w$]*)/g)) {
+          if (bindings.includes(expression[1]!)) {
+            violations.push(`lint: ${file}:${index + 1}: unevaluated-expression: a fenced block shows {${expression[1]}…} as written; use <Code code={…} />`);
+          }
+        }
+        return;
+      }
+      if (marker) {
+        fence = { char: marker[1]![0]!, length: marker[1]!.length };
+        return;
+      }
       // ESM lines are JavaScript: their backticks are template literals, not code spans.
       if (/^(?:import|export)\b/.test(line)) return;
       for (const span of line.matchAll(/`[^`\n]*`/g)) {

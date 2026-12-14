@@ -42,6 +42,27 @@ describe('content lint', () => {
     assert.deepEqual(lintContent({ 'a.mdx': `${page}The dashboard is at <code>{brand.hosts.dashboard}</code>.\n` }), []);
   });
 
+  test('givenMultiLineImport_whenItsNameIsInInlineCode_thenFails', () => {
+    // Given: the binding is imported over several lines
+    const page = `${FRONTMATTER}import {\n  brand,\n  origins,\n} from '../brand.ts';\n\nOpen \`{origins.dashboard}\`.\n`;
+
+    // When / Then
+    assert.equal(lintContent({ 'a.mdx': page }).filter((violation) => violation.includes('unevaluated-expression')).length, 1);
+  });
+
+  test('givenExpressionInFencedCode_whenLinted_thenFails', () => {
+    // Given: MDX shows a fenced block as written, expressions included
+    const page = `${FRONTMATTER}import { origins } from '../brand.ts';\n\n\`\`\`sh\ncurl "{origins.api}/v1/events"\n\`\`\`\n`;
+
+    // When
+    const violations = lintContent({ 'a.mdx': page }).filter((violation) => violation.includes('unevaluated-expression'));
+
+    // Then: the fence line is reported; a JSON object in a fence is not an expression of the page
+    assert.equal(violations.length, 1, violations.join('\n'));
+    assert.match(violations[0]!, /a\.mdx:8:/);
+    assert.deepEqual(lintContent({ 'a.mdx': `${FRONTMATTER}import { origins } from '../brand.ts';\n\n\`\`\`json\n{"origins": 1}\n\`\`\`\n` }), []);
+  });
+
   test('givenPageWithoutDescription_whenLinted_thenFails', () => {
     assert.ok(lintContent({ 'a.mdx': '---\ntitle: Page\n---\nText\n' }).some((violation) => violation.includes('no description')));
   });
