@@ -47,8 +47,8 @@ describe('future references of a release build', () => {
     // Then
     assert.deepEqual(problems, [
       "release-refs: /guides/pause/index.html names the operation pauseEndpoint, which the documented release's contract does not have",
-      "release-refs: /guides/pause/index.html names the path /v1/endpoints/{endpointId}/pause, which the documented release's contract does not have",
-      "release-refs: /guides/pause/index.html names the reference page of pauseEndpoint, which the documented release's contract does not have",
+      "release-refs: /guides/pause/index.html names the operation POST /v1/endpoints/{endpointId}/pause, which the documented release's contract does not have",
+      "release-refs: /guides/pause/index.html names the reference page of /api/endpoints/pause-endpoint/, which the documented release's contract does not have",
     ]);
   });
 
@@ -74,4 +74,36 @@ describe('future references of a release build', () => {
     assert.deepEqual(run(pages), []);
     assert.deepEqual(run({ '/z/index.html': page('<p>pauseEndpoint</p>') }, projection()), []);
   });
+
+  // ==================== REVIEW FIXES (DD.4 review M3) ====================
+
+  test('givenPageNamingAnOperationNoContractHas_whenReleaseBuildChecked_thenFailsEvenWhenTheDocsCommitIsTheTag', () => {
+    // Given: the docs commit is the tag itself (no future identifiers), and a page names a made-up operation
+    const pages = { '/x/index.html': page('<p>Send <code>POST /v1/widgets</code>, read <code>/v1/widgets/{widgetId}</code>, '
+      + 'or <code>GET /v1/endpoints/{endpointId}?expand=all</code> and <a href="/api/endpoints/delete-endpoint/">delete</a>.</p>') };
+
+    // When
+    const problems = run(pages, projection());
+
+    // Then
+    assert.deepEqual(problems, [
+      "release-refs: /x/index.html names the operation POST /v1/widgets, which the documented release's contract does not have",
+      "release-refs: /x/index.html names the path /v1/widgets/{widgetId}, which the documented release's contract does not have",
+      "release-refs: /x/index.html names the reference page of /api/endpoints/delete-endpoint/, which the documented release's contract does not have",
+    ]);
+  });
+
+  test('givenRenamedOperationIdOnTheSameMethodAndPath_whenChecked_thenItsSignatureIsNotAFutureReference', () => {
+    // Given: the later contract renames getEndpoint to readEndpoint, same GET path
+    const renamed = projection();
+    const operation = ((renamed.paths as Record<string, Record<string, Record<string, unknown>>>)['/v1/endpoints/{endpointId}']!).get!;
+    operation.operationId = 'readEndpoint';
+
+    // When
+    const problems = run({ '/y/index.html': page('<p><code>GET /v1/endpoints/{endpointId}</code> reads one; a lowercase enum value production is prose.</p>') }, renamed);
+
+    // Then
+    assert.deepEqual(problems, []);
+  });
 });
+

@@ -21,7 +21,9 @@
 // twice before use: against the SHA-256 of its .sha256 file, and against the SHA-256 that the served
 // versions.json of the current deployment records (Section 8.3: the .sha256 file on the same release
 // is not an independent trust anchor, the served manifest is the lasting second record). The first
-// deployment has no served manifest and keeps no older version.
+// deployment has no served manifest and keeps no older version. When a served manifest exists it also
+// decides which older versions are kept: exactly those that select() derives from the versions it
+// serves; and a release older than its latest is refused (a backport never replaces the latest).
 //
 // The combined tree: latest's dist/ unchanged at the root, plus for each older version its tree under
 // /vX.Y/ without its _headers (Cloudflare reads only the root's), with its release.json; a combined
@@ -311,6 +313,21 @@ export function assemble(options: AssembleOptions): { problems: string[]; manife
   const lines = older.map(({ entry }) => line(entry.tag));
   for (const duplicate of lines.filter((value, index) => lines.indexOf(value) !== index)) problems.push(`versions: two artefacts of the line ${duplicate}`);
   if (older.length > KEPT_OLDER_LINES) problems.push(`versions: ${older.length} older versions, at most ${KEPT_OLDER_LINES} are kept`);
+  // The served deployment decides what is kept: exactly what select() derives from the versions it
+  // serves, and never an R older than its latest (a backport does not replace the latest documentation).
+  if (served !== null) {
+    const servedTags = [served.latest?.tag, ...(served.versions ?? []).map((entry) => entry.tag)].filter((tag): tag is string => typeof tag === 'string' && TAG.test(tag));
+    if (served.latest?.tag && TAG.test(served.latest.tag) && compareVersions(release, served.latest.tag) < 0) {
+      return { problems: [`versions: ${release} is older than the served latest release ${served.latest.tag}; a backport never replaces the latest documentation`] };
+    }
+    const expected = select(release, servedTags);
+    const provided = older.map(({ entry }) => entry.tag).sort(compareVersions);
+    if (provided.length === 0 && expected.length > 0) {
+      for (const tag of expected) problems.push(`versions: the served deployment keeps ${tag}, so this build must keep it too; its artefact is missing`);
+    } else if (JSON.stringify(provided) !== JSON.stringify([...expected].sort(compareVersions))) {
+      problems.push(`versions: the older versions must be exactly [${[...expected].sort(compareVersions).join(', ')}] (from the served versions.json), got [${provided.join(', ')}]`);
+    }
+  }
   if (problems.length > 0) return { problems };
 
   rmSync(options.out, { recursive: true, force: true });

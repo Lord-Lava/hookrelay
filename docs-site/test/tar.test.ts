@@ -91,5 +91,9 @@ describe('tar', () => {
     assert.throws(() => readEntries(duplicate), /has it twice/);
     const nested = pack([{ path: 'a', type: 'file', data: Buffer.from('1') }, { path: 'a/b', type: 'file', data: Buffer.from('2') }]);
     assert.throws(() => readEntries(nested), /a parent path is a file/);
+    // and the other order (DD.4 review L6): a file whose path an earlier entry already used as a directory
+    const parentLater = Buffer.concat([pack([{ path: 'a/b', type: 'file', data: Buffer.from('2') }]).subarray(0, 1024),
+      pack([{ path: 'a', type: 'file', data: Buffer.from('1') }])]);
+    assert.throws(() => readEntries(parentLater), /an earlier entry uses it as a directory/);
   });
 });

@@ -4,16 +4,17 @@
 //
 // A build for release tag R reads its contract sources at R, but its pages come from the docs commit
 // C, which can be later than R (an erratum). The `since` filter keeps content written for later
-// releases out of R's build; this check catches what the filter cannot: a page of R's build that
-// still names an operation, a path, a schema, a field, an error code or an enum value that C's
-// contract has and R's does not. The difference of the two public projections is the set of future
-// identifiers, and the build fails when any built page names one:
-//   - an operationId, a delivery error code or an enum value as a word anywhere in the page's text;
-//   - an operation's "METHOD path", or a path that R has no operation on in a code span;
-//   - a schema or a field name as the whole text of a code span (`Delivery`, `lastErrorCode`), or as
-//     `Schema.field`;
-//   - a link to the reference page of an operation that R does not have.
-// When C equals R the set is empty. An unreleased preview documents C itself and is not checked.
+// releases out of R's build; this check catches what the filter cannot. A page of R's build fails
+// when it names:
+//   - an operation "METHOD /v1/..." that R's projection does not have (a query string is ignored;
+//     HEAD counts as the GET of its path), a code span that is a /v1/ path R has no operation on, or
+//     a link to an operation or webhook reference page that R's projection does not generate: these
+//     hold whatever C is, also when C equals R;
+//   - an identifier that C's contract has and R's does not (the difference of the two public
+//     projections): an operationId, a delivery error code or an upper-case enum value as a word, and
+//     a schema, a field or another enum value as the whole text of a code span (`Delivery`,
+//     `lastErrorCode`), or a field as `Schema.field`.
+// An unreleased preview documents C itself and is not checked.
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -33,6 +34,10 @@ export interface ContractIdentifiers {
   routes: Map<string, string>;
   /** The operations' path templates. */
   paths: Set<string>;
+  /** Every "METHOD path" of the operations. */
+  signatures: Set<string>;
+  /** Every generated reference route of the operations and webhook requests. */
+  referenceRoutes: Set<string>;
   schemas: Set<string>;
   fields: Set<string>;
   errorCodes: Set<string>;
@@ -78,6 +83,8 @@ export function contractIdentifiers(projection: JsonObject): ContractIdentifiers
     operations: new Map(model.operations.map((operation) => [operation.operationId, `${operation.method.toUpperCase()} ${operation.path}`])),
     routes: new Map(model.operations.map((operation) => [operation.operationId, operation.route])),
     paths: new Set(model.operations.map((operation) => operation.path)),
+    signatures: new Set(model.operations.map((operation) => `${operation.method.toUpperCase()} ${operation.path}`)),
+    referenceRoutes: new Set([...model.operations.map((operation) => operation.route), ...model.webhooks.map((webhook) => webhook.route)]),
     schemas: new Set(Object.keys(model.schemas)),
     fields,
     errorCodes: new Set(errorCodeRows(model.schemas).map((row) => row.code)),
@@ -93,6 +100,8 @@ export function futureIdentifiers(current: ContractIdentifiers, release: Contrac
     operations,
     routes: new Map([...current.routes].filter(([operationId]) => operations.has(operationId))),
     paths: minus(current.paths, release.paths),
+    signatures: minus(current.signatures, release.signatures),
+    referenceRoutes: minus(current.referenceRoutes, release.referenceRoutes),
     schemas: minus(current.schemas, release.schemas),
     fields: minus(current.fields, release.fields),
     errorCodes: minus(current.errorCodes, release.errorCodes),
@@ -109,8 +118,11 @@ function hasWord(text: string, word: string): boolean {
   return new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(word)}(?![A-Za-z0-9_])`).test(text);
 }
 
-/** The problems of one built page (its route and HTML) against the future identifiers. */
-export function pageProblems(route: string, html: string, future: ContractIdentifiers): string[] {
+const SIGNATURE = /\b(GET|POST|PUT|PATCH|DELETE|HEAD) (\/v1\/[^\s?#"'<>)\],;]*[^\s?#"'<>)\],;.])/g;
+const REFERENCE_LINK = /\shref="(\/api\/[a-z0-9-]+\/[a-z0-9-]+\/)(?:#[^"]*)?"/g;
+
+/** The problems of one built page (its route and HTML) against the release's contract and the future identifiers. */
+export function pageProblems(route: string, html: string, release: ContractIdentifiers, future: ContractIdentifiers): string[] {
   const problems: string[] = [];
   let text: string;
   let codes: string[];
@@ -122,23 +134,33 @@ export function pageProblems(route: string, html: string, future: ContractIdenti
     return [`release-refs: ${route}: ${error.message}`];
   }
   const found = (kind: string, name: string) => problems.push(`release-refs: ${route} names the ${kind} ${name}, which the documented release's contract does not have`);
-  for (const [operationId, signature] of future.operations) {
-    if (hasWord(text, operationId)) found('operation', operationId);
-    else if (text.includes(signature)) found('operation', signature);
+  const seen = new Set<string>();
+  const once = (kind: string, name: string) => {
+    if (!seen.has(`${kind} ${name}`)) found(kind, name);
+    seen.add(`${kind} ${name}`);
+  };
+  for (const operationId of future.operations.keys()) if (hasWord(text, operationId)) once('operation', operationId);
+  for (const match of text.matchAll(SIGNATURE)) {
+    const [method, pathTemplate] = [match[1]!, match[2]!];
+    const known = release.signatures.has(`${method} ${pathTemplate}`) || (method === 'HEAD' && release.signatures.has(`GET ${pathTemplate}`));
+    if (!known) once('operation', `${method} ${pathTemplate}`);
   }
-  for (const pathTemplate of future.paths) {
-    if (codes.some((code) => code.includes(pathTemplate))) found('path', pathTemplate);
+  for (const code of codes) {
+    const pathTemplate = /^\/v1\/[^\s?#]*/.exec(code)?.[0];
+    if (pathTemplate !== undefined && pathTemplate === code.split('?')[0] && !release.paths.has(pathTemplate)) once('path', pathTemplate);
   }
-  for (const [operationId, route] of future.routes) {
-    if (html.includes(`href="${route}`)) found('reference page of', operationId);
+  for (const match of html.matchAll(REFERENCE_LINK)) {
+    if (!release.referenceRoutes.has(match[1]!)) once('reference page of', match[1]!);
   }
-  for (const code of future.errorCodes) if (hasWord(text, code)) found('delivery error code', code);
-  for (const value of future.enumValues) if (hasWord(text, value)) found('value', value);
+  for (const code of future.errorCodes) if (hasWord(text, code)) once('delivery error code', code);
+  for (const value of future.enumValues) {
+    if (/^[A-Z][A-Z0-9_]*$/.test(value) ? hasWord(text, value) : codes.includes(value)) once('value', value);
+  }
   for (const code of new Set(codes)) {
     const [schema, field] = code.split('.');
-    if (future.schemas.has(code)) found('schema', code);
-    else if (future.fields.has(code)) found('field', code);
-    else if (field !== undefined && schema !== undefined && /^[A-Z]\w*$/.test(schema) && future.fields.has(field)) found('field', code);
+    if (future.schemas.has(code)) once('schema', code);
+    else if (future.fields.has(code)) once('field', code);
+    else if (field !== undefined && schema !== undefined && /^[A-Z]\w*$/.test(schema) && future.fields.has(field)) once('field', code);
   }
   return problems;
 }
@@ -151,8 +173,9 @@ function htmlFiles(directory: string): string[] {
 }
 
 export function check(pages: Record<string, string>, current: JsonObject, release: JsonObject): string[] {
-  const future = futureIdentifiers(contractIdentifiers(current), contractIdentifiers(release));
-  return Object.entries(pages).flatMap(([route, html]) => pageProblems(route, html, future));
+  const releaseIdentifiers = contractIdentifiers(release);
+  const future = futureIdentifiers(contractIdentifiers(current), releaseIdentifiers);
+  return Object.entries(pages).flatMap(([route, html]) => pageProblems(route, html, releaseIdentifiers, future));
 }
 
 export function main(argv: string[] = process.argv.slice(2)): number {

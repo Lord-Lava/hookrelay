@@ -68,6 +68,7 @@ export function lintContent(files: Record<string, string>): string[] {
     // How many <Since> elements are open (step DD.4): Starlight's table of contents lists a Markdown
     // heading even when <Since> drops it from the build, so a heading there must be an HTML heading.
     let since = 0;
+    let sinceTag = false;
     text.split('\n').forEach((line, index) => {
       // A fenced block is shown as written, expressions included.
       const marker = /^[ \t]*(`{3,}|~{3,})/.exec(line);
@@ -89,7 +90,20 @@ export function lintContent(files: Record<string, string>): string[] {
       }
       // ESM lines are JavaScript: their backticks are template literals, not code spans.
       if (/^(?:import|export)\b/.test(line)) return;
-      since += (line.match(/<Since\b[^>]*[^/]>|<Since>/g) ?? []).length - (line.match(/<\/Since>/g) ?? []).length;
+      // An opening tag may span lines (<Since\n  version="…"\n>); one that closes itself (<Since … />) opens nothing.
+      let rest = line;
+      if (sinceTag) {
+        const end = rest.indexOf('>');
+        if (end < 0) return;
+        if (rest[end - 1] !== '/') since += 1;
+        sinceTag = false;
+        rest = rest.slice(end + 1);
+      }
+      for (const match of rest.matchAll(/<Since\b([^>]*)(>?)/g)) {
+        if (match[2] === '') sinceTag = true;
+        else if (!match[1]!.trimEnd().endsWith('/')) since += 1;
+      }
+      since -= (rest.match(/<\/Since>/g) ?? []).length;
       if (since > 0 && /^ {0,3}#{1,6}[ \t]/.test(line)) {
         violations.push(`lint: ${file}:${index + 1}: heading-in-since: a Markdown heading inside <Since> stays in the table of contents when the build drops it; use an HTML heading`);
       }

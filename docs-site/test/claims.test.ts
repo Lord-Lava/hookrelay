@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { applyBrandTokens } from '../src/brand.ts';
-import { check, forbiddenClaims, numbersOf, type Claim, type Inputs } from '../scripts/check-claims.ts';
+import { check, forbiddenClaims, numbersOf, resolvePointer, type Claim, type Inputs } from '../scripts/check-claims.ts';
 
 const CONTRACT = '# Receiver\n\n## 6. Replay protection\n\n- Reject a request when `|now - webhook-timestamp| > 300` seconds.\n\n## 7. Retries\n\nDelivery is at least once.\n';
 const PAGE = 'docs-site/src/content/docs/concepts/webhook-signatures.mdx';
@@ -143,6 +143,17 @@ describe('claims of a later release', () => {
       // Then
       assert.deepEqual(problems, ['claims: deprecation-notice: the value 90 does not occur in the cited contract text'], String(release));
     }
+  });
+});
+
+describe('claims backed by the security policy', () => {
+  test('givenSecurityPolicyPointer_whenResolved_thenTheSectionUnderItsHeading', () => {
+    // Given: SECURITY.md is a published source (the support page, DD.4 review L5)
+    const policy = '# Security policy\n\n## Reporting a vulnerability\n\nUse the form.\n\n## What to expect\n\n| Acknowledgement | within 3 business days |\n\n## Scope\n\nIn scope.\n';
+
+    // Then
+    assert.equal(resolvePointer('SECURITY.md#what-to-expect', { 'SECURITY.md': policy }), '| Acknowledgement | within 3 business days |');
+    assert.equal(resolvePointer('SECURITY.md#no-such-heading', { 'SECURITY.md': policy }), null);
   });
 });
 

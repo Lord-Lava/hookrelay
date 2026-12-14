@@ -9,7 +9,7 @@
 // unpack(): reads such an archive and refuses anything that could leave or alter the target
 // directory or ship something other than static files: a symbolic or hard link, a device, a FIFO,
 // an absolute path, a `..` segment, a path that is not normalised, a duplicate path, a file inside a
-// path already written as a file, a bad checksum, a truncated entry, data after the end, and an
+// path already written as a file, a file at a path that an earlier entry used as a directory, a bad checksum, a truncated entry, data after the end, and an
 // unsupported (pax or GNU) header.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
@@ -126,6 +126,8 @@ function safePath(name: string): boolean {
 export function readEntries(archive: Buffer): TarEntry[] {
   const entries: TarEntry[] = [];
   const seen = new Map<string, TarEntry['type']>();
+  // Every directory that an entry's path implies, whether or not the archive lists it.
+  const implied = new Set<string>();
   let offset = 0;
   for (;;) {
     if (offset + BLOCK > archive.length) throw new Error('tar: the archive is truncated (no end marker)');
@@ -151,6 +153,8 @@ export function readEntries(archive: Buffer): TarEntry[] {
     if (seen.has(name)) throw new Error(`tar: ${name}: the archive has it twice`);
     const parents = name.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/'));
     if (parents.some((parent) => seen.get(parent) === 'file')) throw new Error(`tar: ${name}: a parent path is a file`);
+    if (type === 'file' && implied.has(name)) throw new Error(`tar: ${name}: a file, but an earlier entry uses it as a directory`);
+    parents.forEach((parent) => implied.add(parent));
     const size = number(block, 124, 12, label);
     if (type === 'directory' && size !== 0) throw new Error(`tar: ${name}: a directory with data`);
     const start = offset + BLOCK;

@@ -81,4 +81,44 @@ describe('changelog', () => {
     const problems = check(inputs((value) => { value.tags = []; value.release = null; }));
     assert.ok(problems[0]!.includes('the repository has no release tag'), problems.join('\n'));
   });
+
+  // ==================== REVIEW FIXES (DD.4 review H1, M4, L4) ====================
+
+  test('givenPreviewAfterATagWithoutItsEntry_whenChecked_thenNotAFailure', () => {
+    // Given: main after v0.3.2 was tagged without its entry (a preview runs on every pull request, and
+    // the documentation gates must never block product work, D-DD25)
+    const problems = check(inputs((value) => {
+      value.release = null;
+      value.entries = [entry('v0.3.1')];
+      value.changelogPage = page('<li data-release="v0.3.1"></li>');
+      value.builtRoutes = new Set(['/changelog/', '/changelog/v0.3.1/']);
+    }));
+
+    // Then: the release build of that tag fails instead (givenDocumentedTagWithoutEntry_whenChecked_thenFails)
+    assert.deepEqual(problems, []);
+  });
+
+  test('givenReleaseBuildKeepingAnEntryOfAReleaseThatNeverExisted_whenChecked_thenFails', () => {
+    // Given: the next release was tagged v0.4.0, not v0.3.3, and v0.3.3's entry is still there
+    const problems = check(inputs((value) => {
+      value.tags = [...value.tags, 'v0.4.0'];
+      value.release = 'v0.4.0';
+      value.entries = [...value.entries, entry('v0.4.0')];
+      value.contractVersions['v0.4.0'] = '0.2.0';
+      value.changelogPage = page(['v0.4.0', 'v0.3.3', 'v0.3.2', 'v0.3.1'].map((tag) => `<li data-release="${tag}"></li>`).join(''));
+      value.builtRoutes = new Set(['/changelog/', ...['v0.4.0', 'v0.3.3', 'v0.3.2', 'v0.3.1'].map((tag) => `/changelog/${tag}/`)]);
+    }));
+
+    // Then
+    assert.deepEqual(problems, ['changelog: the build of v0.4.0 keeps the entry v0.3.3, which is no release tag']);
+  });
+
+  test('givenErratumThatChangesTheChangelog_whenChecked_thenFails', () => {
+    // Given: a release build whose docs commit is later than the tag and changed an entry (Section 8.3)
+    const problems = check(inputs((value) => { value.erratumChangelogChanges = ['docs-site/src/content/docs/changelog/v0.3.2.md']; }));
+
+    // Then
+    assert.deepEqual(problems, ['changelog: an erratum never changes the changelog, but the docs commit changed docs-site/src/content/docs/changelog/v0.3.2.md since v0.3.2']);
+  });
 });
+

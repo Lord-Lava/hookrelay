@@ -7,7 +7,8 @@
 # the build job of docs-deploy.yml runs it (DD.5): the docs-site/ tree checked out at the docs commit
 # C, the contract sources read at R (DOCS_CONTRACT_REF, R unless set), and the kept older versions'
 # release artefacts in --older (docs-site-vX.Y.Z.tar and its .sha256, downloaded from their GitHub
-# releases) with the served versions.json of the current deployment (--served-manifest). It runs, in
+# releases) with the served versions.json of the current deployment (--served-manifest, whenever one
+# is served: it decides which older versions must be kept). It runs, in
 # this order, and stops at the first failure:
 #   1. R's archived copy (DOCS_ARCHIVE=1, served under /vX.Y/ once a later line is the latest), its
 #      publication scan with its own module graph;
@@ -70,7 +71,8 @@ python3 ../scripts/check-docs-site-links.py --dist "$out/archive-check"
 
 step "4. the combined tree and the release artefact"
 args=(assemble --latest dist --archive "$out/archive" --out "$out/site" --artefact "$out/docs-site-$DOCS_RELEASE_TAG.tar")
-if [ -n "$older" ]; then args+=(--older "$older" --served-manifest "$served"); fi
+if [ -n "$older" ]; then args+=(--older "$older"); fi
+if [ -n "$served" ]; then args+=(--served-manifest "$served"); fi
 node scripts/assemble-versions.ts "${args[@]}"
 
 step "5. checks of the combined tree, then the upload"

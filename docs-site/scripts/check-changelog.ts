@@ -2,9 +2,14 @@
 //
 // Usage (from docs-site/, after the build): node scripts/check-changelog.ts [--dist DIR]
 //
-// Every documented release tag has an entry: each tag vX.Y.Z of the repository from FIRST_DOCUMENTED
-// (v0.3.1, D-DD24) up to the build's release (for an unreleased preview: up to the newest tag) needs
-// src/content/docs/changelog/vX.Y.Z.md. Each entry's frontmatter names its release (`release`,
+// Every documented release tag has an entry: in a release build, each tag vX.Y.Z of the repository
+// from FIRST_DOCUMENTED (v0.3.1, D-DD24) up to the build's release needs
+// src/content/docs/changelog/vX.Y.Z.md. An unreleased preview (every pull request and push to main)
+// only warns about a tag without its entry: the documentation gates must never block product work
+// (D-DD25), and that tag's own documentation build fails instead. A release build keeps no entry of a
+// release that was never tagged (an entry written for a version that the next release did not take),
+// and when its docs commit is later than the tag (an erratum, Section 8.3) the changelog must not
+// differ from the tag's. Each entry's frontmatter names its release (`release`,
 // `title`, `since` and `slug` agree with the file name) and the contract version it documents
 // (`contractVersion`), which must equal info.version of docs/openapi.yaml at that tag (an entry of a
 // release not tagged yet: of the docs commit's contract); its sections are only the headings Added,
@@ -47,6 +52,8 @@ export interface ChangelogInputs {
   changelogPage?: string;
   /** The built routes of the build. */
   builtRoutes: Set<string>;
+  /** In a release build from a later docs commit: the changelog files that differ from the tag's. */
+  erratumChangelogChanges?: string[];
 }
 
 function frontmatter(source: string): Record<string, unknown> {
@@ -60,6 +67,12 @@ export function documentedTags(tags: readonly string[], release: string | null):
   const bound = release ?? valid[valid.length - 1];
   if (bound === undefined) return [];
   return valid.filter((tag) => compareVersions(tag, FIRST_DOCUMENTED) >= 0 && compareVersions(tag, bound) <= 0);
+}
+
+/** The documented tags without an entry. */
+export function missingEntries(inputs: ChangelogInputs): string[] {
+  const names = new Set(inputs.entries.map((entry) => entry.file.replace(/\.mdx?$/, '')));
+  return documentedTags(inputs.tags, inputs.release).filter((tag) => !names.has(tag));
 }
 
 export function check(inputs: ChangelogInputs): string[] {
@@ -98,11 +111,20 @@ export function check(inputs: ChangelogInputs): string[] {
       add(`${entry.file}: its sections must appear once each, in the order ${SECTIONS.join(', ')}`);
     }
   }
-  for (const tag of documentedTags(inputs.tags, inputs.release)) {
-    if (!releases.has(tag)) add(`the documented release ${tag} has no entry (src/content/docs/changelog/${tag}.md)`);
+  // A preview only warns (missingEntries); a release build fails.
+  if (inputs.release !== null) {
+    for (const tag of missingEntries(inputs)) add(`the documented release ${tag} has no entry (src/content/docs/changelog/${tag}.md)`);
+    for (const file of inputs.erratumChangelogChanges ?? []) {
+      add(`an erratum never changes the changelog, but the docs commit changed ${file} since ${inputs.release}`);
+    }
   }
   const kept = [...releases.keys()].filter((name) => inRelease(frontmatterRange(releases.get(name)!.source), inputs.release))
     .sort(compareVersions).reverse();
+  if (inputs.release !== null) {
+    for (const name of kept.filter((name) => name !== inputs.release && !inputs.tags.includes(name))) {
+      add(`the build of ${inputs.release} keeps the entry ${name}, which is no release tag`);
+    }
+  }
   if (inputs.changelogPage === undefined) {
     add('the changelog page /changelog/ is not built');
   } else {
@@ -145,8 +167,18 @@ export function main(argv: string[] = process.argv.slice(2)): number {
     contractVersion(execFileSync('git', ['show', `${tag}:docs/openapi.yaml`], { cwd: REPO_ROOT, encoding: 'utf8' }))]));
   const current = contractVersion(readFileSync(path.join(REPO_ROOT, 'docs', 'openapi.yaml'), 'utf8'));
   const page = readRegularFile(path.join(dist, 'changelog', 'index.html'));
-  const problems = check({ entries, tags, release, contractVersions, current,
-    changelogPage: page === null ? undefined : page.toString('utf8'), builtRoutes: builtRoutes(dist) });
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+  // An erratum: a release build from a docs commit later than the tag (Section 8.3).
+  const erratumChangelogChanges = release !== null && git('rev-parse', `${release}^{commit}`) !== git('rev-parse', 'HEAD^{commit}')
+    ? git('diff', '--name-only', release, 'HEAD', '--', 'docs-site/src/content/docs/changelog').split('\n').filter(Boolean) : [];
+  const inputs = { entries, tags, release, contractVersions, current,
+    changelogPage: page === null ? undefined : page.toString('utf8'), builtRoutes: builtRoutes(dist), erratumChangelogChanges };
+  const problems = check(inputs);
+  if (release === null) {
+    for (const tag of missingEntries(inputs)) {
+      console.warn(`changelog: warning: the release ${tag} has no entry (src/content/docs/changelog/${tag}.md); its documentation build fails until the next release adds it`);
+    }
+  }
   console.log(`changelog: ${entries.length} entries, ${documentedTags(tags, release).length} documented tags up to ${release ?? 'the newest tag'}`);
   return report('changelog', problems);
 }

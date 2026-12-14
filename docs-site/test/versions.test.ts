@@ -1,7 +1,7 @@
 // Unit tests of scripts/assemble-versions.ts (Sections 5.8 and 8.3, step DD.4): which older versions
 // are kept, how their artefacts are checked, and the combined tree with one release.json per version.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { artefactName, assemble, checkCombined, forbiddenFiles, packTree, select, type VersionsManifest } from '../scripts/assemble-versions.ts';
@@ -169,6 +169,45 @@ describe('documentation versions', () => {
     assert.equal(readFileSync(`${packed.file}.sha256`, 'utf8'), `${packed.sha256}  site.tar\n`);
     assert.throws(() => packTree(withWorker, out('w.tar')), /refuses _worker\.js/);
     assert.throws(() => packTree(withLink, out('l.tar')), /neither a regular file nor a directory/);
+  });
+
+  // ==================== REVIEW FIXES (DD.4 review M6) ====================
+
+  test('givenServedDeploymentKeepingAnOlderLine_whenAssembledWithoutItsArtefact_thenRefused', () => {
+    // Given: production serves v0.3.2 as latest, so a v0.4.0 build must keep it under /v0.3/
+    const input = fixtures();
+
+    // When: no --older is given
+    const { problems } = assemble({ latest: input.latest, archive: input.archive, servedManifest: input.servedPath, out: input.out, artefact: input.artefact });
+
+    // Then
+    assert.deepEqual(problems, ['versions: the served deployment keeps v0.3.2, so this build must keep it too; its artefact is missing']);
+  });
+
+  test('givenOlderArtefactTheServedDeploymentDoesNotSelect_whenAssembled_thenRefused', () => {
+    // Given: production keeps v0.3.2 under /v0.3/ (it is the newest of its line), but v0.3.1's artefact is offered
+    const input = fixtures({ oldRelease: release('v0.3.1', COMMIT_OLD, true) });
+    const wrong = path.join(input.older, artefactName('v0.3.1'));
+    writeFileSync(wrong, readFileSync(path.join(input.older, artefactName('v0.3.2'))));
+    writeFileSync(`${wrong}.sha256`, readFileSync(path.join(input.older, `${artefactName('v0.3.2')}.sha256`)));
+    for (const name of [artefactName('v0.3.2'), `${artefactName('v0.3.2')}.sha256`]) rmSync(path.join(input.older, name));
+
+    // When
+    const { problems } = assemble({ latest: input.latest, archive: input.archive, older: input.older, servedManifest: input.servedPath, out: input.out, artefact: input.artefact });
+
+    // Then
+    assert.ok(problems.includes('versions: the older versions must be exactly [v0.3.2] (from the served versions.json), got [v0.3.1]'), problems.join('\n'));
+  });
+
+  test('givenReleaseOlderThanTheServedLatest_whenAssembled_thenRefused', () => {
+    // Given: production serves v0.5.0, and a backport v0.4.0 would replace it at the root
+    const input = fixtures({ served: { latest: { tag: 'v0.5.0', commit: COMMIT_OLD, prefix: '/', artefact: { file: artefactName('v0.5.0'), sha256: 'e'.repeat(64) } }, versions: [] } });
+
+    // When
+    const { problems } = assemble({ latest: input.latest, archive: input.archive, servedManifest: input.servedPath, out: input.out, artefact: input.artefact });
+
+    // Then
+    assert.deepEqual(problems, ['versions: v0.4.0 is older than the served latest release v0.5.0; a backport never replaces the latest documentation']);
   });
 });
 

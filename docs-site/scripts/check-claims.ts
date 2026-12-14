@@ -3,7 +3,8 @@
 // Usage (from docs-site/, after the build): node scripts/check-claims.ts [--dist DIR]
 //
 // Register (claims.json): ids are unique; every claim cites at least one contract pointer that
-// resolves (receiving-webhooks.md#<section number> or openapi.yaml#<JSON pointer>); every number in
+// resolves (receiving-webhooks.md#<section number>, openapi.yaml#<JSON pointer>, or
+// SECURITY.md#<heading slug> for the support page's statements of the security policy); every number in
 // a claim's text occurs in the cited contract text; every cited backend test class exists under
 // backend/src/test/ (of DOCS_CONTRACT_REF when set); a timing claim cites at least one test; a
 // pending claim says why and is used by no page; a configurable claim (a value deployment
@@ -111,6 +112,15 @@ export function resolvePointer(pointer: string, contracts: Record<string, string
   if (file === 'receiving-webhooks.md') {
     return /^\d+$/.test(fragment) ? numberedSection(text, Number(fragment)) : null;
   }
+  if (file === 'SECURITY.md') {
+    // The section under a "## " heading whose slug (lower case, spaces as hyphens) is the fragment.
+    const lines = text.split('\n');
+    const start = lines.findIndex((line) => line.startsWith('## ')
+      && line.slice(3).trim().toLowerCase().replace(/[^a-z0-9 -]/g, '').replace(/ +/g, '-') === fragment);
+    if (start < 0) return null;
+    const end = lines.findIndex((line, index) => index > start && /^#{1,2} /.test(line));
+    return lines.slice(start + 1, end < 0 ? lines.length : end).join('\n').trim();
+  }
   if (file === 'openapi.yaml') {
     let value: unknown = parse(text);
     for (const part of fragment.split('/').slice(1).map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'))) {
@@ -157,7 +167,7 @@ export function check(inputs: Inputs): string[] {
     }
     // A claim of a later release than the build's (Section 8.3): its evidence is in a later contract,
     // so it is not checked against this one, and the build must not show it (the pages wrap it in
-    // <Since>, and Claim.astro refuses to render it).
+    // <Since>; Astro renders a dropped slot's children anyway, so only this check enforces it).
     if (claim.since !== undefined && inputs.release !== undefined && !inRelease({ since: claim.since }, inputs.release)) {
       const shown = applyBrandTokens(claim.text).replace(/\s+/g, ' ');
       for (const [file, text] of Object.entries(inputs.built)) {
@@ -282,6 +292,8 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const contracts = {
     'openapi.yaml': readPublishedFile('docs/openapi.yaml', sources),
     'receiving-webhooks.md': readCheckOnlyFile('docs/receiving-webhooks.md', sources),
+    // The security policy backs the support page's response targets (published, Section 5.9).
+    'SECURITY.md': readPublishedFile('SECURITY.md', sources),
   };
   return report('claims', [...unreadable, ...check({ register, contracts, testClasses: testClasses(sources), pages, built,
     release: builtTag(values.dist) })]);
