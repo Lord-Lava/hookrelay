@@ -10,10 +10,29 @@ R9.1 hand to staging (S-A1 to S-A5 on the Compose stack and G-A1 to G-A4,
 and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from the
 [template](../verification/game-day-template.md).
 
-**Status (2026-12-13): not run.** The environment is provisioned but not deployed
+**Status (2026-12-14): re-run pending.** The first game day ran on 2026-12-13 with v0.3.0 and did not
+qualify ([GAME_DAY_2026-12-13.md](../verification/GAME_DAY_2026-12-13.md)). The re-run's candidate is
+**v0.3.2** (`071beb8c`, the merge of pull request #120, with the fixes of R9.2-D5, D7, D8 and D9), and
+its N-1, the rollback release of GD-6, is **v0.3.1** (`63afdb1b`). Preconditions of the re-run, each
+recorded in the evidence file before slot 1:
+
+1. The maintainer confirmed the runner's release table against the pushed tag
+   ([staging-deployment.md, The release table](staging-deployment.md#the-release-table)):
+   `git rev-parse 'v0.3.2^{commit}'` prints the table's v0.3.2 entry.
+2. v0.3.2's GitHub release is published with its four digest assets, and the release run of its tag
+   push succeeded (staging-deployment.md, section 3).
+3. The staging host, deployed with v0.3.0, is upgraded with `scripts/deploy-staging.sh --upgrade`,
+   and `scripts/deploy-staging.sh --recheck 13` then prints `SECTION 13: ALL PASS`
+   ([Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)). Until that passes,
+   section 13 is not verified on staging (its 2026-12-13 checkpoint was written without its
+   assertions).
+4. The offline rehearsal of the stop path (GD-1, before slot 3) passes on the receiver with v0.3.2's
+   checkout. It stays required: GD-1 does not start without it.
+
+The environment was provisioned and verified on 2026-12-11
 ([staging-deployment.md, section 1](staging-deployment.md#1-readiness-record)). The maintainer's
 decisions of 2026-12-12 are pre-registered in section 2. The two implementation changes they rely
-on are merged and in the release candidate, **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**: the monitoring stack (P1, pull request #95, ADR-040) and the scripted real restore
+on are merged and in every candidate since **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**: the monitoring stack (P1, pull request #95, ADR-040) and the scripted real restore
 (P9, pull request #97: `scripts/backup/restore-host.sh` and `restore-point.sh`, called by
 restore-from-backup.md). Metric and alert names were checked against
 [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml) and the catalogue of
@@ -105,7 +124,9 @@ GD-4 uses `restore-host.sh`.
 ## 3. Session setup
 
 Start, deploy and unlock as [staging-deployment.md](staging-deployment.md) sections 4 to 21 say
-(the first day), or start and unlock (later days). Then, at the start of every session, in this
+(the first day), or start and unlock (later days). A host deployed with an earlier candidate is
+upgraded first: `scripts/deploy-staging.sh --upgrade`, then `--recheck 13`
+([staging-deployment.md, Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)). Then, at the start of every session, in this
 order.
 
 **Host (root):** the helpers of staging-deployment.md section 2 (they create `/run/hookrelay/gameday`
@@ -1537,7 +1558,7 @@ administrator password from that file inside the container).
 workstation variables):
 
 ```bash
-RC=$(git -C /opt/hookrelay describe --tags --exact-match HEAD); N1=v0.2.1; echo "RC=$RC N1=$N1"
+RC=$(git -C /opt/hookrelay describe --tags --exact-match HEAD); N1=v0.3.1; echo "RC=$RC N1=$N1"   # N1: the runner's N1 for this RC
 git -C /opt/hookrelay diff --stat "$N1".."$RC" -- backend/src/main/resources/db/migration | tail -n 1
 HOOKRELAY_IMAGE="$(cat /var/lib/hookrelay/releases/n1-image-digest.txt)" /opt/hookrelay/deploy/bin/deploy.sh; n1_status=$?; echo "N-1 exit=$n1_status"
 mgmt /actuator/health/readiness | head -n 1
@@ -1569,13 +1590,15 @@ recorded as a deviation; readiness `200` and `.last-good` the candidate afterwar
 does not start, the runbook must say so: a deviation if it does not. Run it with the operator
 following deploy-rollback-rollforward.md's "Rollback and roll-forward procedure". The rollback
 changes the backend image only: the checkout stays the candidate's, and with it `compose.prod.yml`'s
-external PostgreSQL volume, the one `HOOKRELAY_PG_VOLUME` names (GD-4's restored volume). Checking
-out `N1` itself would need the two keys `HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME` removed, and
-N-1's Compose file manages the volume `hookrelay-prod_postgres_data` itself
-([deploy/README.md, Mandatory upgrade](../../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)).
-After GD-4 step 10 removed that volume, Compose would create it again empty and PostgreSQL would
-initialise a fresh, empty cluster: the restored data stays in the volume N-1 does not mount, and the
-deployment would run without its data. Never on the game day.
+external PostgreSQL volume, the one `HOOKRELAY_PG_VOLUME` names (GD-4's restored volume).
+`n1-image-digest.txt` is N-1's backend image as the runner installed it (section 7 of
+staging-deployment.md; v0.3.1's for the v0.3.2 re-run), so `N1` above must be the runner's `N1`.
+Checking out `N1` itself is never done on the game day: it would change the firewall policy, the
+Compose files and the scripts the rest of the day runs from. For an N-1 before v0.3.0 it would also
+lose the data: its Compose file manages the volume `hookrelay-prod_postgres_data` itself
+([deploy/README.md, Mandatory upgrade](../../deploy/README.md#mandatory-upgrade-hookrelay_pg_volume)),
+so after GD-4 step 10 removed that volume, Compose would create it again empty and PostgreSQL would
+initialise a fresh, empty cluster.
 
 **G-A2** (if not done at provisioning) and **G-A3**: section 8.
 

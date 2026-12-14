@@ -16,12 +16,17 @@ from standard input; see the report's correction), while `deploy.sh`'s deploymen
 did: section 13 is pending a re-check with `scripts/deploy-staging.sh --recheck 13`. Section 22 is not
 part of the runner. The game day (GD-1 to GD-7) is recorded separately in
 `docs/verification/GAME_DAY_<date>.md`. The Azure resources, DNS, the backup storage and the staging
-secret store were provisioned and verified by the maintainer on 2026-12-11 (section 1.1). The
-release candidate is v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC). R9.1 has passed
-(Gate B), and the monitoring stack (pull request #95) and the scripted real restore (pull request
-#97) are merged. Every command below was checked against the repository's scripts and documents on
-`main` @ `262fa2f6`, the commit v0.3.0 is tagged on; the runner runs the same steps with its own
-guards.
+secret store were provisioned and verified by the maintainer on 2026-12-11 (section 1.1). The first
+release candidate was v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC); its game day of
+2026-12-13 did not qualify. The re-run's candidate is **v0.3.2** (the merge of pull request #120,
+`071beb8c`), with **v0.3.1** (`63afdb1b`) as N-1, the rollback release: the deployed host moves to it
+with `scripts/deploy-staging.sh --upgrade` and then `--recheck 13`
+([Upgrading a deployed host](#upgrading-a-deployed-host)); the runner deploys only the releases of
+its [pinned table](#the-release-table). R9.1 has passed (Gate B), and the monitoring stack (pull
+request #95) and the scripted real restore (pull request #97) are merged. Every command below was
+checked against the repository's scripts and documents on `main` @ `262fa2f6`, the commit v0.3.0 is
+tagged on, and the steps that v0.3.1 and v0.3.2 change against v0.3.2's (the upgrade subsection
+lists them); the runner runs the same steps with its own guards.
 
 **Public-repository hygiene.** This repository is public. Following the convention of the
 [deployment log](deployment-log.md) (its header, and how `hr-beta` is recorded there), this
@@ -87,8 +92,8 @@ check of this table was re-run for this document.
 | Item | State | Owner | Section |
 |---|---|---|---|
 | Backup of the staging identities | **Maintainer-approved deviation (2026-12-13):** the three identities (the staging host and logical-dump age identities and the staging SSH key) were verified and copied to a protected local laptop backup, and the maintainer accepted the residual risk | maintainer | handoff |
-| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the candidate is **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)** | maintainer | 3 |
-| Application deployment on `hr-staging` | **deployed 2026-12-13** (v0.3.0; `deploy.sh`'s deployment smoke passed). The runner's own section 13 assertions did not run ([report, correction](staging-deployment-report-2026-12-13.md#correction-2026-12-14)): **pending** `scripts/deploy-staging.sh --recheck 13` | operator | 6 to 13 |
+| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the first candidate was **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**. The game-day re-run's candidate is **v0.3.2** (`071beb8c`), N-1 **v0.3.1** (`63afdb1b`, released 2026-12-13); **pending:** v0.3.2's GitHub release with its four digest assets and its green tag-push release run, and the maintainer's confirmation of the [release table](#the-release-table)'s v0.3.2 entry against the pushed tag | maintainer | 3 |
+| Application deployment on `hr-staging` | **deployed 2026-12-13** (v0.3.0; `deploy.sh`'s deployment smoke passed). The runner's own section 13 assertions did not run ([report, correction](staging-deployment-report-2026-12-13.md#correction-2026-12-14)). **Pending:** the upgrade to v0.3.2 (`scripts/deploy-staging.sh --upgrade`, which ends with section 13's assertions for v0.3.2), then `scripts/deploy-staging.sh --recheck 13` ([Upgrading a deployed host](#upgrading-a-deployed-host)) | operator | 6, 7, 11, 13 |
 | Publicly trusted certificates (four names) | issued and verified 2026-12-13 | operator | 12, 14 |
 | Keycloak realm configuration, test accounts | configured 2026-12-13; `gd-owner` and `gd-member` created with verified synthetic aliases, temporary administrator removed (delegated: done by the assistant on the maintainer's behalf) | operator | 15 |
 | Host egress policy on `hr-staging` | installed and verified 2026-12-13 | operator | 8, 16 |
@@ -140,8 +145,8 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   ```bash
   # In bash on the workstation. The values are in the private record; nothing here is a secret
   # value, but the account name, the paths and the addresses stay out of the public repository.
-  export RC=v0.3.0   # the release candidate tag, on main @ 262fa2f6 (section 3 checks the release and the tag's commit)
-  export N1=v0.2.1   # the release before it (the rollback rehearsal of the game day)
+  export RC=v0.3.2   # the release candidate tag; the runner's release table pins its commit (section 3 checks the release and the tag)
+  export N1=v0.3.1   # the release right before it in the table (the rollback rehearsal of the game day)
   export HR_RG=hookrelay-staging
   export HR_STAGING_HOST_AGEKEY=      # local path of the staging host identity
   export HR_STAGING_DUMPS_AGEKEY=     # local path of the staging logical-dump identity
@@ -162,6 +167,9 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
 
   Expected: no `unset:` line. The runner needs the same variables; it keeps its own state under
   `$GD_LOCAL/.staging-deploy` (its default `GD_LOCAL` is `$HOME/hookrelay-gameday/r92-staging`).
+- **The release table.** `RC` and `N1` must be entries of the runner's pinned release table, `N1`
+  the entry right before `RC` (the runner's defaults are v0.3.2 and v0.3.1); see
+  [The release table](#the-release-table) below.
 - **SSH aliases.** `hr-staging` and `hr-staging-receiver` are entries of the operator's
   `~/.ssh/config` (`HostName` `api.staging.hook-relay.dev` and `receiver.staging.hook-relay.dev`,
   `User deploy`, the staging SSH key, `IdentitiesOnly yes`); the exact stanzas are in the handoff.
@@ -190,6 +198,36 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
 - **Expected output** follows each block. A different output is a stop: record it in the deployment
   log draft and fix the cause before going on.
 
+### The release table
+
+`scripts/deploy-staging.sh` deploys only the releases of its table `RELEASE_TABLE`, each tag with the
+full commit its annotated tag points to:
+
+| Release | Commit | Note |
+|---|---|---|
+| v0.3.0 | `262fa2f66f80b7d87f049a013078b8dd7308f18c` | the first candidate (2026-12-13 deployment) |
+| v0.3.1 | `63afdb1ba963ad67515fa973b972dc39a9316501` | N-1 of the re-run |
+| v0.3.2 | `071beb8c7df6e7165181af8d6c3092c452a06655` | the re-run's candidate: the merge commit of pull request #120 on `main` |
+
+It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
+tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and
+6 and the manifest check it on every run, and the release workflow must have succeeded for the
+tag's own push at that commit). It reads the release's `deploy/.env.prod.example` at the pinned
+commit, not through a local tag.
+
+**Before running, the maintainer confirms the v0.3.2 entry against the pushed tag**, which was not
+yet pushed when the entry was written:
+
+```bash
+git fetch --tags origin && git rev-parse 'v0.3.2^{commit}'
+```
+
+Expected: `071beb8c7df6e7165181af8d6c3092c452a06655`. If it differs, do not run: correct the entry
+in a reviewed change (the runner's comment above the table, and this table). With the tag fetched,
+`scripts/test_deploy_staging.py` compares every entry with its local tag and fails on a difference;
+without the tag it skips that comparison and says so. A later release is added to the table the
+same way, in a reviewed change.
+
 ## 3. Preconditions
 
 Workstation:
@@ -197,17 +235,19 @@ Workstation:
 ```bash
 gh release view "$RC" --repo Lord-Lava/hookrelay --json tagName,isDraft,isPrerelease,publishedAt,assets \
   --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, published: .publishedAt, assets: [.assets[].name]}'
-git ls-remote --tags https://github.com/Lord-Lava/hookrelay.git "refs/tags/$RC^{}"
-gh run list --repo Lord-Lava/hookrelay --workflow release.yml --limit 3
+git ls-remote --tags https://github.com/Lord-Lava/hookrelay.git "refs/tags/$RC^{}" "refs/tags/$N1^{}"
+gh run list --repo Lord-Lava/hookrelay --workflow release.yml --limit 5 --json event,headBranch,headSha,conclusion
 ```
 
-Expected: the release exists and is not a draft; the annotated tag's commit (the `^{}` line, the
+Expected: the release exists and is not a draft; each annotated tag's commit (the `^{}` lines, the
 commit the tag points to; release-process.md: a release is an annotated tag on a commit of `main`)
-is `262fa2f66f80b7d87f049a013078b8dd7308f18c` for v0.3.0 (a checkout of the repository may use
+is its entry of [the release table](#the-release-table) (a checkout of the repository may use
 `origin` in place of the URL); its assets include `image-digest.txt`, `postgres-image-digest.txt`,
 `keycloak-image-digest.txt`, `frontend-image-digest.txt` and the SBOM and Trivy files of
-[release-process.md](../release-process.md#release-artefacts); the newest `Release` run for the tag
-succeeded. Stop if R9.1's gate is not PASS on `main` (README status row and
+[release-process.md](../release-process.md#release-artefacts); the `Release` run of the tag's push
+(event `push`, `headBranch` the tag) succeeded at that commit, for `$RC` and for `$N1`. A
+`workflow_dispatch` run on `main` at the same commit is a dry run that publishes and signs nothing,
+and does not count. Stop if R9.1's gate is not PASS on `main` (README status row and
 `docs/verification/FAILURE_INJECTION_EVIDENCE.md`), or if `hr-beta` would be touched by any step:
 nothing in this document names its resource group.
 
@@ -329,7 +369,11 @@ gh api "repos/Lord-Lava/hookrelay/commits/$RC" --jq .sha | tee rc-commit.txt
 ```
 
 Do the same for `$N1` (into `release-$N1`, `image-digest.txt` only, signature and attestation): the
-game day's rollback rehearsal deploys it.
+game day's rollback rehearsal deploys it. The runner verifies both with the exact identity of each
+tag (`release.yml@refs/tags/$RC` and `@refs/tags/$N1`) rather than the pattern above. v0.3.1's
+release has the same four digest assets as v0.3.0's, each with the digest GitHub recorded (checked
+2026-12-14), and its tag-push release run signed all four images and attested the backend's and the
+dashboard's SBOMs under that identity.
 
 ## 7. Release checkout on both hosts
 
@@ -369,7 +413,8 @@ ssh hr-staging 'cd /opt/hookrelay && for f in /var/lib/hookrelay/releases/image-
 Expected: no `REFUSED` line.
 
 **A later candidate** (a re-run after a fix, section 10 of the game day) checks out the new tag the
-same way. Its host firewall can differ, and the systemd unit reads the policy only when it starts
+same way; on a host deployed with the runner, `--upgrade` does it
+([Upgrading a deployed host](#upgrading-a-deployed-host)). Its host firewall can differ, and the systemd unit reads the policy only when it starts
 or reloads, so before `deploy.sh` and before any restore or drill, on the host as root
 ([deploy/README.md, Upgrades](../../deploy/README.md#upgrades)):
 
@@ -439,7 +484,7 @@ noble-security build of 1.1.1 (record the exact version in the deployment log).
 
 ## 10. The encrypted staging store
 
-**Order.** Copy the store to the host only after the v0.3.0 checkout of section 7: its eleven
+**Order.** Copy the store to the host only after the candidate's checkout of section 7 (v0.3.0 or later): its eleven
 entries include `grafana-admin-password`, which the render scripts of releases before the
 monitoring stack refuse as an unknown name, so an older checkout cannot unlock with it.
 
@@ -485,7 +530,7 @@ mounted file ("recreate, then reset"). The game day rotates neither.
 ## 11. The staging environment file
 
 As root on the host. Every key of [`deploy/.env.prod.example`](../../deploy/.env.prod.example) (38
-keys on `main` @ `262fa2f6`, among them the real restore's `HOOKRELAY_PG_VOLUME` and
+keys at v0.3.0, v0.3.1 and v0.3.2, the same set; among them the real restore's `HOOKRELAY_PG_VOLUME` and
 `HOOKRELAY_HOST_NAME` and the six of the monitoring stack, ADR-040), each once, with the staging value;
 values may hold only letters, digits and `. _ : / @ + -` (`deploy.sh` refuses everything else, so a
 leftover `<...>` placeholder stops the deployment):
@@ -627,7 +672,7 @@ The `slowdrip` and `hold` routes are exercised by the game day (GD-3), not here.
 
 ## 13. First unlock and first deployment
 
-Preconditions: the v0.3.0 checkout (section 7), then the eleven-entry store on the host (section 10),
+Preconditions: the candidate's checkout (section 7), then the eleven-entry store on the host (section 10),
 and the PostgreSQL volume `hookrelay-prod_postgres_data`, created once before this first deployment
 (section 11; `deploy.sh` refuses a missing one). `docker volume prune` is never used on this host.
 
@@ -645,7 +690,8 @@ configuration are valid`, `deploy: broker policies hookrelay-events and hookrela
 four `deploy: smoke passed` lines (API 401 with HSTS; the monitoring stack: `smoke passed:
 Prometheus and Alertmanager reloaded their configuration, Prometheus scrapes hookrelay-backend and
 rabbitmq, Alertmanager routes to the private receivers (HookRelayAlertingHeartbeat active for
-heartbeat), Grafana is healthy`; the sign-in host's discovery document; the dashboard's `/healthz`),
+heartbeat), Grafana is healthy`, from v0.3.1 with `hookrelay-backend, rabbitmq and alertmanager`;
+the sign-in host's discovery document; the dashboard's `/healthz`),
 `deploy: deployed ghcr.io/lord-lava/hookrelay@sha256:...`, and `unlock: unlocked`. The first start
 includes PostgreSQL's initialisation and Keycloak's realm import (about two minutes). Certificates
 are issued during this start (section 14). If the smoke fails only because a certificate is still
@@ -686,7 +732,8 @@ unset, so the JDK trust store applies); the plan's step F.1 check: `ports` lines
 (80/tcp, 443/tcp, 443/udp; the monitoring services publish none), `SPRING_PROFILES_ACTIVE: prod`,
 and no `profiles` line, and `compose config --profiles` prints nothing (`compose config` leaves out
 a service whose profile is not enabled, so the `grep` alone cannot show one); the targets `[('hookrelay-backend', 'up'), ('prometheus', 'up'),
-('rabbitmq', 'up')]`; `[('HookRelayAlertingHeartbeat', 'active', ['heartbeat'])]`, the positive check
+('rabbitmq', 'up')]` at v0.3.0, and from v0.3.1 also `('alertmanager', 'up')` (one per `job_name` of
+the release's `deploy/observability/prometheus/prometheus.prod.yml`); `[('HookRelayAlertingHeartbeat', 'active', ['heartbeat'])]`, the positive check
 that rule evaluation, Prometheus to Alertmanager and the private routing work end to end (ADR-040:
 the heartbeat always fires, severity `info`, routed only to the receiver `heartbeat`, never to `page`
 or `ticket`, exempt from every inhibition; on staging that receiver pings nothing);
@@ -699,9 +746,84 @@ checks on the started and unlocked host: one `PASS` or `FAIL` line per check, th
 `SECTION 13: ALL PASS`. It is read-only, writes no checkpoint and only logs its result. It leaves out
 the first start's container count and restart check, since later operations may restart a container
 legitimately; it reads the PostgreSQL volume from `HOOKRELAY_PG_VOLUME`, which a real restore
-changes, and requires the running postgres container to mount it; and it adds `release-pins`: the
-checkout at the release commit and clean, and the backend, PostgreSQL, Keycloak and dashboard
-containers running the release's pinned images.
+changes, and requires the running postgres container to mount it; its `prom-targets` expects one
+`up` target for each scrape job of the checkout's `prometheus.prod.yml`, and no other; and it adds
+`release-pins`: the checkout at `$RC`'s pinned commit and clean, and the backend, PostgreSQL,
+Keycloak and dashboard containers running the release's pinned images. It refuses a state that
+belongs to another candidate than `$RC` and `$N1`, or whose upgrade is still in progress.
+
+### Upgrading a deployed host
+
+A host that the runner deployed with an earlier candidate of [the release table](#the-release-table)
+(on 2026-12-13: v0.3.0, with N-1 v0.2.1) moves to `$RC` with `scripts/deploy-staging.sh --upgrade`,
+using the deployment's own state (`GD_LOCAL` the directory that deployment used). It runs only what
+a release upgrade needs, for `$RC` and `$N1`:
+
+**Decision: PROPOSED (lead's recommendation, 2026-12-14), pending maintainer confirmation.** The
+upgrade mode, not a fresh-state run: on a deployed host a fresh state refuses at section 11 (a new
+record has a new `FANOUT_ACCEPT_EVENTS_FROM`, so it is not the host's file), its section 13 expects
+a first start, it repeats the manual sections 15 and 20 and a section 19 drill with a new storage
+policy, and it separates the v0.3.0 evidence from the state.
+
+| Section | What the upgrade does |
+|---|---|
+| 6 | downloads and verifies `$RC`'s and `$N1`'s assets, digests, signatures and attestations; both tags and both tag-push release runs are checked against the table |
+| 7 | checks out `$RC`'s pinned commit on both hosts (the receiver too: the game day's load generator, R9.2-D7, runs from its checkout) and installs the four digest files and `$N1`'s backend digest |
+| 11 | sets the four image lines of `deploy/.env.prod` (`HOOKRELAY_IMAGE`, `HOOKRELAY_POSTGRES_IMAGE`, `HOOKRELAY_FRONTEND_IMAGE`, `KEYCLOAK_IMAGE`) to `$RC`'s verified digests and changes no other line; the result is checked like a new file (the 38 keys of `$RC`'s example, the staging policy), and the host's file is replaced only if it is still the one the deployment recorded |
+| 13 | `systemctl reload hookrelay-egress` and `--verify-loaded` (section 7, "A later candidate"), the normal unlock (`unlock.sh` without `--defer-overdue`: section 17 created the jobs, so overdue jobs run), the deployment, then section 13's assertions for `$RC` |
+
+Everything else carries over, because nothing in it depends on the candidate: the release notes of
+v0.3.1 and v0.3.2 change no setting, secret, `egress.conf` entry or firewall rule (the key set of
+`deploy/.env.prod.example` is the same 38 keys at v0.3.0, v0.3.1 and v0.3.2), v0.3.1's notes say the
+staging host needs nothing for its `/fail` signal (no ping URL on staging), v0.3.2 has no mandatory
+step, and its alert-rule change reaches the host with the checkout and the deployment's Prometheus
+reload. Sections 14, 16 and 21 are not repeated: their v0.3.0 results stay historical evidence, and
+the game day's session setup and slot 1 run `verify-egress.sh` again.
+
+The state never holds checkpoints of two candidates. Before the manifest names `$RC`, the earlier
+candidate's checkpoints of sections 6, 7, 11 and 13 (and its release hashes and environment file)
+move to `$GD_LOCAL/.staging-deploy/superseded/<tag>/`. Until the upgrade has finished, every mode
+except `--upgrade` and `--update-operator-ip` refuses the state, and a normal run or `--recheck 13`
+with another `RC` than the state's is refused with the state's candidate named. The upgrade refuses
+before changing anything when:
+
+- the deployment is incomplete (a section from 3 to 20 has no checkpoint) or a drill marker remains
+  (`--revoke-drill` first, which accepts the earlier candidate's state);
+- the state's candidate is not a table entry at its pinned commit, or is not older than `$RC`;
+- an input other than the candidate and the store differs (a changed operator address: record it
+  first with `--update-operator-ip`);
+- a host's checkout is neither the earlier candidate's commit nor `$RC`'s, or is not clean;
+- the host's encrypted store is not `HR_STAGING_STORE_FILE` (the store may have been rotated since
+  the deployment; the upgrade then records the current one);
+- the host's `deploy/.env.prod` is not the file the deployment recorded (for example after a
+  game-day change: reconcile it first).
+
+A reboot since the deployment is expected (auto-shutdown at 19:00 UTC): the upgrade guards the
+boots of its own run only and leaves the deployment's boot record alone, so the next normal resume
+still asks for `--recover-boot` and its re-key and acceptance replay. A stopped upgrade resumes with
+`--upgrade` from the first section without a checkpoint. The runner never moves a state to an older
+candidate; going back is the image rollback of
+[deploy-rollback-rollforward.md](../runbooks/deploy-rollback-rollforward.md), by hand.
+
+The v0.3.0 to v0.3.2 upgrade, on the workstation in bash with section 2's variables:
+
+```bash
+export RC=v0.3.2 N1=v0.3.1
+export GD_LOCAL=<the directory the 2026-12-13 deployment used>   # holds .staging-deploy
+git fetch --tags origin && git rev-parse 'v0.3.2^{commit}'        # the table's v0.3.2 entry
+scripts/deploy-staging.sh --status
+scripts/deploy-staging.sh --upgrade
+scripts/deploy-staging.sh --recheck 13
+scripts/deploy-staging.sh --status
+```
+
+Expected: `071beb8c7df6e7165181af8d6c3092c452a06655`; `--status` names `Candidate: v0.3.0 (N-1
+v0.2.1), manifest schema 2`; the upgrade asks to start the VMs (`YES`, then `KEEP`), to confirm the
+upgrade (`YES`), prints the unlock's and `deploy.sh`'s lines as in section 13, then
+`SECTION 13: ALL PASS` with `prom-targets` listing four jobs, and `The deployment state is now v0.3.2
+(N-1 v0.3.1)`; `--recheck 13` prints `SECTION 13: ALL PASS` again and `No checkpoint or deployment
+state was changed`; the last `--status` names `Candidate: v0.3.2 (N-1 v0.3.1), manifest schema 3`
+and `Superseded: v0.3.0`. Record both section 13 outputs in the deployment log draft.
 
 ## 14. Publicly trusted certificates
 
