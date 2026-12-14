@@ -1916,10 +1916,12 @@ export interface webhooks {
          *     Content-Length, Connection: close (every attempt opens a new connection, and none is
          *     reused) and User-Agent: HookRelay-Webhooks/1, which names no HTTP library or runtime
          *     version; its 1 is the major version of this request format. Do not authenticate a request
-         *     by its User-Agent: verify webhook-signature. HookRelay reads at most 100 header fields of
-         *     the response and at most 8192 bytes in its status line and in each header line, line break
-         *     excluded. A response beyond these limits is not read: whatever its status, the attempt
-         *     fails as TRANSPORT_FAILURE and is retried.
+         *     by its User-Agent: verify webhook-signature. HookRelay accepts a response head with at
+         *     most 100 header fields and at most 8192 bytes in its status line and in each header line,
+         *     not counting the CRLF that ends it. A response whose head is beyond these limits is
+         *     refused: whatever its status, the attempt fails as TRANSPORT_FAILURE and is retried. The
+         *     same limits apply to the chunk-size lines and trailer fields of a chunked body; a body
+         *     beyond them fails as RESPONSE_READ_FAILED, and the status decides the outcome.
          */
         post: {
             parameters: {
@@ -2415,7 +2417,7 @@ export interface components {
          *     | `DNS_TIMEOUT` | attempt, delivery | yes | The host name lookup timed out. |
          *     | `DNS_INTERRUPTED` | attempt, delivery | yes | The host name lookup was interrupted. |
          *     | `DNS_CAPACITY_UNAVAILABLE` | attempt, delivery | yes | HookRelay's resolver was saturated, so the host name lookup did not run. |
-         *     | `TRANSPORT_FAILURE` | attempt, delivery | yes | The connection was refused or reset, closed during the TLS handshake or failed after it, or no valid HTTP response arrived (also a response with more header fields or longer header lines than the webhook allows); also any other failure to send, such as a host name with no addresses, an unusable URL or a refused header. |
+         *     | `TRANSPORT_FAILURE` | attempt, delivery | yes | The connection was refused or reset, closed during the TLS handshake or failed after it, or no valid HTTP response arrived (also a response head with more header fields, or a longer status or header line than the webhook allows); also any other failure to send, such as a host name with no addresses, an unusable URL or a refused header. |
          *     | `SSRF_REJECTED` | attempt, delivery | no | The URL or an address it resolved to is not allowed by HookRelay's outbound policy. |
          *     | `LEASE_EXPIRED` | attempt, delivery | yes | The attempt did not report a result before its worker's lease expired; its outcome is UNKNOWN and the receiver may have received the request. On a delivery without such an attempt, the claim expired before any request was sent (for example, preparation hung, the worker stopped, or the attempt could not start). |
          *     | `LEASE_BUDGET_EXHAUSTED` | delivery | yes | Preparing the attempt left too little of the worker's lease, so no request was sent and no attempt was used. |

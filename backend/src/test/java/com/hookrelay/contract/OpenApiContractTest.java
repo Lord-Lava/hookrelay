@@ -2815,14 +2815,22 @@ class OpenApiContractTest {
             .toString()
             .replaceAll("\\s+", " ");
 
-    // Then: the values are the transport's own
+    // Then: the values are the transport's own, the limits are those of the response head, a
+    // refused head is not read in part, and a chunked body's lines and trailers fail the body read
     assertThat(description)
         .contains("User-Agent: " + SsrfSafeWebhookTransport.USER_AGENT)
         .contains("Connection: close")
+        .contains("accepts a response head")
         .contains(
             "at most " + SsrfSafeWebhookTransport.MAX_RESPONSE_HEADER_FIELDS + " header fields")
         .contains("at most " + SsrfSafeWebhookTransport.MAX_RESPONSE_LINE_BYTES + " bytes")
-        .contains("TRANSPORT_FAILURE");
+        .contains("TRANSPORT_FAILURE")
+        .contains("trailer fields")
+        .contains("RESPONSE_READ_FAILED")
+        .doesNotContain("reads at most");
+    // Then: the TRANSPORT_FAILURE row of the error-code table names both lines the limit covers
+    assertThat(at(spec, "components", "schemas", "DeliveryErrorCode").get("description").toString())
+        .contains("a longer status or header line than the webhook allows");
   }
 
   @ParameterizedTest

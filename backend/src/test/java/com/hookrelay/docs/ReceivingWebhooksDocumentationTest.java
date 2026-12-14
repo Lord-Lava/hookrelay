@@ -29,13 +29,6 @@ class ReceivingWebhooksDocumentationTest {
     document = Files.readString(DOCUMENT, StandardCharsets.UTF_8);
   }
 
-  /** The text from {@code heading} up to {@code nextHeading}, on one line. */
-  private String section(String heading, String nextHeading) {
-    return document
-        .substring(document.indexOf(heading), document.indexOf(nextHeading))
-        .replaceAll("\\s+", " ");
-  }
-
   // ==================== KNOWN-ANSWER VECTOR TESTS ====================
 
   @Test
@@ -88,14 +81,19 @@ class ReceivingWebhooksDocumentationTest {
     String section = section("## 1. Delivery request", "## 2. Headers");
 
     // When / Then: the values are the transport's own, so a rebrand or a new limit that leaves
-    // this contract behind fails here
+    // this contract behind fails here; the limits are those of the response head, a refused head
+    // is not read in part, and a chunked body's lines and trailers fail the body read instead
     assertThat(section)
         .contains("`User-Agent: " + SsrfSafeWebhookTransport.USER_AGENT + "`")
         .contains("`Connection: close`")
+        .contains("accepts a response head")
         .contains(
             "at most " + SsrfSafeWebhookTransport.MAX_RESPONSE_HEADER_FIELDS + " header fields")
         .contains("at most " + SsrfSafeWebhookTransport.MAX_RESPONSE_LINE_BYTES + " bytes")
-        .contains("`TRANSPORT_FAILURE`");
+        .contains("`TRANSPORT_FAILURE`")
+        .contains("trailer fields")
+        .contains("`RESPONSE_READ_FAILED`")
+        .doesNotContain("reads at most");
   }
 
   @Test
@@ -132,5 +130,16 @@ class ReceivingWebhooksDocumentationTest {
 
     // When / Then
     assertThat(content.lines()).contains(heading);
+  }
+
+  // ==================== HELPERS ====================
+
+  /** The text from {@code heading} up to {@code nextHeading}, on one line. */
+  private String section(String heading, String nextHeading) {
+    int start = document.indexOf(heading);
+    int end = document.indexOf(nextHeading);
+    assertThat(start).as("heading %s", heading).isNotNegative();
+    assertThat(end).as("heading %s after %s", nextHeading, heading).isGreaterThan(start);
+    return document.substring(start, end).replaceAll("\\s+", " ");
   }
 }

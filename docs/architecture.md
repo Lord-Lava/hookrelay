@@ -3831,10 +3831,13 @@ duration of about 0 for HTTP responses (M-06, M-07); it classified every DNS fai
    value, maintainer decision 72), which names neither the HTTP library nor the JDK; its `1` is the
    major version of the request format. The response head is bounded explicitly (httpcore5
    `Http1Config` on the connection factory, not the library's defaults): at most 100 header
-   fields and 8192 bytes per status or header line, line break excluded. A response beyond them
-   fails before `execute` returns with httpcore5's `MessageConstraintException`, an `IOException`,
-   so it is the retryable `TRANSPORT_FAILURE` of any response that is not valid HTTP (decision 8),
-   whatever its status.
+   fields and 8192 bytes per status or header line before its CRLF (an obsolete folded field is
+   limited as a whole, to 8194 characters once unfolded). A head beyond them fails before
+   `execute` returns with httpcore5's `MessageConstraintException`, an `IOException`, so it is the
+   retryable `TRANSPORT_FAILURE` of any response that is not valid HTTP (decision 8), whatever its
+   status. The same limits apply to the chunk-size lines and trailer fields of a chunked body,
+   which are read after `execute` returned: there they fail the body read
+   (`RESPONSE_READ_FAILED`), and the status decides.
 7. **Results.** `sentAt` is the instant the request is handed to the client and `durationMs` comes
    from a monotonic clock. `HTTP_408`, `HTTP_429` and `HTTP_5XX` are retryable, `HTTP_3XX` and
    `HTTP_4XX` permanent. `Retry-After` (delta-seconds counted from the response's receipt, or an
@@ -3874,7 +3877,7 @@ line, an untrusted issuer refused, verbatim percent-encoded and `//` targets, st
 redirects not followed, `Retry-After` forms, a `Retry-After` kept when the body breaks off,
 oversized bodies and the cap's boundary, encoded bodies left undecoded, the exact request header
 set with its `User-Agent` and `Connection: close`, both edges of the header-field and line-length
-limits, reserved headers, the handshake timeout),
+limits, a chunked body beyond them, reserved headers, the handshake timeout),
 `SsrfSafeWebhookTransportDeadlineIntegrationTest` (slow-drip body, a `Retry-After` kept when the
 deadline passes during the body, headers never sent, watchdog cancelled, a slowly streamed 16 MiB
 body, with a `Content-Length` or chunked, aborted at the cap for every status class),
@@ -3899,9 +3902,9 @@ decompression, no unbounded drain).
 **Amendment (maintainer decisions 83 and 90, 2026-12-15).** Until this amendment every request
 sent HttpClient's default `User-Agent: Apache-HttpClient/<version> (Java/<version>)`, which told
 every receiver the library and JDK versions, and `Connection: keep-alive`, although no connection
-is ever reused; the response-head limits were httpcore5's implicit defaults, which already
-refused a response with 100 header fields or with an 8192-byte line, below the bounds their
-values suggest. When a retried response's body read
+is ever reused; the response-head limits were httpcore5's implicit defaults, which accepted at
+most 99 header fields and 8190 bytes per line before its CRLF, below the bounds their values
+(100 and 8192) suggest. When a retried response's body read
 failed or outlasted the total deadline, the `Retry-After` already read from its headers was
 dropped, so the jittered schedule alone decided and the next attempt could come earlier than the
 receiver asked. Decisions 6 and 7 above now hold instead. The contract version stays 0.2.0: the

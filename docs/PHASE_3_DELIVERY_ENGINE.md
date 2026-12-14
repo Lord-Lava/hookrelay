@@ -137,8 +137,10 @@ code (section 5). When the response body cannot be read, the outcome still follo
 code and the reason code is `RESPONSE_READ_FAILED`. The body is never decoded and is read at most
 to the byte cap, so neither its length nor its `Content-Encoding` changes the outcome (maintainer
 decision 77). A response head with more than 100 header fields, or a status or header line longer
-than 8192 bytes, is not valid for the transport: the attempt fails as the retryable
-`TRANSPORT_FAILURE` without a status (maintainer decision 83).
+than 8192 bytes before its CRLF, is not valid for the transport: the attempt fails as the retryable
+`TRANSPORT_FAILURE` without a status (maintainer decision 83). The chunk-size lines and trailer
+fields of a chunked body have the same limits; beyond them the body read fails
+(`RESPONSE_READ_FAILED`).
 
 ### Preflight failures
 

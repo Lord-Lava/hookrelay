@@ -137,8 +137,8 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   public static final int MAX_RESPONSE_HEADER_FIELDS = 100;
 
   /**
-   * The longest status line or header line of a response, in bytes without the line's CRLF; a
-   * longer line is a transport failure.
+   * The longest status line or header line of a response, in bytes before the line's CRLF; a longer
+   * line is a transport failure.
    */
   public static final int MAX_RESPONSE_LINE_BYTES = 8192;
 
@@ -268,15 +268,18 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   /**
    * The response-head limits, explicit instead of the library's defaults: {@value
    * #MAX_RESPONSE_HEADER_FIELDS} header fields and {@value #MAX_RESPONSE_LINE_BYTES} bytes per
-   * status or header line, line break excluded. The parser throws {@code
-   * MessageConstraintException} (an {@code IOException}) for a response beyond them before {@code
-   * execute} returns, so the attempt fails as {@code TRANSPORT_FAILURE}, like any other response
-   * that is not valid HTTP.
+   * status or header line before its CRLF. The parser throws {@code MessageConstraintException} (an
+   * {@code IOException}) for a head beyond them before {@code execute} returns, so the attempt
+   * fails as {@code TRANSPORT_FAILURE}, like any other response that is not valid HTTP. The same
+   * limits apply to a chunked body's chunk-size lines and trailer fields, where they fail the body
+   * read ({@code RESPONSE_READ_FAILED}).
    *
    * <p>httpcore5 (5.4.4) refuses a head as soon as its field count reaches the configured count,
-   * and a line as soon as its bytes before the LF, the CR included, reach the configured length.
-   * Each setting is therefore the documented bound plus one, and plus two for the line; the wire
-   * tests pin both edges of both bounds, so a library change that moves them fails the build.
+   * and a line as soon as its bytes before the LF, the CR included, reach the configured length (a
+   * line ending in a bare LF may therefore have one byte more, and an obsolete folded field is
+   * limited as a whole, to 8194 characters once unfolded). Each setting is therefore the documented
+   * bound plus one, and plus two for the line; the wire tests pin both edges of both bounds for
+   * CRLF lines, so a library change that moves them fails the build.
    */
   private static Http1Config responseHeadLimits() {
     return Http1Config.custom()

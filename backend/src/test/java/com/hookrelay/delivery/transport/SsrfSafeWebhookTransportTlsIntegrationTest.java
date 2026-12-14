@@ -623,6 +623,47 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
     assertResponseRefusedAsMalformed(response, refused);
   }
 
+  @ParameterizedTest(name = "chunked 503 with too long a {0} -> RESPONSE_READ_FAILED")
+  @ValueSource(strings = {"chunk-size line", "trailer section"})
+  void givenChunkedBodyBeyondTheHeadLimits_whenSend_thenTheBodyReadFailsAndTheStatusDecides(
+      String excess) throws Exception {
+    // Given: a 503 with Retry-After: 120 whose head is within the limits, then a chunked body with
+    // a chunk-size line beyond the line limit (a long chunk extension) or more trailer fields than
+    // the field limit; both limits apply to a chunked body too, after the head was read
+    StringBuilder body = new StringBuilder();
+    if ("chunk-size line".equals(excess)) {
+      body.append("5;")
+          .append("x".repeat(SsrfSafeWebhookTransport.MAX_RESPONSE_LINE_BYTES))
+          .append("\r\nhello\r\n0\r\n\r\n");
+    } else {
+      body.append("5\r\nhello\r\n0\r\n");
+      for (int field = 1;
+          field <= SsrfSafeWebhookTransport.MAX_RESPONSE_HEADER_FIELDS + 1;
+          field++) {
+        body.append("X-Trailer-").append(field).append(": ").append(field).append("\r\n");
+      }
+      body.append("\r\n");
+    }
+    String response =
+        "HTTP/1.1 503 Scripted\r\nRetry-After: 120\r\nTransfer-Encoding: chunked\r\n\r\n" + body;
+    try (RawTlsServer server = RawTlsServer.answering(response)) {
+
+      // When
+      TransportResult result = rawTransport(server).send(rawUrl(server), BODY, SIGNING_HEADERS);
+
+      // Then: the status line and headers were accepted, so the status decides the outcome, the
+      // body read fails, and the Retry-After of the headers is kept
+      assertThat(result.statusCode()).isEqualTo(503);
+      assertThat(result.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+      assertThat(result.errorCode()).isEqualTo(TransportResult.RESPONSE_READ_FAILED);
+      assertThat(result.body()).isNull();
+      assertThat(result.retryAt())
+          .isBetween(
+              result.sentAt().plusSeconds(120),
+              result.sentAt().plusSeconds(120).plusMillis(result.durationMs() + 1000));
+    }
+  }
+
   // ==================== HEADER POLICY TESTS ====================
 
   @Test

@@ -227,9 +227,10 @@ other header name. Besides them the request has only `Host`, `Content-Type`, `Co
 `Connection: close` (no connection is reused) and the fixed `User-Agent: HookRelay-Webhooks/1`
 (`SsrfSafeWebhookTransport.USER_AGENT`, from the backend's brand constant `Brand.PRODUCT_NAME`): no
 `Accept-Encoding`, because content compression is off, and no response body is decoded. The
-response head may have at most 100 header fields and 8192 bytes per status or header line (line
-break excluded, httpcore5 `Http1Config`); a longer one fails the attempt as `TRANSPORT_FAILURE`
-before a status is recorded. At most the byte cap of the response body is read and held,
+response head may have at most 100 header fields and 8192 bytes per status or header line before
+its CRLF (httpcore5 `Http1Config`); a larger head fails the attempt as `TRANSPORT_FAILURE` before a
+status is recorded, and a chunked body's chunk-size lines or trailers beyond the same limits fail
+the body read as `RESPONSE_READ_FAILED`. At most the byte cap of the response body is read and held,
 counted as received; a longer body aborts the exchange, which closes the connection without
 reading the rest, and `delivery_attempts` stores no response body (CHECK `ck_attempt_response` of
 V10). Sources:

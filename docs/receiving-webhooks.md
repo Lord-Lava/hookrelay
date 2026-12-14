@@ -36,9 +36,11 @@ the signer cannot drift apart silently. The design decision is recorded as ADR-0
   none is reused) and `User-Agent: HookRelay-Webhooks/1`. The User-Agent names no HTTP library or
   runtime version; its `1` is the major version of this request format. Do not authenticate a
   request by its User-Agent: verify the signature (section 5).
-- HookRelay reads at most 100 header fields of your response and at most 8192 bytes in its status
-  line and in each header line, not counting the line break. A response beyond these limits is not
-  read: whatever its status, the attempt fails as `TRANSPORT_FAILURE` and is retried.
+- HookRelay accepts a response head with at most 100 header fields and at most 8192 bytes in the
+  status line and in each header line, not counting the CRLF that ends it. A response whose head is
+  beyond these limits is refused: whatever its status, the attempt fails as `TRANSPORT_FAILURE` and
+  is retried. The same limits apply to the chunk-size lines and trailer fields of a chunked body;
+  a body beyond them fails as `RESPONSE_READ_FAILED`, and the status decides the outcome.
 
 ## 2. Headers
 
