@@ -1,0 +1,119 @@
+name: Marketing site
+# The marketing site's gates (MW.2 of the marketing website plan). An independent workflow that runs
+# only when marketing-site/, this file or the docs-site lock file it checks parity against change.
+# Nothing here deploys (MW.5 adds a separate deploy workflow); no secret is used, permissions are
+# read-only and every action is pinned by commit SHA.
+#
+# Jobs: marketing-site installs the locked tree without lifecycle scripts, verifies registry
+# signatures and the tree, checks lock parity with docs-site's admitted entries and the licence
+# allowlist, the npm audit gate (HIGH/CRITICAL), that contract/ equals the files of the release tag
+# in contract-ref.json (MARKETING_CONTRACT_REF), lints (ESLint with its Astro support) and runs the
+# unit tests offline and read-only in the pinned Playwright image, type-checks, builds, and runs the
+# copy-registry, forbidden-phrase, programme-statement, link, CSP and manifest gates over the build.
+# marketing-site-e2e serves the build with its _headers and runs axe (both themes), CSP-violation,
+# foreign-request, reflow, keyboard, theme, font and byte-budget checks in Chromium, Firefox and
+# WebKit, then Lighthouse on every page after a self-test that must fail an over-budget page.
+on:
+  pull_request:
+    paths:
+      - 'marketing-site/**'
+      - 'docs-site/package-lock.json'
+      - '.github/workflows/marketing-site.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'marketing-site/**'
+      - 'docs-site/package-lock.json'
+      - '.github/workflows/marketing-site.yml'
+permissions:
+  contents: read
+concurrency:
+  group: marketing-site-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  ASTRO_TELEMETRY_DISABLED: 1
+  NPM_CONFIG_USERCONFIG: /dev/null
+jobs:
+  marketing-site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: marketing-site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The contract check reads the release tag of contract-ref.json.
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: marketing-site/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked dependency tree without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Verify the registry signatures and provenance attestations of the installed packages
+        run: npm audit signatures
+      - name: Require a consistent tree (no invalid, missing or extraneous package, no unmet peer)
+        run: npm ls --all
+      - name: Lock parity with docs-site's admitted entries, public registry, integrity and licence allowlist
+        run: node scripts/check-lock.ts
+      - name: Fail on any HIGH or CRITICAL npm advisory without a valid, expiring exception
+        run: node ../frontend/scripts/audit-gate.mjs
+      - name: Require contract/ to equal the files of the release tag in contract-ref.json
+        run: node scripts/sync-contract.ts --check
+      - name: Lint (ESLint with Astro support, no warning), offline and read-only in the pinned Playwright image
+        run: scripts/run-in-container.sh lint
+      - name: Type-check (astro check, tsc)
+        run: npm run typecheck
+      - name: Unit tests of every check (node --test, red-first fixtures), offline and read-only in the pinned Playwright image
+        run: scripts/run-in-container.sh test
+      - name: Build the site (static output and the CSP check of every page)
+        run: npm run build
+      - name: Copy registry, forbidden phrases, programme statements, links, CSP, lock and contract manifest gates
+        run: npm run gates
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: marketing-site-dist
+          path: marketing-site/dist/
+          include-hidden-files: true
+          retention-days: 7
+  marketing-site-e2e:
+    needs: marketing-site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: marketing-site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: marketing-site/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked test tools without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: marketing-site-dist
+          path: marketing-site/dist
+      - name: Axe in both themes, CSP violations, foreign requests, reflow, keyboard, theme, fonts and budgets in Chromium, Firefox and WebKit
+        run: scripts/e2e-in-container.sh
+      - name: Lighthouse scores and lab metrics on every page (self-test on an over-budget fixture first)
+        if: ${{ !cancelled() }}
+        run: scripts/lighthouse-in-container.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: marketing-site-e2e
+          path: |
+            marketing-site/build/e2e/
+            marketing-site/build/lighthouse/
+          retention-days: 14

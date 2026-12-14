@@ -6,15 +6,26 @@ Stage 2 adds the remaining records (ESLint, axe, Lighthouse) and moves this file
 
 ## npm tree
 
-`package-lock.json` was seeded from `docs-site/package-lock.json` and pruned by `npm install
+`package-lock.json` is seeded from `docs-site/package-lock.json` and pruned by `npm install
 --ignore-scripts` in the pinned `node:26.15.0-alpine3.24@sha256:5ad993aa…` image (registry
-`https://registry.npmjs.org/` only, user configuration disabled). Result: 347 entries, **every one
+`https://registry.npmjs.org/` only, user configuration disabled). Result: 508 entries, **every one
 the exact version, resolved URL and integrity of an entry already admitted in
-`docs-site/package-lock.json`** (checked by comparing the two lock files). Direct dependencies:
-`astro` 7.5.1, `@astrojs/check` 0.9.12, `typescript` 5.9.3, `@types/node` 26.6.12,
-`@playwright/test` 1.65.2, `playwright-core` 1.65.2, all admitted for docs-site on 2026-12-11 (records
-in `docs/dependency-review.md`). No new npm package is admitted by this step. Not yet run here:
-`npm audit`, `npm audit signatures` and the lock policy of `scripts/npm_lock_policy.py` (Stage 2 CI).
+`docs-site/package-lock.json`**; `scripts/check-lock.ts` enforces that in CI, with the public-registry,
+sha512-integrity, licence-allowlist and install-script rules (decision 134).
+
+Direct dependencies, all admitted for docs-site on 2026-12-11 and 2026-12-13 (records in the
+central `docs/dependency-review.md`, DD.1 and DD.2): `astro` 7.5.1; development: `@astrojs/check`
+0.9.12, `typescript` 5.9.3, `@types/node` 26.6.12, `@playwright/test` and `playwright-core` 1.65.2,
+`@axe-core/playwright` 4.14.1, `lighthouse` 13.8.0, `eslint` 10.17.0, `@eslint/js` 10.0.1,
+`typescript-eslint` 8.75.0, `eslint-plugin-astro` 3.2.3 and `globals` 17.15.0.
+`eslint-plugin-astro` runs only in the offline, read-only container (`scripts/run-in-container.sh`),
+under the same condition the maintainer set for docs-site (D-DD32).
+
+Evidence (2026-12-15, macOS arm64, Docker Engine 29.9.3): `npm ls --all` exit 0; `npm audit
+signatures`: 425 installed packages (linux/arm64, musl) with verified registry signatures, 163 with
+provenance attestations; `npm audit`: 0 critical, 0 high, 4 moderate (the `svgo` / `css-select` /
+`css-what` advisories already recorded for docs-site, build-time only, reached through Astro);
+`node ../frontend/scripts/audit-gate.mjs`: OK with `audit-exceptions.json` `[]`.
 
 ## Typefaces (new)
 
