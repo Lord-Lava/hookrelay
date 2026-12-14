@@ -13,11 +13,12 @@ const OPTIONS: ReadonlyArray<{ readonly value: Theme; readonly label: string }> 
  * The theme choice of the account page (docs/design/dashboard.md E.20, "Appearance"; maintainer
  * decision #71): a native radio group in a fieldset, so the arrow keys move between the choices
  * and assistive technology reads the group's name and hint, and a plain form post to
- * `/account/theme` that works without JavaScript; `autoComplete="off"` keeps a browser from restoring
- * an unsaved choice on reload (Firefox does), so the checked button is always the saved theme. The server checks the current theme, so the
- * page shows it before any script runs. A Server Component, rendered by the account layout after
- * the page (outside its loading boundary, so it is there without JavaScript); marked as after the
- * page's content, so a Tab from `<main>` while the page loads still waits for the page (D.1).
+ * `/account/theme` that works without JavaScript. `autoComplete="off"` keeps a browser from
+ * restoring an unsaved choice on reload (Firefox does), so the checked button is always the saved
+ * theme. The server checks the current theme, so the page shows it before any script runs. A
+ * Server Component, rendered by the account layout after the page (outside its loading boundary,
+ * so it is there without JavaScript); marked as after the page's content, so a Tab from `<main>`
+ * while the page loads still waits for the page (D.1).
  */
 export function ThemeChoice({ current }: { readonly current: Theme }) {
   return (

@@ -201,13 +201,14 @@ describe('GET /account/theme and the form', () => {
     // comes back with a GET
 
     // When
-    const response = handleThemeReturn(bff);
+    const response = handleThemeReturn(new Request(new URL('/account/theme', DASHBOARD_ORIGIN)), bff);
 
     // Then: back to the form, nothing changed
     assert.equal(response.status, 303);
     assert.equal(response.headers.get('location'), `${DASHBOARD_ORIGIN}/account#appearance`);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.deepEqual(response.headers.getSetCookie(), []);
+    assert.match(logLines.at(-1) ?? '', /"route":"\/account\/theme".*"method":"GET".*"outcome":"ok".*"status":303/);
   });
 
   test('givenThemeChoiceSource_whenRead_thenThePlainFormPostsToTheRouteWithoutRestoringUnsavedChoices', () => {

@@ -5,8 +5,8 @@ import { handleThemeChoice, handleThemeReturn } from '#server/theme.ts';
 // leads back to the form (a sign-in's return after a post without a session) and changes nothing.
 export const dynamic = 'force-dynamic';
 
-export function GET(): Response {
-  return handleThemeReturn(getBff());
+export function GET(request: Request): Response {
+  return handleThemeReturn(request, getBff());
 }
 
 export function POST(request: Request): Promise<Response> {

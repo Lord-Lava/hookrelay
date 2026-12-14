@@ -111,7 +111,7 @@ Each theme sets `color-scheme`, so the browser draws native controls, scrollbars
 
 **Palette.** The colour primitives and the semantic roles come from direction B, "Datasheet", of the marketing design system (`docs/marketing/creative-directions.md` §3.2, §3.3 and §3.6 on the marketing branch; approval of direction B, MW-Q06, is still open). The dashboard adopts B's colour tokens now (PROPOSED, pending decision #102); every ratio below was recomputed here rather than copied. Colour values exist only in this file: components use the roles, never a primitive or a literal (a test scans every stylesheet and component), so re-tuning the palette changes this file and the numbers of C.3, nothing else. The indigo accent is retired: `indigo-700` is 2.33:1 on the dark page (C.4). Two choices differ from B's tables, because the dashboard keeps its existing role names (no component stylesheet changed):
 - `color-surface-sunken` is `neutral-850` on dark, B's `surface.hover`, not B's `neutral-1000`. In the dashboard this role is also the hover fill of ghost and secondary buttons, sidebar items and the switcher, and the fill of loading skeletons; at `neutral-1000` those are 1.05:1 against the page, so hover and loading would be invisible. Code, JSON and secret values therefore sit on a slightly lighter plate on dark.
-- Dialogs and popovers (ConfirmDialog, IdleWarning, the organization switcher and account menu lists) use the one new role, `color-surface-overlay`: `neutral-900` on dark, raised above the page as B's elevation rule asks (B's own overlay step, `neutral-850`, equals the dashboard's hover fill, so a hovered item in a popover would vanish), and the page colour on light. Their edge on dark is the 1 px `neutral-700` ring of `shadow-popover` and `shadow-dialog` (B: `neutral-800`, 1.44:1 against the dimmed page; `neutral-700`, 2.06:1). The other component stylesheets are unchanged.
+- Dialogs and popovers (ConfirmDialog, IdleWarning, the organization switcher and account menu lists) use the one new role, `color-surface-overlay`: `neutral-900` on dark, raised above the page as B's elevation rule asks (B's own overlay step, `neutral-850`, equals the dashboard's hover fill, so a hovered item in a popover would vanish), and the page colour on light. Over the page the overlay is raised (1.07:1); over the sidebar, which is also `neutral-900`, a wide screen's switcher and account menu are set apart only by their `color-border-subtle` border, the ring and the shadow (C.4). Their edge on dark is the 1 px `neutral-700` ring of `shadow-popover` and `shadow-dialog` (B: `neutral-800`, 1.44:1 against the dimmed page; `neutral-700`, 2.06:1). The other component stylesheets are unchanged.
 
 B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours are not adopted: Inter and the system monospace stay (a font change needs its own admission with `OFL.txt` and upstream checksums), and the dashboard has no charts.
 
@@ -122,7 +122,7 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
 | `color-page` | — | `neutral-950` | `neutral-25` |
 | `color-surface-subtle` | sidebar, table header, hovered row | `neutral-900` | `neutral-50` |
 | `color-surface-sunken` | code, JSON, skeleton, button and item hover | `neutral-850` | `neutral-100` |
-| `color-surface-overlay` | dialogs and popovers: the page colour on light; dark: dialogs and popovers: raised above the page on dark | `neutral-900` | `neutral-25` |
+| `color-surface-overlay` | dialogs and popovers; raised above the page on dark, the page colour on light | `neutral-900` | `neutral-25` |
 | `color-text` | — | `neutral-50` | `neutral-950` |
 | `color-text-secondary` | hints, captions, metadata | `neutral-300` | `neutral-600` |
 | `color-text-nav` | — | `neutral-200` | `neutral-700` |
@@ -316,7 +316,7 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
   --hr-color-page: var(--hr-neutral-950);
   --hr-color-surface-subtle: var(--hr-neutral-900); /* sidebar, table header, hovered row */
   --hr-color-surface-sunken: var(--hr-neutral-850); /* code, JSON, skeleton, button and item hover; a lighter plate on dark */
-  --hr-color-surface-overlay: var(--hr-neutral-900); /* dialogs and popovers: raised above the page on dark */
+  --hr-color-surface-overlay: var(--hr-neutral-900); /* dialogs and popovers; raised above the page on dark */
   --hr-color-text: var(--hr-neutral-50);
   --hr-color-text-secondary: var(--hr-neutral-300); /* hints, captions, metadata */
   --hr-color-text-nav: var(--hr-neutral-200);
@@ -387,7 +387,7 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
   --hr-color-page: var(--hr-neutral-25);
   --hr-color-surface-subtle: var(--hr-neutral-50); /* sidebar, table header, hovered row */
   --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, button and item hover */
-  --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers: the page colour on light */
+  --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers; the page colour on light */
   --hr-color-text: var(--hr-neutral-950);
   --hr-color-text-secondary: var(--hr-neutral-600); /* hints, captions, metadata */
   --hr-color-text-nav: var(--hr-neutral-700);
@@ -459,7 +459,7 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
     --hr-color-page: var(--hr-neutral-25);
     --hr-color-surface-subtle: var(--hr-neutral-50); /* sidebar, table header, hovered row */
     --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, button and item hover */
-    --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers: the page colour on light */
+    --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers; the page colour on light */
     --hr-color-text: var(--hr-neutral-950);
     --hr-color-text-secondary: var(--hr-neutral-600); /* hints, captions, metadata */
     --hr-color-text-nav: var(--hr-neutral-700);
@@ -551,7 +551,7 @@ Computed on 2026-12-14 from `tokens.css` with the method of C.5 (WCAG 2.x relati
 
 | # | Kind | Use | Foreground | Background | Dark | Light | Required |
 |---|---|---|---|---|---|---|---|
-| 1 | text | Body text on page (dialogs and popovers use the page colour too) | `color-text` | `color-page` | 16.45:1 | 17.63:1 | 4.5:1 |
+| 1 | text | Body text on page | `color-text` | `color-page` | 16.45:1 | 17.63:1 | 4.5:1 |
 | 2 | text | Body text on subtle surface (sidebar, table header, hovered row) | `color-text` | `color-surface-subtle` | 15.38:1 | 16.45:1 | 4.5:1 |
 | 3 | text | Body text on sunken surface (code, JSON, ghost, secondary and menu-item hover) | `color-text` | `color-surface-sunken` | 14.05:1 | 14.90:1 | 4.5:1 |
 | 4 | text | Body text on the overlay (dialogs, popovers) | `color-text` | `color-surface-overlay` | 15.38:1 | 17.63:1 | 4.5:1 |
@@ -654,7 +654,7 @@ Status glyphs (D.7) are drawn in the badge's text colour, so rows 29 to 33 cover
 | `color-surface-sunken` as B's `neutral-1000` against the dark page | 1.05:1 | the dark sunken role is `neutral-850` (C.1), so hover fills and loading skeletons stay visible |
 | `color-border-subtle` on the page: dark `neutral-800` / light `neutral-200` | 1.32:1 / 1.40:1 | exempt, decorative only (dividers, the table container, the popover's border); never the only boundary of a control |
 | a dialog against the page dimmed by `color-backdrop`: dark `neutral-900` on `#080807` (its `neutral-700` ring 2.06:1) / light `neutral-25` on `#94928F` | 1.16:1 / 2.97:1 | no requirement (a dialog is not identified by its edge: it takes focus, traps it and has a title); on dark the ring and the overlay's lift give the edge, B's `neutral-800` ring gave 1.44:1 |
-| a popover against the sidebar it opens from, dark: `neutral-900` on `neutral-900` (its `neutral-700` ring 1.77:1) | 1.00:1 | no requirement; the ring and the shadow separate it, and a hovered item (`neutral-850`) stays visible on it (1.10:1, decorative) |
+| a popover against the sidebar it opens from, dark: `neutral-900` on `neutral-900` (its `neutral-800` border 1.24:1, its `neutral-700` ring 1.77:1) | 1.00:1 | no requirement; the ring and the shadow separate it, and a hovered item (`neutral-850`) stays visible on it (1.10:1, decorative) |
 | `color-disabled-border` on `color-disabled-bg`: dark `neutral-700` on `neutral-850` / light `neutral-300` on `neutral-100` | 1.62:1 / 1.60:1 | exempt: disabled controls are exempt (WCAG 1.4.3, 1.4.11), and disabled is used only while pending (D.8) |
 | loading skeleton `color-surface-sunken` on the page: dark / light | 1.17:1 / 1.18:1 | decorative, no information; the skeleton's status text says "Loading…" (D.18) |
 

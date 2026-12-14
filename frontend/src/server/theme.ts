@@ -38,11 +38,21 @@ function chosenTheme(text: string): Theme | null {
  * sign-in with this path as its return target, and the browser comes back here with a GET, so it
  * goes on to the form (303 to the Appearance section) instead of a 405. No state changes.
  */
-export function handleThemeReturn(bff: Bff): Response {
-  return new Response(null, {
+export function handleThemeReturn(request: Request, bff: Bff): Response {
+  const started = bff.clock();
+  const response = new Response(null, {
     status: 303,
     headers: { Location: new URL(THEME_RETURN_PATH, bff.config.dashboardOrigin).href, 'Cache-Control': 'no-store' },
   });
+  bff.log.request({
+    requestId: normaliseRequestId(request.headers.get('x-request-id')),
+    route: '/account/theme',
+    method: request.method,
+    outcome: 'ok',
+    status: response.status,
+    durationMs: bff.clock() - started,
+  });
+  return response;
 }
 
 /**
