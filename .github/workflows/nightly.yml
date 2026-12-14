@@ -112,7 +112,7 @@ jobs:
     # run; this job proves main as it is each night. On images built here from source, as
     # restore-drill does (Verify's e2e-images artifact lives one day and belongs to another run).
     # contents: read, no secret, token or environment: the run generates its own secrets, and it
-    # uploads its reports only after redacting every one of them (the .redacted marker).
+    # uploads its reports only after redacting every one of them (the REDACTED.txt marker).
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -149,11 +149,12 @@ jobs:
           DOCS_COMMIT: ${{ github.sha }}
         run: npm run projection && npm run build
       - name: Run the scripted quickstart, every request sample and the dashboard tour's screenshots against the full stack
-        # The screenshots go to the runner's temporary directory and into the reports; nothing is committed.
-        run: python3 scripts/verify-docs-quickstart.py --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local --screenshots --screenshot-dir "$RUNNER_TEMP/tour"
+        # The screenshots go to the runner's temporary directory and into the reports; nothing is
+        # committed. exec: a cancellation must signal python3 itself (see verify.yml).
+        run: exec python3 scripts/verify-docs-quickstart.py --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local --screenshots --screenshot-dir "$RUNNER_TEMP/tour"
       # Only after the run's last redaction, which writes the marker (see verify.yml).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && hashFiles('docs-site/build/quickstart/.redacted') != ''
+        if: always() && hashFiles('docs-site/build/quickstart/REDACTED.txt') != ''
         with:
           name: docs-quickstart-reports
           path: docs-site/build/quickstart/

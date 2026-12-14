@@ -74,7 +74,7 @@ SCREEN_MAX_BYTES = 200 * 1024
 TOUR_MAX_BYTES = 120 * 1024
 # Written into the report directory after its last redaction; the workflows upload the reports only
 # when it exists, so a cancelled or timed-out run never publishes an unredacted file.
-REDACTED_MARKER = '.redacted'
+REDACTED_MARKER = 'REDACTED.txt'
 QUICKSTART_BUDGET_MS = 60_000
 # The status line the curl samples print through the run's curlrc (never part of a sample).
 CURL_STATUS_MARKER = 'HOOKRELAY_HTTP_STATUS'

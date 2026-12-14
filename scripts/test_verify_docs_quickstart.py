@@ -482,6 +482,47 @@ class ReportRedactionTest(unittest.TestCase):
             signal.signal(signal.SIGTERM, previous)
 
 
+class PullImageTest(unittest.TestCase):
+
+    def test_givenImagePresent_whenPulled_thenNoPull(self):
+        # Given
+        calls = []
+
+        # When
+        pulled = harness.pull_image('image', run=lambda arguments: calls.append(arguments) or 0, sleep=calls.append)
+
+        # Then
+        self.assertTrue(pulled)
+        self.assertEqual(calls, [['docker', 'image', 'inspect', 'image']])
+
+    def test_givenTwoTransientFailures_whenPulled_thenThirdAttemptSucceedsAfterBoundedDelays(self):
+        # Given: the image is missing, and the registry fails twice
+        results, sleeps = iter([1, 1, 1, 0]), []
+
+        # When
+        pulled = harness.pull_image('image', run=lambda arguments: next(results), sleep=sleeps.append)
+
+        # Then
+        self.assertTrue(pulled)
+        self.assertEqual(sleeps, [10, 30])
+
+    def test_givenRegistryDown_whenPulled_thenThreeAttemptsThenRefused(self):
+        # Given
+        pulls, sleeps = [], []
+
+        def run(arguments):
+            pulls.append(arguments)
+            return 1
+
+        # When
+        pulled = harness.pull_image('image', run=run, sleep=sleeps.append)
+
+        # Then
+        self.assertFalse(pulled)
+        self.assertEqual([arguments[:2] for arguments in pulls], [['docker', 'image']] + [['docker', 'pull']] * 3)
+        self.assertEqual(sleeps, [10, 30])
+
+
 class PlaywrightCommandTest(unittest.TestCase):
 
     def test_givenPhase_whenCommandBuilt_thenRepositoryReadOnlyAndNoSecretInArguments(self):
@@ -614,9 +655,30 @@ class WorkflowTest(unittest.TestCase):
             # When
             uploads = [step for step in steps(text) if 'actions/upload-artifact@' in step]
 
-            # Then: the marker that scripts/verify-docs-quickstart.py writes after its last redaction
+            # Then: the marker that scripts/verify-docs-quickstart.py writes after its last redaction,
+            # named without a leading dot, so hashFiles finds it whatever its dot-file handling
+            self.assertEqual(harness.REDACTED_MARKER, 'REDACTED.txt')
             self.assertEqual(len(uploads), 1)
-            self.assertIn(f"if: always() && hashFiles('docs-site/build/quickstart/{harness.REDACTED_MARKER}') != ''", uploads[0])
+            self.assertIn("if: always() && hashFiles('docs-site/build/quickstart/REDACTED.txt') != ''", uploads[0])
+
+    def test_givenQuickstartJobs_whenRunStepRead_thenPythonReplacesTheShell(self):
+        for text in (job(self.VERIFY, 'docs-site-quickstart'), job(self.NIGHTLY, 'docs-quickstart')):
+            # When
+            runs = [step for step in steps(text) if 'scripts/verify-docs-quickstart.py --image' in step]
+
+            # Then: a cancellation signals the step's process, which must be python3 for its SIGTERM
+            # handler to redact the reports and remove the stack
+            self.assertEqual(len(runs), 1)
+            self.assertIn('run: exec python3 scripts/verify-docs-quickstart.py --image', runs[0])
+
+    def test_givenVerifyQuickstartJob_whenImagesPulled_thenThePlaywrightImageWithBoundedRetries(self):
+        # When
+        load = next(step for step in steps(job(self.VERIFY, 'docs-site-quickstart')) if 'ci-images.py load' in step)
+
+        # Then: through pull_image (three attempts, 10 s and 30 s apart), never a single docker pull
+        self.assertIn('pull_image(sys.argv[1])', load)
+        self.assertIn('pull_with_retries "$playwright"', load)
+        self.assertNotIn('docker pull', load)
 
     def test_givenVerifyWorkflow_whenChangesAndImagesRead_thenTheQuickstartDecidesBoth(self):
         # When
