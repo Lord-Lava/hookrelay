@@ -5,42 +5,55 @@ This is the launch record of the public developer documentation, for step DD.6 o
 plan's Section 12 and the launch gate of issue #75.
 
 **DD.6 is a post-release gate of the v0.4.0 milestone.** It is not a requirement before the tag:
-v0.4.0 is tagged first, and the milestone is complete only once this record says PASS. Public
-documentation is also a prerequisite for onboarding any external customer (D-DD17), so **no external
-customer is onboarded before this record says PASS and an independent reviewer has recorded
-APPROVE.**
+v0.4.0 is tagged first, and the milestone is complete once this record says PASS with an
+independent APPROVE. Public documentation is also a prerequisite for onboarding any external
+customer (D-DD17), so **no external customer is onboarded before this record says PASS and an
+independent reviewer has recorded APPROVE.**
 
-**How the launch happens.** It is a *launch erratum*, not a new release.
+**DD.6 passes with `noindex` on (maintainer decision, 2026-12-15).** Every criterion below is
+measured on `https://docs.hook-relay.dev` while every host still sends `noindex`. Removing `noindex`
+is not part of DD.6.
 
-- **The change.** A reviewed pull request to `main` changes the one line
-  `export const launched = false;` in `docs-site/src/launch.ts` to `export const launched = true;`,
-  and fills in this record in the same commit.
+**The launch erratum is a separate, later step.** It removes `noindex` from latest, and waits for
+the naming decision (#75, MW-Q20).
+
+- **The change.** A reviewed pull request to `main`:
+  - changes the one line `export const launched = false;` in `docs-site/src/launch.ts` to
+    `export const launched = true;`, and nothing else in that file;
+  - records the naming decision on the `Naming decision (#75)` line below, in the same commit.
 - **The dispatch.** That commit is dispatched as `docs_commit` with the release tag.
-- **What `docs-deploy.yml`'s guard requires** before any build:
-  - the launch line is the only change outside the pages, samples and deploy project;
-  - the line `Verdict: PASS` below;
-  - all 12 criteria at PASS;
-  - the reviewer's line `Independent review: APPROVE by NAME on YYYY-MM-DD`.
+- **What `docs-deploy.yml`'s guard requires** before any build of a launched commit:
+  - the tag's `launch.ts` with only that line replaced, and no other change outside the pages,
+    samples and deploy project;
+  - exactly one line `Verdict: PASS` below;
+  - exactly one `Naming decision (#75)` line, with the decision and its date;
+  - exactly one row for each of the 12 criteria, all at PASS;
+  - exactly one line `Independent review: APPROVE by NAME on YYYY-MM-DD`.
 - **Gates.** Every gate runs again on that commit.
-- **No way back by erratum.** The guard refuses an erratum that sets the launch back to false.
+- **No way back by deploy.** Once `main` is launched, the guard refuses every deploy that would
+  serve `launched = false`, the tag itself included. Unlaunching needs its own decision and a
+  release.
 - **What changes.** After the launch, latest is indexable on `https://docs.hook-relay.dev`. Every
   `pages.dev` host and every older version keeps `noindex`.
 
 Verdict: NOT RUN
 
-The three lines that the guard reads are this verdict, the criteria table below and the review
-line at the end. Edit them only to record the result. Prepared with step DD.5 on 2026-12-15;
-nothing below has been measured on a deployment yet, and `noindex` stays on every host.
+Naming decision (#75): not yet
 
-## The launch gate
+The lines that the guard reads are the verdict, the naming decision, the criteria table below and
+the review line at the end. Edit them only to record a result. The naming decision line is filled
+in by the launch erratum, not by DD.6; its form is `Naming decision (#75): DECISION, on YYYY-MM-DD`.
+Prepared with step DD.5 on 2026-12-15; nothing below has been measured on a deployment yet.
+
+## The gates
 
 | Item | Required | State |
 |---|---|---|
-| Issue #75 | The launch waits for the naming decision (#72: the name and brand are provisional). Every brand value stays in `docs-site/src/brand.ts`, so a rebrand is one change plus its rebrand test. | Open: the naming decision is not made |
 | v0.4.0 published | DD.4 and DD.5 are merged and v0.4.0 is tagged on DD.5's merge commit. | Not yet |
 | The maintainer's setup | The Cloudflare project, the token and `docs-prod` (`~/hookrelay-transfer/dd6-maintainer-actions.md`, A1 to A3). | Not yet |
-| Section 12 | Every criterion below is at PASS, with evidence. | Not run |
-| Independent review | An independent reviewer records APPROVE (criterion 12). | Not run |
+| Section 12 (DD.6) | Every criterion below is at PASS, with evidence, on `https://docs.hook-relay.dev` with `noindex` on. | Not run |
+| Independent review (DD.6) | An independent reviewer records APPROVE (criterion 12). | Not run |
+| Issue #75 (the launch erratum only) | The naming decision (#72: the name and brand are provisional; MW-Q20). Every brand value stays in `docs-site/src/brand.ts`, so a rebrand is one change plus its rebrand test. | Open: the naming decision is not made |
 
 ### Dependency chain (no cycle)
 
@@ -48,17 +61,18 @@ nothing below has been measured on a deployment yet, and `noindex` stays on ever
 2. v0.4.0 tagged.
 3. "Docs deploy" of v0.4.0: preview, then production, on `pages.dev`.
 4. The custom domain and its DNS record, then the Bulk Redirect.
-5. The live criteria 1 to 11, the rehearsal (criterion 8) and the independent review (criterion 12).
-6. The launch erratum.
-7. The v0.4.0 milestone is complete.
+5. If this record's preparation (the DD.6 preparation pull request) merged after the tag: "Docs
+   deploy" of its merge commit as a content erratum, so the quickstart's invitation-only sentence
+   (criterion 9) is served.
+6. The criteria 1 to 11, the rehearsal (criterion 8) and the independent review (criterion 12),
+   all with `noindex` on.
+7. DD.6 PASS: the v0.4.0 milestone is complete.
+8. Later, after the naming decision (#75, MW-Q20): the launch erratum.
 
-Nothing in v0.4.0's tag waits for DD.6, and DD.6 does not wait for itself. Criterion 9 has two
-paths, and the maintainer chooses one (`dd6-maintainer-actions.md`, D1):
-
-- **Invitation-only**, with the quickstart saying so. This path depends on nothing else.
-- **Self-service sign-up for an external address.** This needs Keycloak's SMTP on the beta, which
-  comes after R9.2, then the staging E7 window, then beta SMTP. The R9.2 and Phase 9 requirements are
-  unchanged by DD.6.
+Nothing in v0.4.0's tag waits for DD.6, and DD.6 waits neither for the naming decision nor for
+Keycloak's SMTP. Criterion 9 is met by invitation-only onboarding (maintainer decision,
+2026-12-15). Self-service sign-up for an external address is a later change, once Keycloak's SMTP
+is on for the beta; it is not a criterion of DD.6.
 
 ## Release and deployment under review
 
@@ -72,7 +86,8 @@ paths, and the maintainer chooses one (`dd6-maintainer-actions.md`, D1):
 | Upload SHA-256 (`docs-dist.tar`) | not yet |
 | Custom domain attached (date) | not yet |
 | Bulk Redirect `hookrelay-docs.pages.dev` to `https://docs.hook-relay.dev` (date) | not yet |
-| Launch erratum commit and its "Docs deploy" run | not yet |
+| Content erratum serving the invitation-only sentence, and its "Docs deploy" run (if needed, chain step 5) | not yet |
+| Docs commit and "Docs deploy" run serving production when DD.6 was measured | not yet |
 
 ## Criteria (Section 12)
 
@@ -82,19 +97,23 @@ Each row names its procedure, the evidence slot, the owner and the phase. The ph
   after the tag.
 - "post-release live": only a deployment or a person produces it.
 
-The last cell of each row is its state, and the guard counts the rows whose state is exactly `PASS`.
+"The measured run" is the "Docs deploy" run that made the production deployment serving
+`https://docs.hook-relay.dev` when DD.6 is measured: the first deployment of v0.4.0, or the content
+erratum of chain step 5. The launch erratum's own run is never evidence here; its results go in the
+addendum at the end. The last cell of each row is its state, and the guard requires exactly one row
+per criterion, each at exactly `PASS`.
 
 | # | Criterion | Procedure and evidence slot | Owner | Phase | State |
 |---|---|---|---|---|---|
-| 1 | Every gate of Section 8.2 is green on the deployed release, and all of them are required checks of `docs-deploy.yml`. | Procedure: the launch run's `gates` job (`docs-site`, `docs-site-samples`, `docs-site-e2e`, `docs-site-deploy-tools`) and `build`, which `deploy-preview` and `deploy-production` need (`scripts/test_docs_deploy_isolation.py`). Evidence: the run ID and the jobs' conclusions. | maintainer | pre-tag ready; post-release live | Pending (deployment) |
-| 2 | The site documents the newest release, its `release.json` names that tag, and latest has no unreleased content. | Procedure: `curl -sS https://docs.hook-relay.dev/release.json`; the newest `v*` tag; the run's future-reference and changelog checks. Evidence: the `release.json` body. | maintainer | post-release live | Pending (deployment) |
-| 3 | The quickstart meets Section 5.3: the scripted run is green, and the manual timed sessions are within the target. | Procedure: the Verify run named by `quickstart-evidence`, and three timed sessions on the sheet below (median at most 5 minutes, none above 8). Evidence: the run ID and the three sheets. | maintainer; participants who did not write the page | scripted: pre-tag ready; sessions: post-release live | Pending (manual) |
-| 4 | axe is clean on every page in both browsers, and the manual accessibility review is done, with its gaps owned and dated (not a conformance claim). | Procedure: the run's `docs-site-e2e` report, and the manual review sheet below. Evidence: the report and the sheet, with each gap's owner and date. | maintainer; reviewer of the sheet | automated: pre-tag ready; manual: post-release live | Pending (manual) |
-| 5 | No CSP violation on any page; the live header and CSP check passed on the `pages.dev` URL before the custom domain was attached, and passes on `https://docs.hook-relay.dev`; no third-party request from any page; no analytics. | Procedure: the e2e CSP and foreign-request checks; the first run's `check-production` on `pages.dev`; the post-deploy check on the custom domain after it is attached and again after the launch erratum; the project's settings. Evidence: the runs and the check outputs. | maintainer | post-release live | Pending (deployment) |
-| 6 | The publication scanner, allowlist, forbidden-claims and claims-register checks pass on the deployed build, and Trivy's secret scan finds nothing. | Procedure: the run's `build` job, whose `npm run gates` and combined-tree checks run in `scripts/build-release.sh`, and `scripts/docs-site-secret-scan.sh build/release`. Evidence: the job's log lines. | maintainer | pre-tag ready; post-release live | Pending (deployment) |
-| 7 | The performance budget is met. | Procedure: the run's Lighthouse summary (every page at least 95 in each category, the byte budget, the retry count). Evidence: the run's `docs-site-e2e` artifact. | maintainer | pre-tag ready; post-release live | Pending (deployment) |
+| 1 | Every gate of Section 8.2 is green on the deployed release, and all of them are required checks of `docs-deploy.yml`. | Procedure: the measured run's `gates` job (`docs-site`, `docs-site-samples`, `docs-site-e2e`, `docs-site-deploy-tools`) and `build`, which `deploy-preview` and `deploy-production` need (`scripts/test_docs_deploy_isolation.py`). Evidence: the run ID and the jobs' conclusions. | maintainer | pre-tag ready; post-release live | Pending (deployment) |
+| 2 | The site documents the newest release, its `release.json` names that tag, and latest has no unreleased content. | Procedure: `curl -sS https://docs.hook-relay.dev/release.json`; the newest `v*` tag; the measured run's future-reference and changelog checks. Evidence: the `release.json` body. | maintainer | post-release live | Pending (deployment) |
+| 3 | The quickstart meets Section 5.3: the scripted run is green, and the manual timed sessions are within the target. | Procedure: the Verify run named by the measured run's `quickstart-evidence`, and three timed sessions on the sheet below (median at most 5 minutes, none above 8). Evidence: the run ID and the three sheets. | maintainer; participants who did not write the page | scripted: pre-tag ready; sessions: post-release live | Pending (manual) |
+| 4 | axe is clean on every page in both browsers, and the manual accessibility review is done, with its gaps owned and dated (not a conformance claim). | Procedure: the measured run's `docs-site-e2e` report, and the manual review sheet below. Evidence: the report and the sheet, with each gap's owner and date. | maintainer; reviewer of the sheet | automated: pre-tag ready; manual: post-release live | Pending (manual) |
+| 5 | No CSP violation on any page; the live header and CSP check passed on the `pages.dev` URL before the custom domain was attached, and passes on `https://docs.hook-relay.dev`; no third-party request from any page; no analytics. | Procedure: the e2e CSP and foreign-request checks; the first run's `check-production` on `pages.dev`; the post-deploy check on the custom domain after it is attached, and again on the measured run's deployment; the project's settings. Evidence: the runs and the check outputs. | maintainer | post-release live | Pending (deployment) |
+| 6 | The publication scanner, allowlist, forbidden-claims and claims-register checks pass on the deployed build, and Trivy's secret scan finds nothing. | Procedure: the measured run's `build` job, whose `npm run gates` and combined-tree checks run in `scripts/build-release.sh`, and `scripts/docs-site-secret-scan.sh build/release`. Evidence: the job's log lines. | maintainer | pre-tag ready; post-release live | Pending (deployment) |
+| 7 | The performance budget is met. | Procedure: the measured run's Lighthouse summary (every page at least 95 in each category, the byte budget, the retry count; `is-crawlable` is skipped while the build is `noindex`). Evidence: the run's `docs-site-e2e` artifact. | maintainer | pre-tag ready; post-release live | Pending (deployment) |
 | 8 | The deploy and rollback runbook was executed once, a rollback rehearsal, by someone other than its author. | Procedure: the rehearsal script below. Evidence: who ran it, when, the deployment IDs and the check outputs, also in the runbook's record table. | an operator who did not write the runbook | post-release live | Pending (manual) |
-| 9 | Self-service sign-up works end to end for an external address (Keycloak SMTP, `docs/AUTH_PLAN.md` Q-A03), or the maintainer decides that onboarding is invitation-only and the quickstart says so. | Procedure: the maintainer's decision (D1). Then either the sign-up test with an external address, or the quickstart's sentence on invitation-only onboarding. Evidence: the decision, and the test or the page. | maintainer | post-release live | Pending (maintainer) |
+| 9 | Onboarding is invitation-only, and the quickstart says so (maintainer decision, 2026-12-15). Self-service sign-up for an external address (Keycloak SMTP, `docs/AUTH_PLAN.md` Q-A03) is a later change, not a criterion of DD.6. | Procedure: the quickstart on `https://docs.hook-relay.dev/quickstart/` states that accounts are by invitation through the support address; an account is enabled through that route with the procedure "Mark a known user's email as verified where SMTP is off" of `docs/runbooks/keycloak-operations.md` (for example for a participant of criterion 3). Evidence: the page's URL and the date it was checked; the date of one account enabled that way, without the address. | maintainer | post-release live | Pending (deployment) |
 | 10 | The support and security contacts on the site are live and monitored (Q-DD09), and GitHub private vulnerability reporting, which `SECURITY.md` names, is enabled. | Procedure: a test message to `support@` the brand domain, answered; `gh api repos/Lord-Lava/hookrelay/private-vulnerability-reporting` returning `{"enabled": true}`. It returned `false` on 2026-12-11 and again on 2026-12-15. Evidence: the dates and the output. | maintainer | can be done before the tag | Pending (maintainer) |
 | 11 | `docs.hook-relay.dev` serves the deployed release over HTTPS with a valid certificate, and the credential-isolation test of Section 8.6 is green on `main`. | Procedure: the certificate's issuer and expiry; the post-deploy check; Verify's `checks` job on `main`. Evidence: the issuer, the expiry and the run ID. | maintainer | post-release live | Pending (deployment) |
 | 12 | An independent reviewer records APPROVE on this record. | Procedure: the review line at the end. Evidence: the reviewer's name and date. | independent reviewer | post-release live | Pending |
@@ -186,3 +205,14 @@ Independent review: not yet
 | Reviewer | Date | Verdict | Notes |
 |---|---|---|---|
 | not yet | | | |
+
+## Addendum: the launch erratum (after DD.6, not evidence for it)
+
+Filled in after the launch erratum's run, in a later commit. The guard does not read this section.
+
+| Item | Value |
+|---|---|
+| Launch erratum commit | not yet |
+| Its "Docs deploy" run, and the conclusions of `check-preview` and `check-production` | not yet |
+| `curl -sSI https://docs.hook-relay.dev/` has no `x-robots-tag` (date) | not yet |
+| `curl -sSI https://release-check.hookrelay-docs.pages.dev/` still has `x-robots-tag: noindex` (date) | not yet |

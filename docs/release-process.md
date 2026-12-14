@@ -262,18 +262,23 @@ deploy (DD.4 and DD.5).
 merge commit.
 
 **What the milestone needs.** The **tag** waits only for the pre-tag items. The **milestone** is
-complete only after the post-release items, ending with DD.6's PASS ([DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md),
-step DD.6). Nothing here waits for itself:
+complete after the post-release items, ending with DD.6's PASS ([DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md),
+step DD.6). DD.6 passes with `noindex` still on. Nothing here waits for itself:
 
 1. DD.5 is merged.
 2. v0.4.0 is tagged.
 3. The documentation is deployed to `pages.dev`.
 4. The custom domain is attached.
-5. DD.6's live criteria and its independent review are done.
-6. The launch erratum runs.
-7. The milestone is complete.
+5. If the DD.6 preparation pull request merged after the tag, its merge commit is deployed as a
+   content erratum, so that the quickstart says onboarding is invitation-only (criterion 9).
+6. DD.6's criteria and its independent review are done, with `noindex` on.
+7. DD.6 records PASS: the milestone is complete.
+8. Later, and outside the milestone: after the naming decision (#75, MW-Q20), the launch erratum
+   removes `noindex`.
 
-The Phase 9 and R9.2 requirements are unchanged.
+Criterion 9 is met by invitation-only onboarding, so DD.6 does not wait for Keycloak's SMTP on the
+beta. Self-service sign-up is a later change, once that SMTP is on. The Phase 9 and R9.2
+requirements are unchanged.
 
 ### Pre-tag
 
@@ -286,7 +291,7 @@ The Phase 9 and R9.2 requirements are unchanged.
   - `docs-prod`, with its required reviewer and with "Allow administrators to bypass" off;
   - private vulnerability reporting;
   - the support mailbox;
-  - the decisions on criterion 9 and Q-DD09;
+  - the support decision (Q-DD09);
   - the people for the timed sessions, the accessibility review and the rollback rehearsal.
 
 ### Tag
@@ -306,23 +311,36 @@ variable: the documentation deploy is `workflow_dispatch` only.
    - The maintainer attaches `docs.hook-relay.dev` to the project and adds its CNAME at Name.com.
    - The post-deploy check passes on `https://docs.hook-relay.dev`.
    - Then the maintainer adds the Bulk Redirect without subdomains.
-3. **DD.6's live criteria.** Fill them in `docs/verification/developer-docs-launch.md`:
+3. **The invitation-only sentence, if needed.** If the DD.6 preparation pull request merged after
+   the tag, the maintainer dispatches "Docs deploy" with `release_tag` = `v0.4.0` and its merge
+   commit as `docs_commit`. It is a content erratum: the quickstart now says that accounts are by
+   invitation.
+4. **DD.6's criteria.** Fill them in `docs/verification/developer-docs-launch.md`, measured on
+   `https://docs.hook-relay.dev` with `noindex` on:
    - the timed quickstart sessions;
    - the manual accessibility review;
    - criteria 9 and 10;
    - the certificate;
    - the rollback and deletion rehearsal, by someone other than the runbook's author.
-4. **The independent review** of the launch record: APPROVE.
-5. **The launch erratum.** A reviewed pull request that changes only `launched = false` to `true` in
-   `docs-site/src/launch.ts`, with the passed record in the same commit.
-   - It is dispatched with `release_tag` = `v0.4.0` and `docs_commit` = that commit.
-   - Every gate runs again. Afterwards latest is indexable on the custom domain, and `pages.dev`
-     stays `noindex`.
-   - **Until then, hold every other `docs-site/` change to `main`** outside the pages, samples and
-     deploy project, Dependabot's included. Such a change blocks every erratum of v0.4.0, the launch
-     erratum included, until the next release.
-6. **The milestone is complete** when DD.6 records PASS and the launch run passed. Only then may
-   external customers be onboarded (D-DD17).
+5. **The independent review** of the launch record: APPROVE.
+6. **The milestone is complete** when DD.6 records PASS with that APPROVE. Only then may external
+   customers be onboarded (D-DD17), by invitation.
+
+### After the milestone: the launch erratum
+
+It waits for the naming decision (#75, MW-Q20), and it is not part of DD.6.
+
+- **The pull request.** A reviewed pull request changes only `launched = false` to `true` in
+  `docs-site/src/launch.ts`, and fills in the record's `Naming decision (#75)` line in the same
+  commit.
+- **The dispatch.** It is dispatched with `release_tag` = `v0.4.0` and `docs_commit` = that commit.
+  Every gate runs again. Afterwards latest is indexable on the custom domain, and `pages.dev` stays
+  `noindex`.
+- **Another `docs-site/` change in between.** Any change to `main` in `docs-site/` outside the
+  pages, samples and deploy project, Dependabot's included, blocks every erratum of v0.4.0, the
+  launch erratum included. Either hold such changes until the launch erratum has run, or launch with
+  the next release instead. A release whose `launch.ts` says `true` deploys only with a launch record
+  that passes the same checks.
 
 ## Dry run
 

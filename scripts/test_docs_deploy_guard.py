@@ -26,11 +26,26 @@ IDENTITY = {'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.invalid
 LAUNCH_TS = '// Whether the developer documentation has launched.\nexport const launched = {};\n'
 
 
-def launch_record(passed=12, verdict='PASS', review='APPROVE by A. Reviewer on 2026-12-20'):
-    """A launch record with `passed` of the 12 criteria at PASS, its verdict and review lines."""
+def launch_record(passed=12, verdict='PASS', review='APPROVE by A. Reviewer on 2026-12-20',
+                  naming='the name stays HookRelay, on 2026-12-19', extra_rows=(), extra_lines=()):
+    """A launch record with `passed` of the 12 criteria at PASS, its verdict, naming and review lines."""
     rows = [f'| {number} | Criterion {number}. | Evidence. | {"PASS" if number <= passed else "Pending (deployment)"} |' for number in range(1, 13)]
-    return '\n'.join(['# Launch record', '', f'Verdict: {verdict}', '', '| # | Criterion | Evidence | State |', '|---|---|---|---|',
-                      *rows, '', f'Independent review: {review}' if review else 'Independent review: not yet', ''])
+    return '\n'.join(['# Launch record', '', f'Verdict: {verdict}', *extra_lines, '',
+                      f'Naming decision (#75): {naming}' if naming else 'Naming decision (#75): not yet', '',
+                      '| # | Criterion | Evidence | State |', '|---|---|---|---|', *rows, *extra_rows, '',
+                      f'Independent review: {review}' if review else 'Independent review: not yet', ''])
+
+
+def as_filled(template, filled=True):
+    """The committed record's structure with every criterion, the verdict, the naming decision and the
+    review set to passed (filled) or to not run, whatever state is committed (security review blocker)."""
+    state = 'PASS' if filled else 'Pending'
+    text = re.sub(r'(?m)^(\| (?:1[0-2]|[1-9]) \|.*\| )[^|]+( \|)$', rf'\g<1>{state}\2', template)
+    text = re.sub(r'(?m)^Verdict: .*$', f'Verdict: {"PASS" if filled else "NOT RUN"}', text)
+    text = re.sub(r'(?m)^Naming decision \(#75\): .*$',
+                  'Naming decision (#75): the name stays HookRelay, on 2026-12-19' if filled else 'Naming decision (#75): not yet', text)
+    return re.sub(r'(?m)^Independent review: .*$',
+                  'Independent review: APPROVE by A. Reviewer on 2026-12-20' if filled else 'Independent review: not yet', text)
 
 
 def guard_script():
@@ -210,9 +225,9 @@ class DocsDeployGuardTest(unittest.TestCase):
 
     def test_givenLaunchErratumWithoutAFullyPassedApprovedRecord_whenGuarded_thenRefused(self):
         cases = {
-            "the launch record does not say 'Verdict: PASS'": launch_record(verdict='NOT RUN'),
-            'the launch record has no independent APPROVE': launch_record(review=None),
-            'the launch record has 11 of the 12 criteria of Section 12 at PASS': launch_record(passed=11),
+            "the launch record does not say 'Verdict: PASS' exactly once": launch_record(verdict='NOT RUN'),
+            'the launch record has no single independent APPROVE': launch_record(review=None),
+            'the launch record has criteria of Section 12 that are not at PASS': launch_record(passed=11),
         }
         for expected, record in cases.items():
             with self.subTest(expected):
@@ -251,19 +266,65 @@ class DocsDeployGuardTest(unittest.TestCase):
         self.assertIn('the launch state changed since v0.3.3 and was set back; an erratum never unlaunches', log)
 
     def test_givenTheCommittedLaunchRecord_whenUnfilledOrFilledIn_thenRefusedOrAccepted(self):
-        # Given: the repository's own template, as committed, and the same record filled in
+        # Given: the repository's own record, normalised both ways whatever state it is committed in
         template = (Path(__file__).resolve().parent.parent / 'docs' / 'verification' / 'developer-docs-launch.md').read_text(encoding='utf-8')
-        filled = re.sub(r'(?m)^(\| (?:1[0-2]|[1-9]) \|.*\| )[^|]+( \|)$', r'\1PASS\2', template)
-        filled = filled.replace('Verdict: NOT RUN', 'Verdict: PASS').replace(
-            'Independent review: not yet', 'Independent review: APPROVE by A. Reviewer on 2026-12-20')
 
         # Then
-        status, _, log = self.run_guard(docs_commit=self.launch(record=template))
+        status, _, log = self.run_guard(docs_commit=self.launch(record=as_filled(template, filled=False)))
         self.assertNotEqual(0, status, log)
         self.tearDown()
         self.setUp()
-        status, _, log = self.run_guard(docs_commit=self.launch(record=filled))
+        status, _, log = self.run_guard(docs_commit=self.launch(record=as_filled(template, filled=True)))
         self.assertEqual(0, status, log)
+
+    # ==================== THE LAUNCH ERRATUM: REVIEW FIXES ====================
+
+    def test_givenLaunchFileWithAnExtraLineThatADiffFilterWouldDrop_whenGuarded_thenRefused(self):
+        # Given: an added line starting with "++ " (a JavaScript prefix increment runs any expression)
+        status, _, log = self.run_guard(docs_commit=self.launch(extra=LAUNCH_TS.format('true') + "++ globalThis[(console.log('x'), 'y')];\n"))
+        self.assertNotEqual(0, status, log)
+        self.assertIn("a launch erratum changes only the line 'export const launched = false;'", log)
+
+    def test_givenRecordWithADuplicateRowTwoVerdictsOrNoNamingDecision_whenGuarded_thenRefused(self):
+        cases = {
+            'exactly one row for each of the 12 criteria': launch_record(passed=11, extra_rows=('| 12 | Again. | Evidence. | PASS |',)),
+            "does not say 'Verdict: PASS' exactly once": launch_record(verdict='NOT RUN', extra_lines=('Verdict: PASS',)),
+            'does not record the naming decision (#75)': launch_record(naming=None),
+        }
+        for expected, record in cases.items():
+            with self.subTest(expected):
+                self.tearDown()
+                self.setUp()
+                status, _, log = self.run_guard(docs_commit=self.launch(record=record))
+                self.assertNotEqual(0, status, log)
+                self.assertIn(expected, log)
+
+    def test_givenLaunchedMain_whenTheTagOrAnEarlierErratumIsDeployed_thenRefusedAsAnUnlaunch(self):
+        # Given: a content erratum, then the launch erratum, on main
+        self.write('docs-site/src/content/docs/index.mdx', 'fixed\n')
+        earlier = self.commit('content erratum')
+        self.launch()
+
+        # Then: neither the tag itself nor the earlier erratum may deploy launched = false now
+        for docs_commit in ('', earlier):
+            with self.subTest(docs_commit=docs_commit):
+                status, _, log = self.run_guard(docs_commit=docs_commit)
+                self.assertNotEqual(0, status, log)
+                self.assertIn('main is launched; deploying launched = false would unlaunch the site', log)
+
+    def test_givenTagThatIsAlreadyLaunched_whenGuardedWithAnUnfilledRecord_thenRefused(self):
+        # Given: a release tagged with launched = true while the launch record is not filled in
+        self.write('docs-site/src/launch.ts', LAUNCH_TS.format('true'))
+        self.commit('launched release')
+        self.git('tag', 'v0.4.1')
+        self.publish()
+
+        # When
+        status, _, log = self.run_guard('v0.4.1')
+
+        # Then
+        self.assertNotEqual(0, status, log)
+        self.assertIn("the launch record does not say 'Verdict: PASS' exactly once", log)
 
 if __name__ == '__main__':
     unittest.main()

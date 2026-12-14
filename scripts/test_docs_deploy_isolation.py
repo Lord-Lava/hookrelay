@@ -297,11 +297,13 @@ def problems_of(texts):
         problems.append(f'{DEPLOY}: top-level keys {top_level}, expected exactly name, on, permissions, concurrency and jobs '
                         '(a workflow-level env or defaults would reach the deploy step)')
 
-    # Tag safety (D-DD25): no other workflow starts or names the docs deploy outside its comments, so a
-    # tag, a release or a Release run never depends on Cloudflare
+    # Tag safety (D-DD25): no other workflow starts or names the docs deploy outside its comments, by
+    # its file name or its workflow name "Docs deploy" in any case, so a tag, a release or a Release run
+    # never depends on Cloudflare. A numeric workflow ID cannot be recognised; the review of release.yml,
+    # whose CODEOWNERS entry requires the maintainer, covers that.
     for name, text in texts.items():
-        if name != DEPLOY and any('docs-deploy' in line for line in code_lines(text)):
-            problems.append(f'{name}: starts or names docs-deploy.yml outside a comment')
+        if name != DEPLOY and any(re.search(r'docs[-_ ]deploy', line, re.IGNORECASE) for line in code_lines(text)):
+            problems.append(f'{name}: starts or names the docs deploy (docs-deploy.yml, "Docs deploy") outside a comment')
 
     # Rule 1
     for name, text in texts.items():
@@ -785,11 +787,17 @@ class DocsDeployIsolationTest(unittest.TestCase):
     # ==================== TAG SAFETY (v0.4.0) ====================
 
     def test_givenReleaseWorkflowThatStartsTheDocsDeploy_whenChecked_thenFails(self):
-        # Given: release.yml dispatching docs-deploy.yml after a release (D-DD25 forbids it)
-        texts = mutated('release.yml', '    steps:\n', '    steps:\n      - run: gh workflow run docs-deploy.yml -f release_tag=v0.4.0\n')
+        # Given: release.yml dispatching the docs deploy after a release (D-DD25 forbids it), by its
+        # file name or by its workflow name in any case
+        for command in ('gh workflow run docs-deploy.yml -f release_tag=v0.4.0',
+                        'gh workflow run "Docs deploy" -f release_tag=v0.4.0',
+                        "gh workflow run 'DOCS DEPLOY' -f release_tag=v0.4.0"):
+            with self.subTest(command):
+                texts = mutated('release.yml', '    steps:\n', f'    steps:\n      - run: {command}\n')
 
-        # Then
-        self.assertViolation(texts, 'release.yml: starts or names docs-deploy.yml')
+                # Then
+                self.assertViolation(texts, 'release.yml: starts or names the docs deploy')
+
 
 if __name__ == '__main__':
     unittest.main()
