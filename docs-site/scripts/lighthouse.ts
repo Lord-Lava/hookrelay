@@ -13,9 +13,26 @@
 // build/lighthouse/ (one JSON result per page and a summary) and never uploaded: this runner uses
 // Lighthouse's Node API, which has no upload, and no Lighthouse CI server or public storage exists.
 //
-// A run that fails at runtime (a runtimeError such as NO_NAVSTART, a result without categories, no
-// result, or an error Lighthouse throws) is repeated on a fresh page at most twice, with each retry
-// logged; a result with scores is judged on its first measurement, so a low score is never retried
+// Each audit starts from a same-origin blank page, not from about:blank (lighthouseFlags). Every page
+// of the site is served with Cross-Origin-Opener-Policy: same-origin (Section 9). Lighthouse first
+// navigates its new page to its blankPage setting (about:blank by default), starts tracing, then
+// navigates to the audited URL; from about:blank, that navigation enters a new browsing context group
+// and commits in a new renderer process. Lighthouse anchors the trace on the main frame's
+// navigationStart, which Blink emits in that new renderer, and Chromium's tracing session can miss the
+// new renderer's first events: the result is then NO_NAVSTART ("Something went wrong with recording
+// the trace over your page load"). This is the reproduction of Lighthouse issue #15382 (comment of
+// 2026-11-27: the same page fails with NO_NAVSTART only when it sends COOP same-origin; maintainer's
+// reply of 2026-12-09: a missing navigationStart after a COOP renderer swap is a Chromium tracing
+// problem). It was the cause of the flakes of PR #104 and of run 49213776406. From a blank page on the
+// audited origin under the same headers, the navigation stays in the browsing context group and the
+// renderer that the trace already records. Lighthouse loads blankPage before it enables its network
+// monitor and before tracing starts, so the blank page adds nothing to the measured load
+// (lighthouse/core/gather/navigation-runner.js, _setup). The server answers LIGHTHOUSE_BLANK_PATH
+// with an empty document and the site's _headers rules (scripts/serve.ts, blankPath).
+//
+// A run that still fails at runtime (a runtimeError, a result without categories, no result, or an
+// error Lighthouse throws) is repeated on a fresh page at most twice, with each retry logged; a result
+// with scores is judged on its first measurement, so a low score is never retried
 // (auditWithRetries). A page whose every attempt fails at runtime fails with the page and the code.
 //
 // An unreleased preview is noindex by design (Section 8.3), so Lighthouse's is-crawlable audit is
@@ -50,9 +67,26 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
+/**
+ * The path of the blank page each audit starts from (see the header). Not a route of the site: the
+ * runner's server answers it with an empty document under the site's own _headers rules.
+ */
+export const LIGHTHOUSE_BLANK_PATH = '/__lighthouse-blank__/';
+
 /** The audits skipped for a build: is-crawlable for a preview (see the header). */
 export function skippedAudits(preview: boolean): string[] {
   return preview ? ['is-crawlable'] : [];
+}
+
+/**
+ * The Lighthouse flags of one audit on `origin` through the browser's debugging `port`: Section 10's
+ * categories, the build's skipped audits, and a blank page on the audited origin (see the header).
+ */
+export function lighthouseFlags(origin: string, port: number, preview: boolean): {
+  port: number; output: 'json'; logLevel: 'error'; onlyCategories: string[]; skipAudits: string[]; blankPage: string;
+} {
+  return { port, output: 'json', logLevel: 'error', onlyCategories: Object.keys(MINIMUM_SCORES),
+    skipAudits: skippedAudits(preview), blankPage: `${origin}${LIGHTHOUSE_BLANK_PATH}` };
 }
 
 /**
@@ -86,9 +120,10 @@ export function compressedBodyBytes(dist: string, origin: string, url: string): 
 }
 
 /**
- * How many more times a page is audited when a run fails at runtime: Chrome's trace recording fails
- * now and then (NO_NAVSTART, NO_FCP, PROTOCOL_TIMEOUT and similar), which says nothing about the page.
- * A result with scores is judged as it is, on its first measurement: a low score is never retried.
+ * How many more times a page is audited when a run fails at runtime. The same-origin blank page removes
+ * the cause of the NO_NAVSTART runs (see the header); this bound stays for the runtime errors that say
+ * nothing about the page (a protocol timeout, a crashed renderer), unchanged at two. A result with
+ * scores is judged as it is, on its first measurement: a low score is never retried.
  */
 export const MAX_EXTRA_ATTEMPTS = 2;
 
@@ -142,7 +177,10 @@ export async function auditWithRetries(route: string, run: LighthouseRun,
 }
 
 async function audit(dist: string, routes: string[], preview: boolean): Promise<{ problems: string[]; summary: object[] }> {
-  const server = serve(dist, 0);
+  if (readRegularFile(path.join(dist, LIGHTHOUSE_BLANK_PATH, 'index.html')) !== null) {
+    throw new Error(`lighthouse: ${LIGHTHOUSE_BLANK_PATH} is a route of the build; the runner's blank page would hide it`);
+  }
+  const server = serve(dist, 0, { blankPath: LIGHTHOUSE_BLANK_PATH });
   await new Promise<void>((resolve) => (server.listening ? resolve() : server.once('listening', () => resolve())));
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('lighthouse: the local server has no port');
@@ -155,10 +193,8 @@ async function audit(dist: string, routes: string[], preview: boolean): Promise<
   try {
     for (const route of routes) {
       // Each run connects to the browser and opens a new page of its own (Lighthouse's Node API).
-      const { result, attempts } = await auditWithRetries(route, async () => (await lighthouse(`${origin}${route}`, {
-        port: debuggingPort, output: 'json', logLevel: 'error',
-        onlyCategories: Object.keys(MINIMUM_SCORES), skipAudits: skippedAudits(preview),
-      }))?.lhr as unknown as LighthouseResult | undefined);
+      const { result, attempts } = await auditWithRetries(route, async () => (await lighthouse(`${origin}${route}`,
+        lighthouseFlags(origin, debuggingPort, preview)))?.lhr as unknown as LighthouseResult | undefined);
       const pageProblems = lighthouseProblems(route, result, (url) => compressedBodyBytes(dist, origin, url));
       problems.push(...pageProblems);
       const name = route === '/' ? 'index' : route.replace(/^\/|\/$/g, '').replace(/[/.]/g, '_');

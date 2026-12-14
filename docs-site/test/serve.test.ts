@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { compresses, fileFor, headersFor, MAX_ACCEPT_ENCODING_LENGTH, parseHeaders, serve } from '../scripts/serve.ts';
+import { BLANK_DOCUMENT, compresses, fileFor, headersFor, MAX_ACCEPT_ENCODING_LENGTH, parseHeaders, serve } from '../scripts/serve.ts';
 
 const HEADERS = '/*\n  X-Frame-Options: DENY\n  Cache-Control: public, max-age=0\n/_astro/*\n  ! Cache-Control\n  Cache-Control: immutable\n  X-Extra: a\n/_astro/x.js\n  X-Extra: b\n';
 
@@ -88,7 +88,7 @@ describe('local _headers emulation', () => {
 
 describe('local server requests', () => {
   /** Serves a small dist/ on a free loopback port for `use`, then stops the server and removes it. */
-  async function withServer(use: (origin: string) => Promise<void>): Promise<void> {
+  async function withServer(use: (origin: string) => Promise<void>, options: { blankPath?: string } = {}): Promise<void> {
     const dist = mkdtempSync(path.join(tmpdir(), 'serve-'));
     writeFileSync(path.join(dist, '_headers'), '/*\n  X-Test: served\n');
     writeFileSync(path.join(dist, 'index.html'), '<p>home</p>');
@@ -96,7 +96,7 @@ describe('local server requests', () => {
     writeFileSync(path.join(dist, 'robots.txt'), 'User-agent: *\n');
     mkdirSync(path.join(dist, 'guide'));
     writeFileSync(path.join(dist, 'guide', 'index.html'), '<p>guide</p>');
-    const server = serve(dist, 0);
+    const server = serve(dist, 0, options);
     try {
       await new Promise<void>((resolve) => (server.listening ? resolve() : server.once('listening', () => resolve())));
       await use(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
@@ -137,6 +137,25 @@ describe('local server requests', () => {
         assert.equal(response.status, 404, route);
         assert.equal(response.body, '<p>not found</p>', route);
       }
+    });
+  });
+
+  test('givenBlankPathOption_whenRequested_thenAnEmptyDocumentUnderTheSiteRulesAndOtherwise404', async () => {
+    // Given: the Lighthouse runner's same-origin blank page (scripts/lighthouse.ts, LIGHTHOUSE_BLANK_PATH)
+    const blankPath = '/__lighthouse-blank__/';
+    await withServer(async (origin) => {
+      // When
+      const response = await get(origin, blankPath);
+
+      // Then: the document Lighthouse starts from carries the same rules as every page, COOP included
+      assert.equal(response.status, 200);
+      assert.equal(response.body, BLANK_DOCUMENT);
+      assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
+      assert.equal(response.headers.get('x-test'), 'served');
+    }, { blankPath });
+    await withServer(async (origin) => {
+      // Then: without the option the path is an ordinary missing page (the e2e server has no blank page)
+      assert.equal((await get(origin, blankPath)).status, 404);
     });
   });
 

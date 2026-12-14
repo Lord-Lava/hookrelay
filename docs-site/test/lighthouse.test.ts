@@ -7,7 +7,8 @@ import { describe, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { BYTE_BUDGET, lighthouseProblems, type LighthouseResult } from '../scripts/lib/lighthouse-budget.ts';
-import { auditWithRetries, compressedBodyBytes, MAX_EXTRA_ATTEMPTS, skippedAudits, writeOverBudgetFixture } from '../scripts/lighthouse.ts';
+import { auditWithRetries, compressedBodyBytes, LIGHTHOUSE_BLANK_PATH, lighthouseFlags, MAX_EXTRA_ATTEMPTS, skippedAudits,
+  writeOverBudgetFixture } from '../scripts/lighthouse.ts';
 import { tree } from './support.ts';
 
 function result(change: (value: LighthouseResult) => void = () => {}): LighthouseResult {
@@ -95,6 +96,23 @@ describe('Lighthouse runner', () => {
   test('givenPreviewOrReleaseBuild_whenAuditsSkipped_thenOnlyIsCrawlableForAPreview', () => {
     assert.deepEqual(skippedAudits(true), ['is-crawlable']);
     assert.deepEqual(skippedAudits(false), []);
+  });
+
+  test('givenAuditedOrigin_whenLighthouseFlagsBuilt_thenTheBlankPageIsASameOriginDocument', () => {
+    // Given: pages served with Cross-Origin-Opener-Policy: same-origin. From about:blank, the audited
+    // navigation swaps browsing context group and renderer, whose navigationStart the trace can miss
+    // (NO_NAVSTART); from a same-origin page under the same policy it stays in the traced renderer.
+    const origin = 'http://127.0.0.1:4321';
+
+    // When
+    const flags = lighthouseFlags(origin, 9222, false);
+
+    // Then
+    assert.equal(flags.blankPage, `${origin}${LIGHTHOUSE_BLANK_PATH}`);
+    assert.equal(new URL(flags.blankPage).origin, origin);
+    assert.equal(flags.port, 9222);
+    assert.deepEqual(flags.skipAudits, []);
+    assert.deepEqual(lighthouseFlags(origin, 9222, true).skipAudits, ['is-crawlable']);
   });
 
   test('givenOverBudgetFixture_whenWritten_thenItsScriptIsOverTheCompressedBudget', () => {
