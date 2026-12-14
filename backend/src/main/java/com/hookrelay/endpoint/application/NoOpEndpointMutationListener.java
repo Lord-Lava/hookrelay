@@ -40,7 +40,7 @@ public final class NoOpEndpointMutationListener implements EndpointMutationListe
   }
 
   @Override
-  public void onSecretRotated(UUID projectId, UUID endpointId) {
+  public void onSecretRotated(UUID projectId, UUID endpointId, String endpointUrl) {
     // Nothing to record without the console.
   }
 

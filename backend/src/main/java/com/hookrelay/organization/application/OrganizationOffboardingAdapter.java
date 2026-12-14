@@ -2,6 +2,7 @@ package com.hookrelay.organization.application;
 
 import com.hookrelay.auth.user.OrganizationOffboardingPort;
 import com.hookrelay.console.Role;
+import com.hookrelay.notification.domain.CancelReason;
 import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditActor;
 import com.hookrelay.organization.domain.AuditTargetType;
@@ -14,8 +15,10 @@ import com.hookrelay.organization.repository.OrganizationRepository;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
@@ -52,16 +55,22 @@ public class OrganizationOffboardingAdapter implements OrganizationOffboardingPo
   private final MembershipRepository memberships;
   private final InvitationRepository invitations;
   private final OrganizationAuditService audit;
+  private final InvitationMail mail;
+  private final SecurityMail security;
 
   public OrganizationOffboardingAdapter(
       OrganizationRepository organizations,
       MembershipRepository memberships,
       InvitationRepository invitations,
-      OrganizationAuditService audit) {
+      OrganizationAuditService audit,
+      InvitationMail mail,
+      SecurityMail security) {
     this.organizations = organizations;
     this.memberships = memberships;
     this.invitations = invitations;
     this.audit = audit;
+    this.mail = Objects.requireNonNull(mail, "mail");
+    this.security = Objects.requireNonNull(security, "security");
   }
 
   @Override
@@ -106,9 +115,13 @@ public class OrganizationOffboardingAdapter implements OrganizationOffboardingPo
     List<UUID> left = held.stream().map(UserMembership::organizationId).toList();
     record(
         invitations.revokeOpenCreatedBy(left, userId, List.of(Role.values()), userId),
-        CREATOR_DELETED);
+        CREATOR_DELETED,
+        CancelReason.INVITATION_CLOSED);
     if (confirmedAddress != null) {
       revoke(userId, confirmedAddress, locked);
+      // The deletion notice, only to a live-confirmed verified address (docs/EMAIL_PLAN.md
+      // Section 8.1); it never fails the deletion
+      security.accountDeletionRequested(userId, confirmedAddress);
     }
     return List.of();
   }
@@ -129,12 +142,23 @@ public class OrganizationOffboardingAdapter implements OrganizationOffboardingPo
   private int revoke(UUID userId, String address, List<UUID> lockedOrganizations) {
     List<RevokedInvitation> revoked =
         invitations.revokeOpenFor(address, lockedOrganizations, userId);
-    record(revoked, ACCOUNT_DELETED);
+    record(revoked, ACCOUNT_DELETED, CancelReason.RECIPIENT_DELETED);
     return revoked.size();
   }
 
-  /** One SYSTEM {@code INVITATION_REVOKED} row per revoked invitation, with {@code reason}. */
-  private void record(List<RevokedInvitation> revoked, String reason) {
+  /**
+   * One SYSTEM {@code INVITATION_REVOKED} row per revoked invitation, with {@code reason}, and the
+   * cancellation of their waiting mails with {@code cancelled} ({@code docs/EMAIL_PLAN.md} Section
+   * 8.4, R7).
+   */
+  private void record(List<RevokedInvitation> revoked, String reason, CancelReason cancelled) {
+    revoked.stream()
+        .collect(
+            Collectors.groupingBy(
+                RevokedInvitation::organizationId,
+                TreeMap::new,
+                Collectors.mapping(RevokedInvitation::id, Collectors.toList())))
+        .forEach((organizationId, ids) -> mail.cancel(organizationId, ids, cancelled));
     for (RevokedInvitation invitation : revoked) {
       audit.record(
           AuditActor.system(),

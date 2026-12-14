@@ -68,7 +68,8 @@ class ManagementExposureIntegrationTest extends AbstractDispatcherEnabledIntegra
           "loop",
           "status",
           "operation",
-          "table");
+          "table",
+          "kind");
 
   /** A bounded enumeration token: letters, digits, {@code _ . -}, at most 64 characters. */
   private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_.-]{1,64}");

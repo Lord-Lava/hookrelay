@@ -2,6 +2,7 @@ package com.hookrelay.config;
 
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
+import com.hookrelay.notification.application.NotificationEmailProperties;
 import com.hookrelay.outbox.OutboxProperties;
 import com.hookrelay.retention.RetentionJob;
 import com.hookrelay.retention.RetentionProperties;
@@ -37,15 +38,18 @@ public class RetentionConfiguration {
       TaskSchedulingProperties scheduling,
       OutboxProperties outbox,
       ObjectProvider<DeliveryDispatcherProperties> dispatcher,
-      ObjectProvider<ConsoleProperties> console) {
+      ObjectProvider<ConsoleProperties> console,
+      ObjectProvider<NotificationEmailProperties> email) {
     DeliveryDispatcherProperties dispatcherProperties = dispatcher.getIfAvailable();
     ConsoleProperties consoleProperties = console.getIfAvailable();
+    NotificationEmailProperties emailProperties = email.getIfAvailable();
     SchedulerLoops.require(
         scheduling.getPool().getSize(),
         true,
         outbox.enabled(),
         dispatcherProperties != null && dispatcherProperties.enabled(),
-        consoleProperties != null && consoleProperties.enabled());
+        consoleProperties != null && consoleProperties.enabled(),
+        emailProperties != null && emailProperties.enabled());
     return new RetentionJob(store, properties, meterRegistry);
   }
 }

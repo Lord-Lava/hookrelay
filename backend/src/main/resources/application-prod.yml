@@ -1,7 +1,7 @@
 # Production profile: private beta and above (remediation step R8.1, docs/configuration.md).
 # Activate with SPRING_PROFILES_ACTIVE=prod, never together with local. Only the production deltas
 # live here; every other value comes from application.yml. ProductionConfigurationGuard refuses
-# to start this profile with unsafe or incomplete configuration (rules CFG-01 to CFG-16), before
+# to start this profile with unsafe or incomplete configuration (rules CFG-01 to CFG-22), before
 # any bean is created, so a rejected configuration never connects to a database or migrates it.
 spring:
   config:
@@ -21,6 +21,12 @@ hookrelay:
   # The console API has no default in production either (CFG-10; step A.2 of docs/AUTH_PLAN.md).
   console:
     enabled: ${HOOKRELAY_CONSOLE_ENABLED}
+  # Transactional email has no default in production either (CFG-18; docs/EMAIL_PLAN.md D-E19):
+  # false is legal while the console is disabled (CFG-21). true requires deploy/compose.email.yml, which
+  # mounts the Resend API key file and sets the sender (CFG-19, CFG-20).
+  notification:
+    email:
+      enabled: ${HOOKRELAY_EMAIL_ENABLED}
 
 management:
   endpoint:

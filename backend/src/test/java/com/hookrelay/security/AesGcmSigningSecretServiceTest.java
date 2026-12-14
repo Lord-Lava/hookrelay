@@ -393,6 +393,37 @@ class AesGcmSigningSecretServiceTest {
         .isInstanceOf(AEADBadTagException.class);
   }
 
+  /**
+   * A known answer computed once with plain JCE, not with the service: AES-256-GCM, the key bytes
+   * 0x01 to 0x20 ({@link #TEST_KEY_BASE64}), the nonce 0xa0 to 0xab, {@link #KNOWN_AAD_HEX} and the
+   * plaintext {@code whsec_pinned_known_answer_vector}. It pins that the keyring extraction of the
+   * email plan (docs/EMAIL_PLAN.md Section 9.1) left the stored format readable.
+   */
+  @Test
+  void givenPinnedVectors_whenDecryptedAfterKeyringExtraction_thenPlaintextUnchanged() {
+    // Given
+    byte[] nonce = new byte[12];
+    for (int i = 0; i < nonce.length; i++) {
+      nonce[i] = (byte) (0xa0 + i);
+    }
+    String ciphertext =
+        Base64.getEncoder()
+            .encodeToString(
+                HexFormat.of()
+                    .parseHex(
+                        "ceb94e039eea2a6d1160c70faeee4eeb20b9ef78361b17e15504a398313ab747"
+                            + "28924e590dfdf19bbb297e45518a61e1"));
+    EncryptedSecret stored =
+        new EncryptedSecret(ciphertext, nonce, "v1", SigningSecretService.FORMAT_BOUND);
+
+    // When
+    String plaintext =
+        service.decrypt(stored, new SecretBinding(KNOWN_PROJECT_ID, KNOWN_ENDPOINT_ID));
+
+    // Then
+    assertThat(plaintext).isEqualTo("whsec_pinned_known_answer_vector");
+  }
+
   @Test
   void givenFormatTwoCiphertextOfEndpointA_whenDecryptedWithEndpointBBinding_thenFails() {
     // Given

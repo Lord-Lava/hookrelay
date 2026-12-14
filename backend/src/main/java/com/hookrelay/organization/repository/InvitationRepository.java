@@ -192,6 +192,7 @@ public class InvitationRepository {
       """
       UPDATE organization_invitations SET revoked_at = now(), revoked_by_user_id = ?
       WHERE organization_id = ? AND accepted_at IS NULL AND revoked_at IS NULL
+      RETURNING id
       """;
 
   private final JdbcTemplate jdbc;
@@ -389,10 +390,12 @@ public class InvitationRepository {
    * Revokes every open invitation of the organization, whose row the caller holds locked (step A.7,
    * H.3).
    *
-   * @return how many were revoked
+   * @return the revoked invitations' IDs, whose waiting mails the caller cancels
+   *     (docs/EMAIL_PLAN.md Section 8.4)
    */
-  public int revokeAllOpen(UUID organizationId, UUID revokedBy) {
-    return jdbc.update(REVOKE_ALL_OPEN, revokedBy, organizationId);
+  public List<UUID> revokeAllOpen(UUID organizationId, UUID revokedBy) {
+    return jdbc.query(
+        REVOKE_ALL_OPEN, (rs, row) -> rs.getObject("id", UUID.class), revokedBy, organizationId);
   }
 
   /** Locks the user's row {@code FOR NO KEY UPDATE} and returns its status and address. */

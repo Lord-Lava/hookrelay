@@ -183,9 +183,9 @@ test('givenOrganizationAndAccountStatesAfterAnAction_whenScannedWithAxe_thenNoSe
   await page.getByRole('button', { name: 'Deactivate organization' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
   await expectNoSeriousAxeViolations(page, testInfo, 'organization settings, wrong name typed');
-  // the invitation's one-time link
+  // the invitation's sent banner (the link is emailed, docs/EMAIL_PLAN.md E3)
   await invite(page, organizationId, `states-${uniqueName('').trim()}@example.test`, 'Viewer');
-  await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the one-time link');
+  await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the sent banner');
   // the project form refused (no name, no environment)
   await page.goto(`/organizations/${organizationId}/projects/new`);
   await page.getByRole('button', { name: 'Create project' }).click();

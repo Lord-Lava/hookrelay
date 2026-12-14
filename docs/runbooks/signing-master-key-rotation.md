@@ -147,7 +147,21 @@ operator's own project, subscribed to a test event type, on the staging receiver
    (today plus 45 days: the 35-day maximum backup lifetime of
    [backup-restore.md](../operations/backup-restore.md#retention-and-encryption-rules) plus a 10-day margin). Set a calendar reminder
    for that date (step 7).
-6. **Remove the old key from the host.** In `sops edit hookrelay.prod.enc.yaml` delete
+6. **Remove the old key from the host.** First check that no queued email is still encrypted
+   under it: the master key also encrypts the stored content of waiting email messages
+   ([EMAIL_PLAN.md](../EMAIL_PLAN.md) Section 9.4), and a message whose key version is gone fails
+   `CONTENT_UNAVAILABLE`:
+
+   ```sql
+   SELECT content_key_version, count(*) FROM email_messages WHERE content_key_version = 'v1' AND state IN ('PENDING', 'SENDING', 'RETRY_SCHEDULED') GROUP BY content_key_version;
+   ```
+
+   No row means none: this happens on its own within the invitation lifetime (7 days) plus the
+   23-hour mail deadline after step 2, while email is enabled. With `HOOKRELAY_EMAIL_ENABLED=false`
+   the dispatch loop does not run, so waiting rows keep their content and key version until email is
+   enabled again ([email-delivery.md](email-delivery.md#rollback)). In an emergency rotation you may remove the key earlier; the
+   remaining messages fail and the affected invitations are re-sent by re-inviting. Then, in
+   `sops edit hookrelay.prod.enc.yaml`, delete
    `hookrelay.signing.decryption-keys.v1`, commit, copy to the host, then from the workstation:
 
    ```bash

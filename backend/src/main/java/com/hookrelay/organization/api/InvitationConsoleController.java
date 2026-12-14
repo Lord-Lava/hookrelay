@@ -7,9 +7,12 @@ import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsolePermission;
 import com.hookrelay.console.Permission;
 import com.hookrelay.console.Role;
+import com.hookrelay.notification.repository.EmailMessageRepository.DeliveryState;
 import com.hookrelay.organization.application.InvitationService;
 import com.hookrelay.organization.application.InvitationService.CreatedInvitation;
 import com.hookrelay.organization.domain.Invitation;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.http.CacheControl;
@@ -42,19 +45,24 @@ public class InvitationConsoleController {
     this.invitations = invitations;
   }
 
-  /** Invites an address; the response holds the only copy of the accept link's token. */
+  /**
+   * Invites an address; its accept link goes to the invitee by email, never into the response
+   * ({@code docs/EMAIL_PLAN.md} D-E05). Re-inviting an address with an open invitation is the
+   * resend: it revokes the old one, whose link stops working.
+   */
   @PostMapping
   @ConsolePermission(value = Permission.INVITATION_MANAGE, scope = ORGANIZATION)
   public ResponseEntity<CreatedInvitationResponse> create(@RequestBody InvitationRequest body) {
     String email = body.validatedEmail();
     Role role = body.validatedRole();
-    CreatedInvitation created =
-        invitations.create(ConsoleContext.require().organizationId(), email, role);
+    UUID organizationId = ConsoleContext.require().organizationId();
+    CreatedInvitation created = invitations.create(organizationId, email, role);
+    Invitation invitation = created.invitation();
+    DeliveryState delivery =
+        invitations.deliveries(organizationId, List.of(invitation.id())).get(invitation.id());
     return ResponseEntity.status(HttpStatus.CREATED)
         .cacheControl(CacheControl.noStore())
-        .body(
-            new CreatedInvitationResponse(
-                InvitationResponse.of(created.invitation()), created.acceptUrl()));
+        .body(new CreatedInvitationResponse(InvitationResponse.of(invitation, delivery)));
   }
 
   /** A page of open invitations (pending and expired), newest first. */
@@ -63,13 +71,19 @@ public class InvitationConsoleController {
   public ResponseEntity<InvitationListResponse> list(
       @RequestParam(required = false) Integer limit,
       @RequestParam(required = false) String cursor) {
-    Page<Invitation> page =
-        invitations.list(ConsoleContext.require().organizationId(), limit, cursor);
+    UUID organizationId = ConsoleContext.require().organizationId();
+    Page<Invitation> page = invitations.list(organizationId, limit, cursor);
+    Map<UUID, DeliveryState> deliveries =
+        invitations.deliveries(organizationId, page.items().stream().map(Invitation::id).toList());
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
         .body(
             new InvitationListResponse(
-                page.items().stream().map(InvitationResponse::of).toList(), page.nextCursor()));
+                page.items().stream()
+                    .map(invitation ->
+                        InvitationResponse.of(invitation, deliveries.get(invitation.id())))
+                    .toList(),
+                page.nextCursor()));
   }
 
   /** Revokes an open invitation. */

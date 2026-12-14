@@ -20,7 +20,8 @@ public enum RetentionTable {
   ORGANIZATION_AUDIT_EVENTS("organization_audit_events"),
   ORGANIZATION_INVITATIONS("organization_invitations"),
   CONSOLE_REQUEST_LIMITS("console_request_limits"),
-  CONSOLE_ACTION_LIMITS("console_action_limits");
+  CONSOLE_ACTION_LIMITS("console_action_limits"),
+  EMAIL_MESSAGES("email_messages");
 
   private final String tableName;
 

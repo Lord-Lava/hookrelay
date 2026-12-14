@@ -412,7 +412,7 @@ public class EndpointService {
 
     // Record audit event without storing any secret material.
     recordSecretRotationAudit(projectId, id);
-    mutationListener.onSecretRotated(projectId, id);
+    mutationListener.onSecretRotated(projectId, id, updated.url());
 
     return new RotateSecretResult(updated, plaintextSecret);
   }

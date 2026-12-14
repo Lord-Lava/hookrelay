@@ -10,6 +10,7 @@ only.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,17 @@ CREATE = 'Create the GitHub Release with the digest, SBOMs and scan report'
 def step(name, job='release'):
     steps = workflows.load('release.yml').jobs[job].steps
     return next(item for item in steps if item.fields.get('name') == name)
+
+
+def release_version(path):
+    """The (major, minor, patch) of a notes file named for its release tag."""
+    return tuple(int(part) for part in TAG.match(path.name.removesuffix('.md')).groups())
+
+
+def unconditioned_placeholders(text):
+    """Every **Placeholder in text that does not say when it is removed ("**Placeholder, to remove once
+    ..."), scanned over the whole text so one line cannot hide a bare marker behind a conditioned one."""
+    return re.findall(r'\*\*Placeholder(?!, to remove once )', text)
 
 
 def bash_major():
@@ -259,15 +271,53 @@ class ReleaseNotesGateTest(unittest.TestCase):
             self.assertRegex(name.removesuffix('.md'), TAG, name)
             self.assertTrue(name.endswith('.md'), name)
 
-    def test_givenCommittedNotes_whenChecked_thenEachPassesTheReleaseCheck(self):
-        for path in sorted(NOTES.glob('*.md')):
+    def test_givenCommittedNotes_whenChecked_thenOnlyTheNextReleaseMayWaitOnAPlaceholder(self):
+        # Given: oldest first; docs/release-process.md lets text that depends on unmerged work start with
+        # **Placeholder, which the release refuses until it is final (decision 61: the newest notes only,
+        # and only a conditioned one)
+        paths = sorted(NOTES.glob('*.md'), key=release_version)
+        for path in paths:
             with self.subTest(path.name):
                 # When: the script the workflow runs, from the repository root
                 result = subprocess.run([str(CHECK_SCRIPT), path.name.removesuffix('.md')], cwd=ROOT,
                                         capture_output=True, text=True)
 
-                # Then: no placeholder is left in a committed file
-                self.assertEqual(0, result.returncode, result.stdout)
+                # Then: every earlier release's notes are final; the newest passes, or is refused for
+                # placeholders alone, every one of which says when it is removed
+                if path != paths[-1] or result.returncode == 0:
+                    self.assertEqual(0, result.returncode, result.stdout)
+                    continue
+                self.assertIn('still holds a placeholder', result.stdout)
+                self.assertEqual([], unconditioned_placeholders(path.read_text(encoding='utf-8')))
+
+    def test_givenPlaceholderTexts_whenScanned_thenOnlyThoseWithoutTheirRemovalConditionAreFound(self):
+        cases = {
+            'a conditioned placeholder': ('**Placeholder, to remove once v0.3.1 is published:** x\n', 0),
+            'a bare placeholder': ('**Placeholder:** x\n', 1),
+            'both on one line (ops final re-check)':
+                ('**Placeholder, to remove once v0.3.1 is published:** x **Placeholder** y\n', 1),
+            'a bare one on the next line': ('**Placeholder, to remove once v0.3.1 is published.**\n**Placeholder\n', 1),
+            'none': ('## Mandatory upgrade steps\n\nNone.\n', 0),
+        }
+        for label, (text, found) in cases.items():
+            with self.subTest(label):
+                # When / Then: the whole text is scanned, not line by line
+                self.assertEqual(found, len(unconditioned_placeholders(text)))
+
+    def test_givenReleasedTags_whenNotesRead_thenNoReleasedNotesHoldAPlaceholder(self):
+        # Given: the tags of this clone; a CI checkout has none, so the check needs a local clone
+        listed = subprocess.run(['git', '-C', str(ROOT), 'tag', '-l', 'v*'], capture_output=True, text=True,
+                                check=False) if shutil.which('git') else None
+        tags = set(listed.stdout.split()) if listed is not None and listed.returncode == 0 else set()
+        if not tags:
+            self.skipTest('no git or no release tags in this clone')
+
+        # When
+        held = [path.name for path in NOTES.glob('*.md')
+                if path.name.removesuffix('.md') in tags and '**Placeholder' in path.read_text(encoding='utf-8')]
+
+        # Then: a released tag's notes are final
+        self.assertEqual([], held)
 
     def test_givenV030Notes_whenRead_thenTheyHoldTheUpgradeStepsOfMonitoringAndOfTheRestore(self):
         # Given / When
@@ -326,13 +376,50 @@ class ReleaseNotesGateTest(unittest.TestCase):
                          'keeps it off through all of R9.2', "decision 47's `/fail` signal",
                          '"Forgot password" follows SMTP', '120 s', 'CVE-2026-91403', 'Going back to v0.3.x'):
             self.assertIn(required, keycloak[1])
-        # going back: SMTP off and this release's configure-realm.sh before the older checkout, and the
-        # setting that v0.3.x's deploy.sh does not know (KEYCLOAK_SMTP_REPLY_TO) removed before it
-        back = keycloak[1].split('Going back to v0.3.x', 1)[1]
-        self.assertLess(back.index('KEYCLOAK_SMTP_ENABLED=false'), back.index('check out the older release'))
-        self.assertLess(back.index('KEYCLOAK_SMTP_REPLY_TO'), back.index('check out the older release'))
         # the timing of staging's window is the maintainer's: after R9.2, not only after its game day
         self.assertNotIn('after the game day', keycloak[1])
+
+    def test_givenV040Notes_whenGoingBackRead_thenOneOrderedProcedureTurnsSmtpOffFirstAndRemovesTheNewSettings(self):
+        # Given: Keycloak's SMTP and transactional email both ship in v0.4.0, so the way back is one
+        # procedure (review of the rebase): Keycloak's SMTP off on this release first, which needs the
+        # email settings still in place; then what v0.3.x does not know; then the older checkout
+        text = (NOTES / 'v0.4.0.md').read_text(encoding='utf-8')
+        flat = ' '.join(text.split())
+        sections = flat.split('## Going back to v0.3.x')
+
+        # When
+        back = sections[-1]
+
+        # Then: exactly one such section, the last one, with every step in that order
+        self.assertEqual(2, len(sections), 'one "## Going back to v0.3.x" section')
+        self.assertNotIn('\n## ', text.split('## Going back to v0.3.x', 1)[1])
+        order = [back.index(step) for step in (
+            'KEYCLOAK_SMTP_ENABLED=false', 'configure-realm.sh', 'HOOKRELAY_EMAIL_', 'KEYCLOAK_SMTP_REPLY_TO',
+            'resend-api-key', 'Check out the older release', 'deploy.sh --rollback')]
+        self.assertEqual(sorted(order), order)
+        # the settings go and the older release comes without a pause: a scheduled job in between would
+        # fail on compose.prod.yml's required HOOKRELAY_EMAIL_ENABLED
+        self.assertIn('without a pause', back)
+        # the other places point to it instead of giving steps of their own
+        for part in sections[:-1]:
+            self.assertNotIn('first remove the `HOOKRELAY_EMAIL_*` lines', part)
+            self.assertNotIn('On a host with SMTP on, first set', part)
+
+    def test_givenV031Published_whenV040NotesChecked_thenTheyPassTheReleaseCheck(self):
+        # Given: v0.3.1, the release with decision 47's /fail signal, is published, so the v0.4.0 notes
+        # wait on nothing (decisions 60 and 61) and name it instead of a planned version
+        text = (NOTES / 'v0.4.0.md').read_text(encoding='utf-8')
+
+        # When: the script the workflow runs, from the repository root
+        result = subprocess.run([str(CHECK_SCRIPT), 'v0.4.0'], cwd=ROOT, capture_output=True, text=True)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.assertNotIn('**Placeholder', text)
+        self.assertNotIn('planned: v0.3.1', text)
+        self.assertIn("v0.3.1, which brought decision 47's `/fail` signal", text)
+        # v0.3.2 is the last v0.3.x release before the email merge (D-E72), so the notes name it too
+        self.assertIn('(v0.3.2,\n  the last v0.3.x release)', text)
 
 
 if __name__ == '__main__':

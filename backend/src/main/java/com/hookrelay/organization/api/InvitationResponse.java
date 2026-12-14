@@ -1,6 +1,7 @@
 package com.hookrelay.organization.api;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.hookrelay.notification.repository.EmailMessageRepository.DeliveryState;
 import com.hookrelay.organization.domain.Invitation;
 import java.time.Instant;
 import java.util.UUID;
@@ -16,6 +17,7 @@ import java.util.UUID;
  * @param createdAt when it was created
  * @param expiresAt when it stops being acceptable
  * @param createdBy who created it
+ * @param delivery the delivery of its invitation email ({@code docs/EMAIL_PLAN.md} Section 10.1)
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public record InvitationResponse(
@@ -25,9 +27,10 @@ public record InvitationResponse(
     String status,
     Instant createdAt,
     Instant expiresAt,
-    InvitationCreatorResponse createdBy) {
+    InvitationCreatorResponse createdBy,
+    InvitationDeliveryResponse delivery) {
 
-  static InvitationResponse of(Invitation invitation) {
+  static InvitationResponse of(Invitation invitation, DeliveryState delivery) {
     return new InvitationResponse(
         invitation.id(),
         invitation.email(),
@@ -35,6 +38,7 @@ public record InvitationResponse(
         invitation.status().name(),
         invitation.createdAt(),
         invitation.expiresAt(),
-        new InvitationCreatorResponse(invitation.createdByUserId(), invitation.createdByEmail()));
+        new InvitationCreatorResponse(invitation.createdByUserId(), invitation.createdByEmail()),
+        InvitationDeliveryResponse.of(delivery));
   }
 }

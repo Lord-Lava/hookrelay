@@ -63,6 +63,7 @@ import com.hookrelay.organization.api.InvitationAcceptRequest;
 import com.hookrelay.organization.api.InvitationAcceptResponse;
 import com.hookrelay.organization.api.InvitationConsoleController;
 import com.hookrelay.organization.api.InvitationCreatorResponse;
+import com.hookrelay.organization.api.InvitationDeliveryResponse;
 import com.hookrelay.organization.api.InvitationListResponse;
 import com.hookrelay.organization.api.InvitationRequest;
 import com.hookrelay.organization.api.InvitationResponse;
@@ -275,6 +276,7 @@ class OpenApiContractTest {
             Map.entry("InvitationRequest", InvitationRequest.class),
             Map.entry("Invitation", InvitationResponse.class),
             Map.entry("InvitationCreator", InvitationCreatorResponse.class),
+            Map.entry("InvitationDelivery", InvitationDeliveryResponse.class),
             Map.entry("CreatedInvitation", CreatedInvitationResponse.class),
             Map.entry("InvitationList", InvitationListResponse.class),
             Map.entry("InvitationAcceptRequest", InvitationAcceptRequest.class),
@@ -2526,17 +2528,18 @@ class OpenApiContractTest {
 
   @Test
   void givenInvitationSchemas_whenComparedWithCode_thenAddressTokenAndStatusMatch() {
-    // Given (step A.4 of docs/AUTH_PLAN.md)
+    // Given (step A.4 of docs/AUTH_PLAN.md; E3 of docs/EMAIL_PLAN.md)
     var schemas = at(spec, "components", "schemas");
 
     // When
     var email = at(schemas, "InvitationRequest", "properties", "email");
     var token = at(schemas, "InvitationAcceptRequest", "properties", "token");
-    var acceptUrl = at(schemas, "CreatedInvitation", "properties", "acceptUrl");
-    String example = acceptUrl.get("example").toString();
+    var created = at(schemas, "CreatedInvitation");
+    var delivery = at(schemas, "InvitationDelivery");
 
-    // Then: the address limits, the token shape and the derived statuses are the code's, and the
-    // example link carries the base64url form of 32 bytes in its fragment
+    // Then: the address limits, the token shape and the derived statuses are the code's; the
+    // created invitation carries no link (acceptUrl removed, D-E05) and every listed invitation a
+    // delivery of the four documented states
     assertThat(email.get("minLength")).isEqualTo(Invitation.MIN_EMAIL_LENGTH);
     assertThat(email.get("maxLength")).isEqualTo(Invitation.MAX_EMAIL_LENGTH);
     assertThat(at(schemas, "Invitation", "properties", "email").get("maxLength"))
@@ -2547,9 +2550,15 @@ class OpenApiContractTest {
     assertThat(token.get("maxLength")).isEqualTo(token.get("minLength"));
     assertThat(at(schemas, "Invitation", "properties", "status").get("enum"))
         .isEqualTo(Arrays.stream(InvitationStatus.values()).map(Enum::name).toList());
-    assertThat(example).matches(acceptUrl.get("pattern").toString());
-    String secret = example.substring(example.indexOf("#token=hri_") + "#token=hri_".length());
-    assertThat(Base64.getUrlDecoder().decode(secret)).hasSize(InvitationTokens.SECRET_BYTES);
+    assertThat(at(created, "properties").keySet().stream().map(Object::toString).toList())
+        .containsExactly("invitation");
+    assertThat(created.get("required")).isEqualTo(List.of("invitation"));
+    assertThat(created.get("additionalProperties")).isEqualTo(false);
+    assertThat(at(schemas, "Invitation").get("required").toString()).contains("delivery");
+    assertThat(at(delivery, "properties", "status").get("enum"))
+        .isEqualTo(InvitationDeliveryResponse.STATUSES);
+    assertThat(delivery.get("required")).isEqualTo(List.of("status", "updatedAt"));
+    assertThat(delivery.get("additionalProperties")).isEqualTo(false);
   }
 
   @Test

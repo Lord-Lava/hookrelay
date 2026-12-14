@@ -89,6 +89,18 @@ describe('form validation', () => {
     ['givenEmailWithTwoAts_whenParsed_thenEmailError', 'chen@@acme.example', 'viewer', ['email']],
     ['givenEmailWithSpace_whenParsed_thenEmailError', 'chen wu@acme.example', 'viewer', ['email']],
     ['givenNonAsciiEmail_whenParsed_thenEmailError', 'chén@acme.example', 'viewer', ['email']],
+    // The backend's EmailAddresses.STRUCTURAL: characters that would make one address a list, a
+    // display name or a comment in a mail header (features re-review N1)
+    ...[...',;<>"()[]\\:'].map(
+      (character) =>
+        [
+          `givenEmailWithHeaderCharacter${character.codePointAt(0)}_whenParsed_thenEmailError`,
+          `chen${character}wu@acme.example`,
+          'viewer',
+          ['email'],
+        ] as const,
+    ),
+    ['givenHeaderCharacterInTheDomain_whenParsed_thenEmailError', 'chen@acme,example', 'viewer', ['email']],
     ['givenUnknownRole_whenParsed_thenRoleError', 'chen@acme.example', 'superuser', ['role']],
     ['givenNothing_whenParsed_thenBothErrors', '', '', ['email', 'role']],
   ];
@@ -251,6 +263,20 @@ describe('problem sentences', () => {
 });
 
 // ==================== ENDPOINT FORM PROBLEM TESTS (F.6) ====================
+
+describe('invitation form problems', () => {
+  test('givenAddressRejectedWithoutFieldMap_whenShownInInvitationForm_thenEmailFieldError', () => {
+    // Given: the backend's address rule answers a 400 without `errors` (features re-review N1)
+    const rejected = problem(400, 'about:blank', { detail: 'email must be 3 to 320 printable ASCII characters' });
+
+    // When
+    const state = problemState(rejected, 'invitation-create', 'req-1', { email: 'a,b@acme.example', role: 'viewer' });
+
+    // Then: the email field is highlighted, the detail is not shown
+    assert.equal(state.message, 'Check the highlighted fields.');
+    assert.deepEqual(state.fieldErrors, { email: 'Enter an email address, like name@example.com.' });
+  });
+});
 
 describe('endpoint form problems', () => {
   test('givenUrlRejectedWithoutFieldMap_whenShownInEndpointForm_thenUrlFieldError', () => {

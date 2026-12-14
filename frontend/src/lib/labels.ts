@@ -1,3 +1,7 @@
+// Type-only (the generated contract types): erased from every bundle, so no code of src/server
+// reaches a client component that imports this module.
+import type { components } from '#server/backend/types.gen.ts';
+
 /**
  * Status labels of docs/design/dashboard.md section D.7: the text is always present, and the tone
  * (a status colour of tokens.css) and the glyph (a shape) repeat it, so a state is never told by
@@ -34,6 +38,28 @@ export function invitationStatusLabel(status: string): StatusLabel {
   return Object.hasOwn(INVITATION_STATUS, status)
     ? (INVITATION_STATUS[status] as StatusLabel)
     : { label: status, tone: 'neutral', glyph: 'ring' };
+}
+
+/**
+ * `InvitationDelivery.status` of docs/openapi.yaml, the state of an invitation's newest invitation
+ * email (docs/EMAIL_PLAN.md section 10.1), as `npm run gen:api` generates it.
+ */
+export type InvitationDeliveryStatus = components['schemas']['InvitationDelivery']['status'];
+
+/** One label per status of the contract: a new status fails `npm run typecheck` until it has one. */
+const INVITATION_DELIVERY: Readonly<Record<InvitationDeliveryStatus, StatusLabel>> = {
+  QUEUED: { label: 'Queued', tone: 'info', glyph: 'clock' },
+  SENT: { label: 'Sent', tone: 'success', glyph: 'check' },
+  FAILED: { label: 'Failed', tone: 'danger', glyph: 'cross' },
+  NOT_SENT: { label: 'Not sent', tone: 'neutral', glyph: 'ring' },
+};
+
+/**
+ * The state of an invitation's email (docs/EMAIL_PLAN.md section 10.2). "Sent" means the email
+ * provider accepted the message; delivery to the inbox is not confirmed.
+ */
+export function invitationDeliveryLabel(status: string): StatusLabel {
+  return known(INVITATION_DELIVERY, status);
 }
 
 const ENVIRONMENT: Readonly<Record<string, StatusLabel>> = {

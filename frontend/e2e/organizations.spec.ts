@@ -5,7 +5,7 @@ import type { Page } from '@playwright/test';
 
 import { formatTooltip } from '../src/lib/time.ts';
 
-import { expectNoMatch, expectSecretAbsent, expectTextPresent } from './leak-safe.ts';
+import { expectNoMatch, expectTextPresent } from './leak-safe.ts';
 import {
   acceptInvitation,
   accountMenu,
@@ -258,7 +258,7 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   // link, on every run on 2026-12-09. Firefox scans every state, these two included, as a copy of
   // the document (support.ts, expectNoSeriousAxeViolations).
 
-  // When / Then: every F.4 page, the one-time link, the confirmation dialog and the narrow drawer
+  // When / Then: every F.4 page, the sent banner, the confirmation dialog and the narrow drawer
   await expectNoSeriousAxeViolations(page, testInfo, 'overview');
   await page.goto('/organizations');
   await expectNoSeriousAxeViolations(page, testInfo, 'organizations');
@@ -287,12 +287,11 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await page.goto(`${base}/invitations`);
   await expectNoSeriousAxeViolations(page, testInfo, 'invitations, empty');
   await invite(page, organizationId, `axe-${randomBytes(4).toString('hex')}@example.test`, 'Viewer');
-  await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the one-time link');
+  await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the sent banner');
   // a second invitation from the same page, so the table (and its status message) stays after one
-  // is revoked; the Server Action request carries the new address only, never the first link's
-  // token (the form's previous state stays in the browser)
+  // is revoked; the Server Action request carries the new address only and no token (the page never
+  // holds one: the links are emailed, docs/EMAIL_PLAN.md E3)
   const revoked = `axe-revoked-${randomBytes(4).toString('hex')}@example.test`;
-  const firstLink = await page.locator('code', { hasText: '/invitations/accept#token=' }).textContent();
   await page.getByLabel('Email address').fill(revoked);
   await page.getByLabel('Role', { exact: true }).selectOption({ label: 'Viewer' });
   const [second] = await Promise.all([
@@ -302,10 +301,7 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   const body = second.postDataBuffer()?.toString('utf8') ?? '';
   expectTextPresent(body, revoked, 'the second invitation\'s request');
   expectNoMatch(body, /hri_/, 'the second invitation\'s request');
-  expectSecretAbsent(body, new URL(firstLink ?? 'https://x.invalid').hash.slice('#token='.length) || 'no first link', 'the second invitation\'s request');
-  await expect
-    .poll(async () => (await page.locator('code', { hasText: '/invitations/accept#token=' }).textContent()) !== firstLink, { message: 'the first invitation\'s link is still shown' })
-    .toBe(true);
+  await expect(page.getByRole('status').filter({ hasText: `Invitation sent to ${revoked}` })).toBeVisible();
   // a refused invitation keeps the chosen role (React resets the form after an action; the select
   // would otherwise fall back to Developer)
   await page.getByLabel('Email address').fill('not-an-address');

@@ -6,6 +6,7 @@ import type { Role } from '#lib/roles.ts';
 import {
   assignableRoles,
   canRemoveMember,
+  canResendInvitation,
   canRevokeInvitation,
   invitableRoles,
   PERMISSIONS,
@@ -115,6 +116,25 @@ describe('rank and self rules', () => {
     assert.equal(canRevokeInvitation('admin', 'viewer'), true);
     assert.equal(canRevokeInvitation('owner', 'owner'), true);
     assert.equal(canRevokeInvitation('developer', 'viewer'), false);
+  });
+
+  test('givenEveryActorAndInvitationRole_whenResendAsked_thenOwnersAnyRoleAdminsDeveloperAndViewer', () => {
+    // Given / When: resending replaces the open invitation with a new one to the same role, so the
+    // actor must both revoke and grant that role (design E.7: an admin resends only developer and
+    // viewer invitations; developers and viewers do not manage invitations)
+    const allowed = ROLES.flatMap((actor) =>
+      ROLES.filter((role) => canResendInvitation(actor, role)).map((role) => `${actor}>${role}`),
+    );
+
+    // Then
+    assert.deepEqual(allowed, [
+      'owner>owner',
+      'owner>admin',
+      'owner>developer',
+      'owner>viewer',
+      'admin>developer',
+      'admin>viewer',
+    ]);
   });
 });
 

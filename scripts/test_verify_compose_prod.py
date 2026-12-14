@@ -72,6 +72,7 @@ COMPLIANT_CONFIG = {
                 'DELIVERY_DISPATCHER_ENABLED': 'false',
                 'RETENTION_ENABLED': 'false',
                 'HOOKRELAY_CONSOLE_ENABLED': 'false',
+                'HOOKRELAY_EMAIL_ENABLED': 'false',
                 'HOOKRELAY_OIDC_ISSUER': 'https://auth.example.com/realms/hookrelay',
                 'HOOKRELAY_OIDC_JWKS_URI': 'http://keycloak-edge:8080/realms/hookrelay/protocol/openid-connect/certs',
                 'HOOKRELAY_DASHBOARD_BASE_URL': 'https://app.example.com',
@@ -869,7 +870,7 @@ class ComposePolicyTest(unittest.TestCase):
 
     def test_givenOperatorSwitchMissing_whenChecked_thenViolation(self):
         for name in ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'HOOKRELAY_CONSOLE_ENABLED',
-                     'SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP'):
+                     'HOOKRELAY_EMAIL_ENABLED', 'SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP'):
             with self.subTest(name=name):
                 # Given
                 config = compliant()
@@ -1746,6 +1747,20 @@ def keycloak_scripts():
     return {path.name: path.read_text(encoding='utf-8') for path in verify.KEYCLOAK_DB_SCRIPTS}
 
 
+def compliant_email():
+    """compose.prod.yml with compose.email.yml (HOOKRELAY_EMAIL_ENABLED=true, docs/EMAIL_PLAN.md)."""
+    config = compliant()
+    backend = config['services']['backend']
+    backend['environment'].update({'HOOKRELAY_EMAIL_ENABLED': 'true',
+                                   'HOOKRELAY_EMAIL_FROM_ADDRESS': 'notifications@notify.example.com',
+                                   'HOOKRELAY_EMAIL_FROM_NAME': 'HookRelay', 'HOOKRELAY_EMAIL_REPLY_TO': '',
+                                   'HOOKRELAY_EMAIL_BUDGET_DAILY': '60', 'HOOKRELAY_EMAIL_BUDGET_MONTHLY': '1500'})
+    backend['secrets'].append({'source': 'resend-api-key',
+                               'target': '/run/secrets/hookrelay.notification.email.resend.api-key'})
+    config['secrets']['resend-api-key'] = {'file': '/run/hookrelay/secrets/resend-api-key'}
+    return config
+
+
 def compliant_smtp():
     config = compliant()
     config['networks']['kc-egress'] = {'driver': 'bridge', 'enable_ipv6': False,
@@ -2081,6 +2096,98 @@ class KeycloakPolicyTest(unittest.TestCase):
 
         # Then
         self.assertIn(verify.Violation('internal-networks', 'unexpected network kc-egress'), violations)
+
+    # ==================== EMAIL OVERLAY (docs/EMAIL_PLAN.md Section 12) ====================
+
+    def test_givenCompliantEmailOverlay_whenChecked_thenNoViolation(self):
+        # Given
+        config, base = compliant_email(), compliant()
+
+        # When
+        violations = (verify.check_email_overlay(config, base)
+                      + verify.check_email_overlay_text(verify.EMAIL_FILE.read_text(encoding='utf-8')))
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenEmailOverlayDeviation_whenChecked_thenViolation(self):
+        target = '/run/secrets/hookrelay.notification.email.resend.api-key'
+        mutations = {
+            'mounted into postgres as well': lambda config: config['services']['postgres']['secrets'].append(
+                {'source': 'resend-api-key', 'target': '/run/secrets/resend-api-key'}),
+            'wrong target': lambda config: config['services']['backend']['secrets'].__setitem__(
+                -1, {'source': 'resend-api-key', 'target': '/run/secrets/resend-api-key'}),
+            'not mounted': lambda config: config['services']['backend']['secrets'].remove(
+                {'source': 'resend-api-key', 'target': target}),
+            'another file': lambda config: config['secrets'].__setitem__(
+                'resend-api-key', {'file': '/run/hookrelay/secrets/keycloak-smtp-password'}),
+            'no sender': lambda config: config['services']['backend']['environment'].pop('HOOKRELAY_EMAIL_FROM_ADDRESS'),
+            'empty sender': lambda config: config['services']['backend']['environment'].update(
+                HOOKRELAY_EMAIL_FROM_ADDRESS=''),
+            'key in the environment': lambda config: config['services']['backend']['environment'].update(
+                HOOKRELAY_NOTIFICATION_EMAIL_RESEND_APIKEY='re_value'),
+            'switch not a boolean': lambda config: config['services']['backend']['environment'].update(
+                HOOKRELAY_EMAIL_ENABLED='yes'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = compliant_email()
+                mutate(config)
+
+                # When
+                violations = verify.check_email_overlay(config, compliant())
+
+                # Then
+                self.assertIn('email-overlay', rules(violations))
+
+    def test_givenResendSecretInTheBaseFile_whenChecked_thenViolation(self):
+        # Given: compose.prod.yml itself declares the secret, so a host with email disabled could not start
+        base = compliant_email()
+
+        # When
+        violations = verify.check_email_overlay(compliant_email(), base)
+
+        # Then
+        self.assertIn(verify.Violation(
+            'email-overlay', 'compose.prod.yml declares resend-api-key; only compose.email.yml may (a missing '
+                             'secret file would stop the stack on a host with email disabled)'), violations)
+
+    def test_givenRelaxedResendKeyVariable_whenChecked_thenViolation(self):
+        # Spring's relaxed binding of hookrelay.notification.email.resend.api-key: the key belongs in a file.
+        for name in ('HOOKRELAY_NOTIFICATION_EMAIL_RESEND_APIKEY', 'hookrelay.notification.email.resend.api-key',
+                     'HOOKRELAY_NOTIFICATION_EMAIL_RESEND_API_KEY'):
+            with self.subTest(name=name):
+                # Given
+                config = compliant()
+                config['services']['backend']['environment'][name] = 'value'
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(verify.Violation('secret-in-environment', f'backend sets {name} in its environment'),
+                              violations)
+
+    def test_givenEmailOverlayWithoutStopGuards_whenChecked_thenViolation(self):
+        text = verify.EMAIL_FILE.read_text(encoding='utf-8')
+        mutations = {
+            'sender with a default': text.replace(
+                '${HOOKRELAY_EMAIL_FROM_ADDRESS:?set the sender address on the sending domain}',
+                '${HOOKRELAY_EMAIL_FROM_ADDRESS:-notifications@notify.example.com}'),
+            'secrets directory without a guard': text.replace(
+                '${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}', '${HOOKRELAY_SECRETS_DIR}'),
+        }
+        for label, mutated in mutations.items():
+            with self.subTest(label):
+                # Given
+                self.assertNotEqual(text, mutated)
+
+                # When
+                violations = verify.check_email_overlay_text(mutated)
+
+                # Then
+                self.assertIn('email-overlay', rules(violations))
 
     # ==================== SIGN-IN SITE AND SNIPPETS ====================
 
@@ -3202,17 +3309,153 @@ class LiveHelpersTest(unittest.TestCase):
             values = verify.generate_secrets(temp / 'secrets')
 
             # Then: exactly the secrets block of compose.prod.yml, rendered by the real script
+            # and the backend's Resend key of compose.email.yml (the stacks enable email, CFG-21)
             target = temp / 'secrets'
-            self.assertEqual(sorted(verify.secret_names()), sorted(path.name for path in target.iterdir()))
+            self.assertEqual(sorted([*verify.secret_names(), verify.EMAIL_SECRET]),
+                             sorted(path.name for path in target.iterdir()))
             self.assertEqual(['v0'], [path.name for path in (target / verify.KEYRING_SECRET).iterdir()])
             self.assertEqual(values['spring.datasource.password'],
                              (target / 'spring.datasource.password').read_text())
+            self.assertRegex(values[verify.EMAIL_SECRET], r'^re_[A-Za-z0-9_]{20,}$')
             self.assertFalse((temp / 'secrets-store').exists())
             # Decision 47: derived by render-secrets.sh, and known to the leak scans
             self.assertEqual(values['alertmanager-heartbeat-url'] + '/fail',
                              (target / 'alertmanager-heartbeat-fail-url').read_text())
             self.assertEqual(values['alertmanager-heartbeat-fail-url'],
                              (target / 'alertmanager-heartbeat-fail-url').read_text())
+
+    # ==================== FAKE EMAIL PROVIDER (docs/EMAIL_PLAN.md E3) ====================
+
+    def test_givenSmokeEnvironment_whenWritten_thenEmailEnabledWithTheSmokeSenderAndTheLargestMonthlyBudget(self):
+        with tempfile.TemporaryDirectory(prefix='verify-compose-prod-test-') as scratch:
+            # Given
+            path = Path(scratch) / 'env'
+
+            # When
+            verify.smoke_env_file(path, 'image:local', Path(scratch) / 'secrets', 'postgres:local')
+
+            # Then: the console requires email under prod (CFG-21), so the stacks send to the fake; the
+            # fake has no quota, so the daily window is off, while a monthly budget of 0 would turn
+            # that window off too, which email enabled refuses (review M2): the largest one instead
+            values = dict(line.split('=', 1) for line in path.read_text().splitlines() if line and not line.startswith('#'))
+            self.assertEqual('true', values['HOOKRELAY_CONSOLE_ENABLED'])
+            self.assertEqual('true', values['HOOKRELAY_EMAIL_ENABLED'])
+            self.assertEqual(verify.SMOKE_FROM_ADDRESS, values['HOOKRELAY_EMAIL_FROM_ADDRESS'])
+            self.assertEqual(('0', '100000000'),
+                             (values['HOOKRELAY_EMAIL_BUDGET_DAILY'], values['HOOKRELAY_EMAIL_BUDGET_MONTHLY']))
+
+    # ==================== ONE CAPTURED MAIL (docs/EMAIL_PLAN.md E3, review L7) ====================
+
+    @staticmethod
+    def rotation_notice(**fields):
+        return {'id': 'm-1', 'to': [verify.SMOKE_OWNER_ADDRESS],
+                'subject': 'HookRelay: Signing secret rotated for an endpoint in Smoke / Smoke',
+                'text': 'API key hr_live_prodsmke rotated the signing secret.', 'html': '<p>rotated</p>', **fields}
+
+    def test_givenExactlyTheRotationNoticeToTheOwner_whenChecked_thenNoProblem(self):
+        # When
+        problems = verify.single_mail_problems([self.rotation_notice()], verify.SMOKE_OWNER_ADDRESS,
+                                               verify.ROTATION_SUBJECT, absent=('whsec_rotated',))
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_givenNoneOrTwoMessages_whenChecked_thenTheCountIsReported(self):
+        for messages in ([], [self.rotation_notice(), self.rotation_notice(id='m-2')]):
+            with self.subTest(count=len(messages)):
+                # When
+                problems = verify.single_mail_problems(messages, verify.SMOKE_OWNER_ADDRESS, verify.ROTATION_SUBJECT)
+
+                # Then
+                self.assertEqual([f'{len(messages)} message(s) delivered (expected exactly 1)'], problems)
+
+    def test_givenTheMessageIsNotTheRotationNoticeToTheOwnerAlone_whenChecked_thenEachDefectIsReported(self):
+        cases = {'another recipient': (dict(to=['someone@smoke.test']), 'not addressed to the owner alone'),
+                 'a second recipient': (dict(to=[verify.SMOKE_OWNER_ADDRESS, 'someone@smoke.test']),
+                                        'not addressed to the owner alone'),
+                 'no recipient': (dict(to=None), 'not addressed to the owner alone'),
+                 'another kind': (dict(subject='HookRelay: You are invited'), 'does not name the rotation'),
+                 'the rotated secret in the text': (dict(text='secret whsec_rotated'), 'carries a secret'),
+                 'the rotated secret in the HTML': (dict(html='<b>whsec_rotated</b>'), 'carries a secret')}
+        for label, (fields, expected) in cases.items():
+            with self.subTest(label):
+                # When
+                problems = verify.single_mail_problems([self.rotation_notice(**fields)], verify.SMOKE_OWNER_ADDRESS,
+                                                       verify.ROTATION_SUBJECT, absent=('whsec_rotated', ''))
+
+                # Then
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn(expected, problems[0])
+
+    def test_givenLiveRun_whenItsJourneysEnd_thenExactlyOneMailIsAssertedBeforeTheBackendStops(self):
+        # Given
+        source = Path(spec.origin).read_text(encoding='utf-8')
+        body = source.split('\ndef run_live(', 1)[1].split('\ndef main(', 1)[0]
+
+        # When
+        positions = {step: body.find(step) for step in (
+            "report.check('live-email-fake-provider'", 'INSERT INTO organization_memberships',
+            "'/rotate-secret'", 'error_log_checks(live, helpers, report)', "report.check('live-email-one-mail'",
+            "live.compose('stop', 'backend')")}
+
+        # Then: nothing is mailed before the journeys; the owner exists before the rotation; the count is
+        # taken after every journey and while the backend still runs
+        self.assertNotIn(-1, positions.values(), positions)
+        self.assertEqual(sorted(positions.values()), list(positions.values()))
+        self.assertIn('live-email-one-mail', verify.LIVE_ASSERTIONS)
+        self.assertIn('  live-email-one-mail ', verify.__doc__)
+
+    def test_givenTlsMaterial_whenFakeResendOverrideRendered_thenHardenedAliasOnAnInternalNetwork(self):
+        # Given
+        helpers = mock.Mock(RECEIVER_IMAGE='python:3@' + DIGEST)
+        material = {'truststore': Path('/t/truststore.p12'),
+                    'leaves': {verify.RESEND_HOST: {'cert': Path('/t/api.crt'), 'key': Path('/t/api.key')}}}
+
+        # When
+        override = verify.json.loads(verify.fake_resend_override(helpers, material, Path('/s'), Path('/m'), '501:20'))
+
+        # Then: the fake answers the production base URL's host on a network without egress
+        fake = override['services'][verify.FAKE_RESEND_SERVICE]
+        self.assertEqual([verify.RESEND_HOST], fake['networks'][verify.FAKE_RESEND_NETWORK]['aliases'])
+        self.assertTrue(override['networks'][verify.FAKE_RESEND_NETWORK]['internal'])
+        self.assertNotIn('ports', fake)
+        self.assertEqual((True, ['ALL'], '501:20'), (fake['read_only'], fake['cap_drop'], fake['user']))
+        self.assertIn(f'/s/{verify.EMAIL_SECRET}:/run/fake-resend/api-key:ro', fake['volumes'])
+        self.assertIn('/t/api.crt:/run/fake-resend/tls.crt:ro', fake['volumes'])
+        self.assertIn('/m:/var/lib/fake-resend', fake['volumes'])
+        # Then: the backend trusts the run's CA through the JVM's properties and ticks every second;
+        # no email property is set, so production's base URL, key file and adapter stay in force
+        backend = override['services']['backend']
+        self.assertEqual(f'-Djavax.net.ssl.trustStore={verify.SMOKE_TRUSTSTORE} -Djavax.net.ssl.trustStoreType=PKCS12',
+                         backend['environment']['JAVA_TOOL_OPTIONS'])
+        self.assertEqual('1s', backend['environment']['HOOKRELAY_NOTIFICATION_EMAIL_WORKER_POLLINTERVAL'])
+        self.assertEqual({'JAVA_TOOL_OPTIONS', 'HOOKRELAY_NOTIFICATION_EMAIL_WORKER_POLLINTERVAL'},
+                         set(backend['environment']))
+        self.assertEqual([f'/t/truststore.p12:{verify.SMOKE_TRUSTSTORE}:ro'], backend['volumes'])
+        self.assertEqual({'condition': 'service_healthy'}, backend['depends_on'][verify.FAKE_RESEND_SERVICE])
+
+    def test_givenMailboxFiles_whenRead_thenOldestFirstAndPartialFilesSkipped(self):
+        with tempfile.TemporaryDirectory(prefix='verify-compose-prod-test-') as scratch:
+            # Given: two delivered messages and a file still being written
+            mailbox = Path(scratch)
+            (mailbox / 'b.json').write_text('{"id": "b", "receivedAt": "2026-12-12T10:00:02.000+00:00"}')
+            (mailbox / 'a.json').write_text('{"id": "a", "receivedAt": "2026-12-12T10:00:01.000+00:00"}')
+            (mailbox / 'c.json').write_text('{"id": ')
+
+            # When
+            messages = verify.mailbox_messages(mailbox)
+
+            # Then
+            self.assertEqual(['a', 'b'], [message['id'] for message in messages])
+
+    def test_givenOverrides_whenLiveConstructed_thenAfterTheSmokeFileInOrder(self):
+        # When
+        live = verify.Live('project', Path('/env'), (verify.EMAIL_FILE, Path('/t/compose.fake-resend.yml')))
+
+        # Then
+        files = [live.command[index + 1] for index, argument in enumerate(live.command) if argument == '-f']
+        self.assertEqual([str(verify.COMPOSE_FILE), str(verify.SMOKE_FILE), str(verify.EMAIL_FILE),
+                          '/t/compose.fake-resend.yml'], files)
 
     # ==================== RUNTIME OBSERVATIONS ====================
 

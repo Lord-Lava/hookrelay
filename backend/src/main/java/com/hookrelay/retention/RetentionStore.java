@@ -1,5 +1,6 @@
 package com.hookrelay.retention;
 
+import com.hookrelay.notification.repository.EmailMessageRepository;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -495,6 +496,43 @@ public class RetentionStore {
       WHERE l.action = d.action AND l.subject_id = d.subject_id
       """;
 
+  /**
+   * Rule R11 ({@code docs/EMAIL_PLAN.md} Section 14.1): terminal email rows (SENT, FAILED,
+   * CANCELLED) whose terminal transition is older than the age. The {@code IS NOT NULL} predicate
+   * lets the selection walk the partial index {@code idx_email_messages_terminal}; a row that is
+   * still waiting or sending has no {@code terminal_at} and is never selected. Their content was
+   * wiped at the terminal transition. Nothing references these rows. A row the email budget counts
+   * (SENT, or FAILED or CANCELLED by {@link EmailMessageRepository#BUDGET_COUNTED_UNSENT}, the same
+   * predicate as the budget's, core re-review N3) also stays until it is older than {@link
+   * #SENT_EMAIL_MIN_AGE}, so the budget's rolling 31-day window never loses a row it counts
+   * (decision D-E45). Placeholders: age in seconds, the floor in seconds, batch size.
+   */
+  private static final String PURGE_EMAIL_MESSAGES =
+      """
+      WITH doomed AS MATERIALIZED (
+          SELECT m.id
+          FROM email_messages m
+          WHERE m.terminal_at IS NOT NULL
+            AND m.terminal_at < statement_timestamp() - (? * interval '1 second')
+            AND (NOT (m.state = 'SENT' OR (%s))
+                 OR m.terminal_at < statement_timestamp() - (? * interval '1 second'))
+          ORDER BY m.terminal_at
+          LIMIT ?
+          FOR UPDATE OF m SKIP LOCKED
+      )
+      DELETE FROM email_messages m
+      WHERE m.id = ANY (ARRAY(SELECT d.id FROM doomed d))
+      """
+          .formatted(EmailMessageRepository.BUDGET_COUNTED_UNSENT);
+
+  /**
+   * The least age of a SENT email row before rule R11 deletes it, whatever {@code
+   * email-message-age} says: the email budget's rolling window (31 days, {@code
+   * EmailMessageRepository.MONTHLY_WINDOW}) plus a day for the clock difference between the
+   * application, which writes {@code sent_at}, and the database, whose clock this rule uses.
+   */
+  public static final Duration SENT_EMAIL_MIN_AGE = Duration.ofDays(32);
+
   private final JdbcTemplate jdbc;
   private final TransactionTemplate batchTransaction;
 
@@ -752,6 +790,23 @@ public class RetentionStore {
               actions),
           0);
     });
+  }
+
+  /**
+   * Rule R11: deletes at most {@code batch} terminal email rows whose terminal transition is older
+   * than {@code age}. A waiting or sending row is never selected, whatever its age.
+   */
+  public BatchResult purgeEmailMessages(Duration age, int batch) {
+    checkBatch(batch);
+    return inBatch(() ->
+        BatchResult.single(
+            RetentionTable.EMAIL_MESSAGES,
+            jdbc.update(PURGE_EMAIL_MESSAGES, seconds(age), seconds(SENT_EMAIL_MIN_AGE), batch)));
+  }
+
+  /** Rule R11's statement exactly as it is issued (for the plan test). */
+  static String emailMessagePurgeStatement() {
+    return PURGE_EMAIL_MESSAGES;
   }
 
   /** Rule R9's statement exactly as it is issued (for the plan test). */

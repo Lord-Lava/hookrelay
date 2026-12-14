@@ -13,6 +13,7 @@ import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.Permission;
 import com.hookrelay.console.Role;
+import com.hookrelay.notification.domain.CancelReason;
 import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditTargetType;
 import com.hookrelay.organization.domain.Member;
@@ -53,6 +54,8 @@ class MembershipServiceTest {
   @Mock private InvitationRepository invitations;
   @Mock private OrganizationMutationGuard guard;
   @Mock private OrganizationAuditService audit;
+  @Mock private InvitationMail mail;
+  @Mock private SecurityMail security;
   @InjectMocks private MembershipService service;
 
   @AfterEach
@@ -164,6 +167,40 @@ class MembershipServiceTest {
             AuditTargetType.INVITATION,
             INVITATION,
             Map.of("role", "developer", "reason", "creator-removed"));
+    verify(mail).cancel(ORGANIZATION, List.of(INVITATION), CancelReason.INVITATION_CLOSED);
+  }
+
+  @Test
+  void givenMemberRemoved_whenRemove_thenTheirWaitingMailsCancelledBeforeTheRemovalNotice() {
+    // Given
+    caller(Role.OWNER);
+    when(guard.lockForCaller(ORGANIZATION)).thenReturn(Role.OWNER);
+    when(memberships.lock(ORGANIZATION, TARGET)).thenReturn(membership(TARGET, Role.DEVELOPER));
+
+    // When
+    service.remove(ORGANIZATION, TARGET);
+
+    // Then: in the removal's transaction, before the notice to the removed user is queued
+    InOrder order = inOrder(memberships, security);
+    order.verify(memberships).delete(ORGANIZATION, TARGET);
+    order.verify(security).cancelForFormerMember(ORGANIZATION, TARGET);
+    order.verify(security).memberRemoved(ORGANIZATION, TARGET, Role.DEVELOPER, CALLER);
+  }
+
+  @Test
+  void givenMemberLeaves_whenRemove_thenTheirWaitingMailsCancelledBeforeTheGroupIsTold() {
+    // Given
+    caller(Role.DEVELOPER);
+    when(guard.lockForCaller(ORGANIZATION)).thenReturn(Role.DEVELOPER);
+    when(memberships.lock(ORGANIZATION, CALLER)).thenReturn(membership(CALLER, Role.DEVELOPER));
+
+    // When
+    service.remove(ORGANIZATION, CALLER);
+
+    // Then
+    InOrder order = inOrder(security);
+    order.verify(security).cancelForFormerMember(ORGANIZATION, CALLER);
+    order.verify(security).memberLeft(ORGANIZATION, CALLER, Role.DEVELOPER);
   }
 
   @Test
@@ -189,6 +226,7 @@ class MembershipServiceTest {
             AuditTargetType.INVITATION,
             INVITATION,
             Map.of("role", "viewer", "reason", "creator-role-lowered"));
+    verify(mail).cancel(ORGANIZATION, List.of(INVITATION), CancelReason.INVITATION_CLOSED);
   }
 
   @Test

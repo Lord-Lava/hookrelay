@@ -31,6 +31,11 @@ def repository_dashboards():
     return {path.name: json.loads(read(path)) for path in paths}
 
 
+def alert(name, severity, **labels):
+    """The label set of a firing alert as Alertmanager receives it."""
+    return {'alertname': name, 'severity': severity, **labels}
+
+
 def runbook(sections, diagnosis='```sql\nSELECT status, count(*) FROM deliveries GROUP BY 1;\n```'):
     parts = ['# Example\n']
     for section in sections:
@@ -74,7 +79,7 @@ class RepositoryRulesTest(unittest.TestCase):
         for alert, severity in severities.items():
             self.assertIn(severity, observability.SEVERITIES, alert)
             self.assertTrue(urls[alert].startswith(URL), alert)
-        self.assertEqual({'hookrelay'}, {item['group'] for item in rules})
+        self.assertEqual({'hookrelay', 'hookrelay-email'}, {item['group'] for item in rules})
 
     def test_given_rules_file_when_inspected_then_alert_labels_carry_no_tenant_data(self):
         # Given
@@ -268,7 +273,7 @@ class RepositoryRulesTest(unittest.TestCase):
 
         # Then
         self.assertEqual([], problems)
-        self.assertEqual(26, len(observability.CANONICAL_RUNBOOKS))
+        self.assertEqual(27, len(observability.CANONICAL_RUNBOOKS))
 
     def test_given_runbook_directory_when_listed_then_holds_exactly_the_stubs_and_index(self):
         # Given
@@ -278,7 +283,7 @@ class RepositoryRulesTest(unittest.TestCase):
         files = {path.name for path in directory.glob('*.md')}
 
         # Then: the 21 runbooks of R6.3, the two secrets runbooks of R8.4, the two Keycloak runbooks of
-        # step A.1, the unlock runbook of R8.4b and the index
+        # step A.1, the unlock runbook of R8.4b, the email delivery runbook of E5 and the index
         self.assertEqual(set(observability.CANONICAL_RUNBOOKS) | {'README.md'}, files)
 
     # ==================== DASHBOARD TESTS ====================
@@ -370,7 +375,7 @@ class RepositoryRulesTest(unittest.TestCase):
         self.assertEqual('  webhook_configs:\n  - url_file: x', observability.heartbeat_receiver_block(original))
         self.assertEqual(('heartbeat', 'heartbeat-fail'), observability.PING_RECEIVERS)
 
-    def test_given_alertmanager_config_when_parsed_then_routes_by_severity_with_five_inhibition_rules(self):
+    def test_given_alertmanager_config_when_parsed_then_routes_by_severity_with_seven_inhibition_rules(self):
         # Given
         text = read(observability.ALERTMANAGER_CONFIG)
 
@@ -384,7 +389,9 @@ class RepositoryRulesTest(unittest.TestCase):
         self.assertEqual(sorted(receivers), sorted(observability.LOCAL_RECEIVERS))
         self.assertNotIn('placeholder', text.replace('placeholder receiver', ''))
         self.assertEqual(['HookRelayHostLocked', 'HookRelayTargetDown', 'HookRelayBrokerDisconnected',
-                          'HookRelayDbPoolTimeouts', 'HookRelayAlertEmailFailing'], sources)
+                          'HookRelayDbPoolTimeouts', 'HookRelayAlertEmailFailing',
+                          'HookRelayEmailQuotaOrBudgetExhausted', 'HookRelayEmailProviderAuthFailing'], sources)
+        self.assertEqual(7, len(observability.parse_yaml(text)['inhibit_rules']))
         # Step R8.4b: the locked host is the cause, so TargetDown must not silence it (mutual
         # inhibition would silence both); asserted on the parsed rules, not the text (PR #51 review,
         # CodeRabbit nitpick), so a commented-out rule does not count.
@@ -422,6 +429,99 @@ class RepositoryRulesTest(unittest.TestCase):
         self.assertEqual(['page', 'ticket'], [route['receiver'] for route in others])
         self.assertNotIn('continue', first)
         self.assertNotIn('continue', failing)
+
+    # ==================== INHIBITION TESTS (amtool tests routes only) ====================
+
+    def test_given_email_hold_firing_when_inhibition_evaluated_then_email_queue_age_alerts_silenced(self):
+        # Given: a quota or budget hold and a refused key both make the queue age by design
+        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+        holds = (alert('HookRelayEmailQuotaOrBudgetExhausted', 'warning'),
+                 alert('HookRelayEmailProviderAuthFailing', 'critical'))
+        ages = (alert('HookRelayEmailQueueAgeWarning', 'warning'), alert('HookRelayEmailQueueAgeCritical', 'critical'))
+
+        for hold in holds:
+            for age in ages:
+                with self.subTest(source=hold['alertname'], target=age['alertname']):
+                    # When
+                    silencing = observability.inhibiting_rules(config, age, [hold, *ages])
+
+                    # Then
+                    self.assertEqual([[f'alertname="{hold["alertname"]}"']],
+                                     [rule['source_matchers'] for rule in silencing])
+
+    def test_given_email_hold_firing_when_inhibition_evaluated_then_other_email_alerts_still_notify(self):
+        # Given: a hold explains a late queue only, not an outage, a growing queue, a failed message
+        # or the other hold, so those keep notifying
+        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+        targets = (alert('HookRelayEmailQuotaOrBudgetExhausted', 'warning'),
+                   alert('HookRelayEmailProviderAuthFailing', 'critical'),
+                   alert('HookRelayEmailProviderUnavailable', 'warning'),
+                   alert('HookRelayEmailQueueGrowth', 'warning'), alert('HookRelayEmailFailures', 'warning'),
+                   alert('HookRelaySchedulerLoopStalled', 'critical', loop='email'))
+        firing = [*targets, alert('HookRelayEmailQueueAgeWarning', 'warning'),
+                  alert('HookRelayEmailQueueAgeCritical', 'critical')]
+
+        for target in targets:
+            with self.subTest(target=target['alertname']):
+                # When
+                silencing = observability.inhibiting_rules(config, target, firing)
+
+                # Then
+                self.assertEqual([], silencing)
+
+    def test_given_no_email_hold_when_inhibition_evaluated_then_email_queue_age_alerts_notify(self):
+        # Given: an outage or a stalled loop is no hold, so the late queue still pages
+        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+        ages = (alert('HookRelayEmailQueueAgeWarning', 'warning'), alert('HookRelayEmailQueueAgeCritical', 'critical'))
+        firing = [*ages, alert('HookRelayEmailProviderUnavailable', 'warning'),
+                  alert('HookRelayEmailQueueGrowth', 'warning'),
+                  alert('HookRelaySchedulerLoopStalled', 'critical', loop='email')]
+
+        for age in ages:
+            with self.subTest(target=age['alertname']):
+                # When
+                silencing = observability.inhibiting_rules(config, age, firing)
+
+                # Then
+                self.assertEqual([], silencing)
+
+    def test_given_alert_email_failing_with_email_alerts_when_inhibition_evaluated_then_each_rule_keeps_to_its_targets(self):
+        # Given: decision 47's failure signal and the transactional email alerts (ADR-041) fire together,
+        # as when the Resend team that alert email and the backend share is exhausted or down
+        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+        failing = alert('HookRelayAlertEmailFailing', 'critical')
+        heartbeat = alert('HookRelayAlertingHeartbeat', 'info')
+        holds = (alert('HookRelayEmailQuotaOrBudgetExhausted', 'warning'),
+                 alert('HookRelayEmailProviderAuthFailing', 'critical'))
+        others = (alert('HookRelayEmailProviderUnavailable', 'warning'), alert('HookRelayEmailQueueGrowth', 'warning'),
+                  alert('HookRelayEmailFailures', 'warning'))
+        ages = (alert('HookRelayEmailQueueAgeWarning', 'warning'), alert('HookRelayEmailQueueAgeCritical', 'critical'))
+        firing = [failing, heartbeat, *holds, *others, *ages]
+
+        # When / Then: the failure signal holds back the heartbeat, through its own rule only
+        self.assertEqual([['alertname="HookRelayAlertEmailFailing"']],
+                         [rule['source_matchers'] for rule in observability.inhibiting_rules(config, heartbeat, firing)])
+        # no email alert silences the failure signal, and the failure signal silences no email alert
+        for target in (failing, *holds, *others):
+            with self.subTest(target=target['alertname']):
+                self.assertEqual([], observability.inhibiting_rules(config, target, firing))
+        # the email holds silence the email queue-age alerts, each through its own rule
+        for age in ages:
+            with self.subTest(target=age['alertname']):
+                self.assertEqual([[f'alertname="{hold["alertname"]}"'] for hold in holds],
+                                 [rule['source_matchers'] for rule in observability.inhibiting_rules(config, age, firing)])
+
+    def test_given_locked_host_or_target_down_when_inhibition_evaluated_then_symptoms_silenced_one_way(self):
+        # Given: the existing rules, evaluated the same way (steps R8.4b and R8.6)
+        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+        locked, down = alert('HookRelayHostLocked', 'critical'), alert('HookRelayTargetDown', 'critical')
+        age = alert('HookRelayEmailQueueAgeCritical', 'critical')
+
+        # When / Then
+        self.assertTrue(observability.inhibiting_rules(config, down, [locked, down]))
+        self.assertEqual([], observability.inhibiting_rules(config, locked, [locked, down]))
+        self.assertTrue(observability.inhibiting_rules(config, age, [down, age]))
+        self.assertTrue(observability.inhibiting_rules(config, age, [locked, age]))
 
     def test_given_prometheus_config_when_parsed_then_scrapes_backend_rabbitmq_and_alerts(self):
         # Given
@@ -471,6 +571,49 @@ class HelperTest(unittest.TestCase):
 
     def tearDown(self):
         self.directory.cleanup()
+
+    # ==================== INHIBITION EVALUATION TESTS ====================
+
+    def test_given_matchers_when_matched_then_regex_is_anchored_and_a_missing_label_is_empty(self):
+        # Given
+        labels = alert('HookRelayEmailQueueAgeWarning', 'warning')
+
+        # When / Then
+        self.assertTrue(observability.matches(['alertname=~"HookRelayEmailQueueAge.+"'], labels))
+        self.assertFalse(observability.matches(['alertname=~"HookRelayEmailQueueAge"'], labels))
+        self.assertFalse(observability.matches(['alertname=~"QueueAgeWarning"'], labels))
+        self.assertTrue(observability.matches(['alertname!~"HookRelayTargetDown|HookRelayHostLocked"'], labels))
+        self.assertTrue(observability.matches(['loop=""', 'severity!="critical"'], labels))
+        self.assertFalse(observability.matches(['alertname="HookRelayEmailQueueAgeWarning"', 'severity="critical"'],
+                                               labels))
+        self.assertEqual(('summary', '=', 'say "hi"'), observability.parse_matcher(r'summary="say \"hi\""'))
+
+    def test_given_unsupported_matcher_when_parsed_then_rejected(self):
+        for text in ('alertname=HookRelayTargetDown', 'alertname=="x"', '{alertname="x"}', None):
+            with self.subTest(text=text):
+                # When / Then
+                with self.assertRaises(ValueError):
+                    observability.parse_matcher(text)
+
+    def test_given_equal_labels_when_values_differ_then_not_inhibited(self):
+        # Given
+        config = {'inhibit_rules': [{'source_matchers': ['alertname="Source"'],
+                                     'target_matchers': ['alertname="Target"'], 'equal': ['instance']}]}
+        target = alert('Target', 'warning', instance='a')
+
+        # When / Then
+        self.assertEqual([], observability.inhibiting_rules(config, target, [alert('Source', 'critical', instance='b')]))
+        self.assertTrue(observability.inhibiting_rules(config, target, [alert('Source', 'critical', instance='a')]))
+        self.assertEqual([], observability.inhibiting_rules(config, target, [target]))
+
+    def test_given_alert_matching_both_sides_when_evaluated_then_it_does_not_silence_itself(self):
+        # Given
+        config = {'inhibit_rules': [{'source_matchers': ['alertname=~"HookRelay.+"'],
+                                     'target_matchers': ['alertname=~"HookRelay.+"']}]}
+        target = alert('HookRelayTargetDown', 'critical')
+
+        # When / Then
+        self.assertEqual([], observability.inhibiting_rules(config, target, [target]))
 
     # ==================== RULE CHECK TESTS ====================
 

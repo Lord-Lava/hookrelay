@@ -364,7 +364,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (109 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (110 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -559,7 +559,7 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when every selected browser project ran every test of the phase
-(the count of test declarations in `e2e/*.spec.ts`: 108 and 1 per browser) without a failure, error or
+(the count of test declarations in `e2e/*.spec.ts`: 109 and 1 per browser) without a failure, error or
 skip. It captures the log of every container, the R7.3 receiver's and the fault proxy's included, before the backend is
 recreated (the recreate discards the main phase's backend log) and again at the end, plus the
 receiver's request log files, and scans them for the generated secrets, passwords and tokens and
@@ -754,6 +754,7 @@ See FRONTEND_PLAN section 5.2. After step F.9:
   Firefox scans and the dialog-contrast scan load) and `headers.ts` (the security headers of a
   response) from F.9,
   `network-log.ts`, `secret-forms.ts`, `leak-safe.ts` (assertions that never quote a secret),
+  `mailbox.ts` (the accept link of an invitation email in the fake email provider's mailbox),
   `support.ts` (hosts, users, sign-in, invitation, project, API key and axe steps, the table-width
   check, the created secrets for the log scan, the CSP violation recorder), `global-setup.ts` (Keycloak test users per browser project);
   `playwright.config.ts` (Chromium and Firefox, `*.localhost` mapped to Caddy).

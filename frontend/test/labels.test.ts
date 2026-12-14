@@ -9,8 +9,10 @@ import {
   endpointStateLabel,
   environmentLabel,
   errorCodeLegend,
+  invitationDeliveryLabel,
   invitationStatusLabel,
 } from '#lib/labels.ts';
+import type { InvitationDeliveryStatus, StatusLabel } from '#lib/labels.ts';
 
 // docs/design/dashboard.md section D.7: text always present; the tone and the glyph's shape only
 // repeat it, so no state is told by colour alone (decision #71). The environment names no state and
@@ -30,14 +32,33 @@ describe('status labels', () => {
     ]);
   });
 
-  const unknown: ReadonlyArray<readonly [name: string, value: string]> = [
-    ['givenUnknownStatus_whenLabelled_thenRawValueInNeutralToneWithHollowRing', 'SUSPENDED'],
-    ['givenPrototypeKey_whenLabelled_thenRawValueInNeutralToneWithHollowRing', 'constructor'],
+  test('givenEveryInvitationDeliveryStatus_whenLabelled_thenTextStatusColourAndGlyph', () => {
+    // Given: every status of the contract (`satisfies` fails the type check when one is added)
+    const expected = {
+      QUEUED: { label: 'Queued', tone: 'info', glyph: 'clock' },
+      SENT: { label: 'Sent', tone: 'success', glyph: 'check' },
+      FAILED: { label: 'Failed', tone: 'danger', glyph: 'cross' },
+      NOT_SENT: { label: 'Not sent', tone: 'neutral', glyph: 'ring' },
+    } satisfies Record<InvitationDeliveryStatus, StatusLabel>;
+
+    // When
+    const labels = Object.fromEntries(Object.keys(expected).map((status) => [status, invitationDeliveryLabel(status)]));
+
+    // Then: "Sent" is the provider's acceptance, in the success tone like the design's badge
+    assert.deepEqual(labels, expected);
+  });
+
+  const unknown: ReadonlyArray<readonly [name: string, labelOf: (value: string) => StatusLabel, value: string]> = [
+    ['givenUnknownStatus_whenLabelled_thenRawValueInNeutralToneWithHollowRing', invitationStatusLabel, 'SUSPENDED'],
+    ['givenPrototypeKey_whenLabelled_thenRawValueInNeutralToneWithHollowRing', invitationStatusLabel, 'constructor'],
+    ['givenUnknownDeliveryStatus_whenLabelled_thenRawValueInNeutralToneWithHollowRing', invitationDeliveryLabel, 'BOUNCED'],
+    ['givenPrototypeKeyAsDeliveryStatus_whenLabelled_thenRawValueInNeutralToneWithHollowRing', invitationDeliveryLabel, 'constructor'],
+    ['givenLowerCaseDeliveryStatus_whenLabelled_thenRawValueInNeutralToneWithHollowRing', invitationDeliveryLabel, 'sent'],
   ];
-  for (const [name, value] of unknown) {
+  for (const [name, labelOf, value] of unknown) {
     test(name, () => {
       // Given / When
-      const label = invitationStatusLabel(value);
+      const label = labelOf(value);
 
       // Then
       assert.deepEqual(label, { label: value, tone: 'neutral', glyph: 'ring' });

@@ -18,6 +18,7 @@ import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.Permission;
 import com.hookrelay.console.Role;
+import com.hookrelay.notification.domain.CancelReason;
 import com.hookrelay.organization.application.OrganizationDeactivationService.Deactivation;
 import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditTargetType;
@@ -25,6 +26,7 @@ import com.hookrelay.organization.domain.Organization;
 import com.hookrelay.organization.repository.InvitationRepository;
 import com.hookrelay.organization.repository.OrganizationRepository;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -60,6 +62,11 @@ class OrganizationDeactivationServiceTest {
   @Mock private OrganizationMutationGuard guard;
   @Mock private OrganizationAuditService audit;
   @Mock private ConsoleActionLimiter actionLimiter;
+  private static final UUID REVOKED_INVITATION =
+      UUID.fromString("9e8d7c6b-5a49-4382-a170-6f5e4d3c2b1a");
+
+  @Mock private InvitationMail mail;
+  @Mock private SecurityMail security;
   @InjectMocks private OrganizationDeactivationService service;
 
   @BeforeEach
@@ -114,7 +121,7 @@ class OrganizationDeactivationServiceTest {
         .thenReturn(Optional.of(new Organization(ORGANIZATION, "Acme", CREATED)));
     when(organizations.deactivate(ORGANIZATION, OWNER)).thenReturn(Optional.of(DEACTIVATED));
     when(apiKeys.revokeAllOfOrganization(ORGANIZATION, OWNER)).thenReturn(3);
-    when(invitations.revokeAllOpen(ORGANIZATION, OWNER)).thenReturn(1);
+    when(invitations.revokeAllOpen(ORGANIZATION, OWNER)).thenReturn(List.of(REVOKED_INVITATION));
 
     // When
     Deactivation deactivation = service.deactivate(ORGANIZATION, "  Acme ");
@@ -127,6 +134,9 @@ class OrganizationDeactivationServiceTest {
     order.verify(organizations).deactivate(ORGANIZATION, OWNER);
     order.verify(apiKeys).revokeAllOfOrganization(ORGANIZATION, OWNER);
     order.verify(invitations).revokeAllOpen(ORGANIZATION, OWNER);
+    // the revoked invitations' waiting mails, in the same transaction (docs/EMAIL_PLAN.md 8.4)
+    verify(mail)
+        .cancel(ORGANIZATION, List.of(REVOKED_INVITATION), CancelReason.ORGANIZATION_DEACTIVATED);
     order
         .verify(audit)
         .record(

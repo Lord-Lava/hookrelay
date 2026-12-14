@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -12,6 +13,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.hookrelay.console.Role;
+import com.hookrelay.notification.domain.CancelReason;
 import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditActor;
 import com.hookrelay.organization.domain.AuditTargetType;
@@ -59,6 +61,8 @@ class OrganizationOffboardingAdapterTest {
   @Mock private MembershipRepository memberships;
   @Mock private InvitationRepository invitations;
   @Mock private OrganizationAuditService audit;
+  @Mock private InvitationMail mail;
+  @Mock private SecurityMail security;
   @InjectMocks private OrganizationOffboardingAdapter adapter;
 
   @Captor private ArgumentCaptor<Collection<UUID>> lockedIds;
@@ -138,6 +142,9 @@ class OrganizationOffboardingAdapterTest {
             INVITATION,
             Map.of("role", "viewer", "reason", "account-deleted"));
     assertThat(lockedIds.getValue()).containsExactly(FIRST, SECOND, THIRD);
+    // Their waiting mails go in the same transaction (Section 8.4, R7)
+    verify(mail).cancel(THIRD, List.of(CREATED), CancelReason.INVITATION_CLOSED);
+    verify(mail).cancel(SECOND, List.of(INVITATION), CancelReason.RECIPIENT_DELETED);
   }
 
   @Test
@@ -256,5 +263,7 @@ class OrganizationOffboardingAdapterTest {
     order.verify(invitations).revokeOpenFor(ADDRESS, List.of(FIRST, SECOND), USER);
     assertThat(lockedIds.getValue()).containsExactly(FIRST, SECOND);
     verifyNoInteractions(memberships);
+    verify(mail).cancel(FIRST, List.of(INVITATION), CancelReason.RECIPIENT_DELETED);
+    verify(mail).cancel(eq(SECOND), any(), eq(CancelReason.RECIPIENT_DELETED));
   }
 }

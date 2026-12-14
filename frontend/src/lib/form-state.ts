@@ -1,8 +1,7 @@
 /**
  * What a Server Action returns to the form that called it (docs/design/dashboard.md sections D.9
  * and D.17): a status message, field errors keyed by the form field's name, and the submitted
- * values, so a form that failed keeps them. Plain data only: nothing here may hold a token, and a
- * one-time value (the invitation link) travels in its own result type.
+ * values, so a form that failed keeps them. Plain data only: nothing here may hold a token.
  */
 export interface FormState {
   readonly status: 'idle' | 'error' | 'success';
@@ -14,10 +13,12 @@ export interface FormState {
 
 export const IDLE_FORM: FormState = { status: 'idle' };
 
-/** The invitation form's result: on success, the accept link, shown once (design E.7 and D.12). */
+/**
+ * The invitation form's result: on success, the invited address, the role and the expiry for the
+ * confirmation banner (design E.7). It holds no link: HookRelay emails it (docs/EMAIL_PLAN.md E3).
+ */
 export interface InvitationFormState extends FormState {
   readonly created?: {
-    readonly acceptUrl: string;
     readonly email: string;
     readonly roleLabel: string;
     readonly expiresAt: string;

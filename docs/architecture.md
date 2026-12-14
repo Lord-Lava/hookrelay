@@ -305,6 +305,21 @@ job, and stay forward-only afterwards. The step-by-step cut-over, the recovery a
 overlap and the diagnosis queries are in
 [`runbooks/deploy-rollback-rollforward.md`](runbooks/deploy-rollback-rollforward.md) (section A).
 
+**Amendment (step E2 of `docs/EMAIL_PLAN.md`, 2026-12-12).** The master key of
+`hookrelay.signing.encryption-key` also encrypts the content of queued transactional email
+(`security.EmailContentCipher`, [ADR-041](#adr-041-transactional-email-postgresql-email-outbox-provider-port-resend-https-adapter-encrypted-content-at-rest)):
+AES-256-GCM with a fresh 96-bit nonce under the current key, the key version stored beside the
+ciphertext, and additional data that starts with the ASCII domain label
+`hookrelay.notification.email-content` and binds the message ID, so an email ciphertext can never
+authenticate as a signing secret (label `hookrelay.endpoint.signing-secret`) or as another row.
+`MasterKeyring` was extracted from `AesGcmSigningSecretService` without changing its bytes (pinned
+test vectors). The retired-key rule above applies to email too, but the window is short: queued
+content lives at most `retry.max-age` (23 hours) or until an invitation expires, so a retired key
+may be removed once no waiting row names its version (`SELECT DISTINCT content_key_version FROM
+email_messages WHERE content_ciphertext IS NOT NULL`); a row whose key is gone fails
+`CONTENT_UNAVAILABLE` without logging content
+(`EmailFailureInjectionIntegrationTest#givenRetiredKeyRemoved_whenSending_thenFailedContentUnavailableAndNothingLogged`).
+
 ## ADR-011: HTTP limits and management exposure
 
 All `/v1/` requests authenticate and consume a project request allowance before their bodies are
@@ -4212,10 +4227,11 @@ the user who accepted. The invitation flows are drawn in
    the address lookup of step A.7. Nothing references its rows, so they are locked `FOR UPDATE`.
 2. **Tokens.** `InvitationTokens.generate` draws 32 bytes from `SecureRandom` and returns `hri_`
    and their unpadded base64url form (47 characters); only `hash` (hex SHA-256 of the whole token)
-   is stored. The token travels only in the 201 response's `acceptUrl`,
-   `<hookrelay.console.dashboard-base-url>/invitations/accept#token=…`, with `Cache-Control:
-   no-store`; the request, response and service records redact it from `toString()`, and the
-   acceptance looks it up by an equality on the unique hash.
+   is stored. The token travels only in the accept link
+   `<hookrelay.console.dashboard-base-url>/invitations/accept#token=…`, which since step E3 is
+   emailed to the invited address and no longer returned (see the amendment below); the request,
+   response and service records redact it from `toString()`, and the acceptance looks it up by an
+   equality on the unique hash.
 3. **Creation** (one transaction): `pg_advisory_xact_lock` on the address key
    (`InvitationAddressLock`: the first eight bytes, big-endian, of SHA-256 over the normalized
    address's UTF-8 bytes, as a signed 64-bit value), then `OrganizationMutationGuard.lockForCaller`
@@ -4257,8 +4273,10 @@ the user who accepted. The invitation flows are drawn in
    every organization it leaves (actor SYSTEM, reason `creator-deleted`); acceptance repeats the
    check (item 4), so an invitation sent before a removal or demotion cannot restore the role.
 6. **Address syntax.** The address is trimmed, 3 to 320 characters of printable ASCII without
-   white space, with exactly one `@` that is neither first nor last, and lower-cased with
-   `Locale.ROOT` (the plan's subset of an RFC 5322 addr-spec). Non-ASCII addresses are refused:
+   white space, with exactly one `@` that is neither first nor last and none of the header
+   characters `,;<>"()[]\:` (since the invitation email, the shape `EmailAddresses` mails to;
+   such an address answers 400 `invalid-request`), and lower-cased with `Locale.ROOT` (the plan's
+   subset of an RFC 5322 addr-spec). Non-ASCII addresses are refused:
    Java's and PostgreSQL's lower-casing agree on ASCII only, and the column's CHECK compares with
    `lower()`.
 7. **Configuration.** `hookrelay.console.invitations.ttl` (7 days, 1 h to 30 d),
@@ -4396,6 +4414,34 @@ an admission.
    equals the owned-organization limit (5), so a user who owns five organizations created in the
    last day gets 429 before the 409 `organization-limit-reached`; the 409 still answers once the
    window ended, or for organizations created over more than a day.
+
+**Amendment (step E3, 2026-12-12).** Invitations are delivered by email
+(`docs/EMAIL_PLAN.md` E3, decisions D-E05, D-E12, D-E20, D-E39, D-E40, D-E51, D-E64). The 201 of
+`POST …/invitations` no longer carries `acceptUrl`; the accept link exists only inside the two
+encrypted messages that the creation queues in its own transaction through
+`organization.application.InvitationMail`: the `INVITATION` email, due at once, and an
+`INVITATION_REMINDER` due `hookrelay.notification.email.invitations.reminder-after` (72 h) later
+when at least `reminder-min-remaining` (24 h) of the invitation would remain then. Both carry the
+token's SHA-256 as `subject_fingerprint` and expire with the invitation at the latest; a create
+that rolls back queues nothing, and a failure to queue rolls the invitation back. Every list item
+gains `delivery`, the state of its newest `INVITATION` message read with the authorized
+organization in the predicate. Creation is also charged to the inviter's
+`invitation-email-user` quota (50 per 24 h, charge-on-success, right after `invitation-create`)
+and, under the address's advisory lock after the pending limit, to the address's recipient caps
+(invitation-kind emails sent or still due: 3 per organization and 10 across organizations per
+24 h; the replaced invitation's cancelled messages do not count, its sent ones do); a cap answers
+429 before a token is drawn. Every path that closes an invitation cancels its waiting messages in
+the same transaction and wipes their content and fingerprint: revocation (`INVITATION_CLOSED`),
+replacement (`TOKEN_REPLACED`), acceptance (the reminder), the creator-authority revocations of
+removal, lowering and leaving, deactivation (`ORGANIZATION_DEACTIVATED`) and both offboarding
+sweeps (`INVITATION_CLOSED` for the creator's, `RECIPIENT_DELETED` for the deleted invitee's).
+`OrganizationEmailSendPolicy`, the send-time check of every claimed message, repeats the rule as a
+backstop that also catches operator SQL: an invitation message is sent only while its invitation
+is open, unexpired, of an active organization and still holds the fingerprinted token, and a
+reminder only within the caps counting itself. With email enabled the context refuses to start
+without this policy bean, and under `prod` the guard rule CFG-21 refuses
+`hookrelay.console.enabled=true` with email explicitly disabled (D-E51). The dashboard resends
+an invitation by repeating the create (no new route).
 
 **Cross-links (step A.9, 2026-12-06).** Authentication: [ADR-029](#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission); audit rows of every mutation: [ADR-031](#adr-031-human-actors-and-the-organization-audit-log); offboarding and the last-owner rule at deletion: [ADR-032](#adr-032-account-deletion-and-organization-deactivation). Coverage evidence for the permission matrix (all 40 console operations for all four roles, the running application's console mappings equal to the documented operations) and the cross-tenant tests (every console route): [verification/phase-a-identity.md](verification/phase-a-identity.md).
 
@@ -5210,8 +5256,8 @@ Follow-up regressions of 2026-12-11 add the skip link followed by Tab with the p
 its loading skeleton (the wait, a second Tab, a header before the skeleton and the 1 s limit) and
 on ten fresh loads of an organization's overview (`keyboard.spec.ts`; the dashboard now holds a Tab
 from `main` while the page is behind its loading skeleton, design D.1). That brings the Playwright
-suite to its current size (108 tests per browser in the main phase and one in the backend-401
-phase, Chromium and Firefox).
+suite to its current size (109 tests per browser in the main phase and one in the backend-401
+phase, Chromium and Firefox). E3 of `docs/EMAIL_PLAN.md` added the invitation Resend journey.
 
 **Amendment (Node.js baseline, 2026-12-10).** The maintainer moved the dashboard's toolchain from
 Node.js 26.13.0 and npm 11.20.0 to **Node.js 26.15.0 'Lithium' (LTS) and its bundled npm 11.21.3**:
@@ -5384,7 +5430,7 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    inhibition are copied byte for byte from `deploy/observability/alertmanager.yml`: first the
    heartbeat to `heartbeat` (decision 9), then `HookRelayAlertEmailFailing` to `heartbeat-fail`
    (decision 10), then `critical` to `page` (repeat 4 h), `warning` and `info` to `ticket` (24 h),
-   and the five inhibition rules. With
+   and the inhibition rules (five here; ADR-041 adds the two email holds). With
    `HOOKRELAY_ALERT_RECEIVER=email` `page` and `ticket` mail `HOOKRELAY_ALERT_SMTP_TO` through
    `HOOKRELAY_ALERT_SMTP_HOST`. TLS is always required; the subject names the receiver; the login is
    `HOOKRELAY_ALERT_SMTP_USERNAME`, and the password is the rendered secret file
@@ -5779,3 +5825,83 @@ on a host yet.
     `http://localhost:9091/graph?g0.expr=...`. `scripts/verify-compose-prod.py` checks both flags
     (rule `monitoring-services`) and, with `--live`, Prometheus's flag and the alerts' source links.
     Rejected: the `obs` addresses, which no operator's browser reaches.
+
+## ADR-041: Transactional email: PostgreSQL email outbox, provider port, Resend HTTPS adapter, encrypted content at rest
+
+**Status.** Proposed (decision D-E26 of [EMAIL_PLAN.md](EMAIL_PLAN.md)), implemented by
+milestones E1 to E6 (2026-12-12) with the maintainer's answers to Q-E01 to Q-E06 and requirements
+R1 to R11; the decisions it rests on are D-E01 to D-E72 of that plan, which the maintainer has
+approved or confirmed (the last, D-E72, on 2026-12-14). By the maintainer's decision of 2026-12-13
+this ADR stays Proposed until the email pull request merges and becomes Accepted in that pull
+request.
+
+*Context.* HookRelay must send invitation links and security notifications by email. Sending from
+a request thread or inside a business transaction would tie the action to the provider's
+availability and break AGENTS.md rule 9 (no network call in a transaction); a broker queue would
+add a second source of truth for something PostgreSQL already holds; invitation links are
+secrets; and one Resend team (account) with shared quotas serves every environment (D-E58).
+
+*Decision.*
+
+1. **Outbox.** Every email is a row of `email_messages` (V36), one per recipient, inserted in the
+   triggering transaction; a rolled-back action sends nothing. The dispatch loop (`EmailDispatchJob`,
+   scheduler loop 7) claims due rows with `FOR UPDATE SKIP LOCKED` under a lease, sends outside any
+   transaction, and records the outcome with writes fenced on the lease. Delivery is at least once
+   with provider idempotency keys (D-E08, R5): every request carries the message ID as Resend's
+   idempotency key and a byte-identical body, and every retry falls within the key's 24-hour window,
+   so Resend answers a retry after a crash or a lost outcome with the first send's ID instead of
+   sending again; a second copy remains possible (a key the provider did not keep, a database
+   restored from before a send; EMAIL_PLAN Section 7.4). Every timestamp of the table
+   comes from the application clock (D-E30), so the hosts' clocks are assumed NTP-synchronized to
+   within seconds; retention alone uses the database clock.
+2. **Fixed deadline.** A message expires at `min(first due + retry.max-age (23 h), kind deadline)`,
+   written once (R4); retries back off exponentially with jitter (counted failures only, D-E66);
+   rate limits, quota and authentication holds release rows unchanged and pause the instance in
+   memory; nothing ever moves the deadline.
+3. **Budget.** A per-environment daily (UTC calendar day) and rolling 31-day budget is counted
+   durably from the table under an advisory lock at claim time (D-E45); over it, rows wait, never
+   fail, until their deadline.
+4. **Content at rest.** The rendered envelope is frozen and encrypted at enqueue under the master
+   key (ADR-010 amendment); every terminal transition wipes content and the invitation token's hash;
+   terminal rows keep metadata for 30 days (retention rule R11, `SENT` rows at least 32 days for the
+   budget) and the address of a deleted user is erased (Section 14.2).
+5. **Provider port.** `EmailSender` with two adapters: Resend's HTTPS API through `RestClient` on
+   Apache HttpClient 5 with strict timeouts and a bounded response, and a local capture adapter
+   refused under `prod`. The base URL is pinned to `https://api.resend.com` in production (CFG-20);
+   the API key is a file secret only.
+6. **Policy.** Recipients are derived server-side (D-E14); a send-time check
+   (`OrganizationEmailSendPolicy`) re-reads eligibility and the invitation's token before each
+   send, backstopping the transactional cancellation of Section 8.4. Security notifications never
+   fail or roll back their action (savepoints, D-E29, R10); invitation emails are atomic with the
+   invitation. Per-address, per-inviter and per-organization caps bound abuse (Section 15).
+7. **Templates.** A JDK-only renderer with typed, sanitized, escaped parameters and an allowlist of
+   dashboard links; the invitation link is the only secret any mail carries.
+8. **Production rules.** Email enabled requires the organization's policy bean (D-E64); under
+   `prod`, the console requires email (CFG-21, D-E51), the provider must be Resend, and the loop must
+   be scheduled.
+
+*Consequences.* Email survives provider outages up to 23 hours without operator action and never
+blocks an API request; the queue adds one table, one loop and eleven kinds to observe
+(`hookrelay.email.*`, the alerts of `deploy/alerts/hookrelay.rules.yml`, the runbook
+[`runbooks/email-delivery.md`](runbooks/email-delivery.md)). Metadata (address, kind, organization)
+is readable by a database reader for up to 30 days. HookRelay sees only the provider's acceptance,
+not inbox delivery (no bounce feed yet). Alert mail shares the Resend team (D-E58): when the team's
+quota is used up or Resend is down, the email alerts that report it cannot be delivered by email
+either. The heartbeat alone would not detect that, because it proves that alerting runs, not that a
+notification arrived; since v0.3.1, decision 47 of ADR-040 routes a sustained failure of alert email
+(`HookRelayAlertEmailFailing`) to Healthchecks.io's `/fail` and holds the heartbeat back. Proving that
+path on the beta host before Keycloak SMTP or the backend's email is enabled there is D-E70 (accepted
+by the maintainer on 2026-12-13, step 0 of E7; review M6). The dashboard and the backend must be
+deployed together for the invitation API change of E3 (D-E20). The provider, as the maintainer
+confirmed on 2026-12-13 (D-E31, Q-E03): Resend's Terms of Service were accepted when the account was
+created (the acceptance was confirmed on 2026-12-13; the original signup time was not retrieved),
+its data-processing agreement is accepted through those terms (DPA sections 1 and 12) and was
+reviewed, and its published subprocessors were reviewed and accepted. Resend processes the mail of
+all three notify domains in the Asia Pacific (Tokyo) region, `ap-northeast-1`, and stores account
+data in the United States, per its documentation; these are the data locations, not a claim of
+compliance with any residency rule. The account is on the Free transactional plan (100 emails a
+day, 3,000 a month, 3 of 3 domains, 10 requests per second) and no paid or pay-as-you-go upgrade is
+authorized; R11 keeps an upgrade a configuration change should one be approved. Evidence:
+`EmailOutboxIntegrationTest`, `EmailFailureInjectionIntegrationTest`, `InvitationEmailHttpIntegrationTest`,
+`SecurityNotificationHttpIntegrationTest`, and the fake provider of the e2e and live stacks
+(`scripts/fake-resend.py`).

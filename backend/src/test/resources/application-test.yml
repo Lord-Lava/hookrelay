@@ -10,12 +10,13 @@ spring:
       # (max_connections 100). Contexts close after each class (@DirtiesContext AFTER_CLASS) and
       # keep one idle connection, so the shared server stays within its connection budget.
       # The maximum is the largest connection budget of a test context (ConnectionBudgetValidator):
-      # dispatcher, fan-out and outbox enabled = 6 scheduler + 2 fan-out + min(16, 8) workers
-      # + 4 web floor = 20. Ruling X-22 approved 6/1; R3.4's startup budget check raised the
-      # maximum to 18, remediation step R5.2's fifth scheduler thread (the retention loop) to 19 and
-      # step A.7's sixth (the offboarding loop of docs/AUTH_PLAN.md) to 20 (application.yml: 24/2).
+      # dispatcher, fan-out and outbox enabled = 7 scheduler + 2 fan-out + min(16, 8) workers
+      # + 4 web floor = 21. Ruling X-22 approved 6/1; R3.4's startup budget check raised the
+      # maximum to 18, remediation step R5.2's fifth scheduler thread (the retention loop) to 19,
+      # step A.7's sixth (the offboarding loop of docs/AUTH_PLAN.md) to 20 and the seventh (the
+      # email dispatch loop of docs/EMAIL_PLAN.md) to 21 (application.yml: 24/2).
       # Hikari opens connections beyond the idle one only on demand.
-      maximum-pool-size: 20
+      maximum-pool-size: 21
       minimum-idle: 1
 
 server:

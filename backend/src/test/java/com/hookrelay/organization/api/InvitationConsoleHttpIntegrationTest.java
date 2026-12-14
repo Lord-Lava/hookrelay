@@ -3,6 +3,7 @@ package com.hookrelay.organization.api;
 import static com.hookrelay.testsupport.console.ConsoleFixtures.members;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.security.EmailContentCipher;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.concurrency.Races;
@@ -10,6 +11,8 @@ import com.hookrelay.testsupport.console.ConsoleFixtures;
 import com.hookrelay.testsupport.console.ConsoleFixtures.ConsoleUser;
 import com.hookrelay.testsupport.console.ConsoleFixtures.StoredInvitation;
 import com.hookrelay.testsupport.console.ConsoleHttp;
+import com.hookrelay.testsupport.email.EmailContexts;
+import com.hookrelay.testsupport.email.InvitationMailbox;
 import com.hookrelay.testsupport.oidc.TestOidcProvider;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.hookrelay.testsupport.time.Poll;
@@ -60,8 +63,9 @@ import tools.jackson.databind.node.ObjectNode;
  * after a replacement, the address advisory lock against an account deletion in progress,
  * revocation, and acceptance under the user, organization and invitation locks with one 404 for
  * every invalid state. Tokens and their hashes are made and checked independently of the production
- * code ({@link ConsoleFixtures}); the token must appear only in the creating response. The
- * membership limit per user is {@value #MEMBERSHIP_LIMIT} here, so it is reachable in a test.
+ * code ({@link ConsoleFixtures}); since {@code docs/EMAIL_PLAN.md} E3 the token appears in no
+ * response and is read from the stored invitation email ({@link InvitationMailbox}). The membership
+ * limit per user is {@value #MEMBERSHIP_LIMIT} here, so it is reachable in a test.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ExtendWith(OutputCaptureExtension.class)
@@ -81,6 +85,9 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
     registry.add("hookrelay.console.memberships.max-per-user", () -> MEMBERSHIP_LIMIT);
     // A trailing slash, which the binding removes.
     registry.add("hookrelay.console.dashboard-base-url", () -> DASHBOARD + "/");
+    // Invitations reach the invitee by email only (docs/EMAIL_PLAN.md E3): the token is read from
+    // the stored email
+    EmailContexts.enableCapture(registry);
   }
 
   @AfterAll
@@ -92,6 +99,7 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ObjectMapper mapper;
   @Autowired private DataSource dataSource;
+  @Autowired private EmailContentCipher emailCipher;
   private ConsoleFixtures fixtures;
   private ConsoleHttp http;
 
@@ -136,9 +144,17 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
         .isEqualTo(team.owner().id().toString());
     assertThat(invitation.path("createdBy").path("email").asString())
         .isEqualTo(team.owner().email());
-    assertThat(body.path("acceptUrl").asString())
-        .matches("https://app\\.example\\.com/invitations/accept#token=hri_[A-Za-z0-9_-]{43}");
+    // the response holds no link and no token (docs/EMAIL_PLAN.md D-E05); the invitee's email does
+    assertThat(body.has("acceptUrl")).isFalse();
+    assertThat(created.body()).doesNotContain("hri_").doesNotContain("#token=");
+    assertThat(invitation.path("delivery").path("status").asString()).isEqualTo("QUEUED");
     String token = tokenOf(created);
+    assertThat(
+            new InvitationMailbox(jdbc, emailCipher)
+                .envelope(invitationId, "INVITATION")
+                .path("text")
+                .asString())
+        .contains("https://app.example.com/invitations/accept#token=" + token);
     Map<String, Object> row = fixtures.invitationRow(invitationId);
     assertThat(row.get("token_hash")).isEqualTo(ConsoleFixtures.tokenHash(token));
     assertThat(row.get("email_normalized")).isEqualTo(invitee.email());
@@ -578,10 +594,11 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
     HttpResponse<String> created = invite(second, team.organization(), alt.email(), "owner");
     OpenApiContract.expect(created, 201);
     UUID invitationId = invitationId(created);
+    String token = tokenOf(created);
 
     // When: the first owner removes the second, who then accepts with the other account
     OpenApiContract.expect(removeMember(team.owner(), team.organization(), second), 204);
-    HttpResponse<String> accepted = accept(alt, tokenOf(created));
+    HttpResponse<String> accepted = accept(alt, token);
 
     // Then: the removal revoked the invitation, with an audit row of the remover; nothing granted
     assertInvalid(accepted);
@@ -602,10 +619,11 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
     HttpResponse<String> created =
         invite(team.admin(), team.organization(), invitee.email(), "developer");
     OpenApiContract.expect(created, 201);
+    String token = tokenOf(created);
 
     // When: the admin leaves, then the invitee accepts
     OpenApiContract.expect(removeMember(team.admin(), team.organization(), team.admin()), 204);
-    HttpResponse<String> accepted = accept(invitee, tokenOf(created));
+    HttpResponse<String> accepted = accept(invitee, token);
 
     // Then
     assertInvalid(accepted);
@@ -630,12 +648,14 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
         invite(second, team.organization(), developerInvitee.email(), "developer");
     OpenApiContract.expect(ownerInvitation, 201);
     OpenApiContract.expect(developerInvitation, 201);
+    String ownerToken = tokenOf(ownerInvitation);
+    String developerToken = tokenOf(developerInvitation);
 
     // When: the first owner lowers the second to admin, then both invitees accept
     OpenApiContract.expect(
         changeMemberRole(team.owner(), team.organization(), second, "admin"), 200);
-    HttpResponse<String> asOwner = accept(ownerInvitee, tokenOf(ownerInvitation));
-    HttpResponse<String> asDeveloper = accept(developerInvitee, tokenOf(developerInvitation));
+    HttpResponse<String> asOwner = accept(ownerInvitee, ownerToken);
+    HttpResponse<String> asDeveloper = accept(developerInvitee, developerToken);
 
     // Then: an admin may not grant owner, so that invitation was revoked; developer still holds
     assertInvalid(asOwner);
@@ -656,11 +676,12 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
     HttpResponse<String> created =
         invite(team.admin(), team.organization(), invitee.email(), "developer");
     OpenApiContract.expect(created, 201);
+    String token = tokenOf(created);
 
     // When: the owner lowers the admin to viewer
     OpenApiContract.expect(
         changeMemberRole(team.owner(), team.organization(), team.admin(), "viewer"), 200);
-    HttpResponse<String> accepted = accept(invitee, tokenOf(created));
+    HttpResponse<String> accepted = accept(invitee, token);
 
     // Then: a viewer grants nothing, so the invitation no longer brings back developer rights
     assertInvalid(accepted);
@@ -758,10 +779,11 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
     ConsoleUser invitee = fixtures.user("invitee");
     HttpResponse<String> created =
         invite(team.owner(), team.organization(), invitee.email(), "developer");
+    String token = tokenOf(created);
     OpenApiContract.expect(revoke(team.owner(), team.organization(), invitationId(created)), 204);
 
     // When
-    HttpResponse<String> response = accept(invitee, tokenOf(created));
+    HttpResponse<String> response = accept(invitee, token);
 
     // Then
     assertInvalid(response);
@@ -1300,7 +1322,10 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
         .extracting(HttpResponse::statusCode)
         .containsExactly(200, 204, 404, 403, 400, 200, 200, 404, 200, 200, 200);
 
-    // Then: neither token, its random part nor its hash is in any other response or in the log
+    // Then: neither token, its random part nor its hash is in any response, the creating ones
+    // included (docs/EMAIL_PLAN.md D-E05), or in the log
+    others.add(created);
+    others.add(revokedCreated);
     List<String> secrets = new ArrayList<>();
     for (String value : List.of(token, revokedToken)) {
       secrets.add(value);
@@ -1316,7 +1341,6 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
     for (String secret : secrets) {
       assertThat(output.getAll()).doesNotContain(secret);
     }
-    assertThat(created.body()).contains(token);
   }
 
   // ==================== HELPERS ====================
@@ -1419,10 +1443,11 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
         mapper.readTree(created.body()).path("invitation").path("id").asString());
   }
 
-  /** The token from the accept link's fragment. */
+  /** The token from the accept link in the invitee's email (docs/EMAIL_PLAN.md E3). */
   private String tokenOf(HttpResponse<String> created) {
-    String link = mapper.readTree(created.body()).path("acceptUrl").asString();
-    return link.substring(link.indexOf("#token=") + "#token=".length());
+    UUID invitationId =
+        UUID.fromString(mapper.readTree(created.body()).path("invitation").path("id").asString());
+    return new InvitationMailbox(jdbc, emailCipher).token(invitationId);
   }
 
   private void assertInvalid(HttpResponse<String> response) {

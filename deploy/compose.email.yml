@@ -1,0 +1,32 @@
+# Backend transactional email (docs/EMAIL_PLAN.md Section 12, decision D-E25). An overlay of
+# compose.prod.yml, used only when deploy/.env.prod sets HOOKRELAY_EMAIL_ENABLED=true;
+# deploy/bin/deploy.sh then adds "-f compose.email.yml". It is an overlay because a Compose file
+# secret whose file is missing stops the whole stack, and the API key exists only where email is on.
+#
+# No network changes: the backend reaches Resend's API (api.resend.com, TCP 443) over its existing
+# egress bridge hr-egress, whose host policy already admits TCP 443 to public addresses only
+# (deploy/egress/hookrelay-egress.nft, chain from_egress). The API key is a file secret only; the
+# backend binds /run/secrets/hookrelay.notification.email.resend.api-key through the prod profile's
+# configuration tree, and the production guard requires it, the sender and the exact Resend origin
+# (rules CFG-19 and CFG-20).
+services:
+  backend:
+    environment:
+      HOOKRELAY_EMAIL_FROM_ADDRESS: ${HOOKRELAY_EMAIL_FROM_ADDRESS:?set the sender address on the sending domain}
+      HOOKRELAY_EMAIL_FROM_NAME: ${HOOKRELAY_EMAIL_FROM_NAME:-HookRelay}
+      HOOKRELAY_EMAIL_REPLY_TO: ${HOOKRELAY_EMAIL_REPLY_TO:-}
+      # This environment's share of the Resend team that every environment shares
+      # (docs/EMAIL_PLAN.md Section 7.5, decisions D-E58 and D-E60): emails per UTC day and per
+      # rolling 31 days. The defaults are a third of the backends' 60 and 1,500; 0 turns a window off (no
+      # limit), it never means "no email". deploy.sh refuses a monthly 0 (every Resend plan has a monthly
+      # quota); a daily 0 disables the daily window.
+      HOOKRELAY_EMAIL_BUDGET_DAILY: ${HOOKRELAY_EMAIL_BUDGET_DAILY:-20}
+      HOOKRELAY_EMAIL_BUDGET_MONTHLY: ${HOOKRELAY_EMAIL_BUDGET_MONTHLY:-500}
+    secrets:
+      # The backend's Resend API key (sending access, restricted to the sending domain).
+      - source: resend-api-key
+        target: /run/secrets/hookrelay.notification.email.resend.api-key
+
+secrets:
+  resend-api-key:
+    file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/resend-api-key

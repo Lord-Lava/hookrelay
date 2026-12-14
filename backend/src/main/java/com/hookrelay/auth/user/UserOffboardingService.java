@@ -9,6 +9,7 @@ import com.hookrelay.auth.user.UserOffboardingRepository.LockedUser;
 import com.hookrelay.auth.user.UserOffboardingRepository.PendingDeletion;
 import com.hookrelay.auth.user.UserOffboardingRepository.StoredAddress;
 import com.hookrelay.console.ConsoleAction;
+import com.hookrelay.notification.application.EmailNotificationService;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -58,18 +59,21 @@ public class UserOffboardingService {
   private final KeycloakAdminClient keycloak;
   private final TransactionTemplate transactions;
   private final ConsoleActionLimiter actionLimiter;
+  private final EmailNotificationService emails;
 
   public UserOffboardingService(
       UserOffboardingRepository users,
       OrganizationOffboardingPort organizations,
       KeycloakAdminClient keycloak,
       TransactionTemplate transactions,
-      ConsoleActionLimiter actionLimiter) {
+      ConsoleActionLimiter actionLimiter,
+      EmailNotificationService emails) {
     this.users = users;
     this.organizations = organizations;
     this.keycloak = keycloak;
     this.transactions = transactions;
     this.actionLimiter = actionLimiter;
+    this.emails = Objects.requireNonNull(emails, "emails");
   }
 
   /** How a deletion request ended. */
@@ -203,6 +207,8 @@ public class UserOffboardingService {
           if (confirmedAddress != null) {
             organizations.revokeOpenInvitations(userId, confirmedAddress);
           }
+          // The queue keeps no address of the user (docs/EMAIL_PLAN.md Section 14.2, review M5)
+          emails.eraseForDeletedUser(userId, confirmedAddress);
           return users.finalizeDeletion(userId);
         });
     if (Boolean.TRUE.equals(finalized)) {

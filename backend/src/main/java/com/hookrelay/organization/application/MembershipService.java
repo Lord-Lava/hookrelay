@@ -7,6 +7,7 @@ import com.hookrelay.common.pagination.PageLimits;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.Permission;
 import com.hookrelay.console.Role;
+import com.hookrelay.notification.domain.CancelReason;
 import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditTargetType;
 import com.hookrelay.organization.domain.Member;
@@ -18,6 +19,7 @@ import com.hookrelay.organization.repository.MembershipRepository;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -63,16 +65,22 @@ public class MembershipService {
   private final InvitationRepository invitations;
   private final OrganizationMutationGuard guard;
   private final OrganizationAuditService audit;
+  private final InvitationMail mail;
+  private final SecurityMail security;
 
   public MembershipService(
       MembershipRepository memberships,
       InvitationRepository invitations,
       OrganizationMutationGuard guard,
-      OrganizationAuditService audit) {
+      OrganizationAuditService audit,
+      InvitationMail mail,
+      SecurityMail security) {
     this.memberships = memberships;
     this.invitations = invitations;
     this.guard = guard;
     this.audit = audit;
+    this.mail = Objects.requireNonNull(mail, "mail");
+    this.security = Objects.requireNonNull(security, "security");
   }
 
   /**
@@ -128,6 +136,9 @@ public class MembershipService {
           AuditTargetType.MEMBERSHIP,
           userId,
           Map.of("from", target.role().databaseValue(), "to", newRole.databaseValue()));
+      // The member and the owners and admins are told (docs/EMAIL_PLAN.md E4); never fails
+      security.roleChanged(
+          organizationId, userId, target.role(), newRole, ConsoleContext.require().userId());
       if (newRole.rank() < target.role().rank()) {
         revokeInvitationsCreatedBy(
             organizationId,
@@ -176,6 +187,14 @@ public class MembershipService {
         userId,
         Map.of("role", target.role().databaseValue()));
     revokeInvitationsCreatedBy(organizationId, userId, List.of(Role.values()), CREATOR_REMOVED);
+    // A former member gets no more of the organization's mail; the removal's own notice follows
+    security.cancelForFormerMember(organizationId, userId);
+    if (self) {
+      security.memberLeft(organizationId, userId, target.role());
+    } else {
+      security.memberRemoved(
+          organizationId, userId, target.role(), ConsoleContext.require().userId());
+    }
   }
 
   /**
@@ -196,5 +215,10 @@ public class MembershipService {
           invitation.id(),
           Map.of("role", invitation.role().databaseValue(), "reason", reason));
     }
+    // Their waiting mails go with them (docs/EMAIL_PLAN.md Section 8.4, R7)
+    mail.cancel(
+        organizationId,
+        revoked.stream().map(RevokedInvitation::id).toList(),
+        CancelReason.INVITATION_CLOSED);
   }
 }

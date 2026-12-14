@@ -13,6 +13,8 @@ import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.console.Role;
+import com.hookrelay.notification.domain.CancelReason;
+import com.hookrelay.notification.repository.EmailMessageRepository.DeliveryState;
 import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditTargetType;
 import com.hookrelay.organization.domain.Invitation;
@@ -25,6 +27,7 @@ import com.hookrelay.organization.repository.InvitationRepository.OpenInvitation
 import com.hookrelay.organization.repository.InvitationRepository.TokenInvitation;
 import com.hookrelay.organization.repository.MembershipRepository;
 import com.hookrelay.organization.repository.OrganizationRepository;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -81,6 +84,8 @@ public class InvitationService {
   private final ConsoleProperties properties;
   private final ConsoleActionLimiter actionLimiter;
   private final TransactionTemplate transactions;
+  private final InvitationMail mail;
+  private final SecurityMail security;
 
   public InvitationService(
       InvitationRepository invitations,
@@ -91,7 +96,9 @@ public class InvitationService {
       InvitationTokens tokens,
       ConsoleProperties properties,
       ConsoleActionLimiter actionLimiter,
-      TransactionTemplate transactions) {
+      TransactionTemplate transactions,
+      InvitationMail mail,
+      SecurityMail security) {
     this.invitations = invitations;
     this.organizations = organizations;
     this.memberships = memberships;
@@ -101,14 +108,18 @@ public class InvitationService {
     this.properties = properties;
     this.actionLimiter = actionLimiter;
     this.transactions = transactions;
+    this.mail = Objects.requireNonNull(mail, "mail");
+    this.security = Objects.requireNonNull(security, "security");
   }
 
   /**
    * Invites {@code email} to {@code role} (H.1).
    *
    * @param email the validated, normalized (lower-case) address
-   * @return the invitation and its accept link, which holds the only copy of the token
-   * @throws ConsoleRateLimitedException when the organization's creation quota is used
+   * @return the invitation; its token exists only inside the encrypted invitation and reminder
+   *     emails queued in this transaction ({@code docs/EMAIL_PLAN.md} E3, decision D-E05)
+   * @throws ConsoleRateLimitedException when the organization's creation quota, the inviter's
+   *     invitation-email quota or one of the address's recipient caps is used
    * @throws OrganizationNotFoundException when the organization was deactivated, or the caller
    *     removed, after the permission check
    * @throws InsufficientRoleException when the caller may not grant {@code role}, or may not revoke
@@ -124,6 +135,7 @@ public class InvitationService {
     Objects.requireNonNull(email, "email");
     Objects.requireNonNull(role, "role");
     actionLimiter.acquire(ConsoleAction.INVITATION_CREATE, organizationId);
+    actionLimiter.acquire(ConsoleAction.INVITATION_EMAIL_USER, ConsoleContext.require().userId());
     invitations.lockAddress(InvitationAddressLock.key(email));
     Role actor = guard.lockForCaller(organizationId);
     if (!RoleChangePolicy.mayInvite(actor, role)) {
@@ -140,6 +152,8 @@ public class InvitationService {
     if (replaced.isPresent()) {
       requireMayRevoke(actor, replaced.get());
       revokeLocked(organizationId, replaced.get(), actorId);
+      // A resend: the old link stops working, and so do its waiting mails (Section 8.4)
+      mail.cancel(organizationId, List.of(replaced.get().id()), CancelReason.TOKEN_REPLACED);
       audit.record(
           organizationId,
           null,
@@ -151,6 +165,13 @@ public class InvitationService {
     if (invitations.countPending(organizationId)
         >= properties.invitations().maxPendingPerOrganization()) {
       throw new InvitationLimitReachedException();
+    }
+    // The address's recipient caps, counted under its advisory lock (Section 15, R6); the replaced
+    // invitation's cancelled mails no longer count, its sent ones do
+    Optional<Duration> wait = mail.recipientLimit(organizationId, email);
+    if (wait.isPresent()) {
+      throw new ConsoleRateLimitedException(
+          (int) Math.min(Integer.MAX_VALUE, Math.max(1, wait.get().toSeconds())));
     }
     String token = tokens.generate();
     Invitation created =
@@ -169,7 +190,13 @@ public class InvitationService {
         AuditTargetType.INVITATION,
         created.id(),
         Map.of(ROLE, role.databaseValue()));
-    return new CreatedInvitation(created, acceptUrl(token));
+    String organizationName =
+        organizations
+            .findActive(organizationId)
+            .map(Organization::name)
+            .orElseThrow(OrganizationNotFoundException::new);
+    mail.queue(created, organizationName, token, InvitationTokens.hash(token));
+    return new CreatedInvitation(created);
   }
 
   /**
@@ -193,6 +220,14 @@ public class InvitationService {
   }
 
   /**
+   * The delivery state of the newest invitation email of each of {@code invitationIds} in the
+   * organization ({@code docs/EMAIL_PLAN.md} Section 10.1); absent when there is none.
+   */
+  public Map<UUID, DeliveryState> deliveries(UUID organizationId, List<UUID> invitationIds) {
+    return mail.deliveryStates(organizationId, invitationIds);
+  }
+
+  /**
    * Revokes an open invitation (H.2).
    *
    * @throws OrganizationNotFoundException when the organization was deactivated, or the caller
@@ -209,6 +244,7 @@ public class InvitationService {
             .orElseThrow(InvitationNotFoundException::new);
     requireMayRevoke(actor, open);
     revokeLocked(organizationId, open, ConsoleContext.require().userId());
+    mail.cancel(organizationId, List.of(invitationId), CancelReason.INVITATION_CLOSED);
     audit.record(
         organizationId,
         null,
@@ -295,6 +331,8 @@ public class InvitationService {
     }
     memberships.insert(organizationId, userId, invitation.role(), invitation.createdByUserId());
     invitations.markAccepted(organizationId, invitation.id(), userId);
+    // The reminder, if still waiting (Section 8.4)
+    mail.cancel(organizationId, List.of(invitation.id()), CancelReason.INVITATION_CLOSED);
     Map<String, String> details = Map.of(ROLE, invitation.role().databaseValue());
     audit.record(
         organizationId,
@@ -310,6 +348,8 @@ public class InvitationService {
         AuditTargetType.MEMBERSHIP,
         userId,
         details);
+    // The owners and admins are told (docs/EMAIL_PLAN.md E4); never fails the acceptance
+    security.memberJoined(organizationId, userId, invitation.role());
     return accepted;
   }
 
@@ -323,11 +363,6 @@ public class InvitationService {
         .findRole(organizationId, invitation.createdByUserId())
         .filter(creator -> RoleChangePolicy.mayInvite(creator, invitation.role()))
         .isPresent();
-  }
-
-  /** The dashboard link that carries {@code token} in its fragment, never in its path or query. */
-  private String acceptUrl(String token) {
-    return properties.dashboardBaseUrl() + "/invitations/accept#token=" + token;
   }
 
   /**
@@ -354,12 +389,12 @@ public class InvitationService {
   }
 
   /**
-   * A new invitation and its accept link.
+   * A new invitation. The accept link is no longer returned: it goes to the invitee by email only
+   * ({@code docs/EMAIL_PLAN.md} D-E05, D-E20).
    *
    * @param invitation the invitation
-   * @param acceptUrl the dashboard link with the token in its fragment; returned once, never stored
    */
-  public record CreatedInvitation(Invitation invitation, String acceptUrl) {
+  public record CreatedInvitation(Invitation invitation) {
 
     @Override
     public String toString() {

@@ -25,7 +25,13 @@ dispatcher, so the backend's SSRF and TLS rules apply unchanged. A second genera
 scripts/keycloak-admin-fault-proxy.py between the backend's Keycloak admin client and Keycloak
 (FRONTEND_PLAN F.7 J, M.3): it answers 503 to the first lookup of each deletion-pending test user,
 so A.7 answers 202 DELETION_PENDING for that user, and the offboarding job waits an hour, so it does
-not complete that deletion during the run. Before the tests it inserts each
+not complete that deletion during the run. A third override, shared with verify-compose-prod.py
+--live (fake_resend_override), enables transactional email as the console requires under prod
+(CFG-21, docs/EMAIL_PLAN.md E3): scripts/fake-resend.py answers as api.resend.com on an internal
+network with a leaf of the same ephemeral CA, the backend's Resend adapter runs unchanged and ticks
+every second, and the journeys read the emailed invitation links from the fake's mailbox, mounted
+read-only into the Playwright container (HOOKRELAY_E2E_MAILBOX_DIR); every emailed token joins the
+log-leak check. Before the tests it inserts each
 project's sixty-member paging organization (59 synthetic members and an invitation for that project's
 paging user) with psql:
   phase main          every test except @backend-401, in each selected browser project
@@ -401,18 +407,30 @@ def use_private_alerts(env_file):
     env_file.write_text('\n'.join(lines) + '\n')
 
 
-def prepare_receiver(helpers, temp):
+def prepare_receiver(helpers, temp, material):
     """Writes the receiver override of this run into temp and returns its path: a free /24 of
     verify-compose.py's globally routable pool (so an earlier or concurrent run's network never
-    blocks this one), the ephemeral CA and leaf for receiver.smoke.test, and the request log
-    directory, owned by the invoking user like the receiver's process."""
+    blocks this one), the ephemeral CA's leaf for receiver.smoke.test (material, whose CA the fake
+    email provider's leaf shares, so the backend trusts both through one trust store), and the
+    request log directory, owned by the invoking user like the receiver's process."""
     subnet = helpers.smoke_network(helpers.choose_smoke_subnet(None, helpers.docker_network_subnets()))
     log_dir = temp / 'receiver-log'
     log_dir.mkdir(mode=0o700)
     override = temp / 'compose.receiver.yml'
-    override.write_text(receiver_override(helpers, subnet, helpers.generate_tls_material(temp / 'tls'), log_dir,
+    override.write_text(receiver_override(helpers, subnet, material, log_dir,
                                           f'{os.getuid() or 65534}:{os.getgid() or 65534}'))
     return override
+
+
+INVITATION_TOKEN = re.compile(r'hri_[A-Za-z0-9_-]{43}')
+
+
+def mailbox_tokens(messages):
+    """The invitation tokens in the fake provider's delivered messages, for the log-leak check."""
+    return {f'emailed invitation token {index}': token
+            for index, token in enumerate(sorted({token for message in messages
+                                                  for part in (message.get('text') or '', message.get('html') or '')
+                                                  for token in INVITATION_TOKEN.findall(part)}))}
 
 
 def selected_projects(requested):
@@ -515,11 +533,12 @@ def playwright_specs(specs):
 
 
 def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, phase, image=PLAYWRIGHT_IMAGE, *,
-                       name, projects=PROJECTS, specs=None):
+                       name, mailbox, projects=PROJECTS, specs=None):
     """docker run of the Playwright CLI in Caddy's network namespace, as container `name` (so it can
     be removed when the docker CLI is killed), for the browser projects `projects`. Secrets are never
     arguments or environment values: the administrator's password and the test users are files of the
-    state directory. The repository's frontend/ is mounted read-only."""
+    state directory, and the invitation links are read from the fake email provider's mailbox
+    (read-only, docs/EMAIL_PLAN.md E3). The repository's frontend/ is mounted read-only."""
     selection = ['--grep', BACKEND_401_TAG] if phase == 'backend-401' else ['--grep-invert', BACKEND_401_TAG]
     project_arguments = [argument for project in projects for argument in ('--project', project)]
     spec_arguments = playwright_specs(specs) if specs else []
@@ -530,14 +549,14 @@ def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, 
             '--security-opt', 'no-new-privileges:true',
             '-v', f'{frontend}:/work:ro', '-v', f'{state}:/e2e-state', '-v', f'{logs}:/e2e-logs:ro',
             '-v', f'{state}/hosts:/etc/hosts:ro',
-            '-v', f'{output}:/e2e-output', '-w', '/work',
+            '-v', f'{output}:/e2e-output', '-v', f'{mailbox}:/e2e-mailbox:ro', '-w', '/work',
             '-e', 'HOME=/tmp', '-e', 'CI=1', '-e', f'HOOKRELAY_E2E_OUTPUT_DIR=/e2e-output/{phase}',
             '-e', 'HOOKRELAY_E2E_USERS_FILE=/e2e-state/users.json', '-e', 'HOOKRELAY_E2E_PAGING_FILE=/e2e-state/paging.json',
             '-e', f'HOOKRELAY_E2E_SECRETS_FILE=/e2e-state/{CREATED_SECRETS_FILE}',
             '-e', f'HOOKRELAY_E2E_ADMIN_USER={ADMIN_USER}',
             '-e', 'HOOKRELAY_E2E_ADMIN_PASSWORD_FILE=/e2e-state/admin-password',
             '-e', f'HOOKRELAY_E2E_KEYCLOAK_URL={KEYCLOAK_EDGE_URL}', '-e', 'HOOKRELAY_E2E_CADDY_LOG=/e2e-logs/caddy.log',
-            '-e', f'HOOKRELAY_E2E_RECEIVER_URL=https://{RECEIVER_HOST}',
+            '-e', f'HOOKRELAY_E2E_RECEIVER_URL=https://{RECEIVER_HOST}', '-e', 'HOOKRELAY_E2E_MAILBOX_DIR=/e2e-mailbox',
             image, 'node', PLAYWRIGHT_CLI, 'test', '--config', 'playwright.config.ts', *project_arguments,
             *selection, *spec_arguments]
 
@@ -840,14 +859,17 @@ def run(args):
         override = temp / 'compose.backend-401.yml'
         override.write_text(backend_override())
         try:
-            receiver = prepare_receiver(helpers, temp)
+            material = helpers.generate_tls_material(temp / 'tls', extra_hosts=(vcp.RESEND_HOST,))
+            receiver = prepare_receiver(helpers, temp, material)
+            fake_resend, mailbox = vcp.prepare_fake_resend(helpers, temp, temp / 'secrets', material, RECEIVER_TRUSTSTORE)
         except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             print(f'[FAIL] e2e-receiver: {str(error)[:300]}', flush=True)
             return 1
         fault = temp / 'compose.keycloak-admin-fault.yml'
         fault.write_text(keycloak_admin_fault_override(helpers, f'{os.getuid() or 65534}:{os.getgid() or 65534}'))
         live = vcp.Live(project, env_file)
-        live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, vcp.ALERT_PRIVATE_FILE, receiver, fault],
+        live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, vcp.ALERT_PRIVATE_FILE, vcp.EMAIL_FILE,
+                                            fake_resend, receiver, fault],
                                            env_file, project)
         # compose.prod.yml mounts an external PostgreSQL volume: created here as on a new host, removed by teardown.
         subprocess.run(['docker', 'volume', 'create', postgres_volume(project)], check=True, capture_output=True)
@@ -862,7 +884,7 @@ def run(args):
             vcp.render_alertmanager(env_file)
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
             require_containers(started, live, report)
-            states = {service: live.inspect(service)['State'] for service in (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE)}
+            states = {service: live.inspect(service)['State'] for service in (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE, vcp.FAKE_RESEND_SERVICE)}
             report.check('e2e-stack-healthy',
                          started.returncode == 0 and all(state_['Status'] == 'running' for state_ in states.values()),
                          ', '.join(f'{name} {state_["Status"]}/{(state_.get("Health") or {}).get("Status", "no healthcheck")}'
@@ -925,7 +947,7 @@ def run(args):
             streamer.start()
             for phase in phases:
                 if phase == 'backend-401':
-                    recreated = recreate_backend(live, override, (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE), captured)
+                    recreated = recreate_backend(live, override, (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE, vcp.FAKE_RESEND_SERVICE), captured)
                     audience = dict(item.split('=', 1) for item in live.inspect('backend')['Config']['Env']
                                     if '=' in item).get('HOOKRELAY_OIDC_AUDIENCE')
                     report.check('e2e-backend-401-recreated', recreated.returncode == 0 and audience == MISMATCHED_AUDIENCE,
@@ -934,12 +956,14 @@ def run(args):
                 command_specs = phase_expected_specs if args.shard is not None else None
                 name = playwright_container_name(project, phase)
                 command = playwright_command(caddy, uid_gid, Path(args.frontend_dir).resolve(), state, logs,
-                                             report_dir, phase, args.playwright_image, name=name, projects=projects,
-                                             specs=command_specs)
+                                             report_dir, phase, args.playwright_image, name=name, mailbox=mailbox,
+                                             projects=projects, specs=command_specs)
                 shard_note = f', shard {args.shard}' if args.shard is not None else ''
                 print(f'Running Playwright ({phase}, {", ".join(projects)}{shard_note}) in {args.playwright_image.split("@")[0]}',
                       flush=True)
+                # Output lines are redacted by value and by shape (SECRET_SHAPES covers invitation tokens).
                 status = run_playwright(command, name, list(sensitive.values()))
+                sensitive.update(mailbox_tokens(vcp.mailbox_messages(mailbox)))
                 junit = report_dir / phase / 'junit.xml'
                 redact_report(junit, list(sensitive.values()))
                 overall, per_project = junit_totals(junit) if junit.is_file() else ({}, {})
@@ -977,7 +1001,7 @@ def run(args):
             created = state / CREATED_SECRETS_FILE
             keys = created_secrets(created.read_text() if created.is_file() else '')
             sensitive.update(keys)
-            captured.update(capture_logs(live, (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE), 'end of run'))
+            captured.update(capture_logs(live, (*vcp.ADDRESSES, RECEIVER_SERVICE, FAULT_SERVICE, vcp.FAKE_RESEND_SERVICE), 'end of run'))
             captured.update(request_log_texts(temp / 'receiver-log'))
             leaks = log_leaks(captured, sensitive)
             capture_moment = ('before the backend recreate and at the end' if 'backend-401' in phases

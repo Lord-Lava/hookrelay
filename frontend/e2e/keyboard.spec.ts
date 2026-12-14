@@ -11,6 +11,7 @@ import {
   createOrganization,
   createProject,
   DASHBOARD,
+  emailedInvitationLink,
   invite,
   newPersonContext,
   openAcceptLinkAndSignIn,
@@ -73,14 +74,13 @@ test('givenKeyboardOnly_whenInvitingAcceptingAndManagingAMember_thenSucceeds', a
   await page.goto(`/organizations/${organizationId}/invitations`);
   await typeInto(page, page.getByLabel('Email address'), invitee.email);
   await chooseByTyping(page, page.getByLabel('Role', { exact: true }), 'Developer', 'developer');
+  const since = Date.now() - 1_000;
   await activate(page, page.getByRole('button', { name: 'Create invitation' }));
 
-  // Then: the one-time link is shown; "Done" closes it
-  const link = page.locator('code', { hasText: '/invitations/accept#token=' });
-  await expect(link).toBeVisible();
-  const acceptUrl = (await link.textContent()) ?? '';
-  await activate(page, page.getByRole('button', { name: 'Done' }));
-  await expect(link).toHaveCount(0);
+  // Then: the page confirms the email; the link reaches the person by email only (docs/EMAIL_PLAN.md E3)
+  await expect(page.getByRole('status').filter({ hasText: `Invitation sent to ${invitee.email}` })).toBeVisible();
+  await expect(page.locator('code', { hasText: '/invitations/accept#token=' })).toHaveCount(0);
+  const acceptUrl = await emailedInvitationLink(invitee.email, since);
 
   // When: the person signs in from the link and accepts with the keyboard
   const inviteeContext = await newPersonContext(browser);

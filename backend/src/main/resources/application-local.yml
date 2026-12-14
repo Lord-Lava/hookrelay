@@ -2,6 +2,18 @@
 hookrelay:
   local:
     dev-api-key: ${HOOKRELAY_DEV_API_KEY}
+  notification:
+    email:
+      # Local runs send nothing: the capture provider writes each message as <message-id>.txt and
+      # <message-id>.html (owner-only) to the directory below and logs only the message ID
+      # (docs/EMAIL_PLAN.md Section 11). Under ./gradlew bootRun that is the JVM's temporary
+      # directory; in docker compose it is /tmp/hookrelay-email-capture inside the backend container
+      # (docs/configuration.md, "Local email capture").
+      enabled: ${HOOKRELAY_EMAIL_ENABLED:true}
+      provider: capture
+      from-address: ${HOOKRELAY_EMAIL_FROM_ADDRESS:notifications@notify.example.com}
+      capture:
+        directory: ${HOOKRELAY_EMAIL_CAPTURE_DIR:${java.io.tmpdir}/hookrelay-email-capture}
 
 logging:
   structured:

@@ -22,12 +22,17 @@ import com.hookrelay.auth.user.UserProvisioningService;
 import com.hookrelay.auth.user.UserRepository;
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
+import com.hookrelay.notification.application.EmailComposer;
+import com.hookrelay.notification.application.EmailNotificationService;
+import com.hookrelay.notification.application.NotificationEmailProperties;
+import com.hookrelay.notification.template.DashboardLinks;
 import com.hookrelay.organization.api.ConsolePermissionCoverageValidator;
 import com.hookrelay.organization.api.ConsolePermissionInterceptor;
 import com.hookrelay.organization.application.ConsoleAccessService;
 import com.hookrelay.organization.application.ConsoleAuditLogAdapter;
 import com.hookrelay.organization.application.ConsoleAuditMutationListeners;
 import com.hookrelay.organization.application.ConsoleMembershipQueryAdapter;
+import com.hookrelay.organization.application.InvitationMail;
 import com.hookrelay.organization.application.InvitationService;
 import com.hookrelay.organization.application.InvitationTokens;
 import com.hookrelay.organization.application.MembershipService;
@@ -36,6 +41,8 @@ import com.hookrelay.organization.application.OrganizationDeactivationService;
 import com.hookrelay.organization.application.OrganizationMutationGuard;
 import com.hookrelay.organization.application.OrganizationOffboardingAdapter;
 import com.hookrelay.organization.application.OrganizationService;
+import com.hookrelay.organization.application.SecurityMail;
+import com.hookrelay.organization.repository.EmailRecipientRepository;
 import com.hookrelay.organization.repository.InvitationRepository;
 import com.hookrelay.organization.repository.MembershipRepository;
 import com.hookrelay.organization.repository.OrganizationAuditRepository;
@@ -62,6 +69,7 @@ import org.springframework.security.oauth2.server.resource.web.authentication.Be
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.AuthenticationEntryPointFailureHandler;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
+import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -130,6 +138,7 @@ import tools.jackson.databind.ObjectMapper;
   OrganizationService.class,
   MembershipService.class,
   InvitationRepository.class,
+  EmailRecipientRepository.class,
   InvitationTokens.class,
   InvitationService.class,
   ConsoleMembershipQueryAdapter.class,
@@ -162,6 +171,53 @@ public class ConsoleConfiguration {
   }
 
   /**
+   * The invitation's mails ({@code docs/EMAIL_PLAN.md} E3): links on the dashboard's origin only.
+   */
+  @Bean
+  InvitationMail invitationMail(
+      EmailNotificationService emails,
+      EmailComposer composer,
+      ConsoleProperties console,
+      NotificationEmailProperties email,
+      ObjectProvider<Clock> clock) {
+    return new InvitationMail(
+        emails,
+        composer,
+        new DashboardLinks(console.dashboardBaseUrl()),
+        email,
+        clock.getIfUnique(Clock::systemUTC));
+  }
+
+  /**
+   * The security notifications ({@code docs/EMAIL_PLAN.md} E4): links on the dashboard's origin
+   * only; every notification runs in a savepoint of its trigger's transaction.
+   */
+  @Bean
+  SecurityMail securityMail(
+      EmailNotificationService emails,
+      EmailComposer composer,
+      ConsoleProperties console,
+      NotificationEmailProperties email,
+      EmailRecipientRepository recipients,
+      OrganizationRepository organizations,
+      ProjectRepository projects,
+      MembershipRepository memberships,
+      PlatformTransactionManager transactionManager,
+      ObjectProvider<Clock> clock) {
+    return new SecurityMail(
+        emails,
+        composer,
+        new DashboardLinks(console.dashboardBaseUrl()),
+        email,
+        recipients,
+        organizations,
+        projects,
+        memberships,
+        transactionManager,
+        clock.getIfUnique(Clock::systemUTC));
+  }
+
+  /**
    * The retry loop of account deletions (step A.7, H.1 step 4). One scheduler thread per scheduled
    * loop: start-up fails when {@code spring.task.scheduling.pool.size} is below the loops this
    * instance runs, offboarding included ({@link SchedulerLoops}).
@@ -174,14 +230,17 @@ public class ConsoleConfiguration {
       TaskSchedulingProperties scheduling,
       OutboxProperties outbox,
       ObjectProvider<DeliveryDispatcherProperties> dispatcher,
-      RetentionProperties retention) {
+      RetentionProperties retention,
+      ObjectProvider<NotificationEmailProperties> email) {
     DeliveryDispatcherProperties dispatcherProperties = dispatcher.getIfAvailable();
+    NotificationEmailProperties emailProperties = email.getIfAvailable();
     SchedulerLoops.require(
         scheduling.getPool().getSize(),
         retention.enabled(),
         outbox.enabled(),
         dispatcherProperties != null && dispatcherProperties.enabled(),
-        true);
+        true,
+        emailProperties != null && emailProperties.enabled());
     return new UserOffboardingJob(users, offboarding, registry, Clock.systemUTC());
   }
 
