@@ -825,6 +825,12 @@ class Run:
                 self.live.cafile = self.state / 'caddy-root.crt'
                 self.live.cafile.write_text(self.live.exec('caddy', 'cat', '/data/caddy/pki/authorities/local/root.crt', timeout=60).stdout)
                 self.live.cafile.chmod(0o644)
+                # The browser trusts the run's CA by its public keys (playwright.quickstart.config.ts):
+                # Caddy presents its intermediate with each certificate.
+                intermediate = self.state / 'caddy-intermediate.crt'
+                intermediate.write_text(self.live.exec('caddy', 'cat', '/data/caddy/pki/authorities/local/intermediate.crt',
+                                                       timeout=60).stdout)
+                intermediate.chmod(0o644)
 
                 if not args.screenshots_only:
                     passed, detail = self.playwright('quickstart', '@quickstart', 1)
