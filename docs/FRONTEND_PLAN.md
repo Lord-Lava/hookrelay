@@ -44,10 +44,17 @@ Give customers a dashboard to sign in, manage organizations, members, projects, 
 ### 1.3 Non-goals
 - Calling the backend from the browser (all calls go through the BFF), storing tokens in the browser, any `NEXT_PUBLIC_*` secret.
 - Any use of a project API key by the dashboard: the BFF calls only the console API with the user's access token (there is no local API-key mode; D-F11).
-- A design system or component library dependency; dark mode; internationalisation (English only for the beta; Q-F04).
+- A design system or component library dependency; internationalisation (English only for the beta; Q-F04). (Dark mode was a non-goal until 2026-12-14; see the decision record below.)
 - Mobile apps; offline support; service workers; analytics or tracking scripts.
 - Multiple frontend instances (the in-memory session store limits the dashboard to one instance; ADR-037 records the migration path).
 - Editing Keycloak settings from the dashboard (passwords, TOTP and sessions are managed in Keycloak's account console, linked from `/account`).
+
+**Decision record D-F16 (maintainer decisions #70 and #71, 2026-12-14): the dashboard is dark-first.** This supersedes "dark mode" as a non-goal above and the "light theme only" rule of `docs/design/dashboard.md` (C.1).
+- *Decision.* Dark is the default for every visitor. Each user can choose **Dark**, **Light** or **System** on the account page (`/account`, section "Appearance"). System follows the device's `prefers-color-scheme` in CSS only.
+- *Storage and first paint.* The choice is the `__Host-hr_theme` cookie (`dark`, `light` or `system`; HttpOnly, Secure, SameSite=Lax, Path=/, Max-Age one year), which only the server reads. The root layout renders it, allowlisted (missing or invalid: dark), as `<html data-theme>`, so the server's HTML is painted in the chosen theme. There is no inline script and the CSP is unchanged (ADR-037, amendment of 2026-12-14).
+- *Setting it.* A plain form post to `POST /account/theme`, a route handler behind the proxy's Origin check, repeated in the handler; it answers 303 to `/account#appearance` and touches no other cookie, so it works without JavaScript and leaves the session cookies alone. The cookie's name and lifetime and the section's place are the lead's recommendation, PROPOSED (decision #103).
+- *Contrast.* Both themes meet WCAG 2.2 AA (text 4.5:1; large text and UI components 3:1). `docs/design/dashboard.md` C.3 records every pair for both themes, and `frontend/test/tokens.test.ts` recomputes it from the token file. axe runs in dark, light and system with both emulated preferences, in Chromium and Firefox (`docs/verification/dashboard-accessibility.md`).
+- *Palette.* The colour tokens of direction B, "Datasheet", of the marketing design system: cyan accent, warm neutrals, the status colours, and status glyphs that make a state never depend on colour alone. Approval of direction B (MW-Q06) is still open, so this adoption is PROPOSED (pending decision #102). The values live in `frontend/src/styles/tokens.css` only, so a later palette changes that file and the contrast record, and nothing else. Typefaces are unchanged (Inter and the system monospace).
 
 ---
 
@@ -83,6 +90,7 @@ Give customers a dashboard to sign in, manage organizations, members, projects, 
 | D-F12 | 2026-12-04 | plan | `experimental.taint` is not enabled in any committed configuration: Next.js marks it "not recommended for production" and it switches the app directory to React's experimental channel (AGENTS.md section 2.1 forbids non-stable production builds). Token isolation relies on server-only modules, the session class, DTO discipline and rendered-output tests. |
 | D-F13 | 2026-12-04 | plan | Dashboard `Referrer-Policy: same-origin` (proxy and Caddy dashboard site), because `no-referrer` makes browsers send `Origin: null` on same-origin form posts, which the exact Origin check must reject. Cross-origin requests (Keycloak, Razorpay, invoice links) still receive no referrer. |
 | D-F15 | 2026-12-07 | maintainer | Every PROPOSED decision and recommendation of Sections 3, 8, 12 and 13 is APPROVED, with two changes: D-F03 moves to Next.js 16.5.x, and Q-F09 accepts the MPL-2.0 test tool `@axe-core/playwright` (dev-only). Q-F11: neutral design with a minimal palette and type scale as CSS variables, WCAG AA contrast and the text wordmark "HookRelay" (from F.4). The maintainer's record of 2026-12-07 approves every PROPOSED value of this plan, so the per-process sign-in limit of Section 7 (30 starts per minute per client address) and the session lifetimes of Section 8 are approved too (recorded by the review of F.2, 2026-12-07). |
+| D-F16 | 2026-12-14 | maintainer (#70, #71) | The dashboard is dark-first, with a Dark / Light / System choice kept in a server-read cookie and rendered on first paint without a script (decision record in §1.3). The palette is direction B's colour tokens, PROPOSED pending MW-Q06 (decision #102). |
 
 ---
 

@@ -22,6 +22,8 @@ export const SAME_SITE_ORIGIN = 'https://app.localhost:8443';
 export const CROSS_SITE_ORIGIN = 'https://evil.localhost';
 export const AUTHORIZATION_ENDPOINT = `${SIGN_IN_HOST}/realms/hookrelay/protocol/openid-connect/auth`;
 export const SESSION_COOKIE = '__Host-hr_session';
+/** The theme preference (decision #71): a host-only, HttpOnly cookie that only the server reads. */
+export const THEME_COOKIE = '__Host-hr_theme';
 /**
  * A protected page every signed-in user can open whatever their memberships: `/onboarding` (step
  * F.4; it replaced F.3's `/auth-check` placeholder). The `primary` users never create an
@@ -144,6 +146,12 @@ export const USER_LABELS = [
   // 2026-12-11: the skip link followed at once by Tab on freshly loaded pages
   'keyboardSkipper',
   'keyboardSkeleton',
+  // 2026-12-14: the dark-first themes (decisions #70 and #71), e2e/theme.spec.ts
+  'themeKeyboard',
+  'themeNoScript',
+  'themeSystem',
+  'themeAxeOwner',
+  'themeGlyphOwner',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
@@ -478,6 +486,31 @@ export async function signIn(page: Page, user: TestUser, returnTo = '/organizati
   await page.waitForURL((url) => url.origin === DASHBOARD && !url.pathname.startsWith('/auth/'));
 }
 
+/** A theme of the dashboard (src/lib/theme.ts) and how a test sets the device's preference. */
+export type DashboardTheme = 'dark' | 'light' | 'system';
+
+/** The page colour of each theme as the browser computes it (tokens.css `--hr-color-page`). */
+export const PAGE_COLOUR = { dark: 'rgb(21, 20, 18)', light: 'rgb(251, 250, 246)' } as const;
+
+/**
+ * The browser's theme cookie as the dashboard sets it (`POST /account/theme`), for tests that are not
+ * about choosing it: host-only on the dashboard, Secure, HttpOnly, SameSite=Lax, Path=/.
+ */
+export async function setThemeCookie(context: BrowserContext, theme: DashboardTheme): Promise<void> {
+  await context.addCookies([{ name: THEME_COOKIE, value: theme, url: `${DASHBOARD}/`, secure: true, httpOnly: true, sameSite: 'Lax' }]);
+}
+
+/**
+ * The document shows `theme` (its `data-theme`) painted in the colours of `colours` (dark or light:
+ * the system theme is either), and the root's `color-scheme` matches, so a scan or a check runs in
+ * the theme it names.
+ */
+export async function expectTheme(page: Page, theme: DashboardTheme, colours: 'dark' | 'light'): Promise<void> {
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+  await expect(page.locator('body')).toHaveCSS('background-color', PAGE_COLOUR[colours]);
+  await expect(page.locator('html')).toHaveCSS('color-scheme', colours);
+}
+
 /** The visible account menu (the sidebar's on wide screens, the public pages' header otherwise). */
 export function accountMenu(page: Page): Locator {
   return page.locator('[data-account-menu]:visible');
@@ -737,9 +770,11 @@ export async function expectDialogContrastMeasured(page: Page, testInfo: TestInf
   if ((await page.locator('dialog[open]').count()) === 0) {
     return;
   }
+  // The copy shares the page's colour scheme, so a dialog of the system theme is measured in the
+  // theme the page shows (2026-12-14, decision #71); motion is reduced so no colour is mid-way.
   const results = await inCopy(page, (view) => new AxeBuilder({ page: view }).withRules(['color-contrast']).include('dialog').analyze(), {
     dialogOnly: true,
-    media: { reducedMotion: 'reduce' },
+    media: { ...(await mediaOf(page)), reducedMotion: 'reduce' },
   });
   const nodes = (list: typeof results.passes): number => list.reduce((sum, rule) => sum + rule.nodes.length, 0);
   const summary = { page: `${label} (dialog contrast)`, passes: nodes(results.passes), violations: nodes(results.violations), incomplete: nodes(results.incomplete) };

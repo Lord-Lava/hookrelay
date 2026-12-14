@@ -468,11 +468,22 @@ describe('the shell binding', () => {
     assert.match(source, /document\.activeElement === main/);
     assert.match(source, /main\.querySelector\(`\[\$\{LOADING_SKELETON_ATTRIBUTE\}\]`\) !== null/);
     assert.match(source, /observer\.observe\(main, \{ childList: true, subtree: true \}\)/);
-    assert.match(source, /const FOOTER_SELECTOR = '#main > footer';/);
+    assert.match(source, /const FOOTER_SELECTOR = '#main > footer, #main \[data-after-page-content\]';/);
     assert.match(source, /stop === null \|\| stop\.closest\(FOOTER_SELECTOR\) !== null/);
     assert.match(source, /setTimeout: \(callback, milliseconds\) => window\.setTimeout\(callback, milliseconds\)/);
     assert.match(source, /main\.setAttribute\(BOUND_ATTRIBUTE, 'bound'\)/);
     assert.equal(BOUND_ATTRIBUTE, 'data-pending-content-focus');
+  });
+
+  test('givenAccountLayoutSource_whenRead_thenTheThemeChoiceFollowsThePageAndCountsAsAfterItsContent', () => {
+    // Given / When: the account layout renders the theme choice after its page, outside the page's
+    // loading boundary (it must work without JavaScript), so a Tab stop there leaves the page (D.1)
+    const layoutSource = readFileSync(new URL('../src/app/(dashboard)/account/layout.tsx', import.meta.url), 'utf8');
+    const choiceSource = read('ThemeChoice/ThemeChoice.tsx');
+
+    // Then
+    assert.match(layoutSource, /\{children\}\s*<ThemeChoice current=/);
+    assert.match(choiceSource, /<section aria-labelledby="appearance" className=\{styles\['section'\]\} data-after-page-content="">/);
   });
 
   test('givenSiteFooterSource_whenRead_thenItIsTheFooterElementTheBindingTakesForTheEndOfThePage', () => {

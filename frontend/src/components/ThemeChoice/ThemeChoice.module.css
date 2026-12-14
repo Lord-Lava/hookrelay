@@ -1,0 +1,56 @@
+/* The theme choice of docs/design/dashboard.md E.20: a fieldset of native radio buttons (24 px
+   targets with their labels) and the Save button below. The checked radio is drawn in the accent
+   colour; the browser draws the rest of the control in the theme's color-scheme. */
+.section {
+  display: grid;
+  gap: var(--hr-space-3);
+  max-width: var(--hr-measure);
+}
+
+.form {
+  display: grid;
+  gap: var(--hr-space-4);
+  justify-items: start;
+}
+
+.fieldset {
+  display: grid;
+  gap: var(--hr-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.legend {
+  padding: 0;
+  font-weight: var(--hr-font-weight-medium);
+}
+
+.hint {
+  color: var(--hr-color-text-secondary);
+  font-size: var(--hr-font-size-sm);
+  line-height: var(--hr-line-height-sm);
+}
+
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hr-space-2) var(--hr-space-6);
+}
+
+.option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hr-space-2);
+  min-height: var(--hr-control-height);
+  cursor: pointer;
+}
+
+.radio {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--hr-color-accent);
+  cursor: pointer;
+}

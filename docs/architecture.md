@@ -4792,6 +4792,36 @@ decisions), `cross-bundle.test.ts` (a Bff from a second module instance, and the
 `standalone/standalone-server.check.ts` (the built standalone server); the Phase A gate record's
 addendum for criterion M.8 ([verification/phase-a-identity.md](verification/phase-a-identity.md#13-addendum-step-f2-2026-12-07-criterion-m8)).
 
+**Amendment (dark-first themes, maintainer decisions #70 and #71, 2026-12-14).** The dashboard
+renders a colour theme chosen per browser (FRONTEND_PLAN §1.3, D-F16), within this ADR's rules:
+- *A preference cookie, not a credential.* `__Host-hr_theme` holds `dark`, `light` or `system`
+  (HttpOnly, Secure, SameSite=Lax, Path=/, `Max-Age` 31,536,000 seconds). HttpOnly because only
+  the server reads it; the `__Host-` prefix, as for the session cookies, keeps a sibling host of the
+  same site from setting or shadowing it. Every reader allowlists the value (`src/lib/theme.ts`):
+  a missing, invalid or lookalike (`hr_theme`) cookie is dark, the default. It is independent of
+  the session: the theme route reads and writes no other cookie, and sign-in, sign-out and account
+  deletion leave the theme alone (it identifies no one: one of three values).
+- *First paint without a script; the CSP unchanged.* The root layout already renders per request; it
+  reads the cookie and renders `<html data-theme>`, and `tokens.css` selects the colours from that
+  attribute, with System following `prefers-color-scheme` in a CSS media query. No inline script
+  reads or applies the theme, so the nonce policy of this ADR needs nothing new: no hash, no
+  `'unsafe-inline'`, no new source. The route handlers' own pages (the sign-in errors, the loop
+  breaker) carry no stylesheet and stay in the browser's default light rendering: with a
+  `color-scheme` meta element, Chromium's dark defaults failed axe's link contrast there.
+- *Setting it.* `POST /account/theme` is an unsafe-method route handler: the proxy's exact Origin
+  check applies (and its session-cookie redirect, since the path is not public), and the handler
+  checks the Origin again, as `/auth/logout` does. It accepts only an
+  `application/x-www-form-urlencoded` body of at most 256 bytes, bounded while it is read, with
+  exactly one allowlisted `theme` field (else 400 and no cookie), and answers 303 to
+  `/account#appearance`, so a plain HTML form works without JavaScript. Its log line has the
+  route label `/account/theme` and the outcome `theme_saved`.
+- *Evidence.* `frontend/test/theme.test.ts` (allowlist and default, the route's Origin, body and
+  cookie rules), `frontend/test/tokens.test.ts` (both themes'
+  contrast from the token file), the theme checks of `test/standalone/standalone-server.check.ts`
+  (the built server: `data-theme` on first byte for every cookie value, the same nonce-carrying
+  scripts and policy in every theme, the post and its refusals) and `e2e/theme.spec.ts` (keyboard,
+  reload, JavaScript disabled, emulated `prefers-color-scheme`, in Chromium and Firefox).
+
 ## ADR-038: Frontend toolchain, supply chain and release
 
 **Status.** Accepted. Written by step F.1 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md) (2026-12-07), with

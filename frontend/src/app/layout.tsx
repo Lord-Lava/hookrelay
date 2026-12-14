@@ -1,11 +1,13 @@
 import type { Metadata, Viewport } from 'next';
-import { headers } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import type { ReactNode } from 'react';
 
 import '../styles/tokens.css';
 import '../styles/globals.css';
+import { parseTheme } from '#lib/theme.ts';
 import { normaliseRequestId } from '#server/log.ts';
 import { REQUEST_ID_HEADER } from '#server/security/forwarded.ts';
+import { THEME_COOKIE } from '#server/session/cookies.ts';
 
 import { inter } from '../styles/fonts.ts';
 
@@ -27,12 +29,16 @@ export const viewport: Viewport = {
  * script) reads the `x-nonce` request header. The design tokens, the element defaults and the Inter
  * font (docs/design/dashboard.md sections C and H) are bundled CSS from the dashboard's origin.
  * `data-request-id` carries the document's request ID (the proxy's `x-request-id`) to error.tsx,
- * which shows it (design D.19).
+ * which shows it (design D.19). `data-theme` is the visitor's theme from the `__Host-hr_theme`
+ * cookie, allowlisted, dark when it is missing or invalid (decisions #70 and #71): tokens.css
+ * selects the colours from it, so the server's HTML is painted in the chosen theme at once, with
+ * no script and no change to the CSP.
  */
 export default async function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   const requestId = normaliseRequestId((await headers()).get(REQUEST_ID_HEADER));
+  const theme = parseTheme((await cookies()).get(THEME_COOKIE)?.value);
   return (
-    <html lang="en" className={inter.variable}>
+    <html lang="en" className={inter.variable} data-theme={theme}>
       <body data-request-id={requestId}>{children}</body>
     </html>
   );

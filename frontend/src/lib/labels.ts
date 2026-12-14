@@ -1,58 +1,70 @@
 /**
- * Status labels of docs/design/dashboard.md section D.7: the text is always present and the tone
- * (a status colour of tokens.css) only repeats it. Step F.4 needs the invitation status, F.5 the
+ * Status labels of docs/design/dashboard.md section D.7: the text is always present, and the tone
+ * (a status colour of tokens.css) and the glyph (a shape) repeat it, so a state is never told by
+ * colour alone (decision #71; the shared glyph set of the marketing design system, 3.6). Step F.4 needs the invitation status, F.5 the
  * environment and the API key status, F.6 the delivery, cycle, attempt and endpoint states and the
  * error-code legend of section F.6. A value this table does not know (a newer backend) is shown as
- * it is, in the neutral tone. Pure; safe for client components.
+ * it is, in the neutral tone with the hollow ring. Pure; safe for client components.
  */
 
 export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
 
+/**
+ * The glyph's shape (section D.7): `check` a ring with a check (done, active), `clock` a ring with
+ * clock hands (waiting for a later try, expired, disabled), `cross` a square with a cross (failed for
+ * good), `ring` a hollow ring (not started, open, or a value this table does not know), `half` a
+ * half-filled disc (in progress), `bar` a ring with a bar (stopped: cancelled, aborted, revoked),
+ * `question` a ring with a question mark (result unknown), `none` for a badge that names no state
+ * (an environment).
+ */
+export type StatusGlyph = 'check' | 'clock' | 'cross' | 'ring' | 'half' | 'bar' | 'question' | 'none';
+
 export interface StatusLabel {
   readonly label: string;
   readonly tone: StatusTone;
+  readonly glyph: StatusGlyph;
 }
 
 const INVITATION_STATUS: Readonly<Record<string, StatusLabel>> = {
-  PENDING: { label: 'Pending', tone: 'neutral' },
-  EXPIRED: { label: 'Expired', tone: 'warning' },
+  PENDING: { label: 'Pending', tone: 'neutral', glyph: 'ring' },
+  EXPIRED: { label: 'Expired', tone: 'warning', glyph: 'clock' },
 };
 
 export function invitationStatusLabel(status: string): StatusLabel {
   return Object.hasOwn(INVITATION_STATUS, status)
     ? (INVITATION_STATUS[status] as StatusLabel)
-    : { label: status, tone: 'neutral' };
+    : { label: status, tone: 'neutral', glyph: 'ring' };
 }
 
 const ENVIRONMENT: Readonly<Record<string, StatusLabel>> = {
-  development: { label: 'Development', tone: 'neutral' },
-  staging: { label: 'Staging', tone: 'neutral' },
-  production: { label: 'Production', tone: 'neutral' },
+  development: { label: 'Development', tone: 'neutral', glyph: 'none' },
+  staging: { label: 'Staging', tone: 'neutral', glyph: 'none' },
+  production: { label: 'Production', tone: 'neutral', glyph: 'none' },
 };
 
 /** A project's environment: a neutral badge, the environment has no colour meaning (section D.7). */
 export function environmentLabel(environment: string): StatusLabel {
   return Object.hasOwn(ENVIRONMENT, environment)
     ? (ENVIRONMENT[environment] as StatusLabel)
-    : { label: environment, tone: 'neutral' };
+    : { label: environment, tone: 'neutral', glyph: 'none' };
 }
 
 /** An API key is Active until it is revoked (`ApiKey.revokedAt`, section D.7). */
 export function apiKeyStatusLabel(revoked: boolean): StatusLabel {
-  return revoked ? { label: 'Revoked', tone: 'neutral' } : { label: 'Active', tone: 'success' };
+  return revoked ? { label: 'Revoked', tone: 'neutral', glyph: 'bar' } : { label: 'Active', tone: 'success', glyph: 'check' };
 }
 
 const DELIVERY_STATUS: Readonly<Record<string, StatusLabel>> = {
-  PENDING: { label: 'Pending', tone: 'neutral' },
-  IN_PROGRESS: { label: 'In progress', tone: 'neutral' },
-  RETRY_SCHEDULED: { label: 'Retry scheduled', tone: 'warning' },
-  DELIVERED: { label: 'Delivered', tone: 'success' },
-  DEAD_LETTERED: { label: 'Dead-lettered', tone: 'danger' },
-  CANCELLED: { label: 'Cancelled', tone: 'neutral' },
+  PENDING: { label: 'Pending', tone: 'neutral', glyph: 'ring' },
+  IN_PROGRESS: { label: 'In progress', tone: 'neutral', glyph: 'half' },
+  RETRY_SCHEDULED: { label: 'Retry scheduled', tone: 'warning', glyph: 'clock' },
+  DELIVERED: { label: 'Delivered', tone: 'success', glyph: 'check' },
+  DEAD_LETTERED: { label: 'Dead-lettered', tone: 'danger', glyph: 'cross' },
+  CANCELLED: { label: 'Cancelled', tone: 'neutral', glyph: 'bar' },
 };
 
 function known(table: Readonly<Record<string, StatusLabel>>, value: string): StatusLabel {
-  return Object.hasOwn(table, value) ? (table[value] as StatusLabel) : { label: value, tone: 'neutral' };
+  return Object.hasOwn(table, value) ? (table[value] as StatusLabel) : { label: value, tone: 'neutral', glyph: 'ring' };
 }
 
 /** `Delivery.status`, and a cycle's `terminalStatus` (step F.6, section D.7). */
@@ -62,21 +74,21 @@ export function deliveryStatusLabel(status: string): StatusLabel {
 
 /** `DeliveryCycle.terminalStatus`: absent while the cycle is open. */
 export function cycleResultLabel(terminalStatus: string | null): StatusLabel {
-  return terminalStatus === null ? { label: 'Open', tone: 'neutral' } : known(DELIVERY_STATUS, terminalStatus);
+  return terminalStatus === null ? { label: 'Open', tone: 'neutral', glyph: 'ring' } : known(DELIVERY_STATUS, terminalStatus);
 }
 
 /** `WebhookEndpoint.enabled` (section D.7). */
 export function endpointStateLabel(enabled: boolean): StatusLabel {
-  return enabled ? { label: 'Enabled', tone: 'success' } : { label: 'Disabled', tone: 'warning' };
+  return enabled ? { label: 'Enabled', tone: 'success', glyph: 'check' } : { label: 'Disabled', tone: 'warning', glyph: 'clock' };
 }
 
 const ATTEMPT_OUTCOME: Readonly<Record<string, StatusLabel>> = {
-  STARTED: { label: 'Started', tone: 'neutral' },
-  SUCCEEDED: { label: 'Succeeded', tone: 'success' },
-  RETRYABLE_FAILURE: { label: 'Failed, will retry', tone: 'warning' },
-  PERMANENT_FAILURE: { label: 'Failed permanently', tone: 'danger' },
-  UNKNOWN: { label: 'Result unknown', tone: 'warning' },
-  ABORTED: { label: 'Aborted', tone: 'neutral' },
+  STARTED: { label: 'Started', tone: 'neutral', glyph: 'ring' },
+  SUCCEEDED: { label: 'Succeeded', tone: 'success', glyph: 'check' },
+  RETRYABLE_FAILURE: { label: 'Failed, will retry', tone: 'warning', glyph: 'clock' },
+  PERMANENT_FAILURE: { label: 'Failed permanently', tone: 'danger', glyph: 'cross' },
+  UNKNOWN: { label: 'Result unknown', tone: 'warning', glyph: 'question' },
+  ABORTED: { label: 'Aborted', tone: 'neutral', glyph: 'bar' },
 };
 
 /** `DeliveryAttempt.outcome` (section D.7). */

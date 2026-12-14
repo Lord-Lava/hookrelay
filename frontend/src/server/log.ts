@@ -25,6 +25,7 @@ export type Outcome =
   | 'signed_out'
   | 'backend_error'
   | 'stashed'
+  | 'theme_saved'
   | 'invalid_request';
 
 /** Route patterns and render steps, never raw URLs: paths of later pages carry IDs. */
@@ -34,6 +35,7 @@ export type RouteLabel =
   | '/auth/logout'
   | '/auth/session-ended'
   | '/invitations/stash'
+  | '/account/theme'
   | '/projects/[projectId]/events/[eventId]/data'
   | 'proxy'
   | 'render'
