@@ -22,6 +22,8 @@ import java.util.concurrent.CountDownLatch;
  * @param closeWithoutResponse close the connection instead of answering
  * @param release when not null, the reply waits until this latch reaches zero (or the receiver
  *     closes) before anything else happens: a request held by a test until it decides to answer
+ * @param chunkedTransferEncoding send a non-empty body with {@code Transfer-Encoding: chunked}
+ *     instead of a {@code Content-Length}
  */
 public record ScriptedResponse(
     int status,
@@ -31,7 +33,8 @@ public record ScriptedResponse(
     int bodyChunkSize,
     Duration bodyChunkDelay,
     boolean closeWithoutResponse,
-    CountDownLatch release) {
+    CountDownLatch release,
+    boolean chunkedTransferEncoding) {
 
   public ScriptedResponse {
     if (status < 100 || status > 599) {
@@ -57,7 +60,7 @@ public record ScriptedResponse(
 
   /** The given status with no body. */
   public static ScriptedResponse status(int status) {
-    return new ScriptedResponse(status, null, Map.of(), null, 0, null, false, null);
+    return new ScriptedResponse(status, null, Map.of(), null, 0, null, false, null, false);
   }
 
   /** {@code 503} with {@code Retry-After: <seconds>}; use {@link #withStatus(int)} for 429. */
@@ -75,7 +78,7 @@ public record ScriptedResponse(
     if (chunk <= 0) {
       throw new IllegalArgumentException("Chunk size must be positive");
     }
-    return new ScriptedResponse(200, body, Map.of(), null, chunk, delay, false, null);
+    return new ScriptedResponse(200, body, Map.of(), null, chunk, delay, false, null, false);
   }
 
   /** {@code 200} with a body of {@code bytes} ASCII {@code x} characters. */
@@ -87,7 +90,7 @@ public record ScriptedResponse(
 
   /** Closes the TCP connection after reading the request, without any response bytes. */
   public static ScriptedResponse dropConnection() {
-    return new ScriptedResponse(200, null, Map.of(), null, 0, null, true, null);
+    return new ScriptedResponse(200, null, Map.of(), null, 0, null, true, null, false);
   }
 
   public ScriptedResponse withStatus(int newStatus) {
@@ -99,7 +102,8 @@ public record ScriptedResponse(
         bodyChunkSize,
         bodyChunkDelay,
         closeWithoutResponse,
-        release);
+        release,
+        chunkedTransferEncoding);
   }
 
   public ScriptedResponse withBody(byte[] newBody) {
@@ -111,7 +115,8 @@ public record ScriptedResponse(
         bodyChunkSize,
         bodyChunkDelay,
         closeWithoutResponse,
-        release);
+        release,
+        chunkedTransferEncoding);
   }
 
   public ScriptedResponse withBody(String newBody) {
@@ -132,13 +137,22 @@ public record ScriptedResponse(
         bodyChunkSize,
         bodyChunkDelay,
         closeWithoutResponse,
-        release);
+        release,
+        chunkedTransferEncoding);
   }
 
   /** Delays the status line (and headers) by {@code delay}. */
   public ScriptedResponse withHeaderDelay(Duration delay) {
     return new ScriptedResponse(
-        status, body, headers, delay, bodyChunkSize, bodyChunkDelay, closeWithoutResponse, release);
+        status,
+        body,
+        headers,
+        delay,
+        bodyChunkSize,
+        bodyChunkDelay,
+        closeWithoutResponse,
+        release,
+        chunkedTransferEncoding);
   }
 
   /**
@@ -157,7 +171,25 @@ public record ScriptedResponse(
         bodyChunkSize,
         bodyChunkDelay,
         closeWithoutResponse,
-        Objects.requireNonNull(latch, "latch"));
+        Objects.requireNonNull(latch, "latch"),
+        chunkedTransferEncoding);
+  }
+
+  /**
+   * Sends a non-empty body with {@code Transfer-Encoding: chunked} and no {@code Content-Length},
+   * still written in {@link #bodyChunkSize} pieces when that is set.
+   */
+  public ScriptedResponse withChunkedTransferEncoding() {
+    return new ScriptedResponse(
+        status,
+        body,
+        headers,
+        headerDelay,
+        bodyChunkSize,
+        bodyChunkDelay,
+        closeWithoutResponse,
+        release,
+        true);
   }
 
   /** Returns a copy of the body bytes. */
@@ -172,6 +204,7 @@ public record ScriptedResponse(
         && status == that.status
         && bodyChunkSize == that.bodyChunkSize
         && closeWithoutResponse == that.closeWithoutResponse
+        && chunkedTransferEncoding == that.chunkedTransferEncoding
         && release == that.release
         && Arrays.equals(body, that.body)
         && headers.equals(that.headers)
@@ -189,7 +222,8 @@ public record ScriptedResponse(
         bodyChunkSize,
         bodyChunkDelay,
         closeWithoutResponse,
-        release);
+        release,
+        chunkedTransferEncoding);
   }
 
   @Override
@@ -210,6 +244,8 @@ public record ScriptedResponse(
         + closeWithoutResponse
         + ", held="
         + (release != null)
+        + ", chunkedTransferEncoding="
+        + chunkedTransferEncoding
         + "]";
   }
 }
