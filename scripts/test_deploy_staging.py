@@ -4,6 +4,7 @@ is executed: fakes stand in for them. Test names follow givenX_whenY_thenZ. Need
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -14,13 +15,17 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().with_name('deploy-staging.sh')
 SOURCE = SCRIPT.read_text()
-EXPECTED_RC_SHA = re.search(r'^readonly EXPECTED_RC_SHA="([0-9a-f]{40})"$', SOURCE, re.M).group(1)
+# The commits the annotated release tags point to, as the runner pins them.
+V030 = '262fa2f66f80b7d87f049a013078b8dd7308f18c'
+V031 = '63afdb1ba963ad67515fa973b972dc39a9316501'
+V032 = '071beb8c7df6e7165181af8d6c3092c452a06655'
 
-# The setting names of deploy/.env.prod.example at the release this runner deploys, v0.3.0 (commit
-# EXPECTED_RC_SHA), in the file's order. make_env_file reads the example from that tag with git show,
-# so the fake git serves these, not the checkout's example, which later releases extend (v0.4.0 adds
+# The setting names of deploy/.env.prod.example at every candidate of the runner's table (v0.3.0,
+# v0.3.1 and v0.3.2: the same 38, in the same order). The runner reads the example at the candidate's
+# pinned commit with git show, so the fake git serves these for a pinned commit only, never the
+# checkout's example: main runs the runner, and later releases extend main's example (v0.4.0 adds
 # KEYCLOAK_SMTP_REPLY_TO, for example).
-V030_EXAMPLE_KEYS = (
+CANDIDATE_EXAMPLE_KEYS = (
     'HOOKRELAY_IMAGE', 'HOOKRELAY_POSTGRES_IMAGE', 'HOOKRELAY_FRONTEND_IMAGE', 'HOOKRELAY_PG_VOLUME',
     'HOOKRELAY_BACKUP_AZURE_ACCOUNT', 'HOOKRELAY_PGBACKREST_REPO_PATH', 'HOOKRELAY_DUMP_RECIPIENT',
     'HOOKRELAY_PUBLIC_HOST', 'HOOKRELAY_AUTH_HOST', 'HOOKRELAY_DASHBOARD_HOST', 'ACME_EMAIL',
@@ -65,7 +70,7 @@ find() { printf '%s' "${FIX_RESIDUE:-}"; }
 cat() { if [ "$1" = /var/lib/hookrelay/releases/image-digest.txt ]; then command cat "$FAKE_ROOT/releases/image-digest.txt"; else command cat "$@"; fi; }
 git() {
     case "$*" in
-        *rev-parse*) echo "${FIX_HEAD:-262fa2f66f80b7d87f049a013078b8dd7308f18c}" ;;
+        *rev-parse*) echo "${FIX_HEAD:-071beb8c7df6e7165181af8d6c3092c452a06655}" ;;
         *status*) printf '%s' "${FIX_DIRTY:-}" ;;
         *) return 94 ;;
     esac
@@ -99,7 +104,7 @@ docker() {
         backend:bash*) printf 'HTTP/1.1 %s \r\n' "${FIX_READINESS:-200}" ;;
         backend:sh*) return "${FIX_JAVA_TOOL_OPTIONS_STATUS:-0}" ;;
         backend:env) [ -z "${FIX_ENV_FAILS:-}" ] || return 1; printf 'PATH=/usr/bin\nHOSTNAME=backend\n%s' "${FIX_EXTRA_ENV:-}" ;;
-        prometheus:*) printf '{"data":{"activeTargets":[{"labels":{"job":"hookrelay-backend"},"health":"up"},{"labels":{"job":"prometheus"},"health":"up"},{"labels":{"job":"rabbitmq"},"health":"%s"}]}}' "${FIX_RABBITMQ_TARGET:-up}" ;;
+        prometheus:*) python3 -I -c 'import json,os; jobs=os.environ.get("FIX_PROM_JOBS","hookrelay-backend prometheus alertmanager rabbitmq").split(); print(json.dumps({"data":{"activeTargets":[{"labels":{"job":j},"health":os.environ.get("FIX_RABBITMQ_TARGET","up") if j=="rabbitmq" else "up"} for j in jobs]}}))' ;;
         alertmanager:wget*) printf '[{"labels":{"alertname":"HookRelayAlertingHeartbeat"},"status":{"state":"active"},"receivers":[{"name":"%s"}]}]' "${FIX_HEARTBEAT_RECEIVER:-heartbeat}" ;;
         alertmanager:amtool*) printf 'Alertname                   Starts At\n%s  2026-12-14 08:00:00 UTC\n' "${FIX_AMTOOL_ALERT:-HookRelayAlertingHeartbeat}" ;;
         grafana:*) printf '{"database":"%s"}' "${FIX_GRAFANA_DB:-ok}" ;;
@@ -107,6 +112,13 @@ docker() {
     esac
 }
 """
+
+# The scrape jobs of deploy/observability/prometheus/prometheus.prod.yml: v0.3.1 added alertmanager.
+PROMETHEUS_V030 = ('scrape_configs:\n  - job_name: hookrelay-backend\n    metrics_path: /actuator/prometheus\n'
+                   '  - job_name: prometheus\n  - job_name: rabbitmq\n')
+PROMETHEUS_V032 = ('scrape_configs:\n  - job_name: hookrelay-backend\n    metrics_path: /actuator/prometheus\n'
+                   '  - job_name: prometheus\n  # Alertmanager\'s own metrics\n  - job_name: alertmanager\n'
+                   '  - job_name: rabbitmq\n')
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):
@@ -169,7 +181,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIn('VM reboot detected',r.stderr)
         self.assertTrue((self.state/'boot-ids').read_text().startswith('aaaaaaaa'))
     def test_givenMutatedReleaseAsset_whenReleaseHashesAsserted_thenRefused(self):
-        rc=self.root/'release-v0.3.0'; n1=self.root/'release-v0.2.1'; rc.mkdir(); n1.mkdir()
+        rc=self.root/'release-v0.3.2'; n1=self.root/'release-v0.3.1'; rc.mkdir(); n1.mkdir()
         for f in ('image-digest.txt','postgres-image-digest.txt','keycloak-image-digest.txt','frontend-image-digest.txt','rc-commit.txt'):
             (rc/f).write_text('synthetic\n')
         (n1/'image-digest.txt').write_text('synthetic n1\n')
@@ -365,6 +377,7 @@ docker() {
             'backend/src/main/resources/application.yml': 'hookrelay:\n  delivery:\n    transport:\n      # ssl-bundle: optional bundle\n',
             'backend/src/main/resources/db/migration/V7__early.sql': '',
             'backend/src/main/resources/db/migration/V61__latest.sql': '',
+            'deploy/observability/prometheus/prometheus.prod.yml': PROMETHEUS_V032,
         }
         for name, body in dict(defaults, **(files or {})).items():
             path = host / name
@@ -380,7 +393,7 @@ docker() {
         env = dict(self.env, FAKE_ROOT=str(host), FIX_COMPOSE_JSON=json.dumps(config), FIX_DEPLOY_FAILS='')
         env.update(fixtures)
         body = (self.root / 'section13.sh').read_text()
-        return subprocess.run(['bash', '-c', SECTION13_FAKES + body, 'remote-script', '262fa2f66f80b7d87f049a013078b8dd7308f18c'],
+        return subprocess.run(['bash', '-c', SECTION13_FAKES + body, 'remote-script', V032],
                               env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
 
     SECTION13_CHECKS = ('deploy-check', 'flyway', 'keycloak-realm', 'readiness', 'pg-volume', 'host-unlocked',
@@ -513,15 +526,22 @@ docker() {
         store = self.root / 'store.enc.yaml'
         if not store.exists():
             store.write_text('fixture: ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]\n')
-        values = dict(RC='v0.3.0', N1='v0.2.1', HR_RG='hookrelay-staging', HR_STAGING_BACKUP_ACCOUNT='exampleaccount',
+        values = dict(RC='v0.3.2', N1='v0.3.1', HR_RG='hookrelay-staging', HR_STAGING_BACKUP_ACCOUNT='exampleaccount',
                       HR_OPERATOR_IP='192.0.2.10', HR_STAGING_HOST_RECIPIENT='age1' + 'a' * 58,
                       HR_STAGING_DUMPS_RECIPIENT='age1' + 'd' * 58, HR_STAGING_STORE_FILE=str(store),
                       HR_ACME_EMAIL='operator@example.invalid', HR_STAGING_MAINTAINER_RECIPIENT='age1' + 'b' * 58)
         values.update(overrides)
         return values
 
-    MANIFEST_MOCKS = ("SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000000\n"
-                      "git() { printf '262fa2f66f80b7d87f049a013078b8dd7308f18c\\trefs/tags/v0.3.0^{}\\n'; }\n")
+    # git ls-remote answers each pinned tag with its pinned commit; FIX_MOVED_TAG names one that moved.
+    MANIFEST_MOCKS = "SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000000\n" + r"""
+git() {
+    local ref=${*: -1} tag
+    tag=${ref#refs/tags/}; tag=${tag%'^{}'}
+    if [ "$tag" = "${FIX_MOVED_TAG:-}" ]; then printf 'ffffffffffffffffffffffffffffffffffffffff\t%s\n' "$ref"; return; fi
+    printf '%s\t%s\n' "$(pinned_commit "$tag")" "$ref"
+}
+"""
 
     def test_givenChangedStoreOrAddress_whenManifestRechecked_thenAcceptedWithoutRewriting(self):
         self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=self.manifest_env())
@@ -1019,7 +1039,12 @@ curl() {
     def test_givenWrongInput_whenRequireEnv_thenRefusedWithItsReason(self):
         cases = {
             'resource group': (dict(HR_RG='hookrelay-beta'), 'HR_RG must be exactly hookrelay-staging'),
-            'release': (dict(RC='v0.3.1'), 'pinned to v0.3.0'),
+            'candidate outside the table': (dict(RC='v0.3.3'), 'v0.3.3 is not in the runner\'s pinned release table'),
+            'rollback outside the table': (dict(N1='v0.2.1'), 'v0.2.1 is not in the runner\'s pinned release table'),
+            'not a release tag': (dict(RC='v0.3.2]'), 'not a release tag'),
+            'rollback not the previous release': (dict(N1='v0.3.0'), 'N1 must be the release immediately before RC'),
+            'rollback newer than the candidate': (dict(RC='v0.3.1', N1='v0.3.2'), 'N1 must be the release immediately before RC'),
+            'rollback equal to the candidate': (dict(N1='v0.3.2'), 'N1 must be the release immediately before RC'),
             'unset variable': (dict(HR_ACME_EMAIL=''), 'required environment variable is unset: HR_ACME_EMAIL'),
             'backup account': (dict(HR_STAGING_BACKUP_ACCOUNT='Bad_Account'), 'backup account name is invalid'),
             'host recipient': (dict(HR_STAGING_HOST_RECIPIENT='age1short'), 'host recipient is not a classic X25519'),
@@ -1090,22 +1115,30 @@ az() {
             with self.subTest(changed=name):
                 r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', success=False, env=self.manifest_env(**{name: value}))
                 self.assertIn('different inputs', r.stderr)
-        r = self.bash("SUBSCRIPTION_ID=x\ngit() { printf 'ffffffffffffffffffffffffffffffffffffffff\\trefs/tags/v0.3.0^{}\\n'; }\ninitialise_manifest",
-                      success=False, env=self.manifest_env())
-        self.assertIn('expected 262fa2f66f80b7d87f049a013078b8dd7308f18c', r.stderr)
+        for tag, commit in (('v0.3.2', V032), ('v0.3.1', V031)):
+            with self.subTest(moved=tag):
+                r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', success=False,
+                              env=dict(self.manifest_env(), FIX_MOVED_TAG=tag))
+                self.assertIn(f'{tag} resolves to ffffffffffffffffffffffffffffffffffffffff, expected {commit}', r.stderr)
 
     # ==================== ENVIRONMENT FILE AND STORE POLICY TESTS ====================
 
-    def staging_env(self, mutate=None):
-        # git -C <repo> show v0.3.0:<path> answers from a tree that holds the v0.3.0 example only
-        tag_tree = self.root / 'tag-v0.3.0'
-        (tag_tree / 'deploy').mkdir(parents=True, exist_ok=True)
-        (tag_tree / 'deploy' / '.env.prod.example').write_text(''.join(f'{key}=\n' for key in V030_EXAMPLE_KEYS))
-        (self.fakes / 'git').write_text('#!/usr/bin/env bash\n'
-                                        f'[ "$1" = -C ] && [ "$3" = show ] && [ "${{4%%:*}}" = v0.3.0 ] && exec cat "{tag_tree}/${{4#*:}}"\n'
+    def serve_candidate_examples(self):
+        """A fake git whose `git -C <repo> show <commit>:<path>` answers only for the three pinned commits,
+        from a tree that holds the candidates' example. Any other revision (main's checkout, HEAD, a tag
+        name) exits 64, so a runner that read main's example instead would fail. Arguments go to git.args."""
+        tree = self.root / 'candidate-tree'
+        (tree / 'deploy').mkdir(parents=True, exist_ok=True)
+        (tree / 'deploy' / '.env.prod.example').write_text(''.join(f'{key}=\n' for key in CANDIDATE_EXAMPLE_KEYS))
+        (self.fakes / 'git').write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "$FAKE_LOG/git.args"\n'
+                                        f'case "${{4%%:*}}" in {V030}|{V031}|{V032}) ;; *) exit 64 ;; esac\n'
+                                        f'[ "$1" = -C ] && [ "$3" = show ] && exec cat "{tree}/${{4#*:}}"\n'
                                         'exit 64\n')
         (self.fakes / 'git').chmod(0o755)
-        release = self.root / 'release-v0.3.0'
+
+    def staging_env(self, mutate=None):
+        self.serve_candidate_examples()
+        release = self.root / 'release-v0.3.2'
         release.mkdir(exist_ok=True)
         for name, repo in (('image-digest.txt', 'hookrelay'), ('postgres-image-digest.txt', 'hookrelay-postgres'),
                            ('frontend-image-digest.txt', 'hookrelay-frontend'), ('keycloak-image-digest.txt', 'hookrelay-keycloak')):
@@ -1126,19 +1159,24 @@ az() {
         self.assertIn('HOOKRELAY_ALERT_RECEIVER=private\n', text)
         self.assertEqual(oct((self.state / 'staging.env').stat().st_mode & 0o777), '0o600')
 
-    def test_givenTheV030Tag_whenItsExampleIsRead_thenItNamesTheFixturesSettingsInOrder(self):
-        # Given: the tag of this clone; a CI checkout may have none
-        root = SCRIPT.parent.parent
-        shown = subprocess.run(['git', '-C', str(root), 'show', f'{EXPECTED_RC_SHA}:deploy/.env.prod.example'],
-                               capture_output=True, text=True, check=False)
-        if shown.returncode != 0:
-            self.skipTest(f'the v0.3.0 commit is not in this clone: {shown.stderr.strip()[:120]}')
+    def test_givenEveryPinnedCommit_whenItsExampleIsRead_thenItNamesTheFixturesSettingsInOrder(self):
+        # Given: the pinned commits in this clone; a CI checkout or the test container may have none
+        git = shutil.which('git')
+        if not git:
+            self.skipTest('git is not installed here; run this test in a checkout with git')
+        root = str(SCRIPT.parent.parent)
+        for tag, commit in self.pinned_table().items():
+            with self.subTest(tag=tag):
+                shown = subprocess.run([git, '-C', root, 'show', f'{commit}:deploy/.env.prod.example'],
+                                       capture_output=True, text=True, check=False)
+                if shown.returncode != 0:
+                    self.skipTest(f'the {tag} commit is not in this clone: {shown.stderr.strip()[:120]}')
 
-        # When
-        keys = tuple(re.findall(r'^([A-Z][A-Z0-9_]*)=', shown.stdout, re.M))
+                # When
+                keys = tuple(re.findall(r'^([A-Z][A-Z0-9_]*)=', shown.stdout, re.M))
 
-        # Then: the fixture of make_env_file's tests is the example the runner reads at v0.3.0
-        self.assertEqual(V030_EXAMPLE_KEYS, keys)
+                # Then: the fixture of the environment file's tests is the example the runner reads at the pin
+                self.assertEqual(CANDIDATE_EXAMPLE_KEYS, keys)
 
     def test_givenSmtpOrEmailAlertsEnabled_whenStagingEnvironmentValidated_thenRefused(self):
         cases = {
@@ -1168,9 +1206,11 @@ az() {
         code = [line for line in SOURCE.splitlines() if not line.lstrip().startswith('#')]
         with_input = [line.strip() for line in code
                       if re.search(r'(?<![-\w])ssh "\$', line) and 'ssh -n' not in line]
-        self.assertEqual(len(with_input), 3, with_input)
+        self.assertEqual(len(with_input), 4, with_input)
         self.assertTrue(any('| ssh "$host" "$command" |' in line for line in with_input))
         self.assertTrue(any("unlock.sh --defer-overdue' < \"$HR_STAGING_HOST_AGEKEY\"" in line for line in with_input))
+        # The upgrade's unlock: the jobs exist since §17, so nothing is deferred.
+        self.assertTrue(any("deploy/bin/unlock.sh' < \"$HR_STAGING_HOST_AGEKEY\"" in line for line in with_input))
         self.assertTrue(any('drill-secrets/pgbackrest-repo1-azure-key' in line for line in with_input))
 
     def test_givenMistypedLabel_whenAttested_thenAskedAgainAndTheValidLabelIsRecorded(self):
@@ -1205,5 +1245,673 @@ az() {
                        ('198.51.100.20', '2001:db8::10'), ('192.0.2.10', '')):
             with self.subTest(v4=v4, v6=v6):
                 self.assertNotEqual(0, self.loaded_allowlist(v4, v6).returncode)
+
+    # ==================== RELEASE TABLE TESTS ====================
+
+    @staticmethod
+    def pinned_table():
+        """The runner's RELEASE_TABLE read from its source, without bash (for the tag comparison)."""
+        block = re.search(r'(?ms)^readonly RELEASE_TABLE=\(\n(.*?)^\)', SOURCE)
+        assert block, 'RELEASE_TABLE not found in the runner'
+        return dict(re.findall(r'(?m)^\s+(v\d+\.\d+\.\d+)=([0-9a-f]{40})(?:\s+#.*)?$', block[1]))
+
+    def test_givenRunnerSource_whenReleaseTableRead_thenItPinsTheThreeReleasesInOrderWithFullCommits(self):
+        r = self.bash('printf "%s\\n" "${RELEASE_TABLE[@]}"')
+        entries = [line.split('=', 1) for line in r.stdout.splitlines()]
+        self.assertEqual(entries, [['v0.3.0', V030], ['v0.3.1', V031], ['v0.3.2', V032]])
+        self.assertEqual(self.pinned_table(), dict(entries))
+        self.assertNotIn('EXPECTED_RC_SHA', SOURCE)
+
+    def test_givenLocalReleaseTags_whenComparedWithThePinnedTable_thenEveryEntryMatchesItsTag(self):
+        git = shutil.which('git')
+        if not git:
+            self.skipTest('git is not installed here; run this test in a checkout with git to compare the pins with the tags')
+        repo = str(SCRIPT.parent)
+        if subprocess.run([git, '-C', repo, 'rev-parse', '--git-dir'], capture_output=True).returncode:
+            self.skipTest('not a git checkout; the pins cannot be compared with the tags here')
+        table = self.pinned_table()
+        self.assertIn('v0.3.2', table)
+        for tag, commit in table.items():
+            with self.subTest(tag=tag):
+                r = subprocess.run([git, '-C', repo, 'rev-parse', '--verify', '--quiet', f'refs/tags/{tag}^{{commit}}'],
+                                   capture_output=True, text=True)
+                if r.returncode:
+                    self.skipTest(f"tag {tag} does not exist locally yet: once it is pushed, run git fetch --tags and "
+                                  f"confirm the pin with git rev-parse '{tag}^{{commit}}'")
+                self.assertEqual(r.stdout.strip(), commit,
+                                 f'RELEASE_TABLE pins {tag} to {commit}, but the tag points elsewhere: '
+                                 'update the table in a reviewed change before running')
+
+    def test_givenNoReleaseVariables_whenSourced_thenTheCandidateIsV032AndTheRollbackV031(self):
+        r = self.bash('printf "%s %s\\n" "$RC" "$N1"', env=dict(RC='', N1=''))
+        self.assertEqual(r.stdout.strip(), 'v0.3.2 v0.3.1')
+
+    def test_givenPinnedRelease_whenItsCommitIsLookedUp_thenTheFullCommitIsReturnedAndOthersRefused(self):
+        r = self.bash('pinned_commit v0.3.0; pinned_commit v0.3.1; pinned_commit v0.3.2')
+        self.assertEqual(r.stdout.split(), [V030, V031, V032])
+        for tag in ('v0.2.1', 'v0.3.3', 'v0.3', 'latest', 'v0.3.2 ', '$(id)', 'v0.3.0=x'):
+            with self.subTest(tag=tag):
+                r = self.bash(f'pinned_commit {tag!r}; echo LEAKED', success=False)
+                self.assertNotIn('LEAKED', r.stdout)
+
+    def test_givenDecoyRefEndingInTheTag_whenTagResolved_thenOnlyTheExactPeeledRefCounts(self):
+        decoy = f'ffffffffffffffffffffffffffffffffffffffff\\trefs/tags/x/refs/tags/v0.3.2^{{}}\\n'
+        exact = f'{V032}\\trefs/tags/v0.3.2^{{}}\\n'
+        cases = {'decoy first': (decoy + exact, V032), 'decoy only': (decoy, None),
+                 'lightweight tag (no peeled line)': (f'{V032}\\trefs/tags/v0.3.2\\n', None), 'nothing': ('', None)}
+        for name, (listing, expected) in cases.items():
+            with self.subTest(case=name):
+                r = self.bash(f"git() {{ printf '{listing}'; }}; remote_tag_commit v0.3.2", success=expected is not None)
+                if expected:
+                    self.assertEqual(r.stdout.strip(), expected)
+
+    RUNS = r"""gh() { printf '%s\n' "$FIX_RUNS"; }"""
+
+    def test_givenReleaseRuns_whenWorkflowGateChecked_thenOnlyASuccessfulTagPushRunOfThePinnedCommitPasses(self):
+        def run(event, branch, sha=V032, conclusion='success'):
+            return dict(status='completed', conclusion=conclusion, headSha=sha, event=event, headBranch=branch)
+        cases = {
+            'tag push run': ([run('push', 'v0.3.2')], True),
+            'dispatch run on main at the same commit': ([run('workflow_dispatch', 'main')], False),
+            'failed tag push run': ([run('push', 'v0.3.2', conclusion='failure')], False),
+            'push run of another commit': ([run('push', 'v0.3.2', sha=V031)], False),
+            'push run of another tag': ([run('push', 'v0.3.1')], False),
+        }
+        for name, (runs, ok) in cases.items():
+            with self.subTest(case=name):
+                self.bash(self.RUNS + '\nassert_release_workflow v0.3.2', success=ok, env=dict(FIX_RUNS=json.dumps(runs)))
+
+    # ==================== CANDIDATE-DRIVEN CHECK TESTS ====================
+
+    def test_givenCandidate_whenSection13Built_thenTheRemoteCheckGetsItsPinnedCommit(self):
+        capture = 'remote_script() { printf "%s\\n" "$@" > "$FAKE_LOG/args"; cat >/dev/null; }; verify_section13'
+        for rc, n1, commit in (('v0.3.2', 'v0.3.1', V032), ('v0.3.1', 'v0.3.0', V031)):
+            with self.subTest(rc=rc):
+                self.bash(capture, env=dict(RC=rc, N1=n1))
+                self.assertEqual((self.root / 'args').read_text().split(), ['hr-staging', commit])
+
+    def test_givenReleaseScrapeJobs_whenSection13Runs_thenPromTargetsFollowTheCheckout(self):
+        cases = {
+            'v0.3.0 jobs, three targets': (PROMETHEUS_V030, 'hookrelay-backend prometheus rabbitmq', True),
+            'v0.3.2 jobs, four targets': (PROMETHEUS_V032, 'hookrelay-backend prometheus alertmanager rabbitmq', True),
+            'v0.3.2 jobs, alertmanager not scraped': (PROMETHEUS_V032, 'hookrelay-backend prometheus rabbitmq', False),
+            'v0.3.0 jobs, an unexpected target': (PROMETHEUS_V030, 'hookrelay-backend prometheus alertmanager rabbitmq', False),
+            'no scrape jobs in the checkout': ('scrape_configs: []\n', 'hookrelay-backend prometheus rabbitmq', False),
+        }
+        for name, (config, jobs, ok) in cases.items():
+            with self.subTest(case=name):
+                r = self.section13(files={'deploy/observability/prometheus/prometheus.prod.yml': config}, FIX_PROM_JOBS=jobs)
+                self.assertRegex(r.stdout, rf'(?m)^{"PASS" if ok else "FAIL"}  prom-targets ')
+                self.assertEqual(r.returncode == 0, ok, r.stdout)
+
+    def test_givenEnvironmentFile_whenValidated_thenTheReleaseExampleIsReadAtThePinnedCommit(self):
+        env = self.staging_env()
+        self.bash('make_env_file', env=env)
+        self.assertIn(f'{V032}:deploy/.env.prod.example', (self.root / 'git.args').read_text().splitlines())
+
+    # ==================== MANIFEST AND CANDIDATE TESTS ====================
+
+    def manifest(self):
+        return json.loads((self.state / 'manifest.json').read_text())
+
+    def test_givenNewState_whenManifestInitialised_thenItRecordsTheCandidateTheRollbackAndTheirCommits(self):
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=self.manifest_env())
+        m = self.manifest()
+        self.assertEqual((m['rc'], m['rc_commit'], m['n1'], m['n1_commit'], m['schema']), ('v0.3.2', V032, 'v0.3.1', V031, '3'))
+        self.assertNotIn('upgrade', m)
+
+    def test_givenStateOfAnotherCandidate_whenManifestUsed_thenRefusedNamingBothCandidates(self):
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=self.manifest_env(RC='v0.3.1', N1='v0.3.0'))
+        before = (self.state / 'manifest.json').read_text()
+        for mode in ('', 'recheck'):
+            with self.subTest(mode=mode or 'init'):
+                r = self.bash(self.MANIFEST_MOCKS + f'initialise_manifest {mode}', success=False, env=self.manifest_env())
+                self.assertIn('belongs to v0.3.1', r.stderr)
+                self.assertIn('--upgrade', r.stderr)
+                self.assertEqual(before, (self.state / 'manifest.json').read_text())
+
+    def legacy_state(self, **overrides):
+        """The state the 2026-12-13 run left: a schema-2 manifest for v0.3.0 and N-1 v0.2.1, §§3–21 checkpointed."""
+        env = self.manifest_env()
+        store = Path(env['HR_STAGING_STORE_FILE'])
+        import hashlib
+        manifest = dict(rc='v0.3.0', n1='v0.2.1', resource_group='hookrelay-staging', backup_account='exampleaccount',
+                        operator_ip='192.0.2.10', host_recipient='age1' + 'a' * 58, dump_recipient='age1' + 'd' * 58,
+                        store_sha256=hashlib.sha256(store.read_bytes()).hexdigest(), rc_commit=V030,
+                        subscription='00000000-0000-0000-0000-000000000000', acme_email='operator@example.invalid',
+                        maintainer='age1' + 'b' * 58, schema='2')
+        manifest.update(overrides)
+        self.legacy_manifest = json.dumps(manifest, indent=2, sort_keys=True) + '\n'
+        (self.state / 'manifest.json').write_text(self.legacy_manifest)
+        for i in range(3, 22):
+            id = f'{i:02d}'
+            self.checkpoint(id).write_text('2026-12-13T08:%02d:00Z %s\n' % (i, 'ATTESTED' if id in ('03', '15', '20', '21') else 'PASS'))
+        (self.state / 'known_hosts').write_text('hr-staging ssh-ed25519 AAAAfixture\n')
+        return env
+
+    def test_givenSchemaTwoState_whenNormalRunOrRecheck_thenDirectedToUpgrade(self):
+        env = self.legacy_state()
+        for mode in ('', 'recheck'):
+            with self.subTest(mode=mode or 'init'):
+                r = self.bash(self.MANIFEST_MOCKS + f'initialise_manifest {mode}', success=False, env=env)
+                self.assertIn('schema 2', r.stderr)
+                self.assertIn('--upgrade', r.stderr)
+
+    def test_givenCompletedV030State_whenUpgradePhasesRun_thenBeginResumeAndCompleteInOrder(self):
+        env = self.legacy_state()
+        phase = lambda: self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', env=env).stdout.strip()
+        self.assertEqual(phase(), 'begin')
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-begin', env=env)
+        m = self.manifest()
+        self.assertEqual((m['rc'], m['rc_commit'], m['n1'], m['n1_commit'], m['schema']), ('v0.3.2', V032, 'v0.3.1', V031, '3'))
+        self.assertEqual(m['upgrade']['from'], dict(rc='v0.3.0', rc_commit=V030, n1='v0.2.1', n1_commit=None,
+                                                    store_sha256=json.loads(self.legacy_manifest)['store_sha256']))
+        self.assertEqual(phase(), 'resume')
+        for mode in ('', 'recheck'):
+            with self.subTest(during_upgrade=mode or 'init'):
+                r = self.bash(self.MANIFEST_MOCKS + f'initialise_manifest {mode}', success=False, env=env)
+                self.assertIn('upgrade from v0.3.0 to v0.3.2 is in progress', r.stderr)
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-complete', env=env)
+        m = self.manifest()
+        self.assertNotIn('upgrade', m)
+        self.assertEqual([(h['rc'], h['rc_commit'], h['n1']) for h in m['history']], [('v0.3.0', V030, 'v0.2.1')])
+        self.assertRegex(m['history'][0]['superseded_at'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', success=False, env=env)
+        self.assertIn('already at v0.3.2', r.stderr)
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=env)
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', env=env)
+
+    def test_givenUnsafeUpgradeSource_whenUpgradeChecked_thenRefusedAndNothingWritten(self):
+        cases = {
+            'moved previous tag': (dict(rc_commit='f' * 40), {}, 'not the pinned commit'),
+            'previous outside the table': (dict(rc='v0.2.1', rc_commit='e' * 40), {}, 'not in the runner\'s pinned release table'),
+            'downgrade': (dict(rc='v0.3.2', rc_commit=V032, schema='3', n1='v0.3.1', n1_commit=V031),
+                          dict(RC='v0.3.1', N1='v0.3.0'), 'refusing to move from v0.3.2 to the older v0.3.1'),
+            'other backup account': (dict(backup_account='otheraccount'), {}, 'different inputs'),
+            'operator address changed': (dict(operator_ip='198.51.100.20'), {}, '--update-operator-ip'),
+        }
+        for name, (manifest, env_overrides, reason) in cases.items():
+            with self.subTest(case=name):
+                env = dict(self.legacy_state(**manifest), **env_overrides)
+                before = (self.state / 'manifest.json').read_text()
+                for mode in ('upgrade-check', 'upgrade-begin'):
+                    r = self.bash(self.MANIFEST_MOCKS + f'initialise_manifest {mode}', success=False, env=env)
+                    self.assertIn(reason, r.stderr)
+                    self.assertEqual(before, (self.state / 'manifest.json').read_text())
+
+    def test_givenRotatedStore_whenUpgradeBegins_thenTheCurrentStoreIsRecordedAndMustThenStayTheSame(self):
+        env = self.legacy_state(store_sha256='0' * 64)
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-begin', env=env)
+        import hashlib
+        self.assertEqual(self.manifest()['store_sha256'], hashlib.sha256(Path(env['HR_STAGING_STORE_FILE']).read_bytes()).hexdigest())
+        Path(env['HR_STAGING_STORE_FILE']).write_text('rotated: ENC[AES256_GCM,data:ZGVm,iv:YWJj,tag:YWJj,type:str]\n')
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', success=False, env=env)
+        self.assertIn('different inputs', r.stderr)
+
+    def test_givenLegacyOrUpgradingState_whenOperatorAddressUpdated_thenOnlyTheAddressChanges(self):
+        for upgrading in (False, True):
+            with self.subTest(upgrading=upgrading):
+                env = self.legacy_state()
+                if upgrading:
+                    self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-begin', env=env)
+                before = self.manifest()
+                self.bash(self.MANIFEST_MOCKS + 'initialise_manifest operator-ip-write', env=dict(env, HR_OPERATOR_IP='198.51.100.20'))
+                self.assertEqual(self.manifest(), dict(before, operator_ip='198.51.100.20'))
+
+    def test_givenLegacyStateWithDrillMarker_whenRevokeManifestChecked_thenAcceptedUnlessAnotherInputDiffers(self):
+        # --upgrade refuses while a drill marker remains, so --revoke-drill must accept the older state.
+        env = self.legacy_state()
+        before = (self.state / 'manifest.json').read_text()
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest revoke', env=env)
+        self.assertEqual(before, (self.state / 'manifest.json').read_text())
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest revoke', success=False,
+                      env=dict(env, HR_STAGING_BACKUP_ACCOUNT='otheraccount'))
+        self.assertIn('different inputs', r.stderr)
+        self.assertIn("initialise_manifest revoke", SOURCE)
+
+    # ==================== UPGRADE TESTS ====================
+
+    UPGRADE_MOCKS = MANIFEST_MOCKS + r"""
+for f in assert_scope validate_store start_vms guard_upgrade_boots assert_release_hashes; do
+    eval "$f() { echo CALL $f; }"
+done
+assert_upgrade_hosts() { echo "CALL assert_upgrade_hosts $*"; [ -z "${FAIL_HOSTS:-}" ] || return 1; }
+verify_fingerprint() { echo "CALL verify_fingerprint $1"; }
+download_and_verify_releases() { echo CALL download; }
+checkout_hosts() { echo CALL checkout; }
+upgrade_env_file() { echo "CALL env from=$UPGRADE_FROM"; [ -z "${FAIL_ENV:-}" ] || return 1; }
+upgrade_unlock_and_deploy() { echo CALL deploy; }
+"""
+    @staticmethod
+    def upgrade_calls(phase):
+        """The read-only checks every --upgrade run makes before it changes anything."""
+        return ['assert_scope', 'validate_store', 'start_vms', 'verify_fingerprint hr-staging',
+                'verify_fingerprint hr-staging-receiver', 'guard_upgrade_boots', f'assert_upgrade_hosts {phase}']
+
+    def calls(self, r):
+        return [line[5:] for line in r.stdout.splitlines() if line.startswith('CALL ')]
+
+    def checkpoints(self, directory=None):
+        d = directory or self.state / 'checkpoints'
+        return {p.name: p.read_text() for p in d.iterdir() if p.is_file()}
+
+    def test_givenCompletedV030Deployment_whenUpgrade_thenOnlyTheUpgradeSectionsRunAndTheStateMovesToTheCandidate(self):
+        env = self.legacy_state()
+        before = self.checkpoints()
+        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['download', 'assert_release_hashes', 'checkout',
+                                                                       'env from=v0.3.0', 'deploy'])
+        after = self.checkpoints()
+        bound = {'06.done', '07.done', '11.done', '13.done'}
+        self.assertEqual({k: v for k, v in after.items() if k not in bound}, {k: v for k, v in before.items() if k not in bound})
+        for name in bound:
+            self.assertRegex(after[name], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ PASS\n$')
+            self.assertNotEqual(after[name], before[name])
+        self.assertEqual(self.checkpoints(self.state / 'superseded' / 'v0.3.0'), {k: before[k] for k in bound})
+        m = self.manifest()
+        self.assertEqual((m['rc'], m['n1'], m['schema']), ('v0.3.2', 'v0.3.1', '3'))
+        self.assertNotIn('upgrade', m)
+        self.assertEqual(m['history'][0]['rc'], 'v0.3.0')
+        log = (self.state / 'deploy.log').read_text()
+        self.assertIn('step=upgrade status=STARTED detail=from=v0.3.0', log)
+        self.assertIn('step=upgrade status=PASS detail=to=v0.3.2', log)
+
+    def test_givenFailedUpgradeSection_whenUpgradeRunsAgain_thenItResumesAfterTheCompletedSections(self):
+        env = self.legacy_state()
+        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=dict(env, FAIL_ENV='1'))
+        self.assertIn('run --upgrade again', r.stderr)
+        self.assertEqual(self.manifest()['upgrade']['from']['rc'], 'v0.3.0')
+        self.assertFalse(self.checkpoint('11').exists())
+        self.assertFalse(self.checkpoint('13').exists())
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', success=False, env=env)
+        self.assertIn('in progress', r.stderr)
+        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
+        self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'env from=v0.3.0', 'deploy'])
+        self.assertNotIn('upgrade', self.manifest())
+        self.assertEqual(set(self.checkpoints(self.state / 'superseded' / 'v0.3.0')), {'06.done', '07.done', '11.done', '13.done'})
+
+    def test_givenIncompleteDeploymentOrDrillMarker_whenUpgrade_thenRefusedBeforeAnyChange(self):
+        cases = {'§17 missing': ('17', None, '§17 has no checkpoint'),
+                 'interrupted drill': (None, 'drill-policy-name', 'interrupted drill')}
+        for name, (missing, marker, reason) in cases.items():
+            with self.subTest(case=name):
+                env = self.legacy_state()
+                shutil.rmtree(self.state / 'superseded', ignore_errors=True)
+                if missing:
+                    self.checkpoint(missing).unlink()
+                if marker:
+                    (self.state / marker).write_text('drill-20261213120000-0a1b2c3d\n')
+                before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
+                r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=env)
+                self.assertIn(reason, r.stderr)
+                self.assertEqual(self.calls(r), [])
+                self.assertEqual(before, self.checkpoints())
+                self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
+                self.assertFalse((self.state / 'superseded').exists())
+                if marker:
+                    (self.state / marker).unlink()
+
+    def test_givenCandidateCheckpointInBothPlaces_whenSuperseded_thenRefused(self):
+        self.legacy_state()
+        (self.state / 'superseded' / 'v0.3.0').mkdir(parents=True)
+        (self.state / 'superseded' / 'v0.3.0' / '06.done').write_text('2026-12-13T08:06:00Z PASS\n')
+        r = self.bash('supersede_candidate_checkpoints v0.3.0', success=False)
+        self.assertIn('§06 is checkpointed both', r.stderr)
+        self.assertTrue(self.checkpoint('06').exists())
+
+    def test_givenUpgrade_whenBootsGuarded_thenTheDeploymentsBootRecordIsUntouched(self):
+        (self.state / 'boot-ids').write_text('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\n')
+        r = self.bash('ssh() { echo cccccccc-cccc-cccc-cccc-cccccccccccc; }; guard_upgrade_boots; echo "guard=$BOOT_GUARD file=$BOOT_FILE"')
+        self.assertIn(f'guard=1 file={self.state}/upgrade-boot-ids', r.stdout)
+        self.assertTrue((self.state / 'boot-ids').read_text().startswith('aaaaaaaa'))
+        self.assertTrue((self.state / 'upgrade-boot-ids').read_text().startswith('cccccccc'))
+
+    HOST_STATE_MOCKS = r"""
+ssh() {
+    case "$*" in
+        *rev-parse*) [ "$2" = hr-staging ] && echo "$FIX_HEAD" || echo "${FIX_RECEIVER_HEAD:-$FIX_HEAD}" ;;
+        *status*) printf '%s' "${FIX_DIRTY:-}" ;;
+        *hookrelay.prod.enc.yaml*) echo "$FIX_STORE_SHA" ;;
+        *.env.prod*) echo "$FIX_ENV_SHA" ;;
+        *) echo "unexpected ssh: $*" >&2; return 1 ;;
+    esac
+}
+"""
+
+    def test_givenHostState_whenUpgradePreconditionsChecked_thenOnlyKnownCheckoutsAndTheRecordedFilesPass(self):
+        import hashlib
+        env = self.legacy_state()
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-begin', env=env)
+        self.checkpoint('06').unlink(); self.checkpoint('07').unlink()
+        (self.state / 'staging.env').write_text('RECORDED=1\n')
+        (self.state / 'staging.env.next').write_text('UPGRADED=1\n')
+        sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
+        good = dict(env, FIX_HEAD=V030, FIX_STORE_SHA=sha(env['HR_STAGING_STORE_FILE']), FIX_ENV_SHA=sha(self.state / 'staging.env'),
+                    UPGRADE_FROM_COMMIT=V030)
+        cases = {
+            'at the previous candidate': ({}, True),
+            'at the candidate (resumed)': (dict(FIX_HEAD=V032), True),
+            'environment already upgraded': (dict(FIX_ENV_SHA=sha(self.state / 'staging.env.next')), True),
+            'another checkout': (dict(FIX_HEAD=V031), False),
+            'receiver at another checkout': (dict(FIX_RECEIVER_HEAD='e' * 40), False),
+            'dirty checkout': (dict(FIX_DIRTY=' M deploy/compose.prod.yml\n'), False),
+            'other store on the host': (dict(FIX_STORE_SHA='0' * 64), False),
+            'environment changed on the host': (dict(FIX_ENV_SHA='0' * 64), False),
+        }
+        check = self.HOST_STATE_MOCKS + 'UPGRADE_FROM_COMMIT=' + V030 + '; assert_upgrade_hosts '
+        for name, (overrides, ok) in cases.items():
+            with self.subTest(case=name):
+                self.bash(check + 'resume', success=ok, env=dict(good, **overrides))
+        # Once the upgrade's own §7 is checkpointed, only RC's commit passes.
+        self.checkpoint('07').write_text('2026-12-14T08:07:00Z PASS\n')
+        self.bash(check + 'resume', env=dict(good, FIX_HEAD=V032))
+        self.bash(check + 'resume', success=False, env=good)
+        # Before the upgrade begins, §7's checkpoint is still the earlier candidate's: it says nothing about RC.
+        self.bash(check + 'begin', env=good)
+        self.bash(check + 'begin', env=dict(good, FIX_HEAD=V032))
+        self.bash(check + 'begin', success=False, env=dict(good, FIX_HEAD=V031))
+
+    def upgrade_env(self):
+        """A recorded v0.3.0 environment file, and v0.3.2's verified digests next to it."""
+        self.serve_candidate_examples()
+        for tag, digit in (('v0.3.0', 'a'), ('v0.3.2', 'b')):
+            release = self.root / f'release-{tag}'
+            release.mkdir(exist_ok=True)
+            for name, repo in (('image-digest.txt', 'hookrelay'), ('postgres-image-digest.txt', 'hookrelay-postgres'),
+                               ('frontend-image-digest.txt', 'hookrelay-frontend'), ('keycloak-image-digest.txt', 'hookrelay-keycloak')):
+                (release / name).write_text(f'ghcr.io/lord-lava/{repo}@sha256:' + digit * 64 + '\n')
+        env = self.manifest_env()
+        (self.state / 'staging.env').unlink(missing_ok=True)
+        self.bash('make_env_file', env=dict(env, RC='v0.3.0'))  # the file the v0.3.0 deployment recorded
+        return env, (self.state / 'staging.env').read_text()
+
+    ENV_MOCKS = r"""
+UPGRADE_FROM=v0.3.0
+scp() { printf '%s\n' "$*" >> "$FAKE_LOG/scp.calls"; }
+remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG/cas.sh"; }
+"""
+
+    def test_givenRecordedEnvironment_whenUpgradeEnvironmentBuilt_thenOnlyTheFourImageLinesChange(self):
+        import hashlib
+        env, recorded = self.upgrade_env()
+        self.bash(self.ENV_MOCKS + 'upgrade_env_file', env=env)
+        upgraded = (self.state / 'staging.env').read_text()
+        changed = {a.split('=')[0] for a, b in zip(recorded.splitlines(), upgraded.splitlines()) if a != b}
+        self.assertEqual(changed, {'HOOKRELAY_IMAGE', 'HOOKRELAY_POSTGRES_IMAGE', 'HOOKRELAY_FRONTEND_IMAGE', 'KEYCLOAK_IMAGE'})
+        self.assertEqual(len(recorded.splitlines()), len(upgraded.splitlines()))
+        self.assertNotIn('a' * 64, upgraded)
+        self.assertEqual((self.state / 'superseded' / 'v0.3.0' / 'staging.env').read_text(), recorded)
+        self.assertFalse((self.state / 'staging.env.next').exists())
+        self.assertEqual(oct((self.state / 'staging.env').stat().st_mode & 0o777), '0o600')
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        self.assertEqual((self.root / 'remote.args').read_text().split(), ['hr-staging', sha(recorded), sha(upgraded)])
+        self.assertIn('hr-staging:staging.env', (self.root / 'scp.calls').read_text())
+        # Resumed after the swap: the same file again, nothing else superseded.
+        self.bash(self.ENV_MOCKS + 'upgrade_env_file', env=env)
+        self.assertEqual((self.state / 'staging.env').read_text(), upgraded)
+        self.assertEqual((self.root / 'remote.args').read_text().split(), ['hr-staging', sha(upgraded), sha(upgraded)])
+        self.assertEqual((self.state / 'superseded' / 'v0.3.0' / 'staging.env').read_text(), recorded)
+
+    def test_givenRecordedEnvironmentOutsideThePolicy_whenUpgradeEnvironmentBuilt_thenRefusedAndNothingCopied(self):
+        cases = {'missing image line': ('KEYCLOAK_IMAGE=', 'DROPPED='),
+                 'game-day key change': ('SIGNING_KEY_VERSION=v1', 'SIGNING_KEY_VERSION=v2')}
+        for name, (old, new) in cases.items():
+            with self.subTest(case=name):
+                env, recorded = self.upgrade_env()
+                (self.state / 'staging.env').write_text(recorded.replace(old, new, 1))
+                (self.root / 'scp.calls').unlink(missing_ok=True)
+                self.bash(self.ENV_MOCKS + 'upgrade_env_file', success=False, env=env)
+                self.assertFalse((self.root / 'scp.calls').exists())
+                self.assertEqual((self.state / 'staging.env').read_text(), recorded.replace(old, new, 1))
+
+    def run_cas(self, current, staged, old, new):
+        """Runs the upgrade's real compare-and-swap host script against files in the test directory."""
+        env, recorded = self.upgrade_env()
+        self.bash(self.ENV_MOCKS + 'upgrade_env_file', env=env)
+        host = Path(tempfile.mkdtemp(dir=self.root))
+        target, copied = host / 'env.prod', host / 'staging.env'
+        target.write_text(current); copied.write_text(staged)
+        target.chmod(0o600)  # as root:600 on the host
+        script = (self.root / 'cas.sh').read_text()
+        self.assertIn('/opt/hookrelay/deploy/.env.prod', script)
+        script = script.replace('/opt/hookrelay/deploy/.env.prod', str(target)).replace('/home/deploy/staging.env', str(copied))
+        r = subprocess.run(['bash', '-c', script, 'remote-script', old, new], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=30)
+        return r, target, copied
+
+    def test_givenHostEnvironmentFile_whenSwapped_thenOnlyTheRecordedOrTheUpgradedFileIsAccepted(self):
+        import hashlib
+        if os.geteuid() != 0:
+            self.skipTest('the host script installs the file owned by root; run the suite as root in the test container')
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        lines = ''.join(f'KEY_{i}=v\n' for i in range(38))
+        old, new = lines.replace('KEY_0=v', 'KEY_0=old'), lines.replace('KEY_0=v', 'KEY_0=new')
+        cases = {'recorded file on the host': (old, new, True, new), 'already upgraded': (new, new, True, new),
+                 'changed on the host': (lines, new, False, lines), 'other file copied': (old, old, False, old)}
+        for name, (current, staged, ok, final) in cases.items():
+            with self.subTest(case=name):
+                r, target, copied = self.run_cas(current, staged, sha(old), sha(new))
+                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+                self.assertEqual(target.read_text(), final)
+                self.assertFalse(copied.exists())
+                self.assertFalse(list(target.parent.glob('*.upgrade')))
+                if ok:
+                    self.assertEqual(oct(target.stat().st_mode & 0o777), '0o600')
+
+    def test_givenUpgradeDeploy_whenRun_thenTheFirewallIsReloadedTheHostUnlockedWithoutDeferringAndSection13Checked(self):
+        (self.fakes / 'age-keygen').write_text('#!/usr/bin/env bash\n[ "$1" = -y ] && exec cat "$2"\n')
+        (self.fakes / 'age-keygen').chmod(0o755)
+        env = self.valid_inputs()
+        (self.root / 'host.agekey').write_text(env['HR_STAGING_HOST_RECIPIENT'] + '\n')
+        mocks = r"""
+UPGRADE_FROM=v0.3.0
+confirm() { echo "CALL confirm $1"; }
+remote_script() { cat > "$FAKE_LOG/reload.sh"; echo CALL reload; }
+ssh() { echo "CALL ssh $*"; cat > "$FAKE_LOG/unlock.stdin"; }
+verify_section13() { echo CALL section13; }
+verify_first_start() { echo CALL first-start; }
+"""
+        r = self.bash(mocks + 'upgrade_unlock_and_deploy', env=env)
+        calls = self.calls(r)
+        self.assertEqual([c.split()[0] for c in calls], ['confirm', 'reload', 'ssh', 'ssh', 'section13'])
+        self.assertIn('from v0.3.0 to v0.3.2', calls[0])
+        self.assertIn('SECOND SSH session', calls[0])
+        self.assertEqual(calls[2], 'ssh -n hr-staging true')
+        self.assertEqual(calls[3], 'ssh hr-staging sudo -n /opt/hookrelay/deploy/bin/unlock.sh')
+        reload = (self.root / 'reload.sh').read_text()
+        self.assertIn('systemctl reload hookrelay-egress', reload)
+        self.assertIn('load-egress-policy.sh --verify-loaded', reload)
+        self.assertEqual((self.root / 'unlock.stdin').read_text(), env['HR_STAGING_HOST_RECIPIENT'] + '\n')
+
+    def test_givenUpgradeArgument_whenMainParses_thenOnlyTheBareOptionIsAccepted(self):
+        r = subprocess.run(['bash', str(SCRIPT), '--upgrade', 'extra'], env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        r = subprocess.run(['bash', str(SCRIPT), '--upgrade'], env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('set GD_LOCAL to the directory the deployment used', r.stderr)
+        r = subprocess.run(['bash', str(SCRIPT), '--help'], env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertIn('--upgrade', r.stdout)
+
+    def test_givenUpgradeInProgress_whenStatusShown_thenTheCandidateAndTheUpgradeAreNamed(self):
+        env = self.legacy_state()
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-begin', env=env)
+        r = subprocess.run(['bash', str(SCRIPT), '--status'], env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('Candidate: v0.3.2 (N-1 v0.3.1)', r.stdout)
+        self.assertIn('Upgrade from v0.3.0 in progress', r.stdout)
+        self.assertNotIn('192.0.2.10', r.stdout)
+
+    # ==================== REVIEW FOLLOW-UP TESTS (v0.3.2) ====================
+
+    def test_givenFailingReadOnlyCheck_whenUpgradeWouldBegin_thenTheStateIsByteIdentical(self):
+        env = self.legacy_state()
+        before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
+        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=dict(env, FAIL_HOSTS='1'))
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin'))
+        self.assertEqual(before, self.checkpoints())
+        self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
+        self.assertFalse((self.state / 'superseded').exists())
+        self.assertNotIn('step=upgrade status=STARTED', (self.state / 'deploy.log').read_text())
+
+    def test_givenUpgradeInProgressWithAMissingCarriedSection_whenResumed_thenRefusedBeforeAnyCheck(self):
+        env = self.legacy_state()
+        self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=dict(env, FAIL_ENV='1'))
+        self.checkpoint('17').unlink()
+        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=env)
+        self.assertIn('§17 has no checkpoint', r.stderr)
+        self.assertEqual(self.calls(r), [])
+
+    def test_givenRotatedStoreAndNewOperatorAddress_whenAddressRecordedThenUpgraded_thenNoModeDeadlocks(self):
+        env = dict(self.legacy_state(store_sha256='0' * 64), HR_OPERATOR_IP='198.51.100.20')
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', success=False, env=env)
+        self.assertIn('--update-operator-ip', r.stderr)
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest operator-ip-check', env=env)
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest operator-ip-write', env=env)
+        self.assertEqual(self.manifest(), dict(json.loads(self.legacy_manifest), operator_ip='198.51.100.20'))
+        # With the address recorded, neither the rotated store nor the older candidate blocks a mode.
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest revoke', env=env)
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', env=env)
+        self.assertEqual(r.stdout.strip(), 'begin')
+
+    def test_givenRecordedCheckout_whenLivePrerequisitesAsserted_thenTheHostMustRunRcsPinnedCommit(self):
+        for tag, digit in (('v0.3.2', 'b'), ('v0.3.1', 'c')):
+            release = self.root / f'release-{tag}'
+            release.mkdir()
+            for name in ('image-digest.txt', 'postgres-image-digest.txt', 'keycloak-image-digest.txt', 'frontend-image-digest.txt'):
+                (release / name).write_text(f'{digit}-{name}\n')
+        self.checkpoint('07').write_text('2026-12-14T08:07:00Z PASS\n')
+        installed = ''.join(f'b-{n}\n' for n in ('image-digest.txt', 'postgres-image-digest.txt', 'keycloak-image-digest.txt',
+                                                  'frontend-image-digest.txt')) + 'c-image-digest.txt\n'
+        mocks = r"""
+ssh() {
+    case "$*" in
+        *rev-parse*) echo "$FIX_HEAD" ;;
+        *status*) : ;;
+        *"sudo -n cat"*) printf '%s' "$FIX_INSTALLED" ;;
+        *) echo "unexpected ssh: $*" >&2; return 1 ;;
+    esac
+}
+"""
+        for head, ok in ((V032, True), (V031, False), (V030, False)):
+            with self.subTest(head=head[:8]):
+                self.bash(mocks + 'assert_live_prereqs', success=ok, env=dict(FIX_HEAD=head, FIX_INSTALLED=installed))
+
+    RELEASE_GATE_MOCKS = MANIFEST_MOCKS + r"""
+cosign() { echo 'cosign: v3.1.6'; }
+gh() {
+    case "$1 $2" in
+        "run list") printf '%s\n' "$FIX_RUNS" ;;
+        "release view")
+            if [ "$3" = "${FIX_UNPUBLISHED:-}" ]; then printf '{"tagName":"%s","isDraft":false,"publishedAt":null}\n' "$3"
+            else printf '{"tagName":"%s","isDraft":false,"publishedAt":"2026-12-14T17:53:28Z"}\n' "$3"; fi ;;
+        *) echo "unexpected gh: $*" >&2; return 1 ;;
+    esac
+}
+download_release() { echo "CALL download_release $1"; mkdir -p "$2"; }
+release_hashes() { :; }
+"""
+
+    @staticmethod
+    def release_runs(*tags):
+        commits = {'v0.3.0': V030, 'v0.3.1': V031, 'v0.3.2': V032}
+        return json.dumps([dict(status='completed', conclusion='success', headSha=commits[t], event='push', headBranch=t)
+                           for t in tags])
+
+    def test_givenRollbackOrCandidateGateFails_whenReleasesDownloaded_thenRefusedBeforeAnyDownload(self):
+        good = dict(FIX_RUNS=self.release_runs('v0.3.1', 'v0.3.2'))
+        r = self.bash(self.RELEASE_GATE_MOCKS + 'download_and_verify_releases', env=good)
+        self.assertEqual(self.calls(r), ['download_release v0.3.2', 'download_release v0.3.1'])
+        self.assertEqual((self.root / 'release-v0.3.2' / 'rc-commit.txt').read_text(), V032 + '\n')
+        cases = {
+            'no N1 tag-push run': dict(FIX_RUNS=self.release_runs('v0.3.2')),
+            'no RC tag-push run': dict(FIX_RUNS=self.release_runs('v0.3.1')),
+            'N1 tag moved': dict(good, FIX_MOVED_TAG='v0.3.1'),
+            'RC tag moved': dict(good, FIX_MOVED_TAG='v0.3.2'),
+            'RC not published': dict(good, FIX_UNPUBLISHED='v0.3.2'),
+            'N1 not published': dict(good, FIX_UNPUBLISHED='v0.3.1'),
+        }
+        for name, env in cases.items():
+            with self.subTest(case=name):
+                r = self.bash(self.RELEASE_GATE_MOCKS + 'download_and_verify_releases', success=False, env=env)
+                self.assertEqual(self.calls(r), [])
+
+    def test_givenRollbackGateFails_whenPreflightRuns_thenRefusedBeforeTheOperatorConfirms(self):
+        (self.fakes / 'jq').write_text('#!/bin/sh\ncat >/dev/null\nexit 0\n')  # the account check only
+        (self.fakes / 'jq').chmod(0o755)
+        mocks = self.RELEASE_GATE_MOCKS + r"""
+az() {
+    case "$*" in
+        *"group show"*) echo Succeeded ;;
+        *"storage account show"*) echo hookrelay-staging ;;
+        *"account show"*) echo '{}' ;;
+        *"vm show"*) echo fixture-id ;;
+        *) echo "unexpected az: $*" >&2; return 1 ;;
+    esac
+}
+confirm() { echo "CALL confirm"; }
+"""
+        good = dict(FIX_RUNS=self.release_runs('v0.3.1', 'v0.3.2'))
+        self.assertEqual(self.calls(self.bash(mocks + 'preflight', env=good)), ['confirm'])
+        for name, env in {'N1 tag moved': dict(good, FIX_MOVED_TAG='v0.3.1'),
+                          'no N1 tag-push run': dict(FIX_RUNS=self.release_runs('v0.3.2')),
+                          'RC not published': dict(good, FIX_UNPUBLISHED='v0.3.2')}.items():
+            with self.subTest(case=name):
+                r = self.bash(mocks + 'preflight', success=False, env=env)
+                self.assertEqual(self.calls(r), [])
+
+    def test_givenSymlinkedSupersededDirectory_whenCheckpointsSuperseded_thenRefusedAndNothingMoves(self):
+        self.legacy_state()
+        elsewhere = self.root / 'elsewhere'
+        elsewhere.mkdir()
+        for link in ('superseded', 'superseded/v0.3.0'):
+            with self.subTest(link=link):
+                shutil.rmtree(self.state / 'superseded', ignore_errors=True)
+                (self.state / 'superseded').unlink(missing_ok=True)
+                if link == 'superseded/v0.3.0':
+                    (self.state / 'superseded').mkdir()
+                (self.state / link).symlink_to(elsewhere)
+                r = self.bash('supersede_candidate_checkpoints v0.3.0', success=False)
+                self.assertIn('symlinked state directory refused', r.stderr)
+                self.assertTrue(self.checkpoint('06').exists())
+                self.assertEqual(list(elsewhere.iterdir()), [])
+                (self.state / link).unlink()
+
+    def test_givenDraftOrOtherRelease_whenPublishedChecked_thenRefused(self):
+        mock = r"""gh() { printf '%s\n' "$FIX_RELEASE"; }"""
+        ok = dict(tagName='v0.3.2', isDraft=False, publishedAt='2026-12-14T17:53:28Z')
+        cases = {'published': (ok, True), 'draft with a date': (dict(ok, isDraft=True), False),
+                 'unpublished': (dict(ok, publishedAt=None), False), 'other tag': (dict(ok, tagName='v0.3.1'), False),
+                 'missing draft flag': ({k: v for k, v in ok.items() if k != 'isDraft'}, False)}
+        for name, (release, success) in cases.items():
+            with self.subTest(case=name):
+                self.bash(mock + '\nassert_release_published v0.3.2', success=success, env=dict(FIX_RELEASE=json.dumps(release)))
+
+    # ==================== CANDIDATE EXAMPLE, NOT MAIN'S ====================
+
+    def test_givenMainsExampleWithLaterKeys_whenTheCandidatesEnvironmentIsValidated_thenOnlyTheCandidatesKeysPass(self):
+        # Given: the runner runs from main, whose example gained keys after v0.3.2 (v0.4.0's Keycloak SMTP)
+        checkout = (SCRIPT.parent.parent / 'deploy' / '.env.prod.example').read_text()
+        later = [k for k in re.findall(r'^([A-Z][A-Z0-9_]*)=', checkout, re.M) if k not in CANDIDATE_EXAMPLE_KEYS]
+        if not later:
+            self.skipTest("main's example has no key beyond the candidates' 38; nothing to tell apart")
+        env = self.staging_env()
+
+        # When / Then: the 38 keys of v0.3.2's example are exactly what passes
+        r = self.bash('make_env_file', env=env)
+        self.assertIn('38 keys match release example', r.stdout)
+        for key in later:
+            with self.subTest(key=key):
+                path = self.state / 'staging.env'
+                path.write_text(path.read_text() + f'{key}=\n')
+                r = self.bash('make_env_file', success=False, env=env)
+                self.assertIn('environment keys differ from v0.3.2 example (expected 38, got 39)', r.stderr)
+                path.write_text(path.read_text().replace(f'{key}=\n', ''))
+
+        # And the upgrade refuses a recorded file with main's keys before anything reaches the host
+        env, recorded = self.upgrade_env()
+        (self.state / 'staging.env').write_text(recorded + ''.join(f'{key}=\n' for key in later))
+        r = self.bash(self.ENV_MOCKS + 'upgrade_env_file', success=False, env=env)
+        self.assertIn('environment keys differ from v0.3.2 example', r.stderr)
+        self.assertFalse((self.root / 'scp.calls').exists())
 
 if __name__ == '__main__': unittest.main(verbosity=2)
