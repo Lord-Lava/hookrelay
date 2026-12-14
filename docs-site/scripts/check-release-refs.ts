@@ -137,6 +137,7 @@ function knownPath(named: string, templates: Iterable<string>): boolean {
   for (const template of templates) if (fitsTemplate(named, template)) return true;
   return false;
 }
+const PATH_TOKEN = /\/v1\/[^\s"'?#<>)\]\\]*/g;
 const REFERENCE_LINK = /\shref="(\/api\/[a-z0-9-]+\/[a-z0-9-]+\/)(?:#[^"]*)?"/g;
 
 /** The problems of one built page (its route and HTML) against the release's contract and the future identifiers. */
@@ -161,23 +162,30 @@ export function pageProblems(route: string, html: string, release: ContractIdent
   const named = new Set<string>();
   for (const match of text.matchAll(SIGNATURE)) {
     const [method, pathTemplate] = [match[1]!, match[2]!];
-    const templates = [...release.signatures].filter((signature) => signature.startsWith(`${method === 'HEAD' ? 'GET' : method} `))
+    const asGet = method === 'HEAD' ? 'GET' : method;
+    const templates = [...release.signatures].filter((signature) => signature.startsWith(`${asGet} `))
       .map((signature) => signature.slice(signature.indexOf(' ') + 1));
-    if (!knownPath(pathTemplate, templates)) {
+    // A fixed path of the later contract is a future reference even where a release parameter would fit it.
+    if (future.signatures.has(`${asGet} ${pathTemplate}`) || !knownPath(pathTemplate, templates)) {
       once('operation', `${method} ${pathTemplate}`);
       named.add(pathTemplate);
     }
   }
   for (const code of codes) {
-    const pathTemplate = /^\/v1\/[^\s?#]*/.exec(code)?.[0];
-    if (pathTemplate !== undefined && pathTemplate === code.split('?')[0] && !knownPath(pathTemplate, release.paths) && !named.has(pathTemplate)) {
-      once('path', pathTemplate);
-      named.add(pathTemplate);
+    // Every /v1/ path token of a code element: a span that is a path, or a path in a curl line, where a
+    // shell variable ($ENDPOINT_ID) stands in a parameter segment. A whole token is judged, so a later
+    // path that is a prefix of a release path is not found inside it.
+    const wholeSpan = /^\/v1\/[^\s?#]*/.exec(code)?.[0];
+    for (const match of code.matchAll(PATH_TOKEN)) {
+      const token = match[0].replace(/[.,:;!]+$/, '');
+      if (named.has(token)) continue;
+      const laterPath = future.paths.has(token) || (!knownPath(token, release.paths) && knownPath(token, future.paths));
+      const unknownSpan = token === wholeSpan && wholeSpan === code.split('?')[0] && !knownPath(token, release.paths);
+      if (laterPath || unknownSpan) {
+        once('path', token);
+        named.add(token);
+      }
     }
-  }
-  // A path of the later contract anywhere inside a code element (a curl line of a code block).
-  for (const pathTemplate of future.paths) {
-    if (!named.has(pathTemplate) && codes.some((code) => code.includes(pathTemplate))) once('path', pathTemplate);
   }
   for (const match of html.matchAll(REFERENCE_LINK)) {
     if (!release.referenceRoutes.has(match[1]!)) once('reference page of', match[1]!);

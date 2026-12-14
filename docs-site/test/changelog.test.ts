@@ -2,7 +2,7 @@
 // tag, consistent frontmatter and sections, and a built index that lists exactly the build's entries.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { check, documentedTags, type ChangelogInputs } from '../scripts/check-changelog.ts';
+import { check, documentedTags, erratumChangelogFiles, type ChangelogInputs } from '../scripts/check-changelog.ts';
 import { page } from './support.ts';
 
 function entry(tag: string, body = '## Added\n\n- Something.\n', extra = ''): { file: string; source: string } {
@@ -139,6 +139,8 @@ describe('changelog', () => {
     const cases: [string, (value: ChangelogInputs) => void][] = [
       ['index.mdx', () => {}],
       ['v0.3.0.md', () => {}],
+      // a file in a subdirectory is never one of the entries (DD.4 short re-review N1-b)
+      ['sub/v0.3.3.md', () => {}],
       // the erratum moves the next release's entry into v0.3.2's build
       ['v0.3.3.md', (value) => { value.entries[2] = { file: 'v0.3.3.md', source: entry('v0.3.3').source.replace('since: 0.3.3', 'since: 0.3.2') }; }],
     ];
@@ -147,5 +149,26 @@ describe('changelog', () => {
       assert.ok(problems.includes(`changelog: an erratum never changes the changelog, but the docs commit changed ${changelog}/${file} since v0.3.2`), `${file}: ${problems.join('\n')}`);
     }
   });
-});
 
+  test('givenChangedRenamedAndUntrackedFiles_whenErratumChangesListed_thenEveryOneIsListed', () => {
+    // Given: git answers for a committed change, a rename (listed under both names) and an untracked new entry
+    const calls: string[][] = [];
+    const git = (...args: string[]) => {
+      calls.push(args);
+      if (args[0] === 'diff') return 'docs-site/src/content/docs/changelog/v0.3.1.md\ndocs-site/src/content/docs/changelog/old.md\ndocs-site/src/content/docs/changelog/new.md\n';
+      if (args[0] === 'ls-files') return 'docs-site/src/content/docs/changelog/v0.3.2.md\n';
+      return '';
+    };
+
+    // When
+    const files = erratumChangelogFiles('v0.3.2', git);
+
+    // Then
+    assert.deepEqual(files, ['docs-site/src/content/docs/changelog/new.md', 'docs-site/src/content/docs/changelog/old.md',
+      'docs-site/src/content/docs/changelog/v0.3.1.md', 'docs-site/src/content/docs/changelog/v0.3.2.md']);
+    assert.deepEqual(calls, [
+      ['diff', '--name-only', '--no-renames', 'v0.3.2', '--', 'docs-site/src/content/docs/changelog'],
+      ['ls-files', '--others', '--exclude-standard', '--', 'docs-site/src/content/docs/changelog'],
+    ]);
+  });
+});

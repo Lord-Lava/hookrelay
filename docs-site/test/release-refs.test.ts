@@ -129,4 +129,35 @@ describe('future references of a release build', () => {
     assert.deepEqual(run({ '/z/index.html': page('<p><code>GET /v1/widgets/wd_1</code></p>') }, projection()),
       ["release-refs: /z/index.html names the operation GET /v1/widgets/wd_1, which the documented release's contract does not have"]);
   });
+
+  // ==================== SHORT RE-REVIEW FIXES (N3-a, N3-b, N3-c) ====================
+
+  test('givenFuturePathWithAShellVariableInACurlLine_whenBuiltForOlderTag_thenFails', () => {
+    // Given: the repository's curl samples put a shell variable where the parameter goes
+    const pages = { '/x/index.html': page('<pre><code>curl --request POST "$API_BASE/v1/endpoints/$ENDPOINT_ID/pause" --header "Authorization: Bearer $KEY"</code></pre>') };
+
+    // Then
+    assert.deepEqual(run(pages), ["release-refs: /x/index.html names the path /v1/endpoints/$ENDPOINT_ID/pause, which the documented release's contract does not have"]);
+  });
+
+  test('givenReleasePathThatExtendsALaterPath_whenNamedInACodeElement_thenNotAFutureReference', () => {
+    // Given: the later contract adds /v1/endpoints (a prefix of the release's /v1/endpoints/{endpointId})
+    const later = projection(true);
+    (later.paths as Record<string, unknown>)['/v1/endpoints'] = { get: { operationId: 'listEndpoints', tags: ['endpoints'], security: [], responses: { '200': { description: 'OK' } } } };
+
+    // Then
+    assert.deepEqual(run({ '/y/index.html': page('<pre><code>curl "$API_BASE/v1/endpoints/$ENDPOINT_ID"</code></pre>') }, later), []);
+  });
+
+  test('givenLaterFixedPathThatAReleaseParameterWouldFit_whenNamedInProse_thenFails', () => {
+    // Given: the later contract adds GET /v1/endpoints/stats; the release has GET /v1/endpoints/{endpointId}
+    const later = projection(true);
+    (later.paths as Record<string, unknown>)['/v1/endpoints/stats'] = { get: { operationId: 'endpointStats', tags: ['endpoints'], security: [], responses: { '200': { description: 'OK' } } } };
+
+    // When
+    const problems = run({ '/z/index.html': page('<p>Send GET /v1/endpoints/stats for the totals.</p>') }, later);
+
+    // Then
+    assert.deepEqual(problems, ["release-refs: /z/index.html names the operation GET /v1/endpoints/stats, which the documented release's contract does not have"]);
+  });
 });

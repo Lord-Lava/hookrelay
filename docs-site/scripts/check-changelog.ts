@@ -10,7 +10,7 @@
 // release that was never tagged (an entry written for a version that the next release did not take),
 // and when its docs commit is later than the tag (an erratum, Section 8.3) the release's changelog
 // must not differ from the tag's: the index and every entry the build keeps are unchanged and none is
-// deleted (the working tree is compared with the tag, so an uncommitted change counts); an entry of a
+// deleted (the working tree is compared with the tag, so an uncommitted or untracked file counts); an entry of a
 // later release, which the build drops, may exist. Each entry's frontmatter names its release (`release`,
 // `title`, `since` and `slug` agree with the file name) and the contract version it documents
 // (`contractVersion`), which must equal info.version of docs/openapi.yaml at that tag (an entry of a
@@ -33,6 +33,8 @@ import { compareVersions, frontmatterRange, inRelease } from '../src/release-fil
 export const FIRST_DOCUMENTED = 'v0.3.1';
 export const SECTIONS = ['Added', 'Changed', 'Deprecated', 'Removed', 'Fixed', 'Security'] as const;
 export const CHANGELOG_DIRECTORY = path.join(SITE_ROOT, 'src', 'content', 'docs', 'changelog');
+/** The same directory as a repository path (git's paths). */
+export const CHANGELOG_REPO_PATH = 'docs-site/src/content/docs/changelog';
 const TAG = /^v\d+\.\d+\.\d+$/;
 
 export interface ChangelogEntry {
@@ -84,10 +86,23 @@ export function missingEntries(inputs: ChangelogInputs): string[] {
  * does not count (DD.4 re-review N1).
  */
 export function changesReleaseChangelog(file: string, inputs: Pick<ChangelogInputs, 'entries' | 'release'>): boolean {
-  const name = path.posix.basename(file);
-  if (!/\.mdx?$/.test(name) || /^index\.mdx?$/.test(name)) return true;
+  const name = path.posix.relative(CHANGELOG_REPO_PATH, file);
+  // A file in a subdirectory (or outside the directory) is never one of the entries.
+  if (name.includes('/') || !/\.mdx?$/.test(name) || /^index\.mdx?$/.test(name)) return true;
   const entry = inputs.entries.find((candidate) => candidate.file === name);
   return entry === undefined || inRelease(frontmatterRange(entry.source), inputs.release);
+}
+
+/**
+ * The changelog files that differ between the release tag and the working tree: committed and
+ * uncommitted changes (renames listed under both names) and untracked files.
+ */
+export function erratumChangelogFiles(release: string, git: (...args: string[]) => string): string[] {
+  const lines = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean);
+  return [...new Set([
+    ...lines(git('diff', '--name-only', '--no-renames', release, '--', CHANGELOG_REPO_PATH)),
+    ...lines(git('ls-files', '--others', '--exclude-standard', '--', CHANGELOG_REPO_PATH)),
+  ])].sort();
 }
 
 export function check(inputs: ChangelogInputs): string[] {
@@ -185,7 +200,7 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
   // An erratum: a release build from a docs commit later than the tag (Section 8.3).
   const erratumChangelogChanges = release !== null && git('rev-parse', `${release}^{commit}`) !== git('rev-parse', 'HEAD^{commit}')
-    ? git('diff', '--name-only', release, '--', 'docs-site/src/content/docs/changelog').split('\n').filter(Boolean) : [];
+    ? erratumChangelogFiles(release, (...args) => execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8' })) : [];
   const inputs = { entries, tags, release, contractVersions, current,
     changelogPage: page === null ? undefined : page.toString('utf8'), builtRoutes: builtRoutes(dist), erratumChangelogChanges };
   const problems = check(inputs);
