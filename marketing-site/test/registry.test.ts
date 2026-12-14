@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { claims } from '../src/content/claims.ts';
 import { PROGRAMME_WORDS } from '../src/content/programme.ts';
+import { forbiddenIn } from '../scripts/lib/forbidden.ts';
 import { registryCopy } from '../scripts/registry.ts';
 
 const published = new Set(claims.filter((claim) => claim.status === 'published').map((claim) => claim.id));
@@ -25,4 +26,12 @@ test('givenRegistry_whenLabelEntriesChecked_thenTheyNameNoClaims', () => {
 
 test('givenRegistry_whenNonProgrammeEntriesChecked_thenNoneUsesProgrammeWording', () => {
   assert.deepEqual(copy.filter((entry) => entry.kind !== 'programme' && entry.kind !== 'claim' && PROGRAMME_WORDS.test(entry.text)).map((entry) => entry.text), []);
+});
+
+test('givenRegistry_whenEveryEntryOutsideTheClaimsChecked_thenNoneMatchesTheForbiddenList', () => {
+  // The forbidden list over the sources as well as the build (review finding R11): verbatim claims
+  // are the only exemption, as on the pages.
+  const problems = copy.filter((entry) => entry.kind !== 'claim')
+    .flatMap((entry) => forbiddenIn(entry.text).map((hit) => `${hit.why} "${hit.match}": ${entry.text}`));
+  assert.deepEqual(problems, []);
 });

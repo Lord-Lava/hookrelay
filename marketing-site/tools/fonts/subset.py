@@ -1,26 +1,26 @@
 """Subsets the pinned upstream fonts for the marketing site (run by build-fonts.sh in a container).
 
-Usage: python3 subset.py SOURCE_DIR OUT_DIR
+Usage: python3 subset.py SOURCE_DIR OUT_DIR COVERAGE_FILE
 
-Ranges: Google Fonts' "latin" and "latin-ext" subsets, plus the arrows and box-drawing points the
-figures use. Layout features: the defaults plus tnum (tabular figures for timings) and case; the mono
-drops its ligature features because the site sets font-variant-ligatures: none.
+Ranges: unicode-ranges.txt (Google Fonts' "latin" and "latin-ext" subsets, plus the arrows, marks
+and operators the figures use). Layout features: the defaults plus tnum (tabular figures for
+timings) and case; the mono drops its ligature features because the site sets
+font-variant-ligatures: none. COVERAGE_FILE receives the code points each built file maps, which
+scripts/check-glyphs.ts compares with the text of every page.
 """
 import io
 import sys
+from pathlib import Path
 from fontTools import subset
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
-LATIN = ("U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,"
-         "U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD")
-LATIN_EXT = ("U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1D00-1DBF,U+1E00-1E9F,"
-             "U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF")
-EXTRA = "U+2190-2199,U+2713,U+2715,U+00B1,U+00D7"
+RANGES = Path(__file__).with_name("unicode-ranges.txt")
 
 
 def unicodes():
-    return subset.parse_unicodes(",".join([LATIN, LATIN_EXT, EXTRA]))
+    lines = [line.strip() for line in RANGES.read_text(encoding="utf-8").splitlines()]
+    return subset.parse_unicodes(",".join(line for line in lines if line and not line.startswith("#")))
 
 
 def build(source, out, limits, features_add, features_drop):
@@ -46,10 +46,30 @@ def build(source, out, limits, features_add, features_drop):
     subsetter.subset(font)
     font.flavor = "woff2"
     font.save(out)
+    return sorted(font.getBestCmap())
 
 
-src, dst = sys.argv[1], sys.argv[2]
-build(f"{src}/AtkinsonHyperlegibleNext-wght.ttf", f"{dst}/atkinson-hyperlegible-next-latin-wght.woff2",
-      {"wght": (400, 800)}, ["tnum", "case", "zero"], [])
-build(f"{src}/jbm/fonts/variable/JetBrainsMono[wght].ttf", f"{dst}/jetbrains-mono-latin-wght.woff2",
-      {"wght": (400, 600)}, [], ["liga", "calt", "clig", "dlig"])
+def ranges(points):
+    spans, start, previous = [], None, None
+    for point in points:
+        if start is None:
+            start = previous = point
+        elif point == previous + 1:
+            previous = point
+        else:
+            spans.append((start, previous))
+            start = previous = point
+    if start is not None:
+        spans.append((start, previous))
+    return ",".join(f"U+{a:04X}" if a == b else f"U+{a:04X}-{b:04X}" for a, b in spans)
+
+
+src, dst, coverage = sys.argv[1], sys.argv[2], sys.argv[3]
+sans = build(f"{src}/AtkinsonHyperlegibleNext-wght.ttf", f"{dst}/atkinson-hyperlegible-next-latin-wght.woff2",
+             {"wght": (400, 800)}, ["tnum", "case", "zero"], [])
+mono = build(f"{src}/jbm/fonts/variable/JetBrainsMono[wght].ttf", f"{dst}/jetbrains-mono-latin-wght.woff2",
+             {"wght": (400, 600)}, [], ["liga", "calt", "clig", "dlig"])
+with open(coverage, "w", encoding="utf-8") as handle:
+    handle.write("# Code points mapped by each built subset (written by subset.py; do not edit).\n")
+    handle.write(f"atkinson-hyperlegible-next-latin-wght.woff2 {ranges(sans)}\n")
+    handle.write(f"jetbrains-mono-latin-wght.woff2 {ranges(mono)}\n")

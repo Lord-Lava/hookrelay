@@ -20,7 +20,7 @@ const l = lifecycle.labels;
 <figure class="instrument" aria-labelledby="fig1-title">
   <div class="instrument__bar">
     <p class="instrument__label">
-      <span class="instrument__number">{lifecycle.figureLabel.text}</span>
+      <span class="instrument__number">{lifecycle.figureLabel.text}</span>{' '}
       <span id="fig1-title" class="instrument__title">{lifecycle.title.text}</span>
     </p>
     <ul class="instrument__legend" aria-label={chrome.legend.text}>
@@ -32,17 +32,17 @@ const l = lifecycle.labels;
   </div>
 
   <div class="instrument__stage">
-    <svg class="fig fig--wide" viewBox="0 0 1216 344" role="img" aria-labelledby="fig1-title fig1-desc-wide">
+    <svg class="fig fig--wide" viewBox="0 0 1216 352" role="img" aria-labelledby="fig1-title fig1-desc-wide">
       <desc id="fig1-desc-wide">{lifecycle.description.text}</desc>
 
       <g class="regions">
         <text class="t-head" x="24" y="28">{l.yourSystem.text}</text>
         <text class="t-head" x="240" y="28">{l.productRegion.text}</text>
         <text class="t-head" x="808" y="28">{l.endpoints.text}</text>
-        <Step n={4} x={1052} y={24} />
+        <Step n={5} x={1052} y={24} />
         <text class="t-head" x="1066" y="28">{l.outcome.text}</text>
         <path class="rule" d="M24 42 H1208" />
-        <path class="rule" d="M216 42 V118 M216 240 V336" />
+        <path class="rule" d="M216 42 V118 M216 262 V336" />
         <text class="t-small detail" x="826" y="62">{l.signed.text}</text>
       </g>
 
@@ -59,6 +59,7 @@ const l = lifecycle.labels;
         <path class="route route--trunk" d="M256 182 H185" />
         <polygon class="head head--trunk" points="176,182 185,177.5 185,186.5" />
         <text class="t-code" x="216" y="224" text-anchor="middle">{l.accepted.text}</text>
+        <Step n={3} x={216} y={244} />
 
         <rect class="node" x="256" y="132" width="140" height="72" rx="6" />
         <path class="node__highlight" d="M262 132.5 H390" />
@@ -91,7 +92,7 @@ const l = lifecycle.labels;
 
       <g class="fanout">
         <path class="route route--trunk" d="M652 184 H712" />
-        <Step n={3} x={680} y={166} />
+        <Step n={4} x={680} y={166} />
         <text class="t-small" x="662" y="208">{l.fanOut.text}</text>
         <path class="route" d="M712 184 L796 100 H800" />
         <path class="route" d="M712 184 H800" />
@@ -101,18 +102,18 @@ const l = lifecycle.labels;
 
       <g class="lanes">
         <g class="lane" data-lane="a">
-          <path class="route" d="M808 100 H1056" />
+          <path class="route" d="M808 100 H1032" />
           <g class="bullet"><circle cx="808" cy="100" r="11" /><text x="808" y="104">A</text></g>
           <text class="t-label" x="826" y="86">{l.endpointA.text}</text>
           <Glyph kind="delivered" x={900} y={100} />
           <text class="t-code detail" x="900" y="124" text-anchor="middle">{l.code200.text}</text>
-          <rect class="pill pill--delivered" x="1056" y="88" width="150" height="24" rx="12" />
-          <Glyph kind="delivered" x={1072} y={100} size={0.72} />
-          <text class="pill-text pill-text--delivered" x="1084" y="104">{l.delivered.text}</text>
+          <rect class="pill pill--delivered" x="1032" y="88" width="176" height="24" rx="12" />
+          <Glyph kind="delivered" x={1048} y={100} size={0.72} />
+          <text class="pill-text pill-text--delivered" x="1060" y="104">{l.delivered.text}</text>
         </g>
 
         <g class="lane" data-lane="b">
-          <path class="route" d="M808 184 H1056" />
+          <path class="route" d="M808 184 H1032" />
           <g class="bullet"><circle cx="808" cy="184" r="11" /><text x="808" y="188">B</text></g>
           <text class="t-label" x="826" y="170">{l.endpointB.text}</text>
           <Glyph kind="retry" x={900} y={184} />
@@ -124,9 +125,9 @@ const l = lifecycle.labels;
           <text class="t-code detail" x="960" y="208" text-anchor="middle">{l.timeout.text}</text>
           <text class="t-code detail" x="1020" y="208" text-anchor="middle">{l.code200.text}</text>
           <text class="t-small detail" x="990" y="222" text-anchor="middle">{l.sameId.text}</text>
-          <rect class="pill pill--delivered" x="1056" y="172" width="150" height="24" rx="12" />
-          <Glyph kind="delivered" x={1072} y={184} size={0.72} />
-          <text class="pill-text pill-text--delivered" x="1084" y="188">{l.delivered.text}</text>
+          <rect class="pill pill--delivered" x="1032" y="172" width="176" height="24" rx="12" />
+          <Glyph kind="delivered" x={1048} y={184} size={0.72} />
+          <text class="pill-text pill-text--delivered" x="1060" y="188">{l.delivered.text}</text>
         </g>
 
         <g class="lane" data-lane="c">
@@ -134,26 +135,26 @@ const l = lifecycle.labels;
           <g class="bullet"><circle cx="808" cy="262" r="11" /><text x="808" y="266">C</text></g>
           <text class="t-label" x="826" y="248">{l.endpointC.text}</text>
           <Glyph kind="dead" x={900} y={262} />
-          <text class="t-small" x="928" y="254">{l.cycle0.text}</text>
           <text class="t-code detail" x="900" y="286" text-anchor="middle">{l.code410.text}</text>
-          <rect class="pill pill--dead" x="1056" y="250" width="150" height="24" rx="12" />
-          <Glyph kind="dead" x={1072} y={262} size={0.72} />
-          <text class="pill-text pill-text--dead" x="1084" y="266">{l.deadLettered.text}</text>
+          <rect class="pill pill--dead" x="1032" y="250" width="176" height="24" rx="12" />
+          <Glyph kind="dead" x={1048} y={262} size={0.72} />
+          <text class="pill-text pill-text--dead" x="1060" y="266">{l.deadCycle0.text}</text>
 
           <Glyph kind="dead" x={970} y={304} size={0.85} />
-          <path class="route route--replay" d="M980 304 H1056" />
+          <path class="route route--replay" d="M980 304 H1032" />
           <Glyph kind="delivered" x={1020} y={304} />
           <text class="t-code detail" x="1020" y="294" text-anchor="middle">{l.code200.text}</text>
-          <Step n={5} x={966} y={330} />
+          <Step n={6} x={966} y={330} />
           <text class="t-small t-accent" x="980" y="334">{l.replayCycle1.text}</text>
-          <rect class="pill pill--delivered" x="1056" y="292" width="150" height="24" rx="12" />
-          <Glyph kind="delivered" x={1072} y={304} size={0.72} />
-          <text class="pill-text pill-text--delivered" x="1084" y="308">{l.cycle1Delivered.text}</text>
+          <rect class="pill pill--delivered pill--final" x="1032" y="292" width="176" height="24" rx="12" />
+          <Glyph kind="delivered" x={1048} y={304} size={0.72} />
+          <text class="pill-text pill-text--delivered" x="1060" y="308">{l.cycle1Delivered.text}</text>
+          <text class="t-small t-final" x="1120" y="334" text-anchor="middle">{l.final.text}</text>
         </g>
       </g>
     </svg>
 
-    <svg class="fig fig--narrow" viewBox="0 0 360 556" role="img" aria-labelledby="fig1-title fig1-desc-narrow">
+    <svg class="fig fig--narrow" viewBox="0 0 360 610" role="img" aria-labelledby="fig1-title fig1-desc-narrow">
       <desc id="fig1-desc-narrow">{lifecycle.description.text}</desc>
 
       <rect class="node" x="12" y="12" width="156" height="60" rx="6" />
@@ -164,13 +165,13 @@ const l = lifecycle.labels;
       <rect class="node" x="192" y="12" width="156" height="60" rx="6" />
       <text class="t-title" x="206" y="38">{l.accept.text}</text>
       <text class="t-label" x="206" y="58">{l.validate.text}</text>
-      <path class="route route--trunk" d="M192 54 H175" />
-      <polygon class="head head--trunk" points="168,54 176,50 176,58" />
-      <text class="t-code" x="12" y="90">{l.accepted.text}</text>
+      <path class="route route--trunk" d="M60 100 V81" />
+      <polygon class="head head--trunk" points="60,72 56,81 64,81" />
+      <text class="t-code" x="70" y="91">{l.accepted.text}</text>
       <path class="route route--trunk" d="M270 72 V93" />
       <polygon class="head head--trunk" points="270,100 266,92 274,92" />
 
-      <rect class="node node--store" x="12" y="100" width="336" height="118" rx="6" />
+      <rect class="node node--store" x="12" y="100" width="336" height="150" rx="6" />
       <text class="t-title" x="26" y="124">{l.postgres.text}</text>
       <text class="t-small" x="26" y="146">{l.atAcceptance.text}</text>
       <rect class="row" x="26" y="154" width="140" height="22" rx="3" />
@@ -179,8 +180,12 @@ const l = lifecycle.labels;
       <text class="t-mono" x="186" y="169">{l.publishIntent.text}</text>
       <path class="rule rule--split" d="M24 188 H336" />
       <text class="t-small" x="26" y="208">{l.later.text}</text>
+      <rect class="row row--later" x="26" y="216" width="308" height="22" rx="3" />
+      <text class="t-small" x="36" y="231">{l.deliveries.text}</text>
+      <text class="t-small" x="44" y="272">{l.storedNote1.text} {l.storedNote2.text}</text>
+      <g transform="translate(0 54)">
 
-      <path class="route route--trunk" d="M30 218 V446" />
+      <path class="route route--trunk" d="M30 196 V446" />
       <text class="t-small" x="44" y="240">{l.fanOut.text}</text>
       <text class="t-small detail" x="100" y="240">{l.signed.text}</text>
 
@@ -213,20 +218,21 @@ const l = lifecycle.labels;
       <path class="route" d="M30 446 H44" />
       <g class="bullet"><circle cx="54" cy="446" r="10" /><text x="54" y="450">C</text></g>
       <text class="t-label" x="70" y="422">{l.endpointC.text}</text>
-      <rect class="pill pill--dead" x="222" y="408" width="126" height="22" rx="11" />
-      <Glyph kind="dead" x={236} y={419} size={0.66} />
-      <text class="pill-text pill-text--dead" x="247" y="423">{l.deadLettered.text}</text>
+      <rect class="pill pill--dead" x="196" y="408" width="152" height="22" rx="11" />
+      <Glyph kind="dead" x={210} y={419} size={0.66} />
+      <text class="pill-text pill-text--dead" x="221" y="423">{l.deadCycle0.text}</text>
       <path class="route" d="M64 446 H130 L180 496 H186" />
       <Glyph kind="dead" x={120} y={446} />
-      <text class="t-small" x="140" y="438">{l.cycle0.text}</text>
       <text class="t-code detail" x="104" y="472" text-anchor="middle">{l.code410.text}</text>
       <Glyph kind="dead" x={196} y={496} size={0.85} />
       <path class="route route--replay" d="M206 496 H348" />
       <text class="t-small t-accent" x="214" y="486">{l.replayCycle1.text}</text>
       <Glyph kind="delivered" x={300} y={496} />
-      <rect class="pill pill--delivered" x="208" y="520" width="140" height="22" rx="11" />
-      <Glyph kind="delivered" x={222} y={531} size={0.66} />
-      <text class="pill-text pill-text--delivered" x="233" y="535">{l.cycle1Delivered.text}</text>
+      <rect class="pill pill--delivered pill--final" x="196" y="520" width="152" height="22" rx="11" />
+      <Glyph kind="delivered" x={210} y={531} size={0.66} />
+      <text class="pill-text pill-text--delivered" x="221" y="535">{l.cycle1Delivered.text}</text>
+      <text class="t-small t-final" x="272" y="558" text-anchor="middle">{l.final.text}</text>
+      </g>
     </svg>
   </div>
 

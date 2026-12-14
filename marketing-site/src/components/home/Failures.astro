@@ -1,8 +1,9 @@
 ---
 // Chapter 3, "Failures stay where you can see them.": the screenshot frame leads (reversed
-// composition), the text follows. The frame waits for the DD.3 capture; it is never a drawn screen.
+// composition), the text follows. Figure 4 is a labelled technical figure until the DD.3 dashboard
+// capture exists (ScreenshotPlate keeps the frame for MW.7); it is never a drawn product screen.
 import ChapterIndex from '../ChapterIndex.astro';
-import ScreenshotPlate from '../ScreenshotPlate.astro';
+import DeliveryRecord from '../DeliveryRecord.astro';
 import { routes } from '../../config/site.ts';
 import { failures as f } from '../../content/home.ts';
 ---
@@ -12,8 +13,7 @@ import { failures as f } from '../../content/home.ts';
     <ChapterIndex n={3} name={f.chapter.text} of={f.of.text} />
     <div class="failures__grid">
       <div class="failures__shot">
-        <ScreenshotPlate number={f.screenshotLabel.text} title={f.screenshotTitle.text} pending={f.screenshotPending.text}
-          alt={f.screenshotAlt.text} callouts={f.callouts.map((callout) => callout.text)} />
+        <DeliveryRecord />
       </div>
       <div class="failures__text">
         <h2 id="failures-heading" class="display-2">{f.heading.text}</h2>

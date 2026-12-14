@@ -24,23 +24,23 @@ export const lifecycle = {
   description: fact(
     `Your app sends one event. ${product} commits the event and its intent to publish it to PostgreSQL in one transaction, ` +
       'then answers 202 Accepted. Later, fan-out creates one delivery for each of three subscribed endpoints, and every attempt is signed. ' +
-      'Endpoint A succeeds on the first attempt. Endpoint B fails twice, is retried automatically and succeeds on the third attempt. ' +
-      'Endpoint C fails permanently and is dead-lettered. You replay it by hand, which starts a new cycle, and in this example the new cycle succeeds.',
+      'Endpoint A succeeds on the first attempt. Endpoint B fails twice, is retried by default and succeeds on the third attempt. ' +
+      'Endpoint C fails permanently and is dead-lettered in cycle 0. You replay it with a request, which starts cycle 1, and in this example cycle 1 succeeds.',
     'accepted-is-durable', 'subscription-fanout', 'attempt-resigned', 'retried-outcomes', 'retry-intervals', 'dead-letter-when',
     'replay-new-cycle', 'cycles'),
   caption: fact('Illustrative final frame of documented behaviour, not a product screen. Endpoints may receive their deliveries in any order, '
     + 'and a 202 does not mean any endpoint has been called.', 'no-ordering', 'accepted-is-durable'),
   steps: [
     fact('Your app sends one event, with an idempotency key.', 'idempotency-window'),
-    fact(`${product} commits the event and its intent to publish it to PostgreSQL in one transaction, and only then answers 202 Accepted: stored, not yet delivered.`,
-      'accepted-is-durable'),
+    fact(`${product} writes the event and its intent to publish it to PostgreSQL and commits both in one transaction.`, 'accepted-is-durable'),
+    fact('Only then does it answer 202 Accepted: stored, not yet delivered.', 'accepted-is-durable'),
     fact('Later, fan-out creates one delivery for each enabled endpoint subscribed to the event type, and every attempt is signed afresh.',
       'subscription-fanout', 'attempt-resigned'),
-    fact('Endpoint A answers 200: delivered. Endpoint B answers 503 and then times out: both are retried, about 10 seconds and then about 1 minute later, '
-      + 'and the third attempt, with the same webhook-id, gets 200. Endpoint C answers 410, a failure that sending again cannot fix, so its delivery is dead-lettered at once.',
+    fact('Endpoint A answers 200: delivered. Endpoint B answers 503 and then times out: by default both are retried, about 10 seconds and then about 1 minute later, '
+      + 'and the third attempt, with the same webhook-id, gets 200. Endpoint C answers 410, a failure that sending again cannot fix, so its delivery is dead-lettered at once in cycle 0.',
     'only-2xx-delivered', 'retried-outcomes', 'retry-intervals', 'same-webhook-id', 'dead-letter-when'),
-    fact('You replay C’s dead-lettered delivery. Replay is never automatic: it opens a new cycle with the same webhook-id, '
-      + 'and the earlier cycle and its attempts are kept. In this example the new cycle gets 200; a replay can fail again.',
+    fact('You start a replay of C’s dead-lettered delivery with a request. It opens cycle 1 with the same webhook-id, '
+      + 'and cycle 0 and its attempts are kept. In this example cycle 1 gets 200; a replay can fail again.',
     'replay-new-cycle', 'replay-conditions', 'same-webhook-id', 'cycles'),
   ],
   transcriptToggle: ui('Show the steps as text'),
@@ -56,6 +56,9 @@ export const lifecycle = {
     accepted: fact('202 Accepted', 'accepted-is-durable'),
     storedNote1: fact('A 202 means stored,', 'accepted-is-durable'),
     storedNote2: fact('not yet delivered.', 'accepted-is-durable'),
+    // The store is named by the evidence of accepted-is-durable: docs/openapi.yaml at the contract
+    // tag, /v1/events 202 response, "Event committed to PostgreSQL and transactional outbox."
+    // (review finding R27; the 263 KB file is cited, not copied into contract/).
     postgres: ui('PostgreSQL'),
     atAcceptance: fact('At acceptance, one transaction', 'accepted-is-durable'),
     event: ui('event'),
@@ -70,7 +73,7 @@ export const lifecycle = {
     delivered: ui('Delivered'),
     deadLettered: ui('Dead-lettered'),
     retryScheduled: ui('Retry scheduled'),
-    cycle0: fact('cycle 0', 'cycles'),
+    deadCycle0: fact('Dead-lettered, cycle 0', 'dead-letter-when', 'cycles'),
     replayCycle1: fact('you replay: cycle 1', 'replay-new-cycle', 'cycles'),
     cycle1Delivered: fact('Delivered, cycle 1', 'replay-new-cycle', 'cycles'),
     code200: ui('200'),
@@ -80,7 +83,7 @@ export const lifecycle = {
     wait10s: fact('≈10 s', 'retry-intervals'),
     wait1min: fact('≈1 min', 'retry-intervals'),
     sameId: fact('same webhook-id', 'same-webhook-id'),
-    deadLetterKept: fact('kept, with its attempts', 'replay-new-cycle', 'history-lifetime'),
+    final: fact('final', 'replay-new-cycle'),
   },
 } as const;
 
@@ -96,7 +99,7 @@ export const whyBuy = {
     { build: positioning('A durable queue or outbox in front of every send', 'accepted-is-durable'),
       product: fact('Commits each event and its intent to publish it before it answers 202.', 'accepted-is-durable') },
     { build: positioning('Fan-out to each customer endpoint', 'subscription-fanout'),
-      product: fact('Delivers each event to every enabled endpoint subscribed to its exact type.', 'subscription-fanout') },
+      product: fact('Delivers each event to every enabled endpoint subscribed to its exact type when it is fanned out, up to 1000 endpoints per project.', 'subscription-fanout', 'endpoint-limits') },
     { build: positioning('A retry scheduler with backoff, jitter and a deadline', 'retry-schedule'),
       product: fact('Retries on a published schedule: by default up to 8 attempts within 24 hours.', 'retry-schedule', 'retry-intervals') },
     { build: positioning('Request signing and signing-secret rotation', 'attempt-resigned'),
@@ -104,8 +107,8 @@ export const whyBuy = {
     { build: positioning('Guards against customer URLs that point inside your network', 'endpoint-url-rules'),
       product: fact('Accepts only public HTTPS endpoints and checks their DNS answers again at delivery time.', 'endpoint-url-rules', 'dns-rechecked') },
     { build: positioning('Attempt history, failure inspection and replay tooling', 'dead-letter-when'),
-      product: fact('Keeps every delivery’s attempts, dead-letters what cannot succeed, and replays it as a new cycle when you ask.',
-        'history-lifetime', 'dead-letter-when', 'replay-new-cycle') },
+      product: fact('Keeps each delivery’s attempts for as long as its event, dead-letters what cannot succeed, and replays a dead-lettered delivery as a new cycle when you ask, within 30 days of the event.',
+        'history-lifetime', 'dead-letter-when', 'replay-new-cycle', 'replay-conditions') },
   ],
 };
 
@@ -115,7 +118,7 @@ export const acceptance = {
   heading: positioning('Accepted means committed.', 'accepted-is-durable'),
   lead: claim('accepted-is-durable'),
   points: [
-    fact('Retry without fear: the same Idempotency-Key returns the original event instead of creating a second one.', 'idempotency-window'),
+    fact('Retry without fear: for at least 30 days, the same Idempotency-Key with the same content returns the original event instead of creating a second one.', 'idempotency-window'),
     fact('No answer? Send the same request again with the same key.', 'sender-unknown-outcome'),
     fact('A request that is too large is refused whole, and nothing of it is stored.', 'request-body-limit'),
   ],
@@ -150,7 +153,7 @@ export const retries = {
   figureLabel: ui('Figure 3'),
   figureTitle: ui('One delivery cycle, attempt by attempt'),
   figureDescription: fact('By default a cycle has up to 8 attempts. The retries come about 10 seconds, 1 minute, 5 minutes, 30 minutes, '
-    + '2 hours, 5 hours and 10 hours after the attempt before them, each within plus or minus 50 % jitter, so the last attempt comes about '
+    + '2 hours, 5 hours and 10 hours after the attempt before them, each within ±50 % jitter, so the last attempt comes about '
     + '17.6 hours after the first, within the cycle’s 24-hour limit.', 'retry-intervals', 'retry-schedule'),
   figure: {
     attempt: ui('attempt'),
@@ -179,19 +182,24 @@ export const failures = {
     'dead-letter-when', 'history-lifetime'),
   points: [
     fact('Fix the cause, then replay: the delivery gets a new cycle with a fresh attempt budget and the same webhook-id.', 'replay-new-cycle', 'same-webhook-id'),
-    fact('Replay is a deliberate action, one dead-lettered delivery at a time, within 30 days of the event.', 'replay-conditions', 'replay-quota'),
+    fact('Replay is a request you make, for one dead-lettered delivery at a time, while its endpoint is enabled and within 30 days of the event.', 'replay-conditions', 'replay-quota'),
     fact('History stays as long as the event: 30 days by default.', 'history-lifetime'),
   ],
-  screenshotLabel: ui('Figure 4'),
-  screenshotTitle: ui('Delivery detail: attempts, dead letter and replay'),
-  screenshotPending: site('Screenshot pending. This frame will hold the delivery-detail screen of the dashboard, captured with synthetic data by the documentation screenshot pipeline.'),
-  screenshotAlt: ui('Placeholder for a dashboard screenshot'),
   more: ui('How dead letters and replay work'),
-  callouts: [
-    ui('Each attempt, with its outcome and time'),
-    ui('The dead letter and its reason'),
-    ui('The replay, as a new cycle'),
-  ],
+  figureLabel: ui('Figure 4'),
+  figureTitle: ui('One delivery’s record: a dead letter and its replay'),
+  figureTag: ui('Illustrative'),
+  record: {
+    caption: fact('Every cycle and attempt of a delivery is kept with its outcome for as long as its event; attempt numbers continue across cycles, and every attempt carries the same webhook-id.',
+      'cycles', 'history-lifetime', 'same-webhook-id'),
+    columns: { cycle: ui('Cycle'), attempt: ui('Attempt'), response: ui('Response'), outcome: ui('Outcome') },
+    rows: [
+      { cycle: ui('0'), attempt: ui('1'), response: ui('410 Gone'), outcome: fact('Failed permanently: dead-lettered', 'dead-letter-when') },
+      { cycle: ui('1'), attempt: ui('2'), response: ui('200 OK'), outcome: fact('Delivered, after your replay', 'replay-new-cycle') },
+    ],
+    note: fact('A replay opens the next cycle with a fresh attempt budget; the dead-lettered cycle stays in the history.', 'replay-new-cycle', 'cycles'),
+    pending: site('Dashboard screenshots of this record are added when the dashboard capture pipeline produces them.'),
+  },
 };
 
 export const duplicates = {
@@ -233,12 +241,12 @@ export const signing = {
     signature: ui('expected webhook-signature'),
   },
   vectorNote: ui('Test keys only.'),
-  lab: ui('Open the signature lab'),
+  lab: ui('See the known-answer vectors'),
 };
 
 export const playgroundEntry = {
-  heading: positioning('See every outcome before you integrate.', 'retried-outcomes', 'dead-letter-when', 'replay-new-cycle'),
-  body: site('The playground walks through the scenarios your receiver has to handle: a clean delivery, mixed outcomes, a receiver that keeps failing, duplicates and replay. It uses the published retry policy and signature test vectors, and nothing leaves your browser.'),
+  heading: positioning('See the outcomes your receiver has to handle.', 'retried-outcomes', 'dead-letter-when', 'replay-new-cycle'),
+  body: site('The playground describes the delivery scenarios a receiver meets, with the published retry policy and the receiver contract’s known-answer vectors. The interactive scenarios arrive in a later preview.'),
   scenarios: [ui('Successful delivery'), ui('Mixed endpoint outcomes'), ui('A receiver that keeps failing'), ui('The same request sent twice'),
     ui('Replay of a dead letter')],
 };
@@ -246,11 +254,11 @@ export const playgroundEntry = {
 export const security = {
   heading: positioning('Security, described plainly.', 'tenant-isolation', 'api-key-hash-only', 'endpoint-url-rules'),
   items: [
-    { label: ui('Scoped by key'), text: fact('Every request reads or changes only the resources of its API key’s project.', 'tenant-isolation') },
-    { label: ui('Keys stored as hashes'), text: fact('An API key is shown once; only its SHA-256 hash is stored.', 'api-key-hash-only') },
-    { label: ui('Public HTTPS endpoints only'), text: fact('Endpoint URLs must be HTTPS on port 443 and resolve to public addresses, checked again at delivery time.',
+    { label: fact('Scoped by key', 'tenant-isolation'), text: fact('Every request reads or changes only the resources of its API key’s project.', 'tenant-isolation') },
+    { label: fact('Keys stored as hashes', 'api-key-hash-only'), text: fact('An API key is shown once; only its SHA-256 hash is stored.', 'api-key-hash-only') },
+    { label: fact('Public HTTPS endpoints only', 'endpoint-url-rules'), text: fact('Endpoint URLs must be HTTPS on port 443 and resolve to public addresses, checked again at delivery time.',
       'endpoint-url-rules', 'dns-rechecked') },
-    { label: ui('Your responses stay yours'), text: fact(`${product} stores none of your endpoint’s response body.`, 'response-body-not-stored') },
+    { label: fact('Response bodies are not stored', 'response-body-not-stored'), text: fact(`${product} stores none of your endpoint’s response body.`, 'response-body-not-stored') },
   ],
   more: ui('Read the security page'),
 };
@@ -258,7 +266,6 @@ export const security = {
 export const beta = {
   access: programme('access-line'),
   partners: programme('partners-offer'),
-  body: positioning(`Join the waitlist to hear from us, and tell us if you would like to shape ${product} as a design partner.`, 'accepted-is-durable'),
   partnersLink: ui('About design partners'),
   waitlistLink: programme('cta-waitlist'),
 };

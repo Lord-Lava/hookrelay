@@ -72,3 +72,5 @@
 .fig .rule--split { stroke: var(--hr-color-border-strong); }
 .fig .row--later { fill: none; stroke: var(--hr-color-node-edge); stroke-width: 1; stroke-dasharray: 3 3; }
 .fig .t-quiet { fill: var(--hr-color-text-tertiary); }
+.fig .pill--final { stroke-width: 2; }
+.fig .t-final { fill: var(--hr-color-text-secondary); font-weight: 620; letter-spacing: 0.04em; text-transform: uppercase; }

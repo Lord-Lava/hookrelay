@@ -19,23 +19,23 @@ test('givenReviewDatePassed_whenChecked_thenFails', () => {
 });
 
 test('givenBetaSentenceOutsideProgrammeText_whenChecked_thenFails', () => {
-  const problems = programmeProblems({ '/a.html': '<p>The beta is free for everyone.</p>' }, [valid], []);
+  const problems = programmeProblems({ '/a.html': '<p>The beta is free for everyone.</p>' }, [valid], [], {});
   assert.equal(problems.length, 1);
 });
 
 test('givenProgrammeSentenceInItsSpan_whenChecked_thenPasses', () => {
-  assert.deepEqual(programmeProblems({ '/a.html': `<p><span data-programme="access-line">${valid.sentence}</span></p>` }, [valid], []), []);
+  assert.deepEqual(programmeProblems({ '/a.html': `<p><span data-programme="access-line">${valid.sentence}</span></p>` }, [valid], [], {}), []);
 });
 
 test('givenProgrammeSpanWithAlteredSentence_whenChecked_thenFails', () => {
-  assert.equal(programmeProblems({ '/a.html': '<p><span data-programme="access-line">Private beta, open to all.</span></p>' }, [valid], []).length, 1);
+  assert.equal(programmeProblems({ '/a.html': '<p><span data-programme="access-line">Private beta, open to all.</span></p>' }, [valid], [], {}).length, 1);
 });
 
 test('givenUnknownProgrammeId_whenChecked_thenFails', () => {
-  assert.equal(programmeProblems({ '/a.html': '<p><span data-programme="nope">Private beta · Access by invitation only.</span></p>' }, [valid], []).length, 1);
+  assert.equal(programmeProblems({ '/a.html': '<p><span data-programme="nope">Private beta · Access by invitation only.</span></p>' }, [valid], [], {}).length, 1);
 });
 
 test('givenClaimTextMentioningAccess_whenChecked_thenExempt', () => {
   const claim = 'An operation reads or changes only the resources of the key’s project.';
-  assert.deepEqual(programmeProblems({ '/a.html': `<p><span data-claim="x">${claim}</span></p>` }, [valid], [claim]), []);
+  assert.deepEqual(programmeProblems({ '/a.html': `<p><span data-claim="x">${claim}</span></p>` }, [valid], [{ id: 'x', text: claim }], {}), []);
 });

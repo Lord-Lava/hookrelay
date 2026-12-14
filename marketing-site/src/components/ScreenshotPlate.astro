@@ -2,7 +2,9 @@
 // A frame for a real dashboard screenshot from the DD.3 capture pipeline (plan 9.5). Until the
 // capture exists it holds a clearly labelled neutral placeholder: never a drawn product screen.
 // The frame keeps the capture's aspect ratio (1440 x 900 desktop captures, 16:10), so the image
-// drops in later without a layout change. Callouts are text in the DOM, never baked into an image.
+// drops in later without a layout change. Dashboard captures are dark-first (decision 105: the
+// dashboard's theme comes from its cookie, not from colorScheme emulation), so both site themes show
+// the dark capture unless a light set is captured with the cookie set. Unused until MW.7. Callouts are text in the DOM, never baked into an image.
 interface Props {
   number: string;
   title: string;

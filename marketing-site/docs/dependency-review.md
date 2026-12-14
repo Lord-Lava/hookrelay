@@ -1,8 +1,8 @@
 # Marketing site: dependency admission (AGENTS.md section 4.1)
 
 Record for `marketing-site/` (MW.2). Evidence produced on 2026-12-15 on branch `marketing/mw2-site`.
-Stage 2 adds the remaining records (ESLint, axe, Lighthouse) and moves this file's content to
-`docs/dependency-review.md` with the docs-site records, if the maintainer prefers one register.
+The central `docs/dependency-review.md` is the authoritative register (decision 135); its "Marketing
+site" entry points here for the detail.
 
 ## npm tree
 
@@ -37,13 +37,17 @@ provenance attestations; `npm audit`: 0 critical, 0 high, 4 moderate (the `svgo`
 | Licence | SIL OFL 1.1, no Reserved Font Name | SIL OFL 1.1, no Reserved Font Name |
 | Maintainer health | Braille Institute with Applied Design Works; Google Fonts' repository, last change 2025 | JetBrains; v2.304 is the current release |
 | Vulnerabilities | Not applicable as code; font files are parsed by the browser's sanitiser (OTS). No advisory found for either file | Same |
-| Footprint | Subset: Latin + Latin Extended, weights 400–800, `tnum` and `case` kept: 34,192 bytes WOFF2, preloaded | Subset: Latin + Latin Extended, weights 400–600, ligature features dropped: 21,560 bytes WOFF2, not preloaded |
-| Budget (MW-D20) | Two files, 55,752 bytes together (budget 100 KB) | |
+| Footprint | Subset: Latin + Latin Extended and the figure operators (`tools/fonts/unicode-ranges.txt`), weights 400–800, `tnum` and `case` kept: 34,540 bytes WOFF2, preloaded | Subset: Latin + Latin Extended, weights 400–600, ligature features dropped: 21,600 bytes WOFF2, not preloaded |
+| Budget (MW-D20) | Two files, 56,140 bytes together (budget 100 KB) | |
 | Alternatives | IBM Plex Sans and Plex Mono (OFL) remain the fallback of the creative direction; not needed: `tnum` and Latin Extended coverage verified on the subset | |
 
 **Build tools (not shipped).** `tools/fonts/build-fonts.sh` verifies the SHA-256 of each source
 (`tools/fonts/SOURCES`) and subsets in the digest-pinned `python:3.13-slim` image
 (`sha256:168d3a5d…`) with Debian 13's signed packages `python3-fonttools` 4.57.0-1+deb13u1 and
 `python3-brotli` 1.1.0-2+deb13u1 (PyPI's file host is not reachable from the build workstation; the
-Debian archive is, with its own signatures). Output sums: `public/fonts/SHA256SUMS`. Notices:
+Debian archive is, with its own signatures). apt downloads the packages and verifies the signed
+archive metadata in one container; a second container with no network installs them from that
+download and subsets, with `SOURCE_DATE_EPOCH` fixed, so two runs give identical files (checked on
+2026-12-15: two consecutive runs, equal SHA-256). Output sums: `public/fonts/SHA256SUMS`; code points
+each subset maps: `tools/fonts/coverage.txt`, which `scripts/check-glyphs.ts` compares with every page. Notices:
 `public/third-party-notices.txt` (served), licence texts in `legal/fonts/`.

@@ -13,9 +13,14 @@ interface Props {
   copyText?: string;
   variant?: 'request' | 'response';
   tall?: boolean;
+  /** The contract file the lines are a contiguous excerpt of (checked by scripts/check-code.ts). */
+  source?: string;
+  /** The allowlisted illustration id, for a hand-written, labelled example. */
+  illustrative?: string;
 }
 
-const { id, lines, language, label, copyText, variant = 'request', tall = false } = Astro.props;
+const { id, lines, language, label, copyText, variant = 'request', tall = false, source, illustrative } = Astro.props;
+if ((source === undefined) === (illustrative === undefined)) throw new Error(`Listing ${id}: name exactly one of source or illustrative`);
 const tokenised: readonly (readonly Token[])[] = language === 'tokens'
   ? (lines as readonly (readonly Token[])[])
   : (lines as readonly string[]).map((line) => (language === 'shell' ? shellTokens(line) : codeTokens(line)));
@@ -23,7 +28,7 @@ const tokenised: readonly (readonly Token[])[] = language === 'tokens'
 
 <div class={`listing listing--${variant}${tall ? ' listing--tall' : ''}`}>
   {copyText !== undefined && <div class="listing__tools"><CopyButton target={id} label={label} /></div>}
-  <pre id={id} class="listing__pre" tabindex="0" aria-label={label} data-copy={copyText}><code>{tokenised.map((line) => (
+  <pre id={id} class="listing__pre" tabindex="0" aria-label={label} data-copy={copyText} data-source={source} data-illustrative={illustrative}><code>{tokenised.map((line) => (
     <span class="line">{line.length === 0 ? ' ' : line.map((token) => <span class={`tk tk--${token.kind}`}>{token.text}</span>)}</span>
   ))}</code></pre>
 </div>

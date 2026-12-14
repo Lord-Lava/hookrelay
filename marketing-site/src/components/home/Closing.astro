@@ -12,7 +12,7 @@ import { closing as c } from '../../content/home.ts';
     <div class="closing__aside">
       <p class="section__lead">{c.body.text}</p>
       <div class="closing__actions">
-        <a class="button button--primary" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a>
+        <a class="button button--primary" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a>{' '}
         <a class="button button--secondary" href={calls.secondary}>{chrome.secondaryCta.text}</a>
       </div>
       <p class="closing__note"><ProgrammeText id={c.access.id!} /> <ProgrammeText id={c.noAccess.id!} /></p>

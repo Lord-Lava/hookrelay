@@ -22,7 +22,7 @@ const receiver = sampleExcerpt('node/receiver.mjs', "  request.on('end'", '  });
         <div><dt>{d.keepLabel.text}</dt><dd><ClaimText id={d.keep.id!} /></dd></div>
       </dl>
       <Panel number={d.listingLabel.text} title={d.listingTitle.text} tag={d.listingTag.text} titleId="listing-receiver-title">
-        <Listing id="listing-receiver" lines={receiver.lines} language="code" label={d.listingTitle.text} copyText={receiver.text} />
+        <Listing id="listing-receiver" lines={receiver.lines} language="code" label={d.listingTitle.text} copyText={receiver.text} source={receiver.source} />
       </Panel>
     </div>
   </div>

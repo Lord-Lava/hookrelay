@@ -18,26 +18,26 @@ export const howItWorks = {
     'accepted-is-durable', 'attempt-resigned', 'retry-schedule', 'replay-new-cycle'),
   title: ui('How it works'),
   heading: positioning('The delivery contract, in full.', 'accepted-is-durable', 'retry-schedule', 'at-least-once'),
-  lead: site(`Every sentence below is the published wording of the ${product} delivery contract, taken from the claims register of the released documentation.`),
+  lead: site(`Each chapter opens with a summary; the list under it is the published wording of the ${product} delivery contract, from the claims register of the released documentation.`),
   contents: ui('On this page'),
   chapters: [
     { id: 'acceptance', title: ui('Acceptance'),
-      intro: fact('An event is accepted only when it is stored, and a request can be repeated safely.', 'accepted-is-durable', 'idempotency-window'),
+      intro: fact('An event is accepted only when it is stored, and repeating a request with the same Idempotency-Key and content is safe.', 'accepted-is-durable', 'idempotency-window'),
       claims: [claim('accepted-is-durable'), claim('idempotency-window'), claim('sender-unknown-outcome'), claim('sender-503-not-stored'),
         claim('request-body-limit'), claim('event-type-format'), claim('limits-configurable')] },
     { id: 'fan-out', title: ui('Fan-out'),
-      intro: fact('Each event is delivered to the endpoints subscribed to its type.', 'subscription-fanout'),
+      intro: fact('Each event is delivered to the enabled endpoints that were subscribed to its exact type when it was fanned out.', 'subscription-fanout'),
       claims: [claim('subscription-fanout'), claim('subscription-limit'), claim('endpoint-limits'), claim('disabled-skips-new-events'), claim('url-change-retargets')] },
     { id: 'signatures', title: ui('Signatures'),
       intro: fact('Every attempt is signed, and receivers verify it with the endpoint’s secret.', 'attempt-resigned'),
       claims: [claim('attempt-resigned'), claim('secret-format'), claim('one-v1-item'), claim('timestamp-tolerance'), claim('secret-shown-once'),
         claim('rotation-immediate'), claim('rotation-overlap')] },
     { id: 'retries', title: ui('Attempts and retries'),
-      intro: fact('Failed attempts are retried on a published schedule within a deadline.', 'retry-schedule', 'retry-intervals'),
+      intro: fact('Attempts that fail in a way sending again can fix are retried on a published schedule within a deadline; other failures are dead-lettered at once.', 'retry-schedule', 'retried-outcomes', 'dead-letter-when'),
       claims: [claim('retry-schedule'), claim('retry-intervals'), claim('attempt-timeouts'), claim('retried-outcomes'), claim('only-2xx-delivered'),
         claim('retry-after'), claim('response-body-not-stored')] },
     { id: 'replay', title: ui('Dead letters and replay'),
-      intro: fact('What cannot be delivered is kept, and can be replayed by hand.', 'dead-letter-when', 'replay-new-cycle'),
+      intro: fact('A delivery that cannot be delivered is dead-lettered and kept with its history; while its endpoint is enabled, it can be replayed within 30 days of the event.', 'dead-letter-when', 'replay-conditions', 'history-lifetime'),
       claims: [claim('dead-letter-when'), claim('replay-conditions'), claim('replay-new-cycle'), claim('cycles'), claim('replay-idempotent'),
         claim('replay-quota'), claim('history-lifetime'), claim('disable-keeps-deadline'), claim('delete-cancels')] },
     { id: 'duplicates', title: ui('Duplicates and order'),
@@ -48,7 +48,7 @@ export const howItWorks = {
       claims: [claim('endpoint-url-rules'), claim('dns-rechecked'), claim('ssrf-at-delivery'), claim('tls-requirements')] },
   ] as Chapter[],
   promisesTitle: ui('What it does not promise'),
-  promises: [claim('at-least-once'), claim('no-ordering'), claim('only-2xx-delivered')],
+  promises: [claim('at-least-once'), claim('no-ordering')],
   figureNote: ui('Figure 3, repeated from the homepage'),
 };
 
@@ -71,7 +71,7 @@ export const securityPage = {
 };
 
 export const earlyAccess = {
-  meta: site(`The ${product} waitlist. This preview collects no data.`),
+  meta: programme('cta-waitlist'),
   access: programme('access-line'),
   noAccess: programme('no-access'),
   heading: programme('cta-waitlist'),
@@ -81,7 +81,7 @@ export const earlyAccess = {
     title: ui('Waitlist form'),
     email: ui('Work email'),
     emailHint: ui('Use the address you would like us to contact.'),
-    partner: ui('I would like to talk about becoming a design partner'),
+    partner: ui('Design-partner interest'),
     disabled: site('The form is disabled in this preview.'),
   },
   meanwhileTitle: ui('Explore while you wait'),
@@ -94,7 +94,7 @@ export const earlyAccess = {
 };
 
 export const designPartners = {
-  meta: site(`The ${product} design-partner terms.`),
+  meta: programme('partners-offer'),
   title: ui('Design partners'),
   heading: ui('Design partners'),
   offerTitle: ui('What you get'),
@@ -103,8 +103,6 @@ export const designPartners = {
   ask: [programme('partners-ask-contact'), programme('partners-ask-time'), programme('partners-ask-traffic')],
   termTitle: ui('The agreement'),
   term: programme('partners-agreement'),
-  howTitle: ui('How to apply'),
-  how: site('Choose the design-partner option in the waitlist form.'),
   access: programme('access-line'),
   noAccess: programme('no-access'),
 };
@@ -116,7 +114,6 @@ export const faqPage = {
   groups: [
     { title: ui('The waitlist'), items: [
       { q: ui('Is it generally available?'), a: programme('access-line') },
-      { q: ui('Does joining the waitlist give me an account?'), a: programme('no-access') },
     ] },
     { title: ui('Delivery'), items: [
       { q: ui('What does a 202 mean?'), a: claim('accepted-is-durable') },
@@ -133,7 +130,7 @@ export const faqPage = {
       { q: ui('What does a replay do?'), a: claim('replay-new-cycle') },
     ] },
     { title: ui('Signatures and receivers'), items: [
-      { q: ui('How do I verify a request?'), a: claim('attempt-resigned') },
+      { q: ui('Is every attempt signed?'), a: claim('attempt-resigned') },
       { q: ui('How long should I keep processed webhook-id values?'), a: claim('deduplicate-24-hours') },
       { q: ui('How old may a request’s timestamp be?'), a: claim('timestamp-tolerance') },
     ] },
@@ -143,8 +140,8 @@ export const faqPage = {
 export const playgroundPage = {
   meta: site(`The ${product} playground: delivery scenarios, the published retry policy and signature test vectors.`),
   title: ui('Playground'),
-  heading: positioning('See every outcome before you integrate.', 'retried-outcomes', 'dead-letter-when', 'replay-new-cycle'),
-  lead: site('The playground shows what your receiver has to handle, using the published retry policy and the receiver contract’s test vectors. Nothing on this page sends a request.'),
+  heading: positioning('See the outcomes your receiver has to handle.', 'retried-outcomes', 'dead-letter-when', 'replay-new-cycle'),
+  lead: site('This page describes the delivery scenarios a receiver meets, with the published retry policy and the receiver contract’s known-answer vectors. Nothing on this page sends a request.'),
   status: site('The interactive simulator and the in-browser signature check are not built yet. This page describes each scenario and shows the published values they will use.'),
   scenariosTitle: ui('Delivery scenarios'),
   scenarios: [
@@ -157,7 +154,7 @@ export const playgroundPage = {
     { title: ui('Replay of a dead letter'), text: claim('replay-new-cycle') },
   ],
   policyTitle: ui('The published retry policy'),
-  labTitle: ui('Signature lab'),
+  labTitle: ui('Signature test vectors'),
   labLead: claim('attempt-resigned'),
   vectorsTitle: ui('Known-answer vectors from the receiver contract'),
   vectorA: ui('Vector A'),
@@ -172,7 +169,7 @@ export const legal = {
     title: ui('Privacy'),
     heading: ui('Privacy notice'),
     status: site('The privacy notice is not published yet.'),
-    preview: site('This preview collects no personal data: it sets no cookie, runs no analytics and sends nothing to another server. It keeps your theme choice in your browser’s local storage.'),
+    preview: site('This site sets no cookie, runs no analytics script and loads nothing from another server. It keeps your theme choice in your browser’s local storage.'),
   },
   terms: {
     meta: site('The terms of use are not published yet.'),

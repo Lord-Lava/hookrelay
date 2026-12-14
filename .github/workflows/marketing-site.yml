@@ -1,6 +1,7 @@
 name: Marketing site
 # The marketing site's gates (MW.2 of the marketing website plan). An independent workflow that runs
-# only when marketing-site/, this file or the docs-site lock file it checks parity against change.
+# only when marketing-site/, this file, the docs-site lock file it checks parity against or the
+# shared npm audit gate (frontend/scripts/audit-gate.mjs) change.
 # Nothing here deploys (MW.5 adds a separate deploy workflow); no secret is used, permissions are
 # read-only and every action is pinned by commit SHA.
 #
@@ -9,7 +10,8 @@ name: Marketing site
 # allowlist, the npm audit gate (HIGH/CRITICAL), that contract/ equals the files of the release tag
 # in contract-ref.json (MARKETING_CONTRACT_REF), lints (ESLint with its Astro support) and runs the
 # unit tests offline and read-only in the pinned Playwright image, type-checks, builds, and runs the
-# copy-registry, forbidden-phrase, programme-statement, link, CSP and manifest gates over the build.
+# copy-registry, forbidden-phrase, programme-statement, code-provenance, glyph-coverage,
+# publication-scan, link, CSP and manifest gates over the build.
 # marketing-site-e2e serves the build with its _headers and runs axe (both themes), CSP-violation,
 # foreign-request, reflow, keyboard, theme, font and byte-budget checks in Chromium, Firefox and
 # WebKit, then Lighthouse on every page after a self-test that must fail an over-budget page.
@@ -18,12 +20,14 @@ on:
     paths:
       - 'marketing-site/**'
       - 'docs-site/package-lock.json'
+      - 'frontend/scripts/audit-gate.mjs'
       - '.github/workflows/marketing-site.yml'
   push:
     branches: [main]
     paths:
       - 'marketing-site/**'
       - 'docs-site/package-lock.json'
+      - 'frontend/scripts/audit-gate.mjs'
       - '.github/workflows/marketing-site.yml'
 permissions:
   contents: read
@@ -73,7 +77,7 @@ jobs:
         run: scripts/run-in-container.sh test
       - name: Build the site (static output and the CSP check of every page)
         run: npm run build
-      - name: Copy registry, forbidden phrases, programme statements, links, CSP, lock and contract manifest gates
+      - name: Copy registry, forbidden phrases, programme statements, code provenance, glyphs, publication scan, links, CSP, lock and contract manifest gates
         run: npm run gates
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

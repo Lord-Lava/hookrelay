@@ -18,7 +18,6 @@ import { designPartners as d } from '../content/pages.ts';
       <div><dt>{d.offerTitle.text}</dt><dd><ProgrammeText id={d.offer.id!} /></dd></div>
       <div><dt>{d.askTitle.text}</dt><dd><ul>{d.ask.map((item) => <li><ProgrammeText id={item.id!} /></li>)}</ul></dd></div>
       <div><dt>{d.termTitle.text}</dt><dd><ProgrammeText id={d.term.id!} /></dd></div>
-      <div><dt>{d.howTitle.text}</dt><dd>{d.how.text}</dd></div>
     </dl>
     <p class="dp__action"><a class="button button--primary" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a></p>
     <p class="dp__note"><ProgrammeText id={d.access.id!} /> <ProgrammeText id={d.noAccess.id!} /></p>

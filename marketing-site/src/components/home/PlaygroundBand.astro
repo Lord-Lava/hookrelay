@@ -20,7 +20,7 @@ import { playgroundEntry as p } from '../../content/home.ts';
     </div>
     <ol class="scenarios">
       {p.scenarios.map((scenario, index) => (
-        <li><span class="scenarios__n">{chrome.numerals[index]!.text}</span>{scenario.text}</li>
+        <li><span class="scenarios__n">{chrome.numerals[index]!.text}</span>{' '}{scenario.text}</li>
       ))}
     </ol>
   </div>

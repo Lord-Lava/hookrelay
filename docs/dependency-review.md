@@ -1896,7 +1896,8 @@ Decision 135 (2026-12-15): this register is authoritative; the detailed marketin
 - **Typefaces (new, shipped):** Atkinson Hyperlegible Next 2.001 (commit
   `7925f50f649b3813257faf2f4c0b381011f434f1` of `googlefonts/atkinson-hyperlegible-next`) and
   JetBrains Mono 2.304 (release `v2.304` of `JetBrains/JetBrainsMono`), both SIL OFL 1.1, subset to
-  Latin and Latin Extended; sums in `marketing-site/public/fonts/SHA256SUMS` (decision 133).
+  Latin, Latin Extended and the figure operators; sums in `marketing-site/public/fonts/SHA256SUMS`
+  (decision 133).
 - **Build-time tools (not shipped):** Debian 13's `python3-fonttools` 4.57.0-1+deb13u1 and
   `python3-brotli` 1.1.0-2+deb13u1 in the digest-pinned `python:3.13-slim` image, for the font subsets
   only (`marketing-site/tools/fonts/build-fonts.sh`).

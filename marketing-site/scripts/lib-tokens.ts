@@ -16,8 +16,8 @@ export const PAIRS: readonly { fg: string; bg: string; min: number; use: string 
   { fg: 'border-control', bg: 'surface-page', min: 3, use: 'secondary button edge' },
   { fg: 'focus-ring', bg: 'surface-page', min: 3, use: 'focus ring' },
   { fg: 'text-primary', bg: 'surface-instrument', min: 4.5, use: 'figure labels' },
-  { fg: 'text-secondary', bg: 'surface-instrument', min: 4.5, use: 'figure labels' },
-  { fg: 'text-tertiary', bg: 'surface-instrument', min: 4.5, use: 'figure small text' },
+  { fg: 'text-secondary', bg: 'surface-instrument', min: 4.5, use: 'figure labels, step-marker numbers' },
+  { fg: 'text-tertiary', bg: 'surface-instrument', min: 4.5, use: 'figure small text, step-marker rings' },
   { fg: 'text-link', bg: 'surface-instrument', min: 4.5, use: 'replay label, transcript toggle' },
   { fg: 'text-secondary', bg: 'surface-module', min: 4.5, use: 'node labels' },
   { fg: 'text-tertiary', bg: 'surface-module', min: 4.5, use: 'store notes' },
@@ -35,6 +35,22 @@ export const PAIRS: readonly { fg: string; bg: string; min: number; use: string 
   { fg: 'text-tertiary', bg: 'surface-raised', min: 4.5, use: 'footer headings' },
   { fg: 'text-nav', bg: 'surface-raised', min: 4.5, use: 'footer links' },
   { fg: 'text-primary', bg: 'surface-overlay', min: 4.5, use: 'menu' },
+  // Review finding R19: the pairs the first record left out.
+  { fg: 'text-primary', bg: 'surface-plate', min: 4.5, use: 'listing commands' },
+  { fg: 'text-link', bg: 'surface-plate', min: 4.5, use: 'listing shell variables' },
+  { fg: 'text-link-hover', bg: 'surface-page', min: 4.5, use: 'links, hover' },
+  { fg: 'text-link-hover', bg: 'surface-instrument', min: 4.5, use: 'transcript toggle, hover' },
+  { fg: 'surface-instrument', bg: 'status-success', min: 3, use: 'tick inside the Delivered glyph' },
+  { fg: 'surface-instrument', bg: 'status-danger', min: 3, use: 'cross inside the Dead-lettered glyph' },
+  { fg: 'status-success-border', bg: 'surface-instrument', min: 3, use: 'Delivered pill edge' },
+  { fg: 'status-danger-border', bg: 'surface-instrument', min: 3, use: 'Dead-lettered pill edge' },
+  { fg: 'status-warning-border', bg: 'surface-page', min: 3, use: 'preview notice edge, illustrative tag edge' },
+  { fg: 'text-primary', bg: 'status-warning-bg', min: 4.5, use: 'preview notice' },
+  // The sticky header is 94 % page colour over the content beneath; its text is measured on the
+  // page colour (above) and on the two most different surfaces that scroll under it.
+  { fg: 'text-nav', bg: 'surface-plate', min: 4.5, use: 'header navigation over a listing' },
+  { fg: 'text-nav', bg: 'surface-instrument', min: 4.5, use: 'header navigation over a figure' },
+  { fg: 'text-primary', bg: 'surface-plate', min: 4.5, use: 'header wordmark over a listing' },
 ];
 
 function block(css: string, selector: RegExp): string {

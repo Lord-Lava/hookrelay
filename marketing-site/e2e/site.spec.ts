@@ -1,5 +1,8 @@
 // End-to-end gates of the built site (plan section 14: SEC-1 to SEC-3, A11Y-1 to A11Y-3, PERF-3 to
-// PERF-5; decisions 131 and 132's conditions). Results: build/e2e/.
+// PERF-5). Decision 131's conditions: first paint, unavailable storage, the static bootstrap and the
+// cache headers. Decision 132's: no-JS menu, Escape and focus return, Tab into the open menu,
+// widening, scrolling with the menu open, a menu taller than the viewport and zoom. Results:
+// build/e2e/.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
@@ -14,6 +17,7 @@ const JS_BUDGET: Record<string, number> = { '/': 25_000, '/how-it-works/': 30_00
 const DEFAULT_JS_BUDGET = 9_000;
 const TOTAL_BUDGET = 150_000;
 const FONT_BUDGET = 100_000;
+const FONT_FILES = 2;
 
 interface Watch {
   violations: string[];
@@ -53,6 +57,7 @@ test.describe('every page', () => {
       expect(response?.headers()['content-security-policy']).toContain("script-src 'self';");
       expect(response?.headers()['x-robots-tag']).toBe('noindex, nofollow');
       expect(response?.headers()['set-cookie']).toBeUndefined();
+      expect(response?.headers()['cache-control']).toBe('no-cache');
       await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex, nofollow');
       expect(watched.violations).toEqual([]);
       expect(watched.foreign).toEqual([]);
@@ -83,19 +88,34 @@ test.describe('every page', () => {
 
     test(`givenPage_${path}_whenLoaded_thenWithinTheByteBudgets`, async ({ page }, info) => {
       test.skip(info.project.name !== 'chromium', 'transfer sizes are measured in Chromium');
-      const sizes: { url: string; type: string; bytes: number }[] = [];
-      page.on('requestfinished', async (request) => {
-        const sizesOf = await request.sizes();
-        sizes.push({ url: request.url(), type: request.resourceType(), bytes: sizesOf.responseBodySize });
+      // Every request's sizes are awaited before summing, so a late one cannot be left out.
+      const pending: Promise<{ url: string; type: string; bytes: number }>[] = [];
+      page.on('requestfinished', (request) => {
+        pending.push(request.sizes().then((sizesOf) => ({ url: request.url(), type: request.resourceType(), bytes: sizesOf.responseBodySize })));
       });
       await page.goto(path, { waitUntil: 'networkidle' });
-      await page.waitForTimeout(100);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const sizes = await Promise.all(pending);
       const total = sizes.reduce((sum, entry) => sum + entry.bytes, 0);
       const js = sizes.filter((entry) => entry.type === 'script').reduce((sum, entry) => sum + entry.bytes, 0);
       const fonts = sizes.filter((entry) => entry.type === 'font').reduce((sum, entry) => sum + entry.bytes, 0);
       expect(total, 'total transfer').toBeLessThanOrEqual(TOTAL_BUDGET);
       expect(js, 'compressed JavaScript').toBeLessThanOrEqual(JS_BUDGET[path] ?? DEFAULT_JS_BUDGET);
       expect(fonts, 'fonts').toBeLessThanOrEqual(FONT_BUDGET);
+      expect(sizes.filter((entry) => entry.type === 'font').length, 'font files').toBeLessThanOrEqual(FONT_FILES);
+    });
+
+    test(`givenPage_${path}_atBrowserZoom200And400_whenLaidOut_thenContentReflowsWithoutSidewaysScrolling`, async ({ page }) => {
+      // Browser zoom on a 1280 x 800 window gives a 640 x 400 (200 %) and a 320 x 200 (400 %) CSS
+      // viewport. Text-only zoom is not covered: the breakpoints are viewport media queries in em,
+      // which ignore the page's font size, so 200 % text at 1280 px scrolls sideways (a recorded
+      // limitation; container queries would fix it).
+      for (const viewport of [{ width: 640, height: 400 }, { width: 320, height: 200 }]) {
+        await page.setViewportSize(viewport);
+        await page.goto(path);
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow, `overflow at ${viewport.width} x ${viewport.height}`).toBeLessThanOrEqual(0);
+      }
     });
   }
 });
@@ -165,6 +185,14 @@ test.describe('fonts and theme', () => {
     expect(watched.errors).toEqual([]);
   });
 
+  test('givenServedAssets_whenRequested_thenHashedAssetsAreImmutableAndTheBootstrapRevalidates', async ({ page, request }) => {
+    await page.goto('/');
+    const stylesheet = await page.locator('link[rel="stylesheet"]').first().getAttribute('href');
+    expect(stylesheet).toMatch(/^\/_astro\//);
+    expect((await request.get(stylesheet!)).headers()['cache-control']).toBe('public, max-age=31536000, immutable');
+    expect((await request.get('/theme-init.js')).headers()['cache-control']).toBe('no-cache');
+  });
+
   test('givenStaticAssets_whenBuilt_thenThemeBootstrapIsSynchronousAndFirstInHead', async ({ page }) => {
     await page.goto('/');
     const script = await page.evaluate(() => {
@@ -187,7 +215,14 @@ test.describe('without JavaScript', () => {
     await expect(page.locator('[data-tab-panel]')).toHaveCount(4);
     for (const panel of await page.locator('[data-tab-panel]').all()) await expect(panel).toBeVisible();
     await page.locator('.transcript summary').click();
-    await expect(page.locator('.transcript li')).toHaveCount(5);
+    await expect(page.locator('.transcript li')).toHaveCount(6);
+  });
+
+  test('givenNoJavaScript_whenMenuOpened_thenNoThemeLabelWithoutItsControl', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Menu' }).click();
+    await expect(page.locator('#site-menu .menu__theme')).toBeHidden();
   });
 
   test('givenNoJavaScript_whenMenuOpenedOnPhone_thenNavigationWorksAndEscapeCloses', async ({ page }) => {
@@ -229,6 +264,51 @@ test.describe('keyboard', () => {
     await page.keyboard.press('Escape');
     await expect(page.locator('#site-menu')).toBeHidden();
     await expect(button).toBeFocused();
+  });
+
+  test('givenOpenMenu_whenTabPressed_thenFocusMovesThroughTheMenuInOrder', async ({ page, browserName }) => {
+    test.skip(browserName === 'webkit', 'WebKit does not move focus to links with Tab by default');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Menu' }).focus();
+    await page.keyboard.press('Enter');
+    const menu = page.locator('#site-menu');
+    await expect(menu).toBeVisible();
+    const order = menu.locator('a, button:not([hidden])');
+    const expected = await order.evaluateAll((elements) => elements.filter((element) => (element as HTMLElement).offsetParent !== null).map((element) => element.textContent?.trim()));
+    const reached: (string | undefined)[] = [];
+    for (let step = 0; step < expected.length; step += 1) {
+      await page.keyboard.press('Tab');
+      reached.push(await page.evaluate(() => document.activeElement?.textContent?.trim()));
+    }
+    expect(reached.slice(0, 4)).toEqual(expected.slice(0, 4));
+    expect(await page.evaluate(() => document.getElementById('site-menu')?.contains(document.activeElement))).toBe(true);
+  });
+
+  test('givenOpenMenu_whenPageScrolled_thenMenuStaysInPlaceAndOpen', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Menu' }).click();
+    const menu = page.locator('#site-menu');
+    const before = await menu.boundingBox();
+    await page.mouse.move(195, 800);
+    await page.mouse.wheel(0, 600);
+    await page.evaluate(() => window.scrollBy(0, 600));
+    await expect(menu).toBeVisible();
+    const after = await menu.boundingBox();
+    expect(after?.y).toBe(before?.y);
+  });
+
+  test('givenShortViewport_whenMenuOpened_thenMenuFitsAndScrollsToItsLastControl', async ({ page }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Menu' }).click();
+    const menu = page.locator('#site-menu');
+    const box = await menu.boundingBox();
+    expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(320);
+    const close = menu.getByRole('button', { name: 'Close menu' });
+    await close.scrollIntoViewIfNeeded();
+    await expect(close).toBeInViewport();
   });
 
   test('givenOpenMenu_whenViewportWidens_thenMenuIsHiddenAndNavigationShows', async ({ page }) => {
@@ -280,13 +360,46 @@ test.describe('copy and figures', () => {
     expect(copied.startsWith('curl --fail-with-body')).toBe(true);
   });
 
-  test('givenFigureOne_whenRendered_thenEndpointCFinalOutcomeIsUnambiguous', async ({ page }) => {
-    await page.goto('/');
-    const wide = page.locator('.fig--wide');
-    await expect(wide.getByText('Dead-lettered', { exact: true })).toBeVisible();
-    await expect(wide.getByText('Delivered, cycle 1')).toBeVisible();
-    await expect(wide.getByText('you replay: cycle 1')).toBeVisible();
-  });
+  for (const [composition, viewport] of [['wide', { width: 1440, height: 900 }], ['narrow', { width: 390, height: 844 }]] as const) {
+    test(`givenFigureOne_${composition}_whenRendered_thenEndpointCCycleZeroAndReplayCycleOneAreDistinct`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await page.goto('/');
+      const figure = page.locator(`.fig--${composition}`);
+      await expect(figure).toBeVisible();
+      await expect(figure.getByText('Dead-lettered, cycle 0', { exact: true })).toBeVisible();
+      await expect(figure.getByText('you replay: cycle 1', { exact: true })).toBeVisible();
+      await expect(figure.getByText('Delivered, cycle 1', { exact: true })).toBeVisible();
+      await expect(figure.getByText('final', { exact: true })).toBeVisible();
+      await expect(figure.locator('.pill--final')).toHaveCount(1);
+    });
+
+    test(`givenFigureOne_${composition}_whenRendered_thenEveryPillLabelFitsInsideItsPill`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await page.goto('/');
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const misfits = await page.locator(`.fig--${composition}`).evaluate((svg) => {
+        const problems: string[] = [];
+        for (const pill of svg.querySelectorAll('rect.pill')) {
+          let label = pill.nextElementSibling;
+          while (label && !label.classList.contains('pill-text')) label = label.nextElementSibling;
+          if (!label) {
+            problems.push('a pill without a label');
+            continue;
+          }
+          const outer = pill.getBoundingClientRect();
+          const inner = label.getBoundingClientRect();
+          if (inner.left < outer.left || inner.right > outer.right || inner.top < outer.top || inner.bottom > outer.bottom) problems.push(label.textContent ?? '');
+        }
+        const frame = svg.getBoundingClientRect();
+        for (const text of svg.querySelectorAll('text')) {
+          const box = text.getBoundingClientRect();
+          if (box.width > 0 && (box.left < frame.left - 0.5 || box.right > frame.right + 0.5)) problems.push(`outside the figure: ${text.textContent}`);
+        }
+        return problems;
+      });
+      expect(misfits).toEqual([]);
+    });
+  }
 
   test('givenTouchDevice_whenFigureShown_thenNoInformationDependsOnHover', async ({ page }) => {
     await page.goto('/');

@@ -28,10 +28,19 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
 - **Programme statements** (access, invitations, the beta, prices, design-partner terms) are the
   maintainer's decided sentences in `programme-statements.json` (decision MW-Q32), rendered only
   through `ProgrammeText`; `scripts/check-programme.ts` fails on any such wording elsewhere.
-- **Forbidden phrases** (plan A.3.2) are checked over every built page by `scripts/check-forbidden.ts`.
+- **Forbidden phrases** (plan A.3.2) are checked over every built page, its stylesheets and scripts
+  (`scripts/check-forbidden.ts`, `scripts/check-assets.ts`) and over the copy registry itself
+  (`test/registry.test.ts`).
 - **Listings** are verbatim excerpts of the contract's documentation samples; long lines scroll.
+  `scripts/check-code.ts` fails unless every listing names its contract file (`data-source`) and
+  shows contiguous lines of it, or is an allowlisted, labelled illustration (`data-illustrative`).
+- **Glyphs.** `scripts/check-glyphs.ts` fails when a page shows a character the self-hosted font
+  subsets do not map (`tools/fonts/coverage.txt`).
+- **Publication scan.** `scripts/check-publication.ts` fails on an IP address, email address,
+  internal host name or private key in any built file.
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
-  screens. Screenshot frames hold a labelled placeholder until the DD.3 captures exist.
+  screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
+  capture will go in MW.7; dashboard captures are dark-first (decision 105).
 
 ## Commands
 
@@ -42,14 +51,14 @@ export NPM_CONFIG_USERCONFIG=/dev/null ASTRO_TELEMETRY_DISABLED=1
 npm ci --ignore-scripts
 npm run build                 # dist/ and the CSP check of every page
 npm run typecheck             # astro check and tsc
-npm run gates                 # copy, forbidden, programme, links, CSP, lock parity, contract manifest
+npm run gates                 # copy, forbidden, programme, code, glyphs, publication, links, CSP, lock, manifest
 npm run preview               # serves dist/ with public/_headers and gzip on http://127.0.0.1:4322/
 scripts/run-in-container.sh lint test     # ESLint and the unit tests, offline, read-only (Docker)
 scripts/e2e-in-container.sh               # Playwright: Chromium, Firefox, WebKit (Docker)
 scripts/lighthouse-in-container.sh        # Lighthouse self-test, then every page (Docker)
 scripts/render-in-container.sh OUT_DIR    # review renders, both themes, four widths (Docker)
 scripts/record-in-container.sh OUT_DIR    # review screen recordings (Docker)
-tools/fonts/build-fonts.sh                # rebuilds the font subsets from the pinned sources (Docker)
+tools/fonts/build-fonts.sh                # rebuilds the font subsets, offline second stage, reproducible (Docker)
 node scripts/contrast-report.ts           # regenerates docs/contrast.md
 ```
 

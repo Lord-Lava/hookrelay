@@ -12,9 +12,8 @@ import { beta as b, faq as f } from '../../content/home.ts';
     <div class="beta">
       <h2 id="beta-heading" class="display-2"><ProgrammeText id={b.access.id!} /></h2>
       <p class="section__lead"><ProgrammeText id={b.partners.id!} /></p>
-      <p class="beta__body">{b.body.text}</p>
       <p class="beta__links">
-        <a class="button button--primary" href={calls.primary}><ProgrammeText id={b.waitlistLink.id!} /></a>
+        <a class="button button--primary" href={calls.primary}><ProgrammeText id={b.waitlistLink.id!} /></a>{' '}
         <a class="more" href={routes.designPartners}>{b.partnersLink.text}</a>
       </p>
     </div>
@@ -37,11 +36,6 @@ import { beta as b, faq as f } from '../../content/home.ts';
     gap: var(--hr-space-12) var(--hr-gutter);
   }
 
-  .beta__body {
-    margin-block-start: var(--hr-space-4);
-    max-inline-size: var(--hr-measure);
-    color: var(--hr-color-text-secondary);
-  }
 
   .beta__links {
     display: flex;

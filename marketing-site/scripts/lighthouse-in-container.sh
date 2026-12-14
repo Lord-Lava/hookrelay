@@ -15,8 +15,12 @@ if [ ! -d "$modules/lighthouse" ] || [ ! -f dist/_headers ]; then
 fi
 mkdir -p build
 run() {
-  docker run --rm --network none --shm-size=1g --user "$(id -u):$(id -g)" \
-    -e HOME=/tmp -e CI=true -v "$PWD:/site" -v "$modules:/site/node_modules:ro" -w /site "$image" node scripts/lighthouse.ts "$@"
+  # Read-only root file system and checkout (build/ and /tmp writable), no capabilities, no
+  # privilege gain, no network, as in scripts/e2e-in-container.sh.
+  docker run --rm --network none --shm-size=1g --read-only --tmpfs /tmp:exec \
+    --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e CI=true -v "$PWD:/site:ro" -v "$PWD/build:/site/build" -v "$modules:/site/node_modules:ro" \
+    -w /site "$image" node scripts/lighthouse.ts "$@"
 }
 run --self-test
 run

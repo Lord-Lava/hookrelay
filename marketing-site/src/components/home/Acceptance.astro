@@ -42,11 +42,11 @@ const f = a.figure;
           <p><span class="exchange__number">{a.listingLabel.text}</span> {a.listingTitle.text}</p>
           <span class="exchange__tag">{a.requestTag.text}</span>
         </div>
-        <Listing id="listing-send-event" lines={request.lines} language="shell" label={a.listingTitle.text} copyText={request.text} />
+        <Listing id="listing-send-event" lines={request.lines} language="shell" label={a.listingTitle.text} copyText={request.text} source={request.source} />
 
         <figure class="commit" aria-labelledby="fig2-title">
           <figcaption class="commit__caption">
-            <span class="exchange__number">{a.figureLabel.text}</span>
+            <span class="exchange__number">{a.figureLabel.text}</span>{' '}
             <span id="fig2-title">{a.figureTitle.text}</span>
           </figcaption>
           <svg class="fig commit__wide" viewBox="0 0 524 132" role="img" aria-labelledby="fig2-title fig2-desc-wide">
@@ -93,7 +93,7 @@ const f = a.figure;
           <p>{a.responseTitle.text}</p>
           <span class="exchange__tag exchange__tag--illustrative">{a.responseTag.text}</span>
         </div>
-        <Listing id="listing-response" lines={response} language="tokens" label={`${a.responseTitle.text}: ${a.responseTag.text}`} variant="response" />
+        <Listing id="listing-response" lines={response} language="tokens" label={`${a.responseTitle.text}: ${a.responseTag.text}`} variant="response" illustrative="response-202" />
       </div>
     </div>
   </div>

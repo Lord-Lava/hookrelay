@@ -16,8 +16,8 @@ below its minimum. The System theme uses the light values when the device prefer
 | border-control on surface-page | secondary button edge | 3:1 | #7f7a6f on #151412: 4.31 | #7f7a6f on #fbfaf6: 4.09 |
 | focus-ring on surface-page | focus ring | 3:1 | #78c3f2 on #151412: 9.54 | #0c5a8a on #fbfaf6: 7.07 |
 | text-primary on surface-instrument | figure labels | 4.5:1 | #f4f2ec on #121110: 16.85 | #151412 on #ffffff: 18.41 |
-| text-secondary on surface-instrument | figure labels | 4.5:1 | #bdb8ac on #121110: 9.53 | #625e55 on #ffffff: 6.46 |
-| text-tertiary on surface-instrument | figure small text | 4.5:1 | #a19b8f on #121110: 6.83 | #625e55 on #ffffff: 6.46 |
+| text-secondary on surface-instrument | figure labels, step-marker numbers | 4.5:1 | #bdb8ac on #121110: 9.53 | #625e55 on #ffffff: 6.46 |
+| text-tertiary on surface-instrument | figure small text, step-marker rings | 4.5:1 | #a19b8f on #121110: 6.83 | #625e55 on #ffffff: 6.46 |
 | text-link on surface-instrument | replay label, transcript toggle | 4.5:1 | #78c3f2 on #121110: 9.78 | #0c5a8a on #ffffff: 7.38 |
 | text-secondary on surface-module | node labels | 4.5:1 | #bdb8ac on #1c1b18: 8.71 | #625e55 on #f4f2ec: 5.77 |
 | text-tertiary on surface-module | store notes | 4.5:1 | #a19b8f on #1c1b18: 6.23 | #625e55 on #f4f2ec: 5.77 |
@@ -35,3 +35,16 @@ below its minimum. The System theme uses the light values when the device prefer
 | text-tertiary on surface-raised | footer headings | 4.5:1 | #a19b8f on #1c1b18: 6.23 | #625e55 on #f4f2ec: 5.77 |
 | text-nav on surface-raised | footer links | 4.5:1 | #d9d5cb on #1c1b18: 11.75 | #47443d on #f4f2ec: 8.68 |
 | text-primary on surface-overlay | menu | 4.5:1 | #f4f2ec on #24231f: 14.05 | #151412 on #fbfaf6: 17.63 |
+| text-primary on surface-plate | listing commands | 4.5:1 | #f4f2ec on #0e0d0c: 17.34 | #151412 on #eae7df: 14.90 |
+| text-link on surface-plate | listing shell variables | 4.5:1 | #78c3f2 on #0e0d0c: 10.07 | #0c5a8a on #eae7df: 5.97 |
+| text-link-hover on surface-page | links, hover | 4.5:1 | #a6d9fa on #151412: 12.21 | #0a466c on #fbfaf6: 9.55 |
+| text-link-hover on surface-instrument | transcript toggle, hover | 4.5:1 | #a6d9fa on #121110: 12.51 | #0a466c on #ffffff: 9.97 |
+| surface-instrument on status-success | tick inside the Delivered glyph | 3:1 | #121110 on #6fd4a6: 10.46 | #ffffff on #0a573a: 8.62 |
+| surface-instrument on status-danger | cross inside the Dead-lettered glyph | 3:1 | #121110 on #ff9f8e: 9.52 | #ffffff on #84241a: 9.34 |
+| status-success-border on surface-instrument | Delivered pill edge | 3:1 | #3bb984 on #121110: 7.60 | #0e7049 on #ffffff: 6.12 |
+| status-danger-border on surface-instrument | Dead-lettered pill edge | 3:1 | #f2725c on #121110: 6.59 | #a62f1f on #ffffff: 6.89 |
+| status-warning-border on surface-page | preview notice edge, illustrative tag edge | 3:1 | #f2a43a on #151412: 8.90 | #a35c00 on #fbfaf6: 4.92 |
+| text-primary on status-warning-bg | preview notice | 4.5:1 | #f4f2ec on #2a1b07: 14.91 | #151412 on #ffe9c2: 15.51 |
+| text-nav on surface-plate | header navigation over a listing | 4.5:1 | #d9d5cb on #0e0d0c: 13.25 | #47443d on #eae7df: 7.86 |
+| text-nav on surface-instrument | header navigation over a figure | 4.5:1 | #d9d5cb on #121110: 12.87 | #47443d on #ffffff: 9.71 |
+| text-primary on surface-plate | header wordmark over a listing | 4.5:1 | #f4f2ec on #0e0d0c: 17.34 | #151412 on #eae7df: 14.90 |

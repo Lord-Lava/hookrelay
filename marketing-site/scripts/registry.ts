@@ -22,6 +22,6 @@ export function registryStrings(): string[] {
   ].map((text) => text.replace(/\s+/g, ' ').trim());
 }
 
-export function claimStrings(): string[] {
-  return claims.map((claim) => applyBrandTokens(claim.text));
+export function claimEntries(): { id: string; text: string }[] {
+  return claims.map((claim) => ({ id: claim.id, text: applyBrandTokens(claim.text).replace(/\s+/g, ' ').trim() }));
 }

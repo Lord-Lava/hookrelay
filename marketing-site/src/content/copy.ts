@@ -5,8 +5,8 @@
 //   it rests on. A paraphrase must say no more than its claims: the independent review checks it.
 // - positioning: a heading or framing line with no product fact of its own; `claims` lists the
 //   claims its section proves.
-// - programme: a statement about the private beta, from programme.json (maintainer-approved or
-//   proposed), never a claim.
+// - programme: a statement about the private beta, from programme-statements.json, where every
+//   entry names the maintainer decision that approved it (decision MW-Q32), never a claim.
 // - site: a statement about this website itself (for example that the preview form is disabled),
 //   proved by the site's own tests.
 // - interface: labels, captions and figure annotations that state no fact.

@@ -15,7 +15,7 @@ const { number, title, tag, titleId, as: Element = 'div' } = Astro.props;
 <Element class="panel" aria-labelledby={titleId}>
   <div class="panel__bar">
     <p class="panel__label">
-      {number && <span class="panel__number">{number}</span>}
+      {number && <span class="panel__number">{number}</span>}{' '}
       <span id={titleId} class="panel__title">{title}</span>
     </p>
     {tag && <span class="panel__tag">{tag}</span>}

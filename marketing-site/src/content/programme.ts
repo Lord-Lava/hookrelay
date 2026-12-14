@@ -18,6 +18,10 @@ export const PROGRAMME_FILE = path.resolve(process.cwd(), 'programme-statements.
 /** Words that make a sentence a programme statement (decision MW-Q32). */
 export const PROGRAMME_WORDS = /\b(?:access(?:es|ed|ing)?|invit(?:e|es|ed|ing|ation|ations)|beta|pric(?:e|es|ed|ing)|free|charge[sd]?|cost(?:s)?|paid)\b/i;
 
+/** Words that make a sentence (not a short label) a programme statement: the waitlist, joining it,
+ * the design-partner programme and its commitments (review finding R4). */
+export const PROGRAMME_SENTENCE_WORDS = /\b(?:waitlist|join(?:s|ed|ing)?|partners?(?:hip)?|accounts?|agreements?|hours? a (?:week|month)|traffic)\b/i;
+
 export function loadStatements(file = PROGRAMME_FILE): Statement[] {
   return (JSON.parse(readFileSync(file, 'utf8')) as { statements: Statement[] }).statements;
 }

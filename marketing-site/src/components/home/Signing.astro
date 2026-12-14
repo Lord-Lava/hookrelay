@@ -40,7 +40,7 @@ const rows = [
           {samples.map((sample) => (
             <div class="tab-panel" id={`verify-${sample.id}`} data-tab-panel data-tab-label={sample.label}>
               <h3 class="tab-panel__heading" data-tab-heading>{sample.label}</h3>
-              <Listing id={`listing-verify-${sample.id}`} lines={sample.excerpt.lines} language="code" label={`${s.listingTitle.text}: ${sample.label}`} copyText={sample.excerpt.text} tall />
+              <Listing id={`listing-verify-${sample.id}`} lines={sample.excerpt.lines} language="code" label={`${s.listingTitle.text}: ${sample.label}`} copyText={sample.excerpt.text} source={sample.excerpt.source} tall />
             </div>
           ))}
         </tab-set>
