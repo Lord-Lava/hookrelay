@@ -274,6 +274,41 @@
       "pages": [
         "docs-site/src/content/docs/api/limits.mdx"
       ]
+    },
+    {
+      "id": "endpoint-url-rules",
+      "text": "An endpoint URL must use HTTPS on port 443, must not carry credentials or a fragment, and its host name must resolve to public internet addresses only.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "receiving-webhooks.md#1",
+        "tests": [
+          "DefaultSsrfUrlValidatorTest",
+          "DefaultSsrfUrlValidatorPortPolicyTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/quickstart.mdx"
+      ]
+    },
+    {
+      "id": "accepted-is-durable",
+      "text": "A 202 means that the event and its intent to publish it were committed durably, in one transaction; it does not mean that any endpoint has been called yet.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": [
+          "openapi.yaml#/paths/~1v1~1events/post/responses/202/description",
+          "openapi.yaml#/info/description"
+        ],
+        "tests": [
+          "EventIngestionIntegrationTest",
+          "OutboxIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/quickstart.mdx"
+      ]
     }
   ],
   "allowedForbiddenPhrases": [
