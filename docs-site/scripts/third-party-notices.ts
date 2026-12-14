@@ -7,11 +7,14 @@
 // src/integrations/module-report.ts): every module of a client chunk that ships in dist/, and the
 // style modules of every chunk whose CSS ships. Files that other tools emit outside that graph are
 // attributed by ASSET_SOURCES (Expressive Code's assets, Pagefind's UI and index, and the inline
-// scripts of Starlight's and Astro's components). The script writes dist/third-party-notices.txt
+// scripts of Starlight's and Astro's components). The site's own images (byte-identical copies of
+// files under src/assets/, which the passthrough image service emits into _astro/ unchanged) carry
+// no package's code and are left out. The script writes dist/third-party-notices.txt
 // with each package's name, version, licence and the full text of its licence files, and fails
 // (writing nothing) when a shipped _astro/ or pagefind/ file is attributed to nothing, a package is
 // not installed at its lock-file version, or a package ships no licence file. --manifest prints the
 // package list as JSON instead. Standard library only.
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -96,6 +99,13 @@ function walk(directory: string): string[] {
     .map((entry) => path.relative(directory, path.join(entry.parentPath, entry.name)).split(path.sep).join('/')) : [];
 }
 
+/** The shipped _astro/ images that are byte-identical copies of a file under `assets` (src/assets/). */
+export function siteImages(dist: string, assets: string, shipped: string[]): string[] {
+  const digest = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
+  const own = new Set(walk(assets).map((file) => digest(path.join(assets, file))));
+  return shipped.filter((file) => /^_astro\/[^/]+\.png$/.test(file) && own.has(digest(path.join(dist, file))));
+}
+
 export function notices(root: string, records: BundleRecord[], shipped: string[]): { entries: NoticeEntry[]; problems: string[] } {
   const lock = JSON.parse(readFileSync(path.join(root, 'package-lock.json'), 'utf8')) as { packages: Record<string, { version?: string; license?: string }> };
   const { packages, unattributed } = attribute(records, shipped);
@@ -155,8 +165,9 @@ export function main(argv: string[] = process.argv.slice(2)): number {
     return report('notices', [`notices: ${reportFile} is missing; build the site first`]);
   }
   const records = JSON.parse(bundleReport.toString('utf8')) as BundleRecord[];
-  const shipped = walk(values.dist).filter((file) => file !== 'third-party-notices.txt');
-  const { entries, problems } = notices(SITE_ROOT, records, shipped);
+  const files = walk(values.dist).filter((file) => file !== 'third-party-notices.txt');
+  const own = new Set(siteImages(values.dist, path.join(SITE_ROOT, 'src', 'assets'), files));
+  const { entries, problems } = notices(SITE_ROOT, records, files.filter((file) => !own.has(file)));
   if (values.manifest) {
     console.log(JSON.stringify(entries.map(({ licenceFiles, ...entry }) => ({ ...entry, licenceFiles: licenceFiles.map((file) => file.file) })), null, 2));
   } else if (problems.length === 0) {

@@ -63,6 +63,17 @@ describe('allowlist', () => {
       ['allowlist: docs-site/public/pagefind/x.js is in public/, which may hold only docs-site/public/favicon.svg']);
   });
 
+  test('givenAssetNotPublished_whenAllowlistChecked_thenFails', () => {
+    // Given: two images under src/assets/ (a page imports them into the build), one of them published
+    const root = repository({ 'docs-site/src/assets/tour/listed.png': 'png', 'docs-site/src/assets/tour/stray.png': 'png' });
+
+    // When
+    const violations = run(root, { published: ['docs/receiving-webhooks.md', 'docs-site/src/assets/tour/listed.png'] });
+
+    // Then: only the unpublished image is refused
+    assert.deepEqual(violations, ['allowlist: docs-site/src/assets/tour/stray.png is under src/assets/, which may hold only files public-sources.json publishes']);
+  });
+
   test('givenListedFileMissing_whenAllowlistChecked_thenFails', () => {
     // When
     const violations = run(repository(), { published: ['docs/receiving-webhooks.md', 'docs-site/samples/node/missing.mjs'] });

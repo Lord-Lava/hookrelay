@@ -10,7 +10,8 @@
 // particular anything under docs/ on GitHub), to a relative path outside the site, or to an
 // external host outside the list; a file under docs-site/public/ other than PUBLIC_FILES exists
 // (Astro copies public/ into dist/ unchanged, so a file there could carry a third-party asset's
-// name, such as pagefind/x.js, and get the scanner's lighter rules).
+// name, such as pagefind/x.js, and get the scanner's lighter rules); a file under docs-site/src/assets/
+// (images a page imports into the build, such as the dashboard tour's screenshots) is not published.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -20,6 +21,7 @@ import { readRegularFile } from './lib/regular-file.ts';
 import { loadPublicSources, type PublicSources } from './lib/sources.ts';
 
 const CONTENT_DIRECTORY = `${SITE_DIRECTORY}/src/content/docs`;
+const ASSETS_DIRECTORY = `${SITE_DIRECTORY}/src/assets`;
 /** The only files docs-site/public/ may hold (copied verbatim into dist/). */
 export const PUBLIC_FILES: readonly string[] = [`${SITE_DIRECTORY}/public/favicon.svg`];
 // A page may import Starlight's components and the site's own components (also nested ones, every
@@ -73,6 +75,12 @@ function checkSourceFiles(sources: PublicSources, root: string, violations: stri
     const relative = toPosix(path.relative(root, file));
     if (!PUBLIC_FILES.includes(relative)) {
       violations.push(`allowlist: ${relative} is in public/, which may hold only ${PUBLIC_FILES.join(', ')}`);
+    }
+  }
+  for (const file of walk(path.join(root, ASSETS_DIRECTORY))) {
+    const relative = toPosix(path.relative(root, file));
+    if (!sources.published.includes(relative)) {
+      violations.push(`allowlist: ${relative} is under src/assets/, which may hold only files public-sources.json publishes`);
     }
   }
   const routes = sources.pages.map((page) => page.route);
