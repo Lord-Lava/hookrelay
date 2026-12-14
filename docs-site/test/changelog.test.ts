@@ -120,5 +120,32 @@ describe('changelog', () => {
     // Then
     assert.deepEqual(problems, ['changelog: an erratum never changes the changelog, but the docs commit changed docs-site/src/content/docs/changelog/v0.3.2.md since v0.3.2']);
   });
+
+  test('givenErratumWhoseDocsCommitAddsANextReleaseEntry_whenChecked_thenNotAFailure', () => {
+    // Given: an erratum of v0.3.2 from a main commit that already has the next release's entry (and
+    // a new one), which v0.3.2's build drops (DD.4 re-review N1)
+    const changelog = 'docs-site/src/content/docs/changelog';
+    const problems = check(inputs((value) => {
+      value.entries.push(entry('v0.3.4'));
+      value.erratumChangelogChanges = [`${changelog}/v0.3.3.md`, `${changelog}/v0.3.4.md`];
+    }));
+
+    // Then
+    assert.deepEqual(problems, []);
+  });
+
+  test('givenErratumThatChangesTheIndexDeletesAnEntryOrMakesOneKept_whenChecked_thenEachFails', () => {
+    const changelog = 'docs-site/src/content/docs/changelog';
+    const cases: [string, (value: ChangelogInputs) => void][] = [
+      ['index.mdx', () => {}],
+      ['v0.3.0.md', () => {}],
+      // the erratum moves the next release's entry into v0.3.2's build
+      ['v0.3.3.md', (value) => { value.entries[2] = { file: 'v0.3.3.md', source: entry('v0.3.3').source.replace('since: 0.3.3', 'since: 0.3.2') }; }],
+    ];
+    for (const [file, change] of cases) {
+      const problems = check(inputs((value) => { change(value); value.erratumChangelogChanges = [`${changelog}/${file}`]; }));
+      assert.ok(problems.includes(`changelog: an erratum never changes the changelog, but the docs commit changed ${changelog}/${file} since v0.3.2`), `${file}: ${problems.join('\n')}`);
+    }
+  });
 });
 

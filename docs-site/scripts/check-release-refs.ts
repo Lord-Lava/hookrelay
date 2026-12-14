@@ -7,11 +7,12 @@
 // releases out of R's build; this check catches what the filter cannot. A page of R's build fails
 // when it names:
 //   - an operation "METHOD /v1/..." that R's projection does not have (a query string is ignored;
-//     HEAD counts as the GET of its path), a code span that is a /v1/ path R has no operation on, or
+//     HEAD counts as the GET of its path; a concrete id fits a {parameter} segment, fitsTemplate), a
+//     code span that is a /v1/ path R has no operation on, or
 //     a link to an operation or webhook reference page that R's projection does not generate: these
 //     hold whatever C is, also when C equals R;
 //   - an identifier that C's contract has and R's does not (the difference of the two public
-//     projections): an operationId, a delivery error code or an upper-case enum value as a word, and
+//     projections): a path template anywhere inside a code element (a curl line), an operationId, a delivery error code or an upper-case enum value as a word, and
 //     a schema, a field or another enum value as the whole text of a code span (`Delivery`,
 //     `lastErrorCode`), or a field as `Schema.field`.
 // An unreleased preview documents C itself and is not checked.
@@ -118,7 +119,24 @@ function hasWord(text: string, word: string): boolean {
   return new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(word)}(?![A-Za-z0-9_])`).test(text);
 }
 
-const SIGNATURE = /\b(GET|POST|PUT|PATCH|DELETE|HEAD) (\/v1\/[^\s?#"'<>)\],;]*[^\s?#"'<>)\],;.])/g;
+const SIGNATURE = /\b(GET|POST|PUT|PATCH|DELETE|HEAD) (\/v1\/[^\s?#"'<>)\],;]*[^\s?#"'<>)\],;.:!])/g;
+
+/**
+ * Whether a path that a page names fits one of the contract's path templates: the same segments,
+ * where a {parameter} segment of the template stands for any one segment (a concrete id such as
+ * ep_123, or a parameter of another name).
+ */
+export function fitsTemplate(named: string, template: string): boolean {
+  const first = named.split('/');
+  const second = template.split('/');
+  return first.length === second.length
+    && first.every((segment, index) => segment === second[index] || /^\{[^/{}]+\}$/.test(second[index]!));
+}
+
+function knownPath(named: string, templates: Iterable<string>): boolean {
+  for (const template of templates) if (fitsTemplate(named, template)) return true;
+  return false;
+}
 const REFERENCE_LINK = /\shref="(\/api\/[a-z0-9-]+\/[a-z0-9-]+\/)(?:#[^"]*)?"/g;
 
 /** The problems of one built page (its route and HTML) against the release's contract and the future identifiers. */
@@ -140,14 +158,26 @@ export function pageProblems(route: string, html: string, release: ContractIdent
     seen.add(`${kind} ${name}`);
   };
   for (const operationId of future.operations.keys()) if (hasWord(text, operationId)) once('operation', operationId);
+  const named = new Set<string>();
   for (const match of text.matchAll(SIGNATURE)) {
     const [method, pathTemplate] = [match[1]!, match[2]!];
-    const known = release.signatures.has(`${method} ${pathTemplate}`) || (method === 'HEAD' && release.signatures.has(`GET ${pathTemplate}`));
-    if (!known) once('operation', `${method} ${pathTemplate}`);
+    const templates = [...release.signatures].filter((signature) => signature.startsWith(`${method === 'HEAD' ? 'GET' : method} `))
+      .map((signature) => signature.slice(signature.indexOf(' ') + 1));
+    if (!knownPath(pathTemplate, templates)) {
+      once('operation', `${method} ${pathTemplate}`);
+      named.add(pathTemplate);
+    }
   }
   for (const code of codes) {
     const pathTemplate = /^\/v1\/[^\s?#]*/.exec(code)?.[0];
-    if (pathTemplate !== undefined && pathTemplate === code.split('?')[0] && !release.paths.has(pathTemplate)) once('path', pathTemplate);
+    if (pathTemplate !== undefined && pathTemplate === code.split('?')[0] && !knownPath(pathTemplate, release.paths) && !named.has(pathTemplate)) {
+      once('path', pathTemplate);
+      named.add(pathTemplate);
+    }
+  }
+  // A path of the later contract anywhere inside a code element (a curl line of a code block).
+  for (const pathTemplate of future.paths) {
+    if (!named.has(pathTemplate) && codes.some((code) => code.includes(pathTemplate))) once('path', pathTemplate);
   }
   for (const match of html.matchAll(REFERENCE_LINK)) {
     if (!release.referenceRoutes.has(match[1]!)) once('reference page of', match[1]!);

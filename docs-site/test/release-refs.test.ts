@@ -105,5 +105,28 @@ describe('future references of a release build', () => {
     // Then
     assert.deepEqual(problems, []);
   });
-});
 
+  // ==================== RE-REVIEW FIXES (DD.4 re-review N3) ====================
+
+  test('givenFuturePathInsideALongerCodeElement_whenBuiltForOlderTag_thenFails', () => {
+    // Given: a curl line in a code block that calls the later contract's path
+    const pages = { '/x/index.html': page('<pre><code>curl -X POST https://api.example.test/v1/endpoints/{endpointId}/pause -H "Authorization: Bearer $KEY"</code></pre>') };
+
+    // When
+    const problems = run(pages);
+
+    // Then
+    assert.deepEqual(problems, ["release-refs: /x/index.html names the path /v1/endpoints/{endpointId}/pause, which the documented release's contract does not have"]);
+  });
+
+  test('givenSignatureBeforePunctuationOrWithAConcreteId_whenChecked_thenMatchedAgainstTheReleasesTemplates', () => {
+    // Given: prose that ends a signature with a colon or an exclamation mark, and concrete ids for a template's parameters
+    const pages = { '/y/index.html': page('<p>Send GET /v1/endpoints/{endpointId}: it answers. Or GET /v1/endpoints/ep_123! '
+      + 'Read <code>/v1/endpoints/ep_123</code> and <code>GET /v1/endpoints/ep_123?expand=all</code>.</p>') };
+
+    // Then: none is a future or unknown reference; a concrete id under an unknown path still is
+    assert.deepEqual(run(pages, projection()), []);
+    assert.deepEqual(run({ '/z/index.html': page('<p><code>GET /v1/widgets/wd_1</code></p>') }, projection()),
+      ["release-refs: /z/index.html names the operation GET /v1/widgets/wd_1, which the documented release's contract does not have"]);
+  });
+});

@@ -8,8 +8,10 @@
 // only warns about a tag without its entry: the documentation gates must never block product work
 // (D-DD25), and that tag's own documentation build fails instead. A release build keeps no entry of a
 // release that was never tagged (an entry written for a version that the next release did not take),
-// and when its docs commit is later than the tag (an erratum, Section 8.3) the changelog must not
-// differ from the tag's. Each entry's frontmatter names its release (`release`,
+// and when its docs commit is later than the tag (an erratum, Section 8.3) the release's changelog
+// must not differ from the tag's: the index and every entry the build keeps are unchanged and none is
+// deleted (the working tree is compared with the tag, so an uncommitted change counts); an entry of a
+// later release, which the build drops, may exist. Each entry's frontmatter names its release (`release`,
 // `title`, `since` and `slug` agree with the file name) and the contract version it documents
 // (`contractVersion`), which must equal info.version of docs/openapi.yaml at that tag (an entry of a
 // release not tagged yet: of the docs commit's contract); its sections are only the headings Added,
@@ -75,6 +77,19 @@ export function missingEntries(inputs: ChangelogInputs): string[] {
   return documentedTags(inputs.tags, inputs.release).filter((tag) => !names.has(tag));
 }
 
+/**
+ * Whether a changelog file that an erratum's docs commit changed since the tag changes the release's
+ * own changelog: the index page, an entry deleted since the tag, or an entry that the release's build
+ * keeps. An entry of a later release (written on main before its tag) is dropped from the build and
+ * does not count (DD.4 re-review N1).
+ */
+export function changesReleaseChangelog(file: string, inputs: Pick<ChangelogInputs, 'entries' | 'release'>): boolean {
+  const name = path.posix.basename(file);
+  if (!/\.mdx?$/.test(name) || /^index\.mdx?$/.test(name)) return true;
+  const entry = inputs.entries.find((candidate) => candidate.file === name);
+  return entry === undefined || inRelease(frontmatterRange(entry.source), inputs.release);
+}
+
 export function check(inputs: ChangelogInputs): string[] {
   const problems: string[] = [];
   const add = (problem: string) => problems.push(`changelog: ${problem}`);
@@ -114,7 +129,7 @@ export function check(inputs: ChangelogInputs): string[] {
   // A preview only warns (missingEntries); a release build fails.
   if (inputs.release !== null) {
     for (const tag of missingEntries(inputs)) add(`the documented release ${tag} has no entry (src/content/docs/changelog/${tag}.md)`);
-    for (const file of inputs.erratumChangelogChanges ?? []) {
+    for (const file of (inputs.erratumChangelogChanges ?? []).filter((changed) => changesReleaseChangelog(changed, inputs))) {
       add(`an erratum never changes the changelog, but the docs commit changed ${file} since ${inputs.release}`);
     }
   }
@@ -170,7 +185,7 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
   // An erratum: a release build from a docs commit later than the tag (Section 8.3).
   const erratumChangelogChanges = release !== null && git('rev-parse', `${release}^{commit}`) !== git('rev-parse', 'HEAD^{commit}')
-    ? git('diff', '--name-only', release, 'HEAD', '--', 'docs-site/src/content/docs/changelog').split('\n').filter(Boolean) : [];
+    ? git('diff', '--name-only', release, '--', 'docs-site/src/content/docs/changelog').split('\n').filter(Boolean) : [];
   const inputs = { entries, tags, release, contractVersions, current,
     changelogPage: page === null ? undefined : page.toString('utf8'), builtRoutes: builtRoutes(dist), erratumChangelogChanges };
   const problems = check(inputs);
