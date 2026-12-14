@@ -1911,6 +1911,15 @@ export interface webhooks {
          *     Verify webhook-signature over the raw body bytes before parsing JSON, reject a
          *     webhook-timestamp more than 300 seconds from your clock, and deduplicate by webhook-id:
          *     the receiver guide has the algorithm, known-answer vectors and examples.
+         *
+         *     Besides the three webhook-* headers, the request carries only Host, Content-Type,
+         *     Content-Length, Connection: close (every attempt opens a new connection, and none is
+         *     reused) and User-Agent: HookRelay-Webhooks/1, which names no HTTP library or runtime
+         *     version; its 1 is the major version of this request format. Do not authenticate a request
+         *     by its User-Agent: verify webhook-signature. HookRelay reads at most 100 header fields of
+         *     the response and at most 8192 bytes in its status line and in each header line, line break
+         *     excluded. A response beyond these limits is not read: whatever its status, the attempt
+         *     fails as TRANSPORT_FAILURE and is retried.
          */
         post: {
             parameters: {
@@ -1933,14 +1942,14 @@ export interface webhooks {
                 };
             };
             responses: {
-                /** @description Retried (HTTP_408) on the delivery's retry schedule: by default 8 attempts per cycle, within 24 hours of the cycle's start, with jitter. A valid Retry-After (seconds or an HTTP date) delays the next attempt, by at most 3600 seconds. */
+                /** @description Retried (HTTP_408) on the delivery's retry schedule: by default 8 attempts per cycle, within 24 hours of the cycle's start, with jitter. A valid Retry-After (seconds or an HTTP date) delays the next attempt, by at most 3600 seconds, also when the response body cannot be read in full. */
                 408: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                /** @description Retried (HTTP_429) on the retry schedule; a valid Retry-After (seconds or an HTTP date) delays the next attempt, by at most 3600 seconds. */
+                /** @description Retried (HTTP_429) on the retry schedule; a valid Retry-After (seconds or an HTTP date) delays the next attempt, by at most 3600 seconds, also when the response body cannot be read in full. */
                 429: {
                     headers: {
                         [name: string]: unknown;
@@ -1954,7 +1963,7 @@ export interface webhooks {
                     };
                     content?: never;
                 };
-                /** @description Retried (HTTP_5XX) on the retry schedule; a valid Retry-After (seconds or an HTTP date) delays the next attempt, by at most 3600 seconds. Connection errors and timeouts are retried the same way. */
+                /** @description Retried (HTTP_5XX) on the retry schedule; a valid Retry-After (seconds or an HTTP date) delays the next attempt, by at most 3600 seconds, also when the response body cannot be read in full. Connection errors and timeouts are retried the same way. */
                 "5XX": {
                     headers: {
                         [name: string]: unknown;
@@ -2406,7 +2415,7 @@ export interface components {
          *     | `DNS_TIMEOUT` | attempt, delivery | yes | The host name lookup timed out. |
          *     | `DNS_INTERRUPTED` | attempt, delivery | yes | The host name lookup was interrupted. |
          *     | `DNS_CAPACITY_UNAVAILABLE` | attempt, delivery | yes | HookRelay's resolver was saturated, so the host name lookup did not run. |
-         *     | `TRANSPORT_FAILURE` | attempt, delivery | yes | The connection was refused or reset, closed during the TLS handshake or failed after it, or no valid HTTP response arrived; also any other failure to send, such as a host name with no addresses, an unusable URL or a refused header. |
+         *     | `TRANSPORT_FAILURE` | attempt, delivery | yes | The connection was refused or reset, closed during the TLS handshake or failed after it, or no valid HTTP response arrived (also a response with more header fields or longer header lines than the webhook allows); also any other failure to send, such as a host name with no addresses, an unusable URL or a refused header. |
          *     | `SSRF_REJECTED` | attempt, delivery | no | The URL or an address it resolved to is not allowed by HookRelay's outbound policy. |
          *     | `LEASE_EXPIRED` | attempt, delivery | yes | The attempt did not report a result before its worker's lease expired; its outcome is UNKNOWN and the receiver may have received the request. On a delivery without such an attempt, the claim expired before any request was sent (for example, preparation hung, the worker stopped, or the attempt could not start). |
          *     | `LEASE_BUDGET_EXHAUSTED` | delivery | yes | Preparing the attempt left too little of the worker's lease, so no request was sent and no attempt was used. |

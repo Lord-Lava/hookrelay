@@ -224,8 +224,12 @@ sequenceDiagram
 The request carries exactly three extra headers, `webhook-id` (the delivery ID, stable across
 attempts and replays), `webhook-timestamp` and `webhook-signature`; the transport refuses any
 other header name. Besides them the request has only `Host`, `Content-Type`, `Content-Length`,
-`Connection` and HttpClient's `User-Agent`: no `Accept-Encoding`, because content compression is
-off, and no response body is decoded. At most the byte cap of the response body is read and held,
+`Connection: close` (no connection is reused) and the fixed `User-Agent: HookRelay-Webhooks/1`
+(`SsrfSafeWebhookTransport.USER_AGENT`, from the backend's brand constant `Brand.PRODUCT_NAME`): no
+`Accept-Encoding`, because content compression is off, and no response body is decoded. The
+response head may have at most 100 header fields and 8192 bytes per status or header line (line
+break excluded, httpcore5 `Http1Config`); a longer one fails the attempt as `TRANSPORT_FAILURE`
+before a status is recorded. At most the byte cap of the response body is read and held,
 counted as received; a longer body aborts the exchange, which closes the connection without
 reading the rest, and `delivery_attempts` stores no response body (CHECK `ck_attempt_response` of
 V10). Sources:
@@ -263,7 +267,9 @@ flowchart TD
 ```
 
 `Retry-After` is read as delay-seconds or an HTTP date, bounded by the transport to 24 h and by the
-policy to `max-retry-after`. Sources:
+policy to `max-retry-after`. It is read from the headers of a retryable status before the body, so
+it also counts when the body read then fails (`RESPONSE_READ_FAILED`) or outlasts the total
+deadline (`TOTAL_DEADLINE_EXCEEDED`). Sources:
 [`RetryScheduler`](../../backend/src/main/java/com/hookrelay/delivery/application/RetryScheduler.java),
 [`RetryPolicyProperties`](../../backend/src/main/java/com/hookrelay/delivery/application/RetryPolicyProperties.java),
 [`TransportException`](../../backend/src/main/java/com/hookrelay/delivery/transport/TransportException.java),

@@ -2,6 +2,7 @@ package com.hookrelay.docs;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.delivery.transport.SsrfSafeWebhookTransport;
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +27,13 @@ class ReceivingWebhooksDocumentationTest {
   @BeforeEach
   void readDocument() throws IOException {
     document = Files.readString(DOCUMENT, StandardCharsets.UTF_8);
+  }
+
+  /** The text from {@code heading} up to {@code nextHeading}, on one line. */
+  private String section(String heading, String nextHeading) {
+    return document
+        .substring(document.indexOf(heading), document.indexOf(nextHeading))
+        .replaceAll("\\s+", " ");
   }
 
   // ==================== KNOWN-ANSWER VECTOR TESTS ====================
@@ -70,6 +78,36 @@ class ReceivingWebhooksDocumentationTest {
         .doesNotContainIgnoringCase("discards")
         .doesNotContainIgnoringCase("preview")
         .doesNotContainIgnoringCase("keeps");
+  }
+
+  // ==================== REQUEST AND RESPONSE HEAD TESTS ====================
+
+  @Test
+  void givenDeliveryRequestSection_whenRead_thenStatesTheUserAgentConnectionCloseAndHeadLimits() {
+    // Given: section 1 on one line
+    String section = section("## 1. Delivery request", "## 2. Headers");
+
+    // When / Then: the values are the transport's own, so a rebrand or a new limit that leaves
+    // this contract behind fails here
+    assertThat(section)
+        .contains("`User-Agent: " + SsrfSafeWebhookTransport.USER_AGENT + "`")
+        .contains("`Connection: close`")
+        .contains(
+            "at most " + SsrfSafeWebhookTransport.MAX_RESPONSE_HEADER_FIELDS + " header fields")
+        .contains("at most " + SsrfSafeWebhookTransport.MAX_RESPONSE_LINE_BYTES + " bytes")
+        .contains("`TRANSPORT_FAILURE`");
+  }
+
+  @Test
+  void givenRetriesSection_whenRead_thenRetryAfterCountsEvenWhenTheBodyIsNotRead() {
+    // Given
+    String section = section("## 7. Retries and duplicates", "## 8. Known-answer vectors");
+
+    // When / Then: the transport keeps the hint of the headers when the body read fails or
+    // outlasts the deadline (maintainer decision 90)
+    assertThat(section)
+        .contains(
+            "also when the response body after it cannot be read or is cut off by the deadline");
   }
 
   // ==================== STRUCTURE TESTS ====================

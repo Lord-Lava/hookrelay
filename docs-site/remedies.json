@@ -14,7 +14,7 @@
     "DNS_TIMEOUT": "Check that the authoritative name servers of the endpoint's host name answer promptly.",
     "DNS_INTERRUPTED": "Nothing to do: the lookup was interrupted on the {productName} side, not by your name servers.",
     "DNS_CAPACITY_UNAVAILABLE": "Nothing to do: the lookup did not run because the {productName} resolver was busy.",
-    "TRANSPORT_FAILURE": "Check that your endpoint accepts HTTPS connections from the internet and answers with a valid HTTP response; a firewall that resets connections or a proxy that closes them early causes this code.",
+    "TRANSPORT_FAILURE": "Check that your endpoint accepts HTTPS connections from the internet and answers with a valid HTTP response whose header fields and lines stay within the limits of the webhook reference; a firewall that resets connections or a proxy that closes them early causes this code.",
     "SSRF_REJECTED": "Use a host name that resolves to public internet addresses only, as the endpoint URL rules require, then replay the dead-lettered deliveries.",
     "LEASE_EXPIRED": "Nothing to do on your side. Your endpoint may have received the request, so deduplicate by `webhook-id`.",
     "LEASE_BUDGET_EXHAUSTED": "Nothing to do: no request was sent and no attempt was used.",
