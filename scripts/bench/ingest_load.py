@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Open-loop ingest load generator for POST /v1/events (remediation step R5.4, benchmark B3).
+"""Open-loop ingest load generator for POST /v1/events (remediation step R5.4, benchmark B3; game
+day defects R9.2-D7 and R9.2-D8).
 
 Sends events at a fixed offered rate for a fixed duration. The loop is open: request i is
 scheduled at start + i / rate whatever the server does, so a slow server shows up as latency and
@@ -8,8 +9,35 @@ Latency is measured from a request's scheduled time, so waiting for a free conne
 (no coordinated omission); the service time from the actual send is reported as well.
 
 Non-2xx responses are counted per status and never raised; connection failures and timeouts are
-counted as errors by exception type. The report records the environment fingerprint (CPU, memory,
-operating system, Python, Docker engine, commit) and never contains the API key.
+counted as errors by exception type and by class (connect_timeout, read_timeout,
+connection_refused, connection_reset, tls, dns, other). The report records the environment
+fingerprint (CPU, memory, operating system, Python, Docker engine, commit) and never contains the
+API key.
+
+Per-request record (R9.2-D7). Every request is appended to a JSON Lines sidecar (--requests-out;
+by default the report's path with the suffix .requests.jsonl) and flushed at once, so the records
+of a generator that is killed survive it. One record holds seq (a sequence number, monotonic in
+schedule order over the whole process), run, tenant (--tenant), scheduledAt and startedAt (UTC,
+millisecond precision), durationMs (from the start of the request, connecting included, to its
+end), status (the HTTP status, or null), errorClass and error (the exception's type and the
+operating system's or TLS library's fixed reason text: never the key, a header value, a body or
+bytes a peer sent). The summary report is rewritten atomically every CHECKPOINT_SECONDS while the
+generator runs (status "running") and at the end ("complete", "stopped" after --fail-fast,
+"interrupted" after SIGTERM or SIGINT, "failed" after an internal error).
+
+--fail-fast stops scheduling at the first response other than 202 or the first request error,
+prints one line with that request's sequence number, start time and class, lets the requests
+already in flight finish (they are recorded too) and exits with status 3. SIGTERM and SIGINT stop
+the generator the same way and exit with 128 plus the signal number.
+
+Bounded memory (R9.2-D8). Nothing per request is kept in memory: a run holds counters, the
+scheduled requests not yet sent (at most PENDING_PER_WORKER per worker; a slower server shows as
+send delay) and four latency sketches, and all workers share one TLS context. A sketch keeps the
+exact count, minimum, maximum and mean, and counts values in logarithmic buckets whose
+representative lies within SKETCH_RELATIVE_ACCURACY (0.1 %) of every value in its bucket
+(DDSketch's construction), so its nearest-rank percentile is within 0.1 % of the exact one; values
+at or below SKETCH_LOW_MS are counted together and reported as 0 ms, clamped to the exact minimum
+and maximum.
 
 Use it only against a disposable stack (docs/capacity/README.md), never against a shared or
 production deployment. Plain http:// is accepted only for a loopback host (localhost, 127.0.0.0/8,
@@ -22,13 +50,16 @@ Example:
       --out backend/build/reports/bench/ingest.json
 """
 import argparse
-import concurrent.futures
 import http.client
 import ipaddress
 import json
 import math
 import os
 import platform
+import queue
+import re
+import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -41,25 +72,44 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import urlsplit
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 EVENTS_PATH = '/v1/events'
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMMAND_TIMEOUT_SECONDS = 20
 START_LEAD_SECONDS = 0.05
+# The only answer --fail-fast accepts: POST /v1/events answers 202 Accepted (docs/openapi.yaml).
+ACCEPTED_STATUS = 202
+# How often the summary report is rewritten while the generator runs.
+CHECKPOINT_SECONDS = 10.0
+# Scheduled requests a worker may have waiting; beyond it the scheduler waits (send delay grows).
+PENDING_PER_WORKER = 4
+QUEUE_POLL_SECONDS = 0.1
+SKETCH_RELATIVE_ACCURACY = 0.001
+SKETCH_LOW_MS = 0.001
+MAX_ERROR_MESSAGE = 160
+EXIT_STOPPED = 3
+TENANT_LABEL = re.compile(r'[A-Za-z0-9._-]{1,32}')
+ERROR_CLASSES = ('connect_timeout', 'read_timeout', 'connection_refused', 'connection_reset',
+                 'tls', 'dns', 'other')
+REQUESTS_SUFFIX = '.requests.jsonl'
 
 
 # ==================== STATISTICS ====================
+
+def nearest_rank_position(percentile, count):
+    """The 1-based nearest rank ceil(p / 100 * n), in exact decimal arithmetic."""
+    if not 0 < percentile <= 100:
+        raise ValueError('percentile must be greater than 0 and at most 100')
+    # 95 * 20 / 100 must be rank 19, not 20 after a rounding error.
+    return max(1, math.ceil(Fraction(str(percentile)) * count / 100))
+
 
 def nearest_rank(samples, percentile):
     """The nearest-rank percentile: the sample at rank ceil(p / 100 * n) of the ascending order."""
     if not samples:
         raise ValueError('at least one sample is required')
-    if not 0 < percentile <= 100:
-        raise ValueError('percentile must be greater than 0 and at most 100')
     ordered = sorted(samples)
-    # Exact decimal arithmetic: 95 * 20 / 100 must be rank 19, not 20 after a rounding error.
-    rank = math.ceil(Fraction(str(percentile)) * len(ordered) / 100)
-    return ordered[max(1, rank) - 1]
+    return ordered[nearest_rank_position(percentile, len(ordered)) - 1]
 
 
 def median(values):
@@ -72,19 +122,67 @@ def median(values):
     return (ordered[middle - 1] + ordered[middle]) / 2
 
 
-def distribution(samples):
-    """Count, extremes, mean and nearest-rank p50/p95/p99, or None without samples."""
-    if not samples:
-        return None
-    return {
-        'count': len(samples),
-        'min': round(min(samples), 3),
-        'p50': round(nearest_rank(samples, 50), 3),
-        'p95': round(nearest_rank(samples, 95), 3),
-        'p99': round(nearest_rank(samples, 99), 3),
-        'max': round(max(samples), 3),
-        'mean': round(sum(samples) / len(samples), 3),
-    }
+class LatencySketch:
+    """A bounded-memory distribution of durations in milliseconds (R9.2-D8; see the module comment).
+
+    Bucket k holds the values in (gamma^(k-1), gamma^k], gamma = (1 + a) / (1 - a); its
+    representative 2 * gamma^k / (gamma + 1) is within the relative accuracy a of each of them. The
+    number of buckets depends on the range of the values, not on how many there are: from 1 us to
+    3 hours at most about 12,000, in practice a few hundred. Not thread-safe; RunStats locks it.
+    """
+
+    def __init__(self, relative_accuracy=SKETCH_RELATIVE_ACCURACY):
+        self._gamma = (1 + relative_accuracy) / (1 - relative_accuracy)
+        self._log_gamma = math.log(self._gamma)
+        self._buckets = {}
+        self._low = 0
+        self.count = 0
+        self._total = 0.0
+        self._minimum = math.inf
+        self._maximum = -math.inf
+
+    def add(self, value):
+        self.count += 1
+        self._total += value
+        self._minimum = min(self._minimum, value)
+        self._maximum = max(self._maximum, value)
+        if value <= SKETCH_LOW_MS:
+            self._low += 1
+        else:
+            index = math.ceil(math.log(value) / self._log_gamma)
+            self._buckets[index] = self._buckets.get(index, 0) + 1
+
+    def percentile(self, percentile):
+        """The nearest-rank percentile, within the relative accuracy of the exact one."""
+        if not self.count:
+            raise ValueError('at least one sample is required')
+        rank = nearest_rank_position(percentile, self.count)
+        if rank == self.count:
+            return self._maximum  # exact, like the minimum below
+        if rank == 1:
+            return self._minimum
+        estimate, seen = 0.0, self._low
+        if rank > seen:
+            for index in sorted(self._buckets):
+                seen += self._buckets[index]
+                if seen >= rank:
+                    estimate = 2 * self._gamma ** index / (self._gamma + 1)
+                    break
+        return min(max(estimate, self._minimum), self._maximum)
+
+    def summary(self):
+        """Count, extremes, mean and p50/p95/p99, or None without samples."""
+        if not self.count:
+            return None
+        return {
+            'count': self.count,
+            'min': round(self._minimum, 3),
+            'p50': round(self.percentile(50), 3),
+            'p95': round(self.percentile(95), 3),
+            'p99': round(self.percentile(99), 3),
+            'max': round(self._maximum, 3),
+            'mean': round(self._total / self.count, 3),
+        }
 
 
 # ==================== REQUESTS ====================
@@ -134,23 +232,82 @@ class Target:
         """scheme://host:port only: never user information, paths or keys."""
         return f'{self.scheme}://{self.host}:{self.port}'
 
-    def connect(self, timeout):
+    def tls_context(self):
+        """The platform's default trust store, certificate and host name verified (explicit, so no
+        interpreter-wide default can turn verification off for the API key's sake); None for
+        http. One context serves every connection of a run: each one loads the whole trust store."""
+        return ssl.create_default_context() if self.scheme == 'https' else None
+
+    def connect(self, timeout, context=None):
+        """A connection that is not open yet (Sender opens it, so a failure has its phase)."""
         if self.scheme == 'https':
-            # The platform's default trust store, certificate and host name verified (explicit,
-            # so no interpreter-wide default can turn verification off for the API key's sake).
             return http.client.HTTPSConnection(self.host, self.port, timeout=timeout,
-                                               context=ssl.create_default_context())
+                                               context=context or self.tls_context())
         return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
 
 
-@dataclass(frozen=True)
+def classify_failure(failure, phase):
+    """The error class of a request failure; `phase` is 'connect' (TCP connect and TLS handshake)
+    or 'exchange' (sending the request and reading the response)."""
+    if isinstance(failure, socket.gaierror):
+        return 'dns'
+    if isinstance(failure, ssl.SSLError):
+        return 'tls'
+    if isinstance(failure, TimeoutError):
+        return 'connect_timeout' if phase == 'connect' else 'read_timeout'
+    if isinstance(failure, ConnectionRefusedError):
+        return 'connection_refused'
+    # http.client.RemoteDisconnected (a kept-alive connection the peer closed) is a reset too.
+    if isinstance(failure, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        return 'connection_reset'
+    return 'other'
+
+
+def failure_message(failure):
+    """A short message: the exception's type and a reason from a fixed vocabulary (the operating
+    system's strerror, OpenSSL's reason or verification message, http.client's fixed text).
+    str(failure) is never used: some exceptions carry bytes the peer sent (BadStatusLine)."""
+    if isinstance(failure, ssl.SSLCertVerificationError):
+        detail = failure.verify_message
+    elif isinstance(failure, ssl.SSLError):
+        detail = failure.reason
+    elif isinstance(failure, http.client.RemoteDisconnected):
+        detail = 'remote end closed connection without response'
+    elif isinstance(failure, TimeoutError) and failure.errno is None:
+        detail = 'timed out'
+    elif isinstance(failure, OSError):
+        detail = failure.strerror
+    else:
+        detail = None
+    name = type(failure).__name__
+    return (f'{name}: {detail}' if detail else name)[:MAX_ERROR_MESSAGE]
+
+
+@dataclass(frozen=True, slots=True)
 class Outcome:
+    sequence: int
+    scheduled: float        # clock seconds
+    started: float          # actual start of the request (connecting included)
+    completed: float
     status: object          # HTTP status code, or None when no response arrived
     error: object           # exception type name, or None
-    latency_ms: float       # completion minus scheduled time
-    service_ms: float       # completion minus actual send
-    send_delay_ms: float    # actual send minus scheduled time (generator saturation)
-    completed_at: float
+    error_class: object     # one of ERROR_CLASSES, or None
+    message: object         # failure_message(), or None
+
+    @property
+    def latency_ms(self):
+        """Completion minus scheduled time."""
+        return (self.completed - self.scheduled) * 1000
+
+    @property
+    def service_ms(self):
+        """Completion minus actual start."""
+        return (self.completed - self.started) * 1000
+
+    @property
+    def send_delay_ms(self):
+        """Actual start minus scheduled time (generator saturation)."""
+        return (self.started - self.scheduled) * 1000
 
 
 class Sender:
@@ -164,10 +321,11 @@ class Sender:
         self.idempotency = idempotency
         self.timeout = timeout
         self.clock = clock
+        self.context = target.tls_context()
         self.run_id = uuid.uuid4().hex
         self.local = threading.local()
         self.lock = threading.Lock()
-        self.connections = []
+        self.connections = set()  # the open ones only: a failed connection is dropped
 
     def send(self, sequence, scheduled):
         body = event_body(self.event_type, self.payload_bytes, sequence)
@@ -176,26 +334,32 @@ class Sender:
             headers['Idempotency-Key'] = f'bench-{self.run_id}-{sequence}'
         connection = getattr(self.local, 'connection', None)
         if connection is None:
-            connection = self.target.connect(self.timeout)
+            connection = self.target.connect(self.timeout, self.context)
             self.local.connection = connection
             with self.lock:
-                self.connections.append(connection)
-        sent = self.clock()
+                self.connections.add(connection)
+        started = self.clock()
+        phase = 'connect'
         try:
+            if connection.sock is None:  # new, or closed by the server after its last response
+                connection.connect()
+            phase = 'exchange'
             connection.request('POST', self.target.path_prefix + EVENTS_PATH, body=body,
                                headers=headers)
             response = connection.getresponse()
             response.read()
-            status, error = response.status, None
+            done = self.clock()
+            return Outcome(sequence, scheduled, started, done, response.status, None, None, None)
         except (OSError, http.client.HTTPException) as failure:
             # Includes refused connections, resets and socket timeouts; the next request of this
             # thread reconnects. Counted, never raised.
+            done = self.clock()
             connection.close()
             self.local.connection = None
-            status, error = None, type(failure).__name__
-        done = self.clock()
-        return Outcome(status, error, (done - scheduled) * 1000, (done - sent) * 1000,
-                       (sent - scheduled) * 1000, done)
+            with self.lock:
+                self.connections.discard(connection)
+            return Outcome(sequence, scheduled, started, done, None, type(failure).__name__,
+                           classify_failure(failure, phase), failure_message(failure))
 
     def close(self):
         with self.lock:
@@ -204,61 +368,263 @@ class Sender:
             self.connections.clear()
 
 
-def run_load(target, api_key, rate, duration, concurrency, payload_bytes, idempotency,
-             timeout, event_type, clock=time.perf_counter, sleep=time.sleep):
-    """One open-loop run: floor(rate * duration) requests scheduled 1 / rate apart."""
-    total = int(rate * duration)
-    sender = Sender(target, api_key, event_type, payload_bytes, idempotency, timeout, clock)
-    futures = []
-    start = clock() + START_LEAD_SECONDS
-    last_submitted = start
-    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency,
-                                               thread_name_prefix='ingest') as executor:
-        for sequence in range(total):
-            scheduled = start + sequence / rate
-            wait = scheduled - clock()
-            if wait > 0:
-                sleep(wait)  # open-loop pacing: the purpose of the generator, not synchronisation
-            futures.append(executor.submit(sender.send, sequence, scheduled))
-            last_submitted = clock()
-        outcomes = [future.result() for future in futures]
-    sender.close()
-    return summarise_run(outcomes, total, rate, start, last_submitted)
+# ==================== RECORDING ====================
+
+class Timeline:
+    """Maps the run clock (monotonic seconds) to UTC: one anchor, taken once."""
+
+    def __init__(self, clock=time.perf_counter, wall=time.time):
+        self.clock = clock
+        self._anchor_wall = wall()
+        self._anchor_clock = clock()
+
+    def utc(self, instant):
+        """ISO 8601 UTC with millisecond precision, for example 2026-12-13T20:41:14.123Z."""
+        moment = datetime.fromtimestamp(self._anchor_wall + (instant - self._anchor_clock),
+                                        timezone.utc)
+        return moment.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+    def now(self):
+        return self.utc(self.clock())
 
 
-def summarise_run(outcomes, total, rate, start, last_submitted):
-    answered = [o for o in outcomes if o.status is not None]
-    accepted = [o for o in answered if 200 <= o.status < 300]
-    errors = {}
-    for outcome in outcomes:
-        if outcome.error is not None:
-            errors[outcome.error] = errors.get(outcome.error, 0) + 1
-    histogram = {}
-    for outcome in answered:
+class Stop:
+    """A request to stop scheduling; the first request wins and is kept as the reason."""
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self.reason = None
+
+    def request(self, reason):
+        """Records `reason` (a dict) and sets the stop; False if a stop was already requested."""
+        with self._lock:
+            if self.reason is not None:
+                return False
+            self.reason = reason
+            self._event.set()
+            return True
+
+    def is_set(self):
+        return self._event.is_set()
+
+    def wait(self, timeout):
+        return self._event.wait(timeout)
+
+
+class RequestLog:
+    """The per-request JSON Lines sidecar (R9.2-D7): one record per request, flushed at once.
+    Not thread-safe; Recorder serialises the writes."""
+
+    def __init__(self, path):
+        self.path = path
+        self._handle = open(path, 'w', encoding='utf-8')
+
+    def write(self, record):
+        self._handle.write(json.dumps(record, separators=(',', ':')) + '\n')
+        self._handle.flush()
+
+    def close(self):
+        self._handle.flush()
+        os.fsync(self._handle.fileno())
+        self._handle.close()
+
+
+class RunStats:
+    """Counters and sketches of one run. Nothing per request is retained. Not thread-safe on its
+    own: Recorder and the scheduler lock it through `lock`."""
+
+    def __init__(self, planned, rate):
+        self.lock = threading.Lock()
+        self.planned = planned
+        self.rate = rate
+        self.run_id = None
+        self.first_sequence = None
+        self.scheduled = 0
+        self.skipped = 0
+        self.statuses = {}
+        self.errors = {}
+        self.error_classes = {}
+        self.accepted = 0
+        self.latency = LatencySketch()
+        self.accepted_latency = LatencySketch()
+        self.service = LatencySketch()
+        self.send_delay = LatencySketch()
+        self.start = None
+        self.last_scheduled = None
+        self.last_completed = None
+
+    def add(self, outcome):
+        self.send_delay.add(outcome.send_delay_ms)
+        if self.last_completed is None or outcome.completed > self.last_completed:
+            self.last_completed = outcome.completed
+        if outcome.status is None:
+            self.errors[outcome.error] = self.errors.get(outcome.error, 0) + 1
+            self.error_classes[outcome.error_class] = self.error_classes.get(outcome.error_class,
+                                                                             0) + 1
+            return
         key = str(outcome.status)
-        histogram[key] = histogram.get(key, 0) + 1
-    finished = max((o.completed_at for o in outcomes), default=start)
-    elapsed = max(finished - start, 1e-9)
-    # Sending spans total - 1 intervals; add one interval so a perfect pacer reports `rate`.
-    send_span = max(last_submitted - start, 0) + 1 / rate
-    return {
-        'requests': total,
-        'answered': len(answered),
-        'accepted': len(accepted),
-        'errorCount': sum(errors.values()),
-        'errors': dict(sorted(errors.items())),
-        'statusHistogram': dict(sorted(histogram.items())),
-        'serverErrors': sum(c for s, c in histogram.items() if s.startswith('5')),
-        'rateLimited': histogram.get('429', 0),
-        'elapsedSeconds': round(elapsed, 3),
-        'achievedSendRate': round(total / send_span, 3) if total else 0.0,
-        'achievedRate': round(len(answered) / elapsed, 3),
-        'acceptedRate': round(len(accepted) / elapsed, 3),
-        'latencyMs': distribution([o.latency_ms for o in answered]),
-        'acceptedLatencyMs': distribution([o.latency_ms for o in accepted]),
-        'serviceTimeMs': distribution([o.service_ms for o in answered]),
-        'sendDelayMs': distribution([o.send_delay_ms for o in outcomes]),
-    }
+        self.statuses[key] = self.statuses.get(key, 0) + 1
+        self.latency.add(outcome.latency_ms)
+        self.service.add(outcome.service_ms)
+        if 200 <= outcome.status < 300:
+            self.accepted += 1
+            self.accepted_latency.add(outcome.latency_ms)
+
+    def summary(self):
+        """The run's summary (the report's `runs` entry, without index and warmup)."""
+        with self.lock:
+            answered = sum(self.statuses.values())
+            errors = sum(self.errors.values())
+            start = self.start if self.start is not None else 0.0
+            finished = self.last_completed if self.last_completed is not None else start
+            elapsed = max(finished - start, 1e-9)
+            # Sending spans scheduled - 1 intervals; add one so a perfect pacer reports `rate`.
+            span = max((self.last_scheduled or start) - start, 0) + 1 / self.rate
+            return {
+                'runId': self.run_id,
+                'firstSequence': self.first_sequence,
+                'planned': self.planned,
+                'requests': answered + errors,
+                'notSent': self.skipped,
+                'answered': answered,
+                'accepted': self.accepted,
+                'errorCount': errors,
+                'errors': dict(sorted(self.errors.items())),
+                'errorClasses': dict(sorted(self.error_classes.items())),
+                'statusHistogram': dict(sorted(self.statuses.items())),
+                'serverErrors': sum(c for s, c in self.statuses.items() if s.startswith('5')),
+                'rateLimited': self.statuses.get('429', 0),
+                'elapsedSeconds': round(elapsed, 3),
+                'achievedSendRate': round(self.scheduled / span, 3) if self.scheduled else 0.0,
+                'achievedRate': round(answered / elapsed, 3),
+                'acceptedRate': round(self.accepted / elapsed, 3),
+                'latencyMs': self.latency.summary(),
+                'acceptedLatencyMs': self.accepted_latency.summary(),
+                'serviceTimeMs': self.service.summary(),
+                'sendDelayMs': self.send_delay.summary(),
+            }
+
+
+class Recorder:
+    """Receives every outcome on the worker threads: the run's statistics, the request record and
+    the --fail-fast decision, under the run's lock, so that the records, the counters and the stop
+    agree. The API key is redacted from every message (defence in depth: none carries it)."""
+
+    def __init__(self, stats, stop, log=None, fail_fast=False, tenant=None, run_index=0,
+                 timeline=None, secret=None, out=None):
+        self.stats = stats
+        self.stop = stop
+        self.log = log
+        self.fail_fast = fail_fast
+        self.tenant = tenant
+        self.run_index = run_index
+        self.timeline = timeline or Timeline()
+        self.secret = secret
+        self.out = out
+
+    def record(self, outcome):
+        message = outcome.message
+        if message and self.secret and self.secret in message:
+            message = message.replace(self.secret, '[redacted]')
+        with self.stats.lock:
+            self.stats.add(outcome)
+            started_at = self.timeline.utc(outcome.started)
+            if self.log is not None:
+                self.log.write({
+                    'seq': outcome.sequence,
+                    'run': self.run_index,
+                    'tenant': self.tenant,
+                    'scheduledAt': self.timeline.utc(outcome.scheduled),
+                    'startedAt': started_at,
+                    'durationMs': round(outcome.service_ms, 3),
+                    'status': outcome.status,
+                    'errorClass': outcome.error_class,
+                    'error': message,
+                })
+            if self.fail_fast and outcome.status != ACCEPTED_STATUS:
+                disposition = (f'http_{outcome.status}' if outcome.status is not None
+                               else outcome.error_class)
+                if self.stop.request({'reason': 'fail-fast', 'seq': outcome.sequence,
+                                      'run': self.run_index, 'startedAt': started_at,
+                                      'class': disposition, 'status': outcome.status}):
+                    print(f'ingest_load: STOP (--fail-fast) seq={outcome.sequence} '
+                          f'startedAt={started_at} class={disposition} '
+                          f'tenant={self.tenant or "-"}', file=self.out or sys.stderr, flush=True)
+
+
+def planned_requests(rate, duration):
+    return int(rate * duration)
+
+
+def run_load(target, api_key, rate, duration, concurrency, payload_bytes, idempotency,
+             timeout, event_type, clock=time.perf_counter, *, recorder=None, stop=None,
+             first_sequence=0):
+    """One open-loop run: floor(rate * duration) requests scheduled 1 / rate apart, fewer when
+    `stop` is set (the requests still waiting are then not sent). Returns the run's summary."""
+    total = planned_requests(rate, duration)
+    stop = stop or Stop()
+    recorder = recorder or Recorder(RunStats(total, rate), stop)
+    stats = recorder.stats
+    sender = Sender(target, api_key, event_type, payload_bytes, idempotency, timeout, clock)
+    pending = queue.Queue(maxsize=concurrency * PENDING_PER_WORKER)
+    failures = []
+
+    def work():
+        try:
+            while (item := pending.get()) is not None:
+                if stop.is_set():
+                    with stats.lock:
+                        stats.skipped += 1
+                    continue
+                recorder.record(sender.send(*item))
+        except BaseException as failure:  # the worker's boundary: stop the run, re-raised below
+            failures.append(failure)
+            stop.request({'reason': 'internal error', 'error': type(failure).__name__})
+
+    workers = [threading.Thread(target=work, name=f'ingest-{n}', daemon=True)
+               for n in range(concurrency)]
+    with stats.lock:
+        stats.run_id, stats.first_sequence = sender.run_id, first_sequence
+        stats.start = start = clock() + START_LEAD_SECONDS
+    for worker in workers:
+        worker.start()
+    try:
+        for index in range(total):
+            scheduled = start + index / rate
+            wait = scheduled - clock()
+            # Open-loop pacing, interruptible by a stop (the purpose of the generator).
+            if stop.is_set() or (wait > 0 and stop.wait(wait)):
+                break
+            if not _offer(pending, (first_sequence + index, scheduled), stop):
+                break
+            with stats.lock:
+                stats.scheduled += 1
+                stats.last_scheduled = clock()
+    finally:
+        for _ in workers:
+            _offer(pending, None, None, workers)
+        for worker in workers:
+            worker.join()
+        sender.close()
+    if failures:
+        raise failures[0]
+    return stats.summary()
+
+
+def _offer(pending, item, stop, workers=None):
+    """Puts `item` on the bounded queue, waiting while it is full; False if `stop` was set first,
+    or (for the end markers) once no worker is left to take it."""
+    while True:
+        if stop is not None and stop.is_set():
+            return False
+        if workers is not None and not any(worker.is_alive() for worker in workers):
+            return False
+        try:
+            pending.put(item, timeout=QUEUE_POLL_SECONDS)
+            return True
+        except queue.Full:
+            continue
 
 
 # ==================== ENVIRONMENT FINGERPRINT ====================
@@ -324,36 +690,104 @@ def environment():
 
 # ==================== REPORT ====================
 
-def build_report(configuration, runs, fingerprint, started_at):
+LATENCY_METHOD = ('nearest rank of a logarithmic sketch: within 0.1 % of the exact nearest-rank '
+                  'sample (0 ms for values up to 0.001 ms); count, min, max and mean exact')
+
+
+def build_report(configuration, runs, fingerprint, started_at, status='complete', stop=None,
+                 updated_at=None):
     measured = [run for run in runs if not run['warmup']]
     answered = [run for run in measured if run['latencyMs'] is not None]
-    histogram = {}
+    histogram, classes = {}, {}
     for run in measured:
-        for status, count in run['statusHistogram'].items():
-            histogram[status] = histogram.get(status, 0) + count
-    report = {
+        for status_code, count in run['statusHistogram'].items():
+            histogram[status_code] = histogram.get(status_code, 0) + count
+        for name, count in run.get('errorClasses', {}).items():
+            classes[name] = classes.get(name, 0) + count
+    updated_at = updated_at or datetime.now(timezone.utc).isoformat()
+    return {
         'schemaVersion': SCHEMA_VERSION,
         'benchmark': 'ingest',
         'tool': 'scripts/bench/ingest_load.py',
         'description': 'B3: open-loop POST /v1/events at a fixed offered rate',
         'configuration': configuration,
+        'status': status,
+        'stop': stop,
         'metric': 'achievedRate',
         'unit': 'responses/s',
-        'median': round(median([run['achievedRate'] for run in measured]), 3),
-        'medianAcceptedRate': round(median([run['acceptedRate'] for run in measured]), 3),
+        'median': round(median([run['achievedRate'] for run in measured]), 3) if measured else None,
+        'medianAcceptedRate': (round(median([run['acceptedRate'] for run in measured]), 3)
+                               if measured else None),
         'p50': round(median([run['latencyMs']['p50'] for run in answered]), 3) if answered else None,
         'p95': round(median([run['latencyMs']['p95'] for run in answered]), 3) if answered else None,
         'p99': round(median([run['latencyMs']['p99'] for run in answered]), 3) if answered else None,
         'latencyUnit': 'ms (median over measured runs of each run nearest-rank percentile)',
+        'latencyMethod': LATENCY_METHOD,
         'statusHistogram': dict(sorted(histogram.items())),
         'errorCount': sum(run['errorCount'] for run in measured),
+        'errorClasses': dict(sorted(classes.items())),
         'serverErrors': sum(run['serverErrors'] for run in measured),
         'runs': runs,
         'startedAt': started_at,
-        'finishedAt': datetime.now(timezone.utc).isoformat(),
+        'updatedAt': updated_at,
+        'finishedAt': None if status == 'running' else updated_at,
         'environment': fingerprint,
     }
-    return report
+
+
+class Session:
+    """The report of a whole invocation: written at the start, every CHECKPOINT_SECONDS from a
+    daemon thread and at the end, each time atomically (a temporary file renamed over the report),
+    so that a killed generator leaves its last checkpoint."""
+
+    def __init__(self, path, configuration, fingerprint, started_at, interval=None):
+        self.path = path
+        self.configuration = configuration
+        self.fingerprint = fingerprint
+        self.started_at = started_at
+        self.interval = CHECKPOINT_SECONDS if interval is None else interval
+        self.runs = []
+        self.current = None
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._checkpoints, name='ingest-report',
+                                        daemon=True)
+
+    def start(self):
+        self.write('running')
+        self._thread.start()
+
+    def begin_run(self, index, warmup, stats):
+        with self._lock:
+            self.current = (index, warmup, stats)
+
+    def end_run(self, index, warmup, summary):
+        with self._lock:
+            self.runs.append({'index': index, 'warmup': warmup, **summary})
+            self.current = None
+
+    def finish(self, status, stop):
+        self._done.set()
+        if self._thread.is_alive():
+            self._thread.join()
+        return self.write(status, stop)
+
+    def write(self, status, stop=None):
+        with self._lock:
+            runs = list(self.runs)
+            if self.current is not None:
+                index, warmup, stats = self.current
+                runs.append({'index': index, 'warmup': warmup, **stats.summary()})
+            report = build_report(self.configuration, runs, self.fingerprint, self.started_at,
+                                  status, stop)
+            partial = self.path.with_name(self.path.name + '.tmp')
+            partial.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+            os.replace(partial, self.path)
+            return report
+
+    def _checkpoints(self):
+        while not self._done.wait(self.interval):
+            self.write('running')
 
 
 def parse_arguments(argv):
@@ -376,11 +810,29 @@ def parse_arguments(argv):
                         help='seconds of discarded warm-up at the same rate before the runs')
     parser.add_argument('--runs', type=int, default=1, help='measured runs; the median is reported')
     parser.add_argument('--out', type=Path, required=True, help='JSON report path')
+    parser.add_argument('--requests-out', type=Path,
+                        help=f'per-request JSON Lines path (default: --out with {REQUESTS_SUFFIX})')
+    parser.add_argument('--tenant', help='label written into every request record, for example a '
+                                         '([A-Za-z0-9._-], at most 32 characters)')
+    parser.add_argument('--fail-fast', action='store_true',
+                        help=f'stop at the first response other than {ACCEPTED_STATUS} or the first '
+                             f'request error and exit with status {EXIT_STOPPED}')
     args = parser.parse_args(argv)
     if args.rate <= 0 or args.duration <= 0 or args.concurrency < 1 or args.runs < 1 \
             or args.warmup < 0 or args.payload_bytes < 0 or args.timeout <= 0:
         parser.error('rate, duration, timeout and runs must be positive; concurrency at least 1')
+    if args.tenant is not None and not TENANT_LABEL.fullmatch(args.tenant):
+        parser.error('--tenant must be 1 to 32 characters of A-Z, a-z, 0-9, ".", "_" or "-"')
+    args.requests_out = args.requests_out or requests_path(args.out)
+    if args.requests_out.resolve() == args.out.resolve():
+        parser.error('--requests-out must differ from --out')
     return args
+
+
+def requests_path(out):
+    """The default sidecar: gen-gd1-a.json -> gen-gd1-a.requests.jsonl."""
+    stem = out.name[:-len('.json')] if out.name.endswith('.json') else out.name
+    return out.with_name(stem + REQUESTS_SUFFIX)
 
 
 def main(argv=None):
@@ -406,25 +858,91 @@ def main(argv=None):
         'eventType': args.event_type,
         'warmupSeconds': args.warmup,
         'runs': args.runs,
+        'tenant': args.tenant,
+        'failFast': args.fail_fast,
+        'requestsFile': args.requests_out.name,
     }
-    started_at = datetime.now(timezone.utc).isoformat()
     plan = ([('warmup', args.warmup)] if args.warmup > 0 else []) + \
         [('run', args.duration)] * args.runs
-    runs = []
-    for index, (kind, seconds) in enumerate(plan):
-        result = run_load(target, api_key, args.rate, seconds, args.concurrency,
-                          args.payload_bytes, args.idempotency, args.timeout, args.event_type)
-        runs.append({'index': index, 'warmup': kind == 'warmup', **result})
-        print(f'ingest_load: {kind} {index}: sent={result["requests"]} '
-              f'achieved={result["achievedRate"]}/s accepted={result["acceptedRate"]}/s '
-              f'p99={(result["latencyMs"] or {}).get("p99")} ms '
-              f'statuses={result["statusHistogram"]} errors={result["errorCount"]}',
+    for path in (args.out, args.requests_out):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    stop, timeline = Stop(), Timeline()
+    session = Session(args.out, configuration, environment(),
+                      datetime.now(timezone.utc).isoformat())
+
+    def drive(log):
+        sequence = 0
+        for index, (kind, seconds) in enumerate(plan):
+            if stop.is_set():
+                return
+            stats = RunStats(planned_requests(args.rate, seconds), args.rate)
+            recorder = Recorder(stats, stop, log, args.fail_fast, args.tenant, index, timeline,
+                                api_key)
+            session.begin_run(index, kind == 'warmup', stats)
+            result = run_load(target, api_key, args.rate, seconds, args.concurrency,
+                              args.payload_bytes, args.idempotency, args.timeout, args.event_type,
+                              timeline.clock, recorder=recorder, stop=stop,
+                              first_sequence=sequence)
+            sequence += stats.scheduled
+            session.end_run(index, kind == 'warmup', result)
+            print(f'ingest_load: {kind} {index}: sent={result["requests"]} '
+                  f'achieved={result["achievedRate"]}/s accepted={result["acceptedRate"]}/s '
+                  f'p99={(result["latencyMs"] or {}).get("p99")} ms '
+                  f'statuses={result["statusHistogram"]} errors={result["errorCount"]} '
+                  f'classes={result["errorClasses"]}', file=sys.stderr)
+
+    def on_signal(number, _frame):
+        # Runs on the main thread, which only waits for the driver (below), so it never holds the
+        # locks Stop takes; the driver and the workers see the stop at their next check.
+        stop.request({'reason': 'signal', 'signal': signal.Signals(number).name,
+                      'at': timeline.now()})
+
+    status = 'failed'
+    previous = {}
+    log = None
+    try:
+        previous = {number: signal.signal(number, on_signal)
+                    for number in (signal.SIGTERM, signal.SIGINT)}
+        log = RequestLog(args.requests_out)
+        session.start()
+        print(f'ingest_load: started {timeline.now()}; requests recorded in {args.requests_out}',
               file=sys.stderr)
-    report = build_report(configuration, runs, environment(), started_at)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-    print(f'ingest_load: report written to {args.out}', file=sys.stderr)
+        failure = _on_driver_thread(lambda: drive(log))
+        if failure is not None:
+            raise failure
+        reason = (stop.reason or {}).get('reason')
+        status = {'fail-fast': 'stopped', 'signal': 'interrupted'}.get(reason, 'complete')
+    finally:
+        if log is not None:
+            log.close()
+        session.finish(status, stop.reason)
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    print(f'ingest_load: report written to {args.out} (status {status})', file=sys.stderr)
+    if status == 'stopped':
+        return EXIT_STOPPED
+    if status == 'interrupted':
+        return 128 + signal.Signals[stop.reason['signal']].value
     return 0
+
+
+def _on_driver_thread(target):
+    """Runs `target` on a thread while the main thread waits in short joins, so that a signal
+    handler (always on the main thread) never interrupts code that holds a lock the handler needs,
+    such as threading.Event's inside Event.wait. Returns what `target` raised, or None."""
+    raised = []
+
+    def run():
+        try:
+            target()
+        except BaseException as failure:  # the driver's boundary: re-raised on the main thread
+            raised.append(failure)
+
+    driver = threading.Thread(target=run, name='ingest-driver')
+    driver.start()
+    while driver.is_alive():
+        driver.join(0.2)
+    return raised[0] if raised else None
 
 
 if __name__ == '__main__':
