@@ -121,13 +121,16 @@ groups:
       # lag is the expected recovery of an outage that HookRelayBrokerDisconnected paged, which no
       # inhibition can cover (that alert has resolved by then). The drain is excused only while all
       # three hold: the due backlog is more than 40 below its value 2 minutes earlier; the oldest
-      # due delivery became due after the broker's last disconnected sample (with 60 s for the
-      # 30-second sampler), so a delivery stuck before or during the outage still pages; and that
-      # sample is less than 30 minutes old. A backlog that stops draining pages 7 minutes later
-      # (2 + 5), a stall during an outage pages, and without a disconnected sample in 30 minutes the
-      # rule is unchanged. Limit: the gauges are fleet-wide, so an endpoint stuck after the broker's
-      # return pages only once the rest of the backlog has drained (7 minutes later) or the 30
-      # minutes have passed (5 minutes later). HookRelayDispatchLagWarning still tickets the drain.
+      # due delivery became due after the broker's return (with 60 s for the 30-second sampler),
+      # so a delivery stuck before or during the outage still pages; and that return is less than
+      # 30 minutes ago. The return is the last disconnected sample of a disconnection seen in two
+      # consecutive scrapes, so a single-scrape blip changes nothing. A backlog that stops draining
+      # pages 7 minutes later (2 + 5), a stall during an outage pages, and without a disconnection
+      # in 30 minutes the rule is unchanged. Limits, both erring toward a page: the gauges are
+      # fleet-wide, so an endpoint stuck after the return pages only once the rest has drained or
+      # the 30 minutes have passed, and a drain still lagging 30 minutes after the return, or one
+      # that a second disconnection interrupts, pages about 5 minutes later.
+      # HookRelayDispatchLagWarning still tickets the drain.
       - alert: HookRelayDispatchLagCritical
         expr: |-
           max(hookrelay_delivery_due_oldest_age_seconds) > 300
@@ -138,7 +141,7 @@ groups:
             (
               max(hookrelay_delivery_due_oldest_age_seconds)
               < on ()
-              (time() - max(max_over_time(timestamp(hookrelay_broker_connected == 0)[30m:15s])) + 60)
+              (time() - max(max_over_time(timestamp(max_over_time(hookrelay_broker_connected[30s]) == 0)[30m:15s])) + 60)
             )
           )
         for: 5m

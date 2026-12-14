@@ -107,8 +107,9 @@ SELECT status, count(*), min(created_at) AS oldest_created_at FROM outbox_messag
   due at once, and one attempt in flight per endpoint with the project start rate works through
   them, so `max(hookrelay_delivery_due)` falls over minutes and `HookRelayDispatchLagWarning` may
   ticket meanwhile. `HookRelayDispatchLagCritical` does not page while that backlog drains (game day
-  R9.2-D5); if it pages, the drain stopped or a delivery has been stuck since before the broker
-  came back: follow [dispatcher-stalled.md](dispatcher-stalled.md).
+  R9.2-D5); if it pages, the drain stopped, a delivery has been stuck since before the broker
+  came back, or the drain still lags 30 minutes after the return: follow
+  [dispatcher-stalled.md](dispatcher-stalled.md).
 - The fan-out listener logs a message whose acknowledgement the outage cut off at WARN, `Fan-out
   could not settle a message with the broker`, and counts it as
   `hookrelay_fanout_messages_total{outcome="acknowledgement_failure"}`: the broker redelivers it,
