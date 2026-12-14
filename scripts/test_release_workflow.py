@@ -417,7 +417,9 @@ class ReleaseNotesGateTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout)
         self.assertNotIn('**Placeholder', text)
         self.assertNotIn('planned: v0.3.1', text)
-        self.assertIn("decision 47's `/fail` signal, v0.3.1", text)
+        self.assertIn("v0.3.1, which brought decision 47's `/fail` signal", text)
+        # v0.3.2 is the last v0.3.x release before the email merge (D-E72), so the notes name it too
+        self.assertIn('(v0.3.2,\n  the last v0.3.x release)', text)
 
 
 if __name__ == '__main__':
