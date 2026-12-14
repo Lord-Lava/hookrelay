@@ -5210,7 +5210,7 @@ Follow-up regressions of 2026-12-11 add the skip link followed by Tab with the p
 its loading skeleton (the wait, a second Tab, a header before the skeleton and the 1 s limit) and
 on ten fresh loads of an organization's overview (`keyboard.spec.ts`; the dashboard now holds a Tab
 from `main` while the page is behind its loading skeleton, design D.1). That brings the Playwright
-suite to its current size (103 tests per browser in the main phase and one in the backend-401
+suite to its current size (108 tests per browser in the main phase and one in the backend-401
 phase, Chromium and Firefox).
 
 **Amendment (Node.js baseline, 2026-12-10).** The maintainer moved the dashboard's toolchain from
