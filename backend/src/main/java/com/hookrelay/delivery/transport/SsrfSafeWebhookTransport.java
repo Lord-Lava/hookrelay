@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.transport;
 
+import com.hookrelay.common.Brand;
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.WebhookHeaders;
@@ -24,6 +25,7 @@ import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -42,6 +44,7 @@ import org.apache.hc.client5.http.config.TlsConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.ManagedHttpClientConnectionFactory;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
@@ -50,9 +53,13 @@ import org.apache.hc.client5.http.ssl.HttpsSupport;
 import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.HeaderElements;
 import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.HttpHost;
+import org.apache.hc.core5.http.config.Http1Config;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
+import org.apache.hc.core5.http.message.BasicHeader;
 import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
@@ -73,11 +80,13 @@ import org.springframework.stereotype.Component;
  * against the original hostname: it is the SNI server name, and the certificate is verified for it
  * twice, by JSSE endpoint identification during the handshake and by HttpClient's {@code
  * DefaultHostnameVerifier} afterwards. The request target is sent exactly as registered
- * (percent-encoding preserved). No redirects, no cookies, no automatic retries, no connection
- * reuse, no content compression (no {@code Accept-Encoding} header, and a response body is never
- * decoded), bounded connect/handshake/read timeouts and bounded response-body consumption: at most
- * {@code maxResponseBodyBytes} of a body are read, and the exchange is aborted, without reading the
- * rest, once a body exceeds them.
+ * (percent-encoding preserved). No redirects, no cookies, no automatic retries, no connection reuse
+ * (every request carries {@code Connection: close}), no content compression (no {@code
+ * Accept-Encoding} header, and a response body is never decoded), a fixed {@code User-Agent}
+ * ({@link #USER_AGENT}), bounded connect/handshake/read timeouts, explicit response-head limits
+ * ({@link #MAX_RESPONSE_HEADER_FIELDS} header fields, {@link #MAX_RESPONSE_LINE_BYTES} bytes per
+ * line) and bounded response-body consumption: at most {@code maxResponseBodyBytes} of a body are
+ * read, and the exchange is aborted, without reading the rest, once a body exceeds them.
  *
  * <p>Total deadline (audit H-04): per-read timeouts cannot stop a receiver that answers slowly but
  * steadily, and a worker thread blocked in socket I/O is not interruptible. Immediately before the
@@ -86,8 +95,8 @@ import org.springframework.stereotype.Component;
  * HttpPost#abort()}; the schedule is cancelled when the attempt ends. {@code abort()} closes the
  * connection, so a blocked connect, handshake, header wait or body read fails at once. An aborted
  * attempt without a status line throws {@code TOTAL_DEADLINE_EXCEEDED} (retryable); an attempt
- * aborted while its body was being read keeps the status-derived outcome, with error code {@code
- * TOTAL_DEADLINE_EXCEEDED} and no body.
+ * aborted while its body was being read keeps the status-derived outcome and the {@code
+ * Retry-After} hint of its headers, with error code {@code TOTAL_DEADLINE_EXCEEDED} and no body.
  *
  * <p>Server certificates are verified against the JDK default trust store unless {@code
  * hookrelay.delivery.transport.ssl-bundle} names a Spring Boot SSL bundle, whose trust material is
@@ -116,6 +125,26 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
 
   /** Tag naming the client whose pool a gauge reads. */
   private static final String POOL_CLIENT_TAG = "httpclient";
+
+  /**
+   * The {@code User-Agent} of every delivery: the product name ({@link Brand#PRODUCT_NAME}) and the
+   * major version of the webhook request format, which changes only with an incompatible change to
+   * the request a receiver gets. It names no library and no JDK version.
+   */
+  public static final String USER_AGENT = Brand.PRODUCT_NAME + "-Webhooks/1";
+
+  /**
+   * The most header fields a response head may have; a head with more is a transport failure. A
+   * chunked body's trailer section has the same limit and fails the body read instead.
+   */
+  public static final int MAX_RESPONSE_HEADER_FIELDS = 100;
+
+  /**
+   * The longest status line or header line of a response, in bytes before the line's CRLF; a longer
+   * one is a transport failure. A chunked body's chunk-size and trailer lines have the same limit
+   * and fail the body read instead.
+   */
+  public static final int MAX_RESPONSE_LINE_BYTES = 8192;
 
   private final CloseableHttpClient httpClient;
 
@@ -233,8 +262,33 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     return PoolingHttpClientConnectionManagerBuilder.create()
         .setTlsSocketStrategy(tlsSocketStrategy)
         .setDefaultTlsConfig(tlsConfig)
+        .setConnectionFactory(
+            ManagedHttpClientConnectionFactory.builder().http1Config(responseHeadLimits()).build())
         .setMaxConnTotal(properties.maxConnections())
         .setMaxConnPerRoute(properties.maxConnectionsPerRoute())
+        .build();
+  }
+
+  /**
+   * The response-head limits, explicit instead of the library's defaults: {@value
+   * #MAX_RESPONSE_HEADER_FIELDS} header fields and {@value #MAX_RESPONSE_LINE_BYTES} bytes per
+   * status or header line before its CRLF. The parser throws {@code MessageConstraintException} (an
+   * {@code IOException}) for a head beyond them before {@code execute} returns, so the attempt
+   * fails as {@code TRANSPORT_FAILURE}, like any other response that is not valid HTTP. The same
+   * limits apply to a chunked body's chunk-size lines and trailer fields, where they fail the body
+   * read ({@code RESPONSE_READ_FAILED}).
+   *
+   * <p>httpcore5 (5.4.4) refuses a head as soon as its field count reaches the configured count,
+   * and a line as soon as its bytes before the LF, the CR included, reach the configured length (a
+   * line ending in a bare LF may therefore have one byte more, and an obsolete folded field is
+   * limited as a whole, to 8194 characters once unfolded). Each setting is therefore the documented
+   * bound plus one, and plus two for the line; the wire tests pin both edges of both bounds for
+   * CRLF lines, so a library change that moves them fails the build.
+   */
+  private static Http1Config responseHeadLimits() {
+    return Http1Config.custom()
+        .setMaxHeaderCount(MAX_RESPONSE_HEADER_FIELDS + 1)
+        .setMaxLineLength(MAX_RESPONSE_LINE_BYTES + 2)
         .build();
   }
 
@@ -250,10 +304,14 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
             .build();
 
     // No content compression: the request carries no Accept-Encoding header, and a response body
-    // is never decoded, so the byte cap counts the bytes as received.
+    // is never decoded, so the byte cap counts the bytes as received. A connection is never
+    // reused, so every request says so with Connection: close (RFC 9112 section 9.6); with a
+    // Connection header present, HttpClient adds no keep-alive of its own.
     return HttpClients.custom()
         .setConnectionManager(connectionManager)
         .setDefaultRequestConfig(requestConfig)
+        .setUserAgent(USER_AGENT)
+        .setDefaultHeaders(List.of(new BasicHeader(HttpHeaders.CONNECTION, HeaderElements.CLOSE)))
         .setConnectionReuseStrategy((request, response, context) -> false)
         .disableContentCompression()
         .disableAutomaticRetries()
@@ -464,7 +522,8 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   /**
    * Builds the result from a received status line; the bounded body read may still be aborted.
    * {@code sentAt} is the attempt's start; {@code receivedAt}, when the status line and headers
-   * arrived, anchors a delay-seconds Retry-After.
+   * arrived, anchors a delay-seconds Retry-After. The retry hint comes from the headers alone, so
+   * it is read before the body and kept when the body read fails or outlasts the total deadline.
    */
   private TransportResult readResponse(
       CloseableHttpResponse response,
@@ -476,13 +535,18 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     long durationMs = elapsedMillis(startNanos);
     int statusCode = response.getCode();
     AttemptOutcome outcome = TransportResult.outcomeOf(statusCode);
+    Instant retryAt =
+        outcome == AttemptOutcome.RETRYABLE_FAILURE
+            ? retryAfter(response.getFirstHeader("Retry-After"), receivedAt)
+            : null;
     String responseBody;
     try {
       responseBody = readBounded(response.getEntity(), properties.maxResponseBodyBytes(), httpPost);
     } catch (TransportException e) {
       if (deadlineExpired.get()) {
         // The receiver answered; the deadline expired while its body was read. The status-derived
-        // outcome stands, the partial body is dropped, and the duration covers the whole attempt.
+        // outcome and retry hint stand, the partial body is dropped, and the duration covers the
+        // whole attempt.
         log.warn(
             "Webhook response body exceeded the total deadline; statusCode={} totalTimeoutMs={}",
             statusCode,
@@ -494,9 +558,9 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
             outcome,
             elapsedMillis(startNanos),
             TransportException.TOTAL_DEADLINE_EXCEEDED,
-            null);
+            retryAt);
       }
-      // Read failure after the HTTP response: keep the status-based outcome.
+      // Read failure after the HTTP response: keep the status-based outcome and retry hint.
       return new TransportResult(
           statusCode,
           null,
@@ -504,12 +568,8 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
           outcome,
           durationMs,
           TransportResult.RESPONSE_READ_FAILED,
-          null);
+          retryAt);
     }
-    Instant retryAt =
-        outcome == AttemptOutcome.RETRYABLE_FAILURE
-            ? retryAfter(response.getFirstHeader("Retry-After"), receivedAt)
-            : null;
     return new TransportResult(
         statusCode,
         responseBody,

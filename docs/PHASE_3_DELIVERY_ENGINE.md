@@ -125,7 +125,9 @@ marks a delivery delivered.
 before the instant the response was received, is ignored. Delta-seconds count from that receipt
 (RFC 9110 section 10.2.3), so a slow response does not shorten the delay the receiver asked for. A hint beyond 24 hours is clamped to 24 hours (a transport
 sanity bound; `RetryScheduler` then shortens it to `max-retry-after`, 1 h by default, section 4).
-Parsing never throws, so the real HTTP status and its error code are always recorded.
+Parsing never throws, so the real HTTP status and its error code are always recorded. The hint
+is read from the headers before the body, so it is kept when the body read then fails or outlasts
+the total deadline (maintainer decision 90).
 
 The `HTTP_*` reason codes are recorded as the attempt's `error_code`, and as the delivery's
 `last_error_code` while it waits for a retry or when a permanent failure dead-letters it; a 2xx
@@ -134,7 +136,11 @@ records `RETRY_EXHAUSTED` or `RETRY_HORIZON_EXPIRED` instead and the attempt kee
 code (section 5). When the response body cannot be read, the outcome still follows the status
 code and the reason code is `RESPONSE_READ_FAILED`. The body is never decoded and is read at most
 to the byte cap, so neither its length nor its `Content-Encoding` changes the outcome (maintainer
-decision 77).
+decision 77). A response head with more than 100 header fields, or a status or header line longer
+than 8192 bytes before its CRLF, is not valid for the transport: the attempt fails as the retryable
+`TRANSPORT_FAILURE` without a status (maintainer decision 83). The chunk-size lines and trailer
+fields of a chunked body have the same limits; beyond them the body read fails
+(`RESPONSE_READ_FAILED`).
 
 ### Preflight failures
 

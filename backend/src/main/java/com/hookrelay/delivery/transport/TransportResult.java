@@ -27,7 +27,8 @@ import java.time.Instant;
  *     not be read, or {@code TOTAL_DEADLINE_EXCEEDED} when the total deadline expired during the
  *     body read. For a transport failure: the {@link TransportException#failureCategory()}
  * @param retryAt retry hint parsed from {@code Retry-After} for retryable responses (delay-seconds
- *     counted from the receipt of the response, RFC 9110 section 10.2.3), or {@code null}
+ *     counted from the receipt of the response, RFC 9110 section 10.2.3), or {@code null}. It comes
+ *     from the headers, so it is kept when the body read fails or outlasts the deadline
  */
 public record TransportResult(
     int statusCode,

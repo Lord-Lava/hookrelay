@@ -36,6 +36,7 @@ import com.hookrelay.delivery.application.DeliveryQueryService;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.domain.WebhookHeaders;
+import com.hookrelay.delivery.transport.SsrfSafeWebhookTransport;
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.api.ConsoleEndpointController;
 import com.hookrelay.endpoint.api.ConsoleEndpointSubscriptionController;
@@ -2803,6 +2804,48 @@ class OpenApiContractTest {
         .doesNotContainIgnoringCase("discards")
         .doesNotContainIgnoringCase("preview")
         .doesNotContainIgnoringCase("kept");
+  }
+
+  @Test
+  void givenWebhookDescription_whenRead_thenStatesTheUserAgentConnectionCloseAndHeadLimits() {
+    // When
+    String description =
+        at(spec, "webhooks", "eventDelivered", "post")
+            .get("description")
+            .toString()
+            .replaceAll("\\s+", " ");
+
+    // Then: the values are the transport's own, the limits are those of the response head, a
+    // refused head is not read in part, and a chunked body's lines and trailers fail the body read
+    assertThat(description)
+        .contains("User-Agent: " + SsrfSafeWebhookTransport.USER_AGENT)
+        .contains("Connection: close")
+        .contains("accepts a response head")
+        .contains(
+            "at most " + SsrfSafeWebhookTransport.MAX_RESPONSE_HEADER_FIELDS + " header fields")
+        .contains("at most " + SsrfSafeWebhookTransport.MAX_RESPONSE_LINE_BYTES + " bytes")
+        .contains("TRANSPORT_FAILURE")
+        .contains("trailer fields")
+        .contains("RESPONSE_READ_FAILED")
+        .doesNotContain("reads at most");
+    // Then: the TRANSPORT_FAILURE row of the error-code table names both lines the limit covers
+    assertThat(at(spec, "components", "schemas", "DeliveryErrorCode").get("description").toString())
+        .contains("a longer status or header line than the webhook allows");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"408", "429", "5XX"})
+  void givenRetriedWebhookResponse_whenDescribed_thenRetryAfterCountsEvenWhenTheBodyIsNotRead(
+      String status) {
+    // When
+    String description =
+        at(spec, "webhooks", "eventDelivered", "post", "responses", status)
+            .get("description")
+            .toString()
+            .replaceAll("\\s+", " ");
+
+    // Then: the hint of the headers is kept when the body read fails or outlasts the deadline
+    assertThat(description).contains("also when the response body cannot be read");
   }
 
   @Test
