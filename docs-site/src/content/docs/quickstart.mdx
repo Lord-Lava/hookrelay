@@ -62,8 +62,8 @@ reach. <Claim id="endpoint-url-rules" /> To receive webhooks on your own machine
    The response is `202 Accepted` with the event's `eventId`. <Claim id="accepted-is-durable" />
 
 5. **See the delivery.** In the dashboard, open the project's **Deliveries** and select the
-   delivery to your endpoint. It shows the state `DELIVERED` and its attempt once your endpoint has
-   answered with a `2xx` status.
+   delivery to your endpoint. Once your endpoint has answered with a `2xx` status, the delivery shows
+   the state **Delivered** (`DELIVERED` in the API) and its attempt.
 
 6. **Verify the signature.** Save the request your endpoint received: its raw body, byte for byte,
    in `body.json`, and its `webhook-id`, `webhook-timestamp` and `webhook-signature` headers. Save
