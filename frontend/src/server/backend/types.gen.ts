@@ -1944,7 +1944,7 @@ export interface webhooks {
                     };
                     content?: never;
                 };
-                /** @description Delivered. Only a 2XX status line received within the attempt deadline marks the delivery DELIVERED. Whatever the status, HookRelay reads the response body within the attempt's deadlines but stores none of it: it holds at most the first 8 KiB in memory until the attempt ends and discards the rest as it reads, and no response body appears in the API. */
+                /** @description Delivered. Only a 2XX status line received within the attempt deadline marks the delivery DELIVERED. Whatever the status, HookRelay reads the response body within the attempt's deadlines but stores none of it: it holds at most the first 8 KiB in memory until the attempt ends and stops reading after 8 KiB, closing the connection without reading the rest, and no response body appears in the API. The request has no Accept-Encoding header and the body is never decoded, so neither the body nor its Content-Encoding changes the outcome. */
                 "2XX": {
                     headers: {
                         [name: string]: unknown;

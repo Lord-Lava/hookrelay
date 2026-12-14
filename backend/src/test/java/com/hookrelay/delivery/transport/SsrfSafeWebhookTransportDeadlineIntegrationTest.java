@@ -11,6 +11,7 @@ import com.hookrelay.testsupport.ssrf.LoopbackReceiverAddressPolicy;
 import com.hookrelay.testsupport.tls.ScriptedResponse;
 import com.hookrelay.testsupport.tls.TestCertificates;
 import com.hookrelay.testsupport.tls.TlsReceiver;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -56,6 +57,10 @@ class SsrfSafeWebhookTransportDeadlineIntegrationTest {
   private static final String TEST_SSL_BUNDLE = "webhook-test";
   private static final String HOOK_PATH = "/deadline";
   private static final Duration GRACE = Duration.ofSeconds(1);
+
+  /** Bound of an attempt that stops reading at the cap: far below the 10 s total deadline. */
+  private static final Duration CAP_BOUND = Duration.ofSeconds(3);
+
   private static final byte[] BODY =
       "{\"type\":\"invoice.paid\",\"amount\":\"49.99\"}".getBytes(StandardCharsets.UTF_8);
   private static final Map<String, String> SIGNING_HEADERS =
@@ -185,7 +190,73 @@ class SsrfSafeWebhookTransportDeadlineIntegrationTest {
             HttpUriRequestBase.class, request -> assertThat(request.isAborted()).isFalse());
   }
 
+  // ==================== RESPONSE BODY CAP TESTS ====================
+
+  @ParameterizedTest(name = "HTTP {0}, chunked {1} -> {2} / {3}, Retry-After honoured: {4}")
+  @CsvSource({
+    "200, false, SUCCEEDED, , false",
+    "200, true, SUCCEEDED, , false",
+    "302, false, PERMANENT_FAILURE, HTTP_3XX, false",
+    "302, true, PERMANENT_FAILURE, HTTP_3XX, false",
+    "404, false, PERMANENT_FAILURE, HTTP_4XX, false",
+    "404, true, PERMANENT_FAILURE, HTTP_4XX, false",
+    "429, false, RETRYABLE_FAILURE, HTTP_429, true",
+    "429, true, RETRYABLE_FAILURE, HTTP_429, true",
+    "503, false, RETRYABLE_FAILURE, HTTP_5XX, true",
+    "503, true, RETRYABLE_FAILURE, HTTP_5XX, true"
+  })
+  void givenBodyFarBeyondTheCapStreamedSlowly_whenSend_thenReadStopsAtTheCapAndStatusDecides(
+      int status,
+      boolean chunked,
+      AttemptOutcome expectedOutcome,
+      String expectedErrorCode,
+      boolean retryAtSet)
+      throws Exception {
+    // Given: 16 MiB (2,048 times the cap) in 64 KiB pieces 50 ms apart, about 12.8 s on the wire,
+    // with a Content-Length or chunked; reading it to its end would outlast the 10 s total
+    // deadline, while every read finishes within the 5 s response timeout
+    Duration totalTimeout = Duration.ofSeconds(10);
+    byte[] body = new byte[16 * 1024 * 1024];
+    Arrays.fill(body, (byte) 'x');
+    ScriptedResponse reply =
+        ScriptedResponse.slowDrip(body, 64 * 1024, Duration.ofMillis(50))
+            .withStatus(status)
+            .withHeader("Retry-After", "120");
+    receiver.script().enqueue(chunked ? reply.withChunkedTransferEncoding() : reply);
+    SsrfSafeWebhookTransport transport = transport(Duration.ofSeconds(5), totalTimeout);
+    SimpleMeterRegistry poolMeters = new SimpleMeterRegistry();
+    transport.bindTo(poolMeters);
+
+    // When
+    long start = System.nanoTime();
+    TransportResult result =
+        within(
+            CAP_BOUND,
+            () -> transport.send(receiver.deliveryUrl(HOOK_PATH), BODY, SIGNING_HEADERS));
+    Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+
+    // Then: the attempt ended right after the cap, long before the deadline, and the status,
+    // classification and Retry-After are those of the status line and headers
+    assertThat(elapsed).isLessThan(CAP_BOUND);
+    assertThat(result.statusCode()).isEqualTo(status);
+    assertThat(result.outcome()).isEqualTo(expectedOutcome);
+    assertThat(result.errorCode()).isEqualTo(expectedErrorCode);
+    assertThat(result.body()).isEqualTo("x".repeat(8192) + " [truncated]");
+    assertThat(result.retryAt() != null).as("Retry-After honoured").isEqualTo(retryAtSet);
+    // Then: the aborted connection was neither kept leased nor returned to the pool
+    assertThat(poolConnections(poolMeters, "leased")).isZero();
+    assertThat(poolConnections(poolMeters, "available")).isZero();
+  }
+
   // ==================== HELPERS ====================
+
+  private static double poolConnections(SimpleMeterRegistry poolMeters, String state) {
+    return poolMeters
+        .get(SsrfSafeWebhookTransport.POOL_METER_PREFIX + "total.connections")
+        .tag("state", state)
+        .gauge()
+        .value();
+  }
 
   private static WebhookTransportProperties properties(
       Duration responseTimeout, Duration totalTimeout) {

@@ -207,7 +207,7 @@ sequenceDiagram
     W->>TR: send(destination_url, frozen body, webhook-id, webhook-timestamp, webhook-signature)
     TR->>TR: validate the URL again, resolve DNS, every address public,<br/>pin the first IPv4 address, else the first address
     TR->>R: HTTPS POST to the pinned IP, SNI and certificate check for the original host,<br/>no redirects, no cookies, no connection reuse, total deadline 10 s
-    R-->>TR: status line and headers, Retry-After, at most 8192 body bytes read
+    R-->>TR: status line and headers, Retry-After, at most 8192 body bytes read,<br/>a longer body aborts the exchange unread
     TR-->>W: TransportResult outcome, status, errorCode, retryAt, or a classified TransportException
     W->>W: retryable: RetryScheduler.nextAttemptAt(cycle attempt number, Retry-After, now, cycle_deadline)
     rect rgb(225, 238, 255)
@@ -223,9 +223,12 @@ sequenceDiagram
 
 The request carries exactly three extra headers, `webhook-id` (the delivery ID, stable across
 attempts and replays), `webhook-timestamp` and `webhook-signature`; the transport refuses any
-other header name. At most the byte cap of the response body is held; the rest is read and discarded
-within the total deadline, and `delivery_attempts` stores no response body (CHECK
-`ck_attempt_response` of V10). Sources:
+other header name. Besides them the request has only `Host`, `Content-Type`, `Content-Length`,
+`Connection` and HttpClient's `User-Agent`: no `Accept-Encoding`, because content compression is
+off, and no response body is decoded. At most the byte cap of the response body is read and held,
+counted as received; a longer body aborts the exchange, which closes the connection without
+reading the rest, and `delivery_attempts` stores no response body (CHECK `ck_attempt_response` of
+V10). Sources:
 [`DeliveryWorker`](../../backend/src/main/java/com/hookrelay/delivery/application/DeliveryWorker.java),
 [`DeliveryTimingInvariants`](../../backend/src/main/java/com/hookrelay/delivery/application/DeliveryTimingInvariants.java),
 [`SsrfSafeWebhookTransport`](../../backend/src/main/java/com/hookrelay/delivery/transport/SsrfSafeWebhookTransport.java),

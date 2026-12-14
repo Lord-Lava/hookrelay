@@ -31,6 +31,7 @@ import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.ToDoubleFunction;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
@@ -73,16 +74,20 @@ import org.springframework.stereotype.Component;
  * twice, by JSSE endpoint identification during the handshake and by HttpClient's {@code
  * DefaultHostnameVerifier} afterwards. The request target is sent exactly as registered
  * (percent-encoding preserved). No redirects, no cookies, no automatic retries, no connection
- * reuse, bounded connect/handshake/read timeouts and bounded response-body consumption.
+ * reuse, no content compression (no {@code Accept-Encoding} header, and a response body is never
+ * decoded), bounded connect/handshake/read timeouts and bounded response-body consumption: at most
+ * {@code maxResponseBodyBytes} of a body are read, and the exchange is aborted, without reading the
+ * rest, once a body exceeds them.
  *
  * <p>Total deadline (audit H-04): per-read timeouts cannot stop a receiver that answers slowly but
  * steadily, and a worker thread blocked in socket I/O is not interruptible. Immediately before the
- * request is executed, a single daemon watchdog thread ({@value #WATCHDOG_THREAD_NAME}) schedules
- * {@link HttpPost#abort()} at {@code totalTimeout}; the schedule is cancelled when the attempt
- * ends. {@code abort()} closes the connection, so a blocked connect, handshake, header wait or body
- * read fails at once. An aborted attempt without a status line throws {@code
- * TOTAL_DEADLINE_EXCEEDED} (retryable); an attempt aborted while its body was being read keeps the
- * status-derived outcome, with error code {@code TOTAL_DEADLINE_EXCEEDED} and no body.
+ * request is executed, a single daemon watchdog thread ({@value #WATCHDOG_THREAD_NAME}) schedules a
+ * task at {@code totalTimeout} that marks the attempt's deadline as expired and calls {@link
+ * HttpPost#abort()}; the schedule is cancelled when the attempt ends. {@code abort()} closes the
+ * connection, so a blocked connect, handshake, header wait or body read fails at once. An aborted
+ * attempt without a status line throws {@code TOTAL_DEADLINE_EXCEEDED} (retryable); an attempt
+ * aborted while its body was being read keeps the status-derived outcome, with error code {@code
+ * TOTAL_DEADLINE_EXCEEDED} and no body.
  *
  * <p>Server certificates are verified against the JDK default trust store unless {@code
  * hookrelay.delivery.transport.ssl-bundle} names a Spring Boot SSL bundle, whose trust material is
@@ -244,10 +249,13 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
             .setResponseTimeout(Timeout.ofMilliseconds(properties.responseTimeout().toMillis()))
             .build();
 
+    // No content compression: the request carries no Accept-Encoding header, and a response body
+    // is never decoded, so the byte cap counts the bytes as received.
     return HttpClients.custom()
         .setConnectionManager(connectionManager)
         .setDefaultRequestConfig(requestConfig)
         .setConnectionReuseStrategy((request, response, context) -> false)
+        .disableContentCompression()
         .disableAutomaticRetries()
         .disableRedirectHandling()
         .disableCookieManagement()
@@ -407,8 +415,9 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   /**
    * Executes the request under the total deadline. The watchdog's abort surfaces as whatever the
    * interrupted phase throws ({@code RequestFailedException}, {@code SocketException}, {@code
-   * SSLException}, ...), so {@link HttpPost#isAborted()} is checked before any other
-   * classification.
+   * SSLException}, ...), so the watchdog's own flag is checked before any other classification. The
+   * flag, not {@link HttpPost#isAborted()}, marks the deadline: {@link #readBounded} also aborts
+   * the request, once a body exceeds the cap.
    */
   private TransportResult executeWithinDeadline(
       HttpHost target, HttpPost httpPost, HttpClientContext context)
@@ -416,15 +425,22 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     Duration totalTimeout = properties.totalTimeout();
     Instant sentAt = Instant.now();
     long startNanos = System.nanoTime();
+    AtomicBoolean deadlineExpired = new AtomicBoolean();
     ScheduledFuture<?> deadline =
-        deadlineWatchdog.schedule(httpPost::abort, totalTimeout.toNanos(), TimeUnit.NANOSECONDS);
+        deadlineWatchdog.schedule(
+            () -> {
+              deadlineExpired.set(true);
+              httpPost.abort();
+            },
+            totalTimeout.toNanos(),
+            TimeUnit.NANOSECONDS);
     try {
       CloseableHttpResponse response;
       try {
         // execute returns once the status line and headers were received.
         response = httpClient.execute(target, httpPost, context);
       } catch (IOException | RuntimeException e) {
-        if (httpPost.isAborted()) {
+        if (deadlineExpired.get()) {
           log.warn(
               "Webhook attempt exceeded its total deadline before a response; totalTimeoutMs={}",
               totalTimeout.toMillis());
@@ -436,7 +452,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       // Retry-After delay-seconds count from the receipt of the response (RFC 9110 10.2.3).
       Instant receivedAt = Instant.now();
       try {
-        return readResponse(response, httpPost, sentAt, receivedAt, startNanos);
+        return readResponse(response, httpPost, deadlineExpired, sentAt, receivedAt, startNanos);
       } finally {
         closeResponse(response);
       }
@@ -453,6 +469,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   private TransportResult readResponse(
       CloseableHttpResponse response,
       HttpPost httpPost,
+      AtomicBoolean deadlineExpired,
       Instant sentAt,
       Instant receivedAt,
       long startNanos) {
@@ -461,9 +478,9 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     AttemptOutcome outcome = TransportResult.outcomeOf(statusCode);
     String responseBody;
     try {
-      responseBody = readBounded(response.getEntity(), properties.maxResponseBodyBytes());
+      responseBody = readBounded(response.getEntity(), properties.maxResponseBodyBytes(), httpPost);
     } catch (TransportException e) {
-      if (httpPost.isAborted()) {
+      if (deadlineExpired.get()) {
         // The receiver answered; the deadline expired while its body was read. The status-derived
         // outcome stands, the partial body is dropped, and the duration covers the whole attempt.
         log.warn(
@@ -504,16 +521,14 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   }
 
   /**
-   * Releases the exchange once its outcome is known. Connections are never reused, so a failure
-   * here (for example after a late abort) cannot affect another attempt and must not replace the
-   * outcome the receiver already returned.
+   * Releases the exchange once its outcome is known, without reading from it again. Connections are
+   * never reused, so the close is {@link CloseMode#IMMEDIATE}: a graceful close would read the rest
+   * of an unread body to its end (after an abort, at least the plaintext already buffered). {@code
+   * close(CloseMode)} reports no I/O failure, so a failure to close cannot replace the outcome the
+   * receiver already returned.
    */
   private static void closeResponse(CloseableHttpResponse response) {
-    try {
-      response.close();
-    } catch (IOException e) {
-      log.debug("Closing a webhook response failed: {}", e.getClass().getName());
-    }
+    response.close(CloseMode.IMMEDIATE);
   }
 
   private static long elapsedMillis(long startNanos) {
@@ -607,24 +622,35 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     return addresses[0];
   }
 
-  private String readBounded(HttpEntity entity, int maxBytes) throws TransportException {
+  /**
+   * Reads at most {@code maxBytes} of the response body, as received (it is never decoded). A body
+   * that ends within the cap is read to its end. A longer one is cut at the cap and {@code
+   * exchange} is aborted without closing the stream first: closing it would read the rest of the
+   * body to its end (httpcore5's {@code ContentLengthInputStream} and {@code ChunkedInputStream}
+   * drain on close). The abort closes the connection at once and releases it to the pool as not
+   * reusable; the status line and headers already received are unaffected. The abort happens only
+   * after the last read, so a failure this method throws is never caused by it. {@link
+   * #closeResponse} then releases the exchange without reading from it, also after a read failure.
+   */
+  private static String readBounded(HttpEntity entity, int maxBytes, HttpPost exchange)
+      throws TransportException {
     if (entity == null) {
       return "";
     }
-    try (InputStream inputStream = entity.getContent()) {
+    try {
+      InputStream inputStream = entity.getContent();
       if (inputStream == null) {
         return "";
       }
       byte[] buffer = new byte[maxBytes + 1];
-      int totalRead = 0;
-      int read;
-      while ((read = inputStream.read(buffer, totalRead, buffer.length - totalRead)) > 0) {
-        totalRead += read;
-        if (totalRead > maxBytes) {
-          return new String(buffer, 0, maxBytes, StandardCharsets.UTF_8) + " [truncated]";
-        }
+      int length = inputStream.readNBytes(buffer, 0, buffer.length);
+      if (length > maxBytes) {
+        exchange.abort();
+        return new String(buffer, 0, maxBytes, StandardCharsets.UTF_8) + " [truncated]";
       }
-      return new String(buffer, 0, totalRead, StandardCharsets.UTF_8);
+      // The end of the body was reached, so closing reads nothing more.
+      inputStream.close();
+      return new String(buffer, 0, length, StandardCharsets.UTF_8);
     } catch (IOException e) {
       throw new TransportException("Failed to read response body: " + e.getMessage(), e);
     }

@@ -3805,15 +3805,24 @@ duration of about 0 for HTTP responses (M-06, M-07); it classified every DNS fai
    aborts the request (`TOTAL_DEADLINE_EXCEEDED`, retryable). The total deadline must end before
    the lease (startup check, ADR-017).
 6. **No implicit behaviour.** No redirects (a `3xx` is the permanent `HTTP_3XX`), no cookies, no
-   automatic retries, no authentication caching, no connection reuse. Only the three signing
-   headers are added; a reserved or unknown header is refused before connecting.
+   automatic retries, no authentication caching, no connection reuse, no content compression
+   (`disableContentCompression()`: no `Accept-Encoding` header, and a response body is never
+   decoded, so its `Content-Encoding` cannot fail an attempt). Only the three signing headers are
+   added; a reserved or unknown header is refused before connecting. Besides them the request
+   carries only `Host`, `Content-Type`, `Content-Length`, `Connection` and HttpClient's
+   `User-Agent`.
 7. **Results.** `sentAt` is the instant the request is handed to the client and `durationMs` comes
    from a monotonic clock. `HTTP_408`, `HTTP_429` and `HTTP_5XX` are retryable, `HTTP_3XX` and
    `HTTP_4XX` permanent. `Retry-After` (delta-seconds counted from the response's receipt, or an
    RFC 1123 date) is honoured on retryable responses, bounded to 24 h here and to
    `max-retry-after` (1 h) by the retry policy (ADR-018); parsing never throws. At most
-   `max-response-body-bytes` (8 KiB) of a response body are held; the rest is read and discarded
-   within the total deadline, and no body is stored (V10 `ck_attempt_response`).
+   `max-response-body-bytes` (8 KiB) of a response body are read and held, counted as received.
+   Once a body exceeds them the transport aborts the exchange (`HttpPost.abort()`, which closes
+   the connection at once and releases it to the pool as not reusable) instead of reading the rest,
+   and every response is closed with `CloseMode.IMMEDIATE`, which reads nothing more; the status
+   line and headers already received decide the result. The total deadline is recognised by the
+   watchdog's own flag, not by the request's aborted state. No body is stored (V10
+   `ck_attempt_response`).
 8. **One classification table.** `TransportException.classify` maps the cause chain to a code:
    SSRF and TLS rules first, then DNS (`DNS_FAILURE`, `DNS_TIMEOUT`, `DNS_INTERRUPTED`,
    `DNS_CAPACITY_UNAVAILABLE`, all retryable), then `TIMEOUT` and `TRANSPORT_FAILURE` (R2.2).
@@ -3836,15 +3845,28 @@ for a later migration.
 **Evidence.** `SsrfSafeWebhookTransportTlsIntegrationTest` (real TLS to a loopback receiver:
 valid certificate through a pinned IP, a certificate for another host refused before any request
 line, an untrusted issuer refused, verbatim percent-encoded and `//` targets, status codes,
-redirects not followed, `Retry-After` forms, oversized bodies, reserved headers, the handshake
-timeout), `SsrfSafeWebhookTransportDeadlineIntegrationTest` (slow-drip body, headers never sent,
-watchdog cancelled), `DnsPinningIntegrationTest` (pinning, mixed answers, unresolvable hosts),
+redirects not followed, `Retry-After` forms, oversized bodies and the cap's boundary, encoded
+bodies left undecoded, the exact request header set, reserved headers, the handshake timeout),
+`SsrfSafeWebhookTransportDeadlineIntegrationTest` (slow-drip body, headers never sent, watchdog
+cancelled, a slowly streamed 16 MiB body, with a `Content-Length` or chunked, aborted at the cap for
+every status class),
+`DnsPinningIntegrationTest` (pinning, mixed answers, unresolvable hosts),
 `SsrfSafeWebhookTransportTest`, `TransportExceptionTest`, `RetryAfterParserTest`,
 `WebhookTransportPropertiesTest`, `SsrfSafeWebhookTransportSslBundleTest`, and
 `EndToEndDeliveryIntegrationTest` (the transport inside the whole pipeline; dead-letters with
 `TLS_FAILURE` on the code before R1.2). The Compose end-to-end smoke delivers from the packaged
 image to an HTTPS receiver container and dead-letters `wrong.smoke.test`, a name absent from its
 certificate, with `TLS_FAILURE` (R7.3). All classes exist and run in `./gradlew check`.
+
+**Amendment (maintainer decision 77, 2026-12-14).** Until this amendment the client kept
+HttpClient's default content compression: every request also sent `Accept-Encoding` (`gzip,
+deflate, x-gzip` with the production classpath), a compressed body was decoded before the cap
+counted it, and a `Content-Encoding` the client could not decode turned a received status into the
+retryable `TRANSPORT_FAILURE`. Closing a body longer than the cap also read the rest of it to its
+end, bounded only by the total deadline, so a long body still arriving when the deadline passed
+recorded `TOTAL_DEADLINE_EXCEEDED` instead of the status's code and ignored a `Retry-After`.
+Decisions 6 and 7 above now hold instead, as the Phase 3 plan required (no automatic
+decompression, no unbounded drain).
 
 ## ADR-027: Schema migration policy — forward-only Flyway with stated lock behaviour
 
