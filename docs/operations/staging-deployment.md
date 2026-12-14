@@ -531,11 +531,13 @@ mounted file ("recreate, then reset"). The game day rotates neither.
 
 ## 11. The staging environment file
 
-As root on the host. Every key of [`deploy/.env.prod.example`](../../deploy/.env.prod.example) (38
-keys at v0.3.0, v0.3.1 and v0.3.2, the same set; among them the real restore's `HOOKRELAY_PG_VOLUME` and
-`HOOKRELAY_HOST_NAME` and the six of the monitoring stack, ADR-040), each once, with the staging value;
-values may hold only letters, digits and `. _ : / @ + -` (`deploy.sh` refuses everything else, so a
-leftover `<...>` placeholder stops the deployment):
+As root on the host. Every key of the candidate's `deploy/.env.prod.example`, the one in the host's
+checkout (38 keys at v0.3.0, v0.3.1 and v0.3.2, the same set; among them the real restore's
+`HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME` and the six of the monitoring stack, ADR-040), each
+once, with the staging value; values may hold only letters, digits and `. _ : / @ + -` (`deploy.sh`
+refuses everything else, so a leftover `<...>` placeholder stops the deployment). `main`'s copy of the
+example already has v0.4.0's `KEYCLOAK_SMTP_REPLY_TO`, which a v0.3.x host must not have: the runner
+reads the example at the candidate's pinned commit, never `main`'s.
 
 ```bash
 install -m 0600 /dev/null /opt/hookrelay/deploy/.env.prod

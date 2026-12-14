@@ -1886,4 +1886,32 @@ confirm() { echo "CALL confirm"; }
             with self.subTest(case=name):
                 self.bash(mock + '\nassert_release_published v0.3.2', success=success, env=dict(FIX_RELEASE=json.dumps(release)))
 
+    # ==================== CANDIDATE EXAMPLE, NOT MAIN'S ====================
+
+    def test_givenMainsExampleWithLaterKeys_whenTheCandidatesEnvironmentIsValidated_thenOnlyTheCandidatesKeysPass(self):
+        # Given: the runner runs from main, whose example gained keys after v0.3.2 (v0.4.0's Keycloak SMTP)
+        checkout = (SCRIPT.parent.parent / 'deploy' / '.env.prod.example').read_text()
+        later = [k for k in re.findall(r'^([A-Z][A-Z0-9_]*)=', checkout, re.M) if k not in CANDIDATE_EXAMPLE_KEYS]
+        if not later:
+            self.skipTest("main's example has no key beyond the candidates' 38; nothing to tell apart")
+        env = self.staging_env()
+
+        # When / Then: the 38 keys of v0.3.2's example are exactly what passes
+        r = self.bash('make_env_file', env=env)
+        self.assertIn('38 keys match release example', r.stdout)
+        for key in later:
+            with self.subTest(key=key):
+                path = self.state / 'staging.env'
+                path.write_text(path.read_text() + f'{key}=\n')
+                r = self.bash('make_env_file', success=False, env=env)
+                self.assertIn('environment keys differ from v0.3.2 example (expected 38, got 39)', r.stderr)
+                path.write_text(path.read_text().replace(f'{key}=\n', ''))
+
+        # And the upgrade refuses a recorded file with main's keys before anything reaches the host
+        env, recorded = self.upgrade_env()
+        (self.state / 'staging.env').write_text(recorded + ''.join(f'{key}=\n' for key in later))
+        r = self.bash(self.ENV_MOCKS + 'upgrade_env_file', success=False, env=env)
+        self.assertIn('environment keys differ from v0.3.2 example', r.stderr)
+        self.assertFalse((self.root / 'scp.calls').exists())
+
 if __name__ == '__main__': unittest.main(verbosity=2)
