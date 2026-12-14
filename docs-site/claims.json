@@ -9,7 +9,8 @@
       "evidence": {
         "contract": "receiving-webhooks.md#7",
         "tests": [
-          "DeliveryWorkerTest"
+          "DeliveryWorkerTest",
+          "CrashAndFencingWindowsIntegrationTest"
         ]
       },
       "pages": [
@@ -363,7 +364,8 @@
         ],
         "tests": [
           "DeliveryWorkerTest",
-          "DeliveryOutcomeFailureInjectionTest"
+          "DeliveryOutcomeFailureInjectionTest",
+          "EndToEndDeliveryIntegrationTest"
         ]
       },
       "pages": [
@@ -534,7 +536,8 @@
         "contract": "openapi.yaml#/paths/~1v1~1events/post/requestBody/content/application~1json/schema/properties/eventType",
         "tests": [
           "EventIngestionContractTest",
-          "EndpointSubscriptionServiceIntegrationTest"
+          "EndpointSubscriptionServiceIntegrationTest",
+          "ApiStatusContractIntegrationTest"
         ]
       },
       "pages": [
@@ -568,7 +571,8 @@
           "EventIngestionIntegrationTest",
           "EventIngestionHttpIntegrationTest",
           "RetentionHttpIntegrationTest",
-          "RetentionPropertiesBindingTest"
+          "RetentionPropertiesBindingTest",
+          "RetentionStoreIntegrationTest"
         ]
       },
       "pages": [
@@ -623,7 +627,8 @@
         "tests": [
           "RetentionStoreIntegrationTest",
           "RetentionHttpIntegrationTest",
-          "RetentionPropertiesBindingTest"
+          "RetentionPropertiesBindingTest",
+          "DeliveryQueryServiceTest"
         ]
       },
       "pages": [
