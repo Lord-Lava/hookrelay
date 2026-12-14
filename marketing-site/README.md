@@ -1,32 +1,66 @@
 # Marketing site
 
 The marketing website (MW.2 of the marketing website plan): Astro static output, TypeScript strict,
-plain CSS from one token file (`src/styles/tokens.css`, replaced by MW.1's generated tokens), vanilla
-custom elements, no third-party request, CSP `script-src 'self'; style-src 'self'; font-src 'self'`
-without hashes. Nothing deploys it.
+plain CSS from one token file (`src/styles/tokens.css`, replaced by MW.1's generated tokens),
+vanilla custom elements, no third-party request, and the CSP `script-src 'self'; style-src 'self';
+font-src 'self'` without hashes or `unsafe-*`. Every page is `noindex`. Nothing deploys it (MW.5).
+
+## Routes
+
+`/`, `/how-it-works/`, `/playground/`, `/security/`, `/early-access/` (the waitlist page; every call to
+action leads to `/early-access/#waitlist`; its form is visibly disabled and sends nothing until MW.4),
+`/design-partners/`, `/faq/`, `/privacy/` and `/terms/` (status pages, not legal documents), `/404`,
+`/robots.txt`, `/third-party-notices.txt`. Routes live in `src/config/site.ts`.
 
 ## Rules
 
-- **Brand.** The product name, wordmark text, domain and links live in `src/config/site.ts` only; the
-  mark is the one SVG `src/assets/brand/mark.svg` (the favicon is built from it). Both are provisional.
-- **Claims.** Reliability statements render a published claim of `docs-site/claims.json` verbatim
-  (`ClaimText`). Every other sentence is in a copy module (`src/content/home.ts`) with the claims it
-  rests on; `test/copy.test.ts` fails on a factual sentence without a published claim.
-- **Listings** are verbatim excerpts of `docs-site/samples/` (`src/content/samples.ts`).
-- **Figures** are illustrations of documented behaviour, labelled "Illustrative", never product screens.
+- **Brand.** The product name, wordmark text, domain and links live in `src/config/site.ts` only (the
+  seam MW.1 generates from `brand/brand.json`); the mark is the one SVG `src/assets/brand/mark.svg`,
+  and the favicon is built from it. Both are provisional.
+- **Contract.** Claims, samples and test vectors are read from `contract/`, a byte-for-byte copy of
+  the files of the release tag in `contract-ref.json` (`MARKETING_CONTRACT_REF`, now `v0.3.2`).
+  `node scripts/sync-contract.ts` rewrites it from the tag; `--check` compares it with the tag (CI);
+  `--verify-manifest` checks the recorded SHA-256 sums offline.
+- **Claims.** Reliability statements render a published claim verbatim (`ClaimText`). Every other
+  string is an entry of a copy module (`src/content/*.ts`) that names the claims it rests on;
+  `scripts/check-copy.ts` fails when a built page shows any text outside that registry, SVG labels,
+  captions, metadata and attributes included.
+- **Programme statements** (access, invitations, the beta, prices, design-partner terms) are the
+  maintainer's decided sentences in `programme-statements.json` (decision MW-Q32), rendered only
+  through `ProgrammeText`; `scripts/check-programme.ts` fails on any such wording elsewhere.
+- **Forbidden phrases** (plan A.3.2) are checked over every built page by `scripts/check-forbidden.ts`.
+- **Listings** are verbatim excerpts of the contract's documentation samples; long lines scroll.
+- **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
+  screens. Screenshot frames hold a labelled placeholder until the DD.3 captures exist.
 
 ## Commands
 
-Run in the pinned Node.js image with the user npm configuration disabled (as docs-site does):
+Run with the pinned Node.js 26.15.0 and the user npm configuration disabled (as docs-site does):
 
 ```sh
 export NPM_CONFIG_USERCONFIG=/dev/null ASTRO_TELEMETRY_DISABLED=1
 npm ci --ignore-scripts
-npm run build            # dist/ and the CSP check of every page
-npm test                 # unit tests (claims map, contrast, CSP check, headers)
-npm run typecheck        # astro check and tsc
-npm run contrast         # regenerates docs/contrast.md
-npm run preview          # serves dist/ with public/_headers on http://127.0.0.1:4322/
-scripts/render-in-container.sh OUT_DIR   # renders 1440 and 390 wide, dark and light (Docker)
-tools/fonts/build-fonts.sh               # rebuilds the font subsets from the pinned sources (Docker)
+npm run build                 # dist/ and the CSP check of every page
+npm run typecheck             # astro check and tsc
+npm run gates                 # copy, forbidden, programme, links, CSP, lock parity, contract manifest
+npm run preview               # serves dist/ with public/_headers and gzip on http://127.0.0.1:4322/
+scripts/run-in-container.sh lint test     # ESLint and the unit tests, offline, read-only (Docker)
+scripts/e2e-in-container.sh               # Playwright: Chromium, Firefox, WebKit (Docker)
+scripts/lighthouse-in-container.sh        # Lighthouse self-test, then every page (Docker)
+scripts/render-in-container.sh OUT_DIR    # review renders, both themes, four widths (Docker)
+scripts/record-in-container.sh OUT_DIR    # review screen recordings (Docker)
+tools/fonts/build-fonts.sh                # rebuilds the font subsets from the pinned sources (Docker)
+node scripts/contrast-report.ts           # regenerates docs/contrast.md
 ```
+
+The container scripts need an installed tree for Linux with glibc. On macOS install one beside the
+host's tree and pass it in, as docs-site's README describes:
+
+```sh
+mkdir -p build/linux-tree && cp package.json package-lock.json .npmrc build/linux-tree/
+(cd build/linux-tree && npm ci --ignore-scripts --os=linux --cpu=arm64 --libc=glibc --engine-strict=false)
+export MARKETING_CONTAINER_NODE_MODULES="$PWD/build/linux-tree/node_modules"
+```
+
+ESLint's Astro plugin runs only in that offline container (the docs-site condition D-DD32 applies).
+Records: `docs/dependency-review.md` (admission), `docs/contrast.md` (contrast of both themes).

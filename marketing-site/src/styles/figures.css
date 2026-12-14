@@ -3,6 +3,7 @@
    the status words that sit inside their outcome pill next to the glyph. */
 .fig text {
   font-family: var(--hr-font-sans);
+  text-rendering: geometricPrecision;
   fill: var(--hr-color-text-primary);
 }
 
