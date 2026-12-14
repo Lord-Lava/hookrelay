@@ -44,7 +44,7 @@ class EventIngestionContractTest {
   // The developer documentation's event-type-format claim cites the length and separator rules.
 
   @Test
-  void givenEventTypeOf128Characters_whenValidated_thenAccepted() throws Exception {
+  void givenEventTypeOf128Characters_whenValidated_thenAccepted() {
     // Given
     CreateEventRequest request = new CreateEventRequest(eventTypeOfLength(128), objectData());
 
@@ -53,7 +53,7 @@ class EventIngestionContractTest {
   }
 
   @Test
-  void givenEventTypeOf129Characters_whenValidated_thenRejected() throws Exception {
+  void givenEventTypeOf129Characters_whenValidated_thenRejected() {
     // Given
     CreateEventRequest request = new CreateEventRequest(eventTypeOfLength(129), objectData());
 
@@ -64,8 +64,7 @@ class EventIngestionContractTest {
 
   @ParameterizedTest
   @ValueSource(strings = {".order", "order.", "order..created", "order._created", "order created"})
-  void givenMisplacedSeparatorOrOtherCharacter_whenValidated_thenRejected(String eventType)
-      throws Exception {
+  void givenMisplacedSeparatorOrOtherCharacter_whenValidated_thenRejected(String eventType) {
     // Given
     CreateEventRequest request = new CreateEventRequest(eventType, objectData());
 
@@ -76,8 +75,7 @@ class EventIngestionContractTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"order.created", "order-created", "order_created", "v2.order.created"})
-  void givenSegmentsJoinedByOneSeparator_whenValidated_thenAccepted(String eventType)
-      throws Exception {
+  void givenSegmentsJoinedByOneSeparator_whenValidated_thenAccepted(String eventType) {
     // Given
     CreateEventRequest request = new CreateEventRequest(eventType, objectData());
 
@@ -90,7 +88,7 @@ class EventIngestionContractTest {
     return "order." + "a".repeat(length - "order.".length());
   }
 
-  private JsonNode objectData() throws Exception {
+  private JsonNode objectData() {
     return objectMapper.readTree("{\"orderId\":\"ord_123\"}");
   }
 

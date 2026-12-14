@@ -155,8 +155,12 @@ class DefaultSsrfUrlValidatorTest {
 
   @Test
   void givenUrlWithFragment_whenValidated_thenRejected() {
-    // The developer documentation's endpoint-url-rules claim cites this rule
-    assertThatThrownBy(() -> validator.validate("https://93.184.216.34/webhook#section"))
+    // Given: a public HTTPS URL with a fragment (the developer documentation's endpoint-url-rules
+    // claim cites this rule)
+    String url = "https://93.184.216.34/webhook#section";
+
+    // When / Then
+    assertThatThrownBy(() -> validator.validate(url))
         .isInstanceOf(SsrfValidationException.class)
         .hasMessageContaining("URL fragments are not allowed");
   }
