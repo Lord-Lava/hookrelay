@@ -5,35 +5,71 @@ since: 0.3.1
 ---
 
 import TourScreen from '../../../components/TourScreen.astro';
+import { origins } from '../../../brand.ts';
+
+People manage organizations, projects, API keys and endpoints, and follow and replay deliveries, in
+the dashboard at {origins.dashboard}; your services use the [machine API](/api/) instead. The
+screenshots show a synthetic organization, Northwind Retail. Open a screenshot to see it.
 
 ## Organization overview
+
+An organization holds projects and the people who work on them. Its overview shows your role and
+the organization's projects with their environments, and links to its members and its audit log.
 
 <TourScreen name="organization-overview" eager alt="An organization's overview page: the organization's name, the signed-in user's role, a table of its two projects with their environments and creation dates, and the first of its organization links, Members." />
 
 ## Project overview
 
+A project holds its endpoints, events, deliveries and API keys
+([projects and API keys](/concepts/projects-and-api-keys/)). Its overview shows its environment,
+its ID and its endpoints.
+
 <TourScreen name="project-overview" alt="A project's overview page: its environment and ID, and a table of its two endpoints with their states and creation times." />
 
 ## API keys
+
+**API keys** lists the project's keys by name and public prefix, with who created each key and when
+it was last used. Create a key here and copy it into your secret manager when it is shown; revoke a
+key that you no longer use ([API keys](/concepts/projects-and-api-keys/#api-keys)).
 
 <TourScreen name="api-keys" alt="A project's API keys page: a table of two active keys with their names, key prefixes, creators, last use and a Revoke button each." />
 
 ## Endpoints
 
+**Endpoints** lists the URLs that receive the project's events. Open an endpoint to subscribe it to
+event types, to disable or enable it, or to rotate its signing secret
+([endpoints and subscriptions](/concepts/endpoints-and-subscriptions/)).
+
 <TourScreen name="endpoints" alt="A project's endpoints page: a table of two endpoints on receiver.example.com with their descriptions, states and creation times." />
 
 ## Deliveries
+
+**Deliveries** lists the project's deliveries with their state, destination and attempts. Filter
+them by status, by endpoint and by when they were created; the status `DEAD_LETTERED` shows the
+dead letters.
 
 <TourScreen name="deliveries" alt="A project's deliveries page below its filters: a table of five deliveries, three delivered and two dead-lettered with HTTP_4XX, with their destinations, attempts and creation times." />
 
 ## Delivery detail
 
+A delivery's page shows its state, its endpoint and its current cycle, and lists its attempts with
+the status your endpoint answered or the error code of the attempt
+([delivery lifecycle](/concepts/delivery-lifecycle/),
+[troubleshoot deliveries](/guides/troubleshoot-deliveries/)).
+
 <TourScreen name="delivery-detail" alt="A delivered delivery's page: the end of its summary (endpoint, cycle, attempts, finish time, cycle deadline and creation time) and its attempts table with one succeeded attempt that got HTTP 200." />
 
 ## Replay
 
+A dead-lettered delivery's page has **Replay delivery**, with an optional reason. It asks for your
+confirmation before it starts a new cycle
+([replay and dead letters](/concepts/replay-and-dead-letters/)).
+
 <TourScreen name="replay" alt="A dead-lettered delivery's page with the replay confirmation dialog open, which warns that the receiver may get the event more than once." />
 
 ## Audit log
+
+The organization's audit log lists who changed what: members and invitations, projects, API keys,
+endpoints, subscriptions and replays. Filter it by project.
 
 <TourScreen name="audit-log" alt="An organization's audit log: a project filter and a table of changes, newest first, with when, the actor, the action and its target." />

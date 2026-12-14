@@ -73,8 +73,9 @@ python3 scripts/verify-docs-quickstart.py [--image IMAGE] [--postgres-image IMAG
 ```
 
 The image options default to the `:local` tags that Verify's images job builds; `--node-modules`
-names a tree for Linux with glibc (see above) when `docs-site/node_modules` is not one. The run generates every secret it uses, never contacts a deployed system, removes the stack
-with its volumes, scans every container log for the run's secrets and writes redacted reports to
+names a tree for Linux with glibc (see above) when `docs-site/node_modules` is not one. The run
+generates every secret it uses, never contacts a deployed system, removes the stack with its
+volumes, scans every container log for the run's secrets and writes redacted reports to
 `build/quickstart/`. CI runs it in Verify's `docs-site-quickstart` job when a change touches the
 quickstart page, the samples, the contract or the run (`scripts/classify-changes.py`), and every
 night in Nightly.
@@ -95,9 +96,9 @@ in UTC and en-GB, reduces each image to at most 64 colours without metadata, and
 `--screenshot-dir` (default `src/assets/dashboard-tour/`). Identifiers that the API assigns
 (endpoint, event and delivery IDs) differ between runs. The run fails when an image is over 200 KB
 or the eight together are over 120 KB: the tour page loads the first image with the page, within
-the 150 KB first-load budget, and the others when a reader opens them.
-Review the images, then commit them; regenerate them after a dashboard change they show, and after
-a rebrand, since the dashboard's pixels show the brand and no text check can read them.
+the 150 KB first-load budget, and the others when a reader opens them. Review the images, then
+commit them; regenerate them after a dashboard change they show, and after a rebrand, since the
+dashboard's pixels show the brand and no text check can read them.
 
 ## Rules
 
