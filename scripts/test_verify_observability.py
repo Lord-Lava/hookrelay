@@ -239,6 +239,16 @@ class RepositoryRulesTest(unittest.TestCase):
         # Then
         self.assertIn('README: host-unlock.md is not linked and marked "written by R8.4b"', problems)
 
+    def test_given_index_without_dd5_marker_on_the_docs_deploy_runbook_when_cross_checked_then_problem(self):
+        # Given: the row of the developer documentation's deploy and rollback runbook without its marker
+        readme = read(observability.RUNBOOK_DIR / 'README.md').replace('| no | written by DD.5 |', '| no | complete |')
+
+        # When
+        problems = observability.index_problems(readme, repository_rules())
+
+        # Then
+        self.assertIn('README: docs-site-deploy-rollback.md is not linked and marked "written by DD.5"', problems)
+
     def test_given_index_without_a1_marker_on_a_keycloak_runbook_when_cross_checked_then_problem(self):
         # Given
         readme = read(observability.RUNBOOK_DIR / 'README.md').replace(
@@ -273,7 +283,7 @@ class RepositoryRulesTest(unittest.TestCase):
 
         # Then
         self.assertEqual([], problems)
-        self.assertEqual(27, len(observability.CANONICAL_RUNBOOKS))
+        self.assertEqual(28, len(observability.CANONICAL_RUNBOOKS))
 
     def test_given_runbook_directory_when_listed_then_holds_exactly_the_stubs_and_index(self):
         # Given
