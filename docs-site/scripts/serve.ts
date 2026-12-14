@@ -1,7 +1,8 @@
 // A local static server for the end-to-end tests and the Lighthouse run (docs/DEVELOPER_DOCS_PLAN.md
 // Section 8.2, docs-site-e2e): serves dist/ on 127.0.0.1 and applies dist/_headers the way Cloudflare
-// Pages documents it (path patterns with a trailing *, rules applied in file order and their values
-// joined, "! Name" removing a header set by an earlier rule). Text responses are gzip-compressed when
+// Pages documents it (path patterns with a trailing *, absolute https patterns matched against the
+// request's host, rules applied in file order and their values joined, "! Name" removing a header
+// set by an earlier rule; scripts/lib/headers-policy.ts). Text responses are gzip-compressed when
 // the client accepts it, as the host compresses them, so Lighthouse measures transferred bytes as a
 // reader receives them. It is a stand-in for the host in CI only; DD.5 checks Cloudflare's own
 // behaviour after each deployment.
@@ -17,11 +18,11 @@ import { createServer, type Server } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { parseHeaders, type HeaderRule } from './lib/headers-policy.ts';
+import { headersFor, parseHeaders } from './lib/headers-policy.ts';
 import { SITE_ROOT } from './lib/paths.ts';
 import { readRegularFile } from './lib/regular-file.ts';
 
-export { parseHeaders };
+export { headersFor, parseHeaders };
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -67,24 +68,6 @@ export function compresses(file: string, acceptEncoding: string | undefined): bo
   return COMPRESSIBLE.has(path.extname(file)) && acceptsGzip(acceptEncoding);
 }
 
-function matches(pattern: string, pathname: string): boolean {
-  const expression = new RegExp(`^${pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
-  return expression.test(pathname);
-}
-
-/** The response headers of one path (lower-case names). */
-export function headersFor(rules: HeaderRule[], pathname: string): Map<string, string> {
-  const headers = new Map<string, string>();
-  for (const rule of rules.filter((candidate) => matches(candidate.pattern, pathname))) {
-    for (const name of rule.remove) headers.delete(name);
-    for (const [name, value] of rule.set) {
-      const key = name.toLowerCase();
-      headers.set(key, headers.has(key) ? `${headers.get(key)}, ${value}` : value);
-    }
-  }
-  return headers;
-}
-
 /**
  * The file under dist/ that a decoded request path names, or null when the path leaves dist/ (a
  * `..` segment, also one spelled %2F-encoded, that ends in dist/'s parent or in a sibling directory
@@ -111,7 +94,7 @@ export function serve(dist: string, port: number, options: ServeOptions = {}): S
   return createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
     if (options.blankPath !== undefined && pathname === options.blankPath) {
-      const headers = headersFor(rules, pathname);
+      const headers = headersFor(rules, pathname, request.headers.host);
       headers.set('content-type', TYPES['.html']!);
       response.writeHead(200, Object.fromEntries(headers));
       response.end(request.method === 'HEAD' ? undefined : BLANK_DOCUMENT);
@@ -132,7 +115,8 @@ export function serve(dist: string, port: number, options: ServeOptions = {}): S
     }
     const found = content !== null;
     if (!found) served = path.join(dist, '404.html');
-    const headers = headersFor(rules, pathname);
+    // The request's own host: absolute pattern rules (the pages.dev hosts) never match the loopback.
+    const headers = headersFor(rules, pathname, request.headers.host);
     headers.set('content-type', TYPES[path.extname(served)] ?? 'application/octet-stream');
     let body = content ?? readFileSync(served);
     if (compresses(served, request.headers['accept-encoding'])) {

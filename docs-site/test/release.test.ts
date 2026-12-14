@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { archivePrefix, releaseInfo } from '../src/release.ts';
 
-const PREVIEW = { tag: null, commit: null, buildDate: null, preview: true, archive: false, prefix: '' };
+const PREVIEW = { tag: null, commit: null, buildDate: null, preview: true, archive: false, prefix: '', indexable: false };
 
 describe('release info', () => {
   test('givenNoReleaseTag_whenRead_thenUnreleasedPreview', () => {
@@ -13,7 +13,7 @@ describe('release info', () => {
   test('givenReleaseTagCommitAndDate_whenRead_thenReleaseBuild', () => {
     const commit = 'a'.repeat(40);
     assert.deepEqual(releaseInfo({ DOCS_RELEASE_TAG: 'v0.3.1', DOCS_COMMIT: commit, DOCS_BUILD_DATE: '2026-12-14T10:00:00Z' }),
-      { tag: 'v0.3.1', commit, buildDate: '2026-12-14T10:00:00Z', preview: false, archive: false, prefix: '' });
+      { tag: 'v0.3.1', commit, buildDate: '2026-12-14T10:00:00Z', preview: false, archive: false, prefix: '', indexable: false });
   });
 
   test('givenArchiveOfARelease_whenRead_thenServedUnderItsMinorLine', () => {
@@ -24,6 +24,17 @@ describe('release info', () => {
     assert.equal(info.archive, true);
     assert.equal(info.prefix, '/v0.3');
     assert.equal(archivePrefix('v1.12.0'), '/v1.12');
+  });
+
+  test('givenBuildsBeforeAndAfterTheLaunch_whenRead_thenOnlyTheLatestReleaseAfterItIsIndexable', () => {
+    // Given: DD.5 deploys before the launch (src/launch.ts); DD.6 launches
+    const release = { DOCS_RELEASE_TAG: 'v0.3.3' };
+
+    // Then
+    assert.equal(releaseInfo(release).indexable, false);
+    assert.equal(releaseInfo(release, true).indexable, true);
+    assert.equal(releaseInfo({}, true).indexable, false);
+    assert.equal(releaseInfo({ ...release, DOCS_ARCHIVE: '1' }, true).indexable, false);
   });
 
   test('givenMalformedTagCommitDateOrArchive_whenRead_thenThrows', () => {

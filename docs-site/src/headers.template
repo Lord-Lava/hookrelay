@@ -1,7 +1,13 @@
 # Response headers of every deployment (docs/DEVELOPER_DOCS_PLAN.md Section 9), in Cloudflare's
 # _headers format. scripts/csp.ts writes dist/_headers from this file: it replaces
-# __SCRIPT_HASHES__ and __STYLE_ATTRIBUTE_HASHES__ with the reviewed hashes of csp-inline.json and
-# __ROBOTS__ with the robots header of the build. Lines starting with # are dropped.
+# __SCRIPT_HASHES__ and __STYLE_ATTRIBUTE_HASHES__ with the reviewed hashes of csp-inline.json,
+# __ROBOTS__ with the robots header of the build (noindex for every build until the launch, DD.6)
+# and __PAGES_PROJECT__ with the Pages project of src/brand.ts. Lines starting with # are dropped.
+#
+# The last two rules (Section 8.4, step DD.5) keep the project's pages.dev hosts out of search
+# results whatever the build: the production host and every per-deployment and branch-alias host
+# (Cloudflare's documented absolute-URL rules). Each first removes the robots header that an earlier
+# rule set, so a response carries exactly one.
 #
 # style-src 'unsafe-hashes' with the measured hashes is the documented exception of Section 9 and
 # ADR-039: Starlight and Expressive Code emit style attributes (syntax colours, icon sizes) that
@@ -21,3 +27,9 @@ __ROBOTS__
 /_astro/*
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
+https://__PAGES_PROJECT__.pages.dev/*
+  ! X-Robots-Tag
+  X-Robots-Tag: noindex
+https://:version.__PAGES_PROJECT__.pages.dev/*
+  ! X-Robots-Tag
+  X-Robots-Tag: noindex

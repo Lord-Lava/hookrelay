@@ -19,8 +19,8 @@ const reviewed = JSON.parse(readFileSync(new URL('../csp-inline.json', import.me
 };
 const SCRIPT_HASHES = reviewed.scripts.map((entry) => entry.hash);
 const STYLE_HASHES = reviewed.styleAttributes.map((entry) => entry.hash);
-// A release build is indexed (from DD.6); only an unreleased preview carries noindex.
-const PREVIEW = (JSON.parse(readFileSync(new URL('../dist/release.json', import.meta.url), 'utf8')) as { preview: boolean }).preview;
+// Only the latest release after the launch (DD.6) is indexed; every other build carries noindex.
+const NOINDEX = !(JSON.parse(readFileSync(new URL('../dist/release.json', import.meta.url), 'utf8')) as { indexable: boolean }).indexable;
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 // The performance budget of Section 10 (PROPOSED values), per page on first load.
 const BUDGET = { totalCompressedBytes: 150 * 1024, javascriptCompressedBytes: 40 * 1024, imageBytes: 200 * 1024 };
@@ -87,7 +87,7 @@ for (const route of ROUTES) {
       expect(observed.violations, 'CSP violations').toEqual([]);
       expect(observed.failed, 'failed same-origin requests').toEqual([]);
       // The served headers equal the Section 9 policy exactly (scripts/lib/headers-policy.ts).
-      expect(headerSetProblems(headers, expectedPageHeaders(SCRIPT_HASHES, STYLE_HASHES, PREVIEW), SCRIPT_HASHES,
+      expect(headerSetProblems(headers, expectedPageHeaders(SCRIPT_HASHES, STYLE_HASHES, NOINDEX), SCRIPT_HASHES,
         STYLE_HASHES, route, false)).toEqual([]);
       await expect(page).toHaveTitle(new RegExp(`${brand.siteTitle}$`));
     });

@@ -20,7 +20,8 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { releaseInfo } from '../src/release.ts';
-import { ASSET_CACHE_CONTROL, ASSET_PATTERN, expectedPageHeaders, headerSetProblems, parseHeaders } from './lib/headers-policy.ts';
+import { ASSET_CACHE_CONTROL, ASSET_PATTERN, expectedPageHeaders, headerSetProblems, pagesDevPatterns, parseHeaders } from './lib/headers-policy.ts';
+import { brand } from '../src/brand.ts';
 import { SITE_ROOT, report } from './lib/paths.ts';
 
 export const MAX_LINE = 2000;
@@ -92,7 +93,7 @@ export function renderHeaders(template: string, scriptHashes: string[], styleHas
   const quoted = (hashes: string[]) => hashes.map((hash) => `'${hash}'`).join(' ');
   const lines = template.split('\n').filter((line) => !line.startsWith('#'));
   return lines.map((line) => line.replace('__SCRIPT_HASHES__', quoted(scriptHashes))
-    .replace('__STYLE_ATTRIBUTE_HASHES__', quoted(styleHashes)))
+    .replace('__STYLE_ATTRIBUTE_HASHES__', quoted(styleHashes)).replace('__PAGES_PROJECT__', brand.pagesProject))
     .flatMap((line) => (line === '__ROBOTS__' ? (preview ? ['  X-Robots-Tag: noindex'] : []) : [line]))
     .join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
@@ -117,8 +118,16 @@ export function headerProblems(headers: string, scriptHashes: readonly string[],
     problems.push(`csp: _headers has ${rules.length} rules (Cloudflare allows ${MAX_RULES})`);
   }
   const patterns = rules.map((rule) => rule.pattern);
-  if (JSON.stringify(patterns) !== JSON.stringify(['/*', ASSET_PATTERN])) {
-    problems.push(`csp: _headers must have exactly the rules /* and ${ASSET_PATTERN}, found ${patterns.join(', ') || 'none'}`);
+  const expectedPatterns = ['/*', ASSET_PATTERN, ...pagesDevPatterns(brand.pagesProject)];
+  if (JSON.stringify(patterns) !== JSON.stringify(expectedPatterns)) {
+    problems.push(`csp: _headers must have exactly the rules ${expectedPatterns.join(', ')}, found ${patterns.join(', ') || 'none'}`);
+  }
+  // Every pages.dev host of the project is noindex whatever the build (Section 8.4, step DD.5).
+  for (const pattern of pagesDevPatterns(brand.pagesProject)) {
+    const host = rules.find((rule) => rule.pattern === pattern);
+    if (host && (JSON.stringify(host.remove) !== '["x-robots-tag"]' || JSON.stringify(host.set) !== '[["X-Robots-Tag","noindex"]]')) {
+      problems.push(`csp: ${pattern} must only replace X-Robots-Tag with noindex`);
+    }
   }
   const page = rules.find((rule) => rule.pattern === '/*');
   if (page) {
@@ -179,9 +188,9 @@ export function main(argv: string[] = process.argv.slice(2)): number {
       problems.push(`csp: reviewed ${kind} ${hash} no longer occurs; remove it from csp-inline.json`);
     }
   }
-  // An unreleased preview and an archived copy of a release are never indexed (Sections 8.3 and 10).
+  // Only the latest release after the launch is indexed (src/launch.ts; Sections 8.3, 8.4 and 10).
   const release = releaseInfo();
-  const noindex = release.preview || release.archive;
+  const noindex = !release.indexable;
   const headers = renderHeaders(readFileSync(path.join(SITE_ROOT, 'src', 'headers.template'), 'utf8'),
     scripts.map((script) => script.hash), styles.map((style) => style.hash), noindex);
   problems.push(...headerProblems(headers, scripts.map((script) => script.hash), styles.map((style) => style.hash), noindex));

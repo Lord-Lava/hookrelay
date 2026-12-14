@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { artefactName, assemble, checkCombined, forbiddenFiles, packTree, select, type VersionsManifest } from '../scripts/assemble-versions.ts';
+import { artefactName, assemble, checkCombined, forbiddenFiles, keptFromServed, main, packTree, select, servedManifest, unpackChecked, type VersionsManifest } from '../scripts/assemble-versions.ts';
 import { pack, sha256, treeEntries } from '../scripts/lib/tar.ts';
 import { tree } from './support.ts';
 
@@ -208,6 +208,57 @@ describe('documentation versions', () => {
 
     // Then
     assert.deepEqual(problems, ['versions: v0.4.0 is older than the served latest release v0.5.0; a backport never replaces the latest documentation']);
+  });
+
+  // ==================== THE SERVED MANIFEST AND THE DEPLOY'S UNPACKING (DD.5) ====================
+
+  test('givenPagesDevAnswers_whenServedManifestRead_thenOnlyADirectAnswerOrARedirectToTheDocsHost', async () => {
+    const manifest = { latest: { tag: 'v0.3.3' }, versions: [] };
+    const pages = 'https://project.pages.dev';
+    const docs = 'https://docs.example.org';
+    const answer = (status: number, body = '', location?: string) => ({ status, body: Buffer.from(body),
+      headers: new Map(location === undefined ? [] : [['location', [location]]]) });
+    const served = (routes: Record<string, ReturnType<typeof answer>>) => servedManifest(pages, docs, async (url) => {
+      const response = routes[url];
+      if (response === undefined) throw new Error(`unexpected request ${url}`);
+      return response;
+    });
+
+    // Then
+    assert.deepEqual(await served({ [`${pages}/versions.json`]: answer(200, JSON.stringify(manifest)) }), manifest);
+    assert.deepEqual(await served({ [`${pages}/versions.json`]: answer(301, '', `${docs}/versions.json`),
+      [`${docs}/versions.json`]: answer(200, JSON.stringify(manifest)) }), manifest);
+    assert.equal(await served({ [`${pages}/versions.json`]: answer(404) }), null);
+    await assert.rejects(served({ [`${pages}/versions.json`]: answer(301, '', 'https://evil.example/versions.json') }), /redirects to https:\/\/evil\.example/);
+    await assert.rejects(served({ [`${pages}/versions.json`]: answer(500) }), /answers 500/);
+  });
+
+  test('givenServedManifest_whenOlderVersionsSelected_thenTheLinesItServesAndNeverTheReleaseLine', async () => {
+    // Given: production serves v0.4.1 as latest with v0.3.2 and v0.2.4 under their prefixes
+    const entry = (tag: string, prefix: string) => ({ tag, commit: COMMIT_OLD, prefix, artefact: { file: artefactName(tag), sha256: 'e'.repeat(64) } });
+    const served: VersionsManifest = { latest: entry('v0.4.1', '/'), versions: [entry('v0.3.2', '/v0.3/'), entry('v0.2.4', '/v0.2/')] };
+    const file = path.join(tree({}), 'served.json');
+    writeFileSync(file, JSON.stringify(served));
+
+    // Then: a minor release keeps v0.4.1 and v0.3.2, a patch release of the served line keeps the served older lines
+    assert.deepEqual(keptFromServed('v0.5.0', served), ['v0.4.1', 'v0.3.2']);
+    assert.deepEqual(keptFromServed('v0.4.2', served), ['v0.3.2', 'v0.2.4']);
+    assert.equal(await main(['select', '--release', 'v0.5.0', '--served-manifest', file, '--available', 'v0.1.0']), 1);
+    assert.equal(await main(['select', '--release', 'v0.5.0']), 1);
+  });
+
+  test('givenUploadTar_whenUnpackedChecked_thenRefusesAnotherHashOrServerCode', () => {
+    // Given
+    const clean = packTree(tree({ 'index.html': '<p>x</p>' }), path.join(tree({}), 'docs-dist.tar'));
+    const worker = path.join(tree({}), 'worker.tar');
+    writeFileSync(worker, pack([{ path: '_worker.js', type: 'file', data: Buffer.from('export default {}') }]));
+
+    // Then
+    const out = path.join(tree({}), 'site');
+    unpackChecked(clean.file, clean.sha256, out);
+    assert.equal(readFileSync(path.join(out, 'index.html'), 'utf8'), '<p>x</p>');
+    assert.throws(() => unpackChecked(clean.file, '0'.repeat(64), path.join(tree({}), 'a')), /SHA-256/);
+    assert.throws(() => unpackChecked(worker, sha256(readFileSync(worker)), path.join(tree({}), 'b')), /_worker\.js/);
   });
 });
 

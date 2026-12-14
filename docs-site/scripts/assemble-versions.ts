@@ -1,14 +1,19 @@
 // Release-aligned documentation versions (docs/DEVELOPER_DOCS_PLAN.md Sections 5.8 and 8.3, step DD.4).
 //
 // Usage (from docs-site/; docs-deploy.yml's build job runs these, DD.5):
-//   node scripts/assemble-versions.ts select --release vX.Y.Z --available v0.2.4,v0.2.3,v0.1.9
-//       prints the older releases whose artefacts the combined tree keeps (one per line)
+//   node scripts/assemble-versions.ts select --release vX.Y.Z (--available v0.2.4,v0.2.3,v0.1.9 | --served-manifest FILE)
+//       prints the older releases whose artefacts the combined tree keeps (one per line): of the
+//       given tags, or of the tags that the served versions.json names (what the build job downloads)
 //   node scripts/assemble-versions.ts assemble --latest dist --archive DIR [--older DIR]
 //       [--served-manifest FILE] --out DIR --artefact FILE
 //       packs R's archived copy (DIR) as R's release artefact (FILE and FILE.sha256), and writes the
 //       combined tree to --out: latest at the root, each kept older version under /vX.Y/
 //   node scripts/assemble-versions.ts check --dir DIR
 //       checks a combined tree (also run by assemble on its output)
+//   node scripts/assemble-versions.ts served --out FILE
+//       writes the versions.json that production serves (servedManifest), or nothing before any
+//   node scripts/assemble-versions.ts unpack --archive FILE --sha256 HEX --out DIR
+//       checks an upload's SHA-256, unpacks it into an empty DIR and refuses server code
 //   node scripts/assemble-versions.ts pack --dir DIR --out FILE
 //       packs a tree deterministically into FILE and FILE.sha256 and prints the SHA-256; refuses a
 //       tree with server code or configuration (forbiddenFiles, Section 8.6) or a symbolic link
@@ -41,6 +46,8 @@ import { report } from './lib/paths.ts';
 import { readRegularFile } from './lib/regular-file.ts';
 import { pack, readArchive, readEntries, sha256, treeEntries, unpack } from './lib/tar.ts';
 import { compareVersions, parseVersion } from '../src/release-filter.ts';
+import { brand, origins } from '../src/brand.ts';
+import { networkFetcher } from './check-deployment.ts';
 import { archivePrefix } from '../src/release.ts';
 
 /** How many minor lines before the latest one keep their newest documented patch (Section 5.8). */
@@ -99,6 +106,17 @@ export function select(release: string, available: readonly string[]): string[] 
     if (current === undefined || compareVersions(tag, current) > 0) newest.set(key, tag);
   }
   return [...newest.values()].sort(compareVersions).reverse().slice(0, KEPT_OLDER_LINES);
+}
+
+/** The tags that a served versions.json names (its latest and its older versions). */
+export function servedTags(served: VersionsManifest): string[] {
+  return [served.latest?.tag, ...(served.versions ?? []).map((entry) => entry.tag)]
+    .filter((tag): tag is string => typeof tag === 'string' && TAG.test(tag));
+}
+
+/** The older versions that a build of `release` keeps when `served` is what production serves. */
+export function keptFromServed(release: string, served: VersionsManifest): string[] {
+  return select(release, servedTags(served));
 }
 
 function readJson(file: string): unknown {
@@ -166,6 +184,44 @@ export function packTree(directory: string, file: string): { file: string; sha25
   writeFileSync(file, archive);
   writeFileSync(`${file}.sha256`, `${digest}  ${path.basename(file)}\n`);
   return { file, sha256: digest };
+}
+
+/** What servedManifest() needs of a response (scripts/check-deployment.ts's fetcher has this shape). */
+export interface ManifestResponse {
+  status: number;
+  headers: Map<string, string[]>;
+  body: Buffer;
+}
+
+/**
+ * The versions.json that the current production deployment serves (the second record of every older
+ * artefact, Section 8.3), read from the project's production pages.dev host: a 200 answer, or a
+ * redirect to the same path on the docs host (D-DD27's Bulk Redirect) and that host's 200 answer.
+ * null when there is no deployment with a versions.json yet (404). Any other answer, or a redirect
+ * anywhere else, throws.
+ */
+export async function servedManifest(pagesOrigin: string, docsOrigin: string,
+  fetcher: (url: string) => Promise<ManifestResponse>): Promise<VersionsManifest | null> {
+  let url = `${pagesOrigin}/versions.json`;
+  let response = await fetcher(url);
+  if ([301, 302, 307, 308].includes(response.status)) {
+    const location = response.headers.get('location')?.[0] ?? '';
+    if (location !== `${docsOrigin}/versions.json`) throw new Error(`versions: ${url} redirects to ${location}, not to ${docsOrigin}/versions.json`);
+    url = location;
+    response = await fetcher(url);
+  }
+  if (response.status === 404) return null;
+  if (response.status !== 200) throw new Error(`versions: ${url} answers ${response.status}`);
+  return JSON.parse(response.body.toString('utf8')) as VersionsManifest;
+}
+
+/** Unpacks an upload after checking its SHA-256 and refusing server code (the deploy and check jobs). */
+export function unpackChecked(file: string, expected: string, directory: string): void {
+  const archive = readArchive(file);
+  if (!SHA256.test(expected) || sha256(archive) !== expected) throw new Error(`versions: ${file} does not have the SHA-256 ${expected}`);
+  unpack(archive, directory);
+  const forbidden = forbiddenFiles(directory);
+  if (forbidden.length > 0) throw new Error(`versions: ${file} holds ${forbidden.join(', ')} (server code or configuration)`);
 }
 
 /** The checks of an older version's artefact: its two hash records and its release.json. */
@@ -316,11 +372,10 @@ export function assemble(options: AssembleOptions): { problems: string[]; manife
   // The served deployment decides what is kept: exactly what select() derives from the versions it
   // serves, and never an R older than its latest (a backport does not replace the latest documentation).
   if (served !== null) {
-    const servedTags = [served.latest?.tag, ...(served.versions ?? []).map((entry) => entry.tag)].filter((tag): tag is string => typeof tag === 'string' && TAG.test(tag));
     if (served.latest?.tag && TAG.test(served.latest.tag) && compareVersions(release, served.latest.tag) < 0) {
       return { problems: [`versions: ${release} is older than the served latest release ${served.latest.tag}; a backport never replaces the latest documentation`] };
     }
-    const expected = select(release, servedTags);
+    const expected = keptFromServed(release, served);
     const provided = older.map(({ entry }) => entry.tag).sort(compareVersions);
     if (provided.length === 0 && expected.length > 0) {
       for (const tag of expected) problems.push(`versions: the served deployment keeps ${tag}, so this build must keep it too; its artefact is missing`);
@@ -351,12 +406,20 @@ export function assemble(options: AssembleOptions): { problems: string[]; manife
   return { problems: checkCombined(options.out), manifest };
 }
 
-export function main(argv: string[] = process.argv.slice(2)): number {
+export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const [command, ...rest] = argv;
   if (command === 'select') {
-    const { values } = parseArgs({ args: rest, options: { release: { type: 'string' }, available: { type: 'string', default: '' } } });
+    const { values } = parseArgs({ args: rest, options: {
+      release: { type: 'string' }, available: { type: 'string' }, 'served-manifest': { type: 'string' },
+    } });
     if (!values.release || !TAG.test(values.release)) return report('versions', ['versions: select needs --release vX.Y.Z']);
-    for (const tag of select(values.release, values.available.split(',').map((tag) => tag.trim()).filter(Boolean))) console.log(tag);
+    if ((values.available === undefined) === (values['served-manifest'] === undefined)) {
+      return report('versions', ['versions: select needs exactly one of --available and --served-manifest']);
+    }
+    const kept = values['served-manifest'] !== undefined
+      ? keptFromServed(values.release, readJson(values['served-manifest']) as VersionsManifest)
+      : select(values.release, values.available!.split(',').map((tag) => tag.trim()).filter(Boolean));
+    for (const tag of kept) console.log(tag);
     return 0;
   }
   if (command === 'assemble') {
@@ -385,14 +448,36 @@ export function main(argv: string[] = process.argv.slice(2)): number {
     }
     return 0;
   }
+  if (command === 'served') {
+    const { values } = parseArgs({ args: rest, options: { out: { type: 'string' } } });
+    if (!values.out) return report('versions', ['versions: served needs --out']);
+    const manifest = await servedManifest(`https://${brand.pagesProject}.pages.dev`, origins.docs, networkFetcher);
+    if (manifest === null) {
+      console.log('versions: no deployment serves a versions.json yet');
+      return 0;
+    }
+    writeFileSync(values.out, JSON.stringify(manifest, null, 2) + '\n');
+    console.log(`versions: the served versions.json names ${manifest.latest?.tag} as latest`);
+    return 0;
+  }
+  if (command === 'unpack') {
+    const { values } = parseArgs({ args: rest, options: { archive: { type: 'string' }, sha256: { type: 'string' }, out: { type: 'string' } } });
+    if (!values.archive || !values.sha256 || !values.out) return report('versions', ['versions: unpack needs --archive, --sha256 and --out']);
+    try {
+      unpackChecked(values.archive, values.sha256, values.out);
+    } catch (error) {
+      return report('versions', [(error as Error).message]);
+    }
+    return 0;
+  }
   if (command === 'check') {
     const { values } = parseArgs({ args: rest, options: { dir: { type: 'string' } } });
     if (!values.dir) return report('versions', ['versions: check needs --dir']);
     return report('versions', checkCombined(values.dir));
   }
-  return report('versions', [`versions: unknown command ${JSON.stringify(command)} (select, assemble, check or pack)`]);
+  return report('versions', [`versions: unknown command ${JSON.stringify(command)} (select, assemble, check, pack, served or unpack)`]);
 }
 
 if (import.meta.main) {
-  process.exitCode = main();
+  process.exitCode = await main();
 }
