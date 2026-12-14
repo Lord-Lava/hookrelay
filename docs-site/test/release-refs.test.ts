@@ -160,4 +160,23 @@ describe('future references of a release build', () => {
     // Then
     assert.deepEqual(problems, ["release-refs: /z/index.html names the operation GET /v1/endpoints/stats, which the documented release's contract does not have"]);
   });
+
+  test('givenFuturePathInNodePythonOrMultiLineSamples_whenBuiltForOlderTag_thenFailsWithoutFlaggingReleasePaths', () => {
+    // Given: a template literal (closing backtick), a Python f-string ({os.environ['ID']}) and a code block whose lines are divs
+    const node = '<pre><code>await fetch(`${API_BASE}/v1/endpoints/${ENDPOINT_ID}/pause`, { method: "POST" });</code></pre>';
+    const python = "<pre><code>requests.post(f\"{API_BASE}/v1/endpoints/{os.environ['ENDPOINT_ID']}/pause\")</code></pre>";
+    const lines = '<pre><code><div class="ec-line">GET /v1/endpoints</div><div class="ec-line">next</div></code></pre>';
+    const releaseNode = '<pre><code>await fetch(`${API_BASE}/v1/endpoints/${ENDPOINT_ID}`);</code></pre>';
+
+    // Then
+    for (const [name, html] of [['node', node], ['python', python]] as const) {
+      const problems = run({ [`/${name}/index.html`]: page(html) });
+      assert.equal(problems.length, 1, `${name}: ${problems.join('\n')}`);
+      assert.match(problems[0]!, /names the path \/v1\/endpoints\/[^/]+\/pause, which/, name);
+    }
+    assert.deepEqual(run({ '/lines/index.html': page(lines) }, projection()), [
+      "release-refs: /lines/index.html names the operation GET /v1/endpoints, which the documented release's contract does not have",
+    ]);
+    assert.deepEqual(run({ '/release/index.html': page(releaseNode) }), []);
+  });
 });

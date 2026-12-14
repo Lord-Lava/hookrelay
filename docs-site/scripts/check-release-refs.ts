@@ -12,7 +12,8 @@
 //     a link to an operation or webhook reference page that R's projection does not generate: these
 //     hold whatever C is, also when C equals R;
 //   - an identifier that C's contract has and R's does not (the difference of the two public
-//     projections): a path template anywhere inside a code element (a curl line), an operationId, a delivery error code or an upper-case enum value as a word, and
+//     projections): a /v1/ path token of a code element that fits a later path, judged whole (a
+//     curl, Node or Python sample's path, its shell variable or brace expression a parameter), an operationId, a delivery error code or an upper-case enum value as a word, and
 //     a schema, a field or another enum value as the whole text of a code span (`Delivery`,
 //     `lastErrorCode`), or a field as `Schema.field`.
 // An unreleased preview documents C itself and is not checked.
@@ -137,7 +138,7 @@ function knownPath(named: string, templates: Iterable<string>): boolean {
   for (const template of templates) if (fitsTemplate(named, template)) return true;
   return false;
 }
-const PATH_TOKEN = /\/v1\/[^\s"'?#<>)\]\\]*/g;
+const PATH_TOKEN = /\/v1\/[^\s"'`?#<>)\]\\]*/g;
 const REFERENCE_LINK = /\shref="(\/api\/[a-z0-9-]+\/[a-z0-9-]+\/)(?:#[^"]*)?"/g;
 
 /** The problems of one built page (its route and HTML) against the release's contract and the future identifiers. */
@@ -147,7 +148,9 @@ export function pageProblems(route: string, html: string, release: ContractIdent
   let codes: string[];
   try {
     text = htmlText(html).replace(/\s+/g, ' ');
-    codes = [...html.matchAll(/<code\b[^>]*>([\s\S]*?)<\/code>/g)].map((match) => decodeEntities(stripMarkup(match[1]!)).trim());
+    // A code block's lines are div elements: each ends a line, so no token runs on into the next.
+    codes = [...html.matchAll(/<code\b[^>]*>([\s\S]*?)<\/code>/g)]
+      .map((match) => decodeEntities(stripMarkup(match[1]!, (tag) => (tag === 'div' ? '\n' : ''))).trim());
   } catch (error) {
     if (!(error instanceof MalformedMarkupError)) throw error;
     return [`release-refs: ${route}: ${error.message}`];
@@ -176,7 +179,9 @@ export function pageProblems(route: string, html: string, release: ContractIdent
     // shell variable ($ENDPOINT_ID) stands in a parameter segment. A whole token is judged, so a later
     // path that is a prefix of a release path is not found inside it.
     const wholeSpan = /^\/v1\/[^\s?#]*/.exec(code)?.[0];
-    for (const match of code.matchAll(PATH_TOKEN)) {
+    // A brace expression that is not a plain name ({os.environ['ENDPOINT_ID']} of a Python sample)
+    // is one parameter segment; {endpointId} and ${ENDPOINT_ID} already are.
+    for (const match of code.replace(/\{[^{}]*[^\w{}][^{}]*\}/g, '{p}').matchAll(PATH_TOKEN)) {
       const token = match[0].replace(/[.,:;!]+$/, '');
       if (named.has(token)) continue;
       const laterPath = future.paths.has(token) || (!knownPath(token, release.paths) && knownPath(token, future.paths));
