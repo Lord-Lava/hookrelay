@@ -19,27 +19,21 @@ const unknown = Object.keys(written).filter((code) => !rows.some((row) => row.co
 if (missing.length > 0 || unknown.length > 0) {
   throw new Error(`ErrorCodes: no remedy for ${missing.join(', ') || 'none'}; remedies for unknown codes ${unknown.join(', ') || 'none'}`);
 }
+// The Retried column of the contract's table, in words (its legend is the schema's description).
 const RETRIED: Record<string, string> = {
   yes: 'Retried',
-  no: 'Dead-lettered at once',
-  status: 'As the HTTP status',
-  final: 'Final reason of the cycle',
+  no: 'Not retried: dead-lettered at once',
+  status: 'The outcome follows the HTTP status',
+  final: 'The final reason of a dead-lettered or cancelled delivery',
 };
 ---
 
-<table class="error-codes">
-  <caption>Delivery error codes, what they mean and what to do</caption>
-  <thead>
-    <tr><th scope="col">Code</th><th scope="col">Retried</th><th scope="col">Meaning</th><th scope="col">What to do</th></tr>
-  </thead>
-  <tbody>
-    {rows.map((row) => (
-      <tr id={`code-${row.code.toLowerCase().replaceAll('_', '-')}`}>
-        <th scope="row"><code>{row.code}</code></th>
-        <td>{RETRIED[row.retried] ?? row.retried}</td>
-        <td><Inline runs={row.meaning} /></td>
-        <td><Inline runs={runs(applyBrandTokens(written[row.code]!))} /></td>
-      </tr>
-    ))}
-  </tbody>
-</table>
+<div class="error-codes">
+  {rows.map((row) => (
+    <section id={`code-${row.code.toLowerCase().replaceAll('_', '-')}`} aria-labelledby={`code-${row.code.toLowerCase().replaceAll('_', '-')}-name`}>
+      <h3 id={`code-${row.code.toLowerCase().replaceAll('_', '-')}-name`}><code>{row.code}</code></h3>
+      <p><strong>{RETRIED[row.retried] ?? row.retried}.</strong> <Inline runs={row.meaning} /></p>
+      <p><strong>What to do:</strong> <Inline runs={runs(applyBrandTokens(written[row.code]!))} /></p>
+    </section>
+  ))}
+</div>

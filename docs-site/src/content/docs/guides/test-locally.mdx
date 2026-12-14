@@ -10,7 +10,7 @@ import { brand, wireContract } from '../../../brand.ts';
 export const nodeReceiver = `WEBHOOK_SECRET='${wireContract.signingSecretPrefix}<your secret>' node receiver.mjs`;
 export const pythonReceiver = `WEBHOOK_SECRET='${wireContract.signingSecretPrefix}<your secret>' python3 receiver.py`;
 
-{brand.productName} delivers to public endpoints only: <Claim id="endpoint-url-rules" /> An address
+{brand.productName} delivers to public endpoints only. <Claim id="endpoint-url-rules" /> An address
 on your machine or in your private network is refused, so a receiver that runs on your machine needs
 a public address in front of it.
 
