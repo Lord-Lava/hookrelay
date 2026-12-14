@@ -38,6 +38,12 @@ export const EXPORTS: Readonly<Partial<Record<QuickstartBlock, readonly string[]
 
 /** The command each export block's variables are for. */
 const USES: Readonly<Record<'send-event' | 'verify', QuickstartBlock>> = { 'send-event': 'environment', verify: 'captured-request' };
+/**
+ * The verify block exactly: the OpenSSL sample with its five arguments, or with the sixth, the time
+ * to check the timestamp against, and the success line only when verify.sh exits 0. Anything else
+ * (a `;`, `|| true`, a second command) could print the success line for a bad signature.
+ */
+const VERIFY_COMMAND = /^sh verify\.sh "\$WEBHOOK_SECRET" "\$WEBHOOK_ID" "\$WEBHOOK_TIMESTAMP" body\.json "\$WEBHOOK_SIGNATURE"(?: "\$WEBHOOK_TIMESTAMP")? && echo 'signature verified'$/;
 
 /** The idempotency keys the contract accepts (docs/openapi.yaml, the Idempotency-Key parameter). */
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -119,8 +125,8 @@ export function commandProblems(commands: readonly QuickstartCommand[], checkReq
   const sendEvent = byId.get('send-event');
   if (sendEvent !== undefined) problems.push(...checkRequest(sendEvent));
   const verify = byId.get('verify');
-  if (verify !== undefined && !/^sh verify\.sh "\$WEBHOOK_SECRET" "\$WEBHOOK_ID" "\$WEBHOOK_TIMESTAMP" body\.json "\$WEBHOOK_SIGNATURE"(?: |$)/.test(verify)) {
-    problems.push('quickstart: verify does not run sh verify.sh with the secret, the three headers and body.json (the OpenSSL sample\'s arguments)');
+  if (verify !== undefined && !VERIFY_COMMAND.test(verify)) {
+    problems.push('quickstart: verify does not run sh verify.sh with the secret, the three headers, body.json and optionally the time to check against, then echo \'signature verified\' only when it succeeds');
   }
   return problems;
 }

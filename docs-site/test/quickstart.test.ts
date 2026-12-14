@@ -160,6 +160,27 @@ describe('quickstart commands', () => {
     assert.match(problems.join('\n'), /verify does not run sh verify\.sh/);
   });
 
+  test('givenVerifyCommandIgnoringItsStatus_whenChecked_thenFails', () => {
+    // Given: commands that print the success line whatever verify.sh returns, or run more after it
+    const prefix = `sh verify.sh "$WEBHOOK_SECRET" "$WEBHOOK_ID" "$WEBHOOK_TIMESTAMP" body.json "$WEBHOOK_SIGNATURE"`;
+    const variants = [
+      `${prefix}; echo 'signature verified'`,
+      `${prefix} || true; echo 'signature verified'`,
+      `${prefix} "$WEBHOOK_TIMESTAMP"; echo 'signature verified'`,
+      `${prefix} && echo 'signature verified'; echo 'signature verified'`,
+      `${prefix} "$WEBHOOK_TIMESTAMP" "$WEBHOOK_TIMESTAMP" && echo 'signature verified'`,
+      prefix,
+    ];
+
+    for (const verify of variants) {
+      // When
+      const problems = check(pageWith({ ...COMMANDS, verify }), MODEL);
+
+      // Then
+      assert.match(problems.join('\n'), /verify does not run sh verify\.sh/, verify);
+    }
+  });
+
   test('givenVerifyWithOrWithoutTheTimeToCheckAgainst_whenChecked_thenAccepted', () => {
     // Given: the OpenSSL sample's five arguments, and a sixth, the time the timestamp is checked
     // against (the page passes the request's own timestamp, so a captured request still verifies)
