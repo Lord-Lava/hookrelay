@@ -18,7 +18,10 @@ import tempfile
 import time
 import types
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name('verify-docs-quickstart.py')
 _spec = importlib.util.spec_from_file_location('verify_docs_quickstart', SCRIPT)
@@ -480,6 +483,101 @@ class ReportRedactionTest(unittest.TestCase):
                 time.sleep(5)
         finally:
             signal.signal(signal.SIGTERM, previous)
+
+
+def cleanup_run(directory, compose=None):
+    """A Run with only what its cleanup reads, and the list of the teardowns it made (each with the
+    SIGTERM and SIGINT handlers in force at the time)."""
+    run = object.__new__(harness.Run)
+    run.report_dir, run.state = directory / 'reports', directory / 'state'
+    run.report_dir.mkdir()
+    run.state.mkdir()
+    run.sensitive, run.project = {}, 'docs-test'
+    teardowns = []
+
+    def teardown(live, project):
+        teardowns.append((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)))
+        return True
+
+    run.vde = types.SimpleNamespace(teardown=teardown, redact_output=VDE.redact_output, encoded_forms=VDE.encoded_forms)
+    run.live = types.SimpleNamespace(compose=compose or (lambda *arguments, **options: subprocess.CompletedProcess([], 0, 'log line\n', '')))
+    return run, teardowns
+
+
+class CleanupTest(unittest.TestCase):
+    REPORT = types.SimpleNamespace(not_verified=lambda: None)
+
+    def setUp(self):
+        self.handlers = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    def tearDown(self):
+        signal.signal(signal.SIGTERM, self.handlers[0])
+        signal.signal(signal.SIGINT, self.handlers[1])
+
+    def test_givenLogTailTimingOut_whenCleanedUp_thenStackRemovedAndRunFailed(self):
+        # Given: a failed run whose log tail times out
+        def compose(*arguments, **options):
+            raise subprocess.TimeoutExpired(['docker', 'compose', 'logs'], 120)
+
+        run, teardowns = cleanup_run(Path(self.directory.name), compose)
+
+        # When
+        with redirect_stdout(StringIO()):
+            failed = run.cleanup(True, self.REPORT)
+
+        # Then
+        self.assertTrue(failed)
+        self.assertEqual(len(teardowns), 1)
+        self.assertTrue((run.report_dir / harness.REDACTED_MARKER).is_file())
+
+    def test_givenRedactionFailing_whenCleanedUp_thenStackRemovedAndRunFailed(self):
+        # Given
+        run, teardowns = cleanup_run(Path(self.directory.name))
+
+        # When
+        with mock.patch.object(harness, 'finish_reports', side_effect=OSError('read-only file system')), redirect_stdout(StringIO()):
+            failed = run.cleanup(False, self.REPORT)
+
+        # Then: the run fails, and its reports, never marked, are not uploaded
+        self.assertTrue(failed)
+        self.assertEqual(len(teardowns), 1)
+        self.assertFalse((run.report_dir / harness.REDACTED_MARKER).exists())
+
+    def test_givenInterruptDuringCleanup_whenCleanedUp_thenStackRemovedAndInterruptRaised(self):
+        # Given: an interrupt while the run records its secrets
+        run, teardowns = cleanup_run(Path(self.directory.name))
+        run.record_created_secrets = mock.Mock(side_effect=KeyboardInterrupt)
+
+        # When / Then
+        with self.assertRaises(KeyboardInterrupt):
+            run.cleanup(False, self.REPORT)
+        self.assertEqual(len(teardowns), 1)
+
+    def test_givenCleanup_whenItRuns_thenFurtherSignalsAreIgnored(self):
+        # Given
+        run, teardowns = cleanup_run(Path(self.directory.name))
+
+        # When
+        failed = run.cleanup(False, self.REPORT)
+
+        # Then: a second signal cannot interrupt the redaction or the teardown
+        self.assertFalse(failed)
+        self.assertEqual(teardowns, [(signal.SIG_IGN, signal.SIG_IGN)])
+
+
+class RootTest(unittest.TestCase):
+
+    def test_givenRoot_whenStarted_thenRefusedWithStatus2(self):
+        # Given / When: the harness started as root (under sudo)
+        output = StringIO()
+        with mock.patch.object(harness.os, 'geteuid', return_value=0), redirect_stdout(output):
+            status = harness.main([])
+
+        # Then: before anything starts, with a message that says why
+        self.assertEqual(status, 2)
+        self.assertIn('as root', output.getvalue())
 
 
 class PullImageTest(unittest.TestCase):

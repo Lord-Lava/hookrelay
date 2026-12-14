@@ -747,6 +747,35 @@ class Run:
 
     # ---------------- the run ----------------
 
+    def cleanup(self, failed, report):
+        """The end of every run, whatever happened: further signals ignored, the reports' last
+        redaction and their marker, the log tail of a failed run, and the teardown of the stack and
+        its volumes, which runs even when one of the steps before it raises. Returns whether the run
+        failed."""
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            # First the reports (the upload waits for their marker), then the log tail.
+            try:
+                self.record_created_secrets()
+                finish_reports(self.report_dir, list(self.sensitive.values()), self.vde)
+            except OSError as error:
+                failed = True
+                print(f'[FAIL] docs-reports: the reports could not be redacted ({type(error).__name__}); they are not marked for upload',
+                      flush=True)
+            if failed:
+                try:
+                    tail = self.live.compose('logs', '--no-color', '--tail', '25', check=False, timeout=120).stdout
+                    for line in tail.splitlines():
+                        print('log: ' + self.redact(line)[:300], flush=True)
+                except (subprocess.SubprocessError, OSError) as error:
+                    print(f'log tail unavailable: {type(error).__name__}', flush=True)
+                report.not_verified()
+        finally:
+            if not self.vde.teardown(self.live, self.project):
+                failed = True
+        return failed
+
     def execute(self):
         args, vde, vcp, helpers = self.args, self.vde, self.vcp, self.helpers
         selected = [name for name in ASSERTIONS
@@ -787,9 +816,11 @@ class Run:
             self.live = vcp.Live(self.project, env_file)
             self.live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, vcp.ALERT_PRIVATE_FILE, receiver],
                                                     env_file, self.project)
-            subprocess.run(['docker', 'volume', 'create', vde.postgres_volume(self.project)], check=True, capture_output=True, timeout=60)
             services = (*vcp.ADDRESSES, vde.RECEIVER_SERVICE)
             try:
+                # Inside the try, so that the cleanup removes the volume whatever happens next.
+                subprocess.run(['docker', 'volume', 'create', vde.postgres_volume(self.project)], check=True, capture_output=True,
+                               timeout=60)
                 rendered = subprocess.run([sys.executable, str(vcp.RENDER_REALM), '--env-file', str(env_file)],
                                           text=True, capture_output=True, check=False, timeout=120)
                 if rendered.returncode != 0:
@@ -861,16 +892,7 @@ class Run:
                 failed = True
                 print(f'[FAIL] docs: {self.redact(repr(error))[:600]}', flush=True)
             finally:
-                # First the reports (the upload waits for their marker), then the log tail and the teardown.
-                self.record_created_secrets()
-                finish_reports(self.report_dir, list(self.sensitive.values()), vde)
-                if failed:
-                    tail = self.live.compose('logs', '--no-color', '--tail', '25', check=False, timeout=120).stdout
-                    for line in tail.splitlines():
-                        print('log: ' + self.redact(line)[:300], flush=True)
-                    report.not_verified()
-                if not vde.teardown(self.live, self.project):
-                    failed = True
+                failed = self.cleanup(failed, report)
         print(f'Reports: {self.report_dir}', flush=True)
         return 1 if failed else 0
 
@@ -891,6 +913,12 @@ def main(argv=None):
     parser.add_argument('--screenshots-only', action='store_true', help='only the dashboard tour (implies --screenshots)')
     parser.add_argument('--screenshot-dir', default=str(SCREENSHOT_DIR), help='where the tour\'s PNG files go')
     args = parser.parse_args(argv)
+    if os.geteuid() == 0:
+        # Its containers would run as an unprivileged user that cannot write the root-owned state,
+        # report and receiver-log directories.
+        print('NOT VERIFIED: run scripts/verify-docs-quickstart.py as your own user, not as root (for example under sudo)',
+              flush=True)
+        return 2
     args.screenshots = args.screenshots or args.screenshots_only
     if shutil.which('docker') is None:
         print('NOT VERIFIED: docker is required', flush=True)
