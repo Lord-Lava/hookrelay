@@ -5778,10 +5778,10 @@ on a host yet.
 
 **Status.** Proposed (decision D-E26 of [EMAIL_PLAN.md](EMAIL_PLAN.md)), implemented by
 milestones E1 to E6 (2026-12-12) with the maintainer's answers to Q-E01 to Q-E06 and requirements
-R1 to R11; the decisions it rests on are D-E01 to D-E70 of that plan, which the maintainer has
-approved or confirmed (the last on 2026-12-13); only the sender-domain extension of D-E62 is still
-PROPOSED. By the maintainer's decision of 2026-12-13 this ADR stays Proposed until the email pull
-request merges and becomes Accepted in that pull request.
+R1 to R11; the decisions it rests on are D-E01 to D-E72 of that plan, which the maintainer has
+approved or confirmed (the last, D-E72, on 2026-12-14). By the maintainer's decision of 2026-12-13
+this ADR stays Proposed until the email pull request merges and becomes Accepted in that pull
+request.
 
 *Context.* HookRelay must send invitation links and security notifications by email. Sending from
 a request thread or inside a business transaction would tie the action to the provider's
@@ -5835,11 +5835,11 @@ blocks an API request; the queue adds one table, one loop and eleven kinds to ob
 is readable by a database reader for up to 30 days. HookRelay sees only the provider's acceptance,
 not inbox delivery (no bounce feed yet). Alert mail shares the Resend team (D-E58): when the team's
 quota is used up or Resend is down, the email alerts that report it cannot be delivered by email
-either, and the Healthchecks.io dead man's switch of the monitoring stack does not detect it, because
-it proves that alerting runs, not that a notification arrived. The mitigation, routing sustained
-Alertmanager email-notification failures to Healthchecks.io's `/fail` before Keycloak SMTP or the
-backend's email is enabled on the beta, is D-E70 (accepted by the maintainer on 2026-12-13, a
-prerequisite of E7 proven on the beta host; review M6). The dashboard and the backend must be
+either. The heartbeat alone would not detect that, because it proves that alerting runs, not that a
+notification arrived; since v0.3.1, decision 47 of ADR-040 routes a sustained failure of alert email
+(`HookRelayAlertEmailFailing`) to Healthchecks.io's `/fail` and holds the heartbeat back. Proving that
+path on the beta host before Keycloak SMTP or the backend's email is enabled there is D-E70 (accepted
+by the maintainer on 2026-12-13, step 0 of E7; review M6). The dashboard and the backend must be
 deployed together for the invitation API change of E3 (D-E20). The provider, as the maintainer
 confirmed on 2026-12-13 (D-E31, Q-E03): Resend's Terms of Service were accepted when the account was
 created (the acceptance was confirmed on 2026-12-13; the original signup time was not retrieved),
