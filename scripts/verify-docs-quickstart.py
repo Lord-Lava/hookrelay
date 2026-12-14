@@ -23,9 +23,10 @@ policy is relaxed. Every helper comes from the dashboard harness and scripts/ver
                toolchain image, in Caddy's network namespace, one language after another through one
                scenario; each sample must get the status its operation documents (the projection's
                2xx responses) for that step, and identifiers come from the samples' own responses
-  screenshots  (--screenshots) the dashboard tour: a synthetic organization seeded with fixed names,
-               identifiers and timestamps, its deliveries made through the machine API and moved to
-               fixed times, captured with a frozen browser clock in UTC, reduced to indexed PNGs of at
+  screenshots  (--screenshots) the dashboard tour: a synthetic organization seeded with fixed names
+               and timestamps (and fixed identifiers for what the SQL seeds: the organization, the
+               projects and the keys), its endpoints, events and deliveries made through the machine
+               API, whose identifiers change on every run, and moved to fixed times, captured with a frozen browser clock in UTC, reduced to indexed PNGs of at
                most 64 colours without metadata, and written into --screenshot-dir (default
                docs-site/src/assets/dashboard-tour/); --screenshots-only skips the quickstart and the
                samples, the entry point the marketing site's capture plan reuses
@@ -47,6 +48,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -70,6 +72,9 @@ SCREENS = ('organization-overview', 'project-overview', 'api-keys', 'endpoints',
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 SCREEN_MAX_BYTES = 200 * 1024
 TOUR_MAX_BYTES = 120 * 1024
+# Written into the report directory after its last redaction; the workflows upload the reports only
+# when it exists, so a cancelled or timed-out run never publishes an unredacted file.
+REDACTED_MARKER = '.redacted'
 QUICKSTART_BUDGET_MS = 60_000
 # The status line the curl samples print through the run's curlrc (never part of a sample).
 CURL_STATUS_MARKER = 'HOOKRELAY_HTTP_STATUS'
@@ -94,7 +99,9 @@ ASSERTIONS = ('docs-stack-healthy', 'docs-realm-configured', 'docs-quickstart', 
 SIGNING_SECRET = re.compile(r'whsec_[A-Za-z0-9+/]{43}=')
 
 # The dashboard tour's synthetic data set (FRONTEND_PLAN's seeded e2e stack is the control, plan
-# Section 5.5): fixed names, identifiers and times. TOUR_TIME is what the frozen browser clock shows.
+# Section 5.5): fixed names and times, and fixed identifiers for the rows the SQL seeds (the API
+# assigns the endpoints', events' and deliveries' identifiers anew on every run). TOUR_TIME is what
+# the frozen browser clock shows.
 TOUR_TIME = '2026-11-16T10:00:00Z'
 TOUR = {
     'organizationId': '7b2f4c1e-3a5d-4e8f-9b0a-1c2d3e4f5a60', 'organizationName': 'Northwind Retail',
@@ -178,14 +185,16 @@ def parse_sample_output(language, stdout):
     return (int(match.group(1)), (match.group(2) or '').strip()) if match else (None, stdout)
 
 
-def sample_verdict(language, operation_id, expected, documented, status):
-    """Problems of one sample's run: a status other than the step's, or a step status its operation
-    does not document."""
+def sample_verdict(language, operation_id, expected, documented, status, exit_status=0):
+    """Problems of one sample's run: a status other than the step's, a step status its operation
+    does not document, or a non-zero exit status after a 2xx response."""
     problems = []
     if status is None:
         problems.append(f'{language} {operation_id}: printed no status')
     elif status != expected:
         problems.append(f'{language} {operation_id}: got {status}, the scenario expects {expected}')
+    elif 200 <= status < 300 and exit_status != 0:
+        problems.append(f'{language} {operation_id}: exited {exit_status} after HTTP {status}')
     if expected not in documented:
         problems.append(f'{language} {operation_id}: {expected} is not a documented status ({documented})')
     return problems
@@ -433,17 +442,18 @@ def playwright_command(caddy, uid_gid, node_modules, state, receiver_log, output
             image, 'node', 'node_modules/@playwright/test/cli.js', 'test', '--config', PLAYWRIGHT_CONFIG, '--grep', grep]
 
 
-def sample_container(caddy, uid_gid, language, image, sample, work, env_file):
+def sample_container(caddy, uid_gid, language, image, sample, work, env_file, name):
     """docker run of one request sample in its toolchain image, in Caddy's network namespace, with the
     hosts file and the CA (no read-only root: a container that joins another's network namespace
-    cannot be switched to its DNS configuration read-only), no capabilities, no privilege gain."""
+    cannot be switched to its DNS configuration read-only), no capabilities, no privilege gain. The
+    container is named, so the run can remove it when the CLI times out (its environment holds the key)."""
     mounts = ['-v', f'{SITE / "samples"}:/samples:ro', '-v', f'{work}/ca:/ca:ro', '-v', f'{work}/hosts:/etc/hosts:ro']
     if language == 'curl':
         mounts += ['-v', f'{work}/curl-home:/curl-home:ro']
     if language == 'go':
         mounts += ['-v', f'{work}/go-cache:/go-cache']
     environment = [argument for key, value in sample_environment(language).items() for argument in ('-e', f'{key}={value}')]
-    return ['docker', 'run', '--rm', '--network', f'container:{caddy}', '--user', uid_gid, '--tmpfs', '/tmp:rw,exec',
+    return ['docker', 'run', '--rm', '--network', f'container:{caddy}', '--user', uid_gid, '--name', name, '--tmpfs', '/tmp:rw,exec',
             '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', *mounts, *environment, '--env-file', str(env_file),
             image, *sample_command(language, sample)]
 
@@ -482,6 +492,28 @@ def redact_reports(directory, values, vde=None):
     return rewritten
 
 
+def finish_reports(directory, values, vde=None):
+    """The last redaction of the report directory, then its REDACTED_MARKER."""
+    redact_reports(directory, values, vde)
+    (Path(directory) / REDACTED_MARKER).write_text('every report file but the screenshots is redacted of the run\'s secrets\n')
+
+
+def container_user(uid=None, gid=None):
+    """The user the run's containers run as: the caller's, or 65534 when the harness runs as root (under
+    sudo), as the dashboard harness runs its receiver."""
+    uid = os.getuid() if uid is None else uid
+    gid = os.getgid() if gid is None else gid
+    return f'{uid or 65534}:{gid or 65534}'
+
+
+def interrupt_on_sigterm():
+    """Turns SIGTERM (a cancelled or timed-out CI job) into KeyboardInterrupt, so the run's finally block
+    still redacts the reports and removes the stack."""
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt(f'signal {signum}')
+    signal.signal(signal.SIGTERM, interrupt)
+
+
 def junit_ok(path, expected_tests):
     """(passed, detail) of a phase's JUnit report: exactly the expected number of tests, none failed."""
     if not Path(path).is_file():
@@ -508,7 +540,7 @@ class Run:
         self.helpers.RECEIVER_HOST = RECEIVER_HOST
         self.project = 'hookrelay-docs-quickstart-' + secrets.token_hex(4)
         self.sensitive = {}
-        self.uid_gid = f'{os.getuid()}:{os.getgid()}'
+        self.uid_gid = container_user()
 
     def secret(self, label, value):
         if value:
@@ -526,6 +558,9 @@ class Run:
         status = self.vde.run_playwright(command, name, list(self.sensitive.values()), timeout=900)
         junit = self.report_dir / phase / 'junit.xml'
         self.vde.redact_report(junit, list(self.sensitive.values()))
+        # At once, with the secrets the phase recorded: a failed test's page snapshot may show them.
+        self.record_created_secrets()
+        redact_reports(self.report_dir / phase, list(self.sensitive.values()), self.vde)
         passed, detail = junit_ok(junit, expected_tests)
         return status == 0 and passed, f'exit {status}; JUnit {detail}'
 
@@ -564,38 +599,59 @@ class Run:
         ran = 0
         started = time.monotonic()
         for language in SAMPLE_LANGUAGES if not problems else ():
-            values = {'API_BASE': f'https://{self.vcp.API_HOST}', 'API_KEY': api_key, 'EVENT_TYPE': EVENT_TYPE}
-            for operation_id, expected in SCENARIO:
-                sample = sample_paths(operation_id)[language]
-                if operation_id in ('sendEvent', 'replayDelivery'):
-                    values['IDEMPOTENCY_KEY'] = f'docs-live-{language}-{operation_id}-{secrets.token_hex(4)}'
-                env_file = work / 'sample.env'
-                env_file.write_text(''.join(f'{key}={value}\n' for key, value in values.items()))
-                env_file.chmod(0o600)
-                result = subprocess.run(sample_container(self.caddy, self.uid_gid, language, images[language], sample, work, env_file),
-                                        text=True, capture_output=True, check=False, timeout=600)
-                env_file.unlink()
-                ran += 1
-                for found in SIGNING_SECRET.findall(result.stdout):
-                    self.secret(f'signing secret of a {language} sample', found)
-                status, body = parse_sample_output(language, result.stdout.strip() if language != 'curl' else result.stdout)
-                step = sample_verdict(language, operation_id, expected, operations.get(operation_id, []), status)
-                print(f'[{"PASS" if not step else "FAIL"}] sample {language} {operation_id}: {status}', flush=True)
-                if step:
-                    print(self.redact((result.stdout + result.stderr)[-800:]), flush=True)
-                    problems += step
-                    break
-                try:
-                    values.update(identifiers_from(operation_id, body, values.get('ENDPOINT_ID')))
-                except (KeyError, ValueError) as error:
-                    problems.append(f'{language} {operation_id}: {error}')
-                    break
-                if operation_id == WAIT_FOR_DEAD_LETTER_AFTER and not self.wait_dead_lettered(api_key, values):
-                    problems.append(f'{language}: the delivery of event {values.get("EVENT_ID")} to its endpoint was not dead-lettered within 90 s')
-                    break
+            language_ran, language_problems = self.run_language(language, images[language], operations, work, api_key)
+            ran += language_ran
+            problems += language_problems
         report.check('docs-request-samples', not problems,
                      f'{ran} sample runs ({len(SAMPLE_LANGUAGES)} languages x {len(SCENARIO)} operations expected), '
                      f'{time.monotonic() - started:.0f} s; ' + ('; '.join(problems[:8]) if problems else 'every status as documented'))
+
+    def run_language(self, language, image, operations, work, api_key, run=subprocess.run):
+        """Runs one language's samples through the scenario, in order, each in a named container that
+        is removed afterwards even when its CLI timed out; returns (samples run, problems). The first
+        failing step ends the language's run: a status other than the step's or undocumented, a
+        non-zero exit after a 2xx response, no result within 600 s, an identifier missing from the
+        response, or a delivery that is not dead-lettered."""
+        values = {'API_BASE': f'https://{self.vcp.API_HOST}', 'API_KEY': api_key, 'EVENT_TYPE': EVENT_TYPE}
+        ran, problems = 0, []
+        for index, (operation_id, expected) in enumerate(SCENARIO):
+            sample = sample_paths(operation_id)[language]
+            if operation_id in ('sendEvent', 'replayDelivery'):
+                values['IDEMPOTENCY_KEY'] = f'docs-live-{language}-{operation_id}-{secrets.token_hex(4)}'
+            env_file = work / 'sample.env'
+            env_file.write_text(''.join(f'{key}={value}\n' for key, value in values.items()))
+            env_file.chmod(0o600)
+            name = f'{self.project}-sample-{language}-{index}'
+            try:
+                result = run(sample_container(self.caddy, self.uid_gid, language, image, sample, work, env_file, name),
+                             text=True, capture_output=True, check=False, timeout=600)
+            except subprocess.TimeoutExpired:
+                result = None
+            finally:
+                env_file.unlink(missing_ok=True)
+                run(['docker', 'rm', '-f', name], capture_output=True, check=False, timeout=60)
+            ran += 1
+            if result is None:
+                problems.append(f'{language} {operation_id}: no result within 600 s')
+                break
+            for found in SIGNING_SECRET.findall(result.stdout):
+                self.secret(f'signing secret of a {language} sample', found)
+            status, body = parse_sample_output(language, result.stdout.strip() if language != 'curl' else result.stdout)
+            step = sample_verdict(language, operation_id, expected, operations.get(operation_id, []), status, result.returncode)
+            print(f'[{"PASS" if not step else "FAIL"}] sample {language} {operation_id}: {status}', flush=True)
+            if step:
+                print(self.redact((result.stdout + result.stderr)[-800:]), flush=True)
+                problems += step
+                break
+            try:
+                values.update(identifiers_from(operation_id, body, values.get('ENDPOINT_ID')))
+            except (KeyError, ValueError) as error:
+                problems.append(f'{language} {operation_id}: {error}')
+                break
+            if operation_id == WAIT_FOR_DEAD_LETTER_AFTER and not self.wait_dead_lettered(api_key, values):
+                problems.append(f'{language}: the delivery of event {values.get("EVENT_ID")} to its endpoint was not dead-lettered within 90 s')
+                break
+        return ran, problems
 
     def helpers_truststore(self, path):
         """A PKCS12 trust store holding Caddy's internal root, for the Java samples (keytool, as
@@ -605,7 +661,7 @@ class Run:
         subprocess.run([keytool, '-J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE', '-J-Dkeystore.pkcs12.macAlgorithm=NONE',
                         '-importcert', '-noprompt', '-trustcacerts', '-alias', 'hookrelay-docs-caddy-root',
                         '-file', str(self.state / 'caddy-root.crt'), '-keystore', str(path), '-storetype', 'PKCS12',
-                        '-storepass:env', 'HR_DOCS_STOREPASS'], check=True, capture_output=True, env=run_env)
+                        '-storepass:env', 'HR_DOCS_STOREPASS'], check=True, capture_output=True, env=run_env, timeout=120)
 
     def wait_dead_lettered(self, api_key, values):
         def dead_lettered(remaining):
@@ -731,11 +787,11 @@ class Run:
             self.live = vcp.Live(self.project, env_file)
             self.live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, vcp.ALERT_PRIVATE_FILE, receiver],
                                                     env_file, self.project)
-            subprocess.run(['docker', 'volume', 'create', vde.postgres_volume(self.project)], check=True, capture_output=True)
+            subprocess.run(['docker', 'volume', 'create', vde.postgres_volume(self.project)], check=True, capture_output=True, timeout=60)
             services = (*vcp.ADDRESSES, vde.RECEIVER_SERVICE)
             try:
                 rendered = subprocess.run([sys.executable, str(vcp.RENDER_REALM), '--env-file', str(env_file)],
-                                          text=True, capture_output=True, check=False)
+                                          text=True, capture_output=True, check=False, timeout=120)
                 if rendered.returncode != 0:
                     raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
                 vcp.render_alertmanager(env_file)
@@ -748,14 +804,14 @@ class Run:
                              f'{len(states)} services running in {time.monotonic() - stack_started:.0f} s; receiver as {RECEIVER_HOST}'
                              + ('' if started.returncode == 0 else f'; up failed: {started.stderr.strip()[-300:]}'))
                 environment = vcp.isolated_compose_env(HOOKRELAY_COMPOSE=' '.join(self.live.command))
-                self.live.compose('stop', 'keycloak')
+                self.live.compose('stop', 'keycloak', timeout=180)
                 bootstrap = subprocess.run(self.live.command + [
                     'run', '--rm', '--no-deps', '-T', '-e', 'HR_E2E_ADMIN_PASSWORD', 'keycloak',
                     '--config-file=/run/secrets/keycloak.conf', 'bootstrap-admin', 'user', '--optimized',
                     '--username', vde.ADMIN_USER, '--password:env', 'HR_E2E_ADMIN_PASSWORD'],
                     text=True, capture_output=True, env=dict(environment, HR_E2E_ADMIN_PASSWORD=admin_password),
                     check=False, timeout=300)
-                self.live.compose('start', 'keycloak')
+                self.live.compose('start', 'keycloak', timeout=180)
                 restarted = vcp.wait_healthy(self.live, helpers, 'keycloak', 300)
                 configured = subprocess.run(['bash', str(vcp.CONFIGURE_REALM), '--admin-user', vde.ADMIN_USER], text=True,
                                             capture_output=True, input=admin_password + '\n',
@@ -767,7 +823,7 @@ class Run:
                 self.caddy = self.live.container('caddy')
                 self.live.port = int(vcp.host_bindings(self.live.inspect('caddy')['NetworkSettings']['Ports'])[0][2])
                 self.live.cafile = self.state / 'caddy-root.crt'
-                self.live.cafile.write_text(self.live.exec('caddy', 'cat', '/data/caddy/pki/authorities/local/root.crt').stdout)
+                self.live.cafile.write_text(self.live.exec('caddy', 'cat', '/data/caddy/pki/authorities/local/root.crt', timeout=60).stdout)
                 self.live.cafile.chmod(0o644)
 
                 if not args.screenshots_only:
@@ -799,15 +855,16 @@ class Run:
                 failed = True
                 print(f'[FAIL] docs: {self.redact(repr(error))[:600]}', flush=True)
             finally:
+                # First the reports (the upload waits for their marker), then the log tail and the teardown.
+                self.record_created_secrets()
+                finish_reports(self.report_dir, list(self.sensitive.values()), vde)
                 if failed:
-                    tail = self.live.compose('logs', '--no-color', '--tail', '25', check=False).stdout
+                    tail = self.live.compose('logs', '--no-color', '--tail', '25', check=False, timeout=120).stdout
                     for line in tail.splitlines():
                         print('log: ' + self.redact(line)[:300], flush=True)
                     report.not_verified()
                 if not vde.teardown(self.live, self.project):
                     failed = True
-                self.record_created_secrets()
-                redact_reports(self.report_dir, list(self.sensitive.values()), vde)
         print(f'Reports: {self.report_dir}', flush=True)
         return 1 if failed else 0
 
@@ -850,6 +907,7 @@ def main(argv=None):
     if not any(resolved != bound.resolve() and resolved.is_relative_to(bound.resolve()) for bound in bounds):
         print(f'NOT VERIFIED: --report-dir {args.report_dir} is not below {SITE / "build"} or {tempfile.gettempdir()}', flush=True)
         return 2
+    interrupt_on_sigterm()
     return Run(args).execute()
 
 

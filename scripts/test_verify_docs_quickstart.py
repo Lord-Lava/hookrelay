@@ -10,8 +10,13 @@ script.
 """
 import importlib.util
 import json
+import os
 import re
+import signal
+import subprocess
 import tempfile
+import time
+import types
 import unittest
 from pathlib import Path
 
@@ -22,6 +27,51 @@ _spec.loader.exec_module(harness)
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 SOURCES = json.loads((REPOSITORY / 'docs-site' / 'public-sources.json').read_text(encoding='utf-8'))
+VDE = harness.load('verify_dashboard_e2e_for_tests', 'verify-dashboard-e2e.py')
+# The bodies the samples' steps take their identifiers from (identifiers_from).
+BODIES = {'createEndpoint': '{"id":"e1"}', 'sendEvent': '{"eventId":"v1"}',
+          'listEventDeliveries': '{"deliveries":[{"id":"d1","endpointId":"e1"}]}'}
+
+
+def sample_output(language, status, body):
+    """What a sample prints: curl the body and the curlrc's status line, the others the status first."""
+    return f'{body}\n{harness.CURL_STATUS_MARKER} {status}\n' if language == 'curl' else f'{status} {body}'
+
+
+class FakeDocker:
+    """The docker CLI for Run.run_language: each sample prints its scenario step's status, unless
+    `overrides` gives an operation (status, exit status) or 'timeout'; every call is recorded."""
+
+    def __init__(self, language, overrides=None):
+        self.language, self.overrides, self.calls = language, overrides or {}, []
+        self.steps = {harness.sample_paths(operation)[language].split('/')[-1]: (operation, status)
+                      for operation, status in harness.SCENARIO}
+
+    def __call__(self, command, **_):
+        self.calls.append(command)
+        if command[:3] == ['docker', 'rm', '-f']:
+            return subprocess.CompletedProcess(command, 0, '', '')
+        operation, status = self.steps[command[-1].split('/')[-1]]
+        behaviour = self.overrides.get(operation)
+        if behaviour == 'timeout':
+            raise subprocess.TimeoutExpired(command, 600)
+        status, exit_status = behaviour or (status, 0)
+        return subprocess.CompletedProcess(command, exit_status, sample_output(self.language, status, BODIES.get(operation, '{}')), '')
+
+    def names(self):
+        """(the containers run, the containers removed)."""
+        run = [command[command.index('--name') + 1] for command in self.calls if command[:2] == ['docker', 'run']]
+        return run, [command[3] for command in self.calls if command[:3] == ['docker', 'rm', '-f']]
+
+
+def scenario_run():
+    """A Run with only what run_language reads: the project's name, Caddy's container, the user, the
+    API host, the redaction, and a delivery that is dead-lettered at once."""
+    run = object.__new__(harness.Run)
+    run.vde, run.sensitive, run.project, run.caddy, run.uid_gid = VDE, {}, 'docs-test', 'caddy-1', '501:20'
+    run.vcp = types.SimpleNamespace(API_HOST='api.localhost')
+    run.wait_dead_lettered = lambda api_key, values: True
+    return run
 
 
 def projection_fixture():
@@ -41,25 +91,59 @@ class SampleScenarioTest(unittest.TestCase):
     # ==================== REQUIRED TEST (DD.3) ====================
 
     def test_givenRequestSample_whenRunAgainstStack_thenStatusAsDocumented(self):
-        # Given: each language's printed output for a step of the scenario
+        # Given: the stack's docker CLI, each sample printing its step's documented status
         operations = harness.projection_operations(projection_fixture())
-        outputs = {'curl': '{"id":"e1"}\nHOOKRELAY_HTTP_STATUS 201\n', 'node': '201 {"id":"e1"}', 'python': '201 {"id":"e1"}',
-                   'go': '201 {"id":"e1"}', 'java': '201 {"id":"e1"}'}
+        for language in harness.SAMPLE_LANGUAGES:
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                docker = FakeDocker(language)
 
-        for language, output in outputs.items():
-            with self.subTest(language=language):
-                # When
-                status, body = harness.parse_sample_output(language, output)
+                # When: the scenario's loop runs the language's samples one after another
+                ran, problems = scenario_run().run_language(language, f'image-{language}', operations, Path(work), 'test-key', run=docker)
 
-                # Then: the step's status, which its operation documents; the body for the next step
-                self.assertEqual(harness.sample_verdict(language, 'createEndpoint', 201, operations['createEndpoint'], status), [])
-                self.assertEqual(json.loads(body), {'id': 'e1'})
+                # Then: every step ran with the status its operation documents, each in a named
+                # container that was removed afterwards, and no environment file is left
+                self.assertEqual((ran, problems), (len(harness.SCENARIO), []))
+                started, removed = docker.names()
+                self.assertEqual(started, [f'docs-test-sample-{language}-{index}' for index in range(len(harness.SCENARIO))])
+                self.assertEqual(removed, started)
+                self.assertEqual(list(Path(work).iterdir()), [])
 
         # and a status other than the step's fails, as does a step expecting an undocumented status
         self.assertEqual(harness.sample_verdict('node', 'createEndpoint', 201, [201], 409),
                          ['node createEndpoint: got 409, the scenario expects 201'])
         self.assertEqual(harness.sample_verdict('node', 'deleteEndpoint', 200, [204], 200),
                          ['node deleteEndpoint: 200 is not a documented status ([204])'])
+
+    def test_givenSampleExitingNonZeroAfterA2xx_whenRun_thenTheStepFails(self):
+        # Given: a sample that printed 201 but exited 1
+        docker = FakeDocker('node', {'createEndpoint': (201, 1)})
+        with tempfile.TemporaryDirectory() as work:
+            # When
+            ran, problems = scenario_run().run_language('node', 'image-node', harness.projection_operations(projection_fixture()),
+                                                        Path(work), 'test-key', run=docker)
+
+        # Then: the run stops at that step
+        self.assertEqual((ran, problems), (1, ['node createEndpoint: exited 1 after HTTP 201']))
+
+    def test_givenSampleTimingOut_whenRun_thenItsContainerIsRemovedAndTheStepFails(self):
+        # Given
+        docker = FakeDocker('java', {'getEndpoint': 'timeout'})
+        with tempfile.TemporaryDirectory() as work:
+            # When
+            ran, problems = scenario_run().run_language('java', 'image-java', harness.projection_operations(projection_fixture()),
+                                                        Path(work), 'test-key', run=docker)
+
+            # Then: the container, which may still hold the key in its environment, is removed too
+            self.assertEqual(list(Path(work).iterdir()), [])
+        self.assertEqual((ran, problems), (2, ['java getEndpoint: no result within 600 s']))
+        started, removed = docker.names()
+        self.assertEqual(removed, started)
+        self.assertEqual(len(started), 2)
+
+    def test_givenRootOrAUser_whenContainerUserChosen_thenRootRunsAsNobody(self):
+        # When / Then: under sudo the harness runs as root; its containers then run as 65534, as the receiver does
+        self.assertEqual(harness.container_user(0, 0), '65534:65534')
+        self.assertEqual(harness.container_user(501, 20), '501:20')
 
     def test_givenOutputWithoutStatus_whenParsed_thenNoStatusAndTheStepFails(self):
         # Given: a curl run without the curlrc's status line, and a crashed Java sample
@@ -148,7 +232,8 @@ class SampleScenarioTest(unittest.TestCase):
     def test_givenEachLanguage_whenContainerBuilt_thenSampleUnchangedAndTrustThroughEnvironment(self):
         # When
         commands = {language: harness.sample_container('caddy-1', '501:20', language, f'image-{language}',
-                                                       harness.sample_paths('getEvent')[language], Path('/work'), Path('/work/sample.env'))
+                                                       harness.sample_paths('getEvent')[language], Path('/work'), Path('/work/sample.env'),
+                                                       f'docs-test-sample-{language}-7')
                     for language in harness.SAMPLE_LANGUAGES}
 
         # Then: the sample file runs as published, in Caddy's network namespace, without capabilities
@@ -159,6 +244,7 @@ class SampleScenarioTest(unittest.TestCase):
                 self.assertIn('/work/hosts:/etc/hosts:ro', command)
                 self.assertIn(f'{harness.SITE / "samples"}:/samples:ro', command)
                 self.assertIn('--env-file', command)
+                self.assertEqual(command[command.index('--name') + 1], f'docs-test-sample-{language}-7')
                 self.assertEqual(command[-1].split('/')[-1], harness.sample_paths('getEvent')[language].split('/')[-1])
                 self.assertFalse(any('API_KEY=' in part for part in command), 'the key goes through the env file only')
         self.assertIn('NODE_EXTRA_CA_CERTS=/ca/caddy-root.crt', commands['node'])
@@ -295,13 +381,12 @@ class IndexedPngTest(unittest.TestCase):
         self.assertEqual(palette, [b'\xff\xff\xff', b'\x00\x00\x00'])
         self.assertEqual(rows_of_indices, [[0] * 6, [1] * 5 + [0]])
 
-    def test_givenOpaqueRgba_whenRead_thenAccepted_andTranslucentOrOtherFormatsRefused(self):
-        # Given
-        rows = [[(1, 2, 3), (4, 5, 6)]]
-
+    def test_givenOpaqueRgba_whenRead_thenItsRgbPixels(self):
         # When / Then
-        self.assertEqual(harness.png_pixels(rgb_png(rows, alpha=255)), (2, 1, [[b'\x01\x02\x03', b'\x04\x05\x06']]))
-        for data in (rgb_png(rows, alpha=128), b'GIF89a'):
+        self.assertEqual(harness.png_pixels(rgb_png([[(1, 2, 3), (4, 5, 6)]], alpha=255)), (2, 1, [[b'\x01\x02\x03', b'\x04\x05\x06']]))
+
+    def test_givenTranslucentPixelsOrAnotherFormat_whenIndexed_thenRefused(self):
+        for data in (rgb_png([[(1, 2, 3), (4, 5, 6)]], alpha=128), b'GIF89a'):
             with self.subTest(data=data[:8]), self.assertRaises(ValueError):
                 harness.indexed_png(data)
 
@@ -338,6 +423,64 @@ class ReportRedactionTest(unittest.TestCase):
             self.assertEqual((root / 'tour' / 'screens' / 'api-keys.png').read_bytes(), image)
 
 
+    def test_givenRunReports_whenFinished_thenRedactedAndOnlyThenMarked(self):
+        # Given
+        key = 'hr_live_' + 'c' * 12 + '_' + 'd' * 43
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'quickstart').mkdir()
+            (root / 'quickstart' / 'junit.xml').write_text(f'<failure>{key}</failure>')
+
+            # When
+            harness.finish_reports(root, [], VDE)
+
+            # Then: the upload's condition, the marker, exists only after the redaction
+            self.assertNotIn(key, (root / 'quickstart' / 'junit.xml').read_text())
+            self.assertTrue((root / harness.REDACTED_MARKER).is_file())
+
+    def test_givenPhaseWritingASnapshotWithASecret_whenThePhaseEnds_thenItsReportsAreRedactedAtOnce(self):
+        # Given: a Playwright phase whose failed test wrote the API key it recorded into its page snapshot
+        password = 'Zx9-q' + 'Mn4' * 6
+        with tempfile.TemporaryDirectory() as directory:
+            run = scenario_run()
+            run.report_dir, run.state = Path(directory) / 'reports', Path(directory) / 'state'
+            run.state.mkdir()
+            run.node_modules, run.receiver_log = Path(directory), Path(directory) / 'log'
+            run.args = types.SimpleNamespace(playwright_image='mcr.microsoft.com/playwright:v1.65.2-noble@sha256:' + '0' * 64)
+
+            def playwright(command, name, values, timeout):
+                (run.state / 'created-secrets.txt').write_text(password + '\n')
+                snapshot = run.report_dir / 'quickstart' / 'test-results' / 'x'
+                snapshot.mkdir(parents=True)
+                (snapshot / 'error-context.md').write_text(f'- textbox "Password": {password}\n')
+                (run.report_dir / 'quickstart' / 'junit.xml').write_text('<testsuites><testsuite><testcase name="t"/></testsuite></testsuites>')
+                return 0
+
+            run.vde = types.SimpleNamespace(run_playwright=playwright, redact_report=VDE.redact_report,
+                                            redact_output=VDE.redact_output, encoded_forms=VDE.encoded_forms)
+
+            # When
+            passed, _ = run.playwright('quickstart', '@quickstart', 1)
+
+            # Then: before anything else runs, the snapshot no longer holds the password
+            self.assertTrue(passed)
+            snapshot = (run.report_dir / 'quickstart' / 'test-results' / 'x' / 'error-context.md').read_text()
+            self.assertNotIn(password, snapshot)
+
+    def test_givenTermination_whenSignalled_thenRaisedSoTheCleanupRuns(self):
+        # Given
+        previous = signal.getsignal(signal.SIGTERM)
+        try:
+            harness.interrupt_on_sigterm()
+
+            # When / Then: SIGTERM (a cancelled or timed-out job) unwinds through the run's finally block
+            with self.assertRaises(KeyboardInterrupt):
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(5)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+
 class PlaywrightCommandTest(unittest.TestCase):
 
     def test_givenPhase_whenCommandBuilt_thenRepositoryReadOnlyAndNoSecretInArguments(self):
@@ -362,19 +505,44 @@ def job(workflow, name):
     return workflow[start:start + 1 + following.start()] if following else workflow[start:]
 
 
+CREDENTIALS = re.compile(r'secrets\s*[.\[]|toJSON\(\s*secrets\s*\)|github\.token|GITHUB_TOKEN', re.IGNORECASE)
+FOREIGN_ARTIFACT_INPUTS = re.compile(r'^\s+(?:run-id|repository|github-token):', re.MULTILINE)
+
+
+def steps(text):
+    """The steps of a job, each from its "- " line to the next."""
+    return re.split(r'\n      - ', '\n' + text.split('\n    steps:\n', 1)[1])[1:] if '\n    steps:\n' in text else []
+
+
 def isolation_problems(text):
-    """What a job of the scripted quickstart lacks of its isolation: contents: read only, no secret, no
-    environment, every action pinned to a commit, the checkout without persisted credentials."""
+    """What a job of the scripted quickstart lacks of its isolation: contents: read only, no secret,
+    token or environment, every action pinned to a commit, every checkout without persisted
+    credentials, the artifacts of this run only."""
     problems = []
     permissions = re.search(r'\n    permissions:\n((?:      .*\n)+)', text)
     if permissions is None or permissions.group(1).split() != ['contents:', 'read']:
         problems.append('permissions are not contents: read alone')
-    if 'secrets.' in text or re.search(r'\n    environment:', text):
-        problems.append('the job uses a secret or an environment')
+    if CREDENTIALS.search(text) or re.search(r'\n    environment:', text):
+        problems.append('the job reads a secret or a token, or uses an environment')
     problems += [f'{action} is not pinned to a commit' for action in re.findall(r'uses: (\S+)', text)
                  if not re.search(r'@[0-9a-f]{40}$', action)]
-    if 'actions/checkout@' not in text or 'persist-credentials: false' not in text:
-        problems.append('the checkout persists its credentials')
+    checkouts = [step for step in steps(text) if 'actions/checkout@' in step]
+    if not checkouts or any('persist-credentials: false' not in step for step in checkouts):
+        problems.append('a checkout persists its credentials')
+    if any(FOREIGN_ARTIFACT_INPUTS.search(step) for step in steps(text) if 'actions/download-artifact@' in step):
+        problems.append('an artifact download names another run, repository or token')
+    return problems
+
+
+def workflow_problems(workflow):
+    """What a workflow holding a quickstart job lacks: read-only default permissions, and no trigger
+    that runs it with a pull request's code and the base repository's privileges or on others' events."""
+    problems = []
+    if not re.search(r'^permissions:\n  contents: read\n(?!  )', workflow, re.MULTILINE):
+        problems.append('the workflow permissions are not contents: read alone')
+    triggers = workflow.split('\non:\n', 1)[-1].split('\npermissions:', 1)[0]
+    problems += [f'the workflow runs on {trigger}' for trigger in ('pull_request_target', 'workflow_run', 'issue_comment')
+                 if re.search(rf'^  {trigger}:', triggers, re.MULTILINE)]
     return problems
 
 
@@ -405,11 +573,36 @@ class WorkflowTest(unittest.TestCase):
             'environment': text.replace('\n    permissions:', '\n    environment: staging\n    permissions:', 1),
             'pin': text.replace(re.search(r'actions/checkout@[0-9a-f]{40}', text).group(0), 'actions/checkout@v7', 1),
             'credentials': text.replace('persist-credentials: false', 'persist-credentials: true'),
+            'secret by index': text + "        env:\n          TOKEN: ${{ secrets['TOKEN'] }}\n",
+            'every secret': text + '        env:\n          ALL: ${{ toJSON(secrets) }}\n',
+            'job token': text + '        env:\n          TOKEN: ${{ github.token }}\n',
+            'token variable': text + '        env:\n          GITHUB_TOKEN: x\n',
+            'second checkout': text + '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          path: other\n',
+            'foreign artifact': text.replace('          name: e2e-images\n', '          name: e2e-images\n          run-id: 1\n          github-token: x\n', 1),
         }
         for name, variant in broken.items():
             with self.subTest(name):
                 # When / Then
                 self.assertNotEqual(isolation_problems(variant), [])
+
+    def test_givenQuickstartWorkflows_whenRead_thenReadOnlyAndNoPrivilegedTrigger(self):
+        for name, workflow in (('verify.yml', self.VERIFY), ('nightly.yml', self.NIGHTLY)):
+            with self.subTest(name):
+                # When / Then
+                self.assertEqual(workflow_problems(workflow), [])
+                broken = {'permissions': workflow.replace('\npermissions:\n  contents: read\n', '\npermissions: write-all\n', 1),
+                          'trigger': workflow.replace('\non:\n', '\non:\n  pull_request_target:\n', 1)}
+                for variant in broken.values():
+                    self.assertNotEqual(workflow_problems(variant), [])
+
+    def test_givenQuickstartJobs_whenUploadRead_thenOnlyAfterTheReportsAreMarkedRedacted(self):
+        for text in (job(self.VERIFY, 'docs-site-quickstart'), job(self.NIGHTLY, 'docs-quickstart')):
+            # When
+            uploads = [step for step in steps(text) if 'actions/upload-artifact@' in step]
+
+            # Then: the marker that scripts/verify-docs-quickstart.py writes after its last redaction
+            self.assertEqual(len(uploads), 1)
+            self.assertIn(f"if: always() && hashFiles('docs-site/build/quickstart/{harness.REDACTED_MARKER}') != ''", uploads[0])
 
     def test_givenVerifyWorkflow_whenChangesAndImagesRead_thenTheQuickstartDecidesBoth(self):
         # When
@@ -447,6 +640,8 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn(f'docker build --progress=plain -t {image}', text)
         self.assertIn('python3 scripts/verify-docs-quickstart.py --image hookrelay-review:local', text)
         self.assertNotIn('--skip-samples', text)
+        # and the tour's screenshots into the runner's temporary directory (nothing is committed)
+        self.assertIn('--screenshots --screenshot-dir "$RUNNER_TEMP/tour"', text)
 
 
 if __name__ == '__main__':

@@ -963,9 +963,9 @@ jobs:
     # verified), then every request sample of docs-site/samples/ runs in its pinned toolchain image
     # and must get the status its operation documents. Runs when docs_quickstart is true (the
     # header), never under Release (D-DD25), in parallel with image-smoke, image-topology,
-    # image-scans and frontend-e2e. contents: read, no secret and no environment: the run generates
-    # its own secrets, and the reports it uploads are redacted of every one of them. Required through
-    # build when docs_quickstart is true.
+    # image-scans and frontend-e2e. contents: read, no secret, token or environment: the run
+    # generates its own secrets, and it uploads its reports only after redacting every one of them
+    # (the .redacted marker). Required through build when docs_quickstart is true.
     needs: [changes, images]
     if: ${{ !cancelled() && github.workflow != 'Release' && needs.changes.outputs.docs_quickstart == 'true' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -1022,8 +1022,10 @@ jobs:
           exit "$loaded"
       - name: Run the scripted quickstart and every request sample against the full stack
         run: python3 scripts/verify-docs-quickstart.py --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local
+      # Only after the run's last redaction, which writes the marker: a cancelled or timed-out run
+      # uploads nothing rather than an unredacted file.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && hashFiles('docs-site/build/quickstart/.redacted') != ''
         with:
           name: docs-site-quickstart-reports
           path: docs-site/build/quickstart/
