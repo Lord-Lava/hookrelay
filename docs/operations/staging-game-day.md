@@ -283,7 +283,7 @@ gen() {  # gen <tenant a|b|c|d> <events per second> <seconds> <label> [event typ
   if [ -e "$GDR/gen-$4-$1.json" ] || [ -e "$GDR/gen-$4-$1.requests.jsonl" ]; then
     echo "gen: $GDR/gen-$4-$1.* exists; a repeated run takes a new label" >&2; return 2
   fi
-  HR_GD_KEY="$(tr -d '\n' < "/run/hr-gameday/key-$1")" \
+  HR_GD_KEY="$(tr -d '\r\n' < "/run/hr-gameday/key-$1")" \
   systemd-run --scope --quiet --collect --unit="hr-gen-$4-$1" --slice=hr-gameday.slice \
     python3 /opt/hookrelay/scripts/bench/ingest_load.py --base "${GD_BASE:-https://api.staging.hook-relay.dev}" \
       --key-env HR_GD_KEY --rate "$2" --duration "$3" --concurrency 16 --event-type "${5:-gd.load}" \
@@ -314,7 +314,9 @@ milliseconds), `durationMs`, `status` (the HTTP status, or null), `errorClass` (
 exception's type and the system's fixed reason text; never the key, a header, a body or bytes from
 the peer). It rewrites the report every 10 s (`status` `running`) and at the end (`complete`;
 `stopped` after `--fail-fast`, exit 3; `interrupted` after SIGTERM or SIGINT, exit 143 or 130), so a
-generator that the slice's cap kills leaves its request records and its last report. The run is
+generator that the slice's cap kills leaves its request records and its last report (the requests
+in flight at the kill, at most 16, have no record). A key with whitespace or a control character is
+refused before any request (exit 2), without printing it. The run is
 still void and is repeated under a new label (record it); `gen` refuses to overwrite a label's
 files. `histogram` prints the report's status, statuses, error classes, errors by type and stop;
 `dispositions` counts the records and lists each request that did not return `202`, which is what
@@ -597,20 +599,35 @@ its own `STOP` line. Receiver, root, defined once per session after `gen`:
 
 ```bash
 gd_pair() {  # gd_pair <events per second per tenant> <seconds> <label>: tenants a and b with --fail-fast; the first non-202 stops both
-  local pid_a pid_b first rc first_tenant other rc_other
+  local t pid_a pid_b first rc first_tenant other pid_other rc_other tries
+  for t in a b; do  # both labels free before either generator starts
+    if [ -e "$GDR/gen-$3-$t.json" ] || [ -e "$GDR/gen-$3-$t.requests.jsonl" ]; then
+      echo "gd_pair: $GDR/gen-$3-$t.* exists; a repeated run takes a new label" >&2; return 2
+    fi
+  done
   GD_FAIL_FAST=1 gen a "$1" "$2" "$3" & pid_a=$!
   GD_FAIL_FAST=1 gen b "$1" "$2" "$3" & pid_b=$!
   wait -n -p first "$pid_a" "$pid_b"; rc=$?
-  if [ "$first" = "$pid_a" ]; then first_tenant=a other=b; else first_tenant=b other=a; fi
+  if [ "$first" = "$pid_a" ]; then first_tenant=a other=b pid_other=$pid_b; else first_tenant=b other=a pid_other=$pid_a; fi
   if [ "$rc" -ne 0 ]; then
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) gd_pair $3: STOP: tenant $first_tenant's generator exited $rc; stopping tenant $other"
-    systemctl kill --signal=SIGTERM "hr-gen-$3-$other.scope" 2>/dev/null
+    tries=0  # its scope may still be registering: retry until the signal is delivered or the generator is gone
+    until systemctl kill --signal=SIGTERM "hr-gen-$3-$other.scope" 2>/dev/null; do
+      kill -0 "$pid_other" 2>/dev/null || break
+      tries=$((tries + 1))
+      if [ "$tries" -ge 50 ]; then echo "gd_pair $3: could not signal tenant $other; stop it: systemctl kill --signal=SIGTERM hr-gen-$3-$other.scope" >&2; break; fi
+      sleep 0.1
+    done
   fi
-  if [ "$other" = a ]; then wait "$pid_a"; else wait "$pid_b"; fi; rc_other=$?
+  wait "$pid_other"; rc_other=$?
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) gd_pair $3: tenant $first_tenant exit $rc, tenant $other exit $rc_other (0 complete, 3 stopped on a non-202, 143 stopped by gd_pair)"
   [ "$rc" -eq 0 ] && [ "$rc_other" -eq 0 ]
 }
 ```
+
+Ctrl-C ends `gd_pair` but not the generators, which run in their own scopes; to stop both by hand:
+`systemctl kill --signal=SIGTERM 'hr-gen-<label>-*.scope'` (each finishes its requests in flight and
+writes its report as `interrupted`).
 
 **Offline rehearsal of the stop path** (before GD-1, in slot 1 or the session before; no request
 leaves the receiver): a loopback stub answers `202`, and `503` to its 101st request, and `gd_pair`
@@ -633,6 +650,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
 PY
 python3 "$GDR/gd-stub.py" 18080 101 & stub=$!
+for i in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/18080) 2>/dev/null && break; sleep 0.1; done  # the stub listens
 GD_BASE=http://127.0.0.1:18080 gd_pair 5 60 rehearsal; echo "gd_pair exit $?"
 kill "$stub"
 for t in a b; do
@@ -677,8 +695,9 @@ steady state, T0 and `compose stop rabbitmq`; after 15 minutes, T1 and `compose 
 - after T1 (R9.2-D5): fan-out creates the outage's deliveries at once, and one attempt in flight per
   endpoint with the project start rate drains them over minutes, so `HookRelayDispatchLagWarning`
   may ticket while `max(hookrelay_delivery_due)` falls. `HookRelayDispatchLagCritical` does not page
-  while that backlog drains; if it pages, the drain stopped: record `max(hookrelay_delivery_due)`
-  and `max(hookrelay_delivery_due_oldest_age_seconds)` over the window (a defect).
+  while that backlog drains; if it pages, the drain stopped or a delivery has been stuck since
+  before T1: record `max(hookrelay_delivery_due)` and
+  `max(hookrelay_delivery_due_oldest_age_seconds)` over the window (a defect).
 
 **Alertmanager times for criterion 2 (C2).** The host session that runs `alerts_poll` keeps
 `alerts.log`; in addition, the operator captures each alert's start explicitly with the `prom` and
