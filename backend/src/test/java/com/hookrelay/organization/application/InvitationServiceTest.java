@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -24,6 +25,7 @@ import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.console.Permission;
 import com.hookrelay.console.Role;
+import com.hookrelay.notification.domain.CancelReason;
 import com.hookrelay.organization.application.InvitationService.AcceptedInvitation;
 import com.hookrelay.organization.application.InvitationService.CreatedInvitation;
 import com.hookrelay.organization.domain.AuditAction;
@@ -40,6 +42,7 @@ import com.hookrelay.organization.repository.MembershipRepository;
 import com.hookrelay.organization.repository.OrganizationRepository;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -89,6 +92,8 @@ class InvitationServiceTest {
   @Mock private InvitationTokens tokens;
   @Mock private ConsoleActionLimiter actionLimiter;
   @Mock private PlatformTransactionManager transactionManager;
+  @Mock private InvitationMail mail;
+  @Mock private SecurityMail security;
 
   private InvitationService service;
 
@@ -117,7 +122,14 @@ class InvitationServiceTest {
             tokens,
             properties,
             actionLimiter,
-            new TransactionTemplate(transactionManager));
+            new TransactionTemplate(transactionManager),
+            mail,
+            security);
+  }
+
+  private void organization() {
+    when(organizations.findActive(ORGANIZATION))
+        .thenReturn(Optional.of(new Organization(ORGANIZATION, "Acme", NOW)));
   }
 
   @AfterEach
@@ -144,14 +156,73 @@ class InvitationServiceTest {
             eq(TTL)))
         .thenReturn(invitation(Role.DEVELOPER));
 
+    organization();
+
     // When
     service.create(ORGANIZATION, EMAIL, Role.DEVELOPER);
 
-    // Then: the action-limit row first (charge-on-success, inside the transaction), then the locks
+    // Then: the action-limit rows first (charge-on-success, inside the transaction; the inviter's
+    // email quota of docs/EMAIL_PLAN.md Section 15 after the organization's), then the locks
     InOrder order = inOrder(actionLimiter, invitations, guard);
     order.verify(actionLimiter).acquire(ConsoleAction.INVITATION_CREATE, ORGANIZATION);
+    order.verify(actionLimiter).acquire(ConsoleAction.INVITATION_EMAIL_USER, CALLER);
     order.verify(invitations).lockAddress(InvitationAddressLock.key(EMAIL));
     order.verify(guard).lockForCaller(ORGANIZATION);
+  }
+
+  @Test
+  void givenInviterEmailQuotaUsed_whenCreate_thenRateLimitedBeforeAnyLock() {
+    // Given
+    caller(Role.OWNER);
+    lenient()
+        .doNothing()
+        .when(actionLimiter)
+        .acquire(ConsoleAction.INVITATION_CREATE, ORGANIZATION);
+    doThrow(new ConsoleRateLimitedException(600))
+        .when(actionLimiter)
+        .acquire(ConsoleAction.INVITATION_EMAIL_USER, CALLER);
+
+    // When / Then
+    assertThatThrownBy(() -> service.create(ORGANIZATION, EMAIL, Role.DEVELOPER))
+        .isInstanceOf(ConsoleRateLimitedException.class);
+    verifyNoInteractions(invitations, guard, audit, tokens, mail);
+  }
+
+  @Test
+  void givenRecipientCapReached_whenCreate_thenRateLimitedWithoutTokenInsertOrMail() {
+    // Given: the address's caps, counted under its advisory lock (docs/EMAIL_PLAN.md Section 15)
+    caller(Role.OWNER);
+    when(guard.lockForCaller(ORGANIZATION)).thenReturn(Role.OWNER);
+    when(invitations.countPending(ORGANIZATION)).thenReturn(0);
+    when(mail.recipientLimit(ORGANIZATION, EMAIL)).thenReturn(Optional.of(Duration.ofMinutes(90)));
+
+    // When / Then
+    assertThatThrownBy(() -> service.create(ORGANIZATION, EMAIL, Role.DEVELOPER))
+        .isInstanceOfSatisfying(
+            ConsoleRateLimitedException.class,
+            limited -> assertThat(limited.retryAfterSeconds()).isEqualTo(5400));
+    InOrder order = inOrder(invitations, mail);
+    order.verify(invitations).lockAddress(InvitationAddressLock.key(EMAIL));
+    order.verify(mail).recipientLimit(ORGANIZATION, EMAIL);
+    verify(invitations, never())
+        .insert(any(), any(), anyString(), any(), anyString(), any(), any());
+    verify(mail, never()).queue(any(), any(), any(), any());
+    verifyNoInteractions(tokens, audit);
+  }
+
+  @Test
+  void givenSubSecondRecipientWait_whenCreate_thenRetryAfterAtLeastOneSecond() {
+    // Given
+    caller(Role.OWNER);
+    when(guard.lockForCaller(ORGANIZATION)).thenReturn(Role.OWNER);
+    when(invitations.countPending(ORGANIZATION)).thenReturn(0);
+    when(mail.recipientLimit(ORGANIZATION, EMAIL)).thenReturn(Optional.of(Duration.ofMillis(10)));
+
+    // When / Then
+    assertThatThrownBy(() -> service.create(ORGANIZATION, EMAIL, Role.DEVELOPER))
+        .isInstanceOfSatisfying(
+            ConsoleRateLimitedException.class,
+            limited -> assertThat(limited.retryAfterSeconds()).isEqualTo(1));
   }
 
   @Test
@@ -237,6 +308,7 @@ class InvitationServiceTest {
             eq(CALLER),
             eq(TTL)))
         .thenReturn(invitation(Role.DEVELOPER));
+    organization();
 
     // When
     CreatedInvitation created = service.create(ORGANIZATION, EMAIL, Role.DEVELOPER);
@@ -281,8 +353,13 @@ class InvitationServiceTest {
             AuditTargetType.INVITATION,
             INVITATION,
             Map.of("role", "developer"));
-    assertThat(created.acceptUrl())
-        .isEqualTo("https://app.example.com/invitations/accept#token=" + TOKEN);
+    // the replaced invitation's waiting mails are cancelled; the new token goes into the mails
+    // only (docs/EMAIL_PLAN.md D-E05), never into the result
+    InOrder mails = inOrder(invitations, mail);
+    mails.verify(invitations).revoke(ORGANIZATION, OLD, CALLER);
+    mails.verify(mail).cancel(ORGANIZATION, List.of(OLD), CancelReason.TOKEN_REPLACED);
+    mails.verify(mail).recipientLimit(ORGANIZATION, EMAIL);
+    mails.verify(mail).queue(created.invitation(), "Acme", TOKEN, TOKEN_HASH);
     assertThat(created.toString()).doesNotContain(TOKEN);
   }
 
@@ -405,6 +482,9 @@ class InvitationServiceTest {
     // When / Then
     if (allowed) {
       service.revoke(ORGANIZATION, INVITATION);
+      InOrder order = inOrder(invitations, mail);
+      order.verify(invitations).revoke(ORGANIZATION, INVITATION, CALLER);
+      order.verify(mail).cancel(ORGANIZATION, List.of(INVITATION), CancelReason.INVITATION_CLOSED);
       verify(audit)
           .record(
               ORGANIZATION,
@@ -417,7 +497,7 @@ class InvitationServiceTest {
       assertThatThrownBy(() -> service.revoke(ORGANIZATION, INVITATION))
           .isInstanceOf(InsufficientRoleException.class);
       verify(invitations, never()).revoke(any(), any(), any());
-      verifyNoInteractions(audit);
+      verifyNoInteractions(audit, mail);
     }
   }
 
@@ -462,6 +542,8 @@ class InvitationServiceTest {
     order.verify(memberships).findRole(ORGANIZATION, INVITER);
     order.verify(memberships).insert(ORGANIZATION, CALLER, Role.DEVELOPER, INVITER);
     order.verify(invitations).markAccepted(ORGANIZATION, INVITATION, CALLER);
+    // the waiting reminder is cancelled in the same transaction (docs/EMAIL_PLAN.md Section 8.4)
+    verify(mail).cancel(ORGANIZATION, List.of(INVITATION), CancelReason.INVITATION_CLOSED);
     order
         .verify(audit)
         .record(

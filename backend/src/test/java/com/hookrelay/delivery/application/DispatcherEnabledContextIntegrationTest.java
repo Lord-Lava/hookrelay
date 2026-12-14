@@ -83,25 +83,29 @@ class DispatcherEnabledContextIntegrationTest extends AbstractDispatcherEnabledI
   // ==================== EXECUTION MODEL TESTS ====================
 
   @Test
-  void givenDispatcherEnabled_whenContextStarts_thenSchedulerHasSixHookrelaySchedThreads()
+  void givenDispatcherEnabled_whenContextStarts_thenSchedulerHasSevenHookrelaySchedThreads()
       throws Exception {
     // Given: five scheduled loops (outbox publisher, dispatch poll, lease recovery, horizon
     // expiry and, enabled for this class, retention; remediation step R5.2, ruling X-16) on a
-    // pool of six, whose sixth thread serves the offboarding loop of a console-enabled instance
-    // (step A.7 of docs/AUTH_PLAN.md; the console is disabled here)
+    // pool of seven, whose sixth thread serves the offboarding loop of a console-enabled instance
+    // (step A.7 of docs/AUTH_PLAN.md) and whose seventh the email dispatch loop of an instance
+    // with email enabled (docs/EMAIL_PLAN.md Section 7.2; both are disabled here)
     ThreadPoolTaskScheduler scheduler = context.getBean(ThreadPoolTaskScheduler.class);
 
-    // When: one more task, which the pool runs on its sixth thread
+    // When: one more task
     String loopThread = scheduler.submit(() -> Thread.currentThread().getName()).get(5, SECONDS);
 
     // Then
     assertThat(context.getBeansOfType(RetentionJob.class)).hasSize(1);
-    assertThat(scheduler.getScheduledThreadPoolExecutor().getCorePoolSize()).isEqualTo(6);
+    assertThat(scheduler.getScheduledThreadPoolExecutor().getCorePoolSize()).isEqualTo(7);
     Poll.untilEquals(
         Duration.ofSeconds(5),
         Duration.ofMillis(50),
-        "scheduler threads started for the five loops and the submitted task",
-        6,
+        // A ScheduledThreadPoolExecutor starts a core thread whenever a task is queued while it
+        // has fewer than its core size, each periodic re-run included, so the pool fills to its
+        // core size and never beyond it
+        "scheduler threads started up to the pool's core size",
+        7,
         scheduler::getPoolSize);
     assertThat(scheduler.getThreadNamePrefix()).isEqualTo("hookrelay-sched-");
     assertThat(loopThread).startsWith("hookrelay-sched-");

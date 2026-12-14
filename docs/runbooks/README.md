@@ -4,7 +4,7 @@ This directory holds the operator runbooks of HookRelay. Remediation step R6.3 c
 the alert-to-runbook mapping and first-response stubs; remediation step R8.6 completed every one
 (incident process, rollback procedures, alert routing), R8.4 wrote the two secrets runbooks
 (ruling X-17), step A.1 of [AUTH_PLAN.md](../AUTH_PLAN.md) wrote the two Keycloak runbooks, and R8.4b
-wrote the unlock runbook. Every alert of [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml)
+wrote the unlock runbook and step E5 of [EMAIL_PLAN.md](../EMAIL_PLAN.md) the email delivery runbook. Every alert of [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml)
 links one runbook here through its `runbook_url` annotation; the three console alerts of step A.9
 (dashboard identity) link the Keycloak runbooks and the authentication-failure runbook.
 
@@ -15,9 +15,9 @@ runbooks against a running Prometheus. The dashboards and alerts are described i
 
 ## Canonical runbook set
 
-The canonical set is 26 runbooks: 21 created by R6.3 and completed by R8.6, two
-written by R8.4, two written by step A.1 (Keycloak) and one written by R8.4b (the unlock after a
-boot). No other runbook file is added without updating this list and the check.
+The canonical set is 27 runbooks: 21 created by R6.3 and completed by R8.6, two
+written by R8.4, two written by step A.1 (Keycloak), one written by R8.4b (the unlock after a
+boot) and one written by E5 (transactional email). No other runbook file is added without updating this list and the check.
 
 | Runbook | Covers | Alerts | Status |
 |---|---|---|---|
@@ -47,6 +47,7 @@ boot). No other runbook file is added without updating this list and the check.
 | [`keycloak-operations.md`](keycloak-operations.md) | Keycloak procedures: temporary administrator, admin console tunnel, realm changes, client-secret and database-password rotation, SMTP, upgrade, verified email where SMTP is off, stuck account deletions (step A.7) | yes (step A.9) | written by A.1 |
 | [`host-unlock.md`](host-unlock.md) | the beta host locked after a boot (secrets in tmpfs, ADR-025): the unlock over SSH, its refusals, overdue jobs, locking again | yes | written by R8.4b |
 | [`keycloak-outage.md`](keycloak-outage.md) | Keycloak down, unhealthy or unreachable through Caddy or from the backend; its database lost (restore) | yes (step A.9) | written by A.1 |
+| [`email-delivery.md`](email-delivery.md) | the backend's transactional email: provider authentication and key rotation, provider outage, the shared Resend team's quota and the environment's budget, queue age and growth, failed messages, domain verification, suppressed recipients, duplicates | yes | written by E5 |
 
 ## Section schema
 
@@ -88,7 +89,7 @@ hygiene) run in CI.
 | `info` | Housekeeping that needs a decision but no urgent action, such as old dead letters. | Review weekly. |
 
 Alertmanager (`deploy/observability/alertmanager.yml`) routes by the `severity` label: `critical`
-to the `page` receiver, `warning` and `info` to the `ticket` receiver, with five inhibition rules
+to the `page` receiver, `warning` and `info` to the `ticket` receiver, with seven inhibition rules
 on the alert names below; the alert path's own two alerts have receivers of their own
 (`HookRelayAlertingHeartbeat` to `heartbeat`, `HookRelayAlertEmailFailing` to `heartbeat-fail`).
 Both receivers read their webhook URL from a git-ignored file; see
@@ -135,6 +136,13 @@ provider decision and the support levels (no 24/7 coverage in the beta).
 | `HookRelayHostSecretStorageUnsafe` | warning | next business day; at once when swap is the cause | [host-unlock.md](host-unlock.md) |
 | `HookRelayAlertingHeartbeat` | info | immediate (always firing; pings the dead man's switch, never mailed) | [incident-response.md](incident-response.md) |
 | `HookRelayAlertEmailFailing` | critical | 10m (signals the dead man's switch's `/fail`, never mailed; decision 47) | [incident-response.md](incident-response.md#alert-email-failing-healthchecksio-fail) |
+| `HookRelayEmailProviderAuthFailing` | critical | 2m | [email-delivery.md](email-delivery.md#provider-authentication) |
+| `HookRelayEmailProviderUnavailable` | warning | 30m | [email-delivery.md](email-delivery.md#provider-unavailable) |
+| `HookRelayEmailQuotaOrBudgetExhausted` | warning | 10m | [email-delivery.md](email-delivery.md#quota-and-budget) |
+| `HookRelayEmailQueueAgeWarning` | warning | 10m | [email-delivery.md](email-delivery.md#queue-age) |
+| `HookRelayEmailQueueAgeCritical` | critical | 10m | [email-delivery.md](email-delivery.md#queue-age) |
+| `HookRelayEmailQueueGrowth` | warning | 15m | [email-delivery.md](email-delivery.md#queue-growth) |
+| `HookRelayEmailFailures` | warning | immediate | [email-delivery.md](email-delivery.md#failed-messages) |
 | Beta host check failed (workflow `.github/workflows/beta-host-check.yml`, not a Prometheus rule; the external check that stays when the host cannot report itself, ADR-040) | critical | each failed run (every 15 minutes) | [host-unlock.md](host-unlock.md#trigger) |
 
 "Immediate" rules have no `for` clause: they fire on the first evaluation whose expression holds.

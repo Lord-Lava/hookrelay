@@ -50,7 +50,7 @@ import org.springframework.test.context.DynamicPropertySource;
 class ConsoleFailureHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   private static final TestOidcProvider OIDC = TestOidcProvider.start();
-  private static final int POOL_SIZE = 10;
+  private static final int POOL_SIZE = 11;
   private static final int CONNECTION_TIMEOUT_MS = 250;
   private static final int BODY_CAP = 270_336;
   private static final List<String> LEAKS =

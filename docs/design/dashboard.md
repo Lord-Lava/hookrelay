@@ -510,8 +510,8 @@ An unknown enum value (a newer backend) renders its raw value as a neutral badge
 
 ### D.12 OneTimeSecret (**client**)
 
-- **Purpose:** the reveal-once panel for an API key secret (`CreatedApiKey.secret`), an endpoint signing secret (`CreatedEndpointResult.signingSecret`, `RotateSecretResult.signingSecret`) and an invitation link (`CreatedInvitation.acceptUrl`).
-- **Anatomy:** warning banner (warning colours) with the sentence of section F.2 → label ("API key", "Signing secret", "Invitation link") → the value in `--hr-font-mono` inside a `surface-sunken` box, wrapped with `overflow-wrap: anywhere`, `user-select: all` → "Copy" button → `role="status"` line → "Done" button.
+- **Purpose:** the reveal-once panel for an API key secret (`CreatedApiKey.secret`), an endpoint signing secret (`CreatedEndpointResult.signingSecret`, `RotateSecretResult.signingSecret`); since `docs/EMAIL_PLAN.md` E3 no longer the invitation link, which HookRelay emails to the invited address.
+- **Anatomy:** warning banner (warning colours) with the sentence of section F.2 → label ("API key", "Signing secret") → the value in `--hr-font-mono` inside a `surface-sunken` box, wrapped with `overflow-wrap: anywhere`, `user-select: all` → "Copy" button → `role="status"` line → "Done" button.
 - **States:** shown; copied ("Copied to clipboard."); copy failed ("Copy failed. Select the value and copy it with your keyboard."); dismissed (value removed from state).
 - **Rules:** the value exists only in the Server Action's result and this component's state (plan §5.4); never in a URL, storage, log or `<input>`; the panel clears its state on `pagehide` so a back-forward-cache restore shows nothing (VERIFY AT IMPLEMENTATION whether Chromium restores `no-store` pages from the bfcache); reloading or returning to the page never shows it again.
 - **Icons:** `Copy`, `Check` (after copying), `TriangleExclamationPoint` (warning).
@@ -732,24 +732,21 @@ After success the panel is replaced by: success banner "Acme Payments is deactiv
 | [chen@acme.example__________]     [Developer v]      [ Create invitation ]   |
 | Inviting an address again replaces its open invitation.                      |
 |                                                                              |
-| +-- (warning) Copy this link now; it cannot be shown again. ---------------+ |
-| | Invitation link for chen@acme.example (Developer), valid until           | |
-| | 15 Dec 2026, 15:45:30 GMT+5:30. HookRelay does not email it; send it     | |
-| | yourself. It works once, for that address only.                          | |
-| | https://app.example.in/invitations/accept#token=hri_V8tqf3J6m9aGkZx0q1Wl | |
-| | 2bN4cYp7rS5uE_hDiK-oLwA                                         [ Copy ] | |
-| | Copied to clipboard.                                            [ Done ] | |
+| +-- (success) -------------------------------------------------------------+ |
+| | Invitation sent to chen@acme.example (Developer). It expires in 7 days.  | |
 | +--------------------------------------------------------------------------+ |
 |                                                                              |
 | ## Open invitations                                                          |
-| Email             | Role      | Status    | By      | Expires     |          |
-| ------------------+-----------+-----------+---------+-------------+--------- |
-| chen@acme.example | Developer | {Pending} | ana@... | ~in 7 days  | [Revoke] |
-| dan@acme.example  | Viewer    | {Expired} | ana@... | ~2 days ago | [Revoke] |
+| Email        | Role      | Status    | Delivery   | By     | Expires  |       |
+| -------------+-----------+-----------+------------+--------+----------+------ |
+| chen@acme... | Developer | {Pending} | {Sent}     | ana@...| ~in 7 d  | [Resend] [Revoke] |
+| dan@acme...  | Viewer    | {Expired} | {Not sent} | ana@...| ~2 d ago | [Resend] [Revoke] |
+| Sent means the email provider accepted the invitation email; delivery to the |
+| inbox is not confirmed.                                                      |
 | Showing 2 invitations                                           <Next page>  |
 ```
 
-Admin: role select offers Developer and Viewer only; Revoke only on developer and viewer invitations. Developer and viewer: no sidebar item; a typed URL shows the 403 page. Errors: 409 `already-member` ("chen@acme.example is already a member."), `invitation-address-unavailable` ("An invitation cannot be created for this address."), "Too many pending invitations" (about:blank 409), 403 when replacing an invitation whose role the admin may not revoke. Empty list: "No open invitations. Invite someone above."
+Since `docs/EMAIL_PLAN.md` E3 HookRelay emails the accept link to the invited address (one reminder after 72 hours when at least 24 hours remain); the page never shows it. Delivery badges: Queued (info), Sent (success; screen readers also hear "accepted by the email provider; delivery to the inbox is not confirmed"), Failed (danger), Not sent (neutral: cancelled, or an invitation from before invitation emails). Resend asks "Send a new link to <address>?" with "The earlier link stops working." and creates a new invitation to the same address and role (the open one is replaced; quotas and per-address caps apply, a cap answers "Too many requests" with the wait). Admin: role select offers Developer and Viewer only; Resend and Revoke only on developer and viewer invitations. Developer and viewer: no sidebar item; a typed URL shows the 403 page. Errors: 409 `already-member` ("chen@acme.example is already a member."), `invitation-address-unavailable` ("An invitation cannot be created for this address."), "Too many pending invitations" (about:blank 409), 403 when replacing an invitation whose role the admin may not revoke. Empty list: "No open invitations. Invite someone above."
 
 ### E.8 Invitation accept (F.4) — `/invitations/accept#token=…`, public page without sidebar
 
@@ -1258,7 +1255,8 @@ The page itself reflows at 320 CSS px (no page-level horizontal scroll); only th
 | Copy succeeded / failed | "Copied to clipboard." / "Copy failed. Select the value and copy it with your keyboard." |
 | One-time API key | "Store this key now; it cannot be shown again." (plan F.5 H) |
 | One-time signing secret | "Store this signing secret now; it cannot be shown again." |
-| One-time invitation link | "Copy this link now; it cannot be shown again." |
+| Invitation created | "Invitation sent to <address> (<role>). It expires <relative time>." |
+| Invitation resent | "Invitation sent to <address> again. The earlier link no longer works." |
 | Error summary title | "There is a problem" |
 | Filtered list empty | "No <items> match these filters." + "Clear filters" |
 | Forbidden action (403 `insufficient-role` after a crafted or stale form) | "You do not have permission" + "Your role does not allow this action." |

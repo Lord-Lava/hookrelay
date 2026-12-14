@@ -8,6 +8,7 @@ import static org.mockito.Mockito.doAnswer;
 import com.hookrelay.auth.keycloak.KeycloakAdminClient;
 import com.hookrelay.auth.user.UserOffboardingRepository.PendingDeletion;
 import com.hookrelay.organization.domain.InvitationAddressLock;
+import com.hookrelay.security.EmailContentCipher;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.concurrency.Races;
@@ -15,6 +16,8 @@ import com.hookrelay.testsupport.console.ConsoleFixtures;
 import com.hookrelay.testsupport.console.ConsoleFixtures.ConsoleUser;
 import com.hookrelay.testsupport.console.ConsoleFixtures.StoredInvitation;
 import com.hookrelay.testsupport.console.ConsoleHttp;
+import com.hookrelay.testsupport.email.EmailContexts;
+import com.hookrelay.testsupport.email.InvitationMailbox;
 import com.hookrelay.testsupport.keycloak.KeycloakAdminStub;
 import com.hookrelay.testsupport.oidc.TestOidcProvider;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
@@ -103,6 +106,8 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
   static void console(DynamicPropertyRegistry registry) {
     OIDC.register(registry);
     KEYCLOAK.register(registry);
+    // Invitations reach the invitee by email only (docs/EMAIL_PLAN.md E3)
+    EmailContexts.enableCapture(registry);
   }
 
   @AfterAll
@@ -115,6 +120,7 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ObjectMapper mapper;
   @Autowired private DataSource dataSource;
+  @Autowired private EmailContentCipher emailCipher;
   @Autowired private UserOffboardingJob job;
   @Autowired private UserOffboardingService offboarding;
   @Autowired private UserOffboardingRepository offboardingRows;
@@ -286,10 +292,72 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
     // When
     HttpResponse<String> response = deleteMe(fixtures.token(unverified));
 
-    // Then
+    // Then: no deletion notice to an address Keycloak never confirmed (docs/EMAIL_PLAN.md 8.1)
     OpenApiContract.expect(response, 204);
     assertThat(KEYCLOAK.hasUser(unverified.subject())).isFalse();
     assertAnonymised(unverified);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM email_messages WHERE kind = 'ACCOUNT_DELETION_REQUESTED'",
+                Integer.class))
+        .isZero();
+  }
+
+  // ==================== EMAIL (docs/EMAIL_PLAN.md E4, Section 14.2) ====================
+
+  @Test
+  void
+      givenAccountDeleted_whenTransactionTwoCommits_thenNoticeQueuedOtherMailsCancelledAndAddressesErased()
+          throws Exception {
+    // Given: a member with a waiting and a terminal security mail, and the owner's own mail
+    ConsoleUser owner = fixtures.user("owner");
+    ConsoleUser member = keycloakUser(fixtures.user("member"));
+    UUID organization = fixtures.organization("Acme", members(owner, "owner", member, "developer"));
+    String path = "/v1/console/organizations/" + organization + "/members/" + member.id();
+    for (String role : List.of("viewer", "developer")) {
+      OpenApiContract.expect(
+          http.send("PATCH", path, fixtures.token(owner), "{\"role\": \"" + role + "\"}"), 200);
+    }
+    UUID terminal =
+        jdbc.queryForObject(
+            "SELECT id FROM email_messages WHERE recipient_user_id = ? ORDER BY created_at LIMIT 1",
+            UUID.class,
+            member.id());
+    jdbc.update(
+        "UPDATE email_messages SET state = 'CANCELLED', last_error_code = 'EMAIL_DISABLED',"
+            + " terminal_at = now(), content_ciphertext = NULL, content_nonce = NULL,"
+            + " content_key_version = NULL WHERE id = ?",
+        terminal);
+
+    // When
+    OpenApiContract.expect(deleteMe(fixtures.token(member)), 204);
+
+    // Then: the member's mails keep no address; the waiting one is cancelled; the deletion notice
+    // waits with the confirmed address, without an organization; the owner's mails are untouched
+    List<Map<String, Object>> rows =
+        jdbc.queryForList(
+            "SELECT kind, state, last_error_code, recipient_address, organization_id"
+                + " FROM email_messages WHERE recipient_user_id = ? ORDER BY created_at",
+            member.id());
+    assertThat(rows).hasSize(3);
+    assertThat(rows.subList(0, 2))
+        .allSatisfy(row -> {
+          assertThat(row.get("state")).isEqualTo("CANCELLED");
+          assertThat(row.get("recipient_address")).isNull();
+        });
+    assertThat(rows.get(1)).containsEntry("last_error_code", "RECIPIENT_DELETED");
+    assertThat(rows.get(2))
+        .containsEntry("kind", "ACCOUNT_DELETION_REQUESTED")
+        .containsEntry("state", "PENDING")
+        .containsEntry("organization_id", null)
+        .containsEntry("recipient_address", member.email().toLowerCase(Locale.ROOT));
+    assertThat(
+            jdbc.queryForList(
+                "SELECT state FROM email_messages WHERE recipient_user_id = ?",
+                String.class,
+                owner.id()))
+        .containsOnly("PENDING")
+        .hasSize(2);
   }
 
   @Test
@@ -343,12 +411,13 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
         invite(leaving, organization, developer.email(), "developer");
     OpenApiContract.expect(ownerInvitation, 201);
     OpenApiContract.expect(developerInvitation, 201);
+    String ownerToken = invitationTokenOf(ownerInvitation);
+    String developerToken = invitationTokenOf(developerInvitation);
 
     // When: the inviter deletes the account, then the invitees accept
     OpenApiContract.expect(deleteMe(fixtures.token(leaving)), 204);
-    HttpResponse<String> asOwner = accept(fixtures.token(alt), invitationTokenOf(ownerInvitation));
-    HttpResponse<String> asDeveloper =
-        accept(fixtures.token(developer), invitationTokenOf(developerInvitation));
+    HttpResponse<String> asOwner = accept(fixtures.token(alt), ownerToken);
+    HttpResponse<String> asDeveloper = accept(fixtures.token(developer), developerToken);
 
     // Then: both invitations were revoked with the deletion, one SYSTEM audit row each
     OpenApiContract.expect(asOwner, 404);
@@ -963,10 +1032,11 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
         mapper.writeValueAsString(body));
   }
 
-  /** The token from a creating response's accept link. */
+  /** The token from the invitee's email of a created invitation (docs/EMAIL_PLAN.md E3). */
   private String invitationTokenOf(HttpResponse<String> created) {
-    String link = mapper.readTree(created.body()).path("acceptUrl").asString();
-    return link.substring(link.indexOf("#token=") + "#token=".length());
+    UUID invitationId =
+        UUID.fromString(mapper.readTree(created.body()).path("invitation").path("id").asString());
+    return new InvitationMailbox(jdbc, emailCipher).token(invitationId);
   }
 
   private HttpResponse<String> invitations(ConsoleUser caller, UUID organization) throws Exception {

@@ -52,7 +52,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `ingress` | bridge | `172.27.0.0/24`, `hr-ingress` | Caddy `.10`; the only published ports: 80/tcp, 443/tcp, 443/udp, on IPv4 only |
 | `edge` | internal | `172.30.0.0/24`, `hr-edge` | Caddy `.10` to backend `.20`: API 8080, readiness on 9090; Caddy and backend to Keycloak `.30`: 8080; Caddy to the dashboard (`frontend`) `.40`: 3000; the dashboard to backend 8080 and Keycloak 8080 |
 | `data` | internal | `172.29.0.0/24`, `hr-data` | PostgreSQL `.10`, RabbitMQ `.11`, backend `.20`, Keycloak `.12` |
-| `egress` | bridge, IPv6 off | `172.28.0.0/24`, `hr-egress` | backend `.20` only: outbound webhooks |
+| `egress` | bridge, IPv6 off | `172.28.0.0/24`, `hr-egress` | backend `.20` only: outbound webhooks, and with `compose.email.yml` the transactional email API (`api.resend.com`, TCP 443) |
 | `backup` | bridge, IPv6 off | `172.31.0.0/24`, `hr-backup` | PostgreSQL `.10` only: Azure Blob Storage backups over TCP 443 |
 | `kc-egress` | bridge, IPv6 off; only with `compose.smtp.yml` | `172.32.0.0/24`, `hr-kc-egress` | Keycloak `.30` only: SMTP submission (TCP 465, implicit TLS) |
 | `obs` | internal | `172.33.0.0/24`, `hr-obs` | Prometheus `.10`, Alertmanager `.20`, Grafana `.30` (ADR-040); Prometheus also on `edge` `.50` and `data` `.50` for its two scrapes |
@@ -323,6 +323,94 @@ It then mounts `hookrelay-prod_postgres_data` again. That volume holds
 the current database only while `HOOKRELAY_PG_VOLUME` still names it: after a real restore it is the
 pre-restore copy, so do not go back past this release after a restore without first moving the
 database (dump and restore).
+
+### Mandatory upgrade: transactional email (v0.4.0)
+
+v0.4.0 adds transactional email from the backend ([EMAIL_PLAN.md](../docs/EMAIL_PLAN.md), decision
+D-E28) and makes `HOOKRELAY_EMAIL_ENABLED` a required setting: before running `deploy.sh`, add it to
+the host's `deploy/.env.prod`. The steps, in their order, are the release notes
+[docs/release-notes/v0.4.0.md](../docs/release-notes/v0.4.0.md). A host with the console enabled
+(`HOOKRELAY_CONSOLE_ENABLED=true`, the beta host since v0.3.0) must set it to `true` with every
+prerequisite below, because `deploy.sh` and the backend refuse the console without email (rule
+CFG-21); until they are done it stays on the v0.3.x release with decision 47's `/fail` signal
+(v0.3.1; decision D-E72 and its merge order). A host whose console is
+disabled sets:
+
+```text
+HOOKRELAY_EMAIL_ENABLED=false
+```
+
+Without the line `deploy.sh --check` stops with "HOOKRELAY_EMAIL_ENABLED is not set", and the
+backend's production guard would refuse to start (rule CFG-18). The release also changes
+`egress/hookrelay-egress.nft` (Keycloak's SMTP chain admits TCP 465 alone, and a comment), so the
+reload above comes first. Add the line right after the checkout,
+without a pause: `compose.prod.yml` requires the variable, so a scheduled job (backup, dump, export)
+that runs between the checkout and the new line fails with Compose's message "required variable
+HOOKRELAY_EMAIL_ENABLED is missing a value: set true or false" (it runs again on its schedule, or now
+with `host-state.py run-overdue`).
+
+```bash
+cd /opt/hookrelay
+git fetch --tags && git checkout v0.4.0                    # 1. this release (then the firewall reload above)
+echo 'HOOKRELAY_EMAIL_ENABLED=false' >> deploy/.env.prod   # 2. at once
+deploy/bin/deploy.sh                                       # 3.
+```
+
+Turning email on (`HOOKRELAY_EMAIL_ENABLED=true`: a console host at this upgrade, any other host later)
+needs, together:
+
+- the verified sending domain of the environment, with the DNS records Resend's Records tab shows:
+  DKIM TXT, SPF TXT and MX on `send.<sending domain>`, and `_dmarc.<sending domain>` TXT with
+  `p=none` first ([EMAIL_PLAN.md](../docs/EMAIL_PLAN.md) E7 steps 1 and 2; the runbook's
+  [Domain verification and DNS](../docs/runbooks/email-delivery.md#domain-verification-and-dns));
+- `HOOKRELAY_EMAIL_FROM_ADDRESS` on it: `deploy.sh` requires the environment's own domain,
+  `notify.<HOOKRELAY_ENVIRONMENT>.<domain>` on the beta and staging hosts (`notify.beta.hook-relay.dev`),
+  `notify.<domain>` in production;
+- the environment's share of the shared Resend team (EMAIL_PLAN Section 7.5, D-E60): the beta sets
+  `HOOKRELAY_EMAIL_BUDGET_DAILY=40` and `HOOKRELAY_EMAIL_BUDGET_MONTHLY=1000`, staging keeps the
+  defaults 20 and 500; the monthly budget must be greater than 0 while email is enabled (`deploy.sh`
+  refuses 0, which would mean no limit), a daily 0 disables the daily window;
+- the backend's own Resend API key in the host's secret store as `resend-api-key` (sending access,
+  restricted to the sending domain; never Keycloak's or Alertmanager's), added only once this host
+  runs this release (an earlier release's `render-secrets.sh` stops at the unknown store name), and
+  rendered with the identity piped in, as every unlock:
+  `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey`;
+- Resend's terms accepted for the account, which include its data-processing agreement (accepted
+  through the Terms of Service, DPA sections 1 and 12; decision D-E31, completed on 2026-12-13; the
+  sending region of every notify domain is `ap-northeast-1`) and, before the console is enabled,
+  Keycloak's SMTP.
+
+`deploy.sh` then adds `compose.email.yml`, which mounts the key into the backend. On a host with
+`HOOKRELAY_ALERT_RECEIVER=email` (the beta host, production), the stop gate of
+[EMAIL_PLAN.md](../docs/EMAIL_PLAN.md) E7 step 0 (Alertmanager's email failures reach the host's
+Healthchecks.io check through a receiver that does not use email, which needs the v0.3.x release
+with decision 47's `/fail` signal, v0.3.1) must have a recorded pass on that host before
+its backend email is enabled; `deploy.sh` cannot check it.
+The staging host, which sends no alert email, enables email under E7 steps 1 to 10 instead.
+
+**Going back to a release before this one.** On a host with Keycloak's SMTP on, turn it off on this
+release first: `KEYCLOAK_SMTP_ENABLED=false`, `deploy.sh`, then this release's `configure-realm.sh`,
+which clears the realm's SMTP server (the older one would store the key in Keycloak's database); that
+deployment still needs this release's email settings. Then, because the older release's `deploy.sh`
+refuses every key its example lacks and its `render-secrets.sh` every store name it does not know,
+remove the `HOOKRELAY_EMAIL_*` lines and a `KEYCLOAK_SMTP_REPLY_TO` line
+(`sed -i '/^HOOKRELAY_EMAIL_/d; /^KEYCLOAK_SMTP_REPLY_TO=/d' deploy/.env.prod`) and the store entry
+`resend-api-key` (with `sops`, then render again), and check out the earlier release right after it,
+without a pause: until then `compose.prod.yml` requires `HOOKRELAY_EMAIL_ENABLED`, so a scheduled job
+or a reboot's unlock in between fails (a job runs again on its schedule, or with `host-state.py
+run-overdue`). On a host with the console enabled, do not use
+`deploy.sh --rollback`: `.last-good` records the backend's image only, so it would start the earlier
+backend under this release's dashboard, whose invitation pages need the backend's new `delivery`
+field (EMAIL_PLAN D-E20). Check out the earlier release, reload the firewall from it and deploy it
+with both of its images (`HOOKRELAY_IMAGE` and `HOOKRELAY_FRONTEND_IMAGE` from its digest files),
+after the schema rules of
+[deploy-rollback-rollforward.md](../docs/runbooks/deploy-rollback-rollforward.md). Mail that was still
+queued stays in `email_messages`, encrypted, until this release runs again.
+
+The release also adds a seventh scheduler thread (the email dispatch loop), so the connection
+budget's minimum rises from 20 to 21 connections with every component on. A host that keeps the
+default `DB_POOL_MAX_SIZE=24` needs nothing; a host that lowered it to 20 must raise it to at least
+21 first, or the backend refuses to start ("Invalid connection budget").
 
 ## Host prerequisites
 

@@ -23,6 +23,7 @@ import com.hookrelay.auth.user.UserOffboardingRepository.PendingDeletion;
 import com.hookrelay.auth.user.UserOffboardingRepository.StoredAddress;
 import com.hookrelay.auth.user.UserOffboardingService.Outcome;
 import com.hookrelay.console.ConsoleAction;
+import com.hookrelay.notification.application.EmailNotificationService;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -68,6 +69,7 @@ class UserOffboardingServiceTest {
   @Mock private OrganizationOffboardingPort organizations;
   @Mock private KeycloakAdminClient keycloak;
   @Mock private ConsoleActionLimiter actionLimiter;
+  @Mock private EmailNotificationService emails;
 
   private final List<Boolean> transactionDuringKeycloakCall = new ArrayList<>();
   private RecordingTransactions transactions;
@@ -78,7 +80,12 @@ class UserOffboardingServiceTest {
     transactions = new RecordingTransactions();
     service =
         new UserOffboardingService(
-            users, organizations, keycloak, new TransactionTemplate(transactions), actionLimiter);
+            users,
+            organizations,
+            keycloak,
+            new TransactionTemplate(transactions),
+            actionLimiter,
+            emails);
   }
 
   @AfterEach

@@ -5,11 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.endpoint.application.EndpointSubscriptionService;
 import com.hookrelay.event.application.EventIngestionService;
+import com.hookrelay.security.EmailContentCipher;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.Tags;
 import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.console.ConsoleHttp;
 import com.hookrelay.testsupport.console.MachineHttp;
+import com.hookrelay.testsupport.email.EmailContexts;
+import com.hookrelay.testsupport.email.InvitationMailbox;
 import com.hookrelay.testsupport.keycloak.KeycloakAdmin;
 import com.hookrelay.testsupport.keycloak.KeycloakAdmin.TestUser;
 import com.hookrelay.testsupport.keycloak.KeycloakHttp;
@@ -89,6 +92,8 @@ class ConsoleMembershipFailureInjectionTest extends AbstractDispatcherEnabledInt
     registry.add(
         "hookrelay.console.keycloak-admin.base-url", () -> KeycloakTestContainer.BACKCHANNEL);
     registry.add("hookrelay.console.keycloak-admin.client-secret", () -> BACKEND_ADMIN_SECRET);
+    // Invitations reach the invitee by email only (docs/EMAIL_PLAN.md E3)
+    EmailContexts.enableCapture(registry);
   }
 
   @BeforeAll
@@ -102,6 +107,7 @@ class ConsoleMembershipFailureInjectionTest extends AbstractDispatcherEnabledInt
   @LocalServerPort private int port;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ObjectMapper mapper;
+  @Autowired private EmailContentCipher emailCipher;
   @Autowired private EndpointService endpoints;
   @Autowired private EndpointSubscriptionService subscriptions;
   @Autowired private EventIngestionService ingestion;
@@ -372,8 +378,11 @@ class ConsoleMembershipFailureInjectionTest extends AbstractDispatcherEnabledInt
             owner.token(),
             mapper.writeValueAsString(Map.of("email", member.email(), "role", role)));
     OpenApiContract.expect(invited, 201);
-    String acceptUrl = mapper.readTree(invited.body()).path("acceptUrl").asString();
-    String token = acceptUrl.substring(acceptUrl.indexOf("#token=") + "#token=".length());
+    String token =
+        new InvitationMailbox(jdbc, emailCipher)
+            .token(
+                UUID.fromString(
+                    mapper.readTree(invited.body()).path("invitation").path("id").asString()));
     OpenApiContract.expect(
         console.send(
             "POST",

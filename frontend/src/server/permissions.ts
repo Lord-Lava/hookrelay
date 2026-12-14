@@ -106,6 +106,15 @@ export function invitableRoles(actor: Role): readonly Role[] {
   return actor === 'admin' ? ['developer', 'viewer'] : [];
 }
 
+/**
+ * Whether the actor may resend an open invitation to `role`: resending creates a new invitation to
+ * the same address and role, which replaces the open one, so the actor must both revoke and grant
+ * that role (display only; the backend decides).
+ */
+export function canResendInvitation(actor: Role, role: Role): boolean {
+  return canRevokeInvitation(actor, role) && invitableRoles(actor).includes(role);
+}
+
 /** Whether the actor may revoke an open invitation to `role` (the rank rule on its current role). */
 export function canRevokeInvitation(actor: Role, role: Role): boolean {
   return actor === 'owner' || (actor === 'admin' && belowAdmin(role));

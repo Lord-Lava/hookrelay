@@ -143,9 +143,10 @@ info:
     and writes one row of the organization's audit log
     (GET /v1/console/organizations/{organizationId}/audit-events).
     Invitations (step A.4): an owner or admin invites an email address to a role it may grant;
-    the creating response alone carries the accept link, whose URL fragment holds the
-    single-use token (stored only as its SHA-256; no email is sent), and the invited person,
-    signed in with that verified address, accepts it once before it expires. Where one status
+    HookRelay emails the accept link, whose URL fragment holds the single-use token (stored only
+    as its SHA-256), to the invited address only, and the invited person, signed in with that
+    verified address, accepts it once before it expires. No console response carries the token or
+    the link (docs/EMAIL_PLAN.md E3). Where one status
     of a console operation can carry more than one problem type, the response references the
     first and the operation's x-problem-alternatives extension lists the response components
     of the others for that status, for example '409': [InvitationLimitReached].
@@ -217,6 +218,11 @@ info:
     complete again; webhooks and x-unmatched-requests are new. Replay on a disabled endpoint returns 409, a state conflict,
     instead of the 400 of the first replay draft (PR #19; ruling X-14), and the replay
     response field is cycleNumber.
+
+    Console changes in release v0.4.0 (the console API is internal and released with the
+    dashboard, so the BFF and the backend deploy together): CreatedInvitation.acceptUrl removed,
+    the accept link is emailed to the invited address instead, and Invitation gains delivery (E3 of
+    docs/EMAIL_PLAN.md). The public machine API is unchanged.
 servers:
   - url: http://localhost:8080
 tags:
@@ -1870,15 +1876,23 @@ paths:
     post:
       summary: Invite a person to the organization (console)
       description: >-
-        Invites an email address to a role and returns the invitation with its accept link, the
-        dashboard's /invitations/accept page with the token in the URL fragment
-        (#token=hri_...): this response is the only one that ever contains the token, which
-        HookRelay stores only as its SHA-256 and never sends by email (step A.4). Requires
+        Invites an email address to a role, returns the invitation and queues, in the same
+        transaction, the invitation email to that address with the accept link (the dashboard's
+        /invitations/accept page with the token in the URL fragment, #token=hri_...) and, when at
+        least hookrelay.notification.email.invitations.reminder-min-remaining (24 hours by
+        default) of the invitation would remain then, one reminder
+        hookrelay.notification.email.invitations.reminder-after (72 hours by default) later. The
+        token exists only in those encrypted emails; HookRelay stores its SHA-256, and no response
+        carries the token or the link (docs/EMAIL_PLAN.md E3, decision D-E05). The email is sent
+        asynchronously; the invitation's delivery shows its state. A create that fails sends
+        nothing. Requires
         INVITATION_MANAGE (owner, admin) and the rank rule on the new role: an owner may invite to
         any role, an admin to developer or viewer. An open invitation of the same address (pending
         or expired) is replaced: it is revoked (audit INVITATION_REVOKED with reason replaced) when
         the caller may revoke its role, otherwise the call is refused with 403 and it stays as it
-        is. An organization holds at most hookrelay.console.invitations.max-pending-per-organization
+        is, and the replaced invitation's waiting emails are cancelled, so its link and its
+        reminder stop working; this is how the dashboard resends an invitation. An organization
+        holds at most hookrelay.console.invitations.max-pending-per-organization
         pending invitations (50 by default), counted after a replacement; an expired one does not
         count. The address is trimmed and stored in lower case; an active member's address is
         refused, and so is an address whose verified account is being deleted, until that deletion
@@ -1902,11 +1916,11 @@ paths:
               $ref: '#/components/schemas/InvitationRequest'
       responses:
         '201':
-          description: The invitation and its accept link; shown once.
+          description: The invitation, with the delivery state read just after the commit (QUEUED as a rule, NOT_SENT while email is disabled, SENT or FAILED when the dispatch loop already handled the email); it carries no token and no link.
           headers:
             Cache-Control:
               required: true
-              description: Console responses are never stored; this one holds the token.
+              description: Console responses are never stored.
               schema: { type: string, const: no-store }
             X-Content-Type-Options:
               required: true
@@ -1939,7 +1953,7 @@ paths:
           description: 'Unsupported content type; use application/json'
         '429':
           $ref: '#/components/responses/ConsoleRateLimited'
-          description: 'The caller''s console request window, or the organization''s invitation-create quota (default 30 per hour), is used; Retry-After gives the seconds until the window ends. A creation that fails is not charged.'
+          description: 'The caller''s console request window, the organization''s invitation-create quota (default 30 per hour), the inviter''s invitation-email-user quota (default 50 per 24 hours), or one of the invited address''s recipient caps is used: invitation and reminder emails to one address from one organization (default 3) or from all organizations (default 10) per hookrelay.notification.email.limits.recipient-window (default 24 hours), counted under the address''s lock, with emails sent or still due; Retry-After gives the seconds until the window ends or until a counted email stops counting. A creation that fails is not charged and queues nothing.'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2008,7 +2022,8 @@ paths:
         role. Requires INVITATION_MANAGE and the rank rule on the invitation's role: an owner may
         revoke any invitation, an admin only developer and viewer invitations. An invitation that is
         unknown, another organization's, accepted or revoked already answers 404. A revoked
-        invitation can no longer be accepted. BFF only.
+        invitation can no longer be accepted; its waiting invitation and reminder emails are
+        cancelled in the same transaction. BFF only.
       tags: [console]
       security:
         - consoleBearer: []
@@ -4799,12 +4814,12 @@ components:
           type: string
           minLength: 3
           maxLength: 320
-          description: '3 to 320 printable ASCII characters after trimming (a subset of the RFC 5322 addr-spec): no white space or control characters, exactly one @ with characters before and after it.'
+          description: '3 to 320 printable ASCII characters after trimming (a subset of the RFC 5322 addr-spec): no white space or control characters, exactly one @ with characters before and after it, and none of the address-header characters , ; < > " ( ) [ ] \ : (an address that could not be mailed answers 400).'
         role: { $ref: '#/components/schemas/MemberRole' }
     Invitation:
       type: object
       description: An open invitation. It never carries the token.
-      required: [id, email, role, status, createdAt, expiresAt, createdBy]
+      required: [id, email, role, status, createdAt, expiresAt, createdBy, delivery]
       properties:
         id: { type: string, format: uuid }
         email: { type: string, minLength: 3, maxLength: 320, description: 'The invited address, in lower case.' }
@@ -4813,6 +4828,20 @@ components:
         createdAt: { type: string, format: date-time }
         expiresAt: { type: string, format: date-time }
         createdBy: { $ref: '#/components/schemas/InvitationCreator' }
+        delivery: { $ref: '#/components/schemas/InvitationDelivery' }
+    InvitationDelivery:
+      type: object
+      additionalProperties: false
+      description: >-
+        The state of the invitation's newest invitation email (the reminder's is not shown). QUEUED
+        while it waits, is being sent or waits for a retry; SENT once the email provider accepted
+        it, which does not confirm delivery to the inbox; FAILED when it could not be sent; NOT_SENT
+        when it was cancelled or there is none (an invitation created before invitation emails, or
+        while email was disabled).
+      required: [status, updatedAt]
+      properties:
+        status: { type: string, enum: [QUEUED, SENT, FAILED, NOT_SENT] }
+        updatedAt: { type: [string, 'null'], format: date-time, description: 'When the email reached its state: when it was queued while QUEUED, when the provider accepted it, when it failed or was cancelled; null when there is no email.' }
     InvitationCreator:
       type: object
       required: [userId, email]
@@ -4821,18 +4850,13 @@ components:
         email: { type: [string, 'null'], maxLength: 320, description: "The inviting user's stored email; null for a user whose account deletion is pending or done." }
     CreatedInvitation:
       type: object
-      required: [invitation, acceptUrl]
+      additionalProperties: false
+      description: >-
+        A new invitation. The accept link goes to the invited address by email only; the acceptUrl
+        of earlier releases is removed (docs/EMAIL_PLAN.md D-E05, D-E20).
+      required: [invitation]
       properties:
         invitation: { $ref: '#/components/schemas/Invitation' }
-        acceptUrl:
-          type: string
-          format: uri
-          pattern: '^https?://[^#?]+/invitations/accept#token=hri_[A-Za-z0-9_-]{43}$'
-          example: 'https://app.example.com/invitations/accept#token=hri_V8tqf3J6m9aGkZx0q1Wl2bN4cYp7rS5uE_hDiK-oLwA'
-          description: >-
-            The dashboard's accept page (hookrelay.console.dashboard-base-url) with the token in
-            the fragment, which browsers send to no server. Shown to the inviter once; HookRelay
-            does not send it by email.
     InvitationList:
       type: object
       required: [invitations, nextCursor]

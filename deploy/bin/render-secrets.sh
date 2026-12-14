@@ -67,6 +67,12 @@
 #                                                    one of its signal URLs (no trailing /, /fail, /start,
 #                                                    /log or exit status); deploy.sh requires it with
 #                                                    HOOKRELAY_ALERT_RECEIVER=email
+#   resend-api-key                         optional  the backend's Resend API key (sending access,
+#                                                    restricted to the sending domain): re_ and 20 or more
+#                                                    of [A-Za-z0-9_], not Keycloak's or Alertmanager's
+#                                                    SMTP password;
+#                                                    required by deploy.sh with HOOKRELAY_EMAIL_ENABLED=true,
+#                                                    mounted by deploy/compose.email.yml (docs/EMAIL_PLAN.md)
 # The script derives rabbitmq-application-password.conf ("default_pass = <spring.rabbitmq.password>"),
 # keycloak.conf (the single line "db-password=<keycloak-db-password>", Keycloak's --config-file) and,
 # when the store holds alertmanager-heartbeat-url, alertmanager-heartbeat-fail-url: that URL with /fail
@@ -142,7 +148,7 @@ required=(hookrelay.signing.encryption-key spring.datasource.password spring.rab
 	postgres-superuser-password pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass
 	keycloak-db-password keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret
 	grafana-admin-password)
-optional=(keycloak-smtp-password alertmanager-smtp-password alertmanager-heartbeat-url)
+optional=(keycloak-smtp-password alertmanager-smtp-password alertmanager-heartbeat-url resend-api-key)
 keyring=hookrelay.signing.decryption-keys
 derived=rabbitmq-application-password.conf
 keycloak_conf=keycloak.conf
@@ -335,6 +341,11 @@ for path in "$store"/* "$store"/.[!.]*; do
 	grafana-admin-password)
 		LC_ALL=C grep -Eqx '[A-Za-z0-9]{32,}' "$path" || fail "$name must be 32 or more letters or digits (openssl rand -hex 32)"
 		;;
+	resend-api-key)
+		# The shape of the documented key format (re_ followed by letters, digits and underscores);
+		# Resend shows a key once, at creation (docs/EMAIL_PLAN.md Section 12.1).
+		LC_ALL=C grep -Eqx 're_[A-Za-z0-9_]{20,}' "$path" || fail "$name must be a Resend API key (re_ and 20 or more of [A-Za-z0-9_])"
+		;;
 	hookrelay.signing.key-version)
 		fail "$name is not a secret: set SIGNING_KEY_VERSION in deploy/.env.prod (a file would override it)"
 		;;
@@ -371,6 +382,14 @@ for other in spring.datasource.password spring.rabbitmq.password postgres-superu
 	[ -f "$store/$other" ] || continue
 	if cmp -s "$store/grafana-admin-password" "$store/$other"; then
 		fail "grafana-admin-password must differ from $other"
+	fi
+done
+# Each sender has its own Resend key (docs/EMAIL_PLAN.md Section 12.1): the backend's, Keycloak's
+# SMTP password and Alertmanager's SMTP password (ADR-040) are separate keys, so one can be revoked
+# without stopping the others.
+for other in keycloak-smtp-password alertmanager-smtp-password; do
+	if [ -f "$store/resend-api-key" ] && [ -f "$store/$other" ] && cmp -s "$store/resend-api-key" "$store/$other"; then
+		fail "resend-api-key must differ from $other: use separate Resend keys for the backend, Keycloak and Alertmanager"
 	fi
 done
 for path in "$store/$keyring".*; do

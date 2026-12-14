@@ -52,6 +52,9 @@ public final class LogContext implements AutoCloseable {
   /** The scheduled loop a line was logged from ({@code outbox}, {@code dispatch}, ...). */
   public static final String LOOP = "loop";
 
+  /** The transactional email message a dispatch line concerns (never its address or content). */
+  public static final String EMAIL_MESSAGE_ID = "emailMessageId";
+
   private final List<Previous> previous = new ArrayList<>(4);
   private boolean closed;
 

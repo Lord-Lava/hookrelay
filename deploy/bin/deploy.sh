@@ -74,6 +74,10 @@
 # re-review still awaits the maintainer's approval. The smoke also
 # checks the sign-in host's discovery document and its 404 for the admin console.
 #
+# Transactional email (docs/EMAIL_PLAN.md Section 12): HOOKRELAY_EMAIL_ENABLED must be true or false;
+# with true the script checks the sender, requires the secret file resend-api-key and adds
+# deploy/compose.email.yml, which mounts it into the backend.
+#
 # The dashboard (FRONTEND_PLAN step F.3): HOOKRELAY_FRONTEND_IMAGE must equal the release asset
 # deploy/frontend-image-digest.txt (root-owned, like the PostgreSQL and Keycloak digest files), and the
 # smoke requires https://<HOOKRELAY_DASHBOARD_HOST>/healthz to answer 200 through Caddy.
@@ -114,6 +118,7 @@ repository=$(dirname "$deploy_dir")
 env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 compose_file=$deploy_dir/compose.prod.yml
 smtp_file=$deploy_dir/compose.smtp.yml
+email_file=$deploy_dir/compose.email.yml
 alert_private_file=$deploy_dir/compose.alert-private.yml
 # The staging host's DNS zone (ADR-040): HOOKRELAY_ALERT_RECEIVER=private needs a HOOKRELAY_PUBLIC_HOST
 # that is exactly one label under it (api.staging.hook-relay.dev).
@@ -152,7 +157,7 @@ keyring_dir=hookrelay.signing.decryption-keys
 required_settings=(HOOKRELAY_IMAGE HOOKRELAY_POSTGRES_IMAGE HOOKRELAY_PG_VOLUME HOOKRELAY_BACKUP_AZURE_ACCOUNT HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
 	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_CONSOLE_ENABLED HOOKRELAY_ENVIRONMENT
 	HOOKRELAY_AUTH_HOST HOOKRELAY_DASHBOARD_HOST HOOKRELAY_RUNTIME_DIR KEYCLOAK_IMAGE KEYCLOAK_SMTP_ENABLED
-	HOOKRELAY_FRONTEND_IMAGE HOOKRELAY_ALERT_RECEIVER)
+	HOOKRELAY_FRONTEND_IMAGE HOOKRELAY_ALERT_RECEIVER HOOKRELAY_EMAIL_ENABLED)
 # Rule CFG-08 of the production configuration guard refuses these passwords as well.
 forbidden_passwords='^(local_only_change_me|guest|postgres|hookrelay)$'
 
@@ -292,6 +297,7 @@ check_environment_file() {
 	check_repository_path
 	check_keycloak_settings
 	check_frontend_settings
+	check_email_settings
 }
 
 # The dashboard's image (FRONTEND_PLAN step F.3): the release's hookrelay-frontend digest, recorded in a
@@ -375,6 +381,44 @@ check_keycloak_settings() {
 	check_smtp_premises
 }
 
+# Transactional email of the backend (docs/EMAIL_PLAN.md Section 12.3, decision D-E25): an explicit
+# switch (rule CFG-18 of the backend refuses an unset one as well); with true, a sender address on
+# the sending domain and whole-number budgets. The overlay and its secret file are added by
+# add_compose_overlays and checked by check_email_secret.
+check_email_settings() {
+	[[ $(setting HOOKRELAY_EMAIL_ENABLED) =~ ^(true|false)$ ]] || fail "HOOKRELAY_EMAIL_ENABLED must be true or false"
+	# The backend's rule CFG-21 (CFG-EMAIL-CONSOLE, docs/EMAIL_PLAN.md E3): invitations reach their
+	# invitee by email only, so a console without email could invite nobody. Refused here first, with
+	# the backend's message, before any container starts.
+	if [ "$(setting HOOKRELAY_CONSOLE_ENABLED)" = true ] && [ "$(setting HOOKRELAY_EMAIL_ENABLED)" != true ]; then
+		fail "CFG-21 hookrelay.console.enabled=true requires hookrelay.notification.email.enabled=true: set HOOKRELAY_EMAIL_ENABLED=true with HOOKRELAY_CONSOLE_ENABLED=true"
+	fi
+	[ "$(setting HOOKRELAY_EMAIL_ENABLED)" = true ] || return 0
+	[[ $(setting HOOKRELAY_EMAIL_FROM_ADDRESS) =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] ||
+		fail "HOOKRELAY_EMAIL_ENABLED=true requires HOOKRELAY_EMAIL_FROM_ADDRESS, an address on the sending domain"
+	[[ $(setting HOOKRELAY_EMAIL_REPLY_TO) =~ ^([A-Za-z0-9._+-]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)?$ ]] ||
+		fail "HOOKRELAY_EMAIL_REPLY_TO must be empty or an email address"
+	# The reply-to is a support mailbox on any domain, but the example.com values of
+	# deploy/.env.prod.example are placeholders (decision D-E62), as every reserved name is (review M1).
+	# The sender is on this environment's sending domain (check_notify_sender).
+	local name value
+	value=$(setting HOOKRELAY_EMAIL_REPLY_TO | LC_ALL=C tr '[:upper:]' '[:lower:]')
+	if [[ $value =~ @(.+\.)?(example\.(com|net|org)|example|invalid|localhost|test)$ ]]; then
+		fail "HOOKRELAY_EMAIL_REPLY_TO is still a placeholder (use a monitored support mailbox)"
+	fi
+	check_notify_sender HOOKRELAY_EMAIL_FROM_ADDRESS
+	for name in HOOKRELAY_EMAIL_BUDGET_DAILY HOOKRELAY_EMAIL_BUDGET_MONTHLY; do
+		[[ $(setting "$name") =~ ^[0-9]{0,9}$ ]] || fail "$name must be empty or a whole number (0 turns the window off)"
+	done
+	# A budget of 0 turns its window off, no limit (docs/EMAIL_PLAN.md Section 7.5). Every Resend plan
+	# has a monthly quota, so with email enabled the monthly budget must be above 0 (review M2); empty
+	# is the overlay's default, 500. A daily 0 stays legal: a paid plan has no daily quota. To send no
+	# email, set HOOKRELAY_EMAIL_ENABLED=false.
+	value=$(setting HOOKRELAY_EMAIL_BUDGET_MONTHLY)
+	[ -z "$value" ] || [ $((10#$value)) -gt 0 ] ||
+		fail "HOOKRELAY_EMAIL_BUDGET_MONTHLY must be greater than 0 while email is enabled: 0 turns the monthly window off (no limit), and every Resend plan has a monthly quota; to send no email set HOOKRELAY_EMAIL_ENABLED=false (docs/EMAIL_PLAN.md Section 7.5)"
+}
+
 # The SMTP settings that configure-realm.sh writes into the realm (AUTH_PLAN Q-A03, decisions D-A19,
 # D-A23 and D-A24, each Accepted (maintainer, 2026-12-12)):
 #   - SMTP on the beta and the staging host, never on production until it has the abuse controls of
@@ -385,7 +429,8 @@ check_keycloak_settings() {
 #   - the four required values, and a sender and optional reply-to that are addresses on no
 #     placeholder domain of deploy/.env.prod.example; the sender's domain is the environment's notify
 #     domain verified at the relay, notify.<environment>.<domain>: notify.beta.hook-relay.dev,
-#     notify.staging.hook-relay.dev (check_notify_sender, the rule Alertmanager's sender shares).
+#     notify.staging.hook-relay.dev (check_notify_sender, the rule of Alertmanager's and the backend's
+#     senders).
 # The only SMTP relay Keycloak may use (D-A23) and its port, the only one the host policy allows
 # Keycloak (D-A25, chain from_kc_egress of deploy/egress/hookrelay-egress.nft).
 # deploy/keycloak/bin/configure-realm.sh pins the same pair, and scripts/verify-compose-prod.py
@@ -622,6 +667,7 @@ check_secrets() {
 	done
 	[ "$database" != "$superuser" ] || fail "postgres-superuser-password must differ from spring.datasource.password"
 	check_keycloak_secrets "$directory"
+	check_email_secret "$directory"
 	[ "$(cat "$directory/rabbitmq-application-password.conf")" = "default_pass = $broker" ] ||
 		fail "rabbitmq-application-password.conf must be the single line 'default_pass = <spring.rabbitmq.password>'"
 	check_keyring "$directory/$keyring_dir"
@@ -682,6 +728,25 @@ sys.exit(0 if b"\n" not in ping and signal == ping + b"/fail" else 1)' \
 	fi
 }
 
+# The backend's Resend API key (docs/EMAIL_PLAN.md Section 12): with email enabled add_compose_overlays
+# adds it to secret_files, so check_secrets requires the file (root-owned, mode 0444, like every secret
+# file); here it must have the Resend key shape (render-secrets.sh checks the same) and differ from
+# Keycloak's and Alertmanager's SMTP passwords, their own Resend keys. Without email the file may
+# exist (the store keeps it), but nothing mounts it.
+check_email_secret() {
+	local directory=$1 path other
+	[ "$(setting HOOKRELAY_EMAIL_ENABLED)" = true ] || return 0
+	path=$directory/resend-api-key
+	[ -f "$path" ] && [ -s "$path" ] ||
+		fail "HOOKRELAY_EMAIL_ENABLED=true requires the secret file resend-api-key (deploy/bin/render-secrets.sh)"
+	[[ $(tr -d '\n' <"$path") =~ ^re_[A-Za-z0-9_]{20,}$ ]] || fail "resend-api-key must be a Resend API key (re_...)"
+	for other in keycloak-smtp-password alertmanager-smtp-password; do
+		if [ -f "$directory/$other" ] && [ "$(tr -d '\n' <"$path")" = "$(tr -d '\n' <"$directory/$other")" ]; then
+			fail "resend-api-key must differ from $other: use separate Resend keys for the backend, Keycloak and Alertmanager"
+		fi
+	done
+}
+
 # The retired signing keys of a master-key rotation (docs/runbooks/signing-master-key-rotation.md):
 # a root-owned 0555 directory, empty outside a rotation, of root-owned 0444 files named after their
 # version. The backend binds each as hookrelay.signing.decryption-keys.<version>.
@@ -730,16 +795,16 @@ check_environment_name() {
 
 # A sender address on this environment's own sending domain, the one rule for every component that
 # sends from a host (Keycloak's SMTP sender, decision 8 of 2026-12-12 with D-A19; Alertmanager's,
-# ADR-040 decision 4 and the maintainer's decision 48; coordinator's decision 52):
-# notify.<environment>.<domain> on the beta and the staging host (notify.beta.hook-relay.dev,
-# notify.staging.hook-relay.dev), notify.<domain> in production (notify.hook-relay.dev), where a beta or
-# staging subdomain is refused. So a file copied from another host cannot send as that host.
-# Apex-agnostic, but the apex has at least two DNS labels (letters, digits and inner hyphens), and the
-# address one @ with a part on each side; compared in lower case (domains are case-insensitive).
-# Reserved names (example.com, .test, ...) are placeholders. check_environment_file
-# checks HOOKRELAY_ENVIRONMENT (check_environment_name) first; the helper matches the three names
-# explicitly as well and refuses any other, so it fails closed on its own. Nothing of a secret is
-# involved or printed.
+# ADR-040 decision 4 and the maintainer's decision 48; the backend's transactional email, decision
+# D-E59; coordinator's decision 52): notify.<environment>.<domain> on the beta and the staging host
+# (notify.beta.hook-relay.dev, notify.staging.hook-relay.dev), notify.<domain> in production
+# (notify.hook-relay.dev), where a beta or staging subdomain is refused. So a file copied from another
+# host cannot send as that host. Apex-agnostic, but the apex has at least two DNS labels (letters,
+# digits and inner hyphens), and the address one @ with a part on each side; compared in lower case
+# (domains are case-insensitive, review L8). Reserved names (example.com, .test, ...) are
+# placeholders. check_environment_file checks HOOKRELAY_ENVIRONMENT (check_environment_name) first;
+# the helper matches the three names explicitly as well and refuses any other, so it fails closed on
+# its own. Nothing of a secret is involved or printed.
 #   check_notify_sender SETTING
 check_notify_sender() {
 	local name=$1 environment address domain label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
@@ -792,13 +857,19 @@ check_alert_receiver() {
 }
 
 # The overlays of compose.prod.yml that the environment file selects: compose.smtp.yml with
-# KEYCLOAK_SMTP_ENABLED=true, compose.alert-private.yml with HOOKRELAY_ALERT_RECEIVER=private.
+# KEYCLOAK_SMTP_ENABLED=true, compose.alert-private.yml with HOOKRELAY_ALERT_RECEIVER=private and
+# compose.email.yml with HOOKRELAY_EMAIL_ENABLED=true.
 add_compose_overlays() {
 	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
 		compose_files+=(-f "$smtp_file")
 	fi
 	if ! alert_email; then
 		compose_files+=(-f "$alert_private_file")
+	fi
+	if [ "$(setting HOOKRELAY_EMAIL_ENABLED)" = true ]; then
+		# The overlay mounts the backend's Resend key, so check_secrets checks that file as well.
+		compose_files+=(-f "$email_file")
+		secret_files+=(resend-api-key)
 	fi
 	return 0
 }

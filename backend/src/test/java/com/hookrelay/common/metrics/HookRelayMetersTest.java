@@ -236,6 +236,7 @@ class HookRelayMetersTest {
                 "status",
                 "operation",
                 "table",
+                "kind",
                 "application"));
   }
 

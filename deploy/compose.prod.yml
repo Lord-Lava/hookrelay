@@ -18,7 +18,9 @@
 #                                                 frontend joins edge only (no Internet, no data)
 #   data     internal, 172.29.0.0/24, hr-data:    postgres (.10), rabbitmq (.11), backend (.20),
 #                                                 keycloak (.12, PostgreSQL only)
-#   egress   bridge,   172.28.0.0/24, hr-egress:  backend (.20) only; outbound webhooks, IPv6 off
+#   egress   bridge,   172.28.0.0/24, hr-egress:  backend (.20) only; outbound webhooks and the
+#                                                 transactional email API (api.resend.com, TCP 443;
+#                                                 overlay compose.email.yml), IPv6 off
 #   backup   bridge,   172.31.0.0/24, hr-backup:  postgres (.10) only; Azure Blob backups over 443, IPv6 off
 #   kc-egress bridge,  172.32.0.0/24, hr-kc-egress: keycloak (.30) only, SMTP 465 (implicit TLS, the
 #                                                 pinned relay smtp.resend.com), IPv6 off; defined by the
@@ -170,6 +172,10 @@ services:
       # the internal edge network by the edge-only alias (plain HTTP, decision D-A18, beta only); rule
       # CFG-16 requires it and the client secret below when the console is enabled.
       HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL: http://keycloak-edge:8080
+      # Transactional email (docs/EMAIL_PLAN.md, rule CFG-18 gives it no default). true requires the
+      # overlay compose.email.yml (deploy.sh adds it), which mounts the Resend API key and sets the
+      # sender; false records queued mail as cancelled and sends nothing.
+      HOOKRELAY_EMAIL_ENABLED: ${HOOKRELAY_EMAIL_ENABLED:?set true or false}
       HOOKRELAY_ENVIRONMENT: ${HOOKRELAY_ENVIRONMENT:?set the deployment name, for example beta}
       HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID: ${HOOKRELAY_INSTANCE_ID:-beta-1}
       DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-24}

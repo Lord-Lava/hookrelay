@@ -13,7 +13,8 @@ Rules. Keys are compared in Spring Boot's relaxed form (case, dots, dashes and u
 ignored), so a YAML key, a Compose environment entry (KEY: value or - KEY=value), a command-line
 argument (--key=value) and an environment file line (KEY=value) are all recognised. A
 ${NAME:default} placeholder is judged by its default.
-  test-flag           *.scheduling-enabled is false (a test-only switch of the outbox publisher)
+  test-flag           *.scheduling-enabled is false (a test-only switch of the outbox publisher
+                      and of the email dispatch loop)
   local-profile       spring.profiles.active (or include, default) contains local
   health-details      *.show-details is always, in application-prod.yml and under deploy/ only:
                       the base configuration may show details on the private port (ruling X-17)

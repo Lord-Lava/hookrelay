@@ -73,9 +73,9 @@ class RenderAlertmanagerTest(unittest.TestCase):
                 # When
                 text = render(**settings)
 
-                # Then: route, the severity routes and the five inhibition rules, unchanged
+                # Then: route, the severity routes and the seven inhibition rules, unchanged
                 self.assertIn(block, text)
-                self.assertEqual(5, text.count('source_matchers:'))
+                self.assertEqual(7, text.count('source_matchers:'))
                 self.assertIn('    - matchers: [severity="critical"]\n      receiver: page\n', text)
                 self.assertEqual(['page', 'ticket', 'heartbeat', 'heartbeat-fail'],
                                  [line.split(': ', 1)[1] for line in text.splitlines() if line.startswith('  - name: ')])

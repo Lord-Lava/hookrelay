@@ -17,7 +17,13 @@ import { tryAgainIn } from '#lib/format.ts';
 
 const CONTROL = /\p{Cc}/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const EMAIL = /^[\x21-\x3F\x41-\x7E]+@[\x21-\x3F\x41-\x7E]+$/;
+/**
+ * Printable ASCII without white space and `@`, and without the backend's address-header characters
+ * `,;<>"()[]\:` (`EmailAddresses.STRUCTURAL`; features re-review N1), so the form refuses what the
+ * backend would answer with a 400.
+ */
+const EMAIL =
+  /^[\x21\x23-\x27\x2A\x2B\x2D-\x39\x3D\x3F\x41-\x5A\x5E-\x7E]+@[\x21\x23-\x27\x2A\x2B\x2D-\x39\x3D\x3F\x41-\x5A\x5E-\x7E]+$/;
 
 function field(formData: FormData, name: string): string {
   const value = formData.get(name);
@@ -51,7 +57,10 @@ export function parseOrganizationName(formData: FormData): Parsed<string> {
 
 const roleSchema = z.enum(ROLES);
 
-/** The invitation form: an address of 3 to 320 printable ASCII characters with one `@`, and a role. */
+/**
+ * The invitation form: an address of 3 to 320 printable ASCII characters with one `@` and no
+ * address-header character, and a role.
+ */
 export function parseInvitation(formData: FormData): Parsed<{ readonly email: string; readonly role: Role }> {
   const rawEmail = field(formData, 'email');
   const rawRole = field(formData, 'role');
@@ -150,6 +159,8 @@ const SIGNING_UNAVAILABLE = 'Signing service is temporarily unavailable';
 
 /** The field a 400 without a field map is about (design E.14: the backend's URL validation). */
 const FALLBACK_FIELD: Partial<Record<FormContext, readonly [field: string, message: string]>> = {
+  // The backend's address rule answers 400 with a fixed detail and no field map
+  'invitation-create': ['email', 'Enter an email address, like name@example.com.'],
   'endpoint-create': ['url', 'Enter an HTTPS URL that HookRelay may call.'],
   'endpoint-update': ['url', 'Enter an HTTPS URL that HookRelay may call.'],
   'subscription-add': ['eventType', 'Use lower-case letters and digits separated by dots, for example order.created.'],

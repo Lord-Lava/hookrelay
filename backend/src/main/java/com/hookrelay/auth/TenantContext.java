@@ -1,5 +1,7 @@
 package com.hookrelay.auth;
 
+import java.util.Optional;
+
 public final class TenantContext {
   private static final ThreadLocal<ProjectIdentity> CURRENT = new ThreadLocal<>();
 
@@ -15,6 +17,11 @@ public final class TenantContext {
       throw new AuthenticationRequiredException("Tenant context is not available for this request");
     }
     return identity;
+  }
+
+  /** The current request's identity, or empty outside an authenticated project request. */
+  public static Optional<ProjectIdentity> current() {
+    return Optional.ofNullable(CURRENT.get());
   }
 
   public static void clear() {

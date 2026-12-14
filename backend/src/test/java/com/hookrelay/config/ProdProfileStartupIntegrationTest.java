@@ -126,8 +126,9 @@ class ProdProfileStartupIntegrationTest {
   /**
    * Every setting the {@code prod} profile requires, except the signing key: the database, a
    * virtual host with its own (non-default) broker user, random listener ports and an explicit
-   * decision for the three switches that {@code application-prod.yml} leaves unresolved (the two
-   * operator switches and, from step A.2 of {@code docs/AUTH_PLAN.md}, the console API).
+   * decision for the four switches that {@code application-prod.yml} leaves unresolved (the two
+   * operator switches, from step A.2 of {@code docs/AUTH_PLAN.md} the console API and, from {@code
+   * docs/EMAIL_PLAN.md} E2, transactional email).
    */
   private static List<String> productionArguments(IsolatedDatabase database, String prefix) {
     String virtualHost = SharedContainers.newVhost(prefix);
@@ -147,6 +148,7 @@ class ProdProfileStartupIntegrationTest {
     arguments.add("--FANOUT_ENABLED=false");
     arguments.add("--DELIVERY_DISPATCHER_ENABLED=false");
     arguments.add("--HOOKRELAY_CONSOLE_ENABLED=false");
+    arguments.add("--HOOKRELAY_EMAIL_ENABLED=false");
     return arguments;
   }
 

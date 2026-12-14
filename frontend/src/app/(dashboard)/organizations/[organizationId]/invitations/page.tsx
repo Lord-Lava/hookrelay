@@ -10,7 +10,7 @@ import { ForbiddenView, PageProblemView } from '#components/ProblemView/ProblemV
 import { CURSOR_PATTERN } from '#server/backend/client.ts';
 import { INVITATION_PAGE_LIMIT, listInvitations } from '#server/dal/invitations.ts';
 import { load, loadOrganization, organizationParam } from '#server/dal/pages.ts';
-import { can, canRevokeInvitation, invitableRoles } from '#server/permissions.ts';
+import { can, canResendInvitation, canRevokeInvitation, invitableRoles } from '#server/permissions.ts';
 
 import { createInvitationAction, revokeInvitationAction } from './actions.ts';
 import styles from './invitations.module.css';
@@ -79,6 +79,7 @@ export default async function InvitationsPage({ params, searchParams }: Props) {
                 when the last invitation is revoked and the empty state replaces the table. */}
             <InvitationTable
               revoke={revokeInvitationAction}
+              resend={createInvitationAction}
               rows={loaded.value.invitations.map((invitation) => ({
                 id: invitation.id,
                 email: invitation.email,
@@ -86,7 +87,9 @@ export default async function InvitationsPage({ params, searchParams }: Props) {
                 status: invitation.status,
                 createdByEmail: invitation.createdByEmail,
                 expiresAt: invitation.expiresAt,
+                delivery: invitation.delivery,
                 revocable: canRevokeInvitation(organization.role, invitation.role),
+                resendable: canResendInvitation(organization.role, invitation.role),
               }))}
               {...(cursor === undefined
                 ? { empty: <EmptyState icon={MailPlus} title="No open invitations" text="No open invitations. Invite someone above." /> }

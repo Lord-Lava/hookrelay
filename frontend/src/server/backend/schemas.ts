@@ -66,6 +66,15 @@ export const invitationCreatorSchema = z.object({
   email: z.string().max(320).nullable(),
 });
 
+/**
+ * The state of an invitation's newest invitation email (docs/EMAIL_PLAN.md section 10.1). SENT is
+ * the email provider's acceptance, not proof of delivery to the inbox.
+ */
+export const invitationDeliverySchema = z.object({
+  status: z.enum(['QUEUED', 'SENT', 'FAILED', 'NOT_SENT']),
+  updatedAt: instant.nullable(),
+});
+
 /** An open invitation (step A.4); it never carries the token. */
 export const invitationSchema = z.object({
   id: z.uuid(),
@@ -75,6 +84,7 @@ export const invitationSchema = z.object({
   createdAt: instant,
   expiresAt: instant,
   createdBy: invitationCreatorSchema,
+  delivery: invitationDeliverySchema,
 });
 
 export const invitationListSchema = z.object({
@@ -82,10 +92,9 @@ export const invitationListSchema = z.object({
   nextCursor,
 });
 
-/** The 201 of invitation creation: the only response that ever holds the accept link. */
+/** The 201 of invitation creation; the accept link goes to the invited address by email only (E3). */
 export const createdInvitationSchema = z.object({
   invitation: invitationSchema,
-  acceptUrl: z.string().max(2048),
 });
 
 export const invitationAcceptedSchema = z.object({
@@ -214,6 +223,7 @@ export const contractChecks: readonly [
   Exact<z.infer<typeof organizationListSchema>, components['schemas']['OrganizationList']>,
   Exact<z.infer<typeof memberSchema>, components['schemas']['Member']>,
   Exact<z.infer<typeof memberListSchema>, components['schemas']['MemberList']>,
+  Exact<z.infer<typeof invitationDeliverySchema>, components['schemas']['InvitationDelivery']>,
   Exact<z.infer<typeof invitationSchema>, components['schemas']['Invitation']>,
   Exact<z.infer<typeof invitationListSchema>, components['schemas']['InvitationList']>,
   Exact<z.infer<typeof createdInvitationSchema>, components['schemas']['CreatedInvitation']>,
@@ -230,4 +240,4 @@ export const contractChecks: readonly [
   Exact<z.infer<typeof auditActorSchema>, components['schemas']['AuditActor']>,
   Exact<z.infer<typeof auditEventSchema>, components['schemas']['AuditEvent']>,
   Exact<z.infer<typeof auditEventListSchema>, components['schemas']['AuditEventList']>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];

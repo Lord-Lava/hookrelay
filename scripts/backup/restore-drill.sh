@@ -383,7 +383,7 @@ SQL
 		-e SPRING_PROFILES_ACTIVE=prod -e "SPRING_DATASOURCE_URL=jdbc:postgresql://$name-db:5432/hookrelay" \
 		-e "SPRING_DATASOURCE_USERNAME=$app_role" -e "SPRING_RABBITMQ_HOST=$name-rabbit" -e SPRING_RABBITMQ_USERNAME=hookrelay \
 		-e SIGNING_KEY_VERSION=drill -e FANOUT_ENABLED=false -e DELIVERY_DISPATCHER_ENABLED=false -e RETENTION_ENABLED=false \
-		-e HOOKRELAY_CONSOLE_ENABLED=false -e HOOKRELAY_ENVIRONMENT=drill "$app_image" >/dev/null
+		-e HOOKRELAY_CONSOLE_ENABLED=false -e HOOKRELAY_EMAIL_ENABLED=false -e HOOKRELAY_ENVIRONMENT=drill "$app_image" >/dev/null
 	for _ in $(seq 1 120); do
 		app_readiness=$(http_status "$name-app" 9090 /actuator/health/readiness)
 		[ "$app_readiness" != 200 ] || break

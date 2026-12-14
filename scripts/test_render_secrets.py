@@ -44,6 +44,11 @@ def client_secret():
     return base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b'=').decode('ascii')
 
 
+def resend_key():
+    """A synthetic Resend API key of the documented shape (re_ and letters, digits, underscores)."""
+    return 're_' + secrets.token_hex(8) + '_' + secrets.token_hex(12)
+
+
 def store_values(**overrides):
     """A complete synthetic store: name -> value (None removes a name)."""
     values = {
@@ -278,6 +283,49 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(present, (self.target / 'keycloak-smtp-password').exists())
                 self.assertNoValuePrinted(result, values)
+
+    def test_givenOptionalResendApiKey_whenRendered_thenRenderedOnlyWhenInTheStore(self):
+        for present in (False, True):
+            with self.subTest(present=present):
+                # Given: the backend's Resend key (docs/EMAIL_PLAN.md Section 12.1), synthetic
+                values = store_values(**({'resend-api-key': resend_key()} if present else {}))
+
+                # When
+                result = self.render_file_provider(values)
+
+                # Then: deploy/compose.email.yml mounts it into the backend with HOOKRELAY_EMAIL_ENABLED=true
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(present, (self.target / 'resend-api-key').exists())
+                if present:
+                    self.assertEqual(0o444, mode(self.target / 'resend-api-key'))
+                    self.assertIn('rendered resend-api-key', result.stdout)
+                self.assertNoValuePrinted(result, values)
+
+    def test_givenResendApiKeyOfTheWrongShape_whenRendered_thenRefused(self):
+        shared = resend_key()
+        cases = (
+            ('no re_ prefix', {'resend-api-key': secrets.token_hex(20)}, 'must be a Resend API key'),
+            ('short', {'resend-api-key': 're_' + 'a' * 19}, 'must be a Resend API key'),
+            ('dash', {'resend-api-key': 're_' + secrets.token_hex(10) + '-x'}, 'must be a Resend API key'),
+            ('two lines', {'resend-api-key': resend_key() + '\n' + resend_key()}, 'one non-empty line'),
+            ('Keycloak SMTP password reused', {'resend-api-key': shared, 'keycloak-smtp-password': shared},
+             'must differ from keycloak-smtp-password'),
+            ("Alertmanager's SMTP password reused", {'resend-api-key': shared, 'alertmanager-smtp-password': shared},
+             'must differ from alertmanager-smtp-password'),
+        )
+        for label, overrides, message in cases:
+            with self.subTest(label):
+                # Given
+                values = store_values(**overrides)
+
+                # When
+                result = self.render_file_provider(values)
+
+                # Then
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn(message, result.stderr)
+                self.assertNoValuePrinted(result, {name: value for name, value in values.items() if len(value) >= 8})
+                self.assertFalse(self.target.exists())
 
     # ==================== MONITORING SECRETS (ADR-040) ====================
 

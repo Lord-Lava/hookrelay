@@ -321,7 +321,8 @@ flowchart TD
     r7 --> r8["R8 organization_audit: older than 400 d, each batch<br/>with SET LOCAL hookrelay.audit_purge = 'on' (step A.3)"]
     r8 --> r9["R9 closed_invitations: invitations accepted, revoked or expired<br/>more than 30 d ago, through idx_invitations_closed (step A.4)"]
     r9 --> r10["R10 expired_console_limits: console_request_limits and console_action_limits<br/>rows whose window ended more than 1 d ago (step A.8)"]
-    r10 --> summary["hookrelay.retention.deleted{table}, hookrelay.retention.run,<br/>one INFO summary line"]
+    r10 --> r11["R11 email_messages: terminal rows (sent, failed, cancelled) more than<br/>email-message-age (30 d) after their terminal transition, through idx_email_messages_terminal (EMAIL_PLAN 14.1)"]
+    r11 --> summary["hookrelay.retention.deleted{table}, hookrelay.retention.run,<br/>one INFO summary line"]
 ```
 
 Deleting an event frees its `Idempotency-Key`, so the key is honoured for at least 30 days after

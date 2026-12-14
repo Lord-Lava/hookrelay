@@ -79,6 +79,16 @@ inhibit_rules:
   # (at most about 5 minutes later) turns the check up. It silences the heartbeat and nothing else.
   - source_matchers: [alertname="HookRelayAlertEmailFailing"]
     target_matchers: [alertname="HookRelayAlertingHeartbeat"]
+  # Transactional email (docs/EMAIL_PLAN.md Section 13.3): an exhausted quota or budget, and a refused
+  # API key or sending domain, hold every waiting message by design, so the queue-age alerts are their
+  # symptom; the hold's own alert names the cause and the action. The queue-age alerts stay active
+  # without a hold (an outage, a stalled loop), and the holds silence nothing else.
+  - source_matchers: [alertname="HookRelayEmailQuotaOrBudgetExhausted"]
+    target_matchers:
+      - alertname=~"HookRelayEmailQueueAgeWarning|HookRelayEmailQueueAgeCritical"
+  - source_matchers: [alertname="HookRelayEmailProviderAuthFailing"]
+    target_matchers:
+      - alertname=~"HookRelayEmailQueueAgeWarning|HookRelayEmailQueueAgeCritical"
 
 receivers:
   - name: page

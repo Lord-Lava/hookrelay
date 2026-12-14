@@ -1,8 +1,7 @@
 package com.hookrelay.delivery.application;
 
+import com.hookrelay.common.InstanceIds;
 import com.hookrelay.delivery.repository.DeliveryStore;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.regex.Pattern;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -72,8 +71,6 @@ public record DeliveryDispatcherProperties(
   /** The alphabet and length {@code DeliveryStore.claim} accepts for a lease owner. */
   static final Pattern INSTANCE_ID = Pattern.compile("[A-Za-z0-9._:-]{1,80}");
 
-  private static final int MAX_INSTANCE_ID_LENGTH = 80;
-
   private static final int MAX_BATCHES_PER_TICK = 100;
 
   private static final Duration DEFAULT_MIN_CLAIM_INTERVAL = Duration.ofMillis(25);
@@ -141,32 +138,10 @@ public record DeliveryDispatcherProperties(
   }
 
   /**
-   * {@code <hostname>-<pid>}: the host name from {@code HOSTNAME} (set in containers) or the local
-   * host lookup, with every character outside {@code [A-Za-z0-9._:-]} replaced by {@code -} and
-   * shortened so that the result fits 80 characters. The fan-out consumer names itself with it in
-   * {@code fanout_rejections.consumer_instance}.
+   * {@code <hostname>-<pid>} ({@link InstanceIds#defaultInstanceId()}). The fan-out consumer names
+   * itself with it in {@code fanout_rejections.consumer_instance}.
    */
   public static String defaultInstanceId() {
-    String pidSuffix = "-" + ProcessHandle.current().pid();
-    String host = sanitize(hostName());
-    int room = MAX_INSTANCE_ID_LENGTH - pidSuffix.length();
-    return (host.length() > room ? host.substring(0, room) : host) + pidSuffix;
-  }
-
-  private static String hostName() {
-    String fromEnvironment = System.getenv("HOSTNAME");
-    if (fromEnvironment != null && !fromEnvironment.isBlank()) {
-      return fromEnvironment;
-    }
-    try {
-      return InetAddress.getLocalHost().getHostName();
-    } catch (UnknownHostException e) {
-      return "unknown-host";
-    }
-  }
-
-  private static String sanitize(String host) {
-    String sanitized = host.replaceAll("[^A-Za-z0-9._:-]", "-");
-    return sanitized.isEmpty() ? "unknown-host" : sanitized;
+    return InstanceIds.defaultInstanceId();
   }
 }

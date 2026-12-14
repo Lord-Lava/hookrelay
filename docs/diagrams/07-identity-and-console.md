@@ -404,9 +404,10 @@ sequenceDiagram
         S->>S: token = hri_ + base64url(32 SecureRandom bytes)
         S->>PG: INSERT organization_invitations (token_hash = hex SHA-256(token), expires_at = now() + ttl)
         S->>PG: INSERT audit INVITATION_CREATED, details role (never the address)
+        S->>PG: INSERT email_messages INVITATION (due now) and INVITATION_REMINDER (72 h later), link with the token in the fragment only inside the encrypted envelope (docs/EMAIL_PLAN.md E3)
         Note over S,PG: COMMIT releases the address lock
     end
-    C-->>B: 201 invitation and acceptUrl (dashboard-base-url/invitations/accept, token in the fragment), no-store
+    C-->>B: 201 invitation with delivery QUEUED, no token and no link, no-store
 ```
 
 Listing (`GET`, `INVITATION_MANAGE`) returns the open invitations, pending and expired, newest

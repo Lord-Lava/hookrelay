@@ -29,6 +29,14 @@ public enum ConsoleAction {
   INVITATION_CREATE("invitation-create", Subject.ORGANIZATION, 30, Duration.ofHours(1), false),
 
   /**
+   * The same creation, per inviting user: 50 per 24 h, charged on success after {@code
+   * invitation-create} ({@code docs/EMAIL_PLAN.md} Section 15, decision D-E23): every invitation
+   * now sends an email, so one compromised account cannot spread invitation mail over many
+   * organizations.
+   */
+  INVITATION_EMAIL_USER("invitation-email-user", Subject.USER, 50, Duration.ofHours(24), false),
+
+  /**
    * {@code POST /v1/console/invitations/accept}, per user: 20 per hour, charged on attempt so that
    * failed token guesses count.
    */

@@ -2,6 +2,7 @@ package com.hookrelay.organization.api;
 
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.console.Role;
+import com.hookrelay.notification.domain.EmailAddresses;
 import com.hookrelay.organization.domain.Invitation;
 import java.util.Locale;
 
@@ -22,11 +23,15 @@ public record InvitationRequest(String email, String role) {
           + Invitation.MIN_EMAIL_LENGTH
           + " to "
           + Invitation.MAX_EMAIL_LENGTH
-          + " printable ASCII characters with exactly one @ that is neither first nor last";
+          + " printable ASCII characters with exactly one @ that is neither first nor last, and"
+          + " none of "
+          + EmailAddresses.STRUCTURAL;
 
   /**
    * The address trimmed and in lower case: the subset of an RFC 5322 addr-spec the console accepts,
-   * printable ASCII without white space, exactly one {@code @} with characters on both sides.
+   * printable ASCII without white space, exactly one {@code @} with characters on both sides, and
+   * none of the header characters of {@link EmailAddresses} (review M1: such an address could not
+   * be mailed, so it is refused here with a 400 instead of failing the request later).
    *
    * @throws InvalidRequestException otherwise, with a detail that does not echo the value
    */
@@ -41,7 +46,8 @@ public record InvitationRequest(String email, String role) {
         || !trimmed.chars().allMatch(InvitationRequest::printableAscii)
         || at <= 0
         || at != trimmed.lastIndexOf('@')
-        || at == trimmed.length() - 1) {
+        || at == trimmed.length() - 1
+        || !EmailAddresses.isValid(trimmed)) {
       throw new InvalidRequestException(EMAIL_DETAIL);
     }
     return trimmed.toLowerCase(Locale.ROOT);

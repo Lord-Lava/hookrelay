@@ -4,7 +4,7 @@ import { after, before, beforeEach, describe, test } from 'node:test';
 import { isBackendError } from '#server/backend/problems.ts';
 import type { BackendProblem } from '#server/backend/problems.ts';
 import type { Bff } from '#server/bff.ts';
-import { acceptInvitation, createInvitation, isAcceptUrl, listInvitations, revokeInvitation } from '#server/dal/invitations.ts';
+import { acceptInvitation, createInvitation, listInvitations, revokeInvitation } from '#server/dal/invitations.ts';
 import { changeMemberRole, listMembers, removeMember } from '#server/dal/members.ts';
 import { createOrganization, getOrganization, listOrganizations, renameOrganization } from '#server/dal/organizations.ts';
 import { emailVerificationRedirect, pageProblem } from '#server/dal/render.ts';
@@ -37,6 +37,7 @@ const INVITATION = {
   createdAt: CREATED_AT,
   expiresAt: '2026-12-15T10:15:30Z',
   createdBy: { userId: USER_ID, email: 'ana@acme.example' },
+  delivery: { status: 'QUEUED', updatedAt: CREATED_AT },
 };
 
 let oidc: FakeOidc;
@@ -222,14 +223,12 @@ describe('members', () => {
 // ==================== INVITATION TESTS ====================
 
 describe('invitations', () => {
-  const acceptUrl = `${DASHBOARD_ORIGIN}/invitations/accept#token=${TOKEN}`;
-
-  test('givenCreatedInvitation_whenCreated_thenAcceptUrlAndDtoWithoutCreatorId', async () => {
-    // Given
-    consoleApi.answer = () => ({ status: 201, json: { invitation: INVITATION, acceptUrl } });
+  test('givenCreatedInvitation_whenCreated_thenDtoWithoutLinkOrCreatorId', async () => {
+    // Given: since docs/EMAIL_PLAN.md E3 the accept link goes to the invitee by email only
+    consoleApi.answer = () => ({ status: 201, json: { invitation: INVITATION } });
 
     // When
-    const result = await createInvitation(call, ORGANIZATION_ID, { email: 'chen@acme.example', role: 'developer' }, DASHBOARD_ORIGIN);
+    const result = await createInvitation(call, ORGANIZATION_ID, { email: 'chen@acme.example', role: 'developer' });
 
     // Then
     assert.deepEqual(result, {
@@ -243,31 +242,54 @@ describe('invitations', () => {
           createdAt: CREATED_AT,
           expiresAt: '2026-12-15T10:15:30Z',
           createdByEmail: 'ana@acme.example',
+          delivery: 'QUEUED',
         },
-        acceptUrl,
       },
     });
     assert.deepEqual(JSON.parse(lastRequest().body), { email: 'chen@acme.example', role: 'developer' });
   });
 
-  const foreignLinks: ReadonlyArray<readonly [name: string, url: string]> = [
-    ['givenAcceptUrlOfAnotherOrigin_whenCreated_thenInvalidResponse', `https://evil.example/invitations/accept#token=${TOKEN}`],
-    ['givenAcceptUrlWithTokenInQuery_whenCreated_thenInvalidResponse', `${DASHBOARD_ORIGIN}/invitations/accept?token=${TOKEN}`],
-    ['givenAcceptUrlWithMalformedToken_whenCreated_thenInvalidResponse', `${DASHBOARD_ORIGIN}/invitations/accept#token=hri_short`],
-  ];
-  for (const [name, url] of foreignLinks) {
-    test(name, async () => {
-      // Given
-      consoleApi.answer = () => ({ status: 201, json: { invitation: INVITATION, acceptUrl: url } });
+  test('givenOlderBackendWithoutDelivery_whenCreated_thenInvalidResponse', async () => {
+    // Given: a backend from before E3 (the BFF and the backend deploy together, D-E20)
+    const older: Record<string, unknown> = { ...INVITATION };
+    delete older['delivery'];
+    consoleApi.answer = () => ({ status: 201, json: { invitation: older, acceptUrl: `${DASHBOARD_ORIGIN}/invitations/accept#token=${TOKEN}` } });
 
-      // When / Then
-      await assert.rejects(
-        createInvitation(call, ORGANIZATION_ID, { email: 'chen@acme.example', role: 'developer' }, DASHBOARD_ORIGIN),
-        (error: unknown) => isBackendError(error),
-      );
-      assert.equal(isAcceptUrl(url, DASHBOARD_ORIGIN), false);
+    // When / Then
+    await assert.rejects(
+      createInvitation(call, ORGANIZATION_ID, { email: 'chen@acme.example', role: 'developer' }),
+      (error: unknown) => isBackendError(error),
+    );
+  });
+
+  test('givenEveryDeliveryState_whenListed_thenEachStatusKept', async () => {
+    // Given
+    const statuses = ['QUEUED', 'SENT', 'FAILED', 'NOT_SENT'] as const;
+    consoleApi.answer = () => ({
+      status: 200,
+      json: {
+        invitations: statuses.map((status) => ({ ...INVITATION, delivery: { status, updatedAt: status === 'NOT_SENT' ? null : CREATED_AT } })),
+        nextCursor: null,
+      },
     });
-  }
+
+    // When
+    const page = await listInvitations(call, ORGANIZATION_ID, { limit: 50 });
+
+    // Then
+    assert.deepEqual(page.ok ? page.value.invitations.map((invitation) => invitation.delivery) : [], [...statuses]);
+  });
+
+  test('givenUnknownDeliveryState_whenListed_thenInvalidResponse', async () => {
+    // Given
+    consoleApi.answer = () => ({
+      status: 200,
+      json: { invitations: [{ ...INVITATION, delivery: { status: 'BOUNCED', updatedAt: CREATED_AT } }], nextCursor: null },
+    });
+
+    // When / Then
+    await assert.rejects(listInvitations(call, ORGANIZATION_ID, { limit: 50 }), (error: unknown) => isBackendError(error));
+  });
 
   test('givenInvitationPage_whenListedAndRevoked_thenKeysetQueryAndDelete', async () => {
     // Given

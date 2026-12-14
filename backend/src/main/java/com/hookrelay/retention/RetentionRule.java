@@ -31,7 +31,13 @@ public enum RetentionRule {
    * more than {@link RetentionStore#EXPIRED_CONSOLE_LIMIT_AGE} ago (step A.8 of {@code
    * docs/AUTH_PLAN.md}).
    */
-  EXPIRED_CONSOLE_LIMITS("expired_console_limits");
+  EXPIRED_CONSOLE_LIMITS("expired_console_limits"),
+  /**
+   * R11: terminal {@code email_messages} rows older than {@code email-message-age} after their
+   * terminal transition ({@code docs/EMAIL_PLAN.md} Section 14.1). Rows that are not terminal are
+   * never selected.
+   */
+  EMAIL_MESSAGES("email_messages");
 
   private final String code;
 
