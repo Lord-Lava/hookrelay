@@ -14,7 +14,8 @@ together with its record. Every direct dependency of the dashboard (frontend/pac
 dependencies and devDependencies, step F.1 of docs/FRONTEND_PLAN.md) needs an admission table row
 in docs/dependency-review.md whose first two cells are the package name in backticks and its exact
 version, so a version bump cannot merge without its review; so does every direct dependency of the
-developer documentation site (docs-site/package.json, step DD.1 of docs/DEVELOPER_DOCS_PLAN.md). Standard library only (Python 3.11+);
+developer documentation site (docs-site/package.json, step DD.1 of docs/DEVELOPER_DOCS_PLAN.md) and
+of its deploy project (docs-site/deploy/package.json, Wrangler, step DD.5). Standard library only (Python 3.11+);
 exit status 1 on any problem.
 """
 import json
@@ -29,6 +30,7 @@ REVIEW = 'docs/dependency-review.md'
 STACK_VERSIONS = 'docs/stack-versions.md'
 FRONTEND_PACKAGE = 'frontend/package.json'
 DOCS_SITE_PACKAGE = 'docs-site/package.json'
+DOCS_DEPLOY_PACKAGE = 'docs-site/deploy/package.json'
 FRONTEND_SECTIONS = ('dependencies', 'devDependencies')
 
 # Catalog version key -> lowercase token that must appear in a review heading and in stack-versions.
@@ -97,6 +99,7 @@ def check(root: Path) -> list[str]:
         problems.append(f'{REVIEW}: no "Netty decision" heading (L-26 decision record required)')
     problems.extend(frontend_problems(root, review_text))
     problems.extend(frontend_problems(root, review_text, DOCS_SITE_PACKAGE, 'documentation site'))
+    problems.extend(frontend_problems(root, review_text, DOCS_DEPLOY_PACKAGE, 'documentation deploy'))
     return problems
 
 

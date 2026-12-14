@@ -20,6 +20,12 @@ scripts/check-frontend.py) applied to docs-site/ with this site's allowlists:
                        overrides key
    9 audit-exception   an entry of docs-site/audit-exceptions.json is malformed or expired
   10 licence           a package's licence fails the allowlist below
+  11 deploy-only       docs-site/deploy/ (step DD.5, the deploy jobs' Wrangler) has a dependency other
+                       than exactly wrangler, any devDependencies or scripts, or an .npmrc without
+                       ignore-scripts=true and registry=https://registry.npmjs.org/
+
+Rules 1 to 5, 7, 8 and 10 apply to docs-site/deploy/ too, with its own install-script allowlist (the
+packages whose scripts never run there: npm ci --ignore-scripts in the deploy jobs).
 
 The third-party notices of the shipped JavaScript and CSS are produced and checked by the site's
 build (docs-site/scripts/third-party-notices.ts fails the build on a gap). --summary writes
@@ -48,6 +54,17 @@ INSTALL_SCRIPT_ALLOWLIST: dict[str, str] = {
                               'never installed on Linux, and its script only rebuilds the prebuilt binary '
                               'it ships (docs/dependency-review.md, "Developer documentation site")'),
 }
+
+DEPLOY = 'docs-site/deploy'
+# The deploy project's packages allowed to declare an install script; none runs (ignore-scripts in its
+# .npmrc and npm ci --ignore-scripts in the deploy jobs), and Wrangler's pages deploy works without them
+# (docs/dependency-review.md, "Developer documentation deploy: Wrangler").
+DEPLOY_INSTALL_SCRIPT_ALLOWLIST: dict[str, str] = {
+    'node_modules/esbuild': "downloads or verifies esbuild's platform binary; the optional @esbuild/* package supplies it",
+    'node_modules/workerd': "verifies workerd's platform binary for local development (wrangler dev), never used by pages deploy",
+    'node_modules/fsevents': 'optional macOS-only file watcher; never installed on the Linux runners',
+}
+DEPLOY_NPMRC_REQUIRED = ('ignore-scripts=true', 'registry=https://registry.npmjs.org/')
 
 # Rule 6. Each pattern with the reason it is banned.
 FORBIDDEN_SOURCE = (
@@ -84,6 +101,12 @@ PACKAGE_LICENCES = (
 )
 LICENCE_POLICY = LicencePolicy(runtime=RUNTIME_LICENCES, development=DEVELOPMENT_ONLY_LICENCES,
                                packages=PACKAGE_LICENCES)
+# The deploy project: Wrangler runs in the deploy jobs only and nothing of it is published. CC0-1.0 is
+# @speed-highlight/core (Wrangler's error-output highlighter); sharp's optional libvips binaries are
+# Miniflare's, never loaded by pages deploy.
+DEPLOY_LICENCE_POLICY = LicencePolicy(
+    runtime=dict(RUNTIME_LICENCES, **{'CC0-1.0': 'public-domain dedication (@speed-highlight/core)'}),
+    development={}, packages=PACKAGE_LICENCES[1:])
 
 
 def check_sources(site, violations):
@@ -112,7 +135,31 @@ def check(root, today=None):
         npm_lock_policy.check_lock(SITE, lock, LICENCE_POLICY, INSTALL_SCRIPT_ALLOWLIST, violations)
     check_sources(site, violations)
     npm_lock_policy.check_exceptions(root, SITE, today, violations)
+    check_deploy(root, violations)
     return violations
+
+
+def check_deploy(root, violations):
+    """Rules 1 to 5, 7, 8, 10 and 11 for docs-site/deploy/."""
+    directory = root / DEPLOY
+    package = read_json(root, f'{DEPLOY}/package.json', violations, 1)
+    lock = read_json(root, f'{DEPLOY}/package-lock.json', violations, 2)
+    if isinstance(package, dict):
+        npm_lock_policy.check_manifest(DEPLOY, package, violations, OVERRIDES_REASON)
+        npm_lock_policy.check_settings(DEPLOY, directory, package, violations, PEER_REASON)
+        relative = f'{DEPLOY}/package.json'
+        if list(package.get('dependencies') or {}) != ['wrangler'] or package.get('devDependencies') \
+                or package.get('optionalDependencies') or package.get('peerDependencies'):
+            violations.append(Violation(11, relative, 'has dependencies other than exactly wrangler'))
+        if 'scripts' in package:
+            violations.append(Violation(11, relative, 'has a "scripts" key; the deploy jobs run Wrangler only'))
+    npmrc = directory / '.npmrc'
+    settings = {line.strip() for line in npmrc.read_text(encoding='utf-8').splitlines()} if npmrc.is_file() else set()
+    for required in DEPLOY_NPMRC_REQUIRED:
+        if required not in settings:
+            violations.append(Violation(11, f'{DEPLOY}/.npmrc', f'does not set {required}'))
+    if isinstance(lock, dict):
+        npm_lock_policy.check_lock(DEPLOY, lock, DEPLOY_LICENCE_POLICY, DEPLOY_INSTALL_SCRIPT_ALLOWLIST, violations)
 
 
 def main(argv=None):

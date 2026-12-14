@@ -1,10 +1,11 @@
 name: Docs site gates
 # The developer documentation site's gates (step DD.1 of docs/DEVELOPER_DOCS_PLAN.md, Section 8.2;
-# ADR-039), called by verify.yml on pull requests and pushes to main, and later (DD.5) by
-# docs-deploy.yml before any upload. Never called from Release: verify.yml skips its call when it
+# ADR-039), called by verify.yml on pull requests and pushes to main, and by docs-deploy.yml (DD.5)
+# before any upload, with the release tag and guard's docs commit (docs_commit: every checkout and
+# DOCS_COMMIT use it; empty, the calling run's commit). Never called from Release: verify.yml skips its call when it
 # runs as Release's called workflow (D-DD25), so a documentation failure cannot block a product
 # release. No secret is passed in or used: the callers have no `secrets` key, and nothing here
-# deploys (D-DD23; deployment is DD.5).
+# deploys (D-DD23; deployment is docs-deploy.yml's own jobs, DD.5).
 #
 # Jobs: docs-site installs the locked tree without lifecycle scripts, verifies signatures and the
 # tree, lints (the brand check of D-DD29, the content lint and ESLint with its Astro support, no
@@ -35,6 +36,11 @@ on:
         required: false
         type: string
         default: ''
+      docs_commit:
+        description: 'Full SHA of the docs commit to check out and build (empty: the calling run''s commit); docs-deploy.yml passes guard''s docs_sha'
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 env:
@@ -52,6 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.docs_commit || github.sha }}
           persist-credentials: false
           # The whole history with its tags: a release build reads its contract sources and backend
           # tests at the tag, and every build's changelog check needs an entry per documented release
@@ -85,7 +92,7 @@ jobs:
         env:
           DOCS_RELEASE_TAG: ${{ inputs.release_tag }}
           DOCS_CONTRACT_REF: ${{ inputs.release_tag }}
-          DOCS_COMMIT: ${{ github.sha }}
+          DOCS_COMMIT: ${{ inputs.docs_commit || github.sha }}
         run: npm run build
       - name: Allowlist, claims register, forbidden claims, completeness, request samples, changelog, future references, publication scanner and CSP checks
         env:
@@ -129,6 +136,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.docs_commit || github.sha }}
           persist-credentials: false
           # A release run reads the receiver contract's vectors at the tag (Section 8.3).
           fetch-depth: ${{ inputs.release_tag != '' && '0' || '1' }}
@@ -179,6 +187,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.docs_commit || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

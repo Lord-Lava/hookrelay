@@ -81,6 +81,7 @@ LABEL_ALIASES = {
     'starlight': 'Starlight',
     'eslint (docs site)': 'ESLint (docs site)',
     'lighthouse': 'Lighthouse',
+    'wrangler': 'Wrangler',
     'go (docs samples)': 'Go',
 }
 SKIPPED_LABELS = frozenset()
@@ -142,7 +143,10 @@ TEXT_SOURCES = (
      r"^\s*python: 'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}',$"),
     ('docs-site/scripts/run-samples.ts', 'Java', r"^\s*java: 'eclipse-temurin:([0-9][0-9._+]*)-jdk-noble@sha256:[0-9a-f]{64}',$"),
     ('docs-site/scripts/run-samples.ts', 'Go', r"^\s*go: 'golang:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}',$"),
+    ('docs-site/deploy/.nvmrc', 'Node.js', r'\A([0-9]+\.[0-9]+\.[0-9]+)\n?\Z'),
     ('scripts/docs-site-sbom.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
+    # The secret scan of the uploaded documentation tree (step DD.5): the same pinned Trivy image.
+    ('scripts/docs-site-secret-scan.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
     # Release workflow (remediation step R8.2): its JDK, Trivy cache key and the cosign release the
     # SHA-pinned installer installs must match the documented versions.
     ('.github/workflows/release.yml', 'Java', r"java-version:\s*'([^']+)'"),
@@ -222,6 +226,9 @@ FRONTEND_PACKAGE = 'frontend/package.json'
 FRONTEND_LOCK = 'frontend/package-lock.json'
 DOCS_SITE_PACKAGE = 'docs-site/package.json'
 DOCS_SITE_LOCK = 'docs-site/package-lock.json'
+# Wrangler only, for docs-deploy.yml's deploy jobs (step DD.5).
+DOCS_DEPLOY_PACKAGE = 'docs-site/deploy/package.json'
+DOCS_DEPLOY_LOCK = 'docs-site/deploy/package-lock.json'
 JSON_SOURCES = (
     ('postman/newman/package.json', 'Newman', ('dependencies', 'newman'), ''),
     ('postman/newman/package-lock.json', 'Newman', ('packages', 'node_modules/newman', 'version'), ''),
@@ -260,6 +267,13 @@ JSON_SOURCES = (
     )
     for source in ((DOCS_SITE_PACKAGE, label, (section, name), ''),
                    (DOCS_SITE_LOCK, label, ('packages', f'node_modules/{name}', 'version'), ''))
+) + (
+    # The deploy jobs' Wrangler and their Node.js and npm (step DD.5, docs-site/deploy/).
+    (DOCS_DEPLOY_PACKAGE, 'Node.js', ('engines', 'node'), ''),
+    (DOCS_DEPLOY_PACKAGE, 'npm', ('engines', 'npm'), ''),
+    (DOCS_DEPLOY_PACKAGE, 'npm', ('packageManager',), 'npm@'),
+    (DOCS_DEPLOY_PACKAGE, 'Wrangler', ('dependencies', 'wrangler'), ''),
+    (DOCS_DEPLOY_LOCK, 'Wrangler', ('packages', 'node_modules/wrangler', 'version'), ''),
 )
 EXACT_VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+')
 

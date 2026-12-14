@@ -52,6 +52,24 @@ LOCK = {
     },
 }
 NPMRC = 'registry=https://registry.npmjs.org/\nengine-strict=true\nignore-scripts=true\nsave-exact=true\n'
+DEPLOY_PACKAGE = {
+    'name': 'developer-docs-deploy',
+    'private': True,
+    'engines': {'node': '26.15.0', 'npm': '11.21.3'},
+    'dependencies': {'wrangler': '4.173.1'},
+}
+DEPLOY_LOCK = {
+    'lockfileVersion': 3,
+    'packages': {
+        '': {'name': 'developer-docs-deploy'},
+        'node_modules/wrangler': registry_entry('wrangler', '4.173.1', 'MIT OR Apache-2.0'),
+        'node_modules/esbuild': registry_entry('esbuild', '0.27.3', hasInstallScript=True),
+        'node_modules/workerd': registry_entry('workerd', '1.20261201.0', 'Apache-2.0', hasInstallScript=True),
+        'node_modules/@img/sharp-libvips-linux-x64': registry_entry('@img/sharp-libvips-linux-x64', '1.3.5',
+                                                                     'LGPL-3.0-or-later', optional=True),
+        'node_modules/@speed-highlight/core': registry_entry('@speed-highlight/core', '1.2.14', 'CC0-1.0'),
+    },
+}
 EXCEPTION = {
     'advisory': 'GHSA-4x64-245j-54h4', 'package': 'css-what', 'version': '6.2.2',
     'reason': 'Build-time only.', 'compensatingControls': 'Our own SVGs only.', 'owner': 'maintainer',
@@ -64,13 +82,20 @@ class CheckDocsSiteTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name)
+        self.reset()
+
+    def reset(self):
         self.package = copy.deepcopy(PACKAGE)
         self.lock = copy.deepcopy(LOCK)
+        self.deploy_package = copy.deepcopy(DEPLOY_PACKAGE)
+        self.deploy_lock = copy.deepcopy(DEPLOY_LOCK)
         self.files = {
             'docs-site/.nvmrc': '26.15.0\n',
             'docs-site/.npmrc': NPMRC,
             'docs-site/audit-exceptions.json': '[]\n',
             'docs-site/src/components/Claim.astro': '<span>{text}</span>\n',
+            'docs-site/deploy/.nvmrc': '26.15.0\n',
+            'docs-site/deploy/.npmrc': NPMRC,
         }
 
     def tearDown(self):
@@ -80,6 +105,9 @@ class CheckDocsSiteTest(unittest.TestCase):
         files = dict(self.files)
         files['docs-site/package.json'] = json.dumps(self.package)
         files['docs-site/package-lock.json'] = json.dumps(self.lock)
+        if self.deploy_package is not None:
+            files['docs-site/deploy/package.json'] = json.dumps(self.deploy_package)
+            files['docs-site/deploy/package-lock.json'] = json.dumps(self.deploy_lock)
         for relative, text in files.items():
             path = self.root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,6 +184,47 @@ class CheckDocsSiteTest(unittest.TestCase):
         # Given: the sharp binaries pass only as optional packages
         del self.lock['packages']['node_modules/@img/sharp-libvips-linux-x64']['optional']
         self.assertViolation(10, '@img/sharp-libvips-linux-x64')
+
+    # ==================== THE DEPLOY PROJECT (docs-site/deploy/, step DD.5) ====================
+
+    def test_givenDeployLockFileBreakingTheSharedPolicy_whenChecked_thenEachViolation(self):
+        cases = (
+            (3, 'docs-site/deploy/package-lock.json: node_modules/wrangler',
+             lambda: self.deploy_lock['packages']['node_modules/wrangler'].update(resolved='https://mirror.example/wrangler.tgz')),
+            (4, 'docs-site/deploy/package-lock.json: node_modules/esbuild',
+             lambda: self.deploy_lock['packages']['node_modules/esbuild'].pop('integrity')),
+            (5, 'docs-site/deploy/package-lock.json: node_modules/@speed-highlight/core',
+             lambda: self.deploy_lock['packages']['node_modules/@speed-highlight/core'].update(hasInstallScript=True)),
+            (10, 'docs-site/deploy/package-lock.json: node_modules/workerd',
+             lambda: self.deploy_lock['packages']['node_modules/workerd'].update(license='SSPL-1.0')),
+            (1, 'docs-site/deploy/package.json', lambda: self.deploy_package['dependencies'].update(wrangler='^4.173.1')),
+            (7, 'docs-site/deploy/.nvmrc', lambda: self.files.update({'docs-site/deploy/.nvmrc': '26.14.0\n'})),
+        )
+        for rule, fragment, change in cases:
+            with self.subTest(fragment):
+                self.reset()
+                change()
+                self.assertViolation(rule, fragment)
+
+    def test_givenDeployProjectWithMoreThanWranglerOrScriptsRunnable_whenChecked_thenViolation(self):
+        cases = (
+            ('dependencies other than exactly wrangler', lambda: self.deploy_package['dependencies'].update(lodash='4.17.21')),
+            ('dependencies other than exactly wrangler', lambda: self.deploy_package.update(devDependencies={'tsx': '4.21.0'})),
+            ('has a "scripts" key', lambda: self.deploy_package.update(scripts={'postinstall': 'node x.js'})),
+            ('does not set ignore-scripts=true',
+             lambda: self.files.update({'docs-site/deploy/.npmrc': NPMRC.replace('ignore-scripts=true\n', '')})),
+            ('does not set registry=https://registry.npmjs.org/',
+             lambda: self.files.update({'docs-site/deploy/.npmrc': NPMRC.replace('registry=https://registry.npmjs.org/\n', '')})),
+        )
+        for fragment, change in cases:
+            with self.subTest(fragment):
+                self.reset()
+                change()
+                self.assertViolation(11, fragment)
+
+    def test_givenNoDeployProject_whenChecked_thenViolation(self):
+        self.deploy_package = None
+        self.assertViolation(2, 'docs-site/deploy/package-lock.json')
 
     # ==================== SOURCE RULES ====================
 

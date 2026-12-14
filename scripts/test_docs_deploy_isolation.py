@@ -1,0 +1,479 @@
+"""Isolation tests for the developer documentation's deploy workflow (.github/workflows/docs-deploy.yml).
+
+Step DD.5 of docs/DEVELOPER_DOCS_PLAN.md, Section 8.6 ("CI check"): deployment credentials are never
+reachable from pull-request verification, and the deploy jobs run nothing from the repository but a
+locked Wrangler on bytes that passed the checks. The tests read every file under .github/workflows/
+and .github/actions/ with the line reader of scripts/test_ci_cache_workflows.py (standard library only;
+it reads the scalar, flow, block and quoted forms of on:) and assert the ten rules of Section 8.6:
+
+   1 the strings docs-prod, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_PAGES_PROJECT
+     occur in docs-deploy.yml only;
+   2 no environment: key outside docs-deploy.yml (ENVIRONMENT_ALLOWLIST is empty), and none anywhere
+     with an expression value or the name:/url: object form;
+   3 docs-deploy.yml's on: is exactly workflow_dispatch, docs-site-gates.yml's exactly workflow_call;
+   4 docs-deploy.yml has permissions: {} at the top and a permissions block in every job; contents:
+     write only in attach-artefact, actions: read only in quickstart-evidence, no other write;
+   5 exactly deploy-preview and deploy-production declare an environment, the literal docs-prod, with
+     the exact if: of the plan, and they need guard, build and quickstart-evidence (deploy-production
+     also check-preview); build needs guard and gates, and gates calls docs-site-gates.yml with
+     guard's outputs;
+   6 the deploy jobs' steps are exactly the allowlist (checkout of the workflow's own commit, sparse to
+     docs-site/deploy; setup-node from its .nvmrc; npm ci --ignore-scripts there; the download of this
+     run's docs-dist; an inline shell check and unpack; the Wrangler command with exactly six env
+     keys), with no interpreter running a repository path, no local action and no cache;
+   7 secrets: only secrets.CLOUDFLARE_API_TOKEN and secrets.CLOUDFLARE_ACCOUNT_ID, each once in the
+     env of the deploy step of each deploy job; nothing else in docs-deploy.yml, nothing in
+     docs-site-gates.yml, and no secrets key on verify.yml's call of the gates;
+   8 no ${{ inputs. or ${{ github.event.inputs. expression inside any run: of docs-deploy.yml (or of
+     docs-site-gates.yml);
+   9 no download step with run-id, github-token or repository; every checkout of the two files sets
+     persist-credentials: false and checks out only guard's outputs or github.sha (the gates: the
+     docs_commit input or github.sha), never a pull request's head;
+  10 every remote uses: of the two files is pinned by a full 40-character commit SHA.
+Each rule has a violating fixture (a mutation of the committed file) that must fail; the committed
+workflows must pass. verify.yml's checks job runs this file with the other scripts/ tests
+(python3 -m unittest discover -s scripts -p 'test_*.py'), so a pull request that breaks the isolation
+fails before it can merge.
+"""
+import re
+import unittest
+from pathlib import Path
+
+import test_ci_cache_workflows as reader
+
+ROOT = Path(__file__).resolve().parent.parent
+GITHUB = ROOT / '.github'
+DEPLOY = 'docs-deploy.yml'
+GATES = 'docs-site-gates.yml'
+DEPLOY_JOBS = ('deploy-preview', 'deploy-production')
+DEPLOY_CONDITION = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
+                    "&& github.repository == 'Lord-Lava/hookrelay'")
+PROTECTED_STRINGS = ('docs-prod', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_PAGES_PROJECT')
+# Workflow file -> environment names it may declare outside docs-deploy.yml (none today).
+ENVIRONMENT_ALLOWLIST: dict[str, set[str]] = {}
+PINNED = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}')
+WRANGLER = '"$GITHUB_WORKSPACE/docs-site/deploy/node_modules/.bin/wrangler"'
+DEPLOY_COMMAND = (WRANGLER + ' pages deploy "$SITE_DIR" --project-name "$CLOUDFLARE_PAGES_PROJECT" '
+                  '--branch {branch} --commit-hash "$DOCS_SHA"')
+DEPLOY_BRANCHES = {'deploy-preview': 'release-check', 'deploy-production': 'main'}
+DEPLOY_ENV = {
+    'CLOUDFLARE_API_TOKEN': '${{ secrets.CLOUDFLARE_API_TOKEN }}',
+    'CLOUDFLARE_ACCOUNT_ID': '${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
+    'CLOUDFLARE_PAGES_PROJECT': '${{ vars.CLOUDFLARE_PAGES_PROJECT }}',
+    'WRANGLER_SEND_METRICS': "'false'",
+    'SITE_DIR': '${{ runner.temp }}/docs-site',
+    'DOCS_SHA': '${{ needs.guard.outputs.docs_sha }}',
+}
+SECRET_LINES = {f'          {name}: {DEPLOY_ENV[name]}' for name in ('CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')}
+DEPLOY_CHECKOUT = {'ref': '${{ github.sha }}', 'sparse-checkout': 'docs-site/deploy',
+                   'sparse-checkout-cone-mode': 'false', 'persist-credentials': 'false'}
+DEPLOY_SETUP_NODE = {'node-version-file': 'docs-site/deploy/.nvmrc', 'package-manager-cache': 'false'}
+DEPLOY_DOWNLOAD = {'name': 'docs-dist', 'path': '${{ runner.temp }}/docs-dist'}
+DEPLOY_JOB_KEYS = {'needs', 'if', 'runs-on', 'timeout-minutes', 'environment', 'permissions', 'steps'}
+# An inline shell step of a deploy job may run the shell's tools, never an interpreter or a repository path.
+INTERPRETER = re.compile(r'\b(?:node|npm|npx|pnpm|yarn|python3?|perl|ruby|bash|sh|zsh|deno|bun)\b|\./|scripts/|\$GITHUB_WORKSPACE|docs-site/')
+CHECKOUT_REFS = {
+    DEPLOY: {'${{ github.sha }}', '${{ needs.guard.outputs.docs_sha }}', '${{ needs.guard.outputs.release_sha }}'},
+    GATES: {'${{ inputs.docs_commit || github.sha }}'},
+}
+WRITE_PERMISSIONS = {('attach-artefact', 'contents')}
+READ_PERMISSIONS = {'contents', 'actions'}
+
+
+def code_lines(text):
+    """The lines of a workflow without comment lines and trailing comments."""
+    lines = []
+    for line in text.splitlines():
+        if line.lstrip().startswith('#'):
+            continue
+        lines.append(re.sub(r'\s+#\s.*$', '', line))
+    return lines
+
+
+def uses_secrets(text):
+    """Whether text uses the secrets context (inside an expression) or has a secrets: key."""
+    expressions = ' '.join(re.findall(r'\$\{\{(.*?)\}\}', text))
+    return bool(re.search(r'\bsecrets\b', expressions) or re.search(r'(?m)^\s*secrets\s*:', text))
+
+
+def environment_problems(name, workflow):
+    problems = []
+    for job in workflow.jobs.values():
+        if 'environment' not in job.fields:
+            continue
+        value = job.fields['environment']
+        label = f'{name}: {job.name}'
+        if value == '' or value.startswith('{'):
+            problems.append(f'{label}: environment uses the name:/url: object form')
+        elif '${{' in value:
+            problems.append(f'{label}: environment has an expression value {value}')
+        elif name != DEPLOY and value not in ENVIRONMENT_ALLOWLIST.get(name, set()):
+            problems.append(f'{label}: environment {value} outside {DEPLOY}')
+    return problems
+
+
+def deploy_job_problems(job):
+    """Rule 6 for one deploy job."""
+    label = f'{DEPLOY}: {job.name}'
+    problems = []
+    extra = set(job.fields) - DEPLOY_JOB_KEYS
+    if extra:
+        problems.append(f'{label}: job keys {sorted(extra)} outside the allowlist')
+    steps = job.steps
+    if len(steps) != 6:
+        return problems + [f'{label}: {len(steps)} steps, the allowlist has exactly 6']
+    checkout, setup, install, download, unpack, deploy = steps
+
+    def expect(step, number, uses, with_, fields=('uses', 'with')):
+        if not step.uses.startswith(f'{uses}@') or step.run or step.maps['with'] != with_ or step.maps['env'] \
+                or set(step.fields) - set(fields) - {'name'}:
+            problems.append(f'{label}: step {number} is not exactly {uses} with {with_}')
+
+    expect(checkout, 1, 'actions/checkout', DEPLOY_CHECKOUT)
+    expect(setup, 2, 'actions/setup-node', DEPLOY_SETUP_NODE)
+    expect(download, 4, 'actions/download-artifact', DEPLOY_DOWNLOAD)
+    if install.uses or install.run != 'npm ci --ignore-scripts' or install.fields.get('working-directory') != 'docs-site/deploy' \
+            or install.maps['env'] != {'NPM_CONFIG_USERCONFIG': '/dev/null'} or install.maps['with'] \
+            or set(install.fields) - {'name', 'working-directory'}:
+        problems.append(f'{label}: step 3 is not exactly npm ci --ignore-scripts in docs-site/deploy with NPM_CONFIG_USERCONFIG=/dev/null')
+    if unpack.uses or not unpack.run or set(unpack.fields) - {'name'} or unpack.maps['with'] \
+            or unpack.maps['env'] != {'DIST_SHA256': '${{ needs.build.outputs.dist_sha256 }}'}:
+        problems.append(f'{label}: step 5 is not an inline shell step with exactly DIST_SHA256 in its env')
+    elif INTERPRETER.search(unpack.run):
+        problems.append(f'{label}: step 5 runs an interpreter or a repository path: {INTERPRETER.search(unpack.run).group(0)}')
+    command = 'cd "$(mktemp -d)"\n' + DEPLOY_COMMAND.format(branch=DEPLOY_BRANCHES[job.name])
+    if deploy.uses or deploy.run != command or set(deploy.fields) - {'name'} or deploy.maps['with']:
+        problems.append(f'{label}: step 6 is not exactly the Wrangler command from an empty working directory')
+    if deploy.maps['env'] != DEPLOY_ENV:
+        problems.append(f'{label}: step 6 env is not exactly {sorted(DEPLOY_ENV)} with their values')
+    return problems
+
+
+def problems_of(texts):
+    """Every violation of the ten rules in the workflow and action texts (file name -> text)."""
+    problems = []
+    workflows = {name: reader.Workflow(GITHUB / 'workflows' / name, text)
+                 for name, text in texts.items() if name.endswith(('.yml', '.yaml')) and not name.startswith('actions/')}
+    deploy, gates = workflows.get(DEPLOY), workflows.get(GATES)
+    if deploy is None or gates is None:
+        return [f'{DEPLOY} or {GATES} is missing']
+    deploy_code = '\n'.join(code_lines(texts[DEPLOY]))
+
+    # Rule 1
+    for name, text in texts.items():
+        for string in PROTECTED_STRINGS:
+            if name != DEPLOY and string in text:
+                problems.append(f'{name}: names {string}, which only {DEPLOY} may')
+
+    # Rule 2
+    for name, workflow in workflows.items():
+        problems.extend(environment_problems(name, workflow))
+
+    # Rule 3
+    if deploy.triggers != {'workflow_dispatch'}:
+        problems.append(f'{DEPLOY}: on: is {sorted(deploy.triggers)}, expected exactly workflow_dispatch')
+    if gates.triggers != {'workflow_call'}:
+        problems.append(f'{GATES}: on: is {sorted(gates.triggers)}, expected exactly workflow_call')
+
+    # Rule 4
+    if deploy.permissions != {'(scalar)': '{}'}:
+        problems.append(f'{DEPLOY}: the top-level permissions are not {{}}')
+    for job in deploy.jobs.values():
+        if '    permissions:' not in job.lines or not job.permissions:
+            problems.append(f'{DEPLOY}: {job.name} has no permissions block')
+        for scope, access in job.permissions.items():
+            allowed = {'read'} | ({'write'} if (job.name, scope) in WRITE_PERMISSIONS else set())
+            if access not in allowed or (access == 'read' and scope not in READ_PERMISSIONS):
+                problems.append(f'{DEPLOY}: {job.name} has {scope}: {access}')
+            if scope == 'actions' and job.name != 'quickstart-evidence':
+                problems.append(f'{DEPLOY}: {job.name} has actions: {access}, only quickstart-evidence reads actions')
+    if deploy.jobs.get('attach-artefact') is None or deploy.jobs['attach-artefact'].permissions != {'contents': 'write'}:
+        problems.append(f'{DEPLOY}: attach-artefact must have exactly contents: write')
+
+    # Rule 5
+    declaring = sorted(job.name for job in deploy.jobs.values() if 'environment' in job.fields)
+    if declaring != sorted(DEPLOY_JOBS):
+        problems.append(f'{DEPLOY}: the jobs with an environment are {declaring}, expected {sorted(DEPLOY_JOBS)}')
+    for name in DEPLOY_JOBS:
+        job = deploy.jobs.get(name)
+        if job is None:
+            continue
+        if job.fields.get('environment') != 'docs-prod':
+            problems.append(f'{DEPLOY}: {name} environment is not the literal docs-prod')
+        if job.condition != DEPLOY_CONDITION:
+            problems.append(f'{DEPLOY}: {name} if: is not exactly the deploy condition')
+        required = {'guard', 'build', 'quickstart-evidence'} | ({'check-preview'} if name == 'deploy-production' else set())
+        if not required <= set(job.needs):
+            problems.append(f'{DEPLOY}: {name} needs {sorted(job.needs)}, which lacks {sorted(required - set(job.needs))}')
+    guard = deploy.jobs.get('guard')
+    if guard is None or guard.condition != DEPLOY_CONDITION:
+        problems.append(f'{DEPLOY}: guard if: is not exactly the deploy condition')
+    build = deploy.jobs.get('build')
+    if build is None or not {'guard', 'gates'} <= set(build.needs):
+        problems.append(f'{DEPLOY}: build does not need guard and gates')
+    gates_job = deploy.jobs.get('gates')
+    gates_with = reader._mapping(reader._block(gates_job.lines, gates_job.lines.index('    with:'), 4), 6) \
+        if gates_job is not None and '    with:' in gates_job.lines else {}
+    if gates_job is None or gates_job.fields.get('uses') != f'./.github/workflows/{GATES}' \
+            or gates_with != {'release_tag': '${{ needs.guard.outputs.release_tag }}', 'docs_commit': '${{ needs.guard.outputs.docs_sha }}'}:
+        problems.append(f'{DEPLOY}: gates does not call {GATES} with guard\'s release_tag and docs_sha')
+    evidence = deploy.jobs.get('quickstart-evidence')
+    if evidence is None or evidence.permissions != {'actions': 'read'} or 'docs-site-quickstart' not in '\n'.join(evidence.lines):
+        problems.append(f'{DEPLOY}: quickstart-evidence must read verify.yml\'s docs-site-quickstart with exactly actions: read')
+
+    # Rule 6
+    for name in DEPLOY_JOBS:
+        if name in deploy.jobs:
+            problems.extend(deploy_job_problems(deploy.jobs[name]))
+    for job in deploy.jobs.values():
+        if job.name not in DEPLOY_JOBS and 'wrangler' in '\n'.join(code_lines('\n'.join(job.lines))).lower():
+            problems.append(f'{DEPLOY}: {job.name} mentions Wrangler; only the deploy jobs run it')
+
+    # Rule 7
+    secret_lines = [line for line in code_lines(texts[DEPLOY]) if uses_secrets(line)]
+    if sorted(secret_lines) != sorted(list(SECRET_LINES) * 2):
+        problems.append(f'{DEPLOY}: secrets are used outside the two deploy steps\' env: {secret_lines}')
+    for name in DEPLOY_JOBS:
+        job = deploy.jobs.get(name)
+        if job is not None and job.steps:
+            elsewhere = [step for step in job.steps[:-1] if uses_secrets(str(step.maps) + step.run + str(step.fields))]
+            if elsewhere:
+                problems.append(f'{DEPLOY}: {name} uses a secret outside its deploy step')
+    if any(uses_secrets(line) for line in code_lines(texts[GATES])):
+        problems.append(f'{GATES}: uses secrets')
+    verify = workflows.get('verify.yml')
+    if verify is not None and 'secrets' in verify.jobs.get('docs-site', reader.Job('docs-site', [])).fields:
+        problems.append('verify.yml: docs-site passes secrets to the gates')
+
+    # Rule 8
+    for name in (DEPLOY, GATES):
+        for job in workflows[name].jobs.values():
+            for step in job.steps:
+                if re.search(r'\$\{\{\s*(?:github\.event\.)?inputs\.', step.run):
+                    problems.append(f'{name}: {job.name}: an inputs expression inside run:')
+
+    # Rule 9
+    for name in (DEPLOY, GATES):
+        for job in workflows[name].jobs.values():
+            for step in job.steps:
+                options = step.maps['with']
+                if step.uses.startswith('actions/download-artifact@') and {'run-id', 'github-token', 'repository'} & set(options):
+                    problems.append(f'{name}: {job.name}: a download step reads another run or repository')
+                if step.uses.startswith('actions/checkout@'):
+                    if options.get('persist-credentials') != 'false':
+                        problems.append(f'{name}: {job.name}: a checkout without persist-credentials: false')
+                    if options.get('ref') not in CHECKOUT_REFS[name] or 'repository' in options:
+                        problems.append(f'{name}: {job.name}: a checkout of {options.get("ref")}')
+    for marker in ('github.event.pull_request', 'github.head_ref'):
+        if marker in deploy_code:
+            problems.append(f'{DEPLOY}: refers to {marker}')
+
+    # Rule 10
+    for name in (DEPLOY, GATES):
+        for line in code_lines(texts[name]):
+            match = re.fullmatch(r'\s*(?:- )?uses: (\S+)', line)
+            if match and not match.group(1).startswith('./') and not PINNED.fullmatch(match.group(1)):
+                problems.append(f'{name}: {match.group(1)} is not pinned by a full commit SHA')
+            if match and match.group(1).startswith('./') and name == DEPLOY and line.startswith('      '):
+                problems.append(f'{name}: a local action {match.group(1)} in a step')
+    return problems
+
+
+def committed_texts():
+    texts = {path.name: path.read_text(encoding='utf-8') for path in sorted((GITHUB / 'workflows').glob('*.y*ml'))}
+    actions = GITHUB / 'actions'
+    if actions.is_dir():
+        texts.update({f'actions/{path.relative_to(actions).as_posix()}': path.read_text(encoding='utf-8')
+                      for path in sorted(actions.rglob('*')) if path.is_file()})
+    return texts
+
+
+def mutated(file, old, new, count=1):
+    texts = committed_texts()
+    assert texts[file].count(old) >= count, f'{file} lacks {old!r}'
+    texts[file] = texts[file].replace(old, new, count)
+    return texts
+
+
+DEPLOY_STEP = '      - name: Deploy the upload to the preview branch release-check\n'
+DEPLOY_PREVIEW_COMMAND = DEPLOY_COMMAND.format(branch='release-check')
+
+
+class DocsDeployIsolationTest(unittest.TestCase):
+
+    def assertViolation(self, texts, fragment):
+        problems = problems_of(texts)
+        self.assertTrue(any(fragment in problem for problem in problems), f'expected "{fragment}" in {problems}')
+
+    # ==================== THE COMMITTED WORKFLOWS ====================
+
+    def test_givenCommittedWorkflows_whenChecked_thenNoViolation(self):
+        self.assertEqual([], problems_of(committed_texts()))
+
+    def test_givenVerifyChecksJob_whenRead_thenItRunsTheScriptsTestsIncludingThisFile(self):
+        # When
+        runs = [step.run for step in reader.load('verify.yml').jobs['checks'].steps]
+
+        # Then
+        self.assertIn("python3 -m unittest discover -s scripts -p 'test_*.py'", runs)
+
+    def test_givenDeployLockFile_whenRead_thenWranglerIsItsOnlyDependency(self):
+        # Given
+        import json
+        package = json.loads((ROOT / 'docs-site' / 'deploy' / 'package.json').read_text(encoding='utf-8'))
+        lock = json.loads((ROOT / 'docs-site' / 'deploy' / 'package-lock.json').read_text(encoding='utf-8'))
+
+        # Then
+        self.assertEqual(['wrangler'], list(package['dependencies']))
+        self.assertEqual(package['dependencies']['wrangler'], lock['packages']['node_modules/wrangler']['version'])
+
+    # ==================== RULES 1 AND 2: SECRET NAMES AND ENVIRONMENTS ====================
+
+    def test_givenProtectedNameOrEnvironmentOutsideTheDeployWorkflow_whenChecked_thenFails(self):
+        cases = {
+            'names docs-prod': mutated('verify.yml', '  docs-site:\n', '  docs-site:\n    # docs-prod\n'),
+            'names CLOUDFLARE_API_TOKEN': mutated(GATES, 'env:\n  ASTRO_TELEMETRY_DISABLED: 1\n',
+                                                   'env:\n  ASTRO_TELEMETRY_DISABLED: 1\n  X: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n'),
+            'environment staging outside': mutated('nightly.yml', '    runs-on: ubuntu-24.04\n',
+                                                   '    environment: staging\n    runs-on: ubuntu-24.04\n'),
+            'object form': mutated(DEPLOY, '    environment: docs-prod\n', '    environment:\n      name: docs-prod\n'),
+            'expression value': mutated(DEPLOY, '    environment: docs-prod\n', '    environment: ${{ inputs.release_tag }}\n'),
+        }
+        for fragment, texts in cases.items():
+            with self.subTest(fragment):
+                self.assertViolation(texts, fragment)
+
+    # ==================== RULE 3: TRIGGERS ====================
+
+    def test_givenAnotherTriggerInAnyForm_whenChecked_thenFails(self):
+        dispatch = 'on:\n  workflow_dispatch:\n'
+        cases = {
+            'push block': mutated(DEPLOY, dispatch, 'on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n'),
+            'flow sequence': mutated(DEPLOY, dispatch, 'on: [workflow_dispatch, pull_request_target]\nx:\n  workflow_dispatch:\n'),
+            'quoted key': mutated(DEPLOY, dispatch, "'on':\n  workflow_run:\n    workflows: [Verify]\n  workflow_dispatch:\n"),
+            'scalar': mutated(DEPLOY, dispatch, 'on: schedule\nx:\n  workflow_dispatch:\n'),
+            'workflow_call': mutated(DEPLOY, dispatch, 'on:\n  workflow_call:\n  workflow_dispatch:\n'),
+        }
+        for form, texts in cases.items():
+            with self.subTest(form):
+                self.assertViolation(texts, 'expected exactly workflow_dispatch')
+        self.assertViolation(mutated(GATES, 'on:\n  workflow_call:\n', 'on:\n  pull_request:\n  workflow_call:\n'),
+                             'expected exactly workflow_call')
+
+    # ==================== RULE 4: PERMISSIONS ====================
+
+    def test_givenWiderPermissions_whenChecked_thenFails(self):
+        cases = {
+            'top-level permissions are not {}': mutated(DEPLOY, 'permissions: {}\n', 'permissions:\n  contents: read\n'),
+            'build has contents: write': mutated(DEPLOY, '      release_sha256: ${{ steps.hashes.outputs.release_sha256 }}\n',
+                                                 '      release_sha256: ${{ steps.hashes.outputs.release_sha256 }}\n'
+                                                 '    permissions:\n      contents: write\n'),
+            'deploy-preview has id-token: write': mutated(DEPLOY, '    environment: docs-prod\n    permissions:\n      contents: read\n',
+                                                          '    environment: docs-prod\n    permissions:\n      contents: read\n      id-token: write\n'),
+            'guard has no permissions block': mutated(DEPLOY, '    timeout-minutes: 5\n    permissions:\n      contents: read\n    outputs:\n',
+                                                      '    timeout-minutes: 5\n    outputs:\n'),
+            'only quickstart-evidence reads actions': mutated(DEPLOY, '    timeout-minutes: 15\n    permissions:\n      contents: read\n    defaults:\n',
+                                                              '    timeout-minutes: 15\n    permissions:\n      contents: read\n      actions: read\n    defaults:\n'),
+        }
+        for fragment, texts in cases.items():
+            with self.subTest(fragment):
+                self.assertViolation(texts, fragment)
+
+    # ==================== RULE 5: THE DEPLOY JOBS' ENVIRONMENT, CONDITION AND NEEDS ====================
+
+    def test_givenDeployJobWithoutItsConditionNeedsOrEnvironment_whenChecked_thenFails(self):
+        cases = {
+            'deploy-preview if: is not exactly': mutated(DEPLOY, "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Lord-Lava/hookrelay'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n",
+                                                         "    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n"),
+            'lacks [\'check-preview\']': mutated(DEPLOY, 'needs: [guard, build, quickstart-evidence, check-preview]', 'needs: [guard, build, quickstart-evidence]'),
+            'lacks [\'quickstart-evidence\']': mutated(DEPLOY, 'needs: [guard, build, quickstart-evidence]', 'needs: [guard, build]'),
+            'the jobs with an environment are': mutated(DEPLOY, '    timeout-minutes: 10\n    permissions:\n      contents: write\n',
+                                                        '    timeout-minutes: 10\n    environment: docs-prod\n    permissions:\n      contents: write\n'),
+            'build does not need guard and gates': mutated(DEPLOY, 'needs: [guard, gates]', 'needs: [guard]'),
+            'gates does not call': mutated(DEPLOY, '      docs_commit: ${{ needs.guard.outputs.docs_sha }}\n', ''),
+            'guard if: is not exactly': mutated(DEPLOY, "  guard:\n    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Lord-Lava/hookrelay'\n",
+                                                "  guard:\n    if: github.event_name == 'workflow_dispatch'\n"),
+        }
+        for fragment, texts in cases.items():
+            with self.subTest(fragment):
+                self.assertViolation(texts, fragment)
+
+    # ==================== RULE 6: THE DEPLOY JOBS' STEP ALLOWLIST ====================
+
+    def test_givenDeployJobStepOutsideTheAllowlist_whenChecked_thenFails(self):
+        cases = {
+            '7 steps': mutated(DEPLOY, DEPLOY_STEP, '      - run: npm run build\n' + DEPLOY_STEP),
+            'step 1 is not exactly actions/checkout': mutated(DEPLOY, '          sparse-checkout-cone-mode: false\n', ''),
+            'step 2 is not exactly actions/setup-node': mutated(DEPLOY, '          node-version-file: docs-site/deploy/.nvmrc\n',
+                                                                '          node-version-file: docs-site/.nvmrc\n'),
+            'step 3 is not exactly npm ci': mutated(DEPLOY, '          NPM_CONFIG_USERCONFIG: /dev/null\n        run: npm ci --ignore-scripts\n',
+                                                    '          NPM_CONFIG_USERCONFIG: /dev/null\n        run: npm ci\n'),
+            'step 4 is not exactly actions/download-artifact': mutated(DEPLOY, '          name: docs-dist\n          path: ${{ runner.temp }}/docs-dist\n      - name: Check the upload',
+                                                                       '          name: docs-dist\n          path: ${{ runner.temp }}/docs-dist\n          run-id: 1\n      - name: Check the upload'),
+            'step 5 runs an interpreter': mutated(DEPLOY, '          mkdir "$site"\n', '          node docs-site/scripts/assemble-versions.ts unpack\n          mkdir "$site"\n'),
+            'step 6 is not exactly the Wrangler command': mutated(DEPLOY, DEPLOY_PREVIEW_COMMAND,
+                                                                  'npx wrangler pages deploy "$SITE_DIR" --project-name "$CLOUDFLARE_PAGES_PROJECT" --branch release-check'),
+            'step 6 env is not exactly': mutated(DEPLOY, "          WRANGLER_SEND_METRICS: 'false'\n", "          WRANGLER_SEND_METRICS: 'false'\n          NODE_OPTIONS: --require ./x.js\n"),
+            'job keys': mutated(DEPLOY, '    environment: docs-prod\n', '    environment: docs-prod\n    container: node:26\n'),
+            'mentions Wrangler': mutated(DEPLOY, '      - name: Unpack the upload after checking its SHA-256\n',
+                                         '      - run: npx wrangler pages deployment list\n      - name: Unpack the upload after checking its SHA-256\n'),
+        }
+        for fragment, texts in cases.items():
+            with self.subTest(fragment):
+                self.assertViolation(texts, fragment)
+
+    # ==================== RULE 7: SECRETS ====================
+
+    def test_givenSecretUsedAnywhereElse_whenChecked_thenFails(self):
+        outside = f'{DEPLOY}: secrets are used outside'
+        cases = (
+            ('another secret', outside, mutated(DEPLOY, '          GH_TOKEN: ${{ github.token }}\n          DOCS_SHA',
+                                                '          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          DOCS_SHA')),
+            ('secrets: inherit', outside, mutated(DEPLOY, '    uses: ./.github/workflows/docs-site-gates.yml\n',
+                                                  '    uses: ./.github/workflows/docs-site-gates.yml\n    secrets: inherit\n')),
+            ('toJSON(secrets)', outside, mutated(DEPLOY, "          WRANGLER_SEND_METRICS: 'false'\n",
+                                                 "          WRANGLER_SEND_METRICS: ${{ toJSON(secrets) }}\n")),
+            ('a secret in the gates', f'{GATES}: uses secrets', mutated(GATES, '  NPM_CONFIG_USERCONFIG: /dev/null\n',
+                                                                        '  NPM_CONFIG_USERCONFIG: /dev/null\n  T: ${{ secrets.NPM_TOKEN }}\n')),
+            ("verify.yml's call", 'verify.yml: docs-site passes secrets', mutated('verify.yml', '    uses: ./.github/workflows/docs-site-gates.yml\n',
+                                                                                 '    uses: ./.github/workflows/docs-site-gates.yml\n    secrets: inherit\n')),
+        )
+        for case, fragment, texts in cases:
+            with self.subTest(case):
+                self.assertViolation(texts, fragment)
+
+    # ==================== RULES 8 AND 9: INPUTS, DOWNLOADS AND CHECKOUTS ====================
+
+    def test_givenInputsInRunOrAnUnsafeCheckoutOrDownload_whenChecked_thenFails(self):
+        cases = {
+            'an inputs expression inside run:': mutated(DEPLOY, '          set -euo pipefail\n          fail()',
+                                                        '          set -euo pipefail\n          echo "${{ inputs.release_tag }}"\n          fail()'),
+            'a download step reads another run': mutated(DEPLOY, '          path: ${{ runner.temp }}/docs-release\n',
+                                                         '          path: ${{ runner.temp }}/docs-release\n          github-token: ${{ github.token }}\n'),
+            'a checkout without persist-credentials': mutated(GATES, '          persist-credentials: false\n', '          persist-credentials: true\n'),
+            'a checkout of ${{ github.event.pull_request.head.sha }}': mutated(DEPLOY, '          ref: ${{ needs.guard.outputs.docs_sha }}\n',
+                                                                                 '          ref: ${{ github.event.pull_request.head.sha }}\n'),
+            'refers to github.head_ref': mutated(DEPLOY, '          REPOSITORY: ${{ github.repository }}\n',
+                                                 '          REPOSITORY: ${{ github.repository }}\n          BRANCH: ${{ github.head_ref }}\n'),
+        }
+        for fragment, texts in cases.items():
+            with self.subTest(fragment):
+                self.assertViolation(texts, fragment)
+
+    # ==================== RULE 10: PINS ====================
+
+    def test_givenActionPinnedByTagOrLocalActionInAStep_whenChecked_thenFails(self):
+        cases = {
+            'actions/upload-artifact@v7 is not pinned': mutated(DEPLOY, 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+                                                                'actions/upload-artifact@v7'),
+            'docker://alpine is not pinned': mutated(GATES, '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n',
+                                                     '      - uses: docker://alpine\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n'),
+            'a local action ./.github/actions/deploy': mutated(DEPLOY, DEPLOY_STEP, '      - uses: ./.github/actions/deploy\n' + DEPLOY_STEP),
+        }
+        for fragment, texts in cases.items():
+            with self.subTest(fragment):
+                self.assertViolation(texts, fragment)
+
+
+if __name__ == '__main__':
+    unittest.main()
