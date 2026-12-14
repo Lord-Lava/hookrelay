@@ -146,7 +146,7 @@
     },
     {
       "id": "response-body-not-stored",
-      "text": "{productName} stores none of your response body, and none of it appears in the API or the dashboard: it holds at most the first 8 KiB in memory until the attempt ends and discards the rest as it reads.",
+      "text": "{productName} stores none of your response body, and none of it appears in the API or the dashboard: it holds at most the first 8 KiB in memory until the attempt ends and stops reading after 8 KiB.",
       "status": "published",
       "timing": false,
       "evidence": {
@@ -157,6 +157,7 @@
         "tests": [
           "WebhookTransportPropertiesTest",
           "SsrfSafeWebhookTransportTlsIntegrationTest",
+          "SsrfSafeWebhookTransportDeadlineIntegrationTest",
           "DeliveryStoreIntegrationTest",
           "OpenApiContractTest"
         ]

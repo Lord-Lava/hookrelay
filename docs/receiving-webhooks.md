@@ -26,9 +26,11 @@ the signer cannot drift apart silently. The design decision is recorded as ADR-0
   asynchronously. Only a final `2xx` (for example `200`, `202` or `204`) marks a delivery as
   delivered.
 - HookRelay reads your response body within the attempt's deadlines but stores none of it: it
-  holds at most the first 8 KiB in memory until the attempt ends and discards the rest as it reads,
-  and no response body appears in the API or the dashboard. Do not return sensitive data in webhook
-  responses.
+  holds at most the first 8 KiB in memory until the attempt ends and stops reading after 8 KiB,
+  closing the connection without reading the rest, and no response body appears in the API or the
+  dashboard. Do not return sensitive data in webhook responses.
+- The request has no `Accept-Encoding` header, and HookRelay never decodes a response body.
+  Neither the body nor its `Content-Encoding` changes the outcome of an attempt: the status does.
 
 ## 2. Headers
 
