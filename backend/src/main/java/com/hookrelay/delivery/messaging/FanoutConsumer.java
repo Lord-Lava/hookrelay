@@ -9,7 +9,9 @@ import com.hookrelay.delivery.application.FanoutProperties;
 import com.hookrelay.delivery.application.RejectedNotification;
 import com.hookrelay.delivery.domain.FanoutRejection;
 import com.hookrelay.delivery.repository.FanoutStore;
+import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.Channel;
+import com.rabbitmq.client.ShutdownSignalException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -29,6 +31,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.amqp.AmqpConnectException;
+import org.springframework.amqp.AmqpException;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.AcknowledgeMode;
 import org.springframework.amqp.core.Message;
@@ -69,6 +73,22 @@ import org.springframework.transaction.TransactionTimedOutException;
  * stays unacknowledged and the container pauses, so no rejected notification is left without a
  * durable record (audit M-18). Logs and records carry reasons, IDs and exception class names, never
  * payloads, broker bodies, SQL or exception messages.
+ *
+ * <p>Settlement with the broker (game day R9.2-D9, failure-injection finding O1). An
+ * acknowledgement, requeue or reject that cannot reach the broker, because the channel or the
+ * connection closed under the listener (a broker stop or restart, a network cut) or the client
+ * reports an I/O failure, leaves the message unacknowledged: the broker redelivers it once the
+ * container has reconnected, and fan-out is idempotent, so the redelivery is a duplicate. That is
+ * an expected, self-recovering condition, logged once at WARN with a bounded reason ({@link
+ * #settlementFailureReason}), counted as {@code acknowledgement_failure} and followed by a pause.
+ * The clients report it as {@link IOException} or as one of three runtime exceptions: the RabbitMQ
+ * client's {@link ShutdownSignalException} (a closed connection or channel), and from Spring AMQP's
+ * cached channel {@link AmqpException} (a closed publisher-callback channel, or {@code
+ * AmqpConnectException} when the broker cannot be reached) and {@code IllegalStateException} (an
+ * acknowledgement on a closed channel). The cached channel opens a replacement channel before it
+ * rethrows, so whether the channel is open afterwards says nothing. Any other failure still reaches
+ * the container's error handler, which logs it at ERROR with its cause chain (class names only), as
+ * does a processing failure ({@link FailureClass#POISON}).
  *
  * <p>Meters (catalogue of remediation step R6.1, ADR-022): {@code
  * hookrelay.fanout.messages{outcome}} ({@link Outcome}), {@code
@@ -222,7 +242,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
     container.setAutoStartup(false);
     container.setMessageListener(this);
     container.setErrorHandler(error -> {
-      log.error("Fan-out container rejected an unhandled message failure");
+      log.error("Fan-out container rejected an unhandled message failure ({})", causeChain(error));
       throw new AmqpRejectAndDontRequeueException("FANOUT_CONTAINER_FAILURE", true, null);
     });
     container.afterPropertiesSet();
@@ -238,6 +258,11 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
   public void onMessage(Message message, Channel channel) {
     // Leave buffered messages unacked while the supervisor closes the consumers.
     if (paused.get() || !running.get()) return;
+    handle(message, channel);
+  }
+
+  /** {@link #onMessage} once the consumer runs and is not paused; tests call it directly. */
+  void handle(Message message, Channel channel) {
     try {
       EventNotification notification;
       try {
@@ -256,7 +281,11 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
               .and(LogContext.EVENT_ID, notification.eventId())) {
         process(channel, message, notification);
       }
-    } catch (IOException acknowledgementFailure) {
+    } catch (SettlementFailure failure) {
+      log.warn(
+          "Fan-out could not settle a message with the broker ({}); left unacknowledged for"
+              + " redelivery, pausing the consumer",
+          failure.reason);
       count(Outcome.ACKNOWLEDGEMENT_FAILURE);
       pause();
     } finally {
@@ -266,7 +295,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
 
   /** Fans a parsed notification out, then acknowledges, rejects or requeues it. */
   private void process(Channel channel, Message message, EventNotification notification)
-      throws IOException {
+      throws SettlementFailure {
     EventFanoutService.Result result;
     try {
       result = service.process(notification);
@@ -283,7 +312,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
       return;
     }
     // process() owns its transaction; commit has succeeded before this network call.
-    channel.basicAck(message.getMessageProperties().getDeliveryTag(), false);
+    settle(() -> channel.basicAck(message.getMessageProperties().getDeliveryTag(), false));
     // Only after the acknowledgement succeeded: a failed one leaves the message unacknowledged.
     requeues.forget(message.getMessageProperties().getMessageId());
     count(result == EventFanoutService.Result.CREATED ? Outcome.CREATED : Outcome.DUPLICATE);
@@ -292,7 +321,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
 
   private void handleFailure(
       Channel channel, Message message, EventNotification notification, RuntimeException failure)
-      throws IOException {
+      throws SettlementFailure {
     switch (classify(failure)) {
       case INFRASTRUCTURE -> {
         log.warn(
@@ -322,7 +351,8 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
               FanoutRejection.detailOf(failure));
         } else {
           // Requeue this message only; the wait that failed (lock_timeout) throttles the retry.
-          channel.basicNack(message.getMessageProperties().getDeliveryTag(), false, true);
+          settle(() ->
+              channel.basicNack(message.getMessageProperties().getDeliveryTag(), false, true));
           count(Outcome.CONTENTION_REQUEUED);
         }
       }
@@ -389,8 +419,8 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
    * Records the rejection, then rejects the message without requeue (to the broker DLQ) and forgets
    * its contention count. A failed record leaves the message unacknowledged, its count untouched,
    * and pauses the container: the reject happens on a later delivery, once the record can be
-   * written. A failed reject propagates its {@link IOException} (the caller pauses) and also keeps
-   * the count.
+   * written. A failed reject propagates as a {@link SettlementFailure} (the caller pauses) and also
+   * keeps the count.
    */
   private void reject(
       Channel channel,
@@ -398,7 +428,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
       EventNotification notification,
       FanoutRejection.Reason reason,
       String detail)
-      throws IOException {
+      throws SettlementFailure {
     MessageProperties properties = message.getMessageProperties();
     FanoutRejection rejection =
         new FanoutRejection(
@@ -425,7 +455,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
       return;
     }
     log.warn("Fan-out notification rejected ({})", reason);
-    channel.basicReject(properties.getDeliveryTag(), false);
+    settle(() -> channel.basicReject(properties.getDeliveryTag(), false));
     requeues.forget(properties.getMessageId());
     count(Outcome.REJECTED);
     rejections.get(reason).increment();
@@ -433,6 +463,94 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
 
   private void count(Outcome outcome) {
     messages.get(outcome).increment();
+  }
+
+  /** One acknowledgement, requeue or reject: a network call to the broker. */
+  @FunctionalInterface
+  private interface Settlement {
+    void send() throws IOException;
+  }
+
+  /**
+   * A settlement that did not reach the broker: the message stays unacknowledged. It carries only
+   * the bounded {@link #settlementFailureReason}; the cause is kept for a debugger, never logged.
+   */
+  private static final class SettlementFailure extends Exception {
+    private static final long serialVersionUID = 1L;
+
+    private final String reason;
+
+    private SettlementFailure(Throwable cause) {
+      super(null, cause, false, false);
+      this.reason = settlementFailureReason(cause);
+    }
+  }
+
+  /**
+   * Sends a settlement. The failures by which the clients report that it did not reach the broker
+   * (see the class comment) become a {@link SettlementFailure}; any other runtime exception
+   * propagates unchanged to the container's error handler (ERROR).
+   */
+  private static void settle(Settlement settlement) throws SettlementFailure {
+    try {
+      settlement.send();
+    } catch (IOException
+        | ShutdownSignalException
+        | AmqpException
+        | IllegalStateException failure) {
+      throw new SettlementFailure(failure);
+    }
+  }
+
+  /**
+   * The bounded reason of a settlement failure for its WARN line: what closed (the connection or
+   * the channel), who closed it and the AMQP reply code when the client reports a shutdown anywhere
+   * in the cause chain, and the exception's class. Never the broker's reply text or an exception
+   * message.
+   */
+  static String settlementFailureReason(Throwable failure) {
+    String type = failure.getClass().getSimpleName();
+    int depth = 0;
+    for (Throwable cause = failure;
+        cause != null && depth < MAX_CAUSE_DEPTH;
+        cause = cause.getCause(), depth++) {
+      if (cause instanceof ShutdownSignalException shutdown) {
+        Object method = shutdown.getReason();
+        String code =
+            switch (method) {
+              case AMQP.Connection.Close close -> ", reply code " + close.getReplyCode();
+              case AMQP.Channel.Close close -> ", reply code " + close.getReplyCode();
+              case null, default -> "";
+            };
+        return (shutdown.isHardError() ? "connection" : "channel")
+            + " closed by "
+            + (shutdown.isInitiatedByApplication() ? "the application" : "the broker")
+            + code
+            + " ("
+            + type
+            + ")";
+      }
+    }
+    if (failure instanceof IOException) return "I/O failure (" + type + ")";
+    if (failure instanceof AmqpConnectException) return "broker unreachable (" + type + ")";
+    return "channel closed (" + type + ")";
+  }
+
+  /**
+   * The simple class names of a failure's cause chain, outermost first ({@code
+   * ListenerExecutionFailedException < IllegalStateException}): what an unhandled failure was,
+   * without its messages.
+   */
+  static String causeChain(Throwable failure) {
+    StringBuilder chain = new StringBuilder();
+    int depth = 0;
+    for (Throwable cause = failure;
+        cause != null && depth < MAX_CAUSE_DEPTH;
+        cause = cause.getCause(), depth++) {
+      if (!chain.isEmpty()) chain.append(" < ");
+      chain.append(cause.getClass().getSimpleName());
+    }
+    return chain.toString();
   }
 
   /** The SQLSTATE of the first {@link SQLException} in the cause chain, or {@code none}. */
