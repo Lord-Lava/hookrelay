@@ -123,6 +123,45 @@ class SsrfSafeWebhookTransportDeadlineIntegrationTest {
     assertThat(receiver.requests()).hasSize(1);
   }
 
+  @ParameterizedTest(name = "HTTP {0} -> {1}, Retry-After honoured: {2}")
+  @CsvSource({"503, RETRYABLE_FAILURE, true", "200, SUCCEEDED, false"})
+  void givenRetryAfterAndASlowDripBody_whenTheDeadlinePasses_thenTheHeadersRetryHintIsKept(
+      int status, AttemptOutcome expectedOutcome, boolean retryAtSet) throws Exception {
+    // Given: the status line and headers, with Retry-After: 120, at once, then one body byte
+    // every 2 s, so the 3 s total deadline passes while the body is read
+    Duration totalTimeout = Duration.ofSeconds(3);
+    byte[] dripBody = new byte[64];
+    Arrays.fill(dripBody, (byte) 'x');
+    receiver
+        .script()
+        .enqueue(
+            ScriptedResponse.slowDrip(dripBody, 1, Duration.ofSeconds(2))
+                .withStatus(status)
+                .withHeader("Retry-After", "120"));
+    SsrfSafeWebhookTransport transport = transport(Duration.ofSeconds(5), totalTimeout);
+
+    // When
+    TransportResult result =
+        within(
+            totalTimeout.plus(GRACE),
+            () -> transport.send(receiver.deliveryUrl(HOOK_PATH), BODY, SIGNING_HEADERS));
+
+    // Then: the status decides the outcome, and a retried status keeps the Retry-After of its
+    // headers, counted from their receipt, which came before the deadline
+    assertThat(result.statusCode()).isEqualTo(status);
+    assertThat(result.outcome()).isEqualTo(expectedOutcome);
+    assertThat(result.errorCode()).isEqualTo("TOTAL_DEADLINE_EXCEEDED");
+    assertThat(result.body()).isNull();
+    if (retryAtSet) {
+      assertThat(result.retryAt())
+          .isBetween(
+              result.sentAt().plusSeconds(120),
+              result.sentAt().plusSeconds(120).plusMillis(result.durationMs() + 1000));
+    } else {
+      assertThat(result.retryAt()).isNull();
+    }
+  }
+
   @ParameterizedTest(name = "responseTimeout={0}s totalTimeout={1}s -> {2}")
   @CsvSource({"1, 3, TIMEOUT", "5, 2, TOTAL_DEADLINE_EXCEEDED"})
   void givenHeadersNeverSent_whenSend_thenTotalDeadlineOrResponseTimeoutBoundsAttempt(
