@@ -31,6 +31,16 @@ the signer cannot drift apart silently. The design decision is recorded as ADR-0
   dashboard. Do not return sensitive data in webhook responses.
 - The request has no `Accept-Encoding` header, and HookRelay never decodes a response body.
   Neither the body nor its `Content-Encoding` changes the outcome of an attempt: the status does.
+- Besides the three `webhook-*` headers of section 2, the request carries only `Host`,
+  `Content-Type`, `Content-Length`, `Connection: close` (every attempt opens a new connection, and
+  none is reused) and `User-Agent: HookRelay-Webhooks/1`. The User-Agent names no HTTP library or
+  runtime version; its `1` is the major version of this request format. Do not authenticate a
+  request by its User-Agent: verify the signature (section 5).
+- HookRelay accepts a response head with at most 100 header fields and at most 8192 bytes in the
+  status line and in each header line, not counting the CRLF that ends it. A response whose head is
+  beyond these limits is refused: whatever its status, the attempt fails as `TRANSPORT_FAILURE` and
+  is retried. The same limits apply to the chunk-size lines and trailer fields of a chunked body;
+  a body beyond them fails as `RESPONSE_READ_FAILED`, and the status decides the outcome.
 
 ## 2. Headers
 
@@ -143,8 +153,9 @@ Given the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers and 
 - Retries follow an explicit schedule with jitter: by default 8 attempts per delivery cycle, the
   retries about 10 s, 1 min, 5 min, 30 min, 2 h, 5 h and 10 h apart (each within +/-50 %), the
   last one about 17.6 hours after the first and always within 24 hours of the cycle's start. A
-  `Retry-After` up to 1 hour is honoured: the next attempt is not made before the time it asks
-  for (delay-seconds count from when HookRelay received the response), unless the cycle's 24-hour
+  `Retry-After` up to 1 hour is honoured, also when the response body after it cannot be read or is
+  cut off by the deadline: the next attempt is not made before the time it asks for
+  (delay-seconds count from when HookRelay received the response), unless the cycle's 24-hour
   limit comes first. Operators can change the schedule. The schedule,
   classification table and limits are documented in
   [`PHASE_3_DELIVERY_ENGINE.md`](PHASE_3_DELIVERY_ENGINE.md) (sections 3 and 4).

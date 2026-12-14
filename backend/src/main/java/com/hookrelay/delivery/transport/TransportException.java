@@ -38,8 +38,9 @@ import javax.net.ssl.SSLPeerUnverifiedException;
  *   <li>{@code TIMEOUT} (retryable): a connect, TLS handshake, read or connection-pool lease
  *       timeout.
  *   <li>{@code TRANSPORT_FAILURE} (retryable): refused or reset connections, a peer closing during
- *       the handshake, TLS I/O errors after the handshake, missing or malformed responses, and any
- *       other failure.
+ *       the handshake, TLS I/O errors after the handshake, missing or malformed responses (also a
+ *       response head beyond the transport's header-field or line-length limit), and any other
+ *       failure.
  * </ul>
  *
  * <p>{@link #deadlineExceeded(String, Throwable)} assigns {@code TOTAL_DEADLINE_EXCEEDED}

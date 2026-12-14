@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import com.hookrelay.common.Brand;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.security.ssrf.DefaultSsrfUrlValidator;
 import com.hookrelay.security.ssrf.PublicInternetAddressPolicy;
@@ -41,6 +42,7 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLServerSocket;
+import org.apache.hc.core5.http.MessageConstraintException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -463,6 +465,44 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
     assertThat(result.retryAt()).isNull();
   }
 
+  @ParameterizedTest(name = "HTTP {0}, chunked {1} -> Retry-After honoured: {2}")
+  @CsvSource({
+    "408, false, true",
+    "429, false, true",
+    "503, false, true",
+    "503, true, true",
+    "404, false, false"
+  })
+  void givenRetryAfterAndABodyCutShort_whenSend_thenTheFailedReadKeepsTheHintOfARetriedStatus(
+      int status, boolean chunked, boolean retryAtSet) throws Exception {
+    // Given: the status line and headers with Retry-After: 120 arrive in full, then the receiver
+    // closes the connection 7 bytes into a body that announced 64
+    String framing =
+        chunked ? "Transfer-Encoding: chunked\r\n\r\n40\r\n" : "Content-Length: 64\r\n\r\n";
+    String response =
+        "HTTP/1.1 " + status + " Scripted\r\nRetry-After: 120\r\n" + framing + "partial";
+    try (RawTlsServer server = RawTlsServer.answering(response)) {
+
+      // When
+      TransportResult result = rawTransport(server).send(rawUrl(server), BODY, SIGNING_HEADERS);
+
+      // Then: the read failure keeps the status-derived outcome and, for a retried status, the
+      // Retry-After already read, counted from the receipt of the headers
+      assertThat(result.statusCode()).isEqualTo(status);
+      assertThat(result.outcome()).isEqualTo(TransportResult.outcomeOf(status));
+      assertThat(result.errorCode()).isEqualTo(TransportResult.RESPONSE_READ_FAILED);
+      assertThat(result.body()).isNull();
+      if (retryAtSet) {
+        assertThat(result.retryAt())
+            .isBetween(
+                result.sentAt().plusSeconds(120),
+                result.sentAt().plusSeconds(120).plusMillis(result.durationMs() + 1000));
+      } else {
+        assertThat(result.retryAt()).isNull();
+      }
+    }
+  }
+
   // ==================== RESPONSE BODY TESTS ====================
 
   @Test
@@ -542,6 +582,90 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
     assertThat(result.body()).isEqualTo(new String(wireBody, StandardCharsets.UTF_8));
   }
 
+  // ==================== RESPONSE HEADER LIMIT TESTS ====================
+
+  @ParameterizedTest(name = "{0} header fields -> refused: {1}")
+  @CsvSource({"100, false", "101, true"})
+  void givenResponseHeaderFieldCount_whenSend_thenOnlyMoreFieldsThanTheLimitFailTheAttempt(
+      int fieldCount, boolean refused) throws Exception {
+    // Given: a 200 whose header block has exactly fieldCount fields
+    StringBuilder head = new StringBuilder("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n");
+    for (int field = 2; field <= fieldCount; field++) {
+      head.append("X-Field-").append(field).append(": ").append(field).append("\r\n");
+    }
+    String response = head.append("\r\n").toString();
+
+    // When / Then
+    assertResponseRefusedAsMalformed(response, refused);
+  }
+
+  @ParameterizedTest(name = "{0} line of {1} bytes -> refused: {2}")
+  @CsvSource({
+    "header, 8192, false",
+    "header, 8193, true",
+    "status, 8192, false",
+    "status, 8193, true"
+  })
+  void givenResponseLineLength_whenSend_thenOnlyALineLongerThanTheLimitFailsTheAttempt(
+      String line, int lineBytes, boolean refused) throws Exception {
+    // Given: a 200 whose header line or status line (its reason phrase) is lineBytes long,
+    // without its CRLF
+    String response =
+        "header".equals(line)
+            ? "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Long: "
+                + "a".repeat(lineBytes - "X-Long: ".length())
+                + "\r\n\r\n"
+            : "HTTP/1.1 200 "
+                + "a".repeat(lineBytes - "HTTP/1.1 200 ".length())
+                + "\r\nContent-Length: 0\r\n\r\n";
+
+    // When / Then
+    assertResponseRefusedAsMalformed(response, refused);
+  }
+
+  @ParameterizedTest(name = "chunked 503, {0} of {1} -> body read fails: {2}")
+  @CsvSource({
+    "chunk-size line bytes, 8192, false",
+    "chunk-size line bytes, 8193, true",
+    "trailer fields, 100, false",
+    "trailer fields, 101, true"
+  })
+  void givenChunkedBodyAroundTheHeadLimits_whenSend_thenOnlyABodyBeyondThemFailsTheRead(
+      String part, int size, boolean refused) throws Exception {
+    // Given: a 503 with Retry-After: 120 whose head is within the limits, then a chunked body whose
+    // chunk-size line (a chunk extension pads it) has size bytes before its CRLF, or whose trailer
+    // section has size fields; the head limits apply to a chunked body too, after the head was read
+    StringBuilder body = new StringBuilder();
+    if ("chunk-size line bytes".equals(part)) {
+      body.append("5;").append("x".repeat(size - "5;".length())).append("\r\nhello\r\n0\r\n\r\n");
+    } else {
+      body.append("5\r\nhello\r\n0\r\n");
+      for (int field = 1; field <= size; field++) {
+        body.append("X-Trailer-").append(field).append(": ").append(field).append("\r\n");
+      }
+      body.append("\r\n");
+    }
+    String response =
+        "HTTP/1.1 503 Scripted\r\nRetry-After: 120\r\nTransfer-Encoding: chunked\r\n\r\n" + body;
+    try (RawTlsServer server = RawTlsServer.answering(response)) {
+
+      // When
+      TransportResult result = rawTransport(server).send(rawUrl(server), BODY, SIGNING_HEADERS);
+
+      // Then: the head was accepted, so the status decides the outcome and the Retry-After of the
+      // head is kept; only a body beyond the limits fails its read
+      assertThat(result.statusCode()).isEqualTo(503);
+      assertThat(result.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+      assertThat(result.errorCode())
+          .isEqualTo(refused ? TransportResult.RESPONSE_READ_FAILED : TransportResult.HTTP_5XX);
+      assertThat(result.body()).isEqualTo(refused ? null : "hello");
+      assertThat(result.retryAt())
+          .isBetween(
+              result.sentAt().plusSeconds(120),
+              result.sentAt().plusSeconds(120).plusMillis(result.durationMs() + 1000));
+    }
+  }
+
   // ==================== HEADER POLICY TESTS ====================
 
   @Test
@@ -566,6 +690,19 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
             "webhook-id",
             "webhook-timestamp",
             "webhook-signature");
+    // Then: the fixed User-Agent names neither the HTTP library nor the JDK, and the request
+    // announces that the connection closes after the response, because none is ever reused
+    // (RFC 9112 section 9.6), instead of asking to keep it alive
+    assertThat(request.headers().get("user-agent"))
+        .singleElement()
+        .isEqualTo(SsrfSafeWebhookTransport.USER_AGENT)
+        .isEqualTo(Brand.PRODUCT_NAME + "-Webhooks/1")
+        .asString()
+        .doesNotContainIgnoringCase("java")
+        .doesNotContainIgnoringCase("apache")
+        .doesNotContainIgnoringCase("httpclient");
+    assertThat(request.headers().get("connection")).containsExactly("close");
+    assertThat(request.headers()).doesNotContainKey("keep-alive");
   }
 
   @ParameterizedTest
@@ -623,6 +760,50 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
   }
 
   // ==================== HELPERS ====================
+
+  /**
+   * Sends one delivery to a raw server answering {@code response}: a refused response fails the
+   * attempt as a retryable {@code TRANSPORT_FAILURE} without a status, like any other malformed
+   * response; an accepted one is delivered.
+   */
+  private void assertResponseRefusedAsMalformed(String response, boolean refused) throws Exception {
+    try (RawTlsServer server = RawTlsServer.answering(response)) {
+      SsrfSafeWebhookTransport rawTransport = rawTransport(server);
+      String url = rawUrl(server);
+
+      if (refused) {
+        Throwable thrown = catchThrowable(() -> rawTransport.send(url, BODY, SIGNING_HEADERS));
+        assertThat(thrown)
+            .isInstanceOfSatisfying(
+                TransportException.class,
+                failure -> {
+                  assertThat(failure.failureCategory()).isEqualTo("TRANSPORT_FAILURE");
+                  assertThat(failure.isPermanent()).isFalse();
+                });
+        assertThat(causes(thrown))
+            .anySatisfy(cause -> assertThat(cause).isInstanceOf(MessageConstraintException.class));
+      } else {
+        TransportResult result = rawTransport.send(url, BODY, SIGNING_HEADERS);
+        assertThat(result.statusCode()).isEqualTo(200);
+        assertThat(result.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
+        assertThat(result.errorCode()).isNull();
+      }
+      assertThat(server.requestLines()).containsExactly("POST " + HOOK_PATH + " HTTP/1.1");
+    }
+  }
+
+  /** A transport that may also connect to {@code server}'s port. */
+  private SsrfSafeWebhookTransport rawTransport(RawTlsServer server) {
+    return transport(
+        properties(TEST_SSL_BUNDLE),
+        new AdditionalPortPolicy(addressPolicy, server.port()),
+        registrationDns,
+        connectionDns);
+  }
+
+  private static String rawUrl(RawTlsServer server) {
+    return "https://" + TlsReceiver.HOSTNAME + ":" + server.port() + HOOK_PATH;
+  }
 
   private RecordedRequest singleRequest() {
     List<RecordedRequest> requests = receiver.requests();
@@ -738,23 +919,34 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
 
   /**
    * TLS listener on 127.0.0.1 presenting the receiver.test certificate that records each raw
-   * request line and answers 200. Unlike {@link TlsReceiver} it does not parse the request target,
-   * so targets the JDK HTTP server rejects still reach the test.
+   * request line and answers with fixed bytes, then closes the connection: by default {@code 200}
+   * with an empty body. Unlike {@link TlsReceiver} it does not parse the request target, so targets
+   * the JDK HTTP server rejects still reach the test, and it writes a response exactly as given, so
+   * a test controls every header line and can end a body early.
    */
   private static final class RawTlsServer implements AutoCloseable {
 
     private static final int MAX_HEAD_BYTES = 16 * 1024;
+    private static final String EMPTY_200 =
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
     private final SSLServerSocket serverSocket;
+    private final byte[] response;
     private final List<String> requestLines = new CopyOnWriteArrayList<>();
     private final Thread acceptor;
 
-    private RawTlsServer(SSLServerSocket serverSocket) {
+    private RawTlsServer(SSLServerSocket serverSocket, byte[] response) {
       this.serverSocket = serverSocket;
+      this.response = response;
       this.acceptor = Thread.ofVirtual().name("raw-tls-acceptor").start(this::acceptForever);
     }
 
     static RawTlsServer start() {
+      return answering(EMPTY_200);
+    }
+
+    /** Answers every request with {@code rawResponse} (ISO-8859-1) and closes the connection. */
+    static RawTlsServer answering(String rawResponse) {
       try {
         KeyManagerFactory keyManagers =
             KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
@@ -763,7 +955,8 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
         context.init(keyManagers.getKeyManagers(), null, null);
         return new RawTlsServer(
             (SSLServerSocket)
-                context.getServerSocketFactory().createServerSocket(0, 50, IPV4_LOOPBACK));
+                context.getServerSocketFactory().createServerSocket(0, 50, IPV4_LOOPBACK),
+            rawResponse.getBytes(StandardCharsets.ISO_8859_1));
       } catch (IOException | GeneralSecurityException exception) {
         throw new IllegalStateException("Raw TLS server could not start", exception);
       }
@@ -793,11 +986,7 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
       String[] lines = head.split("\r\n");
       requestLines.add(lines[0]);
       in.readNBytes(contentLength(lines));
-      socket
-          .getOutputStream()
-          .write(
-              "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                  .getBytes(StandardCharsets.US_ASCII));
+      socket.getOutputStream().write(response);
       socket.getOutputStream().flush();
     }
 
