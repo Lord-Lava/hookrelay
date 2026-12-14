@@ -20,7 +20,7 @@ recorded in the evidence file before slot 1:
    ([staging-deployment.md, The release table](staging-deployment.md#the-release-table)):
    `git rev-parse 'v0.3.2^{commit}'` prints the table's v0.3.2 entry.
 2. v0.3.2's GitHub release is published with its four digest assets, and the release run of its tag
-   push succeeded (staging-deployment.md, section 3).
+   push succeeded (staging-deployment.md, section 3; both seen on 2026-12-14, published 17:53 UTC).
 3. The staging host, deployed with v0.3.0, is upgraded with `scripts/deploy-staging.sh --upgrade`,
    and `scripts/deploy-staging.sh --recheck 13` then prints `SECTION 13: ALL PASS`
    ([Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)). Until that passes,

@@ -92,7 +92,7 @@ check of this table was re-run for this document.
 | Item | State | Owner | Section |
 |---|---|---|---|
 | Backup of the staging identities | **Maintainer-approved deviation (2026-12-13):** the three identities (the staging host and logical-dump age identities and the staging SSH key) were verified and copied to a protected local laptop backup, and the maintainer accepted the residual risk | maintainer | handoff |
-| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the first candidate was **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**. The game-day re-run's candidate is **v0.3.2** (`071beb8c`), N-1 **v0.3.1** (`63afdb1b`, released 2026-12-13); **pending:** v0.3.2's GitHub release with its four digest assets and its green tag-push release run, and the maintainer's confirmation of the [release table](#the-release-table)'s v0.3.2 entry against the pushed tag | maintainer | 3 |
+| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the first candidate was **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**. The game-day re-run's candidate is **v0.3.2** (`071beb8c`, released 2026-12-14 with its four digest assets after a green tag-push release run), N-1 **v0.3.1** (`63afdb1b`, released 2026-12-13); **pending:** the maintainer's confirmation of the [release table](#the-release-table)'s v0.3.2 entry against the pushed tag | maintainer | 3 |
 | Application deployment on `hr-staging` | **deployed 2026-12-13** (v0.3.0; `deploy.sh`'s deployment smoke passed). The runner's own section 13 assertions did not run ([report, correction](staging-deployment-report-2026-12-13.md#correction-2026-12-14)). **Pending:** the upgrade to v0.3.2 (`scripts/deploy-staging.sh --upgrade`, which ends with section 13's assertions for v0.3.2), then `scripts/deploy-staging.sh --recheck 13` ([Upgrading a deployed host](#upgrading-a-deployed-host)) | operator | 6, 7, 11, 13 |
 | Publicly trusted certificates (four names) | issued and verified 2026-12-13 | operator | 12, 14 |
 | Keycloak realm configuration, test accounts | configured 2026-12-13; `gd-owner` and `gd-member` created with verified synthetic aliases, temporary administrator removed (delegated: done by the assistant on the maintainer's behalf) | operator | 15 |
@@ -205,15 +205,17 @@ full commit its annotated tag points to:
 
 | Release | Commit | Note |
 |---|---|---|
-| v0.3.0 | `262fa2f66f80b7d87f049a013078b8dd7308f18c` | the first candidate (2026-12-13 deployment) |
+| v0.3.0 | `262fa2f66f80b7d87f049a013078b8dd7308f18c` | the first candidate (2026-12-13 deployment); now only an upgrade origin and N-1 of v0.3.1, since no entry precedes it |
 | v0.3.1 | `63afdb1ba963ad67515fa973b972dc39a9316501` | N-1 of the re-run |
 | v0.3.2 | `071beb8c7df6e7165181af8d6c3092c452a06655` | the re-run's candidate: the merge commit of pull request #120 on `main` |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and
 6 and the manifest check it on every run, and the release workflow must have succeeded for the
-tag's own push at that commit). It reads the release's `deploy/.env.prod.example` at the pinned
-commit, not through a local tag.
+tag's own push at that commit, and its release must be published). It reads the release's
+`deploy/.env.prod.example` at the pinned commit, not through a local tag. Run the runner from a
+checkout of `main` that contains the table: the tree of a release tag carries the runner of its own
+time (v0.3.2's still pins only v0.3.0).
 
 **Before running, the maintainer confirms the v0.3.2 entry against the pushed tag**, which was not
 yet pushed when the entry was written:
@@ -767,7 +769,7 @@ policy, and it separates the v0.3.0 evidence from the state.
 
 | Section | What the upgrade does |
 |---|---|
-| 6 | downloads and verifies `$RC`'s and `$N1`'s assets, digests, signatures and attestations; both tags and both tag-push release runs are checked against the table |
+| 6 | downloads and verifies `$RC`'s and `$N1`'s assets, digests, signatures and attestations; both tags, both published releases and both tag-push release runs are checked against the table first |
 | 7 | checks out `$RC`'s pinned commit on both hosts (the receiver too: the game day's load generator, R9.2-D7, runs from its checkout) and installs the four digest files and `$N1`'s backend digest |
 | 11 | sets the four image lines of `deploy/.env.prod` (`HOOKRELAY_IMAGE`, `HOOKRELAY_POSTGRES_IMAGE`, `HOOKRELAY_FRONTEND_IMAGE`, `KEYCLOAK_IMAGE`) to `$RC`'s verified digests and changes no other line; the result is checked like a new file (the 38 keys of `$RC`'s example, the staging policy), and the host's file is replaced only if it is still the one the deployment recorded |
 | 13 | `systemctl reload hookrelay-egress` and `--verify-loaded` (section 7, "A later candidate"), the normal unlock (`unlock.sh` without `--defer-overdue`: section 17 created the jobs, so overdue jobs run), the deployment, then section 13's assertions for `$RC` |
@@ -784,8 +786,9 @@ The state never holds checkpoints of two candidates. Before the manifest names `
 candidate's checkpoints of sections 6, 7, 11 and 13 (and its release hashes and environment file)
 move to `$GD_LOCAL/.staging-deploy/superseded/<tag>/`. Until the upgrade has finished, every mode
 except `--upgrade` and `--update-operator-ip` refuses the state, and a normal run or `--recheck 13`
-with another `RC` than the state's is refused with the state's candidate named. The upgrade refuses
-before changing anything when:
+with another `RC` than the state's is refused with the state's candidate named. The upgrade makes
+all of these checks read-only, and refuses before it changes the runner's state or a host (it may
+have started the VMs) when:
 
 - the deployment is incomplete (a section from 3 to 20 has no checkpoint) or a drill marker remains
   (`--revoke-drill` first, which accepts the earlier candidate's state);
@@ -808,9 +811,10 @@ candidate; going back is the image rollback of
 The v0.3.0 to v0.3.2 upgrade, on the workstation in bash with section 2's variables:
 
 ```bash
+git fetch --tags origin && git checkout --detach origin/main     # the runner with the release table
+git rev-parse 'v0.3.2^{commit}'                                   # the table's v0.3.2 entry
 export RC=v0.3.2 N1=v0.3.1
 export GD_LOCAL=<the directory the 2026-12-13 deployment used>   # holds .staging-deploy
-git fetch --tags origin && git rev-parse 'v0.3.2^{commit}'        # the table's v0.3.2 entry
 scripts/deploy-staging.sh --status
 scripts/deploy-staging.sh --upgrade
 scripts/deploy-staging.sh --recheck 13
@@ -819,7 +823,8 @@ scripts/deploy-staging.sh --status
 
 Expected: `071beb8c7df6e7165181af8d6c3092c452a06655`; `--status` names `Candidate: v0.3.0 (N-1
 v0.2.1), manifest schema 2`; the upgrade asks to start the VMs (`YES`, then `KEEP`), to confirm the
-upgrade (`YES`), prints the unlock's and `deploy.sh`'s lines as in section 13, then
+upgrade (`YES`, with a second SSH session to `hr-staging` open for the firewall reload), prints
+the unlock's and `deploy.sh`'s lines as in section 13, then
 `SECTION 13: ALL PASS` with `prom-targets` listing four jobs, and `The deployment state is now v0.3.2
 (N-1 v0.3.1)`; `--recheck 13` prints `SECTION 13: ALL PASS` again and `No checkpoint or deployment
 state was changed`; the last `--status` names `Candidate: v0.3.2 (N-1 v0.3.1), manifest schema 3`

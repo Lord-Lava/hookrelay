@@ -209,6 +209,15 @@ runs=[r for r in json.load(sys.stdin) if (r.get("headSha"),r.get("event"),r.get(
 sys.exit(0 if runs else 1)' "$pinned" "$tag" ||
     die "no successful, completed release.yml run of the $tag tag push at its pinned commit"
 }
+# The GitHub release of the tag exists, is not a draft and is published.
+assert_release_published() {
+  local tag=$1 release_json
+  release_json=$(gh release view "$tag" --repo "$REPO" --json tagName,isDraft,publishedAt)
+  printf '%s\n' "$release_json" | python3 -I -c 'import json,sys
+r=json.load(sys.stdin)
+sys.exit(0 if r.get("tagName")==sys.argv[1] and r.get("isDraft") is False and r.get("publishedAt") else 1)' "$tag" ||
+    die "the $tag release is missing, a draft or not published"
+}
 manifest_field() {
   python3 -I - "$MANIFEST" "$1" <<'PY'
 import json, sys
@@ -361,10 +370,11 @@ verify_local_identities() {
 #                  the game day's rotations and the operator's network change without making it another
 #                  deployment (--recheck 13 changes nothing);
 #   operator-ip-check, operator-ip-write
-#                  only the operator address differs from the deployment's inputs (the candidate is not
-#                  one of them); write records it and changes nothing else;
-#   revoke         --revoke-drill: the deployment's inputs match; the candidate is not one of them
-#                  (a drill policy belongs to the storage account, and --upgrade refuses until it is
+#                  only the operator address differs from the deployment's inputs (neither the
+#                  candidate nor the store, which the game day may have rotated, is one of them); write
+#                  records the address and changes nothing else;
+#   revoke         --revoke-drill: the deployment's inputs match except the candidate and the store (a
+#                  drill policy belongs to the storage account, and --upgrade refuses until it is
 #                  revoked), so an older candidate's or an upgrading state is accepted;
 #   upgrade-check  prints begin (the state is a completed deployment of an older pinned candidate) or
 #                  resume (an upgrade to this RC is in progress); writes nothing;
@@ -446,13 +456,14 @@ elif mode == "recheck":
         raise SystemExit(different)
 elif mode == "revoke":
     old = load("no deployment manifest; nothing to revoke")
-    if inputs(old, CANDIDATE) != inputs(current, CANDIDATE):
+    if inputs(old, CANDIDATE + ("store_sha256",)) != inputs(current, CANDIDATE + ("store_sha256",)):
         raise SystemExit(different)
 elif mode in ("operator-ip-check", "operator-ip-write"):
     old = load("no deployment manifest; nothing to update")
     if old.get("operator_ip") == operator_ip:
         raise SystemExit("the deployment state already records this operator address")
-    if inputs(old, CANDIDATE + ("operator_ip",)) != inputs(current, CANDIDATE + ("operator_ip",)):
+    skip = CANDIDATE + ("operator_ip", "store_sha256")
+    if inputs(old, skip) != inputs(current, skip):
         raise SystemExit("inputs other than the operator address differ from the deployment state; refusing the update")
     if mode == "operator-ip-write":
         write(dict(old, operator_ip=operator_ip))
@@ -483,7 +494,8 @@ elif mode in ("upgrade-check", "upgrade-begin"):
     if mode == "upgrade-check":
         print("begin")
     else:
-        origin = {"rc": previous, "rc_commit": old.get("rc_commit"), "n1": old.get("n1"), "n1_commit": old.get("n1_commit")}
+        origin = {"rc": previous, "rc_commit": old.get("rc_commit"), "n1": old.get("n1"), "n1_commit": old.get("n1_commit"),
+                  "store_sha256": old.get("store_sha256")}
         started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         write(dict(current, history=old.get("history", []), upgrade={"from": origin, "started_at": started}))
 elif mode == "upgrade-complete":
@@ -567,9 +579,8 @@ preflight() {
   [ "$storage_rg" = "$STAGING_RG" ] || die "backup account is not in $STAGING_RG; refusing policy operations"
   assert_release_tag "$RC"
   assert_release_tag "$N1"
-  gh release view "$RC" --repo "$REPO" --json tagName,isDraft,isPrerelease,publishedAt |
-    jq -e --arg tag "$RC" '.tagName == $tag and .isDraft == false and (.publishedAt != null)' >/dev/null ||
-    die "$RC release is missing or draft"
+  assert_release_published "$RC"
+  assert_release_published "$N1"
   assert_release_workflow "$RC"
   assert_release_workflow "$N1"
   local vm
@@ -894,6 +905,8 @@ download_and_verify_releases() {
   grep -Eq '(^|[[:space:]])v?3\.1\.6([[:space:]]|$)' <<< "$cosign_version" || die "cosign 3.1.6 is required by the runbook"
   assert_release_tag "$RC"
   assert_release_tag "$N1"
+  assert_release_published "$RC"
+  assert_release_published "$N1"
   assert_release_workflow "$RC"
   assert_release_workflow "$N1"
   rc_sha=$(pinned_commit "$RC")
@@ -2214,9 +2227,7 @@ readonly DEPLOYMENT_STEPS=(03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20
 supersede_candidate_checkpoints() {
   local previous=$1 id dir="$STATE_DIR/superseded/$1"
   [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid previous candidate"
-  mkdir -p "$dir"
-  chmod 0700 "$STATE_DIR/superseded" "$dir"
-  [ ! -L "$STATE_DIR/superseded" ] && [ ! -L "$dir" ] || die "symlinked state directory refused"
+  superseded_dir "$previous"
   for id in "${CANDIDATE_STEPS[@]}"; do
     if [ -e "$dir/$id.done" ] && [ -e "$CHECKPOINT_DIR/$id.done" ]; then
       die "§$id is checkpointed both for $previous and in the current state; inspect the state"
@@ -2226,6 +2237,16 @@ supersede_candidate_checkpoints() {
     if [ -e "$CHECKPOINT_DIR/$id.done" ]; then mv "$CHECKPOINT_DIR/$id.done" "$dir/$id.done"; fi
   done
   if [ -f "$STATE_DIR/release-hashes" ]; then mv "$STATE_DIR/release-hashes" "$dir/release-hashes"; fi
+}
+
+# Creates superseded/<tag> (0700), refusing symlinks on the way.
+superseded_dir() {
+  local path
+  for path in "$STATE_DIR/superseded" "$STATE_DIR/superseded/$1"; do
+    [ ! -L "$path" ] || die "symlinked state directory refused"
+    if [ ! -d "$path" ]; then mkdir -m 0700 "$path"; fi
+    chmod 0700 "$path"
+  done
 }
 
 # This run's boot identities, in a file of the upgrade's own: a reboot during the upgrade stops it
@@ -2243,16 +2264,22 @@ guard_upgrade_boots() {
   BOOT_GUARD=1
 }
 
-# Before an upgrade section changes anything: both checkouts clean and at the previous candidate's
-# pinned commit or at RC's (RC's only once §7 is checkpointed); the host's store is HR_STAGING_STORE_FILE;
-# its environment file is the deployment's recorded one, or the upgraded one an interrupted §11 built.
+# Read-only, before the upgrade changes anything ($1 begin or resume): both checkouts clean and at the
+# previous candidate's pinned commit or at RC's (RC's only once the upgrade's own §7 is checkpointed);
+# the host's store is HR_STAGING_STORE_FILE; its environment file is the deployment's recorded one, or
+# the upgraded one an interrupted §11 built.
 assert_upgrade_hosts() {
-  local commit host head dirty env_sha
+  local phase=$1 commit host head dirty env_sha checked_out=0
   commit=$(pinned_commit "$RC")
+  case "$phase" in
+    begin) ;;
+    resume) if is_done 07; then checked_out=1; fi ;;
+    *) die "unknown upgrade phase" ;;
+  esac
   [[ "$UPGRADE_FROM_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "the upgrade's origin commit is unknown"
   for host in "$APP_VM" "$RECEIVER_VM"; do
     head=$(ssh -n "$host" 'sudo -n git -C /opt/hookrelay rev-parse HEAD')
-    if is_done 07; then
+    if [ "$checked_out" = 1 ]; then
       [ "$head" = "$commit" ] || die "the checkout on $host is not $RC's pinned commit although §7 is checkpointed"
     else
       [ "$head" = "$UPGRADE_FROM_COMMIT" ] || [ "$head" = "$commit" ] ||
@@ -2324,7 +2351,7 @@ fi
 printf 'environment file: the four candidate images set; every other line unchanged\n'
 REMOTE
   if [ "$old" != "$new" ] && [ ! -e "$STATE_DIR/superseded/$UPGRADE_FROM/staging.env" ]; then
-    install -d -m 0700 "$STATE_DIR/superseded" "$STATE_DIR/superseded/$UPGRADE_FROM"
+    superseded_dir "$UPGRADE_FROM"
     install -m 0600 "$env_file" "$STATE_DIR/superseded/$UPGRADE_FROM/staging.env"
   fi
   mv -f "$next" "$env_file"
@@ -2337,7 +2364,7 @@ REMOTE
 upgrade_unlock_and_deploy() {
   [ "$(age-keygen -y "$HR_STAGING_HOST_AGEKEY")" = "$HR_STAGING_HOST_RECIPIENT" ] ||
     die "staging host identity no longer matches its recipient"
-  confirm "Upgrade hr-staging from $UPGRADE_FROM to $RC: reload the checkout's firewall, then unlock and deploy? The identity will be piped on stdin and never copied to the VM."
+  confirm "Upgrade hr-staging from $UPGRADE_FROM to $RC: reload the checkout's firewall, then unlock and deploy? Keep a SECOND SSH session to hr-staging open while the firewall reloads. The identity will be piped on stdin and never copied to the VM."
   remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
@@ -2345,6 +2372,7 @@ systemctl reload hookrelay-egress
 /opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded
 printf 'host firewall reloaded from the checkout and verified\n'
 REMOTE
+  ssh -n "$APP_VM" true
   ssh "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/unlock.sh' < "$HR_STAGING_HOST_AGEKEY"
   verify_section13
 }
@@ -2358,6 +2386,7 @@ upgrade_deployment() {
   case "$phase" in
     begin)
       UPGRADE_FROM=$(manifest_field rc)
+      UPGRADE_FROM_COMMIT=$(manifest_field rc_commit)
       [[ "$UPGRADE_FROM" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid candidate in the deployment state"
       # A candidate section may already be in superseded/ if an earlier begin stopped before the manifest.
       for id in "${DEPLOYMENT_STEPS[@]}"; do
@@ -2367,11 +2396,10 @@ upgrade_deployment() {
         esac
         die "§$id has no checkpoint; --upgrade moves a completed deployment (§§3–20)"
       done
-      supersede_candidate_checkpoints "$UPGRADE_FROM"
-      initialise_manifest upgrade-begin
-      event upgrade STARTED "from=$UPGRADE_FROM"
       ;;
     resume)
+      UPGRADE_FROM=$(manifest_field upgrade.from.rc)
+      UPGRADE_FROM_COMMIT=$(manifest_field upgrade.from.rc_commit)
       for id in "${DEPLOYMENT_STEPS[@]}"; do
         case " ${CANDIDATE_STEPS[*]} " in *" $id "*) continue ;; esac
         is_done "$id" || die "§$id has no checkpoint; the deployment's state is incomplete"
@@ -2379,17 +2407,21 @@ upgrade_deployment() {
       ;;
     *) die "unexpected upgrade state" ;;
   esac
-  UPGRADE_FROM=$(manifest_field upgrade.from.rc)
-  UPGRADE_FROM_COMMIT=$(manifest_field upgrade.from.rc_commit)
   [ "$UPGRADE_FROM_COMMIT" = "$(pinned_commit "$UPGRADE_FROM")" ] || die "the upgrade's origin is not a pinned release"
   note "Upgrade from $UPGRADE_FROM to $RC (N-1 $N1)"
+  # Read-only checks first: a refusal here leaves the state exactly as it was.
   assert_scope
   validate_store
   start_vms
   verify_fingerprint "$APP_VM" "$APP_VM" "$APP_HOST"
   verify_fingerprint "$RECEIVER_VM" "$RECEIVER_VM" "$RECEIVER_HOST"
   guard_upgrade_boots
-  assert_upgrade_hosts
+  assert_upgrade_hosts "$phase"
+  if [ "$phase" = begin ]; then
+    supersede_candidate_checkpoints "$UPGRADE_FROM"
+    initialise_manifest upgrade-begin
+    event upgrade STARTED "from=$UPGRADE_FROM"
+  fi
   run_step 06 "download and verify $RC's and $N1's release assets" download_and_verify_releases
   assert_release_hashes
   run_step 07 "$RC checkout on both hosts" checkout_hosts
