@@ -80,7 +80,7 @@
     },
     {
       "id": "retry-after",
-      "text": "When a retried response is read in full, a valid Retry-After in it, in seconds or as an HTTP date, is honoured, by default up to 1 hour: the next attempt is not made before the time it asks for unless the cycle's 24-hour limit comes first, and a longer Retry-After counts as 1 hour.",
+      "text": "Unless reading a retried response's body fails or outlasts the attempt, a valid Retry-After in it, in seconds or as an HTTP date, is honoured, by default up to 1 hour: the next attempt is not made before the time it asks for unless the cycle's 24-hour limit comes first, and a longer Retry-After counts as 1 hour.",
       "status": "published",
       "timing": true,
       "configurable": true,
