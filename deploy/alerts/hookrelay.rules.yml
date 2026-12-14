@@ -115,14 +115,30 @@ groups:
           summary: "Due deliveries wait longer than 1 minute"
           description: "The oldest due delivery of an enabled endpoint has been due for more than 60 seconds, for 5 minutes. Dispatch is behind or stalled."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis
+      # Not while the due backlog drains after a broker outage (game day R9.2-D5). Fan-out creates
+      # every delivery of the outage's backlog when the broker is back, due at once, and one attempt
+      # in flight per endpoint with the per-project start rate (ADR-017) drains it over minutes: the
+      # lag is the expected recovery of an outage that HookRelayBrokerDisconnected paged, which no
+      # inhibition can cover (that alert has resolved by then). The exclusion needs both a broker
+      # disconnection within the last hour and at least 100 fewer due deliveries than 5 minutes
+      # earlier, so a backlog that stops draining pages 5 minutes later, a stall during an outage
+      # pages (nothing drains), and without a broker outage the rule is unchanged.
+      # HookRelayDispatchLagWarning still tickets the drain.
       - alert: HookRelayDispatchLagCritical
-        expr: max(hookrelay_delivery_due_oldest_age_seconds) > 300
+        expr: |-
+          max(hookrelay_delivery_due_oldest_age_seconds) > 300
+          unless on ()
+          (
+            (max(hookrelay_delivery_due offset 5m) - max(hookrelay_delivery_due) > 100)
+            and on ()
+            (min(min_over_time(hookrelay_broker_connected[1h])) == 0)
+          )
         for: 5m
         labels:
           severity: critical
         annotations:
           summary: "Due deliveries wait longer than 5 minutes"
-          description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes."
+          description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes, and the due backlog is not draining after a broker outage."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis
       - alert: HookRelaySchedulerLoopStalled
         expr: |-

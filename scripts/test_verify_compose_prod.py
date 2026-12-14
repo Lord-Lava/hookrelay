@@ -7,6 +7,7 @@ exercised against real containers by `verify-compose-prod.py --live` in CI.
 import ast
 import copy
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -3717,6 +3718,78 @@ class MonitoringPolicyTest(unittest.TestCase):
         # Then: decision 47, with its severity, so a page route ahead of it would make amtool answer page
         self.assertEqual([('severity=critical alertname=HookRelayAlertEmailFailing', 'heartbeat-fail')], failing)
 
+    def test_givenRouteExpectations_whenRead_thenTheDispatchLagAlertsKeepTheirSeverityRoutes(self):
+        # Given / When: game day R9.2-D5 changed the critical rule's expression, not its route
+        lag = [(labels, receiver) for labels, receiver in verify.ROUTE_EXPECTATIONS if 'HookRelayDispatchLag' in labels]
+
+        # Then
+        self.assertEqual([('severity=critical alertname=HookRelayDispatchLagCritical', 'page'),
+                          ('severity=warning alertname=HookRelayDispatchLagWarning', 'ticket')], lag)
+        for labels, _ in lag:
+            name, severity = labels.split()[1].split('=')[1], labels.split()[0].split('=')[1]
+            self.assertEqual(severity, verify.rule_severities()[name])
+
+    # ==================== LIVE INHIBITION PROBE (R9.2-D5) ====================
+
+    @staticmethod
+    def probe_output(**changes):
+        """amtool's JSON as the probe prints it, every alert as INHIBITION_EXPECTATIONS wants it, then
+        `changes` ({alertname: (state, receivers) or None to leave it out})."""
+        alerts = []
+        for name, (state, receiver) in verify.INHIBITION_EXPECTATIONS.items():
+            changed = changes.get(name, (state, [receiver]))
+            if changed is None:
+                continue
+            state, receivers = changed
+            alerts.append({'labels': {'alertname': name, 'environment': 'check'},
+                           'status': {'state': state, 'inhibitedBy': ['f1'] if state == 'suppressed' else []},
+                           'receivers': [{'name': item} for item in receivers]})
+        return json.dumps(alerts)
+
+    def test_givenProbeMatchingExpectations_whenChecked_thenNoViolation(self):
+        # Given / When
+        violations = verify.inhibition_violations('private', 0, self.probe_output(), '')
+
+        # Then: the broker alert silences its publish and fan-out symptoms and leaves dispatch lag paging
+        self.assertEqual([], violations)
+        self.assertEqual(('active', 'page'), verify.INHIBITION_EXPECTATIONS['HookRelayDispatchLagCritical'])
+        self.assertEqual(('suppressed', 'ticket'), verify.INHIBITION_EXPECTATIONS['HookRelayOutboxBacklogAgeWarning'])
+        self.assertEqual({name for name, _ in verify.INHIBITION_PROBE_ALERTS}, set(verify.INHIBITION_EXPECTATIONS))
+
+    def test_givenProbeDeviation_whenChecked_thenViolationNamesTheAlert(self):
+        cases = {
+            'dispatch lag inhibited by the broker alert': (
+                {'HookRelayDispatchLagCritical': ('suppressed', ['page'])}, 'HookRelayDispatchLagCritical'),
+            'warning lag inhibited': ({'HookRelayDispatchLagWarning': ('suppressed', ['ticket'])},
+                                      'HookRelayDispatchLagWarning'),
+            'outbox symptom not inhibited': ({'HookRelayOutboxBacklogAgeWarning': ('active', ['ticket'])},
+                                             'HookRelayOutboxBacklogAgeWarning'),
+            'broker alert to ticket': ({'HookRelayBrokerDisconnected': ('active', ['ticket'])},
+                                       'HookRelayBrokerDisconnected'),
+            'heartbeat missing': ({'HookRelayAlertingHeartbeat': None}, 'HookRelayAlertingHeartbeat'),
+        }
+        for label, (changes, name) in cases.items():
+            with self.subTest(label):
+                # When
+                details = [violation.detail for violation in
+                           verify.inhibition_violations('email', 0, self.probe_output(**changes), '')]
+
+                # Then
+                self.assertEqual(1, len(details), details)
+                self.assertTrue(details[0].startswith(f'email: inhibition probe {name} is '), details)
+
+    def test_givenProbeThatFailedOrPrintedNoList_whenChecked_thenOneViolation(self):
+        for label, (code, stdout, stderr) in {'exit 3': (3, '', 'alertmanager did not start'),
+                                               'not JSON': (0, 'SUCCESS', ''),
+                                               'no labels': (0, '[{}]', '')}.items():
+            with self.subTest(label):
+                # When
+                violations = verify.inhibition_violations('private', code, stdout, stderr)
+
+                # Then
+                self.assertEqual(1, len(violations))
+                self.assertTrue(violations[0].detail.startswith('private: inhibition probe '), violations[0].detail)
+
     # ==================== ROUTING AND INHIBITION (decision 47) ====================
 
     def routing_config(self):
@@ -3893,8 +3966,9 @@ class MonitoringPolicyTest(unittest.TestCase):
         cases = {
             'neither': (None, None, set()),
             'Prometheus only': ('prom/prometheus:pinned', None, {'promtool'}),
-            'Alertmanager only': (None, 'prom/alertmanager:pinned', {'amtool'}),
-            'both': ('prom/prometheus:pinned', 'prom/alertmanager:pinned', {'promtool', 'amtool'}),
+            # amtool, and sh for the live inhibition probe (Alertmanager and amtool in one container)
+            'Alertmanager only': (None, 'prom/alertmanager:pinned', {'amtool', 'sh'}),
+            'both': ('prom/prometheus:pinned', 'prom/alertmanager:pinned', {'promtool', 'amtool', 'sh'}),
         }
         for label, (prometheus, alertmanager, tools) in cases.items():
             with self.subTest(label):
