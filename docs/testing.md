@@ -232,7 +232,8 @@ factories cover
 these cases:
 `ok()`, `status(int)`, `retryAfterSeconds(int)`, `redirect(location)`,
 `slowDrip(body, chunk, delay)`, `oversized(bytes)`, `dropConnection()`,
-`withHeaderDelay(Duration)`, and `heldUntil(CountDownLatch)`. A held reply is recorded at once and
+`withHeaderDelay(Duration)`, `withChunkedTransferEncoding()` (the body without a
+`Content-Length`), and `heldUntil(CountDownLatch)`. A held reply is recorded at once and
 answered only after the test counts the latch down (or the receiver closes), so a test can keep a
 request in flight for exactly as long as a scenario needs, without a fixed delay.
 

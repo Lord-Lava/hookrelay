@@ -1,0 +1,22 @@
+---
+title: Troubleshoot deliveries
+description: Find out why a delivery failed from its error code, and what to do about it.
+since: 0.3.1
+---
+
+import ErrorCodes from '../../../components/concepts/ErrorCodes.astro';
+
+Every failed attempt has an `errorCode`, and a delivery's `lastErrorCode` names the reason of its
+last failure or the reason its cycle ended. Find them on the delivery's page in the dashboard, or
+with [`GET /v1/deliveries/{deliveryId}`](/api/deliveries/get-delivery/) and its
+[attempts](/api/deliveries/list-delivery-attempts/).
+
+After you have fixed the cause, [replay](/concepts/replay-and-dead-letters/) the deliveries that
+were dead-lettered.
+
+## Error codes
+
+<ErrorCodes />
+
+The list is not closed: a later release can add codes without a new API version, so accept and
+display a code that is not in this table.

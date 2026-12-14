@@ -250,7 +250,9 @@ public final class TlsReceiver implements AutoCloseable {
       exchange.sendResponseHeaders(response.status(), -1);
       return;
     }
-    exchange.sendResponseHeaders(response.status(), body.length);
+    // A response length of 0 makes the server send the body with Transfer-Encoding: chunked.
+    exchange.sendResponseHeaders(
+        response.status(), response.chunkedTransferEncoding() ? 0 : body.length);
     OutputStream output = exchange.getResponseBody();
     int chunk = response.bodyChunkSize() > 0 ? response.bodyChunkSize() : body.length;
     for (int offset = 0; offset < body.length; offset += chunk) {

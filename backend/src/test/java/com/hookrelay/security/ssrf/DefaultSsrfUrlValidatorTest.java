@@ -154,6 +154,18 @@ class DefaultSsrfUrlValidatorTest {
   }
 
   @Test
+  void givenUrlWithFragment_whenValidated_thenRejected() {
+    // Given: a public HTTPS URL with a fragment (the developer documentation's endpoint-url-rules
+    // claim cites this rule)
+    String url = "https://93.184.216.34/webhook#section";
+
+    // When / Then
+    assertThatThrownBy(() -> validator.validate(url))
+        .isInstanceOf(SsrfValidationException.class)
+        .hasMessageContaining("URL fragments are not allowed");
+  }
+
+  @Test
   void rejectsUnsupportedPorts() {
     assertThatThrownBy(() -> validator.validate("https://example.com:80/webhook"))
         .isInstanceOf(SsrfValidationException.class);

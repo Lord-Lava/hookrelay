@@ -2039,6 +2039,12 @@ class OpenApiContractTest {
               E2E
                   + "givenSubscribedTlsReceiver_whenEventIngestedOverHttp_thenDeliveredAndSignatureVerifiedIndependently",
               TRANSPORT + "givenOversizedBody_whenSend_thenBodyTruncatedToCapAndStatusPreserved",
+              "com.hookrelay.delivery.transport.SsrfSafeWebhookTransportDeadlineIntegrationTest#"
+                  + "givenBodyFarBeyondTheCapStreamedSlowly_whenSend_thenReadStopsAtTheCapAndStatusDecides",
+              TRANSPORT
+                  + "givenEncodedResponseBody_whenSend_thenBodyIsNotDecodedAndTheStatusDecidesTheOutcome",
+              TRANSPORT + "givenBodyAroundTheCap_whenSend_thenOnlyABodyBeyondTheCapIsCut",
+              TRANSPORT + "givenSignedDelivery_whenSend_thenRequestCarriesOnlyTheDocumentedHeaders",
               "com.hookrelay.delivery.repository.DeliveryStoreIntegrationTest#"
                   + "databaseRejectsCrossProjectReferencesInvalidStateAndRawResponseStorage"),
           "408",
@@ -2763,7 +2769,7 @@ class OpenApiContractTest {
   }
 
   @Test
-  void givenWebhook2xxResponse_whenDescribed_thenStatesTheBodyCapAndNoStoredBody() {
+  void givenWebhook2xxResponse_whenDescribed_thenStatesTheReadStopsAtTheCapAndNoBodyIsDecoded() {
     // Given: the transport's response-body cap, in KiB (WebhookTransportPropertiesTest keeps the
     // packaged application.yml equal to this default)
     long capKib =
@@ -2776,13 +2782,16 @@ class OpenApiContractTest {
             .toString()
             .replaceAll("\\s+", " ");
 
-    // Then: the cap is the transport's, the rest is read and discarded, the body is never stored,
-    // and nothing says it is kept (the text said "kept as a diagnostic preview" although no
-    // attempt stores a body)
+    // Then: the cap is the transport's, reading stops there, the body is never decoded or stored,
+    // and nothing says it is kept or read to its end (the text said "kept as a diagnostic
+    // preview", then "discards the rest as it reads" while closing drained a long body)
     assertThat(description)
         .contains("holds at most the first " + capKib + " KiB in memory until the attempt ends")
-        .contains("discards the rest as it reads")
+        .contains("stops reading after " + capKib + " KiB")
         .contains("stores none of it")
+        .contains("no Accept-Encoding header")
+        .contains("never decoded")
+        .doesNotContainIgnoringCase("discards")
         .doesNotContainIgnoringCase("preview")
         .doesNotContainIgnoringCase("kept");
   }

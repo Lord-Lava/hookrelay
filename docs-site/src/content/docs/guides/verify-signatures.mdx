@@ -10,8 +10,8 @@ import Sample from '../../../components/Sample.astro';
 
 Each sample below is the exact file that CI runs against the published known-answer vectors: the
 two test vectors for key K1, the legacy URL-safe spelling of the same key, key K2 in both alphabets,
-a tampered body, a wrong secret, timestamps 300 and 301 seconds away, a header without `v1,` and a
-list with one valid item among invalid ones. Every sample uses the standard library only.
+a tampered body, a wrong secret, a timestamp at the edge of the tolerance and one just beyond it, a
+header without `v1,` and a list with one valid item among invalid ones. Every sample uses the standard library only.
 
 Every sample takes the raw body bytes and returns true only for a valid signature with a fresh
 timestamp. <Claim id="timestamp-tolerance" /> The current time is a parameter, so you can test the
@@ -49,8 +49,8 @@ real secret.
 | Body (vector A, exact bytes) | `{"eventType":"test.created","data":{}}` |
 | Expected `webhook-signature` | `v1,16nTrJofVUP1fmPZadIRyOyQcdlPgblX/ZCzXSM4BPc=` |
 
-With the vector values, pass the timestamp itself as the current time; any value more than 300
-seconds away must be rejected.
+With the vector values, pass the timestamp itself as the current time; a current time outside the
+tolerance must be rejected.
 
 ## Receivers
 

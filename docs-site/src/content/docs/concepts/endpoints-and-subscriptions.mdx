@@ -1,0 +1,40 @@
+---
+title: Endpoints and subscriptions
+description: Registering endpoints, subscribing them to event types, changing, disabling and deleting them, and rotating their signing secrets.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+import { brand } from '../../../brand.ts';
+
+An endpoint is an HTTPS URL of yours that receives deliveries, with a signing secret of its own.
+Manage endpoints in the dashboard's **Endpoints** or with the [endpoint operations](/api/endpoints/list-endpoints/).
+
+## Registering an endpoint
+
+<Claim id="endpoint-url-rules" /> The [endpoint URL rules](/concepts/endpoint-url-rules/) list the
+addresses that are refused. <Claim id="endpoint-limits" /> A URL can be registered once per project.
+
+Creating an endpoint returns its signing secret. <Claim id="secret-shown-once" />
+
+## Subscriptions
+
+<Claim id="subscription-fanout" /> Subscribe the endpoint to each type it needs; subscribing again
+to a type changes nothing and returns the existing subscription. <Claim id="subscription-limit" />
+
+## Changing the URL
+
+<Claim id="url-change-retargets" />
+
+## Disabling and enabling
+
+<Claim id="disable-keeps-deadline" /> <Claim id="disabled-skips-new-events" />
+
+## Deleting
+
+<Claim id="delete-cancels" />
+
+## Rotating the signing secret
+
+<Claim id="rotation-immediate" /> {brand.productName} sends no second signature during a rotation, so
+your receiver provides the overlap: the [rotation guide](/guides/rotate-signing-secret/) shows how.

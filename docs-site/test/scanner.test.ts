@@ -19,6 +19,21 @@ function scan(text: string, name = 'guides/index.html'): string[] {
   return scanFiles([{ name, bytes: Buffer.from(text) }], CONTEXT);
 }
 
+/** A PNG file of the given chunks (type, data); the scanner does not read the CRCs, left zero. */
+function png(...chunks: [string, string][]): Buffer {
+  const parts = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])];
+  for (const [type, data] of chunks) {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(Buffer.byteLength(data, 'latin1'));
+    parts.push(length, Buffer.from(type, 'latin1'), Buffer.from(data, 'latin1'), Buffer.alloc(4));
+  }
+  return Buffer.concat(parts);
+}
+
+// Pixel data whose bytes happen to read as an address, a path, a host and a marker.
+const PIXELS: [string, string][] = [['IHDR', 'x'.repeat(13)], ['IDAT', 'TODO 10.0.0.7 ops@example.org /Users/x localhost']];
+const END: [string, string] = ['IEND', ''];
+
 describe('publication scanner', () => {
   // ==================== PUBLISHED VALUES PASS ====================
 
@@ -163,6 +178,61 @@ describe('publication scanner', () => {
     assert.equal(kindOf('_astro/unknown.js', origins), 'content');
     assert.equal(kindOf('_astro/common.css', origins), 'content');
     assert.equal(kindOf('_astro/ec.0vx5m.js', origins), 'third-party');
+  });
+
+  // ==================== IMAGES ====================
+
+  test('givenPngWithPixelChunksOnly_whenScanned_thenPixelDataNotReadAsText', () => {
+    // Given
+    const image = png(...PIXELS, END);
+
+    // When / Then: built into _astro/ and kept in src/assets/, a PNG gets the image rules
+    assert.equal(kindOf('_astro/api-keys.B7x2kQ.png'), 'image');
+    assert.equal(kindOf('docs-site/src/assets/dashboard-tour/api-keys.png'), 'image');
+    assert.deepEqual(scanFiles([{ name: '_astro/api-keys.B7x2kQ.png', bytes: image }], CONTEXT), []);
+  });
+
+  test('givenPngWithTextOrMetadata_whenScanned_thenFails', () => {
+    // Given: each chunk that can carry text, an unknown chunk, and data after the end chunk
+    const cases: [string, Buffer][] = [
+      ['tEXt', png(...PIXELS, ['tEXt', 'Comment\0captured on a workstation'], END)],
+      ['iTXt', png(...PIXELS, ['iTXt', 'Author\0\0\0\0\0someone'], END)],
+      ['zTXt', png(...PIXELS, ['zTXt', 'Software\0\0x'], END)],
+      ['eXIf', png(...PIXELS, ['eXIf', 'MM\0*'], END)],
+      ['iCCP', png(['IHDR', 'x'.repeat(13)], ['iCCP', 'Display of a workstation\0\0x'], ['IDAT', 'x'], END)],
+      ['tIME', png(...PIXELS, ['tIME', '\x07\xea\x0c\x0e\x0a\x00\x00'], END)],
+      ['unknown', png(...PIXELS, ['prVt', 'anything'], END)],
+      ['after IEND', Buffer.concat([png(...PIXELS, END), Buffer.from('trailing text')])],
+    ];
+
+    for (const [label, bytes] of cases) {
+      // When
+      const problems = scanFiles([{ name: '_astro/x.png', bytes }], CONTEXT);
+
+      // Then
+      assert.ok(problems.some((problem) => problem.includes(': image-metadata: ')), `${label}: ${problems.join(' | ')}`);
+    }
+  });
+
+  test('givenNonPngOrTruncatedImage_whenScanned_thenFails', () => {
+    // Given: another format under a .png name, a PNG without its end chunk, a PNG cut inside a chunk
+    const cases = [Buffer.from('GIF89a'), png(...PIXELS), png(...PIXELS, END).subarray(0, 30)];
+
+    for (const bytes of cases) {
+      // When
+      const problems = scanFiles([{ name: 'docs-site/src/assets/x.png', bytes }], CONTEXT);
+
+      // Then
+      assert.ok(problems.some((problem) => problem.includes(': image-format: ')), problems.join(' | '));
+    }
+  });
+
+  test('givenSecretInImageBytes_whenScanned_thenFails', () => {
+    // Given
+    const image = png(...PIXELS, ['IDAT', ' whsec_bm90LWEtcHVibGlzaGVkLXRlc3QtdmVjdG9y'], END);
+
+    // When / Then: the secret rules read an image's bytes too
+    assert.ok(scanFiles([{ name: '_astro/x.png', bytes: image }], CONTEXT).some((problem) => problem.includes('signing-secret')));
   });
 
   test('givenSiteSourceCode_whenPrepared_thenCommentsAndImportsDroppedAndStringsKept', () => {

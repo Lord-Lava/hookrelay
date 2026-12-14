@@ -1,0 +1,47 @@
+---
+title: Build an idempotent receiver
+description: Record each webhook-id once, acknowledge before you process, and handle repeats and deliveries out of sequence.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+
+<Claim id="at-least-once" /> A receiver that does the same work twice for one delivery, such as
+shipping an order twice, has a bug. These rules prevent it.
+
+## Record each webhook-id once
+
+<Claim id="same-webhook-id" /> Use the `webhook-id` header as your deduplication key:
+
+1. Verify the signature first ([verify signatures](/guides/verify-signatures/)).
+2. In one database transaction, insert the `webhook-id` into a table where it is unique and do the
+   work it triggers.
+3. When the insert conflicts with an existing row, the request is a repeat: commit nothing new and
+   answer with a `2xx` status, as for the first request.
+
+Recording the ID in the same transaction as the work means that a repeat is recognised even when
+your earlier response never arrived. <Claim id="deduplicate-24-hours" />
+
+## Acknowledge first, process later
+
+<Claim id="attempt-timeouts" /> When the work is slow, store the request in your own queue or
+table, answer with a `2xx` status, and process it afterwards. From then on the delivery counts as
+delivered, so a failure in your own processing is yours to handle.
+
+## Deliveries out of sequence
+
+<Claim id="no-ordering" /> An `order.shipped` event can reach you before the `order.created` event
+of the same order. Never let an older event overwrite newer state: store, for each object, the
+`createdAt` of the last event you applied to it, and skip a change that is older than that. In the
+example, a late `order.created` may still create the order if it does not exist yet, but must not
+set a shipped order back to created. Or read the object's current state from your own system
+instead of trusting the event's sequence.
+
+## What to answer
+
+Answer a verified request, a repeat included, with a `2xx` status. Answer a request whose signature
+or timestamp fails verification with `400` or `401`, and do not process it.
+<Claim id="retried-outcomes" />
+
+The [receivers](/guides/verify-signatures/#receivers) of the verification guide follow these rules,
+but keep the IDs in memory; in production, keep them in your database.

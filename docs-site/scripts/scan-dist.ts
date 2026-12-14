@@ -17,8 +17,11 @@
 // and a bundle nothing explains counts as first-party. Third-party bundles (only node_modules code),
 // Pagefind's UI and the third-party notices contain authors' addresses, version numbers and template
 // syntax of their own, so only the secret, workstation-path and internal-host rules apply to them;
-// Pagefind's compiled WebAssembly gets the secret rules only. The site's own code (src/ outside the
-// pages, astro.config.mjs) is scanned too, with its comments and import lines removed.
+// Pagefind's compiled WebAssembly gets the secret rules only. PNG images (the dashboard tour's
+// screenshots in src/assets/, built into _astro/) get the secret rules and the structure check of
+// scripts/lib/png.ts: pixels cannot be scanned for text, so an image may hold pixel chunks only. The
+// site's own code (src/ outside the pages and the images, astro.config.mjs) is scanned too, with its
+// comments and import lines removed.
 // Of claims.json only the claims' texts are scanned (they are what pages publish).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -27,6 +30,7 @@ import { parseArgs } from 'node:util';
 import { contacts, wireContract } from '../src/brand.ts';
 import { internalReferences } from './lib/internal-references.ts';
 import { REPO_ROOT, SITE_ROOT, report } from './lib/paths.ts';
+import { pngProblems } from './lib/png.ts';
 import { readRegularFile } from './lib/regular-file.ts';
 import { loadPublicSources, readCheckOnlyFile, type PublicSources } from './lib/sources.ts';
 import { parseVectors } from './lib/vectors.ts';
@@ -44,7 +48,7 @@ export interface ScanContext {
   allowedEmails: Set<string>;
 }
 
-type Kind = 'content' | 'third-party' | 'binary';
+type Kind = 'content' | 'third-party' | 'binary' | 'image';
 
 const API_KEY = /\bhr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
 const API_KEY_LOOSE = /\bhr_live_[A-Za-z0-9_-]+/g;
@@ -67,6 +71,7 @@ const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2
 const MUSTACHE = /\{\{[^}\n]*\}\}/g;
 const TODO = /(?<![A-Za-z0-9_])(?:TODO|TBD|FIXME|XXX)(?![A-Za-z0-9_])/g;
 const DOCUMENTATION_V4 = [[192, 0, 2], [198, 51, 100], [203, 0, 113]];
+const IMAGE = /\.png$/i;
 
 /** True for an address in 192.0.2.0/24, 198.51.100.0/24 or 203.0.113.0/24. */
 function documentationIpv4(octets: number[]): boolean {
@@ -90,9 +95,9 @@ function scanText(file: string, text: string, kind: Kind, context: ScanContext):
     const value = match[0];
     if (value !== wireContract.signingSecretPrefix && !context.allowedSecrets.has(value)) add('signing-secret', value);
   }
-  if (kind === 'binary') {
-    // Compiled third-party code (Pagefind's WebAssembly) embeds its own build paths; only the
-    // secret rules above apply to it.
+  if (kind === 'binary' || kind === 'image') {
+    // Compiled third-party code (Pagefind's WebAssembly) embeds its own build paths, and an image's
+    // compressed pixels are not text; only the secret rules above apply to them.
     return problems;
   }
   for (const match of text.matchAll(WORKSTATION)) add('workstation-path', match[0]);
@@ -185,6 +190,7 @@ const THIRD_PARTY_ASSETS = [/^_astro\/ec\.[\w-]+\.(?:js|css)$/, /^_astro\/print\
  */
 export function kindOf(relative: string, origins: Map<string, 'first-party' | 'third-party'> = new Map()): Kind {
   if (relative === 'third-party-notices.txt') return 'third-party';
+  if (IMAGE.test(relative)) return 'image';
   if (/^pagefind\/wasm\.[\w-]+\.pagefind$/.test(relative)) return 'binary';
   if (/\.(?:js|css)$/.test(relative)) {
     const origin = origins.get(relative);
@@ -208,7 +214,11 @@ export function publishableCode(text: string): string {
 
 export function scanFiles(files: { name: string; bytes: Buffer; kind?: Kind }[], context: ScanContext,
   origins: Map<string, 'first-party' | 'third-party'> = new Map()): string[] {
-  return files.flatMap((file) => scanText(file.name, fileText(file.bytes), file.kind ?? kindOf(file.name, origins), context));
+  return files.flatMap((file) => {
+    const kind = file.kind ?? kindOf(file.name, origins);
+    const structure = kind === 'image' ? pngProblems(file.bytes).map((problem) => `scanner: ${file.name}: ${problem.rule}: ${problem.message}`) : [];
+    return [...structure, ...scanText(file.name, fileText(file.bytes), kind, context)];
+  });
 }
 
 function walk(directory: string): string[] {
@@ -259,10 +269,13 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const origins = provenance(JSON.parse(bundleReport.toString('utf8')) as BundleRecord[]);
   if (!values['no-sources']) {
     // The site's own code: its strings can reach the pages and the bundles, so every rule applies.
+    // Its images get the image rules.
     const code = [...walk(path.join(SITE_ROOT, 'src')).filter((file) => !file.includes(`${path.sep}content${path.sep}`)),
       path.join(SITE_ROOT, 'astro.config.mjs')];
     for (const file of code) {
-      files.push({ name: path.relative(REPO_ROOT, file), bytes: Buffer.from(publishableCode(readFileSync(file, 'utf8'))), kind: 'content' });
+      const name = path.relative(REPO_ROOT, file);
+      files.push(IMAGE.test(file) ? { name, bytes: readFileSync(file), kind: 'image' }
+        : { name, bytes: Buffer.from(publishableCode(readFileSync(file, 'utf8'))), kind: 'content' });
     }
     for (const directory of ['src/content', 'samples']) {
       for (const file of walk(path.join(SITE_ROOT, directory))) {

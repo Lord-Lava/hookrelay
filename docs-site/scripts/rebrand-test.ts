@@ -1,6 +1,6 @@
 // The rebrand test of decision D-DD29: builds the site with a sentinel brand and proves that the
-// built output (every file of dist/, Pagefind's compressed data unpacked) no longer names the
-// current product or its domain in any spelling, except inside the wire contracts.
+// built output (every file of dist/ but its images, Pagefind's compressed data unpacked) no longer
+// names the current product or its domain in any spelling, except inside the wire contracts.
 //
 // Usage (from docs-site/, after npm ci): node scripts/rebrand-test.ts
 //
@@ -59,6 +59,16 @@ export function leftovers(text: string): string[] {
   return findings(stripped).map((found) => found.match);
 }
 
+/**
+ * The text of one built file, Pagefind's compressed data unpacked; null for an image, whose pixels are
+ * not text (the publication scanner refuses an image's text chunks, scripts/lib/png.ts). A screenshot
+ * that shows the brand is regenerated after a rebrand (README, "Dashboard tour screenshots").
+ */
+export function builtText(relative: string, bytes: Buffer): string | null {
+  if (/\.png$/i.test(relative)) return null;
+  return (bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes) : bytes).toString('utf8');
+}
+
 function walk(directory: string): string[] {
   return existsSync(directory) ? readdirSync(directory, { withFileTypes: true, recursive: true })
     .filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)) : [];
@@ -102,8 +112,8 @@ export function main(): number {
   const dist = path.join(site, 'dist');
   let sentinelSeen = false;
   for (const file of walk(dist)) {
-    const bytes = readFileSync(file);
-    const text = (bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes) : bytes).toString('utf8');
+    const text = builtText(path.relative(dist, file), readFileSync(file));
+    if (text === null) continue;
     sentinelSeen ||= text.includes(SENTINEL.productName);
     for (const match of leftovers(text)) {
       problems.push(`rebrand: ${path.relative(dist, file)} still names "${match}" under the sentinel brand`);

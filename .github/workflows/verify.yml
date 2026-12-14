@@ -5,13 +5,13 @@ name: Verify
 # backend/test-shards.txt (shard 3 also runs e2eTest); images builds the SBOM and, once per run and
 # at the same time, the image from source, the dashboard image (frontend/Dockerfile, step F.3 of
 # docs/FRONTEND_PLAN.md), the PostgreSQL image, the Keycloak image and the Newman test tool, and hands
-# the five images on as the artifact e2e-images with their image IDs as a job output; four jobs then
+# the five images on as the artifact e2e-images with their image IDs as a job output; five jobs then
 # run in parallel on those images, each checking the artifact against those IDs and loading the
 # images it uses: image-smoke (the Compose smoke tests with Postman, the observability profile),
 # image-topology (the beta topology, static and live, and the PostgreSQL image's TLS trust),
-# image-scans (every Trivy gate and image SBOM) and frontend-e2e, the dashboard's Playwright tests
+# image-scans (every Trivy gate and image SBOM), frontend-e2e, the dashboard's Playwright tests
 # against the full stack, one job per browser and shard of frontend/e2e-shards.txt (Chromium,
-# Firefox x shards 1 and 2); checks also validates
+# Firefox x shards 1 and 2), and docs-site-quickstart (below); checks also validates
 # the alert rules and the Prometheus and Alertmanager configuration, which need none of the run's
 # images; frontend installs, lints, type-checks, tests, builds, runs the built server, audits and
 # inventories the dashboard (frontend/, steps F.1 and F.2); static-analysis-typescript runs CodeQL on
@@ -19,7 +19,10 @@ name: Verify
 # site's gates (step DD.1 of docs/DEVELOPER_DOCS_PLAN.md), except when this workflow runs as
 # Release's called workflow (D-DD25: github.workflow is then the caller's name, "Release", for a tag
 # push and for a manual dry run on a branch alike), so a documentation failure never blocks a product
-# release; build is the required check that passes only when every one of those
+# release; docs-site-quickstart runs the documentation's scripted quickstart and every request sample
+# against the full stack on the images job's images (step DD.3 of docs/DEVELOPER_DOCS_PLAN.md), when
+# the changes job's docs_quickstart output asks for it and never under Release; build is the required
+# check that passes only when every one of those
 # parts succeeded and the shards together ran every test class once. dependencies and static-analysis
 # are the other required checks. cache-prune runs after a push to main only, after dependencies and
 # image-scans (the two jobs that save the database caches), and is hygiene, not a gate.
@@ -37,7 +40,12 @@ name: Verify
 # runs every job, and so does a pull request whose classification fails. A pull request that changes
 # only the documentation site's pages and samples (docs-site/src/content/, docs-site/samples/) is
 # documentation-only for those jobs but runs the docs-site gates and CodeQL (docs_site=true); every
-# full run includes the docs-site gates.
+# full run includes the docs-site gates. docs_quickstart is true on every full run (every event but
+# a pull request, a push to main included, and every pull request that is not documentation-only)
+# and for a documentation-only pull request that touches the quickstart page or the samples
+# (scripts/classify-changes.py, QUICKSTART_INPUTS); then images runs even for that documentation-only
+# pull request, and docs-site-quickstart runs on its images. Nightly runs the scripted quickstart and
+# the dashboard tour's screenshots every night against main.
 #
 # Gradle dependency cache: only ~/.gradle/caches/modules-2 (downloaded modules and their metadata),
 # keyed by the lockfiles, the catalog and the verification metadata. The gradle-dependencies job
@@ -85,6 +93,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       docs_site: ${{ steps.classify.outputs.docs_site }}
+      docs_quickstart: ${{ steps.classify.outputs.docs_quickstart }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,16 +107,16 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          every_job() {
+            echo "$1: every job runs."
+            printf 'docs_only=false\ndocs_site=true\ndocs_quickstart=true\n' >> "$GITHUB_OUTPUT"
+          }
           if [ "$EVENT_NAME" != pull_request ]; then
-            echo "Event $EVENT_NAME: every job runs."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            echo "docs_site=true" >> "$GITHUB_OUTPUT"
+            every_job "Event $EVENT_NAME"
             exit 0
           fi
           if ! git rev-parse --verify --quiet 'HEAD^2' > /dev/null; then
-            echo "HEAD is not the pull request's test merge commit: every job runs."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            echo "docs_site=true" >> "$GITHUB_OUTPUT"
+            every_job "HEAD is not the pull request's test merge commit"
             exit 0
           fi
           # The first parent is the base branch, so this is exactly what the merge would change.
@@ -238,6 +247,9 @@ jobs:
           [ "$(route severity=info alertname=HookRelayAlertingHeartbeat)" = heartbeat ]
           # Decision 47 of ADR-040: the email failure only to its /fail signal, never to page.
           [ "$(route severity=critical alertname=HookRelayAlertEmailFailing)" = heartbeat-fail ]
+          # Game day R9.2-D5: the dispatch-lag alerts keep their severity routes.
+          [ "$(route severity=critical alertname=HookRelayDispatchLagCritical)" = page ]
+          [ "$(route severity=warning alertname=HookRelayDispatchLagWarning)" = ticket ]
           # The deployment hosts' monitoring (ADR-040): Prometheus's configuration with the rule directory
           # where it reads it, and Alertmanager's configuration as render-alertmanager.py writes it for
           # both receiver modes, email (beta, production) and private (staging), with the same routes.
@@ -256,6 +268,8 @@ jobs:
             [ "$(routed severity=warning alertname=HookRelayFanoutPaused)" = ticket ]
             [ "$(routed severity=info alertname=HookRelayAlertingHeartbeat)" = heartbeat ]
             [ "$(routed severity=critical alertname=HookRelayAlertEmailFailing)" = heartbeat-fail ]
+            [ "$(routed severity=critical alertname=HookRelayDispatchLagCritical)" = page ]
+            [ "$(routed severity=warning alertname=HookRelayDispatchLagWarning)" = ticket ]
           done
           grep -qx '  smtp_force_implicit_tls: true' "$rendered/email/alertmanager.yml"
           grep -qx '      - url_file: /run/secrets/alertmanager-heartbeat-fail-url' "$rendered/email/alertmanager.yml"
@@ -448,15 +462,17 @@ jobs:
     # image and the Newman test tool. The five builds and the application SBOM run at the same time,
     # each build's log printed in a group of its own when all have ended; one failure fails the step.
     # scripts/ci-images.py save records each image's ID as the output image_ids and writes the five
-    # images to the artifact e2e-images; image-smoke, image-topology, image-scans and frontend-e2e each
-    # load the images they use with scripts/ci-images.py load --image, which first checks the whole
+    # images to the artifact e2e-images; image-smoke, image-topology, image-scans, frontend-e2e and
+    # docs-site-quickstart each load the images they use with scripts/ci-images.py load --image, which first checks the whole
     # artifact against the recorded IDs and fails unless every loaded image has its recorded ID, so
     # the images the jobs verify and scan are the images the end-to-end tests run. Each build's log is
     # also uploaded as image-build-logs, after a failure, a timeout or a cancellation too. The SBOM's reports go
     # to the artifact package-reports, which image-scans puts back into build-and-image-reports. No jar
-    # is built on the runner: the image build's own bootJar is the jar that ships.
+    # is built on the runner: the image build's own bootJar is the jar that ships. A
+    # documentation-only pull request builds them too when it needs the scripted quickstart
+    # (docs_quickstart), which runs on the stack.
     needs: [changes, gradle-dependencies]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && (needs.changes.outputs.docs_only != 'true' || needs.changes.outputs.docs_quickstart == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -942,6 +958,89 @@ jobs:
           name: frontend-e2e-reports-${{ matrix.browser }}-shard-${{ matrix.shard }}
           path: frontend/build/reports/playwright/
           retention-days: 14
+  docs-site-quickstart:
+    # The developer documentation's scripted quickstart and live request samples (step DD.3 of
+    # docs/DEVELOPER_DOCS_PLAN.md, Sections 5.3 and 6.5; scripts/verify-docs-quickstart.py): against
+    # deploy/compose.prod.yml with deploy/compose.smoke.yml and the images that images built, loaded
+    # from its artifact and checked against their recorded IDs, a fresh account follows the built
+    # quickstart page (steps 1 to 6 within 60 seconds, the page's own commands, the signature
+    # verified), then every request sample of docs-site/samples/ runs in its pinned toolchain image
+    # and must get the status its operation documents. Runs when docs_quickstart is true (the
+    # header), never under Release (D-DD25), in parallel with image-smoke, image-topology,
+    # image-scans and frontend-e2e. contents: read, no secret, token or environment: the run
+    # generates its own secrets, and it uploads its reports only after redacting every one of them
+    # (the REDACTED.txt marker). Required through build when docs_quickstart is true.
+    needs: [changes, images]
+    if: ${{ !cancelled() && github.workflow != 'Release' && needs.changes.outputs.docs_quickstart == 'true' && needs.images.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      ASTRO_TELEMETRY_DISABLED: 1
+      NPM_CONFIG_USERCONFIG: /dev/null
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: docs-site/.nvmrc
+          package-manager-cache: false
+      # keytool of the pinned JDK: the trust stores of the backend (the receiver's ephemeral CA) and
+      # of the Java samples (Caddy's internal CA).
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Install the site's locked dependency tree (and the Playwright test runner) without lifecycle scripts
+        working-directory: docs-site
+        run: npm ci --ignore-scripts
+      - name: Write the public OpenAPI projection and build the site whose quickstart page the run follows
+        working-directory: docs-site
+        env:
+          DOCS_COMMIT: ${{ github.sha }}
+        run: npm run projection && npm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-images
+          path: ${{ runner.temp }}/images
+      - name: Load the images of the images job (checking their IDs) while pulling the Playwright and sample toolchain images
+        shell: bash
+        env:
+          IMAGE_IDS: ${{ needs.images.outputs.image_ids }}
+        run: |
+          set -euo pipefail
+          playwright=$(python3 -c 'import importlib.util as u; s = u.spec_from_file_location("e", "scripts/verify-dashboard-e2e.py"); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.PLAYWRIGHT_IMAGE)')
+          toolchains=$(cd docs-site && node scripts/run-samples.ts --print-images)
+          # The harness's pull_image: three attempts, 10 s and 30 s apart, so one registry error does not
+          # fail the check. The toolchain pulls are a head start only: the run pulls a missing image again.
+          pull_with_retries() {
+            python3 -c 'import importlib.util as u, sys; s = u.spec_from_file_location("q", "scripts/verify-docs-quickstart.py"); m = u.module_from_spec(s); s.loader.exec_module(m); sys.exit(0 if m.pull_image(sys.argv[1]) else 1)' "$1"
+          }
+          { pull_with_retries "$playwright" && for image in $toolchains; do pull_with_retries "$image" || true; done; } \
+            > "$RUNNER_TEMP/image-pulls.log" 2>&1 &
+          pull=$!
+          loaded=0
+          python3 scripts/ci-images.py load --dir "$RUNNER_TEMP/images" --expect "$IMAGE_IDS" --count 5 --image hookrelay-review:local --image hookrelay-postgres:local --image hookrelay-keycloak:local --image hookrelay-frontend:local || loaded=$?
+          pulled=0
+          wait "$pull" || pulled=$?
+          cat "$RUNNER_TEMP/image-pulls.log"
+          [ "$pulled" -eq 0 ] || { echo "::error::the Playwright image could not be pulled in three attempts"; exit 1; }
+          exit "$loaded"
+      - name: Run the scripted quickstart and every request sample against the full stack
+        # exec: a cancellation signals the step's process, which must be python3 so that its SIGTERM
+        # handler redacts the reports and removes the stack.
+        run: exec python3 scripts/verify-docs-quickstart.py --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local
+      # Only after the run's last redaction, which writes the marker: a cancelled or timed-out run
+      # uploads nothing rather than an unredacted file.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && hashFiles('docs-site/build/quickstart/REDACTED.txt') != ''
+        with:
+          name: docs-site-quickstart-reports
+          path: docs-site/build/quickstart/
+          if-no-files-found: ignore
+          retention-days: 14
   static-analysis-typescript:
     # CodeQL security queries for the dashboard's TypeScript and the repository's other JavaScript
     # (postman/), step F.1 H.4, with the same pinned actions as static-analysis. A job of its own:
@@ -981,16 +1080,17 @@ jobs:
   build:
     # The required check: it passes only when changes, gradle-dependencies, checks, every test shard,
     # images, image-smoke, image-topology, image-scans, frontend, frontend-e2e,
-    # static-analysis-typescript and docs-site succeeded (for a
+    # static-analysis-typescript, docs-site and, when docs_quickstart asks for it outside Release,
+    # docs-site-quickstart succeeded (images too then, for a documentation-only change; for a
     # documentation-only pull request: when changes and checks succeeded and the others were skipped
     # by their conditions), and when the shards' results match the plan. frontend-e2e is a matrix:
     # its result is success only when every browser-and-shard job succeeded. always() lets it fail
     # instead of being skipped when a part fails or is cancelled. A failed gradle-dependencies job
     # does not skip the jobs after it (!cancelled()); they resolve on their own, and build still
-    # fails. A failed images job skips the four jobs that load its images, and build fails on each.
+    # fails. A failed images job skips the five jobs that load its images, and build fails on each.
     needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, images,
             image-smoke, image-topology, image-scans, frontend, frontend-e2e, static-analysis-typescript,
-            docs-site]
+            docs-site, docs-site-quickstart]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1014,6 +1114,8 @@ jobs:
           STATIC_ANALYSIS_TYPESCRIPT: ${{ needs.static-analysis-typescript.result }}
           DOCS_SITE: ${{ needs.docs-site.result }}
           DOCS_SITE_NEEDED: ${{ needs.changes.outputs.docs_site }}
+          DOCS_SITE_QUICKSTART: ${{ needs.docs-site-quickstart.result }}
+          DOCS_QUICKSTART_NEEDED: ${{ needs.changes.outputs.docs_quickstart }}
           CALLED_FROM: ${{ github.workflow }}
         run: |
           set -uo pipefail
@@ -1021,15 +1123,19 @@ jobs:
           # CodeQL runs for site content too; the docs-site gates never run under Release (D-DD25).
           if [ "$DOCS_ONLY" != true ] || [ "$DOCS_SITE_NEEDED" = true ]; then codeql=success; else codeql=skipped; fi
           if [ "$CALLED_FROM" != Release ] && [ "$DOCS_SITE_NEEDED" = true ]; then docs_site=success; else docs_site=skipped; fi
+          # The scripted quickstart needs the images, also for a documentation-only change.
+          if [ "$DOCS_QUICKSTART_NEEDED" = true ]; then images=success; else images=$expected; fi
+          if [ "$CALLED_FROM" != Release ] && [ "$DOCS_QUICKSTART_NEEDED" = true ]; then quickstart=success; else quickstart=skipped; fi
           status=0
           for part in "changes $CHANGES success" "gradle-dependencies $GRADLE_DEPENDENCIES $expected" \
             "checks $CHECKS success" \
             "test-shard-1 $TEST_SHARD_1 $expected" "test-shard-2 $TEST_SHARD_2 $expected" \
-            "test-shard-3 $TEST_SHARD_3 $expected" "images $IMAGES $expected" \
+            "test-shard-3 $TEST_SHARD_3 $expected" "images $IMAGES $images" \
             "image-smoke $IMAGE_SMOKE $expected" "image-topology $IMAGE_TOPOLOGY $expected" \
             "image-scans $IMAGE_SCANS $expected" \
             "frontend $FRONTEND $expected" "frontend-e2e $FRONTEND_E2E $expected" \
-            "static-analysis-typescript $STATIC_ANALYSIS_TYPESCRIPT $codeql" "docs-site $DOCS_SITE $docs_site"; do
+            "static-analysis-typescript $STATIC_ANALYSIS_TYPESCRIPT $codeql" "docs-site $DOCS_SITE $docs_site" \
+            "docs-site-quickstart $DOCS_SITE_QUICKSTART $quickstart"; do
             read -r name result wanted <<< "$part"
             if [ "$result" = "$wanted" ]; then
               echo "$name: $result"

@@ -35,6 +35,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.GZIPOutputStream;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
@@ -477,7 +479,94 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
     assertThat(result.body()).isEqualTo("x".repeat(8192) + " [truncated]");
   }
 
+  @ParameterizedTest(name = "{0} body bytes, chunked {1} -> cut at the cap: {2}")
+  @CsvSource({
+    "8191, false, false",
+    "8192, false, false",
+    "8193, false, true",
+    "8191, true, false",
+    "8192, true, false",
+    "8193, true, true"
+  })
+  void givenBodyAroundTheCap_whenSend_thenOnlyABodyBeyondTheCapIsCut(
+      int bodyBytes, boolean chunked, boolean cut) throws Exception {
+    // Given: a 200 whose body is just within, exactly at or just beyond the 8192-byte cap
+    ScriptedResponse reply = ScriptedResponse.oversized(bodyBytes);
+    receiver.script().enqueue(chunked ? reply.withChunkedTransferEncoding() : reply);
+
+    // When
+    TransportResult result = transport.send(receiver.deliveryUrl(HOOK_PATH), BODY, SIGNING_HEADERS);
+
+    // Then: the status decides, and a body is kept whole up to the cap and cut only beyond it
+    assertThat(result.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
+    assertThat(result.errorCode()).isNull();
+    assertThat(result.body())
+        .isEqualTo(cut ? "x".repeat(8192) + " [truncated]" : "x".repeat(bodyBytes));
+  }
+
+  // ==================== CONTENT CODING TESTS ====================
+
+  @ParameterizedTest(name = "HTTP {0}, Content-Encoding {1}, {2} body -> {3} / {4}")
+  @CsvSource({
+    "200, gzip, GZIP, SUCCEEDED,",
+    "200, deflate, DEFLATE, SUCCEEDED,",
+    "200, gzip, PLAIN, SUCCEEDED,",
+    "200, br, PLAIN, SUCCEEDED,",
+    "404, gzip, GZIP, PERMANENT_FAILURE, HTTP_4XX",
+    "503, br, PLAIN, RETRYABLE_FAILURE, HTTP_5XX"
+  })
+  void givenEncodedResponseBody_whenSend_thenBodyIsNotDecodedAndTheStatusDecidesTheOutcome(
+      int status,
+      String contentEncoding,
+      EncodedBody encodedBody,
+      AttemptOutcome expectedOutcome,
+      String expectedErrorCode)
+      throws Exception {
+    // Given: an encoded body the request never asked for; decoded, the gzip and deflate bodies
+    // would be far longer than the cap
+    byte[] wireBody = encodedBody.bytes();
+    receiver
+        .script()
+        .enqueue(
+            ScriptedResponse.status(status)
+                .withHeader("Content-Encoding", contentEncoding)
+                .withBody(wireBody));
+
+    // When
+    TransportResult result = transport.send(receiver.deliveryUrl(HOOK_PATH), BODY, SIGNING_HEADERS);
+
+    // Then: the status alone decides the outcome, and the body is the bytes as received
+    assertThat(result.statusCode()).isEqualTo(status);
+    assertThat(result.outcome()).isEqualTo(expectedOutcome);
+    assertThat(result.errorCode()).isEqualTo(expectedErrorCode);
+    assertThat(result.body()).isEqualTo(new String(wireBody, StandardCharsets.UTF_8));
+  }
+
   // ==================== HEADER POLICY TESTS ====================
+
+  @Test
+  void givenSignedDelivery_whenSend_thenRequestCarriesOnlyTheDocumentedHeaders() throws Exception {
+    // Given
+    receiver.script().enqueue(ScriptedResponse.status(200));
+
+    // When
+    transport.send(receiver.deliveryUrl(HOOK_PATH), BODY, SIGNING_HEADERS);
+
+    // Then: no Accept-Encoding, because the client decodes no content coding; the rest are the
+    // three signing headers and the headers ADR-026 lists
+    RecordedRequest request = singleRequest();
+    assertThat(request.headers()).doesNotContainKey("Accept-Encoding");
+    assertThat(request.headers().keySet())
+        .containsExactlyInAnyOrder(
+            "host",
+            "content-length",
+            "content-type",
+            "connection",
+            "user-agent",
+            "webhook-id",
+            "webhook-timestamp",
+            "webhook-signature");
+  }
 
   @ParameterizedTest
   @ValueSource(strings = {"Host", "HOST", "authorization", "Content-Length"})
@@ -595,6 +684,41 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
       chain.add(cause);
     }
     return chain;
+  }
+
+  /**
+   * Response bodies of the content-coding tests. The gzip and deflate bodies encode 100,000 ASCII
+   * {@code x} characters, which is far beyond the 8 KiB cap once decoded; the plain body is not
+   * encoded at all, whatever its {@code Content-Encoding} says.
+   */
+  private enum EncodedBody {
+    GZIP,
+    DEFLATE,
+    PLAIN;
+
+    private static final byte[] DECODED = "x".repeat(100_000).getBytes(StandardCharsets.US_ASCII);
+
+    byte[] bytes() {
+      ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+      try {
+        switch (this) {
+          case GZIP -> {
+            try (GZIPOutputStream gzip = new GZIPOutputStream(encoded)) {
+              gzip.write(DECODED);
+            }
+          }
+          case DEFLATE -> {
+            try (DeflaterOutputStream deflate = new DeflaterOutputStream(encoded)) {
+              deflate.write(DECODED);
+            }
+          }
+          case PLAIN -> encoded.write("not encoded".getBytes(StandardCharsets.US_ASCII));
+        }
+      } catch (IOException exception) {
+        throw new UncheckedIOException(exception);
+      }
+      return encoded.toByteArray();
+    }
   }
 
   /** Test-only policy: the delegate's rules plus one extra allowed port. */

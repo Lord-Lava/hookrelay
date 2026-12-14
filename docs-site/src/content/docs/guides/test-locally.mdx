@@ -1,0 +1,48 @@
+---
+title: Test locally
+description: Run a receiver on your machine behind a public HTTPS address, and test your verifier offline with the known-answer vectors.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+import { brand, wireContract } from '../../../brand.ts';
+
+export const nodeReceiver = `WEBHOOK_SECRET='${wireContract.signingSecretPrefix}<your secret>' node receiver.mjs`;
+export const pythonReceiver = `WEBHOOK_SECRET='${wireContract.signingSecretPrefix}<your secret>' python3 receiver.py`;
+
+{brand.productName} delivers to public endpoints only. <Claim id="endpoint-url-rules" /> An address
+on your machine or in your private network is refused, so a receiver that runs on your machine needs
+a public address in front of it.
+
+## Run a receiver
+
+Save the [receiver sample](/guides/verify-signatures/#receivers) for Node.js or Python next to its
+verification sample, and start it with your endpoint's signing secret:
+
+- Node.js: <code>{nodeReceiver}</code>
+- Python: <code>{pythonReceiver}</code>
+
+Both listen on the port that the `PORT` variable names, 8080 when it is not set. Each answers a
+request with a valid signature with `204` and logs its `webhook-id`, and answers a request whose
+signature fails with `401`.
+
+## Give it a public HTTPS address
+
+Put a public HTTPS address in front of the receiver, with a tunnel or a reverse proxy of your
+choice. Whatever you use must:
+
+- give the receiver a public host name with a certificate from a publicly trusted certificate
+  authority (the [endpoint URL rules](/concepts/endpoint-url-rules/));
+- forward each request with its body unchanged, byte for byte, and with its `webhook-id`,
+  `webhook-timestamp` and `webhook-signature` headers;
+- answer the request itself, without a redirect.
+
+Register that public URL as the endpoint, subscribe it to an event type and send an event, as the
+[quickstart](/quickstart/) does. Use a project of its own for testing, so that tests never reach
+your production endpoints ([environments](/concepts/projects-and-api-keys/#environments)).
+
+## Test your verifier offline
+
+Your verification code does not need {brand.productName} at all to be tested: run it on the
+[known-answer vectors](/guides/verify-signatures/#test-vectors), with the vector's timestamp as the
+current time. They use test keys only, so no real secret is involved.
