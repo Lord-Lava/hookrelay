@@ -1,0 +1,43 @@
+---
+// The errors reference by status (Section 5.7, step DD.4): every error status that a public operation
+// answers with, under the anchor status-<code>, with what a client should do (remedies.json,
+// statusActions) and a row per operation (data-operation and data-status) that links to the
+// operation's response and gives its condition and the contract's detail sentence. Generated from
+// the public projection (src/reference/errors.ts); scripts/check-completeness.ts checks the built
+// page, so a status of a public operation that is missing here fails the build, as does a status
+// without an action or an action for a status no operation answers with.
+import { applyBrandTokens } from '../../brand.ts';
+import { reference } from '../../reference/model.ts';
+import { errorStatuses, statusActionProblems, statusAnchor } from '../../reference/errors.ts';
+import { runs } from '../../reference/format.ts';
+import Inline from './Inline.astro';
+import remedies from '../../../remedies.json';
+
+const statuses = errorStatuses(reference());
+const actions: Record<string, string> = remedies.statusActions;
+const problems = statusActionProblems(statuses, actions);
+if (problems.length > 0) throw new Error(`StatusIndex: ${problems.join('; ')}`);
+---
+
+<div class="error-statuses">
+  {statuses.map((entry) => (
+    <section class="error-status" aria-labelledby={statusAnchor(entry.status)}>
+      <h3 id={statusAnchor(entry.status)}>{entry.title}</h3>
+      <p><strong>What to do:</strong> <Inline runs={runs(applyBrandTokens(actions[entry.status]!))} /></p>
+      <table>
+        <thead>
+          <tr><th scope="col">Operation</th><th scope="col">When</th><th scope="col">Example detail</th></tr>
+        </thead>
+        <tbody>
+          {entry.uses.map((use) => (
+            <tr data-operation={use.operationId} data-status={entry.status}>
+              <td><a href={use.href}><code>{use.method} {use.path}</code></a></td>
+              <td><Inline runs={runs(use.condition)} /></td>
+              <td>{use.details.length > 0 ? use.details.map((detail) => <code>{detail}</code>) : 'None in the contract'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  ))}
+</div>

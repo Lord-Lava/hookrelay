@@ -23,6 +23,25 @@ describe('content lint', () => {
     }
   });
 
+  test('givenMarkdownHeadingInsideSince_whenLinted_thenFails', () => {
+    // Given: Starlight's table of contents lists a Markdown heading even when <Since> drops it from the
+    // build (step DD.4), so the page would link to a missing anchor; an HTML heading is not listed
+    const page = `${FRONTMATTER}\n<Since version="0.3.3">\n\n## Deprecation\n\nText.\n\n</Since>\n\n## Kept\n`;
+    const html = `${FRONTMATTER}\n<Since version="0.3.3">\n<h2 id="deprecation">Deprecation</h2>\n</Since>\n`;
+
+    // and an opening tag split over lines (DD.4 review L7), and one that closes itself
+    const split = `${FRONTMATTER}\n<Since\n  version="0.3.3"\n>\n\n## Deprecation\n\n</Since>\n\n<Since version="0.3.3" />\n\n## Kept\n`;
+
+    // When
+    const violations = lintContent({ 'a.mdx': page, 'b.mdx': html, 'c.mdx': split });
+
+    // Then
+    assert.deepEqual(violations, [
+      'lint: a.mdx:8: heading-in-since: a Markdown heading inside <Since> stays in the table of contents when the build drops it; use an HTML heading',
+      'lint: c.mdx:10: heading-in-since: a Markdown heading inside <Since> stays in the table of contents when the build drops it; use an HTML heading',
+    ]);
+  });
+
   test('givenGuaranteeOutsideClaimComponent_whenLinted_thenFails', () => {
     // Given: a limit written as prose (the rule itself: test/guarantees.test.ts)
     const violations = lintContent({ 'a.mdx': `${FRONTMATTER}\nAttempts end after 10 seconds.\n` });

@@ -1,8 +1,9 @@
 // Unit tests of scripts/check-completeness.ts (Section 6.7): the receiver pages (DD.1), the API
-// reference (DD.2), and the lifecycle page and troubleshooting guide (DD.3).
+// reference (DD.2), the lifecycle page and troubleshooting guide (DD.3) and the errors reference (DD.4).
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { LIFECYCLE_ROUTE, SIGNATURES_ROUTE, TROUBLESHOOTING_ROUTE, VERIFY_GUIDE_ROUTE, check, codeTexts, conceptProblems, contractHeaders, referenceProblems } from '../scripts/check-completeness.ts';
+import { ERRORS_ROUTE, LIFECYCLE_ROUTE, SIGNATURES_ROUTE, TROUBLESHOOTING_ROUTE, VERIFY_GUIDE_ROUTE, check, codeTexts, conceptProblems,
+  contractHeaders, errorsReferenceProblems, referenceProblems } from '../scripts/check-completeness.ts';
 import { brand } from '../src/brand.ts';
 import { referenceModel } from '../src/reference/model.ts';
 import { page, sources } from './support.ts';
@@ -308,6 +309,80 @@ describe('completeness of the lifecycle page and the troubleshooting guide', () 
     assert.deepEqual(problems, [
       `completeness: ${TROUBLESHOOTING_ROUTE} does not show the remedy of HTTP_5XX`,
       `completeness: ${TROUBLESHOOTING_ROUTE} has no row for the delivery error code ENDPOINT_DELETED`,
+    ]);
+  });
+});
+
+// ==================== ERRORS REFERENCE RULES (DD.4) ====================
+
+describe('completeness of the errors reference', () => {
+  const problem = (status: number, detail: string) => ({ description: `Problem ${status}.`, content: { 'application/problem+json': {
+    schema: { type: 'object' }, example: { type: 'about:blank', status, detail } } } });
+  const ERRORS = {
+    openapi: '3.1.0', info: { title: 'API', version: '1.0.0' }, servers: [{ url: 'https://api.example.test' }],
+    tags: [{ name: 'events', description: 'Events.' }],
+    paths: {
+      '/v1/events': { post: { operationId: 'sendEvent', tags: ['events'], security: [], responses: {
+        '202': { description: 'Accepted' },
+        '400': { $ref: '#/components/responses/BadRequest', description: 'Invalid JSON' },
+        '409': { $ref: '#/components/responses/Conflict', description: 'Idempotency key reused' } } } },
+      '/v1/events/{eventId}': { get: { operationId: 'getEvent', tags: ['events'], security: [], responses: {
+        '200': { description: 'The event' }, '400': { $ref: '#/components/responses/BadRequest', description: 'eventId is not a UUID' } } } },
+    },
+    components: {
+      responses: { BadRequest: problem(400, 'Request parameter is invalid'), Conflict: problem(409, 'Key already used') },
+      schemas: { DeliveryErrorCode: { type: 'string', description: 'Codes.\n\n| Code | Fields | Retried | Meaning |\n|---|---|---|---|\n| `HTTP_5XX` | attempt | yes | A 5xx. |' } },
+    },
+  };
+  const model = referenceModel(ERRORS as never);
+  const remedies = { HTTP_5XX: 'Check your `logs`.' };
+  const actions = { '400': 'Fix the `request`.', '409': 'Use a new key.' };
+  const row = (operation: string, status: string) => `<tr data-operation="${operation}" data-status="${status}"><td>${operation}</td></tr>`;
+  const complete = page(`<h3 id="status-400">400</h3><p>What to do: Fix the <code>request</code>.</p>${row('sendEvent', '400')}${row('getEvent', '400')}`
+    + `<h3 id="status-409">409</h3><p>What to do: Use a new key.</p>${row('sendEvent', '409')}`
+    + '<div id="code-http-5xx"><p>HTTP_5XX</p><p>Check your <code>logs</code>.</p></div>');
+
+  test('givenErrorsPageWithEveryStatusOperationActionAndCode_whenCompletenessChecked_thenPasses', () => {
+    assert.deepEqual(errorsReferenceProblems(model, { [ERRORS_ROUTE]: complete }, remedies, actions), []);
+  });
+
+  test('givenStatusOfAPublicOperationMissingFromErrorsPage_whenCompletenessChecked_thenFails', () => {
+    // Given: the page lists 400 but has no 409 section, and no getEvent row under 400
+    const partial = page(`<h3 id="status-400">400</h3><p>Fix the <code>request</code>.</p>${row('sendEvent', '400')}`
+      + '<div id="code-http-5xx"><p>Check your <code>logs</code>.</p></div>');
+
+    // When
+    const problems = errorsReferenceProblems(model, { [ERRORS_ROUTE]: partial }, remedies, actions);
+
+    // Then
+    assert.deepEqual(problems, [
+      `completeness: ${ERRORS_ROUTE} does not list getEvent (GET /v1/events/{eventId}) under 400`,
+      `completeness: ${ERRORS_ROUTE} does not list the status 409`,
+    ]);
+  });
+
+  test('givenStatusWithoutClientActionOrActionForUnknownStatus_whenChecked_thenFails', () => {
+    // When: 409 has no action and 418 is not a status any public operation answers with
+    const problems = errorsReferenceProblems(model, { [ERRORS_ROUTE]: complete }, remedies, { '400': actions['400'], '418': 'Brew tea.' });
+
+    // Then
+    assert.deepEqual(problems.slice(0, 2), [
+      'completeness: the error status 409 has no client action in remedies.json (statusActions)',
+      'completeness: remedies.json has a client action for 418, which no public operation answers with',
+    ]);
+  });
+
+  test('givenErrorsPageWithoutTheDeliveryErrorCodeOrAnAction_whenCompletenessChecked_thenFails', () => {
+    // Given: the codes section is missing and 409's section shows another action
+    const withoutCodes = complete.replace(/<div id="code-http-5xx">[\s\S]*?<\/div>/, '').replace('Use a new key.', 'Something else.');
+
+    // When
+    const problems = errorsReferenceProblems(model, { [ERRORS_ROUTE]: withoutCodes }, remedies, actions);
+
+    // Then
+    assert.deepEqual(problems, [
+      `completeness: ${ERRORS_ROUTE} does not show the client action of 409`,
+      `completeness: ${ERRORS_ROUTE} has no row for the delivery error code HTTP_5XX`,
     ]);
   });
 });

@@ -1,6 +1,8 @@
 ---
 // Replaces Starlight's Banner slot: every page states the release it documents (Section 5.1), and
-// an unreleased preview says so (Section 8.3).
+// an unreleased preview says so (Section 8.3), and so does an archived copy of an earlier release
+// (Section 5.8), with a link to the latest documentation at the site's root.
+import { origins } from '../brand.ts';
 import { releaseInfo } from '../release.ts';
 
 const release = releaseInfo();
@@ -10,6 +12,10 @@ const release = releaseInfo();
   release.preview ? (
     <div class="release-banner release-banner--preview" role="note">
       Unreleased preview: this build documents the current development state, not a release.
+    </div>
+  ) : release.archive ? (
+    <div class="release-banner release-banner--archive" role="note">
+      Documents release {release.tag}, which is not the latest release. <a href={`${origins.docs}/`}>Read the latest documentation</a>.
     </div>
   ) : (
     <div class="release-banner" role="note">

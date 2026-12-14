@@ -1,11 +1,39 @@
 // The sidebar of the site (Section 5.1). Labels are brand-free; the routes are the allowlisted
 // routes of public-sources.json. The API reference's resource groups and operation pages come from
-// the public projection (src/reference/model.ts), in the contract's tag order.
+// the public projection (src/reference/model.ts), in the contract's tag order. A page outside the
+// build's release range (its `since` and `until`, src/release-filter.ts) is not built, so its entry
+// is left out, and so is a group left without entries.
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { SITE_ROOT } from '../scripts/lib/paths.ts';
+import { inRelease, pageRange } from './release-filter.ts';
+import { releaseInfo } from './release.ts';
 import { reference } from './reference/model.ts';
 
 const api = reference();
+const { tag } = releaseInfo();
 
-export const sidebar = [
+/** The content file of a slug (Starlight's own mapping: a file or a directory's index). */
+export function contentFile(slug: string, root: string = path.join(SITE_ROOT, 'src', 'content', 'docs')): string {
+  const candidates = [`${slug}.mdx`, `${slug}.md`, `${slug}/index.mdx`, `${slug}/index.md`].map((name) => path.join(root, name));
+  const file = candidates.find((candidate) => existsSync(candidate));
+  if (file === undefined) throw new Error(`sidebar: no content file for the slug ${slug}`);
+  return file;
+}
+
+type Item = { label: string; slug?: string; link?: string; items?: Item[] };
+
+/** The sidebar without the entries whose page is outside the release range of `release`. */
+export function forRelease(items: Item[], release: string | null, file: (slug: string) => string = contentFile): Item[] {
+  return items.flatMap((item): Item[] => {
+    if (item.slug !== undefined) return inRelease(pageRange(file(item.slug), '/'), release) ? [item] : [];
+    if (item.items === undefined) return [item];
+    const kept = forRelease(item.items, release, file);
+    return kept.length === 0 ? [] : [{ ...item, items: kept }];
+  });
+}
+
+const entries: Item[] = [
   { label: 'Home', link: '/' },
   { label: 'Quickstart', slug: 'quickstart' },
   {
@@ -51,4 +79,8 @@ export const sidebar = [
       { label: 'Schemas', link: '/api/schemas/' },
     ],
   },
+  { label: 'Changelog', slug: 'changelog' },
+  { label: 'Support and security', slug: 'support' },
 ];
+
+export const sidebar = forRelease(entries, tag);

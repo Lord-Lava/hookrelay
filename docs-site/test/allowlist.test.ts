@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { brand } from '../src/brand.ts';
+import { brand, contacts } from '../src/brand.ts';
 import { check, IMAGE_DIRECTORY_MAX_BYTES, IMAGE_MAX_BYTES, linkProblem, routeOf } from '../scripts/check-allowlist.ts';
 import { SITE_ROOT as SITE } from '../scripts/lib/paths.ts';
 import { page, sources, tree } from './support.ts';
@@ -16,7 +16,7 @@ function repository(extra: Record<string, string | Buffer> = {}): string {
     'docs-site/dist/index.html': page('<a href="/">Home</a>'),
     'docs-site/dist/404.html': page('Not found'),
     'docs-site/dist/_astro/page.js': '',
-    'docs-site/dist/release.json': '{}',
+    'docs-site/dist/release.json': '{"tag":null,"preview":true}',
     ...extra,
   });
 }
@@ -207,6 +207,26 @@ import x from '../../components/../../scripts/lib/sources.ts';
     }
   });
 
+  test('givenContactLinks_whenClassified_thenOnlyThePublishedContactsPass', () => {
+    // Given: the support page's links (step DD.4) to the published contacts of src/brand.ts
+    const repository = `https://github.com/${brand.github.owner}/${brand.github.repository}`;
+    const cases: [string, boolean][] = [
+      [`mailto:${contacts.support}`, true],
+      [contacts.securityReport, true],
+      ['mailto:someone@example.com', false],
+      [`mailto:${contacts.support}?cc=someone@example.com`, false],
+      [`${repository}/security/advisories`, false],
+      [`${repository}/security/advisories/new?title=x`, false],
+    ];
+    for (const [href, allowed] of cases) {
+      // When
+      const problem = linkProblem(href, sources());
+
+      // Then
+      assert.equal(problem === null, allowed, `${href}: ${problem}`);
+    }
+  });
+
   // ==================== BUILD OUTPUT RULES ====================
 
   test('givenBuiltRouteNotListed_whenAllowlistChecked_thenFails', () => {
@@ -238,6 +258,27 @@ import x from '../../components/../../scripts/lib/sources.ts';
 
     // Then
     assert.ok(violations.some((violation) => violation.includes('_worker.js, which is not a listed output')), violations.join('\n'));
+  });
+
+  test('givenCombinedTreeWithAnOlderVersion_whenAllowlistChecked_thenItsRoutesAreItsOwnAndItsFilesListedOutputs', () => {
+    // Given: a combined tree (step DD.4) with v0.3.2 under /v0.3/, listed in versions.json
+    const older = {
+      'docs-site/dist/versions.json': '{"latest":{"tag":"v0.4.0"},"versions":[{"tag":"v0.3.2","prefix":"/v0.3/"}]}',
+      'docs-site/dist/v0.3/index.html': page('<a href="/v0.3/">Home</a>'),
+      'docs-site/dist/v0.3/guide/index.html': page('Guide'),
+      'docs-site/dist/v0.3/_astro/a.js': '',
+      'docs-site/dist/v0.3/release.json': '{}',
+    };
+
+    // When
+    const clean = run(repository(older), { outputs: ['_astro/', 'release.json', 'versions.json'] });
+    const extra = run(repository({ ...older, 'docs-site/dist/v0.3/_worker.js': '', 'docs-site/dist/v0.2/index.html': page('x') }),
+      { outputs: ['_astro/', 'release.json', 'versions.json'] });
+
+    // Then: an unlisted file in the older tree and a directory versions.json does not list fail
+    assert.deepEqual(clean, []);
+    assert.deepEqual(extra, ['allowlist: the build emitted /v0.2/, which public-sources.json does not list',
+      'allowlist: the build emitted v0.3/_worker.js, which is not a listed output']);
   });
 
   test('givenBuiltHtmlPaths_whenRouted_thenStarlightRoutes', () => {

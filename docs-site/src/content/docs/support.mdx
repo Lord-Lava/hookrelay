@@ -1,0 +1,39 @@
+---
+title: Support and security
+description: How to get help with the API, the webhooks and the dashboard, how to report a vulnerability privately, and what never to send.
+since: 0.3.1
+---
+
+import Claim from '../../components/Claim.astro';
+import { brand, contacts, repositoryLinks } from '../../brand.ts';
+
+## Get help
+
+Write to <a href={"mailto:" + contacts.support}>{contacts.support}</a> with what you were doing,
+what you expected and what happened. Include the `X-Request-Id` of the response, the endpoint,
+event or delivery ID, and the time in UTC: they let us find your request without any of your data.
+
+Before you write, the [troubleshooting guide](/guides/troubleshoot-deliveries/) explains every
+delivery error code, and the [errors reference](/api/errors/) says what to do about every error
+status.
+
+## Report a vulnerability
+
+Do not report a vulnerability in a public issue or pull request. Report it privately through
+GitHub's private vulnerability reporting: <a href={contacts.securityReport}>report a vulnerability</a>.
+If that form is not available, ask the maintainer, {brand.github.owner}, on GitHub for a private
+channel before you share any detail. The <a href={repositoryLinks.securityPolicy}>security policy</a>
+describes what is in scope, how disclosure works and how reporters are credited.
+
+<Claim id="security-response-targets" />
+
+## Supported versions
+
+<Claim id="security-supported-versions" />
+
+## Never send
+
+- Real customer data or real event payloads: describe the shape, or send a synthetic example.
+- A live API key or a signing secret. If you shared one by mistake, revoke the key in the dashboard
+  and create a new one, or rotate the endpoint's signing secret, at once.
+- Passwords, session cookies or the contents of the `X-Api-Key` header.

@@ -1,5 +1,5 @@
 {
-  "$comment": "What a customer can do about each delivery error code (docs/DEVELOPER_DOCS_PLAN.md Section 5.5, \"Troubleshoot deliveries\"). Keys are the codes of the DeliveryErrorCode table of docs/openapi.yaml: every code needs a remedy and every key must be a code (src/components/concepts/ErrorCodes.astro and scripts/check-completeness.ts fail otherwise). Plain text with `code` spans and brand tokens such as {productName}; no guarantee or limit is stated here (the content lint's guarantee-vocabulary rule covers this file): those come from the contract's table and the claims register.",
+  "$comment": "What a customer can do about each delivery error code (docs/DEVELOPER_DOCS_PLAN.md Section 5.5, \"Troubleshoot deliveries\"). Keys are the codes of the DeliveryErrorCode table of docs/openapi.yaml: every code needs a remedy and every key must be a code (src/components/concepts/ErrorCodes.astro and scripts/check-completeness.ts fail otherwise). Plain text with `code` spans and brand tokens such as {productName}; no guarantee or limit is stated here (the content lint's guarantee-vocabulary rule covers this file): those come from the contract's table and the claims register. statusActions: what a client does about each error status of the machine API (the errors reference, src/components/reference/StatusIndex.astro, step DD.4); keys are the error statuses that public operations answer with: every such status needs an action and every key must be one (StatusIndex.astro and scripts/check-completeness.ts fail otherwise). The same rules as the remedies apply.",
   "remedies": {
     "HTTP_3XX": "Point the endpoint at the final address: once you have confirmed that the address the redirect names is your own, change the endpoint's URL to it, then replay the dead-lettered deliveries.",
     "HTTP_4XX": "Your endpoint refused the request. Find the reason in its logs, for example a signature check with the wrong secret, a path that does not exist or an authentication layer in front of it; fix it, then replay the dead-lettered deliveries.",
@@ -26,5 +26,16 @@
     "RETRY_HORIZON_EXPIRED": "The cycle ended before an attempt succeeded. Fix the cause that the attempts' own codes show, then replay the delivery.",
     "ENDPOINT_DISABLED_HORIZON_EXPIRED": "The endpoint was disabled for longer than the cycle lasted. Enable the endpoint, then replay the dead-lettered deliveries.",
     "ENDPOINT_DELETED": "The endpoint was deleted, so its deliveries cannot be replayed. To deliver the events to a new endpoint, register and subscribe it, then send them again with new `Idempotency-Key` values; each becomes a new event, with a new `eventId`, for every endpoint subscribed to its type, so the other endpoints must recognise it as a repeat, for example by an ID of your own in its data."
+  },
+  "statusActions": {
+    "400": "Fix what the detail or the operation's condition names before you send the request again: a validation failure lists the fields in `errors`. Sent unchanged, the request gets the same answer as long as that condition holds.",
+    "401": "Send a valid project API key in the `X-Api-Key` header. A revoked key is refused like an unknown one: create a new key in the dashboard and use it.",
+    "404": "Check the ID or the event type, and that it belongs to the project of your API key: a resource of another project answers like one that does not exist, and so does an event whose history the retention job has deleted, or, for a replay, a delivery whose endpoint was deleted.",
+    "409": "Do not repeat the request unchanged: the condition on the operation's page says what to change first. For an event whose `Idempotency-Key` was used with other content, send the original content again, or use a new key if it is a different event.",
+    "413": "Send a smaller request body: for an event, reduce its `data` or split it into several events.",
+    "415": "Send the body as JSON with the header `Content-Type: application/json`.",
+    "429": "Wait as long as the `Retry-After` header says, then send the request again, with the same `Idempotency-Key` where the operation takes one.",
+    "500": "The outcome is unknown. For an event or a replay, send the same request again with the same `Idempotency-Key`; for another change, read the resource before you repeat it. Quote the response's `X-Request-Id` when you contact support.",
+    "503": "Wait as long as the `Retry-After` header says, then send the same request again, with the same `Idempotency-Key` where the operation takes one."
   }
 }

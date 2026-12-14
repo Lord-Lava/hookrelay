@@ -65,6 +65,20 @@ class CheckDocsSiteLinksTest(unittest.TestCase):
         self.files['guide/index.html'] = page('/other/', '<h2 id="steps">Steps</h2>')
         self.assertTrue(any('does not name the page /guide/' in problem for problem in self.problems()))
 
+    def test_givenArchivedCopyWhoseCanonicalNamesTheLatestPage_whenChecked_thenNoProblem(self):
+        # An archived copy of an earlier release under /v0.3/ (step DD.4) points its canonical links at
+        # the same page of the latest documentation; it may link to the latest root by absolute URL.
+        self.files['v0.3/guide/index.html'] = page('/guide/', f'<h2 id="steps">Steps</h2><a href="/v0.3/guide/#steps">Self</a>'
+                                                           f'<a href="{ORIGIN}/">Latest</a>')
+        self.assertEqual([], self.problems())
+
+    def test_givenArchivedCopyWhoseCanonicalNamesAnotherPage_whenChecked_thenProblem(self):
+        self.files['v0.3/guide/index.html'] = page('/other/', '<h2 id="steps">Steps</h2>')
+        self.files['guide2/index.html'] = page('/v0.3/guide2/', '')
+        problems = self.problems()
+        self.assertTrue(any('v0.3/guide/index.html: canonical link' in problem for problem in problems), problems)
+        self.assertTrue(any('guide2/index.html: canonical link' in problem for problem in problems), problems)
+
     def test_givenMissingDistDirectory_whenMainRuns_thenFails(self):
         self.assertEqual(1, links.main(['--dist', str(self.dist / 'absent')]))
 

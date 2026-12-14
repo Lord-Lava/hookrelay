@@ -5,6 +5,9 @@ since: 0.3.1
 ---
 
 import Problems from '../../../components/reference/Problems.astro';
+import StatusIndex from '../../../components/reference/StatusIndex.astro';
+import ErrorCodes from '../../../components/concepts/ErrorCodes.astro';
+import { brand } from '../../../brand.ts';
 
 The machine API answers an error with a problem document (RFC 9457, media type
 `application/problem+json`) whose members are `type`, `title`, `status`, `detail`, `timestamp`
@@ -20,6 +23,22 @@ neither the header nor a problem document; see [request IDs](/api/request-ids/).
 operation's page lists the statuses it can answer with and the conditions for each; the problem
 responses those pages reference are listed here with the contract's examples.
 
+## Statuses
+
+Every error status that an operation of the machine API answers with, what to do about it, and the
+operations that answer with it, each with its condition and the detail of the contract's example.
+Branch on the status; the detail is for people and may change between releases.
+
+<StatusIndex />
+
 ## Problem responses
 
 <Problems />
+
+## Delivery error codes
+
+A delivery's `lastErrorCode` and an attempt's `errorCode` say why {brand.productName} could not deliver it.
+The list is not an enum: a later release can add a code, so accept and display any code you do not
+know. The [troubleshooting guide](/guides/troubleshoot-deliveries/) explains how to find the cause.
+
+<ErrorCodes />

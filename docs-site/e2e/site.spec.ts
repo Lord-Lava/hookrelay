@@ -1,17 +1,18 @@
 // End-to-end checks of every built page (Section 8.2, docs-site-e2e; Sections 9 and 10).
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { brand } from '../src/brand.ts';
 import { expectedPageHeaders, headerSetProblems } from '../scripts/lib/headers-policy.ts';
+import { builtTag, loadPublicSources, pagesInRelease } from '../scripts/lib/sources.ts';
 
-const sources = JSON.parse(readFileSync(new URL('../public-sources.json', import.meta.url), 'utf8')) as {
-  pages: { route: string }[];
-  generatedRoutes: string[];
-};
-// Every listed page and the generated error page (/404.html).
-const ROUTES = [...sources.pages.map((page) => page.route), ...sources.generatedRoutes];
+const sources = loadPublicSources();
+// Every listed page of the build's release (their since and until, Section 8.3) and the generated
+// routes, the error page (/404.html) included.
+const ROUTES = [...pagesInRelease(sources, builtTag(fileURLToPath(new URL('../dist/', import.meta.url))))
+  .map((page) => page.route), ...sources.generatedRoutes];
 const reviewed = JSON.parse(readFileSync(new URL('../csp-inline.json', import.meta.url), 'utf8')) as {
   scripts: { hash: string }[];
   styleAttributes: { hash: string }[];

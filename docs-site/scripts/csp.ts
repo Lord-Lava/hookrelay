@@ -179,10 +179,12 @@ export function main(argv: string[] = process.argv.slice(2)): number {
       problems.push(`csp: reviewed ${kind} ${hash} no longer occurs; remove it from csp-inline.json`);
     }
   }
+  // An unreleased preview and an archived copy of a release are never indexed (Sections 8.3 and 10).
+  const release = releaseInfo();
+  const noindex = release.preview || release.archive;
   const headers = renderHeaders(readFileSync(path.join(SITE_ROOT, 'src', 'headers.template'), 'utf8'),
-    scripts.map((script) => script.hash), styles.map((style) => style.hash), releaseInfo().preview);
-  problems.push(...headerProblems(headers, scripts.map((script) => script.hash), styles.map((style) => style.hash),
-    releaseInfo().preview));
+    scripts.map((script) => script.hash), styles.map((style) => style.hash), noindex);
+  problems.push(...headerProblems(headers, scripts.map((script) => script.hash), styles.map((style) => style.hash), noindex));
   writeFileSync(path.join(values.dist, '_headers'), headers);
   const longest = Math.max(...headers.split('\n').map((line) => line.length));
   console.log(`csp: ${scripts.length} inline scripts and ${styles.length} style attributes hashed; `

@@ -108,7 +108,10 @@ with any materials it requires, before a package is made public or shared outsid
 ## Cutting a release (operator)
 
 1. Commit the release notes `docs/release-notes/vX.Y.Z.md` to `main` ([Release notes](#release-notes))
-   and confirm that `Verify` is green on the `main` commit to release.
+   and confirm that `Verify` is green on the `main` commit to release. In the same pull request, write
+   the developer documentation's changelog entry `docs-site/src/content/docs/changelog/vX.Y.Z.md`
+   ([Developer documentation](#developer-documentation)); its `contractVersion` is the release's
+   `info.version` of `docs/openapi.yaml`.
 2. Create and push an annotated tag on that commit (this is the outward action that publishes):
 
    ```bash
@@ -231,6 +234,22 @@ costs one line either way.
 | v0.3.1 | [docs/release-notes/v0.3.1.md](release-notes/v0.3.1.md) | before the checkout, confirm in `sops edit` that `alertmanager-heartbeat-url` ends with the check's UUID or slug; deploy with `unlock.sh` (it renders the derived secret `alertmanager-heartbeat-fail-url` of decision 47); then prove the alert-email failure signal once on the beta host |
 | v0.3.2 | [docs/release-notes/v0.3.2.md](release-notes/v0.3.2.md) | None. |
 | v0.4.0 | [docs/release-notes/v0.4.0.md](release-notes/v0.4.0.md) | reload the firewall right after the checkout (Keycloak's SMTP chain admits TCP 465 alone); transactional email (ADR-041): `HOOKRELAY_EMAIL_ENABLED` right after the checkout; on a console host `true`, after the E7 step 0 stop gate on alert-email hosts (needs the v0.3.x release with decision 47's `/fail` signal, v0.3.1), the verified sending domain (DNS) and the backend's own Resend key, with the `HOOKRELAY_EMAIL_*` sender and budget settings (the beta 40 and 1,000) and `resend-api-key` added only once v0.4.0 is checked out; Keycloak's SMTP through Resend stays off until the operator enables it (the beta and staging only, after staging's verification window and the beta's `/fail` proof) |
+
+## Developer documentation
+
+Every release from v0.3.1 has a developer documentation build (`docs-site/`,
+[DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md) Section 8.3, step DD.4): the pages of the tag,
+built against the tag's `docs/openapi.yaml` and `docs/receiving-webhooks.md`, with content marked
+`since` a later release left out. Its changelog check needs an entry
+`docs-site/src/content/docs/changelog/vX.Y.Z.md` for every documented tag, with the sections Added,
+Changed, Deprecated, Removed, Fixed and Security; an entry for the next release can be written
+before the tag with `since` set to it, and it stays out of every earlier release's build. The
+documentation gates never block a product release: `verify.yml` skips them when Release calls it
+(D-DD25), and `release.yml` neither builds nor deploys the documentation. On pull requests and on
+`main`, the gates build an unreleased preview, whose changelog check only warns about a tag without
+its entry, so a missing entry never blocks product work either; the documentation's own release
+build of that tag fails. An erratum never changes the changelog (Section 8.3), so a tag without its
+entry is not documented, and the next release documents both.
 
 ## Dry run
 

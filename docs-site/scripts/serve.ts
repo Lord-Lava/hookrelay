@@ -6,6 +6,11 @@
 // reader receives them. It is a stand-in for the host in CI only; DD.5 checks Cloudflare's own
 // behaviour after each deployment.
 //
+// For the Lighthouse runner only, serve() can also answer one extra path with BLANK_DOCUMENT, an empty
+// page under the same _headers rules as every other path (options.blankPath): Lighthouse's start page
+// before each audited navigation (scripts/lighthouse.ts, LIGHTHOUSE_BLANK_PATH). The e2e server has no
+// such path.
+//
 // Usage (from docs-site/): node scripts/serve.ts [--port 4321] [--dist DIR]
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -93,10 +98,25 @@ export function fileFor(dist: string, pathname: string): string | null {
   return relative.split(path.sep)[0] === '..' || path.isAbsolute(relative) ? null : file;
 }
 
-export function serve(dist: string, port: number): Server {
+/** The empty page that serve() answers on options.blankPath. */
+export const BLANK_DOCUMENT = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Blank</title></head><body></body></html>\n';
+
+export interface ServeOptions {
+  /** A path answered with BLANK_DOCUMENT under the _headers rules (the Lighthouse runner's start page). */
+  blankPath?: string;
+}
+
+export function serve(dist: string, port: number, options: ServeOptions = {}): Server {
   const rules = parseHeaders(readFileSync(path.join(dist, '_headers'), 'utf8'));
   return createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
+    if (options.blankPath !== undefined && pathname === options.blankPath) {
+      const headers = headersFor(rules, pathname);
+      headers.set('content-type', TYPES['.html']!);
+      response.writeHead(200, Object.fromEntries(headers));
+      response.end(request.method === 'HEAD' ? undefined : BLANK_DOCUMENT);
+      return;
+    }
     const file = fileFor(dist, pathname);
     if (file === null) {
       response.writeHead(400).end();

@@ -9,7 +9,7 @@
 // code span or a fenced block (MDX shows both as written), no page without a title and a description, and no guarantee
 // term outside <Claim id="…" /> (scripts/lib/guarantees.ts: every reliability or limit statement
 // comes from the register, claims.json; DD.3 acceptance criterion 1), which also covers the written
-// remedies of remedies.json. The components
+// remedies and the per-status client actions of remedies.json. The components
 // and pages under src/ (.astro files) get the two sink rules without ESLint: no set:html and no
 // is:inline script, so they hold even if eslint-plugin-astro is removed (D-DD32's fallback).
 import { readdirSync, readFileSync } from 'node:fs';
@@ -65,6 +65,10 @@ export function lintContent(files: Record<string, string>): string[] {
   for (const [file, text] of Object.entries(files)) {
     const bindings = pageBindings(text);
     let fence: { char: string; length: number } | null = null;
+    // How many <Since> elements are open (step DD.4): Starlight's table of contents lists a Markdown
+    // heading even when <Since> drops it from the build, so a heading there must be an HTML heading.
+    let since = 0;
+    let sinceTag = false;
     text.split('\n').forEach((line, index) => {
       // A fenced block is shown as written, expressions included.
       const marker = /^[ \t]*(`{3,}|~{3,})/.exec(line);
@@ -86,6 +90,23 @@ export function lintContent(files: Record<string, string>): string[] {
       }
       // ESM lines are JavaScript: their backticks are template literals, not code spans.
       if (/^(?:import|export)\b/.test(line)) return;
+      // An opening tag may span lines (<Since\n  version="…"\n>); one that closes itself (<Since … />) opens nothing.
+      let rest = line;
+      if (sinceTag) {
+        const end = rest.indexOf('>');
+        if (end < 0) return;
+        if (rest[end - 1] !== '/') since += 1;
+        sinceTag = false;
+        rest = rest.slice(end + 1);
+      }
+      for (const match of rest.matchAll(/<Since\b([^>]*)(>?)/g)) {
+        if (match[2] === '') sinceTag = true;
+        else if (!match[1]!.trimEnd().endsWith('/')) since += 1;
+      }
+      since -= (rest.match(/<\/Since>/g) ?? []).length;
+      if (since > 0 && /^ {0,3}#{1,6}[ \t]/.test(line)) {
+        violations.push(`lint: ${file}:${index + 1}: heading-in-since: a Markdown heading inside <Since> stays in the table of contents when the build drops it; use an HTML heading`);
+      }
       for (const span of line.matchAll(/`[^`\n]*`/g)) {
         const name = /\{\s*([A-Za-z_$][\w$]*)/.exec(span[0])?.[1];
         if (name !== undefined && bindings.includes(name)) {
@@ -117,7 +138,11 @@ function sourceFiles(root: string, subdirectory: string, name: RegExp): Record<s
 }
 
 if (import.meta.main) {
-  const remedies = (JSON.parse(readFileSync(path.join(SITE_ROOT, 'remedies.json'), 'utf8')) as { remedies: Record<string, string> }).remedies;
+  const written = JSON.parse(readFileSync(path.join(SITE_ROOT, 'remedies.json'), 'utf8')) as {
+    remedies: Record<string, string>; statusActions?: Record<string, string>;
+  };
+  // The errors reference's client actions (step DD.4) follow the remedies' rule.
+  const actions = Object.fromEntries(Object.entries(written.statusActions ?? {}).map(([status, text]) => [`statusActions/${status}`, text]));
   process.exitCode = report('lint', [...checkBrand(SITE_ROOT), ...lintContent(sourceFiles(SITE_ROOT, 'src/content', /\.mdx?$/)),
-    ...lintComponents(sourceFiles(SITE_ROOT, 'src', /\.astro$/)), ...remedyViolations(remedies)]);
+    ...lintComponents(sourceFiles(SITE_ROOT, 'src', /\.astro$/)), ...remedyViolations(written.remedies), ...remedyViolations(actions)]);
 }

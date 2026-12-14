@@ -1,5 +1,5 @@
 {
-  "$comment": "The reliability-claims register (docs/DEVELOPER_DOCS_PLAN.md Section 6.4, D-DD11). Pages state a guarantee or limit only through <Claim id=\"...\" />, which renders `text` (brand tokens such as {productName} are replaced from src/brand.ts). `evidence.contract` points into a contract source (receiving-webhooks.md#<section> or openapi.yaml#<JSON pointer>); every number in `text` must appear in that text. `evidence.tests` names backend test classes that must exist under backend/src/test/; timing claims need at least one (`timing: true`). A claim whose value deployment configuration can change has `configurable: true` and says \"by default\". `status` is `published` or `pending`; a pending claim cannot be rendered. `allowedForbiddenPhrases` registers sentences that the forbidden-claims check would otherwise reject (negative statements). scripts/check-claims.ts enforces all of it.",
+  "$comment": "The reliability-claims register (docs/DEVELOPER_DOCS_PLAN.md Section 6.4, D-DD11). Pages state a guarantee or limit only through <Claim id=\"...\" />, which renders `text` (brand tokens such as {productName} are replaced from src/brand.ts). `evidence.contract` points into a contract source (receiving-webhooks.md#<section> or openapi.yaml#<JSON pointer>) or, for the support page's statements of the security policy, SECURITY.md#<heading slug>; every number in `text` must appear in that text. `evidence.tests` names backend test classes that must exist under backend/src/test/; timing claims need at least one (`timing: true`). A claim whose value deployment configuration can change has `configurable: true` and says \"by default\". A claim whose contract text arrives in a later release has `since` (X.Y.Z): pages use it inside <Since>, an earlier release's build is not checked against it and must not show it. `status` is `published` or `pending`; a pending claim cannot be rendered. `allowedForbiddenPhrases` registers sentences that the forbidden-claims check would otherwise reject (negative statements). scripts/check-claims.ts enforces all of it.",
   "claims": [
     {
       "id": "at-least-once",
@@ -194,7 +194,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/changelog/v0.3.2.md"
       ]
     },
     {
@@ -422,7 +423,8 @@
       },
       "pages": [
         "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
-        "docs-site/src/content/docs/guides/rotate-signing-secret.mdx"
+        "docs-site/src/content/docs/guides/rotate-signing-secret.mdx",
+        "docs-site/src/content/docs/changelog/v0.3.2.md"
       ]
     },
     {
@@ -598,7 +600,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
+        "docs-site/src/content/docs/changelog/v0.3.2.md"
       ]
     },
     {
@@ -615,7 +618,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
+        "docs-site/src/content/docs/changelog/v0.3.2.md"
       ]
     },
     {
@@ -766,7 +770,8 @@
       },
       "pages": [
         "docs-site/src/content/docs/concepts/delivery-lifecycle.mdx",
-        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx"
+        "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
+        "docs-site/src/content/docs/changelog/v0.3.2.md"
       ]
     },
     {
@@ -892,6 +897,77 @@
       },
       "pages": [
         "docs-site/src/content/docs/concepts/projects-and-api-keys.mdx"
+      ]
+    },
+    {
+      "id": "path-version",
+      "text": "The path version /v1 changes only for a breaking change after general availability.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/versioning.mdx"
+      ],
+      "since": "0.4.0"
+    },
+    {
+      "id": "contract-version-rule",
+      "text": "Before general availability, the contract's version rises with every wire-visible change: a path, method, parameter, header, status or schema that changes what a request or response carries. Operation IDs, tags and description text keep it.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": [
+          "OpenApiContractTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/versioning.mdx"
+      ],
+      "since": "0.4.0"
+    },
+    {
+      "id": "deprecation-notice",
+      "text": "A deprecated operation, field, header or error code is marked in the contract and announced in the changelog, and it stays for at least 90 days after the announcement before general availability and for at least 6 months after it. Its removal is a changelog entry of the release that removes it.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/versioning.mdx",
+        "docs-site/src/content/docs/changelog/v0.4.0.md"
+      ],
+      "since": "0.4.0"
+    },
+    {
+      "id": "security-response-targets",
+      "text": "A vulnerability report is acknowledged within 3 business days and triaged within 7 days; a fix or mitigation follows within 7 days of triage for a Critical finding, within 30 days for a High one, and within 90 days or with the next scheduled release for a Medium or Low one. These are targets, not guarantees.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "SECURITY.md#what-to-expect",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/support.mdx"
+      ]
+    },
+    {
+      "id": "security-supported-versions",
+      "text": "Security fixes are made in a new release; only the latest release is supported, and earlier releases do not receive fixes.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "SECURITY.md#supported-versions",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/support.mdx"
       ]
     }
   ],

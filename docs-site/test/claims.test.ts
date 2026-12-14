@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { applyBrandTokens } from '../src/brand.ts';
-import { check, forbiddenClaims, numbersOf, type Claim, type Inputs } from '../scripts/check-claims.ts';
+import { check, forbiddenClaims, numbersOf, resolvePointer, type Claim, type Inputs } from '../scripts/check-claims.ts';
 
 const CONTRACT = '# Receiver\n\n## 6. Replay protection\n\n- Reject a request when `|now - webhook-timestamp| > 300` seconds.\n\n## 7. Retries\n\nDelivery is at least once.\n';
 const PAGE = 'docs-site/src/content/docs/concepts/webhook-signatures.mdx';
@@ -110,6 +110,50 @@ describe('claims register', () => {
 
   test('givenClaimTexts_whenNumbersRead_thenStatusClassesAndDecimalsIncluded', () => {
     assert.deepEqual(numbersOf('3 seconds, 408, 429 and 5xx; v1 items; 1.5 hours'), ['3', '408', '429', '5xx', '1.5']);
+  });
+});
+
+describe('claims of a later release', () => {
+  // A claim whose contract text arrives in v0.3.3, used on a page inside <Since version="0.3.3">.
+  const later = claim({ id: 'deprecation-notice', text: 'A deprecation stays for at least 90 days.', since: '0.3.3',
+    evidence: { contract: 'openapi.yaml#/info/description', tests: [] } });
+  const pages = { [PAGE]: '<Since version="0.3.3"><Claim id="deprecation-notice" /></Since>' };
+
+  test('givenClaimOfALaterRelease_whenAnEarlierReleaseBuildIsChecked_thenItsEvidenceIsNotRequired', () => {
+    // When: v0.3.2's contract has no 90, and the build does not show the claim
+    const problems = check(inputs({ pages, release: 'v0.3.2' }, [later]));
+
+    // Then
+    assert.deepEqual(problems, []);
+  });
+
+  test('givenClaimOfALaterRelease_whenAnEarlierReleaseBuildShowsIt_thenFails', () => {
+    // When: the claim reached v0.3.2's build anyway
+    const problems = check(inputs({ pages, release: 'v0.3.2', built: { 'api/versioning/index.html': 'A deprecation stays for at least 90 days.' } }, [later]));
+
+    // Then
+    assert.deepEqual(problems, ['claims: deprecation-notice: since 0.3.3, but the build of v0.3.2 shows it on api/versioning/index.html']);
+  });
+
+  test('givenClaimOfALaterRelease_whenItsOwnReleaseOrAPreviewIsChecked_thenItsEvidenceIsChecked', () => {
+    // When: v0.3.3's build and a preview check the number against the cited contract text
+    for (const release of ['v0.3.3', null]) {
+      const problems = check(inputs({ pages, release }, [later]));
+
+      // Then
+      assert.deepEqual(problems, ['claims: deprecation-notice: the value 90 does not occur in the cited contract text'], String(release));
+    }
+  });
+});
+
+describe('claims backed by the security policy', () => {
+  test('givenSecurityPolicyPointer_whenResolved_thenTheSectionUnderItsHeading', () => {
+    // Given: SECURITY.md is a published source (the support page, DD.4 review L5)
+    const policy = '# Security policy\n\n## Reporting a vulnerability\n\nUse the form.\n\n## What to expect\n\n| Acknowledgement | within 3 business days |\n\n## Scope\n\nIn scope.\n';
+
+    // Then
+    assert.equal(resolvePointer('SECURITY.md#what-to-expect', { 'SECURITY.md': policy }), '| Acknowledgement | within 3 business days |');
+    assert.equal(resolvePointer('SECURITY.md#no-such-heading', { 'SECURITY.md': policy }), null);
   });
 });
 

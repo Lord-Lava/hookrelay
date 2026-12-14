@@ -19,8 +19,12 @@
 //     (data-from and data-to edges); every DeliveryErrorCode row has a remedy in remedies.json, no
 //     remedy names a code the table does not have, and the troubleshooting guide has a section for
 //     every code (its code-… anchor) that shows the code's own remedy.
-// The errors-reference rule (every status of every operation in the errors reference) starts with
-// DD.4.
+//   - errors reference (DD.4): the errors page has a section for every error status that a public
+//     operation answers with (its status-… anchor), which shows the status's client action from
+//     remedies.json (statusActions) and has a row for every operation that answers with it (data-operation
+//     and data-status); every such status has an action and no action names a status that no public
+//     operation answers with; and the page has a section for every delivery error code that shows the
+//     code's own remedy, as the troubleshooting guide does.
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -29,9 +33,10 @@ import { MalformedMarkupError, decodeEntities, stripMarkup } from './lib/html.ts
 import { numberedSection } from './lib/markdown.ts';
 import { SITE_ROOT, report } from './lib/paths.ts';
 import { readRegularFile } from './lib/regular-file.ts';
-import { loadPublicSources, readPublishedFile, type PublicSources } from './lib/sources.ts';
+import { builtTag, loadPublicSources, pagesInRelease, readPublishedFile, type PublicSources } from './lib/sources.ts';
 import { referencedSchemas, reference, schemaAnchor, SCHEMAS_ROUTE, type Reference } from '../src/reference/model.ts';
-import { deliveryStates, errorCodeRows } from '../src/reference/lifecycle.ts';
+import { deliveryStates, errorCodeRows, type ErrorCodeRow } from '../src/reference/lifecycle.ts';
+import { errorStatuses, statusActionProblems, statusAnchor } from '../src/reference/errors.ts';
 import { applyBrandTokens } from '../src/brand.ts';
 import type { JsonObject } from './public-openapi.ts';
 import { responseAnchor } from '../src/reference/format.ts';
@@ -40,11 +45,14 @@ export const VERIFY_GUIDE_ROUTE = '/guides/verify-signatures/';
 export const SIGNATURES_ROUTE = '/concepts/webhook-signatures/';
 export const LIFECYCLE_ROUTE = '/concepts/delivery-lifecycle/';
 export const TROUBLESHOOTING_ROUTE = '/guides/troubleshoot-deliveries/';
+export const ERRORS_ROUTE = '/api/errors/';
 
 export interface CompletenessInputs {
   sources: PublicSources;
   /** route -> built HTML. */
   pages: Record<string, string>;
+  /** The routes of the listed pages that the build's release has (all listed pages when absent). */
+  pageRoutes?: string[];
   /** language -> verify sample text. */
   verifySamples: Record<string, string>;
   /** docs/receiving-webhooks.md */
@@ -55,6 +63,8 @@ export interface CompletenessInputs {
   samples?: Record<string, string>;
   /** remedies.json's remedies (code -> text); with the reference, the concept rules run. */
   remedies?: Record<string, string>;
+  /** remedies.json's client actions (status -> text); with the reference, the errors-reference rules run. */
+  statusActions?: Record<string, string>;
 }
 
 /** The header names of the table in section 2 of the receiver contract. */
@@ -201,39 +211,79 @@ export function conceptProblems(schemas: Record<string, JsonObject>, pages: Reco
       problems.push(`completeness: remedies.json has a remedy for ${code}, which is not a delivery error code`);
     }
   }
-  const guide = pages[TROUBLESHOOTING_ROUTE];
-  if (guide === undefined) {
-    problems.push(`completeness: the troubleshooting guide ${TROUBLESHOOTING_ROUTE} is not built`);
-    return problems;
-  }
-  // Each code's part of the page runs from its anchor to the next code's anchor, so a remedy shared
-  // by two codes must be shown in both parts.
-  // The start of the tag that carries each code's anchor.
-  const starts = rows.map((row) => {
-    const at = guide.indexOf(` id="${errorCodeAnchor(row.code)}"`);
-    return at < 0 ? -1 : guide.lastIndexOf('<', at);
+  problems.push(...errorCodeSectionProblems(TROUBLESHOOTING_ROUTE, pages[TROUBLESHOOTING_ROUTE], rows, remedies));
+  return problems;
+}
+
+/** The text of a remedy or an action as a page shows it, without white space (for comparison). */
+function shownText(text: string): string {
+  return applyBrandTokens(text).replace(/`([^`]*)`/g, '$1').replace(/\s+/g, '');
+}
+
+/**
+ * The page's part that starts at the tag carrying each anchor and runs to the next of those anchors
+ * (or the end), so a text shared by two anchors must be shown in both parts; null for a missing anchor.
+ */
+function parts(html: string, anchors: readonly string[]): (string | null)[] {
+  const starts = anchors.map((anchor) => {
+    const at = html.indexOf(` id="${anchor}"`);
+    return at < 0 ? -1 : html.lastIndexOf('<', at);
   });
-  rows.forEach((row, index) => {
-    const start = starts[index]!;
-    if (start < 0) {
-      problems.push(`completeness: ${TROUBLESHOOTING_ROUTE} has no row for the delivery error code ${row.code}`);
+  return starts.map((start) => (start < 0 ? null : html.slice(start, Math.min(...starts.filter((other) => other > start), html.length))));
+}
+
+/** Every delivery error code has a section on the page (its code-… anchor) that shows its own remedy. */
+export function errorCodeSectionProblems(route: string, html: string | undefined, rows: readonly ErrorCodeRow[],
+  remedies: Record<string, string>): string[] {
+  const problems: string[] = [];
+  if (html === undefined) return [`completeness: the page ${route} is not built`];
+  parts(html, rows.map((row) => errorCodeAnchor(row.code))).forEach((part, index) => {
+    const row = rows[index]!;
+    if (part === null) {
+      problems.push(`completeness: ${route} has no row for the delivery error code ${row.code}`);
       return;
     }
-    const end = Math.min(...starts.filter((other) => other > start), guide.length);
     // Compared without white space: an inline element such as <code> becomes a space in the text.
-    const part = readable(TROUBLESHOOTING_ROUTE, () => flatText(guide.slice(start, end)).replace(/\s+/g, ''), problems);
+    const text = readable(route, () => flatText(part).replace(/\s+/g, ''), problems);
     const remedy = remedies[row.code];
-    const shown = remedy === undefined ? null : applyBrandTokens(remedy).replace(/`([^`]*)`/g, '$1').replace(/\s+/g, '');
-    if (part !== null && shown !== null && !part.includes(shown)) {
-      problems.push(`completeness: ${TROUBLESHOOTING_ROUTE} does not show the remedy of ${row.code}`);
+    if (text !== null && remedy !== undefined && !text.includes(shownText(remedy))) {
+      problems.push(`completeness: ${route} does not show the remedy of ${row.code}`);
     }
   });
   return problems;
 }
 
+/** The errors-reference rules of DD.4 (see the header). */
+export function errorsReferenceProblems(model: Reference, pages: Record<string, string>, remedies: Record<string, string>,
+  statusActions: Record<string, string>): string[] {
+  const statuses = errorStatuses(model);
+  const problems = statusActionProblems(statuses, statusActions).map((problem) => `completeness: ${problem}`);
+  const html = pages[ERRORS_ROUTE];
+  if (html === undefined) return [...problems, `completeness: the errors reference ${ERRORS_ROUTE} is not built`];
+  parts(html, statuses.map((entry) => statusAnchor(entry.status))).forEach((part, index) => {
+    const entry = statuses[index]!;
+    if (part === null) {
+      problems.push(`completeness: ${ERRORS_ROUTE} does not list the status ${entry.status}`);
+      return;
+    }
+    for (const use of entry.uses) {
+      if (!part.includes(`data-operation="${use.operationId}" data-status="${entry.status}"`)) {
+        problems.push(`completeness: ${ERRORS_ROUTE} does not list ${use.operationId} (${use.method} ${use.path}) under ${entry.status}`);
+      }
+    }
+    const text = readable(ERRORS_ROUTE, () => flatText(part).replace(/\s+/g, ''), problems);
+    const action = statusActions[entry.status];
+    if (text !== null && action !== undefined && !text.includes(shownText(action))) {
+      problems.push(`completeness: ${ERRORS_ROUTE} does not show the client action of ${entry.status}`);
+    }
+  });
+  problems.push(...errorCodeSectionProblems(ERRORS_ROUTE, html, errorCodeRows(model.schemas), remedies));
+  return problems;
+}
+
 export function check(inputs: CompletenessInputs): string[] {
   const problems: string[] = [];
-  for (const page of [...inputs.sources.pages.map((entry) => entry.route), ...inputs.sources.generatedRoutes]) {
+  for (const page of [...(inputs.pageRoutes ?? inputs.sources.pages.map((entry) => entry.route)), ...inputs.sources.generatedRoutes]) {
     const html = inputs.pages[page];
     if (html === undefined) {
       problems.push(`completeness: the route ${page} is not built`);
@@ -258,6 +308,9 @@ export function check(inputs: CompletenessInputs): string[] {
   if (inputs.reference) {
     problems.push(...referenceProblems(inputs.reference, inputs.pages, inputs.samples ?? {}, inputs.verifySamples));
     if (inputs.remedies) problems.push(...conceptProblems(inputs.reference.schemas, inputs.pages, inputs.remedies));
+    if (inputs.remedies && inputs.statusActions) {
+      problems.push(...errorsReferenceProblems(inputs.reference, inputs.pages, inputs.remedies, inputs.statusActions));
+    }
   }
   const signatures = inputs.pages[SIGNATURES_ROUTE];
   const headers = contractHeaders(inputs.receiverContract);
@@ -295,8 +348,9 @@ export function verifySamples(sources: PublicSources): Record<string, string> {
 export function main(argv: string[] = process.argv.slice(2)): number {
   const { values } = parseArgs({ args: argv, options: { dist: { type: 'string', default: path.join(SITE_ROOT, 'dist') } } });
   const sources = loadPublicSources();
+  const pageRoutes = pagesInRelease(sources, builtTag(values.dist)).map((page) => page.route);
   const pages: Record<string, string> = {};
-  for (const route of [...sources.pages.map((page) => page.route), ...sources.generatedRoutes]) {
+  for (const route of [...pageRoutes, ...sources.generatedRoutes]) {
     const file = route.endsWith('.html') ? path.join(values.dist, route) : path.join(values.dist, route, 'index.html');
     const page = readRegularFile(file);
     if (page !== null) pages[route] = page.toString('utf8');
@@ -305,9 +359,12 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const samples = Object.fromEntries(model.operations.flatMap((operation) => Object.values(operation.samples))
     .filter((file) => sources.published.includes(file)).map((file) => [file, readPublishedFile(file, sources)]));
   // remedies.json is the site's own file, like claims.json; the check-only reader is not needed for it.
-  const remedies = (JSON.parse(readFileSync(path.join(SITE_ROOT, 'remedies.json'), 'utf8')) as { remedies: Record<string, string> }).remedies;
-  const problems = check({ sources, pages, verifySamples: verifySamples(sources),
-    receiverContract: readPublishedFile('docs/receiving-webhooks.md', sources), reference: model, samples, remedies });
+  const written = JSON.parse(readFileSync(path.join(SITE_ROOT, 'remedies.json'), 'utf8')) as {
+    remedies: Record<string, string>; statusActions: Record<string, string>;
+  };
+  const problems = check({ sources, pages, pageRoutes, verifySamples: verifySamples(sources),
+    receiverContract: readPublishedFile('docs/receiving-webhooks.md', sources), reference: model, samples,
+    remedies: written.remedies, statusActions: written.statusActions ?? {} });
   console.log(`completeness: ${Object.keys(pages).length} pages, ${model.operations.length} operations, `
     + `${model.webhooks.length} webhook requests, ${Object.keys(model.schemas).length} schemas`);
   return report('completeness', problems);

@@ -96,6 +96,26 @@
     {
       "file": "docs-site/src/content/docs/api/versioning.mdx",
       "route": "/api/versioning/"
+    },
+    {
+      "file": "docs-site/src/content/docs/changelog/index.mdx",
+      "route": "/changelog/"
+    },
+    {
+      "file": "docs-site/src/content/docs/changelog/v0.3.1.md",
+      "route": "/changelog/v0.3.1/"
+    },
+    {
+      "file": "docs-site/src/content/docs/changelog/v0.3.2.md",
+      "route": "/changelog/v0.3.2/"
+    },
+    {
+      "file": "docs-site/src/content/docs/changelog/v0.4.0.md",
+      "route": "/changelog/v0.4.0/"
+    },
+    {
+      "file": "docs-site/src/content/docs/support.mdx",
+      "route": "/support/"
     }
   ],
   "generatedRoutes": [
@@ -259,6 +279,7 @@
     "robots.txt",
     "release.json",
     "_headers",
-    "third-party-notices.txt"
+    "third-party-notices.txt",
+    "versions.json"
   ]
 }
