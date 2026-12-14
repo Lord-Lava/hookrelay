@@ -4076,7 +4076,9 @@ components:
         connection timeout, a transient database failure such as a lock that could not be acquired
         in time, or a driver read timeout waiting for a non-COMMIT statement reply).
         For a 503, retry after Retry-After seconds (2). The detail is fixed and carries no internal
-        information. A lost COMMIT reply returns 500 because the transaction outcome is unknown.
+        information. A 503 means that the transaction that failed committed nothing: a 503 to
+        POST /v1/events means that this request stored no event, so send it again with the same
+        Idempotency-Key. A lost COMMIT reply returns 500 because the transaction outcome is unknown.
       headers:
         Retry-After:
           required: true
