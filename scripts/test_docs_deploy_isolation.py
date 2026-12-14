@@ -76,7 +76,7 @@ DEPLOY_JOB_KEYS = {'needs', 'if', 'runs-on', 'timeout-minutes', 'environment', '
 INTERPRETER = re.compile(r'\b(?:node|npm|npx|pnpm|yarn|python3?|perl|ruby|bash|sh|zsh|deno|bun)\b|\./|scripts/|\$GITHUB_WORKSPACE|docs-site/')
 CHECKOUT_REFS = {
     DEPLOY: {'${{ github.sha }}', '${{ needs.guard.outputs.docs_sha }}', '${{ needs.guard.outputs.release_sha }}'},
-    GATES: {'${{ inputs.docs_commit || github.sha }}', '${{ github.sha }}'},
+    GATES: {'${{ inputs.docs_commit || github.sha }}'},
 }
 WRITE_PERMISSIONS = {('attach-artefact', 'contents')}
 READ_PERMISSIONS = {'contents', 'actions'}
@@ -96,14 +96,15 @@ def raw_secret_expressions(text):
     """Every expression of the raw text (comments and block scalars included, across lines) that uses
     the secrets context, and every secrets: key (security re-review N2)."""
     expressions = [' '.join(expression.split()) for expression in re.findall(r'\$\{\{(.*?)\}\}', text, re.S)]
-    found = [expression for expression in expressions if re.search(r'\bsecrets\b', expression)]
-    return found + ['secrets:' for _ in re.findall(r'(?m)^\s*secrets\s*:', text)]
+    found = [expression for expression in expressions if re.search(r'\bsecrets\b', expression, re.I)]
+    return found + ['secrets:' for _ in re.findall(r'(?im)^\s*secrets\s*:', text)]
 
 
 def uses_secrets(text):
     """Whether text uses the secrets context (inside an expression) or has a secrets: key."""
     expressions = ' '.join(re.findall(r'\$\{\{(.*?)\}\}', text))
-    return bool(re.search(r'\bsecrets\b', expressions) or re.search(r'(?m)^\s*secrets\s*:', text))
+    # Contexts are case-insensitive in GitHub's expressions (SECRETS.x, Secrets[...]).
+    return bool(re.search(r'\bsecrets\b', expressions, re.I) or re.search(r'(?im)^\s*secrets\s*:', text))
 
 
 FLOW_SEQUENCE_KEYS = {'needs', 'branches', 'tags', 'browser', 'shard'}
@@ -213,6 +214,12 @@ def deploy_job_problems(job):
     extra = set(job.fields) - DEPLOY_JOB_KEYS
     if extra:
         problems.append(f'{label}: job keys {sorted(extra)} outside the allowlist')
+    for key, value in job.fields.items():
+        if '${{' in value:
+            problems.append(f'{label}: an expression in a deploy job field {key}')
+    for number, step in enumerate(job.steps, start=1):
+        if '${{' in step.fields.get('name', ''):
+            problems.append(f'{label}: an expression in a deploy job step name (step {number})')
     if job.fields.get('runs-on') != 'ubuntu-24.04':
         problems.append(f'{label}: runs-on is not ubuntu-24.04 (a GitHub-hosted runner)')
     steps = job.steps
@@ -362,7 +369,7 @@ def problems_of(texts):
     for name in (DEPLOY, GATES):
         for job in workflows[name].jobs.values():
             for step in job.steps:
-                if re.search(r'\$\{\{\s*(?:github\.event\.)?inputs\.', step.run):
+                if re.search(r'\$\{\{[^}]*\b(?:github\.event\.)?inputs\b', step.run, re.I):
                     problems.append(f'{name}: {job.name}: an inputs expression inside run:')
 
     # Rule 9
@@ -375,7 +382,8 @@ def problems_of(texts):
                 if step.uses.startswith('actions/checkout@'):
                     if options.get('persist-credentials') != 'false':
                         problems.append(f'{name}: {job.name}: a checkout without persist-credentials: false')
-                    if options.get('ref') not in CHECKOUT_REFS[name] or 'repository' in options:
+                    allowed = {'${{ github.sha }}'} if (name, job.name) == (GATES, 'docs-site-deploy-tools') else CHECKOUT_REFS[name]
+                    if options.get('ref') not in allowed or 'repository' in options:
                         problems.append(f'{name}: {job.name}: a checkout of {options.get("ref")}')
     tools = gates.jobs.get('docs-site-deploy-tools')
     tool_refs = [step.maps['with'].get('ref') for step in (tools.steps if tools else []) if step.uses.startswith('actions/checkout@')]
@@ -383,7 +391,7 @@ def problems_of(texts):
         problems.append(f'{GATES}: docs-site-deploy-tools checks out {tool_refs}, not the workflow\'s own commit, '
                         'whose docs-site/deploy the deploy jobs install')
     for marker in ('github.event.pull_request', 'github.head_ref'):
-        if marker in deploy_code:
+        if marker in deploy_code.lower():
             problems.append(f'{DEPLOY}: refers to {marker}')
 
     # Rule 10
@@ -671,6 +679,30 @@ class DocsDeployIsolationTest(unittest.TestCase):
         self.assertViolation(mutated(DEPLOY, '    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n    environment: docs-prod\n',
                                      '    runs-on: self-hosted\n    timeout-minutes: 15\n    environment: docs-prod\n'),
                              'runs-on is not ubuntu-24.04')
+
+    # ==================== CONFIRMATION REVIEW (contexts in any case, the gates' refs) ====================
+
+    def test_givenSecretsOrInputsInAnotherCaseOrAnExpressionInADeployStepName_whenChecked_thenFails(self):
+        cases = (
+            ('SECRETS. in a step name', 'an expression in a deploy job', mutated(DEPLOY, DEPLOY_STEP,
+             "      - name: Deploy the upload to the preview branch release-check ${{ startsWith(SECRETS.CLOUDFLARE_API_TOKEN, 'a') }}\n")),
+            ('Secrets[ in the build job', 'secrets are used outside', mutated(DEPLOY, '          GH_TOKEN: ${{ github.token }}\n          DOCS_SHA',
+             "          GH_TOKEN: ${{ Secrets['GITHUB_TOKEN'] }}\n          DOCS_SHA")),
+            ('toJson(SECRETS) in the gates', f'{GATES}: secrets are used', mutated(GATES, '  NPM_CONFIG_USERCONFIG: /dev/null\n',
+             '  NPM_CONFIG_USERCONFIG: /dev/null\n  T: ${{ toJson(SECRETS) }}\n')),
+            ('INPUTS. inside run', 'an inputs expression inside run:', mutated(DEPLOY, '          set -euo pipefail\n          fail()',
+             '          set -euo pipefail\n          echo "${{ INPUTS.release_tag }}"\n          fail()')),
+            ('GITHUB.HEAD_REF', 'refers to github.head_ref', mutated(DEPLOY, '          REPOSITORY: ${{ github.repository }}\n',
+             '          REPOSITORY: ${{ github.repository }}\n          BRANCH: ${{ GITHUB.HEAD_REF }}\n')),
+        )
+        for case, fragment, texts in cases:
+            with self.subTest(case):
+                self.assertViolation(texts, fragment)
+
+    def test_givenGatesJobCheckingOutTheWorkflowCommit_whenChecked_thenFails(self):
+        # The gates must vet the docs commit that build deploys; only docs-site-deploy-tools takes the workflow's own
+        self.assertViolation(mutated(GATES, '          ref: ${{ inputs.docs_commit || github.sha }}\n', '          ref: ${{ github.sha }}\n'),
+                             'docs-site: a checkout of ${{ github.sha }}')
 
 if __name__ == '__main__':
     unittest.main()
