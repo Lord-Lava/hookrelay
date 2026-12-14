@@ -75,10 +75,12 @@ info:
     The API is served over HTTPS; a plain-HTTP request is redirected and never reaches the API,
     so use https:// only and never send your key over HTTP. Responses over HTTPS carry
     Strict-Transport-Security (max-age=31536000; includeSubDomains). Some responses come from the
-    public edge in front of the API, for requests that never reach it, and carry no problem body
-    and no X-Request-Id: 404 for the management and internal paths the edge blocks, 413 for a
-    request body above 1 MB, 431 or 400 for request headers above 16 KB or a malformed request,
-    and 502, 503 or 504 while the API is unreachable.
+    public edge in front of the API and carry no problem body and no X-Request-Id: 404 for the
+    management and internal paths the edge blocks, 413 for a request body above 1 MB, and 431 or
+    400 for request headers above 16 KB or a malformed request, all for requests that never reach
+    the API; and 502, 503 or 504 when the API is unreachable or does not answer within the edge's
+    response timeout, in which case the request may still have been processed, so repeat an event
+    or a replay with the same Idempotency-Key.
     Delivery history: GET /v1/deliveries, GET /v1/deliveries/{deliveryId} with its
     attempts and cycles, and GET /v1/events/{eventId}/deliveries read the authenticated project's
     deliveries; GET /v1/events/{eventId}/deliveries is how a client finds the delivery IDs of an
@@ -779,6 +781,10 @@ paths:
       operationId: subscribeEndpoint
       tags: [subscriptions]
       summary: Subscribe an endpoint to an event type (idempotent)
+      description: >-
+        The endpoint receives the events of this type that are fanned out after the subscription
+        exists; an event fanned out before it is not delivered to the endpoint. Subscriptions match
+        the event type exactly; there are no wildcard or prefix subscriptions.
       security:
         - ProjectApiKey: []
       parameters:
@@ -4070,7 +4076,9 @@ components:
         connection timeout, a transient database failure such as a lock that could not be acquired
         in time, or a driver read timeout waiting for a non-COMMIT statement reply).
         For a 503, retry after Retry-After seconds (2). The detail is fixed and carries no internal
-        information. A lost COMMIT reply returns 500 because the transaction outcome is unknown.
+        information. A 503 means that the transaction that failed committed nothing: a 503 to
+        POST /v1/events means that this request stored no event, so send it again with the same
+        Idempotency-Key. A lost COMMIT reply returns 500 because the transaction outcome is unknown.
       headers:
         Retry-After:
           required: true

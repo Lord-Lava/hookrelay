@@ -391,7 +391,7 @@ class CiImagesTest(unittest.TestCase):
         stack = ['hookrelay-review:local', 'hookrelay-postgres:local', 'hookrelay-keycloak:local',
                  'hookrelay-frontend:local']
         wanted = {'image-smoke': ['hookrelay-review:local', 'hookrelay-newman:ci'], 'image-topology': stack,
-                  'image-scans': stack + ['hookrelay-newman:ci'], 'frontend-e2e': stack}
+                  'image-scans': stack + ['hookrelay-newman:ci'], 'frontend-e2e': stack, 'docs-site-quickstart': stack}
 
         def job(name):
             start = workflow.index(f'\n  {name}:\n')
@@ -413,7 +413,7 @@ class CiImagesTest(unittest.TestCase):
                 self.assertIn('--expect "$IMAGE_IDS" --count 5', loads[name][0])
                 self.assertEqual(sorted(images), sorted(re.findall(r'--image (\S+)', loads[name][0])))
                 self.assertIn('IMAGE_IDS: ${{ needs.images.outputs.image_ids }}', job(name))
-        self.assertEqual(4, workflow.count('python3 scripts/ci-images.py load'))
+        self.assertEqual(5, workflow.count('python3 scripts/ci-images.py load'))
 
 if __name__ == '__main__':
     unittest.main()

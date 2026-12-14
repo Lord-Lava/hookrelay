@@ -1,5 +1,5 @@
 {
-  "$comment": "The public-content allowlist (docs/DEVELOPER_DOCS_PLAN.md Section 6.2, D-DD12). pages: every content file and its route; generatedRoutes: HTML routes emitted without a content file (Starlight's error page, and the API reference pages that src/pages/api/ generates from the public projection: one per operation and per webhook request, and the schemas page); published: the repository files whose content the build may publish (read only through scripts/lib/sources.ts); checkOnly: inputs the checks read and the build never publishes (a trailing slash lists a directory); repositoryLinks: the only repository files a page may link to; externalHosts: the only hosts an external link may point at; outputs: the non-HTML files and directories the build may emit. scripts/check-allowlist.ts enforces every list.",
+  "$comment": "The public-content allowlist (docs/DEVELOPER_DOCS_PLAN.md Section 6.2, D-DD12). pages: every content file and its route; generatedRoutes: HTML routes emitted without a content file (Starlight's error page, and the API reference pages that src/pages/api/ generates from the public projection: one per operation and per webhook request, and the schemas page); published: the repository files whose content the build may publish (read only through scripts/lib/sources.ts, except the dashboard tour's generated images under src/assets/dashboard-tour/, which src/components/TourScreen.astro imports; every file under src/assets/ must be listed); checkOnly: inputs the checks read and the build never publishes (a trailing slash lists a directory); repositoryLinks: the only repository files a page may link to; externalHosts: the only hosts an external link may point at; outputs: the non-HTML files and directories the build may emit. scripts/check-allowlist.ts enforces every list.",
   "pages": [
     {
       "file": "docs-site/src/content/docs/index.mdx",
@@ -20,6 +20,50 @@
     {
       "file": "docs-site/src/content/docs/guides/verify-signatures.mdx",
       "route": "/guides/verify-signatures/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/projects-and-api-keys.mdx",
+      "route": "/concepts/projects-and-api-keys/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
+      "route": "/concepts/events-and-idempotency/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
+      "route": "/concepts/endpoints-and-subscriptions/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/endpoint-url-rules.mdx",
+      "route": "/concepts/endpoint-url-rules/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/delivery-lifecycle.mdx",
+      "route": "/concepts/delivery-lifecycle/"
+    },
+    {
+      "file": "docs-site/src/content/docs/concepts/replay-and-dead-letters.mdx",
+      "route": "/concepts/replay-and-dead-letters/"
+    },
+    {
+      "file": "docs-site/src/content/docs/guides/idempotent-receiver.mdx",
+      "route": "/guides/idempotent-receiver/"
+    },
+    {
+      "file": "docs-site/src/content/docs/guides/rotate-signing-secret.mdx",
+      "route": "/guides/rotate-signing-secret/"
+    },
+    {
+      "file": "docs-site/src/content/docs/guides/test-locally.mdx",
+      "route": "/guides/test-locally/"
+    },
+    {
+      "file": "docs-site/src/content/docs/guides/troubleshoot-deliveries.mdx",
+      "route": "/guides/troubleshoot-deliveries/"
+    },
+    {
+      "file": "docs-site/src/content/docs/guides/dashboard-tour.mdx",
+      "route": "/guides/dashboard-tour/"
     },
     {
       "file": "docs-site/src/content/docs/api/index.mdx",
@@ -183,7 +227,15 @@
     "docs-site/samples/python/requests/send_event.py",
     "docs-site/samples/python/requests/subscribe_endpoint.py",
     "docs-site/samples/python/requests/unsubscribe_endpoint.py",
-    "docs-site/samples/python/requests/update_endpoint.py"
+    "docs-site/samples/python/requests/update_endpoint.py",
+    "docs-site/src/assets/dashboard-tour/organization-overview.png",
+    "docs-site/src/assets/dashboard-tour/project-overview.png",
+    "docs-site/src/assets/dashboard-tour/api-keys.png",
+    "docs-site/src/assets/dashboard-tour/endpoints.png",
+    "docs-site/src/assets/dashboard-tour/deliveries.png",
+    "docs-site/src/assets/dashboard-tour/delivery-detail.png",
+    "docs-site/src/assets/dashboard-tour/replay.png",
+    "docs-site/src/assets/dashboard-tour/audit-log.png"
   ],
   "checkOnly": [
     "backend/src/test/",

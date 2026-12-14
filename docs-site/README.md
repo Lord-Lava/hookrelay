@@ -59,6 +59,49 @@ DOCS_CONTAINER_NODE_MODULES="$PWD/build/linux-tree/node_modules" scripts/run-in-
 (`--cpu=x64` on Intel machines; `--engine-strict=false` only because the host's Node.js may differ
 from the pinned one; the host's npm only installs, with lifecycle scripts off.)
 
+### Scripted quickstart and live request samples
+
+`scripts/verify-docs-quickstart.py` (from the repository root, with Docker and a JDK's `keytool`)
+starts the dashboard harness's end-to-end stack with the images you name, then a fresh account
+follows the built quickstart page (steps 1 to 6 within 60 seconds, the page's own commands, the
+signature verified) and every request sample runs in its pinned toolchain image and must get the
+status its operation documents. Build the site first (`npm run projection && npm run build`):
+
+```sh
+python3 scripts/verify-docs-quickstart.py [--image IMAGE] [--postgres-image IMAGE] \
+  [--keycloak-image IMAGE] [--frontend-image IMAGE] [--node-modules DIR] [--skip-samples]
+```
+
+The image options default to the `:local` tags that Verify's images job builds; `--node-modules`
+names a tree for Linux with glibc (see above) when `docs-site/node_modules` is not one. The run
+generates every secret it uses, never contacts a deployed system, removes the stack with its
+volumes, scans every container log for the run's secrets and writes redacted reports to
+`build/quickstart/`. CI runs it in Verify's `docs-site-quickstart` job on every push to `main`, on
+every pull request that changes more than documentation, and on a documentation-only pull request
+that touches the quickstart page, the samples, the contract or the run
+(`scripts/classify-changes.py`); Nightly runs it every night on images built from source, with
+the tour screenshots.
+
+### Dashboard tour screenshots
+
+The images of `src/assets/dashboard-tour/` (the dashboard tour guide, and the reuse planned for the
+marketing site) are generated, never edited by hand. One command recreates all eight:
+
+```sh
+python3 scripts/verify-docs-quickstart.py --screenshots-only [--screenshot-dir DIR] [the options above]
+```
+
+It seeds a synthetic organization with fixed names and times (Northwind Retail, the user
+`dana.fischer@example.test`, endpoints on `receiver.example.com`, API keys whose secrets are never
+shown), captures the dashboard's main region with the browser clock frozen at the data set's time
+in UTC and en-GB, reduces each image to at most 64 colours without metadata, and writes them to
+`--screenshot-dir` (default `src/assets/dashboard-tour/`). Identifiers that the API assigns
+(endpoint, event and delivery IDs) differ between runs. The run fails when an image is over 200 KB
+or the eight together are over 120 KB: the tour page loads the first image with the page, within
+the 150 KB first-load budget, and the others when a reader opens them. Review the images, then
+commit them; regenerate them after a dashboard change they show, and after a rebrand, since the
+dashboard's pixels show the brand and no text check can read them.
+
 ## Rules
 
 - **Brand.** The product name, its hosts, the repository and the site title live in
@@ -95,7 +138,18 @@ from the pinned one; the host's npm only installs, with lifecycle scripts off.)
 - **Guarantees.** A reliability or limit statement appears only through `<Claim id="…" />`, which
   renders [`claims.json`](claims.json); each claim cites the contract text and backend tests that
   back it. Forbidden promises ("exactly once" delivery, "guaranteed delivery", "real-time", an SLA)
-  fail the build unless the whole sentence is a registered negative statement.
+  fail the build unless the whole sentence is a registered negative statement. The lint step's
+  guarantee-vocabulary rule (`scripts/lib/guarantees.ts`) fails on guarantee terms in a page's prose
+  outside a claim: at least once, exactly once, guarantees, durability, ordering, retries,
+  `Retry-After` handling ("honoured"), timeouts and deadlines, quotas, and any number with a unit of
+  time, size or count, a percentage or a port. Headings, the frontmatter, code, link text and
+  component attributes are not prose; write a header name such as `Retry-After` as code. When a page
+  needs a new guarantee, add a claim with its contract pointer and tests, then use it.
+- **Lifecycle and error codes.** The lifecycle page's diagram and table, and the troubleshooting
+  guide's table, are generated from the `DeliveryStatus` and `DeliveryErrorCode` schemas of the public
+  projection (`src/reference/lifecycle.ts`). Each error code needs a written remedy in
+  [`remedies.json`](remedies.json), and a remedy for a code the contract does not have fails the
+  build; remedies say what to do and state no guarantee (the same rule checks them).
 - **Samples.** `samples/<language>/` holds complete files; pages include them verbatim with
   `<Sample path="…" />`, and `npm run samples` runs them against the known-answer vectors of
   `docs/receiving-webhooks.md` section 8, read from that file at run time, each container with no

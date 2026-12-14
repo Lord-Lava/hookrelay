@@ -1,7 +1,9 @@
-// Unit tests of scripts/check-completeness.ts (Section 6.7): the receiver pages (DD.1) and the API reference (DD.2).
+// Unit tests of scripts/check-completeness.ts (Section 6.7): the receiver pages (DD.1), the API
+// reference (DD.2), and the lifecycle page and troubleshooting guide (DD.3).
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { SIGNATURES_ROUTE, VERIFY_GUIDE_ROUTE, check, codeTexts, contractHeaders, referenceProblems } from '../scripts/check-completeness.ts';
+import { LIFECYCLE_ROUTE, SIGNATURES_ROUTE, TROUBLESHOOTING_ROUTE, VERIFY_GUIDE_ROUTE, check, codeTexts, conceptProblems, contractHeaders, referenceProblems } from '../scripts/check-completeness.ts';
+import { brand } from '../src/brand.ts';
 import { referenceModel } from '../src/reference/model.ts';
 import { page, sources } from './support.ts';
 
@@ -207,5 +209,105 @@ describe('completeness of the API reference', () => {
 
     // Then
     assert.deepEqual(problems, ['completeness: the schema Data is not rendered on /api/schemas/']);
+  });
+});
+
+// ==================== CONCEPTS AND GUIDES (DD.3) ====================
+
+describe('completeness of the lifecycle page and the troubleshooting guide', () => {
+  const STATUS = {
+    type: 'string',
+    enum: ['PENDING', 'DELIVERED'],
+    description: 'States.\n\n- PENDING: DELIVERED\n- DELIVERED: none',
+  };
+  const CODES = {
+    type: 'string',
+    description: 'Codes.\n\n| Code | Fields | Retried | Meaning |\n|---|---|---|---|\n| `HTTP_5XX` | attempt, delivery | yes | A 5xx. |\n| `ENDPOINT_DELETED` | delivery | final | Deleted. |',
+  };
+  const schemas = { DeliveryStatus: STATUS, DeliveryErrorCode: CODES };
+  const lifecycle = page('<p data-state="PENDING">PENDING</p><p data-state="DELIVERED">DELIVERED</p>'
+    + '<path data-from="PENDING" data-to="DELIVERED" />');
+  const remedies = { HTTP_5XX: 'Check your `logs`.', ENDPOINT_DELETED: 'Register a new endpoint on {productName}.' };
+  const troubleshooting = page('<tr id="code-http-5xx"><td>HTTP_5XX</td><td>Check your logs.</td></tr>'
+    + `<tr id="code-endpoint-deleted"><td>ENDPOINT_DELETED</td><td>Register a new endpoint on ${brand.productName}.</td></tr>`);
+
+  test('givenLifecycleAndTroubleshootingPagesWithEveryValue_whenCompletenessChecked_thenPasses', () => {
+    assert.deepEqual(conceptProblems(schemas, { [LIFECYCLE_ROUTE]: lifecycle, [TROUBLESHOOTING_ROUTE]: troubleshooting }, remedies), []);
+  });
+
+  test('givenDeliveryStatusMissingFromLifecyclePage_whenCompletenessChecked_thenFails', () => {
+    // Given: a lifecycle page whose diagram and text lack DELIVERED
+    const problems = conceptProblems(schemas, { [LIFECYCLE_ROUTE]: page('<p data-state="PENDING">PENDING</p>'),
+      [TROUBLESHOOTING_ROUTE]: troubleshooting }, remedies);
+
+    // Then
+    assert.deepEqual(problems, [`completeness: ${LIFECYCLE_ROUTE} does not draw the transition PENDING -> DELIVERED`,
+      `completeness: ${LIFECYCLE_ROUTE} does not show the delivery state DELIVERED`]);
+  });
+
+  test('givenLifecycleDiagramWithoutATransition_whenCompletenessChecked_thenFails', () => {
+    // Given: every state is shown, but the diagram draws no PENDING -> DELIVERED edge
+    const problems = conceptProblems(schemas, { [LIFECYCLE_ROUTE]: page('<p data-state="PENDING">PENDING</p><p data-state="DELIVERED">DELIVERED</p>'),
+      [TROUBLESHOOTING_ROUTE]: troubleshooting }, remedies);
+
+    // Then
+    assert.deepEqual(problems, [`completeness: ${LIFECYCLE_ROUTE} does not draw the transition PENDING -> DELIVERED`]);
+  });
+
+  test('givenLifecycleDiagramWithAnIllegalTransition_whenCompletenessChecked_thenFails', () => {
+    // Given: the diagram also draws DELIVERED -> PENDING, which the contract does not allow
+    const drawn = page('<p data-state="PENDING">PENDING</p><p data-state="DELIVERED">DELIVERED</p>'
+      + '<path data-from="PENDING" data-to="DELIVERED" /><path data-from="DELIVERED" data-to="PENDING" />');
+
+    // When
+    const problems = conceptProblems(schemas, { [LIFECYCLE_ROUTE]: drawn, [TROUBLESHOOTING_ROUTE]: troubleshooting }, remedies);
+
+    // Then
+    assert.deepEqual(problems, [`completeness: ${LIFECYCLE_ROUTE} draws DELIVERED -> PENDING, which is not a legal transition`]);
+  });
+
+  test('givenRemedyShownOnlyInAnotherCodesSection_whenCompletenessChecked_thenFails', () => {
+    // Given: both codes have the same remedy, and only the first section shows it
+    const same = { HTTP_5XX: 'Nothing to do.', ENDPOINT_DELETED: 'Nothing to do.' };
+    const shown = page('<div id="code-http-5xx"><p>HTTP_5XX</p><p>Nothing to do.</p></div>'
+      + '<div id="code-endpoint-deleted"><p>ENDPOINT_DELETED</p><p>Something else.</p></div>');
+
+    // When
+    const problems = conceptProblems(schemas, { [LIFECYCLE_ROUTE]: lifecycle, [TROUBLESHOOTING_ROUTE]: shown }, same);
+
+    // Then
+    assert.deepEqual(problems, [`completeness: ${TROUBLESHOOTING_ROUTE} does not show the remedy of ENDPOINT_DELETED`]);
+  });
+
+  test('givenErrorCodeWithoutRemedy_whenChecked_thenFails', () => {
+    // When: the remedies have no entry for ENDPOINT_DELETED
+    const problems = conceptProblems(schemas, { [LIFECYCLE_ROUTE]: lifecycle, [TROUBLESHOOTING_ROUTE]: troubleshooting },
+      { HTTP_5XX: remedies.HTTP_5XX });
+
+    // Then
+    assert.ok(problems.includes('completeness: the delivery error code ENDPOINT_DELETED has no remedy in remedies.json'), problems.join('\n'));
+  });
+
+  test('givenRemedyForUnknownCode_whenChecked_thenFails', () => {
+    // When
+    const problems = conceptProblems(schemas, { [LIFECYCLE_ROUTE]: lifecycle, [TROUBLESHOOTING_ROUTE]: troubleshooting },
+      { ...remedies, HTTP_6XX: 'No such code.' });
+
+    // Then
+    assert.deepEqual(problems, ['completeness: remedies.json has a remedy for HTTP_6XX, which is not a delivery error code']);
+  });
+
+  test('givenTroubleshootingPageWithoutACodeOrItsRemedy_whenCompletenessChecked_thenFails', () => {
+    // Given: the page lacks ENDPOINT_DELETED's row and shows another text for HTTP_5XX
+    const shortened = page('<tr id="code-http-5xx"><td>HTTP_5XX</td><td>Something else.</td></tr>');
+
+    // When
+    const problems = conceptProblems(schemas, { [LIFECYCLE_ROUTE]: lifecycle, [TROUBLESHOOTING_ROUTE]: shortened }, remedies);
+
+    // Then
+    assert.deepEqual(problems, [
+      `completeness: ${TROUBLESHOOTING_ROUTE} does not show the remedy of HTTP_5XX`,
+      `completeness: ${TROUBLESHOOTING_ROUTE} has no row for the delivery error code ENDPOINT_DELETED`,
+    ]);
   });
 });

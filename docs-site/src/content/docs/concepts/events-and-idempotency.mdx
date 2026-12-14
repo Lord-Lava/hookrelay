@@ -1,0 +1,51 @@
+---
+title: Events and idempotency
+description: What an event and its webhook body hold, what 202 Accepted means, and how to send an event safely more than once.
+since: 0.3.1
+---
+
+import Claim from '../../../components/Claim.astro';
+import { brand } from '../../../brand.ts';
+
+You send an event with [`POST /v1/events`](/api/events/send-event/): an event type and a JSON object
+of data. {brand.productName} stores it, then delivers it to every enabled endpoint of the project
+that is subscribed to its event type ([endpoints and subscriptions](/concepts/endpoints-and-subscriptions/)).
+
+## Event types
+
+<Claim id="event-type-format" /> Use one type per change in your own system, such as `order.created`
+and `order.shipped`: an endpoint subscribes to each type it wants by its exact name.
+
+## The webhook body
+
+Each delivery's body is a JSON object with the members `eventId` and `eventType` of the event,
+`createdAt` (when {brand.productName} accepted it, in UTC) and `data`, the object you sent.
+Numbers in `data` keep every digit, and the order of its keys is not significant.
+<Claim id="same-webhook-id" /> Verify the signature over those bytes before you parse the JSON
+([webhook signatures](/concepts/webhook-signatures/)). The [webhook request](/api/webhooks/event-delivered/)
+page has the complete schema.
+
+## Size
+
+<Claim id="request-body-limit" /> <Claim id="delivered-body-limit" />
+
+## What 202 Accepted means
+
+<Claim id="accepted-is-durable" /> The deliveries follow asynchronously: watch them in the
+dashboard, or list them with [`GET /v1/events/{eventId}/deliveries`](/api/events/list-event-deliveries/).
+
+## Sending an event safely more than once
+
+Send every event with an `Idempotency-Key` that identifies the change in your own system, for
+example `order-1234-created`, and send the same key again whenever you repeat that request.
+<Claim id="idempotency-window" /> Repeat the data exactly: it is compared with its keys sorted, but
+`1.10` and `1.1` are different content. See [idempotent requests](/api/idempotency/).
+
+## When sending fails
+
+<Claim id="sender-unknown-outcome" /> <Claim id="sender-503-not-stored" />
+
+A `429` means that the project sent too many requests: send the same request again after the
+seconds its `Retry-After` gives ([limits](/api/limits/)). The other statuses need a change before
+you send again: a `409` means the key was already used for different content, so do not reuse a key
+for another event, and a `400`, `401`, `413` or `415` names a problem with the request itself.

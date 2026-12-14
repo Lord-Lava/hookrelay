@@ -1,7 +1,7 @@
 name: Nightly
 # Scheduled and manually dispatched jobs only; never on push or pull_request. Jobs: bench (R5.4) and
-# restore-drill (R8.5, ruling X-16 placed the benchmark job in this file), and dependency-provenance and
-# suppression-expiry (R8.7).
+# restore-drill (R8.5, ruling X-16 placed the benchmark job in this file), dependency-provenance and
+# suppression-expiry (R8.7), and docs-quickstart (step DD.3 of docs/DEVELOPER_DOCS_PLAN.md).
 on:
   schedule:
     - cron: '41 2 * * *'
@@ -104,6 +104,62 @@ jobs:
           name: restore-drill-reports
           path: ${{ runner.temp }}/drill-reports/
           retention-days: 90
+  docs-quickstart:
+    # The developer documentation's scripted quickstart and live request samples
+    # (scripts/verify-docs-quickstart.py), every night against the default branch, and the dashboard
+    # tour's screenshot generation, which no other job runs (its images go to the runner's temporary
+    # directory and the reports, never into the repository). Verify runs the quickstart on every full
+    # run; this job proves main as it is each night. On images built here from source, as
+    # restore-drill does (Verify's e2e-images artifact lives one day and belongs to another run).
+    # contents: read, no secret, token or environment: the run generates its own secrets, and it
+    # uploads its reports only after redacting every one of them (the REDACTED.txt marker).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      ASTRO_TELEMETRY_DISABLED: 1
+      NPM_CONFIG_USERCONFIG: /dev/null
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: docs-site/.nvmrc
+          package-manager-cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Build the application image
+        run: docker build --progress=plain -t hookrelay-review:local backend
+      - name: Build the PostgreSQL image
+        run: docker build --progress=plain -t hookrelay-postgres:local deploy/postgres
+      - name: Build the Keycloak image
+        run: docker build --progress=plain -t hookrelay-keycloak:local deploy/keycloak
+      - name: Build the dashboard image
+        run: docker build --progress=plain -t hookrelay-frontend:local frontend
+      - name: Install the site's locked dependency tree (and the Playwright test runner) without lifecycle scripts
+        working-directory: docs-site
+        run: npm ci --ignore-scripts
+      - name: Write the public OpenAPI projection and build the site whose quickstart page the run follows
+        working-directory: docs-site
+        env:
+          DOCS_COMMIT: ${{ github.sha }}
+        run: npm run projection && npm run build
+      - name: Run the scripted quickstart, every request sample and the dashboard tour's screenshots against the full stack
+        # The screenshots go to the runner's temporary directory and into the reports; nothing is
+        # committed. exec: a cancellation must signal python3 itself (see verify.yml).
+        run: exec python3 scripts/verify-docs-quickstart.py --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local --screenshots --screenshot-dir "$RUNNER_TEMP/tour"
+      # Only after the run's last redaction, which writes the marker (see verify.yml).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && hashFiles('docs-site/build/quickstart/REDACTED.txt') != ''
+        with:
+          name: docs-quickstart-reports
+          path: docs-site/build/quickstart/
+          if-no-files-found: ignore
+          retention-days: 30
   dependency-provenance:
     # Re-verifies every sha256 in backend/gradle/verification-metadata.xml against the official
     # repositories (remediation step R8.7, audit finding L-12). The metadata is trust-on-first-use,
