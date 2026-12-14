@@ -5,13 +5,13 @@ name: Verify
 # backend/test-shards.txt (shard 3 also runs e2eTest); images builds the SBOM and, once per run and
 # at the same time, the image from source, the dashboard image (frontend/Dockerfile, step F.3 of
 # docs/FRONTEND_PLAN.md), the PostgreSQL image, the Keycloak image and the Newman test tool, and hands
-# the five images on as the artifact e2e-images with their image IDs as a job output; four jobs then
+# the five images on as the artifact e2e-images with their image IDs as a job output; five jobs then
 # run in parallel on those images, each checking the artifact against those IDs and loading the
 # images it uses: image-smoke (the Compose smoke tests with Postman, the observability profile),
 # image-topology (the beta topology, static and live, and the PostgreSQL image's TLS trust),
-# image-scans (every Trivy gate and image SBOM) and frontend-e2e, the dashboard's Playwright tests
+# image-scans (every Trivy gate and image SBOM), frontend-e2e, the dashboard's Playwright tests
 # against the full stack, one job per browser and shard of frontend/e2e-shards.txt (Chromium,
-# Firefox x shards 1 and 2); checks also validates
+# Firefox x shards 1 and 2), and docs-site-quickstart (below); checks also validates
 # the alert rules and the Prometheus and Alertmanager configuration, which need none of the run's
 # images; frontend installs, lints, type-checks, tests, builds, runs the built server, audits and
 # inventories the dashboard (frontend/, steps F.1 and F.2); static-analysis-typescript runs CodeQL on
@@ -40,11 +40,12 @@ name: Verify
 # runs every job, and so does a pull request whose classification fails. A pull request that changes
 # only the documentation site's pages and samples (docs-site/src/content/, docs-site/samples/) is
 # documentation-only for those jobs but runs the docs-site gates and CodeQL (docs_site=true); every
-# full run includes the docs-site gates. docs_quickstart is true when a pull request, or a push to
-# main against its head commit's first parent (for a merge commit, the whole pull request), changes
-# an input of the scripted quickstart (scripts/classify-changes.py, QUICKSTART_INPUTS), and on every
-# other event; then images runs even for a documentation-only pull request, and docs-site-quickstart
-# runs on its images. Nightly runs the scripted quickstart every night against main.
+# full run includes the docs-site gates. docs_quickstart is true on every full run (every event but
+# a pull request, a push to main included, and every pull request that is not documentation-only)
+# and for a documentation-only pull request that touches the quickstart page or the samples
+# (scripts/classify-changes.py, QUICKSTART_INPUTS); then images runs even for that documentation-only
+# pull request, and docs-site-quickstart runs on its images. Nightly runs the scripted quickstart and
+# the dashboard tour's screenshots every night against main.
 #
 # Gradle dependency cache: only ~/.gradle/caches/modules-2 (downloaded modules and their metadata),
 # keyed by the lockfiles, the catalog and the verification metadata. The gradle-dependencies job
@@ -110,16 +111,6 @@ jobs:
             echo "$1: every job runs."
             printf 'docs_only=false\ndocs_site=true\ndocs_quickstart=true\n' >> "$GITHUB_OUTPUT"
           }
-          if [ "$EVENT_NAME" = push ]; then
-            # Every job runs; the scripted quickstart when the head commit changed one of its inputs.
-            if ! git rev-parse --verify --quiet 'HEAD^1' > /dev/null; then
-              every_job "A push of a commit without a parent"
-              exit 0
-            fi
-            git diff --name-only --no-renames 'HEAD^1' HEAD > "$RUNNER_TEMP/changed-paths.txt"
-            python3 scripts/classify-changes.py --push --output "$GITHUB_OUTPUT" < "$RUNNER_TEMP/changed-paths.txt"
-            exit 0
-          fi
           if [ "$EVENT_NAME" != pull_request ]; then
             every_job "Event $EVENT_NAME"
             exit 0
@@ -471,8 +462,8 @@ jobs:
     # image and the Newman test tool. The five builds and the application SBOM run at the same time,
     # each build's log printed in a group of its own when all have ended; one failure fails the step.
     # scripts/ci-images.py save records each image's ID as the output image_ids and writes the five
-    # images to the artifact e2e-images; image-smoke, image-topology, image-scans and frontend-e2e each
-    # load the images they use with scripts/ci-images.py load --image, which first checks the whole
+    # images to the artifact e2e-images; image-smoke, image-topology, image-scans, frontend-e2e and
+    # docs-site-quickstart each load the images they use with scripts/ci-images.py load --image, which first checks the whole
     # artifact against the recorded IDs and fails unless every loaded image has its recorded ID, so
     # the images the jobs verify and scan are the images the end-to-end tests run. Each build's log is
     # also uploaded as image-build-logs, after a failure, a timeout or a cancellation too. The SBOM's reports go
@@ -1084,7 +1075,7 @@ jobs:
     # its result is success only when every browser-and-shard job succeeded. always() lets it fail
     # instead of being skipped when a part fails or is cancelled. A failed gradle-dependencies job
     # does not skip the jobs after it (!cancelled()); they resolve on their own, and build still
-    # fails. A failed images job skips the four jobs that load its images, and build fails on each.
+    # fails. A failed images job skips the five jobs that load its images, and build fails on each.
     needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, images,
             image-smoke, image-topology, image-scans, frontend, frontend-e2e, static-analysis-typescript,
             docs-site, docs-site-quickstart]

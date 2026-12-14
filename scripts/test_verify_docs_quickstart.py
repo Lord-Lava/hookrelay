@@ -415,10 +415,15 @@ class WorkflowTest(unittest.TestCase):
         # When
         changes, images = job(self.VERIFY, 'changes'), job(self.VERIFY, 'images')
 
-        # Then: the decision is an output; a push classifies its head commit; images also runs for a
-        # documentation-only change that needs the scripted quickstart
+        # Then: the decision is an output; every event but a pull request (a push to main included)
+        # runs every job, the scripted quickstart too, so no push depends on how far its diff reaches;
+        # images also runs for a documentation-only change that needs the scripted quickstart
         self.assertIn('docs_quickstart: ${{ steps.classify.outputs.docs_quickstart }}', changes)
-        self.assertIn('python3 scripts/classify-changes.py --push --output "$GITHUB_OUTPUT"', changes)
+        self.assertNotIn('--push', changes)
+        self.assertIn("printf 'docs_only=false\\ndocs_site=true\\ndocs_quickstart=true\\n'", changes)
+        self.assertLess(changes.index('if [ "$EVENT_NAME" != pull_request ]; then\n            every_job "Event $EVENT_NAME"'),
+                        changes.index('git diff --name-only'))
+        self.assertEqual(changes.count('git diff --name-only'), 1)
         self.assertIn("needs.changes.outputs.docs_quickstart == 'true'", re.search(r'\n    if: (.*)\n', images).group(1))
 
     def test_givenBuildJob_whenRead_thenItRequiresTheQuickstartWheneverItIsExpected(self):

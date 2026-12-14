@@ -114,24 +114,6 @@ class ClassifyChangesTest(unittest.TestCase):
             self.assertEqual('earlier=1\ndocs_site=false\ndocs_quickstart=false\ndocs_only=true\n', output_file.read_text())
             self.assertTrue(stdout.getvalue().endswith('docs_site=false\ndocs_quickstart=false\ndocs_only=true\n'))
 
-    def test_givenPushToMain_whenMainRuns_thenEveryJobAndTheQuickstartOnlyForItsInputs(self):
-        for paths, quickstart in (('docs/testing.md\n', 'false'), ('docs-site/samples/go/requests/send_event.go\n', 'true')):
-            with self.subTest(paths.strip()), tempfile.TemporaryDirectory() as tmp:
-                # Given: what a push's head commit changed
-                output_file = Path(tmp) / 'github-output'
-                stdin, stdout = sys.stdin, io.StringIO()
-                sys.stdin = io.StringIO(paths)
-                try:
-                    # When
-                    with contextlib.redirect_stdout(stdout):
-                        status = classify_changes.main(['--push', '--output', str(output_file)])
-                finally:
-                    sys.stdin = stdin
-
-                # Then: a push runs every job; only the scripted quickstart depends on the paths
-                self.assertEqual(0, status)
-                self.assertEqual(f'docs_site=true\ndocs_quickstart={quickstart}\ndocs_only=false\n', output_file.read_text())
-
     # ==================== DOCUMENTATION SITE TESTS ====================
 
     def test_givenDocsSiteChangeOnly_whenClassified_thenDocsSiteJobsOnly(self):
@@ -195,33 +177,59 @@ class ClassifyChangesTest(unittest.TestCase):
 
     # ==================== SCRIPTED QUICKSTART TESTS ====================
 
-    def test_givenQuickstartSampleContractOrRunChange_whenClassified_thenScriptedQuickstartRuns(self):
-        # Given: the quickstart page, a sample, the contract, the code that turns them into the run's
-        # commands and statuses, the run itself, a helper it imports, and the job's workflow
-        paths = ('docs-site/src/content/docs/quickstart.mdx', 'docs-site/samples/java/requests/SendEvent.java',
-                 'docs-site/samples/shell/verify.sh', 'docs/openapi.yaml', 'docs-site/src/reference/model.ts',
-                 'docs-site/src/brand.ts', 'docs-site/scripts/lib/quickstart.ts', 'docs-site/scripts/run-samples.ts',
-                 'docs-site/e2e-quickstart/quickstart.spec.ts', 'docs-site/playwright.quickstart.config.ts',
-                 'docs-site/package-lock.json', 'scripts/verify-docs-quickstart.py', 'scripts/verify-dashboard-e2e.py',
-                 'scripts/smoke-receiver.py', '.github/workflows/verify.yml')
+    def test_givenCodeOrConfigurationChange_whenClassified_thenScriptedQuickstartRuns(self):
+        # Given: changes the quickstart depends on outside its own files: the dashboard's labels and
+        # routes, the backend, the stack's Compose, Caddy and Keycloak files, the site's build and
+        # components, the receiver contract
+        paths = ('frontend/src/components/DeliveryFilters/DeliveryFilters.tsx', 'frontend/src/lib/labels.ts',
+                 'backend/src/main/java/com/hookrelay/event/EventController.java', 'deploy/compose.smoke.yml',
+                 'deploy/caddy/Caddyfile.smoke', 'deploy/keycloak/bin/render-realm.py', 'docs/receiving-webhooks.md',
+                 'docs-site/astro.config.mjs', 'docs-site/src/components/Sample.astro', 'docs-site/scripts/lib/html.ts',
+                 'docs-site/public-sources.json', 'docs-site/.nvmrc')
         for path in paths:
             with self.subTest(path):
-                # When / Then
-                self.assertTrue(classify_changes.docs_quickstart_needed([path]))
+                # When
+                documentation_only, _ = classify_changes.decide([path])
 
-    def test_givenEveryQuickstartInput_whenLookedUp_thenItExists(self):
+                # Then
+                self.assertTrue(classify_changes.docs_quickstart_needed([path], documentation_only))
+
+    def test_givenQuickstartPageOrSampleOnly_whenClassified_thenDocumentationOnlyAndScriptedQuickstartRuns(self):
+        for path in ('docs-site/src/content/docs/quickstart.mdx', 'docs-site/samples/java/requests/SendEvent.java',
+                     'docs-site/samples/shell/verify.sh'):
+            with self.subTest(path):
+                # When
+                documentation_only, _ = classify_changes.decide([path])
+
+                # Then: the backend's jobs are skipped, the scripted quickstart runs on the images job's images
+                self.assertTrue(documentation_only)
+                self.assertTrue(classify_changes.docs_quickstart_needed([path], documentation_only))
+
+    def test_givenEveryQuickstartInput_whenLookedUp_thenItExistsAndRunsTheQuickstart(self):
         for entry in classify_changes.QUICKSTART_INPUTS:
             with self.subTest(entry):
+                path = entry + 'x' if entry.endswith('/') else entry
                 self.assertTrue((ROOT / entry).exists())
+                self.assertTrue(classify_changes.docs_quickstart_needed([path], classify_changes.decide([path])[0]))
 
-    def test_givenOtherPageGuideOrCode_whenClassified_thenNoScriptedQuickstart(self):
+    def test_givenDocumentationOnlyChangeOutsideTheQuickstart_whenClassified_thenNoScriptedQuickstart(self):
         for paths in (['docs-site/src/content/docs/index.mdx'], ['docs/testing.md', 'README.md'],
-                      ['backend/src/main/java/com/hookrelay/event/EventController.java'], ['frontend/src/app/page.tsx'],
-                      ['docs-site/samples-extra/x.md'], []):
+                      ['docs-site/src/content/docs/guides/dashboard-tour.mdx']):
             with self.subTest(paths):
-                # When / Then
-                self.assertFalse(classify_changes.docs_quickstart_needed(paths))
+                # When
+                documentation_only, _ = classify_changes.decide(paths)
 
+                # Then
+                self.assertTrue(documentation_only)
+                self.assertFalse(classify_changes.docs_quickstart_needed(paths, documentation_only))
+
+    def test_givenEmptyChangeList_whenClassified_thenFullRunWithTheScriptedQuickstart(self):
+        # When
+        documentation_only, _ = classify_changes.decide([])
+
+        # Then
+        self.assertFalse(documentation_only)
+        self.assertTrue(classify_changes.docs_quickstart_needed([], documentation_only))
 
 if __name__ == '__main__':
     unittest.main()
