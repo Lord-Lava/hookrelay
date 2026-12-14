@@ -1859,4 +1859,31 @@ confirm() { echo "CALL confirm"; }
                 r = self.bash(mocks + 'preflight', success=False, env=env)
                 self.assertEqual(self.calls(r), [])
 
+    def test_givenSymlinkedSupersededDirectory_whenCheckpointsSuperseded_thenRefusedAndNothingMoves(self):
+        self.legacy_state()
+        elsewhere = self.root / 'elsewhere'
+        elsewhere.mkdir()
+        for link in ('superseded', 'superseded/v0.3.0'):
+            with self.subTest(link=link):
+                shutil.rmtree(self.state / 'superseded', ignore_errors=True)
+                (self.state / 'superseded').unlink(missing_ok=True)
+                if link == 'superseded/v0.3.0':
+                    (self.state / 'superseded').mkdir()
+                (self.state / link).symlink_to(elsewhere)
+                r = self.bash('supersede_candidate_checkpoints v0.3.0', success=False)
+                self.assertIn('symlinked state directory refused', r.stderr)
+                self.assertTrue(self.checkpoint('06').exists())
+                self.assertEqual(list(elsewhere.iterdir()), [])
+                (self.state / link).unlink()
+
+    def test_givenDraftOrOtherRelease_whenPublishedChecked_thenRefused(self):
+        mock = r"""gh() { printf '%s\n' "$FIX_RELEASE"; }"""
+        ok = dict(tagName='v0.3.2', isDraft=False, publishedAt='2026-12-14T17:53:28Z')
+        cases = {'published': (ok, True), 'draft with a date': (dict(ok, isDraft=True), False),
+                 'unpublished': (dict(ok, publishedAt=None), False), 'other tag': (dict(ok, tagName='v0.3.1'), False),
+                 'missing draft flag': ({k: v for k, v in ok.items() if k != 'isDraft'}, False)}
+        for name, (release, success) in cases.items():
+            with self.subTest(case=name):
+                self.bash(mock + '\nassert_release_published v0.3.2', success=success, env=dict(FIX_RELEASE=json.dumps(release)))
+
 if __name__ == '__main__': unittest.main(verbosity=2)
