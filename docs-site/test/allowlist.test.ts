@@ -9,7 +9,7 @@ import { page, sources, tree } from './support.ts';
 
 const CONTENT = '---\ntitle: Home\ndescription: Home.\n---\n\nText.\n';
 
-function repository(extra: Record<string, string> = {}): string {
+function repository(extra: Record<string, string | Buffer> = {}): string {
   return tree({
     'docs-site/src/content/docs/index.mdx': CONTENT,
     'docs/receiving-webhooks.md': '# Receiver\n',
