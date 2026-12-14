@@ -157,8 +157,9 @@ function isTabStop(candidate: ControlCandidate): boolean {
  * summary or explicit tab stop with a tab index of 0 or more, enabled, not inert and rendered. A
  * radio group (radio buttons of one name in `root`) is one stop, on its checked button, or its first
  * when none is checked: close to the browsers' Tab order, not the same in every case (they group by
- * form owner and treat a disabled checked button differently); the dashboard has no radio buttons
- * today. Safari's default Tab order also skips links, which this does not model.
+ * form owner and treat a disabled checked button differently); the dashboard's one radio group is
+ * the account page's theme choice, whose buttons share one form and are never disabled. Safari's
+ * default Tab order also skips links, which this does not model.
  */
 export function firstControl<T extends ControlCandidate>(root: { querySelectorAll(selector: string): Iterable<T> }): T | null {
   const stops = [...root.querySelectorAll(CONTROL_SELECTOR)].filter(isTabStop);

@@ -1,7 +1,9 @@
-/* StatusBadge of docs/design/dashboard.md section D.7: a pill with text; colour only repeats it. */
+/* StatusBadge of docs/design/dashboard.md section D.7: a pill with a glyph and text; the colour and
+   the glyph's shape only repeat the text. */
 .badge {
   display: inline-flex;
   align-items: center;
+  gap: var(--hr-space-1);
   padding: 0 var(--hr-space-2);
   border: var(--hr-border-width) solid;
   border-radius: var(--hr-radius-full);
@@ -9,6 +11,12 @@
   line-height: var(--hr-line-height-xs);
   font-weight: var(--hr-font-weight-medium);
   white-space: nowrap;
+}
+
+.glyph {
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
 }
 
 .success {

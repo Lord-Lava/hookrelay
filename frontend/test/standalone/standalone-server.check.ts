@@ -203,6 +203,31 @@ function assertSecurityHeaders(response: Response, label: string): void {
   assert.ok((response.headers.get('cache-control') ?? '').split(',').map((directive) => directive.trim()).includes('no-store'), `no-store on ${label}`);
 }
 
+/** A plain form post to the theme route, as a browser sends it without JavaScript. */
+function postTheme(browser: Browser, body: string, options: { readonly origin?: string | null } = {}): Promise<Response> {
+  const headers: Record<string, string> = {
+    cookie: [...browser.cookies].map(([name, value]) => `${name}=${value}`).join('; '),
+    'content-type': 'application/x-www-form-urlencoded',
+  };
+  const sentOrigin = options.origin === undefined ? origin : options.origin;
+  if (sentOrigin !== null) {
+    headers['origin'] = sentOrigin;
+  }
+  return fetch(new URL('/account/theme', base), { method: 'POST', redirect: 'manual', headers, body });
+}
+
+/** The `data-theme` of a document's `<html>` element, as the server sent it. */
+function documentTheme(html: string): string | undefined {
+  return /<html\b[^>]*\sdata-theme="([^"]*)"/i.exec(html)?.[1];
+}
+
+/** A document's script elements with the nonce value blanked, and every inline script's text. */
+function scriptsOf(html: string): { readonly tags: string[]; readonly inline: string[] } {
+  const tags = [...html.matchAll(/<script\b[^>]*>/gi)].map((match) => match[0].replace(/nonce="[^"]*"/, 'nonce=""'));
+  const inline = [...html.matchAll(/<script\b(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map((match) => match[1] ?? '');
+  return { tags, inline };
+}
+
 // ==================== SESSION PATH TESTS ====================
 
 describe('standalone server', () => {
@@ -423,6 +448,127 @@ describe('standalone server', () => {
     assert.equal(missing.status, 403);
     assert.equal(unknown.status, 200);
     assert.deepEqual(findIdleDeadline(await unknown.text()), { session: 'ended' });
+  });
+
+  // ==================== THEME TESTS (decisions #70 and #71) ====================
+
+  test('givenThemeCookies_whenPublicPageRendered_thenHtmlCarriesTheAllowlistedThemeAndDarkOtherwise', async () => {
+    // Given: no cookie, each allowlisted value, an invalid one, and a lookalike without the prefix
+    const cases: ReadonlyArray<readonly [string | null, string]> = [
+      [null, 'dark'],
+      ['__Host-hr_theme=dark', 'dark'],
+      ['__Host-hr_theme=light', 'light'],
+      ['__Host-hr_theme=system', 'system'],
+      ['__Host-hr_theme=sepia', 'dark'],
+      ['__Host-hr_theme=%22%3E%3Cscript%3E', 'dark'],
+      ['hr_theme=light', 'dark'],
+    ];
+
+    for (const [cookie, expected] of cases) {
+      // When: the server's HTML, before any script could run
+      const page = await fetch(new URL('/signed-out', base), { headers: cookie === null ? {} : { cookie } });
+
+      // Then
+      assert.equal(page.status, 200);
+      assert.equal(documentTheme(await page.text()), expected, `cookie ${cookie ?? 'none'}`);
+    }
+  });
+
+  test('givenEachTheme_whenPageRendered_thenSameScriptsEachWithTheNonceNoThemeScriptAndTheSamePolicy', async () => {
+    // Given
+    const render = async (cookie: string): Promise<Response> => fetch(new URL('/signed-out', base), { headers: { cookie } });
+    const dark = await render('__Host-hr_theme=dark');
+    const light = await render('__Host-hr_theme=light');
+    const system = await render('__Host-hr_theme=system');
+    const policyShape = (response: Response): string => (response.headers.get('content-security-policy') ?? '').replace(/'nonce-[^']+'/g, "'nonce-'");
+
+    // When
+    const pages = await Promise.all([dark, light, system].map(async (response) => ({ response, html: await response.text() })));
+
+    // Then: the theme adds no script, no inline code that reads or sets it, and no policy change
+    const [first, ...others] = pages.map(({ html }) => scriptsOf(html).tags);
+    for (const tags of others) {
+      assert.deepEqual(tags, first);
+    }
+    for (const { response, html } of pages) {
+      const nonce = /'nonce-([^']+)'/.exec(response.headers.get('content-security-policy') ?? '')?.[1];
+      assert.ok(nonce);
+      assert.deepEqual(scriptsOf(html).tags.filter((tag) => !tag.includes('nonce=""')), []);
+      assert.deepEqual([...html.matchAll(/<script\b[^>]*>/gi)].filter((match) => !match[0].includes(`nonce="${nonce}"`)), []);
+      for (const code of scriptsOf(html).inline) {
+        assert.doesNotMatch(code, /matchMedia|prefers-color-scheme|localStorage|sessionStorage|document\.cookie|documentElement/);
+      }
+      assert.equal(policyShape(response), policyShape(dark));
+      assertSecurityHeaders(response, 'a themed page');
+    }
+  });
+
+  test('givenSignedIn_whenThemePostedFromTheDashboardOrigin_then303CookieAndTheNextRenderUsesIt', async () => {
+    // Given
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+    const session = browser.cookies.get('__Host-hr_session');
+
+    // When
+    const saved = await postTheme(browser, 'theme=light');
+
+    // Then: Post/Redirect/Get to the Appearance section, the cookie with its attributes, the session kept
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.get('location'), `${origin}/account#appearance`);
+    assert.deepEqual(saved.headers.getSetCookie(), ['__Host-hr_theme=light; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=31536000']);
+    assertSecurityHeaders(saved, 'the theme answer');
+    browser.cookies.set('__Host-hr_theme', 'light');
+    const page = await browser.get(PROTECTED_PATH);
+    assert.equal(page.status, 200);
+    assert.equal(documentTheme(await page.text()), 'light');
+    assert.equal(browser.cookies.get('__Host-hr_session'), session);
+  });
+
+  test('givenThemePosts_whenCrossOriginWithoutOriginOrInvalid_thenRefusedWithoutACookie', async () => {
+    // Given
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+
+    // When
+    const foreign = await postTheme(browser, 'theme=light', { origin: 'https://evil.example' });
+    const missing = await postTheme(browser, 'theme=light', { origin: null });
+    const invalid = await postTheme(browser, 'theme=sepia');
+    const signedOut = await postTheme(new Browser(), 'theme=light');
+
+    // Then: the proxy refuses the first two, the handler the third, and without a session cookie the
+    // path is protected like any other
+    assert.equal(foreign.status, 403);
+    assert.equal(missing.status, 403);
+    assert.equal(invalid.status, 400);
+    assert.equal(signedOut.status, 303);
+    assert.match(signedOut.headers.get('location') ?? '', /\/auth\/login\?returnTo=%2Faccount%2Ftheme$/);
+    for (const response of [foreign, missing, invalid, signedOut]) {
+      assert.deepEqual(response.headers.getSetCookie().filter((line) => line.startsWith('__Host-hr_theme=')), []);
+    }
+  });
+
+  test('givenThemePostWithoutASession_whenSignInReturnsToTheRoute_thenBackOnTheAccountPageNot405', async () => {
+    // Given: a post whose session cookie is gone (signed out in another tab, idle expiry)
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    const refused = await postTheme(browser, 'theme=light');
+    assert.equal(refused.status, 303);
+    const login = new URL(refused.headers.get('location') ?? '', origin);
+    const returnTo = login.searchParams.get('returnTo') ?? '';
+
+    // When: the sign-in completes and the browser follows its returnTo with a GET
+    await browser.signIn(returnTo);
+    const back = await browser.get(returnTo);
+
+    // Then: back to the theme choice, no cookie set, no 405
+    assert.equal(returnTo, '/account/theme');
+    assert.equal(back.status, 303);
+    assert.equal(redirectTarget(back), '/account');
+    assert.equal(new URL(back.headers.get('location') ?? '', origin).hash, '#appearance');
+    assert.equal(browser.cookies.get('__Host-hr_theme'), undefined);
+    assertSecurityHeaders(back, 'the theme route GET');
   });
 
   test('givenTheRunsAbove_whenServerOutputRead_thenNoTokenCodeOrSecretAndNoUnhandledError', () => {

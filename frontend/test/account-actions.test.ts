@@ -5,7 +5,7 @@ import type { Bff } from '#server/bff.ts';
 import { clearSignedInCookies, deleteAccountFromForm, endSessionAfterDeletion } from '#server/dal/account-actions.ts';
 import type { AccountActionContext } from '#server/dal/account-actions.ts';
 import { actionEntry } from '#server/log.ts';
-import { SESSION_COOKIE } from '#server/session/cookies.ts';
+import { SESSION_COOKIE, THEME_COOKIE } from '#server/session/cookies.ts';
 import { hashId } from '#server/session/store.ts';
 import type { Session } from '#server/session/store.ts';
 
@@ -308,6 +308,8 @@ describe('cookies after an accepted deletion', () => {
       ['__Host-hr_login', '', attributes],
       ['__Host-hr_invite', '', attributes],
     ]);
+    // and the theme preference stays: a device setting, not identity (decision #103)
+    assert.ok(!set.some(([name]) => name === THEME_COOKIE));
   });
 });
 

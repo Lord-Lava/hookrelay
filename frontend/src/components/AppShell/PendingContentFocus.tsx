@@ -4,8 +4,12 @@ import { useEffect } from 'react';
 
 import { BOUND_ATTRIBUTE, firstControl, holdTabUntilContentShown, LOADING_SKELETON_ATTRIBUTE } from './pending-content.ts';
 
-/** The shell's footer (`SiteFooter`, the last child of `<main>`): a Tab stop there has left the page's content. */
-const FOOTER_SELECTOR = '#main > footer';
+/**
+ * The shell's footer (`SiteFooter`, the last child of `<main>`) and what a layout renders after its
+ * page (`data-after-page-content`, the account page's theme choice): a Tab stop there has left the
+ * page's content.
+ */
+const FOOTER_SELECTOR = '#main > footer, #main [data-after-page-content]';
 
 /**
  * Binds `holdTabUntilContentShown` to the shell's `<main>` (docs/design/dashboard.md D.1): a Tab

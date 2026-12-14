@@ -14,29 +14,31 @@ import {
 } from '#lib/labels.ts';
 import type { InvitationDeliveryStatus, StatusLabel } from '#lib/labels.ts';
 
-// docs/design/dashboard.md section D.7: text always present, the tone only repeats it.
+// docs/design/dashboard.md section D.7: text always present; the tone and the glyph's shape only
+// repeat it, so no state is told by colour alone (decision #71). The environment names no state and
+// has no glyph.
 
 // ==================== STATUS LABEL TESTS ====================
 
 describe('status labels', () => {
-  test('givenEveryInvitationStatus_whenLabelled_thenTextAndStatusColour', () => {
+  test('givenEveryInvitationStatus_whenLabelled_thenTextStatusColourAndGlyph', () => {
     // Given / When
     const labels = ['PENDING', 'EXPIRED'].map(invitationStatusLabel);
 
     // Then
     assert.deepEqual(labels, [
-      { label: 'Pending', tone: 'neutral' },
-      { label: 'Expired', tone: 'warning' },
+      { label: 'Pending', tone: 'neutral', glyph: 'ring' },
+      { label: 'Expired', tone: 'warning', glyph: 'clock' },
     ]);
   });
 
-  test('givenEveryInvitationDeliveryStatus_whenLabelled_thenTextAndStatusColour', () => {
+  test('givenEveryInvitationDeliveryStatus_whenLabelled_thenTextStatusColourAndGlyph', () => {
     // Given: every status of the contract (`satisfies` fails the type check when one is added)
     const expected = {
-      QUEUED: { label: 'Queued', tone: 'info' },
-      SENT: { label: 'Sent', tone: 'success' },
-      FAILED: { label: 'Failed', tone: 'danger' },
-      NOT_SENT: { label: 'Not sent', tone: 'neutral' },
+      QUEUED: { label: 'Queued', tone: 'info', glyph: 'clock' },
+      SENT: { label: 'Sent', tone: 'success', glyph: 'check' },
+      FAILED: { label: 'Failed', tone: 'danger', glyph: 'cross' },
+      NOT_SENT: { label: 'Not sent', tone: 'neutral', glyph: 'ring' },
     } satisfies Record<InvitationDeliveryStatus, StatusLabel>;
 
     // When
@@ -47,11 +49,11 @@ describe('status labels', () => {
   });
 
   const unknown: ReadonlyArray<readonly [name: string, labelOf: (value: string) => StatusLabel, value: string]> = [
-    ['givenUnknownStatus_whenLabelled_thenRawValueInNeutralTone', invitationStatusLabel, 'SUSPENDED'],
-    ['givenPrototypeKey_whenLabelled_thenRawValueInNeutralTone', invitationStatusLabel, 'constructor'],
-    ['givenUnknownDeliveryStatus_whenLabelled_thenRawValueInNeutralTone', invitationDeliveryLabel, 'BOUNCED'],
-    ['givenPrototypeKeyAsDeliveryStatus_whenLabelled_thenRawValueInNeutralTone', invitationDeliveryLabel, 'constructor'],
-    ['givenLowerCaseDeliveryStatus_whenLabelled_thenRawValueInNeutralTone', invitationDeliveryLabel, 'sent'],
+    ['givenUnknownStatus_whenLabelled_thenRawValueInNeutralToneWithHollowRing', invitationStatusLabel, 'SUSPENDED'],
+    ['givenPrototypeKey_whenLabelled_thenRawValueInNeutralToneWithHollowRing', invitationStatusLabel, 'constructor'],
+    ['givenUnknownDeliveryStatus_whenLabelled_thenRawValueInNeutralToneWithHollowRing', invitationDeliveryLabel, 'BOUNCED'],
+    ['givenPrototypeKeyAsDeliveryStatus_whenLabelled_thenRawValueInNeutralToneWithHollowRing', invitationDeliveryLabel, 'constructor'],
+    ['givenLowerCaseDeliveryStatus_whenLabelled_thenRawValueInNeutralToneWithHollowRing', invitationDeliveryLabel, 'sent'],
   ];
   for (const [name, labelOf, value] of unknown) {
     test(name, () => {
@@ -59,30 +61,30 @@ describe('status labels', () => {
       const label = labelOf(value);
 
       // Then
-      assert.deepEqual(label, { label: value, tone: 'neutral' });
+      assert.deepEqual(label, { label: value, tone: 'neutral', glyph: 'ring' });
     });
   }
 });
 
 describe('project and API key labels', () => {
-  test('givenEveryEnvironment_whenLabelled_thenNeutralBadgeText', () => {
+  test('givenEveryEnvironment_whenLabelled_thenNeutralBadgeTextWithoutGlyph', () => {
     // Given / When
     const labels = ['development', 'staging', 'production', 'constructor'].map(environmentLabel);
 
     // Then: the environment carries no colour meaning; an unknown one is shown raw
     assert.deepEqual(labels, [
-      { label: 'Development', tone: 'neutral' },
-      { label: 'Staging', tone: 'neutral' },
-      { label: 'Production', tone: 'neutral' },
-      { label: 'constructor', tone: 'neutral' },
+      { label: 'Development', tone: 'neutral', glyph: 'none' },
+      { label: 'Staging', tone: 'neutral', glyph: 'none' },
+      { label: 'Production', tone: 'neutral', glyph: 'none' },
+      { label: 'constructor', tone: 'neutral', glyph: 'none' },
     ]);
   });
 
   test('givenActiveAndRevokedKeys_whenLabelled_thenActiveSuccessRevokedNeutral', () => {
     // Given / When / Then
     assert.deepEqual([apiKeyStatusLabel(false), apiKeyStatusLabel(true)], [
-      { label: 'Active', tone: 'success' },
-      { label: 'Revoked', tone: 'neutral' },
+      { label: 'Active', tone: 'success', glyph: 'check' },
+      { label: 'Revoked', tone: 'neutral', glyph: 'bar' },
     ]);
   });
 });
@@ -90,46 +92,46 @@ describe('project and API key labels', () => {
 // ==================== DELIVERY LABEL TESTS (F.6) ====================
 
 describe('delivery, attempt and endpoint labels', () => {
-  test('givenEveryDeliveryStatus_whenLabelled_thenTextAndStatusColour', () => {
+  test('givenEveryDeliveryStatus_whenLabelled_thenTextStatusColourAndGlyph', () => {
     // Given / When
     const labels = ['PENDING', 'IN_PROGRESS', 'RETRY_SCHEDULED', 'DELIVERED', 'DEAD_LETTERED', 'CANCELLED'].map(deliveryStatusLabel);
 
     // Then
     assert.deepEqual(labels, [
-      { label: 'Pending', tone: 'neutral' },
-      { label: 'In progress', tone: 'neutral' },
-      { label: 'Retry scheduled', tone: 'warning' },
-      { label: 'Delivered', tone: 'success' },
-      { label: 'Dead-lettered', tone: 'danger' },
-      { label: 'Cancelled', tone: 'neutral' },
+      { label: 'Pending', tone: 'neutral', glyph: 'ring' },
+      { label: 'In progress', tone: 'neutral', glyph: 'half' },
+      { label: 'Retry scheduled', tone: 'warning', glyph: 'clock' },
+      { label: 'Delivered', tone: 'success', glyph: 'check' },
+      { label: 'Dead-lettered', tone: 'danger', glyph: 'cross' },
+      { label: 'Cancelled', tone: 'neutral', glyph: 'bar' },
     ]);
   });
 
-  test('givenEveryAttemptOutcome_whenLabelled_thenTextAndStatusColour', () => {
+  test('givenEveryAttemptOutcome_whenLabelled_thenTextStatusColourAndGlyph', () => {
     // Given / When
     const labels = ['STARTED', 'SUCCEEDED', 'RETRYABLE_FAILURE', 'PERMANENT_FAILURE', 'UNKNOWN', 'ABORTED', 'LATER'].map(attemptOutcomeLabel);
 
     // Then: an outcome of a newer backend is shown raw in the neutral tone
     assert.deepEqual(labels, [
-      { label: 'Started', tone: 'neutral' },
-      { label: 'Succeeded', tone: 'success' },
-      { label: 'Failed, will retry', tone: 'warning' },
-      { label: 'Failed permanently', tone: 'danger' },
-      { label: 'Result unknown', tone: 'warning' },
-      { label: 'Aborted', tone: 'neutral' },
-      { label: 'LATER', tone: 'neutral' },
+      { label: 'Started', tone: 'neutral', glyph: 'ring' },
+      { label: 'Succeeded', tone: 'success', glyph: 'check' },
+      { label: 'Failed, will retry', tone: 'warning', glyph: 'clock' },
+      { label: 'Failed permanently', tone: 'danger', glyph: 'cross' },
+      { label: 'Result unknown', tone: 'warning', glyph: 'question' },
+      { label: 'Aborted', tone: 'neutral', glyph: 'bar' },
+      { label: 'LATER', tone: 'neutral', glyph: 'ring' },
     ]);
   });
 
   test('givenCycleResultsAndEndpointStates_whenLabelled_thenOpenOrDeliveryStatusAndEnabledOrDisabled', () => {
     // Given / When / Then
     assert.deepEqual([cycleResultLabel(null), cycleResultLabel('DEAD_LETTERED')], [
-      { label: 'Open', tone: 'neutral' },
-      { label: 'Dead-lettered', tone: 'danger' },
+      { label: 'Open', tone: 'neutral', glyph: 'ring' },
+      { label: 'Dead-lettered', tone: 'danger', glyph: 'cross' },
     ]);
     assert.deepEqual([endpointStateLabel(true), endpointStateLabel(false)], [
-      { label: 'Enabled', tone: 'success' },
-      { label: 'Disabled', tone: 'warning' },
+      { label: 'Enabled', tone: 'success', glyph: 'check' },
+      { label: 'Disabled', tone: 'warning', glyph: 'clock' },
     ]);
   });
 

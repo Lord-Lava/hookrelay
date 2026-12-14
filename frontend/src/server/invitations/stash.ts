@@ -7,6 +7,7 @@ import { plainTextResponse } from '#lib/plain-text.ts';
 import type { Bff } from '#server/bff.ts';
 import { normaliseRequestId } from '#server/log.ts';
 import type { Outcome } from '#server/log.ts';
+import { readBoundedText } from '#server/security/bounded-body.ts';
 import { assertSameOrigin } from '#server/security/origin.ts';
 import { clientAddress } from '#server/security/rate-limit.ts';
 import { INVITE_COOKIE, readCookie, serializeCookie } from '#server/session/cookies.ts';
@@ -143,40 +144,6 @@ export class InvitationStash {
 
 const stashRequestSchema = z.object({ token: z.string().regex(INVITATION_TOKEN) }).strict();
 
-const CONTENT_LENGTH = /^[0-9]{1,10}$/;
-
-/** The body as text when it is at most {@link STASH_MAX_BODY_BYTES}; null otherwise. */
-async function readBoundedBody(request: Request): Promise<string | null> {
-  const declared = request.headers.get('content-length');
-  if (declared !== null && (!CONTENT_LENGTH.test(declared) || Number(declared) > STASH_MAX_BODY_BYTES)) {
-    await request.body?.cancel();
-    return null;
-  }
-  if (request.body === null) {
-    return '';
-  }
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    total += value.byteLength;
-    if (total > STASH_MAX_BODY_BYTES) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-  } catch {
-    return null;
-  }
-}
-
 function parseToken(text: string): string | null {
   let body: unknown;
   try {
@@ -225,7 +192,7 @@ export async function handleInvitationStash(request: Request, bff: Bff): Promise
     limited.headers.set('Retry-After', String(retryAfter));
     return finish('rate_limited', limited);
   }
-  const text = isJson(request) ? await readBoundedBody(request) : null;
+  const text = isJson(request) ? await readBoundedText(request, STASH_MAX_BODY_BYTES) : null;
   const token = text === null ? null : parseToken(text);
   if (token === null) {
     await request.body?.cancel().catch(() => undefined);

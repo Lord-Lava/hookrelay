@@ -122,7 +122,8 @@ request and the response, sends any path outside the public list of
 `src/server/security/public-paths.ts` without a session cookie to sign-in, and adds
 `Referrer-Policy: same-origin`, `nosniff`, a closed Permissions-Policy, cross-origin isolation and
 `Cache-Control: no-store`. The state-changing endpoints are `POST /auth/logout`,
-`POST /invitations/stash`, the Server Actions of the pages below (each verifies the session again
+`POST /invitations/stash`, `POST /account/theme` (the theme preference cookie, decision D-F16 of
+the plan; Origin-checked again in the handler), the Server Actions of the pages below (each verifies the session again
 and validates its input) and, in bounded ways, the two GET handlers `/auth/callback` (bound to the
 login transaction) and `/auth/session-ended` (it never touches a live session).
 
@@ -363,7 +364,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (105 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (110 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -558,7 +559,7 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when every selected browser project ran every test of the phase
-(the count of test declarations in `e2e/*.spec.ts`: 104 and 1 per browser) without a failure, error or
+(the count of test declarations in `e2e/*.spec.ts`: 109 and 1 per browser) without a failure, error or
 skip. It captures the log of every container, the R7.3 receiver's and the fault proxy's included, before the backend is
 recreated (the recreate discards the main phase's backend log) and again at the end, plus the
 receiver's request log files, and scans them for the generated secrets, passwords and tokens and

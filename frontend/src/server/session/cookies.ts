@@ -8,9 +8,17 @@ export const LOGIN_COOKIE = '__Host-hr_login';
 export const INVITE_COOKIE = '__Host-hr_invite';
 /** The loop breaker's marker (F.2 H.9), 60 seconds. */
 export const ENDED_COOKIE = '__Host-hr_ended';
+/**
+ * The colour theme the visitor chose (`dark`, `light` or `system`; src/lib/theme.ts): a preference,
+ * not a credential. It is independent of the session: sign-in, sign-out and account deletion leave
+ * it alone, and the theme route never reads or writes another cookie.
+ */
+export const THEME_COOKIE = '__Host-hr_theme';
 
 export const LOGIN_COOKIE_MAX_AGE_SECONDS = 600;
 export const ENDED_COOKIE_MAX_AGE_SECONDS = 60;
+/** 365 days: the theme choice outlives sessions, and a bounded Max-Age still expires it. */
+export const THEME_COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
 /**
  * The `__Host-` prefix makes browsers require `Secure` and `Path=/` and refuse a `Domain`
