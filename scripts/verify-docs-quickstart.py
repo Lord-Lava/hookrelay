@@ -393,8 +393,8 @@ def indexed_png(data, colours=64):
 
 def screenshot_problems(directory, screens=SCREENS, max_bytes=SCREEN_MAX_BYTES, total_bytes=TOUR_MAX_BYTES):
     """Each screen's PNG exists, is a PNG and is at most the plan's 200 KB per image (Section 10), and
-    all of them together at most `total_bytes`: Chromium loads every lazy image of the tour page on the
-    first load, which the plan budgets at 150 KB with the page's own HTML, CSS and JavaScript."""
+    all of them together at most `total_bytes`: the tour page loads the first with the page, within
+    the plan's 150 KB first-load budget, and a reader who opens every screenshot loads them all."""
     problems, total = [], 0
     for name in screens:
         path = Path(directory) / f'{name}.png'
