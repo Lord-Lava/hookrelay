@@ -95,7 +95,18 @@ from the pinned one; the host's npm only installs, with lifecycle scripts off.)
 - **Guarantees.** A reliability or limit statement appears only through `<Claim id="…" />`, which
   renders [`claims.json`](claims.json); each claim cites the contract text and backend tests that
   back it. Forbidden promises ("exactly once" delivery, "guaranteed delivery", "real-time", an SLA)
-  fail the build unless the whole sentence is a registered negative statement.
+  fail the build unless the whole sentence is a registered negative statement. The lint step's
+  guarantee-vocabulary rule (`scripts/lib/guarantees.ts`) fails on guarantee terms in a page's prose
+  outside a claim: at least once, exactly once, guarantees, durability, ordering, retries,
+  `Retry-After` handling ("honoured"), timeouts and deadlines, quotas, and any number with a unit of
+  time, size or count, a percentage or a port. Headings, the frontmatter, code, link text and
+  component attributes are not prose; write a header name such as `Retry-After` as code. When a page
+  needs a new guarantee, add a claim with its contract pointer and tests, then use it.
+- **Lifecycle and error codes.** The lifecycle page's diagram and table, and the troubleshooting
+  guide's table, are generated from the `DeliveryStatus` and `DeliveryErrorCode` schemas of the public
+  projection (`src/reference/lifecycle.ts`). Each error code needs a written remedy in
+  [`remedies.json`](remedies.json), and a remedy for a code the contract does not have fails the
+  build; remedies say what to do and state no guarantee (the same rule checks them).
 - **Samples.** `samples/<language>/` holds complete files; pages include them verbatim with
   `<Sample path="…" />`, and `npm run samples` runs them against the known-answer vectors of
   `docs/receiving-webhooks.md` section 8, read from that file at run time, each container with no

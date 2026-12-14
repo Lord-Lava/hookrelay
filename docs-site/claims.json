@@ -373,7 +373,7 @@
     },
     {
       "id": "secret-format",
-      "text": "A signing secret is whsec_ followed by the standard base64 encoding, with = padding, of 32 random bytes; the HMAC key is those 32 decoded bytes, never the printable secret.",
+      "text": "A signing secret that {productName} issues is whsec_ followed by the standard base64 encoding, with = padding, of 32 random bytes; the HMAC key is those 32 decoded bytes, never the printable secret.",
       "status": "published",
       "timing": false,
       "evidence": {
@@ -652,7 +652,7 @@
     },
     {
       "id": "replay-conditions",
-      "text": "Only a DEAD_LETTERED delivery can be replayed, while its endpoint exists and is enabled and its event is inside the 30-day retention window; any other replay is refused with 409, or with 404 when the endpoint was deleted.",
+      "text": "Only a DEAD_LETTERED delivery can be replayed, while its endpoint exists and is enabled and its event is inside the 30-day retention window: a replay of a delivery that is not dead-lettered, whose endpoint is disabled or whose event is older is refused with 409, and one whose endpoint was deleted with 404.",
       "status": "published",
       "timing": false,
       "evidence": {
