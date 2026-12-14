@@ -10,20 +10,22 @@ import Since from '../../../components/Since.astro';
 
 ## API version
 
-Every path of the machine API starts with its version, `/v1`. <Claim id="path-version" />
+Every path of the machine API starts with its version, `/v1`.
+<Since version="0.3.3"><Claim id="path-version" /></Since>
 
 ## Contract version
 
 The OpenAPI contract that these pages are generated from has the version <ContractVersion />.
-<Claim id="contract-version-rule" /> A renamed `operationId` can still rename a method of a client
-that you generate from the contract; the [changelog](/changelog/) says when that happens.
+<Since version="0.3.3"><Claim id="contract-version-rule" /></Since> A renamed `operationId` can
+rename a method of a client that you generate from the contract; the [changelog](/changelog/) says
+when that happens.
 
 <Since version="0.3.3">
 
 <h2 id="deprecation">Deprecation</h2>
 
-<Claim id="deprecation-notice" /> The operation's page shows the deprecation, and the
-[changelog](/changelog/) entry of the release that announces it says what to use instead.
+<Claim id="deprecation-notice" /> The [changelog](/changelog/) entry of the release that announces a
+deprecation says what to use instead.
 
 </Since>
 
@@ -32,6 +34,6 @@ that you generate from the contract; the [changelog](/changelog/) says when that
 Each page documents the release named in the banner at its top, and only that release: content
 for a later release never appears in an earlier release's pages. The site's root documents the
 newest release. The newest patch release of each of the two minor lines before it stays under its
-own path, such as `/v0.2/`, with a banner that says it is not the latest release; search engines
+own path, such as `/v0.3/`, with a banner that says it is not the latest release; search engines
 are asked not to index those copies. Older lines are removed. The [changelog](/changelog/) lists
 every documented release.

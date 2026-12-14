@@ -4,7 +4,8 @@ description: How to get help with the API, the webhooks and the dashboard, how t
 since: 0.3.1
 ---
 
-import { contacts, repositoryLinks } from '../../brand.ts';
+import Claim from '../../components/Claim.astro';
+import { brand, contacts, repositoryLinks } from '../../brand.ts';
 
 ## Get help
 
@@ -18,20 +19,21 @@ status.
 
 ## Report a vulnerability
 
-Do not report a vulnerability by email, in a public issue or in a pull request. Report it
-privately through GitHub's private vulnerability reporting:
-<a href={contacts.securityReport}>report a vulnerability</a>. The
-<a href={repositoryLinks.securityPolicy}>security policy</a> describes what is in scope, when to
-expect an answer and how disclosure works.
+Do not report a vulnerability in a public issue or pull request. Report it privately through
+GitHub's private vulnerability reporting: <a href={contacts.securityReport}>report a vulnerability</a>.
+If that form is not available, ask the maintainer, {brand.github.owner}, on GitHub for a private
+channel before you share any detail. The <a href={repositoryLinks.securityPolicy}>security policy</a>
+describes what is in scope, how disclosure works and how reporters are credited.
+
+<Claim id="security-response-targets" />
 
 ## Supported versions
 
-The hosted service runs the newest release, which the root of these pages documents. Security
-fixes ship in a new release; an earlier release does not receive fixes.
+<Claim id="security-supported-versions" />
 
 ## Never send
 
 - Real customer data or real event payloads: describe the shape, or send a synthetic example.
-- A live API key or a signing secret: rotate any that you have shared by mistake, in the
-  dashboard, at once.
+- A live API key or a signing secret. If you shared one by mistake, revoke the key in the dashboard
+  and create a new one, or rotate the endpoint's signing secret, at once.
 - Passwords, session cookies or the contents of the `X-Api-Key` header.

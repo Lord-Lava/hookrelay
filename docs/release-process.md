@@ -245,10 +245,11 @@ built against the tag's `docs/openapi.yaml` and `docs/receiving-webhooks.md`, wi
 Changed, Deprecated, Removed, Fixed and Security; an entry for the next release can be written
 before the tag with `since` set to it, and it stays out of every earlier release's build. The
 documentation gates never block a product release: `verify.yml` skips them when Release calls it
-(D-DD25), and `release.yml` neither builds nor deploys the documentation. A missing or wrong
-changelog entry therefore fails only the documentation's own build of that tag. An erratum never
-changes the changelog (Section 8.3), so a tag without its entry is not documented, and the next
-release documents both.
+(D-DD25), and `release.yml` neither builds nor deploys the documentation. On pull requests and on
+`main`, the gates build an unreleased preview, whose changelog check only warns about a tag without
+its entry, so a missing entry never blocks product work either; the documentation's own release
+build of that tag fails. An erratum never changes the changelog (Section 8.3), so a tag without its
+entry is not documented, and the next release documents both.
 
 ## Dry run
 

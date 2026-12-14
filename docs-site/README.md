@@ -21,7 +21,8 @@ scripts/run-in-container.sh lint test   # brand check, content lint, ESLint (no 
 npm run typecheck            # astro check and tsc
 npm run projection           # build/public-openapi.json from docs/openapi.yaml
 npm run build                # dist/, third-party notices, CSP hashes and _headers
-npm run gates                # allowlist, claims, completeness, request samples, publication scanner, CSP
+npm run gates                # allowlist, claims, completeness, request samples, quickstart, changelog,
+                             # future references, publication scanner, CSP
 npm run rebrand-test         # a second build with a sentinel brand; no old-brand spelling may remain
 DOCS_RELEASE_TAG=vX.Y.Z DOCS_COMMIT=<sha> DOCS_BUILD_DATE=<ISO UTC> scripts/build-release.sh
                              # a release's whole build: archived copy, latest, gates, combined tree, tars
@@ -211,14 +212,18 @@ dashboard's pixels show the brand and no text check can read them.
   a later release carries `since` in `claims.json` and is used only inside `<Since>`; the claims
   check skips its evidence for earlier releases and fails if their build shows it. A release build
   also fails when a page names an operation, path, schema, field, error code or enum value that the
-  docs commit's contract has and the release's does not (`scripts/check-release-refs.ts`).
+  docs commit's contract has and the release's does not, and when a page names an operation, a
+  `/v1/` path or a reference page that the release's own contract does not have
+  (`scripts/check-release-refs.ts`).
 - **Changelog.** Every release tag from v0.3.1 needs `src/content/docs/changelog/vX.Y.Z.md`, written
-  in the pull request that prepares the release, with `title`, `release`, `since` and `slug` naming
+  in the pull request that prepares the release (a release build fails without it; a preview, which
+  every pull request runs, only warns, so product work is never blocked), with `title`, `release`, `since` and `slug` naming
   the release, `contractVersion` equal to that tag's `info.version`, and only the sections Added,
   Changed, Deprecated, Removed, Fixed and Security, once each and in that order
   (`scripts/check-changelog.ts`, which reads the tags from git: CI checks out the whole history). An
   entry for the next release can be written before the tag; earlier releases' builds leave it out.
-  The changelog page lists the entries that the build keeps.
+  The changelog page lists the entries that the build keeps. A release build keeps no entry of a
+  version that was never tagged, and an erratum must not change the changelog.
 - **Errors reference.** The errors page lists every error status that a public operation answers
   with, with the operations, their conditions and the contract's example details
   (`src/reference/errors.ts`), and what a client should do about each status: the written text of
@@ -233,7 +238,8 @@ dashboard's pixels show the brand and no text check can read them.
   deterministic tar (`scripts/lib/tar.ts`), is the release's artefact. `scripts/assemble-versions.ts`
   builds the combined tree: the latest release at the root and the newest documented patch of each of
   the two previous minor lines under its prefix, each from its artefact, checked against its
-  `.sha256` file and against the served `versions.json`; a combined `_headers` gives each older
+  `.sha256` file and against the served `versions.json`, which also decides which older versions are
+  kept and refuses a release older than its latest; a combined `_headers` gives each older
   version its own policy and `noindex`; `versions.json` lists every version with its artefact's
   SHA-256, and each version has its own `release.json`. It refuses server code or configuration
   (`_worker.js`, `_routes.json`, `functions/`, `wrangler.*`, `.npmrc`) and symbolic links.

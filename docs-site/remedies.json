@@ -28,11 +28,11 @@
     "ENDPOINT_DELETED": "The endpoint was deleted, so its deliveries cannot be replayed. To deliver the events to a new endpoint, register and subscribe it, then send them again with new `Idempotency-Key` values; each becomes a new event, with a new `eventId`, for every endpoint subscribed to its type, so the other endpoints must recognise it as a repeat, for example by an ID of your own in its data."
   },
   "statusActions": {
-    "400": "Fix the request before you send it again: the detail names the parameter or field that failed, and a validation failure lists the fields in `errors`. The same request gets the same answer.",
+    "400": "Fix what the detail or the operation's condition names before you send the request again: a validation failure lists the fields in `errors`. Sent unchanged, the request gets the same answer as long as that condition holds.",
     "401": "Send a valid project API key in the `X-Api-Key` header. A revoked key is refused like an unknown one: create a new key in the dashboard and use it.",
-    "404": "Check the ID or the event type, and that it belongs to the project of your API key: a resource of another project answers like one that does not exist, and so does an event whose history the retention job has deleted.",
-    "409": "Do not repeat the request unchanged. For a reused `Idempotency-Key`, send the original request again or use a new key for a new event; for the other conflicts, the condition on the operation's page says what to change first.",
-    "413": "Send a smaller request: reduce the event's `data`, or split it into several events.",
+    "404": "Check the ID or the event type, and that it belongs to the project of your API key: a resource of another project answers like one that does not exist, and so does an event whose history the retention job has deleted, or, for a replay, a delivery whose endpoint was deleted.",
+    "409": "Do not repeat the request unchanged: the condition on the operation's page says what to change first. For an event whose `Idempotency-Key` was used with other content, send the original content again, or use a new key if it is a different event.",
+    "413": "Send a smaller request body: for an event, reduce its `data` or split it into several events.",
     "415": "Send the body as JSON with the header `Content-Type: application/json`.",
     "429": "Wait as long as the `Retry-After` header says, then send the request again, with the same `Idempotency-Key` where the operation takes one.",
     "500": "The outcome is unknown. For an event or a replay, send the same request again with the same `Idempotency-Key`; for another change, read the resource before you repeat it. Quote the response's `X-Request-Id` when you contact support.",
