@@ -29,7 +29,7 @@
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { brand, origins } from '../src/brand.ts';
-import { headersFor, parseHeaders, parsePolicy, type HeaderRule } from './lib/headers-policy.ts';
+import { ASSET_CACHE_CONTROL, CSP_DIRECTIVES, headersFor, PAGE_HEADERS, parseHeaders, parsePolicy, type HeaderRule } from './lib/headers-policy.ts';
 import { report } from './lib/paths.ts';
 import { treeEntries } from './lib/tar.ts';
 
@@ -55,43 +55,88 @@ export interface DeploymentInputs {
 
 /** A path that the uploaded tree certainly does not have, for the not-found answer. */
 export const MISSING_PATH = '/check-deployment-missing-page/';
-const FORBIDDEN_SCRIPT_SOURCES = ["'unsafe-inline'", "'unsafe-eval'", "'strict-dynamic'", '*', 'data:', 'blob:', 'http:', 'https:'];
+const HASH_SOURCE = /^'sha256-[A-Za-z0-9+/=_-]+'$/;
+const REDIRECTS = [301, 302, 307, 308];
 
-/** The route a file of the tree is requested at: a/index.html -> /a/, index.html -> /. */
-export function requestPath(file: string): string {
-  if (file === 'index.html') return '/';
-  return file.endsWith('/index.html') ? `/${file.slice(0, -'index.html'.length)}` : `/${file}`;
+/** Served text in a problem: on one line, without control or line-separator characters (review L9). */
+export function clean(text: string): string {
+  return [...text].map((character) => (unsafeCharacter(character) ? '?' : character)).join('');
 }
 
-/** The problems of one policy against Section 9's invariants. */
+/** A C0 or C1 control character, or a Unicode line or paragraph separator. */
+export function unsafeCharacter(character: string): boolean {
+  const code = character.codePointAt(0)!;
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+}
+
+/**
+ * The route a file of the tree is requested at, as Cloudflare Pages serves it: a/index.html at a/,
+ * index.html at /, x.html at x (Pages redirects x.html to x); null for 404.html, which Pages serves
+ * only as the answer to a missing path (MISSING_PATH checks its bytes).
+ */
+export function requestPath(file: string): string | null {
+  if (file === '404.html') return null;
+  if (file === 'index.html') return '/';
+  if (file.endsWith('/index.html')) return `/${file.slice(0, -'index.html'.length)}`;
+  return file.endsWith('.html') ? `/${file.slice(0, -'.html'.length)}` : `/${file}`;
+}
+
+/**
+ * The problems of one served policy against Section 9, independent of the upload (security review
+ * M3): exactly the directives of CSP_DIRECTIVES, each with exactly its static sources, plus only
+ * 'sha256-...' hashes in script-src and style-src.
+ */
 export function policyInvariantProblems(policy: string, label: string): string[] {
   const problems: string[] = [];
   const { directives, duplicates } = parsePolicy(policy);
   for (const name of duplicates) problems.push(`${label}: the policy repeats ${name}`);
-  const expect = (name: string, value: string) => {
-    if (JSON.stringify(directives.get(name)) !== JSON.stringify([value])) problems.push(`${label}: ${name} must be ${value}`);
-  };
-  expect('default-src', "'none'");
-  expect('frame-ancestors', "'none'");
-  expect('object-src', "'none'");
-  expect('base-uri', "'none'");
-  for (const source of directives.get('script-src') ?? []) {
-    if (FORBIDDEN_SCRIPT_SOURCES.includes(source.toLowerCase())) problems.push(`${label}: script-src allows ${source}`);
+  for (const [name, sources] of Object.entries(CSP_DIRECTIVES)) {
+    const served = directives.get(name);
+    if (served === undefined) {
+      problems.push(`${label}: the policy lacks ${name}`);
+      continue;
+    }
+    const hashed = name === 'script-src' || name === 'style-src';
+    for (const source of served) {
+      if (!sources.includes(source) && !(hashed && HASH_SOURCE.test(source))) problems.push(`${label}: ${name} allows ${clean(source)}`);
+    }
+    for (const source of sources) if (!served.includes(source)) problems.push(`${label}: ${name} lacks ${source}`);
   }
-  if (!directives.has('script-src')) problems.push(`${label}: the policy has no script-src`);
+  for (const name of directives.keys()) {
+    if (!(name in CSP_DIRECTIVES)) problems.push(`${label}: directive ${clean(name)} is not in the reviewed policy`);
+  }
   return problems;
 }
 
-/** The problems of one response's headers against the uploaded _headers rules. */
+/** The comma-separated tokens of a header value, as a set (Cloudflare may add its own X-Robots-Tag). */
+function tokens(value: string): string {
+  return [...new Set(value.split(',').map((token) => token.trim().toLowerCase()).filter(Boolean))].sort().join(', ');
+}
+
+/**
+ * The problems of one response's headers: every header that the uploaded _headers sets for this host
+ * and path, with exactly that value; and, whatever the upload says, every header of Section 9 with
+ * its value (Cache-Control: one of the two reviewed values) and a policy that keeps Section 9.
+ */
 export function headerProblems(label: string, host: string, pathname: string, served: Map<string, string[]>, rules: HeaderRule[],
   noindexEverywhere: boolean): string[] {
   const problems: string[] = [];
   const expected = headersFor(rules, pathname, host);
-  for (const [name, value] of expected) {
+  const required = new Map(Object.entries(PAGE_HEADERS).filter(([name]) => name !== 'Cache-Control').map(([name, value]) => [name.toLowerCase(), value]));
+  for (const name of new Set([...expected.keys(), ...required.keys(), 'content-security-policy', 'cache-control'])) {
     const values = served.get(name) ?? [];
+    const want = expected.get(name) ?? required.get(name);
     if (values.length === 0) problems.push(`${label}: header ${name} is missing`);
     else if (values.length > 1) problems.push(`${label}: header ${name} is sent ${values.length} times`);
-    else if (values[0] !== value) problems.push(`${label}: header ${name} is "${values[0]}", the uploaded _headers sets "${value}"`);
+    else if (name === 'x-robots-tag' ? want !== undefined && tokens(values[0]!) !== tokens(want) : want !== undefined && values[0] !== want) {
+      problems.push(`${label}: header ${name} is "${clean(values[0]!)}", the uploaded _headers sets "${want}"`);
+    }
+    if (name === 'cache-control' && values.length === 1 && ![PAGE_HEADERS['Cache-Control'], ASSET_CACHE_CONTROL].includes(values[0]!)) {
+      problems.push(`${label}: header cache-control is "${clean(values[0]!)}", not a reviewed value`);
+    }
+    if (required.has(name) && values.length === 1 && values[0] !== required.get(name) && expected.get(name) === values[0]) {
+      problems.push(`${label}: header ${name} is "${clean(values[0]!)}", Section 9 requires "${required.get(name)}"`);
+    }
   }
   if (served.has('content-security-policy-report-only')) problems.push(`${label}: a report-only policy is sent`);
   for (const policy of served.get('content-security-policy') ?? []) problems.push(...policyInvariantProblems(policy, label));
@@ -122,7 +167,7 @@ export async function check(inputs: DeploymentInputs): Promise<string[]> {
   const noindexEverywhere = root.indexable !== true;
   const notFound = inputs.files.get('404.html');
   const requests = [...inputs.files.keys()].filter((file) => file !== '_headers').sort()
-    .map((file) => ({ pathname: requestPath(file), expected: inputs.files.get(file)!, status: 200 }));
+    .flatMap((file) => { const pathname = requestPath(file); return pathname === null ? [] : [{ pathname, expected: inputs.files.get(file)!, status: 200 }]; });
   if (notFound) requests.push({ pathname: MISSING_PATH, expected: notFound, status: 404 });
   const served = new Map<string, Buffer>();
   await pool(requests, inputs.concurrency ?? 8, async (request) => {
@@ -131,18 +176,18 @@ export async function check(inputs: DeploymentInputs): Promise<string[]> {
     try {
       response = await inputs.fetcher(new URL(request.pathname, origin).href);
     } catch (error) {
-      problems.push(`${label}: the request failed (${(error as Error).message})`);
+      problems.push(`${label}: the request failed (${clean((error as Error).message)})`);
       return;
     }
     if (response.status !== request.status) {
-      problems.push(`${label}: status ${response.status}, expected ${request.status}${response.status >= 300 && response.status < 400 ? ` (redirect to ${response.headers.get('location')?.[0] ?? '?'})` : ''}`);
+      problems.push(`${label}: status ${response.status}, expected ${request.status}${response.status >= 300 && response.status < 400 ? ` (redirect to ${clean(response.headers.get('location')?.[0] ?? '?')})` : ''}`);
       return;
     }
     if (!response.body.equals(request.expected)) {
       const scripts = (text: string) => new Set(text.match(/<script\b[^>]*>/gi) ?? []);
       const built = scripts(request.expected.toString('utf8'));
       const extra = [...scripts(response.body.toString('utf8'))].filter((tag) => !built.has(tag));
-      problems.push(`${label}: the served bytes differ from the uploaded file${extra.length > 0 ? `; injected script ${extra.join(' ')}` : ''}`);
+      problems.push(`${label}: the served bytes differ from the uploaded file${extra.length > 0 ? `; injected script ${clean(extra.join(' '))}` : ''}`);
     }
     problems.push(...headerProblems(label, origin.hostname, request.pathname, response.headers, rules, noindexEverywhere));
     if (request.pathname === '/release.json' || request.pathname === '/versions.json') served.set(request.pathname, response.body);
@@ -151,7 +196,7 @@ export async function check(inputs: DeploymentInputs): Promise<string[]> {
   if (release !== undefined) {
     const value = JSON.parse(release.toString('utf8')) as { tag?: unknown; commit?: unknown; preview?: unknown };
     if (value.tag !== inputs.tag || value.commit !== inputs.commit || value.preview !== false) {
-      problems.push(`deployment: ${origin.host}/release.json names ${String(value.tag)} at ${String(value.commit)}, expected ${inputs.tag} at ${inputs.commit}`);
+      problems.push(`deployment: ${origin.host}/release.json names ${clean(String(value.tag))} at ${clean(String(value.commit))}, expected ${inputs.tag} at ${inputs.commit}`);
     }
   } else if (!inputs.files.has('release.json')) {
     problems.push('deployment: the uploaded tree has no release.json');
@@ -162,10 +207,8 @@ export async function check(inputs: DeploymentInputs): Promise<string[]> {
       problems.push(`deployment: ${origin.host}/versions.json does not record ${inputs.tag}'s artefact ${inputs.artefactSha256}`);
     }
   }
-  return problems.sort();
+  return [...new Set(problems)].sort();
 }
-
-const REDIRECTS = [301, 302, 307, 308];
 
 /**
  * The origins that production serves, for the check-production job (Section 8.4): the project's
@@ -174,6 +217,12 @@ const REDIRECTS = [301, 302, 307, 308];
  * as well whenever it answers at all, so the custom domain is checked from the moment the maintainer
  * attaches it. A docs host that does not resolve yet is skipped unless pages.dev redirects to it.
  */
+/** Whether a request failed because its host name does not resolve (fetch's cause, or the message). */
+function unresolved(error: unknown): boolean {
+  const failure = error as { code?: unknown; message?: unknown; cause?: { code?: unknown } };
+  return [failure.code, failure.cause?.code].includes('ENOTFOUND') || /\bENOTFOUND\b/.test(String(failure.message ?? ''));
+}
+
 export async function productionOrigins(pagesOrigin: string, docsOrigin: string, fetcher: Fetcher): Promise<string[]> {
   const pagesUrl = `${pagesOrigin}/release.json`;
   const pages = await fetcher(pagesUrl);
@@ -188,7 +237,8 @@ export async function productionOrigins(pagesOrigin: string, docsOrigin: string,
   try {
     await fetcher(`${docsOrigin}/release.json`);
   } catch (error) {
-    if (redirected) throw error;
+    // Only a name that does not resolve yet means "not attached"; any other failure fails (review L3).
+    if (redirected || !unresolved(error)) throw error;
     return [pagesOrigin];
   }
   return redirected ? [docsOrigin] : [pagesOrigin, docsOrigin];

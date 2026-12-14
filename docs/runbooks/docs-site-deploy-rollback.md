@@ -68,7 +68,7 @@ artifact is kept 90 days; the SHA-256 is in the run's `build` job output and the
 ```shell
 gh run download 18234567890 --name docs-dist --dir /tmp/docs-dist
 node scripts/assemble-versions.ts unpack --archive /tmp/docs-dist/docs-dist.tar --sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 --out /tmp/docs-site-check
-node scripts/check-deployment.ts --production --site /tmp/docs-site-check --tag v0.3.3 --commit 0123456789abcdef0123456789abcdef01234567
+node scripts/check-deployment.ts --production --site /tmp/docs-site-check --tag v0.4.0 --commit 0123456789abcdef0123456789abcdef01234567
 ```
 
 The project's deployments, with Wrangler from the deploy lock file and the maintainer's own Wrangler
@@ -99,7 +99,12 @@ Each item is a setting outside the repository; record the date in the table at t
 4. The environment `docs-prod`: deployment branches `main` only; the secrets `CLOUDFLARE_API_TOKEN`
    and `CLOUDFLARE_ACCOUNT_ID`; the variable `CLOUDFLARE_PAGES_PROJECT=hookrelay-docs`; **the
    maintainer as the required reviewer** (D-DD26), so every run waits for an approval before
-   `deploy-preview` and again before `deploy-production`.
+   `deploy-preview` and again before `deploy-production`; "Allow administrators to bypass
+   configured protection rules" **off** (it is on by default and would let an administrator skip
+   the reviewer). The variable must equal `brand.pagesProject` in `docs-site/src/brand.ts`: the
+   deploy step uploads to the variable's project, while the checks and the `pages.dev` rules of
+   `_headers` use the brand's, so a difference fails `check-preview` and production is never
+   deployed (fail closed, but the preview upload went to the other project).
 5. No repository or organisation secret has either name (the names only, never values):
    `gh secret list` and `gh secret list --env docs-prod`.
 6. `main` branch protection and the tag rulesets of [release-process.md](../release-process.md)
@@ -107,14 +112,16 @@ Each item is a setting outside the repository; record the date in the table at t
 
 ### Deploy a release
 
-1. The release's tag is on `main` and contains step DD.5 (the guard refuses an earlier tree; v0.3.3
+1. The release's tag is on `main` and contains step DD.5 (the guard refuses an earlier tree; v0.4.0
    is the first deployable release), and Verify passed on the tag's push to `main`, including
    `docs-site-quickstart` (the `quickstart-evidence` job reads it).
-2. Actions, "Docs deploy", "Run workflow" on `main`: `release_tag` the tag (for example `v0.3.3`),
+2. Actions, "Docs deploy", "Run workflow" on `main`: `release_tag` the tag (for example `v0.4.0`),
    `docs_commit` empty. For an erratum, `docs_commit` is the full SHA of the merged erratum commit on
    `main`; the guard refuses it unless `docs-site/` differs from the tag's only in
-   `docs-site/src/content/` and `docs-site/samples/`, and the changelog check refuses any change to
-   the release's own changelog.
+   `docs-site/src/content/`, `docs-site/samples/` and `docs-site/deploy/` (the deploy project at the
+   erratum commit is never used), and the changelog check refuses any change to the release's own
+   changelog. An erratum is still code: MDX pages import components and run at build time, so its
+   pull request is reviewed as code.
 3. `guard`, `quickstart-evidence`, `gates` and `build` run. Approve `deploy-preview` in the run when
    it waits. `check-preview` then checks `https://release-check.hookrelay-docs.pages.dev`; the
    Wrangler log of `deploy-preview` also names the deployment's own URL.
@@ -209,13 +216,41 @@ Every 90 days, and at once after any suspected exposure:
    new one.
 4. Record the date (never the token) in the table at the end.
 
+### When production and the release's artefact disagree
+
+The served `versions.json` records the SHA-256 of every kept version's artefact, and every later
+build checks the artefacts attached to the releases against it. Two events leave them apart: a
+rollback past an erratum (production serves the earlier artefact's SHA-256 while the release holds
+the erratum's), and a run whose `attach-artefact` failed after production went live. The next
+build that keeps that release then stops with "the artefact's SHA-256 ... differs". Recover in one
+of two ways, and record it:
+
+- roll forward: deploy the erratum (or the release) again, so production serves what is attached;
+- or re-attach the artefact of the deployment that production serves: download its run's
+  `docs-release` artifact (kept 90 days; `gh run download 18234567890 --name docs-release`), check its
+  SHA-256 against the served `versions.json`, and attach it with `gh release upload v0.4.0
+  docs-site-v0.4.0.tar docs-site-v0.4.0.tar.sha256 --clobber` (a maintainer action with write access).
+
+### Verify at the first deployment
+
+The check encodes what Cloudflare documents; four behaviours are confirmed only by the first real
+deployment, and the result is recorded in the table at the end:
+
+- Cloudflare adds its own `X-Robots-Tag: noindex` to preview deployments; the check accepts the
+  value repeated (`noindex, noindex`) but nothing else.
+- Pages redirects `/x.html` to `/x`: the check requests `404.html` only as the answer to a missing
+  path, and any other `x.html` at `/x`.
+- The `_headers` rules apply to the not-found answer as well (the check requires the headers there).
+- Cloudflare adds no `Strict-Transport-Security` or other security header of its own that differs
+  from Section 9's (the check requires one value per header).
+
 ### When Cloudflare is unavailable
 
 The product is unaffected. The documentation's fallback is the repository (`docs/openapi.yaml`,
-`docs/receiving-webhooks.md`) and the release artefact: `gh release download v0.3.3 --pattern
-'docs-site-v0.3.3.tar*'`, checked against its `.sha256` and the SHA-256 in the last run's summary.
+`docs/receiving-webhooks.md`) and the release artefact: `gh release download v0.4.0 --pattern
+'docs-site-v0.4.0.tar*'`, checked against its `.sha256` and the SHA-256 in the last run's summary.
 That artefact is the release's archived copy, built for its `/vX.Y/` prefix; an emergency re-host
-serves it under that path (for example `/v0.3/`) on any static host with the headers of its
+serves it under that path (for example `/v0.4/`) on any static host with the headers of its
 `_headers` file, or serves a run's `docs-dist` combined tree (90 days) at the root. This is a manual
 procedure, not an automatic failover.
 

@@ -91,7 +91,7 @@ export interface AuditSettings {
 }
 
 /** What a run audits, from the build's release.json: its indexable flag decides the skipped audit, never its preview flag. */
-export function auditSettings(release: { indexable?: unknown }): AuditSettings {
+export function auditSettings(release: Readonly<Record<string, unknown>>): AuditSettings {
   if (typeof release.indexable !== 'boolean') throw new Error('does not say whether the build is indexable; rebuild the site');
   return { indexable: release.indexable, skippedAudits: skippedAudits(release.indexable) };
 }
@@ -243,7 +243,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (release === null) {
     return report('lighthouse', [`lighthouse: ${values.dist} has no release.json; build the site first`]);
   }
-  const releaseFile = JSON.parse(release.toString('utf8')) as { preview?: unknown };
+  const releaseFile = JSON.parse(release.toString('utf8')) as Record<string, unknown>;
   let settings: AuditSettings;
   try {
     settings = auditSettings(releaseFile);

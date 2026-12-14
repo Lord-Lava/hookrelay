@@ -7,6 +7,7 @@ import copy
 import datetime
 import importlib.util
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,12 +97,15 @@ class CheckDocsSiteTest(unittest.TestCase):
             'docs-site/src/components/Claim.astro': '<span>{text}</span>\n',
             'docs-site/deploy/.nvmrc': '26.15.0\n',
             'docs-site/deploy/.npmrc': NPMRC,
+            'docs-site/deploy/audit-exceptions.json': '[]\n',
         }
 
     def tearDown(self):
         self.directory.cleanup()
 
     def violations(self):
+        shutil.rmtree(self.root)
+        self.root.mkdir()
         files = dict(self.files)
         files['docs-site/package.json'] = json.dumps(self.package)
         files['docs-site/package-lock.json'] = json.dumps(self.lock)
@@ -221,6 +225,18 @@ class CheckDocsSiteTest(unittest.TestCase):
                 self.reset()
                 change()
                 self.assertViolation(11, fragment)
+
+    def test_givenDeployAuditExceptionMissingOrExpired_whenChecked_thenViolation(self):
+        # The deploy jobs' tree has its own audit gate and exceptions (security review M4)
+        expired = dict(EXCEPTION, expires='2026-12-01', reviewBy='2026-11-30')
+        for text, fragment in (('[' + json.dumps(expired) + ']\n', 'expired on 2026-12-01'), (None, 'file is missing')):
+            with self.subTest(fragment):
+                self.reset()
+                if text is None:
+                    del self.files['docs-site/deploy/audit-exceptions.json']
+                else:
+                    self.files['docs-site/deploy/audit-exceptions.json'] = text
+                self.assertViolation(9, fragment)
 
     def test_givenNoDeployProject_whenChecked_thenViolation(self):
         self.deploy_package = None

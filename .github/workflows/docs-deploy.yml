@@ -14,9 +14,11 @@ name: Docs deploy
 #                       docs-site-quickstart and build jobs succeeded (the scripted quickstart against
 #                       the full stack, which this workflow does not run itself);
 #   gates               the docs-site gates (docs-site-gates.yml) on C with R's contract, no secrets;
-#   build               the only job that runs repository build code: R's latest build, the kept older
+#   build               the job that builds the upload from repository code (gates and the check jobs
+#                       also run repository code; none of them holds a secret): R's latest build, the kept older
 #                       versions from their GitHub releases' artefacts (checked against the served
-#                       versions.json), every gate, the combined tree, Trivy's secret scan, then the
+#                       versions.json), every gate, the combined tree, Trivy's secret scan of it and of
+#                       R's archived copy, then the
 #                       upload (docs-dist) and R's release artefact (docs-release) as this run's
 #                       artifacts with their SHA-256 values as outputs;
 #   deploy-preview      (docs-prod, the maintainer approves) uploads docs-dist with Wrangler from the
@@ -184,6 +186,16 @@ jobs:
           set -euo pipefail
           mkdir -p build/older
           node scripts/assemble-versions.ts served --out build/served-versions.json
+          if [ ! -f build/served-versions.json ]; then
+            # No deployment serves a versions.json: only the first deployment may say so. Once any
+            # release has a documentation artefact, a missing manifest would drop every kept version
+            # and the backport guard, so the build stops (security review L2).
+            assets=$(gh api --paginate "repos/$REPOSITORY/releases?per_page=100" --jq '.[].assets[].name')
+            if grep -Eq '^docs-site-v[0-9]+\.[0-9]+\.[0-9]+\.tar$' <<<"$assets"; then
+              echo "::error::build: production serves no versions.json, but a release already has a documentation artefact"
+              exit 1
+            fi
+          fi
           if [ -f build/served-versions.json ]; then
             for tag in $(node scripts/assemble-versions.ts select --release "$RELEASE_TAG" --served-manifest build/served-versions.json); do
               gh release download "$tag" --repo "$REPOSITORY" --dir build/older \
@@ -202,8 +214,8 @@ jobs:
           else
             scripts/build-release.sh
           fi
-      - name: Scan the combined tree for secrets (pinned Trivy)
-        run: ../scripts/docs-site-secret-scan.sh build/release/site
+      - name: Scan the combined tree and the release artefact's tree for secrets (pinned Trivy)
+        run: ../scripts/docs-site-secret-scan.sh build/release
       - name: Refuse an artefact that differs from the one already attached to the release (unless an erratum)
         # A redeploy of the same commit builds the same bytes; only an erratum replaces R's artefact.
         env:
@@ -216,7 +228,8 @@ jobs:
           set -euo pipefail
           file="docs-site-$RELEASE_TAG.tar"
           built=$(cut -d' ' -f1 "build/release/$file.sha256")
-          if gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json assets --jq '.assets[].name' | grep -qx "$file"; then
+          assets=$(gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json assets --jq '.assets[].name')
+          if grep -qx "$file" <<<"$assets"; then
             mkdir -p build/attached
             gh release download "$RELEASE_TAG" --repo "$REPOSITORY" --dir build/attached --pattern "$file"
             attached=$(sha256sum "build/attached/$file" | cut -d' ' -f1)
@@ -291,7 +304,7 @@ jobs:
           if tar -tf "$archive" | grep -Eq '^/|(^|/)\.\.(/|$)'; then echo "::error::the upload holds a path outside its tree"; exit 1; fi
           mkdir "$site"
           tar -xf "$archive" -C "$site" --no-same-owner --no-same-permissions
-          forbidden=$( (find "$site" \( -name _worker.js -o -name _routes.json -o -name 'wrangler.*' -o -name .npmrc -o -type l \) -print; \
+          forbidden=$( (find "$site" \( -name _worker.js -o -name _routes.json -o -name 'wrangler.*' -o -name .npmrc -o -name _redirects -o -type l \) -print; \
             find "$site" -mindepth 1 -maxdepth 1 -name functions -print) | sort)
           if [ -n "$forbidden" ]; then echo "::error::the upload holds server code or configuration: $forbidden"; exit 1; fi
       - name: Deploy the upload to the preview branch release-check
@@ -389,7 +402,7 @@ jobs:
           if tar -tf "$archive" | grep -Eq '^/|(^|/)\.\.(/|$)'; then echo "::error::the upload holds a path outside its tree"; exit 1; fi
           mkdir "$site"
           tar -xf "$archive" -C "$site" --no-same-owner --no-same-permissions
-          forbidden=$( (find "$site" \( -name _worker.js -o -name _routes.json -o -name 'wrangler.*' -o -name .npmrc -o -type l \) -print; \
+          forbidden=$( (find "$site" \( -name _worker.js -o -name _routes.json -o -name 'wrangler.*' -o -name .npmrc -o -name _redirects -o -type l \) -print; \
             find "$site" -mindepth 1 -maxdepth 1 -name functions -print) | sort)
           if [ -n "$forbidden" ]; then echo "::error::the upload holds server code or configuration: $forbidden"; exit 1; fi
       - name: Deploy the upload to the production branch main
@@ -473,7 +486,8 @@ jobs:
             && [ "$(cut -d' ' -f1 "$file.sha256")" = "$RELEASE_SHA256" ] \
             || { echo "::error::the release artefact does not have the SHA-256 that the build job recorded"; exit 1; }
           attached=''
-          if gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json assets --jq '.assets[].name' | grep -qx "$file"; then
+          assets=$(gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json assets --jq '.assets[].name')
+          if grep -qx "$file" <<<"$assets"; then
             mkdir "$RUNNER_TEMP/attached"
             gh release download "$RELEASE_TAG" --repo "$REPOSITORY" --dir "$RUNNER_TEMP/attached" --pattern "$file"
             attached=$(sha256sum "$RUNNER_TEMP/attached/$file" | cut -d' ' -f1)

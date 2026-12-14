@@ -155,16 +155,17 @@ export function headersLimitProblems(headers: string): string[] {
 
 /**
  * The files of a tree that would make Cloudflare Pages run code or read a configuration instead of
- * serving static files (Section 8.6): a _worker.js file or directory, _routes.json, a functions/
- * directory at the root, any wrangler.* file, and an .npmrc. Paths relative to the tree, directories
- * with a trailing slash, sorted.
+ * serving static files (Section 8.6): a _worker.js file or directory, _routes.json, a _redirects
+ * file (redirects the upload does not show; security review L1), a functions/ directory at the root,
+ * any wrangler.* file, and an .npmrc. Paths relative to the tree, directories with a trailing slash,
+ * sorted.
  */
 export function forbiddenFiles(directory: string): string[] {
   const found: string[] = [];
   const walk = (current: string, relative: string) => {
     for (const entry of readdirSync(current, { withFileTypes: true }) as Dirent[]) {
       const name = relative === '' ? entry.name : `${relative}/${entry.name}`;
-      const forbidden = entry.name === '_worker.js' || entry.name === '_routes.json' || /^wrangler\./.test(entry.name)
+      const forbidden = entry.name === '_worker.js' || entry.name === '_routes.json' || entry.name === '_redirects' || /^wrangler\./.test(entry.name)
         || entry.name === '.npmrc' || (relative === '' && entry.name === 'functions' && entry.isDirectory());
       if (forbidden) found.push(entry.isDirectory() ? `${name}/` : name);
       else if (entry.isDirectory()) walk(path.join(current, entry.name), name);

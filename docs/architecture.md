@@ -5394,12 +5394,13 @@ amendment; the admissions and decisions D-DD31 and D-DD32, which the maintainer 
 *Amendment (step DD.5, 2026-12-15): hosting and headers as deployed.* Only the maintainer deploys,
 by dispatching `.github/workflows/docs-deploy.yml` on `main` (D-DD25: `release.yml` does not start
 it). Its jobs: `guard` (inputs read only through `env`; the tag and an optional erratum commit
-resolved and proven on `main`; an erratum may change only `docs-site/src/content/` and
-`docs-site/samples/`; the build date is the docs commit's committer date, so a redeploy builds the
+resolved and proven on `main`; an erratum may change only `docs-site/src/content/`,
+`docs-site/samples/` and the unused `docs-site/deploy/`, and is reviewed as code, because MDX pages
+import components and run at build time; the build date is the docs commit's committer date, so a redeploy builds the
 same bytes), `quickstart-evidence` (`actions: read`: a successful Verify run of the docs commit's push
 whose `docs-site-quickstart` and `build` jobs passed), `gates` (the reusable gates with the docs commit
-and the release's contract, no secrets), `build` (the only job that runs repository build code, with
-`contents: read` and no secret: `scripts/build-release.sh`, the kept older versions downloaded from
+and the release's contract, no secrets), `build` (which builds the upload from repository code, with
+`contents: read` and no secret, as the gates and the check jobs also run repository code without one: `scripts/build-release.sh`, the kept older versions downloaded from
 their releases and checked against the served `versions.json`, Trivy's secret scan of the combined
 tree, the upload and the release artefact as this run's artifacts), `deploy-preview` and
 `deploy-production` (`docs-prod`, each behind the required reviewer: a sparse checkout of the
@@ -5407,12 +5408,15 @@ workflow's own `docs-site/deploy/`, Wrangler 4.173.1 from its own lock file inst
 `npm ci --ignore-scripts`, this run's upload checked against `build`'s SHA-256 and unpacked by the
 shell, and `wrangler pages deploy` from an empty working directory to the branch `release-check`,
 then to `main`), `check-preview` and `check-production` (the post-deploy check,
-`docs-site/scripts/check-deployment.ts`: every file of the upload, its bytes, its headers by host and
-path, Section 9's invariants, `noindex`, the served `release.json` and `versions.json`), and
+`docs-site/scripts/check-deployment.ts`: every file of the upload at its served path, its bytes, its
+headers by host and path, and, whatever the upload says, Section 9's headers and a policy with
+exactly its directives and static sources, `noindex`, the served `release.json` and `versions.json`), and
 `attach-artefact` (the only `contents: write` job, without a checkout: the release artefact and its
 `.sha256` attached to the release, replaced only by an erratum). `scripts/test_docs_deploy_isolation.py`
-holds the triggers, permissions, environments, the deploy jobs' six-step allowlist, the secret uses,
-the input handling, the checkouts and the pins, and runs in Verify's `checks` job. There is no
+holds the triggers, permissions, environments, the deploy jobs' six-step allowlist (step 5 and the
+Wrangler command exactly), the secret uses, the input handling, the checkouts and the pins, after
+refusing any YAML form outside the subset its reader reads correctly (fail closed), and runs in
+Verify's `checks` job; the gates' `docs-site-deploy-tools` job audits the Wrangler tree. There is no
 automatic rollback: Wrangler has no Pages rollback command, so the runbook
 (`docs/runbooks/docs-site-deploy-rollback.md`) rolls back in the dashboard, and an automatic job
 waits until Cloudflare's rollback API has been verified. The policy itself is unchanged; the

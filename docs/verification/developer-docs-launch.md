@@ -23,7 +23,7 @@ deploys that change, and re-runs the post-deploy check on `https://docs.hook-rel
 
 | Item | Value |
 |---|---|
-| Release tag | not yet (the first deployable release is v0.3.3, the first whose `docs-site/` has step DD.5) |
+| Release tag | not yet (the first deployable release is v0.4.0, the first whose `docs-site/` has step DD.5) |
 | Docs commit | not yet |
 | "Docs deploy" run | not yet |
 | Production deployment (Cloudflare) | not yet |

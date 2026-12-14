@@ -243,7 +243,7 @@ dashboard's pixels show the brand and no text check can read them.
   kept and refuses a release older than its latest; a combined `_headers` gives each older
   version its own policy and `noindex`; `versions.json` lists every version with its artefact's
   SHA-256, and each version has its own `release.json`. It refuses server code or configuration
-  (`_worker.js`, `_routes.json`, `functions/`, `wrangler.*`, `.npmrc`) and symbolic links.
+  (`_worker.js`, `_routes.json`, `_redirects`, `functions/`, `wrangler.*`, `.npmrc`) and symbolic links.
 
 ## Deploy
 

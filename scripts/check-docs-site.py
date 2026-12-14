@@ -24,8 +24,9 @@ scripts/check-frontend.py) applied to docs-site/ with this site's allowlists:
                        than exactly wrangler, any devDependencies or scripts, or an .npmrc without
                        ignore-scripts=true and registry=https://registry.npmjs.org/
 
-Rules 1 to 5, 7, 8 and 10 apply to docs-site/deploy/ too, with its own install-script allowlist (the
-packages whose scripts never run there: npm ci --ignore-scripts in the deploy jobs).
+Rules 1 to 5 and 7 to 10 apply to docs-site/deploy/ too, with its own install-script allowlist (the
+packages whose scripts never run there: npm ci --ignore-scripts in the deploy jobs) and its own
+audit-exceptions.json (the audit gate of the docs-site-deploy-tools job).
 
 The third-party notices of the shipped JavaScript and CSS are produced and checked by the site's
 build (docs-site/scripts/third-party-notices.ts fails the build on a gap). --summary writes
@@ -135,11 +136,11 @@ def check(root, today=None):
         npm_lock_policy.check_lock(SITE, lock, LICENCE_POLICY, INSTALL_SCRIPT_ALLOWLIST, violations)
     check_sources(site, violations)
     npm_lock_policy.check_exceptions(root, SITE, today, violations)
-    check_deploy(root, violations)
+    check_deploy(root, today, violations)
     return violations
 
 
-def check_deploy(root, violations):
+def check_deploy(root, today, violations):
     """Rules 1 to 5, 7, 8, 10 and 11 for docs-site/deploy/."""
     directory = root / DEPLOY
     package = read_json(root, f'{DEPLOY}/package.json', violations, 1)
@@ -160,6 +161,7 @@ def check_deploy(root, violations):
             violations.append(Violation(11, f'{DEPLOY}/.npmrc', f'does not set {required}'))
     if isinstance(lock, dict):
         npm_lock_policy.check_lock(DEPLOY, lock, DEPLOY_LICENCE_POLICY, DEPLOY_INSTALL_SCRIPT_ALLOWLIST, violations)
+    npm_lock_policy.check_exceptions(root, DEPLOY, today, violations)
 
 
 def main(argv=None):

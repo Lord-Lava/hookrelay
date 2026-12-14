@@ -143,13 +143,13 @@ describe('documentation versions', () => {
   test('givenTreeWithServerCodeOrConfiguration_whenChecked_thenEachRefused', () => {
     // Given: every file that would make Cloudflare Pages run code or read a configuration (Section 8.6)
     const directory = tree({ 'index.html': '<p>x</p>', '_worker.js': '', '_routes.json': '{}', 'functions/api.js': '',
-      'wrangler.toml': '', 'v0.3/wrangler.json': '{}', 'v0.3/.npmrc': '', 'v0.3/_worker.js/index.js': '' });
+      'wrangler.toml': '', 'v0.3/wrangler.json': '{}', 'v0.3/.npmrc': '', 'v0.3/_worker.js/index.js': '', '_redirects': '/a https://x.example 302' });
 
     // When
     const found = forbiddenFiles(directory);
 
     // Then
-    assert.deepEqual(found, ['_routes.json', '_worker.js', 'functions/', 'v0.3/.npmrc', 'v0.3/_worker.js/', 'v0.3/wrangler.json', 'wrangler.toml']);
+    assert.deepEqual(found, ['_redirects', '_routes.json', '_worker.js', 'functions/', 'v0.3/.npmrc', 'v0.3/_worker.js/', 'v0.3/wrangler.json', 'wrangler.toml']);
   });
 
   test('givenTreeWithASymbolicLinkOrServerCode_whenPacked_thenRefusedOtherwiseHashed', () => {

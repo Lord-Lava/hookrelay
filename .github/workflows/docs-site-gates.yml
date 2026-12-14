@@ -27,6 +27,8 @@ name: Docs site gates
 # pinned Playwright image, then Lighthouse (the scores and budget of Section 10) on every page in
 # the same image's Chromium, after a self-test that must fail an over-budget fixture page;
 # Lighthouse results stay in the job's artifacts and are never uploaded anywhere else.
+# docs-site-deploy-tools installs the deploy jobs' Wrangler tree (docs-site/deploy/, step DD.5) the
+# same way and runs its signature check, npm ls --all and the audit gate.
 # ASTRO_TELEMETRY_DISABLED=1 everywhere; no npm cache is restored.
 on:
   workflow_call:
@@ -215,3 +217,31 @@ jobs:
             docs-site/build/e2e/
             docs-site/build/lighthouse/
           retention-days: 14
+  docs-site-deploy-tools:
+    # The deploy jobs' Wrangler tree (docs-site/deploy/, step DD.5), installed as those jobs install
+    # it, then its registry signatures and provenance, a consistent tree and the audit gate with its
+    # own audit-exceptions.json (security review M4). Nothing here holds a secret or deploys.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: docs-site/deploy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.docs_commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: docs-site/deploy/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked Wrangler tree without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Verify the registry signatures and provenance attestations of the installed packages
+        run: npm audit signatures
+      - name: Require a consistent tree (no invalid, missing or extraneous package, no unmet peer)
+        run: npm ls --all
+      - name: Fail on any HIGH or CRITICAL npm advisory without a valid, expiring exception
+        run: node ../../frontend/scripts/audit-gate.mjs
