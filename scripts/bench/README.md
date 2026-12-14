@@ -66,7 +66,8 @@ early). A non-2xx status is counted, never raised. It is rewritten every 10 s wh
 runs and at the end, each time by renaming a complete file over it.
 
 Per-request records (game day R9.2-D7): one JSON line per request, appended and flushed at once, so
-they survive a killed generator: `seq`, `run`, `tenant`, `scheduledAt` and `startedAt` (UTC,
+the records written before a kill survive it (the requests in flight at the kill, at most
+`--concurrency`, have none): `seq`, `run`, `tenant`, `scheduledAt` and `startedAt` (UTC,
 milliseconds), `durationMs`, `status` (or null), `errorClass` and `error` (the exception's type and
 the operating system's or TLS library's fixed reason; never the key, a header value, a body or bytes
 the peer sent). With `--fail-fast` the generator prints one `STOP` line (sequence, start time,
@@ -77,8 +78,8 @@ Memory (game day R9.2-D8) is bounded whatever the run's length: counters, at mos
 requests per worker, one TLS context per run and four latency sketches. A sketch keeps the exact
 count, minimum, maximum and mean and counts the values in logarithmic buckets of relative width
 0.2 %; its nearest-rank percentile is the representative of the bucket that holds that rank, within
-0.1 % of the exact nearest-rank sample (values up to 0.001 ms count as 0 ms), and the minimum and
-maximum are returned exactly. Measured with a loopback stub answering `202`, 16 workers, Python
+0.1 % of the exact nearest-rank sample (before the report's rounding to 0.001 ms; values up to
+0.001 ms count as 0 ms), and the minimum and maximum are returned exactly. Measured with a loopback stub answering `202`, 16 workers, Python
 3.13 on Linux, peak RSS from `getrusage` of the generator process: 21,000 requests at 10 per second
 (GD-1's rate and length) 27.4 MiB, against 63.0 MiB before the change; at 350 per second, 2,100
 and 21,000 requests 27.7 and 27.8 MiB, against 27.0 and 62.8 MiB before (it kept every request's

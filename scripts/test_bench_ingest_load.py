@@ -540,6 +540,46 @@ class RequestRecordTest(unittest.TestCase):
         self.assertEqual(report['runs'][0]['requests'], len(records))
         self.assertIn('status interrupted', stderr)
 
+    def test_givenKeyWithLineBreakOrSpace_whenRun_thenExitsTwoWithoutPrintingIt(self):
+        # Given: keys a header cannot carry (a CRLF key file, a pasted space); http.client would
+        # raise an exception whose message holds the key
+        for key in (API_KEY + '\r', API_KEY + '\r\n', 'hr live ' + API_KEY):
+            with self.subTest(key=repr(key[-3:])), _Server() as server, \
+                    tempfile.TemporaryDirectory() as directory, \
+                    unittest.mock.patch.dict('os.environ', {'BENCH_TEST_KEY': key}), \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                # When
+                status = ingest_load.main(['--base', server.base, '--key-env', 'BENCH_TEST_KEY',
+                                           '--rate', '20', '--duration', '0.2',
+                                           '--out', str(Path(directory) / 'report.json')])
+
+                # Then: refused before any request, and neither the key nor its parts printed
+                self.assertEqual(status, 2)
+                self.assertEqual(server.count, 0)
+                self.assertNotIn(API_KEY, stderr.getvalue())
+                self.assertIn('API key', stderr.getvalue())
+
+    def test_givenInternalErrorCarryingTheKey_whenRun_thenReportFailedAndStderrWithoutTheKey(self):
+        # Given: an unexpected failure on a worker whose message holds the key
+        def explode(*arguments):
+            raise RuntimeError('unexpected ' + API_KEY)
+
+        with _Server() as server, tempfile.TemporaryDirectory() as directory, \
+                unittest.mock.patch.object(ingest_load.Sender, 'send', explode):
+            out = Path(directory) / 'report.json'
+
+            # When
+            status, stderr = _main('--base', server.base, '--rate', '50', '--duration', '0.2',
+                                   '--out', str(out))
+            text = out.read_text(encoding='utf-8')
+
+        # Then: a failed report, exit 1, the exception's class and place but never its message
+        self.assertEqual(status, 1)
+        self.assertEqual(json.loads(text)['status'], 'failed')
+        self.assertIn('internal error RuntimeError at ', stderr)
+        self.assertNotIn(API_KEY, stderr)
+        self.assertNotIn(API_KEY, text)
+
     def test_givenInvalidTenantOrSamePaths_whenParsed_thenRejected(self):
         for arguments in (['--tenant', 'a b'], ['--tenant', 'x' * 33], ['--tenant', 'a;rm'],
                           ['--requests-out', 'report.json']):

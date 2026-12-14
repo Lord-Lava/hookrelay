@@ -16,7 +16,8 @@ API key.
 
 Per-request record (R9.2-D7). Every request is appended to a JSON Lines sidecar (--requests-out;
 by default the report's path with the suffix .requests.jsonl) and flushed at once, so the records
-of a generator that is killed survive it. One record holds seq (a sequence number, monotonic in
+written before a kill survive it (the requests still in flight then, at most --concurrency, have
+none, although the server may have accepted them). One record holds seq (a sequence number, monotonic in
 schedule order over the whole process), run, tenant (--tenant), scheduledAt and startedAt (UTC,
 millisecond precision), durationMs (from the start of the request, connecting included, to its
 end), status (the HTTP status, or null), errorClass and error (the exception's type and the
@@ -35,9 +36,9 @@ scheduled requests not yet sent (at most PENDING_PER_WORKER per worker; a slower
 send delay) and four latency sketches, and all workers share one TLS context. A sketch keeps the
 exact count, minimum, maximum and mean, and counts values in logarithmic buckets whose
 representative lies within SKETCH_RELATIVE_ACCURACY (0.1 %) of every value in its bucket
-(DDSketch's construction), so its nearest-rank percentile is within 0.1 % of the exact one; values
-at or below SKETCH_LOW_MS are counted together and reported as 0 ms, clamped to the exact minimum
-and maximum.
+(DDSketch's construction), so its nearest-rank percentile is within 0.1 % of the exact one (the
+report rounds to 0.001 ms); values at or below SKETCH_LOW_MS are counted together and reported as
+0 ms, clamped to the exact minimum and maximum.
 
 Use it only against a disposable stack (docs/capacity/README.md), never against a shared or
 production deployment. Plain http:// is accepted only for a loopback host (localhost, 127.0.0.0/8,
@@ -65,6 +66,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -89,6 +91,8 @@ SKETCH_LOW_MS = 0.001
 MAX_ERROR_MESSAGE = 160
 EXIT_STOPPED = 3
 TENANT_LABEL = re.compile(r'[A-Za-z0-9._-]{1,32}')
+# What an API key may hold: visible ASCII, which an HTTP header value carries unchanged.
+HEADER_TOKEN = re.compile(r'[!-~]+')
 ERROR_CLASSES = ('connect_timeout', 'read_timeout', 'connection_refused', 'connection_reset',
                  'tls', 'dns', 'other')
 REQUESTS_SUFFIX = '.requests.jsonl'
@@ -393,7 +397,8 @@ class Stop:
 
     def __init__(self):
         self._event = threading.Event()
-        self._lock = threading.Lock()
+        # Reentrant: a second signal can arrive while the main thread's handler holds it
+        self._lock = threading.RLock()
         self.reason = None
 
     def request(self, reason):
@@ -812,8 +817,8 @@ def parse_arguments(argv):
     parser.add_argument('--out', type=Path, required=True, help='JSON report path')
     parser.add_argument('--requests-out', type=Path,
                         help=f'per-request JSON Lines path (default: --out with {REQUESTS_SUFFIX})')
-    parser.add_argument('--tenant', help='label written into every request record, for example a '
-                                         '([A-Za-z0-9._-], at most 32 characters)')
+    parser.add_argument('--tenant', help='label written into every request record, such as the '
+                                         'tenant a or b: 1 to 32 of A-Z a-z 0-9 . _ -')
     parser.add_argument('--fail-fast', action='store_true',
                         help=f'stop at the first response other than {ACCEPTED_STATUS} or the first '
                              f'request error and exit with status {EXIT_STOPPED}')
@@ -840,6 +845,11 @@ def main(argv=None):
     api_key = args.key if args.key is not None else os.environ.get(args.key_env, '')
     if not api_key:
         print('ingest_load: no API key (empty --key or unset --key-env variable)', file=sys.stderr)
+        return 2
+    if not HEADER_TOKEN.fullmatch(api_key):
+        # http.client would refuse the header with an exception that quotes the key
+        print('ingest_load: the API key holds whitespace or a control character, which a header '
+              'cannot carry (the key is not printed)', file=sys.stderr)
         return 2
     try:
         target = Target.parse(args.base)
@@ -900,6 +910,7 @@ def main(argv=None):
     status = 'failed'
     previous = {}
     log = None
+    failure = None
     try:
         previous = {number: signal.signal(number, on_signal)
                     for number in (signal.SIGTERM, signal.SIGINT)}
@@ -908,10 +919,9 @@ def main(argv=None):
         print(f'ingest_load: started {timeline.now()}; requests recorded in {args.requests_out}',
               file=sys.stderr)
         failure = _on_driver_thread(lambda: drive(log))
-        if failure is not None:
-            raise failure
-        reason = (stop.reason or {}).get('reason')
-        status = {'fail-fast': 'stopped', 'signal': 'interrupted'}.get(reason, 'complete')
+        if failure is None:
+            reason = (stop.reason or {}).get('reason')
+            status = {'fail-fast': 'stopped', 'signal': 'interrupted'}.get(reason, 'complete')
     finally:
         if log is not None:
             log.close()
@@ -919,6 +929,13 @@ def main(argv=None):
         for number, handler in previous.items():
             signal.signal(number, handler)
     print(f'ingest_load: report written to {args.out} (status {status})', file=sys.stderr)
+    if failure is not None:
+        # The class and the place only: an exception's message can quote request data (an
+        # http.client error quotes the header value it refused), so no traceback is printed.
+        where = traceback.extract_tb(failure.__traceback__)[-1:]
+        place = f' at {Path(where[0].filename).name}:{where[0].lineno}' if where else ''
+        print(f'ingest_load: internal error {type(failure).__name__}{place}', file=sys.stderr)
+        return 1
     if status == 'stopped':
         return EXIT_STOPPED
     if status == 'interrupted':
