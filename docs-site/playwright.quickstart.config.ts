@@ -13,7 +13,7 @@ import { defineConfig, devices } from '@playwright/test';
  * that the quickstart shows once. Chromium only: the scripted run proves the page's commands, and
  * the dashboard's own suite covers both browsers.
  */
-const outputRoot = process.env['HOOKRELAY_DOCS_E2E_OUTPUT_DIR'] ?? 'build/quickstart';
+const outputRoot = process.env['DOCS_E2E_OUTPUT_DIR'] ?? 'build/quickstart';
 const LOCAL_HOSTS = ['app.localhost', 'auth.localhost', 'api.localhost'];
 
 export default defineConfig({

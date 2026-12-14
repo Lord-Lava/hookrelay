@@ -14,7 +14,8 @@ export default async function globalSetup(): Promise<void> {
   const suffix = randomBytes(4).toString('hex');
   const created: Record<string, TestUser> = {
     quickstart: await createUser('quickstart', `docs-quickstart-${suffix}@example.test`, 'Quickstart Developer'),
-    tour: await createUser('tour', `dana.fischer-${suffix}@example.test`, 'Dana Fischer'),
+    // A fixed, synthetic address: the tour's screenshots show it, and each run has a fresh stack.
+    tour: await createUser('tour', 'dana.fischer@example.test', 'Dana Fischer'),
   };
   writeState('users.json', created);
 }

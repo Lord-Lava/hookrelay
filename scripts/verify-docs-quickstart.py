@@ -25,9 +25,10 @@ policy is relaxed. Every helper comes from the dashboard harness and scripts/ver
                2xx responses) for that step, and identifiers come from the samples' own responses
   screenshots  (--screenshots) the dashboard tour: a synthetic organization seeded with fixed names,
                identifiers and timestamps, its deliveries made through the machine API and moved to
-               fixed times, captured with a frozen browser clock in UTC into --screenshot-dir
-               (default docs-site/src/assets/dashboard-tour/); --screenshots-only skips the quickstart
-               and the samples, the entry point the marketing site's capture plan reuses
+               fixed times, captured with a frozen browser clock in UTC, reduced to indexed PNGs of at
+               most 64 colours without metadata, and written into --screenshot-dir (default
+               docs-site/src/assets/dashboard-tour/); --screenshots-only skips the quickstart and the
+               samples, the entry point the marketing site's capture plan reuses
 
 Afterwards every service's log and the receiver's request log are scanned for every secret of the run
 (the generated secrets, the administrator's and test users' passwords, the API keys and signing
@@ -38,6 +39,7 @@ the locked @playwright/test of the Playwright image's version. Standard library 
 when every check passes, 1 on a failure, 2 when a prerequisite is missing.
 """
 import argparse
+import collections
 import hashlib
 import importlib.util
 import json
@@ -45,21 +47,29 @@ import os
 import re
 import secrets
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ElementTree
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / 'docs-site'
 RECEIVER_HOST = 'receiver.example.com'
+# The realm that deploy/keycloak/bin/render-realm.py renders (the tests get its name, docs-site/ never
+# spells the brand outside src/brand.ts).
+REALM = 'hookrelay'
 PLAYWRIGHT_CONFIG = 'playwright.quickstart.config.ts'
 SCREENSHOT_DIR = SITE / 'src' / 'assets' / 'dashboard-tour'
 SCREENS = ('organization-overview', 'project-overview', 'api-keys', 'endpoints', 'deliveries',
            'delivery-detail', 'replay', 'audit-log')
+PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+SCREEN_MAX_BYTES = 200 * 1024
+TOUR_MAX_BYTES = 120 * 1024
 QUICKSTART_BUDGET_MS = 60_000
 # The status line the curl samples print through the run's curlrc (never part of a sample).
 CURL_STATUS_MARKER = 'HOOKRELAY_HTTP_STATUS'
@@ -264,6 +274,18 @@ def tour_seed_sql(user_id, keys, tour=TOUR):
             'COMMIT;\n')
 
 
+def tour_endpoint_audit_sql(user_id, endpoint_ids, tour=TOUR):
+    """The audit rows of the tour's endpoints (created through the machine API, which writes no
+    organization audit row), at fixed times: one ENDPOINT_CREATED per endpoint."""
+    org, project = tour['organizationId'], tour['projectId']
+    rows = ',\n'.join(
+        f"('{uuid.uuid5(uuid.UUID(org), f'endpoint-{index}')}', '{org}', '{project}', 'USER', '{user_id}', 'ENDPOINT_CREATED', "
+        f"'ENDPOINT', '{endpoint_id}', '{{}}', NULL, timestamptz '{TOUR_TIME}' - interval '{3 - index} days')"
+        for index, endpoint_id in enumerate(endpoint_ids))
+    return ('INSERT INTO organization_audit_events (id, organization_id, project_id, actor_type, actor_user_id, action, '
+            f'target_type, target_id, details, request_id, created_at) VALUES\n{rows};\n')
+
+
 def tour_shift_sql(project_id, newest_hours_before=2):
     """Moves every timestamp of the tour project's endpoints, subscriptions, events and deliveries by
     one interval, so the newest of them is `newest_hours_before` hours before TOUR_TIME and their order
@@ -294,19 +316,99 @@ END $$;
 """
 
 
-def screenshot_problems(directory, screens=SCREENS, max_bytes=200 * 1024):
-    """Each screen's PNG exists, is a PNG and is at most the plan's 200 KB per image (Section 10)."""
-    problems = []
+def png_chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+
+def png_pixels(data):
+    """(width, height, rows of RGB triples) of an 8-bit, non-interlaced RGB or opaque RGBA PNG (what a
+    Playwright screenshot is); anything else raises ValueError."""
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError('not a PNG')
+    offset, header, compressed = len(PNG_SIGNATURE), None, []
+    while offset + 8 <= len(data):
+        length, kind = struct.unpack('>I4s', data[offset:offset + 8])
+        body = data[offset + 8:offset + 8 + length]
+        offset += 12 + length
+        if kind == b'IHDR':
+            header = struct.unpack('>IIBBBBB', body)
+        elif kind == b'IDAT':
+            compressed.append(body)
+        elif kind == b'IEND':
+            break
+    if header is None:
+        raise ValueError('no IHDR chunk')
+    width, height, depth, colour_type, _, _, interlace = header
+    if depth != 8 or colour_type not in (2, 6) or interlace != 0:
+        raise ValueError(f'unsupported PNG (bit depth {depth}, colour type {colour_type}, interlace {interlace})')
+    channels = 3 if colour_type == 2 else 4
+    stride = width * channels
+    raw = zlib.decompress(b''.join(compressed))
+    rows, previous = [], bytearray(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        method, line = raw[start], bytearray(raw[start + 1:start + 1 + stride])
+        # The five filter types of the PNG specification (Section 9), undone in place.
+        for x in range(stride):
+            left = line[x - channels] if x >= channels else 0
+            up = previous[x]
+            if method == 1:
+                line[x] = (line[x] + left) & 0xFF
+            elif method == 2:
+                line[x] = (line[x] + up) & 0xFF
+            elif method == 3:
+                line[x] = (line[x] + ((left + up) >> 1)) & 0xFF
+            elif method == 4:
+                corner = previous[x - channels] if x >= channels else 0
+                estimate = left + up - corner
+                distances = (abs(estimate - left), abs(estimate - up), abs(estimate - corner))
+                line[x] = (line[x] + (left if distances[0] <= distances[1] and distances[0] <= distances[2]
+                                      else up if distances[1] <= distances[2] else corner)) & 0xFF
+        if channels == 4 and any(alpha != 0xFF for alpha in line[3::4]):
+            raise ValueError('the screenshot has translucent pixels')
+        rows.append([bytes(line[x:x + 3]) for x in range(0, stride, channels)])
+        previous = line
+    return width, height, rows
+
+
+def indexed_png(data, colours=64):
+    """The screenshot as an indexed PNG of at most `colours` colours, which keeps the tour page within
+    the plan's first-load budget (Section 10): the most frequent colours form the palette (losslessly
+    when the screenshot has no more), every other colour takes its nearest by squared RGB distance.
+    Text stays legible at 64 colours (a screenshot holds a few thousand, mostly anti-aliasing shades).
+    Deterministic for a given screenshot; no metadata chunk (the publication scanner refuses them)."""
+    width, height, rows = png_pixels(data)
+    counts = collections.Counter(pixel for row in rows for pixel in row)
+    palette = [pixel for pixel, _ in counts.most_common(colours)]
+    index = {pixel: position for position, pixel in enumerate(palette)}
+    for pixel in counts:
+        if pixel not in index:
+            index[pixel] = min(range(len(palette)), key=lambda position: sum(
+                (channel - other) ** 2 for channel, other in zip(pixel, palette[position])))
+    # Filter type 0 on every row, the usual best for an indexed image.
+    raw = b''.join(b'\x00' + bytes(index[pixel] for pixel in row) for row in rows)
+    return (PNG_SIGNATURE + png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 3, 0, 0, 0))
+            + png_chunk(b'PLTE', b''.join(palette)) + png_chunk(b'IDAT', zlib.compress(raw, 9)) + png_chunk(b'IEND', b''))
+
+
+def screenshot_problems(directory, screens=SCREENS, max_bytes=SCREEN_MAX_BYTES, total_bytes=TOUR_MAX_BYTES):
+    """Each screen's PNG exists, is a PNG and is at most the plan's 200 KB per image (Section 10), and
+    all of them together at most `total_bytes`: Chromium loads every lazy image of the tour page on the
+    first load, which the plan budgets at 150 KB with the page's own HTML, CSS and JavaScript."""
+    problems, total = [], 0
     for name in screens:
         path = Path(directory) / f'{name}.png'
         if not path.is_file():
             problems.append(f'{name}.png was not captured')
             continue
         data = path.read_bytes()
-        if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+        total += len(data)
+        if not data.startswith(PNG_SIGNATURE):
             problems.append(f'{name}.png is not a PNG')
         if len(data) > max_bytes:
             problems.append(f'{name}.png has {len(data)} bytes, more than {max_bytes}')
+    if total > total_bytes:
+        problems.append(f'the screens have {total} bytes together, more than {total_bytes}')
     return problems
 
 
@@ -322,12 +424,12 @@ def playwright_command(caddy, uid_gid, node_modules, state, receiver_log, output
             '-v', f'{ROOT}:/repo:ro', '-v', f'{node_modules}:/repo/docs-site/node_modules:ro',
             '-v', f'{state}:/e2e-state', '-v', f'{state}/hosts:/etc/hosts:ro', '-v', f'{receiver_log}:/e2e-receiver:ro',
             '-v', f'{output}:/e2e-output', '-w', '/repo/docs-site',
-            '-e', 'HOME=/tmp', '-e', 'CI=1', '-e', f'HOOKRELAY_DOCS_E2E_OUTPUT_DIR=/e2e-output/{phase}',
-            '-e', 'HOOKRELAY_DOCS_E2E_STATE=/e2e-state', '-e', 'HOOKRELAY_DOCS_E2E_ADMIN_USER=e2e-admin',
-            '-e', 'HOOKRELAY_DOCS_E2E_KEYCLOAK_URL=http://keycloak-edge:8080',
-            '-e', 'HOOKRELAY_DOCS_E2E_RECEIVER_LOG=/e2e-receiver/requests.jsonl',
-            '-e', f'HOOKRELAY_DOCS_E2E_RECEIVER_ORIGIN=https://{RECEIVER_HOST}',
-            '-e', 'HOOKRELAY_DOCS_E2E_CA_FILE=/e2e-state/caddy-root.crt',
+            '-e', 'HOME=/tmp', '-e', 'CI=1', '-e', f'DOCS_E2E_OUTPUT_DIR=/e2e-output/{phase}',
+            '-e', 'DOCS_E2E_STATE=/e2e-state', '-e', 'DOCS_E2E_ADMIN_USER=e2e-admin',
+            '-e', 'DOCS_E2E_KEYCLOAK_URL=http://keycloak-edge:8080', '-e', f'DOCS_E2E_REALM={REALM}',
+            '-e', 'DOCS_E2E_RECEIVER_LOG=/e2e-receiver/requests.jsonl',
+            '-e', f'DOCS_E2E_RECEIVER_ORIGIN=https://{RECEIVER_HOST}',
+            '-e', 'DOCS_E2E_CA_FILE=/e2e-state/caddy-root.crt',
             image, 'node', 'node_modules/@playwright/test/cli.js', 'test', '--config', PLAYWRIGHT_CONFIG, '--grep', grep]
 
 
@@ -518,6 +620,7 @@ class Run:
                 status, _ = self.api('PUT', f'/v1/endpoints/{created["id"]}/subscriptions/{event_type}', api_key)
                 if status != 201:
                     raise RuntimeError(f'subscribing the tour endpoint to {event_type} answered {status}')
+        self.live.psql(tour_endpoint_audit_sql(user_id, endpoint_ids), timeout=60)
         event_ids = []
         for index, (event_type, data) in enumerate(TOUR_EVENTS):
             status, _, payload = self.live.https('POST', '/v1/events', {'X-Api-Key': api_key, 'Idempotency-Key': f'tour-{index}'},
@@ -550,6 +653,12 @@ class Run:
         captured, detail = self.playwright('tour', '@tour-capture', 1)
         output = self.report_dir / 'tour' / 'screens'
         problems = [] if captured else [f'capture: {detail}']
+        for name in SCREENS if captured else ():
+            screen = output / f'{name}.png'
+            try:
+                screen.write_bytes(indexed_png(screen.read_bytes()))
+            except (OSError, ValueError, zlib.error) as error:
+                problems.append(f'{name}.png could not be indexed: {error}')
         problems += screenshot_problems(output)
         if not problems:
             target = Path(self.args.screenshot_dir)

@@ -34,7 +34,7 @@ interface ReceivedRequest {
 function runStep(step: string, script: string, directory: string, secrets: readonly string[]): string {
   const result = spawnSync('sh', ['-s'], {
     input: `${script}\n`, cwd: directory, encoding: 'utf8', timeout: 30_000,
-    env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: directory, CURL_CA_BUNDLE: required('HOOKRELAY_DOCS_E2E_CA_FILE') },
+    env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: directory, CURL_CA_BUNDLE: required('DOCS_E2E_CA_FILE') },
   });
   const redact = (text: string) => secrets.reduce((redacted, secret) => redacted.replaceAll(secret, '[redacted]'), text);
   if (result.status !== 0) {
@@ -47,7 +47,7 @@ function runStep(step: string, script: string, directory: string, secrets: reado
 async function receivedRequest(eventId: string): Promise<ReceivedRequest> {
   let found: ReceivedRequest | undefined;
   await expect.poll(() => {
-    const file = required('HOOKRELAY_DOCS_E2E_RECEIVER_LOG');
+    const file = required('DOCS_E2E_RECEIVER_LOG');
     // The receiver creates its log with the first request it records.
     const log = existsSync(file) ? readFileSync(file, 'utf8') : '';
     found = log.split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as ReceivedRequest)
@@ -99,7 +99,7 @@ test('givenFreshAccount_whenQuickstartFollowed_thenSignatureVerifiedWithinBudget
   const apiKey = await createApiKey(page, 'Quickstart key');
   // step 3, an endpoint subscribed to order.created; its signing secret is shown once
   await openProjectPage(page, 'Endpoints');
-  const secret = await createSubscribedEndpoint(page, `${required('HOOKRELAY_DOCS_E2E_RECEIVER_ORIGIN')}/hook/ok`, 'Order events', 'order.created');
+  const secret = await createSubscribedEndpoint(page, `${required('DOCS_E2E_RECEIVER_ORIGIN')}/hook/ok`, 'Order events', 'order.created');
   writeState('quickstart.json', { projectId, apiKey });
   // step 4, the page's export line and curl command
   const sendValues = { API_BASE: API, API_KEY: apiKey };
@@ -119,7 +119,7 @@ test('givenFreshAccount_whenQuickstartFollowed_thenSignatureVerifiedWithinBudget
   const step6 = [executed(command(commands, 'captured-request'), verifyValues), executed(command(commands, 'verify'), verifyValues)].join('\n');
   const verified = runStep('step 6', step6, work, [secret]);
   const elapsedMs = Date.now() - started;
-  writeFileSync(path.join(required('HOOKRELAY_DOCS_E2E_OUTPUT_DIR'), 'quickstart-timing.json'),
+  writeFileSync(path.join(required('DOCS_E2E_OUTPUT_DIR'), 'quickstart-timing.json'),
     `${JSON.stringify({ elapsedMs, budgetMs: BUDGET_MS, projectId })}\n`);
 
   // Then: the event was accepted, the signature verified, and within the plan's budget

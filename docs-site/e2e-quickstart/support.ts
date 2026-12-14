@@ -13,7 +13,6 @@ import { expect, type Page } from '@playwright/test';
 
 export const DASHBOARD = 'https://app.localhost';
 export const API = 'https://api.localhost';
-const AUTHORIZATION_ENDPOINT = 'https://auth.localhost/realms/hookrelay/protocol/openid-connect/auth';
 const ORGANIZATION_URL = /\/organizations\/([0-9a-f-]{36})(?:\?joined=1)?$/;
 const PROJECT_URL = /\/projects\/([0-9a-f-]{36})$/;
 /** `whsec_` and the 44-character padded base64 of a 32-byte key (docs/openapi.yaml). */
@@ -37,7 +36,7 @@ export function required(name: string): string {
 
 /** A file of the run's state directory. */
 export function stateFile(name: string): string {
-  return path.join(required('HOOKRELAY_DOCS_E2E_STATE'), name);
+  return path.join(required('DOCS_E2E_STATE'), name);
 }
 
 /** Appends a secret the test saw to the list the harness scans every container log for. */
@@ -56,7 +55,7 @@ async function adminToken(keycloak: string): Promise<string> {
   const response = await fetch(`${keycloak}/realms/master/protocol/openid-connect/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'password', client_id: 'admin-cli', username: required('HOOKRELAY_DOCS_E2E_ADMIN_USER'), password }),
+    body: new URLSearchParams({ grant_type: 'password', client_id: 'admin-cli', username: required('DOCS_E2E_ADMIN_USER'), password }),
     signal: AbortSignal.timeout(15_000),
   });
   const body: unknown = await response.json();
@@ -68,16 +67,16 @@ async function adminToken(keycloak: string): Promise<string> {
 }
 
 /**
- * Creates a verified test user in the hookrelay realm through Keycloak's Admin REST API (as the
+ * Creates a verified test user in the stack's realm through Keycloak's Admin REST API (as the
  * dashboard's own end-to-end setup does), with a random password, and records the password.
  */
 export async function createUser(label: string, email: string, name: string): Promise<TestUser> {
-  const keycloak = required('HOOKRELAY_DOCS_E2E_KEYCLOAK_URL');
+  const keycloak = required('DOCS_E2E_KEYCLOAK_URL');
   const token = await adminToken(keycloak);
   // 24 characters from 18 random bytes: within the realm's password policy (12 to 128, not the e-mail).
   const password = randomBytes(18).toString('base64url');
   const [firstName, ...rest] = name.split(' ');
-  const response = await fetch(`${keycloak}/admin/realms/hookrelay/users`, {
+  const response = await fetch(`${keycloak}/admin/realms/${required('DOCS_E2E_REALM')}/users`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -105,8 +104,9 @@ export function usersExist(): boolean {
 
 /** Signs in through Keycloak's own form and waits for a dashboard page. */
 export async function signIn(page: Page, user: TestUser, returnTo = '/organizations'): Promise<void> {
+  const authorization = `https://auth.localhost/realms/${required('DOCS_E2E_REALM')}/protocol/openid-connect/auth`;
   await page.goto(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
-  await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
+  await page.waitForURL((url) => url.href.startsWith(authorization));
   await page.locator('#username').fill(user.email);
   await page.locator('#password').fill(user.password);
   await page.locator('#kc-login').click();

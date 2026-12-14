@@ -211,7 +211,7 @@ class TourTest(unittest.TestCase):
         self.assertIn("endpoint_id IN (SELECT id FROM endpoints WHERE project_id = $2)", sql)
         self.assertNotIn('organization_audit_events', sql)
 
-    def test_givenScreenshots_whenChecked_thenMissingNonPngAndOversizedFail(self):
+    def test_givenScreenshots_whenChecked_thenMissingNonPngOversizedAndTooMuchTogetherFail(self):
         # Given
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -220,10 +220,97 @@ class TourTest(unittest.TestCase):
             (root / 'big.png').write_bytes(b'\x89PNG\r\n\x1a\n' + b'0' * 300)
 
             # When
-            problems = harness.screenshot_problems(root, ('one', 'two', 'big', 'gone'), max_bytes=100)
+            problems = harness.screenshot_problems(root, ('one', 'two', 'big', 'gone'), max_bytes=100, total_bytes=300)
 
         # Then
-        self.assertEqual(problems, ['two.png is not a PNG', 'big.png has 308 bytes, more than 100', 'gone.png was not captured'])
+        self.assertEqual(problems, ['two.png is not a PNG', 'big.png has 308 bytes, more than 100', 'gone.png was not captured',
+                                    'the screens have 332 bytes together, more than 300'])
+
+
+def rgb_png(rows, alpha=None):
+    """An 8-bit RGB PNG (RGBA with `alpha`) of rows of (r, g, b) tuples, row y using filter type y % 5,
+    as a screenshot encoder may choose them."""
+    channels = 3 if alpha is None else 4
+    raw, previous = b'', bytes(len(rows[0]) * channels)
+    for y, row in enumerate(rows):
+        line = bytes(value for pixel in row for value in (pixel if alpha is None else (*pixel, alpha)))
+        method, filtered = y % 5, bytearray()
+        for x, value in enumerate(line):
+            left = line[x - channels] if x >= channels else 0
+            up, corner = previous[x], previous[x - channels] if x >= channels else 0
+            estimate = left + up - corner
+            paeth = min((abs(estimate - left), 0, left), (abs(estimate - up), 1, up), (abs(estimate - corner), 2, corner))[2]
+            filtered.append((value - (0, left, up, (left + up) >> 1, paeth)[method]) & 0xFF)
+        raw += bytes([method]) + bytes(filtered)
+        previous = line
+    header = harness.struct.pack('>IIBBBBB', len(rows[0]), len(rows), 8, 2 if alpha is None else 6, 0, 0, 0)
+    return (harness.PNG_SIGNATURE + harness.png_chunk(b'IHDR', header)
+            + harness.png_chunk(b'IDAT', harness.zlib.compress(raw)) + harness.png_chunk(b'IEND', b''))
+
+
+def chunks(data):
+    """The (type, data) chunks of a PNG."""
+    found, offset = [], len(harness.PNG_SIGNATURE)
+    while offset < len(data):
+        length, kind = harness.struct.unpack('>I4s', data[offset:offset + 8])
+        found.append((kind, data[offset + 8:offset + 8 + length]))
+        offset += 12 + length
+    return found
+
+
+def indices(indexed):
+    """The palette and the rows of palette indices of an indexed PNG written with filter type 0."""
+    parts = dict(chunks(indexed))
+    width = harness.struct.unpack('>I', parts[b'IHDR'][:4])[0]
+    raw = harness.zlib.decompress(parts[b'IDAT'])
+    palette = [parts[b'PLTE'][position:position + 3] for position in range(0, len(parts[b'PLTE']), 3)]
+    return palette, [list(raw[start + 1:start + 1 + width]) for start in range(0, len(raw), width + 1)]
+
+
+class IndexedPngTest(unittest.TestCase):
+
+    def test_givenScreenshotWithFewColours_whenIndexed_thenSamePixelsAndPixelChunksOnly(self):
+        # Given: three colours over rows of every filter type
+        colours = [(255, 255, 255), (79, 70, 229), (17, 24, 39)]
+        rows = [[colours[(x * y + x) % 3] for x in range(24)] for y in range(10)]
+
+        # When
+        indexed = harness.indexed_png(rgb_png(rows))
+
+        # Then: an indexed PNG (colour type 3) of the same pixels, with the pixel chunks only
+        self.assertEqual([kind for kind, _ in chunks(indexed)], [b'IHDR', b'PLTE', b'IDAT', b'IEND'])
+        self.assertEqual(dict(chunks(indexed))[b'IHDR'][9], 3)
+        palette, rows_of_indices = indices(indexed)
+        self.assertEqual(len(palette), 3)
+        self.assertEqual([[palette[value] for value in row] for row in rows_of_indices], [[bytes(pixel) for pixel in row] for row in rows])
+
+    def test_givenMoreColoursThanThePalette_whenIndexed_thenRareColoursTakeTheirNearest(self):
+        # Given: white, black and one near-white pixel, indexed to two colours
+        rows = [[(255, 255, 255)] * 6, [(0, 0, 0)] * 5 + [(250, 250, 250)]]
+
+        # When
+        palette, rows_of_indices = indices(harness.indexed_png(rgb_png(rows), colours=2))
+
+        # Then: the two frequent colours, and the near-white pixel drawn white
+        self.assertEqual(palette, [b'\xff\xff\xff', b'\x00\x00\x00'])
+        self.assertEqual(rows_of_indices, [[0] * 6, [1] * 5 + [0]])
+
+    def test_givenOpaqueRgba_whenRead_thenAccepted_andTranslucentOrOtherFormatsRefused(self):
+        # Given
+        rows = [[(1, 2, 3), (4, 5, 6)]]
+
+        # When / Then
+        self.assertEqual(harness.png_pixels(rgb_png(rows, alpha=255)), (2, 1, [[b'\x01\x02\x03', b'\x04\x05\x06']]))
+        for data in (rgb_png(rows, alpha=128), b'GIF89a'):
+            with self.subTest(data=data[:8]), self.assertRaises(ValueError):
+                harness.indexed_png(data)
+
+    def test_givenScreenshot_whenIndexedTwice_thenIdenticalBytes(self):
+        # Given
+        rows = [[((x * 37) % 256, (y * 91) % 256, (x + y) % 256) for x in range(40)] for y in range(12)]
+
+        # When / Then: a regenerated screenshot changes only when its pixels do
+        self.assertEqual(harness.indexed_png(rgb_png(rows), colours=16), harness.indexed_png(rgb_png(rows), colours=16))
 
 
 class PlaywrightCommandTest(unittest.TestCase):

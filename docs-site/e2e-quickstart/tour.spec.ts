@@ -8,10 +8,11 @@ import { required, signIn, stateFile, users } from './support.ts';
  * criterion 3; maintainer decisions #70 and #76): generated, never edited by hand, from the seeded
  * synthetic organization of scripts/verify-docs-quickstart.py --screenshots (fixed names, IDs and
  * times; state file tour.json), with the browser's clock frozen at the data set's time, in UTC and
- * en-GB, so relative times read the same on every run. The account menu (the signed-in user's
- * address) is masked; the data set holds no real address, host or secret, and the only key text on
- * screen is the seeded keys' public prefix. Two phases: @tour-signin signs the tour user in once so
- * the backend has its user row for the seed; @tour-capture runs after the seed.
+ * en-GB, so relative times read the same on every run. The data set holds no real address, host
+ * or secret: the user is dana.fischer@example.test, the endpoints are on receiver.example.com, and
+ * the only key text on screen is the seeded keys' public prefix (their secrets are never shown).
+ * Two phases: @tour-signin signs the tour user in once so the backend has its user row for the
+ * seed; @tour-capture runs after the seed.
  */
 interface Tour {
   organizationId: string;
@@ -23,21 +24,32 @@ interface Tour {
   deadLetteredId: string;
 }
 
-const VIEWPORT = { width: 1280, height: 800 };
+// The dashboard's desktop layout with a main region (900 pixels) just wide enough for its tables.
+const VIEWPORT = { width: 1140, height: 900 };
+const CLIP_HEIGHT = 520;
 
 function tour(): Tour {
   return JSON.parse(readFileSync(stateFile('tour.json'), 'utf8')) as Tour;
 }
 
-/** Captures the viewport as screens/<name>.png of the phase's output directory. */
-async function capture(page: Page, name: string, ready: Locator): Promise<void> {
+/**
+ * Captures screens/<name>.png of the phase's output directory: CLIP_HEIGHT pixels of the main
+ * region (without the sidebar), from the page's top or, with `endAt`, ending just below that element
+ * (a table under filters or a summary). With the harness's indexed colours, that keeps the tour page
+ * within the site's first-load budget (Section 10).
+ */
+async function capture(page: Page, name: string, ready: Locator, endAt?: Locator): Promise<void> {
   await expect(ready).toBeVisible();
   await page.waitForLoadState('networkidle');
-  const directory = path.join(required('HOOKRELAY_DOCS_E2E_OUTPUT_DIR'), 'screens');
+  const main = await page.locator('main').boundingBox();
+  expect(main, 'the page has a main region').not.toBeNull();
+  const end = endAt === undefined ? null : await endAt.boundingBox();
+  const top = end === null ? 0 : Math.max(0, Math.round(end.y + end.height + 24 - CLIP_HEIGHT));
+  const directory = path.join(required('DOCS_E2E_OUTPUT_DIR'), 'screens');
   mkdirSync(directory, { recursive: true });
   await page.screenshot({
     path: path.join(directory, `${name}.png`), animations: 'disabled', caret: 'hide', scale: 'css',
-    mask: [page.locator('[data-account-menu]')],
+    clip: { x: main!.x, y: top, width: Math.min(main!.width, VIEWPORT.width - main!.x), height: CLIP_HEIGHT },
   });
 }
 
@@ -68,9 +80,10 @@ test('givenSeededOrganization_whenToured_thenEveryScreenCaptured', { tag: '@tour
   await page.goto(`/projects/${seeded.projectId}/endpoints`);
   await capture(page, 'endpoints', heading('Endpoints'));
   await page.goto(`/projects/${seeded.projectId}/deliveries`);
-  await capture(page, 'deliveries', heading('Deliveries'));
+  await capture(page, 'deliveries', heading('Deliveries'), page.getByRole('main').getByRole('table'));
   await page.goto(`/projects/${seeded.projectId}/deliveries/${seeded.deliveredId}`);
-  await capture(page, 'delivery-detail', page.getByRole('table', { name: 'Attempts' }));
+  const attempts = page.getByRole('table', { name: 'Attempts' });
+  await capture(page, 'delivery-detail', attempts, attempts);
   await page.goto(`/projects/${seeded.projectId}/deliveries/${seeded.deadLetteredId}`);
   await page.getByRole('button', { name: 'Replay delivery' }).click();
   await capture(page, 'replay', page.getByRole('dialog'));

@@ -29,6 +29,7 @@ export const sidebar = [
       { label: 'Rotate a signing secret', slug: 'guides/rotate-signing-secret' },
       { label: 'Test locally', slug: 'guides/test-locally' },
       { label: 'Troubleshoot deliveries', slug: 'guides/troubleshoot-deliveries' },
+      { label: 'Dashboard tour', slug: 'guides/dashboard-tour' },
     ],
   },
   {

@@ -1,0 +1,39 @@
+---
+title: Dashboard tour
+description: The dashboard screens for an organization, its projects, API keys, endpoints, deliveries, replays and audit log.
+since: 0.3.1
+---
+
+import TourScreen from '../../../components/TourScreen.astro';
+
+## Organization overview
+
+<TourScreen name="organization-overview" eager alt="An organization's overview page: the organization's name, the signed-in user's role, a table of its two projects with their environments and creation dates, and the first of its organization links, Members." />
+
+## Project overview
+
+<TourScreen name="project-overview" alt="A project's overview page: its environment and ID, and a table of its two endpoints with their states and creation times." />
+
+## API keys
+
+<TourScreen name="api-keys" alt="A project's API keys page: a table of two active keys with their names, key prefixes, creators, last use and a Revoke button each." />
+
+## Endpoints
+
+<TourScreen name="endpoints" alt="A project's endpoints page: a table of two endpoints on receiver.example.com with their descriptions, states and creation times." />
+
+## Deliveries
+
+<TourScreen name="deliveries" alt="A project's deliveries page below its filters: a table of five deliveries, three delivered and two dead-lettered with HTTP_4XX, with their destinations, attempts and creation times." />
+
+## Delivery detail
+
+<TourScreen name="delivery-detail" alt="A delivered delivery's page: the end of its summary (endpoint, cycle, attempts, finish time, cycle deadline and creation time) and its attempts table with one succeeded attempt that got HTTP 200." />
+
+## Replay
+
+<TourScreen name="replay" alt="A dead-lettered delivery's page with the replay confirmation dialog open, which warns that the receiver may get the event more than once." />
+
+## Audit log
+
+<TourScreen name="audit-log" alt="An organization's audit log: a project filter and a table of changes, newest first, with when, the actor, the action and its target." />
