@@ -132,7 +132,7 @@ interceptor refuses was counted `authenticated` first, so it counts under both.
 
 | Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
 |---|---|---|---|---|---|
-| `hookrelay.fanout.messages` | `hookrelay_fanout_messages_total` | counter | `outcome` = `created`, `duplicate`, `rejected`, `transient_failure`, `acknowledgement_failure`, `contention_requeued`, `rejection_record_failure`, `requeue_count_evicted` | `FanoutConsumer`, every outcome registered at 0 at startup; `duplicate` includes a late redelivery for a purged outbox row (PR #32); `requeue_count_evicted` when the per-instance requeue tracking (10,000 message IDs) forgets its oldest entry | fan-out rate and failures |
+| `hookrelay.fanout.messages` | `hookrelay_fanout_messages_total` | counter | `outcome` = `created`, `duplicate`, `rejected`, `transient_failure`, `acknowledgement_failure`, `contention_requeued`, `rejection_record_failure`, `requeue_count_evicted` | `FanoutConsumer`, every outcome registered at 0 at startup; `duplicate` includes a late redelivery for a purged outbox row (PR #32); `acknowledgement_failure` is an acknowledgement, requeue or reject that did not reach the broker (a closed channel or connection, logged once at WARN with a bounded reason; the broker redelivers the message, and after a committed fan-out the redelivery counts as `duplicate`, R9.2-D9); `requeue_count_evicted` when the per-instance requeue tracking (10,000 message IDs) forgets its oldest entry | fan-out rate and failures |
 | `hookrelay.fanout.rejections` | `hookrelay_fanout_rejections_total` | counter | `reason` = `MALFORMED`, `TOO_LARGE`, `UNKNOWN_IDENTITY`, `METADATA_MISMATCH`, `HISTORICAL_EVENT`, `UNSUPPORTED_SCHEMA_VERSION`, `INVARIANT_FAILURE`, `CONTENTION_EXHAUSTED` | `FanoutConsumer.reject`, after the durable `fanout_rejections` record (R5.5, audit M-18); the reason of every `outcome=rejected` | rejected notifications, alert on any increase |
 | `hookrelay.fanout.paused` | `hookrelay_fanout_paused` | gauge 0/1 | none | `FanoutConsumer`, 1 while the listener container is paused after an infrastructure failure | consumer paused alert |
 | `hookrelay.fanout.recipients` | `hookrelay_fanout_recipients` (`_count`, `_sum`, `_max`) | distribution summary | none | `EventFanoutService.process`, after a fan-out committed | fan-out size |
@@ -434,7 +434,8 @@ docker compose --profile observability up --build
   `severity` label: `critical` to the receiver `page`, `warning` and `info` to the receiver
   `ticket`, both generic webhooks that read their URL from a git-ignored file at send time
   (`deploy/observability/alert-secrets/`), and four inhibition rules silence the symptoms of a
-  locked host, a scrape target down, a lost broker connection and database pool timeouts; a fifth
+  locked host, a scrape target down, a lost broker connection (the outbox and fan-out alerts, not
+  dispatch lag: dispatch does not use the broker, R9.2-D5) and database pool timeouts; a fifth
   holds the dead man's switch's heartbeat back while alert email fails (decision 47; locally the
   receivers `heartbeat` and `heartbeat-fail` have no integration). Without
   the URL files the notification fails and Alertmanager logs it; the alerts stay visible in
@@ -628,7 +629,7 @@ Thresholds are beta defaults, to be revisited with production traffic (R9.2 game
 | `HookRelayFanoutRequeueCountEvicted` | `sum by (job, instance) (increase(hookrelay_fanout_messages_total{outcome="requeue_count_evicted"}[15m])) > 0` | none | warning | any eviction means more than 10,000 distinct contended messages on one instance: retries are no longer bounded per message (PR #32). Warning, not critical: the bound is documented as per tracking period, not as an invariant, an eviction forgets a count and loses nothing, and the contention behind it already shows as `CONTENTION_EXHAUSTED` rejections; it needs same-day action on the database contention |
 | `HookRelayBrokerDlqNotEmpty` | `rabbitmq_detailed_queue_messages_ready{queue="hookrelay.events.ingested.dlq"} > 0` | 10m | warning | the DLQ drops its head at 10,000 messages |
 | `HookRelayDispatchLagWarning` | `max(hookrelay_delivery_due_oldest_age_seconds) > 60` | 5m | warning | a due delivery is normally claimed within the 250 ms polling interval |
-| `HookRelayDispatchLagCritical` | same, `> 300` | 5m | critical | beyond the 60 s lease plus recovery interval: not a crashed instance |
+| `HookRelayDispatchLagCritical` | same, `> 300`, unless the due backlog drains after a broker outage: `max(hookrelay_delivery_due)` more than 40 below its value 2 minutes earlier, the oldest due delivery due since the broker's return (60 s of slack for the sampler), and that return less than 30 minutes ago; the return is the last sample of a disconnection seen in two consecutive scrapes, so a single-scrape blip changes nothing | 5m | critical | beyond the 60 s lease plus recovery interval: not a crashed instance. The exception is game day R9.2-D5: when the broker is back, fan-out creates the outage's whole backlog of deliveries at once, due at once, and one attempt in flight per endpoint with the project start rate drains it over minutes, so the lag would page the expected recovery of an outage that `HookRelayBrokerDisconnected` already paged (and that has resolved, so no inhibition can cover it). A backlog that stops draining pages 7 minutes later; a delivery stuck before or during the outage pages as before; a stall during an outage pages (nothing drains); 30 minutes after the return the rule is as before. Limits, both erring toward a page: the gauges are fleet-wide, so an endpoint stuck after the return pages only once the rest has drained or the 30 minutes have passed (the warning tickets it meanwhile), and a drain still lagging 30 minutes after the return, or one that a second disconnection interrupts, pages about 5 minutes later |
 | `HookRelaySchedulerLoopStalled` | `time() - hookrelay_scheduler_loop_last_success_seconds > 120`, for instances up longer than 120 s | none | critical | every loop ticks at least every 5 s |
 | `HookRelayMetricsSamplerFailing` | `time() - hookrelay_metrics_sampler_last_success_seconds > 300`, for instances up longer than 300 s | none | warning | ten missed 30 s samples; queue alerts read stale values |
 | `HookRelayLeaseExpiryStorm` | `sum(increase(hookrelay_delivery_leases_recovered_total[15m])) > 10` | none | warning | a crash recovers the claims of one instance once; repeated recovery is a pattern |
@@ -871,7 +872,11 @@ not depend on the host.
   against the built image), all in the CI `build` job.
 - Monitoring on the deployment hosts (ADR-040): the same `build` job runs `promtool check config` of
   `prometheus.prod.yml` and `amtool check-config` and the route tests of both rendered Alertmanager
-  configurations. `scripts/verify-compose-prod.py` checks the services, configuration, receiver modes,
+  configurations. `scripts/verify-compose-prod.py` also runs a live inhibition probe of both rendered
+  configurations (game day R9.2-D5): the pinned Alertmanager, offline, receives
+  `HookRelayBrokerDisconnected` with its outbox and fan-out symptoms, both dispatch-lag alerts and the
+  heartbeat from `amtool`, and the outbox and fan-out alerts must be `suppressed` while the
+  dispatch-lag alerts and the heartbeat stay `active` for their receivers. It checks the services, configuration, receiver modes,
   routing and inhibition of decision 47, memory budget and host-policy rules statically, and in
   `--live` it checks the three services healthy and unpublished, the three targets up, every rule of
   the rule file loaded, the email receivers, Grafana's sign-in and datasource, `HookRelayTargetDown`

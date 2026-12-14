@@ -40,7 +40,11 @@ B1, B2 and B4 are JUnit classes tagged `bench` (`Tags.BENCH`). `./gradlew check`
   100,000-row benchmarks and B4's throughput and contention benchmarks, whose warm-ups use 10,000
   rows and 1,000 deliveries; the result file says which.
 - **Percentiles** are nearest-rank: the smallest observed sample such that at least p % of the
-  samples are at most that value. No interpolation, so every percentile is an observed sample.
+  samples are at most that value. No interpolation, so every percentile is an observed sample,
+  except in B3's generator (`scripts/bench/ingest_load.py`), which since game day R9.2-D8 keeps no
+  per-request samples in memory: it reports the nearest rank of a logarithmic sketch, within 0.1 %
+  of the observed sample (0 ms for values up to 0.001 ms), with the count, minimum, maximum and
+  mean exact ([scripts/bench/README.md](../../scripts/bench/README.md)).
 - **Environment fingerprint.** Every result file records CPU model and cores, physical memory,
   operating system, JDK version and vendor, JVM flags (credential-like values redacted, home
   directory shortened to `~`), the Docker engine with the CPUs and memory it gives the containers,

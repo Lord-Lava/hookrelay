@@ -2536,13 +2536,55 @@ ROUTE_EXPECTATIONS = (('severity=critical alertname=HookRelayTargetDown', 'page'
                       # never to ticket (it would be mailed) and never to page.
                       ('severity=info alertname=HookRelayAlertingHeartbeat', 'heartbeat'),
                       # Decision 47: the email failure goes only to the /fail signal, never to page (whose mail fails).
-                      ('severity=critical alertname=HookRelayAlertEmailFailing', 'heartbeat-fail'))
+                      ('severity=critical alertname=HookRelayAlertEmailFailing', 'heartbeat-fail'),
+                      # Game day R9.2-D5: the dispatch-lag alerts keep their severity routes.
+                      ('severity=critical alertname=HookRelayDispatchLagCritical', 'page'),
+                      ('severity=warning alertname=HookRelayDispatchLagWarning', 'ticket'))
+
+# The live inhibition probe of both rendered configurations (game day R9.2-D5): the pinned Alertmanager,
+# offline and on tmpfs, receives these alerts from amtool, all with one environment, and each must end
+# in the state and with the receiver given. HookRelayBrokerDisconnected silences the publish and fan-out
+# symptoms it explains, never the dispatch-lag alerts: dispatch does not use the broker, so lag during an
+# outage is a second fault, and the drain after it is excluded in HookRelayDispatchLagCritical's
+# expression instead (promtool covers it). The heartbeat stays active for its own receiver.
+INHIBITION_PROBE_ALERTS = (('HookRelayBrokerDisconnected', 'critical'),
+                           ('HookRelayOutboxBacklogAgeWarning', 'warning'),
+                           ('HookRelayOutboxPublishFailureRatio', 'warning'),
+                           ('HookRelayFanoutPaused', 'warning'),
+                           ('HookRelayDispatchLagWarning', 'warning'),
+                           ('HookRelayDispatchLagCritical', 'critical'),
+                           ('HookRelayAlertingHeartbeat', 'info'))
+INHIBITION_EXPECTATIONS = {'HookRelayBrokerDisconnected': ('active', 'page'),
+                           'HookRelayOutboxBacklogAgeWarning': ('suppressed', 'ticket'),
+                           'HookRelayOutboxPublishFailureRatio': ('suppressed', 'ticket'),
+                           'HookRelayFanoutPaused': ('suppressed', 'ticket'),
+                           'HookRelayDispatchLagWarning': ('active', 'ticket'),
+                           'HookRelayDispatchLagCritical': ('active', 'page'),
+                           'HookRelayAlertingHeartbeat': ('active', 'heartbeat')}
+# Runs in the Alertmanager image (busybox sh): Alertmanager on loopback with tmpfs storage, the alerts
+# "name:severity" of the arguments added with amtool, then every alert, inhibited ones included, as JSON.
+INHIBITION_PROBE = r"""
+alertmanager --config.file=/etc/alertmanager/config/alertmanager.yml --storage.path=/tmp/alertmanager \
+  --web.listen-address=127.0.0.1:9093 --cluster.listen-address= >/tmp/alertmanager.log 2>&1 &
+url=--alertmanager.url=http://127.0.0.1:9093
+tries=0
+until amtool "$url" config show >/dev/null 2>&1; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 150 ]; then tail -n 20 /tmp/alertmanager.log >&2; exit 3; fi
+  sleep 0.1
+done
+for alert in "$@"; do
+  amtool "$url" alert add "alertname=${alert%%:*}" "severity=${alert#*:}" environment=check || exit 4
+done
+sleep 2
+amtool "$url" alert query --active --inhibited --silenced -o json
+"""
 
 
 def monitoring_validate(prometheus_image, alertmanager_image, render_module):
     """promtool check config of prometheus.prod.yml (with the rule directory mounted where Prometheus
-    reads it) and amtool check-config and route tests of both rendered Alertmanager configurations, in
-    the pinned images of compose.prod.yml, offline. A missing image (its service is missing, which
+    reads it) and amtool check-config, route tests and the live inhibition probe of both rendered
+    Alertmanager configurations, in the pinned images of compose.prod.yml, offline. A missing image (its service is missing, which
     check_monitoring reports) skips that tool's checks instead of failing with a traceback (CodeRabbit
     review of PR #95, comment 4897865891)."""
     found = []
@@ -2594,6 +2636,33 @@ def _amtool_checks(base, alertmanager_image, render_module):
                 if routed.stdout.strip() != receiver:
                     found.append(Violation('monitoring-validate', f'{mode}: {labels} routes to {routed.stdout.strip()!r}, '
                                                                   f'expected {receiver}'))
+            probed = subprocess.run(base + ['--tmpfs', '/tmp:rw,size=16m', '--entrypoint', 'sh',
+                                            '-v', f'{directory}:/etc/alertmanager/config:ro', alertmanager_image,
+                                            '-c', INHIBITION_PROBE, 'inhibition-probe',
+                                            *[f'{name}:{severity}' for name, severity in INHIBITION_PROBE_ALERTS]],
+                                    text=True, capture_output=True, check=False, timeout=120)
+            found.extend(inhibition_violations(mode, probed.returncode, probed.stdout, probed.stderr))
+    return found
+
+
+def inhibition_violations(mode, returncode, stdout, stderr):
+    """The live inhibition probe's amtool JSON (a list of alerts with status.state and receivers) against
+    INHIBITION_EXPECTATIONS: a violation per alert that is missing or in another state or receiver."""
+    def violation(detail):
+        return Violation('monitoring-validate', f'{mode}: inhibition probe {detail}')
+    if returncode != 0:
+        return [violation(f'failed (exit {returncode}): {(stderr or stdout).strip()[-300:]}')]
+    try:
+        alerts = json.loads(stdout)
+        states = {alert['labels']['alertname']: (alert['status']['state'],
+                                                 sorted(receiver['name'] for receiver in alert['receivers']))
+                  for alert in alerts}
+    except (ValueError, KeyError, TypeError):
+        return [violation(f'printed no alert list: {stdout.strip()[-300:]!r}')]
+    found = []
+    for name, (state, receiver) in INHIBITION_EXPECTATIONS.items():
+        if states.get(name) != (state, [receiver]):
+            found.append(violation(f'{name} is {states.get(name)}, expected {state} for {receiver}'))
     return found
 
 

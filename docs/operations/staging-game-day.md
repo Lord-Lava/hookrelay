@@ -271,26 +271,68 @@ row outside an injection that stops the stack is a finding.
 
 **Receiver (root, `ssh -t hr-staging-receiver sudo -i`):** the load generator of R5.4 runs here.
 All generators share one systemd slice with a single cap, so together they can never take more than
-192 MiB of the receiver's budget ([staging-deployment.md, section 1.3](staging-deployment.md#13-resource-budget)):
+192 MiB of the receiver's budget ([staging-deployment.md, section 1.3](staging-deployment.md#13-resource-budget)).
+Each one runs in its own transient scope, `hr-gen-<label>-<tenant>.scope`, which the GD-1
+controller (`gd_pair`, below) stops by name. `GD_FAIL_FAST=1` in front of `gen` adds `--fail-fast`;
+`GD_BASE` replaces the staging API only for the offline rehearsal of section 7, GD-1:
 
 ```bash
 export GDR="/var/lib/hr-gameday/$(date -u +%F)"; install -d -m 0700 "$GDR"
 printf '[Slice]\nMemoryMax=192M\nCPUQuota=60%%\n' > /run/systemd/system/hr-gameday.slice && systemctl daemon-reload
 gen() {  # gen <tenant a|b|c|d> <events per second> <seconds> <label> [event type]
-  HR_GD_KEY="$(tr -d '\n' < "/run/hr-gameday/key-$1")" \
-  systemd-run --scope --quiet --slice=hr-gameday.slice \
-    python3 /opt/hookrelay/scripts/bench/ingest_load.py --base https://api.staging.hook-relay.dev \
+  if [ -e "$GDR/gen-$4-$1.json" ] || [ -e "$GDR/gen-$4-$1.requests.jsonl" ]; then
+    echo "gen: $GDR/gen-$4-$1.* exists; a repeated run takes a new label" >&2; return 2
+  fi
+  HR_GD_KEY="$(tr -d '\r\n' < "/run/hr-gameday/key-$1")" \
+  systemd-run --scope --quiet --collect --unit="hr-gen-$4-$1" --slice=hr-gameday.slice \
+    python3 /opt/hookrelay/scripts/bench/ingest_load.py --base "${GD_BASE:-https://api.staging.hook-relay.dev}" \
       --key-env HR_GD_KEY --rate "$2" --duration "$3" --concurrency 16 --event-type "${5:-gd.load}" \
-      --out "$GDR/gen-$4-$1.json"
+      --tenant "$1" ${GD_FAIL_FAST:+--fail-fast} --out "$GDR/gen-$4-$1.json"
 }
-histogram() { python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(sys.argv[1], r["statusHistogram"], [x.get("errors") for x in r["runs"]])' "$1"; }
+histogram() { python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(sys.argv[1], r.get("status"), r["statusHistogram"], "classes", r.get("errorClasses"), [x.get("errors") for x in r["runs"]], "stop", r.get("stop"))' "$1"; }
+dispositions() {  # dispositions <gen-...requests.jsonl>: requests by disposition, then every request that did not return 202
+  python3 -c '
+import collections, json, sys
+counts, other, torn = collections.Counter(), [], 0
+for line in open(sys.argv[1], encoding="utf-8"):
+    try: r = json.loads(line)
+    except ValueError: torn += 1; continue
+    disposition = str(r["status"]) if r["status"] is not None else r["errorClass"]
+    counts[disposition] += 1
+    if r["status"] != 202: other.append((r["seq"], r["startedAt"], r["durationMs"], disposition, r["error"]))
+print(sys.argv[1], "records", sum(counts.values()), dict(counts), "torn lines", torn)
+for row in other[:50]: print("  not 202: seq=%s startedAt=%s durationMs=%s class=%s error=%s" % row)
+if len(other) > 50: print("  ... %d more" % (len(other) - 50))' "$1"
+}
 systemctl show hr-gameday.slice --property=MemoryMax,MemoryCurrent,MemoryPeak
 ```
 
-`ingest_load.py` writes its report only when a run ends, so a generator that the slice's cap kills
-leaves no report: that run is void and is repeated (record it). Making the report survive a kill
-would be a change to `ingest_load.py`, a code change outside this preparation. The baseline records
-the slice's `MemoryPeak` with two generators; when more run at once (S-A5 adds tenant D) check it again.
+`ingest_load.py` (R9.2-D7) appends one JSON line per request to `gen-<label>-<tenant>.requests.jsonl`
+and flushes it at once: `seq` (schedule order), `tenant`, `scheduledAt` and `startedAt` (UTC,
+milliseconds), `durationMs`, `status` (the HTTP status, or null), `errorClass` (`connect_timeout`,
+`read_timeout`, `connection_refused`, `connection_reset`, `tls`, `dns` or `other`) and `error` (the
+exception's type and the system's fixed reason text; never the key, a header, a body or bytes from
+the peer). It rewrites the report every 10 s (`status` `running`) and at the end (`complete`;
+`stopped` after `--fail-fast`, exit 3; `interrupted` after SIGTERM or SIGINT, exit 143 or 130), so a
+generator that the slice's cap kills leaves its request records and its last report (the requests
+in flight at the kill, at most 16, have no record). A key with whitespace or a control character is
+refused before any request (exit 2), without printing it. The run is
+still void and is repeated under a new label (record it); `gen` refuses to overwrite a label's
+files. `histogram` prints the report's status, statuses, error classes, errors by type and stop;
+`dispositions` counts the records and lists each request that did not return `202`, which is what
+the evidence quotes for criterion 1.
+
+Its memory no longer grows with the length of a run (R9.2-D8): it keeps counters and bounded
+latency sketches instead of every request's result (percentiles within 0.1 % of the exact
+nearest-rank values; [scripts/bench/README.md](../../scripts/bench/README.md)), at most 4 scheduled
+requests per worker, and one TLS context per run instead of one per connection. Measured on a
+loopback stub at 16 workers (Python 3.13, Linux, peak RSS of the generator process): 21,000
+requests at GD-1's 10 per second took 63.0 MiB with the generator of the 2026-12-13 game day and
+27.4 MiB now; at 350 per second, 2,100 and 21,000 requests took 27.0 and 62.8 MiB before, 27.7 and
+27.8 MiB now. The old generator kept about 2 KB per request, and its 16 TLS contexts (one per
+connection) took about 14 MiB more on HTTPS. The baseline records the slice's `MemoryPeak`
+with two generators (it counts the slice's page cache too); when more run at once (S-A5 adds tenant
+D) check it again.
 
 The fixed ingest rate is **20 events per second, 10 to tenant A and 10 to tenant B** (the plan's
 default; R5.4 published no different beta target). It stays below the project request limit
@@ -547,27 +589,154 @@ the time from the start until the backlog is back at `S`, and the gross drain ra
 `d_staging = (peak - S) / drain time + r`. It does not decide criterion 1; section 12 says why it
 matters for reading a failure.
 
-**Injection.** Receiver: `gen a 10 2100 gd1 & gen b 10 2100 gd1 &` (35 minutes). After 2 minutes of
+**Controller (R9.2-D7).** The operator's stop on the first missed `202` is scripted: `gd_pair`
+starts both tenants' generators with `--fail-fast` and waits for the first to end. A generator that
+receives anything other than `202`, or whose request fails without an answer, stops scheduling,
+prints one line `ingest_load: STOP (--fail-fast) seq=<n> startedAt=<UTC> class=<http_NNN or error
+class> tenant=<t>` and exits with 3; `gd_pair` then stops the other tenant's generator (SIGTERM
+through its scope: it finishes the requests in flight, records them and exits with 143) and prints
+its own `STOP` line. Receiver, root, defined once per session after `gen`:
+
+```bash
+gd_pair() {  # gd_pair <events per second per tenant> <seconds> <label>: tenants a and b with --fail-fast; the first non-202 stops both
+  local t pid_a pid_b first rc first_tenant other pid_other rc_other tries
+  for t in a b; do  # both labels free before either generator starts
+    if [ -e "$GDR/gen-$3-$t.json" ] || [ -e "$GDR/gen-$3-$t.requests.jsonl" ]; then
+      echo "gd_pair: $GDR/gen-$3-$t.* exists; a repeated run takes a new label" >&2; return 2
+    fi
+  done
+  GD_FAIL_FAST=1 gen a "$1" "$2" "$3" & pid_a=$!
+  GD_FAIL_FAST=1 gen b "$1" "$2" "$3" & pid_b=$!
+  wait -n -p first "$pid_a" "$pid_b"; rc=$?
+  if [ "$first" = "$pid_a" ]; then first_tenant=a other=b pid_other=$pid_b; else first_tenant=b other=a pid_other=$pid_a; fi
+  if [ "$rc" -ne 0 ]; then
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) gd_pair $3: STOP: tenant $first_tenant's generator exited $rc; stopping tenant $other"
+    tries=0  # its scope may still be registering: retry until the signal is delivered or the generator is gone
+    until systemctl kill --signal=SIGTERM "hr-gen-$3-$other.scope" 2>/dev/null; do
+      kill -0 "$pid_other" 2>/dev/null || break
+      tries=$((tries + 1))
+      if [ "$tries" -ge 50 ]; then echo "gd_pair $3: could not signal tenant $other; stop it: systemctl kill --signal=SIGTERM hr-gen-$3-$other.scope" >&2; break; fi
+      sleep 0.1
+    done
+  fi
+  wait "$pid_other"; rc_other=$?
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) gd_pair $3: tenant $first_tenant exit $rc, tenant $other exit $rc_other (0 complete, 3 stopped on a non-202, 143 stopped by gd_pair)"
+  [ "$rc" -eq 0 ] && [ "$rc_other" -eq 0 ]
+}
+```
+
+Ctrl-C ends `gd_pair` but not the generators, which run in their own scopes; to stop both by hand:
+`systemctl kill --signal=SIGTERM 'hr-gen-<label>-*.scope'` (each finishes its requests in flight and
+writes its report as `interrupted`).
+
+**Offline rehearsal of the stop path** (before GD-1, in slot 1 or the session before; no request
+leaves the receiver): a loopback stub answers `202`, and `503` to its 101st request, and `gd_pair`
+runs against it under the label `rehearsal`:
+
+```bash
+cat > "$GDR/gd-stub.py" <<'PY'
+"""Loopback stub of POST /v1/events for the GD-1 stop-path rehearsal (staging-game-day.md, GD-1).
+usage: python3 gd-stub.py <port> <request number answered 503>"""
+import http.server, sys, threading
+port, fail_at, lock, seen = int(sys.argv[1]), int(sys.argv[2]), threading.Lock(), [0]
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        with lock:
+            seen[0] += 1; status = 503 if seen[0] == fail_at else 202
+        self.send_response(status); self.send_header('Content-Length', '2'); self.end_headers(); self.wfile.write(b'{}')
+    def log_message(self, *arguments): pass
+http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
+PY
+python3 "$GDR/gd-stub.py" 18080 101 & stub=$!
+(for try in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/18080) 2>/dev/null && break; sleep 0.1; done)  # the stub listens
+GD_BASE=http://127.0.0.1:18080 gd_pair 5 60 rehearsal; echo "gd_pair exit $?"
+kill "$stub"
+for t in a b; do
+  histogram "$GDR/gen-rehearsal-$t.json"; dispositions "$GDR/gen-rehearsal-$t.requests.jsonl"
+  grep -c -F -f "/run/hr-gameday/key-$t" "$GDR/gen-rehearsal-$t.json" "$GDR/gen-rehearsal-$t.requests.jsonl"
+done
+```
+
+Expected within about 10 s: one `STOP (--fail-fast)` line with `class=http_503`, the `gd_pair`
+`STOP` line, `gd_pair exit 1` with the exit codes 3 and 143; the stopped tenant's `histogram` shows
+`stopped` and one `503`, the other's `interrupted` and only `202`; `dispositions` lists the one
+`503`; the key check prints `:0` for all four files (the key file is the pattern, so the key itself
+is never typed or printed). Anything else is a defect of the harness: GD-1 does not start. Record
+the lines; the rehearsal files keep the label `rehearsal`.
+
+**Injection.** Receiver, its own session: `gd_pair 10 2100 gd1` (35 minutes). After 2 minutes of
 steady state, T0 and `compose stop rabbitmq`; after 15 minutes, T1 and `compose start rabbitmq`.
 
 **Observe** (expected per the plan):
 
-- generator: only `202` during the outage (criterion 1);
+- generator: only `202` during the outage (criterion 1); a `STOP` line is the stop condition below;
 - sampler: `readiness=200` and `liveness=200` throughout; `hookrelay_broker_connected 0`;
   `hookrelay_outbox_backlog` grows by about 20 rows per second and
   `hookrelay_outbox_oldest_unpublished_age_seconds` linearly;
-- backend log: bounded publisher WARNs, no ERROR loop (record both numbers):
+- backend log: bounded publisher WARNs and no ERROR line (record the three numbers). Since
+  R9.2-D9 the fan-out listener logs an acknowledgement that the broker stop cut off as one WARN,
+  `Fan-out could not settle a message with the broker` (the message is left unacknowledged for
+  redelivery), per message in flight, not at ERROR:
 
   ```bash
   compose logs --since 20m backend | grep -c '"log":{"level":"ERROR"'
   compose logs --since 20m backend | grep -c 'Outbox row not published'
+  compose logs --since 20m backend | grep -c 'Fan-out could not settle a message with the broker'
   ```
 
 - alerts: `HookRelayBrokerDisconnected` (`for` 2m), `HookRelayOutboxBacklogAgeWarning` (age above
   120 s for 5m: condition true about 2 minutes after T0, firing about 7 minutes after T0),
-  `HookRelayOutboxPublishFailureRatio` (10m, about 10.5 minutes after T0).
+  `HookRelayOutboxPublishFailureRatio` (10m, about 10.5 minutes after T0); in Alertmanager both
+  outbox alerts are `suppressed` by `HookRelayBrokerDisconnected`, which pages.
   `HookRelayOutboxBacklogAgeCritical` needs the age above 900 s for 5 minutes, about 20 minutes of
   outage: it does **not** fire in a 15-minute outage and is covered by `promtool` (section 9).
+- after T1 (R9.2-D5): fan-out creates the outage's deliveries at once, and one attempt in flight per
+  endpoint with the project start rate drains them over minutes, so `HookRelayDispatchLagWarning`
+  may ticket while `max(hookrelay_delivery_due)` falls. `HookRelayDispatchLagCritical` does not page
+  while that backlog drains. If it pages, record `max(hookrelay_delivery_due)` and
+  `max(hookrelay_delivery_due_oldest_age_seconds)` over the window and the page's `alert_times`
+  line: active before T1, or after T1 while the due backlog was still falling, is a defect (a
+  delivery stuck before T1, or a broken exclusion), unless the broker disconnected again during
+  the drain for two scrapes or more (visible in `sampler.log`), which pages about 5 minutes later by
+  design; the drain stopped is a dispatch defect; the drain still above 300 s 30 minutes after T1
+  (a page about T1 + 35 minutes) is the rule's documented limit, recorded with the drain's
+  duration. On 2026-12-13 the page's time was not
+  captured; the analysis behind R9.2-D5 expects it after T1, and this run's `alert_times` lines
+  confirm or refute that.
+
+**Alertmanager times for criterion 2 (C2).** The host session that runs `alerts_poll` keeps
+`alerts.log`; in addition, the operator captures each alert's start explicitly with the `prom` and
+`am` helpers, one line per alert (`activeAt` from Prometheus; `startsAt`, `updatedAt` and the
+receivers from Alertmanager; and TTA). Host, root:
+
+```bash
+alert_times() {  # alert_times <alertname>...: Prometheus's state and activeAt, Alertmanager's state, startsAt, updatedAt, receivers, and TTA
+  local p a
+  p=$(prom /api/v1/alerts) && a=$(am /api/v2/alerts) || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) alert_times: unreadable"; return 1; }
+  python3 -c '
+import json, re, sys
+from datetime import datetime
+def at(text): return datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", text).replace("Z", "+00:00"))
+prometheus = {x["labels"]["alertname"]: x for x in json.loads(sys.argv[2])["data"]["alerts"]}
+alertmanager = {x["labels"]["alertname"]: x for x in json.loads(sys.argv[3])}
+for name in sys.argv[4:]:
+    p, a = prometheus.get(name), alertmanager.get(name)
+    line = [sys.argv[1], name, "prometheus=" + (p["state"] + " activeAt=" + p["activeAt"] if p else "absent"),
+            "alertmanager=" + (a["status"]["state"] + " startsAt=" + a["startsAt"] + " updatedAt=" + a["updatedAt"]
+                               + " receivers=" + ",".join(r["name"] for r in a["receivers"]) if a else "absent")]
+    if p and a: line.append("tta_seconds=%d" % round((at(a["startsAt"]) - at(p["activeAt"])).total_seconds()))
+    print(" ".join(line))' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$p" "$a" "$@"
+}
+GD1_ALERTS="HookRelayBrokerDisconnected HookRelayOutboxBacklogAgeWarning HookRelayOutboxPublishFailureRatio HookRelayDispatchLagWarning HookRelayDispatchLagCritical"
+alert_times $GD1_ALERTS | tee -a "$GD_DIR/alert-times.log"
+```
+
+Run the last line at T0 + 3 minutes, T0 + 8 minutes, T0 + 12 minutes, T1 + 5 minutes and once the
+drain is over: the first line on which an alert is `firing` in Prometheus and `active` or
+`suppressed` in Alertmanager gives its `startsAt`, and the first on which it is `absent` from both
+gives the reset.
 
 **Recovery and measurements.** Workstation, after the drain (C1, C2):
 
@@ -578,10 +747,17 @@ for a in HookRelayBrokerDisconnected HookRelayOutboxBacklogAgeWarning HookRelayO
 
 `within_bound` true is criterion 1's drain part (the rate is the measured ingest rate: use the
 generators' achieved rates if they differ from 20). Criterion 2, for each of the three: from
-`alerts.log`, TTD (`activeAt` minus T0) recorded and TTA (Alertmanager's `startsAt` minus
-Prometheus's `activeAt`) at most the rule's `for` plus 30 s, routed to its receiver, and a line after
-the recovery on which the alert is gone; `gd-prom.py tta` agrees within one evaluation (15 s), or
-the difference is recorded. Then, once the generators ended:
+`alert-times.log` (and `alerts.log`), TTD (`activeAt` minus T0) recorded and TTA (Alertmanager's
+`startsAt` minus Prometheus's `activeAt`, `tta_seconds`) at most the rule's `for` plus 30 s, routed
+to its receiver, and a line after the recovery on which the alert is gone; `gd-prom.py tta` agrees
+within one evaluation (15 s), or the difference is recorded. Receiver, once `gd_pair` returned, the
+dispositions of both generators for criterion 1, quoted in the evidence:
+
+```bash
+for t in a b; do histogram "$GDR/gen-gd1-$t.json"; dispositions "$GDR/gen-gd1-$t.requests.jsonl"; done
+```
+
+Then, on the host:
 
 ```bash
 wait_terminal "<T0 minus 2 minutes>" 900
@@ -600,8 +776,10 @@ fires, without acting beyond what the runbook's Actions say for a broker that is
 conductor declares and runs the incident of [incident-response.md](../runbooks/incident-response.md)
 for this exercise. Deviations go to the log.
 
-**Stop conditions.** Any non-`202` response (FAIL of criterion 1: stop the injection, start the
-broker, keep the generator outputs); readiness not `200`.
+**Stop conditions.** A `STOP` line of `gd_pair` (any non-`202` response or request error: FAIL of
+criterion 1). Then start the broker at once if it is stopped (record the time as T1), leave the
+generators' files as they are (`gd_pair` has stopped both generators) and record `dispositions` of
+both: the stopped request's record is the evidence of what the client saw. Readiness not `200`.
 
 ### GD-2 Database outage (5 minutes) — runbook database-outage
 
@@ -1551,8 +1729,8 @@ anchor).
 | `HookRelayFanoutRejectionRecordFailure` | warning, none | none | promtool |
 | `HookRelayFanoutRequeueCountEvicted` | warning, none | none | promtool |
 | `HookRelayBrokerDlqNotEmpty` | warning, 10m | none (needs a rejected notification in the broker DLQ for 10 minutes) | promtool |
-| `HookRelayDispatchLagWarning` | warning, 5m | GD-3 if crossed | promtool |
-| `HookRelayDispatchLagCritical` | critical, 5m | none expected | promtool |
+| `HookRelayDispatchLagWarning` | warning, 5m | GD-1 after T1, while fan-out's backlog of the outage drains (a ticket, R9.2-D5); GD-3 if crossed | promtool |
+| `HookRelayDispatchLagCritical` | critical, 5m | none expected: not while the due backlog drains after a broker outage (R9.2-D5); a page in GD-1 means the drain stopped | promtool |
 | `HookRelaySchedulerLoopStalled` | critical, none | GD-2 if loops fail longer than 120 s | promtool |
 | `HookRelayMetricsSamplerFailing` | warning, none | GD-2 (borderline: 300 s) | promtool |
 | `HookRelayLeaseExpiryStorm` | warning, none | GD-6 stuck leases; must **not** fire in GD-3 phase b | promtool |

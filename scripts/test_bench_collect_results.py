@@ -145,6 +145,36 @@ class CollectResultsTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertFalse(self.out().exists())
 
+    def test_givenIngestReportThatDidNotComplete_whenCollected_thenRefused(self):
+        # Given: ingest_load.py's checkpoint and early-stop reports (game day R9.2-D7)
+        for status in ('running', 'stopped', 'interrupted', 'failed'):
+            with self.subTest(status=status):
+                for path in self.reports.glob('*.json'):
+                    path.unlink()
+                self.write('ingest-100.json', {'benchmark': 'ingest', 'metric': 'achievedRate',
+                                               'status': status, 'median': 99.5,
+                                               'environment': ENVIRONMENT, 'runs': []})
+
+                # When
+                document, problems = collect_results.collect(self.reports, 'non-reference: unit')
+
+                # Then
+                self.assertEqual(problems, [f'ingest-100.json: not a complete run (status {status})'])
+                self.assertNotIn('ingest-100', document['results'])
+
+    def test_givenCompleteIngestReport_whenCollected_thenKept(self):
+        # Given
+        self.write('ingest-100.json', {'benchmark': 'ingest', 'metric': 'achievedRate',
+                                       'status': 'complete', 'median': 99.5,
+                                       'environment': ENVIRONMENT, 'runs': []})
+
+        # When
+        document, problems = collect_results.collect(self.reports, 'non-reference: unit')
+
+        # Then
+        self.assertEqual(problems, [])
+        self.assertIn('ingest-100', document['results'])
+
     def test_empty_report_directory_is_refused(self):
         status = self.run_main('--reports', str(self.reports), '--label', 'non-reference: unit',
                                '--out', str(self.out()))

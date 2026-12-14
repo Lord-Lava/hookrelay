@@ -103,6 +103,18 @@ SELECT status, count(*), min(created_at) AS oldest_created_at FROM outbox_messag
   eligible rows, and check again. Recovery is complete when the candidate query returns no rows.
 - `hookrelay_broker_connected` is 1 and `HookRelayBrokerDisconnected` resolves.
 - `max(hookrelay_outbox_oldest_unpublished_age_seconds)` falls back under 120 s.
+- The deliveries of the outage then drain: fan-out creates them all once the outbox is published,
+  due at once, and one attempt in flight per endpoint with the project start rate works through
+  them, so `max(hookrelay_delivery_due)` falls over minutes and `HookRelayDispatchLagWarning` may
+  ticket meanwhile. `HookRelayDispatchLagCritical` does not page while that backlog drains (game day
+  R9.2-D5); if it pages, the drain stopped, a delivery has been stuck since before the broker
+  came back, or the drain still lags 30 minutes after the return: follow
+  [dispatcher-stalled.md](dispatcher-stalled.md).
+- The fan-out listener logs a message whose acknowledgement the outage cut off at WARN, `Fan-out
+  could not settle a message with the broker`, and counts it as
+  `hookrelay_fanout_messages_total{outcome="acknowledgement_failure"}`: the broker redelivers it,
+  and after a committed fan-out the redelivery counts as `duplicate`. An ERROR line of
+  `FanoutConsumer` is not part of an outage (game day R9.2-D9).
 - The queue policies are still effective: `rabbitmqctl list_queues name policy` in the `rabbitmq`
   container lists `hookrelay-events` and `hookrelay-dlq`. If not, re-import them. On the beta host:
   `docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml exec -T rabbitmq rabbitmqctl -q import_definitions /etc/rabbitmq/definitions.json`
