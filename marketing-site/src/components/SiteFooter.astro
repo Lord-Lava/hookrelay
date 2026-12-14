@@ -1,0 +1,119 @@
+---
+// Footer: the lockup, the site's routes and the provisional-brand note. No external links until
+// their decisions land (docs: DD.6; security report route: MW-Q29).
+import Lockup from './Lockup.astro';
+import { brand, routes } from '../config/site.ts';
+
+const groups = [
+  { title: 'Product', links: [
+    { label: 'How it works', href: routes.howItWorks },
+    { label: 'Playground', href: routes.playground },
+    { label: 'Security', href: routes.security },
+  ] },
+  { title: 'Private beta', links: [
+    { label: 'Join the private beta', href: routes.beta },
+    { label: 'Design partners', href: routes.designPartners },
+    { label: 'FAQ', href: routes.faq },
+  ] },
+  { title: 'Legal', links: [
+    { label: 'Privacy', href: routes.privacy },
+    { label: 'Terms', href: routes.terms },
+  ] },
+];
+---
+
+<footer class="footer">
+  <div class="wrap footer__inner">
+    <div class="footer__brand">
+      <Lockup />
+      <p>Webhook delivery for B2B software teams. In private beta.</p>
+    </div>
+    {groups.map((group) => (
+      <nav class="footer__group" aria-label={group.title}>
+        <h2>{group.title}</h2>
+        <ul>
+          {group.links.map((link) => <li><a href={link.href}>{link.label}</a></li>)}
+        </ul>
+      </nav>
+    ))}
+  </div>
+  <div class="wrap footer__base">
+    <p>{brand.provisional ? 'The product name and mark are provisional.' : ''}</p>
+    <p>Figures on this site are illustrations of documented behaviour, not product screens.</p>
+  </div>
+</footer>
+
+<style>
+  .footer {
+    margin-block-start: var(--hr-section-gap);
+    border-block-start: 1px solid var(--hr-color-border-subtle);
+    background: var(--hr-color-surface-raised);
+  }
+
+  .footer__inner {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--hr-space-10) var(--hr-gutter);
+    padding-block: var(--hr-space-16) var(--hr-space-12);
+  }
+
+  .footer__brand {
+    grid-column: 1 / -1;
+    display: grid;
+    gap: var(--hr-space-4);
+    align-content: start;
+  }
+
+  .footer__brand p {
+    max-inline-size: 22em;
+    color: var(--hr-color-text-secondary);
+    font-size: var(--hr-text-sm);
+  }
+
+  .footer__group h2 {
+    margin-block-end: var(--hr-space-3);
+    font-size: var(--hr-text-xs);
+    font-weight: var(--hr-weight-semibold);
+    letter-spacing: 0.01em;
+    color: var(--hr-color-text-tertiary);
+  }
+
+  .footer__group ul {
+    display: grid;
+    gap: var(--hr-space-2);
+    padding: 0;
+    list-style: none;
+  }
+
+  .footer__group a {
+    color: var(--hr-color-text-nav);
+    font-size: var(--hr-text-sm);
+    text-decoration: none;
+  }
+
+  .footer__group a:hover {
+    color: var(--hr-color-text-primary);
+    text-decoration: underline;
+  }
+
+  .footer__base {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--hr-space-2) var(--hr-space-8);
+    padding-block: var(--hr-space-6) var(--hr-space-10);
+    border-block-start: 1px solid var(--hr-color-border-subtle);
+    color: var(--hr-color-text-tertiary);
+    font-size: var(--hr-text-xs);
+  }
+
+  @media (min-width: 64em) {
+    .footer__inner {
+      grid-template-columns: 2fr 1fr 1fr 1fr;
+    }
+
+    .footer__brand {
+      grid-column: auto;
+    }
+  }
+</style>

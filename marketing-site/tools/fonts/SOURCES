@@ -1,0 +1,10 @@
+# Upstream font sources of the marketing site (one line per file: SHA-256, upstream URL, local name).
+# build-fonts.sh downloads each file, refuses it unless its SHA-256 matches, and writes the subsets to
+# public/fonts/. Provenance checked on 2026-12-15: the Atkinson files are the blobs of commit
+# 7925f50f649b3813257faf2f4c0b381011f434f1 of github.com/googlefonts/atkinson-hyperlegible-next (the
+# upstream that the Braille Institute and Google Fonts publish from; the repository has no release
+# tags, so the commit is the pin); the JetBrains Mono archive is the v2.304 release asset of
+# github.com/JetBrains/JetBrainsMono, whose variable font and OFL.txt equal the blobs of the v2.304 tag.
+5a455d1cfa099b601ab70751bb9673e8fe1854dc4500c80e1a220d0d75e31745 https://api.github.com/repos/googlefonts/atkinson-hyperlegible-next/contents/fonts/variable/AtkinsonHyperlegibleNext%5Bwght%5D.ttf?ref=7925f50f649b3813257faf2f4c0b381011f434f1 AtkinsonHyperlegibleNext-wght.ttf
+aca6a428580965d2297d1b718042dd427c2a9443ece3b0d02d758e161e0c4030 https://api.github.com/repos/googlefonts/atkinson-hyperlegible-next/contents/OFL.txt?ref=7925f50f649b3813257faf2f4c0b381011f434f1 AtkinsonHyperlegibleNext-OFL.txt
+6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip JetBrainsMono-2.304.zip

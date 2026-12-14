@@ -1,0 +1,113 @@
+---
+// The homepage (plan 6.3; maintainer direction 2026-12-15, sections 2 and 3). Stage 1: the hero and
+// chapter 1. The hero tells the build-versus-buy benefit first; the figure below it starts the
+// technical proof.
+import Base from '../layouts/Base.astro';
+import LifecycleFigure from '../components/LifecycleFigure.astro';
+import AcceptanceSection from '../components/AcceptanceSection.astro';
+import '../styles/figures.css';
+import { brand, calls } from '../config/site.ts';
+import { hero } from '../content/home.ts';
+---
+
+<Base title={brand.productName} description={hero.lede.text}>
+  <section class="hero" aria-labelledby="hero-heading">
+    <div class="wrap">
+      <div class="hero__grid">
+        <h1 id="hero-heading" class="display-1 hero__headline">{hero.headline.text}</h1>
+        <div class="hero__aside">
+          <p class="hero__lede">{hero.lede.text}</p>
+          <div class="hero__actions">
+            <a class="button button--primary" href={calls.primary.href}>{calls.primary.label}</a>
+            <a class="button button--secondary" href={calls.secondary.href}>
+              <svg class="button__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9l7-4.5z" /></svg>
+              {calls.secondary.label}
+            </a>
+          </div>
+          <p class="hero__note">{hero.note.text}</p>
+        </div>
+      </div>
+      <div class="hero__figure">
+        <LifecycleFigure />
+      </div>
+    </div>
+  </section>
+
+  <AcceptanceSection />
+</Base>
+
+<style>
+  .hero {
+    padding-block-start: clamp(1.75rem, 0.8rem + 3.8vw, 4rem);
+  }
+
+  .hero__grid {
+    display: grid;
+    gap: var(--hr-space-6) var(--hr-gutter);
+    align-items: end;
+  }
+
+  .hero__headline {
+    max-inline-size: 10.5em;
+  }
+
+  .hero__aside {
+    display: grid;
+    gap: var(--hr-space-4);
+  }
+
+  .hero__lede {
+    max-inline-size: 26em;
+    font-size: var(--hr-text-lead);
+    text-wrap: pretty;
+    line-height: 1.5;
+    color: var(--hr-color-text-secondary);
+  }
+
+  .hero__actions {
+    display: grid;
+    gap: var(--hr-space-3);
+  }
+
+  .hero__note {
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  .hero__figure {
+    margin-block-start: var(--hr-space-8);
+    margin-inline: calc(-1 * var(--hr-space-2));
+  }
+
+  @media (min-width: 48em) {
+    .hero__figure {
+      margin-inline: 0;
+    }
+  }
+
+  @media (min-width: 30em) {
+    .hero__actions {
+      display: flex;
+      flex-wrap: wrap;
+    }
+  }
+
+  @media (min-width: 64em) {
+    .hero__grid {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+
+    .hero__headline {
+      grid-column: 1 / span 8;
+    }
+
+    .hero__aside {
+      grid-column: 9 / -1;
+      padding-block-end: 0.4rem;
+    }
+
+    .hero__figure {
+      margin-block-start: var(--hr-space-10);
+    }
+  }
+</style>
