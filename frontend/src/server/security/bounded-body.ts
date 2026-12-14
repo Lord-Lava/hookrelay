@@ -7,7 +7,8 @@ const CONTENT_LENGTH = /^[0-9]{1,10}$/;
  * `Content-Length` above the bound or malformed, a stream that passes it, or bytes that are not
  * UTF-8). Both the declared length and the stream are bounded, so a chunked body cannot pass.
  * Next.js reads a body for proxy.ts before a route handler runs, so the edge's limit
- * (`deploy/caddy/dashboard-site.caddy`) stays the first layer; this is the second.
+ * (`deploy/caddy/dashboard-site.caddy`: 1 KiB for the stash, the site's 1 MB elsewhere) is the
+ * first layer and this is the second.
  */
 export async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
   const declared = request.headers.get('content-length');

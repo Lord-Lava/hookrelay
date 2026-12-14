@@ -34,6 +34,18 @@ function chosenTheme(text: string): Theme | null {
 }
 
 /**
+ * `GET /account/theme`: never a choice. A post whose session cookie was gone was sent by the proxy to
+ * sign-in with this path as its return target, and the browser comes back here with a GET, so it
+ * goes on to the form (303 to the Appearance section) instead of a 405. No state changes.
+ */
+export function handleThemeReturn(bff: Bff): Response {
+  return new Response(null, {
+    status: 303,
+    headers: { Location: new URL(THEME_RETURN_PATH, bff.config.dashboardOrigin).href, 'Cache-Control': 'no-store' },
+  });
+}
+
+/**
  * `POST /account/theme`, the theme choice of the account page (maintainer decision #71): a plain
  * HTML form post, so it works without JavaScript. proxy.ts checks the Origin first (and a session
  * cookie, since the path is not public); the handler checks the Origin again, as `/auth/logout`

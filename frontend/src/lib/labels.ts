@@ -13,7 +13,7 @@ export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
  * The glyph's shape (section D.7): `check` a ring with a check (done, active), `clock` a ring with
  * clock hands (waiting for a later try, expired, disabled), `cross` a square with a cross (failed for
  * good), `ring` a hollow ring (not started, open, or a value this table does not know), `half` a
- * half-filled disc (in progress), `bar` a ring with a bar (stopped: cancelled, aborted, revoked),
+ * ring split in half (in progress), `bar` a ring with a bar (stopped: cancelled, aborted, revoked),
  * `question` a ring with a question mark (result unknown), `none` for a badge that names no state
  * (an environment).
  */

@@ -59,6 +59,14 @@ test('givenSignedInUser_whenThemeChosenWithTheKeyboard_thenAppliedAndKeptAcrossR
   await expect(light).toBeChecked();
   await expectFocusRing(light);
   await expectTheme(page, 'dark', 'dark');
+  // an unsaved choice is not restored by a reload (the form's autocomplete is off; Firefox restores
+  // form state otherwise), so the checked button is always the saved theme
+  await page.reload();
+  await expect(dark).toBeChecked();
+  await expectTheme(page, 'dark', 'dark');
+  await tabTo(page, dark);
+  await page.keyboard.press('ArrowRight');
+  await expect(light).toBeChecked();
   const save = page.getByRole('button', { name: 'Save theme' });
   await tabTo(page, save);
   await page.keyboard.press('Enter');
@@ -170,34 +178,36 @@ test('givenEveryRouteInLightSystemLightAndSystemDark_whenScannedWithAxe_thenNoSe
 
   for (const [theme, preference] of modes) {
     const mode = theme === 'system' ? `system-${preference}` : theme;
-    await setThemeCookie(page.context(), theme);
-    await page.emulateMedia({ colorScheme: preference, reducedMotion: 'reduce' });
+    await test.step(`every route in ${mode}`, async () => {
+      await setThemeCookie(page.context(), theme);
+      await page.emulateMedia({ colorScheme: preference, reducedMotion: 'reduce' });
 
-    // When / Then: every page route in a freshly loaded document, in this theme
-    for (const route of everyRoute(seed)) {
-      await page.goto(route.path);
-      await expect(page.getByRole('heading', { level: 1, name: route.heading })).toBeVisible();
+      // When / Then: every page route in a freshly loaded document, in this theme
+      for (const route of everyRoute(seed)) {
+        await page.goto(route.path);
+        await expect(page.getByRole('heading', { level: 1, name: route.heading })).toBeVisible();
+        await expectTheme(page, theme, preference);
+        await expectNoSeriousAxeViolations(page, testInfo, `${route.label} (${mode})`);
+      }
+
+      // the account menu open, and a modal dialog (its contrast measured on a copy in this theme)
+      await page.goto(`/organizations/${seed.organizationId}`);
+      await accountMenu(page).locator('summary').click();
+      await expect(accountMenu(page)).toHaveAttribute('open');
+      await expectNoSeriousAxeViolations(page, testInfo, `account menu open (${mode})`);
+      await page.goto(`/projects/${seed.projectId}/deliveries/${seed.deliveryId}`);
+      await page.getByRole('button', { name: 'Replay delivery' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toBeVisible();
+      await expectNoSeriousAxeViolations(page, testInfo, `replay dialog (${mode})`);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+
+      // and a public page in this theme
+      await page.goto('/signed-out');
       await expectTheme(page, theme, preference);
-      await expectNoSeriousAxeViolations(page, testInfo, `${route.label} (${mode})`);
-    }
-
-    // the account menu open, and a modal dialog (its contrast measured on a copy in this theme)
-    await page.goto(`/organizations/${seed.organizationId}`);
-    await accountMenu(page).locator('summary').click();
-    await expect(accountMenu(page)).toHaveAttribute('open');
-    await expectNoSeriousAxeViolations(page, testInfo, `account menu open (${mode})`);
-    await page.goto(`/projects/${seed.projectId}/deliveries/${seed.deliveryId}`);
-    await page.getByRole('button', { name: 'Replay delivery' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible();
-    await expectNoSeriousAxeViolations(page, testInfo, `replay dialog (${mode})`);
-    await page.keyboard.press('Escape');
-    await expect(dialog).toBeHidden();
-
-    // and a public page in this theme
-    await page.goto('/signed-out');
-    await expectTheme(page, theme, preference);
-    await expectNoSeriousAxeViolations(page, testInfo, `signed out (${mode})`);
+      await expectNoSeriousAxeViolations(page, testInfo, `signed out (${mode})`);
+    });
   }
   expect(violations).toEqual([]);
 });

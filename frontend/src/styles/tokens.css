@@ -140,7 +140,8 @@
   /* Surfaces and text */
   --hr-color-page: var(--hr-neutral-950);
   --hr-color-surface-subtle: var(--hr-neutral-900); /* sidebar, table header, hovered row */
-  --hr-color-surface-sunken: var(--hr-neutral-850); /* code, JSON, skeleton, ghost hover; lighter than the page on dark */
+  --hr-color-surface-sunken: var(--hr-neutral-850); /* code, JSON, skeleton, button and item hover; a lighter plate on dark */
+  --hr-color-surface-overlay: var(--hr-neutral-900); /* dialogs and popovers: raised above the page on dark */
   --hr-color-text: var(--hr-neutral-50);
   --hr-color-text-secondary: var(--hr-neutral-300); /* hints, captions, metadata */
   --hr-color-text-nav: var(--hr-neutral-200);
@@ -198,9 +199,9 @@
   /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
   --hr-focus-ring-color: var(--hr-cyan-300);
 
-  /* Shadows (only floating layers have one; on dark a 1 px ring gives the edge) */
-  --hr-shadow-popover: 0 4px 16px rgb(0 0 0 / 0.5), 0 0 0 1px var(--hr-neutral-800);
-  --hr-shadow-dialog: 0 12px 32px rgb(0 0 0 / 0.6), 0 0 0 1px var(--hr-neutral-800);
+  /* Shadows (only floating layers have one; the 1 px ring is their edge on dark) */
+  --hr-shadow-popover: 0 4px 16px rgb(0 0 0 / 0.5), 0 0 0 1px var(--hr-neutral-700);
+  --hr-shadow-dialog: 0 12px 32px rgb(0 0 0 / 0.6), 0 0 0 1px var(--hr-neutral-700);
 }
 
 /* Light, chosen */
@@ -210,7 +211,8 @@
   /* Surfaces and text */
   --hr-color-page: var(--hr-neutral-25);
   --hr-color-surface-subtle: var(--hr-neutral-50); /* sidebar, table header, hovered row */
-  --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, ghost hover; lighter than the page on dark */
+  --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, button and item hover */
+  --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers: the page colour on light */
   --hr-color-text: var(--hr-neutral-950);
   --hr-color-text-secondary: var(--hr-neutral-600); /* hints, captions, metadata */
   --hr-color-text-nav: var(--hr-neutral-700);
@@ -268,7 +270,7 @@
   /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
   --hr-focus-ring-color: var(--hr-cyan-700);
 
-  /* Shadows (only floating layers have one; on dark a 1 px ring gives the edge) */
+  /* Shadows (only floating layers have one) */
   --hr-shadow-popover: 0 4px 12px rgb(21 20 18 / 0.12);
   --hr-shadow-dialog: 0 8px 24px rgb(21 20 18 / 0.18);
 }
@@ -281,7 +283,8 @@
     /* Surfaces and text */
     --hr-color-page: var(--hr-neutral-25);
     --hr-color-surface-subtle: var(--hr-neutral-50); /* sidebar, table header, hovered row */
-    --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, ghost hover; lighter than the page on dark */
+    --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, button and item hover */
+    --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers: the page colour on light */
     --hr-color-text: var(--hr-neutral-950);
     --hr-color-text-secondary: var(--hr-neutral-600); /* hints, captions, metadata */
     --hr-color-text-nav: var(--hr-neutral-700);
@@ -339,7 +342,7 @@
     /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
     --hr-focus-ring-color: var(--hr-cyan-700);
 
-    /* Shadows (only floating layers have one; on dark a 1 px ring gives the edge) */
+    /* Shadows (only floating layers have one) */
     --hr-shadow-popover: 0 4px 12px rgb(21 20 18 / 0.12);
     --hr-shadow-dialog: 0 8px 24px rgb(21 20 18 / 0.18);
   }

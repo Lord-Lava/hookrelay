@@ -111,7 +111,7 @@ Each theme sets `color-scheme`, so the browser draws native controls, scrollbars
 
 **Palette.** The colour primitives and the semantic roles come from direction B, "Datasheet", of the marketing design system (`docs/marketing/creative-directions.md` §3.2, §3.3 and §3.6 on the marketing branch; approval of direction B, MW-Q06, is still open). The dashboard adopts B's colour tokens now (PROPOSED, pending decision #102); every ratio below was recomputed here rather than copied. Colour values exist only in this file: components use the roles, never a primitive or a literal (a test scans every stylesheet and component), so re-tuning the palette changes this file and the numbers of C.3, nothing else. The indigo accent is retired: `indigo-700` is 2.33:1 on the dark page (C.4). Two choices differ from B's tables, because the dashboard keeps its existing role names (no component stylesheet changed):
 - `color-surface-sunken` is `neutral-850` on dark, B's `surface.hover`, not B's `neutral-1000`. In the dashboard this role is also the hover fill of ghost and secondary buttons, sidebar items and the switcher, and the fill of loading skeletons; at `neutral-1000` those are 1.05:1 against the page, so hover and loading would be invisible. Code, JSON and secret values therefore sit on a slightly lighter plate on dark.
-- Dialogs and popovers keep the page colour (`color-page`), as in light, instead of B's `surface.overlay`; on dark their edge is the 1 px `neutral-800` ring of `shadow-popover` and `shadow-dialog`.
+- Dialogs and popovers (ConfirmDialog, IdleWarning, the organization switcher and account menu lists) use the one new role, `color-surface-overlay`: `neutral-900` on dark, raised above the page as B's elevation rule asks (B's own overlay step, `neutral-850`, equals the dashboard's hover fill, so a hovered item in a popover would vanish), and the page colour on light. Their edge on dark is the 1 px `neutral-700` ring of `shadow-popover` and `shadow-dialog` (B: `neutral-800`, 1.44:1 against the dimmed page; `neutral-700`, 2.06:1). The other component stylesheets are unchanged.
 
 B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours are not adopted: Inter and the system monospace stay (a font change needs its own admission with `OFL.txt` and upstream checksums), and the dashboard has no charts.
 
@@ -121,7 +121,8 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
 |---|---|---|---|
 | `color-page` | — | `neutral-950` | `neutral-25` |
 | `color-surface-subtle` | sidebar, table header, hovered row | `neutral-900` | `neutral-50` |
-| `color-surface-sunken` | code, JSON, skeleton, ghost hover; lighter than the page on dark | `neutral-850` | `neutral-100` |
+| `color-surface-sunken` | code, JSON, skeleton, button and item hover | `neutral-850` | `neutral-100` |
+| `color-surface-overlay` | dialogs and popovers: the page colour on light; dark: dialogs and popovers: raised above the page on dark | `neutral-900` | `neutral-25` |
 | `color-text` | — | `neutral-50` | `neutral-950` |
 | `color-text-secondary` | hints, captions, metadata | `neutral-300` | `neutral-600` |
 | `color-text-nav` | — | `neutral-200` | `neutral-700` |
@@ -168,8 +169,8 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
 | `status-neutral-banner-bg` | — | `neutral-850` | `neutral-100` |
 | `banner-link` | links inside any banner | `cyan-200` | `cyan-800` |
 | `focus-ring-color` | — | `cyan-300` | `cyan-700` |
-| `shadow-popover` | — | `0 4px 16px rgb(0 0 0 / 0.5), 0 0 0 1px var(--hr-neutral-800)` | `0 4px 12px rgb(21 20 18 / 0.12)` |
-| `shadow-dialog` | — | `0 12px 32px rgb(0 0 0 / 0.6), 0 0 0 1px var(--hr-neutral-800)` | `0 8px 24px rgb(21 20 18 / 0.18)` |
+| `shadow-popover` | — | `0 4px 16px rgb(0 0 0 / 0.5), 0 0 0 1px var(--hr-neutral-700)` | `0 4px 12px rgb(21 20 18 / 0.12)` |
+| `shadow-dialog` | — | `0 12px 32px rgb(0 0 0 / 0.6), 0 0 0 1px var(--hr-neutral-700)` | `0 8px 24px rgb(21 20 18 / 0.18)` |
 
 ```css
 /* HookRelay dashboard design tokens. Source: docs/design/dashboard.md, section C.
@@ -314,7 +315,8 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
   /* Surfaces and text */
   --hr-color-page: var(--hr-neutral-950);
   --hr-color-surface-subtle: var(--hr-neutral-900); /* sidebar, table header, hovered row */
-  --hr-color-surface-sunken: var(--hr-neutral-850); /* code, JSON, skeleton, ghost hover; lighter than the page on dark */
+  --hr-color-surface-sunken: var(--hr-neutral-850); /* code, JSON, skeleton, button and item hover; a lighter plate on dark */
+  --hr-color-surface-overlay: var(--hr-neutral-900); /* dialogs and popovers: raised above the page on dark */
   --hr-color-text: var(--hr-neutral-50);
   --hr-color-text-secondary: var(--hr-neutral-300); /* hints, captions, metadata */
   --hr-color-text-nav: var(--hr-neutral-200);
@@ -372,9 +374,9 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
   /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
   --hr-focus-ring-color: var(--hr-cyan-300);
 
-  /* Shadows (only floating layers have one; on dark a 1 px ring gives the edge) */
-  --hr-shadow-popover: 0 4px 16px rgb(0 0 0 / 0.5), 0 0 0 1px var(--hr-neutral-800);
-  --hr-shadow-dialog: 0 12px 32px rgb(0 0 0 / 0.6), 0 0 0 1px var(--hr-neutral-800);
+  /* Shadows (only floating layers have one; the 1 px ring is their edge on dark) */
+  --hr-shadow-popover: 0 4px 16px rgb(0 0 0 / 0.5), 0 0 0 1px var(--hr-neutral-700);
+  --hr-shadow-dialog: 0 12px 32px rgb(0 0 0 / 0.6), 0 0 0 1px var(--hr-neutral-700);
 }
 
 /* Light, chosen */
@@ -384,7 +386,8 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
   /* Surfaces and text */
   --hr-color-page: var(--hr-neutral-25);
   --hr-color-surface-subtle: var(--hr-neutral-50); /* sidebar, table header, hovered row */
-  --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, ghost hover; lighter than the page on dark */
+  --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, button and item hover */
+  --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers: the page colour on light */
   --hr-color-text: var(--hr-neutral-950);
   --hr-color-text-secondary: var(--hr-neutral-600); /* hints, captions, metadata */
   --hr-color-text-nav: var(--hr-neutral-700);
@@ -442,7 +445,7 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
   /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
   --hr-focus-ring-color: var(--hr-cyan-700);
 
-  /* Shadows (only floating layers have one; on dark a 1 px ring gives the edge) */
+  /* Shadows (only floating layers have one) */
   --hr-shadow-popover: 0 4px 12px rgb(21 20 18 / 0.12);
   --hr-shadow-dialog: 0 8px 24px rgb(21 20 18 / 0.18);
 }
@@ -455,7 +458,8 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
     /* Surfaces and text */
     --hr-color-page: var(--hr-neutral-25);
     --hr-color-surface-subtle: var(--hr-neutral-50); /* sidebar, table header, hovered row */
-    --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, ghost hover; lighter than the page on dark */
+    --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, button and item hover */
+    --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers: the page colour on light */
     --hr-color-text: var(--hr-neutral-950);
     --hr-color-text-secondary: var(--hr-neutral-600); /* hints, captions, metadata */
     --hr-color-text-nav: var(--hr-neutral-700);
@@ -513,7 +517,7 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
     /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
     --hr-focus-ring-color: var(--hr-cyan-700);
 
-    /* Shadows (only floating layers have one; on dark a 1 px ring gives the edge) */
+    /* Shadows (only floating layers have one) */
     --hr-shadow-popover: 0 4px 12px rgb(21 20 18 / 0.12);
     --hr-shadow-dialog: 0 8px 24px rgb(21 20 18 / 0.18);
   }
@@ -536,7 +540,7 @@ B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours
 | `h3` | `lg` | semibold | sub-sections (danger zone, dialog titles) |
 | Body, inputs, buttons | `md` | regular; buttons medium | |
 | Tables, hints, metadata | `sm` | regular; headers medium | numeric columns `font-variant-numeric: tabular-nums` |
-| Badges | `xs` | medium | always text, optional dot |
+| Badges | `xs` | medium | always text, with a glyph for every state (D.7) |
 | IDs, secrets, URLs, JSON, event types, error codes | `sm` in `--hr-font-mono` | regular | `overflow-wrap: anywhere` on detail pages |
 
 No italic anywhere (only the upright Inter file is shipped). Running text is limited to `--hr-measure`. Minimum target size: 24 × 24 CSS px (WCAG 2.5.8); controls are 36 or 40 px high, table rows 44 px.
@@ -549,91 +553,108 @@ Computed on 2026-12-14 from `tokens.css` with the method of C.5 (WCAG 2.x relati
 |---|---|---|---|---|---|---|---|
 | 1 | text | Body text on page (dialogs and popovers use the page colour too) | `color-text` | `color-page` | 16.45:1 | 17.63:1 | 4.5:1 |
 | 2 | text | Body text on subtle surface (sidebar, table header, hovered row) | `color-text` | `color-surface-subtle` | 15.38:1 | 16.45:1 | 4.5:1 |
-| 3 | text | Body text on sunken surface (code, JSON, secret value, ghost and secondary hover) | `color-text` | `color-surface-sunken` | 14.05:1 | 14.90:1 | 4.5:1 |
-| 4 | text | Secondary text on page | `color-text-secondary` | `color-page` | 9.31:1 | 6.18:1 | 4.5:1 |
-| 5 | text | Secondary text on subtle surface | `color-text-secondary` | `color-surface-subtle` | 8.71:1 | 5.77:1 | 4.5:1 |
-| 6 | text | Secondary text on sunken surface (switcher hover) | `color-text-secondary` | `color-surface-sunken` | 7.95:1 | 5.23:1 | 4.5:1 |
-| 7 | text | Link on page | `color-link` | `color-page` | 9.54:1 | 7.07:1 | 4.5:1 |
-| 8 | text | Link on subtle surface (hovered table row) | `color-link` | `color-surface-subtle` | 8.93:1 | 6.59:1 | 4.5:1 |
-| 9 | text | Link on sunken surface | `color-link` | `color-surface-sunken` | 8.15:1 | 5.97:1 | 4.5:1 |
-| 10 | text | Link hover on page | `color-link-hover` | `color-page` | 12.21:1 | 9.55:1 | 4.5:1 |
-| 11 | text | Link hover on subtle surface | `color-link-hover` | `color-surface-subtle` | 11.42:1 | 8.91:1 | 4.5:1 |
-| 12 | text | Sidebar item text | `color-text-nav` | `color-surface-subtle` | 11.75:1 | 8.68:1 | 4.5:1 |
-| 13 | text | Sidebar item text, hover | `color-text-nav` | `color-surface-sunken` | 10.73:1 | 7.86:1 | 4.5:1 |
-| 14 | text | Current nav item text on its highlight | `color-nav-current-text` | `color-nav-current-bg` | 13.58:1 | 9.08:1 | 4.5:1 |
-| 15 | text | Primary button label and skip link | `color-on-accent` | `color-accent` | 7.43:1 | 7.07:1 | 4.5:1 |
-| 16 | text | Primary button label, hover | `color-on-accent` | `color-accent-hover` | 10.07:1 | 9.55:1 | 4.5:1 |
-| 17 | text | Danger button label | `color-on-danger` | `color-danger` | 6.78:1 | 6.60:1 | 4.5:1 |
-| 18 | text | Danger button label, hover | `color-on-danger` | `color-danger-hover` | 9.80:1 | 8.94:1 | 4.5:1 |
-| 19 | text | Field error and ghost danger label on page | `color-error-text` | `color-page` | 9.29:1 | 6.60:1 | 4.5:1 |
-| 20 | text | Ghost danger label (Remove, Leave) in a hovered table row | `color-error-text` | `color-surface-subtle` | 8.69:1 | 6.15:1 | 4.5:1 |
-| 21 | text | Ghost danger label, hover | `color-danger-hover` | `color-surface-sunken` | 7.94:1 | 7.56:1 | 4.5:1 |
-| 22 | text | Tooltip text (RelativeTime, TruncatedText) | `color-tooltip-text` | `color-tooltip-bg` | 16.45:1 | 17.63:1 | 4.5:1 |
-| 23 | text | Disabled control label (exempt, informative) | `color-disabled-text` | `color-disabled-bg` | 7.95:1 | 5.23:1 | 4.5:1 |
-| 24 | text | Success badge text and glyph | `status-success-text` | `status-success-bg` | 9.27:1 | 7.72:1 | 4.5:1 |
-| 25 | text | Warning badge text and glyph | `status-warning-text` | `status-warning-bg` | 10.62:1 | 6.31:1 | 4.5:1 |
-| 26 | text | Danger badge text and glyph | `status-danger-text` | `status-danger-bg` | 8.89:1 | 7.15:1 | 4.5:1 |
-| 27 | text | Info badge text and glyph | `status-info-text` | `status-info-bg` | 11.16:1 | 9.08:1 | 4.5:1 |
-| 28 | text | Neutral badge text and glyph | `status-neutral-text` | `status-neutral-bg` | 10.73:1 | 7.86:1 | 4.5:1 |
-| 29 | text | Success banner text and icon | `status-success-text` | `status-success-banner-bg` | 9.27:1 | 7.72:1 | 4.5:1 |
-| 30 | text | Warning banner text and icon | `status-warning-text` | `status-warning-banner-bg` | 10.62:1 | 6.94:1 | 4.5:1 |
-| 31 | text | Danger banner text and icon | `status-danger-text` | `status-danger-banner-bg` | 8.89:1 | 8.28:1 | 4.5:1 |
-| 32 | text | Info banner text and icon | `status-info-text` | `status-info-banner-bg` | 11.16:1 | 9.08:1 | 4.5:1 |
-| 33 | text | Neutral banner text and icon (no banner uses it today) | `status-neutral-text` | `status-neutral-banner-bg` | 10.73:1 | 7.86:1 | 4.5:1 |
-| 34 | text | Link inside success banner | `banner-link` | `status-success-banner-bg` | 11.09:1 | 8.94:1 | 4.5:1 |
-| 35 | text | Link inside warning banner | `banner-link` | `status-warning-banner-bg` | 11.07:1 | 9.23:1 | 4.5:1 |
-| 36 | text | Link inside danger banner | `banner-link` | `status-danger-banner-bg` | 11.67:1 | 8.84:1 | 4.5:1 |
-| 37 | text | Link inside info banner | `banner-link` | `status-info-banner-bg` | 11.16:1 | 9.08:1 | 4.5:1 |
-| 38 | text | Link inside neutral banner (no banner uses it today) | `banner-link` | `status-neutral-banner-bg` | 10.43:1 | 8.07:1 | 4.5:1 |
-| 39 | non-text | Focus ring against page | `focus-ring-color` | `color-page` | 9.54:1 | 7.07:1 | 3:1 |
-| 40 | non-text | Focus ring against subtle surface | `focus-ring-color` | `color-surface-subtle` | 8.93:1 | 6.59:1 | 3:1 |
-| 41 | non-text | Focus ring against sunken surface | `focus-ring-color` | `color-surface-sunken` | 8.15:1 | 5.97:1 | 3:1 |
-| 42 | non-text | Focus ring against current nav highlight | `focus-ring-color` | `color-nav-current-bg` | 8.72:1 | 6.72:1 | 3:1 |
-| 43 | non-text | Focus ring against success banner | `focus-ring-color` | `status-success-banner-bg` | 8.67:1 | 6.61:1 | 3:1 |
-| 44 | non-text | Focus ring against warning banner | `focus-ring-color` | `status-warning-banner-bg` | 8.65:1 | 6.83:1 | 3:1 |
-| 45 | non-text | Focus ring against danger banner | `focus-ring-color` | `status-danger-banner-bg` | 9.12:1 | 6.54:1 | 3:1 |
-| 46 | non-text | Focus ring against info banner | `focus-ring-color` | `status-info-banner-bg` | 8.72:1 | 6.72:1 | 3:1 |
-| 47 | non-text | Focus ring against neutral banner (no banner uses it today) | `focus-ring-color` | `status-neutral-banner-bg` | 8.15:1 | 5.97:1 | 3:1 |
-| 48 | non-text | Input, select and secondary button border on page | `color-border-control` | `color-page` | 4.31:1 | 4.09:1 | 3:1 |
-| 49 | non-text | Control border on subtle surface (hovered row, sidebar switcher) | `color-border-control` | `color-surface-subtle` | 4.03:1 | 3.82:1 | 3:1 |
-| 50 | non-text | Control border on its sunken hover fill | `color-border-control` | `color-surface-sunken` | 3.68:1 | 3.46:1 | 3:1 |
-| 51 | non-text | Primary button fill against page | `color-accent` | `color-page` | 7.04:1 | 7.07:1 | 3:1 |
-| 52 | non-text | Primary button fill against subtle surface | `color-accent` | `color-surface-subtle` | 6.59:1 | 6.59:1 | 3:1 |
-| 53 | non-text | Primary button hover fill against page | `color-accent-hover` | `color-page` | 9.54:1 | 9.55:1 | 3:1 |
-| 54 | non-text | Danger button fill and dialog icon against page | `color-danger` | `color-page` | 6.43:1 | 6.60:1 | 3:1 |
-| 55 | non-text | Danger button hover fill against page | `color-danger-hover` | `color-page` | 9.29:1 | 8.94:1 | 3:1 |
-| 56 | non-text | Invalid field border on page | `color-border-invalid` | `color-page` | 6.43:1 | 6.60:1 | 3:1 |
-| 57 | non-text | Current nav item bar against sidebar | `color-nav-current-bar` | `color-surface-subtle` | 8.93:1 | 6.59:1 | 3:1 |
-| 58 | non-text | Current nav item bar against its highlight | `color-nav-current-bar` | `color-nav-current-bg` | 8.72:1 | 6.72:1 | 3:1 |
-| 59 | non-text | Status badge border, success, against its fill | `status-success-border` | `status-success-bg` | 6.74:1 | 5.48:1 | 3:1 |
-| 60 | non-text | Status badge border, warning, against its fill | `status-warning-border` | `status-warning-bg` | 8.06:1 | 4.33:1 | 3:1 |
-| 61 | non-text | Status badge border, danger, against its fill | `status-danger-border` | `status-danger-bg` | 6.15:1 | 5.28:1 | 3:1 |
-| 62 | non-text | Status badge border, info, against its fill | `status-info-border` | `status-info-bg` | 6.44:1 | 6.72:1 | 3:1 |
-| 63 | non-text | Status badge border, neutral, against its fill | `status-neutral-border` | `status-neutral-bg` | 3.68:1 | 3.46:1 | 3:1 |
-| 64 | non-text | Banner left rule, success, against page | `status-success-border` | `color-page` | 7.42:1 | 5.86:1 | 3:1 |
-| 65 | non-text | Banner left rule, warning, against page | `status-warning-border` | `color-page` | 8.90:1 | 4.92:1 | 3:1 |
-| 66 | non-text | Banner left rule, danger, and the danger-zone border, against page | `status-danger-border` | `color-page` | 6.43:1 | 6.60:1 | 3:1 |
-| 67 | non-text | Banner left rule, info, against page | `status-info-border` | `color-page` | 7.04:1 | 7.07:1 | 3:1 |
-| 68 | non-text | Banner left rule, neutral, against page (no banner uses it today) | `status-neutral-border` | `color-page` | 4.31:1 | 4.09:1 | 3:1 |
+| 3 | text | Body text on sunken surface (code, JSON, ghost, secondary and menu-item hover) | `color-text` | `color-surface-sunken` | 14.05:1 | 14.90:1 | 4.5:1 |
+| 4 | text | Body text on the overlay (dialogs, popovers) | `color-text` | `color-surface-overlay` | 15.38:1 | 17.63:1 | 4.5:1 |
+| 5 | text | Secondary text on page | `color-text-secondary` | `color-page` | 9.31:1 | 6.18:1 | 4.5:1 |
+| 6 | text | Secondary text on subtle surface | `color-text-secondary` | `color-surface-subtle` | 8.71:1 | 5.77:1 | 4.5:1 |
+| 7 | text | Secondary text on sunken surface (switcher hover) | `color-text-secondary` | `color-surface-sunken` | 7.95:1 | 5.23:1 | 4.5:1 |
+| 8 | text | Secondary text on the overlay (dialog effect text, switcher roles) | `color-text-secondary` | `color-surface-overlay` | 8.71:1 | 6.18:1 | 4.5:1 |
+| 9 | text | Link on page | `color-link` | `color-page` | 9.54:1 | 7.07:1 | 4.5:1 |
+| 10 | text | Link on subtle surface (hovered table row) | `color-link` | `color-surface-subtle` | 8.93:1 | 6.59:1 | 4.5:1 |
+| 11 | text | Link on sunken surface | `color-link` | `color-surface-sunken` | 8.15:1 | 5.97:1 | 4.5:1 |
+| 12 | text | Link hover on page | `color-link-hover` | `color-page` | 12.21:1 | 9.55:1 | 4.5:1 |
+| 13 | text | Link hover on subtle surface | `color-link-hover` | `color-surface-subtle` | 11.42:1 | 8.91:1 | 4.5:1 |
+| 14 | text | Link hover on sunken surface | `color-link-hover` | `color-surface-sunken` | 10.43:1 | 8.07:1 | 4.5:1 |
+| 15 | text | Link on the overlay | `color-link` | `color-surface-overlay` | 8.93:1 | 7.07:1 | 4.5:1 |
+| 16 | text | Sidebar item text | `color-text-nav` | `color-surface-subtle` | 11.75:1 | 8.68:1 | 4.5:1 |
+| 17 | text | Sidebar item text, hover | `color-text-nav` | `color-surface-sunken` | 10.73:1 | 7.86:1 | 4.5:1 |
+| 18 | text | Current nav item text on its highlight | `color-nav-current-text` | `color-nav-current-bg` | 13.58:1 | 9.08:1 | 4.5:1 |
+| 19 | text | Primary button label and skip link | `color-on-accent` | `color-accent` | 7.43:1 | 7.07:1 | 4.5:1 |
+| 20 | text | Primary button label, hover | `color-on-accent` | `color-accent-hover` | 10.07:1 | 9.55:1 | 4.5:1 |
+| 21 | text | Danger button label | `color-on-danger` | `color-danger` | 6.78:1 | 6.60:1 | 4.5:1 |
+| 22 | text | Danger button label, hover | `color-on-danger` | `color-danger-hover` | 9.80:1 | 8.94:1 | 4.5:1 |
+| 23 | text | Field error and ghost danger label on page | `color-error-text` | `color-page` | 9.29:1 | 6.60:1 | 4.5:1 |
+| 24 | text | Ghost danger label (Remove, Leave) in a hovered table row | `color-error-text` | `color-surface-subtle` | 8.69:1 | 6.15:1 | 4.5:1 |
+| 25 | text | Ghost danger label, hover | `color-danger-hover` | `color-surface-sunken` | 7.94:1 | 7.56:1 | 4.5:1 |
+| 26 | text | Error text in a dialog | `color-error-text` | `color-surface-overlay` | 8.69:1 | 6.60:1 | 4.5:1 |
+| 27 | text | Tooltip text (RelativeTime, TruncatedText) | `color-tooltip-text` | `color-tooltip-bg` | 16.45:1 | 17.63:1 | 4.5:1 |
+| 28 | text | Disabled control label (exempt, informative) | `color-disabled-text` | `color-disabled-bg` | 7.95:1 | 5.23:1 | 4.5:1 |
+| 29 | text | Success badge text and glyph | `status-success-text` | `status-success-bg` | 9.27:1 | 7.72:1 | 4.5:1 |
+| 30 | text | Warning badge text and glyph | `status-warning-text` | `status-warning-bg` | 10.62:1 | 6.31:1 | 4.5:1 |
+| 31 | text | Danger badge text and glyph | `status-danger-text` | `status-danger-bg` | 8.89:1 | 7.15:1 | 4.5:1 |
+| 32 | text | Info badge text and glyph | `status-info-text` | `status-info-bg` | 11.16:1 | 9.08:1 | 4.5:1 |
+| 33 | text | Neutral badge text and glyph | `status-neutral-text` | `status-neutral-bg` | 10.73:1 | 7.86:1 | 4.5:1 |
+| 34 | text | Success banner text and icon | `status-success-text` | `status-success-banner-bg` | 9.27:1 | 7.72:1 | 4.5:1 |
+| 35 | text | Warning banner text and icon | `status-warning-text` | `status-warning-banner-bg` | 10.62:1 | 6.94:1 | 4.5:1 |
+| 36 | text | Danger banner text and icon | `status-danger-text` | `status-danger-banner-bg` | 8.89:1 | 8.28:1 | 4.5:1 |
+| 37 | text | Info banner text and icon | `status-info-text` | `status-info-banner-bg` | 11.16:1 | 9.08:1 | 4.5:1 |
+| 38 | text | Neutral banner text and icon (no banner uses it today) | `status-neutral-text` | `status-neutral-banner-bg` | 10.73:1 | 7.86:1 | 4.5:1 |
+| 39 | text | Link inside success banner | `banner-link` | `status-success-banner-bg` | 11.09:1 | 8.94:1 | 4.5:1 |
+| 40 | text | Link inside warning banner | `banner-link` | `status-warning-banner-bg` | 11.07:1 | 9.23:1 | 4.5:1 |
+| 41 | text | Link inside danger banner | `banner-link` | `status-danger-banner-bg` | 11.67:1 | 8.84:1 | 4.5:1 |
+| 42 | text | Link inside info banner | `banner-link` | `status-info-banner-bg` | 11.16:1 | 9.08:1 | 4.5:1 |
+| 43 | text | Link inside neutral banner (no banner uses it today) | `banner-link` | `status-neutral-banner-bg` | 10.43:1 | 8.07:1 | 4.5:1 |
+| 44 | text | One-time secret value: warning text on its sunken box inside the warning banner | `status-warning-text` | `color-surface-sunken` | 10.01:1 | 6.06:1 | 4.5:1 |
+| 45 | non-text | Focus ring against page | `focus-ring-color` | `color-page` | 9.54:1 | 7.07:1 | 3:1 |
+| 46 | non-text | Focus ring against subtle surface | `focus-ring-color` | `color-surface-subtle` | 8.93:1 | 6.59:1 | 3:1 |
+| 47 | non-text | Focus ring against sunken surface | `focus-ring-color` | `color-surface-sunken` | 8.15:1 | 5.97:1 | 3:1 |
+| 48 | non-text | Focus ring against the overlay | `focus-ring-color` | `color-surface-overlay` | 8.93:1 | 7.07:1 | 3:1 |
+| 49 | non-text | Focus ring against current nav highlight | `focus-ring-color` | `color-nav-current-bg` | 8.72:1 | 6.72:1 | 3:1 |
+| 50 | non-text | Focus ring against success banner | `focus-ring-color` | `status-success-banner-bg` | 8.67:1 | 6.61:1 | 3:1 |
+| 51 | non-text | Focus ring against warning banner | `focus-ring-color` | `status-warning-banner-bg` | 8.65:1 | 6.83:1 | 3:1 |
+| 52 | non-text | Focus ring against danger banner | `focus-ring-color` | `status-danger-banner-bg` | 9.12:1 | 6.54:1 | 3:1 |
+| 53 | non-text | Focus ring against info banner | `focus-ring-color` | `status-info-banner-bg` | 8.72:1 | 6.72:1 | 3:1 |
+| 54 | non-text | Focus ring against neutral banner (no banner uses it today) | `focus-ring-color` | `status-neutral-banner-bg` | 8.15:1 | 5.97:1 | 3:1 |
+| 55 | non-text | Input, select and secondary button border on page | `color-border-control` | `color-page` | 4.31:1 | 4.09:1 | 3:1 |
+| 56 | non-text | Control border on subtle surface (hovered row, sidebar switcher) | `color-border-control` | `color-surface-subtle` | 4.03:1 | 3.82:1 | 3:1 |
+| 57 | non-text | Control border on its sunken hover fill | `color-border-control` | `color-surface-sunken` | 3.68:1 | 3.46:1 | 3:1 |
+| 58 | non-text | Control and secondary button border on the overlay (dialog Cancel) | `color-border-control` | `color-surface-overlay` | 4.03:1 | 4.09:1 | 3:1 |
+| 59 | non-text | Primary button fill against page | `color-accent` | `color-page` | 7.04:1 | 7.07:1 | 3:1 |
+| 60 | non-text | Primary button fill against subtle surface | `color-accent` | `color-surface-subtle` | 6.59:1 | 6.59:1 | 3:1 |
+| 61 | non-text | Primary button fill against the overlay (idle warning) | `color-accent` | `color-surface-overlay` | 6.59:1 | 7.07:1 | 3:1 |
+| 62 | non-text | Primary button hover fill against page | `color-accent-hover` | `color-page` | 9.54:1 | 9.55:1 | 3:1 |
+| 63 | non-text | Danger button fill against page | `color-danger` | `color-page` | 6.43:1 | 6.60:1 | 3:1 |
+| 64 | non-text | Danger button fill and dialog icon against the overlay | `color-danger` | `color-surface-overlay` | 6.02:1 | 6.60:1 | 3:1 |
+| 65 | non-text | Danger button hover fill against page | `color-danger-hover` | `color-page` | 9.29:1 | 8.94:1 | 3:1 |
+| 66 | non-text | Invalid field border on page | `color-border-invalid` | `color-page` | 6.43:1 | 6.60:1 | 3:1 |
+| 67 | non-text | Current nav item bar against sidebar | `color-nav-current-bar` | `color-surface-subtle` | 8.93:1 | 6.59:1 | 3:1 |
+| 68 | non-text | Current nav item bar against its highlight | `color-nav-current-bar` | `color-nav-current-bg` | 8.72:1 | 6.72:1 | 3:1 |
+| 69 | non-text | Secondary button border inside a success banner | `color-border-control` | `status-success-banner-bg` | 3.91:1 | 3.83:1 | 3:1 |
+| 70 | non-text | Secondary button border inside a warning banner | `color-border-control` | `status-warning-banner-bg` | 3.91:1 | 3.96:1 | 3:1 |
+| 71 | non-text | Secondary button border inside a danger banner | `color-border-control` | `status-danger-banner-bg` | 4.12:1 | 3.78:1 | 3:1 |
+| 72 | non-text | Secondary button border inside a info banner | `color-border-control` | `status-info-banner-bg` | 3.94:1 | 3.89:1 | 3:1 |
+| 73 | non-text | Secondary button border inside a neutral banner (no banner uses it today) | `color-border-control` | `status-neutral-banner-bg` | 3.68:1 | 3.46:1 | 3:1 |
+| 74 | non-text | Status badge border, success, against its fill | `status-success-border` | `status-success-bg` | 6.74:1 | 5.48:1 | 3:1 |
+| 75 | non-text | Status badge border, warning, against its fill | `status-warning-border` | `status-warning-bg` | 8.06:1 | 4.33:1 | 3:1 |
+| 76 | non-text | Status badge border, danger, against its fill | `status-danger-border` | `status-danger-bg` | 6.15:1 | 5.28:1 | 3:1 |
+| 77 | non-text | Status badge border, info, against its fill | `status-info-border` | `status-info-bg` | 6.44:1 | 6.72:1 | 3:1 |
+| 78 | non-text | Status badge border, neutral, against its fill | `status-neutral-border` | `status-neutral-bg` | 3.68:1 | 3.46:1 | 3:1 |
+| 79 | non-text | Banner left rule, success, against page | `status-success-border` | `color-page` | 7.42:1 | 5.86:1 | 3:1 |
+| 80 | non-text | Banner left rule, warning, against page | `status-warning-border` | `color-page` | 8.90:1 | 4.92:1 | 3:1 |
+| 81 | non-text | Banner left rule, danger, and the danger-zone border, against page | `status-danger-border` | `color-page` | 6.43:1 | 6.60:1 | 3:1 |
+| 82 | non-text | Banner left rule, info, against page | `status-info-border` | `color-page` | 7.04:1 | 7.07:1 | 3:1 |
+| 83 | non-text | Banner left rule, neutral, against page (no banner uses it today) | `status-neutral-border` | `color-page` | 4.31:1 | 4.09:1 | 3:1 |
 
 Lowest ratio per category:
-- **Dark:** text 6.78:1 (row 17, danger button label); focus ring 8.15:1 (row 41, focus ring against sunken surface); control borders 3.68:1 (row 50, control border on its sunken hover fill); other non-text 3.68:1 (row 63, status badge border, neutral, against its fill).
-- **Light:** text 5.23:1 (row 6, secondary text on sunken surface (switcher hover)); focus ring 5.97:1 (row 41, focus ring against sunken surface); control borders 3.46:1 (row 50, control border on its sunken hover fill); other non-text 3.46:1 (row 63, status badge border, neutral, against its fill).
+- **Dark:** text 6.78:1 (row 21, danger button label); focus ring 8.15:1 (row 47, focus ring against sunken surface); control borders 3.68:1 (row 57, control border on its sunken hover fill); other non-text 3.68:1 (row 78, status badge border, neutral, against its fill).
+- **Light:** text 5.23:1 (row 7, secondary text on sunken surface (switcher hover)); focus ring 5.97:1 (row 47, focus ring against sunken surface); control borders 3.46:1 (row 57, control border on its sunken hover fill); other non-text 3.46:1 (row 78, status badge border, neutral, against its fill).
 
-Status glyphs (D.7) are drawn in the badge's text colour, so rows 24 to 28 cover them as well (at least 3:1 is needed; at least 6.31:1 is measured). The native radio buttons of the theme choice (E.20) are drawn by the browser in the theme's `color-scheme`, with the checked mark in `color-accent` (rows 51 and 52).
+Status glyphs (D.7) are drawn in the badge's text colour, so rows 29 to 33 cover them as well (at least 3:1 is needed; at least 6.31:1 is measured). The native radio buttons of the theme choice (E.20) are drawn by the browser in the theme's `color-scheme`, with the checked mark in `color-accent` (rows 59 and 60).
 
 ### C.4 Combinations measured and rejected
 
 | Pair | Ratio | Rule that follows |
 |---|---|---|
 | retired accent `#4338CA` (indigo-700) on the dark page `neutral-950` | 2.33:1 (2.24:1 on the former `gray-900`) | indigo is retired; the accent is cyan: `cyan-300` for links and the focus ring (9.54:1), `cyan-400` as the fill (7.04:1) on dark, `cyan-700` on light |
-| `neutral-500` text on the dark page / on the light page | 4.31:1 / 4.09:1 | `neutral-500` is never a text colour, nor is a darker step on dark or a lighter one on light; it is the control border of both themes (rows 48 to 50) |
+| `neutral-500` text on the dark page / on the light page | 4.31:1 / 4.09:1 | `neutral-500` is never a text colour, nor is a darker step on dark or a lighter one on light; it is the control border of both themes (rows 55 to 58) |
 | `neutral-400` text on the light page | 2.65:1 | light secondary text is `neutral-600` |
-| white label on the dark accent fill `cyan-400` | 2.61:1 | on dark, labels on accent and danger fills are `neutral-1000` (rows 15 to 18) |
+| white label on the dark accent fill `cyan-400` | 2.61:1 | on dark, labels on accent and danger fills are `neutral-1000` (rows 19 to 22) |
 | focus ring directly on the primary fill: dark `cyan-300` on `cyan-400` / light `cyan-700` on `cyan-700` | 1.35:1 / 1.00:1 | the ring is always drawn with a 2 px offset, so it sits on the page or surface colour |
 | focus ring directly on the danger fill: dark `cyan-300` on `red-400` / light `cyan-700` on `red-700` | 1.48:1 / 1.07:1 | same rule |
 | `color-surface-sunken` as B's `neutral-1000` against the dark page | 1.05:1 | the dark sunken role is `neutral-850` (C.1), so hover fills and loading skeletons stay visible |
-| `color-border-subtle` on the page: dark `neutral-800` / light `neutral-200` | 1.32:1 / 1.40:1 | exempt, decorative only (dividers, the table container, the popover edge); never the only boundary of a control |
+| `color-border-subtle` on the page: dark `neutral-800` / light `neutral-200` | 1.32:1 / 1.40:1 | exempt, decorative only (dividers, the table container, the popover's border); never the only boundary of a control |
+| a dialog against the page dimmed by `color-backdrop`: dark `neutral-900` on `#080807` (its `neutral-700` ring 2.06:1) / light `neutral-25` on `#94928F` | 1.16:1 / 2.97:1 | no requirement (a dialog is not identified by its edge: it takes focus, traps it and has a title); on dark the ring and the overlay's lift give the edge, B's `neutral-800` ring gave 1.44:1 |
+| a popover against the sidebar it opens from, dark: `neutral-900` on `neutral-900` (its `neutral-700` ring 1.77:1) | 1.00:1 | no requirement; the ring and the shadow separate it, and a hovered item (`neutral-850`) stays visible on it (1.10:1, decorative) |
 | `color-disabled-border` on `color-disabled-bg`: dark `neutral-700` on `neutral-850` / light `neutral-300` on `neutral-100` | 1.62:1 / 1.60:1 | exempt: disabled controls are exempt (WCAG 1.4.3, 1.4.11), and disabled is used only while pending (D.8) |
 | loading skeleton `color-surface-sunken` on the page: dark / light | 1.17:1 / 1.18:1 | decorative, no information; the skeleton's status text says "Loading…" (D.18) |
 
@@ -651,8 +672,8 @@ def ratio(a, b):
     high, low = sorted((lum(a), lum(b)), reverse=True)
     return (high + 0.05) / (low + 0.05)
 
-print(f"{ratio('#0E0D0C', '#F2725C'):.2f}")  # 6.78, the lowest dark text pair (row 17)
-print(f"{ratio('#625E55', '#EAE7DF'):.2f}")  # 5.23, the lowest light text pair (row 6)
+print(f"{ratio('#0E0D0C', '#F2725C'):.2f}")  # 6.78, the lowest dark text pair (row 21)
+print(f"{ratio('#625E55', '#EAE7DF'):.2f}")  # 5.23, the lowest light text pair (row 7)
 ```
 
 `frontend/test/tokens.test.ts` implements the same formula over the token file. F.9 repeats the check in the browser with axe's `color-contrast` rule in dark, in light, and in system with an emulated light and dark preference, in Chromium and Firefox (`docs/verification/dashboard-accessibility.md`); a new token pair needs a row in C.3 first.
@@ -715,7 +736,7 @@ All components live in `frontend/src/components/<Name>/` (section H). Server Com
 
 ### D.7 StatusBadge
 
-Text always present; the colour and the glyph are redundant, so no state is told by colour alone (D-UI8). Shape: pill, `xs` medium text, 1 px border in the status border colour, a 12 px glyph before the text in `currentColor` (decorative, `aria-hidden`; it keeps its shape in forced-colours mode). The glyphs are the shared set of the marketing design system (direction B, §3.6), drawn with `lucide-react` icons already admitted: `CircleCheck` (check: done, active), `Clock` (clock: a later try, expired, disabled), `SquareX` (cross: failed for good), `Circle` (ring: not started, open, unknown value), `Contrast` (half: in progress), `CircleMinus` (bar: stopped), `CircleQuestionMark` (question: result unknown).
+Text always present; the colour and the glyph are redundant, so no state is told by colour alone (D-UI8). Shape: pill, `xs` medium text, 1 px border in the status border colour, a 12 px glyph before the text in `currentColor` (decorative, `aria-hidden`; it keeps its shape in forced-colours mode). The glyphs are the shared set of the marketing design system (direction B, §3.6), drawn with `lucide-react` icons already admitted: `CircleCheck` (check: done, active), `Clock` (clock: a later try, expired, disabled), `SquareX` (cross: failed for good), `Circle` (ring: not started, open, unknown value), `Contrast` (half: a ring split in half, in progress), `CircleMinus` (bar: stopped), `CircleQuestionMark` (question: result unknown).
 
 | Source (openapi.yaml) | Value | Label | Status colour | Glyph |
 |---|---|---|---|---|

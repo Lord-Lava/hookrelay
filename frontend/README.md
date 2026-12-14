@@ -122,7 +122,8 @@ request and the response, sends any path outside the public list of
 `src/server/security/public-paths.ts` without a session cookie to sign-in, and adds
 `Referrer-Policy: same-origin`, `nosniff`, a closed Permissions-Policy, cross-origin isolation and
 `Cache-Control: no-store`. The state-changing endpoints are `POST /auth/logout`,
-`POST /invitations/stash`, the Server Actions of the pages below (each verifies the session again
+`POST /invitations/stash`, `POST /account/theme` (the theme preference cookie, decision D-F16 of
+the plan; Origin-checked again in the handler), the Server Actions of the pages below (each verifies the session again
 and validates its input) and, in bounded ways, the two GET handlers `/auth/callback` (bound to the
 login transaction) and `/auth/session-ended` (it never touches a live session).
 

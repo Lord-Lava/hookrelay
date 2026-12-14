@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
 import { DEFAULT_THEME, parseTheme, THEMES } from '#lib/theme.ts';
 import type { Bff } from '#server/bff.ts';
 import { THEME_COOKIE } from '#server/session/cookies.ts';
-import { handleThemeChoice, THEME_MAX_BODY_BYTES, themeOfCookieHeader } from '#server/theme.ts';
+import { handleThemeChoice, handleThemeReturn, THEME_MAX_BODY_BYTES, themeOfCookieHeader } from '#server/theme.ts';
 
 import { browserRequest, CookieJar, DASHBOARD_ORIGIN, signIn, TestClock, testBff } from './support/bff.ts';
 import { startFakeOidc } from './support/fake-oidc.ts';
@@ -146,6 +147,7 @@ describe('POST /account/theme', () => {
     ['no theme field', 'colour=dark', {}],
     ['two theme fields', 'theme=dark&theme=light', {}],
     ['no body', null, {}],
+    ['a form body sent as JSON', 'theme=dark', { 'content-type': 'application/json' }],
     ['a JSON body', '{"theme":"dark"}', { 'content-type': 'application/json' }],
     ['a multipart content type', 'theme=dark', { 'content-type': 'multipart/form-data; boundary=x' }],
     ['a declared length above the bound', 'theme=dark', { 'content-length': String(THEME_MAX_BODY_BYTES + 1) }],
@@ -188,5 +190,32 @@ describe('POST /account/theme', () => {
     // Then
     assert.equal(response.status, 400);
     assert.ok(pulled < 10, `read ${pulled} chunks`);
+  });
+});
+
+// ==================== RETURN AND FORM TESTS ====================
+
+describe('GET /account/theme and the form', () => {
+  test('givenSignInThatReturnsToTheThemeRoute_whenGetRequested_then303ToAppearanceWithoutACookie', () => {
+    // Given: the proxy sent a signed-out post to sign-in with returnTo=/account/theme, so the browser
+    // comes back with a GET
+
+    // When
+    const response = handleThemeReturn(bff);
+
+    // Then: back to the form, nothing changed
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('location'), `${DASHBOARD_ORIGIN}/account#appearance`);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(response.headers.getSetCookie(), []);
+  });
+
+  test('givenThemeChoiceSource_whenRead_thenThePlainFormPostsToTheRouteWithoutRestoringUnsavedChoices', () => {
+    // Given / When: a browser that restores form state on reload (Firefox) would show an unsaved choice
+    const source = readFileSync(new URL('../src/components/ThemeChoice/ThemeChoice.tsx', import.meta.url), 'utf8');
+
+    // Then
+    assert.match(source, /<form method="post" action="\/account\/theme" autoComplete="off" /);
+    assert.match(source, /<input type="radio" name="theme" value=\{option\.value\} defaultChecked=\{option\.value === current\}/);
   });
 });

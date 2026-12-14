@@ -65,7 +65,7 @@
   list-style: none;
   border: var(--hr-border-width) solid var(--hr-color-border-subtle);
   border-radius: var(--hr-radius-md);
-  background: var(--hr-color-page);
+  background: var(--hr-color-surface-overlay);
   box-shadow: var(--hr-shadow-popover);
 }
 

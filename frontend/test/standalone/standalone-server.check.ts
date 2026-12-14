@@ -549,6 +549,28 @@ describe('standalone server', () => {
     }
   });
 
+  test('givenThemePostWithoutASession_whenSignInReturnsToTheRoute_thenBackOnTheAccountPageNot405', async () => {
+    // Given: a post whose session cookie is gone (signed out in another tab, idle expiry)
+    consoleApi.meStatus = 200;
+    const browser = new Browser();
+    const refused = await postTheme(browser, 'theme=light');
+    assert.equal(refused.status, 303);
+    const login = new URL(refused.headers.get('location') ?? '', origin);
+    const returnTo = login.searchParams.get('returnTo') ?? '';
+
+    // When: the sign-in completes and the browser follows its returnTo with a GET
+    await browser.signIn(returnTo);
+    const back = await browser.get(returnTo);
+
+    // Then: back to the theme choice, no cookie set, no 405
+    assert.equal(returnTo, '/account/theme');
+    assert.equal(back.status, 303);
+    assert.equal(redirectTarget(back), '/account');
+    assert.equal(new URL(back.headers.get('location') ?? '', origin).hash, '#appearance');
+    assert.equal(browser.cookies.get('__Host-hr_theme'), undefined);
+    assertSecurityHeaders(back, 'the theme route GET');
+  });
+
   test('givenTheRunsAbove_whenServerOutputRead_thenNoTokenCodeOrSecretAndNoUnhandledError', () => {
     // Given / When
     const lines = serverOutput.join('').split('\n');

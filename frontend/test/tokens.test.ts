@@ -140,7 +140,7 @@ describe('design tokens', () => {
 describe('contrast of both themes', () => {
   test('givenContrastTable_whenRecomputedFromTokensForBothThemes_thenEveryRowHoldsAndMeetsAa', () => {
     // Given
-    assert.equal(rows.length, 68);
+    assert.equal(rows.length, 83);
 
     // When / Then
     for (const row of rows) {
@@ -165,9 +165,42 @@ describe('contrast of both themes', () => {
     assert.deepEqual(unmeasured, []);
   });
 
-  test('givenContrastTable_whenRowNumbersRead_thenOneToSixtyEightInOrder', () => {
+  test('givenContrastTable_whenRowNumbersRead_thenNumberedFromOneInOrder', () => {
     // Then
-    assert.deepEqual(rows.map((row) => Number(row.row)), Array.from({ length: 68 }, (_, index) => index + 1));
+    assert.deepEqual(rows.map((row) => Number(row.row)), Array.from({ length: rows.length }, (_, index) => index + 1));
+  });
+});
+
+// ==================== FLOATING LAYERS ====================
+
+describe('floating layers', () => {
+  const LAYERS: ReadonlyArray<readonly [string, string]> = [
+    ['components/ConfirmDialog/ConfirmDialog.module.css', '.dialog'],
+    ['components/IdleWarning/IdleWarning.module.css', '.dialog'],
+    ['components/OrganizationSwitcher/OrganizationSwitcher.module.css', '.list'],
+  ];
+
+  test('givenDialogsAndPopovers_whenStylesheetsRead_thenOnTheOverlaySurface', () => {
+    // When: the background of each layer's rule
+    const backgrounds = LAYERS.map(([file, selector]) => {
+      const css = readFileSync(new URL(file, SOURCE), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+      const body = new RegExp(`(?:^|\\n)\\${selector}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+      return /background:\s*([^;]+);/.exec(body)?.[1]?.trim();
+    });
+
+    // Then
+    assert.deepEqual(backgrounds, LAYERS.map(() => 'var(--hr-color-surface-overlay)'));
+  });
+
+  test('givenDarkTheme_whenOverlayComparedWithThePageAndTheHoverFill_thenDistinctFromBoth', () => {
+    // Given / When: a dialog over the page and a hovered item inside a popover
+    const overlay = roleHex(THEMES.dark, 'color-surface-overlay');
+
+    // Then: the overlay is raised above the page (B's elevation by luminance), and a popover item's
+    // hover fill is visible on it
+    assert.ok(luminance(overlay) > luminance(roleHex(THEMES.dark, 'color-page')));
+    assert.notEqual(overlay, roleHex(THEMES.dark, 'color-surface-sunken'));
+    assert.equal(roleHex(THEMES.light, 'color-surface-overlay'), roleHex(THEMES.light, 'color-page'));
   });
 });
 
