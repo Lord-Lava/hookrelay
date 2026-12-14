@@ -52,8 +52,12 @@ site-search button[data-open-modal] > kbd {
 
 /* The delivery lifecycle diagram (src/components/concepts/DeliveryStates.astro): classes only, so
    the generated SVG needs no style attribute and the CSP no new hash. */
+.lifecycle {
+  overflow-x: auto;
+}
 .lifecycle svg {
   width: 100%;
+  min-width: 30rem;
   max-width: 40rem;
   height: auto;
 }
@@ -81,7 +85,7 @@ site-search button[data-open-modal] > kbd {
 }
 
 /* The delivery error codes of the troubleshooting guide (src/components/concepts/ErrorCodes.astro). */
-.error-codes section {
+.error-codes .error-code {
   border-top: 1px solid var(--sl-color-hairline);
   padding-top: 0.75rem;
 }

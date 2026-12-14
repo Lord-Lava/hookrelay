@@ -178,6 +178,11 @@ export function conceptProblems(schemas: Record<string, JsonObject>, pages: Reco
       if (text !== null && (!lifecycle.includes(`data-state="${state.name}"`) || !text.includes(state.name))) {
         problems.push(`completeness: ${LIFECYCLE_ROUTE} does not show the delivery state ${state.name}`);
       }
+      for (const next of state.next) {
+        if (!lifecycle.includes(`data-from="${state.name}" data-to="${next}"`)) {
+          problems.push(`completeness: ${LIFECYCLE_ROUTE} does not draw the transition ${state.name} -> ${next}`);
+        }
+      }
     }
   }
   const rows = errorCodeRows(schemas);
@@ -194,20 +199,28 @@ export function conceptProblems(schemas: Record<string, JsonObject>, pages: Reco
     problems.push(`completeness: the troubleshooting guide ${TROUBLESHOOTING_ROUTE} is not built`);
     return problems;
   }
-  // Compared without white space: an inline element such as <code> becomes a space in the text.
-  const text = readable(TROUBLESHOOTING_ROUTE, () => flatText(guide).replace(/\s+/g, ''), problems);
-  const anchors = ids(guide);
-  for (const row of rows) {
-    if (!anchors.has(errorCodeAnchor(row.code))) {
+  // Each code's part of the page runs from its anchor to the next code's anchor, so a remedy shared
+  // by two codes must be shown in both parts.
+  // The start of the tag that carries each code's anchor.
+  const starts = rows.map((row) => {
+    const at = guide.indexOf(` id="${errorCodeAnchor(row.code)}"`);
+    return at < 0 ? -1 : guide.lastIndexOf('<', at);
+  });
+  rows.forEach((row, index) => {
+    const start = starts[index]!;
+    if (start < 0) {
       problems.push(`completeness: ${TROUBLESHOOTING_ROUTE} has no row for the delivery error code ${row.code}`);
-      continue;
+      return;
     }
+    const end = Math.min(...starts.filter((other) => other > start), guide.length);
+    // Compared without white space: an inline element such as <code> becomes a space in the text.
+    const part = readable(TROUBLESHOOTING_ROUTE, () => flatText(guide.slice(start, end)).replace(/\s+/g, ''), problems);
     const remedy = remedies[row.code];
     const shown = remedy === undefined ? null : applyBrandTokens(remedy).replace(/`([^`]*)`/g, '$1').replace(/\s+/g, '');
-    if (text !== null && shown !== null && !text.includes(shown)) {
+    if (part !== null && shown !== null && !part.includes(shown)) {
       problems.push(`completeness: ${TROUBLESHOOTING_ROUTE} does not show the remedy of ${row.code}`);
     }
-  }
+  });
   return problems;
 }
 

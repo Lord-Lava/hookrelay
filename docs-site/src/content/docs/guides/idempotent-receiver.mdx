@@ -31,8 +31,10 @@ delivered, so a failure in your own processing is yours to handle.
 ## Deliveries out of sequence
 
 <Claim id="no-ordering" /> An `order.shipped` event can reach you before the `order.created` event
-of the same order. Store, for each object, the `createdAt` of the last event you applied to it, and
-ignore an event that is older than that; or read the object's current state from your own system
+of the same order. Never let an older event overwrite newer state: store, for each object, the
+`createdAt` of the last event you applied to it, and skip a change that is older than that. In the
+example, a late `order.created` may still create the order if it does not exist yet, but must not
+set a shipped order back to created. Or read the object's current state from your own system
 instead of trusting the event's sequence.
 
 ## What to answer

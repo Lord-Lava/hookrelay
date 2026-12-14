@@ -8,8 +8,7 @@ import Claim from '../../../components/Claim.astro';
 import { brand } from '../../../brand.ts';
 
 {brand.productName} sends requests to public HTTPS endpoints only. These rules keep it from sending
-requests into private networks, yours or anyone else's, and they are checked when you register or
-change an endpoint and again for every delivery.
+requests into private networks, yours or anyone else's.
 
 ## The URL
 
@@ -18,15 +17,13 @@ change the endpoint.
 
 ## The addresses
 
-<Claim id="dns-rechecked" /> An endpoint whose host name starts to resolve to such an address after
-it was registered fails its deliveries with `SSRF_REJECTED`, and they are dead-lettered; fix the
-DNS record, then [replay](/concepts/replay-and-dead-letters/) them.
+<Claim id="dns-rechecked" /> <Claim id="ssrf-at-delivery" /> Fix the DNS record, then
+[replay](/concepts/replay-and-dead-letters/) the dead-lettered deliveries.
 
 ## The certificate
 
-Your server's certificate must chain to a publicly trusted certificate authority and match the
-endpoint's host name. A self-signed certificate, a missing intermediate certificate or a wrong name
-fails the delivery with `TLS_FAILURE`.
+<Claim id="tls-requirements" /> A self-signed certificate, a missing intermediate certificate or a
+certificate for another name is such a failure.
 
 ## Redirects
 

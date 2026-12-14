@@ -88,6 +88,49 @@ describe('guarantee vocabulary', () => {
     assert.deepEqual(lint(body), []);
   });
 
+  test('givenFenceClosedByALongerOrLessIndentedFence_whenChecked_thenTheProseAfterItIsChecked', () => {
+    // Given: CommonMark closes a fence with a longer fence, and an indented fence with a shallower
+    // one; the prose after each must still be read
+    for (const [open, close] of [['```sh', '````'], ['   ```sh', '```']]) {
+      const body = `${open}\ncurl "$API_BASE"\n${close}\n\nAnswer within 10 seconds.\n\n\`\`\`sh\necho\n\`\`\``;
+
+      // When
+      const violations = lint(body);
+
+      // Then
+      assert.equal(violations.length, 1, `${open} / ${close}: ${violations.join('; ')}`);
+      assert.match(violations[0]!, /number with a unit/);
+    }
+  });
+
+  test('givenImportWithoutSemicolon_whenChecked_thenTheProseAfterItIsChecked', () => {
+    // Given: ESM without semicolons, one import across lines, then prose
+    const body = "import { Aside } from '@astrojs/starlight/components'\nimport {\n  Code,\n} from 'x'\n\nAttempts end after 10 seconds.\nThat is all;";
+
+    // When / Then
+    assert.equal(lint(body).length, 1);
+  });
+
+  test('givenNumberInInlineCodeBeforeAUnit_whenChecked_thenFails', () => {
+    assert.equal(lint('Answer within `10` seconds.').length, 1);
+  });
+
+  test('givenJsxStringExpression_whenChecked_thenItsTextIsChecked', () => {
+    assert.equal(lint("Attempts end after {'10 seconds'} or {\"5 seconds\"}.").length, 1);
+  });
+
+  test('givenSpelledOutNumberWithAUnit_whenChecked_thenFails', () => {
+    // Given: limits written in words
+    for (const sentence of ['Attempts end after ten seconds.', 'Keep a five-minute overlap.', 'Up to thirty days.']) {
+      // When / Then
+      assert.equal(lint(sentence).length, 1, sentence);
+    }
+    // And: a count in words states no limit ("one delivery for each endpoint")
+    for (const sentence of ['It creates one delivery for each endpoint.', 'The body has four members.']) {
+      assert.deepEqual(lint(sentence), [], sentence);
+    }
+  });
+
   test('givenTextOfJsxChildren_whenChecked_thenChecked', () => {
     // Given: prose inside a component's children is published prose too
     const violations = lint('<Aside title="Note">\n  Attempts end after 10 seconds.\n</Aside>');

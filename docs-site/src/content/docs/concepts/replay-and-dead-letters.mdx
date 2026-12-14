@@ -8,10 +8,8 @@ import Claim from '../../../components/Claim.astro';
 
 ## Dead letters
 
-A delivery is dead-lettered when no attempt of its cycle succeeded, or at once after a failure that
-sending the same request again cannot fix, such as a `4xx` answer from your endpoint (the
-[error codes](/guides/troubleshoot-deliveries/) say which). A dead letter keeps its event, its
-attempts and its reason. Find dead letters with the `status=DEAD_LETTERED` filter of
+<Claim id="dead-letter-when" /> The [error codes](/guides/troubleshoot-deliveries/) say which
+failures end a cycle at once. A dead letter keeps its event, its attempts and its reason. Find dead letters with the `status=DEAD_LETTERED` filter of
 [`GET /v1/deliveries`](/api/deliveries/list-deliveries/), or in the dashboard's **Deliveries** with
 the status **Dead-lettered**.
 

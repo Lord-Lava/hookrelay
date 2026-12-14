@@ -31,6 +31,17 @@ describe('content lint', () => {
     assert.ok(violations.some((violation) => violation.includes('guarantee-vocabulary (number with a unit)')), violations.join('\n'));
   });
 
+  test('givenExpressionInInlineCode_whenLinted_thenFails', () => {
+    // Given: MDX does not evaluate an expression inside a code span, so the page would show it as written
+    const page = `${FRONTMATTER}import { brand } from '../brand.ts';\nexport const cmd = \`run \${brand.domain}\`;\n\n`;
+    const violations = lintContent({ 'a.mdx': `${page}The dashboard is at \`{brand.hosts.dashboard}\`.\n` });
+
+    // Then: the code span fails, the ESM template literal and an evaluated expression do not
+    assert.deepEqual(violations.filter((violation) => violation.includes('unevaluated-expression')).map((violation) => violation.split(':')[2]),
+      ['8']);
+    assert.deepEqual(lintContent({ 'a.mdx': `${page}The dashboard is at <code>{brand.hosts.dashboard}</code>.\n` }), []);
+  });
+
   test('givenPageWithoutDescription_whenLinted_thenFails', () => {
     assert.ok(lintContent({ 'a.mdx': '---\ntitle: Page\n---\nText\n' }).some((violation) => violation.includes('no description')));
   });

@@ -73,6 +73,17 @@ describe('claims register', () => {
     assert.ok(violations.some((violation) => violation.includes('timing claim needs a backend test')), violations.join('\n'));
   });
 
+  test('givenConfigurableClaimWithoutDefaultQualifier_whenClaimsChecked_thenFails', () => {
+    // Given: a value that deployment configuration can change, stated as fixed, and then qualified
+    const fixed = check(inputs({}, [claim({ configurable: true })]));
+    const qualified = check(inputs({}, [claim({ configurable: true,
+      text: 'By default, reject a request whose timestamp differs by more than 300 seconds.' })]));
+
+    // Then
+    assert.ok(fixed.some((violation) => violation.includes('configurable value needs "by default"')), fixed.join('\n'));
+    assert.deepEqual(qualified, []);
+  });
+
   test('givenPendingClaimOnAPage_whenClaimsChecked_thenFails', () => {
     // When
     const violations = check(inputs({}, [claim({ status: 'pending', pending: 'waits for a fix', pages: [] })]));

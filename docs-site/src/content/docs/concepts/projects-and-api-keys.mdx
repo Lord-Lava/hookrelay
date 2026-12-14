@@ -4,7 +4,8 @@ description: How the API key decides the project of every request, how to manage
 since: 0.3.1
 ---
 
-import { brand, origins, wireContract } from '../../../brand.ts';
+import Claim from '../../../components/Claim.astro';
+import { origins, wireContract } from '../../../brand.ts';
 
 An organization holds projects, and a project holds its endpoints, events, deliveries and API keys.
 Your services call the machine API with a project API key; people manage the project in the
@@ -13,24 +14,20 @@ dashboard at {origins.dashboard}.
 ## The key decides the project
 
 Every machine API request carries one API key in the `X-Api-Key` header, and the key decides the
-project: no request names a project, and an operation reads or changes only the events, endpoints,
-subscriptions and deliveries of the key's project. An ID that belongs to another project is answered
-exactly like an unknown ID, with `404`, so a guessed ID discloses nothing. See
-[authentication](/api/authentication/).
+project: no request names a project. <Claim id="tenant-isolation" /> A guessed ID therefore
+discloses nothing. See [authentication](/api/authentication/).
 
 ## API keys
 
 - Owners, admins and developers of the organization create and revoke keys in the dashboard, in the
   project's **API keys**. The machine API has no operation that manages keys.
-- A key is shown once, when it is created. {brand.productName} stores only a hash of it and cannot
-  show it again: copy it into your secret manager, and if it is lost, create a new key and revoke the
-  old one.
+- <Claim id="api-key-hash-only" /> Copy a new key into your secret manager at once.
 - A key has the form <code>{wireContract.apiKeyPrefix}</code> followed by a public prefix, an
   underscore and the secret part. The dashboard lists each key by its public prefix, with its name,
   its creator and when it was last used.
 - A key has no scopes and does not expire: it can do everything that the machine API allows in its
   project. To replace a key, create the new one, deploy it, then revoke the old one.
-- A revoked key is refused on its next request, with `401`.
+- <Claim id="api-key-revocation" />
 
 Keep keys on your servers: never put a key in a browser, a mobile app or a source repository, and
 send it over HTTPS only.

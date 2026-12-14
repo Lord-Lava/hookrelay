@@ -6,8 +6,8 @@
 // resolves (receiving-webhooks.md#<section number> or openapi.yaml#<JSON pointer>); every number in
 // a claim's text occurs in the cited contract text; every cited backend test class exists under
 // backend/src/test/ (of DOCS_CONTRACT_REF when set); a timing claim cites at least one test; a
-// pending claim says why and is used by no page; the pages that use a claim are exactly its
-// `pages`. Forbidden claims: the source pages and the built HTML must not promise more than the
+// pending claim says why and is used by no page; a configurable claim (a value deployment
+// configuration can change) says "by default"; the pages that use a claim are exactly its `pages`. Forbidden claims: the source pages and the built HTML must not promise more than the
 // product does ("exactly once" about delivery, "guaranteed delivery", "real-time", "SLA" and the
 // rest of Section 6.4), unless the whole sentence is registered in allowedForbiddenPhrases.
 import { execFileSync } from 'node:child_process';
@@ -26,6 +26,8 @@ export interface Claim {
   text: string;
   status: 'published' | 'pending';
   timing: boolean;
+  /** The claim states a value that deployment configuration can change: its text says "by default". */
+  configurable?: boolean;
   evidence: { contract: string | string[]; tests: string[] };
   pending?: string;
   pages: string[];
@@ -167,6 +169,9 @@ export function check(inputs: Inputs): string[] {
       if (!inputs.testClasses.has(test)) {
         violations.push(`${label}: the cited test class ${test} does not exist under backend/src/test/`);
       }
+    }
+    if (claim.configurable === true && !/\bby default\b|\bconfiguration can change\b/i.test(claim.text)) {
+      violations.push(`${label}: a configurable value needs "by default" (or "configuration can change") in its text`);
     }
     if (claim.timing && (claim.evidence?.tests ?? []).length === 0) {
       violations.push(`${label}: a timing claim needs a backend test that proves it`);

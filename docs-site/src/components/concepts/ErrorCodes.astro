@@ -30,10 +30,10 @@ const RETRIED: Record<string, string> = {
 
 <div class="error-codes">
   {rows.map((row) => (
-    <section id={`code-${row.code.toLowerCase().replaceAll('_', '-')}`} aria-labelledby={`code-${row.code.toLowerCase().replaceAll('_', '-')}-name`}>
-      <h3 id={`code-${row.code.toLowerCase().replaceAll('_', '-')}-name`}><code>{row.code}</code></h3>
+    <div id={`code-${row.code.toLowerCase().replaceAll('_', '-')}`} class="error-code">
+      <h3><code>{row.code}</code></h3>
       <p><strong>{RETRIED[row.retried] ?? row.retried}.</strong> <Inline runs={row.meaning} /></p>
       <p><strong>What to do:</strong> <Inline runs={runs(applyBrandTokens(written[row.code]!))} /></p>
-    </section>
+    </div>
   ))}
 </div>

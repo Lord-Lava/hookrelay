@@ -45,6 +45,7 @@ example `order-1234-created`, and send the same key again whenever you repeat th
 
 <Claim id="sender-unknown-outcome" /> <Claim id="sender-503-not-stored" />
 
-Any other status needs a change before you send again: a `409` means the key was already used for
-different content, so do not reuse a key for another event; a `400`, `401`, `413` or `415` names a
-problem with the request itself; a `429` comes with `Retry-After` ([limits](/api/limits/)).
+A `429` means that the project sent too many requests: send the same request again after the
+seconds its `Retry-After` gives ([limits](/api/limits/)). The other statuses need a change before
+you send again: a `409` means the key was already used for different content, so do not reuse a key
+for another event, and a `400`, `401`, `413` or `415` names a problem with the request itself.

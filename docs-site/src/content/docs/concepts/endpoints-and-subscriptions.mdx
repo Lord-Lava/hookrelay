@@ -19,23 +19,16 @@ Creating an endpoint returns its signing secret. <Claim id="secret-shown-once" /
 
 ## Subscriptions
 
-An endpoint receives an event only while it is enabled and subscribed to the event's type. A
-subscription names one event type exactly: there are no wildcard or prefix subscriptions, so
-subscribe the endpoint to each type it needs. Subscribing again to a type changes nothing and returns
-the existing subscription. <Claim id="subscription-limit" />
-
-An event is delivered to the endpoints that are subscribed and enabled when it is fanned out, after
-it was accepted. An endpoint that subscribes later does not receive earlier events.
+<Claim id="subscription-fanout" /> Subscribe the endpoint to each type it needs; subscribing again
+to a type changes nothing and returns the existing subscription. <Claim id="subscription-limit" />
 
 ## Changing the URL
 
-Changing an endpoint's URL also moves its queued deliveries to the new URL. Attempts already made
-keep their history, and an attempt in flight completes against the URL it started with.
+<Claim id="url-change-retargets" />
 
 ## Disabling and enabling
 
-<Claim id="disable-keeps-deadline" /> While an endpoint is disabled, new events create no delivery
-for it, and those events are not delivered to it after it is enabled again.
+<Claim id="disable-keeps-deadline" /> <Claim id="disabled-skips-new-events" />
 
 ## Deleting
 

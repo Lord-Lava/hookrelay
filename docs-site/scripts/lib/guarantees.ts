@@ -8,21 +8,28 @@
 // independent review covers.
 //
 // Published prose is the page minus what states no guarantee: the frontmatter (title and
-// description are topic labels), import and export lines, headings, fenced code blocks (also when
-// indented inside a list item), inline code, comments, link text (a reference to another page),
-// HTML and component tags with their attributes (a card's title or description is a label), and
-// the <Claim /> elements themselves. The text between tags, such as an Aside's children, is prose.
+// description are topic labels), ESM (import and export blocks), headings, fenced code blocks (also
+// when indented inside a list item), inline code (except a code span that holds only a number),
+// comments, link text (a reference to another page), HTML and component tags with their attributes
+// (a card's title or description is a label), and the <Claim /> elements themselves. The text
+// between tags, such as an Aside's children, and the text of a JSX string expression are prose.
+// Numbers count in digits and in words. Synonyms without these terms ("sent again", "at once") and
+// unit-less limits are not caught; the register's review covers them.
 
 export interface GuaranteeTerm {
   name: string;
   pattern: RegExp;
 }
 
-const UNITS = [
-  'ms', 'milliseconds?', 's', 'secs?', 'seconds?', 'mins?', 'minutes?', 'h', 'hours?', 'days?', 'weeks?', 'months?', 'years?',
-  'KiB', 'MiB', 'GiB', 'KB', 'MB', 'GB', 'bytes?', 'attempts?', 'requests?', 'replays?', 'characters?', 'endpoints?',
-  'subscriptions?', 'keys?', 'items?', 'deliveries', 'delivery', 'events?', 'cycles?', 'projects?', 'members?',
-].join('|');
+// Units of time and size, and of the counts that limits are stated in.
+const TIME_AND_SIZE_UNITS = ['ms', 'milliseconds?', 's', 'secs?', 'seconds?', 'mins?', 'minutes?', 'h', 'hours?', 'days?',
+  'weeks?', 'months?', 'years?', 'KiB', 'MiB', 'GiB', 'KB', 'MB', 'GB', 'bytes?'];
+const COUNT_UNITS = ['attempts?', 'requests?', 'replays?', 'characters?', 'endpoints?', 'subscriptions?', 'keys?', 'items?',
+  'deliveries', 'delivery', 'events?', 'cycles?', 'projects?', 'members?'];
+const UNITS = [...TIME_AND_SIZE_UNITS, ...COUNT_UNITS].join('|');
+
+const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+  'fifteen', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'ninety', 'hundred', 'thousand'].join('|');
 
 /** The guarantee terms, each with the name a violation reports. */
 export const GUARANTEE_TERMS: readonly GuaranteeTerm[] = [
@@ -36,6 +43,8 @@ export const GUARANTEE_TERMS: readonly GuaranteeTerm[] = [
   { name: 'timeout', pattern: /\btime[- ]?outs?\b|\btimes out\b|\btimed out\b|\bdeadlines?\b/i },
   { name: 'quota', pattern: /\bquotas?\b|\brate[- ]limit\w*/i },
   { name: 'number with a unit', pattern: new RegExp(`(?<![\\w.])\\d[\\d,]*(?:\\.\\d+)?(?:[ -]|\\u00a0)?(?:${UNITS})\\b`, 'i') },
+  // In words only with a unit of time or size: "one delivery for each endpoint" states no limit.
+  { name: 'number in words with a unit', pattern: new RegExp(`\\b(?:${NUMBER_WORDS})(?:[ -]|\\u00a0)(?:${TIME_AND_SIZE_UNITS.join('|')})\\b`, 'i') },
   { name: 'percentage', pattern: /(?<![\w.])\d+(?:\.\d+)?[ \u00a0]?%/ },
   { name: 'port', pattern: /\bport \d+\b/i },
 ];
@@ -53,21 +62,69 @@ function blank(text: string, pattern: RegExp): string {
   return text.replace(pattern, (match) => match.replace(/[^\n]/g, ' '));
 }
 
+/**
+ * The source with the frontmatter, fenced code and ESM blanked out, line by line. A fence opens
+ * with three or more backticks or tildes at any indentation (a list item indents its fences) and
+ * closes at the first later line of only the same character, at least as many of them, at any
+ * indentation (CommonMark). ESM is a block of lines whose first line starts with import or export,
+ * up to the next blank line, as MDX reads it.
+ */
+function blankBlocks(source: string): string {
+  const lines = source.split('\n');
+  const out: string[] = [];
+  let index = 0;
+  if (lines[0] === '---') {
+    const end = lines.findIndex((line, position) => position > 0 && line === '---');
+    if (end > 0) {
+      for (; index <= end; index += 1) out.push('');
+    }
+  }
+  let fence: { char: string; length: number } | null = null;
+  let esm = false;
+  for (; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (fence !== null) {
+      const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
+      out.push('');
+      continue;
+    }
+    if (esm) {
+      if (line.trim() === '') esm = false;
+      out.push('');
+      continue;
+    }
+    const open = /^[ \t]*(`{3,}|~{3,})/.exec(line);
+    if (open) {
+      fence = { char: open[1]![0]!, length: open[1]!.length };
+      out.push('');
+      continue;
+    }
+    if (/^(?:import|export)\b/.test(line)) {
+      esm = true;
+      out.push('');
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
 function normalise(text: string): string {
   return text.replace(/\s+/g, ' ').replace(/ +([.,;:!?])/g, '$1').trim();
 }
 
 /** The published prose of an MDX page, by paragraph (see the header comment). */
 export function prose(source: string): Paragraph[] {
-  let text = source.replace(/\r\n/g, '\n');
-  text = blank(text, /^---\n[\s\S]*?\n---(?:\n|$)/);
-  // Fenced code, also indented under a list item; the closing fence has the opening's indentation.
-  text = blank(text, /^([ \t]*)(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1\2[ \t]*$/gm);
-  text = blank(text, /^(?:import|export)\b[^\n]*(?:\n(?![ \t]*$)[^\n]*)*?;[ \t]*$/gm);
+  let text = blankBlocks(source.replace(/\r\n/g, '\n'));
   text = blank(text, /\{\/\*[\s\S]*?\*\/\}|<!--[\s\S]*?-->/g);
   text = blank(text, /^[ \t]*#{1,6}[ \t][^\n]*$/gm);
   text = blank(text, /<Claim\b[^>]*\/>/g);
+  // A number in a code span still counts (`300` seconds); any other code span is not prose.
+  text = text.replace(/`(\d[\d,.]*)`/g, (_, number: string) => ` ${number} `);
   text = blank(text, /`[^`\n]*`/g);
+  // A JSX string expression such as {'10 seconds'} is published text.
+  text = text.replace(/\{\s*(['"])([^'"{}\n]*)\1\s*\}/g, (_, _quote: string, value: string) => ` ${value} `);
   text = blank(text, /!?\[[^\]\n]*\]\([^)\n]*\)/g);
   text = blank(text, /<\/?[A-Za-z][^<>]*>/g);
   // A JSX expression such as {brand.productName} reads as one word.

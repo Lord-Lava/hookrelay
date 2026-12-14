@@ -15,7 +15,7 @@ prove that {brand.productName} sent it and that it is fresh. The scheme follows 
 
 | Header | Value |
 |---|---|
-| `webhook-id` | The delivery's UUID. It stays the same on every attempt of the delivery, so use it as your deduplication key. |
+| `webhook-id` | The delivery's UUID; use it as your deduplication key (see [retries and duplicates](/concepts/retries-and-duplicates/)). |
 | `webhook-timestamp` | The Unix time in seconds at which this attempt was signed. |
 | `webhook-signature` | A space-separated list of `<version>,<base64 signature>` items. |
 
@@ -41,12 +41,12 @@ URL-safe alphabet, or rotate the secret to obtain a standard one.
    signature with your value in constant time. Accept the request if any `v1` item matches;
    otherwise answer `401` or `400` and do not process it.
 
-Verify over the raw body bytes before you parse the JSON: parsing and re-serializing changes
+Verify over the raw body bytes before you parse the JSON: parsing and re-serialising changes
 whitespace, key order or number formatting and breaks the signature.
 
 ## Replay protection
 
-<Claim id="timestamp-tolerance" /> Keep your clock synchronized with NTP. The timestamp is part of
+<Claim id="timestamp-tolerance" /> Keep your clock synchronised with NTP. The timestamp is part of
 the signed content, so it cannot be changed without the secret. <Claim id="attempt-resigned" />
 
 Record the `webhook-id` of every request you processed and ignore a repeat: see

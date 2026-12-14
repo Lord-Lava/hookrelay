@@ -13,8 +13,7 @@ export const captured = `export WEBHOOK_SECRET='${wireContract.signingSecretPref
 
 <Aside title="Tested end to end">
   Every step below runs in CI against a fresh installation whenever this page, a sample or the
-  contract changes. The five-minute target is measured with developers who did not write the page
-  before the documentation launches.
+  contract changes.
 </Aside>
 
 You need a dashboard account, a terminal with `curl`, and an endpoint that {brand.productName} can
@@ -40,6 +39,9 @@ reach. <Claim id="endpoint-url-rules" /> To receive webhooks on your own machine
    <div data-quickstart-command="environment">
      <Code code={environment} lang="sh" />
    </div>
+
+   This puts the key into your shell's history; on a shared machine, set `API_KEY` with
+   `read -rs API_KEY` instead.
 
    Then send one event:
 
@@ -74,12 +76,15 @@ reach. <Claim id="endpoint-url-rules" /> To receive webhooks on your own machine
    <div data-quickstart-command="verify">
 
    ```sh
-   sh verify.sh "$WEBHOOK_SECRET" "$WEBHOOK_ID" "$WEBHOOK_TIMESTAMP" body.json "$WEBHOOK_SIGNATURE" && echo 'signature verified'
+   sh verify.sh "$WEBHOOK_SECRET" "$WEBHOOK_ID" "$WEBHOOK_TIMESTAMP" body.json "$WEBHOOK_SIGNATURE" "$WEBHOOK_TIMESTAMP" && echo 'signature verified'
    ```
 
    </div>
 
-   In your own endpoint, verify every request before you act on it: the
+   The last argument is the time to check the timestamp against. Passing the request's own
+   timestamp checks only the signature of a request you captured earlier; a receiver checks every
+   request against the current time. In your own endpoint, verify every request before you act on
+   it: the
    [receivers](/guides/verify-signatures/#receivers) of the verification guide do that, in Node.js
    and Python.
 

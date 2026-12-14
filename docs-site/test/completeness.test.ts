@@ -225,7 +225,8 @@ describe('completeness of the lifecycle page and the troubleshooting guide', () 
     description: 'Codes.\n\n| Code | Fields | Retried | Meaning |\n|---|---|---|---|\n| `HTTP_5XX` | attempt, delivery | yes | A 5xx. |\n| `ENDPOINT_DELETED` | delivery | final | Deleted. |',
   };
   const schemas = { DeliveryStatus: STATUS, DeliveryErrorCode: CODES };
-  const lifecycle = page('<p data-state="PENDING">PENDING</p><p data-state="DELIVERED">DELIVERED</p>');
+  const lifecycle = page('<p data-state="PENDING">PENDING</p><p data-state="DELIVERED">DELIVERED</p>'
+    + '<path data-from="PENDING" data-to="DELIVERED" />');
   const remedies = { HTTP_5XX: 'Check your `logs`.', ENDPOINT_DELETED: 'Register a new endpoint on {productName}.' };
   const troubleshooting = page('<tr id="code-http-5xx"><td>HTTP_5XX</td><td>Check your logs.</td></tr>'
     + `<tr id="code-endpoint-deleted"><td>ENDPOINT_DELETED</td><td>Register a new endpoint on ${brand.productName}.</td></tr>`);
@@ -240,7 +241,30 @@ describe('completeness of the lifecycle page and the troubleshooting guide', () 
       [TROUBLESHOOTING_ROUTE]: troubleshooting }, remedies);
 
     // Then
-    assert.deepEqual(problems, [`completeness: ${LIFECYCLE_ROUTE} does not show the delivery state DELIVERED`]);
+    assert.deepEqual(problems, [`completeness: ${LIFECYCLE_ROUTE} does not draw the transition PENDING -> DELIVERED`,
+      `completeness: ${LIFECYCLE_ROUTE} does not show the delivery state DELIVERED`]);
+  });
+
+  test('givenLifecycleDiagramWithoutATransition_whenCompletenessChecked_thenFails', () => {
+    // Given: every state is shown, but the diagram draws no PENDING -> DELIVERED edge
+    const problems = conceptProblems(schemas, { [LIFECYCLE_ROUTE]: page('<p data-state="PENDING">PENDING</p><p data-state="DELIVERED">DELIVERED</p>'),
+      [TROUBLESHOOTING_ROUTE]: troubleshooting }, remedies);
+
+    // Then
+    assert.deepEqual(problems, [`completeness: ${LIFECYCLE_ROUTE} does not draw the transition PENDING -> DELIVERED`]);
+  });
+
+  test('givenRemedyShownOnlyInAnotherCodesSection_whenCompletenessChecked_thenFails', () => {
+    // Given: both codes have the same remedy, and only the first section shows it
+    const same = { HTTP_5XX: 'Nothing to do.', ENDPOINT_DELETED: 'Nothing to do.' };
+    const shown = page('<div id="code-http-5xx"><p>HTTP_5XX</p><p>Nothing to do.</p></div>'
+      + '<div id="code-endpoint-deleted"><p>ENDPOINT_DELETED</p><p>Something else.</p></div>');
+
+    // When
+    const problems = conceptProblems(schemas, { [LIFECYCLE_ROUTE]: lifecycle, [TROUBLESHOOTING_ROUTE]: shown }, same);
+
+    // Then
+    assert.deepEqual(problems, [`completeness: ${TROUBLESHOOTING_ROUTE} does not show the remedy of ENDPOINT_DELETED`]);
   });
 
   test('givenErrorCodeWithoutRemedy_whenChecked_thenFails', () => {

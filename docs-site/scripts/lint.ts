@@ -5,7 +5,8 @@
 // Content lint over src/content/ (the rules of scripts/check-docs-placeholders.py that apply to
 // pages; that script also covers these files): no {{...}} template residue, no standalone TODO,
 // TBD, FIXME or XXX marker, no raw HTML <script> or <style> in a page (CSP, Section 9), no
-// set:html (an unescaped HTML sink), no page without a title and a description, and no guarantee
+// set:html (an unescaped HTML sink), no expression of the page's own imports inside a code span (MDX
+// shows it as written), no page without a title and a description, and no guarantee
 // term outside <Claim id="…" /> (scripts/lib/guarantees.ts: every reliability or limit statement
 // comes from the register, claims.json; DD.3 acceptance criterion 1), which also covers the written
 // remedies of remedies.json. The components
@@ -42,9 +43,36 @@ export function lintComponents(files: Record<string, string>): string[] {
   return violations;
 }
 
+/**
+ * Names that a page imports or exports (import X, import { a, b as c }, export const d): an MDX code
+ * span does not evaluate them, so `{brand.hosts.dashboard}` would be published as written.
+ */
+export function pageBindings(text: string): string[] {
+  const names = new Set<string>();
+  for (const match of text.matchAll(/^import\s+([^'"\n]+?)\s+from\s/gm)) {
+    for (const part of match[1]!.replace(/[{}]/g, ',').split(',')) {
+      const name = part.trim().split(/\s+as\s+/).pop()?.trim();
+      if (name && /^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
+    }
+  }
+  for (const match of text.matchAll(/^export\s+const\s+([A-Za-z_$][\w$]*)/gm)) names.add(match[1]!);
+  return [...names];
+}
+
 export function lintContent(files: Record<string, string>): string[] {
   const violations: string[] = [];
   for (const [file, text] of Object.entries(files)) {
+    const bindings = pageBindings(text);
+    text.split('\n').forEach((line, index) => {
+      // ESM lines are JavaScript: their backticks are template literals, not code spans.
+      if (/^(?:import|export)\b/.test(line)) return;
+      for (const span of line.matchAll(/`[^`\n]*`/g)) {
+        const name = /\{\s*([A-Za-z_$][\w$]*)/.exec(span[0])?.[1];
+        if (name !== undefined && bindings.includes(name)) {
+          violations.push(`lint: ${file}:${index + 1}: unevaluated-expression: ${span[0]} is shown as written; use <code>{…}</code>`);
+        }
+      }
+    });
     text.split('\n').forEach((line, index) => {
       for (const [rule, pattern] of RULES) {
         if (pattern.test(line)) violations.push(`lint: ${file}:${index + 1}: ${rule}: ${line.trim().slice(0, 100)}`);
