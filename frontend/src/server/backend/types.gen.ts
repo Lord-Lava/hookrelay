@@ -169,7 +169,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Subscribe an endpoint to an event type (idempotent) */
+        /**
+         * Subscribe an endpoint to an event type (idempotent)
+         * @description The endpoint receives the events of this type that are fanned out after the subscription exists; an event fanned out before it is not delivered to the endpoint. Subscriptions match the event type exactly; there are no wildcard or prefix subscriptions.
+         */
         put: operations["subscribeEndpoint"];
         post?: never;
         /** Remove an endpoint's subscription to an event type */
@@ -1944,7 +1947,7 @@ export interface webhooks {
                     };
                     content?: never;
                 };
-                /** @description Delivered. Only a 2XX status line received within the attempt deadline marks the delivery DELIVERED. Whatever the status, HookRelay reads the response body within the attempt's deadlines but stores none of it: it holds at most the first 8 KiB in memory until the attempt ends and discards the rest as it reads, and no response body appears in the API. */
+                /** @description Delivered. Only a 2XX status line received within the attempt deadline marks the delivery DELIVERED. Whatever the status, HookRelay reads the response body within the attempt's deadlines but stores none of it: it holds at most the first 8 KiB in memory until the attempt ends and stops reading after 8 KiB, closing the connection without reading the rest, and no response body appears in the API. The request has no Accept-Encoding header and the body is never decoded, so neither the body nor its Content-Encoding changes the outcome. */
                 "2XX": {
                     headers: {
                         [name: string]: unknown;
@@ -2748,7 +2751,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The database is temporarily unavailable (no pooled connection within the configured connection timeout, a transient database failure such as a lock that could not be acquired in time, or a driver read timeout waiting for a non-COMMIT statement reply). For a 503, retry after Retry-After seconds (2). The detail is fixed and carries no internal information. A lost COMMIT reply returns 500 because the transaction outcome is unknown. */
+        /** @description The database is temporarily unavailable (no pooled connection within the configured connection timeout, a transient database failure such as a lock that could not be acquired in time, or a driver read timeout waiting for a non-COMMIT statement reply). For a 503, retry after Retry-After seconds (2). The detail is fixed and carries no internal information. A 503 means that the transaction that failed committed nothing: a 503 to POST /v1/events means that this request stored no event, so send it again with the same Idempotency-Key. A lost COMMIT reply returns 500 because the transaction outcome is unknown. */
         ServiceUnavailable: {
             headers: {
                 "Retry-After": number;

@@ -1,0 +1,46 @@
+---
+// The delivery lifecycle (Section 5.4): a diagram and a table generated from the DeliveryStatus
+// schema of the public projection (src/reference/lifecycle.ts), never drawn by hand. The table is
+// the accessible form; the diagram repeats it for sighted readers. Presentation is in site.css
+// (classes only, no style attribute, so the CSP needs no new hash).
+import { reference } from '../../reference/model.ts';
+import { DIAGRAM, deliveryStates, diagram } from '../../reference/lifecycle.ts';
+
+const states = deliveryStates(reference().schemas);
+const { nodes, edges } = diagram(states);
+---
+
+<figure class="lifecycle">
+  <svg viewBox={`0 0 ${DIAGRAM.width} ${DIAGRAM.height}`} role="img" aria-label="Diagram of the delivery states and their transitions; the table below lists them.">
+    <defs>
+      <marker id="lifecycle-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" class="lifecycle-arrowhead" />
+      </marker>
+    </defs>
+    {edges.map((edge) => (
+      <path d={edge.path} class="lifecycle-edge" marker-end="url(#lifecycle-arrow)" data-from={edge.from} data-to={edge.to} />
+    ))}
+    {nodes.map((node) => (
+      <g class="lifecycle-node" data-state={node.name}>
+        <rect x={Math.round(node.x - DIAGRAM.boxWidth / 2)} y={Math.round(node.y - DIAGRAM.boxHeight / 2)} width={DIAGRAM.boxWidth} height={DIAGRAM.boxHeight} rx="6" />
+        <text x={node.x} y={node.y} text-anchor="middle" dominant-baseline="central">{node.name}</text>
+      </g>
+    ))}
+  </svg>
+  <figcaption>Every legal transition of a delivery's state, from the contract's DeliveryStatus schema.</figcaption>
+</figure>
+
+<table>
+  <caption>Delivery states</caption>
+  <thead>
+    <tr><th scope="col">State</th><th scope="col">Can move to</th></tr>
+  </thead>
+  <tbody>
+    {states.map((state) => (
+      <tr>
+        <th scope="row"><code>{state.name}</code></th>
+        <td>{state.next.length > 0 ? state.next.map((next, index) => <>{index > 0 ? ', ' : ''}<code>{next}</code></>) : 'none (final)'}</td>
+      </tr>
+    ))}
+  </tbody>
+</table>

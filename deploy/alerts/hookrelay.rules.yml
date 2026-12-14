@@ -115,14 +115,42 @@ groups:
           summary: "Due deliveries wait longer than 1 minute"
           description: "The oldest due delivery of an enabled endpoint has been due for more than 60 seconds, for 5 minutes. Dispatch is behind or stalled."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis
+      # Not while the due backlog drains after a broker outage (game day R9.2-D5). Fan-out creates
+      # every delivery of the outage's backlog when the broker is back, due at once, and one attempt
+      # in flight per endpoint with the per-project start rate (ADR-017) drains it over minutes: the
+      # lag is the expected recovery of an outage that HookRelayBrokerDisconnected paged, which no
+      # inhibition can cover (that alert has resolved by then). The drain is excused only while all
+      # three hold: the due backlog is more than 40 below its value 2 minutes earlier; the oldest
+      # due delivery became due after the broker's return (with 60 s for the 30-second sampler),
+      # so a delivery stuck before or during the outage still pages; and that return is less than
+      # 30 minutes ago. The return is the last disconnected sample of a disconnection seen in two
+      # consecutive scrapes, so a single-scrape blip changes nothing (this assumes the 15 s scrape
+      # interval of prometheus.prod.yml; at 30 s a blip would count, which errs toward a page). A
+      # backlog that stops draining pages 7 minutes later (2 + 5), a stall during an outage pages,
+      # and without a disconnection in 30 minutes the rule is unchanged. Limits, both erring toward
+      # a page: the gauges are fleet-wide, so an endpoint stuck after the return pages only once the
+      # rest has drained or the 30 minutes have passed, and a drain still lagging 30 minutes after
+      # the return, or one that a second disconnection interrupts, pages about 5 minutes later.
+      # HookRelayDispatchLagWarning still tickets the drain.
       - alert: HookRelayDispatchLagCritical
-        expr: max(hookrelay_delivery_due_oldest_age_seconds) > 300
+        expr: |-
+          max(hookrelay_delivery_due_oldest_age_seconds) > 300
+          unless on ()
+          (
+            (max(hookrelay_delivery_due offset 2m) - max(hookrelay_delivery_due) > 40)
+            and on ()
+            (
+              max(hookrelay_delivery_due_oldest_age_seconds)
+              < on ()
+              (time() - max(max_over_time(timestamp(max_over_time(hookrelay_broker_connected[30s]) == 0)[30m:15s])) + 60)
+            )
+          )
         for: 5m
         labels:
           severity: critical
         annotations:
           summary: "Due deliveries wait longer than 5 minutes"
-          description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes."
+          description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes, and the due backlog is not draining after a broker outage."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis
       - alert: HookRelaySchedulerLoopStalled
         expr: |-

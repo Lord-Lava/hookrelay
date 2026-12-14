@@ -46,6 +46,43 @@ def _mapping(lines, indent):
     return pairs
 
 
+def _flow_keys(value):
+    """The top-level items of a flow sequence ([a, b]) or the keys of a flow mapping ({a: x, b: y})."""
+    inner, items, depth, current = value.strip()[1:-1], [], 0, ''
+    for character in inner + ',':
+        if character in '[{':
+            depth += 1
+        elif character in ']}':
+            depth -= 1
+        if character == ',' and depth == 0:
+            items.append(current.strip())
+            current = ''
+        else:
+            current += character
+    keys = [item.split(':', 1)[0] if value.strip().startswith('{') else item for item in items if item]
+    return {key.strip().strip('\'"') for key in keys}
+
+
+def _triggers(lines):
+    """The events of a workflow's on: key in any form: a scalar (on: push), a flow sequence or mapping
+    (on: [push, x], on: {push: ...}), a block sequence (- push) or a mapping (push:), the key quoted
+    or not."""
+    for index, line in enumerate(lines):
+        match = re.fullmatch(r'(?:on|"on"|\'on\'):(?: (.*))?', line)
+        if not match:
+            continue
+        value = _strip_comment(match.group(1) or '')
+        if value.startswith(('[', '{')):
+            return _flow_keys(value)
+        if value:
+            return {value.strip('\'"')}
+        block = _block(lines, index, 0)
+        items = set(_mapping(block, 2))
+        items |= {_strip_comment(item[4:]).strip('\'"') for item in block if item.startswith('  - ')}
+        return items
+    raise KeyError('the workflow has no on: key')
+
+
 class Step:
     """One ``- `` item of a job's steps: its scalar keys, its with/env maps and its run script."""
 
@@ -118,8 +155,10 @@ class Workflow:
         self.text = path.read_text(encoding='utf-8') if text is None else text
         lines = self.text.splitlines()
         top = {line.rstrip(':'): index for index, line in enumerate(lines) if re.fullmatch(r'[a-z]+:', line)}
-        self.triggers = set(_mapping(_block(lines, top['on'], 0), 2))
-        self.permissions = _mapping(_block(lines, top['permissions'], 0), 2)
+        self.triggers = _triggers(lines)
+        # A scalar (permissions: write-all) is kept as one entry, so no check reads it as read-only.
+        scalar = next((match.group(1) for line in lines if (match := re.fullmatch(r'permissions: (\S.*)', line))), None)
+        self.permissions = {'(scalar)': _strip_comment(scalar)} if scalar else _mapping(_block(lines, top['permissions'], 0), 2)
         self.jobs = {}
         current = None
         for line in _block(lines, top['jobs'], 0):
@@ -137,6 +176,27 @@ def load(name):
 
 def all_workflows():
     return {path.name: Workflow(path) for path in sorted(WORKFLOWS.glob('*.yml'))}
+
+
+class TriggerReaderTest(unittest.TestCase):
+
+    def test_givenTriggersInEveryForm_whenRead_thenEveryEventFound(self):
+        # Given: a scalar, a flow sequence, a flow mapping, a block sequence, a mapping and a quoted key
+        forms = {
+            'on: push\n': {'push'},
+            'on: [push, pull_request_target]  # comment\n': {'push', 'pull_request_target'},
+            "on: {push: {branches: [main]}, 'workflow_run': {workflows: [x]}}\n": {'push', 'workflow_run'},
+            'on:\n  - push\n  - issue_comment\n': {'push', 'issue_comment'},
+            'on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: x\n': {'push', 'schedule'},
+            '"on":\n  workflow_dispatch:\n': {'workflow_dispatch'},
+        }
+        for block, events in forms.items():
+            with self.subTest(block):
+                # When
+                workflow = Workflow(WORKFLOWS / 'x.yml', f'name: x\n{block}permissions:\n  contents: read\njobs:\n  a:\n    runs-on: x\n')
+
+                # Then
+                self.assertEqual(events, workflow.triggers)
 
 
 class CacheSaveTest(unittest.TestCase):
@@ -415,9 +475,9 @@ GRADLE_RESTORE_KEYS = 'gradle-dependencies-${{ runner.os }}-'
 SEED_RUN = 'scripts/gradle-seed.sh "$RUNNER_TEMP/gradle-seed"'
 SEED_CONTEXT = '--build-context gradle-seed="$RUNNER_TEMP/gradle-seed"'
 # The jobs that build backend/Dockerfile seeded, once each. The release image and the nightly
-# restore drill build it unseeded, from an empty Gradle home.
+# restore drill and documentation quickstart build it unseeded, from an empty Gradle home.
 SEEDED_BUILDS = (('verify.yml', 'images'),)
-UNSEEDED_BUILDS = ['nightly.yml/restore-drill', 'release.yml/release']
+UNSEEDED_BUILDS = ['nightly.yml/docs-quickstart', 'nightly.yml/restore-drill', 'release.yml/release']
 RELEASE_BUILD = 'scripts/docker-build-ci.sh release-image-build'
 # A write to the runner's Gradle home (or a pointer to another cache) by anything but the restore.
 GRADLE_HOME_WRITE = re.compile(r'(?:~|\$HOME|\$\{HOME\})/\.gradle|GRADLE_USER_HOME|GRADLE_RO_DEP_CACHE')

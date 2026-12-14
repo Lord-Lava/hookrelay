@@ -23,6 +23,46 @@ describe('content lint', () => {
     }
   });
 
+  test('givenGuaranteeOutsideClaimComponent_whenLinted_thenFails', () => {
+    // Given: a limit written as prose (the rule itself: test/guarantees.test.ts)
+    const violations = lintContent({ 'a.mdx': `${FRONTMATTER}\nAttempts end after 10 seconds.\n` });
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('guarantee-vocabulary (number with a unit)')), violations.join('\n'));
+  });
+
+  test('givenExpressionInInlineCode_whenLinted_thenFails', () => {
+    // Given: MDX does not evaluate an expression inside a code span, so the page would show it as written
+    const page = `${FRONTMATTER}import { brand } from '../brand.ts';\nexport const cmd = \`run \${brand.domain}\`;\n\n`;
+    const violations = lintContent({ 'a.mdx': `${page}The dashboard is at \`{brand.hosts.dashboard}\`.\n` });
+
+    // Then: the code span fails, the ESM template literal and an evaluated expression do not
+    assert.deepEqual(violations.filter((violation) => violation.includes('unevaluated-expression')).map((violation) => violation.split(':')[2]),
+      ['8']);
+    assert.deepEqual(lintContent({ 'a.mdx': `${page}The dashboard is at <code>{brand.hosts.dashboard}</code>.\n` }), []);
+  });
+
+  test('givenMultiLineImport_whenItsNameIsInInlineCode_thenFails', () => {
+    // Given: the binding is imported over several lines
+    const page = `${FRONTMATTER}import {\n  brand,\n  origins,\n} from '../brand.ts';\n\nOpen \`{origins.dashboard}\`.\n`;
+
+    // When / Then
+    assert.equal(lintContent({ 'a.mdx': page }).filter((violation) => violation.includes('unevaluated-expression')).length, 1);
+  });
+
+  test('givenExpressionInFencedCode_whenLinted_thenFails', () => {
+    // Given: MDX shows a fenced block as written, expressions included
+    const page = `${FRONTMATTER}import { origins } from '../brand.ts';\n\n\`\`\`sh\ncurl "{origins.api}/v1/events"\n\`\`\`\n`;
+
+    // When
+    const violations = lintContent({ 'a.mdx': page }).filter((violation) => violation.includes('unevaluated-expression'));
+
+    // Then: the fence line is reported; a JSON object in a fence is not an expression of the page
+    assert.equal(violations.length, 1, violations.join('\n'));
+    assert.match(violations[0]!, /a\.mdx:8:/);
+    assert.deepEqual(lintContent({ 'a.mdx': `${FRONTMATTER}import { origins } from '../brand.ts';\n\n\`\`\`json\n{"origins": 1}\n\`\`\`\n` }), []);
+  });
+
   test('givenPageWithoutDescription_whenLinted_thenFails', () => {
     assert.ok(lintContent({ 'a.mdx': '---\ntitle: Page\n---\nText\n' }).some((violation) => violation.includes('no description')));
   });

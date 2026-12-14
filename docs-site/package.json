@@ -17,7 +17,7 @@
     "typecheck": "astro check --minimumSeverity warning && tsc --noEmit",
     "test": "node scripts/require-container.ts test && node --test --experimental-test-coverage \"test/**/*.test.ts\"",
     "projection": "node scripts/public-openapi.ts",
-    "gates": "node scripts/check-allowlist.ts && node scripts/check-claims.ts && node scripts/check-completeness.ts && node scripts/check-requests.ts && node scripts/scan-dist.ts && node scripts/csp.ts",
+    "gates": "node scripts/check-allowlist.ts && node scripts/check-claims.ts && node scripts/check-completeness.ts && node scripts/check-requests.ts && node scripts/check-quickstart.ts && node scripts/scan-dist.ts && node scripts/csp.ts",
     "rebrand-test": "node scripts/rebrand-test.ts",
     "samples": "node scripts/run-samples.ts",
     "e2e": "scripts/e2e-in-container.sh",

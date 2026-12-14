@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { brand, wireContract } from '../src/brand.ts';
-import { SENTINEL, leftovers, rewriteBrand } from '../scripts/rebrand-test.ts';
+import { SENTINEL, builtText, leftovers, rewriteBrand } from '../scripts/rebrand-test.ts';
 
 const MODULE = readFileSync(new URL('../src/brand.ts', import.meta.url), 'utf8');
 
@@ -41,6 +42,16 @@ describe('rebrand test', () => {
     assert.deepEqual(leftovers(`always ApiKey ${escaped}`), []);
     assert.deepEqual(leftovers(`always ApiKey ${escaped} for ${brand.productName}`), [brand.productName]);
     assert.deepEqual(leftovers(`always ApiKey ${wireContract.apiKeyRealm.replaceAll('"', '\\"')}`), []);
+  });
+
+  test('givenBuiltFiles_whenRead_thenTextUnpackedAndImagesSkipped', () => {
+    // Given: an image whose bytes spell the old brand, a compressed Pagefind fragment, a page
+    const image = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(brand.productName)]);
+
+    // When / Then: pixels are not text (the publication scanner refuses an image's text chunks)
+    assert.equal(builtText('_astro/api-keys.B7x2kQ.png', image), null);
+    assert.equal(builtText('pagefind/fragment/en_1.pf_fragment', gzipSync(Buffer.from(brand.productName))), brand.productName);
+    assert.equal(builtText('index.html', Buffer.from(`<p>${brand.productName}</p>`)), `<p>${brand.productName}</p>`);
   });
 
   test('givenOldBrandInsideIdentifiersOrMarkup_whenScanned_thenReported', () => {

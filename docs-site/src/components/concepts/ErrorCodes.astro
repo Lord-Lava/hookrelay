@@ -1,0 +1,39 @@
+---
+// The delivery error codes with what to do about each (Section 5.5, "Troubleshoot deliveries"): the
+// code, its retry behaviour and its meaning come from the DeliveryErrorCode table of the public
+// projection (src/reference/lifecycle.ts); the remedy is the written text of remedies.json, keyed
+// by code. A code without a remedy, or a remedy for a code the table does not have, fails the build
+// here and in scripts/check-completeness.ts. Remedies are plain text with `code` spans and brand
+// tokens, rendered through Astro's escaping expressions only.
+import { applyBrandTokens } from '../../brand.ts';
+import { reference } from '../../reference/model.ts';
+import { errorCodeRows } from '../../reference/lifecycle.ts';
+import { runs } from '../../reference/format.ts';
+import Inline from '../reference/Inline.astro';
+import remedies from '../../../remedies.json';
+
+const rows = errorCodeRows(reference().schemas);
+const written: Record<string, string> = remedies.remedies;
+const missing = rows.filter((row) => written[row.code] === undefined).map((row) => row.code);
+const unknown = Object.keys(written).filter((code) => !rows.some((row) => row.code === code));
+if (missing.length > 0 || unknown.length > 0) {
+  throw new Error(`ErrorCodes: no remedy for ${missing.join(', ') || 'none'}; remedies for unknown codes ${unknown.join(', ') || 'none'}`);
+}
+// The Retried column of the contract's table, in words (its legend is the schema's description).
+const RETRIED: Record<string, string> = {
+  yes: 'Retried',
+  no: 'Not retried: dead-lettered at once',
+  status: 'The outcome follows the HTTP status',
+  final: 'The final reason of a dead-lettered or cancelled delivery',
+};
+---
+
+<div class="error-codes">
+  {rows.map((row) => (
+    <div id={`code-${row.code.toLowerCase().replaceAll('_', '-')}`} class="error-code">
+      <h3><code>{row.code}</code></h3>
+      <p><strong>{RETRIED[row.retried] ?? row.retried}.</strong> <Inline runs={row.meaning} /></p>
+      <p><strong>What to do:</strong> <Inline runs={runs(applyBrandTokens(written[row.code]!))} /></p>
+    </div>
+  ))}
+</div>

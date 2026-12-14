@@ -152,7 +152,9 @@ Seven inhibition rules silence symptoms: `HookRelayHostLocked` (the beta host lo
 step R8.4b) silences every other HookRelay alert, `HookRelayTargetDown` every other one except
 `HookRelayHostLocked` (neither silences the alert path's own alerts, `HookRelayAlertingHeartbeat`
 and `HookRelayAlertEmailFailing`), `HookRelayBrokerDisconnected` silences the outbox-age,
-publish-failure and fan-out-paused alerts, `HookRelayDbPoolTimeouts` silences the dispatch-lag,
+publish-failure and fan-out-paused alerts (not the dispatch-lag alerts: dispatch does not use the
+broker; the critical one excludes the drain after an outage in its expression, game day R9.2-D5),
+`HookRelayDbPoolTimeouts` silences the dispatch-lag,
 scheduler, lease-expiry and sampler alerts, `HookRelayAlertEmailFailing` silences
 `HookRelayAlertingHeartbeat` and nothing else (decision 47), and each of the two email holds,
 `HookRelayEmailQuotaOrBudgetExhausted` and `HookRelayEmailProviderAuthFailing`, silences the email

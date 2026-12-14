@@ -220,6 +220,27 @@ class TlsReceiverTest {
   }
 
   @Test
+  void givenChunkedScript_whenRequested_thenBodyArrivesChunkedWithoutContentLength()
+      throws Exception {
+    // Given
+    String body = "chunked-body-of-the-receiver";
+    receiver
+        .script()
+        .enqueue(ScriptedResponse.status(503).withBody(body).withChunkedTransferEncoding());
+    HttpRequest request =
+        HttpRequest.newBuilder(URI.create(receiver.loopbackUrl("/chunked"))).timeout(AWAIT).build();
+
+    // When
+    HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+    // Then
+    assertThat(response.statusCode()).isEqualTo(503);
+    assertThat(response.headers().firstValue("Transfer-Encoding")).contains("chunked");
+    assertThat(response.headers().firstValue("Content-Length")).isEmpty();
+    assertThat(response.body()).isEqualTo(body);
+  }
+
+  @Test
   void givenRedirectScript_whenRequested_thenReturns302WithLocationAndIsRecorded()
       throws Exception {
     // Given

@@ -47,7 +47,7 @@ class ReceivingWebhooksDocumentationTest {
   // ==================== RESPONSE BODY TESTS ====================
 
   @Test
-  void givenDeliveryRequestSection_whenRead_thenStatesTheBodyCapAndNoStoredBody() {
+  void givenDeliveryRequestSection_whenRead_thenStatesTheReadStopsAtTheCapAndNoBodyIsDecoded() {
     // Given: the transport's response-body cap, in KiB (WebhookTransportPropertiesTest keeps the
     // packaged application.yml equal to this default), and section 1 on one line
     long capKib =
@@ -58,13 +58,16 @@ class ReceivingWebhooksDocumentationTest {
                 document.indexOf("## 1. Delivery request"), document.indexOf("## 2. Headers"))
             .replaceAll("\\s+", " ");
 
-    // When / Then: the cap is the transport's, the rest is read and discarded, the body is never
-    // stored, and nothing says it is kept (the section said "keeps ... as a diagnostic preview"
-    // although no attempt stores one)
+    // When / Then: the cap is the transport's, reading stops there, the body is never decoded or
+    // stored, and nothing says it is kept or read to its end (the section said "keeps ... as a
+    // diagnostic preview", then "discards the rest as it reads" while closing drained a long body)
     assertThat(section)
         .contains("holds at most the first " + capKib + " KiB in memory until the attempt ends")
-        .contains("discards the rest as it reads")
+        .contains("stops reading after " + capKib + " KiB")
         .contains("stores none of it")
+        .contains("no `Accept-Encoding` header")
+        .contains("never decodes a response body")
+        .doesNotContainIgnoringCase("discards")
         .doesNotContainIgnoringCase("preview")
         .doesNotContainIgnoringCase("keeps");
   }

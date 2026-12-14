@@ -49,3 +49,53 @@ site-search button[data-open-modal] > kbd {
   color: var(--sl-color-gray-2);
   font-size: var(--sl-text-sm);
 }
+
+/* The delivery lifecycle diagram (src/components/concepts/DeliveryStates.astro): classes only, so
+   the generated SVG needs no style attribute and the CSP no new hash. */
+.lifecycle {
+  overflow-x: auto;
+}
+.lifecycle svg {
+  width: 100%;
+  min-width: 30rem;
+  max-width: 40rem;
+  height: auto;
+}
+.lifecycle-node rect {
+  fill: var(--sl-color-gray-6);
+  stroke: var(--sl-color-accent);
+  stroke-width: 1.5;
+}
+.lifecycle-node text {
+  fill: var(--sl-color-white);
+  font-family: var(--sl-font-mono);
+  font-size: 13px;
+}
+.lifecycle-edge {
+  fill: none;
+  stroke: var(--sl-color-gray-2);
+  stroke-width: 1.5;
+}
+.lifecycle-arrowhead {
+  fill: var(--sl-color-gray-2);
+}
+.lifecycle figcaption {
+  font-size: var(--sl-text-sm);
+  color: var(--sl-color-gray-2);
+}
+
+/* The delivery error codes of the troubleshooting guide (src/components/concepts/ErrorCodes.astro). */
+.error-codes .error-code {
+  border-top: 1px solid var(--sl-color-hairline);
+  padding-top: 0.75rem;
+}
+.error-codes h3 {
+  font-size: var(--sl-text-lg);
+  overflow-wrap: anywhere;
+}
+
+/* A claim can name a long code such as ENDPOINT_DISABLED_HORIZON_EXPIRED, which must wrap at a
+   320-pixel width (WCAG 1.4.10, the narrow-viewport e2e test). */
+[data-claim] {
+  overflow-wrap: anywhere;
+}

@@ -31,8 +31,8 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
  * trust store is used. Hostname verification is unaffected by this setting.
  *
  * <p>{@code maxResponseBodyBytes} (default 8192, at most 1 MiB) bounds how much of a response body
- * the transport holds; closing the response reads and discards the rest within {@code
- * totalTimeout}. No response body is stored.
+ * the transport reads and holds, counted as received (a body is never decoded); the exchange of a
+ * longer body is aborted without reading the rest. No response body is stored.
  */
 @ConfigurationProperties("hookrelay.delivery.transport")
 public record WebhookTransportProperties(

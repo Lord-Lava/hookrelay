@@ -3,6 +3,8 @@ package com.hookrelay.retention;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.retention.RetentionFixtures.Outbox;
+import com.hookrelay.retention.RetentionFixtures.SeededEvent;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.URI;
@@ -10,6 +12,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +23,8 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -47,6 +52,7 @@ class RetentionHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ObjectMapper mapper;
   @Autowired private RetentionJob job;
+  @Autowired private PlatformTransactionManager transactionManager;
 
   private HttpClient client;
 
@@ -104,6 +110,49 @@ class RetentionHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
                 tenant.project(),
                 renewed))
         .isEqualTo(1);
+  }
+
+  // ==================== HISTORY LIFETIME TESTS ====================
+
+  @Test
+  void givenPurgedEventWithDeliveryHistory_whenHistoryRead_thenEveryReadAnswers404()
+      throws Exception {
+    // Given: a 31-day-old event, published and fanned out, with a delivered delivery (cycle 0 and
+    // one attempt), whose event, deliveries, delivery, attempts and cycles can be read
+    Tenant tenant = seedTenant();
+    RetentionFixtures fixtures =
+        new RetentionFixtures(jdbc, new TransactionTemplate(transactionManager));
+    UUID endpoint = fixtures.endpoint(tenant.project(), "history-ciphertext", null);
+    SeededEvent seeded =
+        fixtures.event(
+            tenant.project(),
+            endpoint,
+            Duration.ofDays(31),
+            Outbox.PUBLISHED,
+            true,
+            List.of("DELIVERED"));
+    UUID delivery = seeded.deliveries().getFirst();
+    List<String> history =
+        List.of(
+            "/v1/events/" + seeded.event(),
+            "/v1/events/" + seeded.event() + "/deliveries",
+            "/v1/deliveries/" + delivery,
+            "/v1/deliveries/" + delivery + "/attempts",
+            "/v1/deliveries/" + delivery + "/cycles");
+    for (String path : history) {
+      assertThat(get(tenant, path).statusCode()).as(path).isEqualTo(200);
+    }
+
+    // When
+    RetentionRun run = job.runOnce();
+
+    // Then: the purge deleted the event, and every read of its history answers 404
+    assertThat(run.deletedFrom(RetentionTable.EVENTS)).isEqualTo(1);
+    for (String path : history) {
+      HttpResponse<String> response = get(tenant, path);
+      assertThat(response.statusCode()).as(path).isEqualTo(404);
+      OpenApiContract.expect(response, 404);
+    }
   }
 
   // ==================== HELPERS ====================
@@ -166,6 +215,16 @@ class RetentionHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
             .header("Idempotency-Key", idempotencyKey)
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(BODY))
+            .build(),
+        HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpResponse<String> get(Tenant tenant, String path) throws Exception {
+    return client.send(
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .timeout(Duration.ofSeconds(20))
+            .header("X-Api-Key", tenant.rawKey())
+            .GET()
             .build(),
         HttpResponse.BodyHandlers.ofString());
   }

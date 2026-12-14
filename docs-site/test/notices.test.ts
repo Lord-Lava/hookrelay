@@ -1,7 +1,8 @@
 // Unit tests of scripts/third-party-notices.ts.
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { describe, test } from 'node:test';
-import { attribute, notices, packageOf } from '../scripts/third-party-notices.ts';
+import { attribute, notices, packageOf, siteImages } from '../scripts/third-party-notices.ts';
 import { tree } from './support.ts';
 
 const LOCK = JSON.stringify({ packages: { 'node_modules/lib': { version: '1.0.0', license: 'MIT' },
@@ -30,6 +31,23 @@ describe('third-party notices', () => {
 
     // Then
     assert.ok(problems.some((problem) => problem.includes('_astro/unknown.js is attributed to no package')), problems.join('\n'));
+  });
+
+  test('givenShippedCopyOfSiteImage_whenListed_thenOnlyThatImageIsTheSites', () => {
+    // Given: a built copy of an image under src/assets/, and a built image the site does not hold
+    const root = tree({
+      'src/assets/tour/api-keys.png': 'pixels of the site',
+      'dist/_astro/api-keys.B7x2kQ.png': 'pixels of the site',
+      'dist/_astro/logo.C1x9.png': 'pixels of a package',
+    });
+
+    // When
+    const own = siteImages(path.join(root, 'dist'), path.join(root, 'src', 'assets'),
+      ['_astro/api-keys.B7x2kQ.png', '_astro/logo.C1x9.png', 'index.html']);
+
+    // Then: the other image is still attributed to nothing
+    assert.deepEqual(own, ['_astro/api-keys.B7x2kQ.png']);
+    assert.deepEqual(attribute([], ['_astro/logo.C1x9.png']).unattributed, ['_astro/logo.C1x9.png']);
   });
 
   test('givenPackageWithoutLicenceFile_whenNoticesBuilt_thenFails', () => {

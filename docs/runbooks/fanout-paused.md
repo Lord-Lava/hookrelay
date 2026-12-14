@@ -27,7 +27,11 @@ hikaricp_connections_pending
 ```
 
 The cause is in the `Fan-out paused; retrying consumer in ... ms` WARN lines and the lines before
-them:
+them. `Fan-out could not settle a message with the broker (<reason>)` is an acknowledgement,
+requeue or reject that did not reach the broker (`outcome="acknowledgement_failure"`): the reason
+names what closed and the AMQP reply code, `broker unreachable` or the AMQP exception's type; the
+message is redelivered once the consumer reconnects, and after a committed fan-out the redelivery
+counts as `duplicate` (game day R9.2-D9):
 
 ```shell
 docker compose logs --since 30m backend | grep -E "Fan-out paused|FanoutConsumer" | tail -50

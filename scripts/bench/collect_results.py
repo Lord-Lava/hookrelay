@@ -77,6 +77,10 @@ def collect(directory, label, include_plans=False):
         if not isinstance(report, dict) or not isinstance(report.get('environment'), dict):
             problems.append(f'{path.name}: no environment fingerprint')
             continue
+        if report.get('status', 'complete') != 'complete':
+            # ingest_load.py's checkpoint or early-stop report (game day R9.2-D7): not a result
+            problems.append(f'{path.name}: not a complete run (status {report["status"]})')
+            continue
         results[path.stem] = report
     if not results and not problems:
         problems.append(f'no result files in {directory}')
