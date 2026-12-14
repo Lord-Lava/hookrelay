@@ -100,14 +100,15 @@ python3 scripts/verify-docs-quickstart.py --screenshots-only [--screenshot-dir D
 
 It seeds a synthetic organization with fixed names and times (Northwind Retail, the user
 `dana.fischer@example.test`, endpoints on `receiver.example.com`, API keys whose secrets are never
-shown), captures the dashboard's main region with the browser clock frozen at the data set's time
-in UTC and en-GB, reduces each image to at most 64 colours without metadata, and writes them to
-`--screenshot-dir` (default `src/assets/dashboard-tour/`). Identifiers that the API assigns
-(endpoint, event and delivery IDs) differ between runs. The run fails when an image is over 200 KB
-or the eight together are over 120 KB: the tour page loads the first image with the page, within
-the 150 KB first-load budget, and the others when a reader opens them. Review the images, then
-commit them; regenerate them after a dashboard change they show, and after a rebrand, since the
-dashboard's pixels show the brand and no text check can read them.
+shown), captures the dashboard's main region in its default dark theme (no theme cookie; the capture
+asserts it) with the browser clock frozen at the data set's time in UTC and en-GB, reduces each
+image to at most 64 colours without metadata, and writes them to `--screenshot-dir` (default
+`src/assets/dashboard-tour/`). Identifiers that the API assigns (endpoint, event and delivery IDs)
+differ between runs. The run fails when an image is over 200 KB or the eight together are over
+120 KB: the tour page loads the first image with the page, within the 150 KB first-load budget, and
+the others when a reader opens them. Review the images, then commit them; regenerate them after a
+dashboard change they show, and after a rebrand, since the dashboard's pixels show the brand and no
+text check can read them.
 
 ## Rules
 
