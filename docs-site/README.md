@@ -76,9 +76,11 @@ The image options default to the `:local` tags that Verify's images job builds; 
 names a tree for Linux with glibc (see above) when `docs-site/node_modules` is not one. The run
 generates every secret it uses, never contacts a deployed system, removes the stack with its
 volumes, scans every container log for the run's secrets and writes redacted reports to
-`build/quickstart/`. CI runs it in Verify's `docs-site-quickstart` job when a change touches the
-quickstart page, the samples, the contract or the run (`scripts/classify-changes.py`), and every
-night in Nightly.
+`build/quickstart/`. CI runs it in Verify's `docs-site-quickstart` job on every push to `main`, on
+every pull request that changes more than documentation, and on a documentation-only pull request
+that touches the quickstart page, the samples, the contract or the run
+(`scripts/classify-changes.py`); Nightly runs it every night on images built from source, with
+the tour screenshots.
 
 ### Dashboard tour screenshots
 
