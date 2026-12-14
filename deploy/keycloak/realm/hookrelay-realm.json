@@ -90,7 +90,9 @@
       "enabled": true,
       "defaultAction": false,
       "priority": 50,
-      "config": {}
+      "config": {
+        "emailResendCooldownSeconds": "120"
+      }
     },
     {
       "alias": "CONFIGURE_TOTP",
@@ -126,7 +128,9 @@
       "enabled": true,
       "defaultAction": false,
       "priority": 70,
-      "config": {}
+      "config": {
+        "emailResendCooldownSeconds": "120"
+      }
     },
     {
       "alias": "webauthn-register",

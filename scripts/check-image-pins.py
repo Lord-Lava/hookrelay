@@ -22,6 +22,13 @@ Rules:
                     (step DD.1); a file that is present but names no image, and a line of the
                     TOOLCHAIN_IMAGES block that is neither blank, a // comment nor a
                     "<key>: '<image>'," entry, are violations.
+  dockerfile-same-base
+                    the FROM lines of one Dockerfile that name the same <name>:<tag> use the same
+                    digest (a stage cannot be left on an older base when another is updated).
+  keycloak-same-base
+                    every FROM of deploy/keycloak/Dockerfile names the identical reference: the
+                    runtime stage copies /opt/keycloak from the builder and edits its own Java trust
+                    store (AUTH_PLAN decision D-A21), so both must be the same image.
 
 docker-compose.yml (the local development stack) is exempt; its unpinned references are listed as
 notes so they stay visible. Output: "file:line: rule: text"; exit status 1 on any violation.
@@ -84,8 +91,11 @@ def logical_lines(text):
         yield start, ' '.join(part for part in pending if part)
 
 
+KEYCLOAK_DOCKERFILE = 'deploy/keycloak/Dockerfile'
+
+
 def check_dockerfile(relative, text):
-    findings, stages = [], set()
+    findings, stages, digests, bases = [], set(), {}, []
     for number, instruction in logical_lines(text):
         match = FROM_LINE.match(instruction)
         if not match:
@@ -94,11 +104,23 @@ def check_dockerfile(relative, text):
         exempt = reference.lower() == 'scratch' or reference.lower() in stages
         if stage:
             stages.add(stage.lower())
+        if not exempt:
+            bases.append((number, reference))
+            if '@' in reference:
+                name, digest = reference.split('@', 1)
+                if digests.setdefault(name, digest) != digest:
+                    findings.append((relative, number, 'dockerfile-same-base',
+                                     f'{reference} (an earlier FROM of {name} uses @{digests[name]})'))
         if exempt or is_pinned(reference):
             continue
         reason = ('a build argument cannot be checked' if '$' in reference
                   else 'not pinned as <name>:<tag>@sha256:<digest>')
         findings.append((relative, number, 'dockerfile-from', f'{reference} ({reason})'))
+    if relative == KEYCLOAK_DOCKERFILE:
+        for number, reference in bases[1:]:
+            if reference != bases[0][1]:
+                findings.append((relative, number, 'keycloak-same-base',
+                                 f'{reference} (the first stage is {bases[0][1]})'))
     return findings
 
 

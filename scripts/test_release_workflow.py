@@ -310,6 +310,30 @@ class ReleaseNotesGateTest(unittest.TestCase):
         self.assertNotIn('**Placeholder', text)
         self.assertNotRegex(text, r'https://hc-ping\.com/[0-9a-f-]{8,}')  # never a real ping URL
 
+    def test_givenV040Notes_whenRead_thenTheyReloadTheFirewallAndKeepKeycloakSmtpOffUntilEnabled(self):
+        # Given / When
+        text = (NOTES / 'v0.4.0.md').read_text(encoding='utf-8')
+        flat = ' '.join(text.split())  # the text as one line, whatever its wrapping
+        keycloak = flat.split("## Keycloak's email through Resend's SMTP relay", 1)
+
+        # Then: the 465-only chain needs the reload before deploy.sh (D-A25), and nothing turns SMTP on
+        self.assertTrue(text.startswith('## Mandatory upgrade steps\n'))
+        self.assertEqual(2, len(keycloak), "no section on Keycloak's email")
+        self.assertLess(flat.index('systemctl reload hookrelay-egress'), flat.index('## Keycloak'))
+        self.assertIn('from_kc_egress', keycloak[0])
+        for required in ('TCP 465 only', 'KEYCLOAK_SMTP_ENABLED=false', 'smtp.resend.com',
+                         'refuses it in production', 'notify.<HOOKRELAY_ENVIRONMENT>.<domain>',
+                         'keeps it off through all of R9.2', "decision 47's `/fail` signal",
+                         '"Forgot password" follows SMTP', '120 s', 'CVE-2026-91403', 'Going back to v0.3.x'):
+            self.assertIn(required, keycloak[1])
+        # going back: SMTP off and this release's configure-realm.sh before the older checkout, and the
+        # setting that v0.3.x's deploy.sh does not know (KEYCLOAK_SMTP_REPLY_TO) removed before it
+        back = keycloak[1].split('Going back to v0.3.x', 1)[1]
+        self.assertLess(back.index('KEYCLOAK_SMTP_ENABLED=false'), back.index('check out the older release'))
+        self.assertLess(back.index('KEYCLOAK_SMTP_REPLY_TO'), back.index('check out the older release'))
+        # the timing of staging's window is the maintainer's: after R9.2, not only after its game day
+        self.assertNotIn('after the game day', keycloak[1])
+
 
 if __name__ == '__main__':
     unittest.main()

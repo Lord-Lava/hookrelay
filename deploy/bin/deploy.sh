@@ -70,7 +70,8 @@
 # file (deploy/keycloak/bin/render-realm.py, into HOOKRELAY_RUNTIME_DIR), starts PostgreSQL and runs
 # deploy/postgres/bin/ensure-keycloak-database.sh (role and database keycloak; a rotated password takes
 # effect). With KEYCLOAK_SMTP_ENABLED=true it adds deploy/compose.smtp.yml, unless a Trivy exception of
-# deploy/keycloak/trivyignore.yaml still rests on Keycloak having no Internet egress. The smoke also
+# deploy/keycloak/trivyignore.yaml still rests on Keycloak having no Internet egress or its SMTP
+# re-review still awaits the maintainer's approval. The smoke also
 # checks the sign-in host's discovery document and its 404 for the admin console.
 #
 # The dashboard (FRONTEND_PLAN step F.3): HOOKRELAY_FRONTEND_IMAGE must equal the release asset
@@ -349,7 +350,7 @@ check_repository_path() {
 # Keycloak's deployment settings (step A.1): the release's hookrelay-keycloak digest, recorded like the
 # PostgreSQL image's in a root-owned file; the runtime directory for the realm import; SMTP on or off.
 check_keycloak_settings() {
-	local keycloak_image runtime smtp_name
+	local keycloak_image runtime
 	keycloak_image=$(setting KEYCLOAK_IMAGE)
 	if [[ $keycloak_image =~ @sha256:0{64}$ ]]; then
 		fail "KEYCLOAK_IMAGE is still the placeholder digest (use the release's keycloak-image-digest.txt)"
@@ -370,27 +371,205 @@ check_keycloak_settings() {
 		[ "$(owner_of "$runtime")" = 0 ] || fail "$runtime must be owned by root"
 		[ $((8#$(mode_of "$runtime") & 8#022)) -eq 0 ] || fail "$runtime must not be writable by group or others"
 	fi
-	[[ $(setting KEYCLOAK_SMTP_ENABLED) =~ ^(true|false)$ ]] || fail "KEYCLOAK_SMTP_ENABLED must be true or false"
-	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
-		for smtp_name in KEYCLOAK_SMTP_HOST KEYCLOAK_SMTP_PORT KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_USER; do
-			[ -n "$(setting "$smtp_name")" ] || fail "KEYCLOAK_SMTP_ENABLED=true requires $smtp_name"
-		done
-		[[ $(setting KEYCLOAK_SMTP_PORT) =~ ^(465|587)$ ]] || fail "KEYCLOAK_SMTP_PORT must be 465 or 587 (the host policy allows no other)"
-	fi
+	check_smtp_settings
 	check_smtp_premises
 }
 
-# A Trivy exception of the Keycloak image whose statement says "Re-review before SMTP is enabled" rests
-# on Keycloak having no Internet egress (PR #48 review, comment 25; today CVE-2026-91403, the JDK's
-# eMudhra trust): SMTP stays refused until that exception is re-reviewed and rewritten or removed.
-check_smtp_premises() {
-	local ignore_file=$deploy_dir/keycloak/trivyignore.yaml entries
+# The SMTP settings that configure-realm.sh writes into the realm (AUTH_PLAN Q-A03, decisions D-A19,
+# D-A23 and D-A24, each Accepted (maintainer, 2026-12-12)):
+#   - SMTP on the beta and the staging host, never on production until it has the abuse controls of
+#     D-A19 (open registration, password reset and email changes can make Keycloak send email to any
+#     address; that risk on the beta and staging: Accepted (maintainer, 2026-12-12); production
+#     waits for edge rate limits on the sign-in host or the edge allowlist of D-07);
+#   - exactly the pinned relay below, Resend's smtp.resend.com on 465 (implicit TLS);
+#   - the four required values, and a sender and optional reply-to that are addresses on no
+#     placeholder domain of deploy/.env.prod.example; the sender's domain is the environment's notify
+#     domain verified at the relay, notify.<environment>.<domain>: notify.beta.hook-relay.dev,
+#     notify.staging.hook-relay.dev (check_notify_sender, the rule Alertmanager's sender shares).
+# The only SMTP relay Keycloak may use (D-A23) and its port, the only one the host policy allows
+# Keycloak (D-A25, chain from_kc_egress of deploy/egress/hookrelay-egress.nft).
+# deploy/keycloak/bin/configure-realm.sh pins the same pair, and scripts/verify-compose-prod.py
+# requires both pins, the nft rule and deploy/.env.prod.example to agree. A change of provider edits
+# both pins (and that rule for another port) in one reviewed change, with the trust re-review of D-A21.
+readonly smtp_relay_host=smtp.resend.com
+readonly smtp_relay_port=465
+check_smtp_settings() {
+	local name address
+	[[ $(setting KEYCLOAK_SMTP_ENABLED) =~ ^(true|false)$ ]] || fail "KEYCLOAK_SMTP_ENABLED must be true or false"
 	[ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ] || return 0
-	[ -f "$ignore_file" ] || return 0
-	entries=$(awk '/^[[:space:]]*#/ { next } /^[[:space:]]*- id:/ { id = $3 }
-		/Re-review before SMTP is enabled/ && id != "" { print id }' "$ignore_file" | sort -u | xargs)
+	check_environment_name
+	[ "$(setting HOOKRELAY_ENVIRONMENT)" != production ] ||
+		fail "KEYCLOAK_SMTP_ENABLED=true is refused on production (HOOKRELAY_ENVIRONMENT=production) until it has the abuse controls of decision D-A19: edge rate limits on the sign-in host or the edge allowlist of D-07 (docs/AUTH_PLAN.md)"
+	for name in KEYCLOAK_SMTP_HOST KEYCLOAK_SMTP_PORT KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_USER; do
+		[ -n "$(setting "$name")" ] || fail "KEYCLOAK_SMTP_ENABLED=true requires $name"
+	done
+	[ "$(setting KEYCLOAK_SMTP_HOST)" = "$smtp_relay_host" ] ||
+		fail "KEYCLOAK_SMTP_HOST must be $smtp_relay_host, the pinned relay (decision D-A23)"
+	[ "$(setting KEYCLOAK_SMTP_PORT)" = "$smtp_relay_port" ] ||
+		fail "KEYCLOAK_SMTP_PORT must be $smtp_relay_port (implicit TLS), the only port the host policy allows Keycloak (decision D-A25)"
+	for name in KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_REPLY_TO; do
+		address=$(setting "$name")
+		[ -n "$address" ] || continue # the reply-to is optional
+		[[ $address =~ ^[A-Za-z0-9._%+-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] ||
+			fail "$name is not an email address"
+	done
+	address=$(setting KEYCLOAK_SMTP_REPLY_TO)
+	if [[ ${address#*@} =~ (^|\.)(example\.(com|net|org)|invalid|example|localhost|test)$ ]]; then
+		fail "KEYCLOAK_SMTP_REPLY_TO is still a placeholder"
+	fi
+	# The sender's domain names its environment (decision 8 of 2026-12-12, D-A19), so a staging file
+	# cannot send as the beta or production; production is refused above.
+	check_notify_sender KEYCLOAK_SMTP_FROM
+}
+
+# A Trivy exception of the Keycloak image whose statement says "Re-review before SMTP is enabled" rests
+# on Keycloak having no Internet egress (PR #48 review, comment 25; CVE-2026-91403, the JDK's eMudhra
+# trust, until its SMTP re-review of 2026-12-12). A re-review stays refused until the maintainer
+# approves it (AGENTS.md section 4.5). The check fails closed (independent reviews of 2026-12-12) and
+# reads the file against a fixed layout, without a YAML library, and refuses whatever it cannot read
+# with certainty (independent reviews of 2026-12-12; an allowlist, not a list of known tricks):
+#   - a missing file, or an entry or the list of entries in flow style (- {...}, vulnerabilities: [...]),
+#     is refused;
+#   - the only line at indent 0 is "vulnerabilities:"; every entry is a list item that starts with
+#     "- id: <id>" at one indent; its other keys are purls and paths (a block list or, for paths, a
+#     one-line [...] list of plain names), statement (a block scalar header only, such as >- or >2-)
+#     and expired_at (a date), each at most once; every entry has a statement. Anchors, aliases, tags,
+#     merge keys, quoted scalars, other keys, whitespace other than spaces, a statement line indented
+#     less than its first line (YAML ends the scalar there) and a statement with a character other
+#     than ASCII (a zero-width space inside a word) are refused, so no statement is hidden, skipped,
+#     cut short or merged into another entry;
+#   - whole-line comments and " #" comments after a plain value are ignored (a statement keeps its
+#     "#": there it is text);
+#   - an entry is refused when its statement says "Re-review before SMTP", "pending", "proposed",
+#     "not approved", "not yet approved" or "withdrawn" (any case, on any line, so a reworded or
+#     wrapped marker cannot slip through), or mentions SMTP, egress, the Internet, outbound traffic,
+#     a relay or mail (whole words, so the name HookRelay does not count) without the sentence
+#     "APPROVED by the maintainer on <date>." (at the start of the statement or after a full stop or
+#     semicolon, so "was APPROVED ..." does not count), whose date must be a real date and not in the
+#     future. A word list cannot catch every paraphrase of "no egress": the review of each exception
+#     (docs/dependency-review.md) stays the control, and this check is its backstop.
+# The maintainer's approval rewrites the statement, never this check.
+check_smtp_premises() {
+	local ignore_file=$deploy_dir/keycloak/trivyignore.yaml entries program
+	[ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ] || return 0
+	[ -f "$ignore_file" ] ||
+		fail "KEYCLOAK_SMTP_ENABLED=true, but deploy/keycloak/trivyignore.yaml is missing: the SMTP re-review of the Keycloak image cannot be checked"
+	# The reader, standard library only (a heredoc inside $(...) is avoided: bash 3.2 misparses one).
+	# It prints FLOW, or LAYOUT and a reason, or the id of every refused entry.
+	IFS= read -r -d '' program <<'PY' || true
+import datetime, re, sys
+
+UNREVIEWED = re.compile(r're-review\s+before\s+smtp|pending|proposed|not\s+(yet\s+)?approved|withdrawn', re.IGNORECASE)
+EXPOSED = re.compile(r'\b(smtp|egress|internet|outbound|relays?|e-?mails?|mails?)\b', re.IGNORECASE)  # not HookRelay
+APPROVED = re.compile(r'(?:^|[.;] )APPROVED by the maintainer on (\d{4}-\d{2}-\d{2})\.(?= |$)')
+TOKEN = r'[A-Za-z0-9][A-Za-z0-9:@/._+%~=-]*'
+ITEM = re.compile(r'^- id: (' + TOKEN + r')$')
+KEY = re.compile(r'^([a-z_]+):(?: (.*))?$')
+BLOCK = re.compile(r'^[>|]([1-9][+-]?|[+-][1-9]?)?$')
+LIST_ITEM = re.compile(r'^- (' + TOKEN + r')$')
+FLOW_LIST = re.compile(r'^\[ *' + TOKEN + r'( *, *' + TOKEN + r')* *\]$')
+DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
+def layout(number, reason):
+    print(f'LAYOUT line {number}: {reason}')
+    sys.exit(0)
+
+
+def approved(text):
+    for match in APPROVED.finditer(text.replace('\n', ' ')):  # a folded statement's lines
+        try:
+            if datetime.date.fromisoformat(match.group(1)) <= datetime.datetime.now(datetime.timezone.utc).date():
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+entries, entry, block, content_indent, item_indent, key_indent, in_list, seen_root = [], None, None, None, None, None, None, False
+lines = open(sys.argv[1], encoding='utf-8').read().splitlines()
+for number, raw in enumerate(lines, 1):
+    indent = len(raw) - len(raw.lstrip(' '))
+    stripped = raw.strip(' ')
+    if block is not None and (not stripped or indent > block):
+        if stripped:
+            # A line of the statement, where "#" is text. A line indented less than the first one ends
+            # the scalar in YAML (a "#" there is a comment), so it is refused rather than guessed.
+            content_indent = indent if content_indent is None else content_indent
+            if indent < content_indent:
+                layout(number, 'a statement line indented less than its first line')
+            if not raw.isascii():
+                layout(number, 'a statement with a character other than ASCII')
+            entry['statement'].append(stripped)
+        continue
+    block = None
+    if any(character.isspace() and character != ' ' for character in raw):
+        layout(number, 'whitespace other than spaces')
+    if not stripped or stripped.startswith('#'):
+        continue
+    line = re.sub(r' +#.*$', '', raw).rstrip(' ')
+    body = line.strip(' ')
+    if re.search(r'^\s*-\s*[\[{]|^\s*vulnerabilities\s*:\s*[\[{]', line):
+        print('FLOW')
+        sys.exit(0)
+    if indent == 0:
+        if body != 'vulnerabilities:' or seen_root:
+            layout(number, 'the only top-level key is one "vulnerabilities:"')
+        seen_root = True
+        continue
+    if not seen_root:
+        layout(number, 'content before "vulnerabilities:"')
+    if body.startswith('-') and (item_indent is None or indent <= item_indent):
+        match = ITEM.match(body)
+        if not match or (item_indent is not None and indent != item_indent):
+            layout(number, 'every entry starts with "- id: <id>" at the indent of the first')
+        item_indent, key_indent, in_list = indent, indent + 2, None
+        entry = {'id': match.group(1), 'keys': {'id'}, 'statement': None}
+        entries.append(entry)
+        continue
+    if entry is None:
+        layout(number, 'content outside an entry')
+    if in_list is not None and indent > key_indent:
+        if in_list != indent and in_list != 0 or not LIST_ITEM.match(body):
+            layout(number, 'a list item of purls or paths is "- <plain name>"')
+        in_list = indent
+        continue
+    in_list = None
+    match = KEY.match(body)
+    if indent != key_indent or not match or match.group(1) in entry['keys']:
+        layout(number, f'a key of the entry {entry["id"]} that is not id, purls, paths, statement or expired_at once each')
+    key, value = match.group(1), match.group(2) or ''
+    entry['keys'].add(key)
+    if key in ('purls', 'paths') and value == '':
+        in_list = 0
+    elif key == 'paths' and FLOW_LIST.match(value):
+        pass
+    elif key == 'statement' and BLOCK.match(value):
+        entry['statement'] = []
+        block, content_indent = key_indent, None
+    elif key == 'expired_at' and DATE.match(value):
+        pass
+    else:
+        layout(number, f'{key}: {value[:20]!r} (statement takes a block scalar, such as >-)')
+for entry in entries:
+    if entry['statement'] is None:
+        layout(len(lines), f'the entry {entry["id"]} has no statement')
+for entry in entries:
+    text = ' '.join(entry['statement'])  # folded, so a marker wrapped over two lines is one phrase
+    if UNREVIEWED.search(text) or (EXPOSED.search(text) and not approved(text)):
+        print(entry['id'])
+PY
+	entries=$(python3 -c "$program" "$ignore_file") ||
+		fail "KEYCLOAK_SMTP_ENABLED=true, but deploy/keycloak/trivyignore.yaml could not be read"
+	if [ "$entries" = FLOW ]; then
+		fail "KEYCLOAK_SMTP_ENABLED=true, but deploy/keycloak/trivyignore.yaml has an entry in flow style ({...} or [...]), which the SMTP check does not read: write every entry in block style"
+	fi
+	if [[ $entries == LAYOUT* ]]; then
+		fail "KEYCLOAK_SMTP_ENABLED=true, but the SMTP check cannot read deploy/keycloak/trivyignore.yaml with certainty (${entries#LAYOUT }): write every entry as \"- id: <id>\" with purls or paths, a block-scalar statement (statement: >-) and expired_at"
+	fi
+	entries=$(printf '%s\n' "$entries" | sort -u | xargs)
 	[ -z "$entries" ] ||
-		fail "KEYCLOAK_SMTP_ENABLED=true, but the Trivy exception(s) $entries of deploy/keycloak/trivyignore.yaml rest on Keycloak having no Internet egress (\"Re-review before SMTP is enabled\"): re-review them first (docs/dependency-review.md, AGENTS.md section 4.5) and rewrite or remove them (docs/runbooks/keycloak-operations.md, SMTP settings)"
+		fail "KEYCLOAK_SMTP_ENABLED=true, but the Trivy exception(s) $entries of deploy/keycloak/trivyignore.yaml rest on Keycloak having no Internet egress or await the maintainer's approval of their SMTP re-review (a statement that says \"Re-review before SMTP\", \"pending\", \"proposed\" or \"not approved\", or mentions SMTP, egress, a relay or mail without \"APPROVED by the maintainer on <date>\"): re-review them and have the maintainer approve the rewritten statement first (docs/dependency-review.md, AGENTS.md section 4.5; docs/runbooks/keycloak-operations.md, SMTP settings)"
 }
 
 # The nightly logical dump (deploy/systemd, step R8.4b) needs its age recipient. Without it the job
@@ -549,29 +728,46 @@ check_environment_name() {
 		fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production"
 }
 
-# The alert email's sender is on this environment's notify domain, verified at the relay (ADR-040,
-# decision 4): notify.beta.<domain> on the beta host, notify.<domain> in production, never the beta's or
-# the staging host's subdomain there; so a beta file copied to production, or the reverse, cannot send
-# as the other host. The same semantics as the Keycloak SMTP sender's check (notify.<environment>.<domain>),
-# apex-agnostic, compared in lower case. Placeholders are refused as there. The staging host (private)
-# sends no mail. Nothing of a secret is involved or printed.
-check_alert_sender() {
-	local environment domain
+# A sender address on this environment's own sending domain, the one rule for every component that
+# sends from a host (Keycloak's SMTP sender, decision 8 of 2026-12-12 with D-A19; Alertmanager's,
+# ADR-040 decision 4 and the maintainer's decision 48; coordinator's decision 52):
+# notify.<environment>.<domain> on the beta and the staging host (notify.beta.hook-relay.dev,
+# notify.staging.hook-relay.dev), notify.<domain> in production (notify.hook-relay.dev), where a beta or
+# staging subdomain is refused. So a file copied from another host cannot send as that host.
+# Apex-agnostic, but the apex has at least two DNS labels (letters, digits and inner hyphens), and the
+# address one @ with a part on each side; compared in lower case (domains are case-insensitive).
+# Reserved names (example.com, .test, ...) are placeholders. check_environment_file
+# checks HOOKRELAY_ENVIRONMENT (check_environment_name) first; the helper matches the three names
+# explicitly as well and refuses any other, so it fails closed on its own. Nothing of a secret is
+# involved or printed.
+#   check_notify_sender SETTING
+check_notify_sender() {
+	local name=$1 environment address domain label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
 	environment=$(setting HOOKRELAY_ENVIRONMENT)
-	domain=$(printf '%s' "$(setting HOOKRELAY_ALERT_SMTP_FROM)" | sed 's/^[^@]*@//' | tr '[:upper:]' '[:lower:]')
-	if [[ $domain =~ (^|\.)(example\.(com|net|org)|invalid|example|localhost|test)$ ]]; then
-		fail "HOOKRELAY_ALERT_SMTP_FROM is still a placeholder"
+	address=$(setting "$name" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+	# One @ with a part on each side, whatever the caller checked before.
+	[[ $address =~ ^[^@]+@[^@]+$ ]] || fail "$name is not an email address (one @, with a part on each side)"
+	domain=${address#*@}
+	if [[ $domain =~ (^|\.)(example\.(com|net|org)|example|invalid|localhost|test)$ ]]; then
+		fail "$name is still a placeholder (use an address on the environment's sending domain)"
 	fi
 	case "$environment" in
-	beta)
-		[[ $domain == notify.beta.?* ]] ||
-			fail "HOOKRELAY_ALERT_SMTP_FROM must be on the sending domain of HOOKRELAY_ENVIRONMENT=beta, notify.beta.<domain> (such as notify.beta.hook-relay.dev)"
-		;;
 	production)
-		[[ $domain == notify.?* && $domain != notify.beta.* && $domain != notify.staging.* ]] ||
-			fail "HOOKRELAY_ALERT_SMTP_FROM must be on the sending domain of HOOKRELAY_ENVIRONMENT=production, notify.<domain> (such as notify.hook-relay.dev), never notify.beta.<domain> or notify.staging.<domain>"
+		[[ $domain =~ ^notify\.$label(\.$label)+$ && ! $domain =~ ^notify\.(beta|staging)\. ]] ||
+			fail "$name must be on the sending domain of HOOKRELAY_ENVIRONMENT=production, notify.<domain> (such as notify.hook-relay.dev), never notify.beta.<domain> or notify.staging.<domain>"
 		;;
+	beta | staging)
+		[[ $domain =~ ^notify\.$environment\.$label(\.$label)+$ ]] ||
+			fail "$name must be on the sending domain of HOOKRELAY_ENVIRONMENT=$environment, notify.$environment.<domain> (such as notify.$environment.hook-relay.dev)"
+		;;
+	*) fail "HOOKRELAY_ENVIRONMENT must be beta, staging or production: $name has no sending domain otherwise" ;;
 	esac
+}
+
+# The alert email's sender, verified at the relay (ADR-040, decision 4). The staging host (private)
+# sends no mail and never gets here (check_alert_receiver).
+check_alert_sender() {
+	check_notify_sender HOOKRELAY_ALERT_SMTP_FROM
 }
 
 check_alert_receiver() {

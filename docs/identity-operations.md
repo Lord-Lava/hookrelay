@@ -5,8 +5,9 @@ Operator procedures for the console's authorization data (steps A.3, A.4 and A.7
 [ADR-031](architecture.md#adr-031-human-actors-and-the-organization-audit-log) and
 [ADR-032](architecture.md#adr-032-account-deletion-and-organization-deactivation)): assigning an
 owner to an organization that has none, reactivating a deactivated organization, deleting the
-account of a data subject who cannot sign in, reading the organization audit log, and revoking
-every open invitation of an organization in an incident. Keycloak procedures (users, email
+account of a data subject who cannot sign in, resetting a user's password or authenticator where
+Keycloak sends no email, reading the organization audit log, and revoking every open
+invitation of an organization in an incident. Keycloak procedures (users, email
 verification, client secrets, deletions that stay pending) are in
 [runbooks/keycloak-operations.md](runbooks/keycloak-operations.md).
 
@@ -166,8 +167,8 @@ assignment, and the deactivation's revoked keys stay revoked.
 ## Deleting the account of a data subject who cannot sign in
 
 Users delete their own account through the console (`DELETE /v1/console/me`, step A.7). When a
-person asks for the deletion of their account but cannot sign in any more (a lost password with
-SMTP deferred, a lost second factor), the operator performs the first phase of that deletion by
+person asks for the deletion of their account but cannot sign in any more (a lost password where
+SMTP is off, a lost second factor), the operator performs the first phase of that deletion by
 SQL, and `UserOffboardingJob` completes it within one retry interval (5 minutes): it deletes the
 Keycloak user and anonymises the row (`DELETED`, email and name cleared). The row itself stays, so
 the audit log keeps its references. Faster or wider erasure (events, organizations) is question
@@ -190,7 +191,7 @@ Q-A08 and not a procedure yet.
    ```
 
 3. Read the user's live address in Keycloak (the `subject` is the Keycloak user ID), with a
-   temporary administrator as in [keycloak-operations.md](runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-while-smtp-is-deferred-proposed):
+   temporary administrator as in [keycloak-operations.md](runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-where-smtp-is-off):
    `kcadm.sh get users/<subject> -r hookrelay --fields id,email,emailVerified`. Set the values;
    `keycloak_email_verified` is `true` only when Keycloak lists `emailVerified` as `true`. When
    Keycloak has no such user, set `keycloak_email` to `''` and `keycloak_email_verified` to `false`.
@@ -296,6 +297,59 @@ Q-A08 and not a procedure yet.
 confirmed and for an unconfirmed address. Rollback: none after the `COMMIT`; the memberships and
 invitations are gone and the user is offboarded, as with the console's own deletion. Before the
 `COMMIT`, `ROLLBACK` leaves everything unchanged.
+
+## Resetting a user's password or authenticator
+
+**Accepted (maintainer, 2026-12-12)**, with D-A20. Where Keycloak
+sends no email (the beta until its SMTP is enabled, and staging outside an SMTP verification window), "Forgot password" is off
+([AUTH_PLAN.md](AUTH_PLAN.md) D-A20), and with it the self-service reset of a lost password and of a
+lost authenticator (Keycloak's reset-credentials flow resets the one-time-password authenticator
+too). A user who cannot sign in asks support; the operator sets a temporary password that Keycloak
+makes the user replace at the next sign-in, and removes a lost authenticator so the user can enrol
+a new one. Where SMTP is on, users reset through "Forgot password" themselves (its link is valid for
+300 s, Keycloak's default) and this procedure is not used.
+
+1. Confirm the requester's identity and their control of the account's address out of band (the
+   support ticket), as for the owner assignment. Never act on a request alone, and never change the
+   address in the same procedure.
+2. Create a temporary administrator
+   ([keycloak-operations.md, Bootstrap administrator](runbooks/keycloak-operations.md#bootstrap-administrator))
+   and sign in with it. Find the user; expect exactly one:
+
+   ```shell
+   dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
+   dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config \
+     --server http://localhost:8080 --realm master --user tmp-admin
+   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email=jane@example.com -q exact=true \
+     --fields id,username,email,enabled --config /tmp/kcadm.config
+   ```
+
+3. A lost password: set a temporary one. Generate it in the password manager (12 to 128
+   characters, not the address: the realm's password policy) and enter it at the prompt of
+   `kcadm.sh` (`dc exec` without `-T` keeps the terminal, and no password appears on a command line,
+   in the shell history or in this procedure's record):
+
+   ```shell
+   dc exec keycloak /opt/keycloak/bin/kcadm.sh set-password -r hookrelay --userid d62af635-6023-419c-ac60-29cbc4072bd7 \
+     --temporary --config /tmp/kcadm.config
+   ```
+
+   Give the temporary password to the user through the channel confirmed in step 1 only; Keycloak
+   asks for a new password at the next sign-in (`--temporary`).
+4. A lost authenticator: list the user's credentials and delete the one of type `otp`; the user
+   enrols a new authenticator from the account console after signing in:
+
+   ```shell
+   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users/d62af635-6023-419c-ac60-29cbc4072bd7/credentials -r hookrelay \
+     --fields id,type,userLabel --config /tmp/kcadm.config
+   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete users/d62af635-6023-419c-ac60-29cbc4072bd7/credentials/1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d \
+     -r hookrelay --config /tmp/kcadm.config
+   ```
+
+5. End the user's other sessions in the admin console (Users, the user, Sessions, "Sign out"), delete
+   `/tmp/kcadm.config` (`dc exec -T keycloak rm -f /tmp/kcadm.config`) and the temporary
+   administrator, and record the user, the evidence of step 1 and the operator in the ticket; never
+   the temporary password.
 
 ## Reading the organization audit log
 

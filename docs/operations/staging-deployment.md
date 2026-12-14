@@ -762,9 +762,11 @@ two accounts; SMTP stays off. Use the operator mailbox configured as `ACME_EMAIL
 `+hookrelay-gd-owner` and `+hookrelay-gd-member` aliases (strip any existing plus suffix first).
 The imported realm makes email the username; sign in with each full alias. Keycloak SMTP stays **disabled** on staging
 (`KEYCLOAK_SMTP_ENABLED=false`) for the initial deployment and all of R9.2 (P7), although the store
-holds `keycloak-smtp-password` (section 1.1); the Keycloak SMTP branch (pending merge) makes
-`deploy.sh` refuse `KEYCLOAK_SMTP_ENABLED=true` except on staging, and its bounded SMTP
-verification window (evidence item E7 and keycloak-operations.md) runs only after R9.2. kcadm's configuration goes to
+holds `keycloak-smtp-password` (section 1.1). The Keycloak SMTP change (v0.4.0; AUTH_PLAN D-A19 to
+D-A26) makes `deploy.sh` accept `KEYCLOAK_SMTP_ENABLED=true` on the beta and the staging host only and
+refuse it in production, and staging's bounded SMTP verification window (evidence item E7 and
+[keycloak-operations.md, SMTP settings](../runbooks/keycloak-operations.md#smtp-settings-resend-question-q-a03))
+runs only after R9.2. kcadm's configuration goes to
 Keycloak's tmpfs `/opt/keycloak/data/tmp`, which the container mounts:
 
 ```bash
@@ -785,8 +787,8 @@ dc exec -T keycloak rm -f "$kc"
 log); if the installed kcadm does not prompt, stop and record the deviation instead of putting a
 password on a command line. Expected: `Created new user with id '...'` twice; the listing shows both
 users with `"emailVerified" : true` and no required action. Record, as
-[keycloak-operations.md](../runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-while-smtp-is-deferred-proposed)
-requires for a verified address while SMTP is deferred: the user, the evidence (a synthetic address
+[keycloak-operations.md](../runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-where-smtp-is-off)
+requires for a verified address while SMTP is off: the user, the evidence (a synthetic address
 on the operator's own mailbox, created by the operator), the operator, and the decision (P7,
 2026-12-12; SMTP off for the game day, verified only in the bounded window after it, as above). The
 accounts are deleted at the game day's cleanup. Then delete the temporary administrator with the

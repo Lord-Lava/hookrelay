@@ -83,6 +83,11 @@ SESSIONS = {'ssoSessionIdleTimeout': 1800, 'ssoSessionMaxLifespan': 43200, 'revo
             'refreshTokenMaxReuse': 0}
 ENABLED_ACTIONS = ('VERIFY_EMAIL', 'UPDATE_PASSWORD', 'UPDATE_EMAIL', 'CONFIGURE_TOTP')
 DISABLED_ACTIONS = ('delete_account',)
+# Keycloak 26.8.2 limits how often the Verify Email and Update Email required actions resend a message
+# per user (config key emailResendCooldownSeconds, default 30; AUTH_PLAN D-A19: raised to 120 seconds).
+COOLDOWN_ACTIONS = ('VERIFY_EMAIL', 'UPDATE_EMAIL')
+COOLDOWN_KEY = 'emailResendCooldownSeconds'
+COOLDOWN_SECONDS = '120'
 POLICY_MARKER = ('hookrelay.client-policy', 'dashboard')
 PROFILE = 'hookrelay-dashboard-profile'
 POLICY = 'hookrelay-dashboard-policy'
@@ -195,6 +200,11 @@ def check_required_actions(realm):
         action = actions.get(alias)
         if not action or action.get('enabled') is not True or action.get('defaultAction') is not False:
             found.append(Violation('required-actions', f'{alias} must be enabled and not a default action'))
+    for alias in COOLDOWN_ACTIONS:
+        value = ((actions.get(alias) or {}).get('config') or {}).get(COOLDOWN_KEY)
+        if value != COOLDOWN_SECONDS:
+            found.append(Violation('required-actions',
+                                   f'{alias} config {COOLDOWN_KEY} is {value!r}, expected {COOLDOWN_SECONDS!r}'))
     for alias in DISABLED_ACTIONS:
         action = actions.get(alias)
         if not action or action.get('enabled') is not False:

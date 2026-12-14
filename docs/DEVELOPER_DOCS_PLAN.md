@@ -171,7 +171,7 @@ Product-led (Razorpay pattern, Section 5.11): states in two sentences what HookR
 
 **Manual check (DD.6).** The timed sessions above, recorded with date, release, browser and durations in the launch record; a failure of the target blocks launch.
 
-**Dependencies.** Sign-up ends at email verification while Keycloak's SMTP is deferred (`docs/AUTH_PLAN.md` Q-A03; the realm sets `registrationAllowed` and `verifyEmail`), so a self-service quickstart for external developers needs SMTP first (Section 12, criterion 9).
+**Dependencies.** Sign-up ends at email verification while Keycloak sends no email on the beta (`docs/AUTH_PLAN.md` Q-A03, answered with Resend on 2026-12-12; SMTP may run on the beta and staging (Accepted (maintainer, 2026-12-12), D-A24) and is refused on production until the abuse controls of D-A19 exist; the realm sets `registrationAllowed` and `verifyEmail`), so a self-service quickstart for external developers needs SMTP enabled on the beta first (Section 12, criterion 9).
 
 ### 5.4 Concepts
 Each concept page states the rule, the numbers (from the claims register), the failure behaviour and what the receiver or sender must do. Content outline, all values as of the contract on 2026-12-11 and re-read from the tag at build time:

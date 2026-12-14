@@ -3980,12 +3980,17 @@ Keycloak's OAuth 2.1 confidential-client profile not applied). Procedures:
    backend (and the frontend, F.3) call it `keycloak-edge`, an alias on `edge` only (the service
    name resolves to the `data` address, which `from_data` drops for the backend; Deployment item 3).
    `from_edge` admits Caddy, the backend and the frontend address to port 8080 only (9000 stays
-   closed); `from_data` admits Keycloak to PostgreSQL 5432 only. SMTP is deferred (question Q-A03):
-   the overlay `deploy/compose.smtp.yml` adds network `kc-egress` (`172.32.0.0/24`, `hr-kc-egress`,
-   Keycloak `172.32.0.30`; `172.31.0.0/24` is the backup network of R8.5) only when
-   `KEYCLOAK_SMTP_ENABLED=true`, and `from_kc_egress` allows TCP 465 and 587 to public addresses.
-   Until then email verification and password reset cannot complete; the runbook's procedure for
-   marking a known user's email as verified is a PROPOSED maintainer decision.
+   closed); `from_data` admits Keycloak to PostgreSQL 5432 only. SMTP goes to Resend's relay
+   (question Q-A03, AUTH_PLAN D-A19 to D-A26, 2026-12-12: `smtp.resend.com:465`, implicit TLS, on
+   the beta and staging, never production; staging in verification windows only): the overlay `deploy/compose.smtp.yml`
+   adds network `kc-egress` (`172.32.0.0/24`, `hr-kc-egress`, Keycloak `172.32.0.30`;
+   `172.31.0.0/24` is the backup network of R8.5) and the vault file of the relay's key only when
+   `KEYCLOAK_SMTP_ENABLED=true`, and `from_kc_egress` allows TCP 465 only to public addresses.
+   Keycloak's image trusts no eMudhra root and blocks the cross-certified eMudhra intermediates
+   (D-A21), and `deploy.sh` refuses SMTP on production and until the maintainer approves
+   the re-reviewed Trivy exception (approved on 2026-12-12). Without SMTP (the beta until it is enabled) email
+   verification and password reset cannot complete, "Forgot password" is off, and the runbook's
+   procedure for marking a known user's email as verified is Accepted (maintainer, 2026-12-12).
 6. **Local stack.** `docker-compose.yml` runs the same image with the local realm file
    (`config/keycloak/hookrelay-realm.local.json`, `verifyEmail` false, `http://localhost:3001`)
    on `127.0.0.1:8180`, issuer `http://localhost:8180/realms/hookrelay`.
@@ -5321,9 +5326,10 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    10), so that needs no new rule. Alertmanager's egress follows Keycloak's `kc-egress`
    model: a dedicated gateway network whose only member is the one sender (so `obs` stays internal,
    and Prometheus and Grafana have no route out), and public addresses only, after the
-   special-purpose and platform drops. It is narrower in one way: only the one port of
+   special-purpose and platform drops. Its port is configured, not fixed: only the one port of
    `HOOKRELAY_ALERT_SMTP_PORT` (465 or 587) in `/etc/hookrelay/egress.conf`, which the loader writes
-   into chain `alert_smtp_targets`. The optional `HOOKRELAY_ALERT_SMTP_V4` restricts that port to a
+   into chain `alert_smtp_targets` (Keycloak's chain admitted both SMTP ports when this was decided,
+   and admits TCP 465 alone since AUTH_PLAN D-A25). The optional `HOOKRELAY_ALERT_SMTP_V4` restricts that port to a
    relay's published static addresses (set `alert_smtp_v4`). `deploy.sh` checks that the loaded rule
    admits the environment file's port. It resolves no name and compares no address. The dead man's
    switch's pings need HTTPS: with `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf` the
@@ -5365,11 +5371,13 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
    `alerts@notify.beta.hook-relay.dev`, in production `alerts@notify.hook-relay.dev` (maintainer
    decision 2026-12-12; a beta subdomain keeps the beta's sending reputation and its API key's
    domain restriction apart from production's). The code is domain-agnostic: the address is a
-   setting. `deploy.sh` enforces the domain shape (maintainer, 2026-12-12), with the semantics of the
-   Keycloak SMTP sender's check: the beta host's sender must be on `notify.beta.<domain>`,
-   production's on `notify.<domain>` and never on `notify.beta.` or `notify.staging.`, compared in
-   lower case, and placeholder domains are refused; so a beta environment file copied to production,
-   or the reverse, cannot send as the other host. The staging host sends no mail.
+   setting. `deploy.sh` enforces the domain shape (maintainer, 2026-12-12) with the helper that checks
+   the Keycloak SMTP sender too (`check_notify_sender`, one implementation for every sender, decision
+   52): the beta host's sender must be on `notify.beta.<domain>`, production's on `notify.<domain>`
+   and never on `notify.beta.` or `notify.staging.`, where `<domain>` has at least two labels of
+   `[a-z0-9-]`, compared in lower case, and placeholder domains are refused; so a beta environment
+   file copied to production, or the reverse, cannot send as the other host. The staging host sends no
+   mail.
    The secret keeps the repository's `<component>-smtp-password` naming (as `keycloak-smtp-password`).
 5. *Fail closed.* Email is required on the beta host and in production. `deploy.sh` and the renderer
    refuse any other mode, placeholders (the example file itself), a missing secret (the SMTP password
@@ -5636,7 +5644,8 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
 - *Pinning the relay's resolved addresses by default* (the first version of decision 3): it blocks
   emergency rollbacks, drops mail silently between deployments when the provider's addresses change,
   and adds no authenticity over Alertmanager's certificate check.
-- *Both SMTP ports, like Keycloak's rule:* one configured port is enough, and narrower.
+- *Both SMTP ports, like Keycloak's rule of the time (465 alone since AUTH_PLAN D-A25):* one
+  configured port is enough, and narrower.
 - *A marker file `/etc/hookrelay/staging` as the second staging fact:* it would be one more piece of
   host state to provision and to keep off the other hosts. The public host name already exists, is
   validated, and is what the host's certificate and DNS record are issued for.

@@ -21,7 +21,7 @@ PostgreSQL 5432 and RabbitMQ 5672 accept only the backend's address on `data`, a
 Keycloak's (step A.1). Keycloak (`172.30.0.30` on `edge`, `172.29.0.12` on `data`, 1,024 MiB) is
 reached on port 8080 by Caddy's sign-in site and by the backend (JWKS, Admin REST API); its
 management port 9000 is closed to every other container. Its only route out, `kc-egress`, exists
-only with the SMTP overlay (`deploy/compose.smtp.yml`, deferred in the beta). The dashboard
+only with the SMTP overlay (`deploy/compose.smtp.yml`; staging in bounded verification windows, the beta once enabled, never production). The dashboard
 (`frontend`, step F.3, `172.30.0.40` on `edge` only, 512 MiB) is reached on port 3000 by Caddy's
 dashboard site alone, and reaches only the backend's 8080 and Keycloak's 8080; it has no route out.
 Every container runs read-only, as a non-root user, with all capabilities dropped and
@@ -44,7 +44,7 @@ flowchart LR
         frontend["frontend (dashboard)<br/>edge 172.30.0.40 :3000 only"]:::container
         volumes[("volumes caddy_data,<br/>postgres_data, rabbitmq_data")]:::store
     end
-    smtp["SMTP provider<br/>deferred (Q-A03)"]:::planned
+    smtp["Resend SMTP relay smtp.resend.com:465<br/>(Q-A03; beta and staging, never production)"]:::planned
 
     internet -->|"80, 443 to hr-ingress 172.27.0.0/24"| caddy
     caddy -->|"edge 172.30.0.0/24, internal:<br/>:8080 API, :9090 readiness probe"| backend
@@ -59,7 +59,7 @@ flowchart LR
     frontend -->|"edge: :8080 console API"| backend
     frontend -->|"edge: :8080 token endpoint and JWKS"| keycloak
     keycloak -->|"data: 5432, database keycloak"| postgres
-    keycloak -.->|"kc-egress 172.32.0.0/24: TCP 465 and 587,<br/>only with the SMTP overlay"| smtp
+    keycloak -.->|"kc-egress 172.32.0.0/24: TCP 465 only,<br/>only with the SMTP overlay"| smtp
     admin --> host
     caddy -.- volumes
     postgres -.- volumes

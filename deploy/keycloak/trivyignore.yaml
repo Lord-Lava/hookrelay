@@ -4,6 +4,8 @@
 #
 # STATUS: APPROVED by the maintainer on 2026-12-06 (the first scan of the image, CI run 47678878411
 # on pull request #48; the maintainer chose reviewed, expiring exceptions; AGENTS.md section 4.5).
+# The SMTP re-review of CVE-2026-91403's statement (2026-12-12) is APPROVED by the maintainer on
+# 2026-12-12, on the condition of a CCADB check that found no eMudhra intermediate left to cover.
 # Owner: the maintainer.
 #
 # Scope. scripts/scan-containers.sh loads this file only for an image named hookrelay-keycloak
@@ -25,13 +27,20 @@ vulnerabilities:
     statement: >-
       HIGH, memory exhaustion when Java deserialization reads crafted CompactHashMap, CompactHashSet or MapMakerInternalMap objects; Keycloak does not Java-deserialize Guava collections from untrusted input (upstream issue keycloak/keycloak#54855, labelled status/not-vulnerable, backport to 26.8 planned), HookRelay adds no extension, and the container has a 1,024 MiB memory limit. Fixed in Guava 33.7.2.
     expired_at: 2027-01-04
-  # deploy/bin/deploy.sh refuses KEYCLOAK_SMTP_ENABLED=true while this statement ends with its SMTP
-  # re-review sentence (PR #48 review, comment 25; docs/runbooks/keycloak-operations.md, SMTP).
+  # deploy/bin/deploy.sh refuses KEYCLOAK_SMTP_ENABLED=true while a statement says "Re-review before
+  # SMTP", "pending", "proposed", "not approved", "not yet approved" or "withdrawn", or mentions SMTP,
+  # egress, the Internet, outbound traffic, a relay or mail without the sentence "APPROVED by the
+  # maintainer on <YYYY-MM-DD>." (PR #48 review, comment 25; it also refuses any layout but
+  # "- id:", purls or paths, a block-scalar statement and expired_at per entry;
+  # docs/runbooks/keycloak-operations.md, SMTP). The SMTP re-review of 2026-12-12 (Resend, Q-A03)
+  # rewrote the statement below and the maintainer approved it the same day, so the gate is open for
+  # it. Changing the statement in a way that drops the approval, or adding a marker, closes the gate
+  # again (scripts/test_deploy_script.py tests the committed state).
   - id: CVE-2026-91403
     purls:
       - pkg:rpm/redhat/java-21-openjdk-headless@21.0.13.1.2-1.2.el9
     statement: >-
-      HIGH, the JDK still trusts eMudhra intermediate CA certificates that should be distrusted; Red Hat marks it will_not_fix. It matters only for TLS connections Keycloak opens: the beta deployment gives Keycloak no Internet egress (SMTP is off, KEYCLOAK_SMTP_ENABLED=false), the realm has no identity provider and no remote client JWKS URL, and HookRelay's own backend validates tokens on its Java 25 runtime, not this JDK. Re-review before SMTP is enabled.
+      HIGH, the JDK still trusts eMudhra intermediate CA certificates that should be distrusted; Red Hat marks it will_not_fix, and Trivy matches the package version, so the finding outlives the mitigation below. Exposure with SMTP on (re-reviewed 2026-12-12 for Resend, AUTH_PLAN Q-A03; SMTP on the beta and staging, never production, D-A24): Keycloak opens TLS to smtp.resend.com:465 (implicit TLS) through kc-egress, which the host policy limits to TCP 465 on public addresses; a mis-issued certificate chaining to eMudhra would let an on-path attacker read verification and password-reset links and the relay's API key. Mitigation (D-A21): the final stage of deploy/keycloak/Dockerfile deletes the one eMudhra root (emSign Root CA - G1) from the image's Java trust store, the store Keycloak's truststore SPI hands to its SMTP client, and adds to the JDK's blocked.certs the seven eMudhra-branded intermediates that Sectigo's USERTrust RSA and ECC roots, still trusted, certify (not revoked, valid to 2029-05-13; a PKIX validation in the built image answers "Untrusted certificate" for each); the build fails unless exactly one root is removed and every fingerprint is blocked, and scripts/check-keycloak-trust.py checks the built image in CI and the running one in the live smoke. configure-realm.sh refuses to write SMTP settings while the running image still trusts eMudhra. CCADB check, the maintainer's condition (the public report AllCertificateRecordsCSVFormatv4, read 2026-12-12, against the built image's trust-store listing): 162 records of eMudhra and emSign (16 roots, 146 intermediates); the only parents that are not eMudhra roots are USERTrust RSA and ECC (those seven intermediates, blocked) and AAA Certificate Services (32 intermediates, all revoked, whose root this image's trust store does not hold; the build and scripts/check-keycloak-trust.py fail if it does). Walking every eMudhra record upwards through parent links and key identifiers (cross-certificates included, revocation ignored), no eMudhra intermediate reaches a root the image trusts beyond the seven blocked. Hostname verification stays on (tls-hostname-verifier DEFAULT, never overridden; scripts/verify-compose-prod.py refuses trust options and mounts). smtp.resend.com's certificate is issued by Amazon Trust Services, per Certificate Transparency logs on 2026-12-12; the realm has no identity provider and no remote JWKS URL, and HookRelay's backend validates tokens on its own Java 25 runtime. Residual: an eMudhra-branded intermediate certified by another trusted root after the CCADB snapshot of 2026-12-12 (re-check the CCADB at each re-review). Owner: maintainer. APPROVED by the maintainer on 2026-12-12. Removal: a Keycloak image whose JDK distrusts these intermediates; delete this entry and the Dockerfile's distrust list in that pull request.
     expired_at: 2027-01-04
   - id: CVE-2026-136270
     purls:

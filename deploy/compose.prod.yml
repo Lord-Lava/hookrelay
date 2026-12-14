@@ -20,9 +20,11 @@
 #                                                 keycloak (.12, PostgreSQL only)
 #   egress   bridge,   172.28.0.0/24, hr-egress:  backend (.20) only; outbound webhooks, IPv6 off
 #   backup   bridge,   172.31.0.0/24, hr-backup:  postgres (.10) only; Azure Blob backups over 443, IPv6 off
-#   kc-egress bridge,  172.32.0.0/24, hr-kc-egress: keycloak (.30) only, SMTP 465/587, IPv6 off; defined
-#                                                 by the overlay compose.smtp.yml, used only when
-#                                                 KEYCLOAK_SMTP_ENABLED=true (off in the beta: SMTP deferred)
+#   kc-egress bridge,  172.32.0.0/24, hr-kc-egress: keycloak (.30) only, SMTP 465 (implicit TLS, the
+#                                                 pinned relay smtp.resend.com), IPv6 off; defined by the
+#                                                 overlay compose.smtp.yml, used only when
+#                                                 KEYCLOAK_SMTP_ENABLED=true (the beta and staging only,
+#                                                 AUTH_PLAN D-A19 to D-A26)
 #   obs      internal, 172.33.0.0/24, hr-obs:     monitoring (ADR-040): prometheus (.10) -> alertmanager
 #                                                 (.20) 9093, grafana (.30) -> prometheus 9090; Prometheus
 #                                                 also joins edge (.50, scrapes backend:9090) and data

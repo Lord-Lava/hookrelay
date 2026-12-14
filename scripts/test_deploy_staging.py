@@ -14,6 +14,24 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().with_name('deploy-staging.sh')
 SOURCE = SCRIPT.read_text()
+EXPECTED_RC_SHA = re.search(r'^readonly EXPECTED_RC_SHA="([0-9a-f]{40})"$', SOURCE, re.M).group(1)
+
+# The setting names of deploy/.env.prod.example at the release this runner deploys, v0.3.0 (commit
+# EXPECTED_RC_SHA), in the file's order. make_env_file reads the example from that tag with git show,
+# so the fake git serves these, not the checkout's example, which later releases extend (v0.4.0 adds
+# KEYCLOAK_SMTP_REPLY_TO, for example).
+V030_EXAMPLE_KEYS = (
+    'HOOKRELAY_IMAGE', 'HOOKRELAY_POSTGRES_IMAGE', 'HOOKRELAY_FRONTEND_IMAGE', 'HOOKRELAY_PG_VOLUME',
+    'HOOKRELAY_BACKUP_AZURE_ACCOUNT', 'HOOKRELAY_PGBACKREST_REPO_PATH', 'HOOKRELAY_DUMP_RECIPIENT',
+    'HOOKRELAY_PUBLIC_HOST', 'HOOKRELAY_AUTH_HOST', 'HOOKRELAY_DASHBOARD_HOST', 'ACME_EMAIL',
+    'HOOKRELAY_SECRETS_DIR', 'HOOKRELAY_RUNTIME_DIR', 'KEYCLOAK_IMAGE', 'KEYCLOAK_SMTP_ENABLED',
+    'KEYCLOAK_SMTP_HOST', 'KEYCLOAK_SMTP_PORT', 'KEYCLOAK_SMTP_FROM', 'KEYCLOAK_SMTP_USER', 'SIGNING_KEY_VERSION',
+    'SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP', 'FANOUT_ENABLED', 'FANOUT_ROLLOUT_REVIEWED',
+    'FANOUT_ACCEPT_EVENTS_FROM', 'DELIVERY_DISPATCHER_ENABLED', 'RETENTION_ENABLED', 'HOOKRELAY_ENVIRONMENT',
+    'HOOKRELAY_INSTANCE_ID', 'HOOKRELAY_HOST_NAME', 'HOOKRELAY_ALERT_RECEIVER', 'HOOKRELAY_ALERT_SMTP_HOST',
+    'HOOKRELAY_ALERT_SMTP_PORT', 'HOOKRELAY_ALERT_SMTP_FROM', 'HOOKRELAY_ALERT_SMTP_TO',
+    'HOOKRELAY_ALERT_SMTP_USERNAME', 'DB_POOL_MAX_SIZE', 'HOOKRELAY_CONSOLE_ENABLED',
+)
 
 # Offline stand-ins on PATH. The fake OpenSSH records its arguments and runs the remote command
 # locally (stdin preserved unless -n), so the remote transport is exercised without a network.
@@ -1079,7 +1097,13 @@ az() {
     # ==================== ENVIRONMENT FILE AND STORE POLICY TESTS ====================
 
     def staging_env(self, mutate=None):
-        (self.fakes / 'git').write_text('#!/usr/bin/env bash\n[ "$1" = -C ] && [ "$3" = show ] && exec cat "$2/${4#*:}"\nexit 64\n')
+        # git -C <repo> show v0.3.0:<path> answers from a tree that holds the v0.3.0 example only
+        tag_tree = self.root / 'tag-v0.3.0'
+        (tag_tree / 'deploy').mkdir(parents=True, exist_ok=True)
+        (tag_tree / 'deploy' / '.env.prod.example').write_text(''.join(f'{key}=\n' for key in V030_EXAMPLE_KEYS))
+        (self.fakes / 'git').write_text('#!/usr/bin/env bash\n'
+                                        f'[ "$1" = -C ] && [ "$3" = show ] && [ "${{4%%:*}}" = v0.3.0 ] && exec cat "{tag_tree}/${{4#*:}}"\n'
+                                        'exit 64\n')
         (self.fakes / 'git').chmod(0o755)
         release = self.root / 'release-v0.3.0'
         release.mkdir(exist_ok=True)
@@ -1101,6 +1125,20 @@ az() {
         self.assertIn('KEYCLOAK_SMTP_ENABLED=false\n', text)
         self.assertIn('HOOKRELAY_ALERT_RECEIVER=private\n', text)
         self.assertEqual(oct((self.state / 'staging.env').stat().st_mode & 0o777), '0o600')
+
+    def test_givenTheV030Tag_whenItsExampleIsRead_thenItNamesTheFixturesSettingsInOrder(self):
+        # Given: the tag of this clone; a CI checkout may have none
+        root = SCRIPT.parent.parent
+        shown = subprocess.run(['git', '-C', str(root), 'show', f'{EXPECTED_RC_SHA}:deploy/.env.prod.example'],
+                               capture_output=True, text=True, check=False)
+        if shown.returncode != 0:
+            self.skipTest(f'the v0.3.0 commit is not in this clone: {shown.stderr.strip()[:120]}')
+
+        # When
+        keys = tuple(re.findall(r'^([A-Z][A-Z0-9_]*)=', shown.stdout, re.M))
+
+        # Then: the fixture of make_env_file's tests is the example the runner reads at v0.3.0
+        self.assertEqual(V030_EXAMPLE_KEYS, keys)
 
     def test_givenSmtpOrEmailAlertsEnabled_whenStagingEnvironmentValidated_thenRefused(self):
         cases = {

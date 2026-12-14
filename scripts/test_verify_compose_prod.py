@@ -502,7 +502,7 @@ table inet hookrelay_egress {{
 \t\tct state established,related accept
 \t\tip daddr @bogons_v4 counter name "kc_egress_denied" drop
 \t\tip daddr @platform_v4 counter name "kc_egress_denied" drop
-\t\ttcp dport {{ 465, 587 }} accept
+\t\ttcp dport 465 accept
 \t\tcounter name "kc_egress_denied" drop
 \t}}
 \tchain edge_admission {{
@@ -1752,6 +1752,11 @@ def compliant_smtp():
                                        'driver_opts': {'com.docker.network.bridge.name': 'hr-kc-egress'},
                                        'ipam': {'config': [{'subnet': '172.32.0.0/24'}]}}
     config['services']['keycloak']['networks']['kc-egress'] = {'ipv4_address': '172.32.0.30', 'gw_priority': 1}
+    # The file vault (decision D-A22): the relay's key is a file Keycloak reads, never a realm value.
+    config['services']['keycloak']['environment']['KC_VAULT_DIR'] = '/run/secrets/keycloak-vault'
+    config['services']['keycloak']['secrets'].append(
+        {'source': 'keycloak-smtp-password', 'target': '/run/secrets/keycloak-vault/hookrelay_smtp-password'})
+    config['secrets']['keycloak-smtp-password'] = {'file': '/run/hookrelay/secrets/keycloak-smtp-password'}
     return config
 
 
@@ -1939,6 +1944,14 @@ class KeycloakPolicyTest(unittest.TestCase):
                 {'kc-egress': {'ipv4_address': '172.32.0.20'}}),
             'not the gateway network': lambda config: config['services']['keycloak']['networks']['kc-egress'].pop(
                 'gw_priority'),
+            'no vault directory': lambda config: config['services']['keycloak']['environment'].pop('KC_VAULT_DIR'),
+            'vault directory elsewhere': lambda config: config['services']['keycloak']['environment'].update(
+                KC_VAULT_DIR='/run/secrets'),
+            'vault file not mounted': lambda config: config['services']['keycloak']['secrets'].pop(),
+            'vault file under another name': lambda config: config['services']['keycloak']['secrets'][-1].update(
+                target='/run/secrets/keycloak-vault/smtp-password'),
+            'relay key mounted into the backend': lambda config: config['services']['backend']['secrets'].append(
+                {'source': 'keycloak-smtp-password', 'target': '/run/secrets/keycloak-smtp-password'}),
         }
         for label, mutate in mutations.items():
             with self.subTest(label):
@@ -1951,6 +1964,113 @@ class KeycloakPolicyTest(unittest.TestCase):
 
                 # Then
                 self.assertIn('smtp-overlay', rules(violations))
+
+    def test_givenTrustWeakenedForKeycloakSmtp_whenChecked_thenViolation(self):
+        mutations = {
+            'host-name verification off': ('KC_TLS_HOSTNAME_VERIFIER', 'ANY'),
+            'host-name verifier named at all': ('KC_TLS_HOSTNAME_VERIFIER', 'DEFAULT'),
+            'extra trust store': ('KC_TRUSTSTORE_PATHS', '/opt/keycloak/conf/truststores/extra.pem'),
+            'trust store SPI option': ('KC_SPI_TRUSTSTORE__FILE__HOSTNAME_VERIFICATION_POLICY', 'ANY'),
+            'javax.net.ssl trust store': ('JAVA_OPTS_APPEND', '-Djavax.net.ssl.trustStore=/run/cacerts'),
+            'distrust policies cleared': ('JAVA_TOOL_OPTIONS', '-Djdk.security.caDistrustPolicies='),
+            'security properties replaced': ('JAVA_OPTS_APPEND', '-Djava.security.properties==/run/extra.security'),
+        }
+        for label, (name, value) in mutations.items():
+            for checked in ('base', 'overlay'):
+                with self.subTest(label, file=checked):
+                    # Given: with and without compose.smtp.yml (the overlay must not add it either)
+                    config = compliant() if checked == 'base' else compliant_smtp()
+                    config['services']['keycloak']['environment'][name] = value
+
+                    # When
+                    violations = (verify.check_config(config) if checked == 'base'
+                                  else verify.check_smtp_overlay(config))
+
+                    # Then
+                    self.assertIn('keycloak-service' if checked == 'base' else 'smtp-overlay', rules(violations))
+
+    def test_givenTrustStoreMountedIntoKeycloak_whenChecked_thenViolation(self):
+        for target in ('/opt/keycloak/conf/truststores', '/etc/pki/ca-trust/extracted/java/cacerts',
+                       '/etc/pki/java', '/usr/lib/jvm/jre/lib/security/cacerts',
+                       '/etc/java/java-21-openjdk/lib/security/blocked.certs'):
+            with self.subTest(target=target):
+                # Given
+                config = compliant()
+                config['services']['keycloak']['volumes'].append(
+                    {'type': 'bind', 'source': '/srv/extra-trust', 'target': target, 'read_only': True})
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(verify.Violation('keycloak-service', f'keycloak mounts {target}: it would change '
+                                                                   'the trust store of the image'), violations)
+
+    def test_givenTheVaultWithoutTheSmtpOverlay_whenChecked_thenViolation(self):
+        # Given: the base file alone sets the vault directory (only compose.smtp.yml may)
+        config = compliant()
+        config['services']['keycloak']['environment']['KC_VAULT_DIR'] = '/run/secrets/keycloak-vault'
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('keycloak-service', rules(violations))
+
+    def premises(self):
+        return (verify.ENV_EXAMPLE.read_text(encoding='utf-8'), verify.KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'),
+                {path.name: path.read_text(encoding='utf-8') for path in verify.SMTP_PIN_SCRIPTS})
+
+    def test_givenCommittedSmtpPremises_whenChecked_thenNoViolation(self):
+        # When
+        violations = verify.check_smtp_settings(*self.premises())
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenSmtpPremiseDeviation_whenChecked_thenViolation(self):
+        env_example, dockerfile, scripts = self.premises()
+        final_from = dockerfile.rindex('\nFROM ')
+
+        def pinned(name, old, new):
+            return {**scripts, name: scripts[name].replace(old, new)}
+
+        mutations = {
+            'SMTP on by default': (env_example.replace('KEYCLOAK_SMTP_ENABLED=false', 'KEYCLOAK_SMTP_ENABLED=true'),
+                                   dockerfile, scripts),
+            'port 587 in the example': (env_example.replace('KEYCLOAK_SMTP_PORT=465', 'KEYCLOAK_SMTP_PORT=587'),
+                                        dockerfile, scripts),
+            'another relay in the example': (env_example.replace('KEYCLOAK_SMTP_HOST=smtp.resend.com',
+                                                                 'KEYCLOAK_SMTP_HOST=smtp.example.org'), dockerfile, scripts),
+            'password variable': (env_example + 'KEYCLOAK_SMTP_PASSWORD=\n', dockerfile, scripts),
+            'API key variable': (env_example + 'KEYCLOAK_SMTP_API_KEY=\n', dockerfile, scripts),
+            'deploy.sh pins another relay': (env_example, dockerfile, pinned(
+                'deploy.sh', 'readonly smtp_relay_host=smtp.resend.com', 'readonly smtp_relay_host=smtp.example.org')),
+            'configure-realm.sh pins port 587': (env_example, dockerfile, pinned(
+                'configure-realm.sh', 'readonly smtp_relay_port=465', 'readonly smtp_relay_port=587')),
+            'configure-realm.sh without a pin': (env_example, dockerfile, pinned(
+                'configure-realm.sh', 'readonly smtp_relay_host=smtp.resend.com\n', '')),
+            'deploy.sh pins the relay twice': (env_example, dockerfile, pinned(
+                'deploy.sh', 'readonly smtp_relay_port=465\n', 'readonly smtp_relay_port=465\nreadonly smtp_relay_host=smtp.example.org\n')),
+            'no file vault': (env_example, dockerfile.replace(' \\\n    KC_VAULT=file', ''), scripts),
+            'trust edit before the final stage': (env_example, dockerfile[:final_from] + '\nFROM scratch AS later'
+                                                  + dockerfile[final_from:].replace('FROM quay', 'FROM quay', 1)
+                                                  .replace('keytool -delete', 'keytool -list'), scripts),
+            'a distrusted intermediate dropped': (env_example, dockerfile.replace(
+                '18FCE092FA3DDE4554223AE79B0C499A20F4114C363079D23D8EAFDC96739369', ''), scripts),
+            'stages on different bases': (env_example, dockerfile.replace('keycloak:26.8.2@sha256:', 'keycloak:26.8.3@sha256:', 1),
+                                          scripts),
+        }
+        for label, (env_text, dockerfile_text, script_texts) in mutations.items():
+            with self.subTest(label):
+                # Given
+                self.assertNotEqual((env_example, dockerfile, scripts), (env_text, dockerfile_text, script_texts), label)
+
+                # When
+                violations = verify.check_smtp_settings(env_text, dockerfile_text, script_texts)
+
+                # Then
+                self.assertIn('smtp-overlay', rules(violations), label)
 
     def test_givenKcEgressInTheBaseFile_whenChecked_thenViolation(self):
         # Given: without SMTP (the beta default) Keycloak has no network with a gateway at all
@@ -2370,7 +2490,9 @@ class KeycloakPolicyTest(unittest.TestCase):
                 '\t\tip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept\n'
                 '\t\tip saddr 172.29.0.12 ip daddr 172.29.0.11 tcp dport 5672 accept\n'),
             'kc-egress not filtered': lambda p: p.replace('\t\tiifname "hr-kc-egress" jump from_kc_egress\n', ''),
-            'kc-egress accepts 25': lambda p: p.replace('tcp dport { 465, 587 } accept', 'tcp dport { 25, 465, 587 } accept'),
+            'kc-egress accepts 25': lambda p: p.replace('tcp dport 465 accept', 'tcp dport { 25, 465 } accept'),
+            'kc-egress accepts 587 again': lambda p: p.replace('tcp dport 465 accept', 'tcp dport { 465, 587 } accept'),
+            'kc-egress accepts 587 only': lambda p: p.replace('tcp dport 465 accept', 'tcp dport 587 accept'),
             'kc-egress reaches private ranges': lambda p: p.replace(
                 '\t\tip daddr @bogons_v4 counter name "kc_egress_denied" drop\n', ''),
             'kc-egress IPv6': lambda p: p.replace('\t\tmeta nfproto ipv6 counter name "kc_egress_denied" drop\n', ''),
