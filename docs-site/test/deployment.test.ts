@@ -125,6 +125,18 @@ describe('post-deploy check', () => {
     assert.ok(problems.includes(`deployment: docs-project.pages.dev/release.json names v0.3.2 at ${COMMIT}, expected ${TAG} at ${COMMIT}`), problems.join('\n'));
   });
 
+  test('givenServedReleaseOrVersionsJsonThatIsNotJson_whenChecked_thenReportedAsAProblem', async () => {
+    for (const name of ['/release.json', '/versions.json']) {
+      // When: the host serves a body that is not JSON instead of the uploaded file
+      const problems = await run('https://docs-project.pages.dev', host(tree(), (pathname, response) => {
+        if (pathname === name) response.body = Buffer.from('<html>not json');
+      }));
+
+      // Then
+      assert.ok(problems.includes(`deployment: docs-project.pages.dev${name} is not JSON`), `${name}: ${problems.join('\n')}`);
+    }
+  });
+
   // ==================== OTHER ANSWERS ====================
 
   test('givenRedirectSecondPolicyOrWrongNotFound_whenChecked_thenEachFails', async () => {

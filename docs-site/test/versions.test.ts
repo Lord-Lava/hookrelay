@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { artefactName, assemble, checkCombined, forbiddenFiles, keptFromServed, main, packTree, select, servedManifest, unpackChecked, type VersionsManifest } from '../scripts/assemble-versions.ts';
+import { artefactName, assemble, checkCombined, forbiddenFiles, keptFromServed, main, MAX_MANIFEST_BYTES, packTree, parseVersionsManifest, select, servedManifest, unpackChecked, type VersionsManifest } from '../scripts/assemble-versions.ts';
 import { pack, sha256, treeEntries } from '../scripts/lib/tar.ts';
 import { tree } from './support.ts';
 
@@ -213,7 +213,7 @@ describe('documentation versions', () => {
   // ==================== THE SERVED MANIFEST AND THE DEPLOY'S UNPACKING (DD.5) ====================
 
   test('givenPagesDevAnswers_whenServedManifestRead_thenOnlyADirectAnswerOrARedirectToTheDocsHost', async () => {
-    const manifest = { latest: { tag: 'v0.3.3' }, versions: [] };
+    const manifest = { latest: { tag: 'v0.3.3', commit: COMMIT_OLD, prefix: '/', artefact: { file: artefactName('v0.3.3'), sha256: 'e'.repeat(64) } }, versions: [] };
     const pages = 'https://project.pages.dev';
     const docs = 'https://docs.example.org';
     const answer = (status: number, body = '', location?: string) => ({ status, body: Buffer.from(body),
@@ -245,6 +245,106 @@ describe('documentation versions', () => {
     assert.deepEqual(keptFromServed('v0.4.2', served), ['v0.3.2', 'v0.2.4']);
     assert.equal(await main(['select', '--release', 'v0.5.0', '--served-manifest', file, '--available', 'v0.1.0']), 1);
     assert.equal(await main(['select', '--release', 'v0.5.0']), 1);
+  });
+
+  // ==================== THE SERVED MANIFEST IS PARSED STRICTLY (CODEQL js/http-to-file-access) ====================
+
+  const entry = (tag: string, prefix: string, change: Record<string, unknown> = {}) => ({ tag, commit: COMMIT_OLD, prefix,
+    artefact: { file: artefactName(tag), sha256: 'e'.repeat(64) }, ...change });
+  const valid = () => ({ latest: entry('v0.4.1', '/'), versions: [entry('v0.3.2', '/v0.3/'), entry('v0.2.4', '/v0.2/')] });
+  const refusal = (manifest: unknown) => {
+    try {
+      parseVersionsManifest(Buffer.from(JSON.stringify(manifest)), 'served.json');
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return 'accepted';
+  };
+
+  test('givenValidServedManifest_whenParsed_thenAFreshCopyWithOnlyItsKnownFields', () => {
+    // Given
+    const manifest = valid();
+
+    // When
+    const parsed = parseVersionsManifest(Buffer.from(JSON.stringify(manifest)), 'served.json');
+
+    // Then: the same values, in a new object of exactly the known fields
+    assert.deepEqual(parsed, manifest);
+    assert.deepEqual(Object.keys(parsed.latest), ['tag', 'commit', 'prefix', 'artefact']);
+    assert.deepEqual(parseVersionsManifest(Buffer.from(JSON.stringify({ latest: entry('v0.3.2', '/', { commit: null }), versions: [] })), 'served.json').latest.commit, null);
+  });
+
+  test('givenServedManifestWithAnOversizedOrNonJsonBody_whenParsed_thenRefused', () => {
+    // Given: a body above the cap (even if it were valid JSON), and text that is not JSON
+    const oversized = Buffer.from(JSON.stringify({ ...valid(), padding: ' '.repeat(MAX_MANIFEST_BYTES) }));
+
+    // When / Then
+    assert.throws(() => parseVersionsManifest(oversized, 'served.json'), /served\.json has \d+ bytes, at most 65536/);
+    assert.throws(() => parseVersionsManifest(Buffer.from('{"latest":'), 'served.json'), /served\.json is not JSON/);
+  });
+
+  test('givenServedManifestWithUnknownOrMissingKeys_whenParsed_thenRefused', () => {
+    const cases: [string, unknown, RegExp][] = [
+      ['an array', [valid()], /served\.json must be an object with exactly latest and versions/],
+      ['an unknown top-level key', { ...valid(), note: 'x' }, /must be an object with exactly latest and versions/],
+      ['no versions', { latest: valid().latest }, /must be an object with exactly latest and versions/],
+      ['no latest', { versions: [], other: 1 }, /must be an object with exactly latest and versions/],
+      ['an own __proto__ key', JSON.parse('{"latest":null,"versions":[],"__proto__":{}}'), /must be an object with exactly latest and versions/],
+      ['latest null', { ...valid(), latest: null }, /latest must be an object with exactly tag, commit, prefix and artefact/],
+      ['latest a string', { ...valid(), latest: 'v0.4.1' }, /latest must be an object with exactly tag, commit, prefix and artefact/],
+      ['an artefact that is null', { ...valid(), latest: entry('v0.4.1', '/', { artefact: null }) }, /latest\.artefact must be an object with exactly file and sha256/],
+      ['versions not an array', { ...valid(), versions: {} }, /versions must be an array/],
+      ['an unknown key in an entry', { ...valid(), latest: entry('v0.4.1', '/', { extra: 1 }) }, /latest must be an object with exactly tag, commit, prefix and artefact/],
+      ['an entry without its commit', { ...valid(), versions: [{ tag: 'v0.3.2', prefix: '/v0.3/', artefact: { file: artefactName('v0.3.2'), sha256: 'e'.repeat(64) } }] }, /versions\[0\] must be an object with exactly tag, commit, prefix and artefact/],
+      ['an unknown key in an artefact', { ...valid(), latest: entry('v0.4.1', '/', { artefact: { file: artefactName('v0.4.1'), sha256: 'e'.repeat(64), url: 'x' } }) }, /latest\.artefact must be an object with exactly file and sha256/],
+    ];
+    for (const [name, manifest, error] of cases) assert.match(refusal(manifest), error, name);
+  });
+
+  test('givenServedManifestWithAnInvalidEntryValue_whenParsed_thenRefused', () => {
+    const cases: [string, unknown, RegExp][] = [
+      ['a tag that is not vX.Y.Z', { ...valid(), latest: entry('v0.4.1', '/', { tag: 'v0.4' }) }, /latest\.tag is not a release tag vX\.Y\.Z/],
+      ['a tag with a trailing newline', { ...valid(), latest: entry('v0.4.1', '/', { tag: 'v0.4.1\n' }) }, /latest\.tag is not a release tag vX\.Y\.Z/],
+      ['a tag of another type', { ...valid(), latest: entry('v0.4.1', '/', { tag: 41 }) }, /latest\.tag is not a release tag vX\.Y\.Z/],
+      ['a short commit', { ...valid(), latest: entry('v0.4.1', '/', { commit: 'abc' }) }, /latest\.commit is neither null nor a 40-character commit SHA/],
+      ['an upper-case commit', { ...valid(), latest: entry('v0.4.1', '/', { commit: 'A'.repeat(40) }) }, /latest\.commit is neither null nor a 40-character commit SHA/],
+      ['a numeric commit', { ...valid(), latest: entry('v0.4.1', '/', { commit: 1 }) }, /latest\.commit is neither null nor a 40-character commit SHA/],
+      ['latest under a version prefix', { ...valid(), latest: entry('v0.4.1', '/v0.4/') }, /latest\.prefix must be \//],
+      ['an older version under another prefix', { ...valid(), versions: [entry('v0.3.2', '/v0.2/')] }, /versions\[0\]\.prefix must be \/v0\.3\//],
+      ['an older version under a path outside its tree', { ...valid(), versions: [entry('v0.3.2', '/../v0.3/')] }, /versions\[0\]\.prefix must be \/v0\.3\//],
+      ['an artefact of another tag', { ...valid(), latest: entry('v0.4.1', '/', { artefact: { file: artefactName('v0.4.0'), sha256: 'e'.repeat(64) } }) }, /latest\.artefact\.file must be docs-site-v0\.4\.1\.tar/],
+      ['a SHA-256 that is not 64 hex characters', { ...valid(), latest: entry('v0.4.1', '/', { artefact: { file: artefactName('v0.4.1'), sha256: 'e'.repeat(63) } }) }, /latest\.artefact\.sha256 is not a SHA-256/],
+      ['an upper-case SHA-256', { ...valid(), latest: entry('v0.4.1', '/', { artefact: { file: artefactName('v0.4.1'), sha256: 'E'.repeat(64) } }) }, /latest\.artefact\.sha256 is not a SHA-256/],
+      ['a numeric SHA-256', { ...valid(), latest: entry('v0.4.1', '/', { artefact: { file: artefactName('v0.4.1'), sha256: 7 } }) }, /latest\.artefact\.sha256 is not a SHA-256/],
+    ];
+    for (const [name, manifest, error] of cases) assert.match(refusal(manifest), error, name);
+  });
+
+  test('givenServedManifestWithTooManyDuplicateOrNewerLines_whenParsed_thenRefused', () => {
+    const cases: [string, unknown, RegExp][] = [
+      ['more older versions than are kept', { ...valid(), versions: [entry('v0.3.2', '/v0.3/'), entry('v0.2.4', '/v0.2/'), entry('v0.1.9', '/v0.1/')] }, /versions has 3 entries, at most 2/],
+      ['two versions of one line', { ...valid(), versions: [entry('v0.3.2', '/v0.3/'), entry('v0.3.1', '/v0.3/')] }, /names the line 0\.3 twice/],
+      ['an older version of the latest line', { ...valid(), versions: [entry('v0.4.0', '/v0.4/')] }, /names the line 0\.4 twice/],
+      ['an older version newer than latest', { ...valid(), versions: [entry('v0.5.0', '/v0.5/')] }, /versions\[0\] \(v0\.5\.0\) is not older than latest \(v0\.4\.1\)/],
+    ];
+    for (const [name, manifest, error] of cases) assert.match(refusal(manifest), error, name);
+  });
+
+  test('givenInvalidServedManifest_whenReadFromPagesDevOrFromAFile_thenRefused', async () => {
+    // Given: a served body with an unknown key, and the same as the --served-manifest file
+    const body = JSON.stringify({ ...valid(), note: 'x' });
+    const file = path.join(tree({}), 'served.json');
+    writeFileSync(file, body);
+    const input = fixtures();
+    writeFileSync(input.manifest, body);
+
+    // Then
+    await assert.rejects(servedManifest('https://project.pages.dev', 'https://docs.example.org',
+      async () => ({ status: 200, headers: new Map(), body: Buffer.from(body) })), /must be an object with exactly latest and versions/);
+    assert.equal(await main(['select', '--release', 'v0.5.0', '--served-manifest', file]), 1);
+    const { problems } = assemble({ latest: input.latest, archive: input.archive, older: input.older, servedManifest: input.servedPath, out: input.out, artefact: input.artefact });
+    assert.ok(problems.some((problem) => /must be an object with exactly latest and versions/.test(problem)), problems.join('\n'));
+    assert.throws(() => readFileSync(path.join(input.out, 'release.json')), /ENOENT/);
   });
 
   test('givenUploadTar_whenUnpackedChecked_thenRefusesAnotherHashOrServerCode', () => {

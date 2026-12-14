@@ -11,7 +11,8 @@
 //   node scripts/assemble-versions.ts check --dir DIR
 //       checks a combined tree (also run by assemble on its output)
 //   node scripts/assemble-versions.ts served --out FILE
-//       writes the versions.json that production serves (servedManifest), or nothing before any
+//       writes the versions.json that production serves (servedManifest), or nothing before any; it is
+//       parsed strictly (parseVersionsManifest) and only the validated values are written
 //   node scripts/assemble-versions.ts unpack --archive FILE --sha256 HEX --out DIR
 //       checks an upload's SHA-256, unpacks it into an empty DIR and refuses server code
 //   node scripts/assemble-versions.ts pack --dir DIR --out FILE
@@ -57,8 +58,11 @@ export const MAX_RULES = 100;
 export const MAX_LINE = 2000;
 /** Files of a build that belong to the site's root only: they are dropped from an older version's tree. */
 export const ROOT_ONLY = ['_headers', 'robots.txt'];
+/** The largest served versions.json accepted (three entries need about 1 KiB). */
+export const MAX_MANIFEST_BYTES = 64 * 1024;
 const TAG = /^v\d+\.\d+\.\d+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
+const COMMIT = /^[0-9a-f]{40}$/;
 
 export interface ReleaseFile {
   tag: string | null;
@@ -117,6 +121,90 @@ export function servedTags(served: VersionsManifest): string[] {
 /** The older versions that a build of `release` keeps when `served` is what production serves. */
 export function keptFromServed(release: string, served: VersionsManifest): string[] {
   return select(release, servedTags(served));
+}
+
+type Json = Record<string, unknown>;
+
+function isObject(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasExactly(value: unknown, keys: readonly string[]): value is Json {
+  return isObject(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+/**
+ * A copy of validated text, rebuilt character by character from a constant alphabet: the result holds
+ * no character of its input, only the alphabet's, so what is written is what was validated.
+ */
+function rebuilt(text: string, alphabet: string): string {
+  let copy = '';
+  for (let index = 0; index < text.length; index += 1) copy += alphabet.charAt(alphabet.indexOf(text.charAt(index)));
+  return copy;
+}
+
+function versionEntry(value: unknown, where: string, prefix: (tag: string) => string): VersionEntry {
+  if (!hasExactly(value, ['tag', 'commit', 'prefix', 'artefact'])) throw new Error(`${where} must be an object with exactly tag, commit, prefix and artefact`);
+  const { tag: rawTag, commit: rawCommit, prefix: rawPrefix, artefact: rawArtefact } = value;
+  if (typeof rawTag !== 'string' || !TAG.test(rawTag)) throw new Error(`${where}.tag is not a release tag vX.Y.Z`);
+  const tag = rebuilt(rawTag, 'v0123456789.');
+  if (rawCommit !== null && (typeof rawCommit !== 'string' || !COMMIT.test(rawCommit))) {
+    throw new Error(`${where}.commit is neither null nor a 40-character commit SHA`);
+  }
+  if (rawPrefix !== prefix(tag)) throw new Error(`${where}.prefix must be ${prefix(tag)}`);
+  if (!hasExactly(rawArtefact, ['file', 'sha256'])) throw new Error(`${where}.artefact must be an object with exactly file and sha256`);
+  if (rawArtefact.file !== artefactName(tag)) throw new Error(`${where}.artefact.file must be ${artefactName(tag)}`);
+  if (typeof rawArtefact.sha256 !== 'string' || !SHA256.test(rawArtefact.sha256)) throw new Error(`${where}.artefact.sha256 is not a SHA-256`);
+  return {
+    tag,
+    commit: rawCommit === null ? null : rebuilt(rawCommit, '0123456789abcdef'),
+    prefix: prefix(tag),
+    artefact: { file: artefactName(tag), sha256: rebuilt(rawArtefact.sha256, '0123456789abcdef') },
+  };
+}
+
+/**
+ * Parses a served versions.json strictly (CodeQL js/http-to-file-access): at most MAX_MANIFEST_BYTES;
+ * exactly latest and versions; every entry exactly the VersionEntry shape, its prefix and artefact
+ * file those of its tag (latest at /, an older version under /vX.Y/); at most KEPT_OLDER_LINES older
+ * versions, each older than latest, and no minor line twice. Returns a new object built only from the
+ * validated values; anything else throws.
+ */
+export function parseVersionsManifest(body: Buffer, source: string): VersionsManifest {
+  if (body.length > MAX_MANIFEST_BYTES) throw new Error(`versions: ${source} has ${body.length} bytes, at most ${MAX_MANIFEST_BYTES}`);
+  let value: unknown;
+  try {
+    value = JSON.parse(body.toString('utf8'));
+  } catch (error) {
+    throw new Error(`versions: ${source} is not JSON`, { cause: error });
+  }
+  try {
+    if (!hasExactly(value, ['latest', 'versions'])) throw new Error(`${source} must be an object with exactly latest and versions`);
+    if (!Array.isArray(value.versions)) throw new Error(`${source}: versions must be an array`);
+    if (value.versions.length > KEPT_OLDER_LINES) {
+      throw new Error(`${source}: versions has ${value.versions.length} entries, at most ${KEPT_OLDER_LINES}`);
+    }
+    const latest = versionEntry(value.latest, `${source}: latest`, () => '/');
+    const versions = value.versions.map((entry: unknown, index) => versionEntry(entry, `${source}: versions[${index}]`, (tag) => `${archivePrefix(tag)}/`));
+    const lines = new Set([line(latest.tag)]);
+    versions.forEach((entry, index) => {
+      if (lines.has(line(entry.tag))) throw new Error(`${source} names the line ${line(entry.tag)} twice`);
+      lines.add(line(entry.tag));
+      if (compareVersions(entry.tag, latest.tag) >= 0) {
+        throw new Error(`${source}: versions[${index}] (${entry.tag}) is not older than latest (${latest.tag})`);
+      }
+    });
+    return { latest, versions };
+  } catch (error) {
+    throw new Error(`versions: ${(error as Error).message}`, { cause: error });
+  }
+}
+
+/** The served versions.json that the build job wrote with `served` (--served-manifest), parsed strictly. */
+function readServedManifest(file: string): VersionsManifest {
+  const content = readRegularFile(file);
+  if (content === null) throw new Error(`${file} does not exist or is not a regular file`);
+  return parseVersionsManifest(content, file);
 }
 
 function readJson(file: string): unknown {
@@ -213,7 +301,7 @@ export async function servedManifest(pagesOrigin: string, docsOrigin: string,
   }
   if (response.status === 404) return null;
   if (response.status !== 200) throw new Error(`versions: ${url} answers ${response.status}`);
-  return JSON.parse(response.body.toString('utf8')) as VersionsManifest;
+  return parseVersionsManifest(response.body, url);
 }
 
 /** Unpacks an upload after checking its SHA-256 and refusing server code (the deploy and check jobs). */
@@ -327,7 +415,12 @@ export function assemble(options: AssembleOptions): { problems: string[]; manife
   if (archived.tag !== release || archived.commit !== latest.commit || archived.archive !== true || archived.prefix !== archivePrefix(release)) {
     return { problems: [`versions: --archive is not the archived copy of ${release} from the same docs commit`] };
   }
-  const served = options.servedManifest ? readJson(options.servedManifest) as VersionsManifest : null;
+  let served: VersionsManifest | null;
+  try {
+    served = options.servedManifest ? readServedManifest(options.servedManifest) : null;
+  } catch (error) {
+    return { problems: [(error as Error).message] };
+  }
   for (const [name, directory] of [['--latest', options.latest], ['--archive', options.archive]] as const) {
     const forbidden = forbiddenFiles(directory);
     if (forbidden.length > 0) return { problems: [`versions: ${name} has ${forbidden.join(', ')} (server code or configuration)`] };
@@ -417,9 +510,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if ((values.available === undefined) === (values['served-manifest'] === undefined)) {
       return report('versions', ['versions: select needs exactly one of --available and --served-manifest']);
     }
-    const kept = values['served-manifest'] !== undefined
-      ? keptFromServed(values.release, readJson(values['served-manifest']) as VersionsManifest)
-      : select(values.release, values.available!.split(',').map((tag) => tag.trim()).filter(Boolean));
+    let kept: string[];
+    try {
+      kept = values['served-manifest'] !== undefined
+        ? keptFromServed(values.release, readServedManifest(values['served-manifest']))
+        : select(values.release, values.available!.split(',').map((tag) => tag.trim()).filter(Boolean));
+    } catch (error) {
+      return report('versions', [(error as Error).message]);
+    }
     for (const tag of kept) console.log(tag);
     return 0;
   }
@@ -452,6 +550,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (command === 'served') {
     const { values } = parseArgs({ args: rest, options: { out: { type: 'string' } } });
     if (!values.out) return report('versions', ['versions: served needs --out']);
+    // servedManifest() returns a new object built only from the validated values (parseVersionsManifest).
     const manifest = await servedManifest(`https://${brand.pagesProject}.pages.dev`, origins.docs, networkFetcher);
     if (manifest === null) {
       console.log('versions: no deployment serves a versions.json yet');

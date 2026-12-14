@@ -192,9 +192,18 @@ export async function check(inputs: DeploymentInputs): Promise<string[]> {
     problems.push(...headerProblems(label, origin.hostname, request.pathname, response.headers, rules, noindexEverywhere));
     if (request.pathname === '/release.json' || request.pathname === '/versions.json') served.set(request.pathname, response.body);
   });
+  // A served file that is not JSON is a problem of the deployment, not a crash of the check.
+  const json = (name: string): unknown => {
+    try {
+      return JSON.parse(served.get(name)?.toString('utf8') ?? '{}');
+    } catch {
+      problems.push(`deployment: ${origin.host}${name} is not JSON`);
+      return {};
+    }
+  };
   const release = served.get('/release.json');
   if (release !== undefined) {
-    const value = JSON.parse(release.toString('utf8')) as { tag?: unknown; commit?: unknown; preview?: unknown };
+    const value = (json('/release.json') ?? {}) as { tag?: unknown; commit?: unknown; preview?: unknown };
     if (value.tag !== inputs.tag || value.commit !== inputs.commit || value.preview !== false) {
       problems.push(`deployment: ${origin.host}/release.json names ${clean(String(value.tag))} at ${clean(String(value.commit))}, expected ${inputs.tag} at ${inputs.commit}`);
     }
@@ -202,7 +211,7 @@ export async function check(inputs: DeploymentInputs): Promise<string[]> {
     problems.push('deployment: the uploaded tree has no release.json');
   }
   if (inputs.artefactSha256 !== undefined) {
-    const manifest = JSON.parse(served.get('/versions.json')?.toString('utf8') ?? '{}') as { latest?: { tag?: string; artefact?: { sha256?: string } } };
+    const manifest = (json('/versions.json') ?? {}) as { latest?: { tag?: string; artefact?: { sha256?: string } } };
     if (manifest.latest?.tag !== inputs.tag || manifest.latest?.artefact?.sha256 !== inputs.artefactSha256) {
       problems.push(`deployment: ${origin.host}/versions.json does not record ${inputs.tag}'s artefact ${inputs.artefactSha256}`);
     }
