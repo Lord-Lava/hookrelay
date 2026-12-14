@@ -71,6 +71,14 @@ DEPLOY_SETUP_NODE = {'node-version-file': 'docs-site/deploy/.nvmrc', 'package-ma
 DEPLOY_DOWNLOAD = {'name': 'docs-dist', 'path': '${{ runner.temp }}/docs-dist'}
 # Step 5 of both deploy jobs, exactly (security review H1: a filter of its text could be evaded).
 DEPLOY_UNPACK_SCRIPT = 'set -euo pipefail\narchive="$RUNNER_TEMP/docs-dist/docs-dist.tar"\nsite="$RUNNER_TEMP/docs-site"\n[[ $DIST_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$archive" | cut -d\' \' -f1)" = "$DIST_SHA256" ] \\\n|| { echo "::error::the upload does not have the SHA-256 that the build job recorded"; exit 1; }\n# The listings are read whole before grep: a grep -q that stops early would kill tar with\n# SIGPIPE, and pipefail would then skip the refusal (security re-review N3).\nentries=$(tar -tvf "$archive")\nif grep -qv \'^[-d]\' <<<"$entries"; then echo "::error::the upload holds an entry that is neither a file nor a directory"; exit 1; fi\nnames=$(tar -tf "$archive")\nif grep -Eq \'^/|(^|/)\\.\\.(/|$)\' <<<"$names"; then echo "::error::the upload holds a path outside its tree"; exit 1; fi\nmkdir "$site"\ntar -xf "$archive" -C "$site" --no-same-owner --no-same-permissions\nforbidden=$( (find "$site" \\( -name _worker.js -o -name _routes.json -o -name \'wrangler.*\' -o -name .npmrc -o -name _redirects -o -type l \\) -print; \\\nfind "$site" -mindepth 1 -maxdepth 1 -name functions -print) | sort)\nif [ -n "$forbidden" ]; then echo "::error::the upload holds server code or configuration: $forbidden"; exit 1; fi'
+_DEPLOY_COMMON_NAMES = [None, None, 'Install the locked Wrangler without lifecycle scripts', None,
+                        "Check the upload's SHA-256, unpack it into an empty directory and refuse server code"]
+DEPLOY_STEP_NAMES = {
+    'deploy-preview': _DEPLOY_COMMON_NAMES + ['Deploy the upload to the preview branch release-check'],
+    'deploy-production': _DEPLOY_COMMON_NAMES + ['Deploy the upload to the production branch main'],
+}
+GATES_JOBS = ['docs-site', 'docs-site-samples', 'docs-site-e2e', 'docs-site-deploy-tools']
+GIT_CHECKOUT = re.compile(r'\bgit\b[^\n;&|]*?(?:\s-C\b|\b(?:checkout|switch|reset|restore|worktree|fetch|pull|stash|clone)\b)')
 DEPLOY_JOB_KEYS = {'needs', 'if', 'runs-on', 'timeout-minutes', 'environment', 'permissions', 'steps'}
 # An inline shell step of a deploy job may run the shell's tools, never an interpreter or a repository path.
 INTERPRETER = re.compile(r'\b(?:node|npm|npx|pnpm|yarn|python3?|perl|ruby|bash|sh|zsh|deno|bun)\b|\./|scripts/|\$GITHUB_WORKSPACE|docs-site/')
@@ -108,6 +116,7 @@ def uses_secrets(text):
 
 
 FLOW_SEQUENCE_KEYS = {'needs', 'branches', 'tags', 'browser', 'shard'}
+BLOCK_SCALAR_KEYS = {'run', 'path', 'scan-args'}
 FLOW_ITEM = re.compile(r"[A-Za-z0-9_.-]+|'[^'\\]*'")
 KEY_LINE = re.compile(r'([A-Za-z0-9_-]+):(?: (.*))?')
 QUOTED_KEY = re.compile(r"""(?:"[^"]*"|'[^']*')\s*:""")
@@ -129,6 +138,7 @@ def canonical_problems(name, text):
     problems = []
     block = None
     flow = False
+    parent = None
     for number, line in enumerate(text.splitlines(), start=1):
         where = f'{name}:{number}'
         if '\t' in line:
@@ -163,12 +173,20 @@ def canonical_problems(name, text):
         match = KEY_LINE.fullmatch(body)
         if match is None:
             if item and PLAIN_ITEM.fullmatch(reader._strip_comment(body)):
+                if parent is not None and indent <= parent:
+                    problems.append(f"{where}: a list item at its parent key's indentation")
+                parent = None
                 continue
             problems.append(f'{where}: not a key: value line')
             continue
         key, value = match.group(1), reader._strip_comment(match.group(2) or '')
+        if parent is not None and item and indent <= parent:
+            problems.append(f"{where}: a list item at its parent key's indentation")
+        parent = column if value == '' else None
         if value in ('|', '|-'):
             block = column
+            if key not in BLOCK_SCALAR_KEYS:
+                problems.append(f'{where}: a block scalar for {key} (only {sorted(BLOCK_SCALAR_KEYS)} take one)')
         elif value.startswith(('>', '|')):
             problems.append(f'{where}: a folded block scalar or a block indicator other than | and |-')
         elif value[:1] in ('&', '*', '!'):
@@ -220,6 +238,9 @@ def deploy_job_problems(job):
     for number, step in enumerate(job.steps, start=1):
         if '${{' in step.fields.get('name', ''):
             problems.append(f'{label}: an expression in a deploy job step name (step {number})')
+    names = [step.fields.get('name') for step in job.steps]
+    if names != DEPLOY_STEP_NAMES[job.name]:
+        problems.append(f'{label}: step names are not exactly the committed ones: {names}')
     if job.fields.get('runs-on') != 'ubuntu-24.04':
         problems.append(f'{label}: runs-on is not ubuntu-24.04 (a GitHub-hosted runner)')
     steps = job.steps
@@ -372,14 +393,31 @@ def problems_of(texts):
                 if re.search(r'\$\{\{[^}]*\b(?:github\.event\.)?inputs\b', step.run, re.I):
                     problems.append(f'{name}: {job.name}: an inputs expression inside run:')
 
+    # No expression inside any run:, no git command that changes the checkout, no step or job allowed
+    # to fail, and the gates keep their four jobs without a condition (second confirmation review)
+    for name in (DEPLOY, GATES):
+        for job in workflows[name].jobs.values():
+            if 'continue-on-error' in job.fields:
+                problems.append(f'{name}: {job.name}: continue-on-error on the job')
+            for step in job.steps:
+                if '${{' in step.run:
+                    problems.append(f'{name}: {job.name}: an expression inside run: (pass values through env)')
+                if GIT_CHECKOUT.search(step.run):
+                    problems.append(f'{name}: {job.name}: a git command that changes the checkout: {GIT_CHECKOUT.search(step.run).group(0)}')
+                if 'continue-on-error' in step.fields:
+                    problems.append(f'{name}: {job.name}: continue-on-error on a step')
+    if list(gates.jobs) != GATES_JOBS or any('if' in job.fields for job in gates.jobs.values()):
+        problems.append(f'{GATES}: the gates jobs are {list(gates.jobs)} (with conditions: '
+                        f'{[job.name for job in gates.jobs.values() if "if" in job.fields]}), expected exactly {GATES_JOBS} without one')
+
     # Rule 9
     for name in (DEPLOY, GATES):
         for job in workflows[name].jobs.values():
             for step in job.steps:
                 options = step.maps['with']
-                if step.uses.startswith('actions/download-artifact@') and {'run-id', 'github-token', 'repository'} & set(options):
+                if step.uses.lower().startswith('actions/download-artifact@') and {'run-id', 'github-token', 'repository'} & set(options):
                     problems.append(f'{name}: {job.name}: a download step reads another run or repository')
-                if step.uses.startswith('actions/checkout@'):
+                if step.uses.lower().startswith('actions/checkout@'):
                     if options.get('persist-credentials') != 'false':
                         problems.append(f'{name}: {job.name}: a checkout without persist-credentials: false')
                     allowed = {'${{ github.sha }}'} if (name, job.name) == (GATES, 'docs-site-deploy-tools') else CHECKOUT_REFS[name]
@@ -400,6 +438,8 @@ def problems_of(texts):
             match = re.fullmatch(r'\s*(?:- )?uses: (\S+)', line)
             if match and not match.group(1).startswith('./') and not PINNED.fullmatch(match.group(1)):
                 problems.append(f'{name}: {match.group(1)} is not pinned by a full commit SHA')
+            if match and not match.group(1).startswith('./') and match.group(1).split('@')[0] != match.group(1).split('@')[0].lower():
+                problems.append(f'{name}: {match.group(1)} names an upper-case owner or repository (GitHub ignores the case)')
             if match and match.group(1).startswith('./') and name == DEPLOY and line.startswith('      '):
                 problems.append(f'{name}: a local action {match.group(1)} in a step')
     return problems
@@ -703,6 +743,38 @@ class DocsDeployIsolationTest(unittest.TestCase):
         # The gates must vet the docs commit that build deploys; only docs-site-deploy-tools takes the workflow's own
         self.assertViolation(mutated(GATES, '          ref: ${{ inputs.docs_commit || github.sha }}\n', '          ref: ${{ github.sha }}\n'),
                              'docs-site: a checkout of ${{ github.sha }}')
+
+    # ==================== SECOND CONFIRMATION REVIEW (A to F) ====================
+
+    def test_givenReaderBlindSpotsOrAnotherCommitVetted_whenChecked_thenFails(self):
+        docs_site_checkout = ('      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n'
+                              '        with:\n          ref: ${{ inputs.docs_commit || github.sha }}\n          persist-credentials: false\n'
+                              '          # The whole history')
+        cases = (
+            ('A: a block-scalar step name with an expression', 'a block scalar for name', mutated(DEPLOY, DEPLOY_STEP,
+             "      - name: |\n          Deploy ${{ startsWith(env.CLOUDFLARE_API_TOKEN, 'a') }}\n")),
+            ('A: another deploy step name', 'step names are not exactly', mutated(DEPLOY, DEPLOY_STEP,
+             '      - name: Deploy the upload somewhere else\n')),
+            ('B: steps at the job key indentation', "at its parent key's indentation", mutated(GATES, docs_site_checkout,
+             '    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n'
+             '      with:\n        ref: ${{ github.sha }}\n        persist-credentials: false\n          # The whole history')),
+            ('C: an upper-case owner', 'an upper-case owner or repository', mutated(GATES,
+             '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          ref: ${{ inputs.docs_commit || github.sha }}',
+             '      - uses: Actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          ref: ${{ github.sha }}')),
+            ('D: a git checkout in a gates run', 'a git command that changes the checkout', mutated(GATES,
+             '        run: npm ci --ignore-scripts\n', '        run: git checkout --detach "$GITHUB_SHA" && npm ci --ignore-scripts\n')),
+            ('D: a git switch in the build job', 'a git command that changes the checkout', mutated(DEPLOY,
+             '        run: test "$(git rev-parse --verify', '        run: git -C .. switch --detach main && test "$(git rev-parse --verify')),
+            ('E: an expression with a brace in a run', 'an expression inside run:', mutated(DEPLOY,
+             '        run: test "$(git rev-parse --verify', '        run: echo "${{ (\'}\' && inputs.release_tag) }}"; test "$(git rev-parse --verify')),
+            ('F: a gates job disabled', 'the gates jobs', mutated(GATES, '  docs-site:\n    runs-on: ubuntu-24.04\n',
+             '  docs-site:\n    if: false\n    runs-on: ubuntu-24.04\n')),
+            ('F: a gates step allowed to fail', 'continue-on-error', mutated(GATES, '        run: npm run gates\n',
+             '        continue-on-error: true\n        run: npm run gates\n')),
+        )
+        for case, fragment, texts in cases:
+            with self.subTest(case):
+                self.assertViolation(texts, fragment)
 
 if __name__ == '__main__':
     unittest.main()
