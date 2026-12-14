@@ -39,6 +39,54 @@ export const PREVIEW_HEADERS: Readonly<Record<string, string>> = { 'X-Robots-Tag
 export const ASSET_PATTERN = '/_astro/*';
 export const ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
+/**
+ * The absolute-URL rules of the project's pages.dev hosts (Section 8.4, step DD.5): the production
+ * host and every per-deployment and branch-alias host (`:version` is one DNS label), each of which
+ * replaces the robots header with exactly noindex, whatever the build.
+ */
+export function pagesDevPatterns(project: string): string[] {
+  return [`https://${project}.pages.dev/*`, `https://:version.${project}.pages.dev/*`];
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Whether a rule's pattern matches a request, the way Cloudflare Pages documents it: a path pattern
+ * (`*` matches any characters, `:name` one path segment) against the path; an absolute https pattern
+ * against the host as well (`:name` one DNS label), and never without a host. Port and protocol are
+ * ignored. The local server passes its own host, which no absolute pattern names.
+ */
+export function patternMatches(pattern: string, pathname: string, host?: string): boolean {
+  let pathPattern = pattern;
+  if (/^https:\/\//.test(pattern)) {
+    const rest = pattern.slice('https://'.length);
+    const slash = rest.indexOf('/');
+    const hostPattern = slash < 0 ? rest : rest.slice(0, slash);
+    pathPattern = slash < 0 ? '/' : rest.slice(slash);
+    if (host === undefined) return false;
+    const hostExpression = new RegExp(`^${hostPattern.split('.').map((label) => (label.startsWith(':') ? '[a-z0-9-]+' : escapeRegExp(label.toLowerCase()))).join('\\.')}$`);
+    if (!hostExpression.test(host.toLowerCase().replace(/:\d+$/, ''))) return false;
+  }
+  const expression = new RegExp(`^${pathPattern.split('*').map((part) => part.split(/(:[A-Za-z]\w*)/)
+    .map((piece) => (/^:[A-Za-z]\w*$/.test(piece) ? '[^/]+' : escapeRegExp(piece))).join('')).join('.*')}$`);
+  return expression.test(pathname);
+}
+
+/** The response headers of one request (lower-case names): matching rules applied in file order. */
+export function headersFor(rules: HeaderRule[], pathname: string, host?: string): Map<string, string> {
+  const headers = new Map<string, string>();
+  for (const rule of rules.filter((candidate) => patternMatches(candidate.pattern, pathname, host))) {
+    for (const name of rule.remove) headers.delete(name);
+    for (const [name, value] of rule.set) {
+      const key = name.toLowerCase();
+      headers.set(key, headers.has(key) ? `${headers.get(key)}, ${value}` : value);
+    }
+  }
+  return headers;
+}
+
 export interface HeaderRule {
   pattern: string;
   set: [string, string][];

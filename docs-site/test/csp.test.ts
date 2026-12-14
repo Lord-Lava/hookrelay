@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import { headerProblems, inlineScripts, markupProblems, renderHeaders, styleAttributes } from '../scripts/csp.ts';
+import { headersFor, parseHeaders } from '../scripts/lib/headers-policy.ts';
+import { brand } from '../src/brand.ts';
 
 const TEMPLATE = readFileSync(new URL('../src/headers.template', import.meta.url), 'utf8');
 const SCRIPTS = ['sha256-a'];
@@ -100,6 +102,53 @@ describe('csp', () => {
 
     // When / Then
     assert.ok(headerProblems(rendered, many, STYLES, true).some((problem) => problem.includes('characters (Cloudflare allows 2000)')));
+  });
+
+  // ==================== HOSTING (DD.5) ====================
+
+  test('givenTemplate_whenRendered_thenEveryLineUnder2000CharactersAndAtMost100Rules', () => {
+    // Given: the template with the policy's real number of hashes (csp-inline.json)
+    const reviewed = JSON.parse(readFileSync(new URL('../csp-inline.json', import.meta.url), 'utf8')) as { scripts: { hash: string }[]; styleAttributes: { hash: string }[] };
+    const text = renderHeaders(TEMPLATE, reviewed.scripts.map((entry) => entry.hash), reviewed.styleAttributes.map((entry) => entry.hash), true);
+
+    // Then: Cloudflare's limits (Section 8.4)
+    assert.ok(Math.max(...text.split('\n').map((line) => line.length)) < 2000);
+    assert.ok(parseHeaders(text).length <= 100);
+    assert.deepEqual(headerProblems(text, reviewed.scripts.map((entry) => entry.hash), reviewed.styleAttributes.map((entry) => entry.hash), true), []);
+  });
+
+  test('givenTemplate_whenServedOnThePagesDevHostsOrTheCustomDomain_thenNoindexExactlyWhereRequired', () => {
+    // Given: an indexable build (after the launch) and a noindex one (every build before it)
+    const indexable = parseHeaders(headers((text) => text, false));
+    const noindex = parseHeaders(headers());
+    const production = `${brand.pagesProject}.pages.dev`;
+    const deployment = `a1b2c3d4.${brand.pagesProject}.pages.dev`;
+
+    // Then: every pages.dev host of the project is noindex once, whatever the build; the custom domain
+    // only while the build is noindex; another project's pages.dev host is not this file's concern
+    for (const rules of [indexable, noindex]) {
+      assert.equal(headersFor(rules, '/', production).get('x-robots-tag'), 'noindex');
+      assert.equal(headersFor(rules, '/api/', deployment).get('x-robots-tag'), 'noindex');
+      assert.equal(headersFor(rules, '/_astro/x.js', `release-check.${brand.pagesProject}.pages.dev`).get('x-robots-tag'), 'noindex');
+    }
+    assert.equal(headersFor(indexable, '/', brand.hosts.docs).get('x-robots-tag'), undefined);
+    assert.equal(headersFor(noindex, '/', brand.hosts.docs).get('x-robots-tag'), 'noindex');
+    assert.equal(headersFor(indexable, '/', 'other-project.pages.dev').get('x-robots-tag'), undefined);
+    assert.equal(headersFor(indexable, '/', 'a.b.' + production).get('x-robots-tag'), undefined);
+  });
+
+  test('givenPagesDevRuleMissingOrWeakened_whenHeadersChecked_thenFails', () => {
+    const host = `https://:version.${brand.pagesProject}.pages.dev/*`;
+    const cases: [string, (text: string) => string, string][] = [
+      ['a missing deployment-host rule', (text) => text.slice(0, text.indexOf(host)), 'must have exactly the rules'],
+      ['a deployment-host rule without noindex', (text) => text.replace(/(:version[^\n]*\n {2}! X-Robots-Tag\n {2}X-Robots-Tag: )noindex/, '$1all'),
+        'must only replace X-Robots-Tag with noindex'],
+      ['a rule for every pages.dev project', (text) => text.replaceAll(`.${brand.pagesProject}.pages.dev`, '.:project.pages.dev')
+        .replace(`https://${brand.pagesProject}.pages.dev`, 'https://:project.pages.dev'), 'must have exactly the rules'],
+    ];
+    for (const [name, edit, expected] of cases) {
+      assert.ok(problems(headers(edit)).some((problem) => problem.includes(expected)), name);
+    }
   });
 
   test('givenMarkupNoHashCanAllow_whenChecked_thenFails', () => {

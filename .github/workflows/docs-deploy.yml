@@ -1,0 +1,525 @@
+name: Docs deploy
+# Deploys the developer documentation of one release to Cloudflare Pages (step DD.5 of
+# docs/DEVELOPER_DOCS_PLAN.md, Sections 8.3, 8.4 and 8.6; ADR-039; runbook
+# docs/runbooks/docs-site-deploy-rollback.md). Only the maintainer starts it, by dispatching it on
+# main after a release (D-DD25: release.yml does not dispatch it, and nothing here can block a
+# product release). The inputs are the release tag R and, for an erratum only (Q-DD04), the main
+# commit C whose docs-site/ differs from R's only in docs-site/src/content/ and docs-site/samples/.
+#
+# Jobs, in order:
+#   guard               checks the inputs (read only through env), resolves R and C on main and
+#                       outputs the SHAs and the build date (the docs commit's committer date, so a
+#                       redeploy of the same commit builds the same bytes);
+#   quickstart-evidence requires a successful Verify run of the push of C to main whose
+#                       docs-site-quickstart and build jobs succeeded (the scripted quickstart against
+#                       the full stack, which this workflow does not run itself);
+#   gates               the docs-site gates (docs-site-gates.yml) on C with R's contract, no secrets;
+#   build               the job that builds the upload from repository code (gates and the check jobs
+#                       also run repository code; none of them holds a secret): R's latest build, the kept older
+#                       versions from their GitHub releases' artefacts (checked against the served
+#                       versions.json), every gate, the combined tree, Trivy's secret scan of it and of
+#                       R's archived copy, then the
+#                       upload (docs-dist) and R's release artefact (docs-release) as this run's
+#                       artifacts with their SHA-256 values as outputs;
+#   deploy-preview      (docs-prod, the maintainer approves) uploads docs-dist with Wrangler from the
+#                       deploy lock file to the branch release-check, in exactly the six steps that
+#                       scripts/test_docs_deploy_isolation.py allows;
+#   check-preview       the post-deploy check on https://release-check.<project>.pages.dev;
+#   deploy-production   (docs-prod, approved again) the same bytes to the production branch main;
+#   check-production    the post-deploy check on every origin that production serves;
+#   attach-artefact     the only job with contents: write: attaches R's artefact and its .sha256 to
+#                       R's GitHub release and writes the SHA-256 to the job summary.
+# The Cloudflare secrets exist only in the docs-prod environment and only in the env of the deploy
+# step of the two deploy jobs; scripts/test_docs_deploy_isolation.py (run by verify.yml's checks job)
+# enforces the triggers, permissions, environments, step allowlist, secret uses, input handling,
+# checkouts and action pins below.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag vX.Y.Z to document'
+        required: true
+        type: string
+      docs_commit:
+        description: 'Full SHA of a docs-site erratum commit on main (empty: the tag itself)'
+        required: false
+        type: string
+permissions: {}
+concurrency:
+  group: docs-deploy
+  cancel-in-progress: false
+jobs:
+  guard:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Lord-Lava/hookrelay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      release_sha: ${{ steps.resolve.outputs.release_sha }}
+      docs_sha: ${{ steps.resolve.outputs.docs_sha }}
+      build_date: ${{ steps.resolve.outputs.build_date }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the inputs and resolve the release and docs commits on main
+        id: resolve
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          DOCS_COMMIT: ${{ inputs.docs_commit }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::guard: $1"; exit 1; }
+          [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'release_tag must be vX.Y.Z'
+          [ -z "$DOCS_COMMIT" ] || [[ $DOCS_COMMIT =~ ^[0-9a-f]{40}$ ]] || fail 'docs_commit must be empty or a full lower-case commit SHA'
+          release_sha=$(git rev-parse --verify --quiet "refs/tags/$RELEASE_TAG^{commit}") || fail "there is no tag $RELEASE_TAG"
+          docs_sha=${DOCS_COMMIT:-$release_sha}
+          git cat-file -e "$docs_sha^{commit}" 2>/dev/null || fail "docs_commit $docs_sha is not a commit of the repository"
+          git merge-base --is-ancestor "$release_sha" refs/remotes/origin/main || fail "$RELEASE_TAG is not on main"
+          git merge-base --is-ancestor "$docs_sha" refs/remotes/origin/main || fail "docs_commit $docs_sha is not on main"
+          if [ "$docs_sha" != "$release_sha" ]; then
+            # An erratum (Section 8.3, Q-DD04): later than the tag, and its docs-site/ differs from the
+            # tag's only in the pages and the samples. docs-site/deploy/ at the erratum commit is never
+            # used (the deploy jobs install the workflow commit's), so a Wrangler update there does not
+            # block an erratum.
+            git merge-base --is-ancestor "$release_sha" "$docs_sha" || fail "docs_commit $docs_sha is not later than $RELEASE_TAG"
+            outside=$(git diff --name-only --no-renames "$release_sha" "$docs_sha" -- docs-site/ \
+              | grep -Ev '^docs-site/(src/content|samples|deploy)/' || true)
+            [ -z "$outside" ] || fail "an erratum changes only docs-site/src/content/ and docs-site/samples/, not: $(echo "$outside" | tr '\n' ' ')"
+          fi
+          # The first deployable release is the first whose docs-site/ has the deploy contract (DD.5).
+          for file in docs-site/scripts/build-release.sh docs-site/scripts/check-deployment.ts docs-site/src/launch.ts; do
+            git cat-file -e "$docs_sha:$file" 2>/dev/null || fail "$docs_sha has no $file; only a release with step DD.5 can be deployed"
+          done
+          build_date=$(TZ=UTC0 git show -s --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd "$docs_sha")
+          {
+            echo "release_tag=$RELEASE_TAG"
+            echo "release_sha=$release_sha"
+            echo "docs_sha=$docs_sha"
+            echo "build_date=$build_date"
+          } >> "$GITHUB_OUTPUT"
+          echo "guard: $RELEASE_TAG at $release_sha, docs commit $docs_sha, build date $build_date"
+  quickstart-evidence:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Require a successful Verify run of the docs commit's push to main with the scripted quickstart
+        # verify.yml's docs-site-quickstart job follows the built quickstart against the full stack
+        # (step DD.3) and is required through its build job on every push to main. This job reads
+        # that evidence through the API instead of running the stack again.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCS_SHA: ${{ needs.guard.outputs.docs_sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          runs=$(gh api "repos/$REPOSITORY/actions/workflows/verify.yml/runs?head_sha=$DOCS_SHA&event=push&branch=main&status=success&per_page=20" \
+            --jq '.workflow_runs[].id')
+          for run in $runs; do
+            jobs=$(gh api --paginate "repos/$REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "docs-site-quickstart" or .name == "build") | "\(.name)=\(.conclusion)"')
+            if grep -qx 'docs-site-quickstart=success' <<<"$jobs" && grep -qx 'build=success' <<<"$jobs"; then
+              echo "quickstart-evidence: Verify run $run of $DOCS_SHA passed docs-site-quickstart and build"
+              exit 0
+            fi
+          done
+          echo "::error::quickstart-evidence: no successful Verify push run of $DOCS_SHA on main with docs-site-quickstart and build"
+          exit 1
+  gates:
+    needs: guard
+    uses: ./.github/workflows/docs-site-gates.yml
+    with:
+      release_tag: ${{ needs.guard.outputs.release_tag }}
+      docs_commit: ${{ needs.guard.outputs.docs_sha }}
+    permissions:
+      contents: read
+  build:
+    needs: [guard, gates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      dist_sha256: ${{ steps.hashes.outputs.dist_sha256 }}
+      release_sha256: ${{ steps.hashes.outputs.release_sha256 }}
+    env:
+      ASTRO_TELEMETRY_DISABLED: 1
+      NPM_CONFIG_USERCONFIG: /dev/null
+    defaults:
+      run:
+        working-directory: docs-site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.guard.outputs.docs_sha }}
+          # The tags and history: the contract sources and the changelog's tags are read with git.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: docs-site/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked dependency tree without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Verify the registry signatures and provenance attestations of the installed packages
+        run: npm audit signatures
+      - name: Require the release tag to still name guard's release commit
+        env:
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
+          RELEASE_SHA: ${{ needs.guard.outputs.release_sha }}
+        run: test "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")" = "$RELEASE_SHA"
+      - name: Read the served versions.json and download the kept older versions' release artefacts
+        # Section 8.3: an older version is never rebuilt; its artefact comes from its own GitHub
+        # release and is checked against its .sha256 and the served versions.json by the build below.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/older
+          node scripts/assemble-versions.ts served --out build/served-versions.json
+          if [ ! -f build/served-versions.json ]; then
+            # No deployment serves a versions.json: only the first deployment may say so. Once any
+            # release has a documentation artefact, a missing manifest would drop every kept version
+            # and the backport guard, so the build stops (security review L2).
+            assets=$(gh api --paginate "repos/$REPOSITORY/releases?per_page=100" --jq '.[].assets[].name')
+            if grep -Eq '^docs-site-v[0-9]+\.[0-9]+\.[0-9]+\.tar$' <<<"$assets"; then
+              echo "::error::build: production serves no versions.json, but a release already has a documentation artefact"
+              exit 1
+            fi
+          fi
+          if [ -f build/served-versions.json ]; then
+            for tag in $(node scripts/assemble-versions.ts select --release "$RELEASE_TAG" --served-manifest build/served-versions.json); do
+              gh release download "$tag" --repo "$REPOSITORY" --dir build/older \
+                --pattern "docs-site-$tag.tar" --pattern "docs-site-$tag.tar.sha256"
+            done
+          fi
+      - name: Build the release (archived copy, latest, every gate, combined tree, release artefact and upload)
+        env:
+          DOCS_RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
+          DOCS_COMMIT: ${{ needs.guard.outputs.docs_sha }}
+          DOCS_BUILD_DATE: ${{ needs.guard.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          if [ -f build/served-versions.json ]; then
+            scripts/build-release.sh --older build/older --served-manifest build/served-versions.json
+          else
+            scripts/build-release.sh
+          fi
+      - name: Scan the combined tree and the release artefact's tree for secrets (pinned Trivy)
+        run: ../scripts/docs-site-secret-scan.sh build/release
+      - name: Refuse an artefact that differs from the one already attached to the release (unless an erratum)
+        # A redeploy of the same commit builds the same bytes; only an erratum replaces R's artefact.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
+          RELEASE_SHA: ${{ needs.guard.outputs.release_sha }}
+          DOCS_SHA: ${{ needs.guard.outputs.docs_sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          file="docs-site-$RELEASE_TAG.tar"
+          built=$(cut -d' ' -f1 "build/release/$file.sha256")
+          assets=$(gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json assets --jq '.assets[].name')
+          if grep -qx "$file" <<<"$assets"; then
+            mkdir -p build/attached
+            gh release download "$RELEASE_TAG" --repo "$REPOSITORY" --dir build/attached --pattern "$file"
+            attached=$(sha256sum "build/attached/$file" | cut -d' ' -f1)
+            if [ "$attached" != "$built" ] && [ "$DOCS_SHA" = "$RELEASE_SHA" ]; then
+              echo "::error::build: $RELEASE_TAG already has the artefact $attached; this build of the same commit made $built"
+              exit 1
+            fi
+            echo "build: $RELEASE_TAG has the artefact $attached attached; this build: $built"
+          fi
+      - name: Record the SHA-256 values
+        id: hashes
+        env:
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          echo "dist_sha256=$(cut -d' ' -f1 build/release/docs-dist.tar.sha256)" >> "$GITHUB_OUTPUT"
+          echo "release_sha256=$(cut -d' ' -f1 "build/release/docs-site-$RELEASE_TAG.tar.sha256")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-dist
+          path: |
+            docs-site/build/release/docs-dist.tar
+            docs-site/build/release/docs-dist.tar.sha256
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-release
+          path: |
+            docs-site/build/release/docs-site-${{ needs.guard.outputs.release_tag }}.tar
+            docs-site/build/release/docs-site-${{ needs.guard.outputs.release_tag }}.tar.sha256
+          if-no-files-found: error
+          retention-days: 90
+  deploy-preview:
+    needs: [guard, build, quickstart-evidence]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Lord-Lava/hookrelay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: docs-prod
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: docs-site/deploy
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: docs-site/deploy/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked Wrangler without lifecycle scripts
+        working-directory: docs-site/deploy
+        env:
+          NPM_CONFIG_USERCONFIG: /dev/null
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-dist
+          path: ${{ runner.temp }}/docs-dist
+      - name: Check the upload's SHA-256, unpack it into an empty directory and refuse server code
+        env:
+          DIST_SHA256: ${{ needs.build.outputs.dist_sha256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/docs-dist/docs-dist.tar"
+          site="$RUNNER_TEMP/docs-site"
+          [[ $DIST_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$archive" | cut -d' ' -f1)" = "$DIST_SHA256" ] \
+            || { echo "::error::the upload does not have the SHA-256 that the build job recorded"; exit 1; }
+          # The listings are read whole before grep: a grep -q that stops early would kill tar with
+          # SIGPIPE, and pipefail would then skip the refusal (security re-review N3).
+          entries=$(tar -tvf "$archive")
+          if grep -qv '^[-d]' <<<"$entries"; then echo "::error::the upload holds an entry that is neither a file nor a directory"; exit 1; fi
+          names=$(tar -tf "$archive")
+          if grep -Eq '^/|(^|/)\.\.(/|$)' <<<"$names"; then echo "::error::the upload holds a path outside its tree"; exit 1; fi
+          mkdir "$site"
+          tar -xf "$archive" -C "$site" --no-same-owner --no-same-permissions
+          forbidden=$( (find "$site" \( -name _worker.js -o -name _routes.json -o -name 'wrangler.*' -o -name .npmrc -o -name _redirects -o -type l \) -print; \
+            find "$site" -mindepth 1 -maxdepth 1 -name functions -print) | sort)
+          if [ -n "$forbidden" ]; then echo "::error::the upload holds server code or configuration: $forbidden"; exit 1; fi
+      - name: Deploy the upload to the preview branch release-check
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+          WRANGLER_SEND_METRICS: 'false'
+          SITE_DIR: ${{ runner.temp }}/docs-site
+          DOCS_SHA: ${{ needs.guard.outputs.docs_sha }}
+        run: |
+          cd "$(mktemp -d)"
+          "$GITHUB_WORKSPACE/docs-site/deploy/node_modules/.bin/wrangler" pages deploy "$SITE_DIR" --project-name "$CLOUDFLARE_PAGES_PROJECT" --branch release-check --commit-hash "$DOCS_SHA"
+  check-preview:
+    needs: [guard, build, deploy-preview]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: docs-site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.guard.outputs.docs_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: docs-site/.nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-dist
+          path: ${{ runner.temp }}/docs-dist
+      - name: Unpack the upload after checking its SHA-256
+        env:
+          DIST_SHA256: ${{ needs.build.outputs.dist_sha256 }}
+        run: node scripts/assemble-versions.ts unpack --archive "$RUNNER_TEMP/docs-dist/docs-dist.tar" --sha256 "$DIST_SHA256" --out "$RUNNER_TEMP/site"
+      - name: Post-deploy check of the preview (every route, headers, CSP, noindex, no injected script, release.json, versions.json)
+        # Up to five attempts 30 s apart while the branch alias moves to the new deployment; every
+        # attempt's problems are printed, and only a complete pass counts.
+        env:
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
+          DOCS_SHA: ${{ needs.guard.outputs.docs_sha }}
+          RELEASE_SHA256: ${{ needs.build.outputs.release_sha256 }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if node scripts/check-deployment.ts --preview release-check --site "$RUNNER_TEMP/site" --tag "$RELEASE_TAG" \
+              --commit "$DOCS_SHA" --artefact-sha256 "$RELEASE_SHA256"; then
+              exit 0
+            fi
+            echo "check-preview: attempt $attempt failed"
+            [ "$attempt" = 5 ] || sleep 30
+          done
+          exit 1
+  deploy-production:
+    needs: [guard, build, quickstart-evidence, check-preview]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Lord-Lava/hookrelay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: docs-prod
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: docs-site/deploy
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: docs-site/deploy/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked Wrangler without lifecycle scripts
+        working-directory: docs-site/deploy
+        env:
+          NPM_CONFIG_USERCONFIG: /dev/null
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-dist
+          path: ${{ runner.temp }}/docs-dist
+      - name: Check the upload's SHA-256, unpack it into an empty directory and refuse server code
+        env:
+          DIST_SHA256: ${{ needs.build.outputs.dist_sha256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/docs-dist/docs-dist.tar"
+          site="$RUNNER_TEMP/docs-site"
+          [[ $DIST_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$archive" | cut -d' ' -f1)" = "$DIST_SHA256" ] \
+            || { echo "::error::the upload does not have the SHA-256 that the build job recorded"; exit 1; }
+          # The listings are read whole before grep: a grep -q that stops early would kill tar with
+          # SIGPIPE, and pipefail would then skip the refusal (security re-review N3).
+          entries=$(tar -tvf "$archive")
+          if grep -qv '^[-d]' <<<"$entries"; then echo "::error::the upload holds an entry that is neither a file nor a directory"; exit 1; fi
+          names=$(tar -tf "$archive")
+          if grep -Eq '^/|(^|/)\.\.(/|$)' <<<"$names"; then echo "::error::the upload holds a path outside its tree"; exit 1; fi
+          mkdir "$site"
+          tar -xf "$archive" -C "$site" --no-same-owner --no-same-permissions
+          forbidden=$( (find "$site" \( -name _worker.js -o -name _routes.json -o -name 'wrangler.*' -o -name .npmrc -o -name _redirects -o -type l \) -print; \
+            find "$site" -mindepth 1 -maxdepth 1 -name functions -print) | sort)
+          if [ -n "$forbidden" ]; then echo "::error::the upload holds server code or configuration: $forbidden"; exit 1; fi
+      - name: Deploy the upload to the production branch main
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+          WRANGLER_SEND_METRICS: 'false'
+          SITE_DIR: ${{ runner.temp }}/docs-site
+          DOCS_SHA: ${{ needs.guard.outputs.docs_sha }}
+        run: |
+          cd "$(mktemp -d)"
+          "$GITHUB_WORKSPACE/docs-site/deploy/node_modules/.bin/wrangler" pages deploy "$SITE_DIR" --project-name "$CLOUDFLARE_PAGES_PROJECT" --branch main --commit-hash "$DOCS_SHA"
+  check-production:
+    needs: [guard, build, deploy-production]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: docs-site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.guard.outputs.docs_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: docs-site/.nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-dist
+          path: ${{ runner.temp }}/docs-dist
+      - name: Unpack the upload after checking its SHA-256
+        env:
+          DIST_SHA256: ${{ needs.build.outputs.dist_sha256 }}
+        run: node scripts/assemble-versions.ts unpack --archive "$RUNNER_TEMP/docs-dist/docs-dist.tar" --sha256 "$DIST_SHA256" --out "$RUNNER_TEMP/site"
+      - name: Post-deploy check of production (the pages.dev host, and the custom domain once it answers)
+        # A failure fails the run; the runbook's rollback follows at once (no automatic rollback).
+        env:
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
+          DOCS_SHA: ${{ needs.guard.outputs.docs_sha }}
+          RELEASE_SHA256: ${{ needs.build.outputs.release_sha256 }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if node scripts/check-deployment.ts --production --site "$RUNNER_TEMP/site" --tag "$RELEASE_TAG" \
+              --commit "$DOCS_SHA" --artefact-sha256 "$RELEASE_SHA256"; then
+              exit 0
+            fi
+            echo "check-production: attempt $attempt failed"
+            [ "$attempt" = 5 ] || sleep 30
+          done
+          exit 1
+  attach-artefact:
+    needs: [guard, build, check-production]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-release
+          path: ${{ runner.temp }}/docs-release
+      - name: Attach R's release artefact and its .sha256 to R's GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
+          RELEASE_SHA: ${{ needs.guard.outputs.release_sha }}
+          DOCS_SHA: ${{ needs.guard.outputs.docs_sha }}
+          RELEASE_SHA256: ${{ needs.build.outputs.release_sha256 }}
+          DIST_SHA256: ${{ needs.build.outputs.dist_sha256 }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/docs-release"
+          file="docs-site-$RELEASE_TAG.tar"
+          [[ $RELEASE_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$RELEASE_SHA256" ] \
+            && [ "$(cut -d' ' -f1 "$file.sha256")" = "$RELEASE_SHA256" ] \
+            || { echo "::error::the release artefact does not have the SHA-256 that the build job recorded"; exit 1; }
+          attached=''
+          assets=$(gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json assets --jq '.assets[].name')
+          if grep -qx "$file" <<<"$assets"; then
+            mkdir "$RUNNER_TEMP/attached"
+            gh release download "$RELEASE_TAG" --repo "$REPOSITORY" --dir "$RUNNER_TEMP/attached" --pattern "$file"
+            attached=$(sha256sum "$RUNNER_TEMP/attached/$file" | cut -d' ' -f1)
+          fi
+          if [ -z "$attached" ]; then
+            gh release upload "$RELEASE_TAG" "$file" "$file.sha256" --repo "$REPOSITORY"
+            action='attached'
+          elif [ "$attached" = "$RELEASE_SHA256" ]; then
+            action='already attached (same SHA-256)'
+          elif [ "$DOCS_SHA" != "$RELEASE_SHA" ]; then
+            # An erratum replaces R's artefact; the served versions.json records the new SHA-256.
+            gh release upload "$RELEASE_TAG" "$file" "$file.sha256" --repo "$REPOSITORY" --clobber
+            action="replaced (erratum; the previous artefact had $attached)"
+          else
+            echo "::error::$RELEASE_TAG already has another artefact ($attached)"
+            exit 1
+          fi
+          {
+            echo "### Developer documentation $RELEASE_TAG"
+            echo
+            echo "| Item | Value |"
+            echo "|---|---|"
+            echo "| Release commit | \`$RELEASE_SHA\` |"
+            echo "| Docs commit | \`$DOCS_SHA\` |"
+            echo "| Release artefact | \`$file\`, SHA-256 \`$RELEASE_SHA256\`, $action |"
+            echo "| Upload (combined tree) | SHA-256 \`$DIST_SHA256\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

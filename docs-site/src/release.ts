@@ -8,6 +8,8 @@
 // artefact and served under that prefix once a later minor line is the latest
 // (scripts/assemble-versions.ts). Every value is validated, so a malformed one fails the build
 // instead of reaching a page.
+import { launched } from './launch.ts';
+
 const TAG = /^v(\d+)\.(\d+)\.\d+$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
@@ -24,6 +26,11 @@ export interface ReleaseInfo {
   archive: boolean;
   /** The path prefix the build is served under: '' at the root, '/vX.Y' for an archived copy. */
   prefix: string;
+  /**
+   * Whether search engines may index the build: only the latest release at the root after the launch
+   * (src/launch.ts). A preview, an archived copy and every build before the launch are noindex.
+   */
+  indexable: boolean;
 }
 
 /** The prefix of a release's archived copy: v0.3.2 -> /v0.3. */
@@ -33,7 +40,7 @@ export function archivePrefix(tag: string): string {
   return `/v${match[1]}.${match[2]}`;
 }
 
-export function releaseInfo(environment: Record<string, string | undefined> = process.env): ReleaseInfo {
+export function releaseInfo(environment: Record<string, string | undefined> = process.env, isLaunched: boolean = launched): ReleaseInfo {
   const tag = environment.DOCS_RELEASE_TAG?.trim() || null;
   const commit = environment.DOCS_COMMIT?.trim() || null;
   const buildDate = environment.DOCS_BUILD_DATE?.trim() || null;
@@ -54,5 +61,6 @@ export function releaseInfo(environment: Record<string, string | undefined> = pr
   if (archive && tag === null) {
     throw new Error('DOCS_ARCHIVE needs DOCS_RELEASE_TAG: only a release has an archived copy');
   }
-  return { tag, commit, buildDate, preview: tag === null, archive, prefix: archive ? archivePrefix(tag!) : '' };
+  return { tag, commit, buildDate, preview: tag === null, archive, prefix: archive ? archivePrefix(tag!) : '',
+    indexable: tag !== null && !archive && isLaunched };
 }

@@ -6,7 +6,8 @@ decision record: ADR-039 in [`docs/architecture.md`](../docs/architecture.md)). 
 checks it in CI, step DD.2 adds the API reference, step DD.3 the concepts, guides and the tested
 quickstart, and step DD.4 the errors reference by status, the changelog, the versioning and
 deprecation policy, the support page and the release-aligned builds with their older versions;
-nothing deploys it yet (deployment is step DD.5).
+step DD.5 the deploy to Cloudflare Pages ([Deploy](#deploy)). It is not deployed yet, and every
+host sends `noindex` until the launch (DD.6).
 
 ## Commands
 
@@ -242,7 +243,30 @@ dashboard's pixels show the brand and no text check can read them.
   kept and refuses a release older than its latest; a combined `_headers` gives each older
   version its own policy and `noindex`; `versions.json` lists every version with its artefact's
   SHA-256, and each version has its own `release.json`. It refuses server code or configuration
-  (`_worker.js`, `_routes.json`, `functions/`, `wrangler.*`, `.npmrc`) and symbolic links.
+  (`_worker.js`, `_routes.json`, `_redirects`, `functions/`, `wrangler.*`, `.npmrc`) and symbolic links.
+
+## Deploy
+
+Only the maintainer deploys, by dispatching [`.github/workflows/docs-deploy.yml`](../.github/workflows/docs-deploy.yml)
+on `main` with a release tag (and, for an erratum, the erratum's commit); the runbook is
+[`docs/runbooks/docs-site-deploy-rollback.md`](../docs/runbooks/docs-site-deploy-rollback.md). The
+run checks its inputs, requires the scripted quickstart's evidence from Verify, runs the gates,
+builds the release with `scripts/build-release.sh` (the only place repository code runs, without any
+secret), scans the combined tree for secrets (`../scripts/docs-site-secret-scan.sh`), uploads it to
+the preview branch `release-check`, checks it there, then, after a second approval, to production,
+checks that, and attaches the release artefact to the GitHub release.
+
+- `deploy/` holds the deploy jobs' Wrangler, its own lock file, `.npmrc` and `.nvmrc`: those jobs
+  install nothing else and run nothing from the repository (`scripts/test_docs_deploy_isolation.py`).
+- `scripts/check-deployment.ts` is the post-deploy check: every file of the upload requested from a
+  host without following redirects, the same bytes (so no injected script), the headers that the
+  upload's `_headers` sets for that host and path, Section 9's policy invariants, `noindex` on every
+  `pages.dev` host and on every host before the launch, and the served `release.json` and
+  `versions.json`. `--preview release-check`, `--production` (the `pages.dev` host, the custom domain
+  once it answers, only the custom domain once `pages.dev` redirects there) or `--origin`.
+- `src/launch.ts` holds `launched = false`; DD.6 changes it. Until then release builds send
+  `noindex` everywhere and Lighthouse skips only `is-crawlable` for them; the `pages.dev` rules of
+  `src/headers.template` keep `noindex` there after the launch too.
 
 ## Adding a dependency
 

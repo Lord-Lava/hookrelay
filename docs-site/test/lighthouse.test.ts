@@ -7,7 +7,7 @@ import { describe, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { BYTE_BUDGET, lighthouseProblems, type LighthouseResult } from '../scripts/lib/lighthouse-budget.ts';
-import { auditWithRetries, compressedBodyBytes, LIGHTHOUSE_BLANK_PATH, lighthouseFlags, MAX_EXTRA_ATTEMPTS, skippedAudits,
+import { auditSettings, auditWithRetries, compressedBodyBytes, LIGHTHOUSE_BLANK_PATH, lighthouseFlags, MAX_EXTRA_ATTEMPTS, skippedAudits,
   writeOverBudgetFixture } from '../scripts/lighthouse.ts';
 import { tree } from './support.ts';
 
@@ -93,9 +93,23 @@ describe('Lighthouse budget', () => {
 });
 
 describe('Lighthouse runner', () => {
-  test('givenPreviewOrReleaseBuild_whenAuditsSkipped_thenOnlyIsCrawlableForAPreview', () => {
-    assert.deepEqual(skippedAudits(true), ['is-crawlable']);
-    assert.deepEqual(skippedAudits(false), []);
+  test('givenNoindexOrIndexableBuild_whenAuditsSkipped_thenOnlyIsCrawlableForANoindexBuild', () => {
+    // A preview, an archived copy and every release build before the launch are noindex by design
+    assert.deepEqual(skippedAudits(false), ['is-crawlable']);
+    assert.deepEqual(skippedAudits(true), []);
+  });
+
+  test('givenReleaseJsonOfEachKindOfBuild_whenAuditSettingsRead_thenTheSkippedAuditFollowsIndexableNotPreview', () => {
+    // Given: a preview, a release before the launch, and a launched release (the run reads dist/release.json)
+    const preview = { tag: null, preview: true, archive: false, indexable: false };
+    const prelaunch = { tag: 'v0.3.3', preview: false, archive: false, indexable: false };
+    const launched = { tag: 'v0.3.3', preview: false, archive: false, indexable: true };
+
+    // Then
+    assert.deepEqual(auditSettings(preview), { indexable: false, skippedAudits: ['is-crawlable'] });
+    assert.deepEqual(auditSettings(prelaunch), { indexable: false, skippedAudits: ['is-crawlable'] });
+    assert.deepEqual(auditSettings(launched), { indexable: true, skippedAudits: [] });
+    assert.throws(() => auditSettings({ tag: null, preview: true }), /does not say whether the build is indexable/);
   });
 
   test('givenAuditedOrigin_whenLighthouseFlagsBuilt_thenTheBlankPageIsASameOriginDocument', () => {
@@ -105,14 +119,14 @@ describe('Lighthouse runner', () => {
     const origin = 'http://127.0.0.1:4321';
 
     // When
-    const flags = lighthouseFlags(origin, 9222, false);
+    const flags = lighthouseFlags(origin, 9222, true);
 
     // Then
     assert.equal(flags.blankPage, `${origin}${LIGHTHOUSE_BLANK_PATH}`);
     assert.equal(new URL(flags.blankPage).origin, origin);
     assert.equal(flags.port, 9222);
     assert.deepEqual(flags.skipAudits, []);
-    assert.deepEqual(lighthouseFlags(origin, 9222, true).skipAudits, ['is-crawlable']);
+    assert.deepEqual(lighthouseFlags(origin, 9222, false).skipAudits, ['is-crawlable']);
   });
 
   test('givenOverBudgetFixture_whenWritten_thenItsScriptIsOverTheCompressedBudget', () => {

@@ -158,7 +158,7 @@ updates:
   # never grouped. The Playwright packages must equal the dashboard's and the Playwright image
   # (scripts/check-stack-versions.py). The sample toolchain
   # images are pinned in docs-site/scripts/run-samples.ts, which Dependabot does not read; they follow
-  # the manual refresh of docs/dependency-update-procedure.md. /docs-site/deploy is added by DD.5.
+  # the manual refresh of docs/dependency-update-procedure.md. /docs-site/deploy (below) is its own entry.
   - package-ecosystem: npm
     directory: /docs-site
     schedule:
@@ -187,3 +187,16 @@ updates:
       - dependency-name: "typescript"
         update-types:
           - "version-update:semver-major"
+  # The documentation deploy jobs' Wrangler (step DD.5 of docs/DEVELOPER_DOCS_PLAN.md, Section 8.6):
+  # its own lock file, never grouped. A proposal needs a new admission row in docs/dependency-review.md
+  # ("Developer documentation deploy: Wrangler", check-dependency-records.py), the lock-file policy of
+  # scripts/check-docs-site.py (rules 1 to 5, 7, 8, 10 and 11) and a re-check of the deploy token's scope.
+  - package-ecosystem: npm
+    directory: /docs-site/deploy
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies

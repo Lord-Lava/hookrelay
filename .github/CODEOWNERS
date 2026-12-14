@@ -21,3 +21,8 @@
 /backend/gradle/dependency-check-suppressions.xml    @Lord-Lava
 /backend/osv-scanner.toml                            @Lord-Lava
 /SECURITY.md                                         @Lord-Lava
+
+# The developer documentation's deploy project, header policy and launch switch (step DD.5)
+/docs-site/deploy/                                   @Lord-Lava
+/docs-site/src/headers.template                      @Lord-Lava
+/docs-site/src/launch.ts                             @Lord-Lava

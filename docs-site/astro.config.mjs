@@ -40,9 +40,10 @@ export default defineConfig({
       // No favicon request to a file the site does not ship.
       favicon: '/favicon.svg',
       sidebar,
-      // An unreleased preview and an archived copy of a release are never indexed (Sections 8.3 and
-      // 10); the latest release is indexed from DD.6 on.
-      head: release.preview || release.archive ? [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex' } }] : [],
+      // Only the latest release at the root, after the launch (DD.6, src/launch.ts), is indexed; an
+      // unreleased preview, an archived copy and every build before the launch are not (Sections 8.3,
+      // 8.4 and 10).
+      head: release.indexable ? [] : [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex' } }],
       // An archived copy's canonical links name the latest documentation (src/route-data.ts).
       routeMiddleware: './src/route-data.ts',
       components: {

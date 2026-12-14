@@ -102,6 +102,7 @@ STACK_ROWS = {
     'Go (docs samples)': '1.27.5',
     'ESLint (docs site)': '10.17.0',
     'Lighthouse': '13.8.0',
+    'Wrangler': '4.173.1',
 }
 DIGEST = 'sha256:' + '0' * 64
 FRONTEND_PACKAGE = {
@@ -135,6 +136,16 @@ DOCS_SITE_LOCK = {
         f'node_modules/{name}': {'version': version}
         for section in ('dependencies', 'devDependencies')
         for name, version in DOCS_SITE_PACKAGE[section].items()},
+}
+DOCS_DEPLOY_PACKAGE = {
+    'name': 'developer-docs-deploy',
+    'engines': {'node': '26.13.0', 'npm': '11.20.0'},
+    'packageManager': 'npm@11.20.0',
+    'dependencies': {'wrangler': '4.173.1'},
+}
+DOCS_DEPLOY_LOCK = {
+    'lockfileVersion': 3,
+    'packages': {'': {'name': 'developer-docs-deploy'}, 'node_modules/wrangler': {'version': '4.173.1'}},
 }
 RUN_SAMPLES = (f"  node: 'node:26.13.0-alpine3.24@{DIGEST}',\n"
                f"  python: 'python:3.13.18-alpine@{DIGEST}',\n"
@@ -173,9 +184,13 @@ class CheckStackVersionsTest(unittest.TestCase):
             'docs-site/.nvmrc': '26.13.0\n',
             'docs-site/package.json': json.dumps(DOCS_SITE_PACKAGE, indent=2) + '\n',
             'docs-site/package-lock.json': json.dumps(DOCS_SITE_LOCK, indent=2) + '\n',
+            'docs-site/deploy/.nvmrc': '26.13.0\n',
+            'docs-site/deploy/package.json': json.dumps(DOCS_DEPLOY_PACKAGE, indent=2) + '\n',
+            'docs-site/deploy/package-lock.json': json.dumps(DOCS_DEPLOY_LOCK, indent=2) + '\n',
             'docs-site/scripts/run-samples.ts': RUN_SAMPLES,
             'docs-site/scripts/e2e-in-container.sh': f"image='mcr.microsoft.com/playwright:v1.65.2-noble@{DIGEST}'\n",
             'scripts/docs-site-sbom.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
+            'scripts/docs-site-secret-scan.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'docker-compose.yml': 'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
                                   '  rabbitmq:\n    image: rabbitmq:4.4.0-management\n'
                                   '  backend:\n    url: jdbc:postgresql://postgres:5432/db\n'
@@ -724,11 +739,12 @@ class CheckStackVersionsTest(unittest.TestCase):
                         failures)
 
     def test_givenTrivyReferences_whenCompared_thenScanAndSbomScriptsUseTheSameDigest(self):
-        # Given: the repository's three literals of the pinned Trivy image
+        # Given: the repository's four literals of the pinned Trivy image
         reference = re.compile(r'aquasec/trivy:[0-9][0-9.]*@sha256:[0-9a-f]{64}')
         references = {
             relative: reference.findall((ROOT / relative).read_text(encoding='utf-8'))
-            for relative in ('scripts/scan-containers.sh', 'scripts/frontend-sbom.sh', 'scripts/docs-site-sbom.sh')
+            for relative in ('scripts/scan-containers.sh', 'scripts/frontend-sbom.sh', 'scripts/docs-site-sbom.sh',
+                             'scripts/docs-site-secret-scan.sh')
         }
 
         # When
@@ -815,6 +831,22 @@ class CheckStackVersionsTest(unittest.TestCase):
 
         # Then
         self.assertTrue(any('Lighthouse: machine sources disagree' in failure for failure in failures), failures)
+
+    def test_givenDeployWranglerOrNodeDiffersFromItsLockRowOrTheSite_whenCompared_thenFails(self):
+        # Given: Wrangler moves in the deploy manifest only, and separately the deploy .nvmrc moves alone
+        cases = {
+            'Wrangler: machine sources disagree': {'docs-site/deploy/package.json': ('"wrangler": "4.173.1"', '"wrangler": "4.174.0"')},
+            'Node.js: machine sources disagree': {'docs-site/deploy/.nvmrc': ('26.13.0', '26.14.0')},
+        }
+        for expected, change in cases.items():
+            with self.subTest(expected):
+                self.write(change)
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertTrue(any(expected in failure for failure in failures), failures)
 
     def test_givenDocsSiteEslintOnItsOwnLine_whenCompared_thenNotMixedWithTheDashboards(self):
         # Then: ESLint 10 of the site and ESLint 9 of the dashboard are two labels, both documented

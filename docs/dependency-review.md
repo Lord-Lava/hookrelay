@@ -2094,3 +2094,45 @@ which found nothing left to cover), D-A22, D-A23, D-A24, D-A25 and D-A26 are eac
 Not verified: a TLS handshake with `smtp.resend.com` (outbound 465 and 587 are blocked on the
 development network), any email sent through Resend, the linux/amd64 build of the image,
 `verify-egress.sh` on a host, and the live smoke with backend and dashboard images of this commit.
+
+## Developer documentation deploy: Wrangler - 2026-12-15 (step DD.5 of DEVELOPER_DOCS_PLAN.md)
+
+Admission of Cloudflare's CLI for the two deploy jobs of `.github/workflows/docs-deploy.yml` (Section
+8.6, D-DD20). It lives in its own project, `docs-site/deploy/` (`package.json`, `package-lock.json`,
+`.npmrc`, `.nvmrc`), so the deploy jobs install exactly this tree and nothing of the site's: a
+compromised build tool of the site can never run where the Cloudflare token is. The deploy jobs check
+out only `docs-site/deploy` (sparse), run `npm ci --ignore-scripts` with `NPM_CONFIG_USERCONFIG=/dev/null`
+and call `node_modules/.bin/wrangler pages deploy` by path from an empty working directory, on a tree
+whose SHA-256 the build job recorded (`scripts/test_docs_deploy_isolation.py` keeps all of this).
+Registry metadata, advisories and signatures were read on 2026-12-15 from `https://registry.npmjs.org/`
+and the GitHub API.
+
+**Lock file.** Resolved with npm 11.21.3 in the pinned `node:26.15.0-alpine3.24` image against the
+public registry, the user configuration disabled (`--registry=https://registry.npmjs.org/`,
+`--ignore-scripts`). 136 entries, lockfileVersion 3, every `resolved` URL on the public registry with
+one sha512 integrity; 60 of them are optional platform binaries. `scripts/check-docs-site.py` applies
+the site's lock-file and licence policy to it (rules 1 to 5, 7, 8 and 10) and rule 11 (exactly the one
+dependency, no scripts, an `.npmrc` with `ignore-scripts=true` and the public registry);
+`scripts/check-stack-versions.py` tracks Wrangler and the project's Node.js and npm; Dependabot
+proposes updates for `/docs-site/deploy` on their own.
+
+### Direct dependencies
+
+| Package | Version | Scope | Licence | Source and publisher | Published | Use and notes |
+|---|---|---|---|---|---|---|
+| `wrangler` | 4.173.1 | deploy | MIT OR Apache-2.0 | github.com/cloudflare/workers-sdk (`packages/wrangler`), Cloudflare; published by GitHub Actions through npm trusted publishing (OIDC), provenance attestation | 2026-12-10 | `wrangler pages deploy` of the checked upload to the project of `vars.CLOUDFLARE_PAGES_PROJECT`, Direct Upload. Newest release on 2026-12-15. `engines.node >=22.19.0`; the deploy jobs use Node.js 26.15.0 (`docs-site/deploy/.nvmrc`). Measured offline in the pinned image after `npm ci --ignore-scripts`: `wrangler pages deploy --help` works, and a deploy without credentials stops at the missing `CLOUDFLARE_API_TOKEN`, so no install script is needed. Advisories (GitHub, npm ecosystem): five published, none affecting this version; the closest, GHSA-36p8-mvp6-cv38 (high, OS command injection in `wrangler pages deploy` through its arguments, affected `>= 2.0.15, < 3.114.17`), is fixed, and the deploy step passes only a validated 40-character SHA as `--commit-hash` and a literal branch name. `npm audit`: 0 vulnerabilities in the 136 entries. Security policy: the repository's `SECURITY.md` points to Cloudflare's `security.txt` for reports. |
+
+### Checklist (AGENTS.md section 4.1)
+
+| Item | Record |
+|---|---|
+| Identity | `wrangler` from `https://registry.npmjs.org/` only (lock-file `resolved` URLs); the name, repository and publisher agree with Cloudflare's Direct Upload with CI guide, which uses `wrangler pages deploy`. |
+| Maintainer health | Cloudflare's workers-sdk monorepo, eight Wrangler releases between 2026-11-29 and 2026-12-10; published only from its GitHub Actions workflow through npm trusted publishing (the registry's `_npmUser` is the OIDC publisher, maintainer `wrangler-publisher`); a security policy (`SECURITY.md`, pointing to Cloudflare's `security.txt`). |
+| Compatibility | Node.js 26.15.0 and npm 11.21.3 in the pinned image: `npm ci --ignore-scripts` and `npm ls --all` exit 0; `wrangler pages deploy --help` lists `--project-name`, `--branch` and `--commit-hash`, the flags the deploy step uses. A real upload is not run before DD.5's first deployment (acceptance criteria 1 to 3 need real deployments). |
+| Vulnerabilities | `npm audit` (2026-12-15): 0 at any severity. GitHub advisories for `wrangler`: none open for 4.173.1 (above). |
+| Licence | The 136 entries: MIT 90, Apache-2.0 21, LGPL-3.0-or-later 10, `MIT OR Apache-2.0` 5, `Apache-2.0 AND LGPL-3.0-or-later` 3, BSD-2-Clause 2, `Apache-2.0 AND LGPL-3.0-or-later AND MIT` 1, CC0-1.0 1 (`@speed-highlight/core`, Wrangler's error-output highlighter), BSD-3-Clause 1, ISC 1, 0BSD 1. Every LGPL entry is one of sharp's optional libvips binaries (Miniflare's image support), never loaded by `pages deploy`. Nothing of the tree is published or shipped: it runs only in the deploy jobs. This record does not decide legal compatibility (Q-A04). |
+| Transitive footprint | 136 lock entries, of which 80 are installed on Linux arm64 (`npm audit signatures` counts them; the other entries are other platforms' binaries). Wrangler brings Miniflare and `workerd` (the local runtime of `wrangler dev`, unused by `pages deploy`), esbuild (bundling of `_worker.js` and `functions/`, which the deploy never has), `undici`, the `cloudflare` API client and `unenv`. |
+| Alternatives | Calling the Pages Direct Upload API with `curl` from the deploy step: no dependency, but it re-implements Wrangler's upload protocol (content hashing, the upload-token exchange, the manifest) in shell inside the job that holds the token, which Cloudflare does not document as a stable interface for clients; not chosen. `cloudflare/wrangler-action`: a JavaScript action that installs Wrangler itself (an `npx` download at run time, outside the lock file); not chosen. |
+| Install scripts | `esbuild`, `workerd` and `fsevents` declare one; they are on the deploy project's allowlist in `scripts/check-docs-site.py` and never run (`ignore-scripts=true` in `docs-site/deploy/.npmrc`, `npm ci --ignore-scripts` in the deploy jobs). `esbuild`'s and `workerd`'s scripts only fetch or verify a platform binary that the matching optional package already supplies. |
+| Provenance | sha512 `integrity` for every entry; `npm audit signatures` (2026-12-15, the installed Linux arm64 tree): 80 packages with verified registry signatures, 24 with verified provenance attestations, `wrangler` among them. No `overrides`, `legacy-peer-deps` or `force`. |
+| Owner and review | The maintainer; reviewed at every Wrangler update (Dependabot, outside any group), and the deploy token's scope is re-checked then (the runbook). |

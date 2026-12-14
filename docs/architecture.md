@@ -5310,11 +5310,13 @@ Evidence and release facts: [dependency-review.md](dependency-review.md#nodejs-2
 with the maintainer decisions D-DD01 to D-DD30 (D-DD18, the D-DD15 amendment and D-DD30 of
 2026-12-12) and D-DD31 to D-DD36 of step DD.2, which the maintainer confirmed on 2026-12-14 (D-DD32
 as an AGENTS.md section 2.1 exception); step DD.5 amends it for hosting
-and the CSP as deployed. Admission records:
+and the CSP as deployed (the amendment below). Admission records:
 [dependency-review.md](dependency-review.md#developer-documentation-site---2026-12-11-step-dd1-of-developer_docs_planmd)
 (DD.1) and
 [dependency-review.md](dependency-review.md#developer-documentation-site-eslint-and-lighthouse---2026-12-13-step-dd2-of-developer_docs_planmd)
-(DD.2);
+(DD.2) and
+[dependency-review.md](dependency-review.md#developer-documentation-deploy-wrangler---2026-12-15-step-dd5-of-developer_docs_planmd)
+(DD.5, Wrangler);
 commands: [docs-site/README.md](../docs-site/README.md).
 
 *Context.* Customers need documentation that is correct for the release they use, that never
@@ -5388,6 +5390,47 @@ byte budget of the plan's Section 10, through Lighthouse's Node API without Ligh
 amendment; the admissions and decisions D-DD31 and D-DD32, which the maintainer confirmed on
 2026-12-14, the latter as an AGENTS.md section 2.1 exception, are in
 [dependency-review.md](dependency-review.md) and the plan).
+
+*Amendment (step DD.5, 2026-12-15): hosting and headers as deployed.* Only the maintainer deploys,
+by dispatching `.github/workflows/docs-deploy.yml` on `main` (D-DD25: `release.yml` does not start
+it). Its jobs: `guard` (inputs read only through `env`; the tag and an optional erratum commit
+resolved and proven on `main`; an erratum may change only `docs-site/src/content/`,
+`docs-site/samples/` and the unused `docs-site/deploy/`, and is reviewed as code, because MDX pages
+import components and run at build time; the build date is the docs commit's committer date, so a redeploy builds the
+same bytes), `quickstart-evidence` (`actions: read`: a successful Verify run of the docs commit's push
+whose `docs-site-quickstart` and `build` jobs passed), `gates` (the reusable gates with the docs commit
+and the release's contract, no secrets), `build` (which builds the upload from repository code, with
+`contents: read` and no secret, as the gates and the check jobs also run repository code without one: `scripts/build-release.sh`, the kept older versions downloaded from
+their releases and checked against the served `versions.json`, Trivy's secret scan of the combined
+tree, the upload and the release artefact as this run's artifacts), `deploy-preview` and
+`deploy-production` (`docs-prod`, each behind the required reviewer: a sparse checkout of the
+workflow's own `docs-site/deploy/`, Wrangler 4.173.1 from its own lock file installed with
+`npm ci --ignore-scripts`, this run's upload checked against `build`'s SHA-256 and unpacked by the
+shell, and `wrangler pages deploy` from an empty working directory to the branch `release-check`,
+then to `main`), `check-preview` and `check-production` (the post-deploy check,
+`docs-site/scripts/check-deployment.ts`: every file of the upload at its served path, its bytes, its
+headers by host and path, and, whatever the upload says, Section 9's headers and a policy with
+exactly its directives and static sources, `noindex`, the served `release.json` and `versions.json`), and
+`attach-artefact` (the only `contents: write` job, without a checkout: the release artefact and its
+`.sha256` attached to the release, replaced only by an erratum). `scripts/test_docs_deploy_isolation.py`
+holds the triggers, permissions, environments, the deploy jobs' six-step allowlist (step 5 and the
+Wrangler command exactly), the secret uses, the input handling, the checkouts and the pins, after
+refusing any YAML form outside the subset its reader reads correctly (fail closed), and runs in
+Verify's `checks` job; the gates' `docs-site-deploy-tools` job audits the Wrangler tree. There is no
+automatic rollback: Wrangler has no Pages rollback command, so the runbook
+(`docs/runbooks/docs-site-deploy-rollback.md`) rolls back in the dashboard, and an automatic job
+waits until Cloudflare's rollback API has been verified. The policy itself is unchanged; the
+generated `_headers` adds, after the root rules, `X-Robots-Tag: noindex` for the project's
+`pages.dev` host and its per-deployment and branch-alias hosts (detaching the root's value first),
+so they stay `noindex` after the launch, and until the launch (#75, DD.6: `docs-site/src/launch.ts`)
+every release build sends `noindex` on every host, with Lighthouse skipping only its `is-crawlable`
+audit for such a build. Additions to the threat model: (4) the build job reads the served
+`versions.json` from the project's `pages.dev` host, accepting a redirect only to the docs host, and
+an older artefact is used only when its SHA-256 equals both its `.sha256` file and that manifest, so
+a tampered release asset is refused, though whoever controls the deployment controls the manifest
+too; (5) the only job that can write to the repository's releases checks out nothing and runs only
+`gh` on this run's artifact. The nightly check of `release.json` named in (2) is not implemented
+yet; it needs the custom domain and is PROPOSED for after DD.5's acceptance criterion 2.
 
 ## ADR-040: On-host monitoring in every environment, with email alerting
 

@@ -35,8 +35,11 @@
 // with scores is judged on its first measurement, so a low score is never retried
 // (auditWithRetries). A page whose every attempt fails at runtime fails with the page and the code.
 //
-// An unreleased preview is noindex by design (Section 8.3), so Lighthouse's is-crawlable audit is
-// skipped for a preview build only; every other audit counts. Section 10 budgets compressed
+// A build that is noindex by design skips Lighthouse's is-crawlable audit, and only such a build: an
+// unreleased preview (Section 8.3), an archived copy, and every release build before the launch
+// (src/launch.ts; DD.5 deploys noindex until DD.6, the reviewed rule of DD.2's note for DD.5). The
+// build's release.json says which (`indexable`), so the audit and the served headers always agree;
+// every other audit counts. Section 10 budgets compressed
 // JavaScript, so the JavaScript bytes are each script's gzip-compressed body (what the server sends);
 // Lighthouse's own transfer sizes also count each response's HTTP/1.1 headers, the 1.9 KB policy
 // header included, which HTTP/2 compresses on the host. The total transfer budget uses Lighthouse's
@@ -73,20 +76,31 @@ async function freePort(): Promise<number> {
  */
 export const LIGHTHOUSE_BLANK_PATH = '/__lighthouse-blank__/';
 
-/** The audits skipped for a build: is-crawlable for a preview (see the header). */
-export function skippedAudits(preview: boolean): string[] {
-  return preview ? ['is-crawlable'] : [];
+/** The audits skipped for a build: is-crawlable for a build that is noindex by design (see the header). */
+export function skippedAudits(indexable: boolean): string[] {
+  return indexable ? [] : ['is-crawlable'];
 }
 
 /**
  * The Lighthouse flags of one audit on `origin` through the browser's debugging `port`: Section 10's
  * categories, the build's skipped audits, and a blank page on the audited origin (see the header).
  */
-export function lighthouseFlags(origin: string, port: number, preview: boolean): {
+export interface AuditSettings {
+  indexable: boolean;
+  skippedAudits: string[];
+}
+
+/** What a run audits, from the build's release.json: its indexable flag decides the skipped audit, never its preview flag. */
+export function auditSettings(release: Readonly<Record<string, unknown>>): AuditSettings {
+  if (typeof release.indexable !== 'boolean') throw new Error('does not say whether the build is indexable; rebuild the site');
+  return { indexable: release.indexable, skippedAudits: skippedAudits(release.indexable) };
+}
+
+export function lighthouseFlags(origin: string, port: number, indexable: boolean): {
   port: number; output: 'json'; logLevel: 'error'; onlyCategories: string[]; skipAudits: string[]; blankPage: string;
 } {
   return { port, output: 'json', logLevel: 'error', onlyCategories: Object.keys(MINIMUM_SCORES),
-    skipAudits: skippedAudits(preview), blankPage: `${origin}${LIGHTHOUSE_BLANK_PATH}` };
+    skipAudits: skippedAudits(indexable), blankPage: `${origin}${LIGHTHOUSE_BLANK_PATH}` };
 }
 
 /**
@@ -176,7 +190,7 @@ export async function auditWithRetries(route: string, run: LighthouseRun,
   return { result: failure!, attempts: 1 + MAX_EXTRA_ATTEMPTS };
 }
 
-async function audit(dist: string, routes: string[], preview: boolean): Promise<{ problems: string[]; summary: object[] }> {
+async function audit(dist: string, routes: string[], indexable: boolean): Promise<{ problems: string[]; summary: object[] }> {
   if (readRegularFile(path.join(dist, LIGHTHOUSE_BLANK_PATH, 'index.html')) !== null) {
     throw new Error(`lighthouse: ${LIGHTHOUSE_BLANK_PATH} is a route of the build; the runner's blank page would hide it`);
   }
@@ -194,7 +208,7 @@ async function audit(dist: string, routes: string[], preview: boolean): Promise<
     for (const route of routes) {
       // Each run connects to the browser and opens a new page of its own (Lighthouse's Node API).
       const { result, attempts } = await auditWithRetries(route, async () => (await lighthouse(`${origin}${route}`,
-        lighthouseFlags(origin, debuggingPort, preview)))?.lhr as unknown as LighthouseResult | undefined);
+        lighthouseFlags(origin, debuggingPort, indexable)))?.lhr as unknown as LighthouseResult | undefined);
       const pageProblems = lighthouseProblems(route, result, (url) => compressedBodyBytes(dist, origin, url));
       problems.push(...pageProblems);
       const name = route === '/' ? 'index' : route.replace(/^\/|\/$/g, '').replace(/[/.]/g, '_');
@@ -219,7 +233,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (values['self-test']) {
     const fixture = path.join(SITE_ROOT, 'build', 'lighthouse-fixture');
     writeOverBudgetFixture(fixture);
-    const { problems } = await audit(fixture, ['/'], false);
+    const { problems } = await audit(fixture, ['/'], true);
     for (const problem of problems) console.log(`expected: ${problem}`);
     const caught = problems.some((problem) => /performance score/.test(problem))
       && problems.some((problem) => /bytes of JavaScript/.test(problem));
@@ -229,12 +243,18 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (release === null) {
     return report('lighthouse', [`lighthouse: ${values.dist} has no release.json; build the site first`]);
   }
-  const preview = (JSON.parse(release.toString('utf8')) as { preview: boolean }).preview;
+  const releaseFile = JSON.parse(release.toString('utf8')) as Record<string, unknown>;
+  let settings: AuditSettings;
+  try {
+    settings = auditSettings(releaseFile);
+  } catch (error) {
+    return report('lighthouse', [`lighthouse: ${values.dist}/release.json ${(error as Error).message}`]);
+  }
   const sources = loadPublicSources();
   // The pages of the build's release only (their since and until, Section 8.3).
   const routes = [...pagesInRelease(sources, builtTag(values.dist)).map((page) => page.route), ...sources.generatedRoutes];
-  const { problems, summary } = await audit(path.resolve(values.dist), routes, preview);
-  writeFileSync(path.join(OUT, 'summary.json'), JSON.stringify({ preview, skippedAudits: skippedAudits(preview), pages: summary }, null, 2) + '\n');
+  const { problems, summary } = await audit(path.resolve(values.dist), routes, settings.indexable);
+  writeFileSync(path.join(OUT, 'summary.json'), JSON.stringify({ preview: releaseFile.preview, ...settings, pages: summary }, null, 2) + '\n');
   return report('lighthouse', problems);
 }
 
