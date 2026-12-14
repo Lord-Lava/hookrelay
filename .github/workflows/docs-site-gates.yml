@@ -39,7 +39,7 @@ on:
         type: string
         default: ''
       docs_commit:
-        description: 'Full SHA of the docs commit to check out and build (empty: the calling run''s commit); docs-deploy.yml passes guard''s docs_sha'
+        description: 'Full SHA of the docs commit to check out and build (empty: the calling run''s commit); the documentation deploy passes its guard''s docs_sha'
         required: false
         type: string
         default: ''

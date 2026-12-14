@@ -297,6 +297,12 @@ def problems_of(texts):
         problems.append(f'{DEPLOY}: top-level keys {top_level}, expected exactly name, on, permissions, concurrency and jobs '
                         '(a workflow-level env or defaults would reach the deploy step)')
 
+    # Tag safety (D-DD25): no other workflow starts or names the docs deploy outside its comments, so a
+    # tag, a release or a Release run never depends on Cloudflare
+    for name, text in texts.items():
+        if name != DEPLOY and any('docs-deploy' in line for line in code_lines(text)):
+            problems.append(f'{name}: starts or names docs-deploy.yml outside a comment')
+
     # Rule 1
     for name, text in texts.items():
         for string in PROTECTED_STRINGS:
@@ -775,6 +781,15 @@ class DocsDeployIsolationTest(unittest.TestCase):
         for case, fragment, texts in cases:
             with self.subTest(case):
                 self.assertViolation(texts, fragment)
+
+    # ==================== TAG SAFETY (v0.4.0) ====================
+
+    def test_givenReleaseWorkflowThatStartsTheDocsDeploy_whenChecked_thenFails(self):
+        # Given: release.yml dispatching docs-deploy.yml after a release (D-DD25 forbids it)
+        texts = mutated('release.yml', '    steps:\n', '    steps:\n      - run: gh workflow run docs-deploy.yml -f release_tag=v0.4.0\n')
+
+        # Then
+        self.assertViolation(texts, 'release.yml: starts or names docs-deploy.yml')
 
 if __name__ == '__main__':
     unittest.main()

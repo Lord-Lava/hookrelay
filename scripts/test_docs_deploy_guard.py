@@ -9,6 +9,7 @@ not later than the tag or that changes more than the pages and samples, a tree w
 and the outputs of an accepted run.
 """
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,16 @@ DD5_FILES = ('docs-site/scripts/build-release.sh', 'docs-site/scripts/check-depl
 IDENTITY = {'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.invalid',
             'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.invalid',
             'GIT_AUTHOR_DATE': '2026-12-14T10:00:00+05:30', 'GIT_COMMITTER_DATE': '2026-12-14T10:00:00+05:30'}
+
+
+LAUNCH_TS = '// Whether the developer documentation has launched.\nexport const launched = {};\n'
+
+
+def launch_record(passed=12, verdict='PASS', review='APPROVE by A. Reviewer on 2026-12-20'):
+    """A launch record with `passed` of the 12 criteria at PASS, its verdict and review lines."""
+    rows = [f'| {number} | Criterion {number}. | Evidence. | {"PASS" if number <= passed else "Pending (deployment)"} |' for number in range(1, 13)]
+    return '\n'.join(['# Launch record', '', f'Verdict: {verdict}', '', '| # | Criterion | Evidence | State |', '|---|---|---|---|',
+                      *rows, '', f'Independent review: {review}' if review else 'Independent review: not yet', ''])
 
 
 def guard_script():
@@ -36,6 +47,8 @@ class DocsDeployGuardTest(unittest.TestCase):
         self.git('init', '-q', '-b', 'main')
         for file in DD5_FILES + ('docs-site/src/content/docs/index.mdx', 'docs-site/samples/curl/x.sh', 'docs-site/scripts/lint.ts'):
             self.write(file, f'{file}\n')
+        self.write('docs-site/src/launch.ts', LAUNCH_TS.format('false'))
+        self.write('docs/verification/developer-docs-launch.md', launch_record(passed=0, verdict='NOT RUN', review=None))
         self.tag_sha = self.commit('release')
         self.git('tag', 'v0.3.3')
         self.publish()
@@ -172,6 +185,85 @@ class DocsDeployGuardTest(unittest.TestCase):
         self.assertNotEqual(0, status, log)
         self.assertIn('has no docs-site/scripts/check-deployment.ts; only a release with step DD.5 can be deployed', log)
 
+
+    # ==================== THE LAUNCH ERRATUM (DD.6) ====================
+
+    def launch(self, launched='true', record=None, extra=None):
+        """A main commit after the tag that sets the launch state, with the launch record."""
+        self.write('docs-site/src/launch.ts', extra if extra is not None else LAUNCH_TS.format(launched))
+        self.write('docs/verification/developer-docs-launch.md', record if record is not None else launch_record())
+        erratum = self.commit('launch')
+        self.publish()
+        return erratum
+
+    def test_givenLaunchErratumWithAPassedApprovedRecord_whenGuarded_thenAcceptedWithoutANewRelease(self):
+        # Given: the only non-content change since the tag is launched = false -> true
+        erratum = self.launch()
+
+        # When
+        status, outputs, log = self.run_guard(docs_commit=erratum)
+
+        # Then
+        self.assertEqual(0, status, log)
+        self.assertEqual(erratum, outputs['docs_sha'])
+        self.assertIn('a launch erratum', log)
+
+    def test_givenLaunchErratumWithoutAFullyPassedApprovedRecord_whenGuarded_thenRefused(self):
+        cases = {
+            "the launch record does not say 'Verdict: PASS'": launch_record(verdict='NOT RUN'),
+            'the launch record has no independent APPROVE': launch_record(review=None),
+            'the launch record has 11 of the 12 criteria of Section 12 at PASS': launch_record(passed=11),
+        }
+        for expected, record in cases.items():
+            with self.subTest(expected):
+                self.tearDown()
+                self.setUp()
+                status, _, log = self.run_guard(docs_commit=self.launch(record=record))
+                self.assertNotEqual(0, status, log)
+                self.assertIn(expected, log)
+
+    def test_givenLaunchFileChangedOtherwiseOrBackToFalse_whenGuarded_thenRefused(self):
+        # Given: a launch.ts change that is more than the one line
+        status, _, log = self.run_guard(docs_commit=self.launch(extra=LAUNCH_TS.format('true') + 'export const also = 1;\n'))
+        self.assertNotEqual(0, status, log)
+        self.assertIn("a launch erratum changes only the line 'export const launched = false;'", log)
+
+        # And: a release tagged after the launch, and an erratum that would unlaunch it
+        self.tearDown()
+        self.setUp()
+        self.write('docs-site/src/launch.ts', LAUNCH_TS.format('true'))
+        self.commit('launched release')
+        self.git('tag', 'v0.4.1')
+        status, _, log = self.run_guard('v0.4.1', self.launch(launched='false'))
+        self.assertNotEqual(0, status, log)
+        self.assertIn("a launch erratum changes only the line 'export const launched = false;'", log)
+
+    def test_givenLaunchStateChangedAndChangedBackSinceTheTag_whenGuarded_thenRefused(self):
+        # Given: a launch erratum on main, then a later main commit that sets it back to false
+        self.launch()
+        unlaunched = self.launch(launched='false')
+
+        # When
+        status, _, log = self.run_guard(docs_commit=unlaunched)
+
+        # Then
+        self.assertNotEqual(0, status, log)
+        self.assertIn('the launch state changed since v0.3.3 and was set back; an erratum never unlaunches', log)
+
+    def test_givenTheCommittedLaunchRecord_whenUnfilledOrFilledIn_thenRefusedOrAccepted(self):
+        # Given: the repository's own template, as committed, and the same record filled in
+        template = (Path(__file__).resolve().parent.parent / 'docs' / 'verification' / 'developer-docs-launch.md').read_text(encoding='utf-8')
+        filled = re.sub(r'(?m)^(\| (?:1[0-2]|[1-9]) \|.*\| )[^|]+( \|)$', r'\1PASS\2', template)
+        filled = filled.replace('Verdict: NOT RUN', 'Verdict: PASS').replace(
+            'Independent review: not yet', 'Independent review: APPROVE by A. Reviewer on 2026-12-20')
+
+        # Then
+        status, _, log = self.run_guard(docs_commit=self.launch(record=template))
+        self.assertNotEqual(0, status, log)
+        self.tearDown()
+        self.setUp()
+        status, _, log = self.run_guard(docs_commit=self.launch(record=filled))
+        self.assertEqual(0, status, log)
 
 if __name__ == '__main__':
     unittest.main()

@@ -159,6 +159,28 @@ Each item is a setting outside the repository; record the date in the table at t
 noindex` everywhere and Lighthouse skips only its `is-crawlable` audit for them. The `pages.dev`
 hosts keep `noindex` after the launch too (`docs-site/src/headers.template`).
 
+### The launch erratum (DD.6)
+
+The launch removes `noindex` from latest without a new release. Steps:
+
+1. **The pull request.** Open a reviewed pull request to `main` whose only change outside the
+   pages, samples and deploy project is one line of `docs-site/src/launch.ts`:
+   `export const launched = false;` becomes `export const launched = true;`.
+2. **The launch record.** In the same commit, `docs/verification/developer-docs-launch.md` must
+   say `Verdict: PASS`, have all 12 criteria at `PASS`, and have the line
+   `Independent review: APPROVE by NAME on YYYY-MM-DD`.
+3. **The dispatch.** Dispatch "Docs deploy" with the release tag and that commit as `docs_commit`.
+4. **Approvals.** Approve both deploy jobs as for every run.
+
+The guard refuses anything else, and it refuses any erratum that would set the launch back to
+`false`. Afterwards, check:
+
+- `curl -sSI https://docs.hook-relay.dev/ | grep -i robots` prints nothing;
+- `curl -sSI https://release-check.hookrelay-docs.pages.dev/ | grep -i robots` still shows `noindex`.
+
+Hold any other `docs-site/` change to `main` (Dependabot's included) until this run has passed.
+Such a change blocks every erratum of the release, the launch included.
+
 ### Roll back production (no rebuild)
 
 Cloudflare promotes a previous successful production deployment without rebuilding. Wrangler 4.173.1

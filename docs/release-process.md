@@ -251,6 +251,79 @@ its entry, so a missing entry never blocks product work either; the documentatio
 build of that tag fails. An erratum never changes the changelog (Section 8.3), so a tag without its
 entry is not documented, and the next release documents both.
 
+
+## v0.4.0 milestone
+
+v0.4.0 ships the transactional email (#105), Keycloak's SMTP through Resend (#118), the delivery
+wire details (#125), the dark-first dashboard (#124) and the developer documentation's builds and
+deploy (DD.4 and DD.5).
+
+**The order of the merges.** #123, then #125, then #124, then DD.4, then DD.5. The tag goes on DD.5's
+merge commit.
+
+**What the milestone needs.** The **tag** waits only for the pre-tag items. The **milestone** is
+complete only after the post-release items, ending with DD.6's PASS ([DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md),
+step DD.6). Nothing here waits for itself:
+
+1. DD.5 is merged.
+2. v0.4.0 is tagged.
+3. The documentation is deployed to `pages.dev`.
+4. The custom domain is attached.
+5. DD.6's live criteria and its independent review are done.
+6. The launch erratum runs.
+7. The milestone is complete.
+
+The Phase 9 and R9.2 requirements are unchanged.
+
+### Pre-tag
+
+- Every pull request above is merged in that order, and Verify passed on `main` at DD.5's merge commit.
+- The tag preparation of this document: the notes file (`scripts/check-release-notes.sh v0.4.0`)
+  and the changelog entry `docs-site/src/content/docs/changelog/v0.4.0.md`.
+- In parallel, and not blocking the tag, the maintainer's setup for the documentation
+  (`dd6-maintainer-actions.md`, part A):
+  - the Cloudflare project and token;
+  - `docs-prod`, with its required reviewer and with "Allow administrators to bypass" off;
+  - private vulnerability reporting;
+  - the support mailbox;
+  - the decisions on criterion 9 and Q-DD09;
+  - the people for the timed sessions, the accessibility review and the rollback rehearsal.
+
+### Tag
+
+`git tag v0.4.0` on DD.5's merge commit, as above. `release.yml` needs no Cloudflare credential or
+variable: the documentation deploy is `workflow_dispatch` only.
+
+### Post-release
+
+1. **The documentation deploy.** After Verify's push run of the tagged commit has passed, the maintainer dispatches "Docs deploy" with
+   `release_tag` = `v0.4.0`.
+   - They approve `deploy-preview`, then `deploy-production`, and the post-deploy checks pass on
+     `pages.dev`.
+   - The release artefact is then attached to the release
+     ([docs-site-deploy-rollback.md](runbooks/docs-site-deploy-rollback.md)).
+2. **The custom domain.**
+   - The maintainer attaches `docs.hook-relay.dev` to the project and adds its CNAME at Name.com.
+   - The post-deploy check passes on `https://docs.hook-relay.dev`.
+   - Then the maintainer adds the Bulk Redirect without subdomains.
+3. **DD.6's live criteria.** Fill them in `docs/verification/developer-docs-launch.md`:
+   - the timed quickstart sessions;
+   - the manual accessibility review;
+   - criteria 9 and 10;
+   - the certificate;
+   - the rollback and deletion rehearsal, by someone other than the runbook's author.
+4. **The independent review** of the launch record: APPROVE.
+5. **The launch erratum.** A reviewed pull request that changes only `launched = false` to `true` in
+   `docs-site/src/launch.ts`, with the passed record in the same commit.
+   - It is dispatched with `release_tag` = `v0.4.0` and `docs_commit` = that commit.
+   - Every gate runs again. Afterwards latest is indexable on the custom domain, and `pages.dev`
+     stays `noindex`.
+   - **Until then, hold every other `docs-site/` change to `main`** outside the pages, samples and
+     deploy project, Dependabot's included. Such a change blocks every erratum of v0.4.0, the launch
+     erratum included, until the next release.
+6. **The milestone is complete** when DD.6 records PASS and the launch run passed. Only then may
+   external customers be onboarded (D-DD17).
+
 ## Dry run
 
 A manual run defaults to `dry_run: true`. It builds the image, runs the Trivy gate, the compose

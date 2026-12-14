@@ -89,6 +89,27 @@ jobs:
             git merge-base --is-ancestor "$release_sha" "$docs_sha" || fail "docs_commit $docs_sha is not later than $RELEASE_TAG"
             outside=$(git diff --name-only --no-renames "$release_sha" "$docs_sha" -- docs-site/ \
               | grep -Ev '^docs-site/(src/content|samples|deploy)/' || true)
+            launch_file=docs-site/src/launch.ts
+            if [ "$outside" = "$launch_file" ]; then
+              # A launch erratum (DD.6): the one-line change launched = false -> true, and the launch
+              # record of the same commit says PASS, with all 12 criteria of Section 12 at PASS and the
+              # independent reviewer's APPROVE. Nothing else of the build changes, and every gate runs.
+              change=$(git diff --no-renames -U0 "$release_sha" "$docs_sha" -- "$launch_file" | grep -E '^[-+]' | grep -Ev '^(---|[+][+][+]) ' || true)
+              [ "$change" = "$(printf '%s\n%s' '-export const launched = false;' '+export const launched = true;')" ] \
+                || fail "a launch erratum changes only the line 'export const launched = false;' of $launch_file to 'export const launched = true;'"
+              record=$(git show "$docs_sha:docs/verification/developer-docs-launch.md" 2>/dev/null) \
+                || fail "a launch erratum needs docs/verification/developer-docs-launch.md in the same commit"
+              grep -qx 'Verdict: PASS' <<<"$record" || fail "the launch record does not say 'Verdict: PASS'"
+              grep -Eqx 'Independent review: APPROVE by [^ ].* on [0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$record" \
+                || fail "the launch record has no independent APPROVE"
+              passed=$(grep -Ec '^[|] (1[0-2]|[1-9]) [|].*[|] PASS [|]$' <<<"$record" || true)
+              [ "$passed" = 12 ] || fail "the launch record has $passed of the 12 criteria of Section 12 at PASS"
+              echo "guard: a launch erratum of $RELEASE_TAG (launched = true)"
+              outside=''
+            elif [ -n "$(git log --format=%H "$release_sha..$docs_sha" -- "$launch_file")" ] \
+              && git diff --quiet "$release_sha" "$docs_sha" -- "$launch_file"; then
+              fail "the launch state changed since $RELEASE_TAG and was set back; an erratum never unlaunches"
+            fi
             [ -z "$outside" ] || fail "an erratum changes only docs-site/src/content/ and docs-site/samples/, not: $(echo "$outside" | tr '\n' ' ')"
           fi
           # The first deployable release is the first whose docs-site/ has the deploy contract (DD.5).
