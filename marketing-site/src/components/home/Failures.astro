@@ -1,0 +1,55 @@
+---
+// Chapter 3, "Failures stay where you can see them.": the screenshot frame leads (reversed
+// composition), the text follows. The frame waits for the DD.3 capture; it is never a drawn screen.
+import ChapterIndex from '../ChapterIndex.astro';
+import ScreenshotPlate from '../ScreenshotPlate.astro';
+import { routes } from '../../config/site.ts';
+import { failures as f } from '../../content/home.ts';
+---
+
+<section class="section" id="failures" aria-labelledby="failures-heading">
+  <div class="wrap">
+    <ChapterIndex n={3} name={f.chapter.text} of={f.of.text} />
+    <div class="failures__grid">
+      <div class="failures__shot">
+        <ScreenshotPlate number={f.screenshotLabel.text} title={f.screenshotTitle.text} pending={f.screenshotPending.text}
+          alt={f.screenshotAlt.text} callouts={f.callouts.map((callout) => callout.text)} />
+      </div>
+      <div class="failures__text">
+        <h2 id="failures-heading" class="display-2">{f.heading.text}</h2>
+        <p class="section__lead">{f.lead.text}</p>
+        <ul class="points">
+          {f.points.map((point) => <li>{point.text}</li>)}
+        </ul>
+        <p><a class="more" href={`${routes.howItWorks}#replay`}>{f.more.text}</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .failures__grid {
+    display: grid;
+    gap: var(--hr-space-10) var(--hr-gutter);
+  }
+
+  .failures__text {
+    order: -1;
+  }
+
+  @media (min-width: 64em) {
+    .failures__grid {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      align-items: center;
+    }
+
+    .failures__shot {
+      grid-column: 1 / span 7;
+    }
+
+    .failures__text {
+      order: 0;
+      grid-column: 9 / -1;
+    }
+  }
+</style>

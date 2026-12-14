@@ -1,27 +1,28 @@
 ---
 // Dark / Light / System (plan 5.6). Hidden until src/scripts/theme-control.ts runs.
+import { chrome } from '../content/chrome.ts';
+
+const t = chrome.theme;
 ---
 
 <theme-control hidden>
-  <div class="theme" role="group" aria-label="Colour theme">
-    <button type="button" data-theme-value="dark" aria-pressed="true" title="Dark">
+  <div class="theme" role="group" aria-label={t.group.text}>
+    <button type="button" data-theme-value="dark" aria-pressed="true" title={t.dark.text}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 10.1A5.6 5.6 0 0 1 5.9 2.8a5.6 5.6 0 1 0 7.3 7.3Z" /></svg>
-      <span class="visually-hidden">Dark</span>
+      <span class="visually-hidden">{t.dark.text}</span>
     </button>
-    <button type="button" data-theme-value="light" aria-pressed="false" title="Light">
+    <button type="button" data-theme-value="light" aria-pressed="false" title={t.light.text}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" /><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" /></svg>
-      <span class="visually-hidden">Light</span>
+      <span class="visually-hidden">{t.light.text}</span>
     </button>
-    <button type="button" data-theme-value="system" aria-pressed="false" title="System">
+    <button type="button" data-theme-value="system" aria-pressed="false" title={t.system.text}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="8.5" rx="1" /><path d="M5.5 14h5M8 11.5V14" /></svg>
-      <span class="visually-hidden">System</span>
+      <span class="visually-hidden">{t.system.text}</span>
     </button>
   </div>
 </theme-control>
 
-<script>
-  import '../scripts/theme-control.ts';
-</script>
+<script src="../scripts/theme-control.ts"></script>
 
 <style>
   .theme {

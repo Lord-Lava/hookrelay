@@ -1,0 +1,87 @@
+---
+// The playground entry point: a full-width band. MW.3 fills the playground with the interactive
+// scenarios; this band only describes and links.
+import { calls } from '../../config/site.ts';
+import { chrome } from '../../content/chrome.ts';
+import { playgroundEntry as p } from '../../content/home.ts';
+---
+
+<section class="band" aria-labelledby="playground-heading">
+  <div class="wrap band__grid">
+    <div>
+      <h2 id="playground-heading" class="display-2">{p.heading.text}</h2>
+      <p class="section__lead">{p.body.text}</p>
+      <p class="band__action">
+        <a class="button button--secondary" href={calls.secondary}>
+          <svg class="button__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9l7-4.5z" /></svg>
+          {chrome.secondaryCta.text}
+        </a>
+      </p>
+    </div>
+    <ol class="scenarios">
+      {p.scenarios.map((scenario, index) => (
+        <li><span class="scenarios__n">{chrome.numerals[index]!.text}</span>{scenario.text}</li>
+      ))}
+    </ol>
+  </div>
+</section>
+
+<style>
+  .band {
+    margin-block-start: var(--hr-section-gap);
+    padding-block: var(--hr-space-20);
+    background: var(--hr-color-surface-raised);
+    border-block: 1px solid var(--hr-color-border-subtle);
+  }
+
+  .band__grid {
+    display: grid;
+    gap: var(--hr-space-10) var(--hr-gutter);
+    align-items: center;
+  }
+
+  .band__action {
+    margin-block-start: var(--hr-space-8);
+  }
+
+  .scenarios {
+    display: grid;
+    padding: 0;
+    list-style: none;
+    border-block-start: 1px solid var(--hr-color-border-strong);
+  }
+
+  .scenarios li {
+    display: flex;
+    align-items: center;
+    gap: var(--hr-space-4);
+    min-block-size: 3.25rem;
+    border-block-end: 1px solid var(--hr-color-border-subtle);
+    font-size: var(--hr-text-lead);
+  }
+
+  .scenarios__n {
+    display: grid;
+    place-items: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border-radius: var(--hr-radius-full);
+    box-shadow: inset 0 0 0 1px var(--hr-color-text-tertiary);
+    font-family: var(--hr-font-mono);
+    font-size: var(--hr-text-xs);
+  }
+
+  @media (min-width: 64em) {
+    .band__grid {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+
+    .band__grid > div {
+      grid-column: 1 / span 5;
+    }
+
+    .scenarios {
+      grid-column: 7 / -1;
+    }
+  }
+</style>

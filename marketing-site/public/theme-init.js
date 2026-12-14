@@ -7,7 +7,7 @@
     if (theme === 'dark' || theme === 'light' || theme === 'system') {
       document.documentElement.setAttribute('data-theme', theme);
     }
-  } catch (error) {
+  } catch {
     // Storage can be unavailable (privacy modes); the default theme applies.
   }
 })();

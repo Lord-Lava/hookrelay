@@ -13,4 +13,6 @@ test('givenHeadersFile_whenPageServed_thenStrictCspAndNoindexApply', () => {
   assert.match(csp, /font-src 'self';/);
   assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval|unsafe-hashes/);
   assert.equal(headers.get('X-Robots-Tag'), 'noindex, nofollow');
+  assert.match(csp, /upgrade-insecure-requests/);
+  assert.match(csp, /frame-ancestors 'none'/);
 });

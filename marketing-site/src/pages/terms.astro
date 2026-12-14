@@ -1,0 +1,9 @@
+---
+// /terms: a status page until the terms exist (plan 6.1 rule 5, MW-Q26).
+import UtilityPage from '../components/UtilityPage.astro';
+import { legal } from '../content/pages.ts';
+
+const t = legal.terms;
+---
+
+<UtilityPage title={t.title.text} description={t.meta.text} heading={t.heading.text} paragraphs={[t.status.text]} />

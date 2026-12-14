@@ -64,3 +64,10 @@
   .glyph__ring,
   .glyph__hands { stroke: CanvasText; }
 }
+
+/* The store's two compartments: the acceptance transaction (bracketed rows) and the records that
+   delivery writes later (an outlined row, drawn open because they do not exist at acceptance). */
+.fig .bracket { stroke: var(--hr-color-text-secondary); stroke-width: 1.25; fill: none; }
+.fig .rule--split { stroke: var(--hr-color-border-strong); }
+.fig .row--later { fill: none; stroke: var(--hr-color-node-edge); stroke-width: 1; stroke-dasharray: 3 3; }
+.fig .t-quiet { fill: var(--hr-color-text-tertiary); }

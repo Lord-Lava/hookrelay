@@ -8,6 +8,7 @@ import '../styles/base.css';
 import SiteHeader from '../components/SiteHeader.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import { brand } from '../config/site.ts';
+import { chrome } from '../content/chrome.ts';
 
 interface Props {
   title: string;
@@ -32,7 +33,7 @@ const fullTitle = title === brand.productName ? title : `${title} | ${brand.prod
     <script is:inline src="/theme-init.js"></script>
   </head>
   <body>
-    <a class="skip-link" href="#main">Skip to content</a>
+    <a class="skip-link" href="#main">{chrome.skip.text}</a>
     <SiteHeader />
     <main id="main" tabindex="-1">
       <slot />

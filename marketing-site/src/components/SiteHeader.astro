@@ -4,7 +4,9 @@
 // (popovertarget), dismisses on Escape and returns focus to its button.
 import Lockup from './Lockup.astro';
 import ThemeControl from './ThemeControl.astro';
+import ProgrammeText from './ProgrammeText.astro';
 import { calls, navigation } from '../config/site.ts';
+import { chrome } from '../content/chrome.ts';
 
 const current = Astro.url.pathname;
 ---
@@ -12,7 +14,7 @@ const current = Astro.url.pathname;
 <header class="header">
   <div class="wrap header__bar">
     <Lockup />
-    <nav class="header__nav" aria-label="Primary">
+    <nav class="header__nav" aria-label={chrome.primaryNav.text}>
       <ul>
         {navigation.map((item) => (
           <li><a href={item.href} aria-current={current === item.href ? 'page' : undefined}>{item.label}</a></li>
@@ -21,23 +23,23 @@ const current = Astro.url.pathname;
     </nav>
     <div class="header__actions">
       <div class="header__theme"><ThemeControl /></div>
-      <a class="button button--primary button--small header__cta" href={calls.primary.href}>{calls.primary.label}</a>
-      <button class="header__menu-button" type="button" popovertarget="site-menu" aria-label="Menu">
+      <a class="button button--primary button--small header__cta" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a>
+      <button class="header__menu-button" type="button" popovertarget="site-menu" aria-label={chrome.menu.text}>
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" /></svg>
       </button>
     </div>
   </div>
   <div id="site-menu" class="menu" popover>
-    <nav aria-label="Primary, menu">
+    <nav aria-label={chrome.primaryNav.text}>
       <ul>
         {navigation.map((item) => (
           <li><a href={item.href} aria-current={current === item.href ? 'page' : undefined}>{item.label}</a></li>
         ))}
       </ul>
-      <a class="button button--primary menu__cta" href={calls.primary.href}>{calls.primary.label}</a>
+      <a class="button button--primary menu__cta" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a>
     </nav>
-    <div class="menu__theme"><span>Theme</span><ThemeControl /></div>
-    <button class="menu__close" type="button" popovertarget="site-menu" popovertargetaction="hide">Close menu</button>
+    <div class="menu__theme"><span>{chrome.theme.label.text}</span><ThemeControl /></div>
+    <button class="menu__close" type="button" popovertarget="site-menu" popovertargetaction="hide">{chrome.closeMenu.text}</button>
   </div>
 </header>
 

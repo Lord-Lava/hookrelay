@@ -1,0 +1,99 @@
+---
+// A code listing: a verbatim documentation sample excerpt (or an illustrative response, labelled as
+// such), in a focusable region that scrolls sideways with a visible scrollbar and an edge fade, so
+// long lines are never re-wrapped. Tokens are coloured with the code roles of tokens.css.
+import CopyButton from './CopyButton.astro';
+import { codeTokens, shellTokens, type Token } from '../content/samples.ts';
+
+interface Props {
+  id: string;
+  lines: readonly string[] | readonly (readonly Token[])[];
+  language: 'shell' | 'code' | 'tokens';
+  label: string;
+  copyText?: string;
+  variant?: 'request' | 'response';
+  tall?: boolean;
+}
+
+const { id, lines, language, label, copyText, variant = 'request', tall = false } = Astro.props;
+const tokenised: readonly (readonly Token[])[] = language === 'tokens'
+  ? (lines as readonly (readonly Token[])[])
+  : (lines as readonly string[]).map((line) => (language === 'shell' ? shellTokens(line) : codeTokens(line)));
+---
+
+<div class={`listing listing--${variant}${tall ? ' listing--tall' : ''}`}>
+  {copyText !== undefined && <div class="listing__tools"><CopyButton target={id} label={label} /></div>}
+  <pre id={id} class="listing__pre" tabindex="0" aria-label={label} data-copy={copyText}><code>{tokenised.map((line) => (
+    <span class="line">{line.length === 0 ? ' ' : line.map((token) => <span class={`tk tk--${token.kind}`}>{token.text}</span>)}</span>
+  ))}</code></pre>
+</div>
+
+<style>
+  .listing {
+    position: relative;
+    background: var(--hr-color-surface-plate);
+  }
+
+  .listing__tools {
+    position: absolute;
+    inset-block-start: var(--hr-space-3);
+    inset-inline-end: var(--hr-space-3);
+    z-index: 1;
+  }
+
+  .listing__pre {
+    padding: var(--hr-space-5);
+    overflow-x: auto;
+    line-height: 1.7;
+    scrollbar-width: thin;
+    scrollbar-color: var(--hr-color-border-control) transparent;
+    mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
+    border-radius: 0;
+  }
+
+  .listing--request .listing__pre {
+    padding-block-start: var(--hr-space-12);
+  }
+
+  .listing--tall .listing__pre {
+    max-block-size: 26rem;
+    overflow-y: auto;
+  }
+
+  .listing__pre:hover,
+  .listing__pre:focus-visible {
+    mask-image: none;
+  }
+
+  .listing__pre:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .listing__pre code {
+    display: grid;
+    min-inline-size: max-content;
+  }
+
+  .line {
+    white-space: pre;
+    min-block-size: 1.7em;
+  }
+
+  .tk--command { color: var(--hr-color-text-primary); font-weight: 600; }
+  .tk--flag,
+  .tk--key { color: var(--hr-color-code-key); }
+  .tk--string,
+  .tk--plain { color: var(--hr-color-code-string); }
+  .tk--variable { color: var(--hr-color-text-link); }
+  .tk--muted,
+  .tk--comment { color: var(--hr-color-code-muted); }
+  .tk--keyword { color: var(--hr-color-code-key); font-weight: 600; }
+  .tk--status { color: var(--hr-color-code-status); font-weight: 600; }
+
+  @media (min-width: 48em) {
+    .listing--request .listing__pre {
+      padding-block-start: var(--hr-space-5);
+      padding-inline-end: 7rem;
+    }
+  }
+</style>

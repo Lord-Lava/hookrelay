@@ -1,0 +1,129 @@
+---
+// A frame for a real dashboard screenshot from the DD.3 capture pipeline (plan 9.5). Until the
+// capture exists it holds a clearly labelled neutral placeholder: never a drawn product screen.
+// The frame keeps the capture's aspect ratio (1440 x 900 desktop captures, 16:10), so the image
+// drops in later without a layout change. Callouts are text in the DOM, never baked into an image.
+interface Props {
+  number: string;
+  title: string;
+  pending: string;
+  alt: string;
+  callouts: readonly string[];
+}
+
+const { number, title, pending, alt, callouts } = Astro.props;
+---
+
+<figure class="shot" aria-label={`${number}: ${title}`}>
+  <div class="shot__window">
+    <div class="shot__chrome" aria-hidden="true"><span></span><span></span><span></span></div>
+    <div class="shot__frame" role="img" aria-label={alt}>
+      <svg class="shot__icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2" /><path d="M3 8.5h18M8 13h8M8 16h5" /></svg>
+      <p>{pending}</p>
+    </div>
+  </div>
+  <figcaption class="shot__caption">
+    <p><span class="shot__number">{number}</span> {title}</p>
+    <ol class="shot__callouts">
+      {callouts.map((callout) => <li>{callout}</li>)}
+    </ol>
+  </figcaption>
+</figure>
+
+<style>
+  .shot {
+    display: grid;
+    gap: var(--hr-space-5);
+  }
+
+  .shot__window {
+    border-radius: var(--hr-radius-instrument);
+    background: var(--hr-color-surface-instrument);
+    box-shadow: var(--hr-shadow-instrument);
+    overflow: hidden;
+  }
+
+  .shot__chrome {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    block-size: 28px;
+    padding-inline: var(--hr-space-4);
+    border-block-end: 1px solid var(--hr-color-border-subtle);
+  }
+
+  .shot__chrome span {
+    inline-size: 9px;
+    block-size: 9px;
+    border-radius: var(--hr-radius-full);
+    box-shadow: inset 0 0 0 1px var(--hr-color-border-strong);
+  }
+
+  .shot__frame {
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: var(--hr-space-3);
+    aspect-ratio: 16 / 10;
+    padding: var(--hr-space-8);
+    background: var(--hr-color-surface-sunken);
+    text-align: center;
+    color: var(--hr-color-text-secondary);
+    font-size: var(--hr-text-sm);
+  }
+
+  .shot__frame p {
+    max-inline-size: 30em;
+  }
+
+  .shot__icon {
+    inline-size: 2rem;
+    block-size: 2rem;
+    fill: none;
+    stroke: var(--hr-color-text-tertiary);
+    stroke-width: 1.3;
+    stroke-linecap: round;
+  }
+
+  .shot__caption {
+    display: grid;
+    gap: var(--hr-space-3);
+    font-size: var(--hr-text-sm);
+  }
+
+  .shot__number {
+    font-family: var(--hr-font-mono);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  .shot__callouts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--hr-space-2) var(--hr-space-6);
+    padding: 0;
+    list-style: none;
+    counter-reset: callout;
+    color: var(--hr-color-text-secondary);
+  }
+
+  .shot__callouts li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hr-space-2);
+    counter-increment: callout;
+  }
+
+  .shot__callouts li::before {
+    content: counter(callout, upper-alpha);
+    display: grid;
+    place-items: center;
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+    border-radius: var(--hr-radius-full);
+    box-shadow: inset 0 0 0 1px var(--hr-color-text-tertiary);
+    font-family: var(--hr-font-mono);
+    font-size: 0.6875rem;
+    color: var(--hr-color-text-primary);
+  }
+</style>

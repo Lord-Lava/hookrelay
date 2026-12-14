@@ -1,0 +1,70 @@
+---
+// The final conversion section before the footer.
+import ProgrammeText from '../ProgrammeText.astro';
+import { calls } from '../../config/site.ts';
+import { chrome } from '../../content/chrome.ts';
+import { closing as c } from '../../content/home.ts';
+---
+
+<section class="closing" aria-labelledby="closing-heading">
+  <div class="wrap closing__inner">
+    <h2 id="closing-heading" class="display-1 closing__heading">{c.heading.text}</h2>
+    <div class="closing__aside">
+      <p class="section__lead">{c.body.text}</p>
+      <div class="closing__actions">
+        <a class="button button--primary" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a>
+        <a class="button button--secondary" href={calls.secondary}>{chrome.secondaryCta.text}</a>
+      </div>
+      <p class="closing__note"><ProgrammeText id={c.access.id!} /> <ProgrammeText id={c.noAccess.id!} /></p>
+    </div>
+  </div>
+</section>
+
+<style>
+  .closing {
+    margin-block-start: var(--hr-section-gap);
+    padding-block: var(--hr-space-24) var(--hr-space-16);
+    border-block-start: 1px solid var(--hr-color-border-subtle);
+  }
+
+  .closing__inner {
+    display: grid;
+    gap: var(--hr-space-8) var(--hr-gutter);
+    align-items: end;
+  }
+
+  .closing__heading {
+    font-size: clamp(2.25rem, 1.2rem + 3.6vw, 4.25rem);
+    max-inline-size: 11em;
+  }
+
+  .closing__aside {
+    display: grid;
+    gap: var(--hr-space-5);
+  }
+
+  .closing__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--hr-space-3);
+  }
+
+  .closing__note {
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  @media (min-width: 64em) {
+    .closing__inner {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+
+    .closing__heading {
+      grid-column: 1 / span 7;
+    }
+
+    .closing__aside {
+      grid-column: 8 / -1;
+    }
+  }
+</style>

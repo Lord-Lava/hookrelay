@@ -1,0 +1,78 @@
+---
+// Chapter 2, "Retries follow a published schedule.": a wide timing figure, then the rules as a
+// row of short definitions.
+import ChapterIndex from '../ChapterIndex.astro';
+import ClaimText from '../ClaimText.astro';
+import Panel from '../Panel.astro';
+import RetryTimeline from '../RetryTimeline.astro';
+import { routes } from '../../config/site.ts';
+import { retries as r } from '../../content/home.ts';
+---
+
+<section class="section" id="retries" aria-labelledby="retries-heading">
+  <div class="wrap">
+    <ChapterIndex n={2} name={r.chapter.text} of={r.of.text} />
+    <div class="retries__head">
+      <h2 id="retries-heading" class="display-2">{r.heading.text}</h2>
+      <p class="section__lead"><ClaimText id={r.lead.id!} /></p>
+    </div>
+    <div class="retries__figure">
+      <Panel as="figure" number={r.figureLabel.text} title={r.figureTitle.text} titleId="fig3-title">
+        <div class="retries__stage"><RetryTimeline /></div>
+      </Panel>
+    </div>
+    <dl class="rules">
+      <div><dt>{r.retriedLabel.text}</dt><dd><ClaimText id={r.retried.id!} /></dd></div>
+      <div><dt>{r.retryAfterLabel.text}</dt><dd><ClaimText id={r.retryAfter.id!} /></dd></div>
+      <div><dt>{r.timeoutsLabel.text}</dt><dd><ClaimText id={r.timeouts.id!} /></dd></div>
+    </dl>
+    <p class="retries__more"><a class="more" href={`${routes.howItWorks}#retries`}>{r.more.text}</a></p>
+  </div>
+</section>
+
+<style>
+  .retries__head {
+    max-inline-size: 46rem;
+  }
+
+  .retries__figure {
+    margin-block-start: var(--hr-space-10);
+  }
+
+  .retries__stage {
+    padding: var(--hr-space-5) var(--hr-space-4) var(--hr-space-4);
+  }
+
+  .rules {
+    display: grid;
+    gap: var(--hr-space-6) var(--hr-gutter);
+    margin-block-start: var(--hr-space-10);
+  }
+
+  .rules > div {
+    padding-block-start: var(--hr-space-4);
+    border-block-start: 1px solid var(--hr-color-border-strong);
+  }
+
+  .rules dt {
+    font-size: var(--hr-text-sm);
+    font-weight: var(--hr-weight-semibold);
+    margin-block-end: var(--hr-space-2);
+  }
+
+  .rules dd {
+    font-size: var(--hr-text-sm);
+    line-height: 1.55;
+    color: var(--hr-color-text-secondary);
+  }
+
+  .retries__more {
+    margin-block-start: var(--hr-space-6);
+  }
+
+  @media (min-width: 64em) {
+    .rules {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+</style>

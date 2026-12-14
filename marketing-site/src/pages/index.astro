@@ -1,12 +1,23 @@
 ---
-// The homepage (plan 6.3; maintainer direction 2026-12-15, sections 2 and 3). Stage 1: the hero and
-// chapter 1. The hero tells the build-versus-buy benefit first; the figure below it starts the
-// technical proof.
+// The homepage (plan 6.3; maintainer direction and design feedback of 2026-12-15). The benefit
+// comes first (hero, build versus buy), then the five chapters of the delivery contract, each in its
+// own composition, then the playground, security, the private beta, questions and the close.
 import Base from '../layouts/Base.astro';
 import LifecycleFigure from '../components/LifecycleFigure.astro';
-import AcceptanceSection from '../components/AcceptanceSection.astro';
+import ProgrammeText from '../components/ProgrammeText.astro';
+import WhyBuy from '../components/home/WhyBuy.astro';
+import Acceptance from '../components/home/Acceptance.astro';
+import Retries from '../components/home/Retries.astro';
+import Failures from '../components/home/Failures.astro';
+import Duplicates from '../components/home/Duplicates.astro';
+import Signing from '../components/home/Signing.astro';
+import PlaygroundBand from '../components/home/PlaygroundBand.astro';
+import SecurityBand from '../components/home/SecurityBand.astro';
+import BetaAndFaq from '../components/home/BetaAndFaq.astro';
+import Closing from '../components/home/Closing.astro';
 import '../styles/figures.css';
 import { brand, calls } from '../config/site.ts';
+import { chrome } from '../content/chrome.ts';
 import { hero } from '../content/home.ts';
 ---
 
@@ -14,17 +25,20 @@ import { hero } from '../content/home.ts';
   <section class="hero" aria-labelledby="hero-heading">
     <div class="wrap">
       <div class="hero__grid">
-        <h1 id="hero-heading" class="display-1 hero__headline">{hero.headline.text}</h1>
+        <div class="hero__title">
+          <p class="hero__category">{hero.category.text}</p>
+          <h1 id="hero-heading" class="display-1 hero__headline">{hero.headline.text}</h1>
+        </div>
         <div class="hero__aside">
           <p class="hero__lede">{hero.lede.text}</p>
           <div class="hero__actions">
-            <a class="button button--primary" href={calls.primary.href}>{calls.primary.label}</a>
-            <a class="button button--secondary" href={calls.secondary.href}>
+            <a class="button button--primary button--large" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a>
+            <a class="button button--secondary" href={calls.secondary}>
               <svg class="button__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9l7-4.5z" /></svg>
-              {calls.secondary.label}
+              {hero.secondary.text}
             </a>
           </div>
-          <p class="hero__note">{hero.note.text}</p>
+          <p class="hero__note"><ProgrammeText id={hero.access.id!} /></p>
         </div>
       </div>
       <div class="hero__figure">
@@ -33,18 +47,34 @@ import { hero } from '../content/home.ts';
     </div>
   </section>
 
-  <AcceptanceSection />
+  <WhyBuy />
+  <Acceptance />
+  <Retries />
+  <Failures />
+  <Duplicates />
+  <Signing />
+  <PlaygroundBand />
+  <SecurityBand />
+  <BetaAndFaq />
+  <Closing />
 </Base>
 
 <style>
   .hero {
-    padding-block-start: clamp(1.75rem, 0.8rem + 3.8vw, 4rem);
+    padding-block-start: clamp(1.5rem, 0.6rem + 3.6vw, 4rem);
   }
 
   .hero__grid {
     display: grid;
-    gap: var(--hr-space-6) var(--hr-gutter);
+    gap: var(--hr-space-5) var(--hr-gutter);
     align-items: end;
+  }
+
+  .hero__category {
+    margin-block-end: var(--hr-space-4);
+    font-size: var(--hr-text-sm);
+    font-weight: var(--hr-weight-medium);
+    color: var(--hr-color-text-secondary);
   }
 
   .hero__headline {
@@ -59,9 +89,9 @@ import { hero } from '../content/home.ts';
   .hero__lede {
     max-inline-size: 26em;
     font-size: var(--hr-text-lead);
-    text-wrap: pretty;
     line-height: 1.5;
     color: var(--hr-color-text-secondary);
+    text-wrap: pretty;
   }
 
   .hero__actions {
@@ -75,14 +105,8 @@ import { hero } from '../content/home.ts';
   }
 
   .hero__figure {
-    margin-block-start: var(--hr-space-8);
+    margin-block-start: var(--hr-space-6);
     margin-inline: calc(-1 * var(--hr-space-2));
-  }
-
-  @media (min-width: 48em) {
-    .hero__figure {
-      margin-inline: 0;
-    }
   }
 
   @media (min-width: 30em) {
@@ -92,22 +116,25 @@ import { hero } from '../content/home.ts';
     }
   }
 
+  @media (min-width: 48em) {
+    .hero__figure {
+      margin-inline: 0;
+      margin-block-start: var(--hr-space-10);
+    }
+  }
+
   @media (min-width: 64em) {
     .hero__grid {
       grid-template-columns: repeat(12, minmax(0, 1fr));
     }
 
-    .hero__headline {
+    .hero__title {
       grid-column: 1 / span 8;
     }
 
     .hero__aside {
       grid-column: 9 / -1;
       padding-block-end: 0.4rem;
-    }
-
-    .hero__figure {
-      margin-block-start: var(--hr-space-10);
     }
   }
 </style>

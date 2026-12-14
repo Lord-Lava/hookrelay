@@ -1,0 +1,309 @@
+// End-to-end gates of the built site (plan section 14: SEC-1 to SEC-3, A11Y-1 to A11Y-3, PERF-3 to
+// PERF-5; decisions 131 and 132's conditions). Results: build/e2e/.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+
+const PAGES = ['/', '/how-it-works/', '/playground/', '/security/', '/early-access/', '/design-partners/', '/faq/', '/privacy/', '/terms/', '/404.html'];
+const WIDTHS = [320, 375, 390, 768, 1024, 1440];
+const THEMES = ['dark', 'light'] as const;
+const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+
+/** Byte budgets of plan 12.3 for MW.2 (compressed bytes as served). */
+const JS_BUDGET: Record<string, number> = { '/': 25_000, '/how-it-works/': 30_000, '/playground/': 30_000 };
+const DEFAULT_JS_BUDGET = 9_000;
+const TOTAL_BUDGET = 150_000;
+const FONT_BUDGET = 100_000;
+
+interface Watch {
+  violations: string[];
+  foreign: string[];
+  errors: string[];
+}
+
+async function watch(page: Page): Promise<Watch> {
+  const watched: Watch = { violations: [], foreign: [], errors: [] };
+  await page.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', (event) => {
+      console.error(`CSP violation: ${event.violatedDirective} ${event.blockedURI}`);
+    });
+  });
+  page.on('console', (message) => {
+    if (message.type() !== 'error') return;
+    (message.text().startsWith('CSP violation') ? watched.violations : watched.errors).push(message.text());
+  });
+  page.on('pageerror', (error) => watched.errors.push(error.message));
+  page.on('request', (request) => {
+    if (!request.url().startsWith('http://127.0.0.1:4323/')) watched.foreign.push(request.url());
+  });
+  return watched;
+}
+
+async function setTheme(page: Page, theme: string): Promise<void> {
+  await page.addInitScript((value) => window.localStorage.setItem('hr-theme', value), theme);
+}
+
+const axeResults: Record<string, unknown> = {};
+
+test.describe('every page', () => {
+  for (const path of PAGES) {
+    test(`givenPage_${path}_whenLoaded_thenNoCspViolationForeignRequestOrError`, async ({ page }) => {
+      const watched = await watch(page);
+      const response = await page.goto(path, { waitUntil: 'networkidle' });
+      expect(response?.headers()['content-security-policy']).toContain("script-src 'self';");
+      expect(response?.headers()['x-robots-tag']).toBe('noindex, nofollow');
+      expect(response?.headers()['set-cookie']).toBeUndefined();
+      await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex, nofollow');
+      expect(watched.violations).toEqual([]);
+      expect(watched.foreign).toEqual([]);
+      expect(watched.errors).toEqual([]);
+    });
+
+    for (const theme of THEMES) {
+      test(`givenPage_${path}_inTheme_${theme}_whenScannedWithAxe_thenNoSeriousOrCriticalViolation`, async ({ page }, info) => {
+        await setTheme(page, theme);
+        await page.goto(path, { waitUntil: 'networkidle' });
+        // Open every disclosure, so their content is scanned too.
+        await page.evaluate(() => document.querySelectorAll('details').forEach((element) => { element.open = true; }));
+        const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+        const serious = results.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical');
+        axeResults[`${info.project.name} ${theme} ${path}`] = { violations: results.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length })), passes: results.passes.length };
+        expect(serious.map((violation) => `${violation.id}: ${violation.nodes.map((node) => node.target.join(' ')).join(', ')}`)).toEqual([]);
+      });
+    }
+
+    test(`givenPage_${path}_atSixWidths_whenLaidOut_thenNoHorizontalOverflow`, async ({ page }) => {
+      for (const width of WIDTHS) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(path);
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow, `overflow at ${width}px`).toBeLessThanOrEqual(0);
+      }
+    });
+
+    test(`givenPage_${path}_whenLoaded_thenWithinTheByteBudgets`, async ({ page }, info) => {
+      test.skip(info.project.name !== 'chromium', 'transfer sizes are measured in Chromium');
+      const sizes: { url: string; type: string; bytes: number }[] = [];
+      page.on('requestfinished', async (request) => {
+        const sizesOf = await request.sizes();
+        sizes.push({ url: request.url(), type: request.resourceType(), bytes: sizesOf.responseBodySize });
+      });
+      await page.goto(path, { waitUntil: 'networkidle' });
+      await page.waitForTimeout(100);
+      const total = sizes.reduce((sum, entry) => sum + entry.bytes, 0);
+      const js = sizes.filter((entry) => entry.type === 'script').reduce((sum, entry) => sum + entry.bytes, 0);
+      const fonts = sizes.filter((entry) => entry.type === 'font').reduce((sum, entry) => sum + entry.bytes, 0);
+      expect(total, 'total transfer').toBeLessThanOrEqual(TOTAL_BUDGET);
+      expect(js, 'compressed JavaScript').toBeLessThanOrEqual(JS_BUDGET[path] ?? DEFAULT_JS_BUDGET);
+      expect(fonts, 'fonts').toBeLessThanOrEqual(FONT_BUDGET);
+    });
+  }
+});
+
+// Playwright requires the fixtures argument to be an object pattern, even when no fixture is used.
+// eslint-disable-next-line no-empty-pattern
+test.afterAll(async ({}, info) => {
+  mkdirSync('build/e2e', { recursive: true });
+  writeFileSync(`build/e2e/axe-${info.project.name}.json`, `${JSON.stringify(axeResults, null, 2)}\n`);
+});
+
+test.describe('fonts and theme', () => {
+  test('givenHomePage_whenLoaded_thenBothSelfHostedFacesLoad', async ({ page }) => {
+    await page.goto('/', { waitUntil: 'networkidle' });
+    const loaded = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return [...document.fonts].filter((face) => face.status === 'loaded').map((face) => face.family.replace(/"/g, ''));
+    });
+    expect(loaded).toContain('Atkinson Hyperlegible Next');
+    expect(loaded).toContain('JetBrains Mono');
+  });
+
+  test('givenNoStoredChoice_whenLoaded_thenDarkDefaultWithoutDataTheme', async ({ page }) => {
+    await page.goto('/');
+    expect(await page.evaluate(() => document.documentElement.getAttribute('data-theme'))).toBeNull();
+    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(21, 20, 18)');
+  });
+
+  test('givenStoredLight_whenBodyIsFirstParsed_thenThemeAlreadyApplied', async ({ page }) => {
+    await setTheme(page, 'light');
+    await page.addInitScript(() => {
+      new MutationObserver((_records, observer) => {
+        if (document.body) {
+          (window as unknown as { themeAtBody: string | null }).themeAtBody = document.documentElement.getAttribute('data-theme');
+          observer.disconnect();
+        }
+      }).observe(document, { childList: true, subtree: true });
+    });
+    await page.goto('/');
+    expect(await page.evaluate(() => (window as unknown as { themeAtBody: string | null }).themeAtBody)).toBe('light');
+  });
+
+  test('givenLightTheme_whenSelected_thenNoTransitionAndChoicePersists', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Light' }).first().click();
+    expect(await page.evaluate(() => getComputedStyle(document.body).transitionDuration)).toBe('0s');
+    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(251, 250, 246)');
+    await expect(page.getByRole('button', { name: 'Light' }).first()).toHaveAttribute('aria-pressed', 'true');
+    await page.reload();
+    expect(await page.evaluate(() => document.documentElement.getAttribute('data-theme'))).toBe('light');
+  });
+
+  test('givenSystemTheme_whenDevicePrefersLight_thenLightValuesApply', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await setTheme(page, 'system');
+    await page.goto('/');
+    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(251, 250, 246)');
+  });
+
+  test('givenStorageUnavailable_whenLoaded_thenDarkDefaultAndNoError', async ({ page }) => {
+    const watched = await watch(page);
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'localStorage', { get() { throw new Error('storage blocked'); } });
+    });
+    await page.goto('/');
+    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(21, 20, 18)');
+    expect(watched.errors).toEqual([]);
+  });
+
+  test('givenStaticAssets_whenBuilt_thenThemeBootstrapIsSynchronousAndFirstInHead', async ({ page }) => {
+    await page.goto('/');
+    const script = await page.evaluate(() => {
+      const element = document.querySelector('head script[src="/theme-init.js"]') as HTMLScriptElement | null;
+      return element ? { async: element.async, defer: element.defer, module: element.type === 'module', beforeCss: element.compareDocumentPosition(document.querySelector('link[rel="stylesheet"]')!) === Node.DOCUMENT_POSITION_FOLLOWING } : null;
+    });
+    expect(script).toEqual({ async: false, defer: false, module: false, beforeCss: true });
+  });
+});
+
+test.describe('without JavaScript', () => {
+  test.use({ javaScriptEnabled: false });
+
+  test('givenNoJavaScript_whenLoaded_thenNoDeadControlsAndContentComplete', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('theme-control')).toHaveCount(2);
+    await expect(page.locator('theme-control').first()).toBeHidden();
+    await expect(page.locator('copy-button').first()).toBeHidden();
+    // Every verification sample is visible, with its heading, when tabs cannot be built.
+    await expect(page.locator('[data-tab-panel]')).toHaveCount(4);
+    for (const panel of await page.locator('[data-tab-panel]').all()) await expect(panel).toBeVisible();
+    await page.locator('.transcript summary').click();
+    await expect(page.locator('.transcript li')).toHaveCount(5);
+  });
+
+  test('givenNoJavaScript_whenMenuOpenedOnPhone_thenNavigationWorksAndEscapeCloses', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Menu' }).click();
+    await expect(page.locator('#site-menu')).toBeVisible();
+    await expect(page.locator('#site-menu').getByRole('link', { name: 'Security' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#site-menu')).toBeHidden();
+  });
+
+  test('givenNoJavaScript_whenDetailsSwitchToggled_thenDetailLayerShows', async ({ page }) => {
+    await page.goto('/');
+    const detail = page.locator('.fig--wide .detail').first();
+    await expect(detail).toBeHidden();
+    await page.getByText('Show technical details').click();
+    await expect(detail).toBeVisible();
+  });
+});
+
+test.describe('keyboard', () => {
+  test('givenHomePage_whenTabPressed_thenSkipLinkIsFirstAndMovesFocusToMain', async ({ page, browserName }) => {
+    test.skip(browserName === 'webkit', 'WebKit does not move focus to links with Tab by default');
+    await page.goto('/');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('.skip-link')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#main')).toBeFocused();
+  });
+
+  test('givenPhoneMenu_whenOpenedWithKeyboard_thenEscapeClosesAndFocusReturns', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    const button = page.getByRole('button', { name: 'Menu' });
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#site-menu')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#site-menu')).toBeHidden();
+    await expect(button).toBeFocused();
+  });
+
+  test('givenOpenMenu_whenViewportWidens_thenMenuIsHiddenAndNavigationShows', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Menu' }).click();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(page.locator('#site-menu')).toBeHidden();
+    await expect(page.locator('.header__nav')).toBeVisible();
+  });
+
+  test('givenVerificationTabs_whenArrowKeysPressed_thenSelectionMovesAndPanelsFollow', async ({ page }) => {
+    await page.goto('/');
+    const tabs = page.getByRole('tab');
+    await tabs.first().focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(tabs.nth(1)).toBeFocused();
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#verify-python')).toBeVisible();
+    await expect(page.locator('#verify-node')).toBeHidden();
+    await page.keyboard.press('End');
+    await expect(tabs.nth(3)).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(tabs.first()).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('givenListing_whenFocused_thenItScrollsSidewaysWithTheKeyboard', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    const listing = page.locator('#listing-send-event');
+    await listing.focus();
+    await expect(listing).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('End');
+    expect(await listing.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  });
+});
+
+test.describe('copy and figures', () => {
+  test('givenCopyButton_whenActivated_thenExactSampleCopiedAndStatusAnnounced', async ({ page, context, browserName }) => {
+    test.skip(browserName !== 'chromium', 'clipboard permissions are granted in Chromium only');
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Copy: Send an event' }).click();
+    await expect(page.locator('#listing-send-event').locator('..').getByRole('status')).toHaveText('Copied to clipboard.');
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toBe(await page.locator('#listing-send-event').getAttribute('data-copy'));
+    expect(copied.startsWith('curl --fail-with-body')).toBe(true);
+  });
+
+  test('givenFigureOne_whenRendered_thenEndpointCFinalOutcomeIsUnambiguous', async ({ page }) => {
+    await page.goto('/');
+    const wide = page.locator('.fig--wide');
+    await expect(wide.getByText('Dead-lettered', { exact: true })).toBeVisible();
+    await expect(wide.getByText('Delivered, cycle 1')).toBeVisible();
+    await expect(wide.getByText('you replay: cycle 1')).toBeVisible();
+  });
+
+  test('givenTouchDevice_whenFigureShown_thenNoInformationDependsOnHover', async ({ page }) => {
+    await page.goto('/');
+    // Lane emphasis is the only hover effect, and it is limited to devices that can hover.
+    const rule = await page.evaluate(() => [...document.styleSheets].filter((sheet) => sheet.href?.startsWith(location.origin)).flatMap((sheet) => [...sheet.cssRules])
+      .some((cssRule) => cssRule instanceof CSSMediaRule && cssRule.conditionText.includes('hover: hover') && cssRule.cssText.includes('.lane')));
+    expect(rule).toBe(true);
+  });
+
+  test('givenEarlyAccessPage_whenFormInspected_thenDisabledWithoutActionAndNoAccessStatementShown', async ({ page }) => {
+    const watched = await watch(page);
+    await page.goto('/early-access/');
+    await expect(page.locator('form fieldset')).toHaveAttribute('disabled', '');
+    await expect(page.locator('#email')).toBeDisabled();
+    expect(await page.locator('form').getAttribute('action')).toBeNull();
+    await expect(page.locator('#waitlist').getByText('Joining the waitlist does not grant access.')).toBeVisible();
+    await page.locator('form button').click({ force: true });
+    expect(watched.foreign).toEqual([]);
+  });
+});

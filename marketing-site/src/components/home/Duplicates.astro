@@ -1,0 +1,84 @@
+---
+// Chapter 4, "Duplicates are part of the contract.": an editorial statement set large (the claim
+// itself), then why duplicates happen and what a receiver keeps, beside the receiver sample.
+import ChapterIndex from '../ChapterIndex.astro';
+import ClaimText from '../ClaimText.astro';
+import Listing from '../Listing.astro';
+import Panel from '../Panel.astro';
+import { duplicates as d } from '../../content/home.ts';
+import { sampleExcerpt } from '../../content/samples.ts';
+
+const receiver = sampleExcerpt('node/receiver.mjs', "  request.on('end'", '  });');
+---
+
+<section class="section" id="duplicates" aria-labelledby="duplicates-heading">
+  <div class="wrap">
+    <ChapterIndex n={4} name={d.chapter.text} of={d.of.text} />
+    <h2 id="duplicates-heading" class="display-2">{d.heading.text}</h2>
+    <p class="statement"><ClaimText id={d.statement.id!} /> <ClaimText id={d.sameId.id!} /></p>
+    <div class="dup__grid">
+      <dl class="dup__facts">
+        <div><dt>{d.causesLabel.text}</dt><dd><ClaimText id={d.causes.id!} /></dd></div>
+        <div><dt>{d.keepLabel.text}</dt><dd><ClaimText id={d.keep.id!} /></dd></div>
+      </dl>
+      <Panel number={d.listingLabel.text} title={d.listingTitle.text} tag={d.listingTag.text} titleId="listing-receiver-title">
+        <Listing id="listing-receiver" lines={receiver.lines} language="code" label={d.listingTitle.text} copyText={receiver.text} />
+      </Panel>
+    </div>
+  </div>
+</section>
+
+<style>
+  .statement {
+    margin-block-start: var(--hr-space-8);
+    max-inline-size: 26em;
+    font-size: var(--hr-text-display-3);
+    line-height: 1.32;
+    letter-spacing: -0.012em;
+    font-weight: var(--hr-weight-medium);
+    text-wrap: pretty;
+  }
+
+  .dup__grid {
+    display: grid;
+    gap: var(--hr-space-10) var(--hr-gutter);
+    margin-block-start: var(--hr-space-12);
+  }
+
+  .dup__facts {
+    display: grid;
+    gap: var(--hr-space-6);
+    align-content: start;
+  }
+
+  .dup__facts > div {
+    padding-block-start: var(--hr-space-4);
+    border-block-start: 1px solid var(--hr-color-border-strong);
+  }
+
+  .dup__facts dt {
+    margin-block-end: var(--hr-space-2);
+    font-size: var(--hr-text-sm);
+    font-weight: var(--hr-weight-semibold);
+  }
+
+  .dup__facts dd {
+    font-size: var(--hr-text-sm);
+    line-height: 1.6;
+    color: var(--hr-color-text-secondary);
+  }
+
+  @media (min-width: 64em) {
+    .dup__grid {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+
+    .dup__facts {
+      grid-column: 1 / span 5;
+    }
+
+    .dup__grid > :global(.panel) {
+      grid-column: 6 / -1;
+    }
+  }
+</style>

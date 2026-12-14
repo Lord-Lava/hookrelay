@@ -24,7 +24,7 @@ export const routes = {
   playground: '/playground/',
   security: '/security/',
   faq: '/faq/',
-  beta: '/beta/',
+  earlyAccess: '/early-access/',
   designPartners: '/design-partners/',
   privacy: '/privacy/',
   terms: '/terms/',
@@ -38,10 +38,10 @@ export const navigation = [
   { label: 'FAQ', href: routes.faq },
 ] as const;
 
-/** Calls to action (maintainer direction 2026-12-15, section 2: wording verbatim). */
+/** Where the calls to action lead (their labels are copy: src/content/chrome.ts). */
 export const calls = {
-  primary: { label: 'Join the private beta', href: routes.beta },
-  secondary: { label: 'Explore the playground', href: routes.playground },
+  primary: `${routes.earlyAccess}#waitlist`,
+  secondary: routes.playground,
 } as const;
 
 /**

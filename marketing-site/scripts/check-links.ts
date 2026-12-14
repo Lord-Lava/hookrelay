@@ -1,0 +1,51 @@
+// Every internal link (<a href>) and fragment of the built pages resolves, and no link leaves the
+// site (plan COPY-4 and 6.2: no external link until its decision lands). Also checks that every
+// same-origin <link href> and <script src> names a built file.
+// Usage (from marketing-site/, after the build): node scripts/check-links.ts [--dist dist]
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { distFiles, distPages, report } from './lib/dist.ts';
+
+function ids(html: string): Set<string> {
+  return new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1] ?? ''));
+}
+
+function pageFile(pathname: string, pages: Record<string, string>, files: Set<string>): string | null {
+  for (const candidate of [pathname, `${pathname.replace(/\/$/, '')}/index.html`, `${pathname}.html`]) {
+    if (candidate in pages || files.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+export function linkProblems(pages: Record<string, string>, otherFiles: readonly string[]): string[] {
+  const files = new Set([...Object.keys(pages), ...otherFiles]);
+  const problems: string[] = [];
+  for (const [page, html] of Object.entries(pages)) {
+    for (const match of html.matchAll(/<a\b[^>]*\bhref="([^"]*)"/gi)) {
+      const href = match[1] ?? '';
+      if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//')) {
+        problems.push(`${page}: external link ${href}`);
+        continue;
+      }
+      const [pathname = '', fragment] = href.split('#');
+      const target = pathname === '' ? page : pageFile(pathname, pages, files);
+      if (target === null) {
+        problems.push(`${page}: ${href} does not resolve`);
+        continue;
+      }
+      if (fragment && target in pages && !ids(pages[target] ?? '').has(fragment)) {
+        problems.push(`${page}: ${href} has no target id "${fragment}"`);
+      }
+    }
+    for (const match of html.matchAll(/<(?:link|script)\b[^>]*\b(?:href|src)="(\/[^"]*)"/gi)) {
+      if (!files.has(match[1] ?? '')) problems.push(`${page}: ${match[1]} is not a built file`);
+    }
+  }
+  return problems;
+}
+
+if (import.meta.main) {
+  const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' } } });
+  const root = path.resolve(values.dist);
+  process.exitCode = report('check-links', linkProblems(distPages(root), distFiles(root)));
+}

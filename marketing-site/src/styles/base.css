@@ -24,6 +24,7 @@ body {
   color: var(--hr-color-text-primary);
   background: var(--hr-color-surface-page);
   font-kerning: normal;
+  overflow-wrap: break-word;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -246,4 +247,120 @@ a:hover {
 
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* Sections */
+.section {
+  padding-block-start: var(--hr-section-gap);
+}
+
+.section__lead {
+  margin-block-start: var(--hr-space-5);
+  max-inline-size: 32em;
+  font-size: var(--hr-text-lead);
+  line-height: 1.5;
+  color: var(--hr-color-text-secondary);
+}
+
+h2 + .section__lead {
+  margin-block-start: var(--hr-space-6);
+}
+
+.points {
+  display: grid;
+  gap: var(--hr-space-4);
+  margin-block: var(--hr-space-8);
+  padding: 0;
+  list-style: none;
+}
+
+.points li {
+  position: relative;
+  padding-inline-start: var(--hr-space-6);
+  max-inline-size: 34em;
+}
+
+.points li::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 0.62em;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 1px;
+  background: var(--hr-color-text-tertiary);
+}
+
+.points--quiet {
+  margin-block: 0;
+  font-size: var(--hr-text-sm);
+  color: var(--hr-color-text-secondary);
+}
+
+.more {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.75rem;
+  font-weight: var(--hr-weight-semibold);
+}
+
+.split {
+  display: grid;
+  gap: var(--hr-space-12) var(--hr-gutter);
+}
+
+.split__text h2 {
+  max-inline-size: 11em;
+}
+
+@media (min-width: 64em) {
+  .split {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+
+  .split__text {
+    grid-column: 1 / span 5;
+  }
+
+  .split > :last-child {
+    grid-column: 7 / -1;
+  }
+}
+
+/* Page heads of the content pages */
+.page-head {
+  padding-block: clamp(2.5rem, 1.5rem + 4vw, 5rem) var(--hr-space-6);
+}
+
+.page-head h1 {
+  max-inline-size: 14em;
+}
+
+.page-head .lead {
+  margin-block-start: var(--hr-space-6);
+}
+
+.prose {
+  max-inline-size: var(--hr-measure);
+}
+
+.prose > * + * {
+  margin-block-start: var(--hr-space-4);
+}
+
+.button--large {
+  min-block-size: 3rem;
+  padding-inline: var(--hr-space-6);
+}
+
+/* Single-column grids never grow wider than their container: a long token or an input's intrinsic
+   width cannot push a page sideways. The components' own rules set more columns on wide screens. */
+:where(.split, .hiw, .ea, .why__grid, .failures__grid, .dup__grid, .sign__grid, .band__grid, .beta__grid,
+  .closing__inner, .sec, .pg__lab, .hero__grid, .sec-page__section, .faq-group, .hiw__chapters, .faq-page, .sec-page, .claim-list, .points, .ledger, .scenarios,
+  .pg__scenarios, .terms, .vectors, .vector, .rules, .dup__facts, .sign__side, .beta, .faq) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+input {
+  min-inline-size: 0;
 }

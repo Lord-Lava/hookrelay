@@ -1,0 +1,13 @@
+---
+// The not-found page.
+import UtilityPage from '../components/UtilityPage.astro';
+import { navigation, routes } from '../config/site.ts';
+import { notFound as n } from '../content/pages.ts';
+---
+
+<UtilityPage title={n.title.text} description={n.meta.text} heading={n.heading.text} paragraphs={[n.lead.text]}>
+  <ul>
+    <li><a href={routes.home}>{n.home.text}</a></li>
+    {navigation.map((item) => <li><a href={item.href}>{item.label}</a></li>)}
+  </ul>
+</UtilityPage>
