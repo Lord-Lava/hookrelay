@@ -10,8 +10,10 @@ first on PATH, so the tests need no GitHub, Node.js or network:
     fails (and the asset list is read without a pipe into grep -q, review L10).
 """
 import hashlib
+import io
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -144,6 +146,50 @@ class DocsDeployStepsTest(unittest.TestCase):
         self.assertIn('already has another artefact', log)
         self.assertEqual([], self.uploads(calls))
 
+
+    # ==================== DEPLOY STEP 5: THE UNPACK (security re-review N3) ====================
+
+    def unpack(self, archive_bytes):
+        dist = self.root / 'runner' / 'docs-dist'
+        dist.mkdir(parents=True, exist_ok=True)
+        (dist / 'docs-dist.tar').write_bytes(archive_bytes)
+        script = step_script('deploy-preview', 'Check the upload')
+        return self.run_step(script, self.root, DIST_SHA256=hashlib.sha256(archive_bytes).hexdigest())
+
+    @staticmethod
+    def archive(first_link, files=3000):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+            if first_link:
+                link = tarfile.TarInfo('assets/escape')
+                link.type, link.linkname = tarfile.SYMTYPE, '/etc/passwd'
+                archive.addfile(link)
+            for number in range(files):
+                data = b'x'
+                info = tarfile.TarInfo(f'pages/a-long-directory-name-for-a-long-listing/page-{number:05d}/index.html')
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        return buffer.getvalue()
+
+    def test_givenUploadWhoseFirstEntryIsALinkAndWhoseListingIsLong_whenUnpacked_thenRefusedEveryTime(self):
+        # Given: a long listing, so that a grep that stops early would kill tar with SIGPIPE under pipefail
+        bad = self.archive(first_link=True)
+
+        # When / Then: three runs, each refused
+        for attempt in range(3):
+            with self.subTest(attempt=attempt):
+                status, _, log = self.unpack(bad)
+                self.assertNotEqual(0, status, log)
+                self.assertIn('neither a file nor a directory', log)
+                self.assertFalse((self.root / 'runner' / 'docs-site').exists())
+
+    def test_givenCleanUpload_whenUnpacked_thenEveryFileIsThere(self):
+        # When
+        status, _, log = self.unpack(self.archive(first_link=False, files=3))
+
+        # Then
+        self.assertEqual(0, status, log)
+        self.assertTrue((self.root / 'runner' / 'docs-site' / 'pages' / 'a-long-directory-name-for-a-long-listing' / 'page-00002' / 'index.html').is_file())
 
 if __name__ == '__main__':
     unittest.main()

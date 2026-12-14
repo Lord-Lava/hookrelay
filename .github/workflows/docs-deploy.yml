@@ -300,8 +300,12 @@ jobs:
           site="$RUNNER_TEMP/docs-site"
           [[ $DIST_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$archive" | cut -d' ' -f1)" = "$DIST_SHA256" ] \
             || { echo "::error::the upload does not have the SHA-256 that the build job recorded"; exit 1; }
-          if tar -tvf "$archive" | grep -qv '^[-d]'; then echo "::error::the upload holds an entry that is neither a file nor a directory"; exit 1; fi
-          if tar -tf "$archive" | grep -Eq '^/|(^|/)\.\.(/|$)'; then echo "::error::the upload holds a path outside its tree"; exit 1; fi
+          # The listings are read whole before grep: a grep -q that stops early would kill tar with
+          # SIGPIPE, and pipefail would then skip the refusal (security re-review N3).
+          entries=$(tar -tvf "$archive")
+          if grep -qv '^[-d]' <<<"$entries"; then echo "::error::the upload holds an entry that is neither a file nor a directory"; exit 1; fi
+          names=$(tar -tf "$archive")
+          if grep -Eq '^/|(^|/)\.\.(/|$)' <<<"$names"; then echo "::error::the upload holds a path outside its tree"; exit 1; fi
           mkdir "$site"
           tar -xf "$archive" -C "$site" --no-same-owner --no-same-permissions
           forbidden=$( (find "$site" \( -name _worker.js -o -name _routes.json -o -name 'wrangler.*' -o -name .npmrc -o -name _redirects -o -type l \) -print; \
@@ -398,8 +402,12 @@ jobs:
           site="$RUNNER_TEMP/docs-site"
           [[ $DIST_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$archive" | cut -d' ' -f1)" = "$DIST_SHA256" ] \
             || { echo "::error::the upload does not have the SHA-256 that the build job recorded"; exit 1; }
-          if tar -tvf "$archive" | grep -qv '^[-d]'; then echo "::error::the upload holds an entry that is neither a file nor a directory"; exit 1; fi
-          if tar -tf "$archive" | grep -Eq '^/|(^|/)\.\.(/|$)'; then echo "::error::the upload holds a path outside its tree"; exit 1; fi
+          # The listings are read whole before grep: a grep -q that stops early would kill tar with
+          # SIGPIPE, and pipefail would then skip the refusal (security re-review N3).
+          entries=$(tar -tvf "$archive")
+          if grep -qv '^[-d]' <<<"$entries"; then echo "::error::the upload holds an entry that is neither a file nor a directory"; exit 1; fi
+          names=$(tar -tf "$archive")
+          if grep -Eq '^/|(^|/)\.\.(/|$)' <<<"$names"; then echo "::error::the upload holds a path outside its tree"; exit 1; fi
           mkdir "$site"
           tar -xf "$archive" -C "$site" --no-same-owner --no-same-permissions
           forbidden=$( (find "$site" \( -name _worker.js -o -name _routes.json -o -name 'wrangler.*' -o -name .npmrc -o -name _redirects -o -type l \) -print; \

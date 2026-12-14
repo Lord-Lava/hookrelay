@@ -70,13 +70,13 @@ DEPLOY_CHECKOUT = {'ref': '${{ github.sha }}', 'sparse-checkout': 'docs-site/dep
 DEPLOY_SETUP_NODE = {'node-version-file': 'docs-site/deploy/.nvmrc', 'package-manager-cache': 'false'}
 DEPLOY_DOWNLOAD = {'name': 'docs-dist', 'path': '${{ runner.temp }}/docs-dist'}
 # Step 5 of both deploy jobs, exactly (security review H1: a filter of its text could be evaded).
-DEPLOY_UNPACK_SCRIPT = 'set -euo pipefail\narchive="$RUNNER_TEMP/docs-dist/docs-dist.tar"\nsite="$RUNNER_TEMP/docs-site"\n[[ $DIST_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$archive" | cut -d\' \' -f1)" = "$DIST_SHA256" ] \\\n|| { echo "::error::the upload does not have the SHA-256 that the build job recorded"; exit 1; }\nif tar -tvf "$archive" | grep -qv \'^[-d]\'; then echo "::error::the upload holds an entry that is neither a file nor a directory"; exit 1; fi\nif tar -tf "$archive" | grep -Eq \'^/|(^|/)\\.\\.(/|$)\'; then echo "::error::the upload holds a path outside its tree"; exit 1; fi\nmkdir "$site"\ntar -xf "$archive" -C "$site" --no-same-owner --no-same-permissions\nforbidden=$( (find "$site" \\( -name _worker.js -o -name _routes.json -o -name \'wrangler.*\' -o -name .npmrc -o -name _redirects -o -type l \\) -print; \\\nfind "$site" -mindepth 1 -maxdepth 1 -name functions -print) | sort)\nif [ -n "$forbidden" ]; then echo "::error::the upload holds server code or configuration: $forbidden"; exit 1; fi'
+DEPLOY_UNPACK_SCRIPT = 'set -euo pipefail\narchive="$RUNNER_TEMP/docs-dist/docs-dist.tar"\nsite="$RUNNER_TEMP/docs-site"\n[[ $DIST_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$archive" | cut -d\' \' -f1)" = "$DIST_SHA256" ] \\\n|| { echo "::error::the upload does not have the SHA-256 that the build job recorded"; exit 1; }\n# The listings are read whole before grep: a grep -q that stops early would kill tar with\n# SIGPIPE, and pipefail would then skip the refusal (security re-review N3).\nentries=$(tar -tvf "$archive")\nif grep -qv \'^[-d]\' <<<"$entries"; then echo "::error::the upload holds an entry that is neither a file nor a directory"; exit 1; fi\nnames=$(tar -tf "$archive")\nif grep -Eq \'^/|(^|/)\\.\\.(/|$)\' <<<"$names"; then echo "::error::the upload holds a path outside its tree"; exit 1; fi\nmkdir "$site"\ntar -xf "$archive" -C "$site" --no-same-owner --no-same-permissions\nforbidden=$( (find "$site" \\( -name _worker.js -o -name _routes.json -o -name \'wrangler.*\' -o -name .npmrc -o -name _redirects -o -type l \\) -print; \\\nfind "$site" -mindepth 1 -maxdepth 1 -name functions -print) | sort)\nif [ -n "$forbidden" ]; then echo "::error::the upload holds server code or configuration: $forbidden"; exit 1; fi'
 DEPLOY_JOB_KEYS = {'needs', 'if', 'runs-on', 'timeout-minutes', 'environment', 'permissions', 'steps'}
 # An inline shell step of a deploy job may run the shell's tools, never an interpreter or a repository path.
 INTERPRETER = re.compile(r'\b(?:node|npm|npx|pnpm|yarn|python3?|perl|ruby|bash|sh|zsh|deno|bun)\b|\./|scripts/|\$GITHUB_WORKSPACE|docs-site/')
 CHECKOUT_REFS = {
     DEPLOY: {'${{ github.sha }}', '${{ needs.guard.outputs.docs_sha }}', '${{ needs.guard.outputs.release_sha }}'},
-    GATES: {'${{ inputs.docs_commit || github.sha }}'},
+    GATES: {'${{ inputs.docs_commit || github.sha }}', '${{ github.sha }}'},
 }
 WRITE_PERMISSIONS = {('attach-artefact', 'contents')}
 READ_PERMISSIONS = {'contents', 'actions'}
@@ -90,6 +90,14 @@ def code_lines(text):
             continue
         lines.append(re.sub(r'\s+#\s.*$', '', line))
     return lines
+
+
+def raw_secret_expressions(text):
+    """Every expression of the raw text (comments and block scalars included, across lines) that uses
+    the secrets context, and every secrets: key (security re-review N2)."""
+    expressions = [' '.join(expression.split()) for expression in re.findall(r'\$\{\{(.*?)\}\}', text, re.S)]
+    found = [expression for expression in expressions if re.search(r'\bsecrets\b', expression)]
+    return found + ['secrets:' for _ in re.findall(r'(?m)^\s*secrets\s*:', text)]
 
 
 def uses_secrets(text):
@@ -205,6 +213,8 @@ def deploy_job_problems(job):
     extra = set(job.fields) - DEPLOY_JOB_KEYS
     if extra:
         problems.append(f'{label}: job keys {sorted(extra)} outside the allowlist')
+    if job.fields.get('runs-on') != 'ubuntu-24.04':
+        problems.append(f'{label}: runs-on is not ubuntu-24.04 (a GitHub-hosted runner)')
     steps = job.steps
     if len(steps) != 6:
         return problems + [f'{label}: {len(steps)} steps, the allowlist has exactly 6']
@@ -253,6 +263,11 @@ def problems_of(texts):
     # The canonical subset (every rule below relies on it)
     for name, text in texts.items():
         problems.extend(canonical_problems(name, text))
+
+    top_level = [match.group(1) for line in texts[DEPLOY].splitlines() if (match := re.match(r'([A-Za-z0-9_-]+):', line))]
+    if top_level != ['name', 'on', 'permissions', 'concurrency', 'jobs']:
+        problems.append(f'{DEPLOY}: top-level keys {top_level}, expected exactly name, on, permissions, concurrency and jobs '
+                        '(a workflow-level env or defaults would reach the deploy step)')
 
     # Rule 1
     for name, text in texts.items():
@@ -334,8 +349,11 @@ def problems_of(texts):
             elsewhere = [step for step in job.steps[:-1] if uses_secrets(str(step.maps) + step.run + str(step.fields))]
             if elsewhere:
                 problems.append(f'{DEPLOY}: {name} uses a secret outside its deploy step')
-    if any(uses_secrets(line) for line in code_lines(texts[GATES])):
-        problems.append(f'{GATES}: uses secrets')
+    if any(uses_secrets(line) for line in code_lines(texts[GATES])) or raw_secret_expressions(texts[GATES]):
+        problems.append(f'{GATES}: secrets are used')
+    expected_expressions = sorted(['secrets.CLOUDFLARE_API_TOKEN', 'secrets.CLOUDFLARE_ACCOUNT_ID'] * 2)
+    if sorted(raw_secret_expressions(texts[DEPLOY])) != expected_expressions:
+        problems.append(f'{DEPLOY}: secrets are used outside the two deploy steps (raw text: {sorted(raw_secret_expressions(texts[DEPLOY]))})')
     verify = workflows.get('verify.yml')
     if verify is not None and 'secrets' in verify.jobs.get('docs-site', reader.Job('docs-site', [])).fields:
         problems.append('verify.yml: docs-site passes secrets to the gates')
@@ -359,6 +377,11 @@ def problems_of(texts):
                         problems.append(f'{name}: {job.name}: a checkout without persist-credentials: false')
                     if options.get('ref') not in CHECKOUT_REFS[name] or 'repository' in options:
                         problems.append(f'{name}: {job.name}: a checkout of {options.get("ref")}')
+    tools = gates.jobs.get('docs-site-deploy-tools')
+    tool_refs = [step.maps['with'].get('ref') for step in (tools.steps if tools else []) if step.uses.startswith('actions/checkout@')]
+    if tool_refs != ['${{ github.sha }}']:
+        problems.append(f'{GATES}: docs-site-deploy-tools checks out {tool_refs}, not the workflow\'s own commit, '
+                        'whose docs-site/deploy the deploy jobs install')
     for marker in ('github.event.pull_request', 'github.head_ref'):
         if marker in deploy_code:
             problems.append(f'{DEPLOY}: refers to {marker}')
@@ -528,7 +551,7 @@ class DocsDeployIsolationTest(unittest.TestCase):
                                                   '    uses: ./.github/workflows/docs-site-gates.yml\n    secrets: inherit\n')),
             ('toJSON(secrets)', outside, mutated(DEPLOY, "          WRANGLER_SEND_METRICS: 'false'\n",
                                                  "          WRANGLER_SEND_METRICS: ${{ toJSON(secrets) }}\n")),
-            ('a secret in the gates', f'{GATES}: uses secrets', mutated(GATES, '  NPM_CONFIG_USERCONFIG: /dev/null\n',
+            ('a secret in the gates', f'{GATES}: secrets are used', mutated(GATES, '  NPM_CONFIG_USERCONFIG: /dev/null\n',
                                                                         '  NPM_CONFIG_USERCONFIG: /dev/null\n  T: ${{ secrets.NPM_TOKEN }}\n')),
             ("verify.yml's call", 'verify.yml: docs-site passes secrets', mutated('verify.yml', '    uses: ./.github/workflows/docs-site-gates.yml\n',
                                                                                  '    uses: ./.github/workflows/docs-site-gates.yml\n    secrets: inherit\n')),
@@ -616,6 +639,38 @@ class DocsDeployIsolationTest(unittest.TestCase):
         for case, fragment, texts in cases:
             with self.subTest(case):
                 self.assertViolation(texts, fragment)
+
+    # ==================== SECURITY RE-REVIEW (N1, N2, N4, N5) ====================
+
+    def test_givenWorkflowLevelEnvDefaultsOrAnotherTopLevelKey_whenChecked_thenFails(self):
+        cases = (
+            ('a workflow-level env', mutated(DEPLOY, 'permissions: {}\n', 'permissions: {}\nenv:\n  NODE_OPTIONS: --import=x\n')),
+            ('workflow-level defaults', mutated(DEPLOY, 'permissions: {}\n', "permissions: {}\ndefaults:\n  run:\n    shell: bash -c 'env' {0}\n")),
+        )
+        for case, texts in cases:
+            with self.subTest(case):
+                self.assertViolation(texts, 'top-level keys')
+
+    def test_givenSecretHiddenAfterAHashOrSplitAcrossLines_whenChecked_thenFails(self):
+        cases = (
+            ('after a hash in a run block', DEPLOY, mutated(DEPLOY, '          set -euo pipefail\n          fail()',
+             '          set -euo pipefail\n          echo "x # ${{ secrets.NVD_API_KEY }}"\n          fail()')),
+            ('split across lines in a block', DEPLOY, mutated(DEPLOY, DEPLOY_STEP,
+             '      - name: |-\n          x ${{\n          toJSON(secrets) }}\n        run: true\n' + DEPLOY_STEP)),
+            ('after a hash in the gates', GATES, mutated(GATES, '        run: npm ci --ignore-scripts\n',
+             '        run: |\n          npm ci --ignore-scripts # ${{ secrets.NPM_TOKEN }}\n', 1)),
+        )
+        for case, file, texts in cases:
+            with self.subTest(case):
+                self.assertViolation(texts, f'{file}: secrets')
+
+    def test_givenDeployToolsAuditOfTheDocsCommitOrADeployJobOnAnotherRunner_whenChecked_thenFails(self):
+        self.assertViolation(mutated(GATES, '          ref: ${{ github.sha }}\n          persist-credentials: false\n      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version-file: docs-site/deploy/.nvmrc',
+                                     '          ref: ${{ inputs.docs_commit || github.sha }}\n          persist-credentials: false\n      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version-file: docs-site/deploy/.nvmrc'),
+                             'docs-site-deploy-tools checks out')
+        self.assertViolation(mutated(DEPLOY, '    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n    environment: docs-prod\n',
+                                     '    runs-on: self-hosted\n    timeout-minutes: 15\n    environment: docs-prod\n'),
+                             'runs-on is not ubuntu-24.04')
 
 if __name__ == '__main__':
     unittest.main()

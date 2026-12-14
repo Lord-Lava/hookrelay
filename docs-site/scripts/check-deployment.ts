@@ -210,6 +210,12 @@ export async function check(inputs: DeploymentInputs): Promise<string[]> {
   return [...new Set(problems)].sort();
 }
 
+/** Whether a request failed because its host name does not resolve (fetch's cause, or the message). */
+function unresolved(error: unknown): boolean {
+  const failure = error as { code?: unknown; message?: unknown; cause?: { code?: unknown } };
+  return [failure.code, failure.cause?.code].includes('ENOTFOUND') || /\bENOTFOUND\b/.test(String(failure.message ?? ''));
+}
+
 /**
  * The origins that production serves, for the check-production job (Section 8.4): the project's
  * production pages.dev host while it answers itself, or, once it answers with D-DD27's Bulk
@@ -217,19 +223,13 @@ export async function check(inputs: DeploymentInputs): Promise<string[]> {
  * as well whenever it answers at all, so the custom domain is checked from the moment the maintainer
  * attaches it. A docs host that does not resolve yet is skipped unless pages.dev redirects to it.
  */
-/** Whether a request failed because its host name does not resolve (fetch's cause, or the message). */
-function unresolved(error: unknown): boolean {
-  const failure = error as { code?: unknown; message?: unknown; cause?: { code?: unknown } };
-  return [failure.code, failure.cause?.code].includes('ENOTFOUND') || /\bENOTFOUND\b/.test(String(failure.message ?? ''));
-}
-
 export async function productionOrigins(pagesOrigin: string, docsOrigin: string, fetcher: Fetcher): Promise<string[]> {
   const pagesUrl = `${pagesOrigin}/release.json`;
   const pages = await fetcher(pagesUrl);
   let redirected = false;
   if (REDIRECTS.includes(pages.status)) {
     const location = pages.headers.get('location')?.[0] ?? '';
-    if (location !== `${docsOrigin}/release.json`) throw new Error(`deployment: ${pagesUrl} redirects to ${location}, not to ${docsOrigin}/release.json`);
+    if (location !== `${docsOrigin}/release.json`) throw new Error(`deployment: ${pagesUrl} redirects to ${clean(location)}, not to ${docsOrigin}/release.json`);
     redirected = true;
   } else if (pages.status !== 200) {
     throw new Error(`deployment: ${pagesUrl} answers ${pages.status}`);

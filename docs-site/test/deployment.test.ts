@@ -196,6 +196,8 @@ describe('post-deploy check', () => {
     assert.deepEqual(await resolve({ [`${pages}/release.json`]: answer(301, `${docs}/release.json`), [`${docs}/release.json`]: answer(200) }), [docs]);
     // a redirect anywhere else, a redirect to a host that does not answer, or an error answer: refused
     await assert.rejects(resolve({ [`${pages}/release.json`]: answer(301, 'https://elsewhere.example/release.json') }), /redirects to https:\/\/elsewhere\.example/);
+    await assert.rejects(resolve({ [`${pages}/release.json`]: answer(301, 'https://x.example/\n::error::forged') }),
+      (error: Error) => ![...error.message].some(unsafeCharacter));
     await assert.rejects(resolve({ [`${pages}/release.json`]: answer(308, `${docs}/release.json`), [`${docs}/release.json`]: unresolved }), /ENOTFOUND/);
     await assert.rejects(resolve({ [`${pages}/release.json`]: answer(404) }), /answers 404/);
     // and once the custom domain resolves, any other failure of it is a failure, not a skip (review L3)
