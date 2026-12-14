@@ -160,6 +160,23 @@ describe('quickstart commands', () => {
     assert.match(problems.join('\n'), /verify does not run sh verify\.sh/);
   });
 
+  test('givenVerifyWithOrWithoutTheTimeToCheckAgainst_whenChecked_thenAccepted', () => {
+    // Given: the OpenSSL sample's five arguments, and a sixth, the time the timestamp is checked
+    // against (the page passes the request's own timestamp, so a captured request still verifies)
+    const sixth = `sh verify.sh "$WEBHOOK_SECRET" "$WEBHOOK_ID" "$WEBHOOK_TIMESTAMP" body.json "$WEBHOOK_SIGNATURE" "$WEBHOOK_TIMESTAMP" && echo 'signature verified'`;
+
+    for (const verify of [COMMANDS['verify']!, sixth]) {
+      // When
+      const page = pageWith({ ...COMMANDS, verify });
+
+      // Then: the check passes, and the run executes the command as written
+      assert.deepEqual(check(page, MODEL), []);
+      const found = quickstartCommands(page).commands.find((entry) => entry.id === 'verify')!;
+      assert.equal(executedText(found, RUN), verify);
+      assert.equal(isPageCommand(found, verify, RUN), true);
+    }
+  });
+
   // ==================== RUN PLAN TESTS ====================
 
   test('givenRunValues_whenPlanned_thenOnlyPlaceholdersReplaced', () => {
