@@ -146,7 +146,9 @@ tests:
               summary: "Due deliveries wait longer than 5 minutes"
               description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes, and the due backlog is not draining after a broker outage."
               runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis"
-  - name: givenDueBacklogStopsDrainingAfterBrokerOutage_whenEvaluated_thenCriticalPagesFiveMinutesLater
+  # The drain stops at 25m: the backlog has stopped shrinking 2 minutes later, and the page follows
+  # after the rule's 5 minutes.
+  - name: givenDueBacklogStopsDrainingAfterBrokerOutage_whenEvaluated_thenCriticalPagesSevenMinutesLater
     interval: 15s
     input_series:
       - series: 'hookrelay_broker_connected{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
@@ -159,10 +161,10 @@ tests:
       - eval_time: 28m
         alertname: HookRelayDispatchLagCritical
         exp_alerts: []
-      - eval_time: 34m
+      - eval_time: 31m
         alertname: HookRelayDispatchLagCritical
         exp_alerts: []
-      - eval_time: 36m
+      - eval_time: 33m
         alertname: HookRelayDispatchLagCritical
         exp_alerts:
           - exp_labels:
@@ -194,6 +196,83 @@ tests:
               description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes, and the due backlog is not draining after a broker outage."
               runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis"
       - eval_time: 37m
+        alertname: HookRelayDispatchLagCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "Due deliveries wait longer than 5 minutes"
+              description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes, and the due backlog is not draining after a broker outage."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis"
+  # A delivery stuck since minute 10 of the outage is older than the broker's return, so the drain
+  # after it does not excuse it: the rule pages about 5 minutes after the age passed 300 s, as
+  # without an outage.
+  - name: givenDeliveryStuckSinceDuringOutage_whenBacklogDrainsAfterIt_thenCriticalPages
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_broker_connected{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x59 1x120'
+      - series: 'hookrelay_delivery_due{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '1x59 18000-150x120'
+      - series: 'hookrelay_delivery_due_oldest_age_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x39 0+15x140'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: HookRelayDispatchLagCritical
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: HookRelayDispatchLagCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "Due deliveries wait longer than 5 minutes"
+              description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes, and the due backlog is not draining after a broker outage."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis"
+  # The documented limit: one endpoint stuck from the broker's return while the others drain until
+  # 30m. The fleet-wide gauges cannot tell it from the drain, so it pages once the backlog has
+  # stopped shrinking: 2 minutes, then the rule's 5.
+  - name: givenEndpointStuckSinceBrokerReturned_whenOthersFinishDraining_thenCriticalPagesSevenMinutesLater
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_broker_connected{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x59 1x120'
+      - series: 'hookrelay_delivery_due{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x59 18000-300x59 1x61'
+      - series: 'hookrelay_delivery_due_oldest_age_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x59 0+15x120'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: HookRelayDispatchLagCritical
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: HookRelayDispatchLagCritical
+        exp_alerts: []
+      - eval_time: 38m
+        alertname: HookRelayDispatchLagCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "Due deliveries wait longer than 5 minutes"
+              description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes, and the due backlog is not draining after a broker outage."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis"
+  # Thirty minutes after the broker's last disconnected sample (14m45s) the drain is no longer
+  # excused: pending from 44m45s, firing 5 minutes later.
+  - name: givenDrainStillLaggingLongAfterBrokerReturned_whenEvaluated_thenCriticalPages
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_broker_connected{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x59 1x300'
+      - series: 'hookrelay_delivery_due{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x59 60000-50x300'
+      - series: 'hookrelay_delivery_due_oldest_age_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x59 0+14x300'
+    alert_rule_test:
+      - eval_time: 48m
+        alertname: HookRelayDispatchLagCritical
+        exp_alerts: []
+      - eval_time: 50m
         alertname: HookRelayDispatchLagCritical
         exp_alerts:
           - exp_labels:

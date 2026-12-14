@@ -7,10 +7,15 @@ First-response runbook for due deliveries that are not dispatched (remediation s
 - `HookRelayDispatchLagWarning`: the oldest due delivery of an enabled endpoint has waited more than
   60 s, for 5 minutes.
 - `HookRelayDispatchLagCritical`: more than 300 s, for 5 minutes, except while the due backlog
-  drains after a broker outage (the broker disconnected within the last hour and at least 100 fewer
-  due deliveries than 5 minutes earlier, game day R9.2-D5): fan-out then creates the outage's
-  deliveries at once and dispatch works through them at the project start rate, which
-  `HookRelayDispatchLagWarning` tickets. A backlog that stops draining pages 5 minutes later.
+  drains after a broker outage (game day R9.2-D5): fan-out then creates the outage's deliveries at
+  once and dispatch works through them at the project start rate, which
+  `HookRelayDispatchLagWarning` tickets. The exception needs more than 40 fewer due deliveries than
+  2 minutes earlier, an oldest due delivery that became due after the broker's last disconnected
+  sample, and that sample less than 30 minutes old. A backlog that stops draining pages 7 minutes
+  later; a delivery stuck before the broker came back pages as before. An endpoint stuck after the
+  broker's return pages only once the rest has drained or the 30 minutes have passed: while
+  `HookRelayDispatchLagWarning` fires after an outage, check that `max(hookrelay_delivery_due)`
+  keeps falling.
 - `HookRelaySchedulerLoopStalled`: a scheduled loop (`loop` label: `outbox`, `dispatch`,
   `lease_recovery`, `horizon_expiry`) has not finished a tick without failure for 120 s.
 - `HookRelayMetricsSamplerFailing`: the delivery queue sampler has not succeeded for 300 s, so the
