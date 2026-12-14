@@ -124,12 +124,13 @@ groups:
       # due delivery became due after the broker's return (with 60 s for the 30-second sampler),
       # so a delivery stuck before or during the outage still pages; and that return is less than
       # 30 minutes ago. The return is the last disconnected sample of a disconnection seen in two
-      # consecutive scrapes, so a single-scrape blip changes nothing. A backlog that stops draining
-      # pages 7 minutes later (2 + 5), a stall during an outage pages, and without a disconnection
-      # in 30 minutes the rule is unchanged. Limits, both erring toward a page: the gauges are
-      # fleet-wide, so an endpoint stuck after the return pages only once the rest has drained or
-      # the 30 minutes have passed, and a drain still lagging 30 minutes after the return, or one
-      # that a second disconnection interrupts, pages about 5 minutes later.
+      # consecutive scrapes, so a single-scrape blip changes nothing (this assumes the 15 s scrape
+      # interval of prometheus.prod.yml; at 30 s a blip would count, which errs toward a page). A
+      # backlog that stops draining pages 7 minutes later (2 + 5), a stall during an outage pages,
+      # and without a disconnection in 30 minutes the rule is unchanged. Limits, both erring toward
+      # a page: the gauges are fleet-wide, so an endpoint stuck after the return pages only once the
+      # rest has drained or the 30 minutes have passed, and a drain still lagging 30 minutes after
+      # the return, or one that a second disconnection interrupts, pages about 5 minutes later.
       # HookRelayDispatchLagWarning still tickets the drain.
       - alert: HookRelayDispatchLagCritical
         expr: |-

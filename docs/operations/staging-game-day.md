@@ -698,9 +698,11 @@ steady state, T0 and `compose stop rabbitmq`; after 15 minutes, T1 and `compose 
   while that backlog drains. If it pages, record `max(hookrelay_delivery_due)` and
   `max(hookrelay_delivery_due_oldest_age_seconds)` over the window and the page's `alert_times`
   line: active before T1, or after T1 while the due backlog was still falling, is a defect (a
-  delivery stuck before T1, or a broken exclusion); the drain stopped is a dispatch defect; the
-  drain still above 300 s 30 minutes after T1 (a page about T1 + 35 minutes) is the rule's
-  documented limit, recorded with the drain's duration. On 2026-12-13 the page's time was not
+  delivery stuck before T1, or a broken exclusion), unless the broker disconnected again during
+  the drain for two scrapes or more (visible in `sampler.log`), which pages about 5 minutes later by
+  design; the drain stopped is a dispatch defect; the drain still above 300 s 30 minutes after T1
+  (a page about T1 + 35 minutes) is the rule's documented limit, recorded with the drain's
+  duration. On 2026-12-13 the page's time was not
   captured; the analysis behind R9.2-D5 expects it after T1, and this run's `alert_times` lines
   confirm or refute that.
 
