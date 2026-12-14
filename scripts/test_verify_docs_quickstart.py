@@ -28,6 +28,7 @@ _spec.loader.exec_module(harness)
 REPOSITORY = Path(__file__).resolve().parent.parent
 SOURCES = json.loads((REPOSITORY / 'docs-site' / 'public-sources.json').read_text(encoding='utf-8'))
 VDE = harness.load('verify_dashboard_e2e_for_tests', 'verify-dashboard-e2e.py')
+WORKFLOWS = harness.load('test_ci_cache_workflows_reader', 'test_ci_cache_workflows.py')
 # The bodies the samples' steps take their identifiers from (identifiers_from).
 BODIES = {'createEndpoint': '{"id":"e1"}', 'sendEvent': '{"eventId":"v1"}',
           'listEventDeliveries': '{"deliveries":[{"id":"d1","endpointId":"e1"}]}'}
@@ -534,15 +535,23 @@ def isolation_problems(text):
     return problems
 
 
+def with_triggers(workflow, block):
+    """The workflow with its on: key, in whatever form, replaced by `block`."""
+    replaced = re.sub(r'^on:\n(?:(?:[ #].*)?\n)*?(?=^\S)', lambda _: block, workflow, count=1, flags=re.MULTILINE)
+    assert replaced != workflow, 'the workflow has no block-form on: key'
+    return replaced
+
+
 def workflow_problems(workflow):
     """What a workflow holding a quickstart job lacks: read-only default permissions, and no trigger
-    that runs it with a pull request's code and the base repository's privileges or on others' events."""
+    that runs it with a pull request's code and the base repository's privileges or on others' events
+    (the triggers read by scripts/test_ci_cache_workflows.py's reader, in every form)."""
     problems = []
     if not re.search(r'^permissions:\n  contents: read\n(?!  )', workflow, re.MULTILINE):
         problems.append('the workflow permissions are not contents: read alone')
-    triggers = workflow.split('\non:\n', 1)[-1].split('\npermissions:', 1)[0]
+    triggers = WORKFLOWS.Workflow(REPOSITORY / '.github' / 'workflows' / 'x.yml', workflow).triggers
     problems += [f'the workflow runs on {trigger}' for trigger in ('pull_request_target', 'workflow_run', 'issue_comment')
-                 if re.search(rf'^  {trigger}:', triggers, re.MULTILINE)]
+                 if trigger in triggers]
     return problems
 
 
@@ -591,9 +600,14 @@ class WorkflowTest(unittest.TestCase):
                 # When / Then
                 self.assertEqual(workflow_problems(workflow), [])
                 broken = {'permissions': workflow.replace('\npermissions:\n  contents: read\n', '\npermissions: write-all\n', 1),
-                          'trigger': workflow.replace('\non:\n', '\non:\n  pull_request_target:\n', 1)}
-                for variant in broken.values():
-                    self.assertNotEqual(workflow_problems(variant), [])
+                          'mapping trigger': workflow.replace('\non:\n', '\non:\n  pull_request_target:\n', 1),
+                          'flow trigger': with_triggers(workflow, 'on: [push, pull_request_target]\n'),
+                          'flow mapping trigger': with_triggers(workflow, 'on: {push: {branches: [main]}, workflow_run: {}}\n'),
+                          'scalar trigger': with_triggers(workflow, 'on: workflow_run\n'),
+                          'list trigger': with_triggers(workflow, 'on:\n  - push\n  - issue_comment\n'),
+                          'quoted key trigger': with_triggers(workflow, '"on":\n  pull_request_target:\n')}
+                for form, variant in broken.items():
+                    self.assertNotEqual(workflow_problems(variant), [], form)
 
     def test_givenQuickstartJobs_whenUploadRead_thenOnlyAfterTheReportsAreMarkedRedacted(self):
         for text in (job(self.VERIFY, 'docs-site-quickstart'), job(self.NIGHTLY, 'docs-quickstart')):
