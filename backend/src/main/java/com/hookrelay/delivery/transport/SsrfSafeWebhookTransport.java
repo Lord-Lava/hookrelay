@@ -133,12 +133,16 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
    */
   public static final String USER_AGENT = Brand.PRODUCT_NAME + "-Webhooks/1";
 
-  /** The most header fields a response may have; a response with more is a transport failure. */
+  /**
+   * The most header fields a response head may have; a head with more is a transport failure. A
+   * chunked body's trailer section has the same limit and fails the body read instead.
+   */
   public static final int MAX_RESPONSE_HEADER_FIELDS = 100;
 
   /**
    * The longest status line or header line of a response, in bytes before the line's CRLF; a longer
-   * line is a transport failure.
+   * one is a transport failure. A chunked body's chunk-size and trailer lines have the same limit
+   * and fail the body read instead.
    */
   public static final int MAX_RESPONSE_LINE_BYTES = 8192;
 

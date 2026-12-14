@@ -623,23 +623,24 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
     assertResponseRefusedAsMalformed(response, refused);
   }
 
-  @ParameterizedTest(name = "chunked 503 with too long a {0} -> RESPONSE_READ_FAILED")
-  @ValueSource(strings = {"chunk-size line", "trailer section"})
-  void givenChunkedBodyBeyondTheHeadLimits_whenSend_thenTheBodyReadFailsAndTheStatusDecides(
-      String excess) throws Exception {
-    // Given: a 503 with Retry-After: 120 whose head is within the limits, then a chunked body with
-    // a chunk-size line beyond the line limit (a long chunk extension) or more trailer fields than
-    // the field limit; both limits apply to a chunked body too, after the head was read
+  @ParameterizedTest(name = "chunked 503, {0} of {1} -> body read fails: {2}")
+  @CsvSource({
+    "chunk-size line bytes, 8192, false",
+    "chunk-size line bytes, 8193, true",
+    "trailer fields, 100, false",
+    "trailer fields, 101, true"
+  })
+  void givenChunkedBodyAroundTheHeadLimits_whenSend_thenOnlyABodyBeyondThemFailsTheRead(
+      String part, int size, boolean refused) throws Exception {
+    // Given: a 503 with Retry-After: 120 whose head is within the limits, then a chunked body whose
+    // chunk-size line (a chunk extension pads it) has size bytes before its CRLF, or whose trailer
+    // section has size fields; the head limits apply to a chunked body too, after the head was read
     StringBuilder body = new StringBuilder();
-    if ("chunk-size line".equals(excess)) {
-      body.append("5;")
-          .append("x".repeat(SsrfSafeWebhookTransport.MAX_RESPONSE_LINE_BYTES))
-          .append("\r\nhello\r\n0\r\n\r\n");
+    if ("chunk-size line bytes".equals(part)) {
+      body.append("5;").append("x".repeat(size - "5;".length())).append("\r\nhello\r\n0\r\n\r\n");
     } else {
       body.append("5\r\nhello\r\n0\r\n");
-      for (int field = 1;
-          field <= SsrfSafeWebhookTransport.MAX_RESPONSE_HEADER_FIELDS + 1;
-          field++) {
+      for (int field = 1; field <= size; field++) {
         body.append("X-Trailer-").append(field).append(": ").append(field).append("\r\n");
       }
       body.append("\r\n");
@@ -651,12 +652,13 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
       // When
       TransportResult result = rawTransport(server).send(rawUrl(server), BODY, SIGNING_HEADERS);
 
-      // Then: the status line and headers were accepted, so the status decides the outcome, the
-      // body read fails, and the Retry-After of the headers is kept
+      // Then: the head was accepted, so the status decides the outcome and the Retry-After of the
+      // head is kept; only a body beyond the limits fails its read
       assertThat(result.statusCode()).isEqualTo(503);
       assertThat(result.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
-      assertThat(result.errorCode()).isEqualTo(TransportResult.RESPONSE_READ_FAILED);
-      assertThat(result.body()).isNull();
+      assertThat(result.errorCode())
+          .isEqualTo(refused ? TransportResult.RESPONSE_READ_FAILED : TransportResult.HTTP_5XX);
+      assertThat(result.body()).isEqualTo(refused ? null : "hello");
       assertThat(result.retryAt())
           .isBetween(
               result.sentAt().plusSeconds(120),
