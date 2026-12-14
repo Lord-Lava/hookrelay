@@ -11,7 +11,9 @@ scripts/verify-dashboard-e2e.py (deploy/compose.prod.yml with deploy/compose.smo
 named project, secrets generated per run, the realm configured with a temporary bootstrap
 administrator), with that harness's receiver (scripts/smoke-receiver.py over HTTPS on 443 on an
 internal network with a globally routable /24, the backend trusting the run's ephemeral CA) answering
-as receiver.example.com, the documentation's placeholder host. Nothing of HookRelay's own SSRF or TLS
+as receiver.example.com, the documentation's placeholder host, and its fake email provider
+(scripts/fake-resend.py as api.resend.com with deploy/compose.email.yml, a leaf of the same CA: the
+console requires email under prod, CFG-21). Nothing of HookRelay's own SSRF or TLS
 policy is relaxed. Every helper comes from the dashboard harness and scripts/verify-compose-prod.py
 (importlib), so the stack is the one that harness proves. Then:
 
@@ -776,6 +778,25 @@ class Run:
                 failed = True
         return failed
 
+    def prepare_stack(self):
+        """The stack's Compose files and the services that must run, as the dashboard harness starts
+        them: smoke_env_file enables email, which the console requires under prod (CFG-21,
+        docs/EMAIL_PLAN.md E3), so compose.email.yml mounts the backend's Resend key and
+        scripts/fake-resend.py answers as api.resend.com. The receiver's and the fake's leaves come
+        from one ephemeral CA, so the backend trusts both through one trust store."""
+        vde, vcp, helpers = self.vde, self.vcp, self.helpers
+        material = helpers.generate_tls_material(self.temp / 'tls', extra_hosts=(vcp.RESEND_HOST,))
+        receiver = vde.prepare_receiver(helpers, self.temp, material)
+        fake_resend, self.mailbox = vcp.prepare_fake_resend(helpers, self.temp, self.temp / 'secrets', material,
+                                                            vde.RECEIVER_TRUSTSTORE)
+        files = [vcp.COMPOSE_FILE, vcp.SMOKE_FILE, vcp.ALERT_PRIVATE_FILE, vcp.EMAIL_FILE, fake_resend, receiver]
+        return files, (*vcp.ADDRESSES, vde.RECEIVER_SERVICE, vcp.FAKE_RESEND_SERVICE)
+
+    def record_emailed_tokens(self):
+        """The invitation tokens of the fake provider's delivered messages join the secrets that the
+        log-leak check looks for (the quickstart itself invites nobody)."""
+        self.sensitive.update(self.vde.mailbox_tokens(self.vcp.mailbox_messages(self.mailbox)))
+
     def execute(self):
         args, vde, vcp, helpers = self.args, self.vde, self.vcp, self.helpers
         selected = [name for name in ASSERTIONS
@@ -808,15 +829,13 @@ class Run:
                 self.secret(label, value)
             self.secret('Keycloak bootstrap administrator password', admin_password)
             try:
-                receiver = vde.prepare_receiver(helpers, self.temp)
+                compose_files, services = self.prepare_stack()
             except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 print(f'[FAIL] docs-receiver: {str(error)[:300]}', flush=True)
                 return 1
             self.receiver_log = self.temp / 'receiver-log'
             self.live = vcp.Live(self.project, env_file)
-            self.live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, vcp.ALERT_PRIVATE_FILE, receiver],
-                                                    env_file, self.project)
-            services = (*vcp.ADDRESSES, vde.RECEIVER_SERVICE)
+            self.live.command = vcp.compose_command(compose_files, env_file, self.project)
             try:
                 # Inside the try, so that the cleanup removes the volume whatever happens next.
                 subprocess.run(['docker', 'volume', 'create', vde.postgres_volume(self.project)], check=True, capture_output=True,
@@ -878,6 +897,7 @@ class Run:
                 users = json.loads((self.state / 'users.json').read_text()) if (self.state / 'users.json').is_file() else {}
                 for label, user in users.items():
                     self.secret(f'password of the {label} test user', user.get('password'))
+                self.record_emailed_tokens()
                 captured.update(vde.capture_logs(self.live, services, 'end of run'))
                 captured.update(vde.request_log_texts(self.receiver_log))
                 leaks = vde.log_leaks(captured, self.sensitive)

@@ -504,6 +504,72 @@ def cleanup_run(directory, compose=None):
     return run, teardowns
 
 
+def stack_run(temp):
+    """A Run with the dashboard harness's real modules and only what prepare_stack reads; the TLS
+    material is recorded instead of generated, and Docker's networks are none."""
+    run = object.__new__(harness.Run)
+    run.vde, run.temp, run.sensitive = VDE, temp, {}
+    run.vcp = VDE.load_verify_compose_prod()
+    run.helpers = run.vcp.load_compose_helpers()
+    run.helpers.RECEIVER_HOST = harness.RECEIVER_HOST
+    (temp / 'secrets').mkdir()
+    generated = []
+
+    def generate_tls_material(directory, extra_hosts=()):
+        generated.append((directory, tuple(extra_hosts)))
+        return {'cert': directory / 'receiver.crt', 'key': directory / 'receiver.key', 'truststore': directory / 'truststore.p12',
+                'leaves': {host: {'cert': directory / f'{host}.crt', 'key': directory / f'{host}.key'} for host in extra_hosts}}
+
+    run.helpers.generate_tls_material = generate_tls_material
+    run.helpers.docker_network_subnets = dict
+    return run, generated
+
+
+class StackTest(unittest.TestCase):
+
+    # ==================== EMAIL PROVIDER (docs/EMAIL_PLAN.md E3, CFG-21) ====================
+
+    def test_givenEmailEnabledStack_whenPrepared_thenFakeProviderAndEmailOverlayJoinItOnOneCa(self):
+        # Given: the harness's stack, whose environment file enables email (smoke_env_file), as the
+        # console requires under prod
+        with tempfile.TemporaryDirectory() as scratch:
+            run, generated = stack_run(Path(scratch))
+            vcp = run.vcp
+
+            # When
+            files, services = run.prepare_stack()
+
+            # Then: compose.email.yml mounts the backend's key and the fake answers as api.resend.com,
+            # in the dashboard harness's order, with one CA whose trust store both overrides mount
+            receiver, fake = Path(files[-1]), Path(files[-2])
+            self.assertEqual([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, vcp.ALERT_PRIVATE_FILE, vcp.EMAIL_FILE], files[:4])
+            self.assertEqual(6, len(files))
+            self.assertEqual((*vcp.ADDRESSES, VDE.RECEIVER_SERVICE, vcp.FAKE_RESEND_SERVICE), services)
+            self.assertEqual([(Path(scratch) / 'tls', (vcp.RESEND_HOST,))], generated)
+            backends = [json.loads(path.read_text())['services']['backend'] for path in (receiver, fake)]
+            self.assertEqual(backends[0]['environment']['JAVA_TOOL_OPTIONS'], backends[1]['environment']['JAVA_TOOL_OPTIONS'])
+            self.assertEqual(backends[0]['volumes'], backends[1]['volumes'])
+            provider = json.loads(fake.read_text())['services'][vcp.FAKE_RESEND_SERVICE]
+            self.assertEqual({'aliases': [vcp.RESEND_HOST]}, provider['networks'][vcp.FAKE_RESEND_NETWORK])
+            self.assertTrue(run.mailbox.is_dir())
+
+    def test_givenEmailedToken_whenMailboxRecorded_thenTheLogLeakCheckLooksForIt(self):
+        # Given: a delivered message carrying an invitation token, and one without any
+        with tempfile.TemporaryDirectory() as scratch:
+            run, _ = stack_run(Path(scratch))
+            run.mailbox = Path(scratch) / 'mailbox'
+            run.mailbox.mkdir()
+            token = 'hri_' + 'A' * 43
+            (run.mailbox / '1.json').write_text(json.dumps({'text': f'accept: #token={token}', 'receivedAt': '1'}))
+            (run.mailbox / '2.json').write_text(json.dumps({'text': 'Signing secret rotated', 'receivedAt': '2'}))
+
+            # When
+            run.record_emailed_tokens()
+
+            # Then
+            self.assertEqual([token], list(run.sensitive.values()))
+
+
 class CleanupTest(unittest.TestCase):
     REPORT = types.SimpleNamespace(not_verified=lambda: None)
 
