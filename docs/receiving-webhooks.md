@@ -86,8 +86,8 @@ again, so store it in your secret manager.
   because its signer accepts both alphabets. If a secret contains `-` or `_`, decode it with the
   URL-safe alphabet, or rotate the secret to obtain a standard one. Rotating is the recommended
   path before relying on a Standard Webhooks library.
-- Rotation replaces the secret immediately. Deliveries signed after the rotation use the new
-  secret.
+- Rotation replaces the secret immediately. Attempts prepared after the rotation use the new
+  secret; an attempt already being prepared when it happens may still be signed with the old one.
 
 ## 5. Verifying a signature
 

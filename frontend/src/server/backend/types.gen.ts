@@ -169,7 +169,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Subscribe an endpoint to an event type (idempotent) */
+        /**
+         * Subscribe an endpoint to an event type (idempotent)
+         * @description The endpoint receives the events of this type that are fanned out after the subscription exists; an event fanned out before it is not delivered to the endpoint. Subscriptions match the event type exactly; there are no wildcard or prefix subscriptions.
+         */
         put: operations["subscribeEndpoint"];
         post?: never;
         /** Remove an endpoint's subscription to an event type */
