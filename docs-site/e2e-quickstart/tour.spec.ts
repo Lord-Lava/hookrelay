@@ -6,9 +6,10 @@ import { required, signIn, stateFile, users } from './support.ts';
 /**
  * The dashboard tour's screenshots (docs/DEVELOPER_DOCS_PLAN.md Section 5.5, DD.3 acceptance
  * criterion 3; maintainer decisions #70 and #76): generated, never edited by hand, from the seeded
- * synthetic organization of scripts/verify-docs-quickstart.py --screenshots (fixed names, IDs and
- * times; state file tour.json), with the browser's clock frozen at the data set's time, in UTC and
- * en-GB, so relative times read the same on every run. The data set holds no real address, host
+ * synthetic organization of scripts/verify-docs-quickstart.py --screenshots (fixed names and times;
+ * the organization's, projects' and keys' IDs are fixed, the endpoints', events' and deliveries' IDs
+ * change on every run; state file tour.json), with the browser's clock frozen at the data set's
+ * time, in UTC and en-GB, so relative times read the same on every run. The data set holds no real address, host
  * or secret: the user is dana.fischer@example.test, the endpoints are on receiver.example.com, and
  * the only key text on screen is the seeded keys' public prefix (their secrets are never shown).
  * Two phases: @tour-signin signs the tour user in once so the backend has its user row for the
