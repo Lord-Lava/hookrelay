@@ -341,8 +341,9 @@ HOOKRELAY_EMAIL_ENABLED=false
 ```
 
 Without the line `deploy.sh --check` stops with "HOOKRELAY_EMAIL_ENABLED is not set", and the
-backend's production guard would refuse to start (rule CFG-18). The release also edits a comment of
-`egress/hookrelay-egress.nft`, so the reload above comes first. Add the line right after the checkout,
+backend's production guard would refuse to start (rule CFG-18). The release also changes
+`egress/hookrelay-egress.nft` (Keycloak's SMTP chain admits TCP 465 alone, and a comment), so the
+reload above comes first. Add the line right after the checkout,
 without a pause: `compose.prod.yml` requires the variable, so a scheduled job (backup, dump, export)
 that runs between the checkout and the new line fails with Compose's message "required variable
 HOOKRELAY_EMAIL_ENABLED is missing a value: set true or false" (it runs again on its schedule, or now
@@ -387,14 +388,22 @@ with decision 47's `/fail` signal, v0.3.1) must have a recorded pass on that hos
 its backend email is enabled; `deploy.sh` cannot check it.
 The staging host, which sends no alert email, enables email under E7 steps 1 to 10 instead.
 
-**Going back to a release before this one.** That release's `deploy.sh` refuses every key its
-example lacks, and its `render-secrets.sh` refuses every store name it does not know, so first remove
-the `HOOKRELAY_EMAIL_*` lines (`sed -i '/^HOOKRELAY_EMAIL_/d' deploy/.env.prod`) and the store entry
-`resend-api-key` (with `sops`, then render again). On a host with the console enabled, do not use
+**Going back to a release before this one.** On a host with Keycloak's SMTP on, turn it off on this
+release first: `KEYCLOAK_SMTP_ENABLED=false`, `deploy.sh`, then this release's `configure-realm.sh`,
+which clears the realm's SMTP server (the older one would store the key in Keycloak's database); that
+deployment still needs this release's email settings. Then, because the older release's `deploy.sh`
+refuses every key its example lacks and its `render-secrets.sh` every store name it does not know,
+remove the `HOOKRELAY_EMAIL_*` lines and a `KEYCLOAK_SMTP_REPLY_TO` line
+(`sed -i '/^HOOKRELAY_EMAIL_/d; /^KEYCLOAK_SMTP_REPLY_TO=/d' deploy/.env.prod`) and the store entry
+`resend-api-key` (with `sops`, then render again), and check out the earlier release right after it,
+without a pause: until then `compose.prod.yml` requires `HOOKRELAY_EMAIL_ENABLED`, so a scheduled job
+or a reboot's unlock in between fails (a job runs again on its schedule, or with `host-state.py
+run-overdue`). On a host with the console enabled, do not use
 `deploy.sh --rollback`: `.last-good` records the backend's image only, so it would start the earlier
 backend under this release's dashboard, whose invitation pages need the backend's new `delivery`
-field (EMAIL_PLAN D-E20). Check out the earlier release and deploy it with both of its images
-(`HOOKRELAY_IMAGE` and `HOOKRELAY_FRONTEND_IMAGE` from its digest files), after the schema rules of
+field (EMAIL_PLAN D-E20). Check out the earlier release, reload the firewall from it and deploy it
+with both of its images (`HOOKRELAY_IMAGE` and `HOOKRELAY_FRONTEND_IMAGE` from its digest files),
+after the schema rules of
 [deploy-rollback-rollforward.md](../docs/runbooks/deploy-rollback-rollforward.md). Mail that was still
 queued stays in `email_messages`, encrypted, until this release runs again.
 

@@ -273,8 +273,8 @@ class ReleaseNotesGateTest(unittest.TestCase):
 
     def test_givenCommittedNotes_whenChecked_thenOnlyTheNextReleaseMayWaitOnAPlaceholder(self):
         # Given: oldest first; docs/release-process.md lets text that depends on unmerged work start with
-        # **Placeholder, which the release refuses until it is final (the v0.4.0 notes wait on the
-        # v0.3.x release with decision 47's /fail signal)
+        # **Placeholder, which the release refuses until it is final (decision 61: the newest notes only,
+        # and only a conditioned one)
         paths = sorted(NOTES.glob('*.md'), key=release_version)
         for path in paths:
             with self.subTest(path.name):
@@ -376,13 +376,34 @@ class ReleaseNotesGateTest(unittest.TestCase):
                          'keeps it off through all of R9.2', "decision 47's `/fail` signal",
                          '"Forgot password" follows SMTP', '120 s', 'CVE-2026-91403', 'Going back to v0.3.x'):
             self.assertIn(required, keycloak[1])
-        # going back: SMTP off and this release's configure-realm.sh before the older checkout, and the
-        # setting that v0.3.x's deploy.sh does not know (KEYCLOAK_SMTP_REPLY_TO) removed before it
-        back = keycloak[1].split('Going back to v0.3.x', 1)[1]
-        self.assertLess(back.index('KEYCLOAK_SMTP_ENABLED=false'), back.index('check out the older release'))
-        self.assertLess(back.index('KEYCLOAK_SMTP_REPLY_TO'), back.index('check out the older release'))
         # the timing of staging's window is the maintainer's: after R9.2, not only after its game day
         self.assertNotIn('after the game day', keycloak[1])
+
+    def test_givenV040Notes_whenGoingBackRead_thenOneOrderedProcedureTurnsSmtpOffFirstAndRemovesTheNewSettings(self):
+        # Given: Keycloak's SMTP and transactional email both ship in v0.4.0, so the way back is one
+        # procedure (review of the rebase): Keycloak's SMTP off on this release first, which needs the
+        # email settings still in place; then what v0.3.x does not know; then the older checkout
+        text = (NOTES / 'v0.4.0.md').read_text(encoding='utf-8')
+        flat = ' '.join(text.split())
+        sections = flat.split('## Going back to v0.3.x')
+
+        # When
+        back = sections[-1]
+
+        # Then: exactly one such section, the last one, with every step in that order
+        self.assertEqual(2, len(sections), 'one "## Going back to v0.3.x" section')
+        self.assertNotIn('\n## ', text.split('## Going back to v0.3.x', 1)[1])
+        order = [back.index(step) for step in (
+            'KEYCLOAK_SMTP_ENABLED=false', 'configure-realm.sh', 'HOOKRELAY_EMAIL_', 'KEYCLOAK_SMTP_REPLY_TO',
+            'resend-api-key', 'Check out the older release', 'deploy.sh --rollback')]
+        self.assertEqual(sorted(order), order)
+        # the settings go and the older release comes without a pause: a scheduled job in between would
+        # fail on compose.prod.yml's required HOOKRELAY_EMAIL_ENABLED
+        self.assertIn('without a pause', back)
+        # the other places point to it instead of giving steps of their own
+        for part in sections[:-1]:
+            self.assertNotIn('first remove the `HOOKRELAY_EMAIL_*` lines', part)
+            self.assertNotIn('On a host with SMTP on, first set', part)
 
     def test_givenV031Published_whenV040NotesChecked_thenTheyPassTheReleaseCheck(self):
         # Given: v0.3.1, the release with decision 47's /fail signal, is published, so the v0.4.0 notes
