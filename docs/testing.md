@@ -791,13 +791,17 @@ part of the dependency lock state"; its re-run passed.
   cache, so the shipped jar depends on no CI cache entry; there
   [`scripts/docker-build-ci.sh`](../scripts/docker-build-ci.sh) retries only a build whose Gradle
   dependency resolution failed with HTTP 429 (a "Could not GET" line followed by Gradle's "Received
-  status code 429 from server: Too Many Requests"), three attempts after 30 and 60 s with a quarter's jitter (at
-  most 112 s), never one whose log reports a dependency verification failure, and every other
-  failure exits with docker's own status. The release's own Verify run is a normal run, so its
-  Postman, Playwright and Trivy evidence comes from the seeded images of its `images` job (seeded
-  from the tag's or `main`'s cache entry); the `release` job then rebuilds the backend image
-  unseeded and runs its own Trivy gate and `scripts/verify-compose.py --e2e` on that image, and no
-  job of `release.yml` may load, retag or reuse Verify's images or outputs. The nightly restore
+  status code 429 from server: Too Many Requests"), five attempts after 60, 120, 240 and 240 s
+  (the delay doubles and is capped at 240 s) with a quarter's jitter either way (no wait over
+  300 s, at most 825 s in all, under a quarter of the release job's 60 minutes), never one whose
+  log reports a dependency verification failure, and every other failure exits with docker's own
+  status. A release run that still fails with the 429 is re-run on the same tag
+  ([release-process.md, Re-running a release](release-process.md#re-running-a-release)). The
+  release's own Verify run is a normal run, so its Postman, Playwright and Trivy evidence comes
+  from the seeded images of its `images` job (seeded from the tag's or `main`'s cache entry); the
+  `release` job then rebuilds the backend image unseeded and runs its own Trivy gate and
+  `scripts/verify-compose.py --e2e` on that image, and no job of `release.yml` may load, retag or
+  reuse Verify's images or outputs. The nightly restore
   drill also builds unseeded, so CI keeps proving that a plain `docker build backend` works.
 - **Why not only a retry.** Gradle 9.9.3 already retries a 429 itself (three attempts, 1 s and
   2 s back-off, read from the distribution's `NetworkOperationBackOffAndRetry`; its

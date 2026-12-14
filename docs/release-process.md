@@ -39,8 +39,9 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
       verification inside the build stage) and checks the version label. The release build takes
       no Gradle cache and no dependency seed: its build stage resolves every dependency online from
       an empty Gradle home ([Caches](testing.md#caches)), and `scripts/docker-build-ci.sh` retries
-      only a build that Gradle's dependency resolution failed with HTTP 429 (three attempts,
-      never after a dependency verification failure). The release's own `verify` run builds its
+      only a build that Gradle's dependency resolution failed with HTTP 429 (five attempts, at most
+      825 s of waiting, never after a dependency verification failure; a 429 that outlasts them is
+      [re-run](#re-running-a-release)). The release's own `verify` run builds its
       test images seeded from the tag's or `main`'s Gradle cache entry, so its Postman, Playwright
       and Trivy evidence is about those images; this job rebuilds the backend image unseeded and
       runs its own Trivy gate and compose smoke (steps 3 and 4) on it, and it never loads or
@@ -116,10 +117,79 @@ with any materials it requires, before a package is made public or shared outsid
    ```
 
 3. Watch the `Release` run. If any step fails before the push, nothing is published: fix the cause
-   on `main` and release the next patch version. Never move, delete or re-push a released tag; a
-   bad release is superseded by a new version and handled by redeploying the previous digest
+   on `main` and release the next patch version. The one exception is a run whose only failure is
+   a dependency repository's HTTP 429 in the release image build: it is re-run on the same tag
+   ([Re-running a release](#re-running-a-release)). Never move, delete or re-push a released tag;
+   a bad release is superseded by a new version and handled by redeploying the previous digest
    ([deploy-rollback-rollforward.md](runbooks/deploy-rollback-rollforward.md), remediation step
    R8.6).
+4. Once the GitHub Release exists, add the release's line to the [release log](#release-log) in a
+   documentation pull request to `main`.
+
+### Re-running a release
+
+Accepted by the maintainer on 2026-12-15 (decision 78). The release image build resolves every
+dependency online from an empty Gradle home ([Caches](testing.md#caches)), so a dependency
+repository (Maven Central, for v0.3.1) can rate-limit it, and `scripts/docker-build-ci.sh` retries
+only that: five attempts, the waits doubling from 60 s to a cap of 240 s, each up to a quarter off
+either way (at most 825 s in all). A 429 that outlasts the retries is transient and external; a new
+patch version would only renumber the same commit. Such a run is therefore re-run, its failed jobs
+only, on the same tag and commit. A re-run starts the failed jobs again on the commit and workflow
+file of the original run; the jobs that passed, `verify` among them, keep their results. Nothing
+moves, deletes or re-pushes the tag, and the rule "fix the cause on `main` and release the next
+patch version" holds for every other failure. The checks below apply to the run's last attempt, so a
+re-run that fails with the same 429 can be re-run again on the same terms, and one that fails in any
+other way falls under that rule.
+
+Before re-running, the operator checks all three, from the run's last attempt:
+
+1. **Only the image build failed.** The only job that did not pass or was not skipped is
+   `release`, and its only such step is "Build the release image from source with strict
+   dependency verification", which failed; no other job or step failed, was cancelled or timed
+   out.
+2. **The log shows only the 429 pattern.** The failed step's log holds the script's last line
+   "Gradle's dependency resolution in the image build still received HTTP 429 on attempt 5 of 5",
+   and no line reports a dependency verification failure ("Dependency verification failed" or
+   "failed verification"; the script never retries those, and they are not transient).
+3. **Nothing was pushed or published, and the tag has not moved.** The steps that push the images,
+   sign them and create the GitHub Release did not run (`skipped`), the tag has no GitHub Release,
+   and the tag still points at the run's commit (a re-run builds the run's commit, while
+   `gh release create` attaches the release to wherever the tag points now).
+
+```bash
+run=<run id>; tag=vX.Y.Z
+# 1. Every job and step that neither passed nor was skipped: only the release job's image build.
+gh run view "$run" --json jobs --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+  | {job: .name, conclusion,
+     steps: [.steps[] | select(.conclusion != "success" and .conclusion != "skipped") | [.name, .conclusion]]}'
+# 2. The 429 pattern: the first count is 1, the second 0 (grep -c exits 1 on a count of 0).
+gh run view "$run" --log-failed > "release-$run-failed.log"
+grep -c "still received HTTP 429 on attempt 5 of 5" "release-$run-failed.log"
+grep -cE 'Dependency verification failed|failed verification' "release-$run-failed.log" || true
+# 3. Nothing published: every publication step skipped, no GitHub Release for the tag, and the
+#    tag still on the run's commit (the two hashes are equal).
+gh run view "$run" --json jobs --jq '.jobs[] | select(.name == "release") | .steps[]
+  | select(.name | test("^(Push|Install cosign|Sign|Create the GitHub Release)")) | [.name, .conclusion]'
+gh release view "$tag"   # fails: release not found
+gh run view "$run" --json headSha --jq .headSha; git ls-remote origin "refs/tags/$tag^{}" | cut -f1
+# Then re-run the failed jobs only; the tag stays where it is.
+gh run rerun "$run" --failed
+```
+
+GitHub allows a re-run up to 30 days after the run started. The operator records the re-run in
+the release's line of the [release log](#release-log): the failed attempt, its failure and the
+attempt that published.
+
+### Release log
+
+One line per published release, from v0.3.1 (decision 78) on; earlier releases are on the
+repository's Releases page. "Published" is the GitHub Release's publication time, and "Attempt" is
+the attempt of the Release run that published it.
+
+| Release | Commit | Published (UTC) | Release run | Attempt | Re-run |
+|---|---|---|---|---|---|
+| v0.3.1 | `63afdb1b` | 2026-12-13T22:57:43Z | [49172199334](https://github.com/Lord-Lava/hookrelay/actions/runs/49172199334) | 2 | Attempt 1 failed in the `release` job's image build only: Maven Central answered HTTP 429 on all three attempts of the script then in force (waits of 24 s and 69 s); nothing was pushed or published. Attempt 2 (`gh run rerun 49172199334 --failed`, the `release` job only) passed; the tag did not move. Made before this rule; decision 78 records it as the first re-run |
+| v0.3.2 | `071beb8c` | 2026-12-14T17:53:28Z | [49348730873](https://github.com/Lord-Lava/hookrelay/actions/runs/49348730873) | 1 | none |
 
 Tags should be protected by a repository ruleset (only maintainers may create `v*` tags; no
 update or deletion). That is a repository setting and an operator task; it is not configured yet.
@@ -159,6 +229,7 @@ costs one line either way.
 |---|---|---|
 | v0.3.0 | [docs/release-notes/v0.3.0.md](release-notes/v0.3.0.md) | PostgreSQL's external data volume (`HOOKRELAY_PG_VOLUME`, `HOOKRELAY_HOST_NAME`; the scripted restore); the dashboard's first deployment (`HOOKRELAY_FRONTEND_IMAGE`, `frontend-image-digest.txt`, `HOOKRELAY_CONSOLE_ENABLED=true`); on-host monitoring (ADR-040): secrets, `egress.conf`, settings, the Healthchecks.io checks |
 | v0.3.1 | [docs/release-notes/v0.3.1.md](release-notes/v0.3.1.md) | before the checkout, confirm in `sops edit` that `alertmanager-heartbeat-url` ends with the check's UUID or slug; deploy with `unlock.sh` (it renders the derived secret `alertmanager-heartbeat-fail-url` of decision 47); then prove the alert-email failure signal once on the beta host |
+| v0.3.2 | [docs/release-notes/v0.3.2.md](release-notes/v0.3.2.md) | None. |
 | v0.4.0 | [docs/release-notes/v0.4.0.md](release-notes/v0.4.0.md) | reload the firewall right after the checkout (Keycloak's SMTP chain admits TCP 465 alone); transactional email (ADR-041): `HOOKRELAY_EMAIL_ENABLED` right after the checkout; on a console host `true`, after the E7 step 0 stop gate on alert-email hosts (needs the v0.3.x release with decision 47's `/fail` signal, v0.3.1), the verified sending domain (DNS) and the backend's own Resend key, with the `HOOKRELAY_EMAIL_*` sender and budget settings (the beta 40 and 1,000) and `resend-api-key` added only once v0.4.0 is checked out; Keycloak's SMTP through Resend stays off until the operator enables it (the beta and staging only, after staging's verification window and the beta's `/fail` proof) |
 
 ## Dry run
