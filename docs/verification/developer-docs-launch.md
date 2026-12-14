@@ -180,10 +180,8 @@ The target is WCAG 2.2 AA. This review is not a conformance claim. Run it on
 Follow [docs-site-deploy-rollback.md](../runbooks/docs-site-deploy-rollback.md). This script only
 puts its steps in order. Never paste the token anywhere.
 
-1. **Before.**
-   - Production holds the first deployment of v0.4.0.
-   - Note its deployment ID: Pages, Deployments, the one marked production.
-   - Note the run ID of the "Docs deploy" run that made it.
+1. **Before.** Note the first deployment of v0.4.0, its deployment ID and its "Docs deploy" run,
+   from Pages, Deployments. If chain step 5 applies, production already holds the content erratum.
 2. **Second deployment.** If chain step 5 applies, its content erratum is the second deployment.
    Otherwise dispatch "Docs deploy" again with `release_tag` = `v0.4.0`. It builds the same bytes,
    so `attach-artefact` reports "already attached". The maintainer approves both jobs. Note the new
