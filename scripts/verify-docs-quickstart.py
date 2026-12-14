@@ -346,6 +346,20 @@ def sample_container(caddy, uid_gid, language, image, sample, work, env_file):
             image, *sample_command(language, sample)]
 
 
+def pull_image(image, attempts=3, delays=(10, 30), run=None, sleep=time.sleep):
+    """Whether an image is present or could be pulled, with bounded retries (as run-samples.ts pulls
+    the toolchain images), so a transient registry error does not fail an unrelated change."""
+    run = run or (lambda arguments: subprocess.run(arguments, capture_output=True, check=False, timeout=600).returncode)
+    if run(['docker', 'image', 'inspect', image]) == 0:
+        return True
+    for attempt in range(attempts):
+        if attempt:
+            sleep(delays[min(attempt - 1, len(delays) - 1)])
+        if run(['docker', 'pull', '--quiet', image]) == 0:
+            return True
+    return False
+
+
 def junit_ok(path, expected_tests):
     """(passed, detail) of a phase's JUnit report: exactly the expected number of tests, none failed."""
     if not Path(path).is_file():
@@ -411,6 +425,9 @@ class Run:
         problems = scenario_problems(operations, published)
         images = dict(toolchain_images((SITE / 'scripts' / 'run-samples.ts').read_text(encoding='utf-8')),
                       curl=self.args.playwright_image)
+        unpulled = [image for image in sorted(set(images.values())) if not pull_image(image)]
+        if unpulled:
+            report.check('docs-request-samples', False, f'docker could not pull {unpulled} after 3 attempts (not verified)')
         api_key = json.loads((self.state / 'quickstart.json').read_text())['apiKey']
         work = Path(tempfile.mkdtemp(prefix='samples-', dir=self.temp))
         for directory in ('ca', 'curl-home', 'go-cache'):
