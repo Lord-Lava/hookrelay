@@ -1,0 +1,709 @@
+#!/usr/bin/env python3
+"""Run the developer documentation's scripted quickstart, live request samples and dashboard tour.
+
+  python3 scripts/verify-docs-quickstart.py [--image hookrelay-review:local] \\
+      [--postgres-image hookrelay-postgres:local] [--keycloak-image hookrelay-keycloak:local] \\
+      [--frontend-image hookrelay-frontend:local] [--node-modules DIR] [--report-dir DIR] \\
+      [--skip-samples] [--screenshots [--screenshot-dir DIR] [--screenshots-only]]
+
+docs/DEVELOPER_DOCS_PLAN.md step DD.3 (Sections 5.3, 5.5 and 6.5). Starts the end-to-end stack of
+scripts/verify-dashboard-e2e.py (deploy/compose.prod.yml with deploy/compose.smoke.yml as a uniquely
+named project, secrets generated per run, the realm configured with a temporary bootstrap
+administrator), with that harness's receiver (scripts/smoke-receiver.py over HTTPS on 443 on an
+internal network with a globally routable /24, the backend trusting the run's ephemeral CA) answering
+as receiver.example.com, the documentation's placeholder host. Nothing of HookRelay's own SSRF or TLS
+policy is relaxed. Every helper comes from the dashboard harness and scripts/verify-compose-prod.py
+(importlib), so the stack is the one that harness proves. Then:
+
+  quickstart   docs-site/e2e-quickstart/quickstart.spec.ts in the digest-pinned Playwright image, in
+               Caddy's network namespace: a fresh account follows the BUILT quickstart page, steps 1 to
+               3 and 5 in the dashboard, steps 4 and 6 the page's own commands (scripts/lib/
+               quickstart.ts); it fails beyond 60 seconds for steps 1 to 6
+  samples      every request sample of docs-site/samples/ (curl, Node.js, Python, Go, Java) in its pinned
+               toolchain image, in Caddy's network namespace, one language after another through one
+               scenario; each sample must get the status its operation documents (the projection's
+               2xx responses) for that step, and identifiers come from the samples' own responses
+  screenshots  (--screenshots) the dashboard tour: a synthetic organization seeded with fixed names,
+               identifiers and timestamps, its deliveries made through the machine API and moved to
+               fixed times, captured with a frozen browser clock in UTC into --screenshot-dir
+               (default docs-site/src/assets/dashboard-tour/); --screenshots-only skips the quickstart
+               and the samples, the entry point the marketing site's capture plan reuses
+
+Afterwards every service's log and the receiver's request log are scanned for every secret of the run
+(the generated secrets, the administrator's and test users' passwords, the API keys and signing
+secrets the tests and samples saw) in every encoded form; the output is redacted of them. The project
+is always removed with its volumes. The site must be built first (npm run projection and npm run build
+in docs-site/), and docs-site/node_modules (or --node-modules, a tree for Linux with glibc) must hold
+the locked @playwright/test of the Playwright image's version. Standard library only. Exit status 0
+when every check passes, 1 on a failure, 2 when a prerequisite is missing.
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SITE = ROOT / 'docs-site'
+RECEIVER_HOST = 'receiver.example.com'
+PLAYWRIGHT_CONFIG = 'playwright.quickstart.config.ts'
+SCREENSHOT_DIR = SITE / 'src' / 'assets' / 'dashboard-tour'
+SCREENS = ('organization-overview', 'project-overview', 'api-keys', 'endpoints', 'deliveries',
+           'delivery-detail', 'replay', 'audit-log')
+QUICKSTART_BUDGET_MS = 60_000
+# The status line the curl samples print through the run's curlrc (never part of a sample).
+CURL_STATUS_MARKER = 'HOOKRELAY_HTTP_STATUS'
+SAMPLE_LANGUAGES = ('curl', 'node', 'python', 'go', 'java')
+EVENT_TYPE = 'order.created'
+# The request samples' scenario, in order: (operationId, the status this step must get). Each status
+# must be one of the operation's documented 2xx statuses (check_scenario). The endpoint the
+# create-endpoint sample registers (https://receiver.example.com/webhooks) answers 404, so its
+# delivery is dead-lettered at once and the replay sample can replay it.
+SCENARIO = (
+    ('createEndpoint', 201), ('getEndpoint', 200), ('updateEndpoint', 200), ('listEndpoints', 200),
+    ('subscribeEndpoint', 201), ('listEndpointSubscriptions', 200), ('sendEvent', 202), ('getEvent', 200),
+    ('listEventDeliveries', 200), ('listDeliveries', 200), ('getDelivery', 200), ('listDeliveryAttempts', 200),
+    ('listDeliveryCycles', 200), ('disableEndpoint', 200), ('enableEndpoint', 200), ('rotateEndpointSecret', 200),
+    ('replayDelivery', 202), ('unsubscribeEndpoint', 204), ('deleteEndpoint', 204),
+)
+# The steps after which the harness waits: for the event's delivery to the language's endpoint to be
+# dead-lettered (so that the delivery lists, the attempts and the replay have something to show).
+WAIT_FOR_DEAD_LETTER_AFTER = 'getEvent'
+ASSERTIONS = ('docs-stack-healthy', 'docs-realm-configured', 'docs-quickstart', 'docs-request-samples',
+              'docs-screenshots', 'docs-no-secrets-in-logs')
+SIGNING_SECRET = re.compile(r'whsec_[A-Za-z0-9+/]{43}=')
+
+# The dashboard tour's synthetic data set (FRONTEND_PLAN's seeded e2e stack is the control, plan
+# Section 5.5): fixed names, identifiers and times. TOUR_TIME is what the frozen browser clock shows.
+TOUR_TIME = '2026-11-16T10:00:00Z'
+TOUR = {
+    'organizationId': '7b2f4c1e-3a5d-4e8f-9b0a-1c2d3e4f5a60', 'organizationName': 'Northwind Retail',
+    'projectId': '2c9e8f71-5b3a-4d6c-8e1f-0a9b8c7d6e51', 'projectName': 'storefront',
+    'stagingProjectId': '8d4a1b2c-6e7f-4a8b-9c0d-1e2f3a4b5c62', 'stagingProjectName': 'storefront-staging',
+    'keys': (('a1d3c5e7-1111-4b2c-8d3e-5f6a7b8c9d01', 'Order service', 'ordersvc0001'),
+             ('a1d3c5e7-2222-4b2c-8d3e-5f6a7b8c9d02', 'Billing worker', 'billing00002')),
+}
+TOUR_ENDPOINTS = (('/hook/ok', 'Order events', ('order.created', 'order.paid')),
+                  ('/hook/gone', 'Legacy fulfilment', ('order.created',)))
+TOUR_EVENTS = (('order.created', {'orderId': 'ORD-10421', 'amount': '48.20', 'currency': 'EUR'}),
+               ('order.paid', {'orderId': 'ORD-10421', 'paymentId': 'PAY-77310'}),
+               ('order.created', {'orderId': 'ORD-10422', 'amount': '12.00', 'currency': 'EUR'}))
+# The tables whose timestamps the tour moves to fixed times after its deliveries ran (no trigger
+# forbids an update of these; organization_audit_events, which one does, is seeded directly).
+TOUR_SHIFTED_TABLES = ('endpoints', 'endpoint_subscriptions', 'events', 'deliveries', 'delivery_cycles',
+                       'delivery_attempts')
+
+
+def load(name, filename):
+    location = Path(__file__).with_name(filename)
+    module_spec = importlib.util.spec_from_file_location(name, location)
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    return module
+
+
+# ==================== PURE HELPERS (unit-tested in scripts/test_verify_docs_quickstart.py) ====================
+
+def words(name):
+    """sendEvent -> ['send', 'event'], as docs-site/src/reference/model.ts splits an operationId."""
+    return [word.lower() for word in re.findall(r'[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])', name)]
+
+
+def sample_paths(operation_id):
+    """The five request samples of an operation (docs-site/src/reference/model.ts samplePaths)."""
+    parts = words(operation_id)
+    kebab, snake, pascal = '-'.join(parts), '_'.join(parts), ''.join(part.capitalize() for part in parts)
+    return {'curl': f'docs-site/samples/curl/{kebab}.sh', 'node': f'docs-site/samples/node/requests/{kebab}.mjs',
+            'python': f'docs-site/samples/python/requests/{snake}.py', 'go': f'docs-site/samples/go/requests/{snake}.go',
+            'java': f'docs-site/samples/java/requests/{pascal}.java'}
+
+
+def projection_operations(projection):
+    """{operationId: sorted documented 2xx statuses} of the public projection."""
+    found = {}
+    for operations in projection.get('paths', {}).values():
+        for operation in operations.values():
+            if isinstance(operation, dict) and 'operationId' in operation:
+                found[operation['operationId']] = sorted(int(status) for status in operation.get('responses', {})
+                                                         if re.fullmatch(r'2\d\d', status))
+    return found
+
+
+def scenario_problems(operations, published):
+    """Why the scenario cannot prove the samples: an operation it misses or does not know, a status its
+    operation does not document, or a sample the allowlist does not publish."""
+    problems = []
+    planned = [operation_id for operation_id, _ in SCENARIO]
+    for operation_id in sorted(set(operations) - set(planned)):
+        problems.append(f'the scenario does not run {operation_id}')
+    for operation_id, status in SCENARIO:
+        if operation_id not in operations:
+            problems.append(f'the scenario runs {operation_id}, which the public API does not have')
+        elif status not in operations[operation_id]:
+            problems.append(f'{operation_id} must get {status}, which it does not document ({operations[operation_id]})')
+        for language, sample in sample_paths(operation_id).items():
+            if sample not in published:
+                problems.append(f'{operation_id} has no published {language} sample ({sample})')
+    return problems
+
+
+def parse_sample_output(language, stdout):
+    """(status, body) that a request sample printed: `<status> <body>` for Node.js, Python, Go and Java,
+    the body and the curlrc's `HOOKRELAY_HTTP_STATUS <status>` line for curl; (None, stdout) when the
+    output has neither shape."""
+    if language == 'curl':
+        match = re.search(rf'\n?{CURL_STATUS_MARKER} (\d{{3}})\s*$', stdout)
+        return (int(match.group(1)), stdout[:match.start()]) if match else (None, stdout)
+    match = re.match(r'^(\d{3})(?: (.*))?\s*$', stdout, re.DOTALL)
+    return (int(match.group(1)), (match.group(2) or '').strip()) if match else (None, stdout)
+
+
+def sample_verdict(language, operation_id, expected, documented, status):
+    """Problems of one sample's run: a status other than the step's, or a step status its operation
+    does not document."""
+    problems = []
+    if status is None:
+        problems.append(f'{language} {operation_id}: printed no status')
+    elif status != expected:
+        problems.append(f'{language} {operation_id}: got {status}, the scenario expects {expected}')
+    if expected not in documented:
+        problems.append(f'{language} {operation_id}: {expected} is not a documented status ({documented})')
+    return problems
+
+
+def toolchain_images(run_samples_text):
+    """The pinned images of docs-site/scripts/run-samples.ts's TOOLCHAIN_IMAGES, by language."""
+    block = re.search(r'export const TOOLCHAIN_IMAGES = \{(.*?)\} as const;', run_samples_text, re.DOTALL)
+    images = dict(re.findall(r"^\s*(node|python|go|java): '([^']+)'", block.group(1), re.MULTILINE)) if block else {}
+    if sorted(images) != ['go', 'java', 'node', 'python'] or not all(re.search(r'@sha256:[0-9a-f]{64}$', image) for image in images.values()):
+        raise ValueError('docs-site/scripts/run-samples.ts has no digest-pinned TOOLCHAIN_IMAGES for node, python, go and java')
+    return images
+
+
+def sample_command(language, sample):
+    """The container command of a request sample (mounted read-only at /samples)."""
+    inside = '/samples/' + sample.removeprefix('docs-site/samples/')
+    return {'curl': ['sh', inside], 'node': ['node', inside], 'python': ['python3', '-I', inside],
+            'go': ['go', 'run', inside], 'java': ['java', inside]}[language]
+
+
+def sample_environment(language):
+    """The trust settings of a language's container (the stack's internal CA, never a sample edit)."""
+    common = {'HOME': '/tmp'}
+    return {
+        'curl': dict(common, HOME='/curl-home'),
+        'node': dict(common, NODE_EXTRA_CA_CERTS='/ca/caddy-root.crt'),
+        'python': dict(common, SSL_CERT_FILE='/ca/caddy-root.crt'),
+        'go': dict(common, SSL_CERT_FILE='/ca/caddy-root.crt', GOTOOLCHAIN='local', GOCACHE='/go-cache',
+                   GOPATH='/tmp/go', CGO_ENABLED='0'),
+        'java': dict(common, JAVA_TOOL_OPTIONS='-Djavax.net.ssl.trustStore=/ca/caddy-root.p12 -Djavax.net.ssl.trustStoreType=PKCS12'),
+    }[language]
+
+
+def curlrc():
+    """The curl samples' configuration (HOME/.curlrc): trust the stack's CA and print the status."""
+    return f'cacert = "/ca/caddy-root.crt"\nwrite-out = "\\n{CURL_STATUS_MARKER} %{{http_code}}\\n"\n'
+
+
+def identifiers_from(operation_id, body, endpoint_id=None):
+    """The identifiers a sample's response gives the next steps: the endpoint's ID (create), the event's
+    (send), the delivery to the language's own endpoint (the event's deliveries)."""
+    data = json.loads(body) if body.strip() else {}
+    if operation_id == 'createEndpoint':
+        return {'ENDPOINT_ID': data['id']}
+    if operation_id == 'sendEvent':
+        return {'EVENT_ID': data['eventId']}
+    if operation_id == 'listEventDeliveries':
+        own = [delivery['id'] for delivery in data.get('deliveries', []) if delivery.get('endpointId') == endpoint_id]
+        if len(own) != 1:
+            raise ValueError(f'the event has {len(own)} deliveries to the language\'s endpoint')
+        return {'DELIVERY_ID': own[0]}
+    return {}
+
+
+def tour_seed_sql(user_id, keys, tour=TOUR):
+    """The dashboard tour's organization, projects, owner membership, API keys and audit history, at
+    fixed times before TOUR_TIME. keys holds each API key's (id, name, prefix, raw key); only its
+    SHA-256 is stored, as the backend stores it. Values are fixed literals or generated hex, so the
+    SQL needs no quoting."""
+    base = f"timestamptz '{TOUR_TIME}'"
+    at = lambda days, hours=0: f"{base} - interval '{days} days' - interval '{hours} hours'"  # noqa: E731
+    org, project, staging = tour['organizationId'], tour['projectId'], tour['stagingProjectId']
+    key_rows = ',\n'.join(
+        f"('{key_id}', '{project}', '{name}', '{prefix}', '{hashlib.sha256(raw.encode()).hexdigest()}', {at(28 - 6 * index)}, "
+        f"'{user_id}')" for index, (key_id, name, prefix, raw) in enumerate(keys))
+    audit = [(30, 0, 'ORGANIZATION_CREATED', 'ORGANIZATION', org, 'NULL', '{}'),
+             (29, 2, 'PROJECT_CREATED', 'PROJECT', project, f"'{project}'", '{}'),
+             (29, 1, 'PROJECT_CREATED', 'PROJECT', staging, f"'{staging}'", '{}')]
+    audit += [(28 - 6 * index, 0, 'API_KEY_CREATED', 'API_KEY', key_id, f"'{project}'", json.dumps({'keyPrefix': prefix}))
+              for index, (key_id, _, prefix, _) in enumerate(keys)]
+    audit_rows = ',\n'.join(
+        f"('{uuid.uuid5(uuid.UUID(org), f'audit-{index}')}', '{org}', {project_id}, 'USER', '{user_id}', '{action}', '{target}', "
+        f"'{target_id}', '{details}', NULL, {at(days, hours)})"
+        for index, (days, hours, action, target, target_id, project_id, details) in enumerate(audit))
+    return ('BEGIN;\n'
+            f"INSERT INTO organizations (id, name, created_at, created_by_user_id) VALUES ('{org}', '{tour['organizationName']}', {at(30)}, '{user_id}');\n"
+            'INSERT INTO organization_memberships (organization_id, user_id, role, created_at, updated_at) VALUES '
+            f"('{org}', '{user_id}', 'owner', {at(30)}, {at(30)});\n"
+            'INSERT INTO projects (id, organization_id, name, environment, created_at, created_by_user_id) VALUES '
+            f"('{project}', '{org}', '{tour['projectName']}', 'production', {at(29, 2)}, '{user_id}'), "
+            f"('{staging}', '{org}', '{tour['stagingProjectName']}', 'staging', {at(29, 1)}, '{user_id}');\n"
+            f'INSERT INTO api_keys (id, project_id, name, key_prefix, key_hash, created_at, created_by_user_id) VALUES\n{key_rows};\n'
+            'INSERT INTO organization_audit_events (id, organization_id, project_id, actor_type, actor_user_id, action, '
+            f'target_type, target_id, details, request_id, created_at) VALUES\n{audit_rows};\n'
+            'COMMIT;\n')
+
+
+def tour_shift_sql(project_id, newest_hours_before=2):
+    """Moves every timestamp of the tour project's endpoints, subscriptions, events and deliveries by
+    one interval, so the newest of them is `newest_hours_before` hours before TOUR_TIME and their order
+    and spacing stay as they happened (every check constraint compares columns of one row or the same
+    shift). Then marks the first key as used an hour before TOUR_TIME."""
+    tables = ', '.join(f"'{table}'" for table in TOUR_SHIFTED_TABLES)
+    return f"""DO $$
+DECLARE
+  shift interval;
+  target record;
+  assignments text;
+BEGIN
+  SELECT max(created_at) - (timestamptz '{TOUR_TIME}' - interval '{newest_hours_before} hours') INTO shift
+    FROM events WHERE project_id = '{project_id}';
+  FOR target IN SELECT table_name FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_name IN ({tables}) LOOP
+    SELECT string_agg(format('%I = %I - $1', column_name, column_name), ', ') INTO assignments
+      FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = target.table_name AND data_type = 'timestamp with time zone';
+    -- endpoint_subscriptions has no project_id: its rows belong to the project's endpoints.
+    EXECUTE format('UPDATE %I SET %s WHERE %s', target.table_name, assignments,
+                   CASE WHEN target.table_name = 'endpoint_subscriptions'
+                        THEN 'endpoint_id IN (SELECT id FROM endpoints WHERE project_id = $2)' ELSE 'project_id = $2' END)
+      USING shift, '{project_id}'::uuid;
+  END LOOP;
+  UPDATE api_keys SET last_used_at = timestamptz '{TOUR_TIME}' - interval '1 hour' WHERE id = '{TOUR['keys'][0][0]}';
+END $$;
+"""
+
+
+def screenshot_problems(directory, screens=SCREENS, max_bytes=200 * 1024):
+    """Each screen's PNG exists, is a PNG and is at most the plan's 200 KB per image (Section 10)."""
+    problems = []
+    for name in screens:
+        path = Path(directory) / f'{name}.png'
+        if not path.is_file():
+            problems.append(f'{name}.png was not captured')
+            continue
+        data = path.read_bytes()
+        if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+            problems.append(f'{name}.png is not a PNG')
+        if len(data) > max_bytes:
+            problems.append(f'{name}.png has {len(data)} bytes, more than {max_bytes}')
+    return problems
+
+
+# ==================== RUNTIME ====================
+
+def playwright_command(caddy, uid_gid, node_modules, state, receiver_log, output, phase, grep, image, name):
+    """docker run of the docs-site Playwright CLI in Caddy's network namespace (as the dashboard
+    harness runs its tests): the repository and the installed tree read-only, the state directory for
+    the users and the secrets the tests record, the receiver's request log read-only."""
+    return ['docker', 'run', '--rm', '--network', f'container:{caddy}', '--user', uid_gid, '--name', name,
+            '--tmpfs', '/tmp:rw,exec,size=1g', '--shm-size', '1g', '--cap-drop', 'ALL',
+            '--security-opt', 'no-new-privileges:true',
+            '-v', f'{ROOT}:/repo:ro', '-v', f'{node_modules}:/repo/docs-site/node_modules:ro',
+            '-v', f'{state}:/e2e-state', '-v', f'{state}/hosts:/etc/hosts:ro', '-v', f'{receiver_log}:/e2e-receiver:ro',
+            '-v', f'{output}:/e2e-output', '-w', '/repo/docs-site',
+            '-e', 'HOME=/tmp', '-e', 'CI=1', '-e', f'HOOKRELAY_DOCS_E2E_OUTPUT_DIR=/e2e-output/{phase}',
+            '-e', 'HOOKRELAY_DOCS_E2E_STATE=/e2e-state', '-e', 'HOOKRELAY_DOCS_E2E_ADMIN_USER=e2e-admin',
+            '-e', 'HOOKRELAY_DOCS_E2E_KEYCLOAK_URL=http://keycloak-edge:8080',
+            '-e', 'HOOKRELAY_DOCS_E2E_RECEIVER_LOG=/e2e-receiver/requests.jsonl',
+            '-e', f'HOOKRELAY_DOCS_E2E_RECEIVER_ORIGIN=https://{RECEIVER_HOST}',
+            '-e', 'HOOKRELAY_DOCS_E2E_CA_FILE=/e2e-state/caddy-root.crt',
+            image, 'node', 'node_modules/@playwright/test/cli.js', 'test', '--config', PLAYWRIGHT_CONFIG, '--grep', grep]
+
+
+def sample_container(caddy, uid_gid, language, image, sample, work, env_file):
+    """docker run of one request sample in its toolchain image, in Caddy's network namespace, with the
+    hosts file and the CA (no read-only root: a container that joins another's network namespace
+    cannot be switched to its DNS configuration read-only), no capabilities, no privilege gain."""
+    mounts = ['-v', f'{SITE / "samples"}:/samples:ro', '-v', f'{work}/ca:/ca:ro', '-v', f'{work}/hosts:/etc/hosts:ro']
+    if language == 'curl':
+        mounts += ['-v', f'{work}/curl-home:/curl-home:ro']
+    if language == 'go':
+        mounts += ['-v', f'{work}/go-cache:/go-cache']
+    environment = [argument for key, value in sample_environment(language).items() for argument in ('-e', f'{key}={value}')]
+    return ['docker', 'run', '--rm', '--network', f'container:{caddy}', '--user', uid_gid, '--tmpfs', '/tmp:rw,exec',
+            '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', *mounts, *environment, '--env-file', str(env_file),
+            image, *sample_command(language, sample)]
+
+
+def junit_ok(path, expected_tests):
+    """(passed, detail) of a phase's JUnit report: exactly the expected number of tests, none failed."""
+    if not Path(path).is_file():
+        return False, 'no JUnit report'
+    counts = {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0}
+    for case in ElementTree.parse(path).getroot().iter('testcase'):
+        counts['tests'] += 1
+        for key, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped')):
+            counts[key] += len(case.findall(tag))
+    passed = counts['tests'] == expected_tests and not (counts['failures'] or counts['errors'] or counts['skipped'])
+    return passed, f'{counts}'
+
+
+class Run:
+    """One run: the stack, its state directory and the secrets it has seen."""
+
+    def __init__(self, args):
+        self.args = args
+        self.vde = load('verify_dashboard_e2e', 'verify-dashboard-e2e.py')
+        self.vcp = self.vde.load_verify_compose_prod()
+        self.helpers = self.vcp.load_compose_helpers()
+        # The receiver answers as the documentation's placeholder host: verify-compose.py's TLS material
+        # and the dashboard harness's receiver override read the name from this module attribute.
+        self.helpers.RECEIVER_HOST = RECEIVER_HOST
+        self.project = 'hookrelay-docs-quickstart-' + secrets.token_hex(4)
+        self.sensitive = {}
+        self.uid_gid = f'{os.getuid()}:{os.getgid()}'
+
+    def secret(self, label, value):
+        if value:
+            self.sensitive[label] = value
+
+    def redact(self, text):
+        return self.vde.redact_output(text, list(self.sensitive.values()))
+
+    def playwright(self, phase, grep, expected_tests):
+        name = f'{self.project}-playwright-{phase}'
+        command = playwright_command(self.caddy, self.uid_gid, self.node_modules, self.state, self.receiver_log,
+                                     self.report_dir, phase, grep, self.args.playwright_image, name)
+        print(f'Running Playwright ({phase}) in {self.args.playwright_image.split("@")[0]}', flush=True)
+        (self.report_dir / phase).mkdir(parents=True, exist_ok=True)
+        status = self.vde.run_playwright(command, name, list(self.sensitive.values()), timeout=900)
+        junit = self.report_dir / phase / 'junit.xml'
+        self.vde.redact_report(junit, list(self.sensitive.values()))
+        passed, detail = junit_ok(junit, expected_tests)
+        return status == 0 and passed, f'exit {status}; JUnit {detail}'
+
+    def record_created_secrets(self):
+        created = self.state / 'created-secrets.txt'
+        for index, line in enumerate((created.read_text() if created.is_file() else '').splitlines()):
+            self.secret(f'secret {index} a test recorded', line.strip())
+
+    def api(self, method, path, api_key, body=None):
+        status, _, payload = self.live.https(method, path, {'X-Api-Key': api_key}, body)
+        return status, (json.loads(payload) if payload else {})
+
+    # ---------------- samples ----------------
+
+    def run_samples(self, report):
+        projection = json.loads((SITE / 'build' / 'public-openapi.json').read_text(encoding='utf-8'))
+        published = json.loads((SITE / 'public-sources.json').read_text(encoding='utf-8'))['published']
+        operations = projection_operations(projection)
+        problems = scenario_problems(operations, published)
+        images = dict(toolchain_images((SITE / 'scripts' / 'run-samples.ts').read_text(encoding='utf-8')),
+                      curl=self.args.playwright_image)
+        api_key = json.loads((self.state / 'quickstart.json').read_text())['apiKey']
+        work = Path(tempfile.mkdtemp(prefix='samples-', dir=self.temp))
+        for directory in ('ca', 'curl-home', 'go-cache'):
+            (work / directory).mkdir(mode=0o755)
+        shutil.copy(self.state / 'caddy-root.crt', work / 'ca' / 'caddy-root.crt')
+        self.helpers_truststore(work / 'ca' / 'caddy-root.p12')
+        (work / 'curl-home' / '.curlrc').write_text(curlrc())
+        shutil.copy(self.state / 'hosts', work / 'hosts')
+        for path in (work / 'ca', work / 'curl-home'):
+            for child in path.iterdir():
+                child.chmod(0o644)
+        ran = 0
+        started = time.monotonic()
+        for language in SAMPLE_LANGUAGES if not problems else ():
+            values = {'API_BASE': f'https://{self.vcp.API_HOST}', 'API_KEY': api_key, 'EVENT_TYPE': EVENT_TYPE}
+            for operation_id, expected in SCENARIO:
+                sample = sample_paths(operation_id)[language]
+                if operation_id in ('sendEvent', 'replayDelivery'):
+                    values['IDEMPOTENCY_KEY'] = f'docs-live-{language}-{operation_id}-{secrets.token_hex(4)}'
+                env_file = work / 'sample.env'
+                env_file.write_text(''.join(f'{key}={value}\n' for key, value in values.items()))
+                env_file.chmod(0o600)
+                result = subprocess.run(sample_container(self.caddy, self.uid_gid, language, images[language], sample, work, env_file),
+                                        text=True, capture_output=True, check=False, timeout=600)
+                env_file.unlink()
+                ran += 1
+                for found in SIGNING_SECRET.findall(result.stdout):
+                    self.secret(f'signing secret of a {language} sample', found)
+                status, body = parse_sample_output(language, result.stdout.strip() if language != 'curl' else result.stdout)
+                step = sample_verdict(language, operation_id, expected, operations.get(operation_id, []), status)
+                print(f'[{"PASS" if not step else "FAIL"}] sample {language} {operation_id}: {status}', flush=True)
+                if step:
+                    print(self.redact((result.stdout + result.stderr)[-800:]), flush=True)
+                    problems += step
+                    break
+                try:
+                    values.update(identifiers_from(operation_id, body, values.get('ENDPOINT_ID')))
+                except (KeyError, ValueError) as error:
+                    problems.append(f'{language} {operation_id}: {error}')
+                    break
+                if operation_id == WAIT_FOR_DEAD_LETTER_AFTER and not self.wait_dead_lettered(api_key, values):
+                    problems.append(f'{language}: the delivery of event {values.get("EVENT_ID")} to its endpoint was not dead-lettered within 90 s')
+                    break
+        report.check('docs-request-samples', not problems,
+                     f'{ran} sample runs ({len(SAMPLE_LANGUAGES)} languages x {len(SCENARIO)} operations expected), '
+                     f'{time.monotonic() - started:.0f} s; ' + ('; '.join(problems[:8]) if problems else 'every status as documented'))
+
+    def helpers_truststore(self, path):
+        """A PKCS12 trust store holding Caddy's internal root, for the Java samples (keytool, as
+        verify-compose.py builds the receiver's)."""
+        keytool = self.helpers.tool('keytool')
+        run_env = dict(os.environ, HR_DOCS_STOREPASS=secrets.token_hex(16))
+        subprocess.run([keytool, '-J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE', '-J-Dkeystore.pkcs12.macAlgorithm=NONE',
+                        '-importcert', '-noprompt', '-trustcacerts', '-alias', 'hookrelay-docs-caddy-root',
+                        '-file', str(self.state / 'caddy-root.crt'), '-keystore', str(path), '-storetype', 'PKCS12',
+                        '-storepass:env', 'HR_DOCS_STOREPASS'], check=True, capture_output=True, env=run_env)
+
+    def wait_dead_lettered(self, api_key, values):
+        def dead_lettered(remaining):
+            status, page = self.api('GET', f'/v1/events/{values["EVENT_ID"]}/deliveries?limit=100', api_key)
+            return status == 200 and any(delivery.get('endpointId') == values['ENDPOINT_ID'] and delivery.get('status') == 'DEAD_LETTERED'
+                                         for delivery in page.get('deliveries', []))
+        return bool(self.helpers.poll_until(dead_lettered, 90, interval=0.5))
+
+    # ---------------- screenshots ----------------
+
+    def seed_tour(self):
+        """The tour's data set: SQL for the organization, projects, keys and audit history; the machine
+        API (with the seeded key) for its endpoints, subscriptions, events and deliveries; then its
+        timestamps moved to fixed times before TOUR_TIME."""
+        email = json.loads((self.state / 'users.json').read_text())['tour']['email']
+        user_id = self.live.psql(f"SELECT id FROM users WHERE email_normalized = lower('{email}');", timeout=60)
+        if not re.fullmatch(r'[0-9a-f-]{36}', user_id or ''):
+            raise RuntimeError('the tour user has no users row after signing in')
+        keys = [(key_id, name, prefix, f'hr_live_{prefix}_{secrets.token_urlsafe(32)[:43]}') for key_id, name, prefix in TOUR['keys']]
+        for _, name, _, raw in keys:
+            self.secret(f'tour API key {name}', raw)
+        self.live.psql(tour_seed_sql(user_id, keys), timeout=120)
+        api_key = keys[0][3]
+        endpoint_ids = []
+        for path, description, event_types in TOUR_ENDPOINTS:
+            status, created = self.api('POST', '/v1/endpoints', api_key, {'url': f'https://{RECEIVER_HOST}{path}', 'description': description})
+            if status != 201:
+                raise RuntimeError(f'creating the tour endpoint {path} answered {status}')
+            self.secret(f'tour signing secret {path}', created.get('signingSecret'))
+            endpoint_ids.append(created['id'])
+            for event_type in event_types:
+                status, _ = self.api('PUT', f'/v1/endpoints/{created["id"]}/subscriptions/{event_type}', api_key)
+                if status != 201:
+                    raise RuntimeError(f'subscribing the tour endpoint to {event_type} answered {status}')
+        event_ids = []
+        for index, (event_type, data) in enumerate(TOUR_EVENTS):
+            status, _, payload = self.live.https('POST', '/v1/events', {'X-Api-Key': api_key, 'Idempotency-Key': f'tour-{index}'},
+                                                 {'eventType': event_type, 'data': data})
+            if status != 202:
+                raise RuntimeError(f'sending tour event {index} answered {status}')
+            event_ids.append(json.loads(payload)['eventId'])
+        expected = sum(len([1 for _, _, types in TOUR_ENDPOINTS if event_type in types]) for event_type, _ in TOUR_EVENTS)
+
+        def settled(remaining):
+            counted = self.live.psql(f"SELECT count(*) FROM deliveries WHERE project_id = '{TOUR['projectId']}' "
+                                     "AND status IN ('DELIVERED', 'DEAD_LETTERED');", timeout=30)
+            return counted == str(expected)
+        if not self.helpers.poll_until(settled, 120, interval=1):
+            raise RuntimeError(f'the tour\'s {expected} deliveries did not settle within 120 s')
+        self.live.psql(tour_shift_sql(TOUR['projectId']), timeout=120)
+        delivered = self.live.psql(f"SELECT id FROM deliveries WHERE project_id = '{TOUR['projectId']}' AND status = 'DELIVERED' "
+                                   'ORDER BY created_at DESC LIMIT 1;', timeout=30)
+        dead = self.live.psql(f"SELECT id FROM deliveries WHERE project_id = '{TOUR['projectId']}' AND status = 'DEAD_LETTERED' "
+                              'ORDER BY created_at DESC LIMIT 1;', timeout=30)
+        (self.state / 'tour.json').write_text(json.dumps(dict(
+            {key: value for key, value in TOUR.items() if key != 'keys'}, time=TOUR_TIME, screens=list(SCREENS),
+            deliveredId=delivered, deadLetteredId=dead)))
+
+    def capture_screenshots(self, report):
+        signed_in, detail = self.playwright('tour-signin', '@tour-signin', 1)
+        if not signed_in:
+            report.check('docs-screenshots', False, f'the tour user could not sign in: {detail}')
+        self.seed_tour()
+        captured, detail = self.playwright('tour', '@tour-capture', 1)
+        output = self.report_dir / 'tour' / 'screens'
+        problems = [] if captured else [f'capture: {detail}']
+        problems += screenshot_problems(output)
+        if not problems:
+            target = Path(self.args.screenshot_dir)
+            target.mkdir(parents=True, exist_ok=True)
+            for name in SCREENS:
+                shutil.copyfile(output / f'{name}.png', target / f'{name}.png')
+        sizes = {name: (output / f'{name}.png').stat().st_size for name in SCREENS if (output / f'{name}.png').is_file()}
+        report.check('docs-screenshots', not problems,
+                     f'{len(sizes)} screens into {self.args.screenshot_dir}, bytes {sizes}' + (f'; {problems}' if problems else ''))
+
+    # ---------------- the run ----------------
+
+    def execute(self):
+        args, vde, vcp, helpers = self.args, self.vde, self.vcp, self.helpers
+        selected = [name for name in ASSERTIONS
+                    if not (args.screenshots_only and name in ('docs-quickstart', 'docs-request-samples'))
+                    and not (args.skip_samples and name == 'docs-request-samples')
+                    and not (not args.screenshots and name == 'docs-screenshots')]
+        report = helpers.Report(selected)
+        self.report_dir = Path(args.report_dir).resolve()
+        shutil.rmtree(self.report_dir, ignore_errors=True)
+        self.report_dir.mkdir(parents=True)
+        self.node_modules = Path(args.node_modules).resolve()
+        admin_password = ''.join(secrets.choice(vcp.ALPHANUMERIC) for _ in range(32))
+        failed = False
+        captured = {}
+        with tempfile.TemporaryDirectory(prefix='hookrelay-docs-quickstart-') as scratch:
+            self.temp = Path(scratch)
+            self.temp.chmod(0o700)
+            values = vcp.generate_secrets(self.temp / 'secrets')
+            env_file = self.temp / 'env'
+            vcp.smoke_env_file(env_file, args.image, self.temp / 'secrets', args.postgres_image, args.keycloak_image,
+                               self.temp / 'runtime', args.frontend_image, vde.postgres_volume(self.project))
+            vde.use_private_alerts(env_file)
+            self.state = self.temp / 'state'
+            self.state.mkdir(mode=0o700)
+            (self.state / 'admin-password').write_text(admin_password + '\n')
+            (self.state / 'admin-password').chmod(0o600)
+            (self.state / 'hosts').write_text(vde.hosts_file())
+            (self.state / 'hosts').chmod(0o644)
+            for label, value in values.items():
+                self.secret(label, value)
+            self.secret('Keycloak bootstrap administrator password', admin_password)
+            try:
+                receiver = vde.prepare_receiver(helpers, self.temp)
+            except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                print(f'[FAIL] docs-receiver: {str(error)[:300]}', flush=True)
+                return 1
+            self.receiver_log = self.temp / 'receiver-log'
+            self.live = vcp.Live(self.project, env_file)
+            self.live.command = vcp.compose_command([vcp.COMPOSE_FILE, vcp.SMOKE_FILE, vcp.ALERT_PRIVATE_FILE, receiver],
+                                                    env_file, self.project)
+            subprocess.run(['docker', 'volume', 'create', vde.postgres_volume(self.project)], check=True, capture_output=True)
+            services = (*vcp.ADDRESSES, vde.RECEIVER_SERVICE)
+            try:
+                rendered = subprocess.run([sys.executable, str(vcp.RENDER_REALM), '--env-file', str(env_file)],
+                                          text=True, capture_output=True, check=False)
+                if rendered.returncode != 0:
+                    raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
+                vcp.render_alertmanager(env_file)
+                stack_started = time.monotonic()
+                started = self.live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
+                vde.require_containers(started, self.live, report)
+                states = {service: self.live.inspect(service)['State'] for service in services}
+                report.check('docs-stack-healthy',
+                             started.returncode == 0 and all(state['Status'] == 'running' for state in states.values()),
+                             f'{len(states)} services running in {time.monotonic() - stack_started:.0f} s; receiver as {RECEIVER_HOST}'
+                             + ('' if started.returncode == 0 else f'; up failed: {started.stderr.strip()[-300:]}'))
+                environment = vcp.isolated_compose_env(HOOKRELAY_COMPOSE=' '.join(self.live.command))
+                self.live.compose('stop', 'keycloak')
+                bootstrap = subprocess.run(self.live.command + [
+                    'run', '--rm', '--no-deps', '-T', '-e', 'HR_E2E_ADMIN_PASSWORD', 'keycloak',
+                    '--config-file=/run/secrets/keycloak.conf', 'bootstrap-admin', 'user', '--optimized',
+                    '--username', vde.ADMIN_USER, '--password:env', 'HR_E2E_ADMIN_PASSWORD'],
+                    text=True, capture_output=True, env=dict(environment, HR_E2E_ADMIN_PASSWORD=admin_password),
+                    check=False, timeout=300)
+                self.live.compose('start', 'keycloak')
+                restarted = vcp.wait_healthy(self.live, helpers, 'keycloak', 300)
+                configured = subprocess.run(['bash', str(vcp.CONFIGURE_REALM), '--admin-user', vde.ADMIN_USER], text=True,
+                                            capture_output=True, input=admin_password + '\n',
+                                            env=dict(environment, HOOKRELAY_ENV_FILE=str(env_file)), check=False, timeout=600)
+                report.check('docs-realm-configured', bootstrap.returncode == 0 and bool(restarted) and configured.returncode == 0,
+                             f'bootstrap-admin exit {bootstrap.returncode}, Keycloak healthy again {bool(restarted)}, '
+                             f'configure-realm.sh exit {configured.returncode}'
+                             + ('' if configured.returncode == 0 else f': {self.redact(configured.stderr.strip()[-300:])}'))
+                self.caddy = self.live.container('caddy')
+                self.live.port = int(vcp.host_bindings(self.live.inspect('caddy')['NetworkSettings']['Ports'])[0][2])
+                self.live.cafile = self.state / 'caddy-root.crt'
+                self.live.cafile.write_text(self.live.exec('caddy', 'cat', '/data/caddy/pki/authorities/local/root.crt').stdout)
+                self.live.cafile.chmod(0o644)
+
+                if not args.screenshots_only:
+                    passed, detail = self.playwright('quickstart', '@quickstart', 1)
+                    self.record_created_secrets()
+                    timing_file = self.report_dir / 'quickstart' / 'quickstart-timing.json'
+                    timing = json.loads(timing_file.read_text()) if timing_file.is_file() else {}
+                    report.check('docs-quickstart', passed and timing.get('elapsedMs', QUICKSTART_BUDGET_MS + 1) <= QUICKSTART_BUDGET_MS,
+                                 f'steps 1 to 6 in {timing.get("elapsedMs", "?")} ms (budget {QUICKSTART_BUDGET_MS} ms); {detail}')
+                    if not args.skip_samples:
+                        self.run_samples(report)
+                if args.screenshots:
+                    self.capture_screenshots(report)
+                self.record_created_secrets()
+                users = json.loads((self.state / 'users.json').read_text()) if (self.state / 'users.json').is_file() else {}
+                for label, user in users.items():
+                    self.secret(f'password of the {label} test user', user.get('password'))
+                captured.update(vde.capture_logs(self.live, services, 'end of run'))
+                captured.update(vde.request_log_texts(self.receiver_log))
+                leaks = vde.log_leaks(captured, self.sensitive)
+                report.check('docs-no-secrets-in-logs', not leaks,
+                             f'{len(self.sensitive)} secrets of the run (generated secrets, passwords, API keys and signing '
+                             f'secrets the tests and samples saw), as written or encoded, in none of {len(captured)} logs'
+                             + (f'; leaked: {leaks}' if leaks else ''))
+            except helpers.SmokeFailure:
+                failed = True
+            except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, IndexError,
+                    ValueError) as error:
+                failed = True
+                print(f'[FAIL] docs: {self.redact(repr(error))[:600]}', flush=True)
+            finally:
+                if failed:
+                    tail = self.live.compose('logs', '--no-color', '--tail', '25', check=False).stdout
+                    for line in tail.splitlines():
+                        print('log: ' + self.redact(line)[:300], flush=True)
+                    report.not_verified()
+                if not vde.teardown(self.live, self.project):
+                    failed = True
+        print(f'Reports: {self.report_dir}', flush=True)
+        return 1 if failed else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--image', default='hookrelay-review:local', help='backend image')
+    parser.add_argument('--postgres-image', default='hookrelay-postgres:local')
+    parser.add_argument('--keycloak-image', default='hookrelay-keycloak:local')
+    parser.add_argument('--frontend-image', default='hookrelay-frontend:local')
+    parser.add_argument('--playwright-image', default=None, help='default: the dashboard harness\'s pinned image')
+    parser.add_argument('--node-modules', default=str(SITE / 'node_modules'),
+                        help='the docs-site tree for Linux with glibc (default docs-site/node_modules)')
+    parser.add_argument('--report-dir', default=str(SITE / 'build' / 'quickstart'),
+                        help='deleted first; must be below docs-site/build/ or the temporary directory')
+    parser.add_argument('--skip-samples', action='store_true', help='run the quickstart only')
+    parser.add_argument('--screenshots', action='store_true', help='also capture the dashboard tour')
+    parser.add_argument('--screenshots-only', action='store_true', help='only the dashboard tour (implies --screenshots)')
+    parser.add_argument('--screenshot-dir', default=str(SCREENSHOT_DIR), help='where the tour\'s PNG files go')
+    args = parser.parse_args(argv)
+    args.screenshots = args.screenshots or args.screenshots_only
+    if shutil.which('docker') is None:
+        print('NOT VERIFIED: docker is required', flush=True)
+        return 2
+    vde = load('verify_dashboard_e2e_preflight', 'verify-dashboard-e2e.py')
+    args.playwright_image = args.playwright_image or vde.PLAYWRIGHT_IMAGE
+    manifest = Path(args.node_modules) / '@playwright' / 'test' / 'package.json'
+    installed = json.loads(manifest.read_text(encoding='utf-8')).get('version') if manifest.is_file() else None
+    if installed != vde.image_version(args.playwright_image):
+        print(f'NOT VERIFIED: {args.node_modules} has @playwright/test {installed or "missing"}, the image is '
+              f'{vde.image_version(args.playwright_image)}; run npm ci --ignore-scripts in docs-site/ first', flush=True)
+        return 2
+    for required in (SITE / 'dist' / 'quickstart' / 'index.html', SITE / 'build' / 'public-openapi.json'):
+        if not required.is_file():
+            print(f'NOT VERIFIED: {required.relative_to(ROOT)} is missing; run npm run projection and npm run build in docs-site/',
+                  flush=True)
+            return 2
+    resolved = Path(args.report_dir).resolve()
+    bounds = (SITE / 'build', Path(tempfile.gettempdir()))
+    if not any(resolved != bound.resolve() and resolved.is_relative_to(bound.resolve()) for bound in bounds):
+        print(f'NOT VERIFIED: --report-dir {args.report_dir} is not below {SITE / "build"} or {tempfile.gettempdir()}', flush=True)
+        return 2
+    return Run(args).execute()
+
+
+if __name__ == '__main__':
+    sys.exit(main())
