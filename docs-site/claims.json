@@ -623,7 +623,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
+        "docs-site/src/content/docs/changelog/v0.4.1.mdx"
       ],
       "since": "0.4.1"
     },
@@ -664,7 +665,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
+        "docs-site/src/content/docs/changelog/v0.4.1.mdx"
       ],
       "since": "0.4.1"
     },
@@ -797,8 +799,26 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/changelog/v0.4.1.mdx"
       ]
+    },
+    {
+      "id": "retry-gap-start-to-start",
+      "text": "The interval before an attempt runs from the start of the attempt before it; an attempt that takes longer than a second, or a backlog of earlier deliveries to the same endpoint, makes it longer.",
+      "status": "published",
+      "timing": true,
+      "evidence": {
+        "contract": "receiving-webhooks.md#7",
+        "tests": [
+          "RetrySchedulerTest",
+          "RetryPolicyPropertiesTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/changelog/v0.4.1.mdx"
+      ],
+      "since": "0.4.1"
     },
     {
       "id": "disabled-skips-new-events",
