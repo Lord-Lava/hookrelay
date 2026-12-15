@@ -263,6 +263,7 @@
   ],
   "checkOnly": [
     "backend/src/test/",
+    "brand/test-fixtures/brand-matcher.json",
     "docs/design/dashboard.md",
     "deploy/compose.prod.yml"
   ],
