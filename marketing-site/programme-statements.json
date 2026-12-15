@@ -11,11 +11,11 @@
     },
     {
       "id": "access-line",
-      "sentence": "Private beta · Access by invitation only.",
+      "sentence": "Free during the private beta. Access by invitation.",
       "kind": "access",
-      "decision": "Maintainer design feedback on MW.2 Stage 1, section 1 (Access line)",
-      "decided": "2026-12-15",
-      "reviewBy": "2027-03-15"
+      "decision": "MW-Q28 (maintainer decisions of 2026-12-16: the approved website wording, replacing the access line of the MW.2 Stage 1 design feedback; no price, quota, guarantee of access or payment details)",
+      "decided": "2026-12-16",
+      "reviewBy": "2027-03-16"
     },
     {
       "id": "no-access",

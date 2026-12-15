@@ -572,6 +572,7 @@
       "status": "qualified",
       "group": "Free during the beta",
       "enforcedBy": [
+        "programme:access-line",
         "programme-gate:free"
       ]
     },
@@ -581,7 +582,8 @@
       "group": "Prices and tiers",
       "enforcedBy": [
         "rule:commercial-price",
-        "rule:commercial-proof"
+        "rule:commercial-proof",
+        "rule:commercial-free-terms"
       ]
     },
     {
@@ -712,6 +714,7 @@
       "B8",
       "B9",
       "E6",
+      "E7",
       "E20"
     ],
     "/how-it-works/index.html": [
@@ -745,11 +748,13 @@
     ],
     "/early-access/index.html": [
       "E6",
+      "E7",
       "C10"
     ],
     "/design-partners/index.html": [
       "E20",
-      "E6"
+      "E6",
+      "E7"
     ],
     "/faq/index.html": [
       "A1",
@@ -757,7 +762,8 @@
       "A6",
       "A10",
       "E5",
-      "E6"
+      "E6",
+      "E7"
     ],
     "/privacy/index.html": "utility",
     "/terms/index.html": "utility",

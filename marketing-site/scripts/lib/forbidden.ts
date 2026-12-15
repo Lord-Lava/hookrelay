@@ -57,6 +57,9 @@ export const FORBIDDEN: readonly ForbiddenRule[] = [
   { id: 'noisy-neighbour', pattern: /slow endpoint|noisy neighbou?rs?|other tenants?/i, why: 'reliability statement without a claim' },
   { id: 'licensing-on-request', pattern: /commercial licen[cs]|licen[cs]ing on request|on-prem(?:ises)? licen/i, why: 'distribution and licence' },
   { id: 'commercial-price', pattern: /[$€£₹]\s?\d|per month|\/mo\b|free tier|\btrial\b|trusted by|testimonial/i, why: 'commercial proof or price' },
+  // MW-Q28's limits on "free during the private beta": no unlimited use, no lifetime, for-life or
+  // grandfathered offer, and no card, payment or billing details.
+  { id: 'commercial-free-terms', pattern: /\bunlimited\b|\blifetime (?:access|deal|plan|pricing|free)|free for life|grandfather|credit card|payment (?:details|card|information|method)|billing (?:details|information|address)/i, why: 'commercial proof or price' },
   { id: 'commercial-proof', pattern: /\btiers?\b|\bplans? (?:start|from)|\blogos?\b|counter of|events delivered so far/i, why: 'commercial proof or price' },
   { id: 'compliance', pattern: /SOC\s?2|ISO\s?27001|HIPAA|\bPCI\b|GDPR|\bDPDP\b|\bRBI\b|data residency|never leaves India|WCAG (?:compliant|conformant)|fully accessible/i, why: 'compliance' },
   // Any percentage except the published jitter (±50 %), which comes from the retry-intervals claim.
