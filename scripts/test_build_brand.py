@@ -232,6 +232,33 @@ class BuildBrandTest(unittest.TestCase):
         # Then
         self.assertTrue(any('color.grid' in problem for problem in problems))
 
+    def test_givenRepositoryThemes_whenLoaded_thenEveryDashboardStatusSetComplete(self):
+        # Given: the dashboard's status sets (text, background, border, banner background), which the
+        # dashboard token step (MW-Q24) takes from the registry
+        expected = {('color', 'status', status + suffix)
+                    for status in ('success', 'warning', 'danger', 'info', 'neutral')
+                    for suffix in ('', '-bg', '-border', '-banner-bg')}
+
+        for theme in ('dark', 'light'):
+            # When
+            defined = {path for path in TOKENS[theme] if path[:2] == ('color', 'status')}
+
+            # Then
+            self.assertEqual(set(), expected - defined, theme)
+
+    def test_givenStatusSets_whenGated_thenEveryTextPairDeclared(self):
+        # Given
+        declared = {(pair['foreground'], pair['background']) for pair in TOKENS['pairs']}
+
+        # When
+        missing = [(f'color.status.{status}', f'color.status.{status}{suffix}')
+                   for status in ('success', 'warning', 'danger', 'info', 'neutral')
+                   for suffix in ('-bg', '-banner-bg')
+                   if (f'color.status.{status}', f'color.status.{status}{suffix}') not in declared]
+
+        # Then
+        self.assertEqual([], missing)
+
     def test_givenBrandStringInTokenFile_whenChecked_thenFails(self):
         # Given
         texts = {'primitives.tokens.json': json.dumps({'font': {'sans': {'$description': f'{BRAND["productName"]} face'}}})}

@@ -372,6 +372,60 @@
       "background": "color.status.danger",
       "minimum": 3,
       "use": "signature lab: cross inside a differing item glyph"
+    },
+    {
+      "foreground": "color.status.success",
+      "background": "color.status.success-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: success banner text"
+    },
+    {
+      "foreground": "color.status.warning",
+      "background": "color.status.warning-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: warning banner text"
+    },
+    {
+      "foreground": "color.status.danger",
+      "background": "color.status.danger-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: danger banner text"
+    },
+    {
+      "foreground": "color.status.info",
+      "background": "color.status.info-bg",
+      "minimum": 4.5,
+      "use": "dashboard: info badge text"
+    },
+    {
+      "foreground": "color.status.info",
+      "background": "color.status.info-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: info banner text"
+    },
+    {
+      "foreground": "color.status.neutral",
+      "background": "color.status.neutral-bg",
+      "minimum": 4.5,
+      "use": "dashboard: neutral badge text"
+    },
+    {
+      "foreground": "color.status.neutral",
+      "background": "color.status.neutral-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: neutral banner text"
+    },
+    {
+      "foreground": "color.status.info-border",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: Queued badge edge"
+    },
+    {
+      "foreground": "color.status.neutral-border",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: neutral badge edge"
     }
   ]
 }
