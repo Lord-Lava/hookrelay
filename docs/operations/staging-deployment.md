@@ -13,14 +13,17 @@ lists the variables it needs; `--plan` prints the sections); the record is
 [staging-deployment-report-2026-12-13.md](staging-deployment-report-2026-12-13.md). The runner's own
 section 13 assertions did not run that day (a command in the check script read the rest of the script
 from standard input; see the report's correction), while `deploy.sh`'s deployment smoke of section 13
-did: section 13 is pending a re-check with `scripts/deploy-staging.sh --recheck 13`. Section 22 is not
+did. On 2026-12-14 the upgrade to v0.3.2 ran section 13's assertions (ALL PASS at 21:28:34 UTC) and
+`scripts/deploy-staging.sh --recheck 13` passed them again at 21:29:23 UTC
+([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md), section 1). Section 22 is not
 part of the runner. The game day (GD-1 to GD-7) is recorded separately in
 `docs/verification/GAME_DAY_<date>.md`. The Azure resources, DNS, the backup storage and the staging
 secret store were provisioned and verified by the maintainer on 2026-12-11 (section 1.1). The first
 release candidate was v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC); its game day of
-2026-12-13 did not qualify. The re-run's candidate is **v0.3.2** (the merge of pull request #120,
-`071beb8c`), with **v0.3.1** (`63afdb1b`) as N-1, the rollback release: the deployed host moves to it
-with `scripts/deploy-staging.sh --upgrade` and then `--recheck 13`
+2026-12-13 did not qualify. Game day 2's candidate was **v0.3.2** (the merge of pull request #120,
+`071beb8c`), with **v0.3.1** (`63afdb1b`) as N-1, the rollback release; game day 2 failed on 2026-12-14 and 15
+([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)). A deployed host moves to a new
+candidate with `scripts/deploy-staging.sh --upgrade` and then `--recheck 13`
 ([Upgrading a deployed host](#upgrading-a-deployed-host)); the runner deploys only the releases of
 its [pinned table](#the-release-table). R9.1 has passed (Gate B), and the monitoring stack (pull
 request #95) and the scripted real restore (pull request #97) are merged. Every command below was
@@ -92,8 +95,8 @@ check of this table was re-run for this document.
 | Item | State | Owner | Section |
 |---|---|---|---|
 | Backup of the staging identities | **Maintainer-approved deviation (2026-12-13):** the three identities (the staging host and logical-dump age identities and the staging SSH key) were verified and copied to a protected local laptop backup, and the maintainer accepted the residual risk | maintainer | handoff |
-| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the first candidate was **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**. The game-day re-run's candidate is **v0.3.2** (`071beb8c`, released 2026-12-14 with its four digest assets after a green tag-push release run), N-1 **v0.3.1** (`63afdb1b`, released 2026-12-13); **pending:** the maintainer's confirmation of the [release table](#the-release-table)'s v0.3.2 entry against the pushed tag | maintainer | 3 |
-| Application deployment on `hr-staging` | **deployed 2026-12-13** (v0.3.0; `deploy.sh`'s deployment smoke passed). The runner's own section 13 assertions did not run ([report, correction](staging-deployment-report-2026-12-13.md#correction-2026-12-14)). **Pending:** the upgrade to v0.3.2 (`scripts/deploy-staging.sh --upgrade`, which ends with section 13's assertions for v0.3.2), then `scripts/deploy-staging.sh --recheck 13` ([Upgrading a deployed host](#upgrading-a-deployed-host)) | operator | 6, 7, 11, 13 |
+| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the first candidate was **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**. Game day 2's candidate was **v0.3.2** (`071beb8c`, released 2026-12-14 with its four digest assets after a green tag-push release run), N-1 **v0.3.1** (`63afdb1b`, released 2026-12-13); its release-table entry was checked against the pushed tag in that run ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)); the next candidate is still to be chosen | maintainer | 3 |
+| Application deployment on `hr-staging` | **deployed 2026-12-13** (v0.3.0; `deploy.sh`'s deployment smoke passed). The runner's own section 13 assertions did not run ([report, correction](staging-deployment-report-2026-12-13.md#correction-2026-12-14)). **Upgraded to v0.3.2 on 2026-12-14** with `scripts/deploy-staging.sh --upgrade` (section 13 ALL PASS at 21:28:34 UTC), then `scripts/deploy-staging.sh --recheck 13` ALL PASS at 21:29:23 UTC ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md), section 1; [Upgrading a deployed host](#upgrading-a-deployed-host)) | operator | 6, 7, 11, 13 |
 | Publicly trusted certificates (four names) | issued and verified 2026-12-13 | operator | 12, 14 |
 | Keycloak realm configuration, test accounts | configured 2026-12-13; `gd-owner` and `gd-member` created with verified synthetic aliases, temporary administrator removed (delegated: done by the assistant on the maintainer's behalf) | operator | 15 |
 | Host egress policy on `hr-staging` | installed and verified 2026-12-13 | operator | 8, 16 |
@@ -207,7 +210,7 @@ full commit its annotated tag points to:
 |---|---|---|
 | v0.3.0 | `262fa2f66f80b7d87f049a013078b8dd7308f18c` | the first candidate (2026-12-13 deployment); now only an upgrade origin and N-1 of v0.3.1, since no entry precedes it |
 | v0.3.1 | `63afdb1ba963ad67515fa973b972dc39a9316501` | N-1 of the re-run |
-| v0.3.2 | `071beb8c7df6e7165181af8d6c3092c452a06655` | the re-run's candidate: the merge commit of pull request #120 on `main` |
+| v0.3.2 | `071beb8c7df6e7165181af8d6c3092c452a06655` | game day 2's candidate (2026-12-14): the merge commit of pull request #120 on `main` |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and

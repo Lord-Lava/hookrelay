@@ -13,11 +13,13 @@ and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from
 **Status (2026-12-15): game day 2 failed; a further run is pending.** Game day 2 ran on 2026-12-14
 and 15 with v0.3.2 and failed: criteria 1, 3 and 5 failed, criterion 7 was not measured, and
 criteria 9 and 13 were not met ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)).
+The run was operated by a delegated assistant, so P4 is not met. The next run's candidate is still
+to be chosen.
 The first game day ran on 2026-12-13 with v0.3.0 and did not
-qualify ([GAME_DAY_2026-12-13.md](../verification/GAME_DAY_2026-12-13.md)). The re-run's candidate is
+qualify ([GAME_DAY_2026-12-13.md](../verification/GAME_DAY_2026-12-13.md)). Game day 2's candidate was
 **v0.3.2** (`071beb8c`, the merge of pull request #120, with the fixes of R9.2-D5, D7, D8 and D9), and
-its N-1, the rollback release of GD-6, is **v0.3.1** (`63afdb1b`). Preconditions of the re-run, each
-recorded in the evidence file before slot 1:
+its N-1, the rollback release of GD-6, was **v0.3.1** (`63afdb1b`). Its preconditions, each
+recorded in its evidence file before slot 1, were:
 
 1. The maintainer confirmed the runner's release table against the pushed tag
    ([staging-deployment.md, The release table](staging-deployment.md#the-release-table)):
