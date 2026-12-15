@@ -96,6 +96,12 @@ CHECKOUT_REFS = {
     DEPLOY: {'${{ github.sha }}', '${{ needs.guard.outputs.docs_sha }}', '${{ needs.guard.outputs.release_sha }}'},
     GATES: {'${{ inputs.docs_commit || github.sha }}'},
 }
+# The post-deploy check jobs run the checker of the workflow's own commit, so that a reviewed fix to it
+# also reaches a release tagged before it (docs-deploy run 49562291141).
+CHECKER_CHECKOUT = {'ref': '${{ github.sha }}', 'path': 'workflow-checker', 'sparse-checkout': 'docs-site',
+                    'sparse-checkout-cone-mode': 'false', 'persist-credentials': 'false'}
+CHECKER = 'node "$GITHUB_WORKSPACE/workflow-checker/docs-site/scripts/check-deployment.ts"'
+CHECK_JOBS = ('check-preview', 'check-production')
 WRITE_PERMISSIONS = {('attach-artefact', 'contents')}
 READ_PERMISSIONS = {'contents', 'actions'}
 
@@ -461,6 +467,17 @@ def problems_of(texts):
     for marker in ('github.event.pull_request', 'github.head_ref'):
         if marker in deploy_code.lower():
             problems.append(f'{DEPLOY}: refers to {marker}')
+
+    # The post-deploy checker of the workflow's own commit
+    for job_name in CHECK_JOBS:
+        job = deploy.jobs.get(job_name)
+        steps = job.steps if job else []
+        checkouts = [dict(step.maps['with']) for step in steps if step.uses.lower().startswith('actions/checkout@')]
+        if CHECKER_CHECKOUT not in checkouts:
+            problems.append(f'{DEPLOY}: {job_name}: no checkout of exactly {CHECKER_CHECKOUT}')
+        runs = [step.run or '' for step in steps]
+        if not any(CHECKER in run for run in runs) or any(re.search(r'node\s+(?:\./)?scripts/check-deployment\.ts', run) for run in runs):
+            problems.append(f'{DEPLOY}: {job_name}: the post-deploy check does not run {CHECKER}')
 
     # Rule 10
     for name in (DEPLOY, GATES):
@@ -839,6 +856,19 @@ class DocsDeployIsolationTest(unittest.TestCase):
                 self.assertViolation(texts, fragment)
 
     # ==================== TAG SAFETY (v0.4.0) ====================
+
+    def test_givenCheckJobRunningTheTagsCheckerOrWithoutTheWorkflowCheckout_whenChecked_thenFails(self):
+        for job_name, flag in (('check-preview', '--preview release-check'), ('check-production', '--production')):
+            with self.subTest(job_name):
+                # Given: the job runs the checker of the tag's checkout again
+                self.assertViolation(mutated(DEPLOY, f'{CHECKER} {flag}', f'node scripts/check-deployment.ts {flag}'),
+                                     f'{job_name}: the post-deploy check does not run')
+        # Given: the workflow's checkout of the checker is a full one, or of the tag
+        self.assertViolation(mutated(DEPLOY, '          path: workflow-checker\n          sparse-checkout: docs-site\n',
+                                     '          path: workflow-checker\n'), 'check-preview: no checkout of exactly')
+        self.assertViolation(mutated(DEPLOY, '          ref: ${{ github.sha }}\n          path: workflow-checker\n',
+                                     '          ref: ${{ needs.guard.outputs.docs_sha }}\n          path: workflow-checker\n', 2),
+                             'check-production: no checkout of exactly')
 
     def test_givenReleaseWorkflowThatStartsTheDocsDeploy_whenChecked_thenFails(self):
         # Given: release.yml dispatching the docs deploy after a release (D-DD25 forbids it), by its
