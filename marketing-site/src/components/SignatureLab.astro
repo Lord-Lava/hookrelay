@@ -140,11 +140,11 @@ const segments = [
                   <span class="lab__edited" data-edited-for={entry.name} hidden>{s.edited.text}</span>
                 </label>
                 {entry.multiline
-                  ? <textarea id={`lab-${entry.name}`} data-field={entry.name} rows={entry.rows} autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" aria-describedby={'bytes' in entry ? 'lab-body-bytes' : undefined}></textarea>
+                  ? <textarea id={`lab-${entry.name}`} data-field={entry.name} rows={entry.rows} autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" aria-describedby={'bytes' in entry ? 'lab-body-bytes lab-body-endings' : undefined}></textarea>
                   : <input id={`lab-${entry.name}`} type="text" data-field={entry.name} autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" inputmode={entry.name === 'timestamp' ? 'numeric' : undefined} data-1p-ignore data-lpignore="true" />}
                 {'bytes' in entry && (
                   <p class="lab__count" id="lab-body-bytes"><span class="lab__value" data-out="body-bytes"></span> <span>{s.bytes.text}</span></p>
-                  <p class="lab__count">{s.lineEndings.text}</p>
+                  <p class="lab__count" id="lab-body-endings">{s.lineEndings.text}</p>
                 )}
               </div>
             ))}

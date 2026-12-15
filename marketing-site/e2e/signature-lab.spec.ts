@@ -224,19 +224,24 @@ test.describe('signature lab: accessibility', () => {
     await expect(lab.locator('[data-lab-instrument] [role="status"], [data-lab-instrument] [aria-live], [data-lab-instrument] output')).toHaveCount(1);
   });
 
+  // The announcement delays run on the page's controlled clock, not on wall-clock sleeps.
   test('givenFirstLoad_whenVerified_thenNothingIsAnnounced', async ({ page }) => {
+    await page.clock.install();
     const lab = await openLab(page);
-    await page.waitForTimeout(900);
+    await page.clock.runFor(5_000);
     await expect(lab.locator('[data-announce]')).toHaveText('');
   });
 
   test('givenTyping_whenItPauses_thenTheResultIsAnnouncedOnlyAfterThePause', async ({ page }) => {
+    await page.clock.install();
     const lab = await openLab(page);
     await field(lab, 'body').focus();
     await page.keyboard.press('End');
     await page.keyboard.type('x');
     await expect(verdict(lab)).toHaveAttribute('data-state', 'rejected');
+    await page.clock.runFor(300);
     await expect(lab.locator('[data-announce]')).toHaveText('');
+    await page.clock.runFor(400);
     await expect(lab.locator('[data-announce]')).toHaveText(/Rejected.*No v1 signature matches/);
   });
 
