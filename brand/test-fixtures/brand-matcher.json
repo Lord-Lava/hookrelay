@@ -160,6 +160,36 @@
       ]
     },
     {
+      "name": "source escape of an invisible character",
+      "text": "Acme\\u200bWidget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "source escape of a letter",
+      "text": "Acme\\u0057idget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "code point escape of a letter",
+      "text": "Acme\\u{57}idget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
       "name": "line break",
       "text": "Acme\n  Widget",
       "findings": [
