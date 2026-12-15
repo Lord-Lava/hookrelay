@@ -27,11 +27,37 @@ bounded by the JWKS timeouts. A restart on the same database is safe: the realm'
 the user sessions live in database `keycloak`, so tokens and refresh tokens issued before the
 restart stay valid (`ConsoleKeycloakE2ETest`, step A.9).
 
+What a signed-in dashboard user sees (amended 2026-12-15, game day S-A1, defect
+R9.2-GD2-CONSOLE-REFRESH): pages keep answering while the session's access token is valid (at most
+5 minutes). Once it has expired and the dashboard's refresh fails (Keycloak unreachable, slower than
+the 4-second refresh deadline, or answering 5xx), a page redirects (307 for a page load, 303 after
+a form or Server Action) to `/auth/sign-in-unavailable`, which answers 503 with `Retry-After: 10`, "Sign-in is temporarily
+unavailable" and a "Try again" link; the dashboard keeps the session and tries no new refresh for
+10 seconds, so pages answer at once in the meantime. After Keycloak is back, "Try again" (or any
+page) refreshes the kept session without a new sign-in. No dashboard page answers 5xx for this; the
+503 is the sign-in route's, like the callback's 502 "Sign-in is unavailable" for a new sign-in, and
+the event data that "Show all" loads answers 503 with `Retry-After` too. The first request after
+each 10-second pause waits for the refresh deadline: at most 4 seconds, plus at most another 4 for
+Keycloak's key set in the rare case that the token endpoint answered and the key set was not yet
+fetched for refreshes (once per dashboard process, and after a key rotation). A refresh that Keycloak
+completes after the deadline has rotated the refresh token: that session ends at its next refresh
+and the user signs in again (through the SSO session, usually without a password). The invitation
+page does not redirect: it shows its sign-in step, so it keeps removing the invitation token from
+the address bar.
+
 ## Trigger
 
 - `deploy/bin/deploy.sh` fails in `smoke_keycloak` (discovery not 200, or not the expected issuer).
 - `https://<sign-in host>/realms/hookrelay/...` answers 502 or 503, or times out.
-- The `keycloak` container is `unhealthy`, restarting or exited.
+- The `keycloak` container is `unhealthy`, restarting or exited. Its health check is the readiness
+  of the management port, which includes Keycloak's database check: three failed checks, at most 54
+  seconds after Keycloak loses its database, make the container `unhealthy` (amended 2026-12-15, game
+  day S-A2, defect R9.2-GD2-IDENTITY-READINESS: with 20 retries it took over 5 minutes). Discovery
+  can keep answering 200 from Keycloak's caches while sign-in fails, so discovery is no readiness
+  signal.
+- The dashboard logs `"outcome":"sign_in_unavailable"` lines (answers of the sign-in unavailable
+  page and of the event data route) and `"outcome":"refresh_failed"` lines (refresh attempts that
+  found Keycloak unavailable), and its `bff_stats` lines count `refreshFailures`.
 - Users report that sign-in, registration or password reset fails.
 - `HookRelayConsoleJwksFetchFailing` (step A.9): for 10 minutes every 10-minute window has held a
   failed request of the backend for the realm's signing keys
@@ -79,7 +105,11 @@ Recent errors (start-up failures name the cause: database, configuration option,
 docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml logs --since 30m keycloak | grep -E 'ERROR|FATAL|WARN' | tail -n 50
 ```
 
-Readiness on the management port, from inside the container:
+Readiness on the management port, from inside the container. While the database is unreachable
+the request hangs (the container's check gives up after 3 seconds) and later answers
+`503 Service Unavailable`; measured locally with Keycloak 26.8.2 on 2026-12-15: hanging for about 2 minutes after the database
+network was detached, then 503, and 200 again about 2 minutes after it was reconnected, without a
+restart (put `timeout 10` before `docker compose` while it hangs):
 
 ```shell
 docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml exec -T keycloak bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 && printf "GET /health/ready HTTP/1.0\r\n\r\n" >&3 && cat <&3'
@@ -98,6 +128,14 @@ The realm row and Keycloak's connections (the role is limited to 20):
 ```shell
 docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml exec -T postgres psql -U postgres -d keycloak -Atc "SELECT count(*) FROM realm WHERE name = 'hookrelay'"
 docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml exec -T postgres psql -U postgres -d postgres -Atc "SELECT count(*) FROM pg_stat_activity WHERE usename = 'keycloak'"
+```
+
+The dashboard's side (refresh attempts that found Keycloak unavailable, and the answers that said
+sign-in is unavailable):
+
+```shell
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml logs --since 30m frontend | grep -c '"outcome":"refresh_failed"'
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml logs --since 30m frontend | grep -c '"outcome":"sign_in_unavailable"'
 ```
 
 Memory against the 1,024 MiB limit, and the firewall counters (growing `edge_denied` while Caddy
@@ -193,6 +231,8 @@ nft list counter inet hookrelay_egress data_denied
   `https://<sign-in host>/realms/hookrelay`; `deploy/bin/deploy.sh` passes its smoke.
 - The Keycloak log shows `Realm 'hookrelay' already exists. Import skipped` on the last start.
 - A test account signs in at the sign-in host.
+- A dashboard session that saw "Sign-in is temporarily unavailable" opens its page again with
+  "Try again", without a password prompt; the dashboard's log has `refresh_ok` lines again.
 - `sum(increase(hookrelay_console_jwks_fetch_failures_total[10m]))` returns to 0 and
   `HookRelayConsoleJwksFetchFailing` resolves; the backend needs no restart (its key cache
   recovers on the next fetch).
