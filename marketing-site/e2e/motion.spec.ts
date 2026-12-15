@@ -143,6 +143,21 @@ test.describe('page-level motion control', () => {
     expect(await playState()).toBe('running');
   });
 
+  test('givenPageLevelPause_whenActivated_thenTheSharedDurationTokensAreZero', async ({ page }) => {
+    // Transitions built on the duration tokens (decision 201: the signature lab's verdict) stop moving.
+    await page.goto('/');
+    // In milliseconds, whichever unit the built CSS spells it with.
+    const duration = () => page.evaluate(() => {
+      const value = getComputedStyle(document.documentElement).getPropertyValue('--hr-duration-base').trim();
+      return Number.parseFloat(value) * (value.endsWith('ms') ? 1 : 1000);
+    });
+    expect(await duration()).toBe(200);
+    await pageControl(page).click();
+    expect(await duration()).toBe(0);
+    await pageControl(page).click();
+    expect(await duration()).toBe(200);
+  });
+
   test('givenPageLevelPause_whenReleased_thenTheHeroItStoppedResumes', async ({ page }) => {
     await page.goto('/');
     await waitForState(page, 'playing', 10_000);
@@ -222,16 +237,26 @@ test.describe('page-level motion control', () => {
   test('givenPagePauseBeforeTheAutoplay_whenReleasedAndScrolledBack_thenNoAutoplay', async ({ page }) => {
     // A page-level pause that suppressed the one autoplay uses it up: the figure stays at its rest
     // frame and the visitor uses Play.
-    // The page opens far below the figure, so the figure has not autoplayed yet (asserted).
-    await page.goto('/#closing-heading');
-    await expect(page.locator('#closing-heading')).toBeInViewport();
+    // The page is scrolled far below the figure when parsing ends, before its scripts run, so the
+    // figure has not autoplayed yet (asserted).
+    await page.addInitScript(() => {
+      const bottom = () => window.scrollTo(0, document.documentElement.scrollHeight);
+      document.addEventListener('readystatechange', () => {
+        if (document.readyState === 'interactive') bottom();
+      });
+      document.addEventListener('DOMContentLoaded', bottom);
+    });
+    await page.goto('/');
+    await expect(hero(page).locator('.instrument__stage')).not.toBeInViewport();
     await settle(page);
     expect(await heroState(page)).toBe('rest');
     expect(await hero(page).evaluate((element) => (element as HTMLElement).dataset.phase ?? '')).toBe('');
+    await expect(hero(page)).not.toHaveAttribute('data-autoplay', /.*/);
     await page.evaluate(() => (document.querySelector('.header__motion button') as HTMLButtonElement).click());
     await recordHeroStates(page);
     await hero(page).locator('.instrument__stage').scrollIntoViewIfNeeded();
-    await settle(page);
+    // The figure came into view under the pause, and the pause used the autoplay up.
+    await expect(hero(page)).toHaveAttribute('data-autoplay', 'used');
     await pageControl(page).click();
     await expect(pageControl(page)).toHaveAttribute('aria-pressed', 'false');
     await scrollAwayAndBack(page);

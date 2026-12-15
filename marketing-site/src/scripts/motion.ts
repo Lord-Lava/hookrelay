@@ -21,8 +21,9 @@
 //    they stopped meanwhile.
 // One-time starts (the hero's single autoplay): a page-level pause that suppressed one uses it up,
 // so releasing the pause later never starts a surprise playback.
-// CSS animations (nonessential emphasis) follow through html[data-motion-paused] (base.css), which
-// sets animation-play-state: paused everywhere while the page-level pause is on.
+// CSS animations (nonessential emphasis) follow through html[data-motion-paused]: base.css sets
+// animation-play-state: paused everywhere and tokens.css zeroes the --hr-duration-* tokens, so
+// transitions built on them stop moving too, while the page-level pause is on.
 // The state is not stored: it lasts as long as the page (pending decision 205).
 
 export interface MotionState {

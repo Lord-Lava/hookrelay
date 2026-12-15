@@ -214,7 +214,7 @@ class HeroLifecycle extends HTMLElement {
     }
     if (this.started) return;
     if (motionWelcome()) {
-      this.started = true;
+      this.useAutoplay();
       void smoothFrames().then((smooth) => {
         // Motion may have stopped being welcome during the probe (re-review N4), or the figure left the page.
         if (this.isConnected && smooth && motionWelcome() && this.state === 'rest' && this.shownStep === this.lastStep()) void this.rewindAndPlay();
@@ -222,8 +222,14 @@ class HeroLifecycle extends HTMLElement {
     } else if (motion().state.paused) {
       // The page-level pause suppressed the one autoplay: it is used up, so releasing the pause
       // later never starts a surprise playback; the visitor uses Play.
-      this.started = true;
+      this.useAutoplay();
     }
+  }
+
+  /** The one autoplay is started or suppressed: never again on this page (data-autoplay="used"). */
+  private useAutoplay(): void {
+    this.started = true;
+    this.dataset.autoplay = 'used';
   }
 
   /** From the rest frame, fade the drawing back to its first frame, then play. */
