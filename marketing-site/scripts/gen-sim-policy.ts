@@ -35,7 +35,8 @@ export interface Policy {
     maxDataBytes: number;
     maxNumberDigits: number;
   };
-  replay: { windowSeconds: number; cycleHorizonSeconds: number; quotaRequests: number; quotaWindowSeconds: number; reasonMaxLength: number };
+  replay: { windowSeconds: number; cycleHorizonSeconds: number; quotaRequests: number; quotaWindowSeconds: number; reasonMaxLength: number;
+    idempotencyKey: { minLength: number; maxLength: number; pattern: string } };
   receiver: { timestampToleranceSeconds: number; dedupSeconds: number; dedupReplaySeconds: number };
   statuses: Record<string, string[]>;
   terminalStatuses: string[];
@@ -245,12 +246,15 @@ export function generatePolicy(inputs: ContractInputs): Policy {
   const [quota, quotaWindow] = capture(claim('replay-quota'), /(\d+) per (\d+) seconds per project by default/, 'replay-quota');
   capture(claim('replay-idempotent'), /the same key and reason again returns 200 with the cycle the first request opened, and counts against the replay quota like the first; the same key with another reason returns 409/, 'replay-idempotent');
   const [reasonMax] = capture(schemaBlock(inputs.openapi, 'ReplayRequest'), /reason:[\s\S]*?maxLength: (\d+)/, 'ReplayRequest.reason maxLength');
+  const [replayKeyMin, replayKeyMax, replayKeyPattern] = capture(pathBlock(inputs.openapi, '/v1/deliveries/{deliveryId}/replay'),
+    /name: Idempotency-Key[\s\S]*?schema:\n {12}type: string\n {12}minLength: (\d+)\n {12}maxLength: (\d+)\n {12}pattern: '([^']+)'\n/, 'the replay Idempotency-Key');
   const replay = {
     windowSeconds: agree('the replay window', spokenSeconds(replayCapDays!, 'days'), spokenSeconds(conditionsDays!, 'days')),
     cycleHorizonSeconds: agree('the replay cycle horizon', spokenSeconds(replayHorizonHours!, 'hours'), cycleHorizon),
     quotaRequests: agree('the replay quota', Number(yml('*.replay.requests')), Number(quota)),
     quotaWindowSeconds: agree('the replay quota window', Number(yml('*.replay.window-seconds')), Number(quotaWindow)),
     reasonMaxLength: Number(reasonMax),
+    idempotencyKey: { minLength: Number(replayKeyMin), maxLength: Number(replayKeyMax), pattern: replayKeyPattern! },
   };
 
   // Receiver side: timestamp-tolerance (and section 6 of the receiver contract), deduplicate-24-hours.

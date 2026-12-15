@@ -120,6 +120,7 @@ test('givenContractSnapshot_whenGenerated_thenTheEventInputLimitsOfCreateEvent',
   assert.equal(ingest.maxDataBytes, 262_144);
   // The 400 of createEvent; the backend reads it from its JSON mapper (Jackson's StreamReadConstraints default).
   assert.equal(ingest.maxNumberDigits, 1000);
+  assert.deepEqual(generatePolicy(inputs).replay.idempotencyKey, { minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' });
 });
 
 test('givenEventTypeClaimChanged_whenGenerated_thenRefusedBecauseTheSchemaDisagrees', () => {

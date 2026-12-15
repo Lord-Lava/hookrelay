@@ -25,7 +25,14 @@ export interface Policy {
     /** Digits of a number in plain notation the API accepts (400 above; the backend's JSON reader limit). */
     maxNumberDigits: number;
   };
-  replay: { windowSeconds: number; cycleHorizonSeconds: number; quotaRequests: number; quotaWindowSeconds: number; reasonMaxLength: number };
+  replay: {
+    windowSeconds: number;
+    cycleHorizonSeconds: number;
+    quotaRequests: number;
+    quotaWindowSeconds: number;
+    reasonMaxLength: number;
+    idempotencyKey: { minLength: number; maxLength: number; pattern: string };
+  };
   receiver: { timestampToleranceSeconds: number; dedupSeconds: number; dedupReplaySeconds: number };
   statuses: Readonly<Record<string, readonly string[]>>;
   terminalStatuses: readonly string[];

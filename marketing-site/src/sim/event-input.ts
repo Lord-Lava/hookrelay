@@ -65,3 +65,28 @@ export function checkEventInput(input: EventInput, rules: Policy = defaultPolicy
   if (!canonical.startsWith('{')) return { verdict: 'api-400', reason: 'data-not-object' };
   return { verdict: 'simulated', canonical, bytes };
 }
+
+export interface ReplayInput {
+  idempotencyKey: string;
+  reason: string;
+}
+
+/**
+ * The replay request's own checks (POST /v1/deliveries/{id}/replay in docs/openapi.yaml): its
+ * Idempotency-Key schema and the reason. The API trims the reason before it compares it; the engine
+ * compares it as sent, so a reason with leading or trailing white space is not simulated.
+ */
+export type ReplayInputProblem = 'replay-key' | 'reason-length' | 'reason-control' | 'reason-spaces';
+
+export function checkReplayInput(input: ReplayInput, rules: Policy = defaultPolicy): ReplayInputProblem | null {
+  const key = rules.replay.idempotencyKey;
+  if (input.idempotencyKey.length < key.minLength || input.idempotencyKey.length > key.maxLength || !new RegExp(key.pattern).test(input.idempotencyKey)) return 'replay-key';
+  if (input.reason.length < 1 || input.reason.length > rules.replay.reasonMaxLength) return 'reason-length';
+  // Control characters (C0, DEL and C1) are refused by the API.
+  if ([...input.reason].some((character) => {
+    const code = character.charCodeAt(0);
+    return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+  })) return 'reason-control';
+  if (input.reason.trim() !== input.reason) return 'reason-spaces';
+  return null;
+}

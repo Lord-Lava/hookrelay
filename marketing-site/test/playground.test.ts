@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { SimEvent } from '../src/sim/engine.ts';
-import { checkEventInput, utf8Bytes, type EventInput } from '../src/sim/event-input.ts';
+import { checkEventInput, checkReplayInput, utf8Bytes, type EventInput, type ReplayInput } from '../src/sim/event-input.ts';
 import { illustrative } from '../src/sim/illustrative.ts';
 import { actionTime, answerPatternIds, presets, run, stateAt, steps, type Action, type Preset, type State } from '../src/sim/playground.ts';
 import { policy } from '../src/sim/policy.ts';
@@ -235,4 +235,17 @@ test('givenPlaygroundSources_whenScanned_thenNoClockRandomnessDomOrNetwork', () 
       assert.doesNotMatch(source, banned, `${file}: ${banned}`);
     }
   }
+});
+
+test('givenReplayInputs_whenChecked_thenTheReplayRequestRulesApply', () => {
+  const ok = { idempotencyKey: 'replay-a-1', reason: 'receiver fixed' };
+  assert.equal(checkReplayInput(ok), null);
+  assert.equal(checkReplayInput({ ...ok, reason: 'r'.repeat(policy.replay.reasonMaxLength) }), null);
+  const cases: [Partial<ReplayInput>, string][] = [
+    [{ idempotencyKey: '' }, 'replay-key'], [{ idempotencyKey: 'has space' }, 'replay-key'], [{ idempotencyKey: 'k'.repeat(policy.replay.idempotencyKey.maxLength + 1) }, 'replay-key'],
+    [{ reason: '' }, 'reason-length'], [{ reason: 'r'.repeat(policy.replay.reasonMaxLength + 1) }, 'reason-length'],
+    [{ reason: 'line\nbreak' }, 'reason-control'], [{ reason: 'tab\there' }, 'reason-control'],
+    [{ reason: ' fixed' }, 'reason-spaces'], [{ reason: 'fixed ' }, 'reason-spaces'],
+  ];
+  for (const [change, problem] of cases) assert.equal(checkReplayInput({ ...ok, ...change }), problem, JSON.stringify(change));
 });
