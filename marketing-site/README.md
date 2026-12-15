@@ -104,14 +104,21 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
 - **Visual regression** (MW.3, decision 172; `e2e/visual.spec.ts`, baselines in `e2e/visual/`).
   `scripts/visual-in-container.sh` (`npm run visual`, and a step of the CI e2e job) compares frozen
   renders with the committed baselines in Chromium of the pinned Playwright image, always for
-  linux/amd64 (the CI runner's platform; Docker emulates it on Apple silicon). Covered: every page
-  in both themes at 1440 and 390 px; the homepage at 1280, 1024 and 768 px; Figure 1 at rest, at
-  each step and with its technical details, on desktop and phone; four simulator presets at their
-  final step; the signature lab accepted and after a tampered body; the homepage and `/playground/`
-  without JavaScript. Determinism: reduced motion (nothing tweens, the hero rests), a fixed clock,
-  device pixel ratio 1, the self-hosted fonts loaded, no running animation before a capture, seeded
-  runs and discrete steps; never an in-flight frame. The sticky header is made static (through the
-  CSSOM) for element captures so it is not painted over them.
+  linux/amd64 (the CI runner's platform; Docker emulates it on Apple silicon).
+  - **Under reduced motion** (the hero's transcript opens, nothing tweens): every page in both
+    themes at 1440 and 390 px; the homepage's first screen at 1280 and 1024 px and the whole
+    homepage at 768 px; Figure 1 at rest, at each step and with its technical details, on desktop
+    and phone; four simulator presets at their final step; the signature lab accepted and after a
+    tampered body; the homepage and `/playground/` without JavaScript.
+  - **With motion allowed** (what most visitors see: the transcript closed): the whole homepage at
+    1440 and 390 px and Figure 1's final frame, in both themes (`home-motion-*`,
+    `hero-final-motion-*`). The hero's autoplay is kept from starting through its own eligibility
+    check (the test reports two logical processors), and each capture first asserts that the
+    figure is at rest, its autoplay unused and its transcript closed.
+  - **Determinism:** a fixed clock, device pixel ratio 1, the self-hosted fonts loaded, no running
+    animation before a capture, seeded runs and discrete steps; never an in-flight frame. The
+    sticky header is made static (through the CSSOM) for element captures so it is not painted
+    over them.
   - **Difference policy:** a pixel counts as changed when its colour moves by more than 0.02 in
     YIQ space, and an image fails at one such pixel (`maxDiffPixels: 0`); pixelmatch leaves out
     anti-aliased pixels. Repeated runs were pixel-identical (also natively on arm64), so there is

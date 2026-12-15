@@ -1,10 +1,13 @@
 // Deterministic visual regression (MW.3; maintainer authorisation of 2026-12-15, section 14, and
-// decision 172): every page in both themes at 1440 and 390 px, the homepage at 1280, 1024 and 768 px,
-// Figure 1 at rest, at each of its steps and with its technical details, the simulator's preset
-// states, the signature lab's accepted and rejected states, and the homepage and playground without
-// JavaScript. Only frozen states are compared: reduced motion (so nothing tweens and the hero rests
-// at its final frame), a fixed clock, loaded fonts, no running animation and discrete steps. Never
-// an in-flight frame.
+// decision 172): every page in both themes at 1440 and 390 px, the homepage's first screen at 1280
+// and 1024 px and the whole homepage at 768 px, Figure 1 at rest, at each of its steps and with its
+// technical details, the simulator's preset states, the signature lab's accepted and rejected states,
+// and the homepage and playground without JavaScript, all under reduced motion; and, with motion
+// allowed (what most visitors see: the hero's transcript closed), the homepage at 1440 and 390 px
+// and Figure 1's final frame, in both themes. Only frozen states are compared: a fixed clock, loaded
+// fonts, no running animation and discrete steps; under reduced motion nothing tweens and the hero
+// rests at its final frame, and with motion allowed the hero's autoplay is kept from starting
+// (openWithMotion), so it rests there too. Never an in-flight frame.
 //
 // Runs only in the "visual" project of playwright.config.ts, which scripts/visual-in-container.sh
 // selects: Chromium of the digest-pinned Playwright image for linux/amd64 (the CI runner's platform),
@@ -78,15 +81,25 @@ for (const theme of THEMES) {
       }
     });
 
-    for (const width of [1280, 1024, 768]) {
-      test.describe(`homepage at ${width} px`, () => {
+    // The first screen at the two intermediate desktop widths (the page below it reflows as at
+    // 1440 px), and the whole page at the tablet width, where the sections change composition.
+    for (const width of [1280, 1024]) {
+      test.describe(`homepage's first screen at ${width} px`, () => {
         test.use({ viewport: { width, height: 900 }, colorScheme: theme });
-        test(`givenHomepage_InTheme_${theme}_whenRenderedAt${width}_thenMatchesItsBaseline`, async ({ page }) => {
+        test(`givenHomepage_InTheme_${theme}_whenRenderedAt${width}_thenItsFirstScreenMatchesItsBaseline`, async ({ page }) => {
           await open(page, '/', theme);
-          await expect(page).toHaveScreenshot(`home-${theme}-${width}.png`, { fullPage: true });
+          await expect(page).toHaveScreenshot(`home-viewport-${theme}-${width}.png`);
         });
       });
     }
+
+    test.describe('homepage at 768 px', () => {
+      test.use({ viewport: { width: 768, height: 900 }, colorScheme: theme });
+      test(`givenHomepage_InTheme_${theme}_whenRenderedAt768_thenMatchesItsBaseline`, async ({ page }) => {
+        await open(page, '/', theme);
+        await expect(page).toHaveScreenshot(`home-${theme}-768.png`, { fullPage: true });
+      });
+    });
   });
 }
 
@@ -176,6 +189,50 @@ test.describe('playground', () => {
       await lab.locator('[data-field="body"]').blur();
       await settled(page);
       await captureElement(page, lab, `lab-rejected-${theme}-1440.png`);
+    });
+  }
+});
+
+// ==================== DEFAULT MOTION ====================
+
+/**
+ * Opens a page with motion allowed and keeps the hero's one autoplay from starting through the
+ * hero's own eligibility check: two logical processors or fewer mean motion is not welcome
+ * (motionWelcome in src/scripts/hero-lifecycle.ts). The figure then stays at rest on its final
+ * frame with its transcript closed, as a visitor sees it before (and after) the autoplay.
+ */
+async function openWithMotion(page: Page, path: string, theme: Theme): Promise<void> {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 2, configurable: true }));
+  await open(page, path, theme);
+  expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(false);
+  await expect(hero(page)).toHaveAttribute('data-state', 'rest');
+  await expect(hero(page)).not.toHaveAttribute('data-autoplay', /.*/);
+  await expect(hero(page).locator('details[data-transcript]')).not.toHaveAttribute('open', /.*/);
+}
+
+test.describe('with motion allowed', () => {
+  test.use({ reducedMotion: 'no-preference' });
+
+  for (const theme of THEMES) {
+    test.describe(`desktop in the ${theme} theme`, () => {
+      test.use({ viewport: DESKTOP, colorScheme: theme });
+      test(`givenMotionAllowed_InTheme_${theme}_whenHomepageRenderedAt1440_thenMatchesItsBaseline`, async ({ page }) => {
+        await openWithMotion(page, '/', theme);
+        await expect(page).toHaveScreenshot(`home-motion-${theme}-1440.png`, { fullPage: true });
+      });
+
+      test(`givenMotionAllowed_InTheme_${theme}_whenHeroAtRest_thenTheFinalFrameMatchesItsBaseline`, async ({ page }) => {
+        await openWithMotion(page, '/', theme);
+        await captureElement(page, hero(page).locator('.instrument'), `hero-final-motion-${theme}-1440.png`);
+      });
+    });
+
+    test.describe(`phone in the ${theme} theme`, () => {
+      test.use({ viewport: PHONE, colorScheme: theme, isMobile: true, hasTouch: true });
+      test(`givenMotionAllowed_InTheme_${theme}_whenHomepageRenderedAt390_thenMatchesItsBaseline`, async ({ page }) => {
+        await openWithMotion(page, '/', theme);
+        await expect(page).toHaveScreenshot(`home-motion-${theme}-390.png`, { fullPage: true });
+      });
     });
   }
 });
