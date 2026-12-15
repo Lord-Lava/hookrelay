@@ -98,7 +98,10 @@ test('givenAn429AnswerAskingForAnHour_whenSimulated_thenEachRetryWaitsTheRequest
   }
   const raised = told.filter((line) => line.startsWith('The response asked for a wait of 1 h, so the wait is '));
   expect(raised.length, told.join('\n')).toBeGreaterThan(0);
-  // Never a wait shorter than the hour asked for, except where the cycle's deadline shortens it.
+  // Every raised wait is at least the hour asked for. Where the cycle's deadline shortens a wait,
+  // the simulator says so in a line of its own ('The wait is shortened so that the attempt is sent
+  // before the cycle's deadline.', retryClamped in src/content/simulator.ts), which the filter above
+  // leaves out, so no raised line may name a shorter wait.
   for (const line of raised) expect(line).toMatch(/so the wait is (?:[1-9]\d* h(?: \d+ min)?|\d+ d.*)\.$/);
   expect(told.some((line) => /\b429\b/.test(line)), 'the 429 answers are narrated').toBe(true);
 });
