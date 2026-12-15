@@ -2,9 +2,9 @@
 // (first viewport and full page) and every other page at 1440 and 390 (full page), in the dark and
 // the light theme. Every page is also rendered at 320 px with its text enlarged to 200 % (full page),
 // and the homepage at 320 px (full page) and at 1280 x 800 with 200 % text (first viewport), the
-// cases of maintainer review F02 and decision 174. Every render has both fonts loaded and reduced motion (the static frames).
-// Run in the pinned Playwright image by scripts/render-in-container.sh, which serves dist/ with its
-// _headers first. Fails on a CSP violation, a console error, a request that leaves 127.0.0.1 or a
+// cases of maintainer review F02 and decision 174. Every render has both fonts loaded and reduced
+// motion (the static frames). Run in the pinned Playwright image by scripts/render-in-container.sh,
+// which serves dist/ with its _headers first. Fails on a CSP violation, a console error, a request that leaves 127.0.0.1 or a
 // face that did not load. Writes renders.md and render-log.txt next to the images.
 //
 // Usage: node scripts/render.ts --out DIR [--base http://127.0.0.1:4322] [--pages /,/faq/]
