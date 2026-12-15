@@ -165,14 +165,23 @@
   --hr-color-status-success: var(--hr-green-300);
   --hr-color-status-success-bg: var(--hr-green-950);
   --hr-color-status-success-border: var(--hr-green-400);
+  --hr-color-status-success-banner-bg: var(--hr-green-950);
   --hr-color-status-warning: var(--hr-amber-300);
   --hr-color-status-warning-bg: var(--hr-amber-950);
   --hr-color-status-warning-border: var(--hr-amber-400);
+  --hr-color-status-warning-banner-bg: var(--hr-amber-950);
   --hr-color-status-danger: var(--hr-red-300);
   --hr-color-status-danger-bg: var(--hr-red-950);
   --hr-color-status-danger-border: var(--hr-red-400);
+  --hr-color-status-danger-banner-bg: var(--hr-red-950);
+  --hr-color-status-info: var(--hr-cyan-200);
+  --hr-color-status-info-bg: var(--hr-cyan-950);
+  --hr-color-status-info-border: var(--hr-cyan-400);
+  --hr-color-status-info-banner-bg: var(--hr-cyan-950);
   --hr-color-status-neutral: var(--hr-neutral-200);
   --hr-color-status-neutral-bg: var(--hr-neutral-850);
+  --hr-color-status-neutral-border: var(--hr-neutral-500);
+  --hr-color-status-neutral-banner-bg: var(--hr-neutral-850);
 
   --hr-color-route: var(--hr-neutral-400);
 
@@ -224,14 +233,23 @@
   --hr-color-status-success: var(--hr-green-800);
   --hr-color-status-success-bg: var(--hr-green-50);
   --hr-color-status-success-border: var(--hr-green-700);
+  --hr-color-status-success-banner-bg: var(--hr-green-50);
   --hr-color-status-warning: var(--hr-amber-800);
   --hr-color-status-warning-bg: var(--hr-amber-100);
   --hr-color-status-warning-border: var(--hr-amber-700);
+  --hr-color-status-warning-banner-bg: var(--hr-amber-50);
   --hr-color-status-danger: var(--hr-red-800);
   --hr-color-status-danger-bg: var(--hr-red-100);
   --hr-color-status-danger-border: var(--hr-red-700);
+  --hr-color-status-danger-banner-bg: var(--hr-red-50);
+  --hr-color-status-info: var(--hr-cyan-800);
+  --hr-color-status-info-bg: var(--hr-cyan-50);
+  --hr-color-status-info-border: var(--hr-cyan-700);
+  --hr-color-status-info-banner-bg: var(--hr-cyan-50);
   --hr-color-status-neutral: var(--hr-neutral-700);
   --hr-color-status-neutral-bg: var(--hr-neutral-100);
+  --hr-color-status-neutral-border: var(--hr-neutral-500);
+  --hr-color-status-neutral-banner-bg: var(--hr-neutral-100);
 
   --hr-color-route: var(--hr-neutral-500);
 
@@ -284,14 +302,23 @@
     --hr-color-status-success: var(--hr-green-800);
     --hr-color-status-success-bg: var(--hr-green-50);
     --hr-color-status-success-border: var(--hr-green-700);
+    --hr-color-status-success-banner-bg: var(--hr-green-50);
     --hr-color-status-warning: var(--hr-amber-800);
     --hr-color-status-warning-bg: var(--hr-amber-100);
     --hr-color-status-warning-border: var(--hr-amber-700);
+    --hr-color-status-warning-banner-bg: var(--hr-amber-50);
     --hr-color-status-danger: var(--hr-red-800);
     --hr-color-status-danger-bg: var(--hr-red-100);
     --hr-color-status-danger-border: var(--hr-red-700);
+    --hr-color-status-danger-banner-bg: var(--hr-red-50);
+    --hr-color-status-info: var(--hr-cyan-800);
+    --hr-color-status-info-bg: var(--hr-cyan-50);
+    --hr-color-status-info-border: var(--hr-cyan-700);
+    --hr-color-status-info-banner-bg: var(--hr-cyan-50);
     --hr-color-status-neutral: var(--hr-neutral-700);
     --hr-color-status-neutral-bg: var(--hr-neutral-100);
+    --hr-color-status-neutral-border: var(--hr-neutral-500);
+    --hr-color-status-neutral-banner-bg: var(--hr-neutral-100);
 
     --hr-color-route: var(--hr-neutral-500);
 

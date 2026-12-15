@@ -170,10 +170,15 @@ a primitive, both themes defining the same roles, every role a colour, every pai
 `contrast-pairs.json` at or above its minimum in both themes, and no brand string in a token file.
 
 The values are those of the marketing site's Datasheet direction, which the dashboard's dark-first
-palette shares: the same primitives, the same semantic roles. Adoption, each in its own reviewed
-change: the marketing site when it lands (below); the dashboard in its token step (MW-Q24), which
-replaces `frontend/src/styles/tokens.css` and its byte-equality test; the documentation site's
-colours first, its typefaces after a measured budget check. This change alters no dashboard colour.
+palette shares: the same primitives and the dashboard's full status sets (success, warning, danger,
+info and neutral, each with `-bg`, `-border` and `-banner-bg` under `color.status`; `info` is the
+dashboard's Queued state and its banners). The dashboard's other roles (current navigation item,
+tooltip, disabled controls, error text, invalid border, danger fill, the link inside a banner,
+backdrop and shadows) have no registry counterpart yet; the dashboard token step adds them here
+first. Adoption, each in its own reviewed change: the marketing site when it lands (below); the
+dashboard in its token step (MW-Q24), which replaces `frontend/src/styles/tokens.css` and its
+byte-equality test; the documentation site's colours first, its typefaces after a measured budget
+check. This change alters no dashboard colour.
 
 ## The marketing site (when it lands)
 

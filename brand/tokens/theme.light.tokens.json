@@ -110,6 +110,10 @@
         "$type": "color",
         "$value": "{color.green.700}"
       },
+      "success-banner-bg": {
+        "$type": "color",
+        "$value": "{color.green.50}"
+      },
       "warning": {
         "$type": "color",
         "$value": "{color.amber.800}"
@@ -121,6 +125,10 @@
       "warning-border": {
         "$type": "color",
         "$value": "{color.amber.700}"
+      },
+      "warning-banner-bg": {
+        "$type": "color",
+        "$value": "{color.amber.50}"
       },
       "danger": {
         "$type": "color",
@@ -134,11 +142,39 @@
         "$type": "color",
         "$value": "{color.red.700}"
       },
+      "danger-banner-bg": {
+        "$type": "color",
+        "$value": "{color.red.50}"
+      },
+      "info": {
+        "$type": "color",
+        "$value": "{color.cyan.800}"
+      },
+      "info-bg": {
+        "$type": "color",
+        "$value": "{color.cyan.50}"
+      },
+      "info-border": {
+        "$type": "color",
+        "$value": "{color.cyan.700}"
+      },
+      "info-banner-bg": {
+        "$type": "color",
+        "$value": "{color.cyan.50}"
+      },
       "neutral": {
         "$type": "color",
         "$value": "{color.neutral.700}"
       },
       "neutral-bg": {
+        "$type": "color",
+        "$value": "{color.neutral.100}"
+      },
+      "neutral-border": {
+        "$type": "color",
+        "$value": "{color.neutral.500}"
+      },
+      "neutral-banner-bg": {
         "$type": "color",
         "$value": "{color.neutral.100}"
       }
