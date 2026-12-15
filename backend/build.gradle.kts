@@ -200,6 +200,9 @@ tasks.withType<Test>().configureEach {
     // (step A.1 of docs/AUTH_PLAN.md).
     inputs.dir(rootProject.file("../deploy/keycloak"))
     inputs.dir(rootProject.file("../config/keycloak"))
+    // RetrySchedulerParityTest compares the SHA-256 of these sources with its fixture (decision 163).
+    inputs.file("src/main/java/com/hookrelay/delivery/application/RetryScheduler.java")
+    inputs.file("src/main/java/com/hookrelay/delivery/application/RetryPolicyProperties.java")
     testLogging {
         events("failed", "skipped")
     }
