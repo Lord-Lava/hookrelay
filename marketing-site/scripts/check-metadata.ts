@@ -158,6 +158,7 @@ const RESERVED_HOST = /(?:^|\.)(?:invalid|test|example|localhost|local|internal|
 function hostProblem(host: string): string | null {
   const name = host.toLowerCase().replace(/\.$/, '');
   if (name === '' || name.startsWith('[') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(name)) return 'an IP literal or no host';
+  if (!name.includes('.')) return 'a single-label name';
   return RESERVED_HOST.test(name) ? 'a reserved name' : null;
 }
 
@@ -175,9 +176,14 @@ export function deploymentProblems(origin: string, contact: string, contactAppro
     problems.push(`site origin ${origin} is a placeholder, not HTTPS or carries credentials: set the final origin in src/config/site.ts`);
   }
   const reach = new URL(contact);
-  const hosts = reach.protocol === 'mailto:'
-    ? decodeURIComponent(reach.pathname).split(',').map((address) => address.trim().split('@').at(-1) ?? '')
-    : [reach.hostname];
+  let hosts: string[];
+  try {
+    hosts = reach.protocol === 'mailto:'
+      ? decodeURIComponent(reach.pathname).split(',').map((address) => (address.includes('@') ? address.trim().split('@').at(-1) ?? '' : ''))
+      : [reach.hostname];
+  } catch {
+    hosts = [''];
+  }
   const credentials = reach.protocol === 'https:' && (reach.username !== '' || reach.password !== '');
   if (!['https:', 'mailto:'].includes(reach.protocol) || credentials || hosts.some((host) => hostProblem(host) !== null)) {
     problems.push(`security.txt contact ${contact} is a placeholder: set the approved contact in src/config/site.ts`);

@@ -120,13 +120,14 @@ test('givenPlaceholderOriginOrContact_whenCheckedForDeployment_thenFails', () =>
 
 test('givenReservedNamesInAnyForm_whenCheckedForDeployment_thenEachOriginFails', () => {
   for (const origin of ['https://example.com.', 'https://WWW.EXAMPLE.COM', 'https://127.0.0.1', 'https://[::1]', 'https://foo.local',
-    'https://site.home.arpa', 'https://app.internal', 'https://user@www.final-domain.dev']) {
+    'https://site.home.arpa', 'https://app.internal', 'https://user@www.final-domain.dev', 'https://intranet']) {
     assert.equal(deploymentProblems(origin, realContact, true).length, 1, origin);
   }
 });
 
 test('givenMailtoContactWithAnyReservedAddress_whenCheckedForDeployment_thenFails', () => {
-  for (const contact of ['mailto:security%40example.com', 'mailto:security@final-domain.dev,ops@example.org', 'mailto:SECURITY@EXAMPLE.COM?subject=report', 'tel:+15550100']) {
+  for (const contact of ['mailto:security%40example.com', 'mailto:security@final-domain.dev,ops@example.org', 'mailto:SECURITY@EXAMPLE.COM?subject=report', 'tel:+15550100',
+    'mailto:security', 'mailto:%E0%A4%A']) {
     assert.equal(deploymentProblems(realOrigin, contact, true).length, 1, contact);
   }
 });

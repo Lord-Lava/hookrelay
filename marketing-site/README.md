@@ -55,6 +55,11 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   widths (320 to 1440 px) at the default size, with 200 % text and with Firefox's reader text size
   doubled, and browser zoom of 200 and 400 %. They fail on page overflow, on content clipped on
   either axis and on scrolling regions that are not named and focusable.
+- **Deployment.** Local builds and CI use the placeholder origin `https://marketing-site.invalid`.
+  Any preview or production deployment (MW.5) must run `npm run check:deployment` before it uploads
+  `dist/`. That gate fails on a placeholder or reserved origin or contact, and while
+  `securityTxt.contactApproved` in `src/config/site.ts` is false. The maintainer sets it once the
+  reporting route is decided (decisions 168 and 173).
 - **Rebrand.** `npm run rebrand` builds a sentinel-brand copy and fails on any old spelling in it.
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
   screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
@@ -96,7 +101,7 @@ npm run build                 # dist/ and the CSP check of every page
 npm run typecheck             # astro check and tsc
 npm run gates                 # copy, forbidden, programme, code, glyphs, publication, metadata, ledger, links, CSP, lock, manifest
 npm run rebrand               # the rebrand rehearsal (a sentinel-brand build)
-npm run check:deployment      # fails while the origin or security contact is a placeholder; the deploy gate (MW.5)
+npm run check:deployment      # the deploy gate: fails on a placeholder origin or contact, or an unapproved contact
 npm run preview               # serves dist/ with public/_headers and gzip on http://127.0.0.1:4322/
 scripts/run-in-container.sh lint test     # ESLint and the unit tests, offline, read-only (Docker)
 scripts/e2e-in-container.sh               # Playwright: Chromium, Firefox, WebKit (Docker)
