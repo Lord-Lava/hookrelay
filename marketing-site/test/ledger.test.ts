@@ -40,6 +40,21 @@ test('givenForbiddenRuleThatNoRowNames_whenChecked_thenFails', () => {
 
 // ==================== PAGE LEDGER TESTS (COPY-3) ====================
 
+// MW-Q28: "free during the beta" (ledger row E7) is published only through the approved access line,
+// and the pages that show that line carry the row.
+test('givenCommittedLedger_whenRead_thenFreeDuringTheBetaRowIsEnforcedByTheApprovedStatement', () => {
+  const committed = JSON.parse(readFileSync('ledger.json', 'utf8')) as Ledger;
+  const e7 = committed.rows.find((row) => row.id === 'E7');
+  assert.ok(e7?.enforcedBy.includes('programme:access-line'), 'E7 names programme:access-line');
+  assert.ok(e7?.enforcedBy.includes('programme-gate:free'), 'E7 keeps the programme gate');
+  const e8 = committed.rows.find((row) => row.id === 'E8');
+  assert.ok(e8?.enforcedBy.includes('rule:commercial-free-terms'), 'E8 names the MW-Q28 limits rule');
+  for (const page of ['/index.html', '/early-access/index.html', '/faq/index.html', '/design-partners/index.html']) {
+    const rows = committed.pages[page];
+    assert.ok(Array.isArray(rows) && rows.includes('E7'), `${page} carries E7`);
+  }
+});
+
 test('givenEveryPageWithRowsOrUtilityKind_whenChecked_thenPasses', () => {
   assert.deepEqual(pageLedgerProblems(['/index.html', '/privacy/index.html'], ledger), []);
 });

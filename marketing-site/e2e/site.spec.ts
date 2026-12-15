@@ -579,4 +579,36 @@ test.describe('copy and figures', () => {
     await page.locator('form button').click({ force: true });
     expect(watched.foreign).toEqual([]);
   });
+
+  // MW-Q28 (maintainer decision of 2026-12-16): the approved wording, exactly, wherever the plan's
+  // copy puts the access line, and one access wording on the whole site.
+  test('givenAccessLinePlaces_whenLoaded_thenEachShowsTheApprovedFreeBetaWording', async ({ page }) => {
+    const wording = 'Free during the private beta. Access by invitation.';
+    await page.goto('/');
+    await expect(page.locator('.hero__note')).toHaveText(wording);
+    await expect(page.locator('#beta-heading')).toHaveText(wording);
+    await expect(page.locator('.faq__item', { hasText: 'Is it generally available?' }).locator('p')).toHaveText(wording);
+    await page.goto('/faq/');
+    await expect(page.locator('.faq-item', { hasText: 'Is it generally available?' }).locator('p')).toHaveText(wording);
+    await page.goto('/early-access/');
+    await expect(page.locator('.ea__access')).toHaveText(wording);
+    // Joining is never presented as access: the no-access statement stays beside the form.
+    await expect(page.locator('#waitlist').getByText('Joining the waitlist does not grant access.')).toBeVisible();
+  });
+
+  test('givenAnyPage_whenLoaded_thenNoOtherAccessWordingIsShown', async ({ page }) => {
+    for (const path of PAGES) {
+      await page.goto(path);
+      const text = await page.locator('body').innerText();
+      expect(text.includes('invitation only'), `${path}: the superseded access wording`).toBe(false);
+    }
+  });
+
+  test('givenWaitlistForm_whenInspected_thenItAsksForNoPaymentDetails', async ({ page }) => {
+    await page.goto('/early-access/');
+    const fields = await page.locator('#waitlist form').locator('input, select, textarea').evaluateAll((elements) =>
+      elements.map((element) => `${element.getAttribute('name')}:${element.getAttribute('type') ?? element.tagName.toLowerCase()}:${element.getAttribute('autocomplete') ?? ''}`));
+    // Only the work email and the separate design-partner box (plan 6.4): no card, billing or payment field.
+    expect(fields).toEqual(['email:email:email', 'design-partner:checkbox:']);
+  });
 });

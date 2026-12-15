@@ -25,6 +25,19 @@ test('givenSlaOrPriceOrComplianceInCopy_whenChecked_thenEachFails', () => {
   }
 });
 
+// MW-Q28's limits: no unlimited use, no lifetime or grandfathered offer, no payment details.
+test('givenUnlimitedLifetimeOrPaymentWording_whenChecked_thenEachFails', () => {
+  for (const text of ['Unlimited events during the beta.', 'Free for life.', 'Lifetime access for early teams.', 'Early teams are grandfathered in.',
+    'Grandfathered pricing for the waitlist.', 'Add a credit card to join.', 'Payment details are required.', 'Enter your billing details.']) {
+    assert.equal(forbiddenProblems({ '/a.html': `<p>${text}</p>` }, claims).length > 0, true, text);
+  }
+});
+
+test('givenApprovedFreeBetaLine_whenChecked_thenPasses', () => {
+  const html = '<p><span data-programme="access-line">Free during the private beta. Access by invitation.</span></p>';
+  assert.deepEqual(forbiddenProblems({ '/a.html': html }, claims), []);
+});
+
 test('givenOrdinaryProductCopy_whenChecked_thenPasses', () => {
   assert.deepEqual(forbiddenProblems({ '/a.html': '<p>Retries follow a published schedule.</p><p>Security, described plainly.</p><p>each wait varies by up to ±50 %</p>' }, claims), []);
 });

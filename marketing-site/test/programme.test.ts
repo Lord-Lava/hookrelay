@@ -31,6 +31,22 @@ test('givenProgrammeSpanWithAlteredSentence_whenChecked_thenFails', () => {
   assert.equal(programmeProblems({ '/a.html': '<p><span data-programme="access-line">Private beta, open to all.</span></p>' }, [valid], [], {}).length, 1);
 });
 
+// MW-Q28 (maintainer decision of 2026-12-16): the access line is the approved wording, and the site
+// has one access wording (the superseded "Private beta · Access by invitation only." is gone).
+test('givenCommittedStatements_whenRead_thenAccessLineIsTheApprovedFreeBetaWording', () => {
+  const access = loadStatements().find((statement) => statement.id === 'access-line');
+  assert.equal(access?.sentence, 'Free during the private beta. Access by invitation.');
+  assert.match(access?.decision ?? '', /MW-Q28/);
+  assert.equal(access?.decided, '2026-12-16');
+});
+
+test('givenCommittedStatements_whenRead_thenNoSecondAccessOrPricingWording', () => {
+  const others = loadStatements().filter((statement) => statement.id !== 'access-line');
+  for (const statement of others) {
+    assert.doesNotMatch(statement.sentence, /invitation|\bfree\b|pric/i, statement.id);
+  }
+});
+
 test('givenUnknownProgrammeId_whenChecked_thenFails', () => {
   assert.equal(programmeProblems({ '/a.html': '<p><span data-programme="nope">Private beta · Access by invitation only.</span></p>' }, [valid], [], {}).length, 1);
 });
