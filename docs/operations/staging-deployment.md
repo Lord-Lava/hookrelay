@@ -85,7 +85,7 @@ check of this table was re-run for this document.
 | DNS (checked through 1.1.1.1) | `api.staging.hook-relay.dev`, `app.staging.hook-relay.dev`, `auth.staging.hook-relay.dev` resolve to the application host's address; `receiver.staging.hook-relay.dev` to the receiver host's address. No certificate issued yet |
 | Backup storage | the staging backup storage account (name redacted): StorageV2, Standard LRS, Hot, TLS 1.2 minimum, HTTPS only, anonymous access off; network default deny, no trusted-service bypass, allowing only the staging subnet and the operator's address; container `hookrelay-backups`; blob and container soft delete 7 days; lifecycle rule deleting `hookrelay-backups/logical/` after 21 days |
 | Backup credential | a container SAS (`rwdl`, HTTPS only) under a stored access policy whose name and expiry are in the private record (rotate before the expiry: [deploy/azure/README.md, step 10](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta)); the token exists only encrypted in the staging SOPS store |
-| Staging SOPS store | `hookrelay.staging.enc.yaml` in the private operations repository (branch `main`; commit in the private record); beta and escrow stores unchanged. Eleven secrets (2026-12-13; the commit is in the private record): the ten required ones, `hookrelay.signing.encryption-key`, `spring.datasource.password`, `postgres-superuser-password`, `spring.rabbitmq.password`, `keycloak-db-password`, `keycloak-dashboard-client-secret`, `hookrelay.console.keycloak-admin.client-secret`, `pgbackrest-repo1-azure-key`, `pgbackrest-repo1-cipher-pass` and `grafana-admin-password` (monitoring, ADR-040), plus the optional `keycloak-smtp-password`, a Resend key restricted to `notify.staging.hook-relay.dev` (maintainer, 2026-12-13). Keycloak SMTP stays **disabled** (`KEYCLOAK_SMTP_ENABLED=false`) for the initial deployment and all of R9.2, so that key is rendered but unused. No `alertmanager-smtp-password` and no `alertmanager-heartbeat-url`: staging's private alert receivers send and ping nothing, and `deploy.sh` refuses a ping URL there |
+| Staging SOPS store | `hookrelay.staging.enc.yaml` in the private operations repository (branch `main`; commit in the private record); beta and escrow stores unchanged. Eleven secrets (2026-12-13; the commit is in the private record): the ten required ones, `hookrelay.signing.encryption-key`, `spring.datasource.password`, `postgres-superuser-password`, `spring.rabbitmq.password`, `keycloak-db-password`, `keycloak-dashboard-client-secret`, `hookrelay.console.keycloak-admin.client-secret`, `pgbackrest-repo1-azure-key`, `pgbackrest-repo1-cipher-pass` and `grafana-admin-password` (monitoring, ADR-040), plus the optional `keycloak-smtp-password`, a Resend key restricted to `notify.staging.hook-relay.dev` (maintainer, 2026-12-13). Keycloak SMTP stays **disabled** (`KEYCLOAK_SMTP_ENABLED=false`) for the initial deployment and all of R9.2, so that key is rendered but unused. No `alertmanager-smtp-password` and no `alertmanager-heartbeat-url`: staging's private alert receivers send and ping nothing, and `deploy.sh` refuses a ping URL there. A candidate that sends email (v0.4.0 on) needs a twelfth, `resend-api-key` (section 10, "From v0.4.0") |
 | Identities | classic X25519 age identities kept on the operator's workstation only: the staging host identity (recipient `age1p9w06d2x...`) and the staging logical-dump identity (recipient `age1rpzdpked...`); the maintainer identity in the maintainer's custody |
 | Store isolation | 9 of 9 checks passed: the maintainer identity decrypts all three stores, the beta host identity only the beta store, the staging host identity only the staging store |
 | Quota | 6 of 6 regional vCPUs used (beta 2, staging 2, receiver 2); Bsv2 family 6 of 10. No increase is possible and deallocating does not free quota: the sizes above are final for R9.2 ([staging-game-day.md, section 12](staging-game-day.md#12-measurement-window-review-standard_b4s_v2)) |
@@ -148,8 +148,8 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   ```bash
   # In bash on the workstation. The values are in the private record; nothing here is a secret
   # value, but the account name, the paths and the addresses stay out of the public repository.
-  export RC=v0.3.2   # the release candidate tag; the runner's release table pins its commit (section 3 checks the release and the tag)
-  export N1=v0.3.1   # the release right before it in the table (the rollback rehearsal of the game day)
+  export RC=v0.4.1   # the release candidate tag (game day 3); the runner's release table pins its commit (section 3 checks the release and the tag)
+  export N1=v0.4.0   # the release right before it in the table (the rollback rehearsal of the game day)
   export HR_RG=hookrelay-staging
   export HR_STAGING_HOST_AGEKEY=      # local path of the staging host identity
   export HR_STAGING_DUMPS_AGEKEY=     # local path of the staging logical-dump identity
@@ -160,18 +160,26 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   export HR_STAGING_MAINTAINER_RECIPIENT=  # the maintainer's age recipient, the store's second one (private record)
   export HR_STAGING_STORE_FILE=       # local path of hookrelay.staging.enc.yaml in the private operations repository
   export HR_ACME_EMAIL=               # the operator mailbox: ACME_EMAIL of sections 11 and 12
+  export HR_EMAIL_REPLY_TO=           # the monitored support mailbox: HOOKRELAY_EMAIL_REPLY_TO of section 11 (a candidate that sends email, v0.4.0 on)
   export GD_LOCAL="$HOME/hookrelay-gameday/$(date -u +%F)"; mkdir -p -m 0700 "$GD_LOCAL"
   for v in RC N1 HR_STAGING_HOST_AGEKEY HR_STAGING_DUMPS_AGEKEY HR_STAGING_HOST_RECIPIENT \
     HR_STAGING_DUMPS_RECIPIENT HR_STAGING_BACKUP_ACCOUNT HR_OPERATOR_IP \
-    HR_STAGING_MAINTAINER_RECIPIENT HR_STAGING_STORE_FILE HR_ACME_EMAIL; do
+    HR_STAGING_MAINTAINER_RECIPIENT HR_STAGING_STORE_FILE HR_ACME_EMAIL HR_EMAIL_REPLY_TO; do
     [ -n "${!v:-}" ] || echo "unset: $v"
   done
   ```
 
-  Expected: no `unset:` line. The runner needs the same variables; it keeps its own state under
+  Expected: no `unset:` line (`HR_EMAIL_REPLY_TO` may stay unset only for a v0.3.x candidate). The
+  runner needs the same variables; it refuses a reply-to that is not an address, is on a placeholder
+  domain or is on the sending domain `notify.staging.hook-relay.dev` (which receives no mail), and
+  names the rule, never the value. Every mode reads `RC` and `N1`: for a mode on a state of an
+  older candidate (`--recheck 13`, `--update-operator-ip`, `--revoke-drill` on game day 2's v0.3.2
+  state), set them to that state's pair (`RC=v0.3.2 N1=v0.3.1`), since the defaults follow the
+  table. It keeps its own state under
   `$GD_LOCAL/.staging-deploy` (its default `GD_LOCAL` is `$HOME/hookrelay-gameday/r92-staging`).
 - **The release table.** `RC` and `N1` must be entries of the runner's pinned release table, `N1`
-  the entry right before `RC` (the runner's defaults are v0.3.2 and v0.3.1); see
+  the entry right before `RC` (the runner's defaults are the table's last entry and the one before
+  it); see
   [The release table](#the-release-table) below.
 - **SSH aliases.** `hr-staging` and `hr-staging-receiver` are entries of the operator's
   `~/.ssh/config` (`HostName` `api.staging.hook-relay.dev` and `receiver.staging.hook-relay.dev`,
@@ -211,6 +219,7 @@ full commit its annotated tag points to:
 | v0.3.0 | `262fa2f66f80b7d87f049a013078b8dd7308f18c` | the first candidate (2026-12-13 deployment); now only an upgrade origin and N-1 of v0.3.1, since no entry precedes it |
 | v0.3.1 | `63afdb1ba963ad67515fa973b972dc39a9316501` | N-1 of game day 2 |
 | v0.3.2 | `071beb8c7df6e7165181af8d6c3092c452a06655` | game day 2's candidate (2026-12-14): the merge commit of pull request #120 on `main` |
+| v0.4.0 | `f890e6faef2fa1ca288ef735437facb7d923c0c1` | the first release with transactional email (rule CFG-21: a console needs email); N-1 of game day 3: the merge commit of pull request #133 on `main`. Not a game-day candidate itself: its N-1, v0.3.2, has no email, and v0.4.0's notes forbid that image rollback on a console host ("Going back to v0.3.x"); the runner warns for such a pair |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and
@@ -220,14 +229,16 @@ tag's own push at that commit, and its release must be published). It reads the 
 checkout of `main` that contains the table: the tree of a release tag carries the runner of its own
 time (v0.3.2's still pins only v0.3.0).
 
-**Before a run, the maintainer confirms the candidate's entry against the pushed tag** (v0.3.2's
-entry was written before its tag was pushed; game day 2's record does not show this confirmation):
+**Before a run, the maintainer confirms the candidate's and N-1's entries against the pushed tags**
+(v0.3.2's entry was written before its tag was pushed; game day 2's record does not show this
+confirmation):
 
 ```bash
-git fetch --tags origin && git rev-parse 'v0.3.2^{commit}'
+git fetch --tags origin && git rev-parse 'v0.4.0^{commit}'
 ```
 
-Expected: `071beb8c7df6e7165181af8d6c3092c452a06655`. If it differs, do not run: correct the entry
+Expected: `f890e6faef2fa1ca288ef735437facb7d923c0c1`, and for each other entry the run uses, its
+commit in the table above. If one differs, do not run: correct the entry
 in a reviewed change (the runner's comment above the table, and this table). With the tag fetched,
 `scripts/test_deploy_staging.py` compares every entry with its local tag and fails on a difference;
 without the tag it skips that comparison and says so. A later release is added to the table the
@@ -526,6 +537,17 @@ host's; `/etc/hookrelay` holds `egress.conf` and `hookrelay.prod.enc.yaml` (0600
 The file name is the default of `unlock.sh` and says nothing about the environment: only the staging
 identity can decrypt it (isolation check of section 1.1). Never copy a decrypted store anywhere.
 
+**From v0.4.0: `resend-api-key`.** A candidate that sends email (its `deploy/.env.prod.example` has
+`HOOKRELAY_EMAIL_ENABLED`; v0.4.0 and later) needs a twelfth entry, `resend-api-key`: the backend's
+own Resend API key, with sending access restricted to `notify.staging.hook-relay.dev` and different
+from Keycloak's and Alertmanager's ([EMAIL_PLAN.md](../EMAIL_PLAN.md) E7 step 3; v0.4.0's
+[mandatory upgrade steps](../release-notes/v0.4.0.md)). The maintainer adds it to the store with
+`sops` (an editor, never `echo`). It reaches the host only with that release's checkout: v0.3.x's
+`render-secrets.sh` refuses the name, so an older checkout cannot unlock with it. The runner
+requires it for such a candidate and refuses it for a v0.3.x one; `--upgrade` copies the store with
+it only after the checkout (section 13, "Upgrading a deployed host"). With it the second `awk` above
+prints twelve names.
+
 Rotation on staging follows [deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040)
 ("Operations"): in private mode Alertmanager mounts no secret file, so `deploy.sh`'s recreation of
 Alertmanager after a rotation of its mounted secrets (email mode) does not apply here; a change of
@@ -641,6 +663,26 @@ point under `/srv/hookrelay-data/docker/volumes/`. Notes:
   restore exercise compares row counts that a retention run would change.
 - `HOOKRELAY_CONSOLE_ENABLED=true` with the dashboard, because S-A1 to S-A5 and G-A1 to G-A4 use
   the console.
+- **Transactional email, from v0.4.0** (45 keys). Its console needs email (rule CFG-21:
+  `deploy.sh` and the backend refuse `HOOKRELAY_CONSOLE_ENABLED=true` without
+  `HOOKRELAY_EMAIL_ENABLED=true`), so a candidate whose example has `HOOKRELAY_EMAIL_ENABLED` gets
+  these seven lines after the 38 ([EMAIL_PLAN.md](../EMAIL_PLAN.md) E7 step 4 and staging's share of
+  Section 7.5, D-E60):
+
+  ```bash
+  KEYCLOAK_SMTP_REPLY_TO=
+  HOOKRELAY_EMAIL_ENABLED=true
+  HOOKRELAY_EMAIL_FROM_ADDRESS=notifications@notify.staging.hook-relay.dev
+  HOOKRELAY_EMAIL_FROM_NAME=
+  HOOKRELAY_EMAIL_REPLY_TO=<HR_EMAIL_REPLY_TO, the monitored support mailbox>
+  HOOKRELAY_EMAIL_BUDGET_DAILY=20
+  HOOKRELAY_EMAIL_BUDGET_MONTHLY=500
+  ```
+
+  The reply-to comes from the runner's environment, never from this repository. The display name
+  stays empty, so the release's own default applies (`deploy/compose.email.yml`). Keycloak's
+  reply-to stays empty with its SMTP: off for all of R9.2 (P7). The runner refuses any other value
+  for these lines and a release whose example has neither 38 nor 45 known settings.
 
 ## 12. The staging receiver on hr-staging-receiver
 
@@ -679,7 +721,8 @@ The `slowdrip` and `hold` routes are exercised by the game day (GD-3), not here.
 
 ## 13. First unlock and first deployment
 
-Preconditions: the candidate's checkout (section 7), then the eleven-entry store on the host (section 10),
+Preconditions: the candidate's checkout (section 7), then the eleven-entry store on the host (section 10;
+twelve entries with `resend-api-key` from v0.4.0),
 and the PostgreSQL volume `hookrelay-prod_postgres_data`, created once before this first deployment
 (section 11; `deploy.sh` refuses a missing one). `docker volume prune` is never used on this host.
 
@@ -776,8 +819,8 @@ policy, and it separates the v0.3.0 evidence from the state.
 |---|---|
 | 6 | downloads and verifies `$RC`'s and `$N1`'s assets, digests, signatures and attestations; both tags, both published releases and both tag-push release runs are checked against the table first |
 | 7 | checks out `$RC`'s pinned commit on both hosts (the receiver too: the game day's load generator, R9.2-D7, runs from its checkout) and installs the four digest files and `$N1`'s backend digest |
-| 11 | sets the four image lines of `deploy/.env.prod` (`HOOKRELAY_IMAGE`, `HOOKRELAY_POSTGRES_IMAGE`, `HOOKRELAY_FRONTEND_IMAGE`, `KEYCLOAK_IMAGE`) to `$RC`'s verified digests and changes no other line; the result is checked like a new file (the 38 keys of `$RC`'s example, the staging policy), and the host's file is replaced only if it is still the one the deployment recorded |
-| 13 | `systemctl reload hookrelay-egress` and `--verify-loaded` (section 7, "A later candidate"), the normal unlock (`unlock.sh` without `--defer-overdue`: section 17 created the jobs, so overdue jobs run), the deployment, then Caddy's configuration: the SHA-256 of every file the running Caddy has mounted must equal the checkout's `deploy/caddy` file, under the host's deployment lock (a follow-up of R9.2-D2): from v0.4.1 `$RC`'s `deploy.sh` applies them itself, so a difference fails the upgrade; for an earlier candidate the runner recreates Caddy and compares again, then section 13's assertions for `$RC` |
+| 11 | sets the four image lines of `deploy/.env.prod` (`HOOKRELAY_IMAGE`, `HOOKRELAY_POSTGRES_IMAGE`, `HOOKRELAY_FRONTEND_IMAGE`, `KEYCLOAK_IMAGE`) to `$RC`'s verified digests; when `$RC` sends email and the recorded file has no email settings yet (v0.3.x to v0.4.x), it appends the seven lines of section 11, "Transactional email", once; it changes no other line. The result is checked like a new file (the keys of `$RC`'s example, 38 or 45, and the staging policy) before section 7's checkout as well, so the email lines follow the checkout at once (v0.4.0's notes: the new checkout's scheduled jobs need `HOOKRELAY_EMAIL_ENABLED`), and the host's file is replaced only if it is still the one the deployment recorded |
+| 13 | `systemctl reload hookrelay-egress` and `--verify-loaded` (section 7, "A later candidate"); for an upgrade that turns email on, the store with `resend-api-key` (section 10) replaces the host's store, only if the host's store has the same entry names and recipients without `resend-api-key` and an older SOPS `lastmodified` (that the local store is the host's current one plus only the key is the operator's confirmation; v0.4.0's notes: the key reaches the host only after the checkout); the normal unlock (`unlock.sh` without `--defer-overdue`: section 17 created the jobs, so overdue jobs run), which renders `resend-api-key`; the deployment, then Caddy's configuration: the SHA-256 of every file the running Caddy has mounted must equal the checkout's `deploy/caddy` file, under the host's deployment lock (a follow-up of R9.2-D2): from v0.4.1 `$RC`'s `deploy.sh` applies them itself, so a difference fails the upgrade; for an earlier candidate the runner recreates Caddy and compares again; for a candidate that sends email, `deploy/egress/verify-egress.sh` (as in section 16, evidence file `verify-egress-upgrade-<tag>.txt`) and the email runbook's backend probe of `api.resend.com:443` (`connected`; E7 step 4); then section 13's assertions for `$RC` |
 
 Everything else carries over, because nothing in it depends on the candidate: the release notes of
 v0.3.1 and v0.3.2 change no setting, secret, `egress.conf` entry or firewall rule (the key set of
@@ -785,7 +828,28 @@ v0.3.1 and v0.3.2 change no setting, secret, `egress.conf` entry or firewall rul
 staging host needs nothing for its `/fail` signal (no ping URL on staging), v0.3.2 has no mandatory
 step, and its alert-rule change reaches the host with the checkout and the deployment's Prometheus
 reload. Sections 14, 16 and 21 are not repeated: their v0.3.0 results stay historical evidence, and
-the game day's session setup and slot 1 run `verify-egress.sh` again.
+the game day's session setup and slot 1 run `verify-egress.sh` again (for a candidate that sends
+email, the upgrade's section 13 also runs section 16's verifier, table above).
+
+**To v0.4.x.** v0.4.0's [mandatory upgrade steps](../release-notes/v0.4.0.md) for a host whose
+console is enabled, and where the runner carries each out:
+
+| v0.4.0 step | On staging |
+|---|---|
+| The stop gate (E7 step 0) | not taken: staging (`HOOKRELAY_ALERT_RECEIVER=private`) sends no alert email; it follows E7 steps 1 to 10 instead |
+| The sending domain and its DNS; the backend's own key (E7 steps 1 to 3) | by the operator and the maintainer before the upgrade; the runner cannot see Resend, so before the upgrade changes anything it asks the operator to confirm them (`YES`), and it requires `resend-api-key` in `HR_STAGING_STORE_FILE` |
+| Reload the firewall right after the checkout | section 13, before the unlock (`deploy.sh` refuses to deploy until then) |
+| The email lines right after the checkout | section 11, right after section 7, built and checked before the checkout |
+| `resend-api-key` only once the release is checked out, rendered with the identity piped in | section 13: the store goes to the host after the checkout, and the unlock renders it |
+| `verify-egress.sh` and the probe of `api.resend.com:443` afterwards | section 13, after the deployment |
+| An invitation to a mailbox the operator controls (E7 steps 5 and 6) | not the runner's: E7 steps 5 to 10 follow the upgrade (game day 3, precondition 3) |
+| `DB_POOL_MAX_SIZE` of at least 21 | staging's 24 (checked in section 11) |
+
+v0.4.1's one mandatory step concerns only a host that sets `HOOKRELAY_DELIVERY_RETRY_SCHEDULE`, a
+key that `deploy/.env.prod.example` does not list, so the staging file never has it. Its `deploy.sh`
+applies changed Caddy files itself, which the runner checks after the deployment (table above). No
+Caddy restart or other manual step remains. Keycloak's SMTP stays off (`KEYCLOAK_SMTP_ENABLED=false`,
+P7): v0.4.0's Keycloak part needs only the firewall reload.
 
 The state never holds checkpoints of two candidates. Before the manifest names `$RC`, the earlier
 candidate's checkpoints of sections 6, 7, 11 and 13 (and its release hashes and environment file)
@@ -802,7 +866,11 @@ have started the VMs) when:
   first with `--update-operator-ip`);
 - a host's checkout is neither the earlier candidate's commit nor `$RC`'s, or is not clean;
 - the host's encrypted store is not `HR_STAGING_STORE_FILE` (the store may have been rotated since
-  the deployment; the upgrade then records the current one);
+  the deployment; the upgrade then records the current one); for an upgrade that turns email on, the
+  host's store may instead be that store without `resend-api-key`, with the same entry names and
+  recipients and an older SOPS `lastmodified`, so a store not edited after the host's is refused;
+  that it is the host's current store with only `resend-api-key` added is the operator's
+  confirmation (the values cannot be compared encrypted);
 - the host's `deploy/.env.prod` is not the file the deployment recorded (for example after a
   game-day change: reconcile it first).
 
@@ -834,6 +902,29 @@ the unlock's and `deploy.sh`'s lines as in section 13, then
 (N-1 v0.3.1)`; `--recheck 13` prints `SECTION 13: ALL PASS` again and `No checkpoint or deployment
 state was changed`; the last `--status` names `Candidate: v0.3.2 (N-1 v0.3.1), manifest schema 3`
 and `Superseded: v0.3.0`. Record both section 13 outputs in the deployment log draft.
+
+The v0.3.2 to v0.4.1 upgrade of game day 3 (precondition 4 of
+[staging-game-day.md](staging-game-day.md)), after E7 steps 1 to 3, with `resend-api-key` in the
+store of `HR_STAGING_STORE_FILE` and `HR_EMAIL_REPLY_TO` set:
+
+```bash
+git fetch --tags origin && git checkout --detach origin/main     # the runner with v0.4.0 and v0.4.1 in its table
+git rev-parse 'v0.4.0^{commit}' 'v0.4.1^{commit}'                 # the table's entries
+export RC=v0.4.1 N1=v0.4.0
+export GD_LOCAL=<the directory the game day 2 deployment used>   # holds .staging-deploy
+scripts/deploy-staging.sh --status
+scripts/deploy-staging.sh --upgrade
+scripts/deploy-staging.sh --recheck 13
+```
+
+Expected: the two commits of the table; `--status` names `Candidate: v0.3.2 (N-1 v0.3.1), manifest
+schema 3`; the upgrade asks to confirm E7 steps 1 to 3 (`YES`), then as above; section 13 prints
+`encrypted store with resend-api-key installed and hash verified`, the unlock's
+`render-secrets: rendered resend-api-key` (a name only), `deploy.sh`'s lines as in section 13,
+`verify-egress: every expectation met`, `the backend reaches
+api.resend.com:443: connected`, `SECTION 13: ALL PASS` and `The deployment state is now v0.4.1 (N-1
+v0.4.0)`; `--recheck 13` prints `SECTION 13: ALL PASS`. Record the outputs and each step's UTC time in
+the evidence file.
 
 ## 14. Publicly trusted certificates
 

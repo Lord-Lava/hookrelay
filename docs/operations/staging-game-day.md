@@ -32,16 +32,18 @@ tagged (2026-12-15). Its preconditions, each recorded in its evidence file befor
 
 1. **The release table.** The runner deploys only the releases of its pinned table
    ([staging-deployment.md, The release table](staging-deployment.md#the-release-table)), which
-   ends at v0.3.2, and takes as N-1 only the entry right before the candidate. Once v0.4.1 is
+   ended at v0.3.2 for game day 2, and takes as N-1 only the entry right before the candidate. Once v0.4.1 is
    tagged, one reviewed change adds two entries after v0.3.2, in this order, to `RELEASE_TABLE` of
    `scripts/deploy-staging.sh`, to the comment above it and to the table of staging-deployment.md:
    v0.4.0 at `f890e6faef2fa1ca288ef735437facb7d923c0c1` (the commit its annotated tag points to)
    and v0.4.1 at the commit its annotated tag points to. The same change makes the runner's
    environment build and `--upgrade` write the email settings of
-   [EMAIL_PLAN.md](../EMAIL_PLAN.md) E7 step 4 and staging's share (the runner writes no
-   `HOOKRELAY_EMAIL_*` key today, and v0.4.0's
-   [mandatory upgrade steps](../release-notes/v0.4.0.md) require them). The reply-to address is a
-   real mailbox: the runner takes it from its environment or the private store, like
+   [EMAIL_PLAN.md](../EMAIL_PLAN.md) E7 step 4 and staging's share (the runner before it wrote no
+   `HOOKRELAY_EMAIL_*` key, and v0.4.0's
+   [mandatory upgrade steps](../release-notes/v0.4.0.md) require them;
+   [staging-deployment.md, Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)
+   lists where the runner carries out each step). The reply-to address is a
+   real mailbox: the runner takes it from its environment, `HR_EMAIL_REPLY_TO`, like
    `HR_ACME_EMAIL`, never from a literal in this repository. Then the maintainer
    confirms both entries against the pushed tags: `git rev-parse 'v0.4.0^{commit}'` and
    `git rev-parse 'v0.4.1^{commit}'` print the table's entries. Until that change is merged the
@@ -56,8 +58,11 @@ tagged (2026-12-15). Its preconditions, each recorded in its evidence file befor
 4. The staging host, deployed with v0.3.2, is upgraded with `scripts/deploy-staging.sh --upgrade`,
    with every mandatory upgrade step of the [v0.4.0](../release-notes/v0.4.0.md) and
    [v0.4.1](../release-notes/v0.4.1.md) release notes carried out (the runner change of
-   precondition 1 runs those the runner can; any other step, such as a Caddy restart, runs before
-   `--recheck 13`, and the evidence file records each step with its UTC time), and
+   precondition 1 runs those the runner can, and asks the operator to confirm E7 steps 1 to 3
+   before it changes anything; no Caddy step remains: since pull request #156 `deploy.sh` applies
+   changed Caddy files itself, v0.4.1's notes have no Caddy step, and the runner checks the result;
+   any step the runner cannot run is done before `--recheck 13`, and the evidence file records each
+   step with its UTC time), and
    `scripts/deploy-staging.sh --recheck 13` then prints `SECTION 13: ALL PASS`
    ([Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)).
 5. The offline rehearsal of the stop path (GD-1, before slot 3) passes on the receiver with v0.4.1's
@@ -1728,7 +1733,7 @@ administrator password from that file inside the container).
 workstation variables):
 
 ```bash
-RC=$(git -C /opt/hookrelay describe --tags --exact-match HEAD); N1=v0.3.1; echo "RC=$RC N1=$N1"   # N1: the runner's N1 for this RC
+RC=$(git -C /opt/hookrelay describe --tags --exact-match HEAD); N1=v0.4.0; echo "RC=$RC N1=$N1"   # N1: the runner's N1 for this RC (v0.4.0 for v0.4.1; v0.3.1 on game day 2)
 git -C /opt/hookrelay diff --stat "$N1".."$RC" -- backend/src/main/resources/db/migration | tail -n 1
 HOOKRELAY_IMAGE="$(cat /var/lib/hookrelay/releases/n1-image-digest.txt)" /opt/hookrelay/deploy/bin/deploy.sh; n1_status=$?; echo "N-1 exit=$n1_status"
 mgmt /actuator/health/readiness | head -n 1
@@ -1762,7 +1767,8 @@ following deploy-rollback-rollforward.md's "Rollback and roll-forward procedure"
 changes the backend image only: the checkout stays the candidate's, and with it `compose.prod.yml`'s
 external PostgreSQL volume, the one `HOOKRELAY_PG_VOLUME` names (GD-4's restored volume).
 `n1-image-digest.txt` is N-1's backend image as the runner installed it (section 7 of
-staging-deployment.md; v0.3.1's for game day 2), so `N1` above must be the runner's `N1`.
+staging-deployment.md; v0.3.1's for game day 2, v0.4.0's for game day 3), so `N1` above must be the
+runner's `N1`.
 Checking out `N1` itself is never done on the game day: it would change the firewall policy, the
 Compose files and the scripts the rest of the day runs from. For an N-1 before v0.3.0 it would also
 lose the data: its Compose file manages the volume `hookrelay-prod_postgres_data` itself

@@ -2,7 +2,7 @@
 # Guided, resumable R9.2 staging deployment (staging-deployment.md §§3–21).
 #
 # Run from a HookRelay checkout on the operator workstation:
-#   export RC=v0.3.2 N1=v0.3.1 HR_RG=hookrelay-staging
+#   export RC=<a release of RELEASE_TABLE> N1=<the entry right before it> HR_RG=hookrelay-staging
 #   export HR_STAGING_HOST_AGEKEY=/private/path/staging-host.agekey
 #   export HR_STAGING_DUMPS_AGEKEY=/private/path/staging-dumps.agekey
 #   export HR_STAGING_HOST_RECIPIENT=age1...
@@ -12,6 +12,7 @@
 #   export HR_STAGING_STORE_FILE=/private/ops-repo/hookrelay.staging.enc.yaml
 #   export HR_OPERATOR_IP=<allowlisted public IPv4>
 #   export HR_ACME_EMAIL=<operator mailbox>
+#   export HR_EMAIL_REPLY_TO=<monitored support mailbox>   # a candidate that sends email (v0.4.0 on)
 #   export GD_LOCAL="$HOME/hookrelay-gameday/r92-staging"
 #   scripts/deploy-staging.sh --plan
 #   scripts/deploy-staging.sh            # a new host
@@ -38,15 +39,18 @@ readonly REPO="Lord-Lava/hookrelay"
 # The releases this runner deploys, in release order: each tag and the full commit its annotated tag
 # points to. RC and N1 must be entries, N1 the one right before RC, and each tag must still resolve to
 # its pinned commit on GitHub (a moved tag is refused). v0.3.2 was pinned from main's merge of #120
-# before or as its tag was pushed: before a run, the maintainer confirms it against the pushed tag,
-#   git fetch --tags origin && git rev-parse 'v0.3.2^{commit}'
-# and, if the two differ, corrects this entry in a reviewed change instead of running
+# before or as its tag was pushed; v0.4.0 is f890e6faef2fa1ca288ef735437facb7d923c0c1, the merge of
+# #133 that its annotated tag points to. Before a run, the maintainer confirms the candidate's and
+# N-1's entries against the pushed tags,
+#   git fetch --tags origin && git rev-parse 'v0.4.0^{commit}'
+# and, if they differ, corrects the entry in a reviewed change instead of running
 # (staging-deployment.md, "The release table"; test_deploy_staging.py compares every entry with its
 # local tag).
 readonly RELEASE_TABLE=(
   v0.3.0=262fa2f66f80b7d87f049a013078b8dd7308f18c
   v0.3.1=63afdb1ba963ad67515fa973b972dc39a9316501
   v0.3.2=071beb8c7df6e7165181af8d6c3092c452a06655
+  v0.4.0=f890e6faef2fa1ca288ef735437facb7d923c0c1
 )
 # The checkpoints that belong to one candidate (its assets, checkout, environment file and
 # deployment); every other section's result carries over to a later candidate.
@@ -60,11 +64,19 @@ readonly DASH_HOST="app.staging.hook-relay.dev"
 readonly RECEIVER_HOST="receiver.staging.hook-relay.dev"
 readonly PG_VOLUME="hookrelay-prod_postgres_data"
 readonly CONTAINER_NAME="hookrelay-backups"
+# Transactional email of a candidate whose deploy/.env.prod.example has HOOKRELAY_EMAIL_ENABLED (v0.4.0
+# on; its console needs email, rule CFG-21): the sender on staging's sending domain and staging's share
+# of the shared Resend team (docs/EMAIL_PLAN.md E7 step 4, Section 7.5, D-E59 and D-E60). The
+# reply-to mailbox is HR_EMAIL_REPLY_TO, never a literal here; the key is resend-api-key of the store.
+readonly EMAIL_FROM_ADDRESS="notifications@notify.staging.hook-relay.dev"
+readonly EMAIL_BUDGET_DAILY=20
+readonly EMAIL_BUDGET_MONTHLY=500
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd -P)
-RC=${RC:-v0.3.2}
-N1=${N1:-v0.3.1}
+# The defaults are the table's last entry and the one before it.
+RC=${RC:-${RELEASE_TABLE[-1]%%=*}}
+N1=${N1:-${RELEASE_TABLE[-2]%%=*}}
 HR_RG=${HR_RG:-hookrelay-staging}
 GD_LOCAL=${GD_LOCAL:-"$HOME/hookrelay-gameday/r92-staging"}
 STATE_DIR="$GD_LOCAL/.staging-deploy"
@@ -106,7 +118,9 @@ Options:
   --recover-boot  Explicit operator-assisted recovery after a VM reboot.
   --upgrade       Move a host deployed with an earlier candidate of the release table to RC: §6 (RC's
                   and N1's assets and signatures), §7 (checkout), §11 (the environment file's four image
-                  lines; nothing else changes), §13 (firewall reload, unlock, deploy, §13 assertions).
+                  lines, and staging's email settings when RC adds them; nothing else changes), §13
+                  (firewall reload, the store with resend-api-key when RC turns email on, unlock, deploy,
+                  egress and email-provider checks when RC sends email, §13 assertions).
                   The other sections' checkpoints carry over; the earlier candidate's §6, §7, §11 and §13
                   move to superseded/<tag>. Resumable; run --recheck 13 afterwards.
   --recheck 13    Re-run only §13's read-only assertions on the started, unlocked host. Changes no
@@ -122,7 +136,9 @@ Options:
                   the host's §8 allowlist (deploy/azure/README.md, "Your address changed"): record it
                   in the deployment state once SSH works and the loaded host allowlist matches it.
 Requires GNU timeout and flock (Linux/WSL). Set HR_STAGING_MAINTAINER_RECIPIENT from private handoff.
-RC and N1 (defaults v0.3.2 and v0.3.1) must be entries of the pinned release table, N1 the one before RC.
+RC and N1 (defaults: the table's last entry and the one before it) must be entries of the pinned
+release table, N1 the one before RC. A candidate that sends email (v0.4.0 on) also needs
+HR_EMAIL_REPLY_TO and resend-api-key in HR_STAGING_STORE_FILE.
 
 Executes staging-deployment.md §§3–21 only. Does not run game-day exercises or §22.
 USAGE
@@ -181,8 +197,61 @@ release_index() {
 }
 pinned_commit() {
   local i
-  i=$(release_index "$1")
+  i=$(release_index "$1") || die "$1 is not in the runner's pinned release table"
+  [[ "$i" =~ ^[0-9]+$ ]] || die "invalid release table position for $1"
   printf '%s\n' "${RELEASE_TABLE[$i]#*=}"
+}
+
+# A release's deploy/.env.prod.example, read at its pinned commit (never through a local tag or main's
+# working tree, whose example may already have a later release's keys).
+release_example() {
+  local commit example
+  # Explicit: inside an `if` (email_release) errexit is off, so a refused tag must not fall through.
+  commit=$(pinned_commit "$1") || die "$1 is not in the runner's pinned release table"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "invalid pinned commit for $1"
+  example=$(git -C "$REPO_ROOT" show "$commit:deploy/.env.prod.example") ||
+    die "this checkout lacks $1's pinned commit $commit; run git fetch --tags origin"
+  printf '%s\n' "$example"
+}
+# Whether a release sends transactional email: its example has HOOKRELAY_EMAIL_ENABLED (v0.4.0 on).
+# Such a release refuses an enabled console without email (CFG-21), and staging's console is enabled,
+# so the runner writes staging's email settings and requires resend-api-key in the store.
+email_release() {
+  local example
+  example=$(release_example "$1") || die "could not read $1's deploy/.env.prod.example"
+  grep -q '^HOOKRELAY_EMAIL_ENABLED=' <<< "$example"
+}
+# The number of settings of a release's example: 38 at v0.3.x, 45 from v0.4.0.
+example_key_count() {
+  local example
+  example=$(release_example "$1") || die "could not read $1's deploy/.env.prod.example"
+  grep -cE '^[A-Z][A-Z0-9_]*=' <<< "$example"
+}
+# HR_EMAIL_REPLY_TO for a candidate that sends email; empty for one that does not (it has no setting).
+email_reply_to() {
+  if email_release "$RC"; then printf '%s\n' "${HR_EMAIL_REPLY_TO:-}"; else printf '\n'; fi
+}
+# The seven settings v0.4.0 added to the example, with staging's values (EMAIL_PLAN.md E7 step 4):
+# email on, the sender, the reply-to mailbox, staging's share; the display name empty, so the release's
+# own default applies (compose.email.yml); Keycloak's reply-to empty, as its SMTP stays off on staging.
+email_settings_block() {
+  local reply
+  reply=$(email_reply_to) || die "could not determine the email reply-to setting"
+  printf '%s\n' "KEYCLOAK_SMTP_REPLY_TO=" "HOOKRELAY_EMAIL_ENABLED=true" "HOOKRELAY_EMAIL_FROM_ADDRESS=$EMAIL_FROM_ADDRESS" \
+    "HOOKRELAY_EMAIL_FROM_NAME=" "HOOKRELAY_EMAIL_REPLY_TO=$reply" "HOOKRELAY_EMAIL_BUDGET_DAILY=$EMAIL_BUDGET_DAILY" \
+    "HOOKRELAY_EMAIL_BUDGET_MONTHLY=$EMAIL_BUDGET_MONTHLY"
+}
+# An upgrade from a release without email to one with it: the host's store gains resend-api-key, which
+# reaches the host only after the checkout (v0.4.0's notes: v0.3.x's render-secrets.sh refuses the name).
+store_gains_email_key() {
+  [[ "$UPGRADE_FROM" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the upgrade's origin is unknown"
+  if email_release "$UPGRADE_FROM"; then return 1; fi
+  email_release "$RC"
+}
+# The operator's confirmation of what the runner cannot see before a candidate turns email on: E7 steps
+# 1 to 3 (staging skips step 0, the beta's stop gate).
+confirm_email_prerequisites() {
+  confirm "$RC sends email and staging's console needs it (CFG-21). Confirm docs/EMAIL_PLAN.md E7 steps 1 to 3 are done and recorded in docs/verification/email-staging.md: notify.staging.hook-relay.dev is Verified in Resend (ap-northeast-1, open and click tracking off); the backend's own Resend key, with sending access restricted to that domain and different from Keycloak's and Alertmanager's, is in HR_STAGING_STORE_FILE as resend-api-key (added with sops; the runner copies the store to the host only after $RC's checkout); and HR_STAGING_STORE_FILE is the host's current store, with every rotation since the deployment, and only resend-api-key added."
 }
 
 # The commit GitHub's annotated tag points to: exactly the peeled ref of that tag (ls-remote matches
@@ -314,6 +383,12 @@ require_env() {
   n1_index=$(release_index "$N1")
   [ "$n1_index" = "$((rc_index - 1))" ] ||
     die "N1 must be the release immediately before RC in the pinned release table (RC $RC, N1 $N1)"
+  # GD-6 rolls the backend image back to N1 on RC's schema and environment. v0.4.0's notes forbid that to
+  # a release without email on a console host (its "Going back to v0.3.x"), so such a pair is no
+  # game-day candidate: v0.4.0 with N-1 v0.3.2 is only an upgrade waypoint and the N-1 of v0.4.1.
+  if email_release "$RC" && ! email_release "$N1"; then
+    warn "$RC sends email and its N-1 $N1 does not: GD-6's image rollback to $N1 is not supported on staging's console host (v0.4.0's notes, \"Going back to v0.3.x\"); use such a pair only to deploy or upgrade, not as a game-day candidate"
+  fi
   [[ "$HR_STAGING_BACKUP_ACCOUNT" =~ ^[a-z0-9]{3,24}$ ]] || die "backup account name is invalid"
   [[ "$HR_STAGING_HOST_RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]] || die "host recipient is not a classic X25519 age recipient"
   [[ "$HR_STAGING_DUMPS_RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]] || die "dump recipient is not a classic X25519 age recipient"
@@ -321,6 +396,23 @@ require_env() {
     die "maintainer recipient must be a classic X25519 or hybrid post-quantum age recipient"
   [ "$HR_STAGING_HOST_RECIPIENT" != "$HR_STAGING_MAINTAINER_RECIPIENT" ] && [ "$HR_STAGING_HOST_RECIPIENT" != "$HR_STAGING_DUMPS_RECIPIENT" ] && [ "$HR_STAGING_DUMPS_RECIPIENT" != "$HR_STAGING_MAINTAINER_RECIPIENT" ] || die "recipients must be distinct"
   [[ "$HR_ACME_EMAIL" =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || die "invalid ACME email"
+  # A candidate that sends email: the reply-to mailbox comes from the environment, never from this
+  # repository. The messages name the rule, never the value.
+  if email_release "$RC"; then
+    [ -n "${HR_EMAIL_REPLY_TO:-}" ] ||
+      die "required environment variable is unset: HR_EMAIL_REPLY_TO ($RC sends email: the monitored support mailbox that staging's mail names as its reply-to, docs/EMAIL_PLAN.md E7 step 4)"
+    [[ "$HR_EMAIL_REPLY_TO" =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] ||
+      die "HR_EMAIL_REPLY_TO is not an email address"
+    local reply_domain
+    reply_domain=$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<< "${HR_EMAIL_REPLY_TO#*@}")
+    if [[ "$reply_domain" =~ (^|\.)(example\.(com|net|org)|example|invalid|localhost|test)$ ]]; then
+      die "HR_EMAIL_REPLY_TO is on a placeholder domain; use the monitored support mailbox"
+    fi
+    case "$reply_domain" in
+      "${EMAIL_FROM_ADDRESS#*@}" | *".${EMAIL_FROM_ADDRESS#*@}")
+        die "HR_EMAIL_REPLY_TO is on the sending domain, which receives no mail; use the monitored support mailbox" ;;
+    esac
+  fi
   python3 -I - "$HR_OPERATOR_IP" <<'PY'
 import ipaddress, sys
 try:
@@ -383,19 +475,21 @@ verify_local_identities() {
 #   upgrade-complete
 #                  ends the upgrade: the origin moves to the history.
 initialise_manifest() {
-  local mode=${1:-init} store_sha rc_sha n1_sha
+  local mode=${1:-init} store_sha rc_sha n1_sha reply_to
   store_sha=$(sha_file "$HR_STAGING_STORE_FILE")
   assert_release_tag "$RC"
   assert_release_tag "$N1"
   rc_sha=$(pinned_commit "$RC")
   n1_sha=$(pinned_commit "$N1")
+  reply_to=$(email_reply_to) || die "could not determine the email reply-to setting"
   python3 -I - "$MANIFEST" "$mode" "${RELEASE_TABLE[*]}" "$RC" "$N1" "$HR_RG" "$HR_STAGING_BACKUP_ACCOUNT" \
     "$HR_OPERATOR_IP" "$HR_STAGING_HOST_RECIPIENT" "$HR_STAGING_DUMPS_RECIPIENT" \
-    "$store_sha" "$rc_sha" "$n1_sha" "$SUBSCRIPTION_ID" "$HR_ACME_EMAIL" "$HR_STAGING_MAINTAINER_RECIPIENT" "$SCHEMA" <<'PY'
+    "$store_sha" "$rc_sha" "$n1_sha" "$SUBSCRIPTION_ID" "$HR_ACME_EMAIL" "$HR_STAGING_MAINTAINER_RECIPIENT" "$SCHEMA" \
+    "$reply_to" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
 (path, mode, table, rc, n1, rg, account, operator_ip, host_recipient, dump_recipient, store_sha, rc_sha,
- n1_sha, subscription, email, maintainer, schema) = sys.argv[1:]
+ n1_sha, subscription, email, maintainer, schema, reply_to) = sys.argv[1:]
 order = [entry.split("=", 1) for entry in table.split()]
 pinned = dict(order)
 position = {tag: i for i, (tag, _) in enumerate(order)}
@@ -403,13 +497,16 @@ current = {
   "rc": rc, "n1": n1, "rc_commit": rc_sha, "n1_commit": n1_sha, "resource_group": rg,
   "backup_account": account, "operator_ip": operator_ip, "host_recipient": host_recipient,
   "dump_recipient": dump_recipient, "store_sha256": store_sha, "subscription": subscription,
-  "acme_email": email, "maintainer": maintainer, "schema": schema
+  "acme_email": email, "maintainer": maintainer, "schema": schema, "email_reply_to": reply_to
 }
-CANDIDATE = ("rc", "n1", "rc_commit", "n1_commit", "schema")
+# The reply-to mailbox belongs to the candidate: empty for one without email (v0.3.x), set from v0.4.0.
+CANDIDATE = ("rc", "n1", "rc_commit", "n1_commit", "schema", "email_reply_to")
+# A state recorded before an input existed: its value then (a v0.3.x state has no email settings).
+LEGACY = {"email_reply_to": ""}
 different = "deployment state belongs to different inputs; do not reuse it. Choose a new GD_LOCAL after investigating."
 
 def inputs(d, skip=()):
-    return {k: d.get(k) for k in current if k not in skip}
+    return {k: d.get(k, LEGACY.get(k)) for k in current if k not in skip}
 
 def write(d):
     tmp = path + ".tmp"
@@ -487,6 +584,13 @@ elif mode in ("upgrade-check", "upgrade-begin"):
         raise SystemExit(f"refusing to move from {previous} to the older {rc}")
     if old.get("operator_ip") != operator_ip:
         raise SystemExit("the operator address differs from the deployment state; record it first with --update-operator-ip")
+    # The upgrade keeps a recorded reply-to line (build_upgrade_env_file appends the email settings only
+    # once), so another mailbox would stop it after its checkpoints moved: refuse it before the begin.
+    # The values are never printed.
+    if old.get("email_reply_to") and old.get("email_reply_to") != reply_to:
+        raise SystemExit("HR_EMAIL_REPLY_TO is not the reply-to mailbox the deployment recorded; an upgrade keeps it: "
+                         "set HR_EMAIL_REPLY_TO to the recorded mailbox (changing it is a separate, reviewed edit of the "
+                         "host's environment file)")
     # The store may have been rotated since (the game day): the host must hold this one (checked over
     # SSH before any change), and the upgrade records it.
     if inputs(old, CANDIDATE + ("store_sha256",)) != inputs(current, CANDIDATE + ("store_sha256",)):
@@ -519,8 +623,8 @@ plan() {
 §7   Check out RC's pinned commit on both hosts; install digest files
 §8   Install and verify the staging host egress firewall (second SSH session required)
 §9   Install pinned SOPS and age on the application host
-§10  Copy and validate only the encrypted eleven-entry staging store
-§11  Create the 38-key staging environment file and the PostgreSQL volume once
+§10  Copy and validate only the encrypted staging store (eleven entries; twelve with resend-api-key from v0.4.0)
+§11  Create the staging environment file (38 keys; 45 with the email settings from v0.4.0) and the PostgreSQL volume once
 §12  Deploy and verify the separate HTTPS webhook receiver
 §13  Unlock the application host from stdin and deploy RC
 §14  Verify all four public certificates and HTTP contracts
@@ -533,8 +637,10 @@ plan() {
 §21  Final host security, egress, resource and health checks
 Not included: §22 lock/deallocate; game-day GD-1..GD-7 and identity scenarios.
 
---upgrade (a host deployed with an earlier candidate): §6, §7, §11 (the four image lines only) and
-§13 (firewall reload, unlock, deploy, §13 assertions) for RC; then run --recheck 13.
+--upgrade (a host deployed with an earlier candidate): §6, §7, §11 (the four image lines, and the
+email settings when RC adds them) and §13 (firewall reload, the store with resend-api-key when RC
+turns email on, unlock, deploy, egress and email-provider checks when RC sends email, §13
+assertions) for RC; then run --recheck 13.
 PLAN
 }
 
@@ -591,6 +697,7 @@ preflight() {
   printf 'Preflight passed: subscription, resource group, storage account, release and release workflow.\n'
   printf 'Confirm README.md and docs/verification/FAILURE_INJECTION_EVIDENCE.md on main still record R9.1 Gate B PASS.\n'
   confirm "Confirm R9.1 Gate B is PASS on main and this run will touch only hr-staging and hr-staging-receiver."
+  if email_release "$RC"; then confirm_email_prerequisites; fi
 }
 
 start_vms() {
@@ -1012,12 +1119,19 @@ dpkg-query --show age | awk '{exit ($2 ~ /^1\.1\.1-/ ? 0 : 1)}'
 REMOTE
 }
 
+# The store's entries: eleven, and resend-api-key, the backend's own Resend key, for a candidate that
+# sends email (v0.4.0's notes; v0.3.x's render-secrets.sh refuses the name). Names and recipients only;
+# no value is read or printed.
 validate_store() {
-  python3 -I - "$HR_STAGING_STORE_FILE" "$HR_STAGING_HOST_RECIPIENT" "$HR_STAGING_MAINTAINER_RECIPIENT" <<'PYCODE'
+  local email=no
+  if email_release "$RC"; then email=yes; fi
+  python3 -I - "$HR_STAGING_STORE_FILE" "$HR_STAGING_HOST_RECIPIENT" "$HR_STAGING_MAINTAINER_RECIPIENT" "$email" <<'PYCODE'
 import re, sys
 from pathlib import Path
-p, host, maintainer = sys.argv[1:]
+p, host, maintainer, email = sys.argv[1:]
 expected = set("grafana-admin-password hookrelay.console.keycloak-admin.client-secret hookrelay.signing.encryption-key keycloak-dashboard-client-secret keycloak-db-password keycloak-smtp-password pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass postgres-superuser-password spring.datasource.password spring.rabbitmq.password".split())
+if email == "yes":
+    expected.add("resend-api-key")
 seen = set(); metadata = []; in_meta = False
 for line in Path(p).read_text().splitlines():
     if line == 'sops:':
@@ -1031,7 +1145,10 @@ for line in Path(p).read_text().splitlines():
     if not m or m[1] not in expected or m[1] in seen:
         raise SystemExit('invalid, plaintext, duplicate or unexpected staging store entry (value omitted)')
     seen.add(m[1])
-if not in_meta or seen != expected: raise SystemExit('staging store key set incomplete')
+if not in_meta or seen != expected:
+    if email == "yes" and seen | {"resend-api-key"} == expected:
+        raise SystemExit("staging store lacks resend-api-key, the backend's Resend key that this candidate needs (docs/EMAIL_PLAN.md E7 step 3)")
+    raise SystemExit('staging store key set incomplete')
 recipients = []
 for line in metadata:
     if not re.match(r'\s*(?:-\s*)?recipient:',line):
@@ -1045,7 +1162,8 @@ for line in metadata:
     if re.match(r'^\s*(?:-\s*)?(kms|gcp_kms|azure_kv|hc_vault|pgp|key_groups):',line) and not re.search(r':\s*\[\]\s*$',line):
         raise SystemExit('alternate SOPS key provider refused')
 if not any(re.match(r'^\s+mac: ENC\[AES256_GCM,',line) for line in metadata): raise SystemExit('missing encrypted SOPS MAC')
-print('Eleven ciphertext entries and exactly two approved age recipients verified')
+print(('Twelve ciphertext entries (with resend-api-key)' if email == "yes" else 'Eleven ciphertext entries')
+      + ' and exactly two approved age recipients verified')
 PYCODE
 }
 
@@ -1072,10 +1190,16 @@ printf 'Encrypted store installed and hash verified\n'
 REMOTE
 }
 
+# KEYCLOAK_SMTP_PORT stays 587 and the other KEYCLOAK_SMTP_* values empty: Keycloak's SMTP is off for
+# all of R9.2 (P7), and deploy.sh checks them only with KEYCLOAK_SMTP_ENABLED=true. A staging SMTP
+# window on v0.4.0 or later needs 465 and the pinned relay (deploy.sh, check_smtp_settings).
 make_env_file() {
-  local env_file="$STATE_DIR/staging.env"
+  local env_file="$STATE_DIR/staging.env" tmp="$STATE_DIR/staging.env.tmp"
   if [ ! -f "$env_file" ]; then
-    cat > "$env_file" <<EOF
+    # Built completely in a 0600 file of its own, then moved: a failure leaves no partial record.
+    rm -f "$tmp"
+    (umask 077 && : > "$tmp")
+    cat > "$tmp" <<EOF
 HOOKRELAY_IMAGE=$(cat "$GD_LOCAL/release-$RC/image-digest.txt")
 HOOKRELAY_POSTGRES_IMAGE=$(cat "$GD_LOCAL/release-$RC/postgres-image-digest.txt")
 HOOKRELAY_FRONTEND_IMAGE=$(cat "$GD_LOCAL/release-$RC/frontend-image-digest.txt")
@@ -1115,6 +1239,12 @@ HOOKRELAY_ALERT_SMTP_USERNAME=
 DB_POOL_MAX_SIZE=24
 HOOKRELAY_CONSOLE_ENABLED=true
 EOF
+    if email_release "$RC"; then
+      local email_lines
+      email_lines=$(email_settings_block) || die "could not build the email settings"
+      printf '%s\n' "$email_lines" >> "$tmp"
+    fi
+    mv -f "$tmp" "$env_file"
   fi
   chmod 0600 "$env_file"
   validate_env_file "$env_file"
@@ -1123,12 +1253,14 @@ EOF
 # The staging environment file against RC's deploy/.env.prod.example, read at RC's pinned commit (not
 # through the local tag, which a stale or moved local tag could change), and the staging policy.
 validate_env_file() {
-  local commit
+  local commit reply_to
   commit=$(pinned_commit "$RC")
+  reply_to=$(email_reply_to) || die "could not determine the email reply-to setting"
   python3 -I - "$1" "$REPO_ROOT" "$RC" "$commit" "$HR_STAGING_BACKUP_ACCOUNT" \
-    "$HR_STAGING_DUMPS_RECIPIENT" "$HR_ACME_EMAIL" "$GD_LOCAL/release-$RC" <<'PY'
+    "$HR_STAGING_DUMPS_RECIPIENT" "$HR_ACME_EMAIL" "$GD_LOCAL/release-$RC" "$reply_to" "$EMAIL_FROM_ADDRESS" \
+    "$EMAIL_BUDGET_DAILY" "$EMAIL_BUDGET_MONTHLY" <<'PY'
 import re, subprocess, sys
-path, repo, tag, commit, account, recipient, email, release = sys.argv[1:]
+path, repo, tag, commit, account, recipient, email, release, reply_to, sender, daily, monthly = sys.argv[1:]
 settings={}
 for line in open(path, encoding="utf-8").read().splitlines():
     if not line: continue
@@ -1143,7 +1275,18 @@ try:
 except subprocess.CalledProcessError:
     raise SystemExit(f"this checkout lacks {tag}'s pinned commit {commit}; run git fetch --tags origin")
 expected=sorted(re.findall(r"^([A-Z][A-Z0-9_]*)=",example,re.M))
-if len(expected)!=38 or sorted(settings)!=expected:
+# The settings v0.4.0 added (transactional email, Keycloak's SMTP reply-to): a release has all or none.
+EMAIL_KEYS={"KEYCLOAK_SMTP_REPLY_TO","HOOKRELAY_EMAIL_ENABLED","HOOKRELAY_EMAIL_FROM_ADDRESS","HOOKRELAY_EMAIL_FROM_NAME",
+            "HOOKRELAY_EMAIL_REPLY_TO","HOOKRELAY_EMAIL_BUDGET_DAILY","HOOKRELAY_EMAIL_BUDGET_MONTHLY"}
+has_email="HOOKRELAY_EMAIL_ENABLED" in expected
+if has_email:
+    known=len(expected)==45 and EMAIL_KEYS<=set(expected)
+else:
+    known=len(expected)==38 and not EMAIL_KEYS&set(expected)
+if not known:
+    raise SystemExit(f"{tag}'s example has {len(expected)} settings; this runner knows the 38 of v0.3.x and the 45 of v0.4.x "
+                     "(a release that changes them needs a reviewed runner change)")
+if sorted(settings)!=expected:
     raise SystemExit(f"environment keys differ from {tag} example (expected {len(expected)}, got {len(settings)})")
 checks={
  "HOOKRELAY_BACKUP_AZURE_ACCOUNT":account, "HOOKRELAY_DUMP_RECIPIENT":recipient,
@@ -1155,23 +1298,35 @@ from pathlib import Path
 for key, filename in {"HOOKRELAY_IMAGE":"image-digest.txt", "HOOKRELAY_POSTGRES_IMAGE":"postgres-image-digest.txt", "HOOKRELAY_FRONTEND_IMAGE":"frontend-image-digest.txt", "KEYCLOAK_IMAGE":"keycloak-image-digest.txt"}.items():
     checks[key]=(Path(release)/filename).read_text().strip()
 checks.update(HOOKRELAY_PUBLIC_HOST="api.staging.hook-relay.dev", HOOKRELAY_AUTH_HOST="auth.staging.hook-relay.dev", HOOKRELAY_DASHBOARD_HOST="app.staging.hook-relay.dev", HOOKRELAY_SECRETS_DIR="/run/hookrelay/secrets", HOOKRELAY_RUNTIME_DIR="/etc/hookrelay/runtime", FANOUT_ENABLED="true", FANOUT_ROLLOUT_REVIEWED="true", DELIVERY_DISPATCHER_ENABLED="true", SIGNING_KEY_VERSION="v1", SIGNING_REENCRYPT_ON_STARTUP="false", SIGNING_VERIFY_ON_STARTUP="false", HOOKRELAY_PGBACKREST_REPO_PATH="", HOOKRELAY_INSTANCE_ID="staging-1", DB_POOL_MAX_SIZE="24", KEYCLOAK_SMTP_PORT="587")
+empty=["HOOKRELAY_ALERT_SMTP_HOST","HOOKRELAY_ALERT_SMTP_PORT","HOOKRELAY_ALERT_SMTP_FROM",
+       "HOOKRELAY_ALERT_SMTP_TO","HOOKRELAY_ALERT_SMTP_USERNAME","KEYCLOAK_SMTP_HOST",
+       "KEYCLOAK_SMTP_FROM","KEYCLOAK_SMTP_USER"]
+if has_email:
+    # docs/EMAIL_PLAN.md E7 step 4 and staging's share (Section 7.5, D-E60); the display name empty, so
+    # the release's default applies; Keycloak's reply-to empty with its SMTP off.
+    if not reply_to: raise SystemExit("HOOKRELAY_EMAIL_REPLY_TO needs HR_EMAIL_REPLY_TO, the monitored support mailbox")
+    checks.update(HOOKRELAY_EMAIL_ENABLED="true", HOOKRELAY_EMAIL_FROM_ADDRESS=sender, HOOKRELAY_EMAIL_REPLY_TO=reply_to,
+                  HOOKRELAY_EMAIL_BUDGET_DAILY=daily, HOOKRELAY_EMAIL_BUDGET_MONTHLY=monthly)
+    empty+=["HOOKRELAY_EMAIL_FROM_NAME","KEYCLOAK_SMTP_REPLY_TO"]
 for k,v in checks.items():
     if settings.get(k)!=v: raise SystemExit(f"{k} does not match approved staging value")
-for k in ("HOOKRELAY_ALERT_SMTP_HOST","HOOKRELAY_ALERT_SMTP_PORT","HOOKRELAY_ALERT_SMTP_FROM",
-          "HOOKRELAY_ALERT_SMTP_TO","HOOKRELAY_ALERT_SMTP_USERNAME","KEYCLOAK_SMTP_HOST",
-          "KEYCLOAK_SMTP_FROM","KEYCLOAK_SMTP_USER"):
+for k in empty:
     if settings.get(k)!="": raise SystemExit(f"{k} must remain empty on staging")
-print("staging environment: 38 keys match release example; staging/private/SMTP-off policy verified")
+print(f"staging environment: {len(expected)} keys match release example; staging/private/SMTP-off"
+      + ("/email-on" if has_email else "") + " policy verified")
 PY
 }
 
 install_staging_env_and_volume() {
+  local keys
   confirm "Confirm you reviewed docs/PHASE_3_STEP_2_VERIFICATION.md and authorize initial staging fan-out."
   make_env_file
+  keys=$(example_key_count "$RC") || die "could not count $RC's settings"
   scp "$STATE_DIR/staging.env" "$APP_VM:staging.env"
-  remote_script "$APP_VM" <<'REMOTE'
+  remote_script "$APP_VM" "$keys" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
+keys=$1
 target=/opt/hookrelay/deploy/.env.prod
 if [ -e "$target" ]; then
   cmp -s "$target" /home/deploy/staging.env || { echo "existing environment differs; refusing to overwrite" >&2; exit 1; }
@@ -1183,7 +1338,7 @@ else
   rm -f /home/deploy/staging.env
 fi
 [ "$(stat -c '%U %a' "$target")" = "root 600" ]
-[ "$(grep -cE '^[A-Z][A-Z0-9_]*=' "$target")" = 38 ]
+[ "$(grep -cE '^[A-Z][A-Z0-9_]*=' "$target")" = "$keys" ]
 volumes=$(docker volume ls --format '{{.Name}}')
 if grep -Fxq hookrelay-prod_postgres_data <<<"$volumes"; then
   echo "PostgreSQL volume already exists; preserving it"
@@ -1612,14 +1767,17 @@ echo 'Two enabled, verified synthetic aliases without a required action; tempora
 REMOTE
 }
 
+# §16, and an upgrade's §13 when RC sends email ($1 names the evidence file: provisioning, or
+# upgrade-<tag>). For a candidate that sends email, the backend's probe of the email provider follows.
 verify_egress() {
-  remote_script "$APP_VM" <<'REMOTE'
+  local label=${1:-provisioning}
+  remote_script "$APP_VM" "$label" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
 cd /opt/hookrelay
 GD_DIR="/var/lib/hookrelay/gameday/$(date -u +%F)"
 install -d -m 0700 "$GD_DIR"
-out="$GD_DIR/verify-egress-provisioning.txt"
+out="$GD_DIR/verify-egress-$1.txt"
 # The pinned verifier captures Docker stderr alongside the backend probe JSON.
 # Get the same pinned image first so a cold pull cannot corrupt that JSON.
 probe_image=python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
@@ -1634,6 +1792,23 @@ count=$(grep -c 'NOT CONFIGURED' "$out" || true)
 [ "$count" = 1 ] || { echo "expected only edge admission to be NOT CONFIGURED" >&2; exit 1; }
 grep -qiE 'NOT CONFIGURED.*edge' "$out" || { echo "the sole NOT CONFIGURED line is not edge admission" >&2; exit 1; }
 printf 'egress verification clean; only edge admission is not configured\n'
+REMOTE
+  if email_release "$RC"; then verify_email_egress; fi
+}
+
+# The email runbook's backend probe (docs/runbooks/email-delivery.md, Diagnosis; EMAIL_PLAN.md E7 step
+# 4): from inside the backend container, a TCP connection to api.resend.com:443 alone, with no request
+# and no credential. Its addresses are not printed.
+verify_email_egress() {
+  remote_script "$APP_VM" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+cd /opt/hookrelay
+compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml -f deploy/compose.alert-private.yml "$@"; }
+result=$(compose exec -T backend bash -c 'timeout --foreground 10 bash -c "exec 3<>/dev/tcp/api.resend.com/443" && echo connected') ||
+  { echo "the backend cannot open api.resend.com:443 (docs/runbooks/email-delivery.md, Diagnosis)" >&2; exit 1; }
+[ "$result" = connected ] || { echo "the backend's probe of api.resend.com:443 did not connect" >&2; exit 1; }
+printf 'the backend reaches api.resend.com:443: connected (a TCP connection only)\n'
 REMOTE
 }
 
@@ -2212,11 +2387,16 @@ recheck_section13() {
 # --upgrade (staging-deployment.md, "Upgrading a deployed host"): moves a completed deployment of an
 # older candidate of the release table to RC. Only what a release upgrade needs runs again: §6 (RC's
 # and N1's assets, digests, signatures and attestations), §7 (the checkout of RC's pinned commit on both
-# hosts and its digest files), §11 (the environment file with only its four image lines changed: no
-# release from v0.3.0 to v0.3.2 adds, removes or changes another key or a secret; their notes) and §13
-# (the checkout's firewall reloaded, the normal unlock and deployment, §13's assertions for RC). Every
-# other section's checkpoint carries over: the host, its firewall configuration, the store, the
-# receiver, Keycloak, the backups, the drill and the synthetic tenants do not depend on the candidate.
+# hosts and its digest files), §11 (the environment file with its four image lines changed: no
+# release from v0.3.0 to v0.3.2 adds, removes or changes another key or a secret, their notes; from
+# v0.4.0 on, the seven email settings are added once, as v0.4.0's mandatory steps require) and §13
+# (the checkout's firewall reloaded; for an upgrade that turns email on, the store with resend-api-key
+# installed after the checkout; the normal unlock and deployment; for a candidate that sends email,
+# verify-egress.sh and the backend's probe of api.resend.com:443; §13's assertions for RC). Every
+# other section's checkpoint carries over: the host, its firewall configuration, the store's other
+# entries, the receiver, Keycloak, the backups, the drill and the synthetic tenants do not depend on
+# the candidate. v0.4.1's mandatory step (HOOKRELAY_DELIVERY_RETRY_SCHEDULE) never applies: that key is
+# not in the example, so the environment file cannot set it.
 # The earlier candidate's §6, §7, §11 and §13 checkpoints move to superseded/<tag> before the manifest
 # names RC, so the state never holds checkpoints of two candidates; while the upgrade is in progress
 # every mode except --upgrade and --update-operator-ip refuses the state. Resumable at any point.
@@ -2288,25 +2468,139 @@ assert_upgrade_hosts() {
     dirty=$(ssh -n "$host" 'sudo -n git -C /opt/hookrelay status --porcelain')
     [ -z "$dirty" ] || die "the checkout on $host is not clean"
   done
-  [ "$(ssh -n "$APP_VM" 'sudo -n sha256sum /etc/hookrelay/hookrelay.prod.enc.yaml | cut -d" " -f1')" = "$(sha_file "$HR_STAGING_STORE_FILE")" ] ||
-    die "the host's encrypted store is not HR_STAGING_STORE_FILE; copy the current store to the host first (§10)"
+  if [ "$(ssh -n "$APP_VM" 'sudo -n sha256sum /etc/hookrelay/hookrelay.prod.enc.yaml | cut -d" " -f1')" != "$(sha_file "$HR_STAGING_STORE_FILE")" ]; then
+    # An upgrade that turns email on: until its §13 installs HR_STAGING_STORE_FILE, the host keeps the
+    # store without resend-api-key, which must otherwise be the same store (names and recipients).
+    if store_gains_email_key; then
+      assert_host_store_without_email_key
+    else
+      die "the host's encrypted store is not HR_STAGING_STORE_FILE; copy the current store to the host first (§10)"
+    fi
+  fi
   env_sha=$(ssh -n "$APP_VM" 'sudo -n sha256sum /opt/hookrelay/deploy/.env.prod | cut -d" " -f1')
   [ "$env_sha" = "$(sha_file "$STATE_DIR/staging.env")" ] ||
     { [ -f "$STATE_DIR/staging.env.next" ] && [ "$env_sha" = "$(sha_file "$STATE_DIR/staging.env.next")" ]; } ||
     die "the host's environment file is not the one the deployment recorded (changed since, for example by a game-day exercise); reconcile it before --upgrade"
 }
 
-# §11 of an upgrade. The recorded file with the four image lines set to RC's verified digests, checked
+# The shape of an encrypted store: a SHA-256 of its entry names (without the names given after the file)
+# and its age recipients, never of a value. The host's store before an upgrade that adds resend-api-key
+# must have the shape of HR_STAGING_STORE_FILE without that entry: the operator added the key with sops
+# to the current store, and nothing else changed (the values themselves cannot be compared encrypted).
+store_shape() {
+  python3 -I - "$@" <<'PY'
+import hashlib, json, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+data, _, meta = text.partition("\nsops:\n")
+names = sorted(set(re.findall(r"(?m)^([a-z0-9.-]+): ", data)) - set(sys.argv[2:]))
+recipients = sorted(re.findall(r"(?m)^\s*(?:-\s*)?recipient: (age1[0-9a-z]+)\s*$", meta))
+print(hashlib.sha256(json.dumps([names, recipients]).encode()).hexdigest())
+PY
+}
+
+# SOPS's own lastmodified (metadata, UTC) of a store file: the local store must be newer than the
+# host's, so a stale copy from before a rotation on the host cannot replace it.
+store_lastmodified() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+meta = open(sys.argv[1], encoding="utf-8").read().partition("\nsops:\n")[2]
+modified = re.findall(r"""(?m)^\s+lastmodified: ['"]?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)['"]?\s*$""", meta)
+if len(modified) != 1:
+    raise SystemExit("HR_STAGING_STORE_FILE has no SOPS lastmodified")
+print(modified[0])
+PY
+}
+
+# Read-only: the host's store has the shape of HR_STAGING_STORE_FILE without resend-api-key, and is
+# older than it (SOPS lastmodified). Only the expected shape's digest and the local store's time go to
+# the host, and only a fixed message comes back.
+assert_host_store_without_email_key() {
+  local shape modified
+  shape=$(store_shape "$HR_STAGING_STORE_FILE" resend-api-key) || die "could not read HR_STAGING_STORE_FILE's entry names"
+  [[ "$shape" =~ ^[0-9a-f]{64}$ ]] || die "invalid store shape"
+  modified=$(store_lastmodified "$HR_STAGING_STORE_FILE") || die "could not read HR_STAGING_STORE_FILE's SOPS lastmodified"
+  remote_script "$APP_VM" "$shape" "$modified" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+read -r shape modified < <(python3 -I - /etc/hookrelay/hookrelay.prod.enc.yaml <<'PY'
+import hashlib, json, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+data, _, meta = text.partition("\nsops:\n")
+names = sorted(set(re.findall(r"(?m)^([a-z0-9.-]+): ", data)))
+recipients = sorted(re.findall(r"(?m)^\s*(?:-\s*)?recipient: (age1[0-9a-z]+)\s*$", meta))
+modified = re.findall(r"""(?m)^\s+lastmodified: ['"]?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)['"]?\s*$""", meta)
+print(hashlib.sha256(json.dumps([names, recipients]).encode()).hexdigest(), modified[0] if len(modified) == 1 else "none")
+PY
+)
+[ "$shape" = "$1" ] || { echo "the host's encrypted store is neither HR_STAGING_STORE_FILE nor that store without resend-api-key; copy the current store to the host first (§10)" >&2; exit 1; }
+[ "$modified" != none ] && [[ "$modified" < "$2" ]] || { echo "the host's encrypted store is not older than HR_STAGING_STORE_FILE (SOPS lastmodified): HR_STAGING_STORE_FILE may predate a rotation on the host; edit the current store" >&2; exit 1; }
+printf 'the host holds the current store without resend-api-key; the upgrade installs HR_STAGING_STORE_FILE after the checkout\n'
+REMOTE
+}
+
+# §13 of an upgrade that turns email on, after the checkout and before the unlock renders the secrets:
+# HR_STAGING_STORE_FILE (with resend-api-key) replaces the host's store, only if the host's store is
+# still that store without the key (or already the new one: a resumed run).
+install_upgrade_store() {
+  local hash shape modified
+  hash=$(sha_file "$HR_STAGING_STORE_FILE")
+  [ "$hash" = "$(manifest_field store_sha256)" ] || die "store differs from manifest"
+  if [ "$(ssh -n "$APP_VM" 'sudo -n sha256sum /etc/hookrelay/hookrelay.prod.enc.yaml | cut -d" " -f1')" = "$hash" ]; then
+    printf 'the host already holds HR_STAGING_STORE_FILE\n'
+    return 0
+  fi
+  store_gains_email_key || die "the host's encrypted store is not HR_STAGING_STORE_FILE; copy the current store to the host first (§10)"
+  shape=$(store_shape "$HR_STAGING_STORE_FILE" resend-api-key) || die "could not read HR_STAGING_STORE_FILE's entry names"
+  [[ "$shape" =~ ^[0-9a-f]{64}$ ]] || die "invalid store shape"
+  modified=$(store_lastmodified "$HR_STAGING_STORE_FILE") || die "could not read HR_STAGING_STORE_FILE's SOPS lastmodified"
+  scp "$HR_STAGING_STORE_FILE" "$APP_VM:hookrelay.staging.enc.yaml"
+  remote_script "$APP_VM" "$hash" "$shape" "$modified" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+hash=$1 expected=$2 local_modified=$3
+staged=/home/deploy/hookrelay.staging.enc.yaml
+target=/etc/hookrelay/hookrelay.prod.enc.yaml
+trap 'rm -f "$staged" "$target.upgrade"' EXIT
+[ "$(sha256sum "$staged" | awk '{print $1}')" = "$hash" ] || { echo "the copied store is not HR_STAGING_STORE_FILE" >&2; exit 1; }
+if [ "$(sha256sum "$target" | awk '{print $1}')" != "$hash" ]; then
+  read -r shape modified < <(python3 -I - "$target" <<'PY'
+import hashlib, json, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+data, _, meta = text.partition("\nsops:\n")
+names = sorted(set(re.findall(r"(?m)^([a-z0-9.-]+): ", data)))
+recipients = sorted(re.findall(r"(?m)^\s*(?:-\s*)?recipient: (age1[0-9a-z]+)\s*$", meta))
+modified = re.findall(r"""(?m)^\s+lastmodified: ['"]?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)['"]?\s*$""", meta)
+print(hashlib.sha256(json.dumps([names, recipients]).encode()).hexdigest(), modified[0] if len(modified) == 1 else "none")
+PY
+)
+  [ "$shape" = "$expected" ] || { echo "the host's encrypted store is not HR_STAGING_STORE_FILE without resend-api-key; refusing to replace it" >&2; exit 1; }
+  [ "$modified" != none ] && [[ "$modified" < "$local_modified" ]] || { echo "the host's encrypted store is not older than HR_STAGING_STORE_FILE (SOPS lastmodified); refusing to replace it" >&2; exit 1; }
+  install -o root -g root -m 0600 "$staged" "$target.upgrade"
+  mv -f "$target.upgrade" "$target"
+fi
+[ "$(sha256sum "$target" | awk '{print $1}')" = "$hash" ]
+[ "$(stat -c '%U %a' "$target")" = 'root 600' ]
+printf 'encrypted store with resend-api-key installed and hash verified\n'
+REMOTE
+}
+
+# §11 of an upgrade. The recorded file with the four image lines set to RC's verified digests and, when
+# RC sends email and the recorded file has no email settings yet, staging's seven email settings
+# appended (email_settings_block; v0.4.0's notes add them at once, right after the checkout), checked
 # like a new one (RC's example keys, the staging policy), then swapped on the host only if the host
-# still holds the recorded file (or already the new one: a resumed swap).
-upgrade_env_file() {
-  local env_file="$STATE_DIR/staging.env" next="$STATE_DIR/staging.env.next" old new
+# still holds the recorded file (or already the new one: a resumed swap). build_upgrade_env_file alone
+# runs before the checkout too, so a refusal stops the upgrade before the host changes.
+build_upgrade_env_file() {
+  local env_file="$STATE_DIR/staging.env" next="$STATE_DIR/staging.env.next" email_lines=""
   [[ "$UPGRADE_FROM" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the upgrade's origin is unknown"
   [ -f "$env_file" ] && [ ! -L "$env_file" ] || die "the deployment's environment file record is missing"
-  python3 -I - "$env_file" "$next.tmp" "$GD_LOCAL/release-$RC" <<'PY'
+  if email_release "$RC"; then
+    email_lines=$(email_settings_block) || die "could not build the email settings"
+  fi
+  python3 -I - "$env_file" "$next.tmp" "$GD_LOCAL/release-$RC" "$email_lines" <<'PY'
 import os, sys
 from pathlib import Path
-source, target, release = sys.argv[1:]
+source, target, release, email_lines = sys.argv[1:]
 images = {"HOOKRELAY_IMAGE": "image-digest.txt", "HOOKRELAY_POSTGRES_IMAGE": "postgres-image-digest.txt",
           "HOOKRELAY_FRONTEND_IMAGE": "frontend-image-digest.txt", "KEYCLOAK_IMAGE": "keycloak-image-digest.txt"}
 lines, seen = [], set()
@@ -2320,19 +2614,27 @@ for line in Path(source).read_text(encoding="utf-8").splitlines():
     lines.append(line)
 if seen != set(images):
     raise SystemExit("the recorded environment file lacks an image line; refusing")
+if email_lines and not any(line.startswith("HOOKRELAY_EMAIL_ENABLED=") for line in lines):
+    lines += email_lines.splitlines()
 fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as f:
     f.write("\n".join(lines) + "\n")
 PY
   validate_env_file "$next.tmp"
   mv -f "$next.tmp" "$next"
+}
+
+upgrade_env_file() {
+  local env_file="$STATE_DIR/staging.env" next="$STATE_DIR/staging.env.next" old new keys
+  build_upgrade_env_file
+  keys=$(example_key_count "$RC") || die "could not count $RC's settings"
   old=$(sha_file "$env_file")
   new=$(sha_file "$next")
   scp "$next" "$APP_VM:staging.env"
-  remote_script "$APP_VM" "$old" "$new" <<'REMOTE'
+  remote_script "$APP_VM" "$old" "$new" "$keys" <<'REMOTE'
 set -euo pipefail
 unset PYTHONOPTIMIZE
-old=$1 new=$2
+old=$1 new=$2 keys=$3
 target=/opt/hookrelay/deploy/.env.prod
 staged=/home/deploy/staging.env
 trap 'rm -f "$staged" "$target.upgrade"' EXIT
@@ -2347,8 +2649,8 @@ elif [ "$current" != "$new" ]; then
 fi
 [ "$(sha256sum "$target" | awk '{print $1}')" = "$new" ]
 [ "$(stat -c '%U %a' "$target")" = 'root 600' ]
-[ "$(grep -cE '^[A-Z][A-Z0-9_]*=' "$target")" = 38 ]
-printf 'environment file: the four candidate images set; every other line unchanged\n'
+[ "$(grep -cE '^[A-Z][A-Z0-9_]*=' "$target")" = "$keys" ]
+printf 'environment file: the four candidate images set, and the email settings when the candidate added them; no other line changed\n'
 REMOTE
   if [ "$old" != "$new" ] && [ ! -e "$STATE_DIR/superseded/$UPGRADE_FROM/staging.env" ]; then
     superseded_dir "$UPGRADE_FROM"
@@ -2373,8 +2675,14 @@ systemctl reload hookrelay-egress
 printf 'host firewall reloaded from the checkout and verified\n'
 REMOTE
   ssh -n "$APP_VM" true
+  # A candidate that turns email on: its store, with resend-api-key, goes to the host now that the host
+  # has RC's checkout, and the unlock below renders it (v0.4.0's notes).
+  install_upgrade_store
   ssh "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/unlock.sh' < "$HR_STAGING_HOST_AGEKEY"
   apply_caddy_configuration_on_host
+  # EMAIL_PLAN.md E7 step 4: after the deployment, verify-egress.sh passes and the backend reaches the
+  # email provider.
+  if email_release "$RC"; then verify_egress "upgrade-$RC"; fi
   verify_section13
 }
 
@@ -2462,15 +2770,19 @@ upgrade_deployment() {
   guard_upgrade_boots
   assert_upgrade_hosts "$phase"
   if [ "$phase" = begin ]; then
+    if store_gains_email_key; then confirm_email_prerequisites; fi
     supersede_candidate_checkpoints "$UPGRADE_FROM"
     initialise_manifest upgrade-begin
     event upgrade STARTED "from=$UPGRADE_FROM"
   fi
   run_step 06 "download and verify $RC's and $N1's release assets" download_and_verify_releases
   assert_release_hashes
+  # The environment file is built and checked before the checkout, so that §11 follows §7 at once: from
+  # v0.4.0 on, the scheduled jobs of the new checkout need its email settings (v0.4.0's notes).
+  if ! is_done 11; then build_upgrade_env_file; fi
   run_step 07 "$RC checkout on both hosts" checkout_hosts
-  run_step 11 "environment file: $RC's images" upgrade_env_file
-  run_step 13 "firewall reload, unlock and deployment of $RC, §13 assertions" upgrade_unlock_and_deploy
+  run_step 11 "environment file: $RC's images and settings" upgrade_env_file
+  run_step 13 "firewall reload, store, unlock and deployment of $RC, §13 assertions" upgrade_unlock_and_deploy
   initialise_manifest upgrade-complete
   event upgrade PASS "to=$RC"
   UPGRADING=0
