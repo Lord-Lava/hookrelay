@@ -113,3 +113,9 @@ test('givenInlineCodeThatIsOnlyAFragment_whenChecked_thenFails', () => {
 test('givenTemplateContent_whenChecked_thenItIsGatedLikeAnyText', () => {
   assert.equal(forbiddenProblems(page('<template><p>Guaranteed delivery.</p></template>'), claims).length, 1);
 });
+
+test('givenInlineCodeThatIsAProseFragment_whenChecked_thenFails', () => {
+  const files = { 'docs/receiving-webhooks.md': 'Failures are retried. Send `curl -I x` or {"status": "not yet delivered"}.' };
+  assert.equal(codeProblems(page('<p><code>are retried</code></p>'), files, {}).length, 1);
+  assert.deepEqual(codeProblems(page('<p><code>curl -I x</code> and <code>not yet delivered</code></p>'), files, {}), []);
+});

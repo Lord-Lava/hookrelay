@@ -22,6 +22,9 @@ function contiguous(lines: readonly string[], file: string): boolean {
 
 function wholeToken(value: string, file: string): boolean {
   const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // A value with spaces must be a whole backtick span or a whole quoted string of the file, so a
+  // run of words from a prose sentence does not pass as code (re-review N3).
+  if (/\s/.test(value)) return file.includes(`\`${value}\``) || file.includes(`"${value}"`);
   return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`).test(file);
 }
 
