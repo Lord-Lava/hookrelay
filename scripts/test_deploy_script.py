@@ -2281,6 +2281,159 @@ class MonitoringDeployTest(unittest.TestCase):
         self.assertNotIn('getent', body)
         self.assertNotIn('alert_smtp_v4 ', body.replace('@alert_smtp_v4 )', ''))
 
+    # ==================== CADDY CONFIGURATION (R9.2-D2 follow-up) ====================
+
+    # docker compose ... config --format json: state/caddy-config.json;
+    # docker compose ... exec -T caddy sha256sum TARGET...: the SHA-256 of state/caddy-mounted/<name of
+    # TARGET>, the file the running Caddy has mounted, or a failure when one is absent (not running, or
+    # Docker Desktop after a checkout);
+    # docker compose ... up ... --force-recreate caddy: mounts the checkout's files again (copies them to
+    # state/caddy-mounted) unless state/caddy-recreate-stale exists, and fails when state/caddy-recreate-fails
+    # exists. Every call is appended to state/docker.log.
+    FAKE_CADDY_DOCKER = """#!/usr/bin/env bash
+state=$(dirname "$0")/state
+printf '%s\\n' "$*" >>"$state/docker.log"
+case " $* " in
+*" config --format json "*) cat "$state/caddy-config.json" ;;
+*" exec -T caddy sha256sum "*)
+  shift $(( $(printf '%s\\n' "$@" | grep -n -x -m 1 sha256sum | cut -d : -f 1) ))
+  for target in "$@"; do
+    mounted=$state/caddy-mounted/${target##*/}
+    [ -f "$mounted" ] || { echo "sha256sum: $target: No such file or directory" >&2; exit 1; }
+    printf '%s  %s\\n' "$(sha256sum <"$mounted" | cut -d ' ' -f 1)" "$target"
+  done ;;
+*" up --detach --wait --wait-timeout 300 --no-deps --force-recreate caddy "*)
+  [ ! -e "$state/caddy-recreate-fails" ] || exit 1
+  if [ ! -e "$state/caddy-recreate-stale" ]; then
+    rm -rf "$state/caddy-mounted"; cp -R "$state/../../checkout" "$state/caddy-mounted"
+  fi ;;
+*) echo "fake docker: unexpected $*" >&2; exit 99 ;;
+esac
+"""
+    CADDY_FILES = ('Caddyfile', 'hookrelay-site.caddy', 'edge-hardening.caddy', 'keycloak-site.caddy',
+                   'dashboard-site.caddy')
+
+    def caddy_checkout(self, mounted_changes=None, running=True, mounts=None):
+        """A checkout's Caddy files, the compose configuration that bind-mounts them as compose.prod.yml does,
+        and a running Caddy that mounted the same files except mounted_changes (name -> content, None for a
+        file it shows no longer)."""
+        self.fake('docker', self.FAKE_CADDY_DOCKER)
+        checkout = self.work / 'checkout'
+        checkout.mkdir(exist_ok=True)
+        for name in self.CADDY_FILES:
+            (checkout / name).write_text(f'# {name} of the checkout\n')
+        targets = {'Caddyfile': '/etc/caddy/Caddyfile', 'edge-hardening.caddy': '/etc/caddy/snippets/edge-hardening.caddy'}
+        volumes = mounts if mounts is not None else (
+            [{'type': 'bind', 'source': str(checkout / name), 'target': targets.get(name, f'/etc/caddy/{name}'),
+              'read_only': True, 'bind': {}} for name in self.CADDY_FILES]
+            + [{'type': 'volume', 'source': 'caddy_data', 'target': '/data', 'volume': {}}])
+        (self.state / 'caddy-config.json').write_text(json.dumps({'services': {'caddy': {'volumes': volumes}}}))
+        if running:
+            shutil.copytree(checkout, self.state / 'caddy-mounted')
+            for name, content in (mounted_changes or {}).items():
+                if content is None:
+                    (self.state / 'caddy-mounted' / name).unlink()
+                else:
+                    (self.state / 'caddy-mounted' / name).write_text(content)
+
+    def caddy_calls(self):
+        return (self.state / 'docker.log').read_text().splitlines()
+
+    def test_givenCaddyRunsTheCheckoutsFiles_whenApplied_thenItIsNotRecreated(self):
+        # Given: the mounted files equal the checkout's
+        self.caddy_checkout()
+
+        # When
+        result = self.run_function('apply_caddy_configuration')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("Caddy runs the checkout's configuration files", result.stdout)
+        self.assertFalse([call for call in self.caddy_calls() if ' up ' in f' {call} '], self.caddy_calls())
+
+    def test_givenCaddyConfigurationChangedOrUnreadable_whenApplied_thenCaddyIsRecreatedAndVerified(self):
+        cases = {
+            'a changed site file (Linux keeps the old file)': ({'hookrelay-site.caddy': '# the release before\n'}, True),
+            'a changed snippet': ({'edge-hardening.caddy': '# the release before\n'}, True),
+            'a file the container no longer shows (Docker Desktop)': ({'Caddyfile': None}, True),
+            'Caddy not running': (None, False),
+        }
+        for label, (changes, running) in cases.items():
+            with self.subTest(label):
+                # Given
+                shutil.rmtree(self.state / 'caddy-mounted', ignore_errors=True)
+                (self.state / 'docker.log').unlink(missing_ok=True)
+                self.caddy_checkout(changes, running=running)
+
+                # When
+                result = self.run_function('apply_caddy_configuration')
+
+                # Then: compared, recreated (Compose sees no change of the caddy service), compared again
+                self.assertEqual(0, result.returncode, result.stderr)
+                calls = self.caddy_calls()
+                recreations = [call for call in calls if call.endswith('up --detach --wait --wait-timeout 300 --no-deps --force-recreate caddy')]
+                self.assertEqual(1, len(recreations), calls)
+                compared = [index for index, call in enumerate(calls) if ' exec -T caddy sha256sum ' in call]
+                self.assertEqual(2, len(compared), calls)
+                self.assertLess(compared[0], calls.index(recreations[0]))
+                self.assertGreater(compared[1], calls.index(recreations[0]))
+                self.assertIn('/etc/caddy/snippets/edge-hardening.caddy', calls[compared[1]])
+                self.assertIn('recreating Caddy', result.stdout)
+                self.assertIn("Caddy recreated with the checkout's configuration files", result.stdout)
+
+    def test_givenRecreatedCaddyStillWithoutTheCheckoutsFiles_whenApplied_thenTheDeploymentFails(self):
+        # Given: the recreation leaves the old files mounted
+        self.caddy_checkout({'hookrelay-site.caddy': '# the release before\n'})
+        (self.state / 'caddy-recreate-stale').write_text('')
+
+        # When
+        result = self.run_function('apply_caddy_configuration')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn("the recreated Caddy has not mounted the checkout's configuration files", result.stderr)
+
+    def test_givenCaddyFailsToStartAfterItsRecreation_whenApplied_thenTheDeploymentFailsNamingCaddy(self):
+        # Given
+        self.caddy_checkout({'hookrelay-site.caddy': '# the release before\n'})
+        (self.state / 'caddy-recreate-fails').write_text('')
+
+        # When
+        result = self.run_function('apply_caddy_configuration')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('caddy did not start after its recreation', result.stderr)
+
+    def test_givenCaddyServiceWithoutFileMounts_whenApplied_thenTheDeploymentFails(self):
+        cases = {'no bind mount': [{'type': 'volume', 'source': 'caddy_data', 'target': '/data'}],
+                 'a bind mount of a directory': [{'type': 'bind', 'source': '/', 'target': '/etc/caddy'}]}
+        for label, mounts in cases.items():
+            with self.subTest(label):
+                # Given
+                shutil.rmtree(self.state / 'caddy-mounted', ignore_errors=True)
+                self.caddy_checkout(mounts=mounts)
+
+                # When
+                result = self.run_function('apply_caddy_configuration')
+
+                # Then: refused before anything is compared or recreated
+                self.assertEqual(1, result.returncode)
+                self.assertIn("the caddy service's configuration mounts could not be read", result.stderr)
+                self.assertFalse([call for call in self.caddy_calls() if 'caddy' in call.split()], self.caddy_calls())
+
+    def test_givenDeployScript_whenRead_thenCaddyIsAppliedAfterTheStackStartsAndBeforeTheSmoke(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+
+        # Then: in every mode, after start_stack (whose `up` may have recreated Caddy already) and before
+        # the smoke, which then proves the edge answers with the applied files
+        main = text.split('\ncheck_environment_file\n', 1)[1]
+        self.assertEqual(1, main.count('\napply_caddy_configuration\n'))
+        self.assertLess(main.index('\nstart_stack\n'), main.index('\napply_caddy_configuration\n'))
+        self.assertLess(main.index('\napply_caddy_configuration\n'), main.index('\nsmoke\n'))
+        self.assertLess(main.index('\napply_caddy_configuration\n'), main.index('if $recreate_postgres || $recreate_keycloak; then'))
+
     # ==================== RELOAD (review L2) ====================
 
     def test_givenAnyStartMode_whenTheStackStarts_thenPrometheusAndAlertmanagerAreSignalledLast(self):

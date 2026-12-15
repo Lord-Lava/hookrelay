@@ -3843,6 +3843,30 @@ readiness check on a single instance (changes D-11). Caddy's own 413, 502 and 50
 of the edge headers and carry `Server: Caddy` (measured the same day); a follow-up gives them the
 edge headers.
 
+**Amendment (2026-12-15, follow-up of R9.2-D2): `deploy.sh` applies Caddy's configuration files.** Caddy
+reads its configuration only when it starts (`admin off`), and every file of `deploy/caddy/` is a
+single-file bind mount. A checkout replaces a changed file with a new one, while the running
+container keeps the file it was created with (on Linux; Docker Desktop shows the path as missing),
+and `docker compose up` sees no change of the `caddy` service, so a release that changes only
+`deploy/caddy/` used to leave the edge on the previous configuration until a manual restart.
+`deploy.sh` now runs `apply_caddy_configuration` after the stack has started, in every mode: it
+reads the `caddy` service's bind mounts from `docker compose config`, compares the SHA-256 of each
+checkout file with the SHA-256 of the file the running container has mounted (`sha256sum` inside the
+container), and on a difference, or when the mounted files cannot be read, recreates Caddy
+(`up --no-deps --force-recreate caddy`). A recreated container mounts the current files and Caddy
+reads them as it starts; the comparison must then hold, and the smoke that follows proves the edge
+answers. Unchanged files cause no restart. The staging runner's `--upgrade` compares again after its
+deployment, under the host's deployment lock: for a candidate whose `deploy.sh` has this step a
+difference fails the upgrade, and only for an earlier candidate does the runner recreate Caddy itself
+(a compatibility path until no candidate of its release table predates v0.4.1). Limit: a file edited in place on the
+host (the same inode) is visible in the container with the same hash although Caddy has not read it,
+so it is not detected; deployments use a clean checkout. Alternatives rejected: enabling Caddy's
+admin API for `caddy reload` (a local control endpoint the edge does not otherwise need); mounting
+the directory instead of single files (a directory mount shows new files at once, but Caddy still
+reads them only at start, so a restart is needed either way, and the mounted set would no longer be
+the reviewed list of files); always recreating Caddy (a few seconds of edge downtime on every
+deployment).
+
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 
 **Status.** Accepted (plan decision D-13, rulings X-10 and X-19). Written by remediation step R8.4

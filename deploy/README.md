@@ -195,10 +195,16 @@ old table stays in force until the new one replaces it. Checking out an older re
 `/opt/hookrelay` needs the same reload; `deploy.sh --rollback` changes images only, not the checkout.
 
 A release can change Caddy's configuration files (`deploy/caddy/`) without changing the `caddy`
-service of `compose.prod.yml` (v0.4.1 does). `deploy.sh` then leaves the running Caddy as it is, and
-Caddy reads its configuration only when it starts (its admin API is off), so restart it once after
-the deployment: `docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml restart caddy`
-(that release's notes list the step and its check).
+service of `compose.prod.yml` (v0.4.1 does). Caddy reads its configuration only when it starts (its
+admin API is off), and each file is a single-file bind mount that keeps the file the container was
+created with, so `docker compose up` alone leaves the edge on the old files. Since v0.4.1 `deploy.sh`
+compares the SHA-256 of every file the running Caddy has mounted with the checkout's after the stack
+has started, and recreates Caddy when one differs (the edge is unreachable for a few seconds): it
+prints "Caddy recreated with the checkout's configuration files (deploy/caddy)", or "Caddy runs the
+checkout's configuration files" when nothing changed. Keep the checkout clean: a file edited in
+place on the host is not detected. Deploying a checkout of a release before v0.4.1, whose `deploy.sh`
+does not do this, needs one manual restart after the deployment when `deploy/caddy/` differs:
+`docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml restart caddy`.
 
 **Mandatory upgrade: the release that adds monitoring (ADR-040).** Its `deploy.sh` refuses until all
 of these are done, so do them in this order right after checking the release out. Step 2 is the

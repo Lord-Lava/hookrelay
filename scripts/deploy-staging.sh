@@ -2374,7 +2374,51 @@ printf 'host firewall reloaded from the checkout and verified\n'
 REMOTE
   ssh -n "$APP_VM" true
   ssh "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/unlock.sh' < "$HR_STAGING_HOST_AGEKEY"
+  apply_caddy_configuration_on_host
   verify_section13
+}
+
+# After an upgrade's deployment: Caddy reads its configuration files only when it starts (admin API
+# off), each file is a single-file bind mount that keeps the file the container was created with, and
+# `up` does not recreate Caddy when only deploy/caddy/ changed (R9.2-D2 follow-up). The SHA-256 of every
+# file the running Caddy has mounted is compared with the checkout's, under the host's deployment lock.
+# A candidate whose deploy.sh has apply_caddy_configuration (v0.4.1 and later) must already have applied
+# them, so a difference fails the upgrade (a defect of that deploy.sh, which a recreation here would
+# hide). Compatibility path, for an earlier candidate only: Caddy is recreated and compared again. Owner:
+# the staging runner; remove the recreation once no candidate of RELEASE_TABLE predates v0.4.1.
+apply_caddy_configuration_on_host() {
+  remote_script "$APP_VM" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+cd /opt/hookrelay
+compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml -f deploy/compose.alert-private.yml "$@"; }
+current() {
+  local mounts expected actual
+  mounts=$(compose config --format json | python3 -I -c 'import json,os,sys
+v=[(m["source"],m["target"]) for m in json.load(sys.stdin)["services"]["caddy"].get("volumes") or [] if m.get("type")=="bind"]
+if not v or not all(os.path.isfile(s) and not any(c.isspace() for c in s+t) for s,t in v): sys.exit(1)
+print("\n".join(s+"\t"+t for s,t in v))') || { echo "the caddy service's configuration mounts could not be read" >&2; exit 1; }
+  expected=$(while IFS=$'\t' read -r source target; do printf '%s  %s\n' "$(sha256sum <"$source" | cut -d ' ' -f 1)" "$target"; done <<< "$mounts")
+  # shellcheck disable=SC2046 # one word per target; no white space (checked above)
+  actual=$(compose exec -T caddy sha256sum $(cut -f 2 <<< "$mounts") 2>/dev/null) || return 1
+  [ "$actual" = "$expected" ]
+}
+# The lock deploy.sh and unlock.sh hold: no other deployment changes the stack meanwhile.
+exec 9>/run/lock/hookrelay-deploy.lock
+flock -n 9 || { echo "another deployment is running" >&2; exit 1; }
+if current; then
+  echo "Caddy runs the checkout's configuration files (deploy/caddy)"
+  exit 0
+fi
+if grep -qxF 'apply_caddy_configuration() {' deploy/bin/deploy.sh; then
+  echo "deploy.sh left Caddy on configuration files other than the checkout's (deploy/caddy): its apply_caddy_configuration failed to apply them" >&2
+  exit 1
+fi
+echo "Caddy's mounted configuration files differ from the checkout's (a candidate before v0.4.1): recreating Caddy"
+compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate caddy
+current || { echo "the recreated Caddy has not mounted the checkout's configuration files" >&2; exit 1; }
+echo "Caddy recreated with the checkout's configuration files (deploy/caddy)"
+REMOTE
 }
 
 upgrade_deployment() {
