@@ -1,0 +1,91 @@
+// The marketing site's part of the rebrand rehearsal (plan MW.2 scope and MW.1 acceptance criterion 3;
+// maintainer review F05): builds the site with a sentinel brand and proves that the built output no
+// longer names the current product or its domain in any spelling. MW.1 joins it to the repo-wide
+// rehearsal; until then it runs here, in the gates' job.
+//
+// Usage (from marketing-site/, after npm ci): node scripts/rebrand-test.ts
+//
+// It copies marketing-site/ (without its installed and generated trees) into build/rebrand/, links
+// node_modules, rewrites the copy's src/config/site.ts to the sentinel values (the brand object
+// only), runs `astro build` there and scans every text file of the result. It fails when the old
+// brand appears, when the sentinel does not, or when the rewrite changed nothing. The only spellings
+// allowed to stay are those inside a contract listing (data-source), whose bytes are the released
+// contract's own and change only with a newer contract release.
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { brand } from '../src/config/site.ts';
+import { codeBlocks } from './lib/text.ts';
+import { report } from './lib/dist.ts';
+
+export const SENTINEL = { productName: 'Sentinelbrand', wordmark: 'Sentinelbrand', domain: 'sentinel-brand.example' };
+
+const SITE = path.resolve(import.meta.dirname, '..');
+const SKIPPED = new Set(['node_modules', 'dist', 'build', '.astro', 'test-results']);
+const TEXT = /\.(?:html|js|css|json|svg|txt|xml)$|\/_headers$/;
+
+/** site.ts with the brand object's current values replaced by the sentinel's. */
+export function rewriteBrand(source: string): string {
+  const start = source.indexOf('export const brand = {');
+  const end = source.indexOf('} as const;', start);
+  if (start < 0 || end < 0) throw new Error('src/config/site.ts has no brand object');
+  const block = source.slice(start, end)
+    .replace(`productName: '${brand.productName}'`, `productName: '${SENTINEL.productName}'`)
+    .replace(`wordmark: '${brand.wordmark}'`, `wordmark: '${SENTINEL.wordmark}'`)
+    .replace(`domain: '${brand.domain}'`, `domain: '${SENTINEL.domain}'`);
+  return source.slice(0, start) + block + source.slice(end);
+}
+
+/** Every spelling of the current brand: the name, its hyphenated, spaced and joined forms, the domain. */
+export function oldBrandPattern(): RegExp {
+  const words = brand.productName.split(/(?=[A-Z])/).map((word) => word.toLowerCase());
+  const name = words.join('[\\s_-]?');
+  const domain = brand.domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`${name}|${domain}`, 'gi');
+}
+
+/** Old-brand findings in one built file; text inside contract listings is the contract's own. */
+export function findings(file: string, text: string): string[] {
+  let scanned = text;
+  if (file.endsWith('.html')) {
+    for (const block of codeBlocks(text).filter((code) => code.source !== null)) scanned = scanned.split(block.text).join(' ');
+  }
+  return [...scanned.matchAll(oldBrandPattern())].map((match) => `${file}: old brand "${match[0]}"`);
+}
+
+function files(directory: string, root = directory): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(directory, entry.name);
+    return entry.isDirectory() ? files(full, root) : [`/${path.relative(root, full).split(path.sep).join('/')}`];
+  });
+}
+
+if (import.meta.main) {
+  const work = path.join(SITE, 'build', 'rebrand');
+  const copy = path.join(work, 'marketing-site');
+  rmSync(work, { recursive: true, force: true });
+  mkdirSync(copy, { recursive: true });
+  for (const entry of readdirSync(SITE)) {
+    if (!SKIPPED.has(entry)) cpSync(path.join(SITE, entry), path.join(copy, entry), { recursive: true });
+  }
+  symlinkSync(path.join(SITE, 'node_modules'), path.join(copy, 'node_modules'), 'dir');
+  const config = path.join(copy, 'src', 'config', 'site.ts');
+  const original = readFileSync(config, 'utf8');
+  const rewritten = rewriteBrand(original);
+  const problems: string[] = [];
+  if (rewritten === original) problems.push('rebrand-test: the rewrite changed nothing in src/config/site.ts');
+  writeFileSync(config, rewritten);
+  const build = spawnSync(path.join(copy, 'node_modules', '.bin', 'astro'), ['build', '--silent'], { cwd: copy, stdio: 'inherit', env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' } });
+  if (build.status !== 0) problems.push(`rebrand-test: the sentinel build failed (${build.status})`);
+  const dist = path.join(copy, 'dist');
+  let sentinelSeen = false;
+  if (existsSync(dist)) {
+    for (const file of files(dist).filter((name) => TEXT.test(name))) {
+      const text = readFileSync(path.join(dist, file), 'utf8');
+      if (text.includes(SENTINEL.productName)) sentinelSeen = true;
+      problems.push(...findings(file, text));
+    }
+  }
+  if (!sentinelSeen) problems.push('rebrand-test: the sentinel brand appears nowhere in the build');
+  process.exitCode = report('rebrand-test', problems);
+}
