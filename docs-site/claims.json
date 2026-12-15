@@ -606,6 +606,28 @@
       ]
     },
     {
+      "id": "sender-edge-outcome",
+      "text": "When sending an event with an Idempotency-Key gets no 202, after a timeout, a lost connection, a 500, or a 502 or 504 from the edge, the outcome is unknown: send the same request again with the same key, and the API answers with the original event and Idempotent-Replayed: true if it was committed, or accepts it now if it was not.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": [
+          "openapi.yaml#/paths/~1v1~1events/post/responses",
+          "openapi.yaml#/components/responses/ServiceUnavailable/description",
+          "openapi.yaml#/info/description"
+        ],
+        "tests": [
+          "EventIngestionIntegrationTest",
+          "DatabaseSocketTimeoutIntegrationTest",
+          "DatabaseShutdownIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+      ],
+      "since": "0.4.1"
+    },
+    {
       "id": "sender-503-not-stored",
       "text": "A 503 problem document from the API itself, with Retry-After, means that this request stored no event: send the same request again, with the same Idempotency-Key, after the seconds that Retry-After gives.",
       "status": "published",
@@ -623,6 +645,28 @@
         "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
         "docs-site/src/content/docs/changelog/v0.3.2.md"
       ]
+    },
+    {
+      "id": "sender-any-503-not-stored",
+      "text": "A 503 problem document with Retry-After, from the API itself or from the edge in front of it when no API instance is ready, means that this request stored no event: send the same request again, with the same Idempotency-Key, after the seconds that Retry-After gives.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": [
+          "openapi.yaml#/components/responses/ServiceUnavailable/description",
+          "openapi.yaml#/info/description"
+        ],
+        "tests": [
+          "PoolExhaustionHttpIntegrationTest",
+          "DatabaseUnavailabilityTest",
+          "DatabaseSocketTimeoutIntegrationTest",
+          "DatabaseShutdownIntegrationTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/events-and-idempotency.mdx"
+      ],
+      "since": "0.4.1"
     },
     {
       "id": "history-lifetime",
@@ -724,6 +768,20 @@
       "pages": [
         "docs-site/src/content/docs/api/request-ids.mdx"
       ]
+    },
+    {
+      "id": "edge-responses",
+      "text": "Responses of the public edge in front of the API carry no problem body and no X-Request-Id: 404 for the management and internal paths the edge blocks, 413 for a request body above 1 MB, and 431 or 400 for request headers above 16 KB or a malformed request, all for requests that never reach the API; and 502 or 504 when the API is unreachable or does not answer in time, in which case the request may still have been processed. When no API instance is ready, the edge answers 503 itself with the API's database problem document and Retry-After, but without an X-Request-Id; that request never reached the API.",
+      "status": "published",
+      "timing": false,
+      "evidence": {
+        "contract": "openapi.yaml#/info/description",
+        "tests": []
+      },
+      "pages": [
+        "docs-site/src/content/docs/api/request-ids.mdx"
+      ],
+      "since": "0.4.1"
     },
     {
       "id": "retry-intervals",

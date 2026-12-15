@@ -3776,6 +3776,29 @@ not with it first, Caddy's bridge could not in either order, and Keycloak still 
 address on TCP 465. After the review fixes `drill-ci.sh` passed again, with and without Keycloak,
 and found the repository free of the new timeline each time. Not yet on a host (R9.2, GD-4).
 
+**Amendment (2026-12-15): Caddy's own 503 (defect R9.2-D2, maintainer decision 181).** With no
+ready upstream (readiness `DOWN`, for example during a database outage, a shutdown or a start),
+the API site's `reverse_proxy` fails with 503 before forwarding anything, and Caddy used to answer
+it body-less, without `Retry-After`. `hookrelay-site.caddy` now has one `handle_errors 503` route
+that answers the API's database problem (`type`, `title`, `status`, `detail` of
+`common/DatabaseUnavailability.java`, without `timestamp` and `instance`) with `Retry-After: 2`,
+`Cache-Control: no-store` and the edge headers, which Caddy's error routes start without. A 503 of
+the backend is its response, not an error, and passes through unchanged; Caddy's own 502 and 504
+(the request may have been processed) and other statuses are not matched and keep Caddy's
+answer. Consequence: a server with error routes logs every error at DEBUG (Caddy 2.11.9, checked
+against the pinned image on all three sites), so the global loggers of both Caddyfiles change: a
+logger `edge-errors` takes the `http.log.error` namespace at DEBUG with the redaction that the
+default logger had (the earlier paragraphs' "default logger" for those entries is this logger
+now), and the default logger excludes it. Rule `caddy-edge` requires the route and the loggers,
+rule `caddy-validate` checks the `caddy adapt` output of both Caddyfiles, and the live smoke's
+`live-edge-own-503` stops the backend and checks the answer. Alternatives rejected: no change (C3
+is judged at the backend listener, so this is not a criterion fix, but clients of the edge got a
+503 without the contract's body); a fallback upstream that answers the problem (no Caddy error, but
+an internal listener and its health check only to avoid an error route); routing without the
+readiness check on a single instance (changes D-11). Caddy's own 413, 502 and 504 still carry none
+of the edge headers and carry `Server: Caddy` (measured the same day); a follow-up gives them the
+edge headers.
+
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 
 **Status.** Accepted (plan decision D-13, rulings X-10 and X-19). Written by remediation step R8.4

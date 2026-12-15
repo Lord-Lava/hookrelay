@@ -78,9 +78,15 @@ info:
     public edge in front of the API and carry no problem body and no X-Request-Id: 404 for the
     management and internal paths the edge blocks, 413 for a request body above 1 MB, and 431 or
     400 for request headers above 16 KB or a malformed request, all for requests that never reach
-    the API; and 502, 503 or 504 when the API is unreachable or does not answer within the edge's
+    the API; and 502 or 504 when the API is unreachable or does not answer within the edge's
     response timeout, in which case the request may still have been processed, so repeat an event
-    or a replay with the same Idempotency-Key.
+    or a replay with the same Idempotency-Key. When no API instance is ready to take requests (for
+    example while the database is unavailable), the edge answers 503 itself, like the API's
+    database 503 (components.responses.ServiceUnavailable): application/problem+json with type,
+    title, status and detail (no timestamp or instance), Retry-After (2) and Cache-Control:
+    no-store, but no X-Request-Id; the detail is the same whatever made the API unavailable.
+    That request never reached the API, so nothing of it was stored: send it again after
+    Retry-After seconds, with the same Idempotency-Key.
     Delivery history: GET /v1/deliveries, GET /v1/deliveries/{deliveryId} with its
     attempts and cycles, and GET /v1/events/{eventId}/deliveries read the authenticated project's
     deliveries; GET /v1/events/{eventId}/deliveries is how a client finds the delivery IDs of an
@@ -129,7 +135,16 @@ info:
     /actuator/* and for the console paths (/v1/console/... in any spelling), the request_body
     limit of 1MB, max_header_size 16KB, the automatic HTTP-to-HTTPS redirect on port 80 (which,
     like Caddy's 431 and 400, carries no Strict-Transport-Security), and the reverse proxy's 502,
-    503 and 504. The retention job is disabled by default, so a
+    503 and 504. The 503 is the one Caddy generates when no upstream passes the readiness check
+    (health_uri /actuator/health/readiness on the management port; defect R9.2-D2): its
+    handle_errors route answers the ServiceUnavailable problem with Retry-After and the edge's
+    headers, while a 503 that the backend itself sends passes through unchanged and the 502 and
+    504 stay body-less. Caddy answers its own errors without the main route's headers: the 503
+    route sets them again, but the 413, 502 and 504, which no error route matches, get Caddy's
+    default answer with no Strict-Transport-Security, X-Content-Type-Options or Referrer-Policy and
+    with Server: Caddy (measured with the pinned Caddy 2.11.9 on 2026-12-15). The statement above
+    that the edge adds Strict-Transport-Security to every response is therefore not yet true for
+    those three; a follow-up gives them the edge headers. The retention job is disabled by default, so a
     deployment without it keeps events, and their history, until it is enabled. Requests that
     match no operation are described in full by the x-unmatched-requests extension at the end of
     this document, the console's included.

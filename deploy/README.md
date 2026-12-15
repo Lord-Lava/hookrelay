@@ -93,13 +93,19 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
   404 for `/actuator` and `/actuator/*`, and proxies only to `backend:8080`. It replaces
   `X-Forwarded-For`, `-Proto` and `-Host` and deletes every other forwarded header a client could
   send (`X-Forwarded-Prefix`, `-Port`, `-Ssl`, `Forwarded`, `X-Real-IP`), because the `prod` profile
-  trusts forwarded headers. It routes only to a ready backend (readiness on 9090, every 5 s). Its
+  trusts forwarded headers. It routes only to a ready backend (readiness on 9090, every 5 s); with no
+  ready backend it answers 503 itself with the API's database problem document, `Retry-After: 2` and
+  `Cache-Control: no-store` (the `handle_errors 503` route of `hookrelay-site.caddy`, R9.2-D2), while a
+  503 of the backend passes through unchanged and its own 502 and 504 stay body-less. Its
   access log deletes `X-Api-Key`, `Authorization`, `Proxy-Authorization` and cookies, and replaces
   credential query values (Keycloak's action tokens, `id_token_hint` and the others listed in
-  `snippets/edge-hardening.caddy`) with `REDACTED`. Its default logger (the global `log` option of
-  both Caddyfiles), which writes Caddy's error entry of a failed proxy request with the request's
-  URI and headers whenever an upstream is down, deletes the same headers and the `Referer` and
-  replaces every query value either site's access log redacts (PR #53 review). Its admin API is off: a configuration change is a container restart.
+  `snippets/edge-hardening.caddy`) with `REDACTED`. Its global logger `edge-errors` (both
+  Caddyfiles), which writes Caddy's error entry of a failed proxy request with the request's URI and
+  headers whenever an upstream is down, deletes the same headers and the `Referer` and replaces every
+  query value either site's access log redacts (PR #53 review); the default logger leaves those
+  entries to it and carries the same redaction. The error routes of the API site make Caddy log
+  every error of the server at DEBUG, so `edge-errors` takes the `http.log.error` namespace at
+  DEBUG; its entries therefore show `"level":"debug"`, and they include the request-body-cap 413s. Its admin API is off: a configuration change is a container restart.
 - The dashboard (step F.3, [Dashboard](#dashboard-step-f3)) is the container `frontend`: the
   Next.js server of `frontend/`, on `edge` only (`.40`), reachable only from Caddy's dashboard site
   `HOOKRELAY_DASHBOARD_HOST`. Nothing waits for it, and the API and sign-in hosts work without it.
@@ -187,6 +193,12 @@ Without the reload `deploy.sh` stops before any container changes: "the loaded h
 this checkout's deploy/egress/hookrelay-egress.nft". The reload is one `nft -f` transaction, so the
 old table stays in force until the new one replaces it. Checking out an older release in
 `/opt/hookrelay` needs the same reload; `deploy.sh --rollback` changes images only, not the checkout.
+
+A release can change Caddy's configuration files (`deploy/caddy/`) without changing the `caddy`
+service of `compose.prod.yml` (v0.4.1 does). `deploy.sh` then leaves the running Caddy as it is, and
+Caddy reads its configuration only when it starts (its admin API is off), so restart it once after
+the deployment: `docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml restart caddy`
+(that release's notes list the step and its check).
 
 **Mandatory upgrade: the release that adds monitoring (ADR-040).** Its `deploy.sh` refuses until all
 of these are done, so do them in this order right after checking the release out. Step 2 is the

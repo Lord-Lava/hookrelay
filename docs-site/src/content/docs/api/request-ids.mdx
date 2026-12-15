@@ -5,6 +5,7 @@ since: 0.3.1
 ---
 
 import Claim from '../../../components/Claim.astro';
+import Since from '../../../components/Since.astro';
 import ComponentHeader from '../../../components/reference/ComponentHeader.astro';
 import OperationParameters from '../../../components/reference/OperationParameters.astro';
 
@@ -13,12 +14,27 @@ included:
 
 <ComponentHeader name="RequestId" />
 
+<Since until="0.4.1">
+
 Two kinds of response do not come from the API, and carry neither the header nor a problem body:
 
 - <Claim id="edge-limits" />
 - Responses of the API's HTTP server to a request it refuses before routing: a path with an
   encoded slash, an encoded NUL character or a malformed escape, or a `TRACE` request, answered
   with `400` or `405`.
+
+</Since>
+<Since version="0.4.1">
+
+Two kinds of response do not come from the API and carry no `X-Request-Id` header; only the edge's
+own `503` carries a problem body:
+
+- <Claim id="edge-responses" />
+- Responses of the API's HTTP server to a request it refuses before routing: a path with an
+  encoded slash, an encoded NUL character or a malformed escape, or a `TRACE` request, answered
+  with `400` or `405`.
+
+</Since>
 
 Every operation also accepts the header from you:
 

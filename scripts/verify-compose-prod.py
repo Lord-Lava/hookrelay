@@ -156,7 +156,7 @@ with its volumes:
   live-broker-policies        rabbitmqctl import_definitions applies the two queue policies
   live-error-log-redaction    with Keycloak stopped, sign-in requests with synthetic credentials in the
                               query string and a Referer answer 502/503/504; Caddy's error entries of the
-                              sign-in host (the default logger, PR #53 review DEPLOY 1) carry none of them
+                              sign-in host (the global logger edge-errors, PR #53 review DEPLOY 1) carry none of them
   live-dashboard-edge         the dashboard host (FRONTEND_PLAN step F.3): /healthz through Caddy answers 200
                               with HSTS, nosniff, one Referrer-Policy same-origin, a nonce CSP with
                               frame-ancestors 'none' and no Server or Via; favicon.ico (not seen by the
@@ -174,13 +174,18 @@ with its volumes:
                               /run/secrets, no secret variable, and the image's NODE_OPTIONS heap cap
   live-error-log-redaction    with the frontend and Keycloak stopped, a callback and a login action with
                               synthetic credentials in the query string (and a Referer on the dashboard host)
-                              answer 502/503/504; Caddy's error log (the default logger, PR #53 review
-                              DEPLOY 1) has entries of both hosts and none of the values
+                              answer 502/503/504; Caddy's error log (the global logger edge-errors, PR #53
+                              review DEPLOY 1) has entries of both hosts and none of the values
   live-email-one-mail         after every journey the fake provider holds exactly one message: the
                               security notice of a machine-API signing-secret rotation, to the smoke
                               organization's one verified owner (seeded by SQL) alone, without a secret
                               of the run; email_messages has that one row, SENT, and none waiting
                               (docs/EMAIL_PLAN.md E3, review L7)
+  live-edge-own-503           with the backend stopped, once Caddy's health check finds no ready upstream,
+                              POST /v1/events through Caddy answers Caddy's own 503 with the API's
+                              database problem (members of DatabaseUnavailability.java), Retry-After,
+                              Cache-Control no-store, HSTS, nosniff, Referrer-Policy no-referrer, no Server
+                              banner and no X-Request-Id (defect R9.2-D2, decision 181)
   live-no-secrets-in-logs     no generated secret or the API key appears in any container log
 Each assertion prints [PASS]/[FAIL]; the first failure stops the run and the rest are listed as NOT
 VERIFIED. Secret values are generated per run, kept in mode-0444 files of a 0700 temporary directory
@@ -425,6 +430,17 @@ KEYCLOAK_VAULT_FILE = f'{KEYCLOAK_VAULT_DIR}/hookrelay_smtp-password'
 FINGERPRINT = re.compile(r'\b[0-9A-F]{64}\b')
 PINNED_IMAGE = re.compile(r'^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$')
 APPLICATION_BODY_CAP = 270_336
+# The API's database 503 (common/DatabaseUnavailability.java, components.responses.ServiceUnavailable):
+# the edge answers its own 503 (no healthy upstream) with the same problem members and Retry-After
+# (defect R9.2-D2, maintainer decision 181); the constants are read from the Java source, so the edge
+# cannot drift from the API.
+DATABASE_UNAVAILABILITY = ROOT / 'backend' / 'src' / 'main' / 'java' / 'com' / 'hookrelay' / 'common' / 'DatabaseUnavailability.java'
+OWN_503_HEADERS = {'Content-Type': 'application/problem+json', 'Cache-Control': 'no-store',
+                   'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'}
+# Caddy logs every error of a server that has error routes at DEBUG (Caddy 2.11.9, checked against the
+# pinned image: the API site's handle_errors moves the error entries of all three sites there), so the
+# global options keep them visible through a logger of their own.
+ERROR_LOGGER_NAMESPACE = 'http.log.error'
 BOGONS_V4 = ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
              '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
              '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4')
@@ -1700,9 +1716,9 @@ def global_options_block(body):
 
 
 def log_filter_blocks(text):
-    """Extract top-level `log ... { ... }` blocks by brace matching."""
+    """Extract `log [name] { ... }` blocks by brace matching (the default logger and named ones)."""
     blocks = []
-    for match in re.finditer(r'^\s*log(?:\s+default)?\s*\{', text, re.MULTILINE):
+    for match in re.finditer(r'^\s*log(?:\s+[A-Za-z0-9_.-]+)?\s*\{', text, re.MULTILINE):
         start = match.end() - 1
         depth = 0
         for index in range(start, len(text)):
@@ -1750,18 +1766,149 @@ def check_global_options(text):
     require(re.search(r'max_header_size\s+\S+', text), 'servers max_header_size is not set')
     require(re.search(r'^\s*admin\s+off\s*$', text, re.MULTILINE), 'the admin API is not off')
     blocks = log_filter_blocks(text)
-    require(any(caddy_redacts_secrets(block) for block in blocks),
-            'the global log options do not redact X-Api-Key and credentials (default error log)')
+    require(blocks and all(caddy_redacts_secrets(block) for block in blocks),
+            'a global logger does not redact X-Api-Key and credentials (default and error logs)')
     # PR #53 review, DEPLOY 1: the error entry of a failed proxy request (logger http.log.error.logN)
-    # is written by this default logger, never by a site's access log, with the full request URI and
-    # headers, so it needs the union of the sites' redactions while an upstream is down.
-    require(any(re.search(r'request>headers>Referer\s+delete\b', block) for block in blocks),
-            'the global log options do not delete the Referer (default error log)')
+    # is written by a global logger, never by a site's access log, with the full request URI and
+    # headers, so every global logger needs the union of the sites' redactions while an upstream is down.
+    require(blocks and all(re.search(r'request>headers>Referer\s+delete\b', block) for block in blocks),
+            'a global logger does not delete the Referer (default and error logs)')
     missing = [key for key in ERROR_LOG_QUERY_KEYS
-               if not any(caddy_redacts_query(block, (key,)) for block in blocks)]
-    require(not missing, f'the global log options do not replace or delete the query values {missing} (default error '
-                         'log of a failed proxy request)')
+               if not all(caddy_redacts_query(block, (key,)) for block in blocks)]
+    require(blocks and not missing, f'a global logger does not replace or delete the query values {missing} '
+                                    '(default and error logs of a failed proxy request)')
+    # Error routes (the API site's own 503) make Caddy log every error of the server at DEBUG: one
+    # logger takes that namespace at DEBUG, and the default logger leaves it out (no duplicate entry).
+    namespace = re.escape(ERROR_LOGGER_NAMESPACE)
+    error_loggers = [block for block in blocks if re.search(rf'^\s*include\s+{namespace}\s*$', block, re.MULTILINE)]
+    require(len(error_loggers) == 1 and re.search(r'^\s*level\s+DEBUG\s*$', error_loggers[0], re.MULTILINE),
+            f'no single global logger that includes {ERROR_LOGGER_NAMESPACE} at level DEBUG (Caddy logs the errors of '
+            'a server with error routes at DEBUG, so the error entries of failed proxy requests would be lost)')
+    defaults = [block for block in blocks if re.match(r'\s*log\s*\{', block)]
+    require(len(defaults) == 1 and re.search(rf'^\s*exclude\s+{namespace}\s*$', defaults[0], re.MULTILINE),
+            f'the default logger does not exclude {ERROR_LOGGER_NAMESPACE} (the error logger writes those entries)')
     return found
+
+
+def api_database_problem(source=None):
+    """(problem members, Retry-After seconds) of the API's database 503, read from
+    DatabaseUnavailability.java; (None, None) when the constants are not found."""
+    text = source if source is not None else DATABASE_UNAVAILABILITY.read_text(encoding='utf-8')
+    detail = re.search(r'\bDETAIL\s*=\s*"([^"\\]+)"\s*;', text)
+    retry = re.search(r'\bRETRY_AFTER_SECONDS\s*=\s*(\d+)\s*;', text)
+    if not detail or not retry:
+        return None, None
+    return ({'type': 'about:blank', 'title': 'Service Unavailable', 'status': 503, 'detail': detail.group(1)},
+            int(retry.group(1)))
+
+
+def handle_errors_blocks(body):
+    """(arguments, inner text) of every `handle_errors [codes] { ... }` block of a site's lines."""
+    blocks = []
+    for match in re.finditer(r'^\s*handle_errors((?:[ \t]+\S+)*?)[ \t]*\{[ \t]*$', body, re.MULTILINE):
+        depth = 0
+        for index in range(match.end() - 1, len(body)):
+            if body[index] == '{' and (index + 1 == len(body) or body[index + 1] in '\n \t'):
+                depth += 1
+            elif body[index] == '}' and (index == 0 or body[index - 1] in '\n \t'):
+                depth -= 1
+                if depth == 0:
+                    blocks.append((match.group(1).split(), body[match.end():index]))
+                    break
+    return blocks
+
+
+def check_own_503(body, problem=None, retry_after=None):
+    """The API site's own 503 (defect R9.2-D2, decision 181): one handle_errors for status 503 only,
+    answering the API's database problem with Retry-After, Cache-Control no-store and the edge headers."""
+    if problem is None:
+        problem, retry_after = api_database_problem()
+    found = []
+
+    def require(condition, detail):
+        if not condition:
+            found.append(Violation('caddy-edge', detail))
+
+    if problem is None:
+        require(False, f'DETAIL or RETRY_AFTER_SECONDS not found in {DATABASE_UNAVAILABILITY.relative_to(ROOT)}')
+        return found
+    blocks = handle_errors_blocks(body)
+    require(len(blocks) == 1 and blocks[0][0] == ['503'],
+            f'handle_errors blocks {[arguments for arguments, _ in blocks]}, expected exactly one for status 503 '
+            '(Caddy\'s own 503 answers the API\'s database problem; 502, 504 and every other status keep Caddy\'s answer)')
+    if len(blocks) != 1:
+        return found
+    inner = blocks[0][1]
+    expected = dict(OWN_503_HEADERS, **{'Retry-After': str(retry_after)})
+    for name, value in expected.items():
+        require(re.search(rf'^\s*{re.escape(name)}\s+"{re.escape(value)}"\s*$', inner, re.MULTILINE),
+                f'Caddy\'s own 503 does not set {name} "{value}"')
+    hsts = re.search(r'Strict-Transport-Security\s+"max-age=(\d+);\s*includeSubDomains"', inner)
+    require(hsts and int(hsts.group(1)) >= 31_536_000,
+            'Caddy\'s own 503 does not set Strict-Transport-Security (error routes start without the edge headers)')
+    require(re.search(r'^\s*-Server\s*$', inner, re.MULTILINE), 'Caddy\'s own 503 does not remove the Server banner')
+    responds = re.findall(r'^\s*respond\s+`([^`]*)`\s+(\d{3})\s*$', inner, re.MULTILINE)
+    try:
+        bodies = [(json.loads(text), int(status)) for text, status in responds]
+    except ValueError:
+        bodies = []
+    require(bodies == [(problem, 503)],
+            f'Caddy\'s own 503 does not respond with exactly the API\'s database problem {problem} and status 503')
+    return found
+
+
+def adapted_own_503_problems(adapted, host, problem, retry_after):
+    """Problems of `caddy adapt` JSON for the own 503: the :443 server's error routes are exactly one
+    route for host, matching status 503 only, with the problem body, its headers and the edge headers,
+    and the global loggers take the error namespace as check_global_options requires."""
+    problems = []
+    servers = (((adapted.get('apps') or {}).get('http') or {}).get('servers') or {})
+    with_errors = {name: server for name, server in servers.items() if (server.get('errors') or {}).get('routes')}
+    if len(with_errors) != 1 or ':443' not in next(iter(with_errors.values())).get('listen', []):
+        return [f'servers with error routes {sorted(with_errors)}, expected only the :443 server']
+    routes = next(iter(with_errors.values()))['errors']['routes']
+    if len(routes) != 1 or routes[0].get('match') != [{'host': [host]}]:
+        return [f'error routes {[route.get("match") for route in routes]}, expected one route for host {host}']
+
+    def walk(node, matches):
+        for route in node.get('routes', []):
+            current = matches + [match.get('expression') for match in route.get('match', []) if 'expression' in match]
+            for handler in route.get('handle', []):
+                if handler.get('handler') == 'subroute':
+                    yield from walk(handler, current)
+                else:
+                    yield current, handler
+
+    handlers = list(walk({'routes': [dict(routes[0], match=[])]}, []))
+    expressions = sorted({tuple(matches) for matches, _ in handlers})
+    if expressions != [('{http.error.status_code} in [503]',)]:
+        problems.append(f'error handlers run under {expressions}, expected only {{http.error.status_code}} in [503]')
+    responses = [handler for _, handler in handlers if handler.get('handler') == 'static_response']
+    try:
+        bodies = [(json.loads(handler.get('body', '')), handler.get('status_code')) for handler in responses]
+    except ValueError:
+        bodies = []
+    if bodies not in ([(problem, 503)], [(problem, '503')]):
+        problems.append(f'static responses {bodies}, expected the API\'s database problem with status 503')
+    headers, deleted = {}, set()
+    for _, handler in handlers:
+        if handler.get('handler') == 'headers':
+            response = handler.get('response') or {}
+            headers.update({name: values for name, values in (response.get('set') or {}).items()})
+            deleted.update(response.get('delete') or [])
+    expected = dict(OWN_503_HEADERS, **{'Retry-After': str(retry_after),
+                                        'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'})
+    wrong = {name: headers.get(name) for name, value in expected.items() if headers.get(name) != [value]}
+    if wrong or 'Server' not in deleted:
+        problems.append(f'own 503 headers differ: {wrong}, Server deleted: {"Server" in deleted}')
+    logs = ((adapted.get('logging') or {}).get('logs') or {})
+    error_logs = [name for name, log in logs.items()
+                  if ERROR_LOGGER_NAMESPACE in (log.get('include') or []) and log.get('level') == 'DEBUG']
+    default = logs.get('default') or {}
+    if len(error_logs) != 1 or ERROR_LOGGER_NAMESPACE not in (default.get('exclude') or []):
+        problems.append(f'loggers taking {ERROR_LOGGER_NAMESPACE} at DEBUG {error_logs}, default excludes it: '
+                        f'{ERROR_LOGGER_NAMESPACE in (default.get("exclude") or [])}')
+    return problems
 
 
 def check_api_site(body):
@@ -1804,6 +1951,7 @@ def check_api_site(body):
                 f'client {header} is not removed before proxying')
     require(any(caddy_redacts_secrets(block) for block in log_filter_blocks(body)),
             'the site log does not redact X-Api-Key and credentials')
+    found += check_own_503(body)
     return found
 
 
@@ -2743,6 +2891,28 @@ def caddy_validate(image, caddy_dir):
         if result.returncode != 0 or 'Valid configuration' not in result.stdout + result.stderr:
             found.append(Violation('caddy-validate', f'caddy validate of {name} failed: '
                                                      f'{(result.stderr or result.stdout).strip()[-300:]}'))
+    problem, retry_after = api_database_problem()
+    for name in ('Caddyfile', 'Caddyfile.smoke'):
+        result = subprocess.run(
+            ['docker', 'run', '--rm', '--read-only', '--user', '10002:10002',
+             '--tmpfs', '/data:rw,uid=10002,gid=10002', '--tmpfs', '/config:rw,uid=10002,gid=10002',
+             '-v', f'{caddy_dir}:/etc/caddy:ro', '-e', 'HOOKRELAY_PUBLIC_HOST=api.example.com',
+             '-e', 'HOOKRELAY_AUTH_HOST=auth.example.com', '-e', 'HOOKRELAY_DASHBOARD_HOST=app.example.com',
+             '-e', 'ACME_EMAIL=operations@example.com', image,
+             'caddy', 'adapt', '--adapter', 'caddyfile', '--config', f'/etc/caddy/{name}'],
+            text=True, capture_output=True, check=False, timeout=120)
+        try:
+            adapted = json.loads(result.stdout) if result.returncode == 0 else None
+        except ValueError:
+            adapted = None
+        if adapted is None:
+            found.append(Violation('caddy-validate', f'caddy adapt of {name} failed: '
+                                                     f'{(result.stderr or result.stdout).strip()[-300:]}'))
+        elif problem is None:
+            found.append(Violation('caddy-validate', 'the API\'s database problem constants were not found'))
+        else:
+            found += [Violation('caddy-validate', f'caddy adapt of {name}: {detail}')
+                      for detail in adapted_own_503_problems(adapted, 'api.example.com', problem, retry_after)]
     return found
 
 
@@ -3230,7 +3400,7 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-dashboard-edge', 'live-dashboard-stash-cap', 'live-dashboard-log-redaction',
                    'live-frontend-hardening', 'live-monitoring', 'live-grafana', 'live-email-one-mail',
-                   'live-alert-routed', 'live-email-failure-signal', 'live-no-secrets-in-logs')
+                   'live-edge-own-503', 'live-alert-routed', 'live-email-failure-signal', 'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
 AUTH_HOST = 'auth.localhost'
@@ -3883,8 +4053,27 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
                  f'the API key HTTP {status_202}, the sign-in host HTTP {sign_in}')
 
 
+def own_503_problems(status, headers, body, problem, retry_after):
+    """How a response differs from Caddy's own 503 (check_own_503): an empty list when it matches."""
+    problems = []
+    if status != 503:
+        return [f'HTTP {status}, expected 503']
+    expected = {name.lower(): value for name, value in OWN_503_HEADERS.items()}
+    expected.update({'retry-after': str(retry_after), 'strict-transport-security': 'max-age=31536000; includeSubDomains'})
+    problems += [f'{name}: {headers.get(name)!r}, expected {value!r}' for name, value in expected.items()
+                 if headers.get(name) != value]
+    problems += [f'{name} present' for name in ('server', 'x-request-id') if name in headers]
+    try:
+        document = json.loads(body)
+    except ValueError:
+        document = None
+    if document != problem:
+        problems.append(f'body is not the API\'s database problem {problem}')
+    return problems
+
+
 def error_log_entries(caddy_log, values):
-    """Caddy's error-log entries (logger http.log.error.*, the default logger's) in caddy_log, and the
+    """Caddy's error-log entries (logger http.log.error.*, written by the global logger edge-errors) in caddy_log, and the
     sorted labels of the values that appear in one of them."""
     entries = [line for line in caddy_log.splitlines() if '"logger":"http.log.error.' in line]
     return entries, sorted(label for label, value in values.items() if value and any(value in entry for entry in entries))
@@ -3926,8 +4115,8 @@ def error_log_probe_matches(entries, marker, paths=ERROR_LOG_PROBES, host=AUTH_H
 
 
 def error_log_checks(live, helpers, report):
-    """PR #53 review, DEPLOY 1: while an upstream is down, Caddy's default logger (never a site's access
-    log) writes an error entry with the request's URI and headers. Keycloak is already stopped
+    """PR #53 review, DEPLOY 1: while an upstream is down, Caddy's global logger edge-errors (never a site's
+    access log) writes an error entry with the request's URI and headers. Keycloak is already stopped
     (live-api-without-keycloak); the frontend is stopped here, and every probe request on both hosts
     must produce an error entry matching this run's probe marker that carries none of the synthetic values."""
     live.compose('stop', 'frontend')
@@ -4643,10 +4832,31 @@ VALUES ('{SMOKE_ORGANIZATION_ID}', '{owner_id}', 'owner');""")
                             'without a secret of the run')
                          + f'; email_messages {outbox}, {waiting} waiting')
 
-            # Force a proxy error with X-Api-Key sent so Caddy's default/error logger is also verified.
+            # Force a proxy error with X-Api-Key sent so Caddy's error logger (edge-errors) is also verified.
             live.compose('stop', 'backend')
             proxy_error_status, _, _ = live.https(
                 'POST', '/v1/events', authenticated, {'eventType': 'smoke.proxy.error', 'data': {'synthetic': True}})
+            # Caddy's own 503 once its health check (every 5 s, 3 s timeout) finds no ready upstream; until
+            # then a request fails to dial the stopped backend (502).
+            problem, retry_after = api_database_problem()
+            observed_503 = {}
+
+            def edge_own_503(remaining):
+                status, headers, body = live.https(
+                    'POST', '/v1/events', authenticated, {'eventType': 'smoke.own.503', 'data': {'synthetic': True}},
+                    timeout=helpers.call_timeout(remaining))
+                observed_503.update(status=status, headers=headers, body=body)
+                return status == 503
+
+            helpers.poll_until(edge_own_503, 30, interval=1)
+            differences = (own_503_problems(observed_503.get('status'), observed_503.get('headers') or {},
+                                            observed_503.get('body') or b'', problem, retry_after)
+                           if problem else ['the API\'s database problem constants were not found'])
+            report.check('live-edge-own-503', not differences,
+                         'with the backend stopped, POST /v1/events through Caddy: '
+                         + ('; '.join(differences) if differences else
+                            f'Caddy\'s own 503 with the API\'s database problem, Retry-After {retry_after}, '
+                            'Cache-Control no-store and the edge headers, no Server or X-Request-Id'))
             # The stopped backend is also the smoke's alert (ADR-040): before the log scan below, so
             # Alertmanager's failed delivery to the smoke relay is scanned too.
             alert_routing_check(live, helpers, report)

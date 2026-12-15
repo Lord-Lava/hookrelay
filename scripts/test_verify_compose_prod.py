@@ -278,6 +278,32 @@ COMPLIANT_CADDYFILE = '''{
 \temail {$ACME_EMAIL}
 \tadmin off
 \tlog {
+\t\texclude http.log.error
+\t\tformat filter {
+\t\t\trequest>headers>X-Api-Key delete
+\t\t\trequest>headers>Authorization delete
+\t\t\trequest>headers>Proxy-Authorization delete
+\t\t\trequest>headers>Cookie delete
+\t\t\trequest>headers>Referer delete
+\t\t\tresp_headers>Set-Cookie delete
+\t\t\trequest>uri query {
+\t\t\t\treplace code REDACTED
+\t\t\t\treplace state REDACTED
+\t\t\t\treplace session_state REDACTED
+\t\t\t\treplace iss REDACTED
+\t\t\t\treplace key REDACTED
+\t\t\t\treplace session_code REDACTED
+\t\t\t\treplace client_data REDACTED
+\t\t\t\treplace nonce REDACTED
+\t\t\t\treplace id_token_hint REDACTED
+\t\t\t\treplace login_hint REDACTED
+\t\t\t}
+\t\t\twrap json
+\t\t}
+\t}
+\tlog edge-errors {
+\t\tinclude http.log.error
+\t\tlevel DEBUG
 \t\tformat filter {
 \t\t\trequest>headers>X-Api-Key delete
 \t\t\trequest>headers>Authorization delete
@@ -333,6 +359,18 @@ COMPLIANT_CADDYFILE = '''{
 \t\theader_up -Forwarded
 \t\thealth_uri /actuator/health/readiness
 \t\thealth_port 9090
+\t}
+\thandle_errors 503 {
+\t\theader {
+\t\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"
+\t\t\tX-Content-Type-Options "nosniff"
+\t\t\t-Server
+\t\t\tReferrer-Policy "no-referrer"
+\t\t\tContent-Type "application/problem+json"
+\t\t\tRetry-After "2"
+\t\t\tCache-Control "no-store"
+\t\t}
+\t\trespond `{"type":"about:blank","title":"Service Unavailable","status":503,"detail":"Database is temporarily unavailable"}` 503
 \t}
 \tlog {
 \t\toutput stdout
@@ -3716,6 +3754,245 @@ class LiveAssertionListTest(unittest.TestCase):
 
         # Then
         self.assertEqual([], duplicates)
+
+
+# The API's database 503 that Caddy's own 503 repeats (DatabaseUnavailability.java).
+DATABASE_PROBLEM = {'type': 'about:blank', 'title': 'Service Unavailable', 'status': 503,
+                    'detail': 'Database is temporarily unavailable'}
+OWN_503_BLOCK_START = '\thandle_errors 503 {\n'
+# The error routes and loggers of `caddy adapt` of deploy/caddy/Caddyfile in the pinned Caddy 2.11.9
+# image (host api.example.com), trimmed to what adapted_own_503_problems reads.
+ADAPTED_ERRORS = json.loads(r'''{"routes": [{"match": [{"host": ["api.example.com"]}], "handle": [{"handler": "subroute", "routes": [{"handle": [{"handler": "subroute", "routes": [{"handle": [{"handler": "headers", "response": {"deferred": true, "delete": ["Server", "Via"], "set": {"Strict-Transport-Security": ["max-age=31536000; includeSubDomains"], "X-Content-Type-Options": ["nosniff"]}}}, {"handler": "headers", "response": {"set": {"Cache-Control": ["no-store"], "Content-Type": ["application/problem+json"], "Referrer-Policy": ["no-referrer"], "Retry-After": ["2"]}}}, {"body": "{\"type\":\"about:blank\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"Database is temporarily unavailable\"}", "handler": "static_response", "status_code": 503}]}]}], "match": [{"expression": "{http.error.status_code} in [503]"}]}]}], "terminal": true}]}''')
+
+
+def adapted(errors=None, logs=None, servers=None):
+    """An adapted configuration with the :443 server's error routes and the global loggers."""
+    config = {'apps': {'http': {'servers': servers if servers is not None else
+                                {'srv0': {'listen': [':443'], 'errors': copy.deepcopy(errors or ADAPTED_ERRORS)}}}},
+              'logging': {'logs': logs if logs is not None else {
+                  'default': {'exclude': ['http.log.access.log0', 'http.log.error']},
+                  'edge-errors': {'level': 'DEBUG', 'include': ['http.log.error']}}}}
+    return config
+
+
+def own_503_handlers(errors):
+    """The handler list of the adapted own-503 route (subroute, subroute, route)."""
+    return errors['routes'][0]['handle'][0]['routes'][0]['handle'][0]['routes'][0]['handle']
+
+
+class EdgeOwn503Test(unittest.TestCase):
+    """Caddy's own 503 (defect R9.2-D2, maintainer decision 181): the API's database problem with
+    Retry-After when no upstream is ready; the backend's 503, 502, 504 and other statuses unchanged."""
+
+    # ==================== SOURCE CHECK TESTS ====================
+
+    def test_givenRepositoryCaddyfiles_whenChecked_thenOwn503AndErrorLoggerAccepted(self):
+        # Given
+        caddyfiles, files = caddy_files()
+
+        for name, text in caddyfiles.items():
+            with self.subTest(caddyfile=name):
+                # When
+                violations = verify.check_caddyfile(text, reader(files))
+
+                # Then
+                self.assertEqual([], violations)
+
+    def test_givenJavaSource_whenDatabaseProblemRead_thenMembersAndRetryAfter(self):
+        # Given / When
+        problem, retry_after = verify.api_database_problem()
+
+        # Then: the members the API's ServiceUnavailable response carries
+        self.assertEqual(DATABASE_PROBLEM, problem)
+        self.assertEqual(2, retry_after)
+
+    def test_givenJavaSourceWithoutConstants_whenDatabaseProblemRead_thenNone(self):
+        # Given
+        source = 'public final class DatabaseUnavailability { static final int OTHER = 1; }'
+
+        # When
+        result = verify.api_database_problem(source)
+
+        # Then
+        self.assertEqual((None, None), result)
+
+    def test_givenApiSiteWithoutOwn503_whenChecked_thenViolation(self):
+        # Given: the site as it was before decision 181, Caddy's body-less 503
+        start = COMPLIANT_CADDYFILE.index(OWN_503_BLOCK_START)
+        end = COMPLIANT_CADDYFILE.index('\t}\n', COMPLIANT_CADDYFILE.index('\trespond `', start)) + len('\t}\n')
+        caddyfile = COMPLIANT_CADDYFILE[:start] + COMPLIANT_CADDYFILE[end:]
+
+        # When
+        violations = verify.check_caddyfile(caddyfile)
+
+        # Then
+        self.assertTrue(any(v.rule == 'caddy-edge' and 'handle_errors' in v.detail for v in violations), violations)
+
+    def test_givenOwn503Deviations_whenChecked_thenViolation(self):
+        mutations = {
+            'every status': ('handle_errors 503 {', 'handle_errors {'),
+            '502 as well': ('handle_errors 503 {', 'handle_errors 502 503 {'),
+            'no Retry-After': ('\t\t\tRetry-After "2"\n', ''),
+            'other Retry-After': ('Retry-After "2"', 'Retry-After "5"'),
+            'no Cache-Control': ('\t\t\tCache-Control "no-store"\n', ''),
+            'plain JSON': ('Content-Type "application/problem+json"', 'Content-Type "application/json"'),
+            'no HSTS': ('\t\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n\t\t\tX-Content-Type-Options',
+                        '\t\t\tX-Content-Type-Options'),
+            'Server banner kept': ('\t\t\t-Server\n\t\t\tReferrer-Policy', '\t\t\tReferrer-Policy'),
+            'other detail': ('"detail":"Database is temporarily unavailable"}` 503', '"detail":"Unavailable"}` 503'),
+            'other status': ('"detail":"Database is temporarily unavailable"}` 503', '"detail":"Database is temporarily unavailable"}` 500'),
+            'not JSON': ('respond `{"type"', 'respond `{type'),
+        }
+        for name, (old, new) in mutations.items():
+            with self.subTest(mutation=name):
+                # Given
+                self.assertIn(old, COMPLIANT_CADDYFILE)
+                caddyfile = COMPLIANT_CADDYFILE.replace(old, new, 1)
+
+                # When
+                violations = verify.check_caddyfile(caddyfile)
+
+                # Then
+                self.assertIn('caddy-edge', rules(violations), name)
+
+    def test_givenSecondHandleErrorsBlock_whenChecked_thenViolation(self):
+        # Given: a catch-all route besides the 503 one would answer 502 and 504 as well
+        caddyfile = COMPLIANT_CADDYFILE.replace(
+            OWN_503_BLOCK_START, '\thandle_errors {\n\t\trespond 500\n\t}\n' + OWN_503_BLOCK_START, 1)
+
+        # When
+        violations = verify.check_caddyfile(caddyfile)
+
+        # Then
+        self.assertTrue(any('handle_errors blocks' in v.detail for v in violations), violations)
+
+    def test_givenGlobalLoggersWithoutTheErrorLogger_whenChecked_thenViolation(self):
+        mutations = {
+            'no error logger': ('\tlog edge-errors {\n\t\tinclude http.log.error\n\t\tlevel DEBUG\n', '\tlog edge-errors {\n'),
+            'error logger at INFO': ('\t\tinclude http.log.error\n\t\tlevel DEBUG\n', '\t\tinclude http.log.error\n\t\tlevel INFO\n'),
+            'default keeps the entries': ('\tlog {\n\t\texclude http.log.error\n', '\tlog {\n'),
+        }
+        for name, (old, new) in mutations.items():
+            with self.subTest(mutation=name):
+                # Given
+                self.assertIn(old, COMPLIANT_CADDYFILE)
+                caddyfile = COMPLIANT_CADDYFILE.replace(old, new, 1)
+
+                # When
+                violations = verify.check_caddyfile(caddyfile)
+
+                # Then
+                self.assertIn('caddy-edge', rules(violations), name)
+
+    def test_givenErrorLoggerWithoutRedaction_whenChecked_thenViolation(self):
+        # Given: the error logger, which writes the failed proxy requests, keeps the API key header
+        start = COMPLIANT_CADDYFILE.index('\tlog edge-errors {\n')
+        head, tail = COMPLIANT_CADDYFILE[:start], COMPLIANT_CADDYFILE[start:]
+        caddyfile = head + tail.replace('\t\t\trequest>headers>X-Api-Key delete\n', '', 1)
+
+        # When
+        violations = verify.check_caddyfile(caddyfile)
+
+        # Then
+        self.assertTrue(any('X-Api-Key' in v.detail for v in violations), violations)
+
+    # ==================== ADAPTED CONFIGURATION TESTS ====================
+
+    def test_givenAdaptedRepositoryConfiguration_whenChecked_thenNoProblem(self):
+        # Given / When
+        problems = verify.adapted_own_503_problems(adapted(), 'api.example.com', DATABASE_PROBLEM, 2)
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_givenAdaptedDeviations_whenChecked_thenProblem(self):
+        def other_status(errors):
+            errors['routes'][0]['handle'][0]['routes'][0]['match'][0]['expression'] = '{http.error.status_code} in [502, 503]'
+
+        def other_host(errors):
+            errors['routes'][0]['match'] = [{'host': ['app.example.com']}]
+
+        def other_body(errors):
+            [handler for handler in own_503_handlers(errors) if handler['handler'] == 'static_response'][0]['body'] = '{}'
+
+        def no_retry_after(errors):
+            for handler in own_503_handlers(errors):
+                ((handler.get('response') or {}).get('set') or {}).pop('Retry-After', None)
+
+        def server_kept(errors):
+            for handler in own_503_handlers(errors):
+                ((handler.get('response') or {}).get('delete') or []).clear()
+
+        for mutate in (other_status, other_host, other_body, no_retry_after, server_kept):
+            with self.subTest(mutation=mutate.__name__):
+                # Given
+                errors = copy.deepcopy(ADAPTED_ERRORS)
+                mutate(errors)
+
+                # When
+                problems = verify.adapted_own_503_problems(adapted(errors), 'api.example.com', DATABASE_PROBLEM, 2)
+
+                # Then
+                self.assertNotEqual([], problems)
+
+    def test_givenAdaptedLoggersOrServersWrong_whenChecked_thenProblem(self):
+        cases = {
+            'no error logger': adapted(logs={'default': {'exclude': ['http.log.error']}}),
+            'default not excluding': adapted(logs={'default': {}, 'edge-errors': {'level': 'DEBUG', 'include': ['http.log.error']}}),
+            'no error routes': adapted(servers={'srv0': {'listen': [':443']}}),
+            'second server with error routes': adapted(servers={
+                'srv0': {'listen': [':443'], 'errors': copy.deepcopy(ADAPTED_ERRORS)},
+                'srv1': {'listen': [':80'], 'errors': copy.deepcopy(ADAPTED_ERRORS)}}),
+        }
+        for name, config in cases.items():
+            with self.subTest(case=name):
+                # When
+                problems = verify.adapted_own_503_problems(config, 'api.example.com', DATABASE_PROBLEM, 2)
+
+                # Then
+                self.assertNotEqual([], problems)
+
+    # ==================== LIVE RESPONSE TESTS ====================
+
+    def own_503_headers(self):
+        return {'content-type': 'application/problem+json', 'cache-control': 'no-store', 'retry-after': '2',
+                'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
+                'strict-transport-security': 'max-age=31536000; includeSubDomains'}
+
+    def test_givenCaddysOwn503_whenCompared_thenNoProblem(self):
+        # Given
+        body = json.dumps(DATABASE_PROBLEM).encode()
+
+        # When
+        problems = verify.own_503_problems(503, self.own_503_headers(), body, DATABASE_PROBLEM, 2)
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_givenOtherEdgeResponses_whenCompared_thenProblem(self):
+        body = json.dumps(DATABASE_PROBLEM).encode()
+        cases = {
+            'body-less 503 of the old edge': (503, {'server': 'Caddy'}, b''),
+            'dial failure 502': (502, {'server': 'Caddy'}, b''),
+            'backend 503 with its request ID': (503, dict(self.own_503_headers(), **{'x-request-id': 'r1'}), body),
+            'no Retry-After': (503, {k: v for k, v in self.own_503_headers().items() if k != 'retry-after'}, body),
+            'Server banner': (503, dict(self.own_503_headers(), server='Caddy'), body),
+            'other body': (503, self.own_503_headers(), b'{"status":503}'),
+        }
+        for name, (status, headers, response_body) in cases.items():
+            with self.subTest(case=name):
+                # When
+                problems = verify.own_503_problems(status, headers, response_body, DATABASE_PROBLEM, 2)
+
+                # Then
+                self.assertNotEqual([], problems)
+
+    def test_givenLiveAssertions_whenListed_thenOwn503CheckedBeforeTheLogScan(self):
+        # Given / When
+        names = list(verify.LIVE_ASSERTIONS)
+
+        # Then
+        self.assertLess(names.index('live-edge-own-503'), names.index('live-no-secrets-in-logs'))
 
 
 if __name__ == '__main__':
