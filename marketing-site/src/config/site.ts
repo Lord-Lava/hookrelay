@@ -60,19 +60,25 @@ export const external = {
 } as const;
 
 /**
- * The site's origin, for the absolute URLs that metadata needs (Open Graph images, JSON-LD and
- * security.txt). Provisional with the domain; MW.1's registry replaces it.
+ * The site's origin, for the absolute URLs that metadata needs (Open Graph, JSON-LD, security.txt).
+ * The marketing site is never served on the product's domain or a subdomain of it (plan SEC-15), and
+ * its own domain is decided with the name (MW.6), so until then the origin is a reserved name that
+ * can never resolve (RFC 6761 .invalid); MW.5 and MW.6 replace it before any deployment, and
+ * scripts/check-metadata.ts refuses an origin under the product's domain.
  */
-export const siteOrigin = `https://${brand.domain}`;
+export const siteOrigin = 'https://marketing-site.invalid';
 
 /**
  * /.well-known/security.txt (RFC 9116). The contact is a placeholder route (the security page's
- * reporting section) until the maintainer decides the reporting route (MW-Q29). `expires` must lie
- * between 30 days and one year after the build date (scripts/check-metadata.ts), so the file is
- * reviewed at least once a year.
+ * reporting section) until the maintainer decides the reporting route (MW-Q29). The build fails
+ * once `expires` has passed or when it lies more than a year after `reviewed`, and warns within 30
+ * days of expiry (scripts/check-metadata.ts), so the file is reviewed at least once a year without a
+ * required check starting to fail on a calendar date while the file is still valid.
  */
 export const securityTxt = {
   contact: `${siteOrigin}${routes.security}#reporting`,
+  /** The date the file was last reviewed; Expires may lie at most a year after it. */
+  reviewed: '2026-12-15',
   expires: '2027-06-15T00:00:00.000Z',
   preferredLanguages: 'en',
 } as const;

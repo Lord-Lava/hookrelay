@@ -2,7 +2,7 @@
 // strings, robots.txt and the noindex meta (maintainer review F05; plan 6.2, MW-D22).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formProblems, jsonLdProblems, openGraphProblems, robotsProblems, securityTxtProblems } from '../scripts/check-metadata.ts';
+import { formProblems, jsonLdProblems, openGraphProblems, originProblems, robotsProblems, securityTxtProblems } from '../scripts/check-metadata.ts';
 
 const origin = 'https://example.dev';
 const today = new Date('2026-12-15T00:00:00Z');
@@ -11,15 +11,28 @@ const securityTxt = (expires: string, contact = `${origin}/security/#reporting`)
 
 // ==================== SECURITY.TXT TESTS ====================
 
-test('givenSecurityTxtWithContactAndExpiryWithinAYear_whenChecked_thenPasses', () => {
-  assert.deepEqual(securityTxtProblems(securityTxt('2027-06-15T00:00:00.000Z'), origin, today), []);
+test('givenSecurityTxtWithContactAndExpiryWithinAYearOfReview_whenChecked_thenPasses', () => {
+  assert.deepEqual(securityTxtProblems(securityTxt('2027-06-15T00:00:00.000Z'), origin, today, '2026-12-15'), []);
 });
 
-test('givenSecurityTxtExpiringTooSoonOrTooLateOrMissingFields_whenChecked_thenFails', () => {
-  assert.equal(securityTxtProblems(securityTxt('2026-12-31T00:00:00.000Z'), origin, today).length, 1);
-  assert.equal(securityTxtProblems(securityTxt('2028-01-01T00:00:00.000Z'), origin, today).length, 1);
-  assert.equal(securityTxtProblems('Expires: 2027-06-15T00:00:00.000Z\n', origin, today).length > 0, true);
-  assert.equal(securityTxtProblems(securityTxt('2027-06-15T00:00:00.000Z', 'http://example.dev/x'), origin, today).length > 0, true);
+test('givenSecurityTxtExpiredOrBeyondAYearOrMissingFields_whenChecked_thenFails', () => {
+  assert.equal(securityTxtProblems(securityTxt('2026-12-01T00:00:00.000Z'), origin, today, '2026-06-01').length, 1);
+  assert.equal(securityTxtProblems(securityTxt('2028-01-01T00:00:00.000Z'), origin, today, '2026-12-15').length, 1);
+  assert.equal(securityTxtProblems('Expires: 2027-06-15T00:00:00.000Z\n', origin, today, '2026-12-15').length > 0, true);
+  assert.equal(securityTxtProblems(securityTxt('2027-06-15T00:00:00.000Z', 'http://example.dev/x'), origin, today, '2026-12-15').length > 0, true);
+});
+
+test('givenSecurityTxtExpiringWithinThirtyDays_whenChecked_thenOnlyWarns', () => {
+  // A required check must not start failing on a calendar date while the file is still valid.
+  const warnings: string[] = [];
+  assert.deepEqual(securityTxtProblems(securityTxt('2026-12-31T00:00:00.000Z'), origin, today, '2026-06-01', warnings), []);
+  assert.equal(warnings.length, 1);
+});
+
+test('givenMarketingDomainUnderProductDomain_whenChecked_thenFails', () => {
+  assert.equal(originProblems('https://product.example', 'product.example').length, 1);
+  assert.equal(originProblems('https://www.product.example', 'product.example').length, 1);
+  assert.deepEqual(originProblems('https://marketing-site.invalid', 'product.example'), []);
 });
 
 // ==================== OPEN GRAPH TESTS ====================
@@ -87,4 +100,5 @@ test('givenPreviewFormThatCannotSend_whenChecked_thenPasses', () => {
 test('givenFormThatCouldSendWhatIsTyped_whenChecked_thenFails', () => {
   assert.equal(formProblems({ '/a.html': '<form class="form"><input name="email"></form>' }).length, 1);
   assert.equal(formProblems({ '/a.html': '<form method="post" action="/waitlist">' }).length, 2);
+  assert.equal(formProblems({ '/a.html': '<form method="dialog"><button formmethod="get" formaction="/x">Go</button></form>' }).length, 1);
 });

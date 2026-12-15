@@ -1,6 +1,8 @@
 // The site's metadata over the build (maintainer review F05; plan 6.2, 12.2 and MW-D22):
 // - /.well-known/security.txt (RFC 9116): Contact and Expires present, the contact an https URL of
-//   the site, Expires between 30 days and one year after the build date, Canonical at the site.
+//   the site, Expires not passed and at most a year after the file's review date (a warning within
+//   30 days of expiry), Canonical at the site.
+// - The site's origin is not under the product's domain (SEC-15).
 // - Open Graph: every page names its title, description, URL, image and image size and alt text;
 //   the image is a PNG of the site at the stated size (1200 x 630).
 // - JSON-LD: valid JSON, schema.org context, only Organization, WebSite and BreadcrumbList (with
@@ -10,7 +12,7 @@
 // - robots.txt allows crawling and names no sitemap (indexing is off), and every page carries the
 //   noindex robots meta (the _headers file adds X-Robots-Tag; scripts/serve.ts tests apply it).
 // Usage (from marketing-site/, after the build): node scripts/check-metadata.ts [--dist dist]
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { distFiles, distPages, report } from './lib/dist.ts';
@@ -19,7 +21,12 @@ import { decode } from './lib/text.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
 
-export function securityTxtProblems(text: string, origin: string, today: Date): string[] {
+/**
+ * security.txt problems. An expired file or an Expires more than a year after the reviewed date
+ * fails; an expiry within 30 days only warns (a required check must not start failing on a date
+ * while the file is still valid), and `warnings` collects that notice.
+ */
+export function securityTxtProblems(text: string, origin: string, today: Date, reviewed?: string, warnings: string[] = []): string[] {
   const problems: string[] = [];
   const fields = new Map<string, string[]>();
   for (const line of text.split('\n')) {
@@ -35,9 +42,11 @@ export function securityTxtProblems(text: string, origin: string, today: Date): 
   if (expires.length !== 1) problems.push('security.txt: exactly one Expires is required');
   else {
     const time = Date.parse(expires[0]!);
+    const base = reviewed === undefined ? today.getTime() : Date.parse(reviewed);
     if (Number.isNaN(time)) problems.push(`security.txt: Expires ${expires[0]} is not a date`);
-    else if (time < today.getTime() + 30 * DAY) problems.push(`security.txt: Expires ${expires[0]} is less than 30 days away; renew it`);
-    else if (time > today.getTime() + 365 * DAY) problems.push(`security.txt: Expires ${expires[0]} is more than a year away (RFC 9116)`);
+    else if (time <= today.getTime()) problems.push(`security.txt: Expires ${expires[0]} has passed; renew the file`);
+    else if (time > base + 365 * DAY) problems.push(`security.txt: Expires ${expires[0]} is more than a year after its review (RFC 9116)`);
+    else if (time < today.getTime() + 30 * DAY) warnings.push(`security.txt: Expires ${expires[0]} is less than 30 days away; renew it`);
   }
   for (const canonical of fields.get('canonical') ?? []) {
     if (canonical !== `${origin}/.well-known/security.txt`) problems.push(`security.txt: Canonical ${canonical} is not this file`);
@@ -129,6 +138,13 @@ export function jsonLdProblems(pages: Record<string, string>, origin: string, re
   return problems;
 }
 
+/** The site's origin must not be the product's domain or under it (plan SEC-15). */
+export function originProblems(origin: string, productDomain: string): string[] {
+  const host = new URL(origin).hostname.toLowerCase();
+  const domain = productDomain.toLowerCase();
+  return host === domain || host.endsWith(`.${domain}`) ? [`site origin ${origin} is under the product's domain ${productDomain}`] : [];
+}
+
 /** Until MW.4, every form is a preview that cannot send anything: method="dialog" and no action. */
 export function formProblems(pages: Record<string, string>): string[] {
   const problems: string[] = [];
@@ -137,6 +153,9 @@ export function formProblems(pages: Record<string, string>): string[] {
       if (!/\smethod="dialog"/i.test(match[0])) problems.push(`${page}: a form without method="dialog" could send what is typed into it`);
       if (/\saction=/i.test(match[0])) problems.push(`${page}: a form with an action`);
     }
+    // A submitter can override the form's method or action.
+    const overrides = html.match(/<(?:button|input)\b[^>]*\s(?:formaction|formmethod)=[^>]*>/gi) ?? [];
+    for (let index = 0; index < overrides.length; index += 1) problems.push(`${page}: a submitter with formaction or formmethod`);
   }
   return problems;
 }
@@ -156,16 +175,25 @@ export function robotsProblems(robots: string, pages: Record<string, string>): s
 if (import.meta.main) {
   const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' } } });
   const root = path.resolve(values.dist);
-  const { siteOrigin } = await import('../src/config/site.ts');
+  const { brand, securityTxt, siteOrigin } = await import('../src/config/site.ts');
   const { registryStrings } = await import('./registry.ts');
   const pages = distPages(root);
-  const securityFile = path.join(root, '.well-known', 'security.txt');
+  // Read without a separate existence check (no check-then-use race).
+  let security: string | null;
+  try {
+    security = readFileSync(path.join(root, '.well-known', 'security.txt'), 'utf8');
+  } catch {
+    security = null;
+  }
+  const warnings: string[] = [];
   const images = Object.fromEntries(distFiles(root).filter((file) => file.endsWith('.png')).map((file) => [file, readFileSync(path.join(root, file))]));
   process.exitCode = report('check-metadata', [
-    ...(existsSync(securityFile) ? securityTxtProblems(readFileSync(securityFile, 'utf8'), siteOrigin, new Date()) : ['no /.well-known/security.txt']),
+    ...(security !== null ? securityTxtProblems(security, siteOrigin, new Date(), securityTxt.reviewed, warnings) : ['no /.well-known/security.txt']),
+    ...originProblems(siteOrigin, brand.domain),
     ...openGraphProblems(pages, images, siteOrigin),
     ...jsonLdProblems(pages, siteOrigin, registryStrings()),
     ...robotsProblems(readFileSync(path.join(root, 'robots.txt'), 'utf8'), pages),
     ...formProblems(pages),
   ]);
+  for (const warning of warnings) console.warn(`check-metadata: warning: ${warning}`);
 }
