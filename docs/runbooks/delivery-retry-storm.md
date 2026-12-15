@@ -24,6 +24,15 @@ max(hookrelay_delivery_due)
 sum by (outcome) (rate(hookrelay_delivery_attempts_total[5m]))
 ```
 
+One failing endpoint can fall behind its own retry schedule without any alert: each endpoint has
+one attempt in flight at a time, and its project starts at most
+`hookrelay.delivery.dispatcher.rate-per-project-per-second` attempts per second on each instance
+(20 by default; ADR-017, amendment of 2026-12-15). An endpoint that fails at more than about 5
+events per second needs more than 20 attempts per second once its second and third retries are
+due (10 events per second need up to 40), so its retries start later than the schedule says while
+its queue grows. This is a capacity limit, not a fault; the endpoint's owner fixing or disabling
+the endpoint ends it.
+
 Which endpoints retry, and when their next attempts are due:
 
 ```sql

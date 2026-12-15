@@ -49,10 +49,10 @@ CONFIGURATION_FIELDS = ('cadence', 'batchSize', 'maxBatchesPerPoll', 'maxImmedia
 RUN_FIELDS = ('value', 'messagesPerSecond', 'rounds', 'polls', 'batches', 'channelsOpenedPerSecond',
               'publishFailures', 'secondsToLastDelivered', 'claims', 'emptyClaims', 'handBacks',
               'receiverDuplicates', 'attemptOutcomes', 'acceptedRate', 'serverErrors',
-              'rateLimited')
+              'rateLimited', 'hotAttemptsPerSecond', 'hotMostStartsInOneSecond', 'd04')
 # Per-run distributions of which the summary keeps the nearest-rank p99 (the pooled p50, p95 and
 # p99 of the measured runs are on the scenario).
-RUN_DISTRIBUTIONS = ('latencyMs', 'claimStatementMs')
+RUN_DISTRIBUTIONS = ('latencyMs', 'claimStatementMs', 'laneCycleMs', 'healthyClaimToAttemptMs')
 FAIRNESS_FIELDS = ('pollsWithCapacity', 'excusedContentionSkips', 'violations',
                    'pollsWithViolationsThatClaimedNothing')
 # Fields of results without runs (the outage drill, outbox lag) that are too large to keep.
