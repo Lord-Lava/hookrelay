@@ -13,7 +13,6 @@ export interface Policy {
     cycleHorizonSeconds: number;
     maxRetryAfterSeconds: number;
     deadlineMarginSeconds: number;
-    jitterFraction: number;
     nominalLastAttemptSeconds: number;
   };
   transport: { connectTimeoutSeconds: number; handshakeTimeoutSeconds: number; responseTimeoutSeconds: number; totalTimeoutSeconds: number };

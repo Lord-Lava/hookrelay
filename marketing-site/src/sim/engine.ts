@@ -1,24 +1,32 @@
 // The delivery simulation engine (plan 10.1), shared by the hero (Figure 1), the retry figure and
 // the delivery playground. Pure TypeScript: no DOM, no network, no clock (time is a number of
 // simulated seconds from the start of the run), no Math.random (a seeded sfc32). It models what the
-// released contract publishes, with the numbers of src/sim/policy.generated.json:
+// released contract publishes, with the numbers of src/sim/policy.generated.json, and follows the
+// v0.3.2 backend code it ports (src/sim/ported-sources.json pins those files by SHA-256):
 // - ingestion: the event and its publish intent are committed in one transaction, and only then is
 //   202 sent; a repeat with the same Idempotency-Key and content returns the original event with
-//   Idempotent-Replayed: true; the same key with other content returns 409 (idempotency-window);
+//   Idempotent-Replayed: true; the same key with other content returns 409 (idempotency-window).
+//   Content is the request fingerprint of EventIngestionService: the event type and the data as
+//   canonical JSON (object keys sorted recursively, no insignificant whitespace);
 // - fan-out, later and apart from the request: one delivery per subscribed endpoint, each with its
 //   own webhook-id; deliveries run independently, so nothing orders one endpoint against another;
 // - attempts, each signed afresh with a new webhook-timestamp (attempt-resigned), classified as the
 //   contract classifies them (DeliveryErrorCode); a delivery never has two attempts in flight;
-// - retries: RetryScheduler of the backend (retry policy v2) ported line by line: the delay before
-//   retry n is drawn from the whole seconds of [step/2, step + step/2] of step n; a valid
-//   Retry-After raises it, a longer one counts as the maximum; the result is clamped to the cycle
-//   deadline minus the deadline margin; after the attempt budget, RETRY_EXHAUSTED; when no retry
-//   fits, RETRY_HORIZON_EXPIRED;
+// - retries: RetryScheduler.nextAttemptAt (retry policy v2) ported line by line: the delay before
+//   retry n is drawn from the whole seconds of [step / 2, step + step / 2] of step n, with Java's
+//   integer division (the claim's ±50 % is checked against that, never its source); a valid
+//   Retry-After of any retried response raises it, a longer one counts as the maximum; the result is
+//   clamped to the cycle deadline minus the deadline margin; after the attempt budget,
+//   RETRY_EXHAUSTED; when no retry fits, RETRY_HORIZON_EXPIRED; and an attempt never starts at or
+//   after its cycle deadline (DeliveryStore.startAttempt's fence): the delivery is dead-lettered
+//   with RETRY_HORIZON_EXPIRED instead;
 // - permanent failures dead-letter at once with their code (dead-letter-when);
-// - manual replay of one dead-lettered delivery, only when asked: a new cycle with a fresh budget and
-//   deadline, the same webhook-id, attempt numbers continuing; refused when the delivery is not
-//   dead-lettered or the event is too old (409), over the replay quota (429), unknown (404); the
-//   replay's own Idempotency-Key (replay-idempotent). A replay can fail again.
+// - manual replay of one dead-lettered delivery, only when asked: a new cycle with a fresh budget, a
+//   deadline of min(now + 24 h, accepted + 30 d) that must lie after now (else 409), the same
+//   webhook-id, attempt numbers continuing; refused when the delivery is not dead-lettered (409),
+//   over the replay quota (429: ReplayAdmissionLimiter's window opens at the first request after
+//   the previous window ended, idempotent repeats count, a refused request does not), unknown
+//   (404); the replay's own Idempotency-Key (replay-idempotent). A replay can fail again.
 // What the engine does not model (and the site does not show): endpoint disabling and deletion,
 // URL changes, batch replay, rate limits other than the replay quota, latency and throughput.
 import { illustrative } from './illustrative.ts';
@@ -50,7 +58,11 @@ export interface Submission {
   at: number;
   idempotencyKey?: string;
   eventType: string;
-  /** The event data as sent (compared as given, like the request fingerprint). */
+  /**
+   * The event data as sent, JSON text. Repeats are compared by the backend's request fingerprint:
+   * event type and canonical JSON (keys sorted, whitespace removed). Numbers are compared as
+   * written; the backend's renderings of exponent spellings are not simulated.
+   */
   data: string;
 }
 
@@ -100,7 +112,8 @@ export type SimEvent = Base & (
   | { kind: 'delivered'; deliveryId: string; endpoint: string; cycle: number }
   | { kind: 'dead-lettered'; deliveryId: string; endpoint: string; cycle: number; reason: string }
   | { kind: 'replay-requested'; deliveryId: string | null; endpoint: string; idempotencyKey: string; reason: string }
-  | { kind: 'replay-answered'; deliveryId: string | null; endpoint: string; status: 200 | 202 | 404 | 409 | 429; cycle?: number; deadline?: number; refusal?: ReplayRefusal }
+  | { kind: 'replay-answered'; deliveryId: string | null; endpoint: string; status: 200 | 202 | 404 | 409 | 429; cycle?: number; deadline?: number;
+      refusal?: ReplayRefusal; retryAfterSeconds?: number }
 );
 
 export type EventOf<K extends SimEvent['kind']> = Extract<SimEvent, { kind: K }>;
@@ -130,6 +143,70 @@ interface Classified {
   /** Whether the receiver did the work of the request (it answered 2xx, perhaps too late or lost). */
   processed: boolean;
   retryAfterSeconds?: number;
+}
+
+/**
+ * Canonical JSON of EventIngestionService.canonicalize and writeJson: object keys sorted by their
+ * UTF-16 code units (Java's natural String order) at every level, arrays in order, no whitespace.
+ * Strings are re-encoded; numbers keep the text they were written with.
+ */
+export function canonicalJson(text: string): string {
+  let index = 0;
+  const fail = (): never => {
+    throw new Error(`engine: event data is not JSON (at character ${index})`);
+  };
+  const space = () => {
+    while (index < text.length && ' \t\n\r'.includes(text[index]!)) index += 1;
+  };
+  const stringToken = (): string => {
+    const match = /^"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/.exec(text.slice(index));
+    if (match === null) return fail();
+    index += match[0].length;
+    return match[0];
+  };
+  const value = (): string => {
+    space();
+    const character = text[index];
+    if (character === '{' || character === '[') {
+      const object = character === '{';
+      index += 1;
+      const parts: [string, string][] = [];
+      space();
+      if (text[index] === (object ? '}' : ']')) {
+        index += 1;
+        return object ? '{}' : '[]';
+      }
+      for (;;) {
+        let key = '';
+        if (object) {
+          space();
+          if (text[index] !== '"') fail();
+          key = JSON.parse(stringToken()) as string;
+          space();
+          if (text[index] !== ':') fail();
+          index += 1;
+        }
+        parts.push([key, value()]);
+        space();
+        if (text[index] === ',') index += 1;
+        else if (text[index] === (object ? '}' : ']')) break;
+        else fail();
+      }
+      index += 1;
+      if (!object) return `[${parts.map(([, item]) => item).join(',')}]`;
+      parts.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+      return `{${parts.map(([name, member]) => `${JSON.stringify(name)}:${member}`).join(',')}}`;
+    }
+    if (character === '"') return JSON.stringify(JSON.parse(stringToken()) as string);
+    const literal = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(text.slice(index));
+    if (literal === null) return fail();
+    index += literal[0].length;
+    return literal[0];
+  };
+  const result = value();
+  space();
+  if (index !== text.length) fail();
+  return result;
 }
 
 /** A deterministic UUID-shaped identifier (version 4 layout) from the run's random source. */
@@ -189,8 +266,9 @@ export function nextAttemptAt(cycleAttempt: number, retryAfterSeconds: number | 
   if (!Number.isInteger(cycleAttempt) || cycleAttempt < 1) throw new Error('engine: the cycle attempt number must be positive');
   const schedule = rules.retry.scheduleSeconds;
   const step = schedule[Math.min(cycleAttempt, schedule.length) - 1]!;
-  const spread = Math.floor(step * rules.retry.jitterFraction);
-  const drawn = random.integer(step - spread, step + spread);
+  // nextLong(step / 2, step + step / 2 + 1): Java's integer division, both bounds whole seconds.
+  const half = Math.floor(step / 2);
+  const drawn = random.integer(half, step + half);
   let delay = drawn;
   let raised = false;
   if (retryAfterSeconds !== undefined && retryAfterSeconds > 0) {
@@ -222,7 +300,8 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
   const stored = new Map<string, { eventId: string; content: string; acceptedAt: number }>();
   const deliveries: Delivery[] = [];
   const processedIds = new Set<string>();
-  const replayWindows = new Map<number, number>();
+  // ReplayAdmissionLimiter: one window per project, opened by the first request after the last ended.
+  let replayWindow = { end: -Infinity, requests: 0 };
   const pendingReplays = new Map<string, ReplaySpec[]>();
 
   const transition = (delivery: Delivery, to: Status) => {
@@ -244,6 +323,12 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
   };
 
   const attempt = (delivery: Delivery) => {
+    // DeliveryStore.startAttempt starts no attempt once the cycle deadline is not after now; the
+    // housekeeping that follows dead-letters the delivery with RETRY_HORIZON_EXPIRED.
+    if (!(delivery.deadline > now)) {
+      deadLetter(delivery, 'RETRY_HORIZON_EXPIRED');
+      return;
+    }
     transition(delivery, 'IN_PROGRESS');
     delivery.attempts += 1;
     delivery.cycleAttempts += 1;
@@ -296,7 +381,9 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
   const fanOut = (eventId: string, acceptedAt: number) => {
     const created: Delivery[] = scenario.endpoints.map((endpoint) => ({
       id: uuid(random), webhookId: '', endpoint, eventId, acceptedAt, status: 'PENDING', attempts: 0, cycle: 0, cycleAttempts: 0,
-      maxAttempts: rules.retry.maxAttempts, deadline: now + rules.retry.cycleHorizonSeconds, replayKeys: new Map(),
+      // Fan-out caps cycle 0 as a replay caps its cycle: min(now + horizon, accepted + retention).
+      maxAttempts: rules.retry.maxAttempts, deadline: Math.min(now + rules.retry.cycleHorizonSeconds, acceptedAt + rules.replay.windowSeconds),
+      replayKeys: new Map(),
     }));
     // The webhook-id is the delivery's id: one per endpoint, stable across attempts and replays.
     for (const delivery of created) delivery.webhookId = delivery.id;
@@ -311,7 +398,7 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
 
   const submit = (submission: Submission, index: number) => {
     emit({ kind: 'submitted', submission: index, ...(submission.idempotencyKey === undefined ? {} : { idempotencyKey: submission.idempotencyKey }) });
-    const content = `${submission.eventType}\n${submission.data}`;
+    const content = `${submission.eventType}\n${canonicalJson(submission.data)}`;
     const key = submission.idempotencyKey;
     const earlier = key === undefined ? undefined : stored.get(key);
     if (earlier !== undefined) {
@@ -343,20 +430,24 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
     }
     const delivery = deliveries.find((candidate) => candidate.endpoint.id === replay.endpoint) ?? null;
     emit({ kind: 'replay-requested', deliveryId: delivery?.id ?? null, endpoint: replay.endpoint, idempotencyKey: replay.idempotencyKey, reason: replay.reason });
-    const answer = (status: 200 | 202 | 404 | 409 | 429, extra: { cycle?: number; deadline?: number; refusal?: ReplayRefusal } = {}) =>
+    const answer = (status: 200 | 202 | 404 | 409 | 429, extra: { cycle?: number; deadline?: number; refusal?: ReplayRefusal; retryAfterSeconds?: number } = {}) =>
       emit({ kind: 'replay-answered', deliveryId: delivery?.id ?? null, endpoint: replay.endpoint, status, ...extra });
     if (delivery === null) {
       answer(404, { refusal: 'unknown-delivery' });
       return;
     }
-    // The replay quota: fixed windows per project; idempotent repeats count as well.
-    const windowIndex = Math.floor(now / rules.replay.quotaWindowSeconds);
-    const used = replayWindows.get(windowIndex) ?? 0;
-    if (used >= rules.replay.quotaRequests) {
-      answer(429, { refusal: 'quota' });
+    // The replay quota (ReplayAdmissionLimiter.acquire): a window that has ended is replaced by one
+    // ending window-seconds after this request; inside a window a request is admitted while fewer
+    // than the quota were, and idempotent repeats count. A refused request changes nothing and is
+    // told the seconds to the window's end, at least 1.
+    if (replayWindow.end <= now) {
+      replayWindow = { end: now + rules.replay.quotaWindowSeconds, requests: 1 };
+    } else if (replayWindow.requests < rules.replay.quotaRequests) {
+      replayWindow.requests += 1;
+    } else {
+      answer(429, { refusal: 'quota', retryAfterSeconds: Math.max(1, Math.ceil(replayWindow.end - now)) });
       return;
     }
-    replayWindows.set(windowIndex, used + 1);
     const earlier = delivery.replayKeys.get(replay.idempotencyKey);
     if (earlier !== undefined) {
       if (earlier.reason === replay.reason) answer(200, { cycle: earlier.cycle });
@@ -367,14 +458,17 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
       answer(409, { refusal: 'not-dead-lettered' });
       return;
     }
-    if (now - delivery.acceptedAt > rules.replay.windowSeconds) {
+    // DeliveryStore.replay: deadline = min(now + horizon, accepted + retention), refused with 409
+    // (REPLAY_RETENTION_EXPIRED) unless it lies after now.
+    const deadline = Math.min(now + rules.replay.cycleHorizonSeconds, delivery.acceptedAt + rules.replay.windowSeconds);
+    if (!(deadline > now)) {
       answer(409, { refusal: 'outside-window' });
       return;
     }
     delivery.cycle += 1;
     delivery.cycleAttempts = 0;
     delivery.maxAttempts = rules.retry.maxAttempts;
-    delivery.deadline = Math.min(now + rules.replay.cycleHorizonSeconds, delivery.acceptedAt + rules.replay.windowSeconds);
+    delivery.deadline = deadline;
     delivery.replayKeys.set(replay.idempotencyKey, { reason: replay.reason, cycle: delivery.cycle });
     answer(202, { cycle: delivery.cycle, deadline: delivery.deadline });
     transition(delivery, 'PENDING');

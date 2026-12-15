@@ -25,7 +25,6 @@ export interface Policy {
     cycleHorizonSeconds: number;
     maxRetryAfterSeconds: number;
     deadlineMarginSeconds: number;
-    jitterFraction: number;
     nominalLastAttemptSeconds: number;
   };
   transport: { connectTimeoutSeconds: number; handshakeTimeoutSeconds: number; responseTimeoutSeconds: number; totalTimeoutSeconds: number };
@@ -174,6 +173,8 @@ export function generatePolicy(inputs: ContractInputs): Policy {
   if (JSON.stringify(scheduleYml) !== JSON.stringify(scheduleClaim)) {
     throw new Error(`gen-sim-policy: the retry schedule disagrees between the configuration and the published claims: ${scheduleYml.join(',')} vs ${scheduleClaim.join(',')}`);
   }
+  // RetryScheduler hard-codes equal jitter, [step / 2, step + step / 2]; the claim must say so.
+  agree('the jitter (percent of a step)', 50, Number(jitter));
   const nominal = scheduleYml.reduce((sum, step) => sum + step, 0);
   agree('the nominal time to the last attempt (tenths of an hour)', Math.round(nominal / 360), Math.round(Number(nominalHours) * 10));
 
@@ -257,7 +258,6 @@ export function generatePolicy(inputs: ContractInputs): Policy {
       cycleHorizonSeconds: cycleHorizon,
       maxRetryAfterSeconds: maxRetryAfter,
       deadlineMarginSeconds: deadlineMargin,
-      jitterFraction: Number(jitter) / 100,
       nominalLastAttemptSeconds: nominal,
     },
     transport,

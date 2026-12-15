@@ -105,3 +105,8 @@ test('givenWildcardRoot_whenReadingAPath_thenTheOneTopLevelKeyThatHasItMatches',
   assert.throws(() => yamlScalar(`${yaml}other:\n  delivery:\n    retry: 8s\n`, '*.delivery.retry'), /2 top-level keys/);
   assert.throws(() => yamlScalar(yaml, '*.delivery.missing'), /0 top-level keys/);
 });
+
+test('givenJitterClaimChanged_whenGenerated_thenRefusedBecauseTheBackendHardCodesHalfAStep', () => {
+  // H4: RetryScheduler draws from [step/2, step + step/2]; the claim is checked against that, never its source.
+  assert.throws(() => generatePolicy(edited((copy) => editClaim(copy, 'retry-intervals', '±50 %', '±40 %'))), /jitter/);
+});

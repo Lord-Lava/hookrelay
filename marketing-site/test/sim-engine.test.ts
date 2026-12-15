@@ -284,7 +284,10 @@ test('givenReplay_whenAccepted_thenDeadlineIsTheReplayHorizonCappedAtThirtyDays'
   const acceptedAt = only(events, 'committed')[0]!.t;
   assert.equal(answer.deadline, acceptedAt + policy.replay.windowSeconds);
   for (const start of only(events, 'attempt-started').filter((event) => event.cycle === 1)) assert.ok(start.t < answer.deadline!);
-  assert.equal(only(events, 'dead-lettered').at(-1)!.cycle, 1);
+  const last = only(events, 'dead-lettered').at(-1)!;
+  assert.equal(last.cycle, 1);
+  // Review M2: the cycle ends because no retry fits before the capped deadline.
+  assert.equal(last.reason, 'RETRY_HORIZON_EXPIRED');
 });
 
 test('givenOverlongReplayReason_whenSimulated_thenRejectedAsInvalidScenario', () => {
@@ -298,6 +301,120 @@ test('givenTwoSeeds_whenS1Rendered_thenOutcomeOrderAcrossLanesDiffers', () => {
   const orders = new Set(SEEDS.slice(0, 40).map(firstOutcomes));
   assert.ok(orders.size >= 2, [...orders].join(' '));
 });
+
+// ==================== REVIEW REGRESSIONS (checkpoint review H1 to H5, M2) ====================
+
+const deadThenReplays = (replays: { at: number; idempotencyKey: string; reason: string }[]): Scenario =>
+  oneEndpoint([{ kind: 'status', status: 410 }, { kind: 'status', status: 200 }], { replays: replays.map((replay) => ({ endpoint: 'A', ...replay })) });
+
+test('givenRequestsAcrossAnAlignedMinute_whenOverQuota_thenTooManyRequests', () => {
+  // H1: the backend opens a window at the first request (window_end = now + 60 s), not on a
+  // minute boundary, and refuses the eleventh request inside it with a Retry-After to its end.
+  const requests = Array.from({ length: policy.replay.quotaRequests }, (_, index) => ({ at: 59 + index * 0.01, idempotencyKey: 'r1', reason: 'fixed' }));
+  const events = simulate({ seed: 3, scenario: deadThenReplays([...requests, { at: 61, idempotencyKey: 'r1', reason: 'fixed' }]) });
+  const answers = only(events, 'replay-answered');
+  assert.deepEqual(answers.slice(0, policy.replay.quotaRequests).map((event) => event.status), [202, ...Array(policy.replay.quotaRequests - 1).fill(200)]);
+  assert.equal(answers.at(-1)!.status, 429);
+  assert.equal(answers.at(-1)!.retryAfterSeconds, Math.ceil(59 + policy.replay.quotaWindowSeconds - 61));
+});
+
+test('givenWindowExpired_whenReplayRequestedAgain_thenANewWindowOpensAtThatRequest', () => {
+  const requests = Array.from({ length: policy.replay.quotaRequests }, (_, index) => ({ at: 10 + index * 0.01, idempotencyKey: 'r1', reason: 'fixed' }));
+  const late = 10 + policy.replay.quotaWindowSeconds;
+  const events = simulate({ seed: 3, scenario: deadThenReplays([...requests, { at: late, idempotencyKey: 'r1', reason: 'fixed' }, { at: late + 1, idempotencyKey: 'r1', reason: 'fixed' }]) });
+  assert.deepEqual(only(events, 'replay-answered').slice(-2).map((event) => event.status), [200, 200]);
+});
+
+test('givenReplayAtExactlyThirtyDays_whenRequested_thenConflict', () => {
+  // H2: the capped deadline min(now + 24 h, accepted + 30 d) must lie after now.
+  const acceptedAt = only(simulate({ seed: 9, scenario: oneEndpoint([{ kind: 'status', status: 410 }]) }), 'committed')[0]!.t;
+  const events = simulate({ seed: 9, scenario: deadThenReplays([{ at: acceptedAt + policy.replay.windowSeconds, idempotencyKey: 'r1', reason: 'late' }]) });
+  const answer = only(events, 'replay-answered')[0]!;
+  assert.equal(answer.status, 409);
+  assert.equal(answer.refusal, 'outside-window');
+});
+
+test('givenReplayJustBeforeTheThirtyDayCap_whenTheAttemptWouldStartAfterIt_thenDeadLetteredWithHorizonExpired', () => {
+  // H3: an attempt never starts at or after its cycle deadline; the delivery is dead-lettered.
+  let fenced = 0;
+  for (const seed of SEEDS.slice(0, 50)) {
+    const acceptedAt = only(simulate({ seed, scenario: oneEndpoint([{ kind: 'status', status: 410 }]) }), 'committed')[0]!.t;
+    const events = simulate({ seed, scenario: deadThenReplays([{ at: acceptedAt + policy.replay.windowSeconds - 0.001, idempotencyKey: 'r1', reason: 'late' }]) });
+    const answer = only(events, 'replay-answered')[0]!;
+    assert.equal(answer.status, 202);
+    for (const start of only(events, 'attempt-started').filter((event) => event.cycle === 1)) assert.ok(start.t < answer.deadline!);
+    const ends = only(events, 'dead-lettered').filter((event) => event.cycle === 1);
+    if (ends.length > 0) {
+      fenced += 1;
+      assert.deepEqual(ends.map((event) => event.reason), ['RETRY_HORIZON_EXPIRED']);
+    }
+  }
+  assert.ok(fenced > 40, `${fenced} of 50 fenced`);
+});
+
+test('givenNoDeadlineMargin_whenSimulatingAnySeed_thenNoAttemptStartsAtOrAfterTheDeadline', () => {
+  // H3: the backend allows deadline-margin 0, where a retry can be due exactly at the deadline.
+  const noMargin = { ...policy, retry: { ...policy.retry, deadlineMarginSeconds: 0 } };
+  for (const seed of SEEDS.slice(0, 300)) {
+    const events = simulate({ seed, scenario: oneEndpoint(always503), policy: noMargin });
+    const deadline = only(events, 'delivery-created')[0]!.deadline;
+    for (const start of only(events, 'attempt-started')) assert.ok(start.t < deadline, `${seed}: ${start.t} >= ${deadline}`);
+    const reason = only(events, 'dead-lettered')[0]!.reason;
+    assert.ok(reason === 'RETRY_EXHAUSTED' || reason === 'RETRY_HORIZON_EXPIRED');
+  }
+});
+
+test('givenOddStep_whenDrawingDelay_thenTheBoundsOfTheBackendIntegerDivision', () => {
+  // H4: RetryScheduler draws nextLong(step / 2, step + step / 2 + 1) in whole seconds.
+  const odd = { ...policy, retry: { ...policy.retry, scheduleSeconds: [11, 7] } };
+  const draws = new Set<number>();
+  const second = new Set<number>();
+  for (const seed of SEEDS) {
+    draws.add(nextAttemptAt(1, undefined, 0, 1e9, sfc32(seed), odd)!.drawnSeconds);
+    second.add(nextAttemptAt(2, undefined, 0, 1e9, sfc32(seed), odd)!.drawnSeconds);
+  }
+  assert.equal(Math.min(...draws), 5);
+  assert.equal(Math.max(...draws), 16);
+  assert.equal(Math.min(...second), 3);
+  assert.equal(Math.max(...second), 10);
+});
+
+test('givenSameKeySameJsonOtherWhitespaceOrKeyOrder_whenSent_thenReplayed', () => {
+  // H5: the fingerprint is event type + canonical JSON (keys sorted recursively, no whitespace).
+  const repeats = ['{ "orderId": "ord_1" }', '{"orderId":"ord_1"}\n', '{"b":{"y":1,"x":[2,{"q":1,"p":0}]},"a":"1"}'];
+  const firsts = ['{"orderId":"ord_1"}', '{"orderId":"ord_1"}', '{"a":"1","b":{"x":[2,{"p":0,"q":1}],"y":1}}'];
+  repeats.forEach((repeat, index) => {
+    const events = simulate({ seed: 1, scenario: { endpoints: [], submissions: [
+      { at: 0, idempotencyKey: 'k1', eventType: 'order.created', data: firsts[index]! },
+      { at: 30, idempotencyKey: 'k1', eventType: 'order.created', data: repeat }] } });
+    assert.deepEqual(only(events, 'accepted').map((event) => event.replayed), [false, true], repeat);
+    assert.equal(only(events, 'conflict').length, 0);
+  });
+});
+
+test('givenSameKeyOtherEventTypeOrArrayOrder_whenSent_thenConflict', () => {
+  for (const [first, repeat] of [[['order.created', '{"a":[1,2]}'], ['order.created', '{"a":[2,1]}']], [['order.created', '{}'], ['order.paid', '{}']]] as const) {
+    const events = simulate({ seed: 1, scenario: { endpoints: [], submissions: [
+      { at: 0, idempotencyKey: 'k1', eventType: first[0], data: first[1] }, { at: 30, idempotencyKey: 'k1', eventType: repeat[0], data: repeat[1] }] } });
+    assert.equal(only(events, 'conflict').length, 1);
+  }
+});
+
+test('givenInvalidJsonData_whenSubmitted_thenRejectedAsInvalidScenario', () => {
+  assert.throws(() => simulate({ seed: 1, scenario: { endpoints: [], submissions: [{ at: 0, eventType: 'order.created', data: '{"a":' }] } }), /JSON/);
+});
+
+for (const status of [503, 408]) {
+  test(`givenRetryAfterOn${status}_whenSimulated_thenNextAttemptNotBeforeRequestedTime`, () => {
+    // M2: Retry-After counts on every retried response, not only on 429.
+    for (const seed of SEEDS.slice(0, 50)) {
+      const events = simulate({ seed, scenario: oneEndpoint([{ kind: 'status', status, retryAfterSeconds: 120 }, { kind: 'status', status: 200 }]) });
+      const failed = only(events, 'attempt-finished')[0]!;
+      assert.ok(only(events, 'attempt-started')[1]!.t >= failed.t + 120);
+      assert.equal(only(events, 'retry-scheduled')[0]!.raisedByRetryAfter, true);
+    }
+  });
+}
 
 // ==================== PROPERTIES OVER SEEDS ====================
 

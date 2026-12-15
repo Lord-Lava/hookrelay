@@ -15,7 +15,6 @@
     "cycleHorizonSeconds": 86400,
     "maxRetryAfterSeconds": 3600,
     "deadlineMarginSeconds": 60,
-    "jitterFraction": 0.5,
     "nominalLastAttemptSeconds": 63370
   },
   "transport": {
