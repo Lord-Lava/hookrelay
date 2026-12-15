@@ -19,11 +19,14 @@ it reads the scalar, flow, block and quoted forms of on:) and assert the ten rul
      guard's outputs;
    6 the deploy jobs' steps are exactly the allowlist (checkout of the workflow's own commit, sparse to
      docs-site/deploy; setup-node from its .nvmrc; npm ci --ignore-scripts there; the download of this
-     run's docs-dist; an inline shell check and unpack; the Wrangler command with exactly six env
-     keys), with no interpreter running a repository path, no local action and no cache;
+     run's docs-dist; an inline shell check and unpack; the first deploy's Cloudflare API check, an
+     exact inline curl and jq script that runs only with inputs.first_deploy and has exactly three env
+     keys; the Wrangler command with exactly six env keys), with no interpreter running a repository
+     path, no local action and no cache;
    7 secrets: only secrets.CLOUDFLARE_API_TOKEN and secrets.CLOUDFLARE_ACCOUNT_ID, each once in the
-     env of the deploy step of each deploy job; nothing else in docs-deploy.yml, nothing in
-     docs-site-gates.yml, and no secrets key on verify.yml's call of the gates;
+     env of the first-deploy check step and of the deploy step of each deploy job; nothing else in
+     docs-deploy.yml, nothing in docs-site-gates.yml, and no secrets key on verify.yml's call of the
+     gates; and the first_deploy input is a boolean that defaults to false;
    8 no ${{ inputs. or ${{ github.event.inputs. expression inside any run: of docs-deploy.yml (or of
      docs-site-gates.yml);
    9 no download step with run-id, github-token or repository; every checkout of the two files sets
@@ -73,9 +76,16 @@ DEPLOY_DOWNLOAD = {'name': 'docs-dist', 'path': '${{ runner.temp }}/docs-dist'}
 DEPLOY_UNPACK_SCRIPT = 'set -euo pipefail\narchive="$RUNNER_TEMP/docs-dist/docs-dist.tar"\nsite="$RUNNER_TEMP/docs-site"\n[[ $DIST_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$archive" | cut -d\' \' -f1)" = "$DIST_SHA256" ] \\\n|| { echo "::error::the upload does not have the SHA-256 that the build job recorded"; exit 1; }\n# The listings are read whole before grep: a grep -q that stops early would kill tar with\n# SIGPIPE, and pipefail would then skip the refusal (security re-review N3).\nentries=$(tar -tvf "$archive")\nif grep -qv \'^[-d]\' <<<"$entries"; then echo "::error::the upload holds an entry that is neither a file nor a directory"; exit 1; fi\nnames=$(tar -tf "$archive")\nif grep -Eq \'^/|(^|/)\\.\\.(/|$)\' <<<"$names"; then echo "::error::the upload holds a path outside its tree"; exit 1; fi\nmkdir "$site"\ntar -xf "$archive" -C "$site" --no-same-owner --no-same-permissions\nforbidden=$( (find "$site" \\( -name _worker.js -o -name _routes.json -o -name \'wrangler.*\' -o -name .npmrc -o -name _redirects -o -type l \\) -print; \\\nfind "$site" -mindepth 1 -maxdepth 1 -name functions -print) | sort)\nif [ -n "$forbidden" ]; then echo "::error::the upload holds server code or configuration: $forbidden"; exit 1; fi'
 _DEPLOY_COMMON_NAMES = [None, None, 'Install the locked Wrangler without lifecycle scripts', None,
                         "Check the upload's SHA-256, unpack it into an empty directory and refuse server code"]
+# Step 6 of both deploy jobs, exactly: the first deploy's read-only Cloudflare API check (curl and jq,
+# no repository code beside the token, nothing of an answer printed but a status and counts).
+FIRST_DEPLOY_CHECK_NAME = 'First deploy only, check through the Cloudflare API that production has no deployment'
+FIRST_DEPLOY_CHECK_ENV = {name: DEPLOY_ENV[name] for name in ('CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_PAGES_PROJECT')}
+FIRST_DEPLOY_CHECK_SCRIPT = 'set -euo pipefail\nfail() { echo "::error::first deploy: $1"; exit 1; }\n[ -n "$CLOUDFLARE_API_TOKEN" ] || fail \'no API token\'\n[[ $CLOUDFLARE_ACCOUNT_ID =~ ^[0-9a-f]{32}$ ]] || fail \'the account ID is not 32 lower-case hexadecimal characters\'\n[[ $CLOUDFLARE_PAGES_PROJECT =~ ^[a-z0-9][a-z0-9-]{0,57}$ ]] || fail \'the project name is not a Pages project name\'\napi="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$CLOUDFLARE_PAGES_PROJECT"\nbody=$(mktemp)\ntrap \'rm -f "$body"\' EXIT\n# jq without ~/.jq, on exactly one JSON document of the answer.\njson() { HOME=/nonexistent jq --slurp "$@" "$body" 2> /dev/null; }\n# One authenticated GET, without ~/.curlrc. The token is passed in a header read from a file\n# descriptor, never on a command line, and nothing of an answer is printed but its status and counts.\nget() {\nlocal status\nstatus=$(curl --disable --silent --proto \'=https\' --max-redirs 0 --max-time 30 --max-filesize 1048576 \\\n--header @<(printf \'Authorization: Bearer %s\\n\' "$CLOUDFLARE_API_TOKEN") \\\n--output "$body" --write-out \'%{http_code}\' "$api$1") || fail "the Cloudflare API request $2 failed (curl exit $?)"\n[ "$status" = 200 ] || fail "the Cloudflare API answered HTTP $status to $2"\njson -e \'length == 1 and (.[0] | type == "object" and .success == true and (.errors | type == "array" and length == 0))\' > /dev/null \\\n|| fail "the Cloudflare API\'s answer to $2 is not a successful JSON envelope"\n}\nget \'\' \'the project request\'\n# shellcheck disable=SC2016 # $name is a jq variable of the single-quoted jq program\njson -e --arg name "$CLOUDFLARE_PAGES_PROJECT" \'.[0].result | type == "object" and .name == $name\nand .production_branch == "main" and .source == null and .canonical_deployment == null\' > /dev/null \\\n|| fail \'the project is not the configured Direct Upload project with the production branch main and no production deployment\'\n# Every deployment, unfiltered, so that result_info.total_count counts the same list as result.\nget \'/deployments\' \'the deployments request\'\n# shellcheck disable=SC2016 # $items, $info and $name are jq variables of the single-quoted jq program\ncounts=$(json -er --arg name "$CLOUDFLARE_PAGES_PROJECT" \'.[0].result as $items | .[0].result_info as $info\n| if ($items | type) == "array" and ($info | type) == "object" and ($info.total_count | type) == "number"\nand $info.total_count == ($items | length)\nand all($items[]; type == "object" and .project_name == $name and (.environment == "production" or .environment == "preview"))\nthen "\\([$items[] | select(.environment == "production")] | length) \\([$items[] | select(.environment == "preview")] | length)"\nelse error("unexpected") end\') && [[ $counts =~ ^[0-9]+\\ [0-9]+$ ]] \\\n|| fail \'the deployments answer is malformed, incomplete (paginated) or for another project\'\nread -r production preview <<<"$counts"\n[ "$production" = 0 ] || fail "the project already has $production production deployment(s); a first deploy is refused"\necho "first deploy: the configured Direct Upload project (production branch main) has no production deployment; $preview preview deployment(s) ignored"'
+FIRST_DEPLOY_INPUT = ['      first_deploy:', "        description: 'First deploy only: no previous versions.json, checked through the Cloudflare API'",
+                      '        required: false', '        type: boolean', '        default: false']
 DEPLOY_STEP_NAMES = {
-    'deploy-preview': _DEPLOY_COMMON_NAMES + ['Deploy the upload to the preview branch release-check'],
-    'deploy-production': _DEPLOY_COMMON_NAMES + ['Deploy the upload to the production branch main'],
+    'deploy-preview': _DEPLOY_COMMON_NAMES + [FIRST_DEPLOY_CHECK_NAME, 'Deploy the upload to the preview branch release-check'],
+    'deploy-production': _DEPLOY_COMMON_NAMES + [FIRST_DEPLOY_CHECK_NAME, 'Deploy the upload to the production branch main'],
 }
 GATES_JOBS = ['docs-site', 'docs-site-samples', 'docs-site-e2e', 'docs-site-deploy-tools']
 GIT_CHECKOUT = re.compile(r'\bgit\b[^\n;&|]*?(?:\s-C\b|\b(?:checkout|switch|reset|restore|worktree|fetch|pull|stash|clone)\b)')
@@ -244,9 +254,9 @@ def deploy_job_problems(job):
     if job.fields.get('runs-on') != 'ubuntu-24.04':
         problems.append(f'{label}: runs-on is not ubuntu-24.04 (a GitHub-hosted runner)')
     steps = job.steps
-    if len(steps) != 6:
-        return problems + [f'{label}: {len(steps)} steps, the allowlist has exactly 6']
-    checkout, setup, install, download, unpack, deploy = steps
+    if len(steps) != 7:
+        return problems + [f'{label}: {len(steps)} steps, the allowlist has exactly 7']
+    checkout, setup, install, download, unpack, first, deploy = steps
 
     def expect(step, number, uses, with_, fields=('uses', 'with')):
         if not step.uses.startswith(f'{uses}@') or step.run or step.maps['with'] != with_ or step.maps['env'] \
@@ -267,14 +277,21 @@ def deploy_job_problems(job):
         problems.append(f'{label}: step 5 runs an interpreter or a repository path: {INTERPRETER.search(unpack.run).group(0)}')
     elif unpack.run != DEPLOY_UNPACK_SCRIPT:
         problems.append(f'{label}: step 5 is not exactly the committed unpack script')
+    if first.uses or set(first.fields) != {'name', 'if'} or first.fields.get('if') != 'inputs.first_deploy' \
+            or first.maps['with'] or first.maps['env'] != FIRST_DEPLOY_CHECK_ENV:
+        problems.append(f'{label}: step 6 is not an inline shell step with exactly if: inputs.first_deploy and the three Cloudflare env keys')
+    elif INTERPRETER.search(first.run):
+        problems.append(f'{label}: step 6 runs an interpreter or a repository path: {INTERPRETER.search(first.run).group(0)}')
+    elif first.run != FIRST_DEPLOY_CHECK_SCRIPT:
+        problems.append(f'{label}: step 6 is not exactly the committed first-deploy check')
     for name in ('GITHUB_ENV', 'GITHUB_PATH', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY'):
         if name in '\n'.join(job.lines):
             problems.append(f'{label}: uses {name}, which would pass state to the deploy step')
     command = 'cd "$(mktemp -d)"\n' + DEPLOY_COMMAND.format(branch=DEPLOY_BRANCHES[job.name])
     if deploy.uses or deploy.run != command or set(deploy.fields) - {'name'} or deploy.maps['with']:
-        problems.append(f'{label}: step 6 is not exactly the Wrangler command from an empty working directory')
+        problems.append(f'{label}: step 7 is not exactly the Wrangler command from an empty working directory')
     if deploy.maps['env'] != DEPLOY_ENV:
-        problems.append(f'{label}: step 6 env is not exactly {sorted(DEPLOY_ENV)} with their values')
+        problems.append(f'{label}: step 7 env is not exactly {sorted(DEPLOY_ENV)} with their values')
     return problems
 
 
@@ -377,17 +394,22 @@ def problems_of(texts):
 
     # Rule 7
     secret_lines = [line for line in code_lines(texts[DEPLOY]) if uses_secrets(line)]
-    if sorted(secret_lines) != sorted(list(SECRET_LINES) * 2):
-        problems.append(f'{DEPLOY}: secrets are used outside the two deploy steps\' env: {secret_lines}')
+    if sorted(secret_lines) != sorted(list(SECRET_LINES) * 4):
+        problems.append(f'{DEPLOY}: secrets are used outside the env of the two deploy jobs\' check and deploy steps: {secret_lines}')
     for name in DEPLOY_JOBS:
         job = deploy.jobs.get(name)
         if job is not None and job.steps:
-            elsewhere = [step for step in job.steps[:-1] if uses_secrets(str(step.maps) + step.run + str(step.fields))]
+            elsewhere = [step for step in job.steps[:-2] if uses_secrets(str(step.maps) + step.run + str(step.fields))]
             if elsewhere:
-                problems.append(f'{DEPLOY}: {name} uses a secret outside its deploy step')
+                problems.append(f'{DEPLOY}: {name} uses a secret outside its first-deploy check and deploy steps')
+    dispatch = texts[DEPLOY].splitlines()
+    start = dispatch.index(FIRST_DEPLOY_INPUT[0]) if FIRST_DEPLOY_INPUT[0] in dispatch else -1
+    if start < 0 or dispatch[start:start + len(FIRST_DEPLOY_INPUT)] != FIRST_DEPLOY_INPUT \
+            or sum(line.strip().startswith('first_deploy:') for line in dispatch) != 1:
+        problems.append(f'{DEPLOY}: the first_deploy input is not exactly a boolean that defaults to false')
     if any(uses_secrets(line) for line in code_lines(texts[GATES])) or raw_secret_expressions(texts[GATES]):
         problems.append(f'{GATES}: secrets are used')
-    expected_expressions = sorted(['secrets.CLOUDFLARE_API_TOKEN', 'secrets.CLOUDFLARE_ACCOUNT_ID'] * 2)
+    expected_expressions = sorted(['secrets.CLOUDFLARE_API_TOKEN', 'secrets.CLOUDFLARE_ACCOUNT_ID'] * 4)
     if sorted(raw_secret_expressions(texts[DEPLOY])) != expected_expressions:
         problems.append(f'{DEPLOY}: secrets are used outside the two deploy steps (raw text: {sorted(raw_secret_expressions(texts[DEPLOY]))})')
     verify = workflows.get('verify.yml')
@@ -576,7 +598,7 @@ class DocsDeployIsolationTest(unittest.TestCase):
 
     def test_givenDeployJobStepOutsideTheAllowlist_whenChecked_thenFails(self):
         cases = {
-            '7 steps': mutated(DEPLOY, DEPLOY_STEP, '      - run: npm run build\n' + DEPLOY_STEP),
+            '8 steps': mutated(DEPLOY, DEPLOY_STEP, '      - run: npm run build\n' + DEPLOY_STEP),
             'step 1 is not exactly actions/checkout': mutated(DEPLOY, '          sparse-checkout-cone-mode: false\n', ''),
             'step 2 is not exactly actions/setup-node': mutated(DEPLOY, '          node-version-file: docs-site/deploy/.nvmrc\n',
                                                                 '          node-version-file: docs-site/.nvmrc\n'),
@@ -585,15 +607,47 @@ class DocsDeployIsolationTest(unittest.TestCase):
             'step 4 is not exactly actions/download-artifact': mutated(DEPLOY, '          name: docs-dist\n          path: ${{ runner.temp }}/docs-dist\n      - name: Check the upload',
                                                                        '          name: docs-dist\n          path: ${{ runner.temp }}/docs-dist\n          run-id: 1\n      - name: Check the upload'),
             'step 5 runs an interpreter': mutated(DEPLOY, '          mkdir "$site"\n', '          node docs-site/scripts/assemble-versions.ts unpack\n          mkdir "$site"\n'),
-            'step 6 is not exactly the Wrangler command': mutated(DEPLOY, DEPLOY_PREVIEW_COMMAND,
+            'step 7 is not exactly the Wrangler command': mutated(DEPLOY, DEPLOY_PREVIEW_COMMAND,
                                                                   'npx wrangler pages deploy "$SITE_DIR" --project-name "$CLOUDFLARE_PAGES_PROJECT" --branch release-check'),
-            'step 6 env is not exactly': mutated(DEPLOY, "          WRANGLER_SEND_METRICS: 'false'\n", "          WRANGLER_SEND_METRICS: 'false'\n          NODE_OPTIONS: --require ./x.js\n"),
+            'step 7 env is not exactly': mutated(DEPLOY, "          WRANGLER_SEND_METRICS: 'false'\n", "          WRANGLER_SEND_METRICS: 'false'\n          NODE_OPTIONS: --require ./x.js\n"),
             'job keys': mutated(DEPLOY, '    environment: docs-prod\n', '    environment: docs-prod\n    container: node:26\n'),
             'mentions Wrangler': mutated(DEPLOY, '      - name: Unpack the upload after checking its SHA-256\n',
                                          '      - run: npx wrangler pages deployment list\n      - name: Unpack the upload after checking its SHA-256\n'),
         }
         for fragment, texts in cases.items():
             with self.subTest(fragment):
+                self.assertViolation(texts, fragment)
+
+    # ==================== RULES 6 AND 7: THE FIRST DEPLOY'S CLOUDFLARE API CHECK ====================
+
+    def test_givenFirstDeployCheckThatCouldLeakOrAlwaysRun_whenChecked_thenFails(self):
+        check = f'      - name: {FIRST_DEPLOY_CHECK_NAME}\n        if: inputs.first_deploy\n'
+        inline = 'step 6 is not an inline shell step with exactly if: inputs.first_deploy and the three Cloudflare env keys'
+        cases = [
+            ('an id, so its outputs could be read', inline, mutated(DEPLOY, check, check + '        id: cloudflare\n')),
+            ('another env key', inline, mutated(DEPLOY, check + '        env:\n', check + '        env:\n          GH_TOKEN: ${{ github.token }}\n')),
+            ('no condition, so it runs on every deploy', inline, mutated(DEPLOY, check, f'      - name: {FIRST_DEPLOY_CHECK_NAME}\n')),
+            ('another condition', inline, mutated(DEPLOY, check, f'      - name: {FIRST_DEPLOY_CHECK_NAME}\n        if: always()\n')),
+            ('an answer printed', 'step 6 is not exactly the committed first-deploy check',
+             mutated(DEPLOY, '          trap \'rm -f "$body"\' EXIT\n', '          trap \'cat "$body"\' EXIT\n')),
+            ('an interpreter beside the token', 'step 6 runs an interpreter',
+             mutated(DEPLOY, '          trap \'rm -f "$body"\' EXIT\n', '          trap \'rm -f "$body"\' EXIT\n          node -e 1\n')),
+            ('a count passed on through GITHUB_OUTPUT', 'uses GITHUB_OUTPUT',
+             mutated(DEPLOY, '          read -r production preview <<<"$counts"\n',
+                     '          read -r production preview <<<"$counts"\n          echo "n=$production" >> "$GITHUB_OUTPUT"\n')),
+            ('the token in a check job', 'secrets are used outside the env of the two deploy jobs',
+             mutated(DEPLOY, '          RELEASE_SHA256: ${{ needs.build.outputs.release_sha256 }}\n',
+                     '          RELEASE_SHA256: ${{ needs.build.outputs.release_sha256 }}\n          T: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n')),
+            ('the token in the build job', 'secrets are used outside the env of the two deploy jobs',
+             mutated(DEPLOY, '          FIRST_DEPLOY: ${{ inputs.first_deploy }}\n',
+                     '          FIRST_DEPLOY: ${{ inputs.first_deploy }}\n          T: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n')),
+            ('a first deploy by default', 'the first_deploy input is not exactly a boolean that defaults to false',
+             mutated(DEPLOY, '        default: false\n', '        default: true\n')),
+            ('a first_deploy string', 'the first_deploy input is not exactly a boolean that defaults to false',
+             mutated(DEPLOY, '        type: boolean\n', '        type: string\n')),
+        ]
+        for case, fragment, texts in cases:
+            with self.subTest(case):
                 self.assertViolation(texts, fragment)
 
     # ==================== RULE 7: SECRETS ====================

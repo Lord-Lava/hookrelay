@@ -5,6 +5,10 @@ name: Docs deploy
 # main after a release (D-DD25: release.yml does not dispatch it, and nothing here can block a
 # product release). The inputs are the release tag R and, for an erratum only (Q-DD04), the main
 # commit C whose docs-site/ differs from R's only in docs-site/src/content/ and docs-site/samples/.
+# first_deploy (default false) is only for the project's first production deployment: the build then
+# reads no served versions.json (keeps no older version), and each deploy job first proves through the
+# Cloudflare Pages API, read-only and inside docs-prod, that the configured Direct Upload project has
+# no production deployment. A public answer of the pages.dev host is never taken as proof of that.
 #
 # Jobs, in order:
 #   guard               checks the inputs (read only through env), resolves R and C on main and
@@ -44,6 +48,11 @@ on:
         description: 'Full SHA of a docs-site erratum commit on main (empty: the tag itself)'
         required: false
         type: string
+      first_deploy:
+        description: 'First deploy only: no previous versions.json, checked through the Cloudflare API'
+        required: false
+        type: boolean
+        default: false
 permissions: {}
 concurrency:
   group: docs-deploy
@@ -71,11 +80,16 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
           DOCS_COMMIT: ${{ inputs.docs_commit }}
+          FIRST_DEPLOY: ${{ inputs.first_deploy }}
         run: |
           set -euo pipefail
           fail() { echo "::error::guard: $1"; exit 1; }
           [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'release_tag must be vX.Y.Z'
           [ -z "$DOCS_COMMIT" ] || [[ $DOCS_COMMIT =~ ^[0-9a-f]{40}$ ]] || fail 'docs_commit must be empty or a full lower-case commit SHA'
+          [ "$FIRST_DEPLOY" = true ] || [ "$FIRST_DEPLOY" = false ] || fail 'first_deploy must be true or false'
+          if [ "$FIRST_DEPLOY" = true ] && [ -n "$DOCS_COMMIT" ]; then
+            fail 'first_deploy deploys the release tag itself; it refuses a docs_commit'
+          fi
           release_sha=$(git rev-parse --verify --quiet "refs/tags/$RELEASE_TAG^{commit}") || fail "there is no tag $RELEASE_TAG"
           docs_sha=${DOCS_COMMIT:-$release_sha}
           git cat-file -e "$docs_sha^{commit}" 2>/dev/null || fail "docs_commit $docs_sha is not a commit of the repository"
@@ -247,10 +261,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           REPOSITORY: ${{ github.repository }}
+          FIRST_DEPLOY: ${{ inputs.first_deploy }}
         run: |
           set -euo pipefail
           mkdir -p build/older
-          node scripts/assemble-versions.ts served --out build/served-versions.json
+          if [ "$FIRST_DEPLOY" = true ]; then
+            # The first deploy reads no served versions.json: a public answer (such as pages.dev's 522
+            # for a project without a deployment) is never evidence that nothing is deployed. The deploy
+            # jobs prove that through the Cloudflare API before each upload.
+            echo "build: first deploy; no served versions.json is read and no older version is kept"
+          else
+            # Every answer but 200, the redirect to the docs host and 404 fails here (assemble-versions.ts).
+            node scripts/assemble-versions.ts served --out build/served-versions.json
+          fi
           if [ ! -f build/served-versions.json ]; then
             # No deployment serves a versions.json: only the first deployment may say so. Once any
             # release has a documentation artefact, a missing manifest would drop every kept version
@@ -376,6 +399,52 @@ jobs:
           forbidden=$( (find "$site" \( -name _worker.js -o -name _routes.json -o -name 'wrangler.*' -o -name .npmrc -o -name _redirects -o -type l \) -print; \
             find "$site" -mindepth 1 -maxdepth 1 -name functions -print) | sort)
           if [ -n "$forbidden" ]; then echo "::error::the upload holds server code or configuration: $forbidden"; exit 1; fi
+      - name: First deploy only, check through the Cloudflare API that production has no deployment
+        if: inputs.first_deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::first deploy: $1"; exit 1; }
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || fail 'no API token'
+          [[ $CLOUDFLARE_ACCOUNT_ID =~ ^[0-9a-f]{32}$ ]] || fail 'the account ID is not 32 lower-case hexadecimal characters'
+          [[ $CLOUDFLARE_PAGES_PROJECT =~ ^[a-z0-9][a-z0-9-]{0,57}$ ]] || fail 'the project name is not a Pages project name'
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$CLOUDFLARE_PAGES_PROJECT"
+          body=$(mktemp)
+          trap 'rm -f "$body"' EXIT
+          # jq without ~/.jq, on exactly one JSON document of the answer.
+          json() { HOME=/nonexistent jq --slurp "$@" "$body" 2> /dev/null; }
+          # One authenticated GET, without ~/.curlrc. The token is passed in a header read from a file
+          # descriptor, never on a command line, and nothing of an answer is printed but its status and counts.
+          get() {
+            local status
+            status=$(curl --disable --silent --proto '=https' --max-redirs 0 --max-time 30 --max-filesize 1048576 \
+              --header @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN") \
+              --output "$body" --write-out '%{http_code}' "$api$1") || fail "the Cloudflare API request $2 failed (curl exit $?)"
+            [ "$status" = 200 ] || fail "the Cloudflare API answered HTTP $status to $2"
+            json -e 'length == 1 and (.[0] | type == "object" and .success == true and (.errors | type == "array" and length == 0))' > /dev/null \
+              || fail "the Cloudflare API's answer to $2 is not a successful JSON envelope"
+          }
+          get '' 'the project request'
+          # shellcheck disable=SC2016 # $name is a jq variable of the single-quoted jq program
+          json -e --arg name "$CLOUDFLARE_PAGES_PROJECT" '.[0].result | type == "object" and .name == $name
+            and .production_branch == "main" and .source == null and .canonical_deployment == null' > /dev/null \
+            || fail 'the project is not the configured Direct Upload project with the production branch main and no production deployment'
+          # Every deployment, unfiltered, so that result_info.total_count counts the same list as result.
+          get '/deployments' 'the deployments request'
+          # shellcheck disable=SC2016 # $items, $info and $name are jq variables of the single-quoted jq program
+          counts=$(json -er --arg name "$CLOUDFLARE_PAGES_PROJECT" '.[0].result as $items | .[0].result_info as $info
+            | if ($items | type) == "array" and ($info | type) == "object" and ($info.total_count | type) == "number"
+                and $info.total_count == ($items | length)
+                and all($items[]; type == "object" and .project_name == $name and (.environment == "production" or .environment == "preview"))
+              then "\([$items[] | select(.environment == "production")] | length) \([$items[] | select(.environment == "preview")] | length)"
+              else error("unexpected") end') && [[ $counts =~ ^[0-9]+\ [0-9]+$ ]] \
+            || fail 'the deployments answer is malformed, incomplete (paginated) or for another project'
+          read -r production preview <<<"$counts"
+          [ "$production" = 0 ] || fail "the project already has $production production deployment(s); a first deploy is refused"
+          echo "first deploy: the configured Direct Upload project (production branch main) has no production deployment; $preview preview deployment(s) ignored"
       - name: Deploy the upload to the preview branch release-check
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -478,6 +547,52 @@ jobs:
           forbidden=$( (find "$site" \( -name _worker.js -o -name _routes.json -o -name 'wrangler.*' -o -name .npmrc -o -name _redirects -o -type l \) -print; \
             find "$site" -mindepth 1 -maxdepth 1 -name functions -print) | sort)
           if [ -n "$forbidden" ]; then echo "::error::the upload holds server code or configuration: $forbidden"; exit 1; fi
+      - name: First deploy only, check through the Cloudflare API that production has no deployment
+        if: inputs.first_deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::first deploy: $1"; exit 1; }
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || fail 'no API token'
+          [[ $CLOUDFLARE_ACCOUNT_ID =~ ^[0-9a-f]{32}$ ]] || fail 'the account ID is not 32 lower-case hexadecimal characters'
+          [[ $CLOUDFLARE_PAGES_PROJECT =~ ^[a-z0-9][a-z0-9-]{0,57}$ ]] || fail 'the project name is not a Pages project name'
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$CLOUDFLARE_PAGES_PROJECT"
+          body=$(mktemp)
+          trap 'rm -f "$body"' EXIT
+          # jq without ~/.jq, on exactly one JSON document of the answer.
+          json() { HOME=/nonexistent jq --slurp "$@" "$body" 2> /dev/null; }
+          # One authenticated GET, without ~/.curlrc. The token is passed in a header read from a file
+          # descriptor, never on a command line, and nothing of an answer is printed but its status and counts.
+          get() {
+            local status
+            status=$(curl --disable --silent --proto '=https' --max-redirs 0 --max-time 30 --max-filesize 1048576 \
+              --header @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN") \
+              --output "$body" --write-out '%{http_code}' "$api$1") || fail "the Cloudflare API request $2 failed (curl exit $?)"
+            [ "$status" = 200 ] || fail "the Cloudflare API answered HTTP $status to $2"
+            json -e 'length == 1 and (.[0] | type == "object" and .success == true and (.errors | type == "array" and length == 0))' > /dev/null \
+              || fail "the Cloudflare API's answer to $2 is not a successful JSON envelope"
+          }
+          get '' 'the project request'
+          # shellcheck disable=SC2016 # $name is a jq variable of the single-quoted jq program
+          json -e --arg name "$CLOUDFLARE_PAGES_PROJECT" '.[0].result | type == "object" and .name == $name
+            and .production_branch == "main" and .source == null and .canonical_deployment == null' > /dev/null \
+            || fail 'the project is not the configured Direct Upload project with the production branch main and no production deployment'
+          # Every deployment, unfiltered, so that result_info.total_count counts the same list as result.
+          get '/deployments' 'the deployments request'
+          # shellcheck disable=SC2016 # $items, $info and $name are jq variables of the single-quoted jq program
+          counts=$(json -er --arg name "$CLOUDFLARE_PAGES_PROJECT" '.[0].result as $items | .[0].result_info as $info
+            | if ($items | type) == "array" and ($info | type) == "object" and ($info.total_count | type) == "number"
+                and $info.total_count == ($items | length)
+                and all($items[]; type == "object" and .project_name == $name and (.environment == "production" or .environment == "preview"))
+              then "\([$items[] | select(.environment == "production")] | length) \([$items[] | select(.environment == "preview")] | length)"
+              else error("unexpected") end') && [[ $counts =~ ^[0-9]+\ [0-9]+$ ]] \
+            || fail 'the deployments answer is malformed, incomplete (paginated) or for another project'
+          read -r production preview <<<"$counts"
+          [ "$production" = 0 ] || fail "the project already has $production production deployment(s); a first deploy is refused"
+          echo "first deploy: the configured Direct Upload project (production branch main) has no production deployment; $preview preview deployment(s) ignored"
       - name: Deploy the upload to the production branch main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
