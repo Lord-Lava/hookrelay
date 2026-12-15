@@ -1,0 +1,32 @@
+{
+  "$comment": "What scripts/check-brand.py scans (README.md, 'The repository-wide brand check'). roots: the customer-visible trees, where the product name or domain may appear only through the registry; a root that does not exist yet is reported and skipped. generated: outputs of scripts/build-brand.py, which hold registry values by design (the rehearsal scans them under a sentinel brand instead). skip: paths inside a root that are not customer-visible copy, each with its reason. Binary files are skipped. Every entry of generated and skip must exist.",
+  "roots": [
+    "docs-site/",
+    "frontend/src/",
+    "frontend/public/",
+    "frontend/scripts/",
+    "marketing-site/",
+    "backend/src/main/java/com/hookrelay/notification/template/",
+    "deploy/keycloak/realm/",
+    "config/keycloak/"
+  ],
+  "generated": [
+    "docs-site/src/brand.ts",
+    "frontend/src/lib/brand.ts",
+    "backend/src/main/java/com/hookrelay/common/Brand.java",
+    "config/keycloak/hookrelay-realm.local.json",
+    "brand/generated/tokens.css",
+    "brand/generated/tokens.json"
+  ],
+  "skip": [
+    { "path": "docs-site/node_modules/", "reason": "installed packages" },
+    { "path": "docs-site/dist/", "reason": "build output (the docs-site rebrand test scans it under a sentinel brand)" },
+    { "path": "docs-site/build/", "reason": "build output and reports" },
+    { "path": "docs-site/.astro/", "reason": "generated types" },
+    { "path": "docs-site/test-results/", "reason": "Playwright output" },
+    { "path": "docs-site/playwright-report/", "reason": "Playwright output" },
+    { "path": "docs-site/package-lock.json", "reason": "lock file: package names and integrity hashes" },
+    { "path": "frontend/src/server/backend/types.gen.ts", "reason": "generated from docs/openapi.yaml, a contract source that keeps the contract spelling (brand.contractSources) until it changes; the dashboard never renders its comments" },
+    { "path": "frontend/src/styles/tokens.css", "reason": "byte-equal copy of docs/design/dashboard.md section C.1 (frontend/test/tokens.test.ts); its one brand word is the file's heading comment, never rendered; the dashboard token step replaces the file with registry output" }
+  ]
+}

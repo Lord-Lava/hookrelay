@@ -1,0 +1,36 @@
+{
+  "$schema": "./brand.schema.json",
+  "$comment": "The brand registry: the single source of every brand-bearing value (README.md). The name, the domain and the mark are provisional. After an edit, run python3 scripts/build-brand.py and python3 scripts/check-brand.py.",
+  "provisional": true,
+  "productName": "HookRelay",
+  "shortName": "HookRelay",
+  "wordmark": {
+    "text": "HookRelay"
+  },
+  "domain": "hook-relay.dev",
+  "hosts": {
+    "docs": "docs",
+    "api": "api",
+    "dashboard": "app",
+    "auth": "auth"
+  },
+  "github": {
+    "owner": "Lord-Lava",
+    "repository": "hookrelay"
+  },
+  "contacts": {
+    "supportMailbox": "support"
+  },
+  "docs": {
+    "siteTitle": "HookRelay Docs",
+    "siteDescription": "Developer documentation for HookRelay: send events with the machine API and receive signed webhooks with at-least-once delivery.",
+    "pagesProject": "hookrelay-docs"
+  },
+  "senders": {
+    "fromName": "HookRelay"
+  },
+  "contractSources": {
+    "productName": "HookRelay",
+    "domain": "hook-relay.dev"
+  }
+}

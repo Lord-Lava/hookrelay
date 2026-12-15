@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "brand.schema.json",
+  "title": "Brand registry",
+  "description": "brand/brand.json. scripts/brand_registry.py validates the file against this schema with a small validator that knows exactly the keywords used here and refuses any other.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "$comment", "provisional", "productName", "shortName", "wordmark", "domain", "hosts", "github", "contacts", "docs", "senders", "contractSources"],
+  "properties": {
+    "$schema": { "const": "./brand.schema.json" },
+    "$comment": { "type": "string" },
+    "provisional": { "type": "boolean", "description": "True until the maintainer approves the final name; the marketing site reads it." },
+    "productName": { "$ref": "#/$defs/name", "description": "The product name in prose, titles, the dashboard, email, Keycloak and the backend's wire values that carry the name (the webhook User-Agent)." },
+    "shortName": { "$ref": "#/$defs/name", "description": "The short form for tight UI; equal to the name today." },
+    "wordmark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "$ref": "#/$defs/name", "description": "The live-text wordmark beside the mark; never outlined while the name is provisional." }
+      }
+    },
+    "domain": { "$ref": "#/$defs/domain", "description": "The registrable domain of every public product host." },
+    "hosts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["docs", "api", "dashboard", "auth"],
+      "description": "The first DNS label of each public host under the domain.",
+      "properties": {
+        "docs": { "$ref": "#/$defs/label" },
+        "api": { "$ref": "#/$defs/label" },
+        "dashboard": { "$ref": "#/$defs/label" },
+        "auth": { "$ref": "#/$defs/label" }
+      }
+    },
+    "github": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["owner", "repository"],
+      "properties": {
+        "owner": { "type": "string", "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$" },
+        "repository": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,100}$" }
+      }
+    },
+    "contacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["supportMailbox"],
+      "properties": {
+        "supportMailbox": { "type": "string", "pattern": "^[a-z0-9](?:[a-z0-9.-]{0,30}[a-z0-9])?$", "description": "The local part of the support address on the domain." }
+      }
+    },
+    "docs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["siteTitle", "siteDescription", "pagesProject"],
+      "properties": {
+        "siteTitle": { "$ref": "#/$defs/displayText" },
+        "siteDescription": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^<>\"\\\\{}]+$" },
+        "pagesProject": { "type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?$", "description": "The Cloudflare Pages project of the documentation site." }
+      }
+    },
+    "senders": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fromName"],
+      "properties": {
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\"<>\\\\,;\\u0000-\\u001f]+$", "description": "The display name of every sender: the backend's default email from-name and Keycloak's SMTP fromDisplayName." }
+      }
+    },
+    "contractSources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["productName", "domain"],
+      "description": "How docs/openapi.yaml and docs/receiving-webhooks.md spell the product and its domain; they change only with those files, never with a rebrand of this file.",
+      "properties": {
+        "productName": { "$ref": "#/$defs/name" },
+        "domain": { "$ref": "#/$defs/domain" }
+      }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[A-Za-z][A-Za-z0-9]*(?:[ -][A-Za-z0-9]+)*$" },
+    "displayText": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^<>\"\\\\{}]+$" },
+    "domain": { "type": "string", "maxLength": 253, "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$" },
+    "label": { "type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" }
+  }
+}
