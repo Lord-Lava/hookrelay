@@ -39,15 +39,17 @@ export default defineConfig({
   updateSnapshots: 'none',
   expect: {
     // The difference policy of the visual baselines (README, "Visual regression"): a pixel differs
-    // when its colour moves by more than 0.02 in YIQ space (Playwright's default, 0.2, let a shift
-    // of 12 in one channel of the accent pass: scripts/visual self-test in the evidence), and an
-    // image may differ in at most 25 such pixels, anti-aliased pixels aside. The renders are frozen
-    // states and were pixel-identical across repeated runs; the allowance only absorbs rasteriser
-    // noise between CPUs. Words are the copy gates' job; this suite guards layout, colour, type
-    // and figures. Animations are left
-    // as they are ('allow'): the suite captures only once none runs, and Figure 1 holds each step
-    // as paused animations at a set time, which 'disabled' would finish and so jump to the end.
-    toHaveScreenshot: { threshold: 0.02, maxDiffPixels: 25, animations: 'allow', caret: 'hide', scale: 'css' },
+    // when its colour moves by more than 0.02 in YIQ space, and no such pixel is allowed. At
+    // Playwright's default threshold, 0.2, a shift of 12 in one channel of the dark accent passed; at
+    // 0.02 it failed. A 25-pixel allowance let square controls (the control radius at 0 px instead
+    // of 4 px) pass on four full-page captures, and repeated runs were pixel-identical, so there is
+    // none: should a CI runner's rasteriser differ, a capture gets its own measured allowance,
+    // recorded beside it, never a global one. Pixelmatch leaves out anti-aliased pixels, so a change
+    // confined to anti-aliased edges (a 1 px smaller radius) can still pass. Words are the copy
+    // gates' job; this suite guards layout, colour, type and figures. Animations are left as they
+    // are ('allow'): the suite captures only once none runs, and Figure 1 holds each step as paused
+    // animations at a set time, which 'disabled' would finish and so jump to the end.
+    toHaveScreenshot: { threshold: 0.02, maxDiffPixels: 0, animations: 'allow', caret: 'hide', scale: 'css' },
   },
   webServer: {
     command: `node scripts/serve.ts --port ${PORT}`,

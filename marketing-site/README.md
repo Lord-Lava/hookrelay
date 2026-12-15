@@ -113,10 +113,20 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   runs and discrete steps; never an in-flight frame. The sticky header is made static (through the
   CSSOM) for element captures so it is not painted over them.
   - **Difference policy:** a pixel counts as changed when its colour moves by more than 0.02 in
-    YIQ space, and an image fails at more than 25 such pixels, anti-aliased pixels aside.
-    Repeated runs were pixel-identical (also natively on arm64). Self-test: a 1 px change of one
-    spacing token failed 69 of the 71 captures; a shift of 12 in one channel of the dark accent
-    failed 10 of 12, which Playwright's default threshold (0.2) let pass.
+    YIQ space, and an image fails at one such pixel (`maxDiffPixels: 0`); pixelmatch leaves out
+    anti-aliased pixels. Repeated runs were pixel-identical (also natively on arm64), so there is
+    no allowance to absorb noise. If a CI runner's rasteriser ever differs, give the affected
+    capture its own allowance, with the measured value and the reason written beside it; never
+    raise the global one.
+  - **Self-tests:** a 1 px change of one spacing token failed 69 of the 71 captures; a shift of 12
+    in one channel of the dark accent failed 10 of 12, which Playwright's default threshold (0.2)
+    let pass. A localised shape change, square controls (`--hr-radius-control` from 4 px to 0 px),
+    failed all 71 captures; the smallest differences were 4 pixels (the header's controls on
+    the text pages), so the 25-pixel allowance tried first would have let 31 captures pass.
+  - **Known blind spot:** a change confined to anti-aliased edges can pass. With the control radius
+    at 3 px instead of 4 px, only 17 of 71 captures failed (the playground, the signature lab, the
+    light simulator presets and Figure 1's steps); the text pages and the homepage passed. Review
+    such changes by eye.
   - **Changing a baseline:** never to make a failure pass. When a change is intended, run
     `scripts/visual-in-container.sh --update-snapshots=changed`, inspect every rewritten image
     (a failed run leaves expected, actual and diff images in `build/visual/test-results/`) and
