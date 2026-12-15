@@ -147,16 +147,18 @@ that nothing is deployed, so the first deployment uses the `first_deploy` input:
   `deploy-production`, after your approval and before Wrangler uploads, the step "First deploy
   only, check through the Cloudflare API that production has no deployment" makes two read-only
   requests with the `docs-prod` token: the project (`GET /accounts/{account}/pages/projects/{project}`:
-  the configured name, production branch `main`, no Git source, no canonical deployment) and its
-  production deployments (`GET .../deployments?env=production`: a complete first page, every item of
-  this project, none in `production`; preview deployments are ignored). Anything else fails the job
+  the configured name, production branch `main`, no Git source, no canonical deployment) and all its
+  deployments (`GET .../deployments`, unfiltered, so that `result_info.total_count` counts the same
+  list: a complete first page, every item of this project, none in `production`; preview
+  deployments, such as the run's own preview upload, are ignored). Anything else fails the job
   before the upload: an HTTP error, 429, a network error, an answer that is not the expected JSON, a
   further page, another project or a production deployment. It prints only HTTP statuses and counts.
 - **Approvals.** The same two as every run: `deploy-preview`, then `deploy-production`.
 - **Afterwards.** Every later run leaves `first_deploy` unticked. Once production has a deployment,
   a run with `first_deploy` ticked fails at its check before any upload.
 - **If the check fails.** Read the failing line (a status or a reason, never an answer's body). A
-  403 means the token lacks the Pages read it needs (it has Pages Edit); a mismatch means
+  401 or 403 most likely means the token cannot read the project (it should have Pages Edit, which
+  is expected to include reading); a mismatch means
   `CLOUDFLARE_PAGES_PROJECT` or the account is not the expected Direct Upload project. Fix the
   setting, never the check, and dispatch again.
 
@@ -296,8 +298,9 @@ deployment, and the result is recorded in the table at the end:
 
 - The first deploy's API check: the project answer of a Direct Upload project has no `source` (or
   `null`), `production_branch` `main` and `canonical_deployment` `null` while nothing is in
-  production; the deployments list honours `env=production`, has `result_info.total_count`, and each
-  item has `project_name` and `environment`. If one of these differs, the check fails closed; correct
+  production; the deployments list has `result_info.total_count` equal to the number of items while
+  the project has at most a first page of deployments, and each item has `project_name` and
+  `environment`. If one of these differs, the check fails closed; correct
   the check in a reviewed pull request, never by skipping it.
 - Whether pages.dev keeps answering 522 for `versions.json` after the first deployment (the normal
   path then refuses it, and the cause has to be found first).

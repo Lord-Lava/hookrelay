@@ -52,7 +52,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 case "$url" in
-  */deployments\\?env=production) kind=DEPLOYMENTS ;;
+  */deployments) kind=DEPLOYMENTS ;;
   */pages/projects/*) kind=PROJECT ;;
   *) exit 3 ;;
 esac
@@ -130,7 +130,7 @@ class DocsDeployStepsTest(unittest.TestCase):
         self.assertEqual(0, status, log)
         self.assertIn('node scripts/assemble-versions.ts served --out build/served-versions.json', calls)
 
-    def test_givenServedVersionsJsonAnswering522_whenBuiltNormally_thenTheBuildStops(self):
+    def test_givenServedManifestReadFailing_whenBuiltNormally_thenTheBuildStops(self):
         # Given: the served-manifest read fails (assemble-versions.ts refuses every answer but 200, the
         # docs host redirect and 404, such as pages.dev's 522 of run 49527738114)
         site = self.root / 'site'
@@ -218,7 +218,8 @@ class DocsDeployStepsTest(unittest.TestCase):
                     self.assertIn('has no production deployment', log)
                     urls = [call.split()[-1] for call in calls if call.startswith('curl')]
                     base = f'https://api.cloudflare.com/client/v4/accounts/{self.ACCOUNT}/pages/projects/{self.PROJECT}'
-                    self.assertEqual([base, f'{base}/deployments?env=production'], urls[-2:])
+                    self.assertEqual([base, f'{base}/deployments'], urls[-2:])
+                    self.assertFalse([call for call in calls if call.startswith('curl') and not call.startswith('curl --disable ')], calls)
                     self.assertIn(f'Authorization: Bearer {self.TOKEN}', Path(self.environment['STUB_HEADERS']).read_text())
 
     def test_givenProjectWithAProductionDeployment_whenChecked_thenRefused(self):
@@ -260,6 +261,9 @@ class DocsDeployStepsTest(unittest.TestCase):
                                                                     result_info={'total_count': 1})}, malformed),
             ('an unknown environment', {'deployments': self.deployments('staging')}, malformed),
             ('a count that is a string', {'deployments': dict(self.deployments(), result_info={'total_count': '0'})}, malformed),
+            ('two project documents, the second one valid', {'project': json.dumps({'success': False}) + json.dumps(self.project())}, envelope),
+            ('two deployments documents, the second with production', {'deployments': json.dumps(self.deployments())
+                                                                       + json.dumps(self.deployments('production'))}, envelope),
         ]
         for name, change, expected in cases:
             with self.subTest(name):

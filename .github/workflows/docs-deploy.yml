@@ -414,28 +414,33 @@ jobs:
           api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$CLOUDFLARE_PAGES_PROJECT"
           body=$(mktemp)
           trap 'rm -f "$body"' EXIT
-          # One authenticated GET. The token is passed in a header read from a file descriptor, never on a
-          # command line, and nothing of an answer is printed but its HTTP status and counts.
+          # jq without ~/.jq, on exactly one JSON document of the answer.
+          json() { HOME=/nonexistent jq --slurp "$@" "$body" 2> /dev/null; }
+          # One authenticated GET, without ~/.curlrc. The token is passed in a header read from a file
+          # descriptor, never on a command line, and nothing of an answer is printed but its status and counts.
           get() {
             local status
-            status=$(curl --silent --proto '=https' --max-redirs 0 --max-time 30 --max-filesize 1048576 \
+            status=$(curl --disable --silent --proto '=https' --max-redirs 0 --max-time 30 --max-filesize 1048576 \
               --header @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN") \
               --output "$body" --write-out '%{http_code}' "$api$1") || fail "the Cloudflare API request $2 failed (curl exit $?)"
             [ "$status" = 200 ] || fail "the Cloudflare API answered HTTP $status to $2"
-            jq -e 'type == "object" and .success == true and (.errors | type == "array" and length == 0)' "$body" > /dev/null 2>&1 \
+            json -e 'length == 1 and (.[0] | type == "object" and .success == true and (.errors | type == "array" and length == 0))' > /dev/null \
               || fail "the Cloudflare API's answer to $2 is not a successful JSON envelope"
           }
           get '' 'the project request'
-          jq -e --arg name "$CLOUDFLARE_PAGES_PROJECT" '.result | type == "object" and .name == $name
-            and .production_branch == "main" and .source == null and .canonical_deployment == null' "$body" > /dev/null 2>&1 \
+          # shellcheck disable=SC2016 # $name is a jq variable of the single-quoted jq program
+          json -e --arg name "$CLOUDFLARE_PAGES_PROJECT" '.[0].result | type == "object" and .name == $name
+            and .production_branch == "main" and .source == null and .canonical_deployment == null' > /dev/null \
             || fail 'the project is not the configured Direct Upload project with the production branch main and no production deployment'
-          get '/deployments?env=production' 'the deployments request'
-          counts=$(jq -er --arg name "$CLOUDFLARE_PAGES_PROJECT" '.result as $items | .result_info as $info
+          # Every deployment, unfiltered, so that result_info.total_count counts the same list as result.
+          get '/deployments' 'the deployments request'
+          # shellcheck disable=SC2016 # $items, $info and $name are jq variables of the single-quoted jq program
+          counts=$(json -er --arg name "$CLOUDFLARE_PAGES_PROJECT" '.[0].result as $items | .[0].result_info as $info
             | if ($items | type) == "array" and ($info | type) == "object" and ($info.total_count | type) == "number"
                 and $info.total_count == ($items | length)
                 and all($items[]; type == "object" and .project_name == $name and (.environment == "production" or .environment == "preview"))
               then "\([$items[] | select(.environment == "production")] | length) \([$items[] | select(.environment == "preview")] | length)"
-              else error("unexpected") end' "$body" 2> /dev/null) \
+              else error("unexpected") end') && [[ $counts =~ ^[0-9]+\ [0-9]+$ ]] \
             || fail 'the deployments answer is malformed, incomplete (paginated) or for another project'
           read -r production preview <<<"$counts"
           [ "$production" = 0 ] || fail "the project already has $production production deployment(s); a first deploy is refused"
@@ -557,28 +562,33 @@ jobs:
           api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$CLOUDFLARE_PAGES_PROJECT"
           body=$(mktemp)
           trap 'rm -f "$body"' EXIT
-          # One authenticated GET. The token is passed in a header read from a file descriptor, never on a
-          # command line, and nothing of an answer is printed but its HTTP status and counts.
+          # jq without ~/.jq, on exactly one JSON document of the answer.
+          json() { HOME=/nonexistent jq --slurp "$@" "$body" 2> /dev/null; }
+          # One authenticated GET, without ~/.curlrc. The token is passed in a header read from a file
+          # descriptor, never on a command line, and nothing of an answer is printed but its status and counts.
           get() {
             local status
-            status=$(curl --silent --proto '=https' --max-redirs 0 --max-time 30 --max-filesize 1048576 \
+            status=$(curl --disable --silent --proto '=https' --max-redirs 0 --max-time 30 --max-filesize 1048576 \
               --header @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN") \
               --output "$body" --write-out '%{http_code}' "$api$1") || fail "the Cloudflare API request $2 failed (curl exit $?)"
             [ "$status" = 200 ] || fail "the Cloudflare API answered HTTP $status to $2"
-            jq -e 'type == "object" and .success == true and (.errors | type == "array" and length == 0)' "$body" > /dev/null 2>&1 \
+            json -e 'length == 1 and (.[0] | type == "object" and .success == true and (.errors | type == "array" and length == 0))' > /dev/null \
               || fail "the Cloudflare API's answer to $2 is not a successful JSON envelope"
           }
           get '' 'the project request'
-          jq -e --arg name "$CLOUDFLARE_PAGES_PROJECT" '.result | type == "object" and .name == $name
-            and .production_branch == "main" and .source == null and .canonical_deployment == null' "$body" > /dev/null 2>&1 \
+          # shellcheck disable=SC2016 # $name is a jq variable of the single-quoted jq program
+          json -e --arg name "$CLOUDFLARE_PAGES_PROJECT" '.[0].result | type == "object" and .name == $name
+            and .production_branch == "main" and .source == null and .canonical_deployment == null' > /dev/null \
             || fail 'the project is not the configured Direct Upload project with the production branch main and no production deployment'
-          get '/deployments?env=production' 'the deployments request'
-          counts=$(jq -er --arg name "$CLOUDFLARE_PAGES_PROJECT" '.result as $items | .result_info as $info
+          # Every deployment, unfiltered, so that result_info.total_count counts the same list as result.
+          get '/deployments' 'the deployments request'
+          # shellcheck disable=SC2016 # $items, $info and $name are jq variables of the single-quoted jq program
+          counts=$(json -er --arg name "$CLOUDFLARE_PAGES_PROJECT" '.[0].result as $items | .[0].result_info as $info
             | if ($items | type) == "array" and ($info | type) == "object" and ($info.total_count | type) == "number"
                 and $info.total_count == ($items | length)
                 and all($items[]; type == "object" and .project_name == $name and (.environment == "production" or .environment == "preview"))
               then "\([$items[] | select(.environment == "production")] | length) \([$items[] | select(.environment == "preview")] | length)"
-              else error("unexpected") end' "$body" 2> /dev/null) \
+              else error("unexpected") end') && [[ $counts =~ ^[0-9]+\ [0-9]+$ ]] \
             || fail 'the deployments answer is malformed, incomplete (paginated) or for another project'
           read -r production preview <<<"$counts"
           [ "$production" = 0 ] || fail "the project already has $production production deployment(s); a first deploy is refused"
