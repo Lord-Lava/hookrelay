@@ -1130,7 +1130,7 @@ class SigningSecretReencryptionServiceIntegrationTest {
     try (PreparedStatement statement =
         connection.prepareStatement(
             "SELECT id FROM endpoints WHERE id = ? AND project_id = ? AND deleted_at IS NULL"
-                + " FOR UPDATE")) {
+                + " FOR NO KEY UPDATE")) {
       statement.setObject(1, id);
       statement.setObject(2, projectId);
       try (ResultSet rs = statement.executeQuery()) {

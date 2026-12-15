@@ -190,7 +190,7 @@ transaction per batch:
 
 - `SELECT ... WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL AND
   (signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM <current>) AND
-  id > <cursor> ORDER BY id LIMIT <batch> FOR UPDATE SKIP LOCKED` (`IS DISTINCT FROM`, so a row
+  id > <cursor> ORDER BY id LIMIT <batch> FOR NO KEY UPDATE SKIP LOCKED` (`IS DISTINCT FROM`, so a row
   without a key version is selected whatever its format);
 - per row: decrypt with the stored format and key version and the row's `(project_id, id)`,
   encrypt with the current key, then `UPDATE endpoints SET <ciphertext, nonce, key version,
@@ -199,8 +199,9 @@ transaction per batch:
 
 The selection is fleet-wide on purpose (operator job); every `UPDATE` carries the row's
 `project_id`. A batch does no network I/O and locks only `endpoints` rows, so it fits the canonical
-lock order and never waits: rows locked by a concurrent rotation (or by a fan-out foreign-key
-check) are skipped and picked up by the next run. The row lock keeps other writers out between the
+lock order and never waits: rows a concurrent endpoint mutation holds are skipped and picked up by
+the next run, while a fan-out's foreign-key check does not block a batch (`FOR NO KEY UPDATE`
+since the ADR-019 amendment of 2026-12-15; `FOR UPDATE` before). The row lock keeps other writers out between the
 read and the write; the compare-and-set predicate on the values read is a second fence, so the job
 never overwrites a secret it did not decrypt. The loop stops after a batch shorter than the batch
 size. The job is idempotent and resumable, and writes no audit row: the plaintext secret does not
@@ -1059,8 +1060,8 @@ the order `endpoint_dispatch_controls` (ascending `endpoint_id`) → `endpoints`
 | Endpoint reconciliation (R4.2, amended after the PR #26 review) | in one statement: delivery rows `FOR UPDATE SKIP LOCKED` and their `endpoints` rows `FOR SHARE SKIP LOCKED` | never waits, so it cannot close a cycle; skips every row of an endpoint that an endpoint mutation holds; replay and fan-out's foreign-key checks share the endpoint row with it |
 | Fan-out (`FanoutStore.create*`) | event row (`FOR UPDATE`) → inserts only: control rows (`ON CONFLICT DO NOTHING`, `endpoint_id` order), deliveries, cycles, `event_fanouts` | locks no existing delivery or control row |
 | Control-row self-heal (`ensureControlRows`) | inserts only, `endpoint_id` order | same order as fan-out, so two first-time inserts of the same rows cannot deadlock |
-| Replay (R4.3, ADR-020) | `endpoints` row (`FOR SHARE`) → delivery row (`FOR UPDATE`) → inserts: the new cycle, the audit row | never claims a delivery and never locks a control row; endpoint mutations that lock the `endpoints` row `FOR UPDATE` (disable, URL change, R4.4 delete) wait for it, and it waits for them |
-| Endpoint mutations that touch deliveries (R4.2 retarget, R4.4 delete and cancel) | control row (`FOR UPDATE`, waits) → `endpoints` row (`FOR UPDATE`) → delivery rows in bounded batches | specified here, implemented in Phase 4; replaces the reverse order of PR #19 (audit H-07) |
+| Replay (R4.3, ADR-020) | `endpoints` row (`FOR SHARE`) → delivery row (`FOR UPDATE`) → inserts: the new cycle, the audit row | never claims a delivery and never locks a control row; endpoint mutations that lock the `endpoints` row (`FOR NO KEY UPDATE` since the ADR-019 amendment of 2026-12-15; disable, URL change, R4.4 delete) wait for it, and it waits for them |
+| Endpoint mutations that touch deliveries (R4.2 retarget, R4.4 delete and cancel) | control row (`FOR UPDATE`, waits) → `endpoints` row (`FOR NO KEY UPDATE` since the ADR-019 amendment of 2026-12-15, `FOR UPDATE` before) → delivery rows in bounded batches | specified here, implemented in Phase 4; replaces the reverse order of PR #19 (audit H-07) |
 | Endpoint mutations that do not touch deliveries (create, enable, disable, rotate secret) | `endpoints` row | unchanged; claims never lock `endpoints` |
 
 The only transaction that waits on a control row is a Phase 4 endpoint mutation; claims skip
@@ -1072,7 +1073,8 @@ test prove it empirically.
 
 **Amendment (remediation step R4.2, see ADR-019).** The endpoint URL update implements the row
 "endpoint mutations that touch deliveries": the control row `FOR UPDATE` (inserted first with `ON
-CONFLICT DO NOTHING` when the endpoint has none), the `endpoints` row `FOR UPDATE`, then delivery
+CONFLICT DO NOTHING` when the endpoint has none), the `endpoints` row `FOR UPDATE` (`FOR NO KEY
+UPDATE` since the ADR-019 amendment of 2026-12-15), then delivery
 rows in batches of at most 500 with `SKIP LOCKED`, so it waits only for a claim or another
 endpoint mutation and never for a worker. `EndpointLifecycleIntegrationTest` races it against
 claims without a deadlock. Endpoint reconciliation runs in the lease-recovery tick and locks
@@ -1640,7 +1642,8 @@ check that they ran inside a transaction (L-23).
 3. **Lock order (the ADR-017 table).** A URL update locks the endpoint's
    `endpoint_dispatch_controls` row `FOR UPDATE` first, waiting if a claim holds it (the row is
    created with `INSERT ... ON CONFLICT DO NOTHING` when the endpoint has never been fanned out);
-   then the `endpoints` row `FOR UPDATE`; then delivery rows. While the control row is held, claims
+   then the `endpoints` row `FOR UPDATE` (`FOR NO KEY UPDATE` since the amendment of 2026-12-15
+   below); then delivery rows. While the control row is held, claims
    skip the endpoint, so a claim made after the update commits reads the new URL. An unknown
    endpoint takes no lock and returns 404. Description- and enabled-only updates lock the
    `endpoints` row alone, as before.
@@ -1657,7 +1660,8 @@ check that they ran inside a transaction (L-23).
    that had read URL B locked the delivery row, a URL change to C skipped that row and committed,
    and the statement then committed B). The statement therefore locks each selected delivery row
    `FOR UPDATE` and its `endpoints` row `FOR SHARE`, both `SKIP LOCKED`: while an endpoint mutation
-   holds the endpoint row `FOR UPDATE`, the endpoint's rows are skipped for this tick; a URL change
+   holds the endpoint row (`FOR NO KEY UPDATE` since the amendment of 2026-12-15 below, which
+   conflicts with `FOR SHARE` as `FOR UPDATE` did), the endpoint's rows are skipped for this tick; a URL change
    that committed after the statement's snapshot is seen through PostgreSQL's re-check of the newest
    row version, so the newer URL is written; a URL change that arrives while the statement holds
    the share lock waits for it (milliseconds) and then retargets the row. Because the statement
@@ -1827,8 +1831,8 @@ so the transaction never applied, with no in-flight case (M-27).
    `transactions.execute` (no `@Transactional`, so a hand-built instance behaves the same):
    `SET LOCAL lock_timeout = '5s'` and `statement_timeout = '10s'`; the endpoint's control row
    `FOR UPDATE` through `EndpointDeliveryHooks.lockDispatchControl` (created first when missing; an
-   unknown endpoint takes no lock); the `endpoints` row `FOR UPDATE` (`404` when missing or already
-   deleted); the soft delete; then `EndpointDeliveryHooks.cancelQueuedDeliveries`. This is the
+   unknown endpoint takes no lock); the `endpoints` row `FOR UPDATE` (`FOR NO KEY UPDATE` since
+   the amendment of 2026-12-15 below; `404` when missing or already deleted); the soft delete; then `EndpointDeliveryHooks.cancelQueuedDeliveries`. This is the
    ADR-017 row "endpoint mutations that touch deliveries", the same order as a URL change. A claim
    holding the control row finishes first; later claims skip the endpoint; a URL change and a
    deletion serialise on the control row; a replay's `endpoints FOR SHARE` lock either precedes the
@@ -1938,6 +1942,88 @@ loses a two-session race with `40P01 deadlock detected`.
 `EndpointDeletionLockOrderIntegrationTest`, `EndpointDeletionHttpIntegrationTest`,
 `DeliveryStoreEndpointDeliveryHooksTest`, `DeliveryHousekeepingPlanIntegrationTest` and
 `SchemaUpgradeIntegrationTest` (V15, V16).
+
+### Amendment: endpoint row locked `FOR NO KEY UPDATE` (staging game day 2, defect R9.2-GD2-ISOLATION, 2026-12-15)
+
+**Status.** Proposed with the fix. Supersedes the lock mode, not the lock order, of decisions 3, 5
+and 8, of the ADR-017 rows "Replay" and "Endpoint mutations that touch deliveries" and of ADR-021
+decision 10 (subscription cap).
+
+**Context.** In game day 2's GD-3 (game day of 2026-12-14; GD-3 ran from 00:04 UTC on 2026-12-15,
+v0.3.2) tenant B's p99 end-to-end latency rose to 3,893 ms in phase c, against a bound of 2,467 ms,
+while its own endpoint was healthy. The phase-c mode switch was a `PATCH` of tenant A's endpoint
+URL. It held A's `endpoints` row `FOR UPDATE` while it retargeted about 9,000 queued deliveries in
+the same transaction (decision 4, up to 10,000 rows). Every fan-out insert of an A event references
+that row through `fk_deliveries_endpoint_project` and `fk_endpoint_control_project`, and
+PostgreSQL's foreign-key check takes `FOR KEY SHARE` on it, which conflicts with `FOR UPDATE`. Each
+A notification therefore held one of the two fan-out consumers that every tenant shares for the 2 s
+`lock_timeout` and was requeued (contention), and B's notifications queued behind them. A `PATCH`
+that holds the row longer than the contention budget (`contention-max-redeliveries`, 10) would even
+dead-letter A's notifications. The mechanism is reproduced by the tests below; its share of the
+measured p99 is not (the record has no `PATCH` durations or contention counts), so the staging
+re-run measures it.
+
+**Decision.** `WebhookEndpointRepository.findForUpdateAndProject`, the endpoint row lock of every
+endpoint mutation (URL, description or enabled change, enable, disable, deletion, secret rotation,
+subscription create and delete), takes `FOR NO KEY UPDATE` instead of `FOR UPDATE`; the signing
+secret re-encryption job's batch lock becomes `FOR NO KEY UPDATE SKIP LOCKED` for the same reason.
+This follows the rule `docs/AUTH_PLAN.md` section 5.6 already applies to `organizations`, `projects`
+and `users` (rows referenced by foreign keys are not locked `FOR UPDATE`). It is safe because no
+endpoint mutation changes a key of the row: `id` and `project_id` are never written, and the URL's
+unique index `idx_endpoints_project_url_active` is partial (V5), which PostgreSQL does not count as
+a key, so every `UPDATE` of an endpoint, the soft delete included, already takes only `FOR NO KEY
+UPDATE` implicitly. What the lock still excludes is unchanged: another mutation of the same endpoint
+(`FOR NO KEY UPDATE` conflicts with itself, so the second waits and then reads the first's committed
+row: no lost update), a replay (`FOR SHARE` waits, decision 8 and ADR-020) and reconciliation (`FOR
+SHARE SKIP LOCKED` skips the endpoint for a tick, decision 5). What it no longer excludes is the
+`FOR KEY SHARE` of a foreign-key check: a fan-out of the endpoint's events commits while the
+mutation is open. The tenant predicate of the lock is unchanged (`id` and `project_id`).
+
+**Why the semantics do not change.** A fan-out that ran during a mutation already read the endpoint
+from its statement snapshot, the state before the mutation committed, and inserted after its wait; a
+fan-out whose wait reached the 2 s lock timeout was requeued and ran again after the commit, against
+the new state. Now every racing fan-out commits from its snapshot at once. Its deliveries are either
+seen by a later retarget or cancel statement of the same request, or left to reconciliation or the
+sweep, the paths that already handled a fan-out whose snapshot predated the mutation; the number of
+stale rows is the same or smaller. During a URL change it copies the old URL into the new delivery,
+which reconciliation retargets within one lease-recovery tick (decision 5, the "racing fan-out"
+case), and the transport validates that URL at send time. During a deletion its delivery is
+cancelled by the deleted-endpoint sweep (decision 11, the L-21 case). During a disable it creates a
+delivery that waits while the endpoint is disabled (decision 7). The control row lock of a URL
+change or deletion (decision 3) is untouched, so claims still skip the endpoint until the change
+commits.
+
+**Limits.** A URL change or deletion of an endpoint that never had a delivery inserts its control
+row before locking it (decision 3); until that transaction commits, the endpoint's first fan-out
+waits for the uncommitted insert (`ON CONFLICT DO NOTHING` waits for a concurrent insert of the same
+key). Such a transaction retargets or cancels nothing, so it is short; the long transactions of game
+day 2 had thousands of deliveries and therefore an existing control row (fan-out inserts it with the
+first delivery, V12 backfilled the rest). The fan-out consumers remain shared by all tenants (no
+per-tenant bulkhead), and a URL change still writes up to 10,000 deliveries in its request; those
+are separate follow-ups of the analysis (fan-out concurrency and prefetch, a bounded in-request
+retarget with a stale-destination guard). Endpoint creation still takes the project row `FOR UPDATE`
+for its count check, which blocks the foreign-key checks of the whole project's ingestion and
+fan-out while it is held. Usually that is the count and one insert, but its insert waits on the
+URL's partial unique index when another transaction is moving an endpoint of the project to the same
+URL, a long URL change included, and the project's ingestion waits with it. The same change to `FOR
+NO KEY UPDATE` (the AUTH_PLAN section 5.6 rule) is a separate, proposed follow-up, because the
+console's project `FOR KEY SHARE` pre-lock was designed around the current mode.
+
+**Verification.** `EndpointMutationFanoutConcurrencyIntegrationTest` (PostgreSQL and RabbitMQ; each
+mutation runs through the real service in a transaction held open on another thread): for each of
+the eight mutations, another session gets `FOR KEY SHARE` on the endpoint row at once but not `FOR
+SHARE` or `FOR NO KEY UPDATE` (before: `FOR KEY SHARE` was refused too, red); a URL, description,
+disable, secret, subscribe or unsubscribe change open while an event of the endpoint fans out with
+production's 2 s `lock_timeout` lets the fan-out commit (before: `CannotAcquireLockException`, red);
+the delivery of a fan-out racing a URL change is retargeted by reconciliation after the commit, and
+one racing a deletion is cancelled by the sweep with `ENDPOINT_DELETED`; with tenant A's URL change
+open, 4 A and 20 B notifications on the two shared consumers all fan out without a contention
+requeue (before: the 4 A notifications cycled through lock timeouts, red); a description change
+started while a URL change is open waits and then keeps both changes; a lock requested with another
+tenant's project finds nothing and locks nothing. The tests that model an endpoint mutation from a
+raw session (`EndpointLifecycleIntegrationTest`, `EndpointDeletionLockOrderIntegrationTest`,
+`DeliveryReplayIntegrationTest`, `SigningSecretReencryptionServiceIntegrationTest`) now take the
+same `FOR NO KEY UPDATE`.
 
 ## ADR-020: Replay semantics — per-delivery idempotency keys, reason fingerprint, quota, audit
 
@@ -2508,8 +2594,8 @@ Phase 3 plan had decided a 30-day retention without implementing it.
    new event (`202`, `Idempotent-Replayed: false`). (CodeRabbit PR #32 M4.) Protection beyond the retention period would need a tombstone ledger (not built).
 10. **Subscription cap.** `hookrelay.endpoints.max-subscriptions-per-endpoint` (default 100,
     1 to 1000) is checked in `EndpointSubscriptionService.createOrUpdateSubscription` after the
-    endpoint row lock (`FOR UPDATE`, which every subscription create and delete of the endpoint
-    takes first) and after the idempotent-existing check; one more active subscription is
+    endpoint row lock (`FOR UPDATE`, `FOR NO KEY UPDATE` since the ADR-019 amendment of
+    2026-12-15, which every subscription create and delete of the endpoint takes first) and after the idempotent-existing check; one more active subscription is
     `SubscriptionCapacityException`, a `409` problem whose detail names only the limit.
     Soft-deleted subscriptions do not count.
 11. **Broker bounds through policies, not queue arguments.** Queue arguments are immutable: adding

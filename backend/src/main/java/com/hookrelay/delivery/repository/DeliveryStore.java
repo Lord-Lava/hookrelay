@@ -608,8 +608,8 @@ public class DeliveryStore {
    *
    * <p>Never a superseded URL (ADR-019, CodeRabbit PR #26 M1). Each selected row also locks its
    * endpoint row {@code FOR SHARE}; both locks are {@code SKIP LOCKED}. An endpoint mutation holds
-   * its {@code endpoints} row {@code FOR UPDATE} until it commits, so while a URL change is in
-   * flight its endpoint's rows are skipped (the change retargets them, or the next tick does). A
+   * its {@code endpoints} row {@code FOR NO KEY UPDATE} until it commits, so while a URL change is
+   * in flight its endpoint's rows are skipped (the change retargets them, or the next tick does). A
    * URL change that commits after this statement's snapshot is seen through PostgreSQL's re-check
    * of the locked row's newest version, so the newer URL is written. A URL change that arrives
    * while the statement holds the share lock waits for it (milliseconds), then retargets the row
@@ -748,7 +748,7 @@ public class DeliveryStore {
 
   /**
    * The first lock of a replay: the delivery's {@code endpoints} row {@code FOR SHARE}, which
-   * endpoint mutations ({@code FOR UPDATE}) wait for and which concurrent replays share. The
+   * endpoint mutations ({@code FOR NO KEY UPDATE}) wait for and which concurrent replays share. The
    * delivery is found through its {@code endpoint_id}, which never changes, and is not locked by
    * this statement. Parameters: project id, project id, delivery id.
    */

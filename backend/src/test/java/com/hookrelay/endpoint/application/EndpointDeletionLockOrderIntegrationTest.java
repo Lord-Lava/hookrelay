@@ -225,7 +225,7 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
         holder.setAutoCommit(false);
         lockRow(
             holder,
-            "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR UPDATE",
+            "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR NO KEY UPDATE",
             tenant.project(),
             endpoint);
 
@@ -238,7 +238,7 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
         Poll.until(
             BOUND,
             "deletion waits for the endpoints row",
-            () -> waitingOn("%FROM endpoints%FOR UPDATE%"));
+            () -> waitingOn("%FROM endpoints%FOR NO KEY UPDATE%"));
         assertThat(controlRowFree(tenant.project(), endpoint)).isFalse();
         assertThat(
                 assertTimeoutPreemptively(
@@ -372,7 +372,7 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
         Poll.until(
             BOUND,
             "deletion waits for the endpoints row",
-            () -> waitingOn("%FROM endpoints%FOR UPDATE%"));
+            () -> waitingOn("%FROM endpoints%FOR NO KEY UPDATE%"));
         assertThat(controlRowFree(tenant.project(), endpoint)).isFalse();
 
         // When: A commits
@@ -825,7 +825,7 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
     return jdbc.queryForObject(
             """
             SELECT count(*) FROM (
-              SELECT 1 FROM endpoints WHERE project_id=? AND id=? FOR UPDATE SKIP LOCKED) probe
+              SELECT 1 FROM endpoints WHERE project_id=? AND id=? FOR NO KEY UPDATE SKIP LOCKED) probe
             """,
             Integer.class,
             project,
