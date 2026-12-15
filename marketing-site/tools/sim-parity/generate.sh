@@ -4,6 +4,8 @@
 # (JAVA_HOME); compiles the two backend files unchanged with a stub of the one Spring annotation they
 # carry, runs tools/sim-parity/RetrySchedulerVectors.java, and records the tag and the SHA-256 of the
 # two sources, which test/sim-parity.test.ts compares with the contract manifest's tripwires.
+# It runs on the host (git, the JDK and the host's node for JSON formatting; the output does not
+# depend on the Node version: 24.12 and 26.15 give the same bytes).
 # Usage (from marketing-site/): tools/sim-parity/generate.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."

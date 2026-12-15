@@ -67,8 +67,8 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   `application.yml`, the state machine and error codes of `docs/openapi.yaml`, and the claims) and
   fails unless the configuration and the published claims agree; `--check` (in `npm run gates`)
   fails when the committed file differs. Figure 1's animation is the engine's run of S1,
-  choreographed at build time (`src/sim/choreography.ts`); the build fails if the drawing and the
-  run disagree. `scripts/record-in-container.sh OUT_DIR scripts/record-hero.ts` records the hero.
+  choreographed at build time (`src/sim/choreography.ts`); `npm run gates`
+  (`scripts/check-figure.ts`) fails if the built drawing and the run disagree. `scripts/record-in-container.sh OUT_DIR scripts/record-hero.ts` records the hero.
   The backend sources the engine ports are tripwires of `contract-ref.json` (hash only), pinned in
   `src/sim/ported-sources.json`; `tools/sim-parity/generate.sh` (JDK 25 and git) regenerates the
   parity vectors of `src/sim/parity/` from the backend's own `RetryScheduler` at the tag.

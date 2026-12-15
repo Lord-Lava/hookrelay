@@ -61,7 +61,9 @@ export interface Submission {
   /**
    * The event data as sent, JSON text. Repeats are compared by the backend's request fingerprint:
    * event type and canonical JSON (keys sorted, whitespace removed). Numbers are compared as
-   * written; the backend's renderings of exponent spellings are not simulated.
+   * written, which equals the backend's exact-decimal form for plain integers and decimals; the
+   * spellings the backend normalises (exponents, negative zero) and duplicate member names are
+   * refused as not simulated.
    */
   data: string;
 }
@@ -156,7 +158,10 @@ interface Classified {
 /**
  * Canonical JSON of EventIngestionService.canonicalize and writeJson: object keys sorted by their
  * UTF-16 code units (Java's natural String order) at every level, arrays in order, no whitespace.
- * Strings are re-encoded; numbers keep the text they were written with.
+ * Strings are re-encoded; numbers keep the text they were written with. The backend reads numbers
+ * as exact decimals and renders some spellings differently (1e2 as 1E+2, -0.0 as 0.0, -0 as 0;
+ * CanonicalNumberFormTest), so exponents and negative zero are refused as not simulated, and so are
+ * duplicate member names: for every other number, the written text is the backend's form.
  */
 export function canonicalJson(text: string): string {
   let index = 0;
@@ -207,6 +212,9 @@ export function canonicalJson(text: string): string {
           if (text[index] !== ':') fail();
           index += 1;
         }
+        if (object && parts.some(([name]) => name === key)) {
+          throw new Error(`engine: a duplicate member name ("${key}") in event data is not simulated`);
+        }
         parts.push([key, value()]);
         space();
         if (text[index] === ',') index += 1;
@@ -222,6 +230,9 @@ export function canonicalJson(text: string): string {
     const literal = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(text.slice(index));
     if (literal === null) return fail();
     index += literal[0].length;
+    if (/[eE]/.test(literal[0]) || /^-0(?:\.0+)?$/.test(literal[0])) {
+      throw new Error(`engine: the number ${literal[0]} in event data is not simulated (the backend renders it in another form)`);
+    }
     return literal[0];
   };
   const result = value();
@@ -407,7 +418,7 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
   const fanOut = (eventId: string, acceptedAt: number, submission: number) => {
     const created: Delivery[] = scenario.endpoints.map((endpoint) => ({
       id: uuid(random), submission, webhookId: '', endpoint, eventId, acceptedAt, status: 'PENDING', attempts: 0, cycle: 0, cycleAttempts: 0,
-      // Fan-out caps cycle 0 as a replay caps its cycle: min(now + horizon, accepted + retention).
+      // FanoutStore caps cycle 0 as a replay caps its cycle: min(now + horizon, accepted + retention).
       maxAttempts: rules.retry.maxAttempts, deadline: Math.min(now + rules.retry.cycleHorizonSeconds, acceptedAt + rules.replay.windowSeconds),
       replayKeys: new Map(),
     }));
@@ -512,6 +523,16 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
     else throw new Error('engine: a replay needs `at` or `afterDeadLetterSeconds`');
   }
 
+  // A replay waiting for a dead letter must say which delivery when the endpoint has several.
+  const unnamed = (scenario.replays ?? []).filter((replay) => replay.afterDeadLetterSeconds !== undefined && replay.submission === undefined);
+  const checkUnnamed = () => {
+    for (const replay of unnamed) {
+      if (deliveries.filter((delivery) => delivery.endpoint.id === replay.endpoint).length > 1) {
+        throw new Error(`engine: replay of ${replay.endpoint} after its dead letter is ambiguous; name the submission`);
+      }
+    }
+  };
+
   // Run the events in time order; ties keep the order they were scheduled in.
   for (;;) {
     let next = -1;
@@ -524,6 +545,7 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
     const [item] = queue.splice(next, 1);
     now = item!.t;
     item!.run();
+    checkUnnamed();
   }
   return events;
 }

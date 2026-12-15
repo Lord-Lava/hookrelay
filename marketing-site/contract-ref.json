@@ -26,7 +26,9 @@
     "backend/src/main/java/com/hookrelay/delivery/transport/TransportResult.java",
     "backend/src/main/java/com/hookrelay/delivery/domain/DeliveryStatus.java",
     "backend/src/main/java/com/hookrelay/delivery/domain/DeliveryErrorCodes.java",
-    "backend/src/main/java/com/hookrelay/event/application/EventIngestionService.java"
+    "backend/src/main/java/com/hookrelay/event/application/EventIngestionService.java",
+    "backend/src/main/java/com/hookrelay/delivery/repository/FanoutStore.java",
+    "backend/src/main/java/com/hookrelay/delivery/transport/SsrfSafeWebhookTransport.java"
   ],
   "$comment_tripwires": "Tripwires (MW.3 review M1): backend sources whose rules src/sim/engine.ts ports. Only their SHA-256 at the tag is recorded in contract/manifest.json (no copy); src/sim/ported-sources.json records the hashes the port was reviewed against, and npm run gates fails when the two differ, so a new tag that changes one of them forces a reviewed re-port."
 }

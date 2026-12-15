@@ -16,13 +16,18 @@ import { heroScenario, heroSeed } from '../src/sim/scenarios.ts';
 export interface LaneMarks {
   marks: string[];
   ends: string[];
+  /** The status-code label of each attempt mark (the HTTP status, or "timeout"). */
+  codes: string[];
 }
+
+/** The label an attempt mark carries: its HTTP status, or the word for a timeout. */
+const CODE_LABELS: Record<string, string> = { TIMEOUT: 'timeout' };
 
 const LANES = ['A', 'B', 'C'];
 
 /** What the run says each lane must draw. */
 export function expectedMarks(events: readonly SimEvent[]): Record<string, LaneMarks> {
-  const lanes: Record<string, LaneMarks> = Object.fromEntries(LANES.map((lane) => [lane, { marks: [], ends: [] }]));
+  const lanes: Record<string, LaneMarks> = Object.fromEntries(LANES.map((lane) => [lane, { marks: [], ends: [], codes: [] }]));
   events.forEach((event, index) => {
     if (!('endpoint' in event) || lanes[event.endpoint] === undefined) return;
     const lane = lanes[event.endpoint]!;
@@ -31,6 +36,7 @@ export function expectedMarks(events: readonly SimEvent[]): Record<string, LaneM
         && (later.kind === 'retry-scheduled' || later.kind === 'dead-lettered' || later.kind === 'delivered'));
       const mark = event.outcome === 'SUCCEEDED' ? 'delivered' : next?.kind === 'retry-scheduled' ? 'retry' : 'dead';
       lane.marks.push(`${event.cycle}:${mark}`);
+      lane.codes.push(event.httpStatus !== undefined ? String(event.httpStatus) : CODE_LABELS[event.errorCode ?? ''] ?? event.errorCode ?? '?');
     }
     if (event.kind === 'replay-answered' && event.status === 202) lane.marks.push('replay');
     if (event.kind === 'delivered') lane.ends.push(`${event.cycle}:delivered`);
@@ -67,7 +73,7 @@ function groups(svg: string): { key: string; attributes: string; inner: string }
 
 /** What one composition draws for each lane. */
 export function drawnMarks(svg: string): Record<string, LaneMarks> {
-  const lanes: Record<string, LaneMarks> = Object.fromEntries(LANES.map((lane) => [lane, { marks: [], ends: [] }]));
+  const lanes: Record<string, LaneMarks> = Object.fromEntries(LANES.map((lane) => [lane, { marks: [], ends: [], codes: [] }]));
   for (const group of groups(svg)) {
     const match = /^([abc])-(\d+|replay|pill|final)$/.exec(group.key);
     if (match === null) continue;
@@ -77,9 +83,21 @@ export function drawnMarks(svg: string): Record<string, LaneMarks> {
     if (match[2] === 'replay') lane.marks.push(glyph);
     else if (match[2] === 'pill') lane.ends.push(`0:${glyph}`);
     else if (match[2] === 'final') lane.ends.push(`1:${glyph}`);
-    else lane.marks.push(`${/\sdata-cycle="(\d+)"/.exec(group.attributes)?.[1] ?? '?'}:${glyph}`);
+    else {
+      lane.marks.push(`${/\sdata-cycle="(\d+)"/.exec(group.attributes)?.[1] ?? '?'}:${glyph}`);
+      const codes = [...group.inner.matchAll(/<text[^>]*class="t-code[^"]*"[^>]*>([^<]*)<\/text>/g)].map((code) => code[1]!.trim());
+      lane.codes.push(codes.length === 1 ? codes[0]! : `${codes.length} labels`);
+    }
   }
   return lanes;
+}
+
+/** Every status glyph of a composition must belong to a lane's mark or pill (re-review N3). */
+function strayGlyphs(svg: string): number {
+  const all = [...svg.matchAll(/class="glyph glyph--\w+"/g)].length;
+  const placed = groups(svg).filter((group) => /^[abc]-(\d+|replay|pill|final)$/.test(group.key))
+    .reduce((sum, group) => sum + [...group.inner.matchAll(/class="glyph glyph--\w+"/g)].length, 0);
+  return all - placed;
 }
 
 export function figureProblems(html: string, events: readonly SimEvent[]): string[] {
@@ -92,8 +110,10 @@ export function figureProblems(html: string, events: readonly SimEvent[]): strin
       continue;
     }
     const drawn = drawnMarks(svg);
+    const stray = strayGlyphs(svg);
+    if (stray !== 0) problems.push(`Figure 1 ${name}: ${stray} status glyph(s) outside every endpoint mark and pill`);
     for (const lane of LANES) {
-      for (const part of ['marks', 'ends'] as const) {
+      for (const part of ['marks', 'ends', 'codes'] as const) {
         const want = expected[lane]![part].join(' ');
         const have = drawn[lane]![part].join(' ');
         if (want !== have) problems.push(`Figure 1 ${name}, endpoint ${lane}: draws ${part} "${have}", the engine's run gives "${want}"`);

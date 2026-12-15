@@ -72,6 +72,12 @@
     },
     "backend/src/main/java/com/hookrelay/event/application/EventIngestionService.java": {
       "sha256": "3bc11ad1f454134dbeda1858aff0f335398f7b566f49a08c6c670b9fd9d1db76"
+    },
+    "backend/src/main/java/com/hookrelay/delivery/repository/FanoutStore.java": {
+      "sha256": "411e2c6d1e7b1c87adecbfbf1a8db4b216096a74398c63e28c0d7f137e9cea6a"
+    },
+    "backend/src/main/java/com/hookrelay/delivery/transport/SsrfSafeWebhookTransport.java": {
+      "sha256": "b859b72af50a4309cdc84c3980982297df8742ba7134f5991a53e6f2d1eeb4c3"
     }
   }
 }

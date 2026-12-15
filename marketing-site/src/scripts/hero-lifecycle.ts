@@ -135,7 +135,8 @@ class HeroLifecycle extends HTMLElement {
     if (!this.started && motionWelcome()) {
       this.started = true;
       void smoothFrames().then((smooth) => {
-        if (smooth && this.state === 'rest' && this.shownStep === this.lastStep()) void this.rewindAndPlay();
+        // Motion may have stopped being welcome during the probe (re-review N4).
+        if (smooth && motionWelcome() && this.state === 'rest' && this.shownStep === this.lastStep()) void this.rewindAndPlay();
       });
     }
   }
@@ -159,8 +160,13 @@ class HeroLifecycle extends HTMLElement {
       element.animate([{ opacity: 1 }, { opacity: emerging.has(element.dataset.k ?? '') ? 0.22 : 0 }],
         { duration: this.reduced.matches ? 0 : REWIND_MS, easing: EASE, fill: 'forwards' }));
     await Promise.allSettled(fading.map((animation) => animation.finished));
-    this.build(0);
     for (const animation of fading) animation.cancel();
+    // Reduced motion turned on, or the visitor pressed a control, during the rewind (re-review N4).
+    if (!motionWelcome() || this.state !== 'rest') {
+      if (this.state === 'rest') this.showRest();
+      return;
+    }
+    this.build(0);
     this.play();
   }
 

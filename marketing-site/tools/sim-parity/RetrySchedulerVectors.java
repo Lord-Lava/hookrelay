@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 
 public final class RetrySchedulerVectors {
@@ -52,7 +53,7 @@ public final class RetrySchedulerVectors {
               for (boolean high : new boolean[] {false, true}) {
                 RetryScheduler scheduler = new RetryScheduler(policy.properties(), new Extreme(high));
                 Instant at = scheduler.nextAttemptAt(attempt, retryAfter, instant(now), instant(deadline));
-                vectors.add(String.format(java.util.Locale.ROOT,
+                vectors.add(String.format(Locale.ROOT,
                     "[\"%s\",%d,%s,%s,%s,\"%s\",%s]",
                     policy.name(), attempt, retryAfter == null ? "null" : retryAfter.toString(), number(now), number(deadline),
                     high ? "high" : "low", at == null ? "null" : number(at.getEpochSecond() + at.getNano() / 1e9)));
@@ -66,7 +67,7 @@ public final class RetrySchedulerVectors {
     for (Policy policy : policies) {
       RetryPolicyProperties p = policy.properties();
       if (policiesJson.length() > 0) policiesJson.append(',');
-      policiesJson.append(String.format(java.util.Locale.ROOT,
+      policiesJson.append(String.format(Locale.ROOT,
           "\"%s\":{\"scheduleSeconds\":[%s],\"cycleHorizonSeconds\":%d,\"maxRetryAfterSeconds\":%d,\"deadlineMarginSeconds\":%d,\"maxAttempts\":%d}",
           policy.name(), String.join(",", p.schedule().stream().map(step -> Long.toString(step.toSeconds())).toList()),
           p.cycleHorizon().toSeconds(), p.maxRetryAfter().toSeconds(), p.deadlineMargin().toSeconds(), p.maxAttempts()));

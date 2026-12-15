@@ -310,12 +310,14 @@ const deadThenReplays = (replays: { at: number; idempotencyKey: string; reason: 
 test('givenRequestsAcrossAnAlignedMinute_whenOverQuota_thenTooManyRequests', () => {
   // H1: the backend opens a window at the first request (window_end = now + 60 s), not on a
   // minute boundary, and refuses the eleventh request inside it with a Retry-After to its end.
-  const requests = Array.from({ length: policy.replay.quotaRequests }, (_, index) => ({ at: 59 + index * 0.01, idempotencyKey: 'r1', reason: 'fixed' }));
+  // The first request at a fractional time, so the seconds to the window's end are not whole (re-review N6).
+  const requests = Array.from({ length: policy.replay.quotaRequests }, (_, index) => ({ at: 59.5 + index * 0.01, idempotencyKey: 'r1', reason: 'fixed' }));
   const events = simulate({ seed: 3, scenario: deadThenReplays([...requests, { at: 61, idempotencyKey: 'r1', reason: 'fixed' }]) });
   const answers = only(events, 'replay-answered');
   assert.deepEqual(answers.slice(0, policy.replay.quotaRequests).map((event) => event.status), [202, ...Array(policy.replay.quotaRequests - 1).fill(200)]);
   assert.equal(answers.at(-1)!.status, 429);
-  assert.equal(answers.at(-1)!.retryAfterSeconds, Math.ceil(59 + policy.replay.quotaWindowSeconds - 61));
+  assert.equal(answers.at(-1)!.retryAfterSeconds, 59);
+  assert.equal(answers.at(-1)!.retryAfterSeconds, Math.ceil(59.5 + policy.replay.quotaWindowSeconds - 61));
 });
 
 test('givenWindowExpired_whenReplayRequestedAgain_thenANewWindowOpensAtThatRequest', () => {
@@ -444,6 +446,33 @@ test('givenReplayAfterDeadLetterOfOneSubmission_whenTheOtherDeadLettersFirst_the
   assert.ok(only(events, 'replay-requested')[0]!.t > 100);
 });
 
+// ==================== RE-REVIEW REGRESSIONS (N1, N5, N6) ====================
+
+test('givenNumberSpellingsTheBackendNormalises_whenSubmitted_thenRefusedAsNotSimulated', () => {
+  // N1: the backend reads numbers as exact decimals (1e2 is 1E+2, -0.0 is 0.0, -0 is 0); the engine
+  // compares the text, so it refuses the spellings whose canonical form it cannot know.
+  for (const data of ['{"a":1e2}', '{"a":1E+2}', '{"a":-0}', '{"a":-0.0}', '{"a":[-0.00]}', '{"a":1,"a":2}', '{"b":{"x":1,"x":1}}']) {
+    assert.throws(() => simulate({ seed: 1, scenario: { endpoints: [], submissions: [{ at: 0, eventType: 'order.created', data }] } }), /not simulated/, data);
+  }
+  for (const data of ['{"a":0}', '{"a":0.5}', '{"a":-1.25,"b":-10}', '{"a":"1e2"}', '{"a":10.00}']) {
+    assert.doesNotThrow(() => simulate({ seed: 1, scenario: { endpoints: [], submissions: [{ at: 0, eventType: 'order.created', data }] } }), data);
+  }
+});
+
+test('givenTwoDeliveriesToOneEndpoint_whenAnUnnamedReplayWaitsForADeadLetter_thenRejectedAsAmbiguous', () => {
+  // N5: an afterDeadLetterSeconds replay must name its submission when the endpoint has several deliveries.
+  const scenario: Scenario = { endpoints: [{ id: 'A', responses: [{ kind: 'status', status: 410 }] }],
+    submissions: [{ at: 0, idempotencyKey: 'k1', ...order }, { at: 1, idempotencyKey: 'k2', eventType: 'order.created', data: '{"orderId":"ord_2"}' }],
+    replays: [{ endpoint: 'A', afterDeadLetterSeconds: 5, idempotencyKey: 'r1', reason: 'fixed' }] };
+  assert.throws(() => simulate({ seed: 2, scenario }), /ambiguous/);
+});
+
+test('givenTimeoutThenLostThenSuccess_whenSimulated_thenAKnownDuplicateIsNeverAlsoAPossibleOne', () => {
+  // N6: possibleDuplicate means "perhaps", so it is false once the receiver is known to have the work.
+  const events = simulate({ seed: 5, scenario: oneEndpoint([{ kind: 'timeout' }, { kind: 'lost' }, { kind: 'status', status: 200 }]) });
+  assert.deepEqual(only(events, 'attempt-finished').map((event) => [event.duplicate, event.possibleDuplicate]), [[false, false], [false, true], [true, false]]);
+});
+
 // ==================== PROPERTIES OVER SEEDS ====================
 
 const PROPERTY_SCENARIOS: Record<string, Scenario> = {
@@ -509,6 +538,7 @@ for (const [name, scenario] of Object.entries(PROPERTY_SCENARIOS)) {
             webhookIds.add(event.webhookId);
           }
           if (event.kind === 'attempt-finished') {
+            assert.ok(!(event.duplicate && event.possibleDuplicate), 'a known duplicate is not a possible one');
             inFlight = false;
             lastEnd = event.t;
           }
