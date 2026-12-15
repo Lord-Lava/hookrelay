@@ -6401,3 +6401,363 @@ authorized; R11 keeps an upgrade a configuration change should one be approved. 
 `EmailOutboxIntegrationTest`, `EmailFailureInjectionIntegrationTest`, `InvitationEmailHttpIntegrationTest`,
 `SecurityNotificationHttpIntegrationTest`, and the fake provider of the e2e and live stacks
 (`scripts/fake-resend.py`).
+
+## ADR-042: Marketing site and private-beta waitlist
+
+**Status.** Proposed (2026-12-16), drafted by step MW.0b of the marketing programme. The maintainer
+accepted the architecture in principle on 2026-12-15 and directed on 2026-12-16 that this ADR record
+it, together with the two security exceptions of this ADR, for the maintainer's final acceptance.
+It becomes Accepted only by that decision, and step MW.4 (the waitlist Worker) does not start
+before it; steps MW.1 to MW.3 (brand registry, static site, interactive figures) do not wait for
+it. Accepting it approves no spend, legal text, domain registration, name or launch: each keeps its
+own approval (MW-Q20 the name, MW-Q22 the mail provider's spend, MW-Q26 the legal text, MW-Q27 the
+public launch). It is also the AGENTS.md section 16 record of a new datastore and runtime
+(Cloudflare D1 and Workers) that sit outside the product; the product's persistence stays
+PostgreSQL (ADR-002). Numbering: ADR-033 to ADR-036 stay reserved for the billing steps; ADR-042
+and ADR-043 were unused on `main` and on every open pull request on 2026-12-16.
+
+*Context.* The private beta needs a public site that explains the product truthfully and lets
+prospective customers register interest. The site must not become a second SaaS platform, and it
+must not weaken the product's isolation: ADR-039 accepts the same-site exposure of `docs.` beside
+`auth.` only for static content with no server code and no third-party script (D-DD28), while a
+waitlist needs both. Waitlist mail cannot use the product's Resend team, whose allowance serves
+product mail (ADR-041). A waitlist collects personal data (an address and its consent), so
+consent, retention, erasure and restoration need the same care as product data, and every
+delivery of mail is at least once, never exactly once (ADR-004). The product name is provisional
+(decision #72), so nothing here may bind the name into a persisted or wire value (ADR-043).
+
+*Decision.* The architecture accepted in principle:
+
+1. **Static site.** Astro and TypeScript in `marketing-site/` of this repository, with its own
+   pinned toolchain and the supply-chain controls of ADR-038 and ADR-039 (one lock file from the
+   public registry, `npm ci --ignore-scripts`, `npm audit signatures`, the audit gate, a licence
+   allowlist, an SBOM, CodeQL); plain CSS from the token source of ADR-043; vanilla TypeScript
+   custom elements; no island framework, no client-side analytics, and no third-party request
+   except Turnstile (exception A). Every reliability sentence renders from the shared claims
+   register (`docs-site/claims.json`) read at the newest release tag; access, beta-status and
+   pricing-status sentences render from a separate register of maintainer-approved programme
+   statements. Every response carries `noindex` until the name is final, with crawling allowed so
+   that crawlers see it.
+2. **One Worker, one origin, a separate registrable domain.** One Cloudflare Worker serves the
+   static assets and a same-origin `/api/*` on a registrable domain separate from the product's
+   (`<final-domain>`, chosen with the name; `www` redirects to the apex). Mail is sent from
+   `updates.<final-domain>`, never from the product's `notify.*` domains. No marketing code,
+   script, Worker route or DNS record ever exists under `hook-relay.dev`, and after a rebrand the
+   product's hosts and the marketing site stay on different registrable domains (MW-Q21). The site
+   is independent of the beta and staging hosts, the backend, RabbitMQ, Keycloak and Resend.
+   Workers with static assets, not Pages Functions, because the waitlist needs cron, rate-limit
+   and mail bindings.
+3. **Dedicated account and deploy credentials.** A dedicated Cloudflare account holds only the
+   marketing site: one member with phishing-resistant MFA, its audit log reviewed monthly. One
+   GitHub environment, `marketing-prod`, with a required reviewer, guards both deploy jobs (preview
+   and production); the deploy workflow runs on `workflow_dispatch` only, with `permissions: {}`
+   at the top and an exact step allowlist. Its token has Workers Scripts Edit only (no D1, DNS,
+   zone, registrar or email permission), an expiry and a 90-day rotation. A table-driven isolation
+   test, shared with the documentation deploy, fails when a marketing secret appears outside its
+   workflow. D1 migrations are applied by the maintainer from a workstation, preview first, always
+   expand-and-contract (AGENTS.md section 9). The production Worker is created no earlier than
+   MW.6, with `workers_dev: false` and `preview_urls: false`. The code checks a `schema_version`
+   row: below its minimum, `/api/v1/health` and every mutating route answer 503. A failed
+   post-deploy check rolls the production Worker back automatically.
+4. **A separate preview.** The Worker `marketing-preview` on a brand-neutral `workers.dev`
+   subdomain has its own D1 database and key rings (key versions prefixed `prev-`, production's
+   `prod-`, asserted after each deploy), `noindex`, a "working name" banner, the capture mail
+   transport only (no real mail binding), accepts only addresses on reserved test domains
+   (`.example`, `.test`, `.invalid`) and is purged daily. Version URLs of the production Worker
+   are not used, because a version binds its own resources and could reach production D1.
+5. **Data in D1.** `STRICT` tables; instants are UTC epoch milliseconds (SQLite has no
+   `timestamptz`; AGENTS.md section 9's intent); migrations are append-only. The address is stored
+   encrypted (AES-256-GCM, versioned keys, a purpose-bound AAD) beside a keyed HMAC for lookup; no
+   raw address, IP address, user agent, token or free text is stored, and no free-text answer is
+   collected. Funnel metrics are daily aggregates with no per-entry source. Encryption protects
+   exports, Time Travel snapshots and a leaked D1 credential; it does not protect against malicious
+   deployed code, which reads both D1 and the key rings (threat 2).
+6. **Tokens.** Confirmation and follow-up tokens are 256-bit random values stored as SHA-256,
+   single use, one live per entry (48 hours and 1 hour). The manage token
+   (`m1.<keyVersion>.<entryId>.<epoch>.<mac>`, `HMAC-SHA256` over `"manage|"`, the entry id and
+   an epoch) can unsubscribe and erase; the one-click token (`u1.…`, over `"unsubscribe|"`) can
+   only unsubscribe (exception B). MACs are verified in constant time (WebCrypto `verify`,
+   AGENTS.md section 7.1); links are regenerated per mail; bumping the entry's epoch revokes both.
+   Confirmation and manage tokens travel in the URL fragment, which the page removes from the
+   address bar before it sends the token in a `POST` body.
+7. **Lifecycle.** Mandatory double opt-in: a submission creates a PENDING entry; the confirmation
+   page confirms by a `POST` from a button, never on a `GET`, because link scanners prefetch;
+   UNSUBSCRIBED by the manage link or the RFC 8058 one-click route; erasure from any state; a hard
+   bounce or complaint suppresses the address in any state. A submission's answer is byte-identical
+   for new, pending, confirmed and unsubscribed addresses. An optional, unticked design-partner
+   checkbox and three enumerated follow-up answers are accepted only after confirmation.
+8. **Submission.** `POST` only on an exact route table; JSON only; a reader that aborts past 4 KiB
+   whatever `Content-Length` says; unknown fields, duplicate keys and depth over 3 rejected; a
+   honeypot; `Origin` equal to the site origin and `Sec-Fetch-Site: same-origin` when present; the
+   per-IP rate-limit binding; an idempotency fast path; Turnstile `siteverify`, failing closed;
+   then **one atomic D1 batch** that takes the submission caps, claims the `Idempotency-Key`,
+   applies the mail caps and writes the entry, token, outbox row, consent event and funnel count,
+   every statement guarded on this request's claim. Reading the claim back decides 202, the stored
+   202, 409, 429 or 503. Errors are RFC 9457 problems with `type: about:blank` and a stable `code`
+   member, so the API adds no brand-bearing identifier. The contract is
+   `marketing-site/worker/openapi.yaml`, kept equal to the handlers by a contract test (MW.4).
+9. **Mail.** A fenced outbox in D1: after the 202, the Worker leases the row with a random lease
+   token, re-checks the entry and the withdrawal ledger, takes the send budget, and calls the
+   provider through a `MailTransport` port with no transaction open (AGENTS.md rule 9), the outbox
+   id as the provider's idempotency key where it has one, and a timeout shorter than the lease; the
+   outcome write is fenced on the lease token. A cron re-dispatches due rows and expired leases
+   with exponential backoff and jitter until a 23-hour give-up. Delivery is at least once: a
+   duplicate mail stays possible after a crash, and either link works. Budgets per address, network
+   prefix, IP and in total, and a send budget over a rolling 24 hours and a rolling 31 days, counted
+   at send time, with a share reserved for confirmation mail. Two mail kinds: `confirm` and
+   `beta_update` (queued by hand by the maintainer; never a personal mailbox, never automated). Every
+   mail carries `List-Unsubscribe`, `List-Unsubscribe-Post` and a manage link; plain text plus
+   minimal HTML, with no remote image, tracking pixel or click tracking. Only the chosen provider's
+   adapter and a capture transport exist, and the capture transport refuses to run on the
+   production origin.
+10. **Withdrawal ledger and restore.** A mandatory hash-only ledger (`erased`, `unsubscribed`,
+    `suppressed`; the address hash and its version only) outlives the entries it withdraws. Every
+    Time Travel restore runs a procedure under maintenance mode (a Worker secret, never a D1 row,
+    because the restore rewinds D1): export the ledger, restore, re-apply the ledger (delete erased
+    entries, unsubscribe and suppress the others, cancel their mail), cancel every outbox row
+    created before the restore point that is still pending or sending, then re-open. A restore
+    therefore never undoes an erasure, an unsubscribe or a suppression, and never resends mail.
+11. **Secrets and logs.** Versioned JSON key rings as Worker secrets, set by the maintainer, never in
+    GitHub, distinct for the preview and production Workers; the Turnstile widget is restricted to
+    the site's hostnames. One structured log line per request (`route`, `outcome`, `code`,
+    `durationMs`, `requestId`); never an address, token, IP address, user agent, challenge token,
+    answer or full URL.
+12. **Tools instead of an admin interface.** Export, erasure, `beta_update` queueing, status counts
+    and the restore procedure are scripts that the maintainer runs with a token scoped to the
+    marketing account and D1; exports are written only outside the git work tree, and the tools
+    print counts, never addresses or tokens.
+
+*Maintainer decisions recorded here (2026-12-16; not reopened).*
+
+- **Retention (MW-Q15).** Accepted with confirmed entries kept 12 months instead of the proposed
+  18; the other proposed defaults stand:
+
+  | Data | Retention |
+  |---|---|
+  | PENDING entry and its token | 7 days after the last token was issued |
+  | CONFIRMED entry, answers and consent events | 12 months after the last confirmation or follow-up answer |
+  | UNSUBSCRIBED entry | 30 days |
+  | Outbox parameters | wiped at the terminal state; metadata 30 days |
+  | Idempotency records and rate counters | 24 hours, at most 48 |
+  | Ledger rows `erased` and `unsubscribed` | the D1 Time Travel window plus one day |
+  | Ledger rows `suppressed` | 12 months |
+  | Funnel aggregates | 24 months |
+  | Worker logs | at most 7 days; no personal data written by the Worker |
+
+  Requirements: every period is configurable; a scheduled cleanup enforces it; sending or opening
+  a mail never extends it; an unsubscribe stops further mail at once, whatever the cleanup
+  schedule (the ledger row, the cancelled outbox rows and the dispatcher's pre-send re-check);
+  suppression and erasure records are minimised (hash only, no event, no proof); the restore
+  safeguards of decision 10 keep deleted or unsubscribed entries from returning; expiry
+  boundaries, cleanup idempotency and backup restoration are tested; the final privacy notice
+  states the policy as implemented. The final policy has legal review in MW.8 before the public
+  launch; that review does not block MW.4.
+- **Consent proof (MW-Q16).** The hash-only ledger only: no pseudonymised proof of consent or
+  withdrawal is kept after an erasure or an unsubscribe, until counsel advises otherwise. A consent
+  record holds the notice version and the hash of the exact consent sentence, the form version,
+  the purposes (the design-partner purpose only when its checkbox was ticked), and the times of
+  `submitted`, `confirmation_sent` (with the mail template version and the provider's message id)
+  and `confirmed`; no raw IP address and no user agent. The build fails when the consent text or a
+  mail template no longer hashes to its registered version.
+- **D1 location (MW-Q19).** The production database uses the `apac` location hint, disclosed in the
+  privacy notice without any residency claim. The location cannot change without migrating the
+  data.
+- **Mail provider (MW-Q22).** Cloudflare Email Service on the Workers Paid plan, its monthly send
+  budget capped at the plan's included 3,000 mails, if MW.6's checks pass (consent mail permitted at
+  the service's release status, a data-processing agreement, `beta_update` mail permitted, bounce
+  and complaint notifications); otherwise Amazon SES in `ap-south-1`. Never Resend, and never a
+  `notify.*` domain. The recurring cost starts only at MW.6, with the maintainer's own account
+  action.
+- **Legal text (MW-Q26).** The maintainer drafts the privacy notice, terms and consent text (a first
+  draft may be prepared for the maintainer); counsel reviews; counsel is engaged early.
+- **Public waitlist (MW-Q27).** No precondition beyond the waitlist's own launch criteria, an
+  independent APPROVE on the launch record and the maintainer's explicit approval; no real address
+  is accepted before then.
+
+*Exception A: Turnstile, an unpinned third-party script (AGENTS.md section 4).*
+
+- **What is excepted.** Cloudflare Turnstile's `api.js` is loaded at run time from
+  `challenges.cloudflare.com`. It cannot be pinned to a version, locked, hashed or covered by
+  subresource integrity, and it executes in the page's origin, which AGENTS.md sections 2.1, 4.2
+  and 15 otherwise forbid for a dependency. It is the only control against distributed bots that
+  would spend the mail budget on victims' addresses.
+- **Scope.** The routes `/` and `/early-access` only, and only after the visitor focuses the form;
+  no other page, including `/confirm` and `/manage` (whose expired-link states link to
+  `/early-access` instead of embedding a form). On those two routes only, `script-src` adds
+  `https://challenges.cloudflare.com` and `frame-src` becomes that origin; every other directive
+  stays as on the rest of the site (no `'unsafe-inline'`, `'unsafe-eval'` or `'unsafe-hashes'`).
+  The server-side `siteverify` call is made by the Worker with `TURNSTILE_SECRET`.
+- **Threat model.** (a) A compromised or malicious `api.js`, through a Cloudflare compromise, runs
+  as the page: it can read the address being typed, change the form or submit on the visitor's
+  behalf, and send what it reads to its own frame. (b) Challenge-solving farms or replayed tokens
+  bypass the challenge. (c) Turnstile is unavailable or blocked by the browser. (d) Cloudflare
+  processes the visitor's IP address and browser signals for the challenge. (e) The allowance
+  weakens the site's CSP.
+- **Mitigations.** The same vendor already hosts the static site, the Worker, D1 and the domain's
+  DNS, so Turnstile adds no new party to the trust boundary, only a new code path into the page.
+  The pages it loads on hold no token, secret or cookie (the Worker sets no cookie; confirmation
+  and manage tokens are used only on pages that never load it). `connect-src 'self'` everywhere.
+  The token is verified server-side, valid 300 seconds and single use; the `siteverify`
+  `idempotency_key` is an HMAC over the `Idempotency-Key` and the request fingerprint, so a solved
+  token cannot carry another body; the widget is restricted to the site's hostnames; any failure is
+  a refusal (403, or 503 with nothing stored). Turnstile is not relied on alone: double opt-in and
+  the per-address, per-prefix, per-IP and global budgets stop human list-bombing and quota
+  exhaustion. The service is recorded through AGENTS.md section 4.1 admission in
+  `docs/dependency-review.md` in MW.4 (identity, terms, data role, CSP allowance).
+- **Residual risks.** A Cloudflare compromise can read and alter what visitors type on the two form
+  routes while it lasts. Cloudflare can change the script without notice and break the form;
+  submissions then fail closed until the change is handled. Visitors who block
+  `challenges.cloudflare.com` cannot join. Cloudflare's own role for challenge data, and any storage
+  the widget uses, are disclosed in the privacy notice (counsel confirms, MW-Q26). The widget's
+  accessibility is Cloudflare's.
+- **Verification.** SEC-1 (`csp.ts` against the reviewed inline-hash list), SEC-2
+  (`givenAnyPage_whenLoaded_thenNoCspViolation`, with the Turnstile stub in MW.4 and with
+  Cloudflare's test sitekey on the preview in MW.5), SEC-3
+  (`givenFormRoute_whenFocused_thenOnlyTurnstileOriginRequested`,
+  `givenAnyPage_whenLoaded_thenNoThirdPartyRequest`), SEC-11 (no `TURNSTILE_SECRET` in the tree,
+  CI or `dist/`), and the failure tests `givenTurnstileScriptBlocked_whenSubmitting_thenNoRequestAndRetryMessage`,
+  `givenSiteverifyUnreachable_whenSubmitting_thenServiceUnavailableAndNothingStored`,
+  `givenDuplicateChallengeToken_whenSubmitting_thenForbidden` and
+  `givenIdempotencyKeyWithDifferentBody_whenSubmitting_thenConflict`. To be verified in MW.4 and MW.5
+  before they are relied on: the `idempotency_key` semantics, the hostname restriction, the real
+  script size (ceiling 80 KB), whether Turnstile needs a different `Referrer-Policy` or
+  `Permissions-Policy`, its behaviour under COOP and a hashed CSP, and whether it uses storage. The
+  launch criteria require zero CSP violations with the real Turnstile on the production origin.
+- **Owner, review and removal.** Owner: the maintainer. Review: at MW.4's security review, at
+  MW.9's launch review, on any Cloudflare security advisory about Turnstile or any CSP violation it
+  causes, and in any case by 2027-03-16. Removal: when the waitlist form is retired; when a
+  first-party challenge or another approved control replaces it; or when Cloudflare offers a
+  versioned script that can be pinned by integrity, which then replaces the exception with an
+  ordinary admission.
+
+*Exception B: the one-click unsubscribe token in a URL path (AGENTS.md section 11).*
+
+- **What is excepted.** AGENTS.md section 11 forbids secrets in query strings, and a bearer token
+  in a URL path has the same exposure. RFC 8058 requires the `List-Unsubscribe` header to carry an
+  HTTPS URL that a mailbox provider `POST`s to without any other credential, and large mailbox
+  providers' sender requirements ask for it, so the token that authorises the unsubscribe must be
+  in the URL. It is in the path, never in a query string.
+- **Scope.** The route `POST /api/v1/waitlist/unsubscribe/{oneClickToken}` only, with the token
+  format `u1.<keyVersion>.<entryId>.<epoch>.<mac>`. The route accepts only the body
+  `List-Unsubscribe=One-Click` (`application/x-www-form-urlencoded` or `multipart/form-data`) and is
+  exempt from the `Origin` check, because a mailbox provider's server sends it; the only other
+  exempt route is MW.6's provider-events route, which a provider signature authenticates instead.
+  Every other route keeps the check. The token grants exactly one action, unsubscribing its
+  entry; the erasure route refuses it. Every other token stays in fragments and request bodies.
+- **Threat model.** The path can be recorded by Cloudflare's invocation logs, the mail provider's
+  logs, the recipient's mailbox provider and mail-security scanners, and in forwarded mail. Whoever
+  obtains it can unsubscribe that one entry. A forged or altered token, a token for another entry, or
+  a link prefetch by a scanner must achieve nothing.
+- **Mitigations.** The token is a purpose-bound MAC over the entry id and its epoch, separated from
+  the manage token by its label, verified in constant time; it cannot erase, confirm, read or
+  change anything else, and its response reveals nothing about the entry. Only a `POST` with the
+  exact body acts, so `GET` prefetches change nothing. Bumping the entry's epoch or retiring the key
+  version revokes it. The route is rate-limited (30 per 60 seconds per IP). The Worker never logs a
+  path or token; MW.5 verifies what Cloudflare's invocation logs capture and configures
+  observability to minimise it. An unsubscribe takes effect at once (ledger row, queued mail
+  cancelled, pre-send re-check).
+- **Residual risks.** Anyone who sees a recipient's mail headers or a log that holds the path can
+  unsubscribe that recipient; the recipient can join again through a fresh double opt-in. Logs
+  outside the Worker's control (the provider's and Cloudflare's) may keep the path for their own
+  retention, disclosed in the privacy notice. Access to Cloudflare's logs already implies access to
+  the account, which grants more than an unsubscribe.
+- **Verification.** SEC-8 (`givenMissingOrigin_whenPostingJson_thenForbidden`; the exception on its
+  route only), SEC-10 (`givenOneClickToken_whenErasing_thenInvalidLink`), SEC-5
+  (`givenSentinelValues_whenFlowRuns_thenNoLogLineOrColumnContainsThem`), PRIV-3
+  (`givenOneClickPost_whenListUnsubscribeBody_thenUnsubscribedWithoutOriginHeader`),
+  `givenManageLinkWithOldEpoch_whenUnsubscribing_thenInvalidLink`, and, added by this ADR for MW.4,
+  `givenUnsubscribeDuringLease_whenDispatcherRechecks_thenMailCancelled`; in MW.6,
+  `givenSentConfirmation_whenHeadersInspected_thenListUnsubscribeAndPostPresent`, DKIM coverage of
+  both unsubscribe headers in a captured received header, and a working one-click unsubscribe at
+  Gmail. MW.5 records what the invocation logs capture.
+- **Owner, review and removal.** Owner: the maintainer. Review: at MW.4's security review, at MW.6
+  when real mail starts, at MW.9's launch review, and in any case by 2027-03-16. Removal: when the
+  waitlist stops sending mail, or when a successor to RFC 8058 that mailbox providers accept no
+  longer needs a bearer secret in the URL.
+
+*Threat model.*
+
+| # | Threat | Mitigations | Residual risk | Criteria |
+|---|---|---|---|---|
+| 1 | A compromised build dependency | Lock file from the public registry, `npm ci --ignore-scripts`, signature and audit gates, licence allowlist, SBOM; refused outputs; deploy from an empty directory of reviewed build output; zero runtime npm dependencies in the Worker | A malicious package that passes every gate ships until detected | SEC-12, SEC-13 |
+| 2 | A Workers Scripts Edit token deploys code that reads D1 and the key rings through the bindings, including the preview job's token reaching the production Worker if tokens cannot be scoped per script | One protected environment with a required reviewer, `workflow_dispatch` only, step allowlist, isolation test, token expiry and rotation; encryption does not help here (deployed code reads both) and protects exports, Time Travel snapshots and leaked D1 credentials instead | A reviewer who approves a malicious change; per-script scoping is verified in MW.5 | SEC-11, SEC-14, SEC-17 |
+| 3 | Turnstile or Cloudflare compromise on the form routes | Exception A | Exception A | SEC-1 to SEC-3, SEC-16 |
+| 4 | List-bombing and mail-quota exhaustion | Double opt-in; per-address, per-prefix, per-IP and global caps; rolling send budgets counted at send time with a reserved share for confirmation mail; the monthly cap; the Workers spending limit | A determined attacker can delay legitimate confirmation mail until the budget window frees | MW.4's budget tests (`givenFourthConfirmationForSameAddressToday_whenSubmitting_thenAcceptedWithoutMail`, `givenGlobalSendBudgetReached_whenSubmitting_thenStoredAndMailDeferred`, `givenMonthlyCapReached_whenDispatching_thenNoSendBeyondCap`) and MW.6's breaker rehearsal |
+| 5 | Path-token leakage through request logs | Exception B | Exception B | SEC-5, SEC-8, SEC-10, SEC-16 |
+| 6 | Personal data on the public preview | Test-domain addresses only, daily purge, capture transport only, no real mail binding, own D1 and key rings | None known while the checks pass | SEC-18 |
+| 7 | Same-site exposure after the rebrand | Separate registrable domains for the marketing site and the product (MW-Q21); no marketing record under the product's domain | A future decision to share a domain needs a new same-site analysis (ADR-039) | SEC-15, SEC-19 |
+| 8 | A restore undoing withdrawals or resending mail | The withdrawal ledger and the maintenance-mode restore procedure (decision 10), rehearsed on the preview by someone other than its author | Mail already in flight at an erasure can still be delivered once (disclosed) | PRIV-9 |
+
+*Acceptance criteria.* The identifiers are those of the marketing programme's security, privacy,
+accessibility and performance requirements; the security and privacy ones this ADR relies on are:
+SEC-1 no unsafe CSP keyword, inline scripts by reviewed hash only; SEC-2 zero CSP violations on
+every page; SEC-3 no third-party request except Turnstile, on the form routes after focus; SEC-4 the
+Worker sets no cookie; SEC-5 no personal data in logs; SEC-6 no raw address, IP address, user agent,
+token or free text in D1; SEC-7 4 KiB body limit while streaming, unknown fields rejected, exact
+routes; SEC-8 `Origin` and `Sec-Fetch-Site` checks, the one-click exception on its route only; SEC-9
+byte-identical answers whatever the address's state; SEC-10 token strength, single use, constant-time
+MACs, fragments removed, one-click cannot erase; SEC-11 secrets only as Worker secrets; SEC-12 no
+runtime npm module in the Worker, bundle at most 50 KB; SEC-13 the docs-site supply-chain gates and
+the Wrangler and workerd admission; SEC-14 deploy-credential isolation; SEC-15 nothing under the
+product's registrable domain; SEC-16 both exceptions recorded here with owner, review date and
+removal condition; SEC-17 account hardening and token rotation; SEC-18 no real data or mail on the
+preview; SEC-19 production reachable only on its domain; SEC-20 provider events accepted only with a
+valid signature; SEC-21 mutating routes refuse service under maintenance mode or a stale schema;
+PRIV-1 versioned notice, terms and consent text before any real sign-up; PRIV-2 retention jobs;
+PRIV-3 unsubscribe by link and one-click, erasure of every store; PRIV-4 complete consent events;
+PRIV-5 no answers before confirmation; PRIV-6 no remote image, pixel or click tracking in mail;
+PRIV-7 exports refuse the work tree and never print addresses; PRIV-8 the notice discloses
+processors, locations, provider retention, the Time Travel window, the in-flight-mail caveat and the
+ledger's retention; PRIV-9 a restore never undoes a withdrawal or resends mail.
+
+| Design element or exception | Criteria | Verified in |
+|---|---|---|
+| Static site, CSP and headers (1) | SEC-1, SEC-2, SEC-3 | MW.2 (content pages), MW.4 (form routes), MW.5 (preview), MW.9 (production) |
+| Supply chain of the site and the Worker (1, 8) | SEC-12, SEC-13 | MW.2, MW.4 |
+| Same-origin Worker, guards and error contract (2, 8) | SEC-4, SEC-7, SEC-8, SEC-9 | MW.4; SEC-4 again after each deploy (MW.5) |
+| Separate registrable domain (2) | SEC-15, SEC-19 | MW.5, MW.6 |
+| Dedicated account and deploy credentials (3) | SEC-14, SEC-17 | MW.5 |
+| Schema check, maintenance mode and rollback (3, 10) | SEC-21 | MW.4, MW.5 |
+| Separate preview (4) | SEC-18 | MW.4 (the refusal), MW.5 |
+| Encrypted data in D1, no raw identifiers (5) | SEC-5, SEC-6, SEC-11 | MW.4, MW.5 |
+| Purpose-bound tokens (6) | SEC-10 | MW.4 |
+| Double opt-in and consent records (7, MW-Q16) | PRIV-1 (mechanism), PRIV-4, PRIV-5 | MW.4; PRIV-1 text in MW.8 |
+| Mail outbox, budgets and templates (9) | PRIV-6, SEC-20 | MW.4 (outbox, budgets), MW.6 (provider, templates, bounce path) |
+| Retention (MW-Q15) | PRIV-2, PRIV-8 | MW.4 (mechanism, configurable values), MW.8 (decided values, notice) |
+| Unsubscribe and erasure (7) | PRIV-3 | MW.4; one-click at Gmail in MW.6 |
+| Withdrawal ledger and restore (10) | PRIV-9 | MW.4 (tests), MW.5 (drill on the preview) |
+| Secrets and logs (11) | SEC-5, SEC-11 | MW.4, MW.5 |
+| Export and tools (12) | PRIV-7 | MW.4 |
+| D1 location (MW-Q19) and mail provider (MW-Q22) | PRIV-8, SEC-20 | MW.6, MW.8 |
+| Exception A, Turnstile | SEC-16, SEC-1, SEC-2, SEC-3, SEC-11 | MW.4 (review), MW.5 (real Turnstile on the preview), MW.9 |
+| Exception B, one-click path token | SEC-16, SEC-5, SEC-8, SEC-10, PRIV-3 | MW.4, MW.5 (invocation logs), MW.6 (headers, DKIM, Gmail) |
+
+The MW-Q15 retention requirements add these MW.4 tests, beside the clock-injected test per table of
+PRIV-2: `givenEntryAtRetentionBoundary_whenCronRuns_thenDeletedOnlyFromBoundary` (parameterised
+per table), `givenRetentionCronRunTwice_whenSecondRunCompletes_thenNothingFurtherChanges`,
+`givenBetaUpdateSentToConfirmedEntry_whenRetentionComputed_thenPurgeAfterUnchanged` and
+`givenRetentionPeriodsConfigured_whenCronRuns_thenConfiguredPeriodsApplied`; backup restoration is
+covered by `givenRestoreBeforeUnsubscribe_whenLedgerReapplied_thenEntryUnsubscribedAndNoMailQueued`,
+`givenRestoreBeforeErasure_whenLedgerReapplied_thenEntryGone` and
+`givenRestoredOutboxRows_whenRestoreCompletes_thenCancelled`.
+
+*Deferred unless demonstrably required* (the maintainer's list of 2026-12-15, each a separate
+reviewed step if ever needed): an admin dashboard; advanced attribution; newsletter automation;
+automated beta invitations; lead scoring; product analytics; automated re-permission campaigns;
+dogfooding; generic site-kit extraction; additional email provider implementations. Also left out
+of the launch scope, with no loss of security, privacy, consent or integrity: a second provider
+adapter, an "already on the list" notice mail, re-permission and digest mails, free-text answers,
+per-entry source attribution, a re-keying tool before a rotation needs one, and a timing-regression
+test (the byte-identical response test is the control).
+
+*Consequences.* Marketing adds one Worker, two D1 databases and one mail provider in an account
+that holds nothing of the product; a Cloudflare outage takes the site and the waitlist down
+together, with nothing accepted and nothing lost, and no failover. The waitlist proves locally and
+on the preview (MW.4, MW.5) before any real address is collected, and the public waitlist opens
+only after its own launch criteria, an independent APPROVE and the maintainer's explicit approval;
+joining it grants no access to the beta. The Worker's tests run with `node --test` over a D1
+adapter on `node:sqlite`, whose stability in Node 26 is "Release candidate", plus one integration
+suite on `wrangler dev --local`. The two exceptions stay open until their removal conditions are
+met and are reviewed on their dates. Facts about Cloudflare, D1, Turnstile and the mail providers
+that this design depends on are verified by the step that relies on them (MW.4 to MW.6), not
+assumed from this ADR.
