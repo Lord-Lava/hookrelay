@@ -107,17 +107,39 @@ test('givenFormThatCouldSendWhatIsTyped_whenChecked_thenFails', () => {
 // ==================== DEPLOYMENT TESTS ====================
 
 // Decisions 168 and 173: the placeholder origin is kept for local builds, and any preview or public
-// deployment fails while it, or a security contact on it, remains (`npm run check:deployment`).
+// deployment fails while it, a placeholder security contact or an unapproved contact remains
+// (`npm run check:deployment`).
+const realOrigin = 'https://www.final-domain.dev';
+const realContact = `${realOrigin}/security/#reporting`;
+
 test('givenPlaceholderOriginOrContact_whenCheckedForDeployment_thenFails', () => {
-  assert.equal(deploymentProblems('https://marketing-site.invalid', 'https://marketing-site.invalid/security/#reporting').length, 2);
-  assert.equal(deploymentProblems('https://site.test', 'mailto:security@example.com').length, 2);
-  assert.equal(deploymentProblems('http://marketing.example.org', 'https://marketing.example.org/security/').length, 2);
+  assert.equal(deploymentProblems('https://marketing-site.invalid', 'https://marketing-site.invalid/security/#reporting', true).length, 2);
+  assert.equal(deploymentProblems('https://site.test', 'mailto:security@example.com', true).length, 2);
+  assert.equal(deploymentProblems('http://marketing.example.org', 'https://marketing.example.org/security/', true).length, 2);
 });
 
-test('givenRealHttpsOriginAndContact_whenCheckedForDeployment_thenPasses', () => {
-  assert.deepEqual(deploymentProblems('https://www.final-domain.dev', 'https://www.final-domain.dev/security/#reporting'), []);
+test('givenReservedNamesInAnyForm_whenCheckedForDeployment_thenEachOriginFails', () => {
+  for (const origin of ['https://example.com.', 'https://WWW.EXAMPLE.COM', 'https://127.0.0.1', 'https://[::1]', 'https://foo.local',
+    'https://site.home.arpa', 'https://app.internal', 'https://user@www.final-domain.dev']) {
+    assert.equal(deploymentProblems(origin, realContact, true).length, 1, origin);
+  }
 });
 
-test('givenCommittedSiteConfig_whenCheckedForDeployment_thenFailsUntilTheFinalOriginIsSet', () => {
-  assert.notDeepEqual(deploymentProblems(siteOrigin, siteSecurityTxt.contact), []);
+test('givenMailtoContactWithAnyReservedAddress_whenCheckedForDeployment_thenFails', () => {
+  for (const contact of ['mailto:security%40example.com', 'mailto:security@final-domain.dev,ops@example.org', 'mailto:SECURITY@EXAMPLE.COM?subject=report', 'tel:+15550100']) {
+    assert.equal(deploymentProblems(realOrigin, contact, true).length, 1, contact);
+  }
+});
+
+test('givenRealHttpsOriginAndApprovedContact_whenCheckedForDeployment_thenPasses', () => {
+  assert.deepEqual(deploymentProblems(realOrigin, realContact, true), []);
+  assert.deepEqual(deploymentProblems(realOrigin, 'mailto:security@final-domain.dev?subject=report', true), []);
+});
+
+test('givenRealContactNotYetApproved_whenCheckedForDeployment_thenFails', () => {
+  assert.deepEqual(deploymentProblems(realOrigin, realContact, false), ['the security.txt contact is not approved yet (MW-Q29): set securityTxt.contactApproved after the decision']);
+});
+
+test('givenCommittedSiteConfig_whenCheckedForDeployment_thenFailsUntilTheFinalOriginAndContactAreSet', () => {
+  assert.equal(deploymentProblems(siteOrigin, siteSecurityTxt.contact, siteSecurityTxt.contactApproved).length, 3);
 });

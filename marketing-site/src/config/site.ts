@@ -77,6 +77,8 @@ export const siteOrigin = 'https://marketing-site.invalid';
  */
 export const securityTxt = {
   contact: `${siteOrigin}${routes.security}#reporting`,
+  /** Set only once the maintainer has approved the reporting route (MW-Q29); deployments need it. */
+  contactApproved: false,
   /** The date the file was last reviewed; Expires may lie at most a year after it. */
   reviewed: '2026-12-15',
   expires: '2027-06-15T00:00:00.000Z',

@@ -12,7 +12,8 @@
 // - robots.txt allows crawling and names no sitemap (indexing is off), and every page carries the
 //   noindex robots meta (the _headers file adds X-Robots-Tag; scripts/serve.ts tests apply it).
 // - With --deployment (`npm run check:deployment`, for the deploy workflow): the origin and the
-//   security.txt contact are real, not the local placeholders (decisions 168 and 173).
+//   security.txt contact are real, not the local placeholders, and the contact is approved
+//   (decisions 168 and 173).
 // Usage (from marketing-site/, after the build): node scripts/check-metadata.ts [--dist dist] [--deployment]
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -147,25 +148,41 @@ export function originProblems(origin: string, productDomain: string): string[] 
   return host === domain || host.endsWith(`.${domain}`) ? [`site origin ${origin} is under the product's domain ${productDomain}`] : [];
 }
 
-/** Names reserved for documentation and tests (RFC 2606, RFC 6761): never a deployed site's. */
-const RESERVED_HOST = /(?:^|\.)(?:invalid|test|example|localhost)$|(?:^|\.)example\.(?:com|net|org)$/;
+/**
+ * Host names a deployed site can never have: names reserved for documentation, tests and private
+ * networks (RFC 2606, RFC 6761, RFC 6762, RFC 8375) and the internal suffix. IP literals are refused
+ * separately.
+ */
+const RESERVED_HOST = /(?:^|\.)(?:invalid|test|example|localhost|local|internal|home\.arpa)$|(?:^|\.)example\.(?:com|net|org)$/;
+
+function hostProblem(host: string): string | null {
+  const name = host.toLowerCase().replace(/\.$/, '');
+  if (name === '' || name.startsWith('[') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(name)) return 'an IP literal or no host';
+  return RESERVED_HOST.test(name) ? 'a reserved name' : null;
+}
 
 /**
  * Before any preview or public deployment (decisions 168 and 173): the origin must be a real HTTPS
- * origin, not the local placeholder, and so must the security.txt contact. Local builds keep the
- * placeholder; `npm run check:deployment` is the deploy workflow's gate (MW.5).
+ * origin, not the local placeholder; the security.txt contact must be a real HTTPS page or mailbox;
+ * and the maintainer must have approved the contact (MW-Q29; `securityTxt.contactApproved`). Local
+ * builds keep the placeholder; `npm run check:deployment` is the deploy workflow's gate (MW.5).
  */
-export function deploymentProblems(origin: string, contact: string): string[] {
+export function deploymentProblems(origin: string, contact: string, contactApproved: boolean): string[] {
   const problems: string[] = [];
   const site = new URL(origin);
-  if (site.protocol !== 'https:' || RESERVED_HOST.test(site.hostname.toLowerCase())) {
-    problems.push(`site origin ${origin} is a placeholder or not HTTPS: set the final origin in src/config/site.ts`);
+  const siteHost = hostProblem(site.hostname);
+  if (site.protocol !== 'https:' || site.username !== '' || site.password !== '' || siteHost !== null) {
+    problems.push(`site origin ${origin} is a placeholder, not HTTPS or carries credentials: set the final origin in src/config/site.ts`);
   }
   const reach = new URL(contact);
-  const contactHost = reach.protocol === 'mailto:' ? reach.pathname.split('@').pop() ?? '' : reach.hostname;
-  if (!['https:', 'mailto:'].includes(reach.protocol) || RESERVED_HOST.test(contactHost.toLowerCase())) {
+  const hosts = reach.protocol === 'mailto:'
+    ? decodeURIComponent(reach.pathname).split(',').map((address) => address.trim().split('@').at(-1) ?? '')
+    : [reach.hostname];
+  const credentials = reach.protocol === 'https:' && (reach.username !== '' || reach.password !== '');
+  if (!['https:', 'mailto:'].includes(reach.protocol) || credentials || hosts.some((host) => hostProblem(host) !== null)) {
     problems.push(`security.txt contact ${contact} is a placeholder: set the approved contact in src/config/site.ts`);
   }
+  if (!contactApproved) problems.push('the security.txt contact is not approved yet (MW-Q29): set securityTxt.contactApproved after the decision');
   return problems;
 }
 
@@ -218,7 +235,7 @@ if (import.meta.main) {
     ...jsonLdProblems(pages, siteOrigin, registryStrings()),
     ...robotsProblems(readFileSync(path.join(root, 'robots.txt'), 'utf8'), pages),
     ...formProblems(pages),
-    ...(values.deployment ? deploymentProblems(siteOrigin, securityTxt.contact) : []),
+    ...(values.deployment ? deploymentProblems(siteOrigin, securityTxt.contact, securityTxt.contactApproved) : []),
   ]);
   // A GitHub Actions annotation, so the notice is visible on the run's summary, not only in its log.
   for (const warning of warnings) console.warn(process.env.GITHUB_ACTIONS === 'true' ? `::warning::${warning}` : `check-metadata: warning: ${warning}`);
