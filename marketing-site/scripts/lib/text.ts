@@ -31,6 +31,9 @@ export interface CodeBlock {
   inline: boolean;
   source: string | null;
   illustrative: string | null;
+  /** The id of the <pre> and its data-copy text (what a copy button puts on the clipboard). */
+  id: string | null;
+  copy: string | null;
 }
 
 const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'data', 'dfn', 'em', 'i', 'kbd', 'mark', 'q', 's', 'samp', 'small',
@@ -83,7 +86,7 @@ interface Open {
   inline: boolean;
   block: { parts: string[]; spans: Span[] } | null;
   span: { kind: 'claim' | 'programme'; id: string; parts: string[] } | null;
-  code: { parts: string[]; lines: string[]; inline: boolean; source: string | null; illustrative: string | null } | null;
+  code: { parts: string[]; lines: string[]; inline: boolean; source: string | null; illustrative: string | null; id: string | null; copy: string | null } | null;
   line: string[] | null;
 }
 
@@ -119,7 +122,7 @@ function parse(html: string): Parsed {
     if (open.code) {
       const text = decode(open.code.parts.join(''));
       const lines = open.code.lines.length > 0 ? open.code.lines : text.replace(/\n$/, '').split('\n');
-      code.push({ text, lines, lineSpans: open.code.lines.length > 0, inline: open.code.inline, source: open.code.source, illustrative: open.code.illustrative });
+      code.push({ text, lines, lineSpans: open.code.lines.length > 0, inline: open.code.inline, source: open.code.source, illustrative: open.code.illustrative, id: open.code.id, copy: open.code.copy });
     }
     if (open.block) {
       const text = normalise(open.block.parts.join(''));
@@ -179,7 +182,7 @@ function parse(html: string): Parsed {
       inline,
       block: !inline ? { parts: [], spans: [] } : null,
       span: claimId !== undefined ? { kind: 'claim', id: claimId, parts: [] } : programmeId !== undefined ? { kind: 'programme', id: programmeId, parts: [] } : null,
-      code: isCode ? { parts: [], lines: [], inline: tag === 'code' && !stack.some((entry) => entry.name === 'pre'), source: attrs.get('data-source') ?? null, illustrative: attrs.get('data-illustrative') ?? null } : null,
+      code: isCode ? { parts: [], lines: [], inline: tag === 'code' && !stack.some((entry) => entry.name === 'pre'), source: attrs.get('data-source') ?? null, illustrative: attrs.get('data-illustrative') ?? null, id: attrs.get('id') ?? null, copy: attrs.has('data-copy') ? decode(attrs.get('data-copy') ?? '') : null } : null,
       line: insideCode && attrs.get('class')?.split(/\s+/).includes('line') ? [] : null,
     };
     // A block's own text is separated from the text of the block that contains it.

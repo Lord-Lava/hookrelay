@@ -350,6 +350,33 @@ test.describe('keyboard', () => {
 });
 
 test.describe('copy and figures', () => {
+  // The pages with copyable listings (the homepage and the playground; check-code covers every page).
+  for (const path of ['/', '/playground/']) {
+    test(`givenEveryCopyButtonOn_${path}_whenActivated_thenTheClipboardHoldsTheCheckedListingText`, async ({ page, context, browserName }) => {
+      test.skip(browserName !== 'chromium', 'clipboard permissions are granted in Chromium only');
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.goto(path);
+      const buttons = page.locator('copy-button');
+      const count = await buttons.count();
+      for (let index = 0; index < count; index += 1) {
+        const button = buttons.nth(index);
+        const target = await button.getAttribute('data-for');
+        // A listing in a closed tab panel: select its tab first.
+        const panel = await page.locator(`#${target}`).evaluate((element) => element.closest('[data-tab-panel]')?.id ?? null);
+        if (panel !== null) await page.locator(`[role="tab"][aria-controls="${panel}"]`).click();
+        await button.getByRole('button').click();
+        await expect(button.getByRole('status')).toHaveText('Copied to clipboard.');
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        const listing = page.locator(`#${target}`);
+        expect(copied, `${target}: data-copy`).toBe(await listing.getAttribute('data-copy'));
+        // The clipboard holds exactly the lines the listing shows (check-code ties both to the contract).
+        const shown = await listing.locator('.line').evaluateAll((lines) => lines.map((line) => (line.textContent ?? '').replace(/\u00a0/g, ' ').replace(/ $/, '')).join('\n'));
+        expect(copied.replace(/\n$/, ''), `${target}: shown lines`).toBe(shown);
+      }
+      expect(count, 'copy buttons on the page').toBeGreaterThan(0);
+    });
+  }
+
   test('givenCopyButton_whenActivated_thenExactSampleCopiedAndStatusAnnounced', async ({ page, context, browserName }) => {
     test.skip(browserName !== 'chromium', 'clipboard permissions are granted in Chromium only');
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);

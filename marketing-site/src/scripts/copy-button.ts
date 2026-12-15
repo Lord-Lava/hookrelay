@@ -9,7 +9,12 @@ class CopyButton extends HTMLElement {
     const target = this.dataset.for ? document.getElementById(this.dataset.for) : null;
     if (button === null || status === null || target === null || !navigator.clipboard) return;
     button.addEventListener('click', () => {
-      const text = target.dataset.copy ?? target.textContent ?? '';
+      // Only the checked copy text (scripts/check-code.ts) is ever copied; no fallback to the page text.
+      const text = target.dataset.copy;
+      if (text === undefined) {
+        status.textContent = this.dataset.failed ?? '';
+        return;
+      }
       navigator.clipboard.writeText(text).then(
         () => { status.textContent = this.dataset.copied ?? ''; },
         () => { status.textContent = this.dataset.failed ?? ''; },

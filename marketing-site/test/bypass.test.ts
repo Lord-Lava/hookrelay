@@ -119,3 +119,26 @@ test('givenInlineCodeThatIsAProseFragment_whenChecked_thenFails', () => {
   assert.equal(codeProblems(page('<p><code>are retried</code></p>'), files, {}).length, 1);
   assert.deepEqual(codeProblems(page('<p><code>curl -I x</code> and <code>not yet delivered</code></p>'), files, {}), []);
 });
+
+// Maintainer review F03 (2026-12-15): the copied text is tied to the contract on its own.
+const copyFiles = { 'docs-site/samples/curl/x.sh': '#!/bin/sh\ncurl \\\n  --data x\n' };
+const shown = '<span class="line"><span>curl \\</span></span><span class="line"><span>  --data x</span></span>';
+const listing = (copy: string, extra = ''): string =>
+  `<pre id="l1" data-source="docs-site/samples/curl/x.sh" data-copy="${copy}"${extra}><code>${shown}</code></pre><copy-button data-for="l1"></copy-button>`;
+
+test('givenValidListingWithItsExactCopyText_whenChecked_thenPasses', () => {
+  assert.deepEqual(codeProblems(page(listing('curl \\\n  --data x\n')), copyFiles, {}), []);
+});
+
+test('givenValidDisplayedCodeButModifiedCopyText_whenChecked_thenFails', () => {
+  assert.equal(codeProblems(page(listing('curl \\\n  --data x; rm -rf ~\n')), copyFiles, {}).length > 0, true);
+});
+
+test('givenCopyTextFromAnotherPartOfTheContract_whenChecked_thenFails', () => {
+  assert.equal(codeProblems(page(listing('#!/bin/sh\n')), copyFiles, {}).length > 0, true);
+});
+
+test('givenCopyButtonForAListingWithoutCopyTextOrSource_whenChecked_thenFails', () => {
+  assert.equal(codeProblems(page(`<pre id="l2" data-illustrative="response-202"><code><span class="line">HTTP 202 Accepted</span></code></pre><copy-button data-for="l2"></copy-button>`), copyFiles, { 'response-202': ['HTTP 202 Accepted'] }).length, 1);
+  assert.equal(codeProblems(page('<copy-button data-for="missing"></copy-button>'), copyFiles, {}).length, 1);
+});

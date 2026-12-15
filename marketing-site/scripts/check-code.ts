@@ -55,8 +55,31 @@ export function codeProblems(pages: Record<string, string>, files: Readonly<Reco
         continue;
       }
       const file = files[block.source];
-      if (file === undefined) problems.push(`${label} names ${block.source}, which is not in contract/`);
-      else if (!contiguous(block.lines, file)) problems.push(`${label} is not a contiguous excerpt of ${block.source}`);
+      if (file === undefined) {
+        problems.push(`${label} names ${block.source}, which is not in contract/`);
+        continue;
+      }
+      if (!contiguous(block.lines, file)) problems.push(`${label} is not a contiguous excerpt of ${block.source}`);
+      // What the copy button puts on the clipboard is checked on its own (maintainer review F03): it
+      // must be contiguous whole lines of the same contract file and the lines the listing shows.
+      if (block.copy !== null) {
+        const copied = block.copy.replace(/\n$/, '').split('\n');
+        const shownLines = block.lines.map((line) => line.replace(/\u00a0/g, ' ').replace(/ $/, ''));
+        if (!contiguous(copied, file)) problems.push(`${label}: its copy text is not a contiguous excerpt of ${block.source}`);
+        else if (copied.join('\n') !== shownLines.join('\n')) problems.push(`${label}: its copy text differs from the lines it shows`);
+      }
+    }
+  }
+  return [...problems, ...copyButtonProblems(pages)];
+}
+
+/** Every copy button names a listing whose copy text is a checked contract excerpt (F03). */
+export function copyButtonProblems(pages: Record<string, string>): string[] {
+  const problems: string[] = [];
+  for (const [page, html] of Object.entries(pages)) {
+    const sourcedWithCopy = new Set(codeBlocks(html).filter((block) => block.source !== null && block.copy !== null && block.id !== null).map((block) => block.id));
+    for (const match of html.matchAll(/<copy-button\b[^>]*\bdata-for="([^"]*)"/g)) {
+      if (!sourcedWithCopy.has(match[1] ?? '')) problems.push(`${page}: copy button for "${match[1]}" names no sourced listing with copy text`);
     }
   }
   return problems;
@@ -69,5 +92,6 @@ if (import.meta.main) {
   const { RESPONSE_202 } = await import('../src/content/samples.ts');
   const files = Object.fromEntries(loadRef().files.map((file) => [file, contractFile(file)]));
   const illustrations = { 'response-202': RESPONSE_202.map((line) => line.map((token) => token.text).join('')) };
-  process.exitCode = report('check-code', codeProblems(distPages(path.resolve(values.dist)), files, illustrations));
+  const pages = distPages(path.resolve(values.dist));
+  process.exitCode = report('check-code', codeProblems(pages, files, illustrations));
 }
