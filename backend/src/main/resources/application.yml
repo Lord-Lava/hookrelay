@@ -558,7 +558,9 @@ hookrelay:
     lease-seconds: 30
     # The one deadline a batch waits for all of its publisher confirms (1 to 300 s).
     confirm-timeout-seconds: 5
-    # Cap of the exponential retry delay after a failed publish (1 to 3600 s).
+    # Cap of the exponential retry delay of a row the broker answered with a failure (nack, return,
+    # no confirm) or whose own send threw (1 to 3600 s). A row that never reached the broker (no
+    # channel, or an earlier send of its batch failed) is due again at once (R9.2-GD2-DRAIN).
     max-publish-backoff-seconds: 60
     # Least time between two samples of the hookrelay.outbox.backlog and
     # hookrelay.outbox.oldest_unpublished_age_seconds gauges, taken at the end of a poll. The age is

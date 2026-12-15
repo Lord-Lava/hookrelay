@@ -231,8 +231,8 @@ sequenceDiagram
             P->>P: classify: return = unroutable_return, nack = negative_confirm, no confirm = confirm_timeout
             P->>OS: markPublished(confirmed ids, owner)
             OS->>PG: UPDATE to PUBLISHED WHERE id = ANY AND status IN_FLIGHT AND locked_by = owner RETURNING id
-            P->>OS: releaseForRetry(each failed row, owner, backoff, reason)
-            OS->>PG: UPDATE to PENDING, available_at now() plus min(60, 2 ^ (attempts - 1) plus up to 20 % jitter) s
+            P->>OS: releaseForRetry(each failed row, owner, delay, reason)
+            OS->>PG: UPDATE to PENDING, available_at now() plus the delay: 0 s for a row never sent,<br/>else min(60, 2 ^ (attempts - 1) plus up to 20 % jitter) s
         end
         P->>OS: backlogSample, at most every 10 s
         OS->>PG: saturating PENDING and IN_FLIGHT counts, age of the oldest unpublished row
@@ -244,7 +244,7 @@ What happens when something fails (the row states are in
 
 | Situation | What the code does | Visible as |
 |---|---|---|
-| Broker unreachable or channel lost | no channel at all: every row of the batch is released with backoff and reason `send_failed`. A send that fails mid-batch: the rows sent before it still wait for their confirms and are marked if the broker confirms them, the failed row and the rows not yet attempted are released with `send_failed`. Either way the poll ends after that batch. Ingestion keeps answering `202`, because it never touches the broker, and readiness ignores RabbitMQ | `hookrelay.broker.connected` 0, `hookrelay.outbox.publish_failures{reason=send_failed}`, growing `hookrelay.outbox.oldest_unpublished_age_seconds`; alerts `HookRelayBrokerDisconnected`, `HookRelayOutboxBacklogAge*` |
+| Broker unreachable or channel lost | no channel at all: every row of the batch is released with reason `send_failed`, due again at once (none reached the broker). A send that fails mid-batch: the rows sent before it still wait for their confirms and are marked if the broker confirms them; the failed row is released with `send_failed` and its backoff, the rows not yet attempted with `send_failed`, due again at once. Either way the poll ends after that batch (ADR-021 addendum of 2026-12-15). Ingestion keeps answering `202`, because it never touches the broker, and readiness ignores RabbitMQ | `hookrelay.broker.connected` 0, `hookrelay.outbox.publish_failures{reason=send_failed}`, growing `hookrelay.outbox.oldest_unpublished_age_seconds`; alerts `HookRelayBrokerDisconnected`, `HookRelayOutboxBacklogAge*` |
 | Queue full | policy `hookrelay-events` (`max-length` 100,000, `overflow reject-publish`) makes the broker nack; the row waits in PostgreSQL with backoff | `reason=negative_confirm` |
 | No queue bound to the routing key | the mandatory flag returns the message; a return wins over an ack | `reason=unroutable_return` |
 | No confirm within 5 s | released for a retry; if the broker had accepted it, the retry publishes a duplicate | `reason=confirm_timeout` |

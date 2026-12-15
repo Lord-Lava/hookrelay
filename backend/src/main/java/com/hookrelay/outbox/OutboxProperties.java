@@ -29,8 +29,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *     confirmTimeoutSeconds + 5} so a batch always ends within its lease
  * @param confirmTimeoutSeconds the one deadline a batch waits for all its publisher confirms
  *     (default 5), 1 to 300
- * @param maxPublishBackoffSeconds cap of the retry delay after a failed publish (default 60), 1 to
- *     3600
+ * @param maxPublishBackoffSeconds cap of the exponential retry delay of a row the broker answered
+ *     with a failure, or whose own send threw (default 60), 1 to 3600; a row that never reached the
+ *     broker (no channel, or an earlier send of its batch failed) is due again at once
  * @param metricsSampleInterval least time between two backlog samples (default 10 s); a sample runs
  *     at the end of a poll, on the publisher's thread; positive and at most about 292 years
  */

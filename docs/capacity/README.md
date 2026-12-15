@@ -356,7 +356,7 @@ run after the Phase 5 changes reach `main`.
 | B3 ingest, 1 KiB, one instance | >= 100 events/s with p99 <= 250 ms and 0 `5xx` | >= 200 events/s with p99 <= 100 ms | APPROVED | HookRelay maintainer (engineering), product sign-off | not measured again (R5.4: 200/s at p99 4 ms) | Floor and target met on laptop in R5.4; the outbox drains ~2,426 rows/s on one instance in B1 (`80496c8`). Compose ingest stays a manual check |
 | B4 dispatch, 1,000 endpoints, 20 ms receiver | >= 50 deliveries/s | one engine >= 90 % of the admission ceiling `projects x rate-per-project-per-second` (180 deliveries/s for B4); two engines >= 200 deliveries/s | APPROVED | HookRelay maintainer (engineering), product sign-off | one engine 188.3 deliveries/s (94 % of 200/s); two engines 363.2 deliveries/s | Reference (`80496c8`): **195.89 deliveries/s** one engine (`98 %` of 200/s ceiling), **327.595 deliveries/s** two engines. Floor and targets met |
 | B4 isolation, one endpoint sleeping 10 s | other tenants' p99 claim-to-attempt <= 2 s | <= 1 s | APPROVED | HookRelay maintainer (engineering) | 58.8 ms | Reference (`80496c8`): **250.951 ms** p99. Floor and target met |
-| B5 recovery, 3 h outage at 50 events/s (540,000 rows) | drains within 60 min | <= 20 min | APPROVED | HookRelay maintainer (engineering), product sign-off | drill extrapolation: at most 10.0 min (gross drain >= 946/s), plus at most the 60 s publish backoff of the oldest rows; R5.4b before: 22.9 min | Floor and target met on the laptop by extrapolation (missed before F1); accepted as Phase 5 evidence by the maintainer. The full 3-hour drill is a capacity follow-up after the staging game day, not part of R9.2 (maintainer decision P5, 2026-12-12; [staging-game-day.md, section 13](../operations/staging-game-day.md#13-capacity-follow-up-the-3-hour-broker-drill)) |
+| B5 recovery, 3 h outage at 50 events/s (540,000 rows) | drains within 60 min | <= 20 min | APPROVED | HookRelay maintainer (engineering), product sign-off | drill extrapolation: at most 10.0 min (gross drain >= 946/s), plus at most the 60 s publish backoff of the oldest rows (before v0.4.1; rows that never reached the broker are now due at once, section 6); R5.4b before: 22.9 min | Floor and target met on the laptop by extrapolation (missed before F1); accepted as Phase 5 evidence by the maintainer. The full 3-hour drill is a capacity follow-up after the staging game day, not part of R9.2 (maintainer decision P5, 2026-12-12; [staging-game-day.md, section 13](../operations/staging-game-day.md#13-capacity-follow-up-the-3-hour-broker-drill)) |
 
 The approval also covers the defaults earlier steps asked R5.4 to measure (section 7). The master
 plan is frozen for the remediation programme, so its open-decisions list is not edited here; the
@@ -383,8 +383,13 @@ on one instance against Testcontainers RabbitMQ.
   3-hour outage at 50 events/s leaves 540,000 rows. At the floor (167 msg/s) recovery takes 77
   minutes; at the old production cadence (the R5.4 drill drained 420 rows/s net) about 21.5
   minutes; since R5.4b at most 10 minutes by the drill's lower bound
-  (946 rows/s gross), and about 4 minutes at B1's production-cadence rate of 2,410 rows/s, plus at
-  most `max-publish-backoff-seconds` (60 s) until the last released rows are due again. The same
+  (946 rows/s gross), and about 4 minutes at B1's production-cadence rate of 2,410 rows/s. Rows
+  that never reached the broker during the outage are due again at once (ADR-021 addendum of
+  2026-12-15, defect R9.2-GD2-DRAIN); only rows the broker answered with a failure
+  (`negative_confirm`, `unroutable_return`, `confirm_timeout`) and a row whose own send failed wait
+  up to `max-publish-backoff-seconds` (60 s) more. Before that change every row of a failed poll backed
+  off, so at an ingest rate below the 25 rows a failed poll tries the oldest rows reached the 60 s
+  cap and stayed unpublished for up to 60 s after the broker accepted connections again. The same
   arithmetic bounds steady ingest: one instance keeps the backlog bounded up to about 2,400 events/s
   (481 before R5.4b, which the R5.4 probes at 500/s and 1,000/s showed).
 - **Decision.** 10,000 rows in <= 60 s stays the automated floor and >= 500 msg/s is the approved

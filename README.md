@@ -607,8 +607,9 @@ remediation step R2.3. The procedure is
 The request transaction writes `events` and `outbox_messages`. The publisher (ADR-021) claims up
 to 25 due rows with `FOR UPDATE SKIP LOCKED`, sends them outside any transaction with a correlated
 publisher confirm each, waits for the confirms against one 5 s deadline, marks the confirmed rows
-`PUBLISHED` under an owner fence, and releases the rest with backoff and a bounded reason
-(`negative_confirm`, `unroutable_return`, `confirm_timeout`, `send_failed`). It polls every 1 s
+`PUBLISHED` under an owner fence, and releases the rest with a bounded reason
+(`negative_confirm`, `unroutable_return`, `confirm_timeout`, `send_failed`): with backoff, or due
+again at once when the row never reached the broker. It polls every 1 s
 and keeps going while polls come back full (up to 20 batches per poll and 4 immediate polls). A
 crash after the broker accepted a message but before the row was marked produces a duplicate,
 which fan-out absorbs. The `hookrelay.outbox.*` keys, their bounds and the envelope versions are
