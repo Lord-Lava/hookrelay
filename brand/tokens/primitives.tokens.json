@@ -388,6 +388,10 @@
       "$type": "dimension",
       "$value": "6px"
     },
+    "dialog": {
+      "$type": "dimension",
+      "$value": "8px"
+    },
     "instrument": {
       "$type": "dimension",
       "$value": "10px"

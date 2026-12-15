@@ -169,7 +169,8 @@ colours first, its typefaces after a measured budget check. This change alters n
 
 `marketing-site/` is not on `main` yet. Its brand values match this registry's shape: `productName`,
 `wordmark` (`wordmark.text` here), `provisional` and `domain`, and its interim `tokens.css` holds the
-same primitives and roles as `generated/tokens.css`, which also keeps the block layout its contrast
+same primitives and roles as `generated/tokens.css` (which adds `--hr-radius-dialog`, plan 5.4's
+dialog radius, for the dashboard's token step), which also keeps the block layout its contrast
 reader parses. Whichever of the two changes merges second does the following:
 
 1. `scripts/build-brand.py` gains an output for the marketing site's brand module with the site's
