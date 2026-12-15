@@ -674,7 +674,9 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   a token file). `python3 scripts/check-brand.py` is the repository-wide brand check: the product
   name or domain in any spelling in a customer-visible root (`brand/check-scope.json`) outside the
   generated outputs, the reasoned skips and the frozen or migrating identifiers of
-  `brand/frozen-identifiers.json` fails, as do email name defaults that differ from the registry.
+  `brand/frozen-identifiers.json` fails, as do email name defaults that differ from the registry, a docs site `launched` flag that
+  differs from `indexing.docs` and a sending subdomain in `deploy/bin/deploy.sh` that differs from
+  `senders.subdomain`.
   `python3 scripts/build-brand.py --rehearse` builds every output and the rendered beta realm from a
   sentinel brand and fails on any leftover of the current one. All three run in the `checks` job;
   the docs site's own rebrand test builds the site with a sentinel brand in its gates.
