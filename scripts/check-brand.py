@@ -18,7 +18,9 @@ Fails on:
                      from-name default of deploy/compose.email.yml and of deploy/.env.prod.example,
                      the docs site's launch flag (docs-site/src/launch.ts, indexing.docs) and the
                      sending subdomain of deploy/bin/deploy.sh's check_notify_sender (senders.subdomain)
-  frozen-identifier  an identifier whose definedIn file no longer contains its value
+  frozen-identifier  an identifier whose definedIn file no longer contains its value as a whole token
+                     (the same token rule as the accepted spellings, so a longer identifier that starts
+                     with it does not count)
 
 Usage: scripts/check-brand.py. Exit status 1 on any violation. Standard library only.
 """
@@ -141,7 +143,7 @@ def defined_in_violations(root, frozen):
         except OSError:
             problems.append(f'frozen-identifier: {entry["id"]}: {entry["definedIn"]} does not exist')
             continue
-        if entry['value'] not in text:
+        if not brand_registry.spelling_pattern(entry['value']).search(text):
             problems.append(f'frozen-identifier: {entry["id"]}: {entry["definedIn"]} no longer contains {entry["value"]!r};'
                             ' update brand/frozen-identifiers.json')
     return problems

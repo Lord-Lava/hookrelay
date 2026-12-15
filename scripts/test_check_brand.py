@@ -294,6 +294,31 @@ class CheckBrandTest(unittest.TestCase):
         # Then
         self.assertEqual(1, len(violations))
 
+    def test_givenIdentifierOnlyInsideALongerOne_whenDefinedInChecked_thenFails(self):
+        # Given: the shorter identifier was renamed, the longer one that starts with it was not
+        self.write('backend/Example.java', 'String QUEUE = "acme.events.ingested.v1";\nString NAME = "acme-prod";\n')
+        frozen = {'identifiers': [
+            {'id': 'exchange', 'value': 'acme.events', 'definedIn': 'backend/Example.java'},
+            {'id': 'name', 'value': 'acme', 'definedIn': 'backend/Example.java'},
+        ]}
+
+        # When
+        violations = check_brand.defined_in_violations(self.root, frozen)
+
+        # Then
+        self.assertEqual(2, len(violations))
+
+    def test_givenIdentifierAsWholeToken_whenDefinedInChecked_thenPasses(self):
+        # Given
+        self.write('backend/Example.java', 'String EXCHANGE = "acme.events";\n')
+        frozen = {'identifiers': [{'id': 'exchange', 'value': 'acme.events', 'definedIn': 'backend/Example.java'}]}
+
+        # When
+        violations = check_brand.defined_in_violations(self.root, frozen)
+
+        # Then
+        self.assertEqual([], violations)
+
     # ==================== MATCHER TESTS ====================
 
     def test_givenSharedFixture_whenMatched_thenEveryCaseAgrees(self):
