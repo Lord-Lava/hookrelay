@@ -43,8 +43,8 @@ public class EndpointSubscriptionService {
    * <p>A new subscription is refused when the endpoint already has {@code
    * hookrelay.endpoints.max-subscriptions-per-endpoint} active ones (audit M-26); soft-deleted
    * subscriptions do not count, and an existing one is still returned at the limit. The count runs
-   * after the endpoint row is locked {@code FOR UPDATE}, which every subscription create and delete
-   * of the endpoint takes first, so concurrent creates cannot both pass it.
+   * after the endpoint row is locked {@code FOR NO KEY UPDATE}, which every subscription create and
+   * delete of the endpoint takes first, so concurrent creates cannot both pass it.
    *
    * <p>The mutation listener's {@link EndpointMutationListener#beforeMutation} is the transaction's
    * first statement; {@link EndpointMutationListener#onSubscriptionAdded} follows a new

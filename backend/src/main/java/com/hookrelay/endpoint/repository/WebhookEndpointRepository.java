@@ -39,6 +39,21 @@ public class WebhookEndpointRepository {
         projectId);
   }
 
+  /**
+   * Reads the project's nondeleted endpoint and locks its row {@code FOR NO KEY UPDATE} until the
+   * caller's transaction ends: the lock of every endpoint mutation (update, enable, disable,
+   * delete, secret rotation, subscription changes).
+   *
+   * <p>{@code FOR NO KEY UPDATE}, not {@code FOR UPDATE} (staging game day 2, defect
+   * R9.2-GD2-ISOLATION; ADR-019 amendment of 2026-12-15). No endpoint mutation changes a key of the
+   * row: {@code id} and {@code project_id} never change, and the URL's unique index is partial
+   * (V5), which PostgreSQL does not count as a key. The lock still conflicts with itself, so
+   * mutations of one endpoint stay serialized and each reads the previous one's committed row, and
+   * with replay's {@code FOR SHARE} and reconciliation's {@code FOR SHARE SKIP LOCKED}. It no
+   * longer conflicts with the {@code FOR KEY SHARE} that a foreign-key check of an insert
+   * referencing the endpoint takes (fan-out's deliveries and control rows), so a long URL change no
+   * longer stalls the endpoint's fan-out, nor the shared fan-out consumers behind it.
+   */
   public Optional<WebhookEndpoint> findForUpdateAndProject(UUID id, UUID projectId) {
     return jdbcTemplate.query(
         """
@@ -46,7 +61,7 @@ public class WebhookEndpointRepository {
                signing_secret_nonce, signing_secret_key_version, signing_secret_format, enabled,
                created_at, updated_at, deleted_at
         FROM endpoints
-        WHERE id = ? AND project_id = ? AND deleted_at IS NULL FOR UPDATE
+        WHERE id = ? AND project_id = ? AND deleted_at IS NULL FOR NO KEY UPDATE
         """,
         rs -> {
           if (!rs.next()) {

@@ -24,14 +24,17 @@ import org.springframework.transaction.support.TransactionTemplate;
  * (audit M-20, M-21; ADR-010).
  *
  * <p>The job walks nondeleted endpoints in id order (keyset pagination) and commits one short
- * transaction per batch. Each batch locks its rows with {@code FOR UPDATE SKIP LOCKED}, so it never
- * waits: a row that a concurrent rotation holds is skipped and picked up by the next run. Each row
- * is decrypted with its stored key version and format, encrypted again with the current key in the
- * current format bound to (project id, endpoint id), and written back with a project-scoped {@code
- * UPDATE} that matches only the exact ciphertext the job decrypted (a second fence behind the row
- * lock). The plaintext secret does not change, so no audit row is written. The transaction does no
- * network I/O and locks only {@code endpoints} rows, which is compatible with the canonical lock
- * order ({@code endpoint_dispatch_controls}, then {@code endpoints}, then {@code deliveries}).
+ * transaction per batch. Each batch locks its rows with {@code FOR NO KEY UPDATE SKIP LOCKED}, so
+ * it never waits: a row that a concurrent rotation holds is skipped and picked up by the next run.
+ * The lock mode is the one endpoint mutations take (it changes no key of the row), so a batch does
+ * not hold up the foreign-key checks of fan-out inserts for its endpoints (ADR-019 amendment of
+ * 2026-12-15). Each row is decrypted with its stored key version and format, encrypted again with
+ * the current key in the current format bound to (project id, endpoint id), and written back with a
+ * project-scoped {@code UPDATE} that matches only the exact ciphertext the job decrypted (a second
+ * fence behind the row lock). The plaintext secret does not change, so no audit row is written. The
+ * transaction does no network I/O and locks only {@code endpoints} rows, which is compatible with
+ * the canonical lock order ({@code endpoint_dispatch_controls}, then {@code endpoints}, then {@code
+ * deliveries}).
  *
  * <p>Failures are handled in two ways:
  *
@@ -79,7 +82,7 @@ public class SigningSecretReencryptionService {
       WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL
         AND (signing_secret_format <> ? OR signing_secret_key_version IS DISTINCT FROM ?)
         AND id > ?
-      ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED
+      ORDER BY id LIMIT ? FOR NO KEY UPDATE SKIP LOCKED
       """;
 
   // Fleet-wide read-only verification scan of every nondeleted signed endpoint.

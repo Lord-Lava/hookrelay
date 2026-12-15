@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
@@ -101,7 +102,7 @@ class OutboxPublisherTest {
     List<OutboxMessage> rows = rows(8);
     when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
     runCallbacksOnTemplate();
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     long started = System.nanoTime();
@@ -171,7 +172,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(true);
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -192,7 +193,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(true);
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -212,7 +213,7 @@ class OutboxPublisherTest {
     doThrow(new AmqpConnectException(new ConnectException("Connection refused")))
         .when(rabbitTemplate)
         .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -235,7 +236,7 @@ class OutboxPublisherTest {
     when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
     when(rabbitTemplate.invoke(any()))
         .thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -244,6 +245,152 @@ class OutboxPublisherTest {
     assertThat(published).isZero();
     verify(store, times(3))
         .releaseForRetry(any(), anyString(), anyLong(), eq(PublishFailure.SEND_FAILED));
+  }
+
+  // ==================== RETRY DELAY TESTS (R9.2-GD2-DRAIN) ====================
+
+  @Test
+  void givenNoChannelObtainable_whenPublishingBatch_thenEveryRowReleasedWithZeroDelay() {
+    // Given: three rows that already failed six times (their next backoff would be the 60 s cap)
+    // and a template that cannot open a channel: the broker is unreachable, nothing was sent
+    OutboxPublisher publisher = publisher(25, 5);
+    List<OutboxMessage> rows = rows(3, 7);
+    when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
+    when(rabbitTemplate.invoke(any()))
+        .thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
+    releaseSucceeds();
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
+
+    // When
+    int published = publisher.publishPendingMessages();
+
+    // Then: every row is due again at once, still counted and recorded as send_failed
+    assertThat(published).isZero();
+    String owner = lockOwner();
+    for (OutboxMessage row : rows) {
+      verify(store).releaseForRetry(row.id(), owner, 0L, PublishFailure.SEND_FAILED);
+    }
+    assertThat(failures("send_failed")).isEqualTo(3.0);
+    assertThat(lines(Level.WARN)).singleElement().asString().contains("retry=[0 s]");
+  }
+
+  @Test
+  void givenSendFailsMidBatch_whenPublishing_thenUnsentRowsReleasedWithZeroDelay() {
+    // Given: five rows at the backoff cap; the first two sends are confirmed, the third throws
+    OutboxPublisher publisher = publisher(25, 5);
+    List<OutboxMessage> rows = rows(5, 7);
+    when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
+    runCallbacksOnTemplate();
+    AtomicLong sends = new AtomicLong();
+    doAnswer(
+            call -> {
+              if (sends.incrementAndGet() == 3) {
+                throw new AmqpConnectException(new ConnectException("Connection reset"));
+              }
+              CorrelationData correlation = call.getArgument(3);
+              correlation.getFuture().complete(new Confirm(true, null));
+              return null;
+            })
+        .when(rabbitTemplate)
+        .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
+    when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
+    releaseSucceeds();
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
+
+    // When
+    int published = publisher.publishPendingMessages();
+
+    // Then: the two confirmed rows are published; the row whose own send threw keeps its backoff
+    // (its failure may be specific to it); the two rows never handed to the broker are due at once
+    assertThat(published).isEqualTo(2);
+    String owner = lockOwner();
+    verify(store).releaseForRetry(rows.get(2).id(), owner, 60L, PublishFailure.SEND_FAILED);
+    verify(store).releaseForRetry(rows.get(3).id(), owner, 0L, PublishFailure.SEND_FAILED);
+    verify(store).releaseForRetry(rows.get(4).id(), owner, 0L, PublishFailure.SEND_FAILED);
+    verify(store, times(3)).releaseForRetry(any(), anyString(), anyLong(), any());
+    assertThat(failures("send_failed")).isEqualTo(3.0);
+  }
+
+  /** A broker answer for every send of a batch, and the reason it is recorded with. */
+  enum BrokerAnswer {
+    NACK(PublishFailure.NEGATIVE_CONFIRM),
+    RETURN(PublishFailure.UNROUTABLE_RETURN),
+    NO_CONFIRM(PublishFailure.CONFIRM_TIMEOUT);
+
+    private final PublishFailure reason;
+
+    BrokerAnswer(PublishFailure reason) {
+      this.reason = reason;
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(BrokerAnswer.class)
+  void givenBrokerAnsweredWithFailure_whenPublishing_thenRowReleasedWithExponentialBackoff(
+      BrokerAnswer answer) {
+    // Given: one row at its first attempt and one at the backoff cap; the broker is reachable and
+    // answers every send with a nack or a return, or with no confirm before the 1 s deadline
+    OutboxPublisher publisher = publisher(25, 1);
+    OutboxMessage first = rows(1, 1).getFirst();
+    OutboxMessage capped = rows(1, 7).getFirst();
+    when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(List.of(first, capped));
+    runCallbacksOnTemplate();
+    doAnswer(
+            call -> {
+              CorrelationData correlation = call.getArgument(3);
+              switch (answer) {
+                case NACK -> correlation.getFuture().complete(new Confirm(false, "synthetic"));
+                case RETURN -> {
+                  correlation.setReturned(
+                      new ReturnedMessage(
+                          new Message(new byte[0]), 312, "NO_ROUTE", EXCHANGE, ROUTING_KEY));
+                  correlation.getFuture().complete(new Confirm(true, null));
+                }
+                case NO_CONFIRM -> {
+                  // the confirm never arrives
+                }
+              }
+              return null;
+            })
+        .when(rabbitTemplate)
+        .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
+    releaseSucceeds();
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
+
+    // When
+    publisher.publishPendingMessages();
+
+    // Then: the backoff of row-specific failures is unchanged: 1 s after the first attempt, the
+    // 60 s cap after the seventh
+    String owner = lockOwner();
+    verify(store).releaseForRetry(first.id(), owner, 1L, answer.reason);
+    verify(store).releaseForRetry(capped.id(), owner, 60L, answer.reason);
+  }
+
+  @Test
+  void givenBrokerUnreachable_whenPolling_thenOneBatchPerPollAndFailuresCounted() {
+    // Given: an endless backlog of full batches, a round that may poll four more times at once,
+    // and a broker that cannot be reached; every released row is due again at once
+    OutboxPublisher publisher = roundPublisher(4);
+    when(store.claimBatch(anyString(), eq(30), eq(2))).thenAnswer(call -> rows(2, 7));
+    when(rabbitTemplate.invoke(any()))
+        .thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
+    releaseSucceeds();
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
+
+    // When: three scheduled rounds, each of which the scheduler follows with poll-interval of rest
+    publisher.scheduledPublish();
+    publisher.scheduledPublish();
+    publisher.scheduledPublish();
+
+    // Then: no hot loop: each round claimed one batch and tried the broker once; every failed row
+    // is counted (the input of HookRelayOutboxPublishFailureRatio) and none was published
+    verify(store, times(3)).claimBatch(anyString(), anyInt(), anyInt());
+    verify(store, times(3)).recoverExpiredLeases(2);
+    verify(rabbitTemplate, times(3)).invoke(any());
+    verify(store, times(6)).releaseForRetry(any(), anyString(), eq(0L), any());
+    assertThat(failures("send_failed")).isEqualTo(6.0);
+    assertThat(registry.get(OutboxPublisher.PUBLISHED_METRIC).counter().count()).isZero();
   }
 
   @Test
@@ -255,7 +402,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(true);
     when(store.markPublished(any(), anyString())).thenReturn(List.of(rows.getFirst().id()));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -310,7 +457,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(false);
     when(store.releaseForRetry(any(), anyString(), anyLong(), any())).thenReturn(false);
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     publisher.publishPendingMessages();
@@ -355,7 +502,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(true);
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When: one scheduled invocation, which the scheduler follows with poll-interval of rest
     publisher.scheduledPublish();
@@ -410,7 +557,7 @@ class OutboxPublisherTest {
         .when(rabbitTemplate)
         .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
-    lenient().when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    lenient().when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     publisher.scheduledPublish();
@@ -427,7 +574,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(true);
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     publisher.scheduledPublish();
@@ -459,7 +606,7 @@ class OutboxPublisherTest {
     releaseSucceeds();
     when(rabbitTemplate.invoke(any()))
         .thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When: two polls 59 s apart, then one a minute after the first
     publisher.publishPendingMessages();
@@ -492,7 +639,7 @@ class OutboxPublisherTest {
         new AmqpConnectException(new ConnectException("Connection refused"));
     when(rabbitTemplate.invoke(any())).thenThrow(refused);
     releaseSucceeds();
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     List<ILoggingEvent> warnings = warningsWithMdc(publisher::publishPendingMessages);
@@ -517,7 +664,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(false);
     when(store.releaseForRetry(any(), anyString(), anyLong(), any())).thenReturn(false);
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     List<ILoggingEvent> warnings = warningsWithMdc(publisher::publishPendingMessages);
@@ -557,7 +704,7 @@ class OutboxPublisherTest {
             })
         .when(rabbitTemplate)
         .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     publisher.publishPendingMessages();
@@ -643,9 +790,24 @@ class OutboxPublisherTest {
   }
 
   private static List<OutboxMessage> rows(int count) {
+    return rows(count, 1);
+  }
+
+  /**
+   * {@code count} claimed rows whose {@code publish_attempts}, the claim included, is {@code
+   * attempts}.
+   */
+  private static List<OutboxMessage> rows(int count, int attempts) {
     return IntStream.range(0, count)
-        .mapToObj(index -> new OutboxMessage(UUID.randomUUID(), "{\"synthetic\":true}", 1))
+        .mapToObj(index -> new OutboxMessage(UUID.randomUUID(), "{\"synthetic\":true}", attempts))
         .toList();
+  }
+
+  /** The lease owner the publisher passed to its claims. */
+  private String lockOwner() {
+    ArgumentCaptor<String> owner = ArgumentCaptor.forClass(String.class);
+    verify(store, atLeastOnce()).claimBatch(owner.capture(), anyInt(), anyInt());
+    return owner.getValue();
   }
 
   private double failures(String reason) {

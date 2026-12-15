@@ -475,7 +475,7 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
       holder.setAutoCommit(false);
       execute(
           holder,
-          "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR UPDATE",
+          "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR NO KEY UPDATE",
           tenant.project(),
           endpoint);
 

@@ -390,8 +390,9 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
       // Then: the poll returns within connection timeout + confirm timeout + 2 s
       assertThat(published).isZero();
       assertThat(elapsed).isLessThan(Duration.ofSeconds(1 + 5 + 2));
-      // Then: exactly one batch (the 25 earliest due rows) was claimed and released
-      assertReleased(rows.subList(0, 25), "send_failed", beforePoll);
+      // Then: exactly one batch (the 25 earliest due rows) was claimed and released, due again at
+      // once: none of its rows reached the broker (R9.2-GD2-DRAIN)
+      assertReleasedAtOnce(rows.subList(0, 25), "send_failed", beforePoll);
       assertThat(
               jdbcTemplate.queryForObject(
                   """
@@ -477,16 +478,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
         "UPDATE outbox_messages SET created_at = now() - interval '10 minutes',"
             + " available_at = now() - interval '10 minutes'");
     RabbitMQContainer broker = SharedContainers.rabbitmq();
-    CachingConnectionFactory outageFactory =
-        new CachingConnectionFactory(broker.getHost(), broker.getAmqpPort());
-    outageFactory.setUsername(broker.getAdminUsername());
-    outageFactory.setPassword(broker.getAdminPassword());
-    outageFactory.setVirtualHost(connectionFactory.getVirtualHost());
-    outageFactory.setConnectionTimeout(1000);
-    outageFactory.getRabbitConnectionFactory().setHandshakeTimeout(1000);
-    outageFactory.getRabbitConnectionFactory().setChannelRpcTimeout(2000);
-    outageFactory.setPublisherConfirmType(CachingConnectionFactory.ConfirmType.CORRELATED);
-    outageFactory.setPublisherReturns(true);
+    CachingConnectionFactory outageFactory = outageFactory(broker);
     RabbitTemplate template = new RabbitTemplate(outageFactory);
     template.setMandatory(true);
     OutboxProperties properties =
@@ -507,10 +499,10 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
         ageDuringOutage =
             registry.get(OutboxPublisher.OLDEST_UNPUBLISHED_AGE_METRIC).gauge().value();
 
-        // Then: nothing was published, every row is waiting for its retry, the age is measured
-        // from creation (an age from available_at would read 0 now: every row's retry lies ahead)
+        // Then: nothing was published, every row is due again at once (none reached the broker,
+        // R9.2-GD2-DRAIN), the age is measured from creation, not from available_at
         assertThat(published).isZero();
-        assertReleased(rows, "send_failed", beforePoll);
+        assertReleasedAtOnce(rows, "send_failed", beforePoll);
         assertThat(ageDuringOutage).isGreaterThanOrEqualTo(600.0);
         assertThat(gaugeValue(registry, OutboxPublisher.BACKLOG_METRIC, "PENDING")).isEqualTo(25.0);
         // Then: every failure counted, one WARN line for the 25, the others at DEBUG
@@ -525,7 +517,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
         docker.unpauseContainerCmd(broker.getContainerId()).exec();
       }
 
-      // When: the broker is back; the publisher polls until the rows' backoff has passed
+      // When: the broker is back; the publisher polls until it reaches the broker again
       await()
           .atMost(Duration.ofSeconds(30))
           .pollInterval(Duration.ofMillis(250))
@@ -550,6 +542,125 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
           .info("R5.4b broker-outage age during outage {} s", ageDuringOutage);
     } finally {
       outageFactory.destroy();
+    }
+  }
+
+  /**
+   * R9.2-GD2-DRAIN (staging game day 2, 2026-12-14): during a long broker outage at an ingest rate
+   * below one batch per poll, every poll tries every due row, so the rows' {@code publish_attempts}
+   * reach the backoff cap. Each failed poll used to release its rows {@code
+   * max-publish-backoff-seconds} (60 s) ahead, so the rows tried in the last minute before the
+   * broker accepted connections again stayed unpublished for up to 60 s after it did. Rows that
+   * never reached the broker are now due again at once, and the first poll after the broker is
+   * reachable publishes every one of them.
+   */
+  @Test
+  void givenRowsAtBackoffCapDuringOutage_whenBrokerBecomesReachable_thenOnePollPublishesEveryRow()
+      throws Exception {
+    // Given: ten rows of an outage long enough that their next failure reaches the 60 s cap
+    insertDueRows(10, "{\"seed\":\"drain\"}");
+    jdbcTemplate.update("UPDATE outbox_messages SET publish_attempts = 6");
+    RabbitMQContainer broker = SharedContainers.rabbitmq();
+    CachingConnectionFactory outageFactory = outageFactory(broker);
+    RabbitTemplate template = new RabbitTemplate(outageFactory);
+    template.setMandatory(true);
+    OutboxProperties properties =
+        new OutboxProperties(true, false, null, 25, 20, null, 30, 5, 60, null);
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    OutboxPublisher publisher = publisher(template, properties, registry, ROUTING_KEY);
+    DockerClient docker = DockerClientFactory.instance().client();
+
+    try {
+      docker.pauseContainerCmd(broker.getContainerId()).exec();
+      try {
+        // When: three polls during the outage; five new rows arrive before each of the last two
+        // (ingest below the 25 rows one failed poll tries)
+        for (int poll = 0; poll < 3; poll++) {
+          if (poll > 0) {
+            insertDueRows(5, "{\"seed\":\"drain-ingest\"}");
+          }
+          assertThat(publisher.publishPendingMessages()).isZero();
+        }
+
+        // Then: every due row was tried at every poll (the ten seeded rows three times, the first
+        // five new rows twice, the last five once), all failed as send_failed, and none is held
+        // back into the future
+        assertThat(
+                jdbcTemplate.queryForList(
+                    """
+                    SELECT publish_attempts || ':' || count(*) FROM outbox_messages
+                    WHERE status = 'PENDING' AND last_error = 'send_failed'
+                    GROUP BY publish_attempts ORDER BY publish_attempts
+                    """,
+                    String.class))
+            .containsExactly("1:5", "2:5", "9:10");
+        assertThat(
+                jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM outbox_messages WHERE available_at > now()",
+                    Integer.class))
+            .isZero();
+      } finally {
+        docker.unpauseContainerCmd(broker.getContainerId()).exec();
+      }
+
+      // When: the broker accepts connections again, and the publisher polls once
+      await()
+          .atMost(Duration.ofSeconds(30))
+          .pollInterval(Duration.ofMillis(250))
+          .ignoreExceptions()
+          .until(() -> template.execute(channel -> channel.isOpen()));
+      int published = publisher.publishPendingMessages();
+
+      // Then: that one poll published every row
+      assertThat(published).isEqualTo(20);
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT count(*) FROM outbox_messages WHERE status <> 'PUBLISHED'",
+                  Integer.class))
+          .isZero();
+      assertThat(registry.get(OutboxPublisher.PUBLISHED_METRIC).counter().count()).isEqualTo(20.0);
+    } finally {
+      outageFactory.destroy();
+    }
+  }
+
+  /**
+   * R9.2-GD2-DRAIN: rows released at once do not turn an outage into a hot loop. A round whose poll
+   * failed to send ends after that poll's one batch, whatever {@code max-immediate-polls} allows,
+   * so the scheduler's {@code poll-interval} still separates two tries of the broker.
+   */
+  @Test
+  void givenBrokerConnectionRefused_whenScheduledRound_thenOneBatchTriedAndItsRowsDueAgainAtOnce()
+      throws IOException {
+    // Given: 60 due rows, a broker address that refuses connections, up to four immediate polls
+    List<UUID> rows = insertDueRows(60, "{\"seed\":\"refused-round\"}");
+    int closedPort;
+    try (ServerSocket socket = new ServerSocket(0)) {
+      closedPort = socket.getLocalPort();
+    }
+    CachingConnectionFactory refused = new CachingConnectionFactory("127.0.0.1", closedPort);
+    refused.setConnectionTimeout(1000);
+    refused.setPublisherConfirmType(CachingConnectionFactory.ConfirmType.CORRELATED);
+    RabbitTemplate unreachable = new RabbitTemplate(refused);
+    OutboxProperties properties =
+        new OutboxProperties(true, true, null, 25, 20, 4, 30, 5, 60, null);
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    OutboxPublisher publisher = publisher(unreachable, properties, registry, ROUTING_KEY);
+
+    try {
+      // When: one scheduled round
+      OffsetDateTime beforeRound = databaseNow();
+      publisher.scheduledPublish();
+
+      // Then: one batch was tried and is due again at once; the other 35 rows were not claimed
+      assertReleasedAtOnce(rows.subList(0, 25), "send_failed", beforeRound);
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT count(*) FROM outbox_messages WHERE publish_attempts = 0", Integer.class))
+          .isEqualTo(35);
+      assertThat(failures(registry, "send_failed")).isEqualTo(25.0);
+    } finally {
+      refused.destroy();
     }
   }
 
@@ -756,6 +867,24 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
         outboxStore, template, properties, registry, EXCHANGE, routingKey, nanoTime);
   }
 
+  /**
+   * A connection factory of its own for {@code broker}, with short connection, handshake and RPC
+   * timeouts, so a poll against the paused broker fails within about a second.
+   */
+  private CachingConnectionFactory outageFactory(RabbitMQContainer broker) {
+    CachingConnectionFactory factory =
+        new CachingConnectionFactory(broker.getHost(), broker.getAmqpPort());
+    factory.setUsername(broker.getAdminUsername());
+    factory.setPassword(broker.getAdminPassword());
+    factory.setVirtualHost(connectionFactory.getVirtualHost());
+    factory.setConnectionTimeout(1000);
+    factory.getRabbitConnectionFactory().setHandshakeTimeout(1000);
+    factory.getRabbitConnectionFactory().setChannelRpcTimeout(2000);
+    factory.setPublisherConfirmType(CachingConnectionFactory.ConfirmType.CORRELATED);
+    factory.setPublisherReturns(true);
+    return factory;
+  }
+
   /** The database clock, as the fixed reference a later release's {@code now()} cannot precede. */
   private OffsetDateTime databaseNow() {
     return jdbcTemplate.queryForObject("SELECT now()", OffsetDateTime.class);
@@ -813,21 +942,41 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   /**
    * Each row is PENDING, unleased, attempted once, with {@code reason}, and due one first-attempt
-   * backoff (1 s, no jitter) after its release. The release ran after {@code releasedNotBefore} and
-   * before this query, so {@code available_at} lies in [{@code releasedNotBefore} + 1 s, {@code
-   * now()} + 1 s] however long the poll or the assertions took.
+   * backoff (1 s, no jitter) after its release (see {@link #assertReleasedAfter}).
    */
   private void assertReleased(List<UUID> ids, String reason, OffsetDateTime releasedNotBefore) {
+    assertReleasedAfter(ids, reason, releasedNotBefore, 1);
+  }
+
+  /**
+   * Each row is PENDING, unleased, attempted once, with {@code reason}, and due again at once: it
+   * never reached the broker (R9.2-GD2-DRAIN; see {@link #assertReleasedAfter}).
+   */
+  private void assertReleasedAtOnce(
+      List<UUID> ids, String reason, OffsetDateTime releasedNotBefore) {
+    assertReleasedAfter(ids, reason, releasedNotBefore, 0);
+  }
+
+  /**
+   * Each row is PENDING, unleased, attempted once, with {@code reason}, and due {@code
+   * delaySeconds} after its release. The release ran after {@code releasedNotBefore} and before
+   * this query, so {@code available_at} lies in [{@code releasedNotBefore} + delay, {@code now()} +
+   * delay] however long the poll or the assertions took.
+   */
+  private void assertReleasedAfter(
+      List<UUID> ids, String reason, OffsetDateTime releasedNotBefore, int delaySeconds) {
     for (UUID id : ids) {
       assertThat(
               jdbcTemplate.queryForMap(
                   """
                   SELECT status, last_error, locked_by, locked_until, publish_attempts,
-                    available_at >= ?::timestamptz + interval '1 second'
-                      AND available_at <= now() + interval '1 second' AS delayed
+                    available_at >= ?::timestamptz + ? * interval '1 second'
+                      AND available_at <= now() + ? * interval '1 second' AS delayed
                   FROM outbox_messages WHERE id = ?
                   """,
                   releasedNotBefore,
+                  delaySeconds,
+                  delaySeconds,
                   id))
           .as("outbox row %s", id)
           .containsEntry("status", "PENDING")

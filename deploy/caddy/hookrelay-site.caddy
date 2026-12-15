@@ -11,8 +11,9 @@ import edge-log
 encode zstd gzip
 
 # Edge body cap: above the application's own cap (hookrelay.http.max-request-bytes, 270,336 bytes),
-# so the application's 413 and 400 problem responses stay the authoritative contract. Equal to the
-# application's server.tomcat.max-swallow-size (1MB, ruling X-08).
+# so the application's 413 and 400 problem responses stay the authoritative contract, and at most the
+# application's server.tomcat.max-swallow-size (ruling X-08): Caddy reads 1MB as 1,000,000 bytes,
+# Spring reads it as 1,048,576.
 request_body {
 	max_size 1MB
 }
@@ -56,4 +57,38 @@ reverse_proxy backend:8080 {
 		dial_timeout 3s
 		response_header_timeout 30s
 	}
+}
+
+# Caddy's own 503 (defect R9.2-D2, maintainer decision 2026-12-15): reverse_proxy answers 503 itself when no
+# upstream is healthy, that is once readiness has failed (the database is down, or the backend is
+# shutting down or starting) or the backend is gone. That request was never forwarded, so nothing of
+# it was stored, and it gets the API's database 503 (components.responses.ServiceUnavailable of
+# docs/openapi.yaml): the same problem body as the backend's, without its timestamp, with
+# Retry-After 2 and Cache-Control no-store. Error routes run with the headers of the main route
+# cleared (checked against the pinned image: without an error route Caddy's own 502, 503 and 413 carried no edge header), so
+# this route sets the edge headers again. A 503 that the backend itself sends is its response, not an
+# error, and passes through unchanged; Caddy's own 502 and 504 (the request may have been processed)
+# keep Caddy's body-less answer (the route below only adds the edge headers).
+# With error routes on the server, Caddy logs every error at DEBUG, on all three sites: the Caddyfiles'
+# logger edge-errors keeps those entries (scripts/verify-compose-prod.py checks both, and `caddy adapt`).
+handle_errors 503 {
+	import edge-headers
+	header {
+		Referrer-Policy "no-referrer"
+		Content-Type "application/problem+json"
+		Retry-After "2"
+		Cache-Control "no-store"
+	}
+	respond `{"type":"about:blank","title":"Service Unavailable","status":503,"detail":"Database is temporarily unavailable"}` 503
+}
+
+# Caddy's other own errors on this site (follow-up of R9.2-D2): 413 (the request_body cap above), 502 (the
+# upstream cannot be dialled or its connection fails) and 504 (no response header within
+# response_header_timeout). The route only sets the edge headers that error routes start without
+# (HSTS, nosniff, Referrer-Policy no-referrer, no Server or Via banner) and writes no response, so
+# Caddy keeps its status code and its empty body (checked against the pinned image: same status,
+# Content-Length 0). 502 and 504 get no problem body on purpose: the request may have been processed.
+handle_errors 413 502 504 {
+	import edge-headers
+	header Referrer-Policy "no-referrer"
 }

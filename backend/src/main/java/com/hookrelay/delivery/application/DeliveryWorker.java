@@ -22,6 +22,7 @@ import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.security.SigningUnavailableException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -47,7 +48,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * and the timer {@code hookrelay.delivery.attempt.duration{outcome}}, also when finishing it
  * fails), the transition it caused ({@code hookrelay.delivery.retries{error_code}} or {@code
  * hookrelay.delivery.terminal{status,reason}}), a transition the store refused ({@code
- * hookrelay.delivery.fenced{operation}}), preflight failures and lease-budget hand-backs.
+ * hookrelay.delivery.fenced{operation}}), preflight failures, lease-budget hand-backs and the time
+ * from the claim to the attempt's start ({@code hookrelay.delivery.claim_to_start}).
  */
 @Slf4j
 @Service
@@ -92,6 +94,7 @@ public class DeliveryWorker {
   private final Counter fencedStart;
   private final Counter fencedFinish;
   private final Counter fencedRelease;
+  private final Timer claimToStart;
 
   /**
    * Lease an attempt needs left when it starts ({@link DeliveryTimingInvariants#attemptBudget}).
@@ -154,6 +157,12 @@ public class DeliveryWorker {
     fencedStart = fenced(metrics, HookRelayMeters.OPERATION_START_ATTEMPT);
     fencedFinish = fenced(metrics, HookRelayMeters.OPERATION_FINISH_ATTEMPT);
     fencedRelease = fenced(metrics, HookRelayMeters.OPERATION_RELEASE_PREFLIGHT);
+    claimToStart =
+        Timer.builder(HookRelayMeters.DELIVERY_CLAIM_TO_START)
+            .description(
+                "From the claim's commit to the commit of the attempt's start: worker queue,"
+                    + " preflight reads, signing and the start transaction")
+            .register(metrics);
   }
 
   private static Counter fenced(MeterRegistry metrics, String operation) {
@@ -195,8 +204,25 @@ public class DeliveryWorker {
    * preflight read is stable while the lease is held: only the lease owner's {@code startAttempt}
    * changes the cycle counters, replay never touches an {@code IN_PROGRESS} row, and recovery would
    * fence this lease token.
+   *
+   * <p>The call counts as the claim's commit for {@value HookRelayMeters#DELIVERY_CLAIM_TO_START};
+   * the dispatcher, which knows when its claim committed, calls {@link #process(UUID, UUID, UUID,
+   * long)}.
    */
-  public DeliveryStatus process(UUID projectId, UUID deliveryId, UUID leaseToken) {
+  public final DeliveryStatus process(UUID projectId, UUID deliveryId, UUID leaseToken) {
+    return process(projectId, deliveryId, leaseToken, System.nanoTime());
+  }
+
+  /**
+   * As {@link #process(UUID, UUID, UUID)}, for a delivery whose claim committed at {@code
+   * claimedAtNanos} ({@link System#nanoTime()}). When the attempt starts, the time from the claim
+   * to the start's commit is recorded in {@value HookRelayMeters#DELIVERY_CLAIM_TO_START}, without
+   * tags (remediation analysis of staging game day 2, R9.2-GD2-ISOLATION: the dispatch part of an
+   * endpoint's lane cycle). A claim handed back, released in preflight or fenced at the start
+   * records nothing.
+   */
+  public DeliveryStatus process(
+      UUID projectId, UUID deliveryId, UUID leaseToken, long claimedAtNanos) {
     Optional<Delivery> found = deliveryStore.find(projectId, deliveryId);
     if (found.isEmpty()) {
       log.warn(
@@ -261,6 +287,7 @@ public class DeliveryWorker {
               + " attempt (cycle deadline, attempt budget, endpoint disabled or deleted)");
       return null;
     }
+    claimToStart.record(System.nanoTime() - claimedAtNanos, TimeUnit.NANOSECONDS);
     try (LogContext _ =
         LogContext.of(LogContext.ATTEMPT, attempt.attemptNumber())
             .and(LogContext.CYCLE, attempt.cycleNumber())) {

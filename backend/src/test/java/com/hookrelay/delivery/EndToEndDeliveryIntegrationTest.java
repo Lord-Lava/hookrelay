@@ -409,6 +409,7 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
                 "status_class=\"2xx\""))
         .containsPattern(
             sample("hookrelay_delivery_attempt_duration_seconds_bucket", "le=\"0.25\""))
+        .containsPattern(sample("hookrelay_delivery_claim_to_start_seconds_bucket", "le=\"0.01\""))
         .containsPattern(SCRAPE_DELIVERED)
         .doesNotContain(endpoint.id().toString())
         .doesNotContain(accepted.eventId().toString())

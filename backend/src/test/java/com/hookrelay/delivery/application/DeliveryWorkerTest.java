@@ -36,6 +36,7 @@ import com.hookrelay.security.ssrf.DefaultSsrfUrlValidator;
 import com.hookrelay.security.ssrf.DnsResolver;
 import com.hookrelay.security.ssrf.PublicInternetAddressPolicy;
 import com.hookrelay.security.ssrf.SsrfValidationException;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.EOFException;
 import java.io.IOException;
@@ -53,6 +54,7 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLPeerUnverifiedException;
@@ -60,6 +62,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -102,17 +105,20 @@ class DeliveryWorkerTest {
   private static final Instant RESPONSE_RECEIVED_AT = Instant.parse("2026-12-11T10:00:00.400Z");
 
   /**
-   * The policy of the Retry-After tests: a one-second step, whose jitter ({@link LowestJitter}: 0
-   * s) never reaches the hints, the default 1 h {@code max-retry-after} and the default 60 s
-   * deadline margin.
+   * The policy of the Retry-After tests: a two-second step (the shortest), whose jitter ({@link
+   * LowestJitter}: {@link #LOWEST_DELAY}) stays below the hints, the default 1 h {@code
+   * max-retry-after} and the default 60 s deadline margin.
    */
   private static final RetryPolicyProperties RETRY_AFTER_POLICY =
       new RetryPolicyProperties(
-          List.of(Duration.ofSeconds(1)),
+          List.of(Duration.ofSeconds(2)),
           Duration.ofHours(24),
           Duration.ofHours(1),
           Duration.ofSeconds(60),
           "v2");
+
+  /** The lowest delay of the two-second step's jitter range, which {@link LowestJitter} draws. */
+  private static final Duration LOWEST_DELAY = Duration.ofSeconds(1);
 
   private final DeliveryStore deliveryStore = mock(DeliveryStore.class);
   private final FanoutStore fanoutStore = mock(FanoutStore.class);
@@ -433,11 +439,12 @@ class DeliveryWorkerTest {
    * a fraction. Rounding them down scheduled the retry up to one second before that instant; the
    * R9.1 failure-injection suite observed {@code 1M58.999733S} for {@code Retry-After: 120}.
    *
-   * <p>The retry is due at the later of the requested instant and the worker's clock reading, and
-   * less than one second after it: a gap of 600000 us puts the clock on a whole second, so the time
-   * left until the HTTP date is whole and must not gain a second; with {@code Retry-After: 1} and a
-   * gap of 1.5 s the hint has already passed, is ignored, and the lowest jitter makes the retry due
-   * at the clock reading.
+   * <p>The retry is due at the later of the requested instant and the worker's clock reading plus
+   * the lowest jitter, and less than one second after it: a gap of 600000 us puts the clock on a
+   * whole second, so the time left until the HTTP date is whole and must not gain a second; with
+   * {@code Retry-After: 1} and a gap of 3.5 s the hint passed more than the lowest jitter ago, is
+   * ignored, and the lowest jitter makes the retry due {@link #LOWEST_DELAY} after the clock
+   * reading.
    */
   @ParameterizedTest(name = "Retry-After {0}, scheduled {1} us after the response")
   @CsvSource({
@@ -447,7 +454,7 @@ class DeliveryWorkerTest {
     "'Fri, 11 Dec 2026 10:02:00 GMT', 267",
     "'Fri, 11 Dec 2026 10:02:00 GMT', 999999",
     "'Fri, 11 Dec 2026 10:02:00 GMT', 600000",
-    "1, 1500000"
+    "1, 3500000"
   })
   void
       givenRetryAfterAndLaterSchedulingClock_whenRetryableFailure_thenRetryNeverBeforeRequestedTime(
@@ -462,8 +469,10 @@ class DeliveryWorkerTest {
     // When
     anchoredWorker.process(projectId, deliveryId, leaseToken);
 
-    // Then: never before the requested instant (nor the clock reading), less than a second after
-    Instant earliest = requested.isAfter(schedulingTime) ? requested : schedulingTime;
+    // Then: never before the requested instant (nor the clock reading plus the lowest jitter), less
+    // than a second after
+    Instant jitterFloor = schedulingTime.plus(LOWEST_DELAY);
+    Instant earliest = requested.isAfter(jitterFloor) ? requested : jitterFloor;
     assertThat(finishedRetryAt()).isAfterOrEqualTo(earliest).isBefore(earliest.plusSeconds(1));
   }
 
@@ -549,6 +558,88 @@ class DeliveryWorkerTest {
     verify(deliveryStore, never())
         .finishAttempt(any(), any(), any(), any(), any(), any(), anyLong(), any(), any());
     verify(deliveryStore, never()).releasePreflightFailure(any(), any(), any(), any(), any());
+  }
+
+  // ==================== CLAIM-TO-START METER TESTS (R9.2-GD2-ISOLATION) ====================
+
+  @Test
+  void givenAttemptStarts_whenProcess_thenClaimToStartRecordedOnceWithoutTags() throws Exception {
+    // Given: a claimed delivery whose attempt starts and succeeds
+    stubAttempt();
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, "ok", Instant.now(), AttemptOutcome.SUCCEEDED, 12L, null, null));
+
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
+
+    // Then: one claim-to-start sample, with no tenant, endpoint or other tag
+    Timer claimToStart = meters.get("hookrelay.delivery.claim_to_start").timer();
+    assertThat(claimToStart.count()).isEqualTo(1);
+    assertThat(claimToStart.getId().getTags()).isEmpty();
+  }
+
+  @Test
+  void givenClaimCommittedEarlier_whenAttemptStarts_thenClaimToStartMeasuredFromTheClaim()
+      throws Exception {
+    // Given: a delivery whose claim committed 50 ms before the worker picked it up
+    stubAttempt();
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, "ok", Instant.now(), AttemptOutcome.SUCCEEDED, 12L, null, null));
+    long claimedAt = System.nanoTime() - Duration.ofMillis(50).toNanos();
+
+    // When
+    worker.process(projectId, deliveryId, leaseToken, claimedAt);
+
+    // Then: the sample covers the 50 ms between the claim and the worker, too
+    Timer claimToStart = meters.get("hookrelay.delivery.claim_to_start").timer();
+    assertThat(claimToStart.count()).isEqualTo(1);
+    assertThat(claimToStart.totalTime(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(50.0);
+  }
+
+  /** A claim whose attempt does not start, so no claim-to-start sample is recorded. */
+  enum NotStarted {
+    /** The lease was lost between the claim and the start. */
+    FENCED_START,
+    /** Preparation left too little of the lease; the claim is handed back. */
+    LEASE_BUDGET_EXHAUSTED,
+    /** Signing failed in preflight; the claim is released for a retry. */
+    PREFLIGHT_RELEASE
+  }
+
+  @ParameterizedTest
+  @EnumSource(NotStarted.class)
+  void givenAttemptDoesNotStart_whenProcess_thenNoClaimToStartRecorded(NotStarted path) {
+    // Given
+    when(deliveryStore.find(projectId, deliveryId)).thenReturn(Optional.of(pendingDelivery()));
+    switch (path) {
+      case FENCED_START -> {
+        stubPreflight();
+        when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
+            .thenReturn(AttemptStart.NOT_STARTED);
+      }
+      case LEASE_BUDGET_EXHAUSTED -> {
+        stubPreflight();
+        when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
+            .thenReturn(handBack());
+      }
+      case PREFLIGHT_RELEASE -> {
+        when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
+        when(endpointService.getSigningSecret(endpointId, projectId))
+            .thenThrow(new SigningUnavailableException());
+        when(deliveryStore.releasePreflightFailure(any(), any(), any(), any(), any()))
+            .thenReturn(true);
+      }
+    }
+
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
+
+    // Then: the meter exists with a zero count
+    assertThat(meters.get("hookrelay.delivery.claim_to_start").timer().count()).isZero();
   }
 
   // ==================== LEASE BUDGET HAND-BACK TESTS ====================
@@ -839,7 +930,7 @@ class DeliveryWorkerTest {
         : Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(retryAfterHeader));
   }
 
-  /** Always the lowest delay of the requested jitter range: 0 s for the one-second step. */
+  /** Always the lowest delay of the requested jitter range: 1 s for the two-second step. */
   private static final class LowestJitter extends Random {
     @Serial private static final long serialVersionUID = 1L;
 

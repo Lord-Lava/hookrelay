@@ -109,6 +109,10 @@
 # email fails, inhibited by HookRelayAlertEmailFailing, which is then active for heartbeat-fail only),
 # and Grafana healthy.
 #
+# Caddy (follow-up of R9.2-D2): after the stack has started, in every mode, the files the running Caddy has
+# mounted must equal the checkout's deploy/caddy files (SHA-256); on a difference Caddy is recreated, as
+# it reads its configuration only when it starts (apply_caddy_configuration).
+#
 # Sourced (scripts/test_deploy_script.py), the script defines its functions and returns before the
 # main flow.
 set -euo pipefail
@@ -1246,6 +1250,57 @@ start_stack() {
 	reload_monitoring
 }
 
+# Caddy reads its configuration files only when it starts: its admin API is off (deploy/caddy/Caddyfile),
+# so nothing reloads them in a running Caddy. Each file is a single-file bind mount, and a checkout
+# replaces a changed file with a new one (a new inode), while the running container keeps the file it
+# was created with (on Linux; Docker Desktop shows no file at all). `up` does not see such a change,
+# because the caddy service of compose.prod.yml is unchanged (follow-up of R9.2-D2). So after the stack has
+# started, the SHA-256 of every file the running Caddy has mounted is compared with the checkout's; on a
+# difference, or when the mounted files cannot be read, Caddy is recreated, which mounts the current
+# files and reads them as it starts. Then the comparison must hold, and the smoke proves that the edge
+# answers with them. A file edited in place on the host (same inode) is not detected: the checkout must
+# stay clean (deploy/README.md, Upgrades). Runs in every mode: a --recreate-* run after a checkout
+# applies the checkout's edge as well.
+caddy_configuration_mounts() { # "source<TAB>target" of every bind mount of the caddy service
+	compose config --format json | python3 -c '
+import json, os, sys
+volumes = json.load(sys.stdin)["services"]["caddy"].get("volumes") or []
+mounts = [(volume["source"], volume["target"]) for volume in volumes if volume.get("type") == "bind"]
+if not mounts or not all(os.path.isfile(source) for source, _ in mounts):
+    sys.exit("the caddy service mounts no configuration file, or a mount is not a file")
+for source, target in mounts:
+    if any(character.isspace() for character in source + target):
+        sys.exit("a configuration mount of the caddy service contains white space")
+    print(source + "\t" + target)
+'
+}
+
+caddy_configuration_current() { # whether the running Caddy has mounted exactly the checkout's files
+	local mounts source target expected actual
+	mounts=$(caddy_configuration_mounts) || fail "the caddy service's configuration mounts could not be read from compose.prod.yml"
+	expected=$(printf '%s\n' "$mounts" | while IFS=$'\t' read -r source target; do
+		printf '%s  %s\n' "$(sha256sum <"$source" | cut -d ' ' -f 1)" "$target"
+	done)
+	# shellcheck disable=SC2046 # one word per target; the targets contain no white space (checked above)
+	actual=$(compose exec -T caddy sha256sum $(printf '%s\n' "$mounts" | cut -f 2) 2>/dev/null) || return 1
+	[ "$actual" = "$expected" ]
+}
+
+apply_caddy_configuration() {
+	if caddy_configuration_current; then
+		note "Caddy runs the checkout's configuration files (deploy/caddy)"
+		return 0
+	fi
+	note "Caddy's mounted configuration files differ from the checkout's (deploy/caddy changed, or they could not be read): recreating Caddy, the edge is unreachable for a few seconds"
+	# Past this point the edge may be down until Caddy starts with these files. A redeploy of an earlier
+	# image (the rollback hint) does not change deploy/caddy: the cause is in the checkout's files.
+	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate caddy ||
+		fail "caddy did not start after its recreation, so the edge may be down: inspect 'docker compose ... logs caddy', then fix the checkout's deploy/caddy (or check out the previous release) and deploy again; redeploying an image alone does not change it"
+	caddy_configuration_current ||
+		fail "the recreated Caddy has not mounted the checkout's configuration files (deploy/caddy), so the edge may run other files: inspect 'docker compose ... logs caddy', then deploy again; redeploying an image alone does not change them"
+	note "Caddy recreated with the checkout's configuration files (deploy/caddy)"
+}
+
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
 	return 0
 fi
@@ -1292,6 +1347,7 @@ fi
 prepare_keycloak
 prepare_monitoring
 start_stack
+apply_caddy_configuration
 
 # Queue bounds of config/rabbitmq/definitions.json (ADR-021 addendum), imported through the Erlang
 # cookie inside the container: the application user has no management permission.

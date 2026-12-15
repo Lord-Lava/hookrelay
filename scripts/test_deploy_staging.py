@@ -1698,6 +1698,150 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
                 if ok:
                     self.assertEqual(oct(target.stat().st_mode & 0o777), '0o600')
 
+    # ==================== CADDY CONFIGURATION AFTER AN UPGRADE (R9.2-D2 follow-up) ====================
+
+    # Prepended to the real remote script: the checkout lives in FAKE_ROOT. docker compose config prints
+    # the bind mounts of the checkout's Caddy files (a directory mount with FIX_DIRECTORY_MOUNT); exec -T
+    # caddy sha256sum hashes the files the running Caddy mounted (FAKE_ROOT/mounted; a failure when one is
+    # absent); the recreation mounts the checkout's files again unless FIX_STALE is set, and fails with
+    # FIX_RECREATE_FAILS. Calls go to FAKE_LOG/docker.
+    CADDY_FAKES = r"""
+cd() { builtin cd "$FAKE_ROOT"; }
+docker() {
+    printf '%s\n' "$*" >> "$FAKE_LOG/docker"
+    [ "$1" = compose ] || return 90
+    shift
+    while [ "$1" = --env-file ] || [ "$1" = -f ]; do shift 2; done
+    case "$*" in
+        'config --format json') python3 -I -c 'import json,os
+root=os.environ["FAKE_ROOT"]
+binds=[{"type":"bind","source":root+"/deploy/caddy/"+n,"target":"/etc/caddy/"+n,"read_only":True} for n in ("Caddyfile","hookrelay-site.caddy")]
+if os.environ.get("FIX_DIRECTORY_MOUNT"): binds=[{"type":"bind","source":root+"/deploy/caddy","target":"/etc/caddy"}]
+print(json.dumps({"services":{"caddy":{"volumes":binds+[{"type":"volume","source":"caddy_data","target":"/data"}]}}}))' ;;
+        'exec -T caddy sha256sum '*)
+            shift 4
+            local target
+            for target in "$@"; do
+                [ -f "$FAKE_ROOT/mounted/${target##*/}" ] || return 1
+                printf '%s  %s\n' "$(sha256sum < "$FAKE_ROOT/mounted/${target##*/}" | cut -d ' ' -f 1)" "$target"
+            done ;;
+        'up --detach --wait --wait-timeout 300 --no-deps --force-recreate caddy')
+            [ -z "${FIX_RECREATE_FAILS:-}" ] || return 1
+            [ -n "${FIX_STALE:-}" ] || command cp "$FAKE_ROOT"/deploy/caddy/* "$FAKE_ROOT/mounted/" ;;
+        *) echo "unexpected fake docker call: $*" >&2; return 92 ;;
+    esac
+}
+"""
+
+    def caddy_on_host(self, mounted, deploy_applies=False, **fixtures):
+        """Runs the real remote script of apply_caddy_configuration_on_host against a checkout whose two
+        Caddy files are the release's, with a running Caddy that mounted mounted (name -> content). With
+        deploy_applies the checkout's deploy.sh defines apply_caddy_configuration (v0.4.1 and later).
+        Returns the result and the recreations of Caddy."""
+        self.bash('remote_script() { [ "$1" = hr-staging ] && cat > "$FAKE_LOG/caddy.sh"; }; apply_caddy_configuration_on_host')
+        host = Path(tempfile.mkdtemp(dir=self.root))
+        (host / 'deploy' / 'caddy').mkdir(parents=True)
+        (host / 'deploy' / 'bin').mkdir(parents=True)
+        (host / 'mounted').mkdir()
+        for name in ('Caddyfile', 'hookrelay-site.caddy'):
+            (host / 'deploy' / 'caddy' / name).write_text(f'# {name} of the release\n')
+        (host / 'deploy' / 'bin' / 'deploy.sh').write_text(
+            '#!/usr/bin/env bash\n' + ('apply_caddy_configuration() {\n\t:\n}\n' if deploy_applies else ''))
+        for name, content in mounted.items():
+            (host / 'mounted' / name).write_text(content)
+        (self.root / 'docker').unlink(missing_ok=True)
+        # The host's deployment lock, here a file of the test.
+        body = (self.root / 'caddy.sh').read_text()
+        self.assertEqual(1, body.count('/run/lock/hookrelay-deploy.lock'))
+        body = body.replace('/run/lock/hookrelay-deploy.lock', str(host / 'deploy.lock'))
+        result = subprocess.run(['bash', '-c', self.CADDY_FAKES + body, 'remote-script'],
+                                env=dict(self.env, FAKE_ROOT=str(host), **fixtures), capture_output=True, text=True,
+                                timeout=60, stdin=subprocess.DEVNULL)
+        calls = (self.root / 'docker').read_text().splitlines() if (self.root / 'docker').exists() else []
+        return result, [call for call in calls if '--force-recreate caddy' in call]
+
+    RELEASE_CADDY = {'Caddyfile': '# Caddyfile of the release\n', 'hookrelay-site.caddy': '# hookrelay-site.caddy of the release\n'}
+    EARLIER_CADDY = dict(RELEASE_CADDY, **{'hookrelay-site.caddy': '# earlier\n'})
+
+    def test_givenCaddyWithTheReleasesFiles_whenAppliedAfterAnUpgrade_thenItIsNotRecreated(self):
+        for deploy_applies in (False, True):
+            with self.subTest(deploy_applies=deploy_applies):
+                # Given / When: the running Caddy mounted the release's files
+                r, recreations = self.caddy_on_host(dict(self.RELEASE_CADDY), deploy_applies)
+
+                # Then
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("Caddy runs the checkout's configuration files", r.stdout)
+                self.assertEqual(recreations, [])
+
+    def test_givenEarlierCandidateLeftOtherCaddyFiles_whenAppliedAfterAnUpgrade_thenItIsRecreatedAndVerified(self):
+        cases = {'a changed site file': self.EARLIER_CADDY,
+                 'a file the container no longer shows': {'Caddyfile': self.RELEASE_CADDY['Caddyfile']},
+                 'Caddy not running': {}}
+        for name, mounted in cases.items():
+            with self.subTest(case=name):
+                # Given / When: a candidate whose deploy.sh does not apply Caddy's files
+                r, recreations = self.caddy_on_host(mounted)
+
+                # Then
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(len(recreations), 1, recreations)
+                self.assertIn("Caddy recreated with the checkout's configuration files", r.stdout)
+
+    def test_givenDeployShThatAppliesCaddyLeftOtherFiles_whenAppliedAfterAnUpgrade_thenTheUpgradeFailsWithoutRecreating(self):
+        # Given / When: the candidate's deploy.sh has apply_caddy_configuration, yet Caddy runs other files
+        r, recreations = self.caddy_on_host(self.EARLIER_CADDY, deploy_applies=True)
+
+        # Then: its defect is reported, not hidden by a recreation
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn('its apply_caddy_configuration failed to apply them', r.stderr)
+        self.assertEqual(recreations, [])
+
+    def test_givenCaddyStillWithoutTheReleasesFilesOrNotStarting_whenAppliedAfterAnUpgrade_thenTheUpgradeFails(self):
+        cases = {'stale after recreation': (dict(FIX_STALE='1'), "the recreated Caddy has not mounted the checkout's configuration files"),
+                 'recreation fails': (dict(FIX_RECREATE_FAILS='1'), None)}
+        for name, (fixture, message) in cases.items():
+            with self.subTest(case=name):
+                # Given / When
+                r, recreations = self.caddy_on_host(self.EARLIER_CADDY, **fixture)
+
+                # Then
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertEqual(len(recreations), 1, recreations)
+                self.assertNotIn('Caddy recreated', r.stdout)
+                if message:
+                    self.assertIn(message, r.stderr)
+
+    def test_givenUnreadableCaddyMounts_whenAppliedAfterAnUpgrade_thenTheUpgradeFailsBeforeRecreating(self):
+        # Given / When: compose.prod.yml mounts a directory instead of the configuration files
+        r, recreations = self.caddy_on_host(dict(self.RELEASE_CADDY), FIX_DIRECTORY_MOUNT='1')
+
+        # Then
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("the caddy service's configuration mounts could not be read", r.stderr)
+        self.assertEqual(recreations, [])
+
+    def test_givenAnotherDeploymentHoldingTheLock_whenAppliedAfterAnUpgrade_thenRefusedWithoutRecreating(self):
+        # Given: the remote script, with the deployment lock held by another process
+        self.bash('remote_script() { [ "$1" = hr-staging ] && cat > "$FAKE_LOG/caddy.sh"; }; apply_caddy_configuration_on_host')
+        lock = self.root / 'held.lock'
+        body = (self.root / 'caddy.sh').read_text().replace('/run/lock/hookrelay-deploy.lock', str(lock))
+        holder = subprocess.Popen(['flock', str(lock), 'sleep', '30'])
+        try:
+            time.sleep(0.5)
+
+            # When
+            r = subprocess.run(['bash', '-c', self.CADDY_FAKES + body, 'remote-script'],
+                               env=dict(self.env, FAKE_ROOT=str(self.root)), capture_output=True, text=True,
+                               timeout=60, stdin=subprocess.DEVNULL)
+        finally:
+            holder.kill()
+            holder.wait()
+
+        # Then
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn('another deployment is running', r.stderr)
+
     def test_givenUpgradeDeploy_whenRun_thenTheFirewallIsReloadedTheHostUnlockedWithoutDeferringAndSection13Checked(self):
         (self.fakes / 'age-keygen').write_text('#!/usr/bin/env bash\n[ "$1" = -y ] && exec cat "$2"\n')
         (self.fakes / 'age-keygen').chmod(0o755)
@@ -1708,12 +1852,14 @@ UPGRADE_FROM=v0.3.0
 confirm() { echo "CALL confirm $1"; }
 remote_script() { cat > "$FAKE_LOG/reload.sh"; echo CALL reload; }
 ssh() { echo "CALL ssh $*"; cat > "$FAKE_LOG/unlock.stdin"; }
+apply_caddy_configuration_on_host() { echo CALL caddy; }
 verify_section13() { echo CALL section13; }
 verify_first_start() { echo CALL first-start; }
 """
         r = self.bash(mocks + 'upgrade_unlock_and_deploy', env=env)
         calls = self.calls(r)
-        self.assertEqual([c.split()[0] for c in calls], ['confirm', 'reload', 'ssh', 'ssh', 'section13'])
+        # Follow-up of R9.2-D2: Caddy's configuration is applied after the deployment, before §13's edge checks.
+        self.assertEqual([c.split()[0] for c in calls], ['confirm', 'reload', 'ssh', 'ssh', 'caddy', 'section13'])
         self.assertIn('from v0.3.0 to v0.3.2', calls[0])
         self.assertIn('SECOND SSH session', calls[0])
         self.assertEqual(calls[2], 'ssh -n hr-staging true')

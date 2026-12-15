@@ -594,7 +594,7 @@ class DispatchThroughputBenchmark extends AbstractExecutionIntegrationTest {
             PROJECTS * settings.ratePerProjectPerSecond() + " attempt starts/s (projects x rate)")
         .configuration("responseTimeoutMs", settings.responseTimeout().toMillis())
         .configuration("totalTimeoutMs", settings.totalTimeout().toMillis())
-        .configuration("retrySchedule", "1 s (execution-suite RetryScheduler)")
+        .configuration("retrySchedule", "2 s (execution-suite RetryScheduler)")
         .configuration("invariantSamplerIntervalMs", SAMPLER_INTERVAL.toMillis())
         .configuration("warmup", isolation ? "same workload" : "1,000 deliveries")
         .runs(runs, "claimToAttemptMs")

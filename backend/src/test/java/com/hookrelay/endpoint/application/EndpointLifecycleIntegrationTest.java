@@ -376,7 +376,7 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
       holder.setAutoCommit(false);
       lockRow(
           holder,
-          "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR UPDATE",
+          "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR NO KEY UPDATE",
           project,
           endpoint);
 
@@ -505,8 +505,8 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
   @Test
   void givenEndpointRowHeldByAnEndpointMutation_whenReconcile_thenItsRowsSkippedWithoutWaiting()
       throws Exception {
-    // Given: a stale delivery; another session holds the endpoint row FOR UPDATE, as a PATCH,
-    // disable, deletion or secret rotation does until it commits
+    // Given: a stale delivery; another session holds the endpoint row FOR NO KEY UPDATE, as a
+    // PATCH, disable, deletion or secret rotation does until it commits
     UUID project = seedProject();
     UUID endpoint = createEndpoint(project, OLD_URL);
     UUID stale = fanOut(project, endpoint);
@@ -520,7 +520,7 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
       holder.setAutoCommit(false);
       lockRow(
           holder,
-          "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR UPDATE",
+          "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR NO KEY UPDATE",
           project,
           endpoint);
 

@@ -303,6 +303,7 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
       returnWorkers(free);
       return false;
     }
+    long claimedAt = System.nanoTime();
     returnWorkers(free - claimed.size());
     claimedDeliveries.increment(claimed.size());
     log.atDebug()
@@ -312,7 +313,7 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
         .log();
     for (Delivery delivery : claimed) {
       dispatchControl.acquire(delivery.projectId());
-      submit(delivery);
+      submit(delivery, claimedAt);
     }
     return true;
   }
@@ -501,15 +502,19 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
     }
   }
 
-  /** Hands one claimed delivery to the worker pool, or back to PostgreSQL if the pool refuses. */
-  private void submit(Delivery delivery) {
+  /**
+   * Hands one claimed delivery to the worker pool, or back to PostgreSQL if the pool refuses;
+   * {@code claimedAtNanos} is when its claim committed.
+   */
+  private void submit(Delivery delivery, long claimedAtNanos) {
     AttemptTask task =
         new AttemptTask(
             delivery.projectId(),
             delivery.id(),
             delivery.eventId(),
             delivery.endpointId(),
-            delivery.leaseToken());
+            delivery.leaseToken(),
+            claimedAtNanos);
     try {
       workerExecutor.execute(() -> runAttempt(task));
     } catch (RejectedExecutionException e) {
@@ -540,15 +545,24 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
   /** The attempt of {@link #runAttempt}; a failure is logged inside the task's log context. */
   private void attempt(AttemptTask task) {
     try {
-      deliveryWorker.process(task.projectId(), task.deliveryId(), task.leaseToken());
+      deliveryWorker.process(
+          task.projectId(), task.deliveryId(), task.leaseToken(), task.claimedAtNanos());
     } catch (RuntimeException e) {
       log.warn("Delivery {} processing failed: {}", task.deliveryId(), e.getMessage(), e);
     }
   }
 
-  /** The identifiers a worker task needs; never the destination URL. */
+  /**
+   * The identifiers a worker task needs, never the destination URL, and when its claim committed
+   * ({@link System#nanoTime()}).
+   */
   private record AttemptTask(
-      UUID projectId, UUID deliveryId, UUID eventId, UUID endpointId, UUID leaseToken) {}
+      UUID projectId,
+      UUID deliveryId,
+      UUID eventId,
+      UUID endpointId,
+      UUID leaseToken,
+      long claimedAtNanos) {}
 
   /** The pool refused the attempt: return the claim to PostgreSQL, due now, no attempt used. */
   private void handBack(UUID projectId, UUID deliveryId, UUID leaseToken) {

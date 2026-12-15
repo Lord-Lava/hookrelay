@@ -15,11 +15,18 @@ import java.util.random.RandomGenerator;
  *
  * <p>Retry {@code n} of a cycle (the cycle's attempt {@code n} just failed, 1-based) waits {@code
  * step = schedule[min(n, schedule.size()) - 1]}: a cycle whose persisted {@code max_attempts}
- * exceeds the schedule repeats the last step. The delay is drawn uniformly from {@code [step / 2,
- * step + step / 2]} whole seconds (equal jitter of +/-50 %). A positive Retry-After hint, shortened
- * to {@code maxRetryAfter}, raises the delay when it is longer. The result is clamped to {@code
- * cycleDeadline - deadlineMargin}, so the jitter never costs a cycle its last attempt; when that
- * instant is not after {@code now} no retry fits and the result is {@code null}.
+ * exceeds the schedule repeats the last step. The delay is drawn uniformly from {@code [ceil(step /
+ * 2), step + floor(step / 2) - 1]} whole seconds: equal jitter of +/-50 % with the top second left
+ * out. The delay counts from the failure, while D-04's tolerance (and a receiver) measures from one
+ * attempt's start to the next, which adds the failed attempt's duration and the claim latency; the
+ * second left out is the margin for both, so whenever they take less than one second together the
+ * start-to-start gap stays within {@code [step / 2, step + step / 2]} (before a longer Retry-After
+ * raises the delay or the deadline clamp applies; staging game day 2, defect R9.2-GD2-ISOLATION;
+ * ADR-018 amendment of 2026-12-15). Steps are at least 2 s, so the range is never empty. A positive
+ * Retry-After hint, shortened to {@code maxRetryAfter}, raises the delay when it is longer. The
+ * result is clamped to {@code cycleDeadline - deadlineMargin}, so the jitter never costs a cycle
+ * its last attempt; when that instant is not after {@code now} no retry fits and the result is
+ * {@code null}.
  *
  * <p>The attempt number is always relative to the delivery's current cycle, never its lifetime
  * attempt count (audit M-08), and the deadline is the cycle's persisted {@code cycle_deadline}.
@@ -70,7 +77,7 @@ public class RetryScheduler {
 
     List<Duration> schedule = policy.schedule();
     long stepSeconds = schedule.get(Math.min(cycleAttemptNumber, schedule.size()) - 1).toSeconds();
-    long delaySeconds = random.get().nextLong(stepSeconds / 2, stepSeconds + stepSeconds / 2 + 1);
+    long delaySeconds = random.get().nextLong((stepSeconds + 1) / 2, stepSeconds + stepSeconds / 2);
     if (retryAfterSeconds != null && retryAfterSeconds > 0) {
       long retryAfter = Math.min(retryAfterSeconds, policy.maxRetryAfter().toSeconds());
       delaySeconds = Math.max(delaySeconds, retryAfter);
