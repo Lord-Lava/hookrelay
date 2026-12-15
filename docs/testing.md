@@ -667,13 +667,25 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   fails on any difference, on disagreeing copies of one pin (for example two image tags), and on a
   pin that has no `docs/stack-versions.md` row.
 
+- **Brand registry.** `python3 scripts/build-brand.py --check` fails when an output of the brand
+  registry ([`brand/README.md`](../brand/README.md)) differs from a fresh build (the docs-site and
+  dashboard brand modules, `Brand.java`, the local realm and the design-token outputs), after the
+  token gates (types, aliases, both themes, every contrast pair in both themes, no brand string in
+  a token file). `python3 scripts/check-brand.py` is the repository-wide brand check: the product
+  name or domain in any spelling in a customer-visible root (`brand/check-scope.json`) outside the
+  generated outputs, the reasoned skips and the frozen or migrating identifiers of
+  `brand/frozen-identifiers.json` fails, as do email name defaults that differ from the registry.
+  `python3 scripts/build-brand.py --rehearse` builds every output and the rendered beta realm from a
+  sentinel brand and fails on any leftover of the current one. All three run in the `checks` job;
+  the docs site's own rebrand test builds the site with a sentinel brand in its gates.
 - **Keycloak realm policy.** `python3 scripts/check-keycloak-realm.py` checks both realm files
   (`deploy/keycloak/realm/hookrelay-realm.json` and the local
   `config/keycloak/hookrelay-realm.local.json`) against the realm rules of step A.1: PKCE S256 and
   the custom client profile only, no implicit or password grant, exact redirect and post-logout
   URIs, `basic` in the dashboard client's scopes, brute-force protection, token lifetimes, email
   verification (local exemption), required actions, the least-privilege service account, no
-  secret values, and no drift of the local file beyond its exemptions. It also allowlists the
+  secret values, the display names from the brand registry, and no drift of the local file beyond
+  its exemptions. It also allowlists the
   realm's top-level keys and each client's keys, refuses identity providers, components,
   authentication flows, every `*Flow` binding and client-scope definitions by name, allows no
   protocol mapper beyond the dashboard's audience mapper, and bounds the client-level

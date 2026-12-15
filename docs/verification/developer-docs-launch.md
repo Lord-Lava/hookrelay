@@ -53,7 +53,7 @@ Prepared with step DD.5 on 2026-12-15; nothing below has been measured on a depl
 | The maintainer's setup | The Cloudflare project, the token and `docs-prod` (`~/hookrelay-transfer/dd6-maintainer-actions.md`, A1 to A3). | Not yet |
 | Section 12 (DD.6) | Every criterion below is at PASS, with evidence, on `https://docs.hook-relay.dev` with `noindex` on. | Not run |
 | Independent review (DD.6) | An independent reviewer records APPROVE (criterion 12). | Not run |
-| Issue #75 (the launch erratum only) | The naming decision (#72: the name and brand are provisional; MW-Q20). Every brand value stays in `docs-site/src/brand.ts`, so a rebrand is one change plus its rebrand test. | Open: the naming decision is not made |
+| Issue #75 (the launch erratum only) | The naming decision (#72: the name and brand are provisional; MW-Q20). Every brand value comes from `docs-site/src/brand.ts`, generated from the brand registry `brand/brand.json`, so a rebrand is one change to the registry plus its rebrand test. | Open: the naming decision is not made |
 
 ### Dependency chain (no cycle)
 
