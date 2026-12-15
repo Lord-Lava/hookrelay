@@ -21,9 +21,10 @@ recorded results.
 | B2 | Outbox claim plan at scale | `ClaimPlanBenchmark` (PostgreSQL) | 300,000 due rows (the audit's dataset); 20 `EXPLAIN (ANALYZE, BUFFERS)` per run, custom and generic plan | no Sort node, no Seq Scan of `outbox_messages`, 0 temp written blocks, Index Scan of `idx_outbox_pending_due` |
 | B3 | HTTP ingest, one instance | `scripts/bench/ingest_load.py` against a disposable Compose stack | open loop, 1 KiB `data`, unique `Idempotency-Key` per request, 60 s per run | none in CI; the operator checks the floor in section 5 |
 | B4 | Dispatch throughput and slow-tenant isolation | `DispatchThroughputBenchmark` (PostgreSQL, loopback TLS receiver, the R3.5 engine harness running the production loop `dispatchRound`) | 10 projects x 100 endpoints, receiver answers `200` after 20 ms; 10,000 due deliveries; isolation: 1,000 deliveries arriving at 40/s while one endpoint answers after 10 s; contention: 4,000 deliveries, two engines | median >= 50 deliveries/s; other tenants' median p99 claim-to-attempt latency <= 2 s |
+| B4c | The lane of one hot endpoint (staging game day 2, PR-4) | `HotEndpointLaneBenchmark` (PostgreSQL, loopback TLS receiver, the same engine harness and production loop, the production retry schedule) | two projects with one endpoint each: `a1` answers `503` with `Retry-After: 5` at once, `b1` answers `204`; lane: 4,000 `a1` deliveries due at once while `b1` receives 10/s for 20 s; phase a: both at 10 events/s for 600 s, as game day 3's phase a; each on the production settings and on others (section 4.3) | none (no approved target); every run asserts no engine failure, no overlapping attempts of one endpoint and explained receiver repeats |
 | B5 | Broker-outage recovery drill | manual, disposable Compose stack | ingest at 50 events/s, RabbitMQ stopped for 10 minutes (recorded runs: 180 s) | none (manual) |
 
-B1, B2 and B4 are JUnit classes tagged `bench` (`Tags.BENCH`). `./gradlew check` never runs them;
+B1, B2, B4 and B4c are JUnit classes tagged `bench` (`Tags.BENCH`). `./gradlew check` never runs them;
 `./gradlew bench` runs only them (section 3). The harness's own unit tests run in `check`.
 
 ## 2. Method
@@ -88,7 +89,11 @@ One benchmark class at a time:
 ./gradlew --no-daemon bench --tests 'com.hookrelay.bench.OutboxDrainBenchmark'
 ./gradlew --no-daemon bench --tests 'com.hookrelay.bench.ClaimPlanBenchmark'
 ./gradlew --no-daemon bench --tests 'com.hookrelay.delivery.execution.DispatchThroughputBenchmark'
+./gradlew --no-daemon bench --tests 'com.hookrelay.delivery.execution.HotEndpointLaneBenchmark'
 ```
+
+B4c takes about 30 minutes on the laptop of section 4 (two ten-minute phase-a runs), which the
+"about 10 minutes" above does not include.
 
 Each benchmark writes `build/reports/bench/<name>.json` (B2 also the last plan as
 `<name>-plan.json`) and fails only when its floor is missed, after writing the file. The task is
@@ -341,6 +346,72 @@ were still proposed.
 Auth sampling (R5.3) at 500/s with one key, three 30 s runs each: p99 3.4 to 3.8 ms with
 `last-used-sampling-seconds=1` and 3.3 to 4.2 ms with 60. No difference is measurable at this
 rate; both settings bound the `api_keys` write to at most one per key per second.
+
+### 4.3 B4c, the lane of one hot endpoint (staging game day 2, defect R9.2-GD2-ISOLATION, PR-4)
+
+Non-reference laptop recordings (the laptop of "Non-reference laptop recordings" above, Docker
+Desktop 29.9.3, other jobs running: load average 12 to 14 on 14 cores), so run-to-run noise is
+about 10 %; the request itself took 5 to 8 ms at the median in the "before" runs and 2 to 5 ms in
+the "after" runs, which is load, not code. "Before" is the benchmark commit, the parent of the
+lane-capacity change; "after" is the change's code as merged. Each lane row is the median of three
+measured runs, each phase-a row one ten-minute run.
+
+| Scenario (dispatcher settings) | Before | After | Notes |
+|---|---|---|---|
+| Lane, production (start rate 20/s, claims at least 25 ms apart) | 19.2 attempts/s; cycle p50 31 ms, p95 289 ms | 19.1 attempts/s; 32 ms, 277 ms | at most 20 to 21 starts in any second: the start rate binds, and the lane waits for its one-second window (the p95) |
+| Lane, start rate lifted | 29.7 attempts/s; cycle p50 34 ms | 31.0 attempts/s; 32 ms | `min-claim-interval` (25 ms) plus the claim binds; claim transaction p50 2.2 ms before, 2.3 to 3.7 ms after |
+| Lane, start rate lifted, claims at least 10 ms apart | 64.9 attempts/s; cycle p50 15 ms | 73.4 attempts/s; 14 ms | after: claim transaction p50 1.9 ms; claim commit to the worker's return p50 7 ms, of it the request 2 ms; return to the next claim's commit 6.5 ms |
+| Phase a, production | 17.9 attempts/s; 1,414 gaps within D-04, 4,809 outside | 18.1 attempts/s; 1,492 within, 4,816 outside | game day 2 recorded 1,377 within and 4,771 outside; median lateness of the outside gaps 58 and 55 s |
+| Phase a, start rate 50/s, claims at least 10 ms apart | 32.6 attempts/s; **13,532 within, 0 outside** | 32.6 attempts/s; **13,544 within, 0 outside** | at most 51 starts in a second |
+
+Two earlier phase-a runs at a start rate of 40/s (the peak demand) with claims 10 ms apart, on the
+same code before the rebase onto the v0.4.1 stack, left 1,187 and 1,253 gaps outside at about 31
+attempts per second, at most 41 starts in a second: the per-instance limit is approximate and a
+freed window is used a claim late, so 40 leaves no headroom.
+
+In every row the healthy endpoint of the other project (`b1`, 10 events/s) had a claim-to-attempt
+p99 of 248 to 271 ms, except the lifted lane rows (17 to 42 ms, two runs 228 and 861 ms): its
+deliveries are found by the 250 ms poll unless a finished attempt of `a1` wakes the dispatcher
+first. No run recorded an
+engine failure, an overlapping pair of attempts or an unexplained repeat.
+
+Findings:
+
+- **On the laptop, the phase-a miss comes from the start rate, not the lane's latency.** On
+  production settings the laptop reproduces the staging record within about 3 % with a lane whose
+  own work takes about 13 to 16 ms. `rate-per-project-per-second` (20 per instance) caps a project's only
+  endpoint at 20 attempts per second, and phase a needs up to 40 (ADR-017 amendment of
+  2026-12-15). With the defaults no lane speed passes it; the analysis's lane model, extended with
+  that cap and the current jitter, leaves about 5,100 gaps outside. Staging's game day 1 lane ran
+  at about 16.8 attempts per second, a little below the laptop's 18.7, so staging's lane may be
+  slower too: staging measurement 1 below settles it.
+- **The lane itself reaches 65 to 73 attempts per second on the laptop** once the start rate is
+  out of the way and claims may be 10 ms apart; at the default 25 ms it reaches about 30.
+- **The asynchronous claim commit shows no gain on the laptop.** A synchronous commit costs 0.447 ms
+  and an asynchronous one 0.06 to 0.075 ms there (pgbench, one client, a one-row update), and the
+  extra `SET LOCAL` round trip through Docker Desktop's VM network costs about as much; the claim
+  transaction was not faster (p50 2.2 ms before, 2.3 to 3.7 ms after, within the load noise). Its
+  expected gain is the flush of staging's Standard SSD data disk.
+
+Proposed, not approved: as the missing R5.4 target for one endpoint's lane, B4c's phase a on the
+candidate settings with no gap outside D-04 and the lane with the start rate lifted at no fewer
+than 40 attempts per second on the reference runner. Until the maintainer decides, B4c has no floor.
+
+What staging must measure (before and during game day 3):
+
+1. From game day 2's existing attempts export of GD-3 (`attempts-gd3.csv`): `a1`'s attempt starts
+   per one-second window in phase a. B4c predicts a ceiling of 20 to 23 and start-to-start gaps that
+   are either a short cycle or a wait of up to about 300 ms for the window. That settles the
+   reading of the miss without a new run.
+2. Once, on the idle staging host: `pg_test_fsync` on the PostgreSQL data disk (the flush the
+   asynchronous claim commit saves).
+3. During phase a: `hookrelay_delivery_claim_to_start_seconds` p50 and p99,
+   `hookrelay_delivery_attempt_duration_seconds` p50 for `a1`'s outcome, and
+   `hookrelay_scheduler_loop_duration_seconds{loop="dispatch"}` p50 and p99 (the claim), which
+   together give the staging lane cycle; `a1`'s attempts per second and its most starts in one
+   second from the attempts export.
+4. Which `rate-per-project-per-second` and `min-claim-interval` the run used, in the evidence
+   record, and tenant B's baseline measured with the same settings as the phases.
 
 ## 5. Approved targets
 

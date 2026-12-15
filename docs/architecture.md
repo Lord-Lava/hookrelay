@@ -1472,6 +1472,114 @@ only in `./gradlew bench`, the others in `./gradlew check`.
   `ConnectionBudgetValidatorTest` (six-thread rows) and `ConnectionBudgetIntegrationTest`
   (`givenConsoleEnabledAndPoolFive_whenStarted_thenStartupFails`, a real start-up).
 
+### Amendment: the lane of one endpoint (staging game day 2, defect R9.2-GD2-ISOLATION, PR-4, 2026-12-15)
+
+**Status.** Proposed with the change, for maintainer decision (2026-12-15).
+
+**Context.** One attempt in flight per endpoint fleet-wide (D-02) makes an endpoint's attempts one
+serial lane. In game day 2's GD-3 phase a, one endpoint answering `503` at once while it received
+10 events per second needed 20, then 30, then 40 attempts per second (its first attempts plus the
+retries of the 10 s, 1 min and 5 min steps) and got about 16 to 18; 4,771 retry gaps fell outside
+D-04's tolerance and 1,377 within. The game day 2 analysis read this as a lane cycle of about 55
+to 62 ms (claim, preflight, start, request, finish, the next claim) and proposed to shorten it.
+Benchmark B4c (`HotEndpointLaneBenchmark`, [capacity/README.md](capacity/README.md) section 4.3)
+reproduces phase a on a laptop with the production settings: 17.9 attempts per second, 1,414 gaps
+within D-04 and 4,809 outside (18.1, 1,492 and 4,816 with this amendment's changes), although the
+lane's own work (from the claim's commit to the worker's return) took 13 to 16 ms at the median.
+The lane never started more than 21 attempts in one second. On the laptop the limit is the project's start rate, not the lane: a project starts at
+most `rate-per-project-per-second` (20) attempts per second on one instance, so a project's only
+endpoint gets at most 20 attempts per second however fast its lane is. Staging's game day 1 ran a
+saturated lane at about 16.8 per second, a little below the laptop's 18.7, so staging's lane may be
+slower as well; the attempts export of game day 2 settles it (capacity README section 4.3, staging
+measurement 1). With the start rate lifted
+the same lane ran at about 30 attempts per second, bounded by `min-claim-interval` (25 ms) plus
+the claim, and at 65 to 73 per second with claims 10 ms apart. The analysis's lane model, extended
+with a 20 per second cap and the current jitter, leaves about 5,100 gaps outside D-04 whatever
+the cycle.
+
+**Decision.**
+
+1. **The claim commits asynchronously.** Once statement 1 has returned candidates, the claim
+   transaction runs `SET LOCAL synchronous_commit = off` (`DeliveryStore.CLAIM_ASYNCHRONOUS_COMMIT`)
+   when the claim runs in a transaction of its own (the dispatcher's always does; a claim that
+   joined a caller's transaction leaves that commit synchronous), so its commit returns without
+   waiting for its WAL flush, one flush less per claim on the single
+   dispatch thread and so in every lane cycle. `SET LOCAL` ends with the transaction, committed or
+   rolled back; the pooled connection and every other transaction keep `synchronous_commit = on`.
+   Durability: a server crash within about three `wal_writer_delay` (600 ms by default) of the
+   commit can lose the claim, never corrupt anything. A lost claim only loses a lease: crash
+   recovery leaves the row queued as before the claim, without its lease token, and the worker
+   that received the claim is fenced at `startAttempt`, which requires that token, so it sends
+   nothing and consumes no attempt; the next claim takes the row. No attempt can follow a claim
+   that is not durable: `startAttempt` commits synchronously before the request is sent, and
+   PostgreSQL flushes its WAL in order, so that flush also makes the earlier claim's commit record
+   durable. Every other transaction that depends on a claim (start, preflight release, hand-back,
+   finish, lease recovery) commits synchronously. With a synchronous standby the same holds: the
+   start's commit waits for the standby, which then has the claim too. What it saves is one
+   data-disk flush per claim: on the laptop 0.4 ms (pgbench, one client, a one-row update: 0.447
+   ms per synchronous commit, 0.06 to 0.075 ms asynchronous), about what the extra `SET LOCAL`
+   round trip costs through Docker Desktop's VM network, so B4c shows no gain there (claim
+   transaction p50 2.2 ms before, 2.3 to 3.7 ms after, within the load noise). The expected gain is staging's flush on its Standard SSD data
+   disk, which has not been measured (capacity README section 4.3 lists it).
+2. **An attempt never completes before it started, nor a cycle before it started.**
+   `finishAttempt`, `cancel`, `recoverExpired` and the batch lease recovery write `completed_at =
+   GREATEST(now, started_at)`, and every write of a cycle's `terminal_at` (the single-row
+   transition, lease recovery's and horizon expiry's batch statements) takes the cycle's
+   `started_at` as its lower bound, as the deleted-endpoint sweep already did. Both columns are read
+   from `clock_timestamp()`, which follows the server's wall clock; when it stepped back while an
+   attempt ran, `ck_attempt_completion` (or the cycle's `terminal_at >= started_at` check, for a
+   cycle that had just started) rejected the result, the attempt stayed `STARTED` and lease
+   recovery sent the webhook again a lease later. B4c hit this once in about 2,000 attempts
+   on Docker Desktop, whose VM clock a 120 s probe saw step back twice by up to 0.4 ms (the cause
+   of the larger step that run needed was not isolated). `duration_ms` comes from the JVM's
+   monotonic clock and is unchanged.
+3. **No admission or pacing default changes.** `rate-per-project-per-second` stays 20: the R5.4b
+   review declined to raise it to pass a benchmark because that weakens tenant fairness (ADR-021
+   addendum of R5.4b, "Maintainer decisions on the R5.4b review"; capacity README section 8), and
+   with D-02 it is the binding limit of a one-endpoint project. `min-claim-interval` stays 25 ms (approved with R5.4b): at
+   the default start rate a lane never needs more than about 1 / (25 ms + the claim), so a shorter
+   interval changes nothing for it, while on the laptop it raised B4 isolation's p99 from 62 to
+   73 ms (two of three runs) to about 240 ms; the reference runner already records 251 ms at 25 ms.
+   Phase a at 10 events per second therefore cannot pass on one instance with the defaults,
+   whatever the lane's speed. On the laptop it passes with `rate-per-project-per-second` 50 and
+   `min-claim-interval` 10 ms: 13,532 and 13,544 gaps within D-04 and none outside, at 32.6
+   attempts per second over the phase, with and without this amendment's changes. A start rate of
+   exactly 40, the peak demand, is not enough (1,187 and 1,253 gaps outside in two earlier runs): the per-instance limit is approximate and a freed window is
+   used a claim late. Whether game day 3 runs with those settings, or the defaults change, is left
+   to the maintainer.
+4. **Not done.** Fewer preflight reads (three autocommit reads, delivery, frozen body and the
+   endpoint's secret, into one): two in-host round trips of a cycle of about 20 statements; on
+   the laptop the lane's critical path at the GD-3 candidate settings is `min-claim-interval` plus
+   the claim, and on staging two Docker-bridge round trips are a fraction of a millisecond, while
+   the single read would move the endpoint's secret columns into the delivery store and merge the
+   failure classification of the body read into the delivery read's. A chained
+   claim of the endpoint's next head inside `finishAttempt` would bypass per-project admission and
+   the fair claim and let chaining workers starve the dispatcher. TLS resumption or
+   connection reuse to the pinned address needs its own ADR (ADR-026's SSRF argument).
+
+**Consequences.**
+
+- A claim committed in the last few hundred milliseconds before a database crash may be undone;
+  its delivery is claimed again and its worker sends nothing (at-least-once and D-02 unchanged).
+- The proposed R5.4 target for one endpoint's lane is not approved; B4c records the
+  lane without a floor.
+- What staging must measure before game day 3 is listed in [capacity/README.md](capacity/README.md)
+  section 4.3.
+
+**Verification.** `DeliveryStoreIntegrationTest`: the claim transaction runs with
+`synchronous_commit = off` (red before); a claim inside its caller's transaction leaves it `on`
+(red before the own-transaction rule); the connection keeps `synchronous_commit = on` after a
+committed and after a rolled-back claim; for each of the four completions, an attempt whose start
+lies one second after the database clock completes at its start (red before: `ck_attempt_completion`);
+for a delivered, a cancelled, an exhausted and a horizon-expired cycle that started one second
+after the database clock, the cycle ends at its start (red before: the cycle's check). `ClaimDurabilityIntegrationTest`
+(e2e, the production worker, store and TLS transport): a claim lost in a crash, written as crash
+recovery leaves it, makes the worker send nothing and record no attempt, and the next claim
+delivers once under a new lease; a consistency check reads `pg_current_wal_flush_lsn()` past a WAL
+position taken after the claim's commit while the request is at the receiver (the flush position
+is the server's, so it cannot by itself prove that `startAttempt` flushed). B4c before and after:
+capacity README section 4.3.
+
 ## ADR-018: Retry policy v2 — explicit schedule, cycle-relative backoff, clamped deadline
 
 **Status.** Accepted (remediation step R4.1, 2026-11-27). Decision D-04 of the remediation plan;
