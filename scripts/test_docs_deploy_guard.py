@@ -89,10 +89,11 @@ class DocsDeployGuardTest(unittest.TestCase):
         """What actions/checkout with fetch-depth 0 leaves: origin/main at main's head."""
         self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
 
-    def run_guard(self, release_tag='v0.3.3', docs_commit=''):
+    def run_guard(self, release_tag='v0.3.3', docs_commit='', first_deploy='false'):
         output = Path(self.directory.name) / 'output'
         output.write_text('', encoding='utf-8')
-        environment = dict(os.environ, RELEASE_TAG=release_tag, DOCS_COMMIT=docs_commit, GITHUB_OUTPUT=str(output))
+        environment = dict(os.environ, RELEASE_TAG=release_tag, DOCS_COMMIT=docs_commit, FIRST_DEPLOY=first_deploy,
+                           GITHUB_OUTPUT=str(output))
         result = subprocess.run(['bash', '-e', '-c', guard_script()], cwd=self.repo, env=environment,
                                 capture_output=True, text=True, timeout=60)
         outputs = dict(line.split('=', 1) for line in output.read_text(encoding='utf-8').splitlines() if '=' in line)
@@ -364,6 +365,35 @@ class DocsDeployGuardTest(unittest.TestCase):
                 status, _, log = self.run_guard(docs_commit=self.launch(record=record))
                 self.assertNotEqual(0, status, log)
                 self.assertIn(expected, log)
+
+    # ==================== THE FIRST DEPLOY (first_deploy input) ====================
+
+    def test_givenFirstDeployOfTheTagItself_whenGuarded_thenAccepted(self):
+        # When
+        status, outputs, log = self.run_guard(first_deploy='true')
+
+        # Then
+        self.assertEqual(0, status, log)
+        self.assertEqual(self.tag_sha, outputs['docs_sha'])
+
+    def test_givenFirstDeployWithAnErratumDocsCommit_whenGuarded_thenRefused(self):
+        # Given: an erratum commit on main
+        self.write('docs-site/src/content/docs/index.mdx', 'fixed\n')
+        erratum = self.commit('content erratum')
+
+        # When
+        status, _, log = self.run_guard(docs_commit=erratum, first_deploy='true')
+
+        # Then
+        self.assertNotEqual(0, status, log)
+        self.assertIn('first_deploy deploys the release tag itself; it refuses a docs_commit', log)
+
+    def test_givenFirstDeployThatIsNotABoolean_whenGuarded_thenRefused(self):
+        for value in ('', 'yes', 'True', 'true '):
+            with self.subTest(value=value):
+                status, _, log = self.run_guard(first_deploy=value)
+                self.assertNotEqual(0, status, log)
+                self.assertIn('first_deploy must be true or false', log)
 
 if __name__ == '__main__':
     unittest.main()

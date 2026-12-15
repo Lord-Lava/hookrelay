@@ -116,7 +116,8 @@ Each item is a setting outside the repository; record the date in the table at t
    is the first deployable release), and Verify passed on the tag's push to `main`, including
    `docs-site-quickstart` (the `quickstart-evidence` job reads it).
 2. Actions, "Docs deploy", "Run workflow" on `main`: `release_tag` the tag (for example `v0.4.0`),
-   `docs_commit` empty. For an erratum, `docs_commit` is the full SHA of the merged erratum commit on
+   `docs_commit` empty, `first_deploy` unticked (the default; it is only for the project's first
+   production deployment, below). For an erratum, `docs_commit` is the full SHA of the merged erratum commit on
    `main`; the guard refuses it unless `docs-site/` differs from the tag's only in
    `docs-site/src/content/`, `docs-site/samples/` and `docs-site/deploy/` (the deploy project at the
    erratum commit is never used), and the changelog check refuses any change to the release's own
@@ -132,7 +133,34 @@ Each item is a setting outside the repository; record the date in the table at t
 
 ### The first deployment, then the custom domain (maintainer, once)
 
-1. Deploy the first deployable release as above. Its `check-production` runs against
+The normal deploy reads the `versions.json` that production serves, and refuses every answer but
+200, the redirect to the docs host and 404. A project with no deployment yet need not answer 404:
+on 2026-12-15 `https://hookrelay-docs.pages.dev/versions.json` answered 522 to run 49527738114 while
+the project had no deployment (the cause is not confirmed). A public answer is never taken as proof
+that nothing is deployed, so the first deployment uses the `first_deploy` input:
+
+- **Inputs.** Actions, "Docs deploy", "Run workflow" on `main`: `release_tag` = `v0.4.0`,
+  `docs_commit` **empty** (the guard refuses `first_deploy` with an erratum), `first_deploy`
+  **ticked**.
+- **What changes.** `build` reads no served `versions.json` and keeps no older version; it still
+  stops if any release already has a documentation artefact. In `deploy-preview` and again in
+  `deploy-production`, after your approval and before Wrangler uploads, the step "First deploy
+  only, check through the Cloudflare API that production has no deployment" makes two read-only
+  requests with the `docs-prod` token: the project (`GET /accounts/{account}/pages/projects/{project}`:
+  the configured name, production branch `main`, no Git source, no canonical deployment) and its
+  production deployments (`GET .../deployments?env=production`: a complete first page, every item of
+  this project, none in `production`; preview deployments are ignored). Anything else fails the job
+  before the upload: an HTTP error, 429, a network error, an answer that is not the expected JSON, a
+  further page, another project or a production deployment. It prints only HTTP statuses and counts.
+- **Approvals.** The same two as every run: `deploy-preview`, then `deploy-production`.
+- **Afterwards.** Every later run leaves `first_deploy` unticked. Once production has a deployment,
+  a run with `first_deploy` ticked fails at its check before any upload.
+- **If the check fails.** Read the failing line (a status or a reason, never an answer's body). A
+  403 means the token lacks the Pages read it needs (it has Pages Edit); a mismatch means
+  `CLOUDFLARE_PAGES_PROJECT` or the account is not the expected Direct Upload project. Fix the
+  setting, never the check, and dispatch again.
+
+1. Deploy the first deployable release with these inputs. Its `check-production` runs against
    `https://hookrelay-docs.pages.dev` only (the custom domain does not resolve yet) and must pass
    (acceptance criterion 1 of DD.5). Record the run in
    [developer-docs-launch.md](../verification/developer-docs-launch.md).
@@ -263,8 +291,16 @@ of two ways, and record it:
 
 ### Verify at the first deployment
 
-The check encodes what Cloudflare documents; four behaviours are confirmed only by the first real
+The check encodes what Cloudflare documents; these behaviours are confirmed only by the first real
 deployment, and the result is recorded in the table at the end:
+
+- The first deploy's API check: the project answer of a Direct Upload project has no `source` (or
+  `null`), `production_branch` `main` and `canonical_deployment` `null` while nothing is in
+  production; the deployments list honours `env=production`, has `result_info.total_count`, and each
+  item has `project_name` and `environment`. If one of these differs, the check fails closed; correct
+  the check in a reviewed pull request, never by skipping it.
+- Whether pages.dev keeps answering 522 for `versions.json` after the first deployment (the normal
+  path then refuses it, and the cause has to be found first).
 
 - Cloudflare adds its own `X-Robots-Tag: noindex` to preview deployments; the check accepts the
   value repeated (`noindex, noindex`) but nothing else.
