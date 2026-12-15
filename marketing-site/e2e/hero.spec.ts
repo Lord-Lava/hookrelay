@@ -245,6 +245,33 @@ test.describe('hero with motion', () => {
       .some((animation) => element.querySelector('.fig--narrow')!.contains((animation.effect as KeyframeEffect).target)))).toBe(true);
   });
 
+  test('givenTextEnlargedWhilePlaying_whenTheCompositionSwitches_thenTheShownOneAnimates', async ({ page }) => {
+    // Rebase review L1: the compositions follow the page's width in rem, so enlarged text alone
+    // switches them, in both directions.
+    await page.goto('/');
+    await waitForState(page, 'playing', 10_000);
+    const animatesIn = (composition: string) => hero(page).evaluate((element, name) => document.getAnimations()
+      .some((animation) => element.querySelector(`.fig--${name}`)!.contains((animation.effect as KeyframeEffect).target)), composition);
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await expect(hero(page).locator('.fig--narrow')).toBeVisible();
+    await expect.poll(() => animatesIn('narrow')).toBe(true);
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await expect(hero(page).locator('.fig--wide')).toBeVisible();
+    await expect.poll(() => animatesIn('wide')).toBe(true);
+  });
+
+  test('givenStepTrack_whenShownFrom1200To2560Pixels_thenEveryLabelFitsItsStep', async ({ page }) => {
+    // Rebase review L2.
+    for (const width of [1200, 1440, 1920, 2560]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/');
+      const misfits = await page.locator('.player__chip').evaluateAll((chips) => chips
+        .filter((chip) => chip.scrollWidth > chip.clientWidth + 1 || chip.getBoundingClientRect().width < 8).map((chip) => chip.textContent));
+      expect(misfits, `at ${width}px`).toEqual([]);
+      await expect(page.locator('.player__track')).toBeVisible();
+    }
+  });
+
   for (const theme of ['dark', 'light'] as const) {
     test(`givenHeroInTheme_${theme}_whenScannedDuringAndAfterTheAnimation_thenNoSeriousOrCriticalViolation`, async ({ page }) => {
       await page.addInitScript((value) => window.localStorage.setItem('hr-theme', value), theme);

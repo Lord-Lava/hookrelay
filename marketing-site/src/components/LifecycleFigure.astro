@@ -563,7 +563,8 @@ const choreography = figure1Choreography(run);
     min-inline-size: 0;
     padding-block-start: var(--hr-space-2);
     border-block-start: 2px solid var(--hr-color-border-subtle);
-    white-space: nowrap;
+    /* A longer label wraps inside its own step instead of running into the next (rebase review L2). */
+    overflow-wrap: anywhere;
     transition: color var(--hr-duration-fast) var(--hr-easing-standard), border-color var(--hr-duration-fast) var(--hr-easing-standard);
   }
 
