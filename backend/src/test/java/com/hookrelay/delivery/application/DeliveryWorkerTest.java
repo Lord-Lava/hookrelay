@@ -36,6 +36,7 @@ import com.hookrelay.security.ssrf.DefaultSsrfUrlValidator;
 import com.hookrelay.security.ssrf.DnsResolver;
 import com.hookrelay.security.ssrf.PublicInternetAddressPolicy;
 import com.hookrelay.security.ssrf.SsrfValidationException;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.EOFException;
 import java.io.IOException;
@@ -53,6 +54,7 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLPeerUnverifiedException;
@@ -60,6 +62,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -555,6 +558,88 @@ class DeliveryWorkerTest {
     verify(deliveryStore, never())
         .finishAttempt(any(), any(), any(), any(), any(), any(), anyLong(), any(), any());
     verify(deliveryStore, never()).releasePreflightFailure(any(), any(), any(), any(), any());
+  }
+
+  // ==================== CLAIM-TO-START METER TESTS (R9.2-GD2-ISOLATION) ====================
+
+  @Test
+  void givenAttemptStarts_whenProcess_thenClaimToStartRecordedOnceWithoutTags() throws Exception {
+    // Given: a claimed delivery whose attempt starts and succeeds
+    stubAttempt();
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, "ok", Instant.now(), AttemptOutcome.SUCCEEDED, 12L, null, null));
+
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
+
+    // Then: one claim-to-start sample, with no tenant, endpoint or other tag
+    Timer claimToStart = meters.get("hookrelay.delivery.claim_to_start").timer();
+    assertThat(claimToStart.count()).isEqualTo(1);
+    assertThat(claimToStart.getId().getTags()).isEmpty();
+  }
+
+  @Test
+  void givenClaimCommittedEarlier_whenAttemptStarts_thenClaimToStartMeasuredFromTheClaim()
+      throws Exception {
+    // Given: a delivery whose claim committed 50 ms before the worker picked it up
+    stubAttempt();
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, "ok", Instant.now(), AttemptOutcome.SUCCEEDED, 12L, null, null));
+    long claimedAt = System.nanoTime() - Duration.ofMillis(50).toNanos();
+
+    // When
+    worker.process(projectId, deliveryId, leaseToken, claimedAt);
+
+    // Then: the sample covers the 50 ms between the claim and the worker, too
+    Timer claimToStart = meters.get("hookrelay.delivery.claim_to_start").timer();
+    assertThat(claimToStart.count()).isEqualTo(1);
+    assertThat(claimToStart.totalTime(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(50.0);
+  }
+
+  /** A claim whose attempt does not start, so no claim-to-start sample is recorded. */
+  enum NotStarted {
+    /** The lease was lost between the claim and the start. */
+    FENCED_START,
+    /** Preparation left too little of the lease; the claim is handed back. */
+    LEASE_BUDGET_EXHAUSTED,
+    /** Signing failed in preflight; the claim is released for a retry. */
+    PREFLIGHT_RELEASE
+  }
+
+  @ParameterizedTest
+  @EnumSource(NotStarted.class)
+  void givenAttemptDoesNotStart_whenProcess_thenNoClaimToStartRecorded(NotStarted path) {
+    // Given
+    when(deliveryStore.find(projectId, deliveryId)).thenReturn(Optional.of(pendingDelivery()));
+    switch (path) {
+      case FENCED_START -> {
+        stubPreflight();
+        when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
+            .thenReturn(AttemptStart.NOT_STARTED);
+      }
+      case LEASE_BUDGET_EXHAUSTED -> {
+        stubPreflight();
+        when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
+            .thenReturn(handBack());
+      }
+      case PREFLIGHT_RELEASE -> {
+        when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
+        when(endpointService.getSigningSecret(endpointId, projectId))
+            .thenThrow(new SigningUnavailableException());
+        when(deliveryStore.releasePreflightFailure(any(), any(), any(), any(), any()))
+            .thenReturn(true);
+      }
+    }
+
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
+
+    // Then: the meter exists with a zero count
+    assertThat(meters.get("hookrelay.delivery.claim_to_start").timer().count()).isZero();
   }
 
   // ==================== LEASE BUDGET HAND-BACK TESTS ====================

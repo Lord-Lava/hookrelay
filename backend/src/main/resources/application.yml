@@ -177,13 +177,16 @@ management:
     tags:
       application: hookrelay-api
     distribution:
-      # Histogram buckets for latency percentiles, plus explicit SLO buckets for attempts. Keys
-      # are meter-name prefixes; the brackets keep the dots in the key.
+      # Histogram buckets for latency percentiles, plus explicit SLO buckets for attempts and the
+      # claim-to-start time. Keys are meter-name prefixes; the brackets keep the dots in the key.
       percentiles-histogram:
         "[hookrelay.delivery.attempt.duration]": true
         "[http.server.requests]": true
       slo:
         "[hookrelay.delivery.attempt.duration]": 250ms,1s,3s,5s,10s
+        # Claim commit to attempt start (R9.2-GD2-ISOLATION): the dispatch part of a lane cycle,
+        # tens of milliseconds normally; seconds mean a saturated worker pool or a slow database.
+        "[hookrelay.delivery.claim_to_start]": 10ms,25ms,50ms,100ms,250ms,1s,5s
 
 hookrelay:
   metrics:

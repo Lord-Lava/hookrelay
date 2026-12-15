@@ -18,6 +18,7 @@ answered 202 only after the commit), but their webhooks are delayed by at least 
 
 ```promql
 max by (status) (hookrelay_outbox_backlog)
+max(hookrelay_outbox_backlog_delayed)
 max(hookrelay_outbox_oldest_unpublished_age_seconds)
 sum by (reason) (rate(hookrelay_outbox_publish_failures_total[5m]))
 sum(rate(hookrelay_outbox_published_total[5m]))
@@ -25,7 +26,9 @@ hookrelay_broker_connected
 time() - hookrelay_scheduler_loop_last_success_seconds{loop="outbox"}
 ```
 
-Failure reasons: `send_failed` and `confirm_timeout` point at the broker
+`hookrelay_outbox_backlog_delayed` counts the PENDING rows that wait out a publish backoff; the
+rest of `PENDING` is due and waits only for the publisher. Failure reasons: `send_failed` and
+`confirm_timeout` point at the broker
 ([broker-outage.md](broker-outage.md)); `negative_confirm` at a full main queue (its
 `reject-publish` bound: fan-out is slow or paused, see [fanout-paused.md](fanout-paused.md));
 `unroutable_return` at a missing queue or binding; `lease_lost` at publisher rounds slower than
