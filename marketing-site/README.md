@@ -95,6 +95,10 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   keyframe) pause, and the shared `--hr-duration-*` tokens are zero, through
   `html[data-motion-paused]` (`src/styles/base.css`, `src/styles/tokens.css`). The choice lasts
   as long as the page. `/how-it-works/` shows Figure 1 statically, without its script.
+- **Signature lab** (`/playground/#signature-lab`; `SignatureLab.astro`, `src/scripts/signature-lab.ts`, the
+  pure check `src/scripts/signature-verify.ts`): WebCrypto verification of every published vector of the receiver
+  contract, read from `contract/`; its words are in `src/content/lab.ts` and its preset values are inline code
+  checked by `check-code.ts`. It stores, logs and sends nothing, and its controls appear only once its script runs.
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
   screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
   capture will go in MW.7; dashboard captures are dark-first (decision 105).

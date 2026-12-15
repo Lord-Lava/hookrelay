@@ -51,6 +51,27 @@ export const PAIRS: readonly { fg: string; bg: string; min: number; use: string 
   { fg: 'text-nav', bg: 'surface-plate', min: 4.5, use: 'header navigation over a listing' },
   { fg: 'text-nav', bg: 'surface-instrument', min: 4.5, use: 'header navigation over a figure' },
   { fg: 'text-primary', bg: 'surface-plate', min: 4.5, use: 'header wordmark over a listing' },
+  // The signature lab (src/styles/signature-lab.css).
+  { fg: 'status-success', bg: 'status-success-bg', min: 4.5, use: 'signature lab: Accepted verdict and its glyph' },
+  { fg: 'status-danger', bg: 'status-danger-bg', min: 4.5, use: 'signature lab: Rejected verdict and its glyph' },
+  { fg: 'surface-module', bg: 'status-success', min: 3, use: 'signature lab: tick inside the pass glyph' },
+  { fg: 'surface-module', bg: 'status-danger', min: 3, use: 'signature lab: cross inside the fail glyph' },
+  { fg: 'status-success', bg: 'surface-module', min: 3, use: 'signature lab: pass glyph of a check' },
+  { fg: 'status-danger', bg: 'surface-module', min: 3, use: 'signature lab: fail glyph of a check' },
+  { fg: 'text-primary', bg: 'surface-module', min: 4.5, use: 'signature lab: check results, chosen vector' },
+  { fg: 'text-primary', bg: 'surface-instrument', min: 4.5, use: 'signature lab: verdict before the first result' },
+  { fg: 'status-warning', bg: 'status-warning-bg', min: 4.5, use: 'signature lab: edited tag' },
+  { fg: 'code-string', bg: 'surface-sunken', min: 4.5, use: 'signature lab: field text' },
+  { fg: 'border-control', bg: 'surface-sunken', min: 3, use: 'signature lab: field edge' },
+  { fg: 'accent-line', bg: 'surface-module', min: 3, use: 'signature lab: chosen vector edge' },
+  { fg: 'text-primary', bg: 'surface-plate', min: 4.5, use: 'signature lab: dots of the signed content' },
+  { fg: 'text-tertiary', bg: 'surface-plate', min: 4.5, use: 'signature lab: signed content labels' },
+  { fg: 'status-warning-border', bg: 'surface-plate', min: 3, use: 'signature lab: underline of an edited segment' },
+  { fg: 'code-key', bg: 'surface-instrument', min: 4.5, use: 'signature lab: the signed content expression' },
+  { fg: 'status-success', bg: 'surface-plate', min: 3, use: 'signature lab: glyph of a matching v1 item' },
+  { fg: 'status-danger', bg: 'surface-plate', min: 3, use: 'signature lab: glyph of a differing v1 item' },
+  { fg: 'surface-plate', bg: 'status-success', min: 3, use: 'signature lab: tick inside a matching item glyph' },
+  { fg: 'surface-plate', bg: 'status-danger', min: 3, use: 'signature lab: cross inside a differing item glyph' },
 ];
 
 function block(css: string, selector: RegExp): string {

@@ -5,13 +5,14 @@ import { claims } from '../src/content/claims.ts';
 import { chrome } from '../src/content/chrome.ts';
 import { collectCopy, type Copy } from '../src/content/copy.ts';
 import * as home from '../src/content/home.ts';
+import * as lab from '../src/content/lab.ts';
 import * as pages from '../src/content/pages.ts';
 import * as simulator from '../src/content/simulator.ts';
 import { loadStatements } from '../src/content/programme.ts';
 import { applyBrandTokens } from '../src/config/site.ts';
 
 export function registryCopy(): Copy[] {
-  return collectCopy([chrome, home, pages, simulator]);
+  return collectCopy([chrome, home, pages, simulator, lab]);
 }
 
 export function registryStrings(): string[] {
