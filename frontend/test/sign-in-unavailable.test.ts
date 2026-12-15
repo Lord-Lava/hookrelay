@@ -15,7 +15,9 @@ import type { FakeOidc } from './support/fake-oidc.ts';
 // page only explains and offers to try again; it touches no session and no cookie, so the session
 // is refreshed as soon as Keycloak answers again.
 
-const RETURN_TO = '/projects/0b6f1c8e-6a52-4c39-9a1e-3d0f6c2b7a41/deliveries?status=DEAD_LETTERED';
+const RETURN_TO = '/projects/0b6f1c8e-6a52-4c39-9a1e-3d0f6c2b7a41/deliveries?status=DEAD_LETTERED&endpoint=all';
+// The same page as the HTML attribute value: every `&` escaped.
+const RETURN_TO_HREF = '/projects/0b6f1c8e-6a52-4c39-9a1e-3d0f6c2b7a41/deliveries?status=DEAD_LETTERED&amp;endpoint=all';
 
 let oidc: FakeOidc;
 let lines: string[];
@@ -61,7 +63,7 @@ describe('/auth/sign-in-unavailable', () => {
     assert.match(page, /<h1>Sign-in is temporarily unavailable<\/h1>/);
     assert.match(page, /You are still signed in/);
     assert.match(page, /Request ID: req-unavailable-1/);
-    assert.ok(page.includes(`<a href="${RETURN_TO.replace('&', '&amp;')}">Try again</a>`), 'Try again links to the page');
+    assert.ok(page.includes(`<a href="${RETURN_TO_HREF}">Try again</a>`), 'Try again links to the page, its query escaped');
   });
 
   test('givenNoLiveSession_whenPageRequested_thenPageDoesNotClaimTheUserIsSignedIn', async () => {
