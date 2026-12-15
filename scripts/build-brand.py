@@ -127,7 +127,7 @@ def brand_java(brand):
     an RFC 9110 token (a two-word name, for example) is refused rather than written into a header
     that receivers would misparse."""
     name = brand['productName']
-    if not HTTP_TOKEN.match(name):
+    if not HTTP_TOKEN.fullmatch(name):
         raise BrandError(f'productName {name!r} is not an RFC 9110 token, but Brand.PRODUCT_NAME is the product of the'
                          ' webhook and email User-Agents: choose a name without spaces, or add a separate User-Agent'
                          ' product field to the registry')

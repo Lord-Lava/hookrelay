@@ -92,6 +92,38 @@ class BuildBrandTest(unittest.TestCase):
         # Then
         self.assertEqual([], problems)
 
+    def test_givenValueWithTrailingNewline_whenValidated_thenRefused(self):
+        schema = brand_registry.read_json(brand_registry.SCHEMA_FILE)
+        cases = {
+            'product name': lambda brand: brand.update({'productName': brand['productName'] + '\n'}),
+            'domain': lambda brand: brand.update({'domain': brand['domain'] + '\n'}),
+            'marketing origin': lambda brand: brand['marketing'].update({'origin': brand['marketing']['origin'] + '\n'}),
+            'sender subdomain': lambda brand: brand['senders'].update({'subdomain': brand['senders']['subdomain'] + '\n'}),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                # Given: Python's $ also matches before a final newline; JSON Schema's (ECMA-262) does not
+                brand = copy.deepcopy(BRAND)
+                change(brand)
+
+                # When
+                problems = brand_registry.validate(brand, schema)
+
+                # Then
+                self.assertTrue(problems, name)
+
+    def test_givenRepositorySchema_whenRead_thenEveryPatternAnchored(self):
+        # Given: validate() matches a pattern against the whole value
+        schema_text = brand_registry.SCHEMA_FILE.read_text(encoding='utf-8')
+
+        # When
+        patterns = [match for match in re.findall(r'"pattern": ("(?:[^"\\]|\\.)*")', schema_text)]
+
+        # Then
+        self.assertTrue(patterns)
+        for pattern in (json.loads(text) for text in patterns):
+            self.assertTrue(pattern.startswith('^') and pattern.endswith('$'), pattern)
+
     def test_givenUnsupportedSchemaKeyword_whenValidated_thenRefused(self):
         # When / Then
         with self.assertRaises(brand_registry.BrandError):
@@ -164,6 +196,15 @@ class BuildBrandTest(unittest.TestCase):
         # Given: the name is the product token of the webhook and email User-Agents (RFC 9110 section 10.1.5)
         brand = copy.deepcopy(BRAND)
         brand['productName'] = 'Acme Relay'
+
+        # When / Then
+        with self.assertRaisesRegex(brand_registry.BrandError, 'RFC 9110 token'):
+            build_brand.brand_java(brand)
+
+    def test_givenProductNameWithTrailingNewline_whenBackendModuleBuilt_thenRefused(self):
+        # Given
+        brand = copy.deepcopy(BRAND)
+        brand['productName'] = 'AcmeRelay\n'
 
         # When / Then
         with self.assertRaisesRegex(brand_registry.BrandError, 'RFC 9110 token'):

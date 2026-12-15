@@ -70,7 +70,9 @@ def validate(instance, schema, root=None, where='$'):
             problems.append(f'{where}: shorter than {schema["minLength"]} characters')
         if 'maxLength' in schema and len(instance) > schema['maxLength']:
             problems.append(f'{where}: longer than {schema["maxLength"]} characters')
-        if 'pattern' in schema and not re.search(schema['pattern'], instance):
+        # Every pattern of brand.schema.json is anchored (^...$). fullmatch gives $ its JSON Schema
+        # (ECMA-262) meaning, the end of the value; re.search would also accept a final newline.
+        if 'pattern' in schema and not re.fullmatch(schema['pattern'], instance):
             problems.append(f'{where}: does not match {schema["pattern"]}')
     if isinstance(instance, dict):
         properties = schema.get('properties', {})
