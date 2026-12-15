@@ -454,7 +454,11 @@ test('givenNumberSpellingsTheBackendNormalises_whenSubmitted_thenRefusedAsNotSim
   for (const data of ['{"a":1e2}', '{"a":1E+2}', '{"a":-0}', '{"a":-0.0}', '{"a":[-0.00]}', '{"a":1,"a":2}', '{"b":{"x":1,"x":1}}']) {
     assert.throws(() => simulate({ seed: 1, scenario: { endpoints: [], submissions: [{ at: 0, eventType: 'order.created', data }] } }), /not simulated/, data);
   }
-  for (const data of ['{"a":0}', '{"a":0.5}', '{"a":-1.25,"b":-10}', '{"a":"1e2"}', '{"a":10.00}']) {
+  // Second re-review R1, R2: lone surrogates, NUL and numbers over 1,000 digits.
+  for (const data of ['{"v":"\\ud800"}', '{"v":"\\udc00x"}', '{"\\ud800":1}', '{"v":"\\u0000"}', `{"v":${'9'.repeat(1001)}}`, `{"v":0.${'1'.repeat(1000)}}`]) {
+    assert.throws(() => simulate({ seed: 1, scenario: { endpoints: [], submissions: [{ at: 0, eventType: 'order.created', data }] } }), /not simulated/, data);
+  }
+  for (const data of ['{"a":0}', '{"a":0.5}', '{"v":"\\ud83d\\ude00"}', `{"v":${'9'.repeat(1000)}}`, '{"a":-1.25,"b":-10}', '{"a":"1e2"}', '{"a":10.00}']) {
     assert.doesNotThrow(() => simulate({ seed: 1, scenario: { endpoints: [], submissions: [{ at: 0, eventType: 'order.created', data }] } }), data);
   }
 });
@@ -577,7 +581,9 @@ test('givenEngineSources_whenScanned_thenNoClockRandomnessDomOrNetwork', () => {
 
 test('givenEngineSource_whenScanned_thenNoPolicyNumberIsTyped', () => {
   // The UUID layout (8-4-4-4-12 hex digits) is formatting, not policy.
-  const source = readFileSync(new URL('../src/sim/engine.ts', import.meta.url), 'utf8').replace(/\/\/.*$/gm, '')
+  // Comments and error messages explain numbers; only code may not type one.
+  const source = readFileSync(new URL('../src/sim/engine.ts', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    .replace(/new Error\(`[^`]*`\)|new Error\('[^']*'\)/g, '')
     .replace(/function uuid[\s\S]*?\n\}\n/, '');
   const policyNumbers = new Set([...policy.retry.scheduleSeconds, policy.retry.maxAttempts, policy.retry.cycleHorizonSeconds, policy.retry.maxRetryAfterSeconds,
     policy.retry.deadlineMarginSeconds, policy.transport.responseTimeoutSeconds, policy.transport.totalTimeoutSeconds, policy.ingest.idempotencyWindowSeconds,

@@ -61,9 +61,10 @@ export interface Submission {
   /**
    * The event data as sent, JSON text. Repeats are compared by the backend's request fingerprint:
    * event type and canonical JSON (keys sorted, whitespace removed). Numbers are compared as
-   * written, which equals the backend's exact-decimal form for plain integers and decimals; the
-   * spellings the backend normalises (exponents, negative zero) and duplicate member names are
-   * refused as not simulated.
+   * written: for plain integers and decimals, equal text means an equal exact-decimal value in the
+   * backend. What the engine cannot compare or accept as the backend does is refused as not
+   * simulated: exponents, negative zero, numbers over 1,000 digits, duplicate member names, NUL and
+   * unpaired surrogates in strings. Payload size limits are not simulated.
    */
   data: string;
 }
@@ -159,9 +160,12 @@ interface Classified {
  * Canonical JSON of EventIngestionService.canonicalize and writeJson: object keys sorted by their
  * UTF-16 code units (Java's natural String order) at every level, arrays in order, no whitespace.
  * Strings are re-encoded; numbers keep the text they were written with. The backend reads numbers
- * as exact decimals and renders some spellings differently (1e2 as 1E+2, -0.0 as 0.0, -0 as 0;
- * CanonicalNumberFormTest), so exponents and negative zero are refused as not simulated, and so are
- * duplicate member names: for every other number, the written text is the backend's form.
+ * as exact decimals and renders some differently (1e2 as 1E+2, -0.0 as 0.0, -0 as 0, 0.0000001 as
+ * 1E-7; CanonicalNumberFormTest). For plain integers and decimals, equal text still means an equal
+ * value, so comparing text is exact; exponents and negative zero, where it is not, are refused as
+ * not simulated. So are the inputs the backend treats otherwise: duplicate member names (it keeps
+ * the last), numbers over 1,000 digits and NUL (it answers 400), and unpaired UTF-16 surrogates
+ * (its UTF-8 fingerprint turns them into "?").
  */
 export function canonicalJson(text: string): string {
   let index = 0;
@@ -170,6 +174,14 @@ export function canonicalJson(text: string): string {
   };
   const space = () => {
     while (index < text.length && ' \t\n\r'.includes(text[index]!)) index += 1;
+  };
+  /** A decoded string the backend fingerprints like the engine (re-review 2, R1 and R2). */
+  const simulated = (decoded: string): string => {
+    if (decoded.includes('\u0000')) throw new Error('engine: a NUL character in event data is not simulated (the backend refuses it)');
+    if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(decoded)) {
+      throw new Error('engine: an unpaired surrogate in event data is not simulated (the backend fingerprints it as "?")');
+    }
+    return decoded;
   };
   const stringToken = (): string => {
     // A JSON string: no raw control character, only the escapes JSON allows.
@@ -207,7 +219,7 @@ export function canonicalJson(text: string): string {
         if (object) {
           space();
           if (text[index] !== '"') fail();
-          key = JSON.parse(stringToken()) as string;
+          key = simulated(JSON.parse(stringToken()) as string);
           space();
           if (text[index] !== ':') fail();
           index += 1;
@@ -226,10 +238,13 @@ export function canonicalJson(text: string): string {
       parts.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
       return `{${parts.map(([name, member]) => `${JSON.stringify(name)}:${member}`).join(',')}}`;
     }
-    if (character === '"') return JSON.stringify(JSON.parse(stringToken()) as string);
+    if (character === '"') return JSON.stringify(simulated(JSON.parse(stringToken()) as string));
     const literal = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(text.slice(index));
     if (literal === null) return fail();
     index += literal[0].length;
+    if (literal[0].replace(/\D/g, '').length > 1000) {
+      throw new Error('engine: a number over 1,000 digits in event data is not simulated (the backend refuses it)');
+    }
     if (/[eE]/.test(literal[0]) || /^-0(?:\.0+)?$/.test(literal[0])) {
       throw new Error(`engine: the number ${literal[0]} in event data is not simulated (the backend renders it in another form)`);
     }

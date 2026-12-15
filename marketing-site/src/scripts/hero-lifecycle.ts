@@ -61,6 +61,7 @@ class HeroLifecycle extends HTMLElement {
   private choreography: Choreography = { cues: [], steps: [], total: 0 };
   private animations: Animation[] = [];
   private particles: Element[] = [];
+  private fading: Animation[] = [];
   private clock: Animation | null = null;
   private state: State = 'rest';
   private autoPaused = false;
@@ -98,6 +99,7 @@ class HeroLifecycle extends HTMLElement {
     this.reduced.addEventListener('change', () => {
       if (!this.reduced.matches) return;
       this.autoPaused = false;
+      for (const animation of this.fading) animation.cancel();
       this.showRest();
       this.querySelector<HTMLDetailsElement>('[data-transcript]')?.setAttribute('open', '');
     });
@@ -156,11 +158,12 @@ class HeroLifecycle extends HTMLElement {
     const svg = this.visibleSvg();
     if (svg === null) return;
     const emerging = new Set(this.choreography.cues.filter((cue) => cue.kind === 'emerge').map((cue) => cue.key));
-    const fading = [...svg.querySelectorAll<SVGElement>('[data-k]')].map((element) =>
+    const fading = this.fading = [...svg.querySelectorAll<SVGElement>('[data-k]')].map((element) =>
       element.animate([{ opacity: 1 }, { opacity: emerging.has(element.dataset.k ?? '') ? 0.22 : 0 }],
         { duration: this.reduced.matches ? 0 : REWIND_MS, easing: EASE, fill: 'forwards' }));
     await Promise.allSettled(fading.map((animation) => animation.finished));
     for (const animation of fading) animation.cancel();
+    this.fading = [];
     // Reduced motion turned on, or the visitor pressed a control, during the rewind (re-review N4).
     if (!motionWelcome() || this.state !== 'rest') {
       if (this.state === 'rest') this.showRest();
