@@ -866,9 +866,8 @@ hookrelay/
 └── .env.example                      # local-only placeholders
 ```
 
-`docs/architecture.md` is the single ADR file (ADR-001 to ADR-032, ADR-037 and ADR-038; ADR-033 to
-ADR-036 are reserved for the billing steps, ADR-039 for the developer documentation site of
-`docs/DEVELOPER_DOCS_PLAN.md`; ruling X-15). The engineering
+`docs/architecture.md` is the single ADR file (ADR-001 to ADR-032 and ADR-037 to ADR-043, each
+with its status; ADR-033 to ADR-036 are reserved for the billing steps; ruling X-15). The engineering
 rules are in [`AGENTS.md`](AGENTS.md); contribution and remediation conventions in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 

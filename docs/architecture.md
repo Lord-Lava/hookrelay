@@ -6761,3 +6761,122 @@ suite on `wrangler dev --local`. The two exceptions stay open until their remova
 met and are reviewed on their dates. Facts about Cloudflare, D1, Turnstile and the mail providers
 that this design depends on are verified by the step that relies on them (MW.4 to MW.6), not
 assumed from this ADR.
+
+## ADR-043: Brand registry and brand-bearing wire identifiers
+
+**Status.** Proposed (2026-12-16), drafted by step MW.0b of the marketing programme; step MW.1
+implements the registry, and the brand-neutral wire-identifier steps WI.1 to WI.3 and the rebrand
+release implement the migrations. The registry's single source (MW-Q04), the frozen API key prefix
+(MW-Q03.5), the migrations and their sequencing (MW-Q03.1 to MW-Q03.4 and MW-Q03.8) were decided by
+the maintainer on 2026-12-15, and the shared visual identity on the dashboard (MW-Q24) on
+2026-12-16; this ADR records those decisions and does not reopen them. It becomes Accepted when the
+maintainer accepts it; the open questions below stay open until the maintainer answers them.
+
+*Context.* The product name is provisional (decision #72) and the maintainer asked for one
+cross-surface brand registry consumed by the marketing site, the documentation site, the dashboard,
+the backend's email templates and the Keycloak theme (decision #73), so that a rebrand is one
+change. Today the name is spread across those surfaces, and some brand-bearing values are not copy:
+they are wire contracts, issuer identifiers, or labels bound into stored ciphertext and database
+objects. No external customer holds a key, token, session or receiver integration yet, so a
+contract change is cheapest now; a binding that is not customer-visible gains nothing from a rename
+and can break stored data.
+
+*Decision.*
+
+1. **One registry.** `brand/brand.json` is the single source of brand values (MW-Q04, decided
+   2026-12-15), validated by a schema. Every surface reads generated or asserted outputs:
+   `docs-site/src/brand.ts` is generated from it with the same exports, `frontend/src/lib/brand.ts`
+   replaces the dashboard's literal name, `deploy/keycloak/bin/render-realm.py` substitutes the
+   realm and client display names and the SMTP sender display name, the backend's
+   `common/Brand.java` is generated from or asserted equal to it, and the email `product-name` and
+   `from-name` defaults come from it. ADR-039's sentence that every brand value is in
+   `docs-site/src/brand.ts`, and D-DD29, are reworded in MW.1 to name the registry as the source.
+2. **One token source.** The registry's directory also holds the design-token source that builds the
+   CSS custom properties of the marketing site, the documentation site and the dashboard, with one
+   internal prefix, `--hr-`, on all three (an internal identifier, kept). The token build is
+   deterministic, a committed output that differs from a fresh build fails CI, and every contrast
+   pair is checked in both themes. The dashboard adopts the shared colour tokens and typefaces in a
+   separate, independently reviewed dashboard pull request before the marketing screenshots are
+   captured (MW-Q24, decided 2026-12-16), preserving dark-first, light and system themes, the
+   semantic status colours, density, accessibility and performance budgets; the documentation site
+   adopts the colours first and the typefaces only after a measured budget check.
+3. **Five categories of brand-bearing identifiers**, each with its own rule:
+   - *Internal implementation identifiers* (the `com.hookrelay` package, the `hookrelay.*`
+     configuration tree and `HOOKRELAY_*` variables, meter and alert names, systemd units and host
+     paths, image names, dashboard internals): kept; a rename has no customer-visible benefit and
+     breaks deployments, dashboards and alert routing. Image names and the signature-verification
+     identity follow a repository rename, not the brand, and verifiers then accept both identities.
+   - *Public API contracts*: the problem-type URN and the machine API challenge realm become
+     brand-neutral (decision 5); the API key prefix `hr_live_` is frozen (MW-Q03.5); the invitation
+     prefix `hri_` is open question 1; the Standard
+     Webhooks identifiers (`whsec_`, `webhook-id`, `webhook-timestamp`, `webhook-signature`, the
+     `v1,` scheme, the envelope fields) carry no brand and stay; the OpenAPI title and the public
+     hosts follow the registry and the rebrand release.
+   - *Authentication and issuer identifiers*: the console challenge realm becomes neutral with the
+     machine one; the Keycloak realm id and client ids are renamed at the auth-host move (decision
+     5); the opaque `__Host-hr_*` cookies are open question 1.
+   - *Persisted data and cryptographic bindings*: never renamed blindly (decision 4).
+   - *Customer-visible branding only* (dashboard copy, email names, Keycloak display names, the
+     documentation's prose, the OpenAPI title): moved behind the registry in MW.1. The licence's
+     title and SPDX reference are a legal decision of the copyright holder, not a string swap.
+4. **Frozen identifiers.** `brand/frozen-identifiers.json` lists each frozen value with its defining
+   path, its reason and the migration plan if a rename is ever forced: the API key prefix
+   `hr_live_` (its stored hash covers the whole key, prefix included, so a rename can only add an
+   accepted prefix); the AES-GCM AAD labels `hookrelay.endpoint.signing-secret` and
+   `hookrelay.notification.email-content` (a rename fails every stored secret's or message's tag
+   check; only a dual-read re-encryption job could move them); the advisory-lock label
+   `hookrelay.notification.email.budget` (mixed labels in a rolling deploy would let two locks guard
+   one budget); the audit GUC `hookrelay.audit_purge` and its trigger functions (append-only
+   migrations; a mismatch fails the purge closed); the hash binding of token prefixes; the backup
+   stanza and dump names (the archive chain and restores of existing backups); and the database,
+   broker and Compose names (persisted topology, grants and volumes). Until open question 1 is
+   answered, `hri_` and the `__Host-hr_*` cookies are provisional entries.
+5. **Decided migrations and their sequence** (MW-Q03.1 to MW-Q03.4 and MW-Q03.8, 2026-12-15):
+   - *WI.1, any release, no contract change*: the hard-coded realm path leaves the dashboard's BFF
+     and the Caddy matchers and comes from configuration; `scripts/check-keycloak-realm.py` asserts
+     that the realm id agrees in the realm file, the issuer and Caddy (MW-Q03.3).
+   - *WI.2, release N, additive*: console problems gain a stable `code` member (today's slug), and
+     the BFF matches `code` first, falling back to the URN (MW-Q03.1).
+   - *WI.3, release N+1*: problem `type` becomes `about:blank`, the BFF drops the URN fallback, and
+     the challenges become `ApiKey realm="api"` and `Bearer realm="console"` (MW-Q03.2); the OpenAPI
+     contract moves from 0.2.0 to 0.3.0, documented as a pre-onboarding change, and billing B.3's
+     429 problems are born neutral.
+   - WI.1 to WI.3 land before external beta onboarding and before billing B.3, each red-first with
+     BDD tests and its own independent review. They do not block marketing steps MW.1 to MW.5.
+   - *The rebrand release*, driven by the registry and allowed to follow external onboarding: the
+     domains (with a dual-host API for a period, since a `POST` cannot be redirected safely, and
+     permanent redirects for the documentation, dashboard and marketing hosts), the issuer host
+     together with the realm and client ids (values chosen then; one cut-over with a forced
+     re-login, re-sent links and passkey re-enrolment), new sending domains (whose DNS and
+     reputation restart), the webhook `User-Agent` (which stays `HookRelay-Webhooks/1` in v0.4.0
+     and changes with advance notice to customers, since one header value cannot be dual-accepted,
+     MW-Q03.4), and the copy. Mail queued before the release goes out under the old name until it
+     expires (at most 23 hours).
+6. **Checks.** A repository-wide brand check (`scripts/check-brand.py`, sharing its matcher fixtures
+   with the TypeScript check) fails on the product's name outside the registry and its generated
+   outputs, including names split by invisible characters; it allows frozen values by exact token,
+   and allows the values that a decided migration will remove as "migrating" with the step that
+   removes them. A rebrand rehearsal (nightly and on every change under `brand/`) builds every
+   surface with a sentinel brand and finds no old spelling in the built documentation, dashboard,
+   marketing site, rendered realm, email templates and backend constant. The change classifier
+   gains a `brand` class.
+
+*Open questions* (for the maintainer; none is decided by this ADR):
+
+1. **MW-Q03.6: the invitation prefix `hri_` and the `__Host-hr_*` cookies** (including
+   `__Host-hr_theme`). Recommended: freeze them, because they are opaque, cheap to change at any
+   time, and a host move resets the cookies anyway. Consequence: low.
+2. **The final name and its domains (MW-Q20, MW-Q21).** The registry is built for a name that is
+   not chosen yet; the rebrand release, the marketing domain and the neutral realm and client values
+   wait for it.
+3. **The neutral realm and client id values** are chosen at the auth-host move, not now.
+4. **Repository rename.** Whether the repository is renamed with the brand is not decided; if it
+   is, image names and the signature-verification identity change with it, and verifiers accept
+   both identities for a period.
+
+*Consequences.* A rebrand becomes one change to the registry plus the rebrand release's compatibility
+work; frozen identifiers never change, so stored secrets, queued mail, locks, triggers, backups and
+broker state survive it. Customers see two contract changes before onboarding (the problem `code`
+and `type`, and the challenge realms) and, later, the `User-Agent` with notice and the host move
+with a dual-host period. Every surface gains a generated brand module that must stay in step with
+the registry, which the brand check and the rehearsal enforce.
