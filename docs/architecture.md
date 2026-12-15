@@ -6500,11 +6500,11 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    A submission never changes it, because submitting is unauthenticated and would let anyone
    revoke another person's links. An ordinary unsubscribe, of a CONFIRMED entry or of a PENDING
    entry that is not a re-join, leaves it unchanged, so RFC 8058 retries of the same `POST` and a
-   later erasure through the same mail's manage link still work. Confirmation and manage tokens
-   travel in the URL fragment, which the page removes from the address bar before it sends the
-   token in a `POST` body. A forwarded mail carries the manage link, and whoever holds it can
-   unsubscribe or erase that entry; the mail copy says not to forward it, and the recipient can
-   join again.
+   later erasure through the same mail's manage link still work. A restore keeps the newer epoch
+   (decision 10). Confirmation and manage tokens travel in the URL fragment, which the page
+   removes from the address bar before it sends the token in a `POST` body. A forwarded mail
+   carries the manage link, and whoever holds it can unsubscribe or erase that entry; the mail
+   copy says not to forward it, and the recipient can join again.
 7. **Lifecycle.** Mandatory double opt-in: a submission creates a PENDING entry; the confirmation
    page confirms by a `POST` from a button, never on a `GET`, because link scanners prefetch;
    UNSUBSCRIBED by the manage link or the RFC 8058 one-click route; erasure from any state; a hard
@@ -6538,10 +6538,15 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
 10. **Withdrawal ledger and restore.** A mandatory hash-only ledger (`erased`, `unsubscribed`,
     `suppressed`; the address hash and its version only) outlives the entries it withdraws. Every
     Time Travel restore runs a procedure under maintenance mode (a Worker secret, never a D1 row,
-    because the restore rewinds D1): export the ledger, restore, re-apply the ledger (delete erased
-    entries, unsubscribe and suppress the others, cancel their mail), cancel every outbox row
-    created before the restore point that is still pending or sending, then re-open. A restore
-    therefore never undoes an erasure, an unsubscribe or a suppression, and never resends mail.
+    because the restore rewinds D1): export the ledger and the `(entry id, manage_epoch)` pairs
+    whose epoch is above 1, restore, re-apply the ledger (delete erased entries, unsubscribe and
+    suppress the others, cancel their mail), set each exported entry that still exists to the
+    larger of its restored and exported `manage_epoch`, cancel every outbox row created before the
+    restore point that is still pending or sending, then re-open. A restore therefore never undoes
+    an erasure, an unsubscribe or a suppression, never resends mail, and never revives a link that
+    a re-join, a cancelled re-join or a revocation retired (decision 6). Bumping every entry's
+    epoch instead would break the unsubscribe links of every mail already delivered. The epoch
+    export is handled as an export (decision 12, PRIV-7).
 11. **Secrets and logs.** Versioned JSON key rings as Worker secrets, set by the maintainer, never in
     GitHub, distinct for the preview and production Workers; the Turnstile widget is restricted to
     the site's hostnames. One structured log line per request (`route`, `outcome`, `code`,
@@ -6712,9 +6717,11 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   `givenCancelledRejoin_whenOldEpochOneClickTokenPosted_thenInvalidLink`,
   `givenRejoinConfirmed_whenLedgerRead_thenNoUnsubscribedRowForAddress`,
   `givenSubmissionForAnyState_whenProcessed_thenEpochUnchanged`,
-  `givenMaintainerRevocation_whenOldOneClickTokenPosted_thenInvalidLink` and
+  `givenMaintainerRevocation_whenOldOneClickTokenPosted_thenInvalidLink`,
   `givenPendingRejoinRevoked_whenEitherEarlierEpochTokenPosted_thenInvalidLink` (parameterised over
-  both epochs; the confirmation token still confirms); in MW.6,
+  both epochs; the confirmation token still confirms) and
+  `givenRestoreBeforeRejoinConfirmation_whenRestoreCompletes_thenOldEpochLinksStayInvalid`
+  (decision 10); in MW.6,
   `givenSentConfirmation_whenHeadersInspected_thenListUnsubscribeAndPostPresent`, DKIM coverage of
   both unsubscribe headers in a captured received header, and a working one-click unsubscribe at
   Gmail. MW.5 records what the invocation logs capture.
@@ -6773,7 +6780,7 @@ ledger's retention; PRIV-9 a restore never undoes a withdrawal or resends mail.
 | Mail outbox, budgets and templates (9) | PRIV-6, SEC-20 | MW.4 (outbox, budgets), MW.6 (provider, templates, bounce path) |
 | Retention (MW-Q15) | PRIV-2, PRIV-8 | MW.4 (mechanism, configurable values, the decided defaults), MW.8 (legal review of the final policy, production `vars` equal to the decided values, the notice) |
 | Unsubscribe and erasure (7) | PRIV-3 | MW.4; one-click at Gmail in MW.6 |
-| Withdrawal ledger and restore (10) | PRIV-9 | MW.4 (tests), MW.5 (drill on the preview) |
+| Withdrawal ledger and restore (10) | PRIV-9 | MW.4 (tests, including the epoch re-application), MW.5 (drill on the preview) |
 | Secrets and logs (11) | SEC-5, SEC-11 | MW.4, MW.5 |
 | Export and tools (12) | PRIV-7 | MW.4 |
 | D1 location (MW-Q19) and mail provider (MW-Q22) | PRIV-8, SEC-20 | MW.6, MW.8 |
@@ -6786,8 +6793,11 @@ per table), `givenRetentionCronRunTwice_whenSecondRunCompletes_thenNothingFurthe
 `givenBetaUpdateSentToConfirmedEntry_whenRetentionComputed_thenPurgeAfterUnchanged` and
 `givenRetentionPeriodsConfigured_whenCronRuns_thenConfiguredPeriodsApplied`; backup restoration is
 covered by `givenRestoreBeforeUnsubscribe_whenLedgerReapplied_thenEntryUnsubscribedAndNoMailQueued`,
-`givenRestoreBeforeErasure_whenLedgerReapplied_thenEntryGone` and
-`givenRestoredOutboxRows_whenRestoreCompletes_thenCancelled`.
+`givenRestoreBeforeErasure_whenLedgerReapplied_thenEntryGone`,
+`givenRestoredOutboxRows_whenRestoreCompletes_thenCancelled`,
+`givenRestoreBeforeRejoinConfirmation_whenRestoreCompletes_thenOldEpochLinksStayInvalid`,
+`givenRestoreBeforeRevocation_whenRestoreCompletes_thenRevokedLinksStayInvalid` and
+`givenRejoinConfirmedBeforeRestorePoint_whenLedgerReapplied_thenEntryStaysConfirmed`.
 
 *Deferred unless demonstrably required* (the maintainer's list of 2026-12-15, each a separate
 reviewed step if ever needed): an admin dashboard; advanced attribution; newsletter automation;
