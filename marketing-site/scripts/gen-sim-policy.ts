@@ -283,6 +283,26 @@ export function policyText(policy: Policy): string {
   return `${JSON.stringify(policy, null, 2)}\n`;
 }
 
+export const PORTED_FILE = path.join(SITE_ROOT, 'src', 'sim', 'ported-sources.json');
+
+/**
+ * Differences between the backend sources the engine was reviewed against (src/sim/ported-sources.json)
+ * and the tripwire hashes of the contract manifest (review M1): any difference fails the gate.
+ */
+export function portedSourceProblems(manifestText: string, portedText: string): string[] {
+  const manifest = JSON.parse(manifestText) as { ref: string; tripwires?: Record<string, { sha256: string }> };
+  const ported = JSON.parse(portedText) as { ref: string; files: Record<string, string> };
+  const problems: string[] = [];
+  const tripwires = manifest.tripwires ?? {};
+  if (Object.keys(tripwires).length === 0) problems.push('contract/manifest.json records no tripwires');
+  for (const [file, entry] of Object.entries(tripwires)) {
+    if (ported.files[file] === undefined) problems.push(`${file}: a tripwire the engine was not reviewed against`);
+    else if (ported.files[file] !== entry.sha256) problems.push(`${file}: changed at ${manifest.ref}; re-port its rules and update src/sim/ported-sources.json`);
+  }
+  for (const file of Object.keys(ported.files)) if (tripwires[file] === undefined) problems.push(`${file}: reviewed but no longer a tripwire`);
+  return problems;
+}
+
 function main(): number {
   const { values } = parseArgs({ options: { check: { type: 'boolean', default: false } } });
   const text = policyText(generatePolicy(readInputs()));
@@ -298,7 +318,12 @@ function main(): number {
       console.error('gen-sim-policy: src/sim/policy.generated.json differs from the contract snapshot; run node scripts/gen-sim-policy.ts');
       return 1;
     }
-    console.log('gen-sim-policy: OK (the simulator policy equals the contract snapshot)');
+    const ported = portedSourceProblems(readFileSync(path.join(SITE_ROOT, 'contract', 'manifest.json'), 'utf8'), readFileSync(PORTED_FILE, 'utf8'));
+    if (ported.length > 0) {
+      console.error(ported.map((problem) => `gen-sim-policy: ${problem}`).join('\n'));
+      return 1;
+    }
+    console.log('gen-sim-policy: OK (the simulator policy equals the contract snapshot; the ported backend sources are unchanged)');
     return 0;
   }
   writeFileSync(POLICY_FILE, text);

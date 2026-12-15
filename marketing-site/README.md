@@ -69,6 +69,9 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   fails when the committed file differs. Figure 1's animation is the engine's run of S1,
   choreographed at build time (`src/sim/choreography.ts`); the build fails if the drawing and the
   run disagree. `scripts/record-in-container.sh OUT_DIR scripts/record-hero.ts` records the hero.
+  The backend sources the engine ports are tripwires of `contract-ref.json` (hash only), pinned in
+  `src/sim/ported-sources.json`; `tools/sim-parity/generate.sh` (JDK 25 and git) regenerates the
+  parity vectors of `src/sim/parity/` from the backend's own `RetryScheduler` at the tag.
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
   screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
   capture will go in MW.7; dashboard captures are dark-first (decision 105).
