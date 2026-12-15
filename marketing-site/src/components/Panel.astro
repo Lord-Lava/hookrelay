@@ -54,8 +54,10 @@ const { number, title, tag, titleId, as: Element = 'div' } = Astro.props;
 
   .panel__label {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     gap: var(--hr-space-3);
+    min-inline-size: 0;
     margin-inline-end: auto;
     font-size: var(--hr-text-sm);
   }

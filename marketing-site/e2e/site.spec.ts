@@ -51,8 +51,10 @@ async function watch(page: Page): Promise<Watch> {
 async function clippedElements(page: Page): Promise<string[]> {
   return page.evaluate(() => [...document.querySelectorAll('body *')].filter((element) => {
     const style = getComputedStyle(element);
-    if (!/(hidden|clip)/.test(style.overflowX) || element.closest('pre, svg, .visually-hidden')) return false;
-    return element.scrollWidth > element.clientWidth + 1;
+    if (element.closest('pre, svg, .visually-hidden')) return false;
+    const sideways = /(hidden|clip)/.test(style.overflowX) && element.scrollWidth > element.clientWidth + 1;
+    const downwards = /(hidden|clip)/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1;
+    return sideways || downwards;
   }).map((element) => `${element.tagName.toLowerCase()}.${element.className}`));
 }
 
@@ -127,15 +129,17 @@ test.describe('every page', () => {
         expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('32px');
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         expect(overflow, `sideways scrolling at ${width}px with the reader's text size doubled`).toBeLessThanOrEqual(0);
+        expect(await clippedElements(page), `clipped content at ${width}px with the reader's text size doubled`).toEqual([]);
       }
     });
 
     test(`givenPage_${path}_withTextEnlargedTo200Percent_whenLaidOut_thenNoSidewaysScrollingAndNothingClipped`, async ({ page }) => {
       // Text-only enlargement (maintainer review F02): the root font size doubles at full width, as
       // a reader's text-size setting or text-only zoom does, so every breakpoint must follow the text.
-      // Down to 640 px: 200 % text there lays out as a 320 px window does, the reflow width of
-      // A11Y-3 (WCAG 1.4.10); narrower windows with doubled text go beyond it.
-      for (const width of [1280, 1024, 768, 640]) {
+      // 640 px with 200 % text lays out as a 320 px window does, the reflow width of A11Y-3 (WCAG
+      // 1.4.10); 390 px goes beyond it, as a phone with its text size raised does. 320 px with
+      // doubled text (a 160 px layout) is a recorded limitation: a few figure panels clip there.
+      for (const width of [1280, 1024, 768, 640, 390]) {
         await page.setViewportSize({ width, height: 800 });
         await page.goto(path);
         await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });

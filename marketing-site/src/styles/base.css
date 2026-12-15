@@ -368,3 +368,12 @@ h2 + .section__lead {
 input {
   min-inline-size: 0;
 }
+
+/* A very narrow page (a phone with its text enlarged): labels and buttons wrap instead of widening
+   their containers. At the default text size no page is this narrow, so nothing changes there. */
+@container page (max-width: 24rem) {
+  .button {
+    white-space: normal;
+    text-align: center;
+  }
+}

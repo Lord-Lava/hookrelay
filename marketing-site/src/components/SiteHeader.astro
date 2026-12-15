@@ -61,6 +61,18 @@ const current = Astro.url.pathname;
     block-size: var(--hr-header-height);
   }
 
+  /* A very narrow page (a phone with enlarged text): the bar grows and its items wrap instead of
+     widening the page. At the default text size no page is this narrow. */
+  @container page (max-width: 24rem) {
+    .header__bar {
+      flex-wrap: wrap;
+      gap: var(--hr-space-2) var(--hr-space-4);
+      block-size: auto;
+      min-block-size: var(--hr-header-height);
+      padding-block: var(--hr-space-2);
+    }
+  }
+
   .header__nav {
     display: none;
     margin-inline-start: var(--hr-space-6);

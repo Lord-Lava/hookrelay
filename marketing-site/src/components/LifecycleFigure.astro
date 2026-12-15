@@ -298,6 +298,13 @@ const l = lifecycle.labels;
     font-size: var(--hr-text-sm);
   }
 
+  @container page (max-width: 24rem) {
+    .instrument__label {
+      flex-wrap: wrap;
+      white-space: normal;
+    }
+  }
+
   .instrument__number {
     font-family: var(--hr-font-mono);
     font-size: var(--hr-text-xs);

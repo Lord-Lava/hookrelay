@@ -192,6 +192,7 @@ export const failures = {
   record: {
     caption: fact('Every cycle and attempt of a delivery is kept with its outcome for as long as its event; attempt numbers continue across cycles, and every attempt carries the same webhook-id.',
       'cycles', 'history-lifetime', 'same-webhook-id'),
+    tableLabel: ui('The record as a table'),
     columns: { cycle: ui('Cycle'), attempt: ui('Attempt'), response: ui('Response'), outcome: ui('Outcome') },
     rows: [
       { cycle: ui('0'), attempt: ui('1'), response: ui('410 Gone'), outcome: fact('Failed permanently: dead-lettered', 'dead-letter-when') },
