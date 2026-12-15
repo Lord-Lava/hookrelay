@@ -659,3 +659,14 @@ test('givenBooleansAndNull_whenCanonicalised_thenKeptAsLiterals', () => {
   assert.equal(canonicalJson('{"b":false,"a":[true,null]}'), '{"a":[true,null],"b":false}');
   assert.doesNotThrow(() => simulate({ seed: 1, scenario: { endpoints: [], submissions: [{ at: 0, eventType: 'order.created', data: '{"paid":true,"void":false}' }] } }));
 });
+
+test('givenAnyRetry_whenScheduled_thenItReportsTheBoundsItWasDrawnFrom', () => {
+  // The playground shows the range of the draw; it comes from the ported rule, not from the page.
+  for (const seed of SEEDS.slice(0, 50)) {
+    for (const event of only(simulate({ seed, scenario: oneEndpoint(always503) }), 'retry-scheduled')) {
+      assert.equal(event.drawLowSeconds, Math.floor(event.stepSeconds / 2));
+      assert.equal(event.drawHighSeconds, event.stepSeconds + Math.floor(event.stepSeconds / 2));
+      assert.ok(event.drawnSeconds >= event.drawLowSeconds && event.drawnSeconds <= event.drawHighSeconds);
+    }
+  }
+});

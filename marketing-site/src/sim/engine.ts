@@ -123,6 +123,8 @@ export type SimEvent = Base & (
       possibleDuplicate: boolean;
       retryAfterSeconds?: number }
   | { kind: 'retry-scheduled'; deliveryId: string; endpoint: string; cycle: number; afterAttempt: number; nextAttemptAt: number; stepSeconds: number;
+      /** The whole seconds the delay was drawn from (inclusive). */
+      drawLowSeconds: number; drawHighSeconds: number;
       drawnSeconds: number; retryAfterSeconds?: number; raisedByRetryAfter: boolean; clampedToDeadline: boolean }
   | { kind: 'delivered'; deliveryId: string; endpoint: string; cycle: number }
   | { kind: 'dead-lettered'; deliveryId: string; endpoint: string; cycle: number; reason: string }
@@ -329,6 +331,8 @@ export function classify(response: Response, rules: Policy = defaultPolicy): Cla
 export interface NextAttempt {
   at: number;
   stepSeconds: number;
+  drawLowSeconds: number;
+  drawHighSeconds: number;
   drawnSeconds: number;
   raisedByRetryAfter: boolean;
   clampedToDeadline: boolean;
@@ -360,7 +364,8 @@ export function nextAttemptAt(cycleAttempt: number, retryAfterSeconds: number | 
   if (!(latest > now)) return null;
   const candidate = now + delay;
   const clamped = candidate > latest;
-  return { at: clamped ? latest : candidate, stepSeconds: step, drawnSeconds: drawn, raisedByRetryAfter: raised, clampedToDeadline: clamped };
+  return { at: clamped ? latest : candidate, stepSeconds: step, drawLowSeconds: half, drawHighSeconds: step + half, drawnSeconds: drawn,
+    raisedByRetryAfter: raised, clampedToDeadline: clamped };
 }
 
 export function simulate({ seed, scenario, policy: rules = defaultPolicy }: SimulateOptions): SimEvent[] {
@@ -453,7 +458,8 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
       }
       transition(delivery, 'RETRY_SCHEDULED');
       emit({ kind: 'retry-scheduled', deliveryId: delivery.id, endpoint: delivery.endpoint.id, cycle, afterAttempt: number, nextAttemptAt: next.at,
-        stepSeconds: next.stepSeconds, drawnSeconds: next.drawnSeconds, raisedByRetryAfter: next.raisedByRetryAfter,
+        stepSeconds: next.stepSeconds, drawLowSeconds: next.drawLowSeconds, drawHighSeconds: next.drawHighSeconds, drawnSeconds: next.drawnSeconds,
+        raisedByRetryAfter: next.raisedByRetryAfter,
         clampedToDeadline: next.clampedToDeadline, ...(result.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: result.retryAfterSeconds }) });
       // The delivery engine takes the delivery when it is due; an attempt never starts before that
       // instant, and the pickup wait is shorter than the deadline margin.

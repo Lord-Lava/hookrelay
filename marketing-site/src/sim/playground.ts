@@ -115,6 +115,11 @@ function submission(at: number, event: PlaygroundEvent): Submission {
   return { at, eventType: event.eventType, data: event.data, ...(event.idempotencyKey === '' ? {} : { idempotencyKey: event.idempotencyKey }) };
 }
 
+/** The events sent in a run, by submission number (the scenario's, then yours). */
+export function sendsOf({ preset, actions = [] }: RunInput): PlaygroundEvent[] {
+  return [...preset.sends.map((send) => send.event), ...actions.flatMap((action) => (action.kind === 'send' ? [action.event] : []))];
+}
+
 /** The run: the scenario with your answers and actions, simulated from the start. */
 export function run({ preset, answers = {}, actions = [], policy }: RunInput): SimEvent[] {
   const endpoints: EndpointSpec[] = preset.endpoints.map((endpoint) => ({ id: endpoint.id, responses: answerPatterns[answers[endpoint.id] ?? endpoint.answers] }));
