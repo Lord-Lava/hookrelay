@@ -65,8 +65,9 @@ public class ProjectRepository {
    * Locks the project's row {@code FOR KEY SHARE} until the caller's transaction ends (step A.6):
    * the lock that the foreign-key check of an audit row of the project takes, taken early, so that
    * a console change that writes such a row later never waits for it while holding other rows. It
-   * conflicts only with {@code FOR UPDATE} (an endpoint creation or a project rename), never with
-   * the key-share locks of ingestion.
+   * conflicts only with {@code FOR UPDATE} (a project rename), never with the key-share locks of
+   * ingestion, nor with endpoint creation's {@code FOR NO KEY UPDATE} (second ADR-019 amendment of
+   * 2026-12-15).
    *
    * @return whether the project of the organization exists
    */

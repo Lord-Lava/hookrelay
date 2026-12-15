@@ -87,8 +87,11 @@ public class EndpointService {
     mutationListener.beforeMutation(projectId, EndpointMutation.CREATE);
     if (!signingSecretService.isConfigured()) throw new SigningUnavailableException();
 
+    // FOR NO KEY UPDATE conflicts with itself, so creations of the project serialize and each
+    // counts the endpoints of the one before; unlike FOR UPDATE it leaves the FOR KEY SHARE of the
+    // project's foreign-key checks (ingestion, fan-out) alone (AUTH_PLAN section 5.6, ADR-019).
     jdbcTemplate.queryForObject(
-        "SELECT id FROM projects WHERE id=? FOR UPDATE", UUID.class, projectId);
+        "SELECT id FROM projects WHERE id=? FOR NO KEY UPDATE", UUID.class, projectId);
     if (endpointRepository.countByProject(projectId) >= MAX_ENDPOINTS_PER_PROJECT)
       throw new EndpointCapacityException();
     // The ciphertext is bound to the endpoint id, so the id is chosen before encryption.

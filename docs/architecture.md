@@ -1062,7 +1062,8 @@ the order `endpoint_dispatch_controls` (ascending `endpoint_id`) → `endpoints`
 | Control-row self-heal (`ensureControlRows`) | inserts only, `endpoint_id` order | same order as fan-out, so two first-time inserts of the same rows cannot deadlock |
 | Replay (R4.3, ADR-020) | `endpoints` row (`FOR SHARE`) → delivery row (`FOR UPDATE`) → inserts: the new cycle, the audit row | never claims a delivery and never locks a control row; endpoint mutations that lock the `endpoints` row (`FOR NO KEY UPDATE` since the ADR-019 amendment of 2026-12-15; disable, URL change, R4.4 delete) wait for it, and it waits for them |
 | Endpoint mutations that touch deliveries (R4.2 retarget, R4.4 delete and cancel) | control row (`FOR UPDATE`, waits) → `endpoints` row (`FOR NO KEY UPDATE` since the ADR-019 amendment of 2026-12-15, `FOR UPDATE` before) → delivery rows in bounded batches | specified here, implemented in Phase 4; replaces the reverse order of PR #19 (audit H-07) |
-| Endpoint mutations that do not touch deliveries (create, enable, disable, rotate secret) | `endpoints` row | unchanged; claims never lock `endpoints` |
+| Endpoint mutations that do not touch deliveries (enable, disable, rotate secret) | `endpoints` row | unchanged; claims never lock `endpoints` |
+| Endpoint creation | `projects` row (`FOR NO KEY UPDATE` since the second ADR-019 amendment of 2026-12-15, `FOR UPDATE` before) → count → insert of the `endpoints` row | creations of a project serialize for the endpoint limit; foreign-key checks of the project's ingestion and fan-out (`FOR KEY SHARE`) do not wait for it |
 
 The only transaction that waits on a control row is a Phase 4 endpoint mutation; claims skip
 them. A claim updates only deliveries of endpoints whose control row it holds, so an endpoint
@@ -2046,13 +2047,9 @@ day 2 had thousands of deliveries and therefore an existing control row (fan-out
 first delivery, V12 backfilled the rest). The fan-out consumers remain shared by all tenants (no
 per-tenant bulkhead), and a URL change still writes up to 10,000 deliveries in its request; those
 are separate follow-ups of the analysis (fan-out concurrency and prefetch, a bounded in-request
-retarget with a stale-destination guard). Endpoint creation still takes the project row `FOR UPDATE`
-for its count check, which blocks the foreign-key checks of the whole project's ingestion and
-fan-out while it is held. Usually that is the count and one insert, but its insert waits on the
-URL's partial unique index when another transaction is moving an endpoint of the project to the same
-URL, a long URL change included, and the project's ingestion waits with it. The same change to `FOR
-NO KEY UPDATE` (the AUTH_PLAN section 5.6 rule) is a separate, proposed follow-up, because the
-console's project `FOR KEY SHARE` pre-lock was designed around the current mode.
+retarget with a stale-destination guard). Endpoint creation took the project row `FOR UPDATE`
+for its count check, which blocked the foreign-key checks of the whole project's ingestion and
+fan-out while it was held; the second amendment of 2026-12-15 below moves it to `FOR NO KEY UPDATE`.
 
 **Verification.** `EndpointMutationFanoutConcurrencyIntegrationTest` (PostgreSQL and RabbitMQ; each
 mutation runs through the real service in a transaction held open on another thread): for each of
@@ -2069,6 +2066,53 @@ tenant's project finds nothing and locks nothing. The tests that model an endpoi
 raw session (`EndpointLifecycleIntegrationTest`, `EndpointDeletionLockOrderIntegrationTest`,
 `DeliveryReplayIntegrationTest`, `SigningSecretReencryptionServiceIntegrationTest`) now take the
 same `FOR NO KEY UPDATE`.
+
+### Amendment: project row locked `FOR NO KEY UPDATE` for endpoint creation (second amendment, follow-up of R9.2-GD2-ISOLATION, 2026-12-15)
+
+Endpoint creation locked the project's row `FOR UPDATE` before it counts the project's nondeleted
+endpoints against `MAX_ENDPOINTS_PER_PROJECT` (1,000) and inserts. `FOR UPDATE` also conflicts with
+the `FOR KEY SHARE` that every foreign-key check of the project takes (`events`, `outbox_messages`,
+`deliveries` and the other rows that reference `projects`), so while a creation was open the whole
+project's ingestion and fan-out waited. Usually that is the count and one insert, but the insert
+waits on the partial unique index `idx_endpoints_project_url_active` when another transaction is
+moving an endpoint of the project to the same URL, a long URL change included (game day 2's
+mode switch retargeted about 9,000 deliveries in one transaction), and the project's ingestion
+then waited for that change too.
+
+*Decision.* `EndpointService` locks the project row `FOR NO KEY UPDATE`, the `docs/AUTH_PLAN.md`
+section 5.6 rule for rows that foreign keys reference. The count check keeps its mutual exclusion:
+`FOR NO KEY UPDATE` conflicts with itself, so a second creation of the project waits for the first
+to end and then, in a new statement under `READ COMMITTED`, counts the first's committed endpoint;
+the project can never exceed the limit. The mode also still conflicts with every other explicit or
+implicit lock on the row that `FOR UPDATE` conflicted with, except `FOR KEY SHARE`: the console's
+`FOR NO KEY UPDATE` of the project (API-key creation), a rename's implicit `FOR UPDATE` (V1's
+unique index on the name) and `FOR SHARE`. No path deletes a project row. The only change is that
+foreign-key checks, and the console listener's `FOR KEY SHARE` pre-lock, no longer wait for a
+creation, nor a creation for them.
+
+*The console pre-lock.* `ConsoleAuditMutationListeners` takes the project row `FOR KEY SHARE`
+before a console endpoint change locks its own rows, because a machine creation holding the row
+`FOR UPDATE` and waiting for that change's endpoint row in the active-URL index deadlocked with the
+change's audit insert (AUTH_PLAN step A.6). That cycle cannot form any more: the creation's lock no
+longer conflicts with the audit row's foreign-key check, and the creation waits for the console
+change on the URL index only. The pre-lock stays: it is still the order of AUTH_PLAN section 5.6
+(the audit row's lock is taken before the service's rows), and a project rename, the one remaining
+`FOR UPDATE` of the row, first waits for the organization row the console change holds. So the
+pre-lock is now a safety margin, not needed for correctness: the deadlock regression test
+(`givenConsoleDeletionPausedBeforeItsAuditRow_whenMachineCreatesTheSameUrl_thenNoDeadlockAndBothSucceed`)
+is unchanged and passes, but it would pass without the pre-lock too, so it no longer guards it.
+
+*Verification.* `EndpointMutationFanoutConcurrencyIntegrationTest`, section "endpoint creation"
+(PostgreSQL and RabbitMQ, the creation running through the real service in a transaction held open
+on another thread): another session gets the project row `FOR KEY SHARE` at once but not `FOR SHARE`
+or `FOR NO KEY UPDATE` (before: `FOR KEY SHARE` was refused too, red); an event of the project is
+ingested within 5 s (before: it waited for the creation, red); an event of the project fans out with
+production's 2 s `lock_timeout` (before: `CannotAcquireLockException`, red); with a creation waiting
+on the URL index behind a URL change to its URL, an event of the project is ingested and fans out
+while the creation still waits, and the creation is refused as a duplicate after the change commits
+(before: the ingestion waited, red); with 999 endpoints and the 1,000th creation open, a second
+creation waits for the project row and is then refused with `EndpointCapacityException`, leaving
+1,000 (passes before and after: the guard that the limit's mutual exclusion is kept).
 
 ## ADR-020: Replay semantics — per-delivery idempotency keys, reason fingerprint, quota, audit
 
@@ -4577,7 +4621,10 @@ endpoint, subscription, event and delivery operations.
    `fk_org_audit_project` takes at the insert; taken first, it closes a deadlock that a machine
    `POST /v1/endpoints` (project row `FOR UPDATE`, then waiting for the console change's endpoint
    row in the active-URL unique index) formed with a console deletion or URL change of the same URL
-   (reproduced: the machine request was the victim, 503). With the console
+   (reproduced: the machine request was the victim, 503). Since the second ADR-019 amendment of
+   2026-12-15 the creation locks the project row `FOR NO KEY UPDATE`, which the
+   audit row's key-share lock does not conflict with, so that cycle cannot form any more; the
+   pre-lock stays as the lock order of AUTH_PLAN section 5.6. With the console
    disabled, `config.MutationListenerDefaults` declares no-op listeners instead (keyed on
    `hookrelay.console.enabled`, not on `@ConditionalOnMissingBean`, whose outcome depends on the
    processing order of non-auto-configuration classes). `verifyImportHygiene` allows

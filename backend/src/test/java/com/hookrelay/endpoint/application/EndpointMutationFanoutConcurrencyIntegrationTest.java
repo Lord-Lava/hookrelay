@@ -1,6 +1,7 @@
 package com.hookrelay.endpoint.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import com.hookrelay.delivery.application.EventFanoutService;
@@ -29,6 +30,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -61,6 +63,11 @@ import tools.jackson.databind.ObjectMapper;
  * insert takes, so a long URL change (game day 2's phase-c mode switch retargeted about 9,000
  * deliveries in its transaction) no longer stalls the endpoint's fan-out, nor the two fan-out
  * consumers every tenant shares.
+ *
+ * <p>Endpoint creation locks the project's row {@code FOR NO KEY UPDATE} for its count check
+ * (second ADR-019 amendment of 2026-12-15, a follow-up of R9.2-GD2-ISOLATION): creations of a
+ * project still serialize, so the endpoint limit holds, but the project's ingestion and fan-out no
+ * longer wait for a creation.
  *
  * <p>Each mutation runs through the real service inside a transaction on its own thread that stays
  * open, with every lock the mutation took, until the test releases it.
@@ -369,6 +376,188 @@ class EndpointMutationFanoutConcurrencyIntegrationTest extends AbstractHookRelay
     }
   }
 
+  // ==================== ENDPOINT CREATION TESTS ====================
+
+  /**
+   * Endpoint creation locks the project's row for its count check (second ADR-019 amendment of
+   * 2026-12-15). The lock excludes another creation of the project, so the endpoint limit holds,
+   * but no longer the {@code FOR KEY SHARE} that the foreign-key checks of the project's ingestion
+   * and fan-out take.
+   */
+  @Test
+  void
+      givenEndpointCreationHoldingItsLocks_whenOtherSessionsLockTheProjectRow_thenOnlyKeyShareIsGranted()
+          throws Exception {
+    // When: an endpoint creation has run and its transaction is still open
+    try (HeldTransaction held =
+        new HeldTransaction(
+            () -> endpointService.createEndpoint(project, "https://8.8.4.49/created", null))) {
+      // Then: a foreign-key check (FOR KEY SHARE) is granted at once; FOR SHARE and another
+      // creation's FOR NO KEY UPDATE are not, so creations of the project stay serialized
+      assertThat(projectLockable("FOR KEY SHARE")).as("FOR KEY SHARE").isTrue();
+      assertThat(projectLockable("FOR SHARE")).as("FOR SHARE").isFalse();
+      assertThat(projectLockable("FOR NO KEY UPDATE")).as("FOR NO KEY UPDATE").isFalse();
+      held.commit();
+    }
+  }
+
+  @Test
+  void
+      givenEndpointCreationHoldingItsLocks_whenEventOfTheProjectIngested_thenAcceptedWithoutWaiting()
+          throws Exception {
+    // Given: the project has an endpoint
+    subscribedEndpoint(project, "https://8.8.4.50/existing");
+    ExecutorService ingestionThread = Executors.newSingleThreadExecutor();
+    Future<UUID> accepted = null;
+    try {
+      // When: an event of the project is ingested while another endpoint's creation is open
+      try (HeldTransaction held =
+          new HeldTransaction(
+              () -> endpointService.createEndpoint(project, "https://8.8.4.50/created", null))) {
+        accepted = ingestionThread.submit(() -> event(project));
+
+        // Then: the event and its outbox row commit without waiting for the creation (before:
+        // the events insert's foreign-key check waited for the project row until the creation
+        // ended)
+        UUID event = accepted.get(5, TimeUnit.SECONDS);
+        assertThat(storedEvents(project, event)).isEqualTo(1);
+        held.commit();
+      }
+    } finally {
+      BoundedShutdown.stopOrFail(ingestionThread, Duration.ofSeconds(10), accepted);
+    }
+    assertThat(endpointRepository.countByProject(project)).isEqualTo(2);
+  }
+
+  @Test
+  void
+      givenEndpointCreationHoldingItsLocks_whenEventOfTheProjectFansOut_thenCommitsWithoutLockTimeout()
+          throws Exception {
+    // Given: a subscribed endpoint with traffic, and a new event for it
+    UUID endpoint = subscribedEndpoint(project, "https://8.8.4.51/existing");
+    withTraffic(project);
+    UUID event = event(project);
+
+    // When: the event fans out with production's 2 s lock_timeout while another endpoint's
+    // creation is open
+    try (HeldTransaction held =
+        new HeldTransaction(
+            () -> endpointService.createEndpoint(project, "https://8.8.4.51/created", null))) {
+      long started = System.nanoTime();
+      Result result = fanOut(project, event);
+      Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+
+      // Then: it committed without waiting for the creation (before: CannotAcquireLockException
+      // after 2 s, and the notification was requeued)
+      assertThat(result).isEqualTo(Result.CREATED);
+      assertThat(deliveries(project, event, endpoint)).isEqualTo(1);
+      LOG.info(
+          "R9.2-GD2-ISOLATION fan-out during an endpoint creation took {} ms", elapsed.toMillis());
+      held.commit();
+    }
+  }
+
+  /**
+   * The race the project row lock exists for: two creations of a project with 999 endpoints. The
+   * second waits for the first's project row lock and then counts the first's endpoint, so the
+   * project ends at the limit, never above it.
+   */
+  @Test
+  void
+      givenProjectOneBelowLimitAndCreationHoldingItsLocks_whenSecondCreationStarts_thenItWaitsAndIsRefused()
+          throws Exception {
+    // Given: 999 endpoints
+    jdbc.update(
+        """
+        INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,enabled)
+        SELECT gen_random_uuid(),?,'https://8.8.8.8/capacity/' || n,'',false
+        FROM generate_series(1,999) n
+        """,
+        project);
+    ExecutorService second = Executors.newSingleThreadExecutor();
+    Future<?> secondCreation = null;
+    try {
+      try (HeldTransaction held =
+          new HeldTransaction(
+              () -> endpointService.createEndpoint(project, "https://8.8.4.52/first", null))) {
+        // When: a second creation starts while the first, the 1,000th endpoint, is open
+        secondCreation =
+            second.submit(
+                () -> endpointService.createEndpoint(project, "https://8.8.4.52/second", null));
+        Poll.until(
+            Duration.ofSeconds(5),
+            "the second creation waits for the project row",
+            () -> waitingOn("%FROM projects%"));
+        assertThat(secondCreation).isNotDone();
+        held.commit();
+      }
+
+      // Then: after the first committed, the second counted 1,000 endpoints and was refused
+      Future<?> refused = secondCreation;
+      assertThatThrownBy(() -> refused.get(5, TimeUnit.SECONDS))
+          .isInstanceOf(ExecutionException.class)
+          .hasCauseInstanceOf(EndpointCapacityException.class);
+    } finally {
+      BoundedShutdown.stopOrFail(second, Duration.ofSeconds(5), secondCreation);
+    }
+    assertThat(endpointRepository.countByProject(project))
+        .isEqualTo(EndpointService.MAX_ENDPOINTS_PER_PROJECT);
+  }
+
+  /**
+   * The long case of that amendment: a creation whose insert waits on the active-URL unique index
+   * behind a URL change to the same URL holds the project row lock for as long as that URL change
+   * runs (game day 2's mode switch retargeted about 9,000 deliveries in its transaction).
+   */
+  @Test
+  void
+      givenCreationWaitingBehindUrlChangeToItsUrl_whenProjectEventIngestedAndFannedOut_thenBothCommit()
+          throws Exception {
+    // Given: a subscribed endpoint with traffic, whose URL change to a new URL is open, and a
+    // creation of an endpoint with that URL waiting for the change on the unique index
+    String newUrl = "https://8.8.4.53/contended";
+    UUID endpoint = subscribedEndpoint(project, "https://8.8.4.53/old");
+    withTraffic(project);
+    ExecutorService creationThread = Executors.newSingleThreadExecutor();
+    ExecutorService ingestionThread = Executors.newSingleThreadExecutor();
+    Future<?> creation = null;
+    Future<UUID> accepted = null;
+    try {
+      try (HeldTransaction held =
+          new HeldTransaction(
+              () -> endpointService.updateEndpoint(endpoint, project, newUrl, null, null))) {
+        creation =
+            creationThread.submit(() -> endpointService.createEndpoint(project, newUrl, null));
+        Poll.until(
+            Duration.ofSeconds(5),
+            "the creation waits on the active-URL unique index",
+            () -> waitingOn("%INSERT INTO endpoints%"));
+
+        // When: an event of the project is ingested and fans out meanwhile
+        accepted = ingestionThread.submit(() -> event(project));
+        UUID event = accepted.get(5, TimeUnit.SECONDS);
+        Result result = fanOut(project, event);
+
+        // Then: both committed while the creation still waits (before: the ingestion waited for
+        // the creation's project row lock, and so for the URL change)
+        assertThat(result).isEqualTo(Result.CREATED);
+        assertThat(deliveries(project, event, endpoint)).isEqualTo(1);
+        assertThat(creation).isNotDone();
+        held.commit();
+      }
+
+      // Then: once the URL change committed, the creation was refused as a duplicate URL
+      Future<?> duplicate = creation;
+      assertThatThrownBy(() -> duplicate.get(5, TimeUnit.SECONDS))
+          .isInstanceOf(ExecutionException.class)
+          .hasCauseInstanceOf(EndpointAlreadyExistsException.class);
+    } finally {
+      BoundedShutdown.stopOrFail(ingestionThread, Duration.ofSeconds(10), accepted);
+      BoundedShutdown.stopOrFail(creationThread, Duration.ofSeconds(10), creation);
+    }
+    assertThat(endpointRepository.countByProject(project)).isEqualTo(1);
+  }
+
   // ==================== HELPERS ====================
 
   private void mutate(RowLockingMutation mutation, UUID endpoint) {
@@ -472,19 +661,27 @@ class EndpointMutationFanoutConcurrencyIntegrationTest extends AbstractHookRelay
         event);
   }
 
-  /**
-   * Whether a separate session can lock the endpoint's row in {@code mode} at once ({@code
-   * NOWAIT}); the probe's own auto-committed statement ends its lock.
-   */
+  /** Whether a separate session can lock the endpoint's row in {@code mode} at once. */
   private boolean lockable(UUID endpoint, String mode) {
-    String sql = "SELECT 1 FROM endpoints WHERE project_id=? AND id=? " + mode + " NOWAIT";
+    return lockableAtOnce(
+        "SELECT 1 FROM endpoints WHERE project_id=? AND id=? " + mode + " NOWAIT",
+        project,
+        endpoint);
+  }
+
+  /**
+   * Whether a separate session gets the row lock of {@code sql} (a {@code NOWAIT} lock of one row)
+   * at once; the probe's own auto-committed statement ends its lock.
+   */
+  private boolean lockableAtOnce(String sql, Object... parameters) {
     try (Connection probe = dataSource.getConnection();
         PreparedStatement lock = probe.prepareStatement(sql)) {
       probe.setAutoCommit(true);
-      lock.setObject(1, project);
-      lock.setObject(2, endpoint);
+      for (int index = 0; index < parameters.length; index++) {
+        lock.setObject(index + 1, parameters[index]);
+      }
       try (ResultSet locked = lock.executeQuery()) {
-        assertThat(locked.next()).as("endpoint row exists").isTrue();
+        assertThat(locked.next()).as("the row exists").isTrue();
       }
       return true;
     } catch (SQLException failure) {
@@ -493,6 +690,23 @@ class EndpointMutationFanoutConcurrencyIntegrationTest extends AbstractHookRelay
       }
       throw new IllegalStateException("Lock probe failed", failure);
     }
+  }
+
+  /** Whether a separate session can lock the test project's row in {@code mode} at once. */
+  private boolean projectLockable(String mode) {
+    return lockableAtOnce("SELECT 1 FROM projects WHERE id=? " + mode + " NOWAIT", project);
+  }
+
+  private int storedEvents(UUID owner, UUID event) {
+    return jdbc.queryForObject(
+        """
+        SELECT count(*) FROM events e JOIN outbox_messages o
+          ON o.project_id = e.project_id AND o.aggregate_id = e.id
+        WHERE e.project_id=? AND e.id=?
+        """,
+        Integer.class,
+        owner,
+        event);
   }
 
   /** True when exactly one other backend of this database waits for a lock in a matching query. */

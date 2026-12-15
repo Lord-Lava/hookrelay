@@ -2251,8 +2251,9 @@ implementation notes for A.6 and `docs/openapi.yaml` are authoritative for the d
   before the fix (`givenConsoleDeletionPausedBeforeItsAuditRow_whenMachineCreatesTheSameUrl_
   thenNoDeadlockAndBothSucceed`: the machine request was the deadlock victim, 503); with the lock
   taken first, the creation waits for the console change to commit and both succeed. The key-share
-  lock conflicts only with `FOR UPDATE` (endpoint creation, project rename), never with the
-  key-share locks of ingestion.
+  lock conflicts only with `FOR UPDATE` (project rename; endpoint creation until the second ADR-019
+  amendment of 2026-12-15 moved its project lock to `FOR NO KEY UPDATE`, which also keeps the cycle
+  above from forming), never with the key-share locks of ingestion.
 - No-op defaults: `config.MutationListenerDefaults` declares `NoOpEndpointMutationListener` and
   `NoOpDeliveryMutationListener` under `@ConditionalOnBooleanProperty(name =
   "hookrelay.console.enabled", havingValue = false, matchIfMissing = true)` (attributes verified

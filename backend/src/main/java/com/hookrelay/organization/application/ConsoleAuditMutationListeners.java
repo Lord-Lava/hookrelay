@@ -31,12 +31,14 @@ import java.util.UUID;
  *       lowered role that committed after the permission interceptor's check turns the mutation
  *       into a 404 or 403 with nothing changed. Then the project row {@code FOR KEY SHARE} (lock
  *       order step 5): the lock that the audit row's composite foreign key takes at the end, taken
- *       before the service locks its own rows. Without it, a machine endpoint creation that holds
- *       the project row {@code FOR UPDATE} and waits for the console change's endpoint row (the
- *       same URL in the active-URL unique index) deadlocks with the audit insert. A console secret
- *       rotation is first charged to the project's {@code endpoint-secret-rotate} quota (step A.8),
- *       before those locks (Section 5.6, "Combined order"): inside the rotation's transaction, so a
- *       rotation that fails is not charged. Machine rotations are never charged.
+ *       before the service locks its own rows (Section 5.6). It was added when a machine endpoint
+ *       creation held the project row {@code FOR UPDATE} and, waiting for the console change's
+ *       endpoint row (the same URL in the active-URL unique index), deadlocked with the audit
+ *       insert; since the creation locks the row {@code FOR NO KEY UPDATE} (second ADR-019
+ *       amendment of 2026-12-15) that cycle cannot form, and the pre-lock keeps the lock order. A
+ *       console secret rotation is first charged to the project's {@code endpoint-secret-rotate}
+ *       quota (step A.8), before those locks (Section 5.6, "Combined order"): inside the rotation's
+ *       transaction, so a rotation that fails is not charged. Machine rotations are never charged.
  *   <li>{@code on...}: one {@code organization_audit_events} row in the mutation's transaction,
  *       with the caller as the actor, the project as {@code project_id} and the endpoint or the
  *       delivery as the target. Subscriptions record their validated {@code eventType}, a replay
