@@ -7,7 +7,8 @@
 // SECURITY.md#<heading slug> for the support page's statements of the security policy); every number in
 // a claim's text occurs in the cited contract text; every cited backend test class exists under
 // backend/src/test/ (of DOCS_CONTRACT_REF when set); a timing claim cites at least one test; a
-// pending claim says why and is used by no page; a configurable claim (a value deployment
+// pending claim says why and is used by no page; a page that uses a component is MDX (.mdx), because
+// Markdown (.md) renders none (and no built page shows an import as text); a configurable claim (a value deployment
 // configuration can change) says "by default"; the pages that use a claim are exactly its `pages`;
 // a claim with `since` later than the build's release (DD.4) is not checked against that release's
 // contract and must not appear in the build. Forbidden claims: the source pages and the built HTML must not promise more than the
@@ -131,6 +132,22 @@ export function resolvePointer(pointer: string, contracts: Record<string, string
   return null;
 }
 
+/** An import statement of a component that a built page shows as text. */
+const LEFTOVER_IMPORT = /\bimport\s+[A-Za-z]\w*\s+from\s+\S*\.astro\b/;
+
+/**
+ * What of a Markdown page only MDX would render: component tags such as <Claim> or <Since>, and import
+ * lines. Fenced code blocks (also indented, inside a list item) and inline code are left out, so a page can
+ * name a component in code.
+ */
+export function markdownComponents(text: string): string[] {
+  const prose = text.replace(/^[ \t]*(```|~~~)[^\n]*\n[\s\S]*?^[ \t]*\1[^\n]*$/gm, '').replace(/`[^`\n]*`/g, '');
+  const found = new Set<string>();
+  for (const match of prose.matchAll(/<([A-Z][A-Za-z0-9]*)[\s/>]/g)) found.add(`<${match[1]}>`);
+  if (/^import\s/m.test(prose)) found.add('an import line');
+  return [...found].sort();
+}
+
 /** The numbers of a claim: 300, 8, 24, 2xx, 5xx, 1.5. */
 export function numbersOf(text: string): string[] {
   return text.match(/\b\d+(?:\.\d+)?(?:xx)?\b/g) ?? [];
@@ -154,6 +171,21 @@ export function check(inputs: Inputs): string[] {
   for (const id of usage.keys()) {
     if (!ids.includes(id)) {
       violations.push(`claims: a page uses the unknown claim ${id}`);
+    }
+  }
+  // Plain Markdown renders no component, without a build error: in a .md page (a changelog entry, for
+  // example) a <Claim> becomes an empty unknown element, so its list item loses the claim's text, and
+  // the import line becomes a visible paragraph. Only .mdx renders components.
+  for (const file of Object.keys(inputs.pages).filter((file) => file.endsWith('.md')).sort()) {
+    const components = markdownComponents(inputs.pages[file]!);
+    if (components.length > 0) {
+      violations.push(`claims: ${file} uses ${components.join(' and ')}, but is Markdown (.md), which renders no component; rename it to .mdx`);
+    }
+  }
+  // The same defect as the build shows it, whatever a page's extension: an import line left as text.
+  for (const [file, text] of Object.entries(inputs.built)) {
+    if (LEFTOVER_IMPORT.test(text)) {
+      violations.push(`claims: ${file} shows a component import as text (a page that uses a component must be .mdx)`);
     }
   }
   for (const claim of claims) {

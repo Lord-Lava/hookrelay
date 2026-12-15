@@ -217,7 +217,9 @@ text check can read them.
   docs commit's contract has and the release's does not, and when a page names an operation, a
   `/v1/` path or a reference page that the release's own contract does not have
   (`scripts/check-release-refs.ts`).
-- **Changelog.** Every release tag from v0.3.1 needs `src/content/docs/changelog/vX.Y.Z.md`, written
+- **Changelog.** Every release tag from v0.3.1 needs `src/content/docs/changelog/vX.Y.Z.md`, or
+  `vX.Y.Z.mdx` when it uses a component such as `<Claim>` (Markdown renders none, and
+  `scripts/check-claims.ts` refuses one in a `.md` page), written
   in the pull request that prepares the release (a release build fails without it; a preview, which
   every pull request runs, only warns, so product work is never blocked), with `title`, `release`, `since` and `slug` naming
   the release, `contractVersion` equal to that tag's `info.version`, and only the sections Added,

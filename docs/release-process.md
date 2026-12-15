@@ -110,6 +110,7 @@ with any materials it requires, before a package is made public or shared outsid
 1. Commit the release notes `docs/release-notes/vX.Y.Z.md` to `main` ([Release notes](#release-notes))
    and confirm that `Verify` is green on the `main` commit to release. In the same pull request, write
    the developer documentation's changelog entry `docs-site/src/content/docs/changelog/vX.Y.Z.md`
+   (`.mdx` when it uses `<Claim>`)
    ([Developer documentation](#developer-documentation)); its `contractVersion` is the release's
    `info.version` of `docs/openapi.yaml`.
 2. Create and push an annotated tag on that commit (this is the outward action that publishes):
@@ -242,7 +243,7 @@ Every release from v0.3.1 has a developer documentation build (`docs-site/`,
 [DEVELOPER_DOCS_PLAN.md](DEVELOPER_DOCS_PLAN.md) Section 8.3, step DD.4): the pages of the tag,
 built against the tag's `docs/openapi.yaml` and `docs/receiving-webhooks.md`, with content marked
 `since` a later release left out. Its changelog check needs an entry
-`docs-site/src/content/docs/changelog/vX.Y.Z.md` for every documented tag, with the sections Added,
+`docs-site/src/content/docs/changelog/vX.Y.Z.md` (or `.mdx`) for every documented tag, with the sections Added,
 Changed, Deprecated, Removed, Fixed and Security; an entry for the next release can be written
 before the tag with `since` set to it, and it stays out of every earlier release's build. The
 documentation gates never block a product release: `verify.yml` skips them when Release calls it

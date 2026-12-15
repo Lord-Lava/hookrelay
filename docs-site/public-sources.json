@@ -106,11 +106,11 @@
       "route": "/changelog/v0.3.1/"
     },
     {
-      "file": "docs-site/src/content/docs/changelog/v0.3.2.md",
+      "file": "docs-site/src/content/docs/changelog/v0.3.2.mdx",
       "route": "/changelog/v0.3.2/"
     },
     {
-      "file": "docs-site/src/content/docs/changelog/v0.4.0.md",
+      "file": "docs-site/src/content/docs/changelog/v0.4.0.mdx",
       "route": "/changelog/v0.4.0/"
     },
     {

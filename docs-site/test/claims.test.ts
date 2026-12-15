@@ -108,6 +108,68 @@ describe('claims register', () => {
     assert.ok(violations.some((violation) => violation.includes('unknown claim made-up')), violations.join('\n'));
   });
 
+  // ==================== PAGE FORMAT RULES ====================
+
+  const IMPORT = "import Claim from '../../../components/Claim.astro';\n\n";
+
+  test('givenClaimOnAMarkdownPage_whenClaimsChecked_thenFails', () => {
+    // Given: a .md changelog entry that imports and uses <Claim>; Markdown renders no component, so the
+    // built page would lose the claim's text and show the import line
+    const page = 'docs-site/src/content/docs/changelog/v0.3.2.md';
+    const claims = [claim({ pages: [page] })];
+    const pages = { [page]: IMPORT + '- Fixed: <Claim id="timestamp-tolerance" />\n' };
+
+    // When
+    const violations = check(inputs({ pages }, claims));
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes(`${page} uses <Claim> and an import line, but is Markdown`)), violations.join('\n'));
+  });
+
+  test('givenOtherComponentOnAMarkdownPage_whenClaimsChecked_thenFails', () => {
+    // Given: a .md page that scopes a sentence with <Since>, without importing it
+    const page = 'docs-site/src/content/docs/changelog/v0.3.1.md';
+    const pages = { [PAGE]: '<Claim id="timestamp-tolerance" />', [page]: '<Since version="0.3.1">A sentence.</Since>\n' };
+
+    // When
+    const violations = check(inputs({ pages }));
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes(`${page} uses <Since>, but is Markdown`)), violations.join('\n'));
+  });
+
+  test('givenClaimOnAnMdxPage_whenClaimsChecked_thenPasses', () => {
+    // Given: the same entry as MDX, which renders the component
+    const page = 'docs-site/src/content/docs/changelog/v0.3.2.mdx';
+    const claims = [claim({ pages: [page] })];
+    const pages = { [page]: IMPORT + '- Fixed: <Claim id="timestamp-tolerance" />\n' };
+
+    // When / Then
+    assert.deepEqual(check(inputs({ pages }, claims)), []);
+  });
+
+  test('givenMarkdownPageNamingComponentsInCode_whenClaimsChecked_thenPasses', () => {
+    // Given: a .md page that shows a component only in inline code and in a fenced block
+    const page = 'docs-site/src/content/docs/changelog/v0.3.1.md';
+    const text = 'Write `<Claim />` in an .mdx page:\n\n```mdx\nimport Since from \'./Since.astro\';\n<Since version="0.3.1">A sentence.</Since>\n```\n'
+      + '\n- In a list item:\n\n  ```mdx\n  <Since version="0.3.1" />\n  ```\n';
+    const pages = { [PAGE]: '<Claim id="timestamp-tolerance" />', [page]: text };
+
+    // When / Then
+    assert.deepEqual(check(inputs({ pages })), []);
+  });
+
+  test('givenBuiltPageShowingAnImportLine_whenClaimsChecked_thenFails', () => {
+    // Given: the built text of main's v0.3.2 entry before this check (typographic quotes, as rendered)
+    const built = { 'changelog/v0.3.2/index.html': 'v0.3.2\n\nimport Claim from \u2018../../../components/Claim.astro\u2019;\n\nAdded' };
+
+    // When
+    const violations = check(inputs({ built }));
+
+    // Then
+    assert.ok(violations.some((violation) => violation.includes('changelog/v0.3.2/index.html shows a component import as text')), violations.join('\n'));
+  });
+
   test('givenClaimTexts_whenNumbersRead_thenStatusClassesAndDecimalsIncluded', () => {
     assert.deepEqual(numbersOf('3 seconds, 408, 429 and 5xx; v1 items; 1.5 hours'), ['3', '408', '429', '5xx', '1.5']);
   });

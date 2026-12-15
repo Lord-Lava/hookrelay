@@ -44,7 +44,7 @@ describe('changelog', () => {
     }));
 
     // Then
-    assert.deepEqual(problems, ['changelog: the documented release v0.3.2 has no entry (src/content/docs/changelog/v0.3.2.md)']);
+    assert.deepEqual(problems, ['changelog: the documented release v0.3.2 has no entry (src/content/docs/changelog/v0.3.2.md or .mdx)']);
   });
 
   test('givenEntryWithWrongFrontmatterOrSections_whenChecked_thenFailsForEach', () => {
