@@ -54,7 +54,11 @@ SELECT status, count(*), min(created_at) AS oldest_created_at FROM outbox_messag
    `docker compose up -d --no-deps backend`. A `docker compose restart backend` keeps the rejected
    credentials, and `--no-deps` leaves the broker and the other services alone.
 4. Leave the outbox alone: rows stay `PENDING` and the publisher drains them after the broker is
-   back (about 2,400 rows per second per instance on the reference laptop, R5.4b).
+   back (about 2,400 rows per second per instance on the reference laptop, R5.4b). Rows that could
+   not reach the broker are due again at once, so the drain starts with the first poll after the
+   backend reconnects. Rows the broker answered with a failure (`negative_confirm`,
+   `unroutable_return`, `confirm_timeout`) and a row whose own send failed keep their backoff of up
+   to 60 s.
 
 5. **The broker lost its data** (volume damaged, queue deleted, node replaced): events that the
    outbox marked `PUBLISHED` but that were never fanned out are missing from the broker, including

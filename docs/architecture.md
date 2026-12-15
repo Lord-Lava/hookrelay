@@ -2768,6 +2768,70 @@ of the packaged image. Drain rate: `OutboxDrainBenchmark` in the nightly bench r
 ([`capacity/README.md`](capacity/README.md) section 4.0). All classes exist; the benchmark runs
 only in `./gradlew bench`, the others in `./gradlew check`.
 
+### Addendum: rows that never reached the broker are retried at once (staging game day 2, defect R9.2-GD2-DRAIN, 2026-12-15)
+
+**Status.** Proposed with the fix; supersedes the backoff sentence of decision 4 for rows that were
+never sent.
+
+**Context.** Game day 2 (2026-12-14, v0.3.2) stopped the broker for 900 s at 20 events/s; the
+backlog took 120 s after the broker start to return to its steady level, against a bound of 101.2 s
+(criterion C1). Throughput was not the limit (at least 431 rows/s net within 38 s of the start).
+During the outage every poll claimed the oldest due rows, failed to obtain a channel and released
+each row with the backoff of its `publish_attempts`. Ingest (20/s) was below the 25 rows a failed
+poll tries, so the same rows were tried poll after poll and reached the 60 s cap within minutes. The
+polls kept failing until the broker accepted connections, so the rows tried in the last minute
+before that were due up to 60 s after it, not after the broker start as the capacity formula's 60 s
+reserve assumed. R5.4's B5 drill ran at 50 events/s, above the try rate, so most rows were tried
+once and the tail never formed.
+
+**Decision.** A row that never reached the broker is released due at once (`available_at = now()`)
+instead of after its backoff: every row of a batch for which no channel could be obtained, and the
+rows after a send that threw ("not sent after an earlier send failed"). Its failure says nothing
+about the row. The backoff stays for every row the broker answered (`negative_confirm`,
+`unroutable_return`, `confirm_timeout`) and for the row whose own send threw, whose failure may be
+specific to it (a row that fails deterministically keeps backing off instead of heading every
+batch). Unchanged: the reason code (`send_failed`), `last_error`, the counter
+`hookrelay.outbox.publish_failures{reason}` and the throttled WARN line (its retry field now reads
+`retry=[0 s]`), the increment of `publish_attempts` at every claim, at-least-once publication and
+the claim order `(available_at, created_at)`: a released row re-enters at the back of the due queue.
+
+**Why this is no hot loop.** A send failure ends the poll after its one batch (decision 5), a poll
+that published nothing is not saturated, so it also ends the round (R5.4b decision 1), and the
+scheduler's fixed delay (`poll-interval`, 1 s) follows. During an outage the publisher therefore
+tries the broker once and claims, releases and logs at most one batch per poll interval, as before.
+The upper bound of the database load is unchanged. A small backlog (fewer due rows than a batch) is
+now claimed, released and counted at every poll, where before its rows waited out their backoff, so
+`hookrelay.outbox.publish_failures{reason=send_failed}` grows faster during such an outage; the
+ratio `HookRelayOutboxPublishFailureRatio` evaluates is 1 either way, since nothing is published.
+
+**Consequences.** After an outage the first poll that reaches the broker publishes every due row;
+the drain after the broker accepts connections is bounded by throughput alone, no longer by up to
+`max-publish-backoff-seconds`. The capacity document's "plus at most 60 s" (section 6) now applies
+only to rows the broker answered with a failure and to a row whose own send failed. Broker boot time
+and the observation pipeline (sample interval up to 10 s, scrape and query grid 15 s each) still add
+to a measured drain; the staging re-run of GD-1 measures the result. `max-publish-backoff-seconds`
+keeps its meaning for the rows that still back off and is not lowered (that would also shorten the
+backoff of row-specific failures). `publish_attempts` now grows by about one per poll for each row
+of a small backlog during an outage (hundreds after a 15-minute outage, where the backoff kept it
+small), so a broker answer right after the outage puts such a row straight at the 60 s cap;
+`publish_attempts` stays uncapped (R5.1a decision, "Maintainer decisions (2026-12-02)" above). A
+broker that hangs while its TCP connection stays open (a frozen process, or a partition without a
+reset) is not "unreachable" until the heartbeat closes the connection: until then sends succeed and
+their rows end as `confirm_timeout`, which keeps the backoff. That case starts with low attempt
+counts, so its tail is short.
+
+**Verification.** `OutboxPublisherTest`: no channel obtainable, every row released with delay 0; a
+send that throws mid-batch, the two rows after it released with delay 0 and the row itself with its
+60 s backoff; nack, return and no confirm keep 1 s at the first attempt and 60 s at the seventh; an
+unreachable broker claims one batch and tries the broker once per scheduled round over three rounds,
+every failure counted (red before the fix except the backoff guard). `OutboxIntegrationTest`
+(PostgreSQL and RabbitMQ): with the shared broker paused, ten rows at the backoff cap and five new
+rows before each of the second and third polls, every row is tried at every poll and none is held
+back after the third, and the first poll after the broker accepts connections again publishes all 20
+(the recorded red run had 15 rows due up to 60 s ahead after the third poll); a scheduled round
+against a refused address tries one batch of 25, due again at once, and leaves the other 35
+unclaimed; the refused-address and paused-broker tests now expect `send_failed` rows due at once.
+
 ## ADR-022: Observability stack — metrics catalogue, bounded tags and a private management port
 
 **Status:** accepted (remediation step R6.1, 2026-12-02). Addresses the metrics part of audit

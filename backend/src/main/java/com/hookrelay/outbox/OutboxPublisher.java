@@ -70,6 +70,15 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * at DEBUG since the previous WARN, and DEBUG otherwise, so a broker outage logs a few lines per
  * minute instead of one per row.
  *
+ * <p>Retry delay (staging game day 2, defect R9.2-GD2-DRAIN). A row the broker answered (nack,
+ * return, no confirm before the deadline), and the row whose own send threw, is released with the
+ * exponential backoff of its {@code publish_attempts}: its failure may be specific to it. A row
+ * that never reached the broker, because no channel could be obtained or an earlier send of the
+ * batch failed, is released due at once: its failure says nothing about the row, and backing it off
+ * kept it unpublished for up to {@code max-publish-backoff-seconds} after the broker was reachable
+ * again. That is no hot loop: a send failure ends the poll and the round, so the broker is tried at
+ * most once per {@code poll-interval}, one batch at a time, as before.
+ *
  * <p>Delivery is at least once: a row whose confirm was lost, or whose mark failed, is published
  * again; consumers deduplicate.
  */
@@ -345,7 +354,7 @@ public class OutboxPublisher {
     AmqpException sendFailure = null;
     for (OutboxMessage row : rows) {
       if (sendFailure != null) {
-        failed.add(Failed.sendFailed(row, sendFailure, "not sent after an earlier send failed"));
+        failed.add(Failed.neverSent(row, sendFailure, "not sent after an earlier send failed"));
         continue;
       }
       CorrelationData correlation = new CorrelationData(row.id().toString());
@@ -395,12 +404,11 @@ public class OutboxPublisher {
             .log();
       } else {
         failed.add(
-            new Failed(
+            Failed.answered(
                 row.message(),
                 failure.get(),
                 cause(failure.get()),
-                detail(failure.get(), confirm, returned),
-                null));
+                detail(failure.get(), confirm, returned)));
       }
     }
     return acknowledged;
@@ -432,16 +440,17 @@ public class OutboxPublisher {
   }
 
   /**
-   * Releases each failed row for a retry with backoff. The row's broker failure is counted either
-   * way. When a release fails (the database is unavailable) the remaining rows are left to lease
-   * recovery; when it updates no row, another owner holds the lease, which is counted and logged as
-   * {@code lease_lost} and no retry delay is reported.
+   * Releases each failed row for a retry: due at once when it never reached the broker, otherwise
+   * after the backoff of its attempts. The row's broker failure is counted either way. When a
+   * release fails (the database is unavailable) the remaining rows are left to lease recovery; when
+   * it updates no row, another owner holds the lease, which is counted and logged as {@code
+   * lease_lost} and no retry delay is reported.
    */
   private void release(List<Failed> failed) {
     boolean storeAvailable = true;
     for (Failed row : failed) {
       failureCounters.get(row.reason()).increment();
-      long delay = retryDelaySeconds(row.message().publishAttempts());
+      long delay = row.handedToBroker() ? retryDelaySeconds(row.message().publishAttempts()) : 0;
       String retry = "lease recovery";
       if (storeAvailable) {
         try {
@@ -604,14 +613,40 @@ public class OutboxPublisher {
 
   /**
    * A row that was not published. {@code error} is the exception of a failed send, null for a
-   * broker answer (nack, return) or a confirm timeout.
+   * broker answer (nack, return) or a confirm timeout. {@code handedToBroker} is false for a row
+   * that never reached the broker (no channel, or an earlier send of the batch failed): it is due
+   * again at once instead of after its backoff. The row whose own send threw counts as handed over,
+   * although it may not have reached the broker, because its failure may be specific to it.
    */
   private record Failed(
-      OutboxMessage message, PublishFailure reason, String cause, String detail, Throwable error) {
+      OutboxMessage message,
+      PublishFailure reason,
+      String cause,
+      String detail,
+      Throwable error,
+      boolean handedToBroker) {
 
+    /** A row the broker answered with a failure (nack, return) or did not confirm in time. */
+    static Failed answered(
+        OutboxMessage message, PublishFailure reason, String cause, String detail) {
+      return new Failed(message, reason, cause, detail, null, true);
+    }
+
+    /** The row whose own send threw: its failure may be specific to it, so it keeps the backoff. */
     static Failed sendFailed(OutboxMessage message, AmqpException failure, String detail) {
       return new Failed(
-          message, PublishFailure.SEND_FAILED, failure.getClass().getName(), detail, failure);
+          message, PublishFailure.SEND_FAILED, failure.getClass().getName(), detail, failure, true);
+    }
+
+    /** A row never handed to the broker because of {@code failure}. */
+    static Failed neverSent(OutboxMessage message, AmqpException failure, String detail) {
+      return new Failed(
+          message,
+          PublishFailure.SEND_FAILED,
+          failure.getClass().getName(),
+          detail,
+          failure,
+          false);
     }
   }
 
@@ -621,7 +656,7 @@ public class OutboxPublisher {
       String detail = rootCauseMessage(failure);
       List<Failed> failed = new ArrayList<>(rows.size());
       for (OutboxMessage row : rows) {
-        failed.add(Failed.sendFailed(row, failure, detail));
+        failed.add(Failed.neverSent(row, failure, detail));
       }
       return new BatchSend(List.of(), failed, true);
     }
