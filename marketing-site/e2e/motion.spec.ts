@@ -235,6 +235,18 @@ test.describe('page-level motion control', () => {
     expect(await heroState(page)).toBe('playing');
   });
 
+  test('givenReducedMotionAndExplicitPlay_whenThePagePauseIsSetAndReleased_thenTheFigureResumes', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/');
+    await waitForState(page, 'rest');
+    await hero(page).locator('[data-action="toggle"]').click();
+    await waitForState(page, 'playing');
+    await pageControl(page).click();
+    expect(await heroState(page)).toBe('paused');
+    await pageControl(page).click();
+    expect(await heroState(page)).toBe('playing');
+  });
+
   // A guard rather than a red test: it passes before and after the review fixes.
   test('givenExplicitPlayUnderPagePauseInterruptedByAHiddenTab_whenThePagePauseIsReleased_thenTheFigurePlays', async ({ page }) => {
     await page.goto('/');

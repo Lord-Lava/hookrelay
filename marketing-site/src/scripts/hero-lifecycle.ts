@@ -168,7 +168,7 @@ class HeroLifecycle extends HTMLElement {
         this.pausedBy = 'page';
       }
     } else if (!state.paused && previous.paused && (this.pausedBy === 'page' || this.pausedBy === 'auto')) {
-      if (this.inView && !state.hidden && !state.reduced) this.resume();
+      if (this.inView && !state.hidden) this.resume();
       else this.pausedBy = 'auto';
     }
     // 4. A hidden tab pauses and resumes, never against 1 to 3.
