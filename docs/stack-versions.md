@@ -85,6 +85,21 @@ site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sampl
 | Wrangler | 4.173.1 | Cloudflare's CLI (MIT OR Apache-2.0), the only dependency of `docs-site/deploy/` (step DD.5), with its own lock file (136 entries from `https://registry.npmjs.org/`, sha512 integrity) and `.nvmrc` (Node.js 26.15.0, npm 11.21.3). Installed only by the deploy jobs of `docs-deploy.yml` with `npm ci --ignore-scripts` (its three install scripts, of `esbuild`, `workerd` and `fsevents`, never run) and called by path from an empty working directory; it uploads the checked tree and runs nothing else. Admission: [dependency-review.md](dependency-review.md), "Developer documentation deploy: Wrangler". `engines.node >=22.19.0`. |
 | Go (docs samples) | 1.27.5 | `golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1` (multi-platform index, resolved 2026-12-12; Alpine 3.25.0, no HIGH or CRITICAL Trivy finding), the toolchain of the Go verification sample; runs with `--network none`, never shipped. |
 
+
+## Marketing site (step MW.2 of the marketing website plan)
+
+`marketing-site/package.json` pins every dependency exactly, and every entry of
+`marketing-site/package-lock.json` equals an entry `docs-site/package-lock.json` already admits
+(version, resolved URL and integrity; `marketing-site/scripts/check-lock.ts`). The site therefore
+uses the rows above and below: Node.js 26.15.0 and npm 11.21.3 (`marketing-site/.nvmrc`, `engines`,
+`packageManager`), Astro 7.5.1, TypeScript 5.9.3, ESLint 10.17.0 (the docs site's line), Lighthouse
+13.8.0 and Playwright 1.65.2 with the same Playwright image (`marketing-site/scripts/e2e-in-container.sh`).
+Its lock-file inventory (`scripts/marketing-site-sbom.sh`) and built-output secret scan
+(`scripts/marketing-site-secret-scan.sh`) use the pinned Trivy image. `scripts/check-stack-versions.py`
+requires every one of them to agree with these rows. The font subsets are built with Debian 13's
+`python3-fonttools` and `python3-brotli` in a digest-pinned Python image
+(`marketing-site/tools/fonts/build-fonts.sh`), build-time tools recorded in
+[dependency-review.md](dependency-review.md) ("Marketing site").
 ## Quality and supply-chain tooling
 
 | Tool | Version | Purpose |
@@ -94,7 +109,7 @@ site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sampl
 | Testcontainers | 2.0.5 | Integration test containers for PostgreSQL and RabbitMQ. Managed by the Spring Boot 4.1.2 BOM (`org.testcontainers:testcontainers:2.0.5` in `gradle.lockfile`); not pinned separately. |
 | OWASP Dependency-Check Gradle plugin | 13.0.0 | SCA scan; fail on CVSS >= 7.0 in the configured audit task. |
 | CycloneDX Gradle plugin | 3.6.1 | Generate a resolved dependency SBOM. |
-| Trivy | 0.76.2 | Container image and repository secret scan; official image pinned by digest in `scripts/scan-containers.sh` (the CI cache key in `verify.yml` uses the same version) and, with the same digest, in `scripts/frontend-sbom.sh` (the dashboard's lock-file inventory), `scripts/docs-site-sbom.sh` (the documentation site's) and `scripts/docs-site-secret-scan.sh` (the secret scan of the uploaded documentation tree, step DD.5). |
+| Trivy | 0.76.2 | Container image and repository secret scan; official image pinned by digest in `scripts/scan-containers.sh` (the CI cache key in `verify.yml` uses the same version) and, with the same digest, in `scripts/frontend-sbom.sh` (the dashboard's lock-file inventory), `scripts/docs-site-sbom.sh` (the documentation site's) and `scripts/docs-site-secret-scan.sh` (the secret scan of the uploaded documentation tree, step DD.5), and in `scripts/marketing-site-sbom.sh` and `scripts/marketing-site-secret-scan.sh` (the marketing site's, step MW.2). |
 
 ## Monitoring images (deployment hosts and the Compose observability profile)
 
