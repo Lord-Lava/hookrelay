@@ -84,6 +84,25 @@ test('givenAnswerPattern_whenChanged_thenTheRunFollowsIt', async ({ page }) => {
   await expect(sim(page).locator('[data-sim-step]')).toHaveText(/^Step (\d+) of \1$/);
 });
 
+// Plan MW.3 acceptance criterion 2: the 429 answer follows the published retry-after claim. The
+// endpoint asks for a one-hour wait each time, and each retry waits that hour, as the narration says.
+test('givenAn429AnswerAskingForAnHour_whenSimulated_thenEachRetryWaitsTheRequestedHour', async ({ page }) => {
+  await open(page);
+  await sim(page).locator('[data-sim-answers] select').selectOption('always429');
+  while ((await sim(page).locator('[data-action="previous"]').getAttribute('aria-disabled')) !== 'true') await sim(page).locator('[data-action="previous"]').click();
+  const told: string[] = [];
+  for (;;) {
+    told.push(...await narration(page).locator('li').allTextContents());
+    if ((await sim(page).locator('[data-action="next"]').getAttribute('aria-disabled')) === 'true') break;
+    await sim(page).locator('[data-action="next"]').click();
+  }
+  const raised = told.filter((line) => line.startsWith('The response asked for a wait of 1 h, so the wait is '));
+  expect(raised.length, told.join('\n')).toBeGreaterThan(0);
+  // Never a wait shorter than the hour asked for, except where the cycle's deadline shortens it.
+  for (const line of raised) expect(line).toMatch(/so the wait is (?:[1-9]\d* h(?: \d+ min)?|\d+ d.*)\.$/);
+  expect(told.some((line) => /\b429\b/.test(line)), 'the 429 answers are narrated').toBe(true);
+});
+
 // ==================== STEPS AND PLAYBACK ====================
 
 test('givenStepControls_whenUsed_thenTheStepMovesTheTimelineFollowsAndTheStepIsAnnounced', async ({ page }) => {
