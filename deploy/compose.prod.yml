@@ -397,12 +397,20 @@ services:
     volumes:
       # Rendered by deploy/keycloak/bin/render-realm.py (deploy.sh) from deploy/keycloak/realm/; no secret.
       - ${HOOKRELAY_RUNTIME_DIR:?set the runtime directory}/keycloak-import:/opt/keycloak/data/import:ro
+    # /health/ready holds Keycloak's database check (health-enabled and metrics-enabled, both build
+    # options of deploy/keycloak/Dockerfile). While the database is unreachable the check hangs past the
+    # 3-second timeout and later answers 503, so three failed checks in a row mark the container
+    # unhealthy at most 54 seconds after the loss (39 to 54 s while the check hangs; 49 s measured
+    # locally with 26.8.2), where 20 retries kept it healthy through the five-minute loss of game day
+    # 2026-12-14, S-A2. Start-up is the start period's, checked every 5 seconds; with
+    # the retries it outlasts deploy.sh's `up --wait --wait-timeout 300` (scripts/verify-compose-prod.py).
     healthcheck:
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
       interval: 15s
       timeout: 3s
-      retries: 20
-      start_period: 120s
+      retries: 3
+      start_period: 300s
+      start_interval: 5s
     deploy:
       resources:
         limits:
