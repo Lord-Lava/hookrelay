@@ -1,20 +1,24 @@
 // Renders the shared Open Graph image (plan 12.2: rendered in the pinned Playwright image from an
 // HTML template, 1200 x 630, text from the registry): the category label, the product name with its
-// mark, and the headline (one sentence a line), in the dark theme's colours and the self-hosted sans face. Writes
-// public/og/default.png, or with --check renders to a temporary file and fails unless it equals the
-// committed image byte for byte (the e2e job runs the check, so the image never drifts from the
-// registry, the tokens or the fonts). Run in the container: scripts/og-in-container.sh [--check].
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+// mark, and the headline (one sentence a line), in the dark theme's colours and the self-hosted sans
+// face. Writes public/og/default.png and tools/og/default.inputs.sha256, the SHA-256 of everything
+// the image is rendered from (the template with the registry strings, tokens, font and mark inlined,
+// the Playwright version and the pinned image). --check recomputes that hash and fails when it
+// differs from the recorded one, so the image cannot drift from the registry, the tokens or the
+// fonts; it renders nothing, so its result does not depend on the machine's rasteriser (pixels
+// differ between arm64 and amd64 Chromium). Render: scripts/og-in-container.sh; check (in the
+// gates, no browser): node scripts/og.ts --check.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { chromium } from 'playwright-core';
+import { createHash } from 'node:crypto';
 import { brand, openGraph } from '../src/config/site.ts';
 import { hero } from '../src/content/home.ts';
 import { resolve, themes } from './lib-tokens.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
 const OUTPUT = path.join(SITE, 'public', openGraph.image);
+const RECORD = path.join(SITE, 'tools', 'og', 'default.inputs.sha256');
 
 function escape(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -44,7 +48,15 @@ h1 { margin: 16px 0 0; font-size: 80px; line-height: 1.04; font-weight: 800; let
 </body></html>`;
 }
 
+/** The SHA-256 of the image's inputs: the template, the renderer's version and its image. */
+export function inputHash(): string {
+  const playwright = JSON.parse(readFileSync(path.join(SITE, 'node_modules', 'playwright-core', 'package.json'), 'utf8')) as { version: string };
+  const image = /^image='([^']+)'$/m.exec(readFileSync(path.join(SITE, 'scripts', 'e2e-in-container.sh'), 'utf8'))?.[1] ?? '';
+  return createHash('sha256').update(template()).update(`\nplaywright-core ${playwright.version}\n${image}\n`).digest('hex');
+}
+
 export async function render(file: string): Promise<void> {
+  const { chromium } = await import('playwright-core');
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: openGraph.width, height: openGraph.height }, deviceScaleFactor: 1 });
@@ -60,15 +72,20 @@ if (import.meta.main) {
   const { values } = parseArgs({ options: { check: { type: 'boolean', default: false } } });
   if (!values.check) {
     await render(OUTPUT);
-    console.log(`og: wrote ${path.relative(SITE, OUTPUT)}`);
+    mkdirSync(path.dirname(RECORD), { recursive: true });
+    writeFileSync(RECORD, `${inputHash()}  ${path.relative(SITE, OUTPUT)}\n`);
+    console.log(`og: wrote ${path.relative(SITE, OUTPUT)} and ${path.relative(SITE, RECORD)}`);
   } else {
-    const fresh = path.join(mkdtempSync(path.join(tmpdir(), 'og-')), 'default.png');
-    await render(fresh);
-    if (!readFileSync(fresh).equals(readFileSync(OUTPUT))) {
-      writeFileSync(path.join(SITE, 'build', 'og-fresh.png'), readFileSync(fresh));
-      console.error(`og: ${path.relative(SITE, OUTPUT)} differs from a fresh render (written to build/og-fresh.png); run scripts/og-in-container.sh`);
+    let recorded: string;
+    try {
+      recorded = readFileSync(RECORD, 'utf8').split(/\s+/)[0] ?? '';
+    } catch {
+      recorded = '';
+    }
+    if (recorded !== inputHash()) {
+      console.error(`og: the inputs of ${path.relative(SITE, OUTPUT)} changed (registry, tokens, font, mark or renderer); run scripts/og-in-container.sh and commit both files`);
       process.exit(1);
     }
-    console.log(`og: ${path.relative(SITE, OUTPUT)} equals a fresh render`);
+    console.log(`og: ${path.relative(SITE, OUTPUT)} was rendered from the current inputs`);
   }
 }

@@ -18,8 +18,9 @@ name: Marketing site gates
 # inventory (pinned Trivy; not attested). marketing-site-e2e serves the build with its _headers and
 # runs axe (both themes), CSP-violation, foreign-request, reflow, text-enlargement, zoom, keyboard,
 # theme, font, copy and byte-budget checks in Chromium, Firefox and WebKit (and Firefox with a doubled
-# reader text size), checks that the committed Open Graph image equals a fresh render, then runs
-# Lighthouse on every page after a self-test that must fail an over-budget page.
+# reader text size), then runs Lighthouse on every page after a self-test that must fail an
+# over-budget page. The gates include the Open Graph check: the committed image's recorded input hash
+# must equal the hash of its current inputs (no rendering in CI, so no rasteriser differences).
 on:
   workflow_call:
 permissions:
@@ -67,7 +68,7 @@ jobs:
         run: scripts/run-in-container.sh test
       - name: Build the site (static output and the CSP check of every page)
         run: npm run build
-      - name: Copy registry, forbidden phrases, programme statements, code provenance, glyphs, publication scan, metadata, ledger, links, CSP, lock and contract manifest gates
+      - name: Copy registry, forbidden phrases, programme statements, code provenance, glyphs, publication scan, metadata, ledger, Open Graph inputs, links, CSP, lock and contract manifest gates
         run: npm run gates
       - name: Rebrand rehearsal (a sentinel-brand build names the current product nowhere)
         run: npm run rebrand
@@ -112,9 +113,6 @@ jobs:
           path: marketing-site/dist
       - name: Axe in both themes, CSP violations, foreign requests, reflow, text enlargement, zoom, keyboard, theme, fonts, copy and budgets in Chromium, Firefox and WebKit
         run: scripts/e2e-in-container.sh
-      - name: The committed Open Graph image equals a fresh render
-        if: ${{ !cancelled() }}
-        run: scripts/og-in-container.sh --check
       - name: Lighthouse scores and lab metrics on every page (self-test on an over-budget fixture first)
         if: ${{ !cancelled() }}
         run: scripts/lighthouse-in-container.sh

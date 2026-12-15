@@ -10,7 +10,10 @@
 // only), runs `astro build` there and scans every text file of the result. It fails when the old
 // brand appears, when the sentinel does not, or when the rewrite changed nothing. The only spellings
 // allowed to stay are those inside a contract listing (data-source), whose bytes are the released
-// contract's own and change only with a newer contract release.
+// contract's own and change only with a newer contract release. Binary output (the fonts and the
+// Open Graph image) and file names are not scanned: the image is covered by `og.ts --check`, whose
+// input hash includes the brand strings, so a rebrand fails the gates until the image is rendered
+// again.
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
