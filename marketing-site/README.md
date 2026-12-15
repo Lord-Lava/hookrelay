@@ -83,7 +83,8 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
      stopped, and a pause that suppressed a one-time autoplay uses it up;
   3. a component's own Pause: only its own Play resumes it;
   4. hidden tab and off screen: automatic pause and resume, never against 1 to 3.
-  CSS animations pause, and the shared `--hr-duration-*` tokens are zero, through
+  CSS animations (decoration only, never needed to reveal content: a paused one stays on its first
+  keyframe) pause, and the shared `--hr-duration-*` tokens are zero, through
   `html[data-motion-paused]` (`src/styles/base.css`, `src/styles/tokens.css`). The choice lasts
   as long as the page. `/how-it-works/` shows Figure 1 statically, without its script.
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product

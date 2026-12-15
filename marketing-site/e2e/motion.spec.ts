@@ -221,6 +221,21 @@ test.describe('page-level motion control', () => {
     expect(await heroState(page)).toBe('playing');
   });
 
+  test('givenReducedMotionAndExplicitPlay_whenTabHiddenAndVisible_thenTheFigureResumes', async ({ page }) => {
+    // Under reduced motion nothing autoplays, but the visitor's own Play still plays (in steps
+    // without tweening), and a hidden tab pauses and resumes it like any other playback.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/');
+    await waitForState(page, 'rest');
+    await hero(page).locator('[data-action="toggle"]').click();
+    await waitForState(page, 'playing');
+    await setVisibility(page, 'hidden');
+    expect(await heroState(page)).toBe('paused');
+    await setVisibility(page, 'visible');
+    expect(await heroState(page)).toBe('playing');
+  });
+
+  // A guard rather than a red test: it passes before and after the review fixes.
   test('givenExplicitPlayUnderPagePauseInterruptedByAHiddenTab_whenThePagePauseIsReleased_thenTheFigurePlays', async ({ page }) => {
     await page.goto('/');
     await waitForState(page, 'playing', 10_000);
@@ -377,6 +392,8 @@ test.describe('page-level motion control', () => {
     await waitForRewind(page);
     const detached = await page.evaluateHandle(() => {
       const element = document.querySelector<HTMLElement>('hero-lifecycle')!;
+      // Removed during the rewind itself (asserted in the same task).
+      if (element.dataset.phase !== 'rewind') throw new Error('the rewind ended before the removal');
       element.remove();
       return element;
     });

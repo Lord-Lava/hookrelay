@@ -180,9 +180,13 @@ class HeroLifecycle extends HTMLElement {
     }
   }
 
-  /** Whether an automatic pause (hidden tab, off screen) may end now: no page-level pause, or an explicit Play under it. */
+  /**
+   * Whether an automatic pause (hidden tab, off screen) may end now: no page-level pause, or an
+   * explicit Play under it. Reduced motion does not stop it: under reduced motion the figure only
+   * plays after the visitor's own Play (in steps without tweening), and that playback resumes too.
+   */
   private mayRun(): boolean {
-    return !motion().state.reduced && (!motion().state.paused || this.override);
+    return !motion().state.paused || this.override;
   }
 
   private resume(): void {

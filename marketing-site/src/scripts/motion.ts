@@ -12,7 +12,7 @@
 // 2. Page-level pause: every running animation stops where it is and nothing autoplays. A
 //    component's own explicit Play is still honoured (an explicit user request for that one
 //    component); it does not clear the page-level pause, and pausing the page again stops it.
-//    Releasing the page-level pause resumes only what the page-level pause stopped.
+//    Releasing the page-level pause resumes what it stopped (and what rule 4 stopped meanwhile).
 // 3. A component's own Pause: it stays paused until its own Play; releasing the page-level pause,
 //    the tab becoming visible again or the component scrolling back into view never resumes it.
 // 4. Hidden tab and off-screen: running animations pause and resume automatically, but never
@@ -21,7 +21,8 @@
 //    they stopped meanwhile.
 // One-time starts (the hero's single autoplay): a page-level pause that suppressed one uses it up,
 // so releasing the pause later never starts a surprise playback.
-// CSS animations (nonessential emphasis) follow through html[data-motion-paused]: base.css sets
+// CSS animations follow through html[data-motion-paused]; they may only decorate, never reveal
+// content, because a paused entry animation stays on its first keyframe. base.css sets
 // animation-play-state: paused everywhere and tokens.css zeroes the --hr-duration-* tokens, so
 // transitions built on them stop moving too, while the page-level pause is on.
 // The state is not stored: it lasts as long as the page (pending decision 205).
