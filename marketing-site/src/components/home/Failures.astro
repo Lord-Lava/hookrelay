@@ -40,11 +40,13 @@ import { failures as f } from '../../content/home.ts';
   @media (min-width: 64em) {
     .failures__grid {
       grid-template-columns: repeat(12, minmax(0, 1fr));
-      align-items: center;
+      align-items: start;
     }
 
+    /* The record lines up with the lead, under the heading's first line. */
     .failures__shot {
       grid-column: 1 / span 7;
+      margin-block-start: var(--hr-space-4);
     }
 
     .failures__text {

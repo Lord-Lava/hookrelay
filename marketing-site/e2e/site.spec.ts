@@ -393,7 +393,7 @@ test.describe('copy and figures', () => {
         const frame = svg.getBoundingClientRect();
         for (const text of svg.querySelectorAll('text')) {
           const box = text.getBoundingClientRect();
-          if (box.width > 0 && (box.left < frame.left - 0.5 || box.right > frame.right + 0.5)) problems.push(`outside the figure: ${text.textContent}`);
+          if (box.width > 0 && (box.left < frame.left - 0.5 || box.right > frame.right + 0.5 || box.top < frame.top - 0.5 || box.bottom > frame.bottom + 0.5)) problems.push(`outside the figure: ${text.textContent}`);
         }
         return problems;
       });
