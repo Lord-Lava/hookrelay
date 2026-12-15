@@ -1,0 +1,191 @@
+---
+// /playground: the page MW.3 fills with the delivery simulator and the offline signature lab. MW.2
+// gives it its real structure and static content: what each scenario covers, the published retry
+// policy (Figure 3) and the receiver contract's known-answer vectors. No control on this page
+// pretends to work; the slots for MW.3's components are empty and hidden.
+import Base from '../layouts/Base.astro';
+import ClaimText from '../components/ClaimText.astro';
+import Listing from '../components/Listing.astro';
+import Panel from '../components/Panel.astro';
+import RetryTimeline from '../components/RetryTimeline.astro';
+import '../styles/figures.css';
+import { chrome } from '../content/chrome.ts';
+import { retries, signing } from '../content/home.ts';
+import { playgroundPage as p } from '../content/pages.ts';
+import { opensslExample, vectorA, vectorB } from '../content/vectors.ts';
+
+const a = vectorA();
+const b = vectorB();
+const openssl = opensslExample();
+const v = signing.vectorFields;
+---
+
+<Base title={p.title.text} description={p.meta.text}>
+  <div class="wrap">
+    <header class="page-head">
+      <h1 class="display-1 page-title">{p.heading.text}</h1>
+      <p class="lead">{p.lead.text}</p>
+      <p class="pg__status" role="note">{p.status.text}</p>
+    </header>
+
+    <section class="pg__section" id="scenarios" aria-labelledby="scenarios-heading">
+      <h2 id="scenarios-heading">{p.scenariosTitle.text}</h2>
+      <ol class="pg__scenarios">
+        {p.scenarios.map((scenario, index) => (
+          <li>
+            <span class="pg__n">{chrome.numerals[index]!.text}</span>
+            <div>
+              <h3>{scenario.title.text}</h3>
+              <p>{scenario.text.kind === 'claim' ? <ClaimText id={scenario.text.id!} /> : scenario.text.text}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <div data-slot="simulator" hidden></div>
+    </section>
+
+    <section class="pg__section" id="retry-policy" aria-labelledby="policy-heading">
+      <h2 id="policy-heading">{p.policyTitle.text}</h2>
+      <Panel as="figure" number={retries.figureLabel.text} title={retries.figureTitle.text} titleId="fig3-title">
+        <div class="pg__stage"><RetryTimeline /></div>
+      </Panel>
+    </section>
+
+    <section class="pg__section" id="signature-lab" aria-labelledby="lab-heading">
+      <h2 id="lab-heading">{p.labTitle.text}</h2>
+      <p class="pg__lead"><ClaimText id={p.labLead.id!} /></p>
+      <div class="pg__lab">
+        <Panel title={p.vectorsTitle.text} tag={signing.vectorNote.text} titleId="vectors-title">
+          <dl class="vectors">
+            <div><dt>{v.secret.text}</dt><dd><code>{a.secret}</code></dd></div>
+            <div><dt>{v.id.text}</dt><dd><code>{a.id}</code></dd></div>
+            <div><dt>{v.timestamp.text}</dt><dd><code>{a.timestamp}</code></dd></div>
+            <div><dt><span>{p.vectorA.text}</span>: <span>{v.body.text}</span></dt><dd><code>{a.body}</code></dd></div>
+            <div><dt><span>{p.vectorA.text}</span>: <span>{v.signature.text}</span></dt><dd><code>{a.signature}</code></dd></div>
+            <div><dt><span>{p.vectorB.text}</span>: <span>{v.body.text}</span></dt><dd><code>{b.body}</code></dd></div>
+            <div><dt><span>{p.vectorB.text}</span>: <span>{v.signature.text}</span></dt><dd><code>{b.signature}</code></dd></div>
+          </dl>
+        </Panel>
+        <Panel title={p.opensslTitle.text} tag={p.opensslTag.text} titleId="openssl-title">
+          <Listing id="listing-openssl" lines={openssl} language="shell" label={p.opensslTitle.text} copyText={`${openssl.join('\n')}\n`} source="docs/receiving-webhooks.md" />
+        </Panel>
+      </div>
+      <div data-slot="signature-lab" hidden></div>
+    </section>
+  </div>
+</Base>
+
+<style>
+  .page-title {
+    font-size: clamp(2.25rem, 1.2rem + 3.6vw, 4.25rem);
+  }
+
+  .pg__status {
+    margin-block-start: var(--hr-space-6);
+    padding: var(--hr-space-4) var(--hr-space-5);
+    max-inline-size: 44em;
+    border-radius: var(--hr-radius-panel);
+    background: var(--hr-color-surface-raised);
+    box-shadow: inset 4px 0 0 var(--hr-color-border-control);
+    font-size: var(--hr-text-sm);
+    color: var(--hr-color-text-secondary);
+  }
+
+  .pg__section {
+    margin-block-start: var(--hr-space-16);
+  }
+
+  .pg__section > h2 {
+    margin-block-end: var(--hr-space-6);
+    font-size: var(--hr-text-display-3);
+    letter-spacing: -0.015em;
+  }
+
+  .pg__scenarios {
+    display: grid;
+    padding: 0;
+    list-style: none;
+    border-block-start: 1px solid var(--hr-color-border-strong);
+  }
+
+  .pg__scenarios li {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--hr-space-4);
+    padding-block: var(--hr-space-5);
+    border-block-end: 1px solid var(--hr-color-border-subtle);
+  }
+
+  /* The narrowest pages (enlarged text; base.css): the numeral sits above its scenario, so the
+     scenario's longest word has the full width. */
+  @container page (max-width: 15rem) {
+    .pg__scenarios li {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .pg__scenarios h3 {
+    font-size: var(--hr-text-lead);
+  }
+
+  .pg__scenarios p {
+    margin-block-start: var(--hr-space-1);
+    max-inline-size: 44em;
+    color: var(--hr-color-text-secondary);
+  }
+
+  .pg__n {
+    display: grid;
+    place-items: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border-radius: var(--hr-radius-full);
+    box-shadow: inset 0 0 0 1px var(--hr-color-text-tertiary);
+    font-family: var(--hr-font-mono);
+    font-size: var(--hr-text-xs);
+  }
+
+  .pg__stage {
+    padding: var(--hr-space-5) var(--hr-space-4) var(--hr-space-4);
+  }
+
+  .pg__lead {
+    margin-block-end: var(--hr-space-6);
+    max-inline-size: 40em;
+    color: var(--hr-color-text-secondary);
+  }
+
+  .pg__lab {
+    display: grid;
+    gap: var(--hr-space-6) var(--hr-gutter);
+  }
+
+  .vectors > div {
+    display: grid;
+    gap: var(--hr-space-1);
+    padding: var(--hr-space-3) var(--hr-space-5);
+    border-block-end: 1px solid var(--hr-color-border-subtle);
+  }
+
+  .vectors > div:last-child {
+    border-block-end: 0;
+  }
+
+  .vectors dt {
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  .vectors code {
+    display: block;
+    overflow-wrap: anywhere;
+    color: var(--hr-color-code-string);
+  }
+
+  @container page (min-width: 64rem) {
+    .pg__lab {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+    }
+  }
+</style>

@@ -1,0 +1,128 @@
+# Marketing site
+
+The marketing website (MW.2 of the marketing website plan): Astro static output, TypeScript strict,
+plain CSS from one token file (`src/styles/tokens.css`, replaced by MW.1's generated tokens),
+vanilla custom elements, no third-party request, and the CSP `script-src 'self'; style-src 'self';
+font-src 'self'` without hashes or `unsafe-*`. Every page is `noindex`. Nothing deploys it (MW.5).
+
+## Routes
+
+`/`, `/how-it-works/`, `/playground/`, `/security/`, `/early-access/` (the waitlist page; every call to
+action leads to `/early-access/#waitlist`; its form is visibly disabled and sends nothing until MW.4),
+`/design-partners/`, `/faq/`, `/privacy/` and `/terms/` (status pages, not legal documents), `/404`,
+`/robots.txt`, `/third-party-notices.txt`. Routes live in `src/config/site.ts`.
+
+## Rules
+
+- **Brand.** The product name, wordmark text, domain and links live in `src/config/site.ts` only (the
+  seam MW.1 generates from `brand/brand.json`); the mark is the one SVG `src/assets/brand/mark.svg`,
+  and the favicon is built from it. Both are provisional.
+- **Contract.** Claims, samples and test vectors are read from `contract/`, a byte-for-byte copy of
+  the files of the release tag in `contract-ref.json` (`MARKETING_CONTRACT_REF`, now `v0.3.2`).
+  `node scripts/sync-contract.ts` rewrites it from the tag; `--check` compares it with the tag (CI);
+  `--verify-manifest` checks the recorded SHA-256 sums offline.
+- **Claims.** Reliability statements render a published claim verbatim (`ClaimText`). Every other
+  string is an entry of a copy module (`src/content/*.ts`) that names the claims it rests on;
+  `scripts/check-copy.ts` fails when a built page shows any text outside that registry, SVG labels,
+  captions, metadata and attributes included.
+- **Programme statements** (access, invitations, the beta, prices, design-partner terms) are the
+  maintainer's decided sentences in `programme-statements.json` (decision MW-Q32), rendered only
+  through `ProgrammeText`; `scripts/check-programme.ts` fails on any such wording elsewhere.
+- **Forbidden phrases** (plan A.3.2) are checked over every built page, its stylesheets and scripts
+  (`scripts/check-forbidden.ts`, `scripts/check-assets.ts`) and over the copy registry itself
+  (`test/registry.test.ts`).
+- **Ledger.** `ledger.json` maps every FORBIDDEN and QUALIFIED row of the claims ledger to the rules,
+  claims or programme statements that enforce it and gives every page its rows (or `utility`);
+  `allowed-phrases.json` registers honest negatives verbatim. `scripts/check-ledger.ts` checks both.
+- **Listings** are verbatim excerpts of the contract's documentation samples; long lines scroll.
+  `scripts/check-code.ts` fails unless every listing names its contract file (`data-source`) and
+  shows contiguous lines of it, or is an allowlisted, labelled illustration (`data-illustrative`)
+  with its exact lines; the copy button's text (`data-copy`) is checked on its own against the same
+  file and the shown lines.
+- **Glyphs.** `scripts/check-glyphs.ts` fails when a page shows a character the self-hosted font
+  subsets do not map (`tools/fonts/coverage.txt`).
+- **Publication scan.** `scripts/check-publication.ts` covers every COPY-4 category (internal paths,
+  ADR, step and decision identifiers, internal hosts, IP literals, secret shapes, unpublished email
+  addresses, provider and region names outside `/privacy`) in every built file, with fixtures per
+  category; `../scripts/marketing-site-secret-scan.sh dist` runs Trivy's secret scanner as well.
+- **Metadata.** `/.well-known/security.txt`, Open Graph tags with one shared image (`scripts/og.ts`,
+  rendered in the pinned Playwright image; `npm run gates` checks it against its recorded inputs
+  and SHA-256, without a browser), JSON-LD limited to Organization, WebSite and BreadcrumbList, robots.txt and the
+  noindex meta, and the preview form (`method="dialog"`, so it can never send what is typed):
+  `scripts/check-metadata.ts`.
+- **Layout.** Every width breakpoint is a container query in rem on the body, so enlarged text moves
+  the layout to its narrower arrangement as a narrower window does. The e2e layout tests check eight
+  widths (320 to 1440 px) at the default size, with 200 % text and with Firefox's reader text size
+  doubled, and browser zoom of 200 and 400 %. They fail on page overflow, on content clipped on
+  either axis and on scrolling regions that are not named and focusable.
+- **Deployment.** Local builds and CI use the placeholder origin `https://marketing-site.invalid`.
+  Any preview or production deployment (MW.5) must run `npm run check:deployment` before it uploads
+  `dist/`. That gate fails on a placeholder or reserved origin or contact, and while
+  `securityTxt.contactApproved` in `src/config/site.ts` is false. The maintainer sets it once the
+  reporting route is decided (decisions 168 and 173).
+- **Rebrand.** `npm run rebrand` builds a sentinel-brand copy and fails on any old spelling in it.
+- **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
+  screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
+  capture will go in MW.7; dashboard captures are dark-first (decision 105).
+
+## CI
+
+Verify calls `.github/workflows/marketing-site-gates.yml` (read-only, no secrets) on every full run
+and for changes to the site's copy or its shared inputs (`scripts/classify-changes.py`,
+`marketing_site`), and the required `build` check needs it, except when Verify runs under Release.
+
+## Dependency updates
+
+The site admits no package of its own: every entry of `package-lock.json` must equal the entry
+docs-site has admitted (decisions 134 and 175; `scripts/check-lock.ts`, in `npm run gates`). A
+change to `docs-site/package-lock.json`, including a Dependabot update, therefore changes this lock
+in the same pull request:
+
+1. Update `docs-site/` and review the change as `docs/dependency-review.md` requires.
+2. Make the same change here with the pinned Node.js and `NPM_CONFIG_USERCONFIG=/dev/null`. For a
+   direct dependency, make the same `package.json` edit and run `npm install --ignore-scripts`. For
+   a transitive one (a lock-only update), run `npm update --ignore-scripts <package>`. Either way the
+   shared entries must end with the same version, resolved URL and integrity as docs-site's.
+3. Run `npm run gates`. A failure names each entry and the version docs-site has.
+
+A Dependabot pull request for docs-site alone fails the required `build` check on lock parity until
+this lock follows; push the marketing change to the same branch. A Dependabot pull request for
+`/marketing-site` alone fails in the same way until docs-site has admitted the same entries; close
+it, or let it follow the docs-site update. Do not relax the check.
+
+## Commands
+
+Run with the pinned Node.js 26.15.0 and the user npm configuration disabled (as docs-site does):
+
+```sh
+export NPM_CONFIG_USERCONFIG=/dev/null ASTRO_TELEMETRY_DISABLED=1
+npm ci --ignore-scripts
+npm run build                 # dist/ and the CSP check of every page
+npm run typecheck             # astro check and tsc
+npm run gates                 # copy, forbidden, programme, code, glyphs, publication, metadata, ledger, links, CSP, lock, manifest
+npm run rebrand               # the rebrand rehearsal (a sentinel-brand build)
+npm run check:deployment      # the deploy gate: fails on a placeholder origin or contact, or an unapproved contact
+npm run preview               # serves dist/ with public/_headers and gzip on http://127.0.0.1:4322/
+scripts/run-in-container.sh lint test     # ESLint and the unit tests, offline, read-only (Docker)
+scripts/e2e-in-container.sh               # Playwright: Chromium, Firefox, WebKit (Docker)
+scripts/lighthouse-in-container.sh        # Lighthouse self-test, then every page (Docker)
+scripts/render-in-container.sh OUT_DIR    # review renders, both themes, four widths and 200 % text (Docker)
+scripts/record-in-container.sh OUT_DIR    # review screen recordings (Docker)
+tools/fonts/build-fonts.sh                # rebuilds the font subsets, offline second stage, reproducible (Docker)
+scripts/og-in-container.sh [--check]      # renders (or checks) the Open Graph image (Docker)
+../scripts/marketing-site-secret-scan.sh dist   # Trivy secret scan of the build (Docker)
+../scripts/marketing-site-sbom.sh               # CycloneDX lock-file inventory (Docker)
+node scripts/contrast-report.ts           # regenerates docs/contrast.md
+```
+
+The container scripts need an installed tree for Linux with glibc. On macOS install one beside the
+host's tree and pass it in, as docs-site's README describes:
+
+```sh
+mkdir -p build/linux-tree && cp package.json package-lock.json .npmrc build/linux-tree/
+(cd build/linux-tree && npm ci --ignore-scripts --os=linux --cpu=arm64 --libc=glibc --engine-strict=false)
+export MARKETING_CONTAINER_NODE_MODULES="$PWD/build/linux-tree/node_modules"
+```
+
+ESLint's Astro plugin runs only in that offline container (the docs-site condition D-DD32 applies).
+Records: `docs/dependency-review.md` (admission), `docs/contrast.md` (contrast of both themes).

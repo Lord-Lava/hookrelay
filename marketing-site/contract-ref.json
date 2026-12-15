@@ -1,0 +1,16 @@
+{
+  "$comment": "MARKETING_CONTRACT_REF (plan MW-D13): the released contract the site's claims, samples and test vectors come from. scripts/sync-contract.ts copies the files below from this tag into contract/ and records their hashes in contract/manifest.json; CI regenerates them from the tag and fails on any difference. Change the tag only in a reviewed pull request, after the release it names.",
+  "ref": "v0.3.2",
+  "files": [
+    "docs-site/claims.json",
+    "docs/receiving-webhooks.md",
+    "docs-site/samples/curl/send-event.sh",
+    "docs-site/samples/node/requests/send-event.mjs",
+    "docs-site/samples/node/verify.mjs",
+    "docs-site/samples/node/receiver.mjs",
+    "docs-site/samples/python/verify.py",
+    "docs-site/samples/go/verify.go",
+    "docs-site/samples/java/WebhookVerifier.java",
+    "docs-site/samples/shell/verify.sh"
+  ]
+}

@@ -1,0 +1,516 @@
+---
+// Figure 1, the delivery lifecycle: the static final frame of the hero (plan 8.1; design feedback
+// 2026-12-15, section 3). It is also the no-JavaScript and reduced-motion rendering; MW.3 animates
+// the same drawing and fills the controls slot. The overview tells one story (your app, durable
+// acceptance, signed deliveries, success / retry / dead letter, manual replay); HTTP statuses,
+// waits, signing and webhook-id details sit in a detail layer that the "Show technical details"
+// switch reveals (a native checkbox, so it works without JavaScript), and the full text is in the
+// transcript. Two compositions of one drawing language: a wide one with endpoint lanes (routes at
+// 0 and 45 degrees only) and a stacked one for narrow screens. Endpoints are identified by position
+// and letter, never by colour. All text comes from src/content/home.ts.
+import Glyph from './figure/Glyph.astro';
+import Step from './figure/Step.astro';
+import StatusGlyph from './StatusGlyph.astro';
+import { lifecycle } from '../content/home.ts';
+import { chrome } from '../content/chrome.ts';
+
+const l = lifecycle.labels;
+---
+
+<figure class="instrument" aria-labelledby="fig1-title">
+  <div class="instrument__bar">
+    <p class="instrument__label">
+      <span class="instrument__number">{lifecycle.figureLabel.text}</span>{' '}
+      <span id="fig1-title" class="instrument__title">{lifecycle.title.text}</span>
+    </p>
+    <ul class="instrument__legend" aria-label={chrome.legend.text}>
+      <li><StatusGlyph kind="delivered" />{l.delivered.text}</li>
+      <li><StatusGlyph kind="retry" />{l.retryScheduled.text}</li>
+      <li><StatusGlyph kind="dead" />{l.deadLettered.text}</li>
+    </ul>
+    <span class="instrument__tag">{lifecycle.tag.text}</span>
+  </div>
+
+  <div class="instrument__stage">
+    <svg class="fig fig--wide" viewBox="0 0 1216 352" role="img" aria-labelledby="fig1-title fig1-desc-wide">
+      <desc id="fig1-desc-wide">{lifecycle.description.text}</desc>
+
+      <g class="regions">
+        <text class="t-head" x="24" y="28">{l.yourSystem.text}</text>
+        <text class="t-head" x="240" y="28">{l.productRegion.text}</text>
+        <text class="t-head" x="808" y="28">{l.endpoints.text}</text>
+        <Step n={5} x={1052} y={24} />
+        <text class="t-head" x="1066" y="28">{l.outcome.text}</text>
+        <path class="rule" d="M24 42 H1208" />
+        <path class="rule" d="M216 42 V118 M216 262 V336" />
+        <text class="t-small detail" x="826" y="62">{l.signed.text}</text>
+      </g>
+
+      <g class="ingest">
+        <rect class="node" x="24" y="132" width="152" height="72" rx="6" />
+        <path class="node__highlight" d="M30 132.5 H170" />
+        <text class="t-title" x="40" y="162">{l.yourApp.text}</text>
+        <text class="t-mono" x="40" y="186">{l.post.text}</text>
+
+        <path class="route route--trunk" d="M176 154 H247" />
+        <polygon class="head head--trunk" points="256,154 247,149.5 247,158.5" />
+        <Step n={1} x={216} y={136} />
+
+        <path class="route route--trunk" d="M256 182 H185" />
+        <polygon class="head head--trunk" points="176,182 185,177.5 185,186.5" />
+        <text class="t-code" x="216" y="224" text-anchor="middle">{l.accepted.text}</text>
+        <Step n={3} x={216} y={244} />
+
+        <rect class="node" x="256" y="132" width="140" height="72" rx="6" />
+        <path class="node__highlight" d="M262 132.5 H390" />
+        <text class="t-title" x="272" y="162">{l.accept.text}</text>
+        <text class="t-label" x="272" y="186">{l.validate.text}</text>
+
+        <path class="route route--trunk" d="M396 152 H443" />
+        <polygon class="head head--trunk" points="452,152 443,147.5 443,156.5" />
+        <Step n={2} x={424} y={134} />
+
+        <text class="t-note" x="256" y="244">{l.storedNote1.text}</text>
+        <text class="t-note" x="256" y="262">{l.storedNote2.text}</text>
+      </g>
+
+      <g class="store">
+        <rect class="node node--store" x="452" y="58" width="200" height="212" rx="6" />
+        <path class="node__highlight" d="M458 58.5 H646" />
+        <text class="t-title" x="468" y="84">{l.postgres.text}</text>
+        <text class="t-small" x="468" y="112">{l.atAcceptance.text}</text>
+        <path class="bracket" d="M461 124 H458 V178 H461" />
+        <rect class="row" x="466" y="124" width="174" height="24" rx="3" />
+        <text class="t-mono" x="476" y="140">{l.event.text}</text>
+        <rect class="row" x="466" y="154" width="174" height="24" rx="3" />
+        <text class="t-mono" x="476" y="170">{l.publishIntent.text}</text>
+        <path class="rule rule--split" d="M464 194 H640" />
+        <text class="t-small" x="468" y="216">{l.later.text}</text>
+        <rect class="row row--later" x="466" y="228" width="174" height="24" rx="3" />
+        <text class="t-small" x="476" y="244">{l.deliveries.text}</text>
+      </g>
+
+      <g class="fanout">
+        <path class="route route--trunk" d="M652 184 H712" />
+        <Step n={4} x={680} y={166} />
+        <text class="t-small" x="662" y="208">{l.fanOut.text}</text>
+        <path class="route" d="M712 184 L796 100 H800" />
+        <path class="route" d="M712 184 H800" />
+        <path class="route" d="M712 184 L790 262 H800" />
+        <path class="rule" d="M798 142 H1208 M798 228 H1208" />
+      </g>
+
+      <g class="lanes">
+        <g class="lane" data-lane="a">
+          <path class="route" d="M808 100 H1032" />
+          <g class="bullet"><circle cx="808" cy="100" r="11" /><text x="808" y="104">A</text></g>
+          <text class="t-label" x="826" y="86">{l.endpointA.text}</text>
+          <Glyph kind="delivered" x={900} y={100} />
+          <text class="t-code detail" x="900" y="124" text-anchor="middle">{l.code200.text}</text>
+          <rect class="pill pill--delivered" x="1032" y="88" width="176" height="24" rx="12" />
+          <Glyph kind="delivered" x={1048} y={100} size={0.72} />
+          <text class="pill-text pill-text--delivered" x="1060" y="104">{l.delivered.text}</text>
+        </g>
+
+        <g class="lane" data-lane="b">
+          <path class="route" d="M808 184 H1032" />
+          <g class="bullet"><circle cx="808" cy="184" r="11" /><text x="808" y="188">B</text></g>
+          <text class="t-label" x="826" y="170">{l.endpointB.text}</text>
+          <Glyph kind="retry" x={900} y={184} />
+          <text class="t-gap detail" x="930" y="176" text-anchor="middle">{l.wait10s.text}</text>
+          <Glyph kind="retry" x={960} y={184} />
+          <text class="t-gap detail" x="990" y="176" text-anchor="middle">{l.wait1min.text}</text>
+          <Glyph kind="delivered" x={1020} y={184} />
+          <text class="t-code detail" x="900" y="208" text-anchor="middle">{l.code503.text}</text>
+          <text class="t-code detail" x="960" y="208" text-anchor="middle">{l.timeout.text}</text>
+          <text class="t-code detail" x="1020" y="208" text-anchor="middle">{l.code200.text}</text>
+          <text class="t-small detail" x="990" y="222" text-anchor="middle">{l.sameId.text}</text>
+          <rect class="pill pill--delivered" x="1032" y="172" width="176" height="24" rx="12" />
+          <Glyph kind="delivered" x={1048} y={184} size={0.72} />
+          <text class="pill-text pill-text--delivered" x="1060" y="188">{l.delivered.text}</text>
+        </g>
+
+        <g class="lane" data-lane="c">
+          <path class="route" d="M808 262 H916 L958 304 H962" />
+          <g class="bullet"><circle cx="808" cy="262" r="11" /><text x="808" y="266">C</text></g>
+          <text class="t-label" x="826" y="248">{l.endpointC.text}</text>
+          <Glyph kind="dead" x={900} y={262} />
+          <text class="t-code detail" x="900" y="286" text-anchor="middle">{l.code410.text}</text>
+          <rect class="pill pill--dead" x="1032" y="250" width="176" height="24" rx="12" />
+          <Glyph kind="dead" x={1048} y={262} size={0.72} />
+          <text class="pill-text pill-text--dead" x="1060" y="266">{l.deadCycle0.text}</text>
+
+          <Glyph kind="dead" x={970} y={304} size={0.85} />
+          <path class="route route--replay" d="M980 304 H1032" />
+          <Glyph kind="delivered" x={1020} y={304} />
+          <text class="t-code detail" x="1020" y="294" text-anchor="middle">{l.code200.text}</text>
+          <Step n={6} x={966} y={330} />
+          <text class="t-small t-accent" x="980" y="334">{l.replayCycle1.text}</text>
+          <rect class="pill pill--delivered pill--final" x="1032" y="292" width="176" height="24" rx="12" />
+          <Glyph kind="delivered" x={1048} y={304} size={0.72} />
+          <text class="pill-text pill-text--delivered" x="1060" y="308">{l.cycle1Delivered.text}</text>
+          <text class="t-small t-final" x="1120" y="334" text-anchor="middle">{l.final.text}</text>
+        </g>
+      </g>
+    </svg>
+
+    <svg class="fig fig--narrow" viewBox="0 0 360 638" role="img" aria-labelledby="fig1-title fig1-desc-narrow">
+      <desc id="fig1-desc-narrow">{lifecycle.description.text}</desc>
+
+      <rect class="node" x="12" y="12" width="156" height="60" rx="6" />
+      <text class="t-title" x="26" y="38">{l.yourApp.text}</text>
+      <text class="t-mono" x="26" y="58">{l.post.text}</text>
+      <path class="route route--trunk" d="M168 30 H185" />
+      <polygon class="head head--trunk" points="192,30 184,26 184,34" />
+      <rect class="node" x="192" y="12" width="156" height="60" rx="6" />
+      <text class="t-title" x="206" y="38">{l.accept.text}</text>
+      <text class="t-label" x="206" y="58">{l.validate.text}</text>
+      <Step n={1} x={180} y={52} />
+      {/* The 202 leaves Accept after the commit (step 2) and returns to your app (step 3). */}
+      <path class="route route--trunk" d="M232 72 V88 H60 V81" />
+      <polygon class="head head--trunk" points="60,72 56,81 64,81" />
+      <text class="t-code" x="70" y="104">{l.accepted.text}</text>
+      <Step n={3} x={176} y={100} />
+      <path class="route route--trunk" d="M270 72 V105" />
+      <polygon class="head head--trunk" points="270,112 266,104 274,104" />
+      <Step n={2} x={290} y={92} />
+      <g transform="translate(0 12)">
+
+      <rect class="node node--store" x="12" y="100" width="336" height="150" rx="6" />
+      <text class="t-title" x="26" y="124">{l.postgres.text}</text>
+      <text class="t-small" x="26" y="146">{l.atAcceptance.text}</text>
+      <rect class="row" x="26" y="154" width="140" height="22" rx="3" />
+      <text class="t-mono" x="36" y="169">{l.event.text}</text>
+      <rect class="row" x="176" y="154" width="158" height="22" rx="3" />
+      <text class="t-mono" x="186" y="169">{l.publishIntent.text}</text>
+      <path class="rule rule--split" d="M24 188 H336" />
+      <text class="t-small" x="26" y="208">{l.later.text}</text>
+      <rect class="row row--later" x="26" y="216" width="308" height="22" rx="3" />
+      <text class="t-small" x="36" y="231">{l.deliveries.text}</text>
+      <text class="t-small" x="44" y="272">{l.storedNote1.text} {l.storedNote2.text}</text>
+      <g transform="translate(0 54)">
+
+      <path class="route route--trunk" d="M30 196 V446" />
+      <text class="t-small" x="44" y="240">{l.fanOut.text}</text>
+      <text class="t-small detail" x="100" y="240">{l.signed.text}</text>
+
+      <path class="route" d="M30 286 H44" />
+      <g class="bullet"><circle cx="54" cy="286" r="10" /><text x="54" y="290">A</text></g>
+      <text class="t-label" x="70" y="262">{l.endpointA.text}</text>
+      <rect class="pill pill--delivered" x="236" y="248" width="112" height="22" rx="11" />
+      <Glyph kind="delivered" x={250} y={259} size={0.66} />
+      <text class="pill-text pill-text--delivered" x="261" y="263">{l.delivered.text}</text>
+      <path class="route" d="M64 286 H348" />
+      <Glyph kind="delivered" x={120} y={286} />
+      <text class="t-code detail" x="120" y="310" text-anchor="middle">{l.code200.text}</text>
+
+      <path class="route" d="M30 366 H44" />
+      <g class="bullet"><circle cx="54" cy="366" r="10" /><text x="54" y="370">B</text></g>
+      <text class="t-label" x="70" y="342">{l.endpointB.text}</text>
+      <rect class="pill pill--delivered" x="236" y="328" width="112" height="22" rx="11" />
+      <Glyph kind="delivered" x={250} y={339} size={0.66} />
+      <text class="pill-text pill-text--delivered" x="261" y="343">{l.delivered.text}</text>
+      <path class="route" d="M64 366 H348" />
+      <Glyph kind="retry" x={120} y={366} />
+      <text class="t-gap detail" x="160" y="358" text-anchor="middle">{l.wait10s.text}</text>
+      <Glyph kind="retry" x={200} y={366} />
+      <text class="t-gap detail" x="240" y="358" text-anchor="middle">{l.wait1min.text}</text>
+      <Glyph kind="delivered" x={280} y={366} />
+      <text class="t-code detail" x="120" y="390" text-anchor="middle">{l.code503.text}</text>
+      <text class="t-code detail" x="200" y="390" text-anchor="middle">{l.timeout.text}</text>
+      <text class="t-code detail" x="280" y="390" text-anchor="middle">{l.code200.text}</text>
+
+      <path class="route" d="M30 446 H44" />
+      <g class="bullet"><circle cx="54" cy="446" r="10" /><text x="54" y="450">C</text></g>
+      <text class="t-label" x="70" y="422">{l.endpointC.text}</text>
+      <rect class="pill pill--dead" x="196" y="408" width="152" height="22" rx="11" />
+      <Glyph kind="dead" x={210} y={419} size={0.66} />
+      <text class="pill-text pill-text--dead" x="221" y="423">{l.deadCycle0.text}</text>
+      <path class="route" d="M64 446 H130 L180 496 H186" />
+      <Glyph kind="dead" x={120} y={446} />
+      <text class="t-code detail" x="104" y="472" text-anchor="middle">{l.code410.text}</text>
+      <Glyph kind="dead" x={196} y={496} size={0.85} />
+      <path class="route route--replay" d="M206 496 H348" />
+      <text class="t-small t-accent" x="214" y="486">{l.replayCycle1.text}</text>
+      <Glyph kind="delivered" x={300} y={496} />
+      <rect class="pill pill--delivered pill--final" x="196" y="520" width="152" height="22" rx="11" />
+      <Glyph kind="delivered" x={210} y={531} size={0.66} />
+      <text class="pill-text pill-text--delivered" x="221" y="535">{l.cycle1Delivered.text}</text>
+      <text class="t-small t-final" x="272" y="558" text-anchor="middle">{l.final.text}</text>
+      </g>
+      </g>
+    </svg>
+  </div>
+
+  <div class="instrument__controls" data-slot="hero-controls" hidden></div>
+
+  <figcaption class="instrument__caption">
+    <p>{lifecycle.caption.text}</p>
+    <div class="instrument__toggles">
+      <label class="switch">
+        <input type="checkbox" class="switch__input" data-figure-details />
+        <span class="switch__track" aria-hidden="true"></span>
+        <span>{lifecycle.detailsToggle.text}</span>
+      </label>
+      <details class="transcript">
+        <summary>{lifecycle.transcriptToggle.text}</summary>
+        <ol>
+          {lifecycle.steps.map((step) => <li>{step.text}</li>)}
+        </ol>
+      </details>
+    </div>
+  </figcaption>
+</figure>
+
+<style>
+  .instrument {
+    position: relative;
+    border-radius: var(--hr-radius-instrument);
+    background: var(--hr-color-surface-instrument);
+    box-shadow: var(--hr-shadow-instrument);
+    overflow: hidden;
+  }
+
+  .instrument::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    block-size: 1px;
+    background: var(--hr-highlight-top);
+    pointer-events: none;
+  }
+
+  .instrument__bar {
+    display: flex;
+    align-items: center;
+    gap: var(--hr-space-3) var(--hr-space-6);
+    padding: var(--hr-space-3) var(--hr-space-4);
+    border-block-end: 1px solid var(--hr-color-border-subtle);
+  }
+
+  .instrument__label {
+    display: flex;
+    align-items: baseline;
+    gap: var(--hr-space-3);
+    min-inline-size: 0;
+    margin-inline-end: auto;
+    white-space: nowrap;
+    font-size: var(--hr-text-sm);
+  }
+
+  @container page (max-width: 24rem) {
+    .instrument__label {
+      flex-wrap: wrap;
+      white-space: normal;
+    }
+  }
+
+  /* The narrowest pages (enlarged text; base.css): the tag moves below the label instead of being
+     clipped by the figure. */
+  @container page (max-width: 15rem) {
+    .instrument__bar {
+      flex-wrap: wrap;
+    }
+  }
+
+  .instrument__number {
+    font-family: var(--hr-font-mono);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  .instrument__title {
+    font-weight: var(--hr-weight-semibold);
+  }
+
+  .instrument__legend {
+    display: none;
+    gap: var(--hr-space-5);
+    padding: 0;
+    list-style: none;
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-secondary);
+  }
+
+  .instrument__legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hr-space-2);
+  }
+
+  .instrument__tag {
+    flex: none;
+    padding: 0.125rem var(--hr-space-3);
+    border-radius: var(--hr-radius-full);
+    box-shadow: inset 0 0 0 1px var(--hr-color-border-strong);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-secondary);
+  }
+
+  .instrument__stage {
+    padding: var(--hr-space-4) var(--hr-space-2) var(--hr-space-2);
+  }
+
+  .fig--wide {
+    display: none;
+    inline-size: 100%;
+    block-size: auto;
+  }
+
+  .fig--narrow {
+    inline-size: 100%;
+    max-inline-size: 30rem;
+    block-size: auto;
+    margin-inline: auto;
+  }
+
+  /* The detail layer: hidden in the overview, revealed by the switch (no JavaScript needed). The
+     same facts are always in the transcript, so nothing depends on seeing them in the drawing. */
+  .fig :global(.detail) {
+    visibility: hidden;
+    opacity: 0;
+  }
+
+  .instrument:has(.switch__input:checked) .fig :global(.detail) {
+    visibility: visible;
+    opacity: 1;
+    transition: opacity var(--hr-duration-base) var(--hr-easing-standard);
+  }
+
+  /* Pointing at a lane brings it forward and quiets the others: emphasis only, no information. */
+  @media (hover: hover) {
+    .fig:has(:global(.lane:hover)) :global(.lane:not(:hover)) {
+      opacity: 0.38;
+      transition: opacity var(--hr-duration-base) var(--hr-easing-standard);
+    }
+  }
+
+  .instrument__caption {
+    display: grid;
+    gap: var(--hr-space-3);
+    padding: var(--hr-space-4) var(--hr-space-5) var(--hr-space-5);
+    border-block-start: 1px solid var(--hr-color-border-subtle);
+    font-size: var(--hr-text-sm);
+    color: var(--hr-color-text-secondary);
+  }
+
+  .instrument__toggles {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: start;
+    gap: var(--hr-space-3) var(--hr-space-8);
+  }
+
+  .switch {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hr-space-3);
+    min-block-size: 2rem;
+    color: var(--hr-color-text-primary);
+    cursor: pointer;
+  }
+
+  .switch__input {
+    position: absolute;
+    opacity: 0;
+    inline-size: 1px;
+    block-size: 1px;
+  }
+
+  .switch__track {
+    position: relative;
+    flex: none;
+    inline-size: 2.125rem;
+    block-size: 1.25rem;
+    border-radius: var(--hr-radius-full);
+    box-shadow: inset 0 0 0 1px var(--hr-color-border-control);
+    background: var(--hr-color-surface-page);
+  }
+
+  .switch__track::after {
+    content: '';
+    position: absolute;
+    inset-block-start: 0.1875rem;
+    inset-inline-start: 0.1875rem;
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+    border-radius: var(--hr-radius-full);
+    background: var(--hr-color-text-secondary);
+  }
+
+  .switch__input:checked + .switch__track {
+    background: var(--hr-color-accent-fill);
+    box-shadow: none;
+  }
+
+  .switch__input:checked + .switch__track::after {
+    inset-inline-start: auto;
+    inset-inline-end: 0.1875rem;
+    background: var(--hr-color-text-on-accent);
+  }
+
+  .switch__input:focus-visible + .switch__track {
+    outline: var(--hr-focus-ring-width) solid var(--hr-color-focus-ring);
+    outline-offset: var(--hr-focus-ring-offset);
+  }
+
+  .transcript summary {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 2rem;
+    inline-size: fit-content;
+    color: var(--hr-color-text-link);
+    cursor: pointer;
+    border-radius: var(--hr-radius-control);
+  }
+
+  .transcript summary:hover {
+    color: var(--hr-color-text-link-hover);
+    text-decoration: underline;
+  }
+
+  .transcript[open] {
+    flex-basis: 100%;
+  }
+
+  .transcript ol {
+    display: grid;
+    gap: var(--hr-space-2);
+    margin-block-start: var(--hr-space-3);
+    padding-inline-start: 1.6em;
+    max-inline-size: 48em;
+    color: var(--hr-color-text-primary);
+  }
+
+  .transcript li::marker {
+    font-family: var(--hr-font-mono);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  @container page (min-width: 56.25rem) {
+    .fig--wide {
+      display: block;
+    }
+
+    .fig--narrow {
+      display: none;
+    }
+
+    .instrument__legend {
+      display: flex;
+    }
+
+    .instrument__bar {
+      padding: var(--hr-space-4) var(--hr-space-6);
+    }
+
+    .instrument__stage {
+      padding: var(--hr-space-5) var(--hr-space-4) var(--hr-space-3);
+    }
+
+    .instrument__caption {
+      padding-inline: var(--hr-space-6);
+    }
+  }
+</style>

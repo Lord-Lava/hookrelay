@@ -1,0 +1,69 @@
+{
+  "$comment": "Programme statements (maintainer decision MW-Q32, 2026-12-15): what the site says about the private-beta programme, its access, the waitlist and the design-partner terms. They are the maintainer's decisions, not product guarantees, so they live here and not in the claims register. Each entry is one exact sentence with its kind, the decision that approved it, the decision date and a review-by date. Pages render them only through ProgrammeText (src/components/ProgrammeText.astro); the build fails on an unknown id, on an entry without an approving decision or with a review-by date in the past, and on an access, invitation, beta or pricing sentence anywhere else (scripts/check-programme.ts, test/programme.test.ts). Change a sentence only with a new decision.",
+  "statements": [
+    {
+      "id": "cta-waitlist",
+      "sentence": "Join the beta waitlist",
+      "kind": "call-to-action",
+      "decision": "Maintainer design feedback on MW.2 Stage 1, section 1 (Beta CTA)",
+      "decided": "2026-12-15",
+      "reviewBy": "2027-03-15"
+    },
+    {
+      "id": "access-line",
+      "sentence": "Private beta · Access by invitation only.",
+      "kind": "access",
+      "decision": "Maintainer design feedback on MW.2 Stage 1, section 1 (Access line)",
+      "decided": "2026-12-15",
+      "reviewBy": "2027-03-15"
+    },
+    {
+      "id": "no-access",
+      "sentence": "Joining the waitlist does not grant access.",
+      "kind": "access",
+      "decision": "Maintainer design feedback on MW.2 Stage 1, section 1 (Access line: keep the explicit no-access statement on the early-access page and in the signup flow)",
+      "decided": "2026-12-15",
+      "reviewBy": "2027-03-15"
+    },
+    {
+      "id": "partners-offer",
+      "sentence": "Design partners get a capped beta project, a direct engineering contact and input on what gets built next.",
+      "kind": "design-partner-terms",
+      "decision": "MW-Q09 (design-partner terms as proposed in the plan)",
+      "decided": "2026-12-15",
+      "reviewBy": "2027-03-15"
+    },
+    {
+      "id": "partners-ask-contact",
+      "sentence": "We ask for a named contact on your team.",
+      "kind": "design-partner-terms",
+      "decision": "MW-Q09 (design-partner terms as proposed in the plan)",
+      "decided": "2026-12-15",
+      "reviewBy": "2027-03-15"
+    },
+    {
+      "id": "partners-ask-time",
+      "sentence": "We ask for 1 to 4 hours a month, including a call every two weeks.",
+      "kind": "design-partner-terms",
+      "decision": "MW-Q09 (design-partner terms as proposed in the plan)",
+      "decided": "2026-12-15",
+      "reviewBy": "2027-03-15"
+    },
+    {
+      "id": "partners-ask-traffic",
+      "sentence": "We ask you to send real but non-critical traffic.",
+      "kind": "design-partner-terms",
+      "decision": "MW-Q09 (design-partner terms as proposed in the plan)",
+      "decided": "2026-12-15",
+      "reviewBy": "2027-03-15"
+    },
+    {
+      "id": "partners-agreement",
+      "sentence": "The partnership runs for 3 to 6 months under a written agreement.",
+      "kind": "design-partner-terms",
+      "decision": "MW-Q09 (design-partner terms as proposed in the plan; the maintainer drafts the agreement)",
+      "decided": "2026-12-15",
+      "reviewBy": "2027-03-15"
+    }
+  ]
+}

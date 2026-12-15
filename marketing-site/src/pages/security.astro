@@ -1,0 +1,67 @@
+---
+// /security: the released controls in plain words (plan 6.3), each statement a published claim.
+import Base from '../layouts/Base.astro';
+import ClaimList from '../components/ClaimList.astro';
+import { securityPage as s } from '../content/pages.ts';
+---
+
+<Base title={s.title.text} description={s.meta.text}>
+  <div class="wrap">
+    <header class="page-head">
+      <h1 class="display-1 page-title">{s.heading.text}</h1>
+      <p class="lead">{s.lead.text}</p>
+    </header>
+    <div class="sec-page">
+      {s.sections.map((section) => (
+        <section class="sec-page__section" id={section.id} aria-labelledby={`${section.id}-heading`}>
+          <h2 id={`${section.id}-heading`}>{section.title.text}</h2>
+          <ClaimList ids={section.claims.map((entry) => entry.id!)} />
+        </section>
+      ))}
+      <section class="sec-page__section" id="reporting" aria-labelledby="reporting-heading">
+        <h2 id="reporting-heading">{s.reportTitle.text}</h2>
+        <p class="prose">{s.report.text}</p>
+      </section>
+    </div>
+  </div>
+</Base>
+
+<style>
+  .page-title {
+    font-size: clamp(2.25rem, 1.2rem + 3.6vw, 4.25rem);
+  }
+
+  .sec-page {
+    display: grid;
+    gap: var(--hr-space-12);
+    margin-block-start: var(--hr-space-10);
+  }
+
+  .sec-page__section {
+    display: grid;
+    gap: var(--hr-space-4) var(--hr-gutter);
+  }
+
+  .sec-page__section h2 {
+    font-size: var(--hr-text-display-3);
+    letter-spacing: -0.015em;
+  }
+
+  .sec-page__section .prose {
+    color: var(--hr-color-text-secondary);
+  }
+
+  @container page (min-width: 64rem) {
+    .sec-page__section {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+
+    .sec-page__section h2 {
+      grid-column: 1 / span 4;
+    }
+
+    .sec-page__section > :last-child {
+      grid-column: 5 / -1;
+    }
+  }
+</style>

@@ -1885,6 +1885,23 @@ maintainer; it is reviewed on 2027-03-13; and the fallback below applies when it
 | Install scripts | None among the new entries; `fsevents` stays the only allowlisted entry. Scripts never run (`ignore-scripts`). |
 | Provenance | sha512 `integrity` for every entry; `npm audit signatures` (host npm against the public registry, 2026-12-13): 590 installed packages with verified registry signatures, 193 with verified provenance attestations, among them `lighthouse`, `typescript-eslint` and `eslint-plugin-astro`. No `overrides`, `legacy-peer-deps` or `force`. |
 
+## Marketing site - 2026-12-15 (step MW.2 of the marketing website plan)
+
+Decision 135 (2026-12-15): this register is authoritative; the detailed marketing evidence stays in
+[`marketing-site/docs/dependency-review.md`](../marketing-site/docs/dependency-review.md).
+
+- **npm tree:** no new package. Every entry of `marketing-site/package-lock.json` is an entry this
+  register already admitted for `docs-site/` (same version, resolved URL and integrity), enforced by
+  `marketing-site/scripts/check-lock.ts` in the marketing-site gates that Verify calls (decision 134).
+- **Typefaces (new, shipped):** Atkinson Hyperlegible Next 2.001 (commit
+  `7925f50f649b3813257faf2f4c0b381011f434f1` of `googlefonts/atkinson-hyperlegible-next`) and
+  JetBrains Mono 2.304 (release `v2.304` of `JetBrains/JetBrainsMono`), both SIL OFL 1.1, subset to
+  Latin, Latin Extended and the figure operators; sums in `marketing-site/public/fonts/SHA256SUMS`
+  (decision 133).
+- **Build-time tools (not shipped):** Debian 13's `python3-fonttools` 4.57.0-1+deb13u1 and
+  `python3-brotli` 1.1.0-2+deb13u1 in the digest-pinned `python:3.13-slim` image, for the font subsets
+  only (`marketing-site/tools/fonts/build-fonts.sh`).
+
 ## Keycloak SMTP through Resend — 2026-12-12 (question Q-A03)
 
 The maintainer chose Resend for all of HookRelay's email on 2026-12-12 ([AUTH_PLAN.md](AUTH_PLAN.md)

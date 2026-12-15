@@ -1,0 +1,124 @@
+---
+// Figure 3: one delivery cycle on a compressed (log) time axis, attempt by attempt, with each wait's
+// jitter range and the cycle's 24-hour limit (claims retry-intervals and retry-schedule). The waits
+// are the published defaults; the drawing derives every position from them, so it cannot drift from
+// the labels. A wide composition and a vertical one for narrow screens.
+import { retries } from '../content/home.ts';
+
+const WAITS = [10, 60, 300, 1800, 7200, 18000, 36000];
+const LIMIT = 86400;
+const times = WAITS.reduce<number[]>((all, wait) => [...all, (all.at(-1) ?? 0) + wait], [0]);
+const log = (t: number): number => Math.log10(1 + t / 10);
+
+const wide = { x0: 48, x1: 1176 };
+const xOf = (t: number): number => wide.x0 + ((wide.x1 - wide.x0) * log(t)) / log(LIMIT);
+const narrow = { y0: 34, y1: 520 };
+const yOf = (t: number): number => narrow.y0 + ((narrow.y1 - narrow.y0) * log(t)) / log(LIMIT);
+const f = retries.figure;
+const round = (value: number): number => Math.round(value * 10) / 10;
+
+const attempts = times.map((t, index) => {
+  const previous = index === 0 ? 0 : (times[index - 1] ?? 0);
+  const wait = index === 0 ? 0 : (WAITS[index - 1] ?? 0);
+  return {
+    n: index + 1,
+    x: round(xOf(t)),
+    y: round(yOf(t)),
+    band: index === 0 ? null : { from: previous + wait / 2, to: previous + (wait * 3) / 2 },
+    waitLabel: index === 0 ? null : f.waits[index - 1]!.text,
+    gapX: index === 0 ? 0 : round((xOf(previous) + xOf(t)) / 2),
+    gapY: index === 0 ? 0 : round((yOf(previous) + yOf(t)) / 2),
+  };
+});
+---
+
+<svg class="fig retry__wide" viewBox="0 0 1216 214" role="img" aria-labelledby="fig3-title fig3-desc-wide">
+  <desc id="fig3-desc-wide">{retries.figureDescription.text}</desc>
+  <path class="rule" d={`M${wide.x0} 150 H${wide.x1}`} />
+  <path class="limit" d={`M${xOf(LIMIT)} 54 V166`} />
+  <text class="t-small t-strong" x={xOf(LIMIT)} y="44" text-anchor="end">{f.limit.text}</text>
+  {attempts.map((attempt) => (
+    <g>
+      {attempt.band && (
+        <path class="band" d={`M${round(xOf(attempt.band.from))} 132 H${round(xOf(attempt.band.to))} M${round(xOf(attempt.band.from))} 128 V136 M${round(xOf(attempt.band.to))} 128 V136`} />
+      )}
+      <path class="route route--quiet" d={`M${attempt.x} 118 V150`} />
+      <circle class="attempt" cx={attempt.x} cy="104" r="11" />
+      <text class="attempt__n" x={attempt.x} y="108" text-anchor="middle">{attempt.n}</text>
+      {attempt.waitLabel && <text class="t-gap" x={attempt.gapX} y="80" text-anchor="middle">{attempt.waitLabel}</text>}
+    </g>
+  ))}
+  <text class="t-small" x={wide.x0} y="176">{f.first.text}</text>
+  <text class="t-small" x={attempts.at(-1)!.x} y="176" text-anchor="end">{f.last.text}</text>
+  <text class="t-small" x={wide.x0} y="204">{f.axis.text}</text>
+  <text class="t-small" x={wide.x1} y="204" text-anchor="end">{f.jitter.text}</text>
+</svg>
+
+<svg class="fig retry__narrow" viewBox="0 0 360 590" role="img" aria-labelledby="fig3-title fig3-desc-narrow">
+  <desc id="fig3-desc-narrow">{retries.figureDescription.text}</desc>
+  <path class="rule" d={`M64 ${narrow.y0} V${narrow.y1}`} />
+  <path class="limit" d={`M24 ${yOf(LIMIT)} H336`} />
+  <text class="t-small t-strong" x="336" y={yOf(LIMIT) + 18} text-anchor="end">{f.limit.text}</text>
+  {attempts.map((attempt) => (
+    <g>
+      {attempt.band && (
+        <path class="band" d={`M40 ${round(yOf(attempt.band.from))} V${round(yOf(attempt.band.to))} M36 ${round(yOf(attempt.band.from))} H44 M36 ${round(yOf(attempt.band.to))} H44`} />
+      )}
+      <circle class="attempt" cx="64" cy={attempt.y} r="11" />
+      <text class="attempt__n" x="64" y={attempt.y + 4} text-anchor="middle">{attempt.n}</text>
+      {attempt.waitLabel && <text class="t-gap" x="92" y={attempt.gapY + 4}>{attempt.waitLabel}</text>}
+    </g>
+  ))}
+  <text class="t-small" x="168" y={attempts[0]!.y + 4}>{f.first.text}</text>
+  <text class="t-small" x="168" y={attempts.at(-1)!.y + 4}>{f.last.text}</text>
+  <text class="t-small" x="24" y="566">{f.axis.text}</text>
+  <text class="t-small" x="24" y="584">{f.jitter.text}</text>
+</svg>
+
+<style>
+  .retry__wide {
+    display: none;
+    inline-size: 100%;
+    block-size: auto;
+  }
+
+  .retry__narrow {
+    inline-size: 100%;
+    max-inline-size: 26rem;
+    block-size: auto;
+    margin-inline: auto;
+  }
+
+  .fig :global(.limit) {
+    stroke: var(--hr-color-text-secondary);
+    stroke-width: 1.5;
+  }
+
+  .fig :global(.band) {
+    stroke: var(--hr-color-text-tertiary);
+    stroke-width: 2;
+    fill: none;
+  }
+
+  .fig :global(.attempt) {
+    fill: var(--hr-color-surface-instrument);
+    stroke: var(--hr-color-text-primary);
+    stroke-width: 1.5;
+  }
+
+  .fig :global(.attempt__n) {
+    font-family: var(--hr-font-mono);
+    font-size: 11px;
+    fill: var(--hr-color-text-primary);
+  }
+
+  @container page (min-width: 48rem) {
+    .retry__wide {
+      display: block;
+    }
+
+    .retry__narrow {
+      display: none;
+    }
+  }
+</style>

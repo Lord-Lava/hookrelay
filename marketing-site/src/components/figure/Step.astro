@@ -1,0 +1,15 @@
+---
+// A numbered step marker keyed to the figure's transcript (Datasheet numbered figures).
+interface Props {
+  n: number;
+  x: number;
+  y: number;
+}
+
+const { n, x, y } = Astro.props;
+---
+
+<g class="step" transform={`translate(${x} ${y})`} data-step={n}>
+  <circle r="8.5" />
+  <text y="3.7" text-anchor="middle">{n}</text>
+</g>

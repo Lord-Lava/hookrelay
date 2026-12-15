@@ -1,0 +1,196 @@
+---
+// /early-access: the waitlist page (canonical route of the plan's sitemap; the calls to action lead
+// to #waitlist). In this preview the form is visibly disabled: it has no action, no script and sends
+// nothing (MW.4 implements it). The no-access statement sits beside the form (decision of
+// 2026-12-15).
+import Base from '../layouts/Base.astro';
+import ProgrammeText from '../components/ProgrammeText.astro';
+import { routes } from '../config/site.ts';
+import { chrome } from '../content/chrome.ts';
+import { earlyAccess as e } from '../content/pages.ts';
+---
+
+<Base title={e.heading.text} description={e.meta.text}>
+  <div class="wrap ea">
+    <header class="page-head ea__head">
+      <p class="ea__access"><ProgrammeText id={e.access.id!} /></p>
+      <h1 class="display-1 page-title"><ProgrammeText id={e.heading.id!} /></h1>
+      <p class="lead"><ProgrammeText id={e.noAccess.id!} /></p>
+    </header>
+
+    <section class="ea__form" id="waitlist" aria-labelledby="waitlist-title">
+      <div class="notice" role="note">
+        <p class="notice__title">{e.previewTitle.text}</p>
+        <p>{e.preview.text}</p>
+      </div>
+      {/* method="dialog" never sends a request: even re-enabled in developer tools, the preview form
+           cannot submit personal data anywhere (MW.4 replaces it with the real form). */}
+      <form class="form" method="dialog" aria-labelledby="waitlist-title" aria-describedby="form-disabled">
+        <h2 id="waitlist-title" class="form__title">{e.form.title.text}</h2>
+        <fieldset disabled>
+          <div class="field">
+            <label for="email">{e.form.email.text}</label>
+            <p class="field__hint" id="email-hint">{e.form.emailHint.text}</p>
+            <input id="email" name="email" type="email" autocomplete="email" aria-describedby="email-hint" />
+          </div>
+          <label class="check">
+            <input type="checkbox" name="design-partner" />
+            <span>{e.form.partner.text}</span>
+          </label>
+          <p class="form__no-access"><ProgrammeText id={e.noAccess.id!} /></p>
+          <button class="button button--primary" type="button"><ProgrammeText id={chrome.cta.id!} /></button>
+        </fieldset>
+        <p class="form__disabled" id="form-disabled">{e.form.disabled.text}</p>
+      </form>
+    </section>
+
+    <section class="ea__more" aria-labelledby="meanwhile-title">
+      <h2 id="meanwhile-title">{e.meanwhileTitle.text}</h2>
+      <ul>
+        {e.meanwhile.map((item) => <li><a href={routes[item.href]}>{item.label.text}</a></li>)}
+      </ul>
+    </section>
+  </div>
+</Base>
+
+<style>
+  .page-title {
+    font-size: clamp(2.25rem, 1.2rem + 3.6vw, 4.25rem);
+  }
+
+  .ea {
+    display: grid;
+    gap: var(--hr-space-10) var(--hr-gutter);
+  }
+
+  .ea__access {
+    margin-block-end: var(--hr-space-4);
+    font-size: var(--hr-text-sm);
+    color: var(--hr-color-text-secondary);
+  }
+
+  .notice {
+    margin-block-end: var(--hr-space-6);
+    padding: var(--hr-space-4) var(--hr-space-5);
+    border-radius: var(--hr-radius-panel);
+    background: var(--hr-color-status-warning-bg);
+    box-shadow: inset 4px 0 0 var(--hr-color-status-warning-border);
+    font-size: var(--hr-text-sm);
+  }
+
+  .notice__title {
+    font-weight: var(--hr-weight-semibold);
+  }
+
+  .form {
+    padding: var(--hr-space-6);
+    border-radius: var(--hr-radius-instrument);
+    background: var(--hr-color-surface-instrument);
+    box-shadow: var(--hr-shadow-instrument);
+  }
+
+  .form__title {
+    margin-block-end: var(--hr-space-5);
+    font-size: var(--hr-text-display-3);
+  }
+
+  fieldset {
+    display: grid;
+    gap: var(--hr-space-5);
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .field {
+    display: grid;
+    gap: var(--hr-space-1);
+  }
+
+  .field label {
+    font-weight: var(--hr-weight-semibold);
+  }
+
+  .field__hint,
+  .form__disabled,
+  .form__no-access {
+    font-size: var(--hr-text-sm);
+    color: var(--hr-color-text-secondary);
+  }
+
+  input[type='email'] {
+    min-block-size: var(--hr-control-height);
+    padding: 0 var(--hr-space-3);
+    border: 0;
+    border-radius: var(--hr-radius-control);
+    box-shadow: inset 0 0 0 1px var(--hr-color-border-control);
+    background: var(--hr-color-surface-page);
+    color: var(--hr-color-text-primary);
+    font: inherit;
+  }
+
+  .check {
+    display: flex;
+    gap: var(--hr-space-3);
+    align-items: start;
+  }
+
+  .check input {
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+    margin-block-start: 0.2em;
+    accent-color: var(--hr-color-accent-fill);
+  }
+
+  fieldset:disabled .button,
+  fieldset:disabled input,
+  fieldset:disabled .check {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  .form__disabled {
+    margin-block-start: var(--hr-space-4);
+  }
+
+  .ea__more h2 {
+    margin-block-end: var(--hr-space-4);
+    font-size: var(--hr-text-display-3);
+  }
+
+  .ea__more ul {
+    display: grid;
+    padding: 0;
+    list-style: none;
+    border-block-start: 1px solid var(--hr-color-border-strong);
+  }
+
+  .ea__more li {
+    border-block-end: 1px solid var(--hr-color-border-subtle);
+  }
+
+  .ea__more a {
+    display: flex;
+    align-items: center;
+    min-block-size: 3.25rem;
+    font-weight: var(--hr-weight-semibold);
+  }
+
+  @container page (min-width: 64rem) {
+    .ea {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+
+    .ea__head {
+      grid-column: 1 / -1;
+    }
+
+    .ea__form {
+      grid-column: 1 / span 6;
+    }
+
+    .ea__more {
+      grid-column: 8 / -1;
+    }
+  }
+</style>

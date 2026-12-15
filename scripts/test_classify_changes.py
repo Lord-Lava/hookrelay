@@ -111,8 +111,9 @@ class ClassifyChangesTest(unittest.TestCase):
 
             # Then
             self.assertEqual(0, status)
-            self.assertEqual('earlier=1\ndocs_site=false\ndocs_quickstart=false\ndocs_only=true\n', output_file.read_text())
-            self.assertTrue(stdout.getvalue().endswith('docs_site=false\ndocs_quickstart=false\ndocs_only=true\n'))
+            self.assertEqual('earlier=1\ndocs_site=false\nmarketing_site=false\ndocs_quickstart=false\ndocs_only=true\n',
+                             output_file.read_text())
+            self.assertTrue(stdout.getvalue().endswith('docs_site=false\nmarketing_site=false\ndocs_quickstart=false\ndocs_only=true\n'))
 
     # ==================== DOCUMENTATION SITE TESTS ====================
 
@@ -174,6 +175,63 @@ class ClassifyChangesTest(unittest.TestCase):
         # Then
         self.assertTrue(documentation_only)
         self.assertFalse(classify_changes.docs_site_needed(['docs/testing.md', 'README.md'], documentation_only))
+
+    # ==================== MARKETING SITE TESTS ====================
+
+    def test_givenMarketingSiteContentOnly_whenClassified_thenMarketingGatesOnly(self):
+        cases = {
+            'the copy registry': ['marketing-site/src/content/home.ts'],
+            'copy and a guide': ['marketing-site/src/content/pages.ts', 'docs/testing.md'],
+        }
+        for case, paths in cases.items():
+            with self.subTest(case):
+                # When
+                documentation_only, _ = classify_changes.decide(paths)
+
+                # Then: the backend, dashboard and docs jobs are skipped, the marketing gates run
+                self.assertTrue(documentation_only)
+                self.assertTrue(classify_changes.marketing_site_needed(paths, documentation_only))
+                self.assertFalse(classify_changes.docs_site_needed(paths, documentation_only))
+
+    def test_givenMarketingSiteCodeOrSharedInput_whenClassified_thenFullRunWithTheMarketingGates(self):
+        for path in ('marketing-site/package.json', 'marketing-site/src/components/Listing.astro', 'marketing-site/README.md',
+                     'docs-site/package-lock.json', 'docs-site/scripts/lib/internal-references.ts', 'frontend/scripts/audit-gate.mjs',
+                     'scripts/marketing-site-sbom.sh', 'scripts/marketing-site-secret-scan.sh', 'scripts/trivy-summary.py',
+                     '.github/workflows/marketing-site-gates.yml'):
+            with self.subTest(path):
+                # When
+                documentation_only, _ = classify_changes.decide([path])
+
+                # Then
+                self.assertFalse(documentation_only)
+                self.assertTrue(classify_changes.marketing_site_needed([path], documentation_only))
+
+    def test_givenBrandRegistryChange_whenClassified_thenEverySiteOutputIsSet(self):
+        for path in ('brand/brand.json', 'brand/README.md'):
+            with self.subTest(path):
+                # When
+                documentation_only, _ = classify_changes.decide([path])
+
+                # Then
+                self.assertTrue(classify_changes.marketing_site_needed([path], documentation_only))
+                self.assertTrue(classify_changes.docs_site_needed([path], documentation_only))
+                self.assertTrue(classify_changes.docs_quickstart_needed([path], documentation_only))
+
+    def test_givenEverySharedMarketingInput_whenLookedUp_thenItExists(self):
+        root = Path(classify_changes.__file__).resolve().parent.parent
+        for entry in classify_changes.MARKETING_SITE_INPUTS:
+            if entry == 'brand/':
+                continue  # MW.1 creates the brand registry.
+            with self.subTest(entry):
+                self.assertTrue((root / entry).exists(), entry)
+
+    def test_givenMarkdownOutsideTheSites_whenClassified_thenNoMarketingGates(self):
+        # When
+        documentation_only, _ = classify_changes.decide(['docs/testing.md', 'README.md'])
+
+        # Then
+        self.assertTrue(documentation_only)
+        self.assertFalse(classify_changes.marketing_site_needed(['docs/testing.md', 'README.md'], documentation_only))
 
     # ==================== SCRIPTED QUICKSTART TESTS ====================
 

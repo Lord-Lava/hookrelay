@@ -1,0 +1,36 @@
+{
+  "ref": "v0.3.2",
+  "commit": "071beb8c7df6e7165181af8d6c3092c452a06655",
+  "files": {
+    "docs-site/claims.json": {
+      "sha256": "fbfc4dabb6da5f0b3a7542fddab8f39e06b7215f0c7240401f7b2709a854a325"
+    },
+    "docs/receiving-webhooks.md": {
+      "sha256": "5fb0e77552442e4e55f48eefd3838bf5c8dc9db1e5ce2b5a011ab1c6bf05385e"
+    },
+    "docs-site/samples/curl/send-event.sh": {
+      "sha256": "3e13fd4ac89c3ee68ffe7752e9bfb47491030c839e0cd7a9c7fa1f789c388ffc"
+    },
+    "docs-site/samples/node/requests/send-event.mjs": {
+      "sha256": "7a524b725077cae6881c2a2701ad8c3d199ff3290cd5db877ace18aafad92790"
+    },
+    "docs-site/samples/node/verify.mjs": {
+      "sha256": "57d2bf206c683e513669b719c1a3cc5bf54c0ec6fcd98a8ae69b4197b3546ef5"
+    },
+    "docs-site/samples/node/receiver.mjs": {
+      "sha256": "75e4e2a564b70618b4510194108fcb16d0251cc5da4c77bf6b136947544b275a"
+    },
+    "docs-site/samples/python/verify.py": {
+      "sha256": "8cfbe6aa1f6051df470f7272e5641a1d61299aabc3c41ec42d2b2eb59007dbf1"
+    },
+    "docs-site/samples/go/verify.go": {
+      "sha256": "7f48eb8fcdd6305bdec6c405871ce0d8f7e2c11fad97fd3cf60bd39427fcf831"
+    },
+    "docs-site/samples/java/WebhookVerifier.java": {
+      "sha256": "6fe8ca2794acb0ca693f6ea46d7f0180bcaa323fd7b1a00a85986532e2d633a1"
+    },
+    "docs-site/samples/shell/verify.sh": {
+      "sha256": "a4ec8a1864036fae7773618a78ffd21f28825cb654e5a9edef961bf0e8b8a962"
+    }
+  }
+}
