@@ -171,7 +171,7 @@ Product-led (Razorpay pattern, Section 5.11): states in two sentences what HookR
 
 **Manual check (DD.6).** The timed sessions above, recorded with date, release, browser and durations in the launch record; a failure of the target blocks launch.
 
-**Dependencies.** Sign-up ends at email verification while Keycloak sends no email on the beta (`docs/AUTH_PLAN.md` Q-A03, answered with Resend on 2026-12-12; SMTP may run on the beta and staging (Accepted (maintainer, 2026-12-12), D-A24) and is refused on production until the abuse controls of D-A19 exist; the realm sets `registrationAllowed` and `verifyEmail`), so a self-service quickstart for external developers needs SMTP enabled on the beta first (Section 12, criterion 9).
+**Dependencies.** Sign-up ends at email verification while Keycloak sends no email on the beta (`docs/AUTH_PLAN.md` Q-A03, answered with Resend on 2026-12-12; SMTP may run on the beta and staging (Accepted (maintainer, 2026-12-12), D-A24) and is refused on production until the abuse controls of D-A19 exist; the realm sets `registrationAllowed` and `verifyEmail`), so a self-service quickstart for external developers needs SMTP enabled on the beta first. Until then onboarding is invitation-only, and the quickstart says so (maintainer decision, 2026-12-15; Section 12, criterion 9); self-service sign-up is a later change.
 
 ### 5.4 Concepts
 Each concept page states the rule, the numbers (from the claims register), the failure behaviour and what the receiver or sender must do. Content outline, all values as of the contract on 2026-12-11 and re-read from the tag at build time:
@@ -634,7 +634,7 @@ Headings per step: Objective, Scope and files, Acceptance criteria, Tests, Revie
 ### Step DD.5 — Hosting, headers, deploy and rollback
 **Effort:** M · **Risk:** HIGH · **Independent review:** required (security: credentials, headers, CSP) · **Depends on:** DD.4; maintainer actions done on 2026-12-11: Cloudflare account and Pages project `hookrelay-docs`, token, environment `docs-prod` with its secrets and variable (D-DD23); maintainer action before the first run: the required reviewer on `docs-prod` (D-DD26); maintainer actions after the first successful deployment: custom domain `docs.hook-relay.dev` and its DNS record (D-DD03)
 
-- **Objective.** Deploy the documentation of the newest release from CI, first to the project's `*.pages.dev` URL and, after the maintainer has attached the custom domain, at `docs.hook-relay.dev`, with the headers of Section 9, the credential isolation of Section 8.6, an immutable deployment per release and a tested rollback, while the site stays `noindex` until launch (DD.6).
+- **Objective.** Deploy the documentation of the newest release from CI, first to the project's `*.pages.dev` URL and, after the maintainer has attached the custom domain, at `docs.hook-relay.dev`, with the headers of Section 9, the credential isolation of Section 8.6, an immutable deployment per release and a tested rollback, while the site stays `noindex` until the launch erratum (after DD.6 and the naming decision, Step DD.6).
 - **Scope and files.** `.github/workflows/docs-deploy.yml`; `docs-site/deploy/` lock file; generated `_headers`; `docs/runbooks/docs-site-deploy-rollback.md` (with the runbook index and counts that `scripts/check-runbooks.py` and the README keep); `scripts/test_docs_deploy_isolation.py` (Section 8.6); a post-deploy check script that requests every route from a given origin (the `pages.dev` URL first, the custom domain afterwards) and asserts status, headers, CSP, absence of injected scripts and the served `release.json`; the artefact-upload job of Section 8.3.
 - **Acceptance criteria.** 1. The first deployment of the newest release passes the post-deploy check, security headers and CSP included, on the project's `pages.dev` URL (with `noindex`) before the custom domain is attached. 2. After the maintainer has attached `docs.hook-relay.dev` and created its DNS record, the same check passes on `https://docs.hook-relay.dev`. 3. With two production deployments in place (the first release and a second: an erratum if Q-DD04 is approved by then, otherwise a redeploy of the same release), a rollback to the first, without a rebuild, passes the post-deploy check and is recorded; the deployment-deletion step for a leak is rehearsed on a preview deployment. 4. The token has only the Pages permission and lives only in the `docs-prod` environment secret; no secret value appears in logs (masked) or in the repository; `scripts/test_docs_deploy_isolation.py` passes and fails on each violating fixture; the post-deploy check fails on its red-first fixtures (a missing header, a CSP with `'unsafe-inline'` for scripts, an injected script, a missing `noindex` on `pages.dev`, a `release.json` of another tag). 5. Deploy and rollback are independent of `release.yml` and of the beta host. 6. The release artefact (R's own tree) of the deployed tag is attached to its GitHub release, and its SHA-256 appears in the run's job summary and the served `versions.json`. 7. `docs-prod` has the required reviewer (D-DD26), and a run waits for an approval before `deploy-preview` and again before `deploy-production`. 8. After the custom domain works, the Bulk Redirect of D-DD27 sends `hookrelay-docs.pages.dev` to `https://docs.hook-relay.dev`, while a per-deployment preview URL still answers with `noindex`.
 - **Tests.** Workflow structure tests in `scripts/` (as `scripts/test_ci_cache_workflows.py` does for the CI cache workflows): the isolation assertions of Section 8.6 (including the deploy jobs' step allowlist), and that the deploy jobs need the DD gates and the build, deploy only a release tag on `main`, pins every action by SHA and installs Wrangler only from the deploy lock file; header-template tests (every rule under 2,000 characters, at most 100 rules).
@@ -659,12 +659,32 @@ Headings per step: Objective, Scope and files, Acceptance criteria, Tests, Revie
   9. *Records.* ADR-039's amendment (hosting as deployed, two threat-model additions; the nightly `release.json` check of its threat model is deferred, row 126), `docs-site/README.md` ("Deploy"), the README's status row, and the launch record template of DD.6.
 
 ### Step DD.6 — Launch checklist
-**Effort:** S · **Risk:** MEDIUM · **Independent review:** required (gate) · **Depends on:** DD.5 and Section 12
+**Effort:** S · **Risk:** MEDIUM · **Independent review:** required (gate) · **Depends on:** DD.5 merged, v0.4.0 published, the maintainer's Cloudflare, `docs-prod` and domain setup, and Section 12 · **Milestone:** a **post-release gate of the v0.4.0 milestone** (maintainer decision, 2026-12-15): the v0.4.0 tag does not wait for it, and the milestone is complete once it passes; it gates external customer onboarding, as before (D-DD17)
 
-- **Objective.** Run the launch criteria of Section 12, record them in `docs/verification/developer-docs-launch.md`, remove `noindex` from latest and announce the site.
-- **Scope and files.** `docs/verification/developer-docs-launch.md`; the `noindex` change for latest; the timed quickstart sessions and the manual accessibility review records; the rollback rehearsal record.
-- **Acceptance criteria.** Every criterion of Section 12 passed; an independent reviewer records APPROVE.
-- **Tests.** The gates of Section 8.2 and the post-deploy check on `https://docs.hook-relay.dev` after the `noindex` change; the forbidden-claims and scanner checks on the launch build.
+- **Objective.** Run the launch criteria of Section 12 on `https://docs.hook-relay.dev` and record them in `docs/verification/developer-docs-launch.md`. **DD.6 passes with `noindex` on** (maintainer decision, 2026-12-15): every criterion at PASS plus the independent APPROVE. Removing `noindex` and announcing the site are the launch erratum, a separate later step gated on the naming decision (#75, MW-Q20); they are not part of DD.6.
+- **Dependency chain (no cycle).**
+  1. DD.5 merged.
+  2. v0.4.0 tagged on DD.5's merge commit.
+  3. "Docs deploy" of v0.4.0 to the `pages.dev` URL.
+  4. The custom domain and its DNS record, then the Bulk Redirect.
+  5. If the DD.6 preparation pull request merged after the tag: its merge commit deployed as a content erratum, so the quickstart's invitation-only sentence is served (criterion 9). That deployment is the rollback rehearsal's second deployment.
+  6. The criteria 1 to 11, the rollback rehearsal (which ends with production back on the newest deployment) and the independent review (criterion 12), with `noindex` on.
+  7. DD.6 PASS: the v0.4.0 milestone is complete.
+  8. Later, after the naming decision (#75, MW-Q20): the launch erratum.
+
+  Criterion 9 is met by invitation-only onboarding, with the quickstart saying so (maintainer decision, 2026-12-15), so DD.6 does not depend on Keycloak's SMTP on the beta (R9.2, the staging E7 window, beta SMTP). Self-service sign-up is a later change, once that SMTP is on. The R9.2 and Phase 9 requirements are unchanged.
+- **The launch erratum: after DD.6, without a new release (2026-12-15).**
+  - **The change.** A reviewed pull request to `main` whose only change outside `docs-site/src/content/`, `docs-site/samples/` and `docs-site/deploy/` is the one line of `docs-site/src/launch.ts`, from `export const launched = false;` to `export const launched = true;`; the file is otherwise byte for byte the tag's. In the same commit, `docs/verification/developer-docs-launch.md` records the naming decision on its `Naming decision (#75)` line.
+  - **What the guard checks.** For every build whose `launch.ts` says `true`, by erratum or by tag, `docs-deploy.yml`'s guard requires that commit's launch record to have exactly one `Verdict: PASS`, exactly one `Naming decision (#75): DECISION, on YYYY-MM-DD`, exactly one row for each of the 12 criteria, all at `PASS`, and exactly one `Independent review: APPROVE by NAME on YYYY-MM-DD`. It checks this before anything is built.
+  - **The dispatch.** The commit is dispatched as `docs_commit` with the release tag.
+  - **Gates.** Every gate runs on that commit: Verify's push run and the quickstart evidence, the docs-site gates, Trivy, both approvals and both post-deploy checks.
+  - **No way back by deploy.** The guard refuses any other change to `launch.ts`, an erratum whose launch state was changed and set back since the tag, and, once `main` is launched, every deploy that would serve `launched = false`. Unlaunching needs its own decision and a release.
+  - **Why not a variable.** The launch state is not an environment or repository variable: that would bypass review and break decision 125, "same commit, same bytes".
+  - **After the launch.** The `pages.dev` hosts stay `noindex`. The launch run's results go in the launch record's addendum; they are not evidence for DD.6.
+- **Constraint between the tag and the launch erratum.** An erratum, and so the launch erratum, may differ from the tag in `docs-site/` only in the pages, the samples and the deploy project (Section 8.3). Any other `docs-site/` change merged to `main` after the v0.4.0 tag blocks every erratum of v0.4.0, the launch included, until the next release. That includes a Dependabot update of `docs-site/package-lock.json` and a change to a check script. Such pull requests are therefore held until the launch erratum has run, or the site launches with the next release, whose `launch.ts` then says `true` and which needs the same passed record.
+- **Scope and files.** `docs/verification/developer-docs-launch.md` (prepared in DD.5's follow-up: each criterion with its procedure, evidence slot, owner and phase, the timed quickstart sheet, the manual accessibility sheet, the rollback rehearsal script and the launch addendum); the quickstart's invitation-only sentence; the timed sessions, the manual accessibility review and the rehearsal records. The maintainer's actions are listed in the hand-over `dd6-maintainer-actions.md`.
+- **Acceptance criteria.** Every criterion of Section 12 passed on `https://docs.hook-relay.dev` with `noindex` on; an independent reviewer records APPROVE.
+- **Tests.** The gates of Section 8.2 and the post-deploy check on `https://docs.hook-relay.dev`; the forbidden-claims and scanner checks on the measured build; the guard's launch tests (`scripts/test_docs_deploy_guard.py`, run against the committed launch record normalised to unfilled and to filled in, whatever state it is committed in).
 - **Review.** Independent gate review of the launch record against Section 12.
 
 ### Step DD.7 — Plans and billing pages (later)
@@ -679,7 +699,7 @@ Headings per step: Objective, Scope and files, Acceptance criteria, Tests, Revie
 
 ## 12. Launch criteria (prerequisite for external customer onboarding)
 
-Public documentation is a prerequisite for onboarding any external customer (D-DD17): no external customer is onboarded before DD.6 records PASS. Criteria:
+Public documentation is a prerequisite for onboarding any external customer (D-DD17): no external customer is onboarded before DD.6 records PASS. DD.6 is a post-release gate of the v0.4.0 milestone (the milestone is complete once it passes; the tag does not wait for it). The criteria are measured on `https://docs.hook-relay.dev` with `noindex` on; removing `noindex` is the launch erratum, a later step after the naming decision (Step DD.6). Criteria:
 1. Every gate of Section 8.2 is green on the deployed release, and all of them are required checks of `docs-deploy.yml`.
 2. The site documents the newest release, and its `release.json` names that tag; no unreleased content in latest.
 3. The quickstart meets the target of Section 5.3: scripted run green, manual timed sessions within the target.
@@ -688,7 +708,7 @@ Public documentation is a prerequisite for onboarding any external customer (D-D
 6. The publication scanner, allowlist, forbidden-claims and claims-register checks pass on the deployed build; Trivy's secret scan of `dist/` finds nothing.
 7. The performance budget is met.
 8. The deploy and rollback runbook was executed once (a rollback rehearsal) by someone other than its author.
-9. Self-service sign-up works end to end for an external address (Keycloak SMTP enabled, `docs/AUTH_PLAN.md` Q-A03), or the maintainer decides that onboarding is invitation-only and the quickstart says so.
+9. Onboarding is invitation-only, and the quickstart says so (maintainer decision, 2026-12-15). Self-service sign-up for an external address (Keycloak SMTP enabled, `docs/AUTH_PLAN.md` Q-A03) is a later change, not a launch criterion.
 10. Support and security contacts on the site are live and monitored (Q-DD09), and GitHub private vulnerability reporting, which `SECURITY.md` names as the reporting route, is enabled (it reported `"enabled": false` on 2026-12-11).
 11. `docs.hook-relay.dev` serves the deployed release over HTTPS with a valid certificate, and the credential-isolation test of Section 8.6 is green on `main`.
 12. An independent reviewer records APPROVE on the launch record.
@@ -752,7 +772,7 @@ Risks: R-DD1 the documentation states more than the product guarantees (mitigati
 | DD.3 | Concepts, guides, tested quickstart | MEDIUM | required | DD.2 | — |
 | DD.4 | Errors, changelog, versioning, support, release-aligned builds | LOW | required | DD.3 | — |
 | DD.5 | Hosting, headers, deploy and rollback | HIGH | required (security) | DD.4, maintainer's Cloudflare and DNS actions | — |
-| DD.6 | Launch checklist | MEDIUM | required | DD.5 | external customer onboarding (Section 12) |
+| DD.6 | Launch checklist (post-release gate of the v0.4.0 milestone, passed with `noindex` on; the launch erratum follows after the naming decision) | MEDIUM | required | DD.5 merged, v0.4.0 published, the maintainer's Cloudflare, `docs-prod` and domain setup | the v0.4.0 milestone's completion; external customer onboarding (Section 12) |
 | DD.7 | Plans and billing pages | LOW | required | `docs/BILLING_PLAN.md` B.8 (B.9 for USD) | paid launch |
 
 ---

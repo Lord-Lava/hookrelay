@@ -6,7 +6,7 @@ since: 0.3.1
 
 import { Aside, Code, Steps } from '@astrojs/starlight/components';
 import Claim from '../../components/Claim.astro';
-import { brand, origins, wireContract } from '../../brand.ts';
+import { brand, contacts, origins, wireContract } from '../../brand.ts';
 
 export const environment = `export API_BASE='${origins.api}' API_KEY='${wireContract.apiKeyPlaceholder}' IDEMPOTENCY_KEY='order-1234-created'`;
 export const captured = `export WEBHOOK_SECRET='${wireContract.signingSecretPrefix}<your secret>' WEBHOOK_ID='<webhook-id>' WEBHOOK_TIMESTAMP='<webhook-timestamp>' WEBHOOK_SIGNATURE='<webhook-signature>'`;
@@ -15,6 +15,10 @@ export const captured = `export WEBHOOK_SECRET='${wireContract.signingSecretPref
   Every step below runs in CI against a fresh installation whenever this page, a sample or the
   contract changes.
 </Aside>
+
+Accounts are enabled by invitation during the beta. Sign up at {origins.dashboard}, then write to
+<a href={"mailto:" + contacts.support}>{contacts.support}</a> from the same email address: we confirm
+the address and reply when your account is enabled. Self-service sign-up comes later.
 
 You need a dashboard account, a terminal with `curl`, and an endpoint that {brand.productName} can
 reach. <Claim id="endpoint-url-rules" /> To receive webhooks on your own machine, see

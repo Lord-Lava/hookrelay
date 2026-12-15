@@ -154,10 +154,40 @@ Each item is a setting outside the repository; record the date in the table at t
    `curl -sSI https://release-check.hookrelay-docs.pages.dev/` still answers 200 with
    `X-Robots-Tag: noindex` (acceptance criterion 8).
 
-`noindex` stays on every host until the launch (DD.6, after the naming decision of #72):
+`noindex` stays on every host until the launch erratum (after DD.6, which passes with `noindex` on, and
+after the naming decision of #72 and #75):
 `docs-site/src/launch.ts` sets `launched = false`, so the release builds send `X-Robots-Tag:
 noindex` everywhere and Lighthouse skips only its `is-crawlable` audit for them. The `pages.dev`
 hosts keep `noindex` after the launch too (`docs-site/src/headers.template`).
+
+### The launch erratum (after DD.6)
+
+The launch removes `noindex` from latest without a new release. It comes after DD.6 has passed
+(DD.6 passes with `noindex` on) and after the naming decision (#75, MW-Q20). Steps:
+
+1. **The pull request.** Open a reviewed pull request to `main` whose only change outside the
+   pages, samples and deploy project is one line of `docs-site/src/launch.ts`:
+   `export const launched = false;` becomes `export const launched = true;`. The rest of the file
+   stays byte for byte as in the tag.
+2. **The launch record.** In the same commit, `docs/verification/developer-docs-launch.md` must
+   say `Verdict: PASS` once, record the naming decision once
+   (`Naming decision (#75): DECISION, on YYYY-MM-DD`), have exactly one row for each of the 12
+   criteria, all at `PASS`, and have one line `Independent review: APPROVE by NAME on YYYY-MM-DD`.
+3. **The dispatch.** Dispatch "Docs deploy" with the release tag and that commit as `docs_commit`.
+4. **Approvals.** Approve both deploy jobs as for every run.
+
+The guard refuses any other change to `launch.ts`. Once `main` is launched, it also refuses every
+deploy that would serve `launched = false`, whether the tag itself or an earlier erratum. A release
+whose `launch.ts` already says `true` needs the same passed record. Afterwards, check:
+
+- `curl -sSI https://docs.hook-relay.dev/ | grep -i robots` prints nothing;
+- `curl -sSI https://release-check.hookrelay-docs.pages.dev/ | grep -i robots` still shows `noindex`.
+
+Record both in the launch record's addendum.
+
+Until this run has passed, hold any other `docs-site/` change to `main` outside the pages, samples
+and deploy project, Dependabot's included, or launch with the next release instead. Such a change
+blocks every erratum of the release, the launch included.
 
 ### Roll back production (no rebuild)
 
