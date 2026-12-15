@@ -706,21 +706,25 @@ record can be checked against the artifacts: the three shards' totals add up to 
 Branch protection requires `build`, `dependencies` and `static-analysis`. `build` is an aggregator:
 it needs every part below, runs even when one of them failed (`always()`), and fails unless each
 of them succeeded and the shards' results pass the check above. A cancelled or skipped part fails
-it too, except for a documentation-only pull request. The parts:
+it too, except for a documentation-only pull request and the jobs that the dashboard-only and
+documentation-site-only classes skip ([below](#dashboard-only-and-documentation-site-only-pull-requests)).
+The parts:
 
 - `changes`, `gradle-dependencies` (see [Caches](#caches)), `checks` and the three shard jobs.
+- `sbom`: the application SBOM (`cyclonedxBom`) on a runner of its own, at the same time as
+  `images`; its reports go to the artifact `package-reports`. Until 2026-12-16 it ran in `images`
+  beside the five builds, where its Gradle competed with the backend image build for the runner's
+  four CPUs.
 - `images`: every image of the run is built once, here, and the five builds run at the same time,
   each build's log printed in a group of its own: the image built from source with strict
   dependency verification (its Gradle seeded with the restored dependency cache; see
   [Caches](#caches)), the dashboard image `hookrelay-frontend:local`, the PostgreSQL image,
   the Keycloak image and the Newman test tool, under a 20-minute step deadline (below the job's 30),
   so the `always()` upload of the build logs as `image-build-logs` (7 days) still runs after a hung
-  build. Meanwhile the application SBOM (`cyclonedxBom`) runs
-  on the runner; no jar is built there, because the image build's own `bootJar` is the jar that
-  ships. Then the dashboard image's contract and the build-context test
+  build. No Gradle runs on the runner and no jar is built there, because the image build's own
+  `bootJar` is the jar that ships. Then the dashboard image's contract and the build-context test
   `scripts/test_frontend_build_context.sh`; `scripts/ci-images.py save` records the five image IDs
-  as a job output and saves the images as the artifact `e2e-images`; the SBOM's reports go to
-  `package-reports`.
+  as a job output and saves the images as the artifact `e2e-images`.
 - Four jobs that need `images` and run in parallel. Each downloads `e2e-images` and runs
   `scripts/ci-images.py load` with the images it uses (`--image`). The script fails unless the
   artifact holds exactly the five recorded images with their recorded archive names, IDs and
@@ -730,16 +734,18 @@ it too, except for a documentation-only pull request. The parts:
   - `image-smoke` (backend and Newman images, with the pinned Temurin 25.0.5+8 for the `keytool`
     of `verify-compose.py --e2e`): the Compose smoke tests with Newman and the observability
     profile. Newman's JUnit XML is in the artifact `image-smoke-reports`.
-  - `image-topology` (the four stack images): the beta topology statically, the nftables parse,
-    the PostgreSQL image's CA bundle and pgBackRest TLS check, and the live topology.
+  - `image-topology` (the four stack images): the nftables parse, the PostgreSQL image's CA bundle
+    and pgBackRest TLS check, then `verify-compose-prod.py --live`, which checks the beta topology
+    statically first (it stops on a failure) and then live.
   - `image-scans` (all five images): every Trivy gate, with the Trivy database cache: the
     application image, the Newman image and the repository's secrets, the PostgreSQL, Keycloak and
     dashboard images (the dashboard's under the report name `frontend`, with
     `scripts/check-frontend-sbom.py`), and the third-party deployment images. It puts
-    `package-reports` back into `build-and-image-reports`. When `images` fails, `image-scans` is
-    skipped and `build-and-image-reports` is not uploaded at all; `package-reports` (uploaded by
-    `images` with `if: always()`) and `image-build-logs` (each image build's log, also after a
-    failure, timeout or cancellation) are then the evidence.
+    `package-reports` back into `build-and-image-reports` (it needs `sbom` for that artifact only:
+    its scans run whatever `sbom`'s result, and `build` fails on a failed `sbom`). When `images`
+    fails, `image-scans` is skipped and `build-and-image-reports` is not uploaded at all;
+    `package-reports` (uploaded by `sbom` with `if: always()`) and `image-build-logs` (each image
+    build's log, also after a failure, timeout or cancellation) are then the evidence.
   - `frontend-e2e` (the four stack images, with the same pinned Temurin; step F.3: a matrix over each
     browser of `frontend/playwright.config.ts`, Chromium and Firefox, and each shard of
     `frontend/e2e-shards.txt`, each on its own runner with its own stack; each loads `e2e-images`,
@@ -773,17 +779,54 @@ shard, `images`, `image-smoke`, `image-topology`, `image-scans`, `frontend`, `fr
 conditions, which GitHub reports as successful for a required check, and `checks` runs only the documentation
 checks and the script tests (which read the real documents); `build` then requires exactly that.
 Every other path, an empty or failed classification, and every other event (`push` to `main`,
-`schedule`, `workflow_dispatch`, and `workflow_call` from Release) run every job.
+`schedule`, `workflow_dispatch`, and `workflow_call` from Release) run every job, except for the
+narrower classes below, which skip a few jobs of a pull request that is not documentation-only.
+
+### Dashboard-only and documentation-site-only pull requests
+
+Two narrower classes of `scripts/classify-changes.py` (outputs of the `changes` job, again only on
+`pull_request`) skip the jobs that provably read none of a change's paths, for a change that is not
+documentation-only. A path counts towards a class only when it is documentation-only (above) or lies
+under the class's directories; any other path, the old path of a renamed file included, an empty
+list and a failed classification leave the class false, and every other event sets both to false.
+
+- `frontend_or_docs_site_only`: every changed path is documentation-only or under `frontend/` or
+  `docs-site/` (a dashboard change, a Dependabot update of either lock file, a change of the site's
+  components or checks). The three shard jobs are skipped, and with them `build`'s results check:
+  no Gradle task and no backend test reads either directory. `gradle-dependencies`, `checks`,
+  `images` and every job on its images, both CodeQL jobs, `dependencies` and `osv-lockfile` run.
+- `docs_site_only`: every changed path is documentation-only or under `docs-site/`. Also skipped:
+  `frontend`, `frontend-e2e`, `image-smoke` and `image-topology`. None of their scripts (and none of
+  the repository scripts those load), the dashboard's sources or the deployment, Postman and
+  configuration files reads `docs-site/`, and no image is built from it. `images`, `image-scans`
+  (whose secret scan reads the whole repository), the docs-site gates and `docs-site-quickstart` run.
+
+Every documentation-only change is of both classes and every `docs_site_only` change is
+`frontend_or_docs_site_only`. `build` requires exactly the skips of the change's class and success
+for everything else, so a job skipped without its class, or one that failed or was cancelled, fails
+it. The safety of both classes is tested, not assumed: `scripts/test_classify_changes.py` scans
+`backend/` (its tracked sources, resources, build scripts and Dockerfile, outside Java and Kotlin
+comments) for a path to `frontend/` or `docs-site/`, and the skipped jobs' scripts, the scripts and
+modules they name or import, `frontend/`, `deploy/`, `postman/`, `config/` and the repository
+root's other files for a path to `docs-site/` (a mention in a comment counts), and it checks that
+the images job's build step does not name the site. A change that makes one of those read the other directory fails those
+tests; widen the class's rule in the classifier or stop the read before they pass again.
 
 ### Caches
 
 The `gradle-dependencies` job runs first (after `changes`, skipped for documentation-only pull
 requests): it restores `~/.gradle/caches/modules-2` (downloaded modules and their metadata only),
-keyed by the lockfiles, the version catalog and `gradle/verification-metadata.xml`, runs
-`./gradlew resolveDependencies`, and saves the cache when the key was not restored exactly. That
+keyed by the lockfiles, the version catalog and `gradle/verification-metadata.xml`, and, when the
+key was not restored exactly, runs `./gradlew resolveDependencies` and saves the cache. That
 task downloads every artifact of the project's resolvable configurations and the formatter that
 Spotless resolves only when it runs; any invocation resolves the buildscript and settings
-classpaths. Every other Gradle job needs this job and restores its entry, so a cold run sends one
+classpaths. When the key was restored exactly, the job stops after the restore: only this job saves
+an entry of the prefix, and only after that task succeeded for the same key, so the entry already
+holds every dependency, and each Gradle job verifies what it uses against the verification metadata
+(below). That takes about half a minute off the start of every Gradle and image job. The job then
+no longer resolves every configuration: a change of `build.gradle.kts` without a lock-file change
+keeps the key, and the full graph is resolved by the required `dependencies` job
+(`dependencyCheckAnalyze`) on every run. Every other Gradle job needs this job and restores its entry, so a cold run sends one
 job's requests to Maven Central, not six jobs' at the same moment (run 47593101432 failed with
 HTTP 429 that way). With only that warm-up in an empty Gradle home, each CI job's Gradle
 invocation passes with `--offline`. A pull request's cache entry is scoped to its merge ref and

@@ -803,7 +803,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: every *.spec.ts under frontend/e2e/ belongs to exactly one shard and totals equal the full suite
         self.assertEqual([], problems)
-        self.assertEqual(2, count)
+        self.assertEqual(3, count)
         e2e_dir = REPOSITORY / 'frontend' / 'e2e'
         expected_files = sorted(path.name for path in e2e_dir.glob('*.spec.ts'))
         assigned = [name for shard in range(1, count + 1) for name in planned[shard]]

@@ -3399,6 +3399,54 @@ class StagingReceiverTest(unittest.TestCase):
         self.assertIn('deploy-scripts', rules(violations))
 
 
+class StaticBeforeLiveTest(unittest.TestCase):
+    """CI's image-topology job runs the static checks only through --live (one step since
+    2026-12-16), so --live must run them first and stop on a failure."""
+
+    # ==================== ORDER ====================
+
+    def test_givenFailingStaticChecks_whenRunWithLive_thenLiveNeverStartsAndTheRunFails(self):
+        # Given
+        with mock.patch.object(verify.shutil, 'which', return_value='/usr/bin/docker'), \
+                mock.patch.object(verify, 'run_static', return_value=1) as static, \
+                mock.patch.object(verify, 'run_live', return_value=0) as live:
+            # When
+            status = verify.main(['--live'])
+
+        # Then
+        self.assertEqual(1, status)
+        static.assert_called_once_with()
+        live.assert_not_called()
+
+    def test_givenPassingStaticChecks_whenRunWithLive_thenLiveRunsAfterThem(self):
+        # Given
+        calls = []
+        with mock.patch.object(verify.shutil, 'which', return_value='/usr/bin/docker'), \
+                mock.patch.object(verify, 'run_static', side_effect=lambda: calls.append('static') or 0), \
+                mock.patch.object(verify, 'run_live', side_effect=lambda *_: calls.append('live') or 0):
+            # When
+            status = verify.main(['--live'])
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual(['static', 'live'], calls)
+
+    def test_givenVerifyWorkflow_whenImageTopologyRead_thenOneUnconditionalLiveRunCoversTheStaticChecks(self):
+        # Given
+        workflow = (Path(__file__).resolve().parent.parent / '.github' / 'workflows' / 'verify.yml').read_text(encoding='utf-8')
+        start = workflow.index('\n  image-topology:\n')
+        job = workflow[start:workflow.index('\n  image-scans:\n')]
+
+        # When
+        runs = [line.strip() for line in job.splitlines() if 'verify-compose-prod.py' in line and line.strip().startswith('run:')]
+        step = job[job.rindex('\n      - ', 0, job.index(runs[0])):job.index(runs[0])] if runs else ''
+
+        # Then
+        self.assertEqual(1, len(runs))
+        self.assertIn(' --live ', runs[0])
+        self.assertNotIn('\n        if:', step)
+
+
 class LiveHelpersTest(unittest.TestCase):
 
     # ==================== DURATIONS AND SIZES ====================

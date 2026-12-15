@@ -3782,7 +3782,8 @@ signing master key is deferred with ADR-025.
 **Evidence.** `scripts/verify-compose-prod.py` (static and `--live`) with
 `scripts/test_verify_compose_prod.py`; the CI steps "Check the beta deployment topology statically",
 "Parse the host egress policy with nftables", "Verify the beta deployment topology live" and "Scan the
-third-party images of the beta deployment". Locally on 2026-12-04: the static and live checks passed,
+third-party images of the beta deployment" (since 2026-12-16 the static checks run once, as the first
+part of the live step of `image-topology`). Locally on 2026-12-04: the static and live checks passed,
 `nft -c` parsed the policy with Ubuntu 24.04's nftables 1.0.9, and `verify-egress.sh` met every
 expectation with the policy loaded in Docker Engine 29.10.1 running in Docker (the full topology
 running, edge admission on and off). On the same host, attached to a dual-stack network with the
