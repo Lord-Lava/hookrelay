@@ -5,6 +5,7 @@ import { PublicShell } from '#components/PublicShell/PublicShell.tsx';
 import { DELETION_UNCONFIRMED_STATE } from '#lib/offboarding-form-state.ts';
 import { single } from '#lib/paging.ts';
 import type { Query } from '#lib/paging.ts';
+import { brand } from '#lib/brand.ts';
 
 export const metadata: Metadata = {
   title: 'Signed out',
@@ -21,7 +22,7 @@ export default async function SignedOutPage({ searchParams }: { readonly searchP
   return (
     <PublicShell>
       <h1>You are signed out</h1>
-      <p>Your HookRelay session has ended.</p>
+      <p>Your {brand.productName} session has ended.</p>
       {unconfirmed ? (
         <p>
           Your account deletion may still be completing. If your account still exists, you can sign in again and delete it from

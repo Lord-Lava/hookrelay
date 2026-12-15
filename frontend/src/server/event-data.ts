@@ -11,6 +11,7 @@ import { REQUEST_ID_HEADER } from '#server/security/forwarded.ts';
 import { readCookie, SESSION_COOKIE } from '#server/session/cookies.ts';
 import { hashId, isIssuedId } from '#server/session/store.ts';
 import { REFRESH_RETRY_AFTER_MS } from '#server/session/verify.ts';
+import { brand } from '#lib/brand.ts';
 
 /**
  * `GET /projects/{projectId}/events/{eventId}/data` (docs/FRONTEND_PLAN.md F.6 H.2 and H.3): the
@@ -45,7 +46,7 @@ const ERRORS: Readonly<Record<number, string>> = {
   403: 'You do not have access to this event.',
   404: 'This event was not found.',
   429: 'Too many requests. Try again shortly.',
-  502: 'HookRelay could not read this event. Try again.',
+  502: `${brand.productName} could not read this event. Try again.`,
   503: 'Sign-in is temporarily unavailable. Try again in a few seconds.',
 };
 

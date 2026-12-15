@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 import { API_HOST, DASHBOARD, PROTECTED_HEADING, PROTECTED_PAGE, recordCspViolations, signIn, userFor } from './support.ts';
+import { brand } from '../src/lib/brand.ts';
 
 /**
  * The response headers of the dashboard and the CSP's enforcement in the browser (FRONTEND_PLAN
@@ -125,7 +126,7 @@ test('givenSignedOutPage_whenThirdPartyNoticesFollowed_thenEveryRuntimePackageAn
   expect(response.status()).toBe(200);
   expect(response.headers()['content-type']).toBe('text/plain; charset=utf-8');
   const notices = await response.text();
-  expect(notices.startsWith('HookRelay dashboard: third-party notices\n')).toBe(true);
+  expect(notices.startsWith(`${brand.productName} dashboard: third-party notices\n`)).toBe(true);
   expect(runtime.filter((entry) => !notices.includes(`\n${entry}`))).toEqual([]);
   expect(notices).toContain('\nlucide-react 1.89.0\nLicense: ISC\n');
   expect(notices).toContain('The following Lucide icons are derived from the Feather project:');

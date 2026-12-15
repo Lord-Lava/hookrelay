@@ -8,12 +8,13 @@ import { parseTheme } from '#lib/theme.ts';
 import { normaliseRequestId } from '#server/log.ts';
 import { REQUEST_ID_HEADER } from '#server/security/forwarded.ts';
 import { THEME_COOKIE } from '#server/session/cookies.ts';
+import { brand } from '#lib/brand.ts';
 
 import { inter } from '../styles/fonts.ts';
 
 export const metadata: Metadata = {
-  title: { default: 'HookRelay', template: '%s · HookRelay' },
-  description: 'HookRelay dashboard',
+  title: { default: brand.productName, template: `%s · ${brand.productName}` },
+  description: `${brand.productName} dashboard`,
 };
 
 export const viewport: Viewport = {

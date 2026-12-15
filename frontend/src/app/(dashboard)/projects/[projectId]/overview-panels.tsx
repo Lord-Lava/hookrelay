@@ -13,6 +13,7 @@ import { listEndpoints } from '#server/dal/endpoints.ts';
 import { load } from '#server/dal/pages.ts';
 import type { ProjectView } from '#server/dal/projects.ts';
 import { can } from '#server/permissions.ts';
+import { brand } from '#lib/brand.ts';
 
 import styles from './operations.module.css';
 
@@ -55,8 +56,8 @@ export async function EndpointsPanel({ organization, project }: PanelProps) {
           title="No endpoints yet"
           text={
             canWrite
-              ? 'An endpoint is the HTTPS URL HookRelay delivers your events to.'
-              : 'An endpoint is the HTTPS URL HookRelay delivers your events to. An owner, admin or developer can add one.'
+              ? `An endpoint is the HTTPS URL ${brand.productName} delivers your events to.`
+              : `An endpoint is the HTTPS URL ${brand.productName} delivers your events to. An owner, admin or developer can add one.`
           }
           {...(canWrite ? { action: add('Add an endpoint') } : {})}
         />

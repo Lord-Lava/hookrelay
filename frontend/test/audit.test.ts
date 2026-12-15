@@ -12,6 +12,7 @@ import { startFakeConsole } from './support/fake-console.ts';
 import type { FakeConsole } from './support/fake-console.ts';
 import { startFakeOidc } from './support/fake-oidc.ts';
 import type { FakeOidc } from './support/fake-oidc.ts';
+import { brand } from '#lib/brand.ts';
 
 // The audit log (docs/FRONTEND_PLAN.md F.7 H; design E.19 and F.7): the request carries limit=50
 // and the project filter, the answer is validated and bounded, the filter is checked before any
@@ -251,7 +252,7 @@ describe('audit log labels', () => {
   const actors: ReadonlyArray<readonly [label: string, type: string, email: string | null, expected: string]> = [
     ['a user', 'USER', 'ana@acme.example', 'ana@acme.example'],
     ['a deleted user', 'USER', null, 'Deleted user'],
-    ['the system', 'SYSTEM', null, 'HookRelay'],
+    ['the system', 'SYSTEM', null, brand.productName],
     ['the operator', 'OPERATOR', null, 'Operator'],
   ];
   for (const [label, type, email, expected] of actors) {

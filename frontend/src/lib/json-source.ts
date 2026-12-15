@@ -1,6 +1,6 @@
 /**
  * Event data as text with every number's digits (docs/FRONTEND_PLAN.md F.6 H.3; README "Numbers in
- * event data", R5.5): HookRelay keeps numbers beyond IEEE-754 precision end to end, so the dashboard
+ * event data", R5.5): the backend keeps numbers beyond IEEE-754 precision end to end, so the dashboard
  * must not turn them into JavaScript numbers. `JSON.parse` with a reviver that returns
  * `JSON.rawJSON(context.source)` for every number keeps each literal's exact text (TC39 "JSON.parse
  * source text access"), and `JSON.stringify` emits a raw value unquoted with those digits: `0.10`

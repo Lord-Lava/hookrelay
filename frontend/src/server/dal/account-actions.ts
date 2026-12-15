@@ -16,6 +16,7 @@ import type { ActionOutcome } from '#server/log.ts';
 import { ACCOUNT_DELETION_PHRASE, parseTypedConfirmation } from '#server/offboarding-forms.ts';
 import { INVITE_COOKIE, LOGIN_COOKIE, SESSION_COOKIE } from '#server/session/cookies.ts';
 import type { Session } from '#server/session/store.ts';
+import { brand } from '#lib/brand.ts';
 
 /**
  * The decisions of the account deletion Server Action (docs/FRONTEND_PLAN.md F.7 H and I; design
@@ -68,7 +69,7 @@ function refusal(problem: BackendProblem, requestId: string): AccountDeletionSta
     return { status: 'error', message: `Too many requests. ${tryAgainIn(problem.retryAfterSeconds ?? 60)}` };
   }
   if (problem.status === 503) {
-    return { status: 'error', message: `HookRelay is temporarily unavailable. ${tryAgainIn(problem.retryAfterSeconds ?? 5)}` };
+    return { status: 'error', message: `${brand.productName} is temporarily unavailable. ${tryAgainIn(problem.retryAfterSeconds ?? 5)}` };
   }
   // A 400 means the confirmation header did not arrive as the contract says: nothing changed.
   return unexpectedState(requestId);

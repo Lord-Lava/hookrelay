@@ -20,6 +20,8 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { brand } from '../src/lib/brand.ts';
+
 const LICENCE_FILE = /^(?:licen[cs]e|copying|notice)(?:[.-][^/]*)?$/i;
 // The packages next.config.ts excludes from .next/standalone (outputFileTracingExcludes), so the
 // image never ships them; the image build fails if sharp or @img is traced again (F.3 H.1).
@@ -109,9 +111,9 @@ function text(root, relative) {
 /** THIRD-PARTY-NOTICES.txt for a manifest without problems. */
 function render(root, manifest) {
   const lines = [
-    'HookRelay dashboard: third-party notices',
+    `${brand.productName} dashboard: third-party notices`,
     '',
-    'The HookRelay dashboard uses the open-source software and the font below. Each entry gives the',
+    `The ${brand.productName} dashboard uses the open-source software and the font below. Each entry gives the`,
     'licence and the full licence text that the component is distributed with. Generated from',
     'package-lock.json and the installed packages when the image was built',
     '(frontend/scripts/third-party-notices.mjs).',
