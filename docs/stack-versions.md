@@ -85,7 +85,6 @@ site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sampl
 | Wrangler | 4.173.1 | Cloudflare's CLI (MIT OR Apache-2.0), the only dependency of `docs-site/deploy/` (step DD.5), with its own lock file (136 entries from `https://registry.npmjs.org/`, sha512 integrity) and `.nvmrc` (Node.js 26.15.0, npm 11.21.3). Installed only by the deploy jobs of `docs-deploy.yml` with `npm ci --ignore-scripts` (its three install scripts, of `esbuild`, `workerd` and `fsevents`, never run) and called by path from an empty working directory; it uploads the checked tree and runs nothing else. Admission: [dependency-review.md](dependency-review.md), "Developer documentation deploy: Wrangler". `engines.node >=22.19.0`. |
 | Go (docs samples) | 1.27.5 | `golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1` (multi-platform index, resolved 2026-12-12; Alpine 3.25.0, no HIGH or CRITICAL Trivy finding), the toolchain of the Go verification sample; runs with `--network none`, never shipped. |
 
-
 ## Marketing site (step MW.2 of the marketing website plan)
 
 `marketing-site/package.json` pins every dependency exactly, and every entry of
@@ -100,6 +99,7 @@ requires every one of them to agree with these rows. The font subsets are built 
 `python3-fonttools` and `python3-brotli` in a digest-pinned Python image
 (`marketing-site/tools/fonts/build-fonts.sh`), build-time tools recorded in
 [dependency-review.md](dependency-review.md) ("Marketing site").
+
 ## Quality and supply-chain tooling
 
 | Tool | Version | Purpose |
