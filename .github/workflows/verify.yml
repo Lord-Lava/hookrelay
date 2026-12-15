@@ -11,7 +11,7 @@ name: Verify
 # image-topology (the beta topology, static and live, and the PostgreSQL image's TLS trust),
 # image-scans (every Trivy gate and image SBOM), frontend-e2e, the dashboard's Playwright tests
 # against the full stack, one job per browser and shard of frontend/e2e-shards.txt (Chromium,
-# Firefox x shards 1 and 2), and docs-site-quickstart (below); checks also validates
+# Firefox x shards 1 to 3), and docs-site-quickstart (below); checks also validates
 # the alert rules and the Prometheus and Alertmanager configuration, which need none of the run's
 # images; frontend installs, lints, type-checks, tests, builds, runs the built server, audits and
 # inventories the dashboard (frontend/, steps F.1 and F.2); static-analysis-typescript runs CodeQL on
@@ -49,8 +49,9 @@ name: Verify
 #
 # Gradle dependency cache: only ~/.gradle/caches/modules-2 (downloaded modules and their metadata),
 # keyed by the lockfiles, the catalog and the verification metadata. The gradle-dependencies job
-# downloads every dependency of the build once per run (./gradlew resolveDependencies) and saves
-# the cache when its key was not restored exactly; every other Gradle job needs it and restores
+# downloads every dependency of the build (./gradlew resolveDependencies) and saves the cache when
+# its key was not restored exactly; when it was, the entry already holds every dependency of that
+# key and the job only restores it. Every other Gradle job needs it and restores
 # that entry, so a cold run sends one job's requests to Maven Central instead of six jobs' at the
 # same moment (run 47593101432 failed with HTTP 429 that way). A pull request's entry is scoped to
 # its merge ref, restorable only by that pull request's runs, and an existing entry cannot be
@@ -150,6 +151,12 @@ jobs:
           key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
           restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Download every dependency of the build (all configurations, plugins and the formatter)
+        # Only when the key was not restored exactly: an entry under this exact key was saved by this
+        # step after a successful resolveDependencies of the same lockfiles, catalog and verification
+        # metadata, so it already holds every dependency, and each later Gradle job verifies what it
+        # uses against gradle/verification-metadata.xml anyway (see the header comment). Skipping it
+        # then takes about half a minute off every job that needs this one.
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           (cd backend && ./gradlew --no-daemon --version)
@@ -647,7 +654,8 @@ jobs:
   image-topology:
     # The beta deployment topology, statically and live, and the PostgreSQL image's TLS trust, on the
     # images that images built (loaded from e2e-images, IDs checked). In parallel with image-smoke,
-    # image-scans and frontend-e2e. The static checks need no image and run before the load.
+    # image-scans and frontend-e2e. The static checks run once, as the first part of the live step
+    # (verify-compose-prod.py --live runs them before it starts the stack and stops on a failure).
     needs: [changes, images]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -656,10 +664,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the beta deployment topology statically (ports, networks, secrets, hardening, edge, egress policy)
-        # Remediation step R8.3 (ADR-024): docker compose config of deploy/compose.prod.yml with the
-        # placeholder environment, the Caddyfiles, the nftables policy, the staging receiver, scripts.
-        run: python3 scripts/verify-compose-prod.py
       - name: Parse the host egress policy with nftables
         # nft -c checks the policy against the runner's kernel without loading it; the loader's --check
         # builds the host batch from the placeholder configuration and checks it the same way, once
@@ -721,8 +725,11 @@ jobs:
         # renders repo1-storage-ca-file and refuses an untrusted server. The live checks against a
         # public Azure Blob Storage account report [SKIP] (not verified) when it is unreachable.
         run: python3 scripts/verify-postgres-image.py --image hookrelay-postgres:local --live-tls azureopendatastorage.blob.core.windows.net
-      - name: Verify the deployment topology live (Caddy TLS, private networks, file secrets, read-only containers, monitoring)
-        # deploy/compose.prod.yml with deploy/compose.smoke.yml: Caddy on a loopback port with its
+      - name: Verify the deployment topology statically and live (Caddy TLS, private networks, file secrets, read-only containers, monitoring)
+        # First the static checks of remediation step R8.3 (ADR-024), which until 2026-12-16 also had
+        # a step of their own and so ran twice: docker compose config of deploy/compose.prod.yml with
+        # the placeholder environment, the Caddyfiles, the nftables policy, the staging receiver,
+        # scripts. Then deploy/compose.prod.yml with deploy/compose.smoke.yml: Caddy on a loopback port with its
         # internal CA, generated secrets, the prod profile; asserts 401 with HSTS over verified TLS, 404
         # for Actuator at the edge, no published backend, database or broker port, liveness only inside
         # the container, read-only root filesystems, least-privilege roles and ingestion through the edge;
@@ -919,7 +926,7 @@ jobs:
       fail-fast: false
       matrix:
         browser: [chromium, firefox]
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

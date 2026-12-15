@@ -730,8 +730,9 @@ it too, except for a documentation-only pull request. The parts:
   - `image-smoke` (backend and Newman images, with the pinned Temurin 25.0.5+8 for the `keytool`
     of `verify-compose.py --e2e`): the Compose smoke tests with Newman and the observability
     profile. Newman's JUnit XML is in the artifact `image-smoke-reports`.
-  - `image-topology` (the four stack images): the beta topology statically, the nftables parse,
-    the PostgreSQL image's CA bundle and pgBackRest TLS check, and the live topology.
+  - `image-topology` (the four stack images): the nftables parse, the PostgreSQL image's CA bundle
+    and pgBackRest TLS check, then `verify-compose-prod.py --live`, which checks the beta topology
+    statically first (it stops on a failure) and then live.
   - `image-scans` (all five images): every Trivy gate, with the Trivy database cache: the
     application image, the Newman image and the repository's secrets, the PostgreSQL, Keycloak and
     dashboard images (the dashboard's under the report name `frontend`, with
@@ -779,11 +780,17 @@ Every other path, an empty or failed classification, and every other event (`pus
 
 The `gradle-dependencies` job runs first (after `changes`, skipped for documentation-only pull
 requests): it restores `~/.gradle/caches/modules-2` (downloaded modules and their metadata only),
-keyed by the lockfiles, the version catalog and `gradle/verification-metadata.xml`, runs
-`./gradlew resolveDependencies`, and saves the cache when the key was not restored exactly. That
+keyed by the lockfiles, the version catalog and `gradle/verification-metadata.xml`, and, when the
+key was not restored exactly, runs `./gradlew resolveDependencies` and saves the cache. That
 task downloads every artifact of the project's resolvable configurations and the formatter that
 Spotless resolves only when it runs; any invocation resolves the buildscript and settings
-classpaths. Every other Gradle job needs this job and restores its entry, so a cold run sends one
+classpaths. When the key was restored exactly, the job stops after the restore: only this job saves
+an entry of the prefix, and only after that task succeeded for the same key, so the entry already
+holds every dependency, and each Gradle job verifies what it uses against the verification metadata
+(below). That takes about half a minute off the start of every Gradle and image job. The job then
+no longer resolves every configuration: a change of `build.gradle.kts` without a lock-file change
+keeps the key, and the full graph is resolved by the required `dependencies` job
+(`dependencyCheckAnalyze`) on every run. Every other Gradle job needs this job and restores its entry, so a cold run sends one
 job's requests to Maven Central, not six jobs' at the same moment (run 47593101432 failed with
 HTTP 429 that way). With only that warm-up in an empty Gradle home, each CI job's Gradle
 invocation passes with `--offline`. A pull request's cache entry is scoped to its merge ref and

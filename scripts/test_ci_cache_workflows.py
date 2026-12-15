@@ -752,6 +752,15 @@ class GradleSeedWorkflowTest(unittest.TestCase):
         warm_up = load('verify.yml').jobs['gradle-dependencies'].steps
         saves = [step for step in warm_up if step.uses.startswith('actions/cache/save@')]
         self.assertEqual(["steps.gradle-cache.outputs.cache-hit != 'true'"], [step.condition for step in saves])
+        # An exact hit skips the resolve only because the save follows a successful resolve under the
+        # same condition: neither may run regardless of the outcome before it.
+        resolves = [index for index, step in enumerate(warm_up) if 'gradle-resolve resolveDependencies' in step.run]
+        self.assertEqual(1, len(resolves))
+        self.assertEqual("steps.gradle-cache.outputs.cache-hit != 'true'", warm_up[resolves[0]].condition)
+        self.assertLess(resolves[0], warm_up.index(saves[0]))
+        for step in (warm_up[resolves[0]], saves[0]):
+            self.assertNotIn('continue-on-error', step.fields)
+            self.assertNotIn('always()', step.condition)
 
     def test_givenBackendImageBuilds_whenRead_thenEachIsSeededWithACopyOfTheRestoredCacheOnly(self):
         for file_name, job in SEEDED_BUILDS:
