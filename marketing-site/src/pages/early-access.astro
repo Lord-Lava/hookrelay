@@ -23,7 +23,9 @@ import { earlyAccess as e } from '../content/pages.ts';
         <p class="notice__title">{e.previewTitle.text}</p>
         <p>{e.preview.text}</p>
       </div>
-      <form class="form" aria-labelledby="waitlist-title" aria-describedby="form-disabled">
+      <!-- method="dialog" never sends a request: even re-enabled in developer tools, the preview form
+           cannot submit personal data anywhere (MW.4 replaces it with the real form). -->
+      <form class="form" method="dialog" aria-labelledby="waitlist-title" aria-describedby="form-disabled">
         <h2 id="waitlist-title" class="form__title">{e.form.title.text}</h2>
         <fieldset disabled>
           <div class="field">

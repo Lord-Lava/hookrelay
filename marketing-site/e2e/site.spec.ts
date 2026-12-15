@@ -475,6 +475,31 @@ test.describe('copy and figures', () => {
     expect(rule).toBe(true);
   });
 
+  test('givenDisabledWaitlist_whenFieldsAreForcedOpenAndSubmitted_thenNoPersonalDataLeavesOrIsStored', async ({ page, context }) => {
+    // Even with the fieldset re-enabled (as a reader could in developer tools) and the form submitted
+    // programmatically, nothing is sent: the form's method is "dialog", which never makes a request.
+    const sentinel = 'reader.sentinel@example.org';
+    const requests: string[] = [];
+    page.on('request', (request) => requests.push(`${request.method()} ${request.url()} ${request.postData() ?? ''}`));
+    await page.goto('/early-access/');
+    const before = page.url();
+    requests.length = 0;
+    await expect(page.locator('#waitlist form')).toHaveAttribute('method', 'dialog');
+    await page.evaluate((value) => {
+      const form = document.querySelector<HTMLFormElement>('#waitlist form')!;
+      form.querySelector('fieldset')!.disabled = false;
+      form.querySelector<HTMLInputElement>('#email')!.value = value;
+      form.requestSubmit();
+    }, sentinel);
+    await page.waitForTimeout(300);
+    expect(requests.filter((entry) => entry.includes(sentinel) || entry.includes('reader.sentinel'))).toEqual([]);
+    expect(requests.filter((entry) => !entry.startsWith('GET ')), 'no request with a body').toEqual([]);
+    expect(page.url()).toBe(before);
+    const stored = await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie }));
+    expect(stored.includes('reader.sentinel')).toBe(false);
+    expect((await context.cookies()).length).toBe(0);
+  });
+
   test('givenEarlyAccessPage_whenFormInspected_thenDisabledWithoutActionAndNoAccessStatementShown', async ({ page }) => {
     const watched = await watch(page);
     await page.goto('/early-access/');

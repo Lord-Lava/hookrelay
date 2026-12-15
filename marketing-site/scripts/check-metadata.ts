@@ -6,6 +6,7 @@
 // - JSON-LD: valid JSON, schema.org context, only Organization, WebSite and BreadcrumbList (with
 //   ListItem), every URL on the site's origin and every other string a registered one, and nothing
 //   the forbidden list refuses.
+// - Every form is a preview that cannot send anything (method="dialog", no action) until MW.4.
 // - robots.txt allows crawling and names no sitemap (indexing is off), and every page carries the
 //   noindex robots meta (the _headers file adds X-Robots-Tag; scripts/serve.ts tests apply it).
 // Usage (from marketing-site/, after the build): node scripts/check-metadata.ts [--dist dist]
@@ -128,6 +129,18 @@ export function jsonLdProblems(pages: Record<string, string>, origin: string, re
   return problems;
 }
 
+/** Until MW.4, every form is a preview that cannot send anything: method="dialog" and no action. */
+export function formProblems(pages: Record<string, string>): string[] {
+  const problems: string[] = [];
+  for (const [page, html] of Object.entries(pages)) {
+    for (const match of html.matchAll(/<form\b[^>]*>/gi)) {
+      if (!/\smethod="dialog"/i.test(match[0])) problems.push(`${page}: a form without method="dialog" could send what is typed into it`);
+      if (/\saction=/i.test(match[0])) problems.push(`${page}: a form with an action`);
+    }
+  }
+  return problems;
+}
+
 export function robotsProblems(robots: string, pages: Record<string, string>): string[] {
   const problems: string[] = [];
   if (!/^User-agent: \*$/m.test(robots) || /^Disallow:\s*\/\s*$/m.test(robots) || !/^Allow: \/$/m.test(robots)) {
@@ -153,5 +166,6 @@ if (import.meta.main) {
     ...openGraphProblems(pages, images, siteOrigin),
     ...jsonLdProblems(pages, siteOrigin, registryStrings()),
     ...robotsProblems(readFileSync(path.join(root, 'robots.txt'), 'utf8'), pages),
+    ...formProblems(pages),
   ]);
 }

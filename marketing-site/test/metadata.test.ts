@@ -2,7 +2,7 @@
 // strings, robots.txt and the noindex meta (maintainer review F05; plan 6.2, MW-D22).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { jsonLdProblems, openGraphProblems, robotsProblems, securityTxtProblems } from '../scripts/check-metadata.ts';
+import { formProblems, jsonLdProblems, openGraphProblems, robotsProblems, securityTxtProblems } from '../scripts/check-metadata.ts';
 
 const origin = 'https://example.dev';
 const today = new Date('2026-12-15T00:00:00Z');
@@ -76,4 +76,15 @@ test('givenNoindexFlag_whenBuilt_thenEveryResponseCarriesNoindexAndRobotsAllowsC
   assert.equal(robotsProblems('User-agent: *\nDisallow: /\n', pages).length > 0, true);
   assert.equal(robotsProblems('User-agent: *\nAllow: /\nSitemap: https://example.dev/sitemap.xml\n', pages).length > 0, true);
   assert.equal(robotsProblems('User-agent: *\nAllow: /\n', { '/index.html': '<title>x</title>' }).length > 0, true);
+});
+
+// ==================== PREVIEW FORM TESTS ====================
+
+test('givenPreviewFormThatCannotSend_whenChecked_thenPasses', () => {
+  assert.deepEqual(formProblems({ '/early-access/index.html': '<form class="form" method="dialog"><fieldset disabled></fieldset></form>' }), []);
+});
+
+test('givenFormThatCouldSendWhatIsTyped_whenChecked_thenFails', () => {
+  assert.equal(formProblems({ '/a.html': '<form class="form"><input name="email"></form>' }).length, 1);
+  assert.equal(formProblems({ '/a.html': '<form method="post" action="/waitlist">' }).length, 2);
 });
