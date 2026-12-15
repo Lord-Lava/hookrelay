@@ -32,8 +32,8 @@
 # takes its TLS socket factory from Keycloak's trust store and verifies the server's host name unless
 # the server option tls-hostname-verifier is ANY, which HookRelay never sets (scripts/verify-compose-prod.py
 # refuses it). The script refuses SMTP while the running image still trusts eMudhra (decision D-A21).
-# The sender's display name is the realm's displayName in deploy/keycloak/realm/hookrelay-realm.json,
-# the one place the product name lives for Keycloak.
+# The sender's display name is senders.fromName of the brand registry (brand/brand.json,
+# HOOKRELAY_BRAND_FILE), the same name the backend's email uses.
 #
 # Every kcadm.sh call passes --config /tmp/kcadm.config: the container's root file system is read-only
 # and /tmp is its tmpfs. The file holds the administrator's tokens and is deleted on exit.
