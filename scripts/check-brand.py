@@ -47,6 +47,8 @@ ASSERTED = (
      'the docs launch flag (indexed only once launched)'),
     ('deploy/bin/deploy.sh', r'^\s+\[\[ \$domain =~ \^([a-z0-9-]+)\\\.\$label\(', ('senders', 'subdomain'),
      'the production sending subdomain'),
+    ('deploy/bin/deploy.sh', r'^\s+\[\[ \$domain =~ .* && ! \$domain =~ \^([a-z0-9-]+)\\\.\(beta\|staging\)\\\.',
+     ('senders', 'subdomain'), 'the subdomain the production rule refuses under beta and staging'),
     ('deploy/bin/deploy.sh', r'^\s+\[\[ \$domain =~ \^([a-z0-9-]+)\\\.\$environment\\\.', ('senders', 'subdomain'),
      'the beta and staging sending subdomain'),
 )
