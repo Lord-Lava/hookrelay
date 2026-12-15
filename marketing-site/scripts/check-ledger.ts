@@ -1,5 +1,6 @@
 // The claims-ledger gates (maintainer review F05; plan A.3.1, COPY-2, COPY-3, MW-D02, MW-D03):
-// - ledger.json maps every FORBIDDEN and QUALIFIED ledger row to what enforces it: a rule of the
+// - ledger.json lists every row of the claims ledger (the discovery report's section 2.2, 84 rows)
+//   and maps every FORBIDDEN and QUALIFIED row to what enforces it: a rule of the
 //   forbidden list (rule:<id>), a published claim (claim:<id>), a programme statement
 //   (programme:<id>) or a word the programme gate refuses (programme-gate:<word>); every forbidden
 //   rule is named by at least one row, so neither side can drift.
@@ -19,7 +20,7 @@ const SITE = path.resolve(import.meta.dirname, '..');
 
 export interface LedgerRow {
   id: string;
-  status: 'forbidden' | 'qualified' | 'feature';
+  status: 'forbidden' | 'qualified' | 'safe';
   group: string;
   enforcedBy: string[];
 }
@@ -49,9 +50,10 @@ export function ledgerProblems(ledger: Ledger, context: LedgerContext): string[]
   const seen = new Set<string>();
   const named = new Set<string>();
   for (const row of ledger.rows) {
+    if (!['forbidden', 'qualified', 'safe'].includes(row.status)) problems.push(`ledger: row ${row.id} has unknown status ${row.status}`);
     if (seen.has(row.id)) problems.push(`ledger: row ${row.id} is listed twice`);
     seen.add(row.id);
-    if (row.status !== 'feature' && row.enforcedBy.length === 0) problems.push(`ledger: ${row.status} row ${row.id} names no rule`);
+    if (row.status !== 'safe' && row.enforcedBy.length === 0) problems.push(`ledger: ${row.status} row ${row.id} names no rule`);
     for (const reference of row.enforcedBy) {
       const [kind, id = ''] = reference.split(':');
       const known = kind === 'rule' ? context.rules.includes(id)

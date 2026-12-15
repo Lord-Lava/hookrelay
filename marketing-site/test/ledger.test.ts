@@ -11,7 +11,7 @@ const ledger: Ledger = {
   rows: [
     { id: 'A2', status: 'forbidden', group: 'Delivery promises', enforcedBy: ['rule:exactly-once', 'claim:at-least-once'] },
     { id: 'A18', status: 'forbidden', group: 'Delivery promises', enforcedBy: ['rule:ordering'] },
-    { id: 'A1', status: 'feature', group: 'Durable acceptance', enforcedBy: [] },
+    { id: 'A1', status: 'safe', group: 'Delivery semantics', enforcedBy: [] },
   ],
   pages: { '/index.html': ['A1', 'A2'], '/privacy/index.html': 'utility' },
 };
@@ -76,5 +76,5 @@ test('givenAllowedPhraseWithoutReviewerDecisionOrKnownRow_whenChecked_thenFails'
 test('givenCommittedLedgerAndPhrases_whenChecked_thenEveryRowIsEnforcedAndEveryPhraseRegistered', async () => {
   const { committedProblems } = await import('../scripts/check-ledger.ts');
   assert.deepEqual(committedProblems(), []);
-  assert.equal(JSON.parse(readFileSync(new URL('../ledger.json', import.meta.url), 'utf8')).rows.length > 40, true);
+  assert.equal(JSON.parse(readFileSync(new URL('../ledger.json', import.meta.url), 'utf8')).rows.length === 84, true);
 });

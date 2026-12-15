@@ -1,12 +1,13 @@
 {
-  "$comment": "The claims ledger rows the site relies on (plan A.3.1 and MW-D03): every FORBIDDEN and QUALIFIED row names what enforces it (rule: a forbidden-list rule of scripts/lib/forbidden.ts; claim: a published claim at MARKETING_CONTRACT_REF; programme: a programme statement; programme-gate: a word the programme-statement gate refuses outside ProgrammeText). pages lists every built page with its ledger rows, or utility for a page with no product statement (COPY-3). test/ledger.test.ts checks both.",
+  "$comment": "The full claims ledger (the discovery report, section 2.2: every row with its status) and what enforces each FORBIDDEN and QUALIFIED row (plan A.3.1 and MW-D03): rule: a forbidden-list rule of scripts/lib/forbidden.ts; claim: a published claim at MARKETING_CONTRACT_REF; programme: a programme statement; programme-gate: a word the programme-statement gate refuses outside ProgrammeText. SAFE rows may name the claims that render them. pages lists every built page with its ledger rows, or utility for a page with no product statement (COPY-3). test/ledger.test.ts checks both.",
   "rows": [
     {
       "id": "A1",
-      "status": "feature",
-      "group": "Durable acceptance",
+      "status": "safe",
+      "group": "Delivery semantics",
       "enforcedBy": [
-        "claim:accepted-is-durable"
+        "claim:at-least-once",
+        "claim:same-webhook-id"
       ]
     },
     {
@@ -17,34 +18,32 @@
         "rule:exactly-once",
         "rule:guarantee",
         "rule:never-lose",
-        "rule:real-time",
-        "claim:at-least-once"
+        "rule:hundred-percent"
       ]
     },
     {
       "id": "A3",
       "status": "forbidden",
-      "group": "Delivery promises",
+      "group": "Ordering",
       "enforcedBy": [
-        "rule:hundred-percent",
-        "rule:never-lose"
+        "rule:ordering",
+        "claim:no-ordering"
       ]
     },
     {
       "id": "A4",
-      "status": "feature",
-      "group": "Idempotent acceptance",
+      "status": "safe",
+      "group": "Durable acceptance",
       "enforcedBy": [
-        "claim:idempotency-window"
+        "claim:accepted-is-durable"
       ]
     },
     {
       "id": "A5",
-      "status": "feature",
-      "group": "Request limits",
+      "status": "safe",
+      "group": "Idempotent ingestion",
       "enforcedBy": [
-        "claim:request-body-limit",
-        "claim:project-request-quota"
+        "claim:idempotency-window"
       ]
     },
     {
@@ -59,8 +58,8 @@
     },
     {
       "id": "A7",
-      "status": "forbidden",
-      "group": "Retry wording",
+      "status": "qualified",
+      "group": "Retry-After",
       "enforcedBy": [
         "rule:retry-after-outside-claim",
         "claim:retry-after"
@@ -69,44 +68,43 @@
     {
       "id": "A8",
       "status": "forbidden",
-      "group": "Retry wording",
+      "group": "Retry policy per endpoint or customer",
       "enforcedBy": [
         "rule:per-endpoint-retry-policy"
       ]
     },
     {
       "id": "A9",
-      "status": "feature",
-      "group": "Signed deliveries",
+      "status": "safe",
+      "group": "Bounded attempts",
       "enforcedBy": [
-        "claim:attempt-resigned"
+        "claim:attempt-timeouts"
       ]
     },
     {
       "id": "A10",
-      "status": "qualified",
-      "group": "Replay",
+      "status": "safe",
+      "group": "Dead letters and replay",
       "enforcedBy": [
+        "claim:dead-letter-when",
         "claim:replay-conditions",
-        "claim:replay-new-cycle",
-        "claim:replay-quota",
-        "rule:feature-absent"
+        "claim:replay-new-cycle"
       ]
     },
     {
       "id": "A11",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "Bulk replay",
       "enforcedBy": [
         "rule:feature-absent"
       ]
     },
     {
       "id": "A12",
-      "status": "qualified",
-      "group": "Visible failures",
+      "status": "safe",
+      "group": "Attempt history",
       "enforcedBy": [
-        "claim:dead-letter-when",
+        "claim:cycles",
         "claim:history-lifetime",
         "rule:forever"
       ]
@@ -114,7 +112,7 @@
     {
       "id": "A13",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "Response inspection",
       "enforcedBy": [
         "rule:feature-absent-console"
       ]
@@ -122,8 +120,9 @@
     {
       "id": "A14",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "Endpoint health and auto-disable",
       "enforcedBy": [
+        "rule:feature-absent",
         "rule:feature-absent-console"
       ]
     },
@@ -148,18 +147,18 @@
     {
       "id": "A17",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "Wildcard subscriptions",
       "enforcedBy": [
-        "rule:feature-absent"
+        "rule:feature-absent-console"
       ]
     },
     {
       "id": "A18",
       "status": "forbidden",
-      "group": "Delivery promises",
+      "group": "Real-time and latency",
       "enforcedBy": [
-        "rule:ordering",
-        "claim:no-ordering"
+        "rule:real-time",
+        "rule:performance"
       ]
     },
     {
@@ -172,79 +171,73 @@
     },
     {
       "id": "A20",
-      "status": "feature",
-      "group": "Duplicates",
+      "status": "safe",
+      "group": "Payload size",
       "enforcedBy": [
-        "claim:same-webhook-id",
-        "claim:duplicate-causes",
-        "claim:deduplicate-24-hours"
+        "claim:request-body-limit"
       ]
     },
     {
       "id": "B1",
-      "status": "qualified",
-      "group": "Signing",
+      "status": "safe",
+      "group": "Signatures",
       "enforcedBy": [
-        "rule:signing-scheme-outside-claim",
         "claim:attempt-resigned",
-        "claim:secret-format"
+        "rule:signing-scheme-outside-claim"
       ]
     },
     {
       "id": "B2",
-      "status": "qualified",
-      "group": "Standard Webhooks",
+      "status": "safe",
+      "group": "Test vectors",
       "enforcedBy": [
-        "rule:signing-scheme-outside-claim",
         "claim:secret-format"
       ]
     },
     {
       "id": "B3",
       "status": "forbidden",
-      "group": "Security absolutes",
+      "group": "Overlapping secret rotation",
       "enforcedBy": [
-        "rule:security-absolute"
+        "rule:security-feature-absent",
+        "claim:rotation-immediate"
       ]
     },
     {
       "id": "B4",
-      "status": "feature",
-      "group": "API keys",
-      "enforcedBy": [
-        "claim:api-key-hash-only",
-        "claim:api-key-revocation"
-      ]
+      "status": "safe",
+      "group": "Secrets encrypted at rest",
+      "enforcedBy": []
     },
     {
       "id": "B5",
       "status": "forbidden",
-      "group": "Security absolutes",
+      "group": "KMS and HSM",
       "enforcedBy": [
         "rule:security-feature-absent"
       ]
     },
     {
       "id": "B6",
-      "status": "feature",
-      "group": "Signing secrets",
+      "status": "safe",
+      "group": "SSRF protection",
       "enforcedBy": [
-        "claim:secret-shown-once",
-        "claim:secret-format"
+        "claim:endpoint-url-rules",
+        "claim:ssrf-at-delivery",
+        "claim:dns-rechecked"
       ]
     },
     {
       "id": "B7",
       "status": "forbidden",
-      "group": "Destinations",
+      "group": "Any destination",
       "enforcedBy": [
-        "rule:destinations",
-        "claim:endpoint-url-rules"
+        "rule:destinations"
       ]
     },
     {
       "id": "B8",
-      "status": "qualified",
+      "status": "safe",
       "group": "Tenant isolation",
       "enforcedBy": [
         "claim:tenant-isolation",
@@ -253,29 +246,26 @@
     },
     {
       "id": "B9",
-      "status": "feature",
-      "group": "Outbound delivery",
+      "status": "safe",
+      "group": "API keys",
       "enforcedBy": [
-        "claim:ssrf-at-delivery",
-        "claim:dns-rechecked",
-        "claim:tls-requirements"
+        "claim:api-key-hash-only",
+        "claim:api-key-revocation"
       ]
     },
     {
       "id": "B10",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "API-key rotation, scopes, expiry",
       "enforcedBy": [
         "rule:feature-absent-console"
       ]
     },
     {
       "id": "B11",
-      "status": "feature",
-      "group": "Response bodies",
-      "enforcedBy": [
-        "claim:response-body-not-stored"
-      ]
+      "status": "safe",
+      "group": "Roles",
+      "enforcedBy": []
     },
     {
       "id": "B12",
@@ -288,7 +278,7 @@
     {
       "id": "B13",
       "status": "forbidden",
-      "group": "Identity",
+      "group": "SSO and SCIM",
       "enforcedBy": [
         "rule:identity"
       ]
@@ -312,41 +302,52 @@
     },
     {
       "id": "B16",
-      "status": "feature",
-      "group": "Timestamps",
+      "status": "qualified",
+      "group": "Host firewall",
       "enforcedBy": [
-        "claim:timestamp-tolerance"
+        "rule:host-firewall"
+      ]
+    },
+    {
+      "id": "B17",
+      "status": "qualified",
+      "group": "Credentials encrypted",
+      "enforcedBy": [
+        "rule:credential-storage"
       ]
     },
     {
       "id": "B18",
-      "status": "feature",
-      "group": "Secret rotation",
-      "enforcedBy": [
-        "claim:rotation-immediate",
-        "claim:rotation-overlap"
-      ]
+      "status": "safe",
+      "group": "Signed release images",
+      "enforcedBy": []
     },
     {
       "id": "B19",
-      "status": "feature",
-      "group": "Delivered body limit",
-      "enforcedBy": [
-        "claim:delivered-body-limit"
-      ]
+      "status": "safe",
+      "group": "Pinned dependencies",
+      "enforcedBy": []
     },
     {
       "id": "B20",
-      "status": "feature",
-      "group": "Edge limits",
+      "status": "qualified",
+      "group": "Internal endpoints",
       "enforcedBy": [
-        "claim:edge-limits"
+        "rule:internal-endpoints"
+      ]
+    },
+    {
+      "id": "B21",
+      "status": "qualified",
+      "group": "Backups",
+      "enforcedBy": [
+        "rule:backup-wording"
       ]
     },
     {
       "id": "B22",
       "status": "forbidden",
-      "group": "Backups",
+      "group": "Point-in-time recovery",
       "enforcedBy": [
         "rule:backups"
       ]
@@ -354,15 +355,24 @@
     {
       "id": "B23",
       "status": "forbidden",
-      "group": "Security absolutes",
+      "group": "DDoS, WAF, per-IP limits",
       "enforcedBy": [
         "rule:security-feature-absent"
       ]
     },
     {
+      "id": "B24",
+      "status": "qualified",
+      "group": "Per-project rate limits",
+      "enforcedBy": [
+        "claim:project-request-quota",
+        "claim:replay-quota"
+      ]
+    },
+    {
       "id": "B25",
-      "status": "feature",
-      "group": "Vulnerability reporting",
+      "status": "safe",
+      "group": "Disclosure policy",
       "enforcedBy": []
     },
     {
@@ -370,22 +380,40 @@
       "status": "forbidden",
       "group": "Security absolutes",
       "enforcedBy": [
-        "rule:security-feature-absent"
+        "rule:security-absolute"
       ]
     },
     {
       "id": "C1",
-      "status": "qualified",
-      "group": "Replay from the console",
+      "status": "safe",
+      "group": "Replay from the dashboard",
       "enforcedBy": [
         "claim:replay-conditions",
         "claim:replay-quota"
       ]
     },
     {
+      "id": "C2",
+      "status": "safe",
+      "group": "Fan-out view",
+      "enforcedBy": []
+    },
+    {
+      "id": "C3",
+      "status": "safe",
+      "group": "Dead-letter view",
+      "enforcedBy": []
+    },
+    {
+      "id": "C4",
+      "status": "safe",
+      "group": "Payload viewer",
+      "enforcedBy": []
+    },
+    {
       "id": "C5",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "Metrics, charts, alerts",
       "enforcedBy": [
         "rule:feature-absent-console"
       ]
@@ -393,15 +421,15 @@
     {
       "id": "C6",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "Event search",
       "enforcedBy": [
-        "rule:feature-absent-console"
+        "rule:feature-absent"
       ]
     },
     {
       "id": "C7",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "Usage and billing",
       "enforcedBy": [
         "rule:feature-absent-console"
       ]
@@ -409,9 +437,9 @@
     {
       "id": "C8",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "Dark mode",
       "enforcedBy": [
-        "rule:feature-absent-console"
+        "rule:feature-absent"
       ]
     },
     {
@@ -425,7 +453,7 @@
     {
       "id": "C10",
       "status": "forbidden",
-      "group": "Access",
+      "group": "Self-service sign-up",
       "enforcedBy": [
         "rule:access"
       ]
@@ -433,7 +461,7 @@
     {
       "id": "C11",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "Invite by email",
       "enforcedBy": [
         "rule:feature-absent-console"
       ]
@@ -441,87 +469,82 @@
     {
       "id": "D1",
       "status": "forbidden",
-      "group": "Developer surface",
+      "group": "Docs as live",
+      "enforcedBy": [
+        "rule:docs-live"
+      ]
+    },
+    {
+      "id": "D2",
+      "status": "forbidden",
+      "group": "Complete API reference",
+      "enforcedBy": [
+        "rule:developer-surface-docs"
+      ]
+    },
+    {
+      "id": "D3",
+      "status": "safe",
+      "group": "Verification samples",
+      "enforcedBy": []
+    },
+    {
+      "id": "D4",
+      "status": "qualified",
+      "group": "Standard Webhooks libraries",
+      "enforcedBy": [
+        "rule:signing-scheme-outside-claim"
+      ]
+    },
+    {
+      "id": "D5",
+      "status": "forbidden",
+      "group": "SDKs",
+      "enforcedBy": [
+        "rule:developer-surface"
+      ]
+    },
+    {
+      "id": "D6",
+      "status": "forbidden",
+      "group": "Five-minute quickstart",
       "enforcedBy": [
         "rule:developer-surface",
         "rule:developer-surface-docs"
       ]
     },
     {
-      "id": "D2",
-      "status": "forbidden",
-      "group": "Developer surface",
-      "enforcedBy": [
-        "rule:developer-surface"
-      ]
-    },
-    {
-      "id": "D3",
-      "status": "feature",
-      "group": "Receiving well",
-      "enforcedBy": [
-        "claim:only-2xx-delivered",
-        "claim:retried-outcomes"
-      ]
-    },
-    {
-      "id": "D4",
-      "status": "qualified",
-      "group": "Verification",
-      "enforcedBy": [
-        "rule:signing-scheme-outside-claim",
-        "claim:one-v1-item",
-        "claim:timestamp-tolerance"
-      ]
-    },
-    {
-      "id": "D5",
-      "status": "forbidden",
-      "group": "Developer surface",
-      "enforcedBy": [
-        "rule:developer-surface-docs"
-      ]
-    },
-    {
-      "id": "D6",
-      "status": "forbidden",
-      "group": "Developer surface",
-      "enforcedBy": [
-        "rule:developer-surface-docs"
-      ]
-    },
-    {
       "id": "E1",
       "status": "forbidden",
-      "group": "Availability",
+      "group": "SLA and uptime",
       "enforcedBy": [
         "rule:availability",
-        "rule:hundred-percent"
+        "rule:hundred-percent",
+        "rule:percentage"
       ]
     },
     {
       "id": "E2",
       "status": "forbidden",
-      "group": "Availability",
+      "group": "24/7 support",
       "enforcedBy": [
-        "rule:availability",
-        "rule:percentage"
+        "rule:availability"
       ]
     },
     {
       "id": "E3",
       "status": "forbidden",
-      "group": "Topology and region",
+      "group": "High availability",
       "enforcedBy": [
-        "rule:topology",
-        "rule:isolated"
+        "rule:topology"
       ]
     },
     {
       "id": "E4",
       "status": "forbidden",
-      "group": "Topology and region",
+      "group": "Multi-region and global",
       "enforcedBy": [
+        "rule:topology",
         "rule:hosting"
       ]
     },
@@ -535,12 +558,13 @@
     },
     {
       "id": "E6",
-      "status": "forbidden",
-      "group": "Access",
+      "status": "qualified",
+      "group": "Private beta by invitation",
       "enforcedBy": [
-        "rule:access",
         "programme:access-line",
-        "programme:no-access"
+        "programme:no-access",
+        "programme:cta-waitlist",
+        "programme-gate:invitation"
       ]
     },
     {
@@ -554,7 +578,7 @@
     {
       "id": "E8",
       "status": "forbidden",
-      "group": "Commercial proof",
+      "group": "Prices and tiers",
       "enforcedBy": [
         "rule:commercial-price",
         "rule:commercial-proof"
@@ -563,7 +587,7 @@
     {
       "id": "E9",
       "status": "forbidden",
-      "group": "Compliance",
+      "group": "Certifications",
       "enforcedBy": [
         "rule:compliance"
       ]
@@ -571,24 +595,48 @@
     {
       "id": "E10",
       "status": "forbidden",
-      "group": "Compliance",
+      "group": "Privacy compliance and residency",
       "enforcedBy": [
-        "rule:compliance",
-        "rule:hosting"
+        "rule:compliance"
+      ]
+    },
+    {
+      "id": "E11",
+      "status": "qualified",
+      "group": "Account deletion and retention",
+      "enforcedBy": [
+        "claim:history-lifetime",
+        "rule:account-deletion"
       ]
     },
     {
       "id": "E12",
       "status": "forbidden",
-      "group": "Performance",
+      "group": "Throughput and latency numbers",
       "enforcedBy": [
         "rule:performance"
       ]
     },
     {
+      "id": "E13",
+      "status": "qualified",
+      "group": "Published benchmarks",
+      "enforcedBy": [
+        "rule:performance"
+      ]
+    },
+    {
+      "id": "E14",
+      "status": "qualified",
+      "group": "Tenant fairness",
+      "enforcedBy": [
+        "rule:noisy-neighbour"
+      ]
+    },
+    {
       "id": "E15",
       "status": "forbidden",
-      "group": "Distribution and licence",
+      "group": "Open source",
       "enforcedBy": [
         "rule:distribution",
         "rule:fork-contribute"
@@ -605,15 +653,23 @@
     {
       "id": "E17",
       "status": "forbidden",
-      "group": "Distribution and licence",
+      "group": "Self-hosting",
       "enforcedBy": [
         "rule:distribution"
       ]
     },
     {
+      "id": "E18",
+      "status": "qualified",
+      "group": "Licensing on request",
+      "enforcedBy": [
+        "rule:licensing-on-request"
+      ]
+    },
+    {
       "id": "E19",
       "status": "forbidden",
-      "group": "Commercial proof",
+      "group": "Logos and testimonials",
       "enforcedBy": [
         "rule:commercial-proof",
         "rule:commercial-price"
@@ -621,7 +677,7 @@
     },
     {
       "id": "E20",
-      "status": "feature",
+      "status": "qualified",
       "group": "Design partners",
       "enforcedBy": [
         "programme:partners-offer",
@@ -634,9 +690,9 @@
     {
       "id": "E21",
       "status": "forbidden",
-      "group": "Features that do not exist",
+      "group": "Security email notifications",
       "enforcedBy": [
-        "rule:feature-absent"
+        "rule:feature-absent-console"
       ]
     }
   ],
@@ -650,47 +706,41 @@
       "A10",
       "A12",
       "A16",
-      "A18",
-      "A20",
-      "B4",
+      "B1",
+      "B2",
+      "B6",
       "B8",
       "B9",
-      "B11",
       "E6",
       "E20"
     ],
     "/how-it-works/index.html": [
       "A1",
-      "A2",
+      "A3",
       "A4",
       "A5",
       "A6",
       "A7",
+      "A9",
       "A10",
       "A12",
-      "A15",
       "A16",
-      "A18",
-      "A20",
-      "D3"
+      "B1",
+      "B2",
+      "B6"
     ],
     "/playground/index.html": [
       "A6",
       "A10",
       "B1",
-      "D4",
-      "A20"
+      "B2",
+      "D3"
     ],
     "/security/index.html": [
-      "B4",
+      "B1",
       "B6",
       "B8",
       "B9",
-      "B11",
-      "B16",
-      "B18",
-      "B19",
-      "B20",
       "B25"
     ],
     "/early-access/index.html": [
@@ -702,10 +752,10 @@
       "E6"
     ],
     "/faq/index.html": [
-      "A2",
+      "A1",
+      "A3",
       "A6",
       "A10",
-      "A18",
       "E5",
       "E6"
     ],

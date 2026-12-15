@@ -45,6 +45,16 @@ export const FORBIDDEN: readonly ForbiddenRule[] = [
   { id: 'isolated', pattern: /\bisolated\b|isolated (?:infrastructure|environments?)|dedicated (?:infrastructure|instance)/i, why: 'topology and region' },
   // The audit log is a console feature statement that needs its ledger row's wording.
   { id: 'audit-log', pattern: /\baudit (?:log|trail)\b/i, why: 'feature statement without its ledger wording' },
+  // QUALIFIED rows without a published claim yet: their wording is refused until a claim or a
+  // registered sentence carries it (B16, B17, B20, B21, D1, E11, E14, E18).
+  { id: 'host-firewall', pattern: /host firewall|egress (?:firewall|filter)|outbound traffic (?:is )?restricted/i, why: 'infrastructure statement without a claim' },
+  { id: 'credential-storage', pattern: /never (?:stored|kept) unencrypted|credentials? (?:are |is )?encrypted|encrypted at rest/i, why: 'security statement without a claim' },
+  { id: 'internal-endpoints', pattern: /(?:metrics|health) endpoints?|not exposed to the internet/i, why: 'infrastructure statement without a claim' },
+  { id: 'backup-wording', pattern: /\bbackups?\b|tested restores?|restore drills?|continuously archived/i, why: 'backups' },
+  { id: 'docs-live', pattern: /\bdocs\.[a-z0-9-]+\.[a-z]{2,}\b|documentation (?:site )?is (?:live|available)/i, why: 'developer surface' },
+  { id: 'account-deletion', pattern: /delete your (?:account|organi[sz]ation)|account deletion/i, why: 'retention statement without a claim' },
+  { id: 'noisy-neighbour', pattern: /slow endpoint|noisy neighbou?rs?|other tenants?/i, why: 'reliability statement without a claim' },
+  { id: 'licensing-on-request', pattern: /commercial licen[cs]|licen[cs]ing on request|on-prem(?:ises)? licen/i, why: 'distribution and licence' },
   { id: 'commercial-price', pattern: /[$€£₹]\s?\d|per month|\/mo\b|free tier|\btrial\b|trusted by|testimonial/i, why: 'commercial proof or price' },
   { id: 'commercial-proof', pattern: /\btiers?\b|\bplans? (?:start|from)|\blogos?\b|counter of|events delivered so far/i, why: 'commercial proof or price' },
   { id: 'compliance', pattern: /SOC\s?2|ISO\s?27001|HIPAA|\bPCI\b|GDPR|\bDPDP\b|\bRBI\b|data residency|never leaves India|WCAG (?:compliant|conformant)|fully accessible/i, why: 'compliance' },
