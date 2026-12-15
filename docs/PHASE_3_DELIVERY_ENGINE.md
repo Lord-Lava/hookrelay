@@ -184,8 +184,12 @@ documented 24 h retry window was never reached (audit M-05).
   1)`, so a started attempt whose lease expired is retried after its own step (the first attempt
   after step 1). All pass the cycle's persisted `cycle_deadline`, so a replayed cycle starts again
   at step 1.
-- **Equal jitter.** The delay is drawn uniformly from `[step/2, step + step/2]` whole seconds
-  (+/-50 %). Each draw uses `ThreadLocalRandom.current()` of the thread that computes it. Until
+- **Equal jitter.** The delay is drawn uniformly from `[ceil(step/2), step + floor(step/2) - 1]`
+  whole seconds (+/-50 %, with the top second left out). It counts from the failure, so the second
+  left out is the margin for the attempt's duration and the claim latency: when both take less
+  than one second, the next attempt starts within +/-50 % of the step after the failed one started,
+  as D-04's tolerance is measured (ADR-018 amendment of 2026-12-15). Each draw uses
+  `ThreadLocalRandom.current()` of the thread that computes it. Until
   R4.1 the scheduler held a `ThreadLocalRandom` obtained on the thread that built the bean, so
   worker threads drew from an uninitialised seed and every application instance computed the same
   delays (remediation step R1.4 finding); `RetryJitterSourceTest` now compares two JVMs.
@@ -232,7 +236,7 @@ most `total-timeout`, 10 s, each) and claim latency.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `hookrelay.delivery.retry.schedule` | `10s,1m,5m,30m,2h,5h,10h` | Delay before each retry; 1 to 99 steps, each whole seconds from 1 s to 24 h, sum at most `cycle-horizon` |
+| `hookrelay.delivery.retry.schedule` | `10s,1m,5m,30m,2h,5h,10h` | Delay before each retry; 1 to 99 steps, each whole seconds from 2 s to 24 h, sum at most `cycle-horizon` |
 | `hookrelay.delivery.retry.cycle-horizon` | `24h` | Cycle start to cycle deadline, persisted with each new cycle; whole seconds, 1 s to 24 h |
 | `hookrelay.delivery.retry.max-retry-after` | `1h` | Longest Retry-After honoured; 0 to 24 h |
 | `hookrelay.delivery.retry.deadline-margin` | `60s` | No retry later than deadline minus this; at least 0, less than `cycle-horizon` |

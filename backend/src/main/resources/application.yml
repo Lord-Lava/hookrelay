@@ -630,9 +630,11 @@ hookrelay:
       # (retry n of a running cycle waits the new step n, the last step repeating when the cycle's
       # persisted max-attempts exceeds the new schedule), max-retry-after and deadline-margin.
       # Delay before retry n of a cycle, one step per retry: a cycle makes steps + 1 attempts
-      # (here 8). Each delay is drawn from [step/2, step + step/2] (equal jitter +/-50 %).
-      # 1 to 99 steps, each a whole number of seconds from 1s to 24h, summing to at most
-      # cycle-horizon. Nominal time to the last attempt: 63,370 s (about 17.6 h).
+      # (here 8). Each delay, counted from the failure, is drawn from [step/2, step + step/2 - 1s]
+      # (equal jitter +/-50 %, top second left out so that the next attempt starts within
+      # +/-50 % of the step after the failed one started; ADR-018). 1 to 99 steps, each a whole
+      # number of seconds from 2s to 24h, summing to at most cycle-horizon. Nominal time to the
+      # last attempt: 63,370 s (about 17.6 h).
       schedule: 10s,1m,5m,30m,2h,5h,10h
       # Cycle start to cycle deadline, persisted with every new cycle (1s to 24h, whole seconds).
       cycle-horizon: 24h

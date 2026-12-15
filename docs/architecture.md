@@ -1496,13 +1496,14 @@ finding).
 1. **Explicit schedule.** `RetryPolicyProperties` (`hookrelay.delivery.retry`, declared in
    `application.yml`) holds `schedule` (default `10s,1m,5m,30m,2h,5h,10h`), `cycle-horizon` (24 h),
    `max-retry-after` (1 h), `deadline-margin` (60 s) and `policy-version` (`v2`). It fails startup
-   unless there are 1 to 99 steps of whole seconds from 1 s to 24 h, their sum is at most the
-   horizon, the horizon is whole seconds from 1 s to 24 h (the `DeliveryPolicy` limit, not raised
-   here), `0 <= max-retry-after <= 24 h`, `0 <= deadline-margin < cycle-horizon` and the version
+   unless there are 1 to 99 steps of whole seconds from 1 s (2 s since the amendment of 2026-12-15
+   below) to 24 h, their sum is at most the horizon, the horizon is whole seconds from 1 s to 24 h
+   (the `DeliveryPolicy` limit, not raised here), `0 <= max-retry-after <= 24 h`, `0 <= deadline-margin < cycle-horizon` and the version
    matches `[A-Za-z0-9_-]{1,32}`. Unknown keys fail startup.
 2. **Scheduler.** `nextAttemptAt(cycleAttemptNumber, retryAfterSeconds, now, cycleDeadline)`:
    `step = schedule[min(n, steps) - 1]` (the last step repeats when a persisted `max_attempts`
-   exceeds the schedule); `delay` uniform in `[step/2, step + step/2]` whole seconds; a positive
+   exceeds the schedule); `delay` uniform in `[step/2, step + step/2]` whole seconds
+   (`[ceil(step/2), step + floor(step/2) - 1]` since the amendment of 2026-12-15 below); a positive
    Retry-After raises it up to `max-retry-after`; the result is `min(now + delay, cycleDeadline -
    deadlineMargin)`, or `null` when `cycleDeadline - deadlineMargin` is not after `now`. Each
    computation draws from `ThreadLocalRandom.current()` of the calling thread; tests inject a
@@ -1600,6 +1601,50 @@ unstarted expired claim, with and without an earlier attempt, in both recovery p
 and run in `./gradlew check`. `DeliveryWorkerIntegrationTest` uses real PostgreSQL with a mocked
 transport; the retry over real HTTP is the `503`-then-`200` case of
 `EndToEndDeliveryIntegrationTest` and of the Compose end-to-end smoke (R7.3).
+
+### Amendment: the jitter keeps start-to-start gaps within D-04 (staging game day 2, defect R9.2-GD2-ISOLATION, 2026-12-15)
+
+**Status.** Proposed with the fix. Supersedes the jitter range of decision 2 and the step bounds of
+decision 1.
+
+**Context.** D-04's tolerance is measured from one attempt's `delivery_attempts.started_at` to the
+next one's (master plan, GD-3 phase a, criterion C5): within `step +/- 50 %`. The scheduler counted
+its delay from the failure and drew it from `[step/2, step + step/2]` inclusive, so a top draw (1 in
+11 for the 10 s step, 1 in 61 for 60 s, 1 in 301 for 300 s) always put the next start beyond `1.5 x
+step` by the failed attempt's duration plus the claim latency. In game day 2's phase a this
+accounted for about 600 of the 4,771 gaps outside the tolerance on any host (the analysis's lane
+model; the rest is the endpoint's serial lane falling behind, a capacity limit this amendment does
+not change). For an odd step the bottom draw `floor(step/2)` was below `step/2` as well.
+
+**Decision.** The delay is drawn from `[ceil(step/2), step + floor(step/2) - 1]` whole seconds: the
+top second of the range is left out, as the margin for the attempt's duration and the claim latency,
+and the bottom rounds up. Whenever the failed attempt and the claim of the retry take less than one
+second together, the start-to-start gap lies within `[step/2, step + step/2]` for every draw (before
+a longer Retry-After raises it and before the deadline clamp); a longer attempt still delays the
+retry by its excess, because the delay keeps counting from the failure (counting from the attempt's
+start instead would let a 10 s timeout eat most of a 10 s step). Steps are at least 2 s (startup
+fails on a 1 s step): a 1 s step leaves no room for the margin. For the default schedule the ranges
+are 5 to 14 s, 30 to 89 s, 150 to 449 s and so on, still "within +/-50 %"; the nominal schedule, its
+17.6 h and the 24 h clamp are unchanged.
+
+**Consequences.** The published retry claims (`retry-schedule`, `retry-intervals`) and
+`docs/receiving-webhooks.md` section 7 stay true as written: the retries come about the step apart,
+within +/-50 %. Section 7 now also says what the tolerance is measured against. For even steps (all
+default steps) each delay is on average half a second shorter; for odd steps the mean is unchanged.
+The margin also absorbs any offset between the backend's clock, from which the delay is counted, and
+the database's, which stamps `started_at` and decides when a row is due. On a single host (Compose,
+as on staging) the backend and PostgreSQL read the same clock; a deployment with a separate database
+host must keep both synchronised (chrony or NTP). Retries of an endpoint whose single lane is
+saturated still start later than due, by the lane's queueing delay. The marketing site's retry
+simulator ports this rule from the contract pinned at v0.3.2 and needs a reviewed re-port when its
+pin moves past this change. Test configurations with a 1 s step (the execution suite, a
+failure-injection class, the worker's Retry-After tests) moved to 2 s.
+
+**Verification.** `RetrySchedulerTest`: every default step's range is `[step/2, step + step/2 - 1]`
+(before: `+ step/2`, red); the top draw leaves one second for each default step (red); for steps 2,
+3, 10, 11, 60, 61, 300, 1,800 and 36,000 s and every draw, an attempt and claim of 0 or 999 ms give
+a start-to-start gap within `[step/2, step + step/2]` (before: red at 999 ms for every step and at 0
+ms for odd steps). `RetryPolicyPropertiesTest`: a 1 s step fails startup (before: accepted).
 
 ## ADR-019: Endpoint lifecycle semantics
 

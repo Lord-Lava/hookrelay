@@ -102,17 +102,20 @@ class DeliveryWorkerTest {
   private static final Instant RESPONSE_RECEIVED_AT = Instant.parse("2026-12-11T10:00:00.400Z");
 
   /**
-   * The policy of the Retry-After tests: a one-second step, whose jitter ({@link LowestJitter}: 0
-   * s) never reaches the hints, the default 1 h {@code max-retry-after} and the default 60 s
-   * deadline margin.
+   * The policy of the Retry-After tests: a two-second step (the shortest), whose jitter ({@link
+   * LowestJitter}: {@link #LOWEST_DELAY}) stays below the hints, the default 1 h {@code
+   * max-retry-after} and the default 60 s deadline margin.
    */
   private static final RetryPolicyProperties RETRY_AFTER_POLICY =
       new RetryPolicyProperties(
-          List.of(Duration.ofSeconds(1)),
+          List.of(Duration.ofSeconds(2)),
           Duration.ofHours(24),
           Duration.ofHours(1),
           Duration.ofSeconds(60),
           "v2");
+
+  /** The lowest delay of the two-second step's jitter range, which {@link LowestJitter} draws. */
+  private static final Duration LOWEST_DELAY = Duration.ofSeconds(1);
 
   private final DeliveryStore deliveryStore = mock(DeliveryStore.class);
   private final FanoutStore fanoutStore = mock(FanoutStore.class);
@@ -433,11 +436,12 @@ class DeliveryWorkerTest {
    * a fraction. Rounding them down scheduled the retry up to one second before that instant; the
    * R9.1 failure-injection suite observed {@code 1M58.999733S} for {@code Retry-After: 120}.
    *
-   * <p>The retry is due at the later of the requested instant and the worker's clock reading, and
-   * less than one second after it: a gap of 600000 us puts the clock on a whole second, so the time
-   * left until the HTTP date is whole and must not gain a second; with {@code Retry-After: 1} and a
-   * gap of 1.5 s the hint has already passed, is ignored, and the lowest jitter makes the retry due
-   * at the clock reading.
+   * <p>The retry is due at the later of the requested instant and the worker's clock reading plus
+   * the lowest jitter, and less than one second after it: a gap of 600000 us puts the clock on a
+   * whole second, so the time left until the HTTP date is whole and must not gain a second; with
+   * {@code Retry-After: 1} and a gap of 3.5 s the hint passed more than the lowest jitter ago, is
+   * ignored, and the lowest jitter makes the retry due {@link #LOWEST_DELAY} after the clock
+   * reading.
    */
   @ParameterizedTest(name = "Retry-After {0}, scheduled {1} us after the response")
   @CsvSource({
@@ -447,7 +451,7 @@ class DeliveryWorkerTest {
     "'Fri, 11 Dec 2026 10:02:00 GMT', 267",
     "'Fri, 11 Dec 2026 10:02:00 GMT', 999999",
     "'Fri, 11 Dec 2026 10:02:00 GMT', 600000",
-    "1, 1500000"
+    "1, 3500000"
   })
   void
       givenRetryAfterAndLaterSchedulingClock_whenRetryableFailure_thenRetryNeverBeforeRequestedTime(
@@ -462,8 +466,10 @@ class DeliveryWorkerTest {
     // When
     anchoredWorker.process(projectId, deliveryId, leaseToken);
 
-    // Then: never before the requested instant (nor the clock reading), less than a second after
-    Instant earliest = requested.isAfter(schedulingTime) ? requested : schedulingTime;
+    // Then: never before the requested instant (nor the clock reading plus the lowest jitter), less
+    // than a second after
+    Instant jitterFloor = schedulingTime.plus(LOWEST_DELAY);
+    Instant earliest = requested.isAfter(jitterFloor) ? requested : jitterFloor;
     assertThat(finishedRetryAt()).isAfterOrEqualTo(earliest).isBefore(earliest.plusSeconds(1));
   }
 
@@ -839,7 +845,7 @@ class DeliveryWorkerTest {
         : Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(retryAfterHeader));
   }
 
-  /** Always the lowest delay of the requested jitter range: 0 s for the one-second step. */
+  /** Always the lowest delay of the requested jitter range: 1 s for the two-second step. */
   private static final class LowestJitter extends Random {
     @Serial private static final long serialVersionUID = 1L;
 

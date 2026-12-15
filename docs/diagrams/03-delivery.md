@@ -259,7 +259,7 @@ flowchart TD
     deleted -->|"no"| permanent{"permanent?<br/>HTTP_3XX (never followed), HTTP_4XX,<br/>TLS_FAILURE, SSRF_REJECTED"}
     permanent -->|"yes"| deadPermanent["DEAD_LETTERED with the attempt's error code"]
     permanent -->|"no: HTTP_408, HTTP_429, HTTP_5XX, TIMEOUT,<br/>TRANSPORT_FAILURE, DNS_*, TOTAL_DEADLINE_EXCEEDED"| next["RetryScheduler.nextAttemptAt"]
-    next --> delay["step n of 10s, 1m, 5m, 30m, 2h, 5h, 10h, the last step repeats<br/>delay drawn from step/2 to step + step/2<br/>raised to Retry-After, at most max-retry-after 1h<br/>clamped to cycle_deadline - deadline-margin 60s"]
+    next --> delay["step n of 10s, 1m, 5m, 30m, 2h, 5h, 10h, the last step repeats<br/>delay drawn from step/2 to step + step/2 - 1 s<br/>raised to Retry-After, at most max-retry-after 1h<br/>clamped to cycle_deadline - deadline-margin 60s"]
     delay --> budget{"cycle_attempt_count reached max_attempts (8)?"}
     budget -->|"yes"| exhausted["DEAD_LETTERED with RETRY_EXHAUSTED"]
     budget -->|"no"| horizon{"no retry time fits before the deadline?"}
