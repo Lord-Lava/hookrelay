@@ -114,7 +114,8 @@ jobs:
           set -euo pipefail
           every_job() {
             echo "$1: every job runs."
-            printf 'docs_only=false\ndocs_site=true\nmarketing_site=true\ndocs_quickstart=true\n' >> "$GITHUB_OUTPUT"
+            printf 'docs_only=false\ndocs_site=true\ndocs_quickstart=true\n' >> "$GITHUB_OUTPUT"
+            printf 'marketing_site=true\n' >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != pull_request ]; then
             every_job "Event $EVENT_NAME"
