@@ -3776,7 +3776,7 @@ not with it first, Caddy's bridge could not in either order, and Keycloak still 
 address on TCP 465. After the review fixes `drill-ci.sh` passed again, with and without Keycloak,
 and found the repository free of the new timeline each time. Not yet on a host (R9.2, GD-4).
 
-**Amendment (2026-12-15): Caddy's own 503 (defect R9.2-D2, maintainer decision 181).** With no
+**Amendment (2026-12-15): Caddy's own 503 (defect R9.2-D2, maintainer decision 2026-12-15).** With no
 ready upstream (readiness `DOWN`, for example during a database outage, a shutdown or a start),
 the API site's `reverse_proxy` fails with 503 before forwarding anything, and Caddy used to answer
 it body-less, without `Retry-After`. `hookrelay-site.caddy` now has one `handle_errors 503` route

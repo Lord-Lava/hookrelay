@@ -72,7 +72,7 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         /actuator/*, and for the console API with the path_regexp matcher of step A.2
                         (a plain path matcher would let /v1;x/console/me through), sends HSTS (max-age >= 1 year), nosniff and no-referrer, removes
                         the Server banner, caps request bodies between the application's cap and
-                        1 MiB, sets the slow-client timeouts and header cap, disables the admin API,
+                        1 MiB (the configured 1MB is 1,000,000 bytes), sets the slow-client timeouts and header cap, disables the admin API,
                         has a global (default, error) logger that deletes the credential, cookie and
                         Referer headers and replaces or deletes every query value either site redacts,
                         proxies only to backend:8080 and strips client forwarded headers; the smoke
@@ -185,7 +185,7 @@ with its volumes:
                               POST /v1/events through Caddy answers Caddy's own 503 with the API's
                               database problem (members of DatabaseUnavailability.java), Retry-After,
                               Cache-Control no-store, HSTS, nosniff, Referrer-Policy no-referrer, no Server
-                              banner and no X-Request-Id (defect R9.2-D2, decision 181)
+                              banner and no X-Request-Id (defect R9.2-D2)
   live-no-secrets-in-logs     no generated secret or the API key appears in any container log
 Each assertion prints [PASS]/[FAIL]; the first failure stops the run and the rest are listed as NOT
 VERIFIED. Secret values are generated per run, kept in mode-0444 files of a 0700 temporary directory
@@ -432,7 +432,7 @@ PINNED_IMAGE = re.compile(r'^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$')
 APPLICATION_BODY_CAP = 270_336
 # The API's database 503 (common/DatabaseUnavailability.java, components.responses.ServiceUnavailable):
 # the edge answers its own 503 (no healthy upstream) with the same problem members and Retry-After
-# (defect R9.2-D2, maintainer decision 181); the constants are read from the Java source, so the edge
+# (defect R9.2-D2, maintainer decision 2026-12-15); the constants are read from the Java source, so the edge
 # cannot drift from the API.
 DATABASE_UNAVAILABILITY = ROOT / 'backend' / 'src' / 'main' / 'java' / 'com' / 'hookrelay' / 'common' / 'DatabaseUnavailability.java'
 OWN_503_HEADERS = {'Content-Type': 'application/problem+json', 'Cache-Control': 'no-store',
@@ -1819,7 +1819,7 @@ def handle_errors_blocks(body):
 
 
 def check_own_503(body, problem=None, retry_after=None):
-    """The API site's own 503 (defect R9.2-D2, decision 181): one handle_errors for status 503 only,
+    """The API site's own 503 (defect R9.2-D2): one handle_errors for status 503 only,
     answering the API's database problem with Retry-After, Cache-Control no-store and the edge headers."""
     if problem is None:
         problem, retry_after = api_database_problem()

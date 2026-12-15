@@ -3781,7 +3781,7 @@ def own_503_handlers(errors):
 
 
 class EdgeOwn503Test(unittest.TestCase):
-    """Caddy's own 503 (defect R9.2-D2, maintainer decision 181): the API's database problem with
+    """Caddy's own 503 (defect R9.2-D2, maintainer decision 2026-12-15): the API's database problem with
     Retry-After when no upstream is ready; the backend's 503, 502, 504 and other statuses unchanged."""
 
     # ==================== SOURCE CHECK TESTS ====================
@@ -3817,7 +3817,7 @@ class EdgeOwn503Test(unittest.TestCase):
         self.assertEqual((None, None), result)
 
     def test_givenApiSiteWithoutOwn503_whenChecked_thenViolation(self):
-        # Given: the site as it was before decision 181, Caddy's body-less 503
+        # Given: the site as it was before the R9.2-D2 fix, Caddy's body-less 503
         start = COMPLIANT_CADDYFILE.index(OWN_503_BLOCK_START)
         end = COMPLIANT_CADDYFILE.index('\t}\n', COMPLIANT_CADDYFILE.index('\trespond `', start)) + len('\t}\n')
         caddyfile = COMPLIANT_CADDYFILE[:start] + COMPLIANT_CADDYFILE[end:]

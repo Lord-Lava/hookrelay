@@ -11,8 +11,9 @@ import edge-log
 encode zstd gzip
 
 # Edge body cap: above the application's own cap (hookrelay.http.max-request-bytes, 270,336 bytes),
-# so the application's 413 and 400 problem responses stay the authoritative contract. Equal to the
-# application's server.tomcat.max-swallow-size (1MB, ruling X-08).
+# so the application's 413 and 400 problem responses stay the authoritative contract, and at most the
+# application's server.tomcat.max-swallow-size (ruling X-08): Caddy reads 1MB as 1,000,000 bytes,
+# Spring reads it as 1,048,576.
 request_body {
 	max_size 1MB
 }
@@ -58,7 +59,7 @@ reverse_proxy backend:8080 {
 	}
 }
 
-# Caddy's own 503 (defect R9.2-D2, maintainer decision 181): reverse_proxy answers 503 itself when no
+# Caddy's own 503 (defect R9.2-D2, maintainer decision 2026-12-15): reverse_proxy answers 503 itself when no
 # upstream is healthy, that is once readiness has failed (the database is down, or the backend is
 # shutting down or starting) or the backend is gone. That request was never forwarded, so nothing of
 # it was stored, and it gets the API's database 503 (components.responses.ServiceUnavailable of
