@@ -1,4 +1,4 @@
-// Applies the stored theme choice before first paint (plan 5.6, MW-D18). An external, synchronous
+// Applies the stored theme choice before first paint. An external, synchronous
 // script, so the CSP stays script-src 'self' without an inline hash. Without JavaScript, or with no
 // stored choice, the document keeps no data-theme and tokens.css renders the dark-first default.
 (function () {

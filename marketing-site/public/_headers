@@ -1,6 +1,7 @@
-# Response headers of every route (plan section 14). The preview server (scripts/serve.ts) applies
-# them; MW.5 deploys the same file. No inline script or style exists, so the CSP has no hash and no
-# 'unsafe-inline' (scripts/check-csp.ts fails the build otherwise).
+# Response headers of every route. The local preview server applies them, and the static host serves
+# the same file. No inline script or style exists, so the CSP has no hash and no 'unsafe-inline' (the
+# build's CSP check fails otherwise). This file is published with the site: its comments name no
+# internal path, host or identifier (the publication scanner checks it).
 /*
   Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
   Strict-Transport-Security: max-age=63072000; includeSubDomains
@@ -12,7 +13,7 @@
   X-Frame-Options: DENY
   X-Robots-Tag: noindex, nofollow
 
-# Caching (review finding R8). Build assets carry a content hash in their name and never change.
+# Caching. Build assets carry a content hash in their name and never change.
 # Pages and the theme bootstrap (an unhashed name) are revalidated on every use. The rules below
 # set no header that /* sets, so no matching path gets a header twice.
 /_astro/*
