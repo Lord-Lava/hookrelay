@@ -22,6 +22,7 @@ import unittest
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parent.parent
+SENDER_NAME = json.loads((REPOSITORY / 'brand' / 'brand.json').read_text())['senders']['fromName']
 SCRIPT = REPOSITORY / 'deploy' / 'keycloak' / 'bin' / 'configure-realm.sh'
 
 FAKE_COMPOSE = """#!/usr/bin/env bash
@@ -221,11 +222,40 @@ class ConfigureRealmTest(unittest.TestCase):
         self.assertTrue(update['resetPasswordAllowed'])
         self.assertEqual({'host': 'smtp.resend.com', 'port': '465', 'ssl': 'true', 'starttls': 'false',
                           'auth': 'true', 'user': 'resend', 'password': '${vault.smtp-password}',
-                          'from': 'no-reply@notify.staging.hook-relay.dev', 'fromDisplayName': 'HookRelay'},
+                          'from': 'no-reply@notify.staging.hook-relay.dev', 'fromDisplayName': SENDER_NAME},
                          update['smtpServer'])
         self.assertIn('smtp.resend.com:465, implicit TLS', result.stdout)
         self.assertIn('forgot password on', result.stdout)
         self.assertIn('trusts no eMudhra root', result.stdout)
+
+    def test_givenRegistrySenderName_whenSmtpConfigured_thenItIsTheFromDisplayName(self):
+        # Given: a registry whose sender name differs from the realm's display name
+        self.smtp_settings()
+        brand = json.loads((REPOSITORY / 'brand' / 'brand.json').read_text())
+        brand['senders']['fromName'] = 'Sentinel Sender'
+        brand_file = self.work / 'brand.json'
+        brand_file.write_text(json.dumps(brand))
+
+        # When
+        result = self.configure(HOOKRELAY_BRAND_FILE=str(brand_file))
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        [update] = self.realm_updates()
+        self.assertEqual('Sentinel Sender', update['smtpServer']['fromDisplayName'])
+
+    def test_givenInvalidRegistry_whenSmtpConfigured_thenRefusedWithoutWritingSmtp(self):
+        # Given
+        self.smtp_settings()
+        brand_file = self.work / 'brand.json'
+        brand_file.write_text('{"productName": "x"}')
+
+        # When
+        result = self.configure(HOOKRELAY_BRAND_FILE=str(brand_file))
+
+        # Then
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual([], self.realm_updates())
 
     def test_givenTheVaultFileIsNotMounted_whenConfigured_thenRefusedWithoutWritingSmtp(self):
         # Given: Keycloak started without deploy/compose.smtp.yml (no vault file)
