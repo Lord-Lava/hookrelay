@@ -416,6 +416,34 @@ for (const status of [503, 408]) {
   });
 }
 
+// ==================== REVIEW LOWS (L1, L4) ====================
+
+test('givenTimeoutThenSuccess_whenSimulated_thenTheRetryIsFlaggedAsPossiblyADuplicate', () => {
+  // L1: after a timeout the receiver may have done the work (at least once): the next request may be a duplicate.
+  const events = simulate({ seed: 5, scenario: oneEndpoint([{ kind: 'timeout' }, { kind: 'status', status: 200 }]) });
+  const finished = only(events, 'attempt-finished');
+  assert.deepEqual(finished.map((event) => [event.duplicate, event.possibleDuplicate]), [[false, false], [false, true]]);
+});
+
+test('givenTwoEventsToOneEndpoint_whenReplayNamesNoSubmission_thenRejectedAsAmbiguous', () => {
+  // L4: a replay is of one delivery; with two events the scenario must say which.
+  const two: Scenario = { endpoints: [{ id: 'A', responses: [{ kind: 'status', status: 410 }] }],
+    submissions: [{ at: 0, idempotencyKey: 'k1', ...order }, { at: 1, idempotencyKey: 'k2', eventType: 'order.created', data: '{"orderId":"ord_2"}' }] };
+  assert.throws(() => simulate({ seed: 2, scenario: { ...two, replays: [{ endpoint: 'A', at: 30, idempotencyKey: 'r1', reason: 'fixed' }] } }), /ambiguous/);
+  const events = simulate({ seed: 2, scenario: { ...two, replays: [{ endpoint: 'A', submission: 1, at: 30, idempotencyKey: 'r1', reason: 'fixed' }] } });
+  const created = only(events, 'delivery-created');
+  const second = created.find((event) => event.eventId === only(events, 'committed')[1]!.eventId)!;
+  assert.equal(only(events, 'replay-answered')[0]!.deliveryId, second.deliveryId);
+});
+
+test('givenReplayAfterDeadLetterOfOneSubmission_whenTheOtherDeadLettersFirst_thenItWaitsForItsOwn', () => {
+  const scenario: Scenario = { endpoints: [{ id: 'A', responses: [{ kind: 'status', status: 410 }] }],
+    submissions: [{ at: 0, idempotencyKey: 'k1', ...order }, { at: 100, idempotencyKey: 'k2', eventType: 'order.created', data: '{"orderId":"ord_2"}' }],
+    replays: [{ endpoint: 'A', submission: 1, afterDeadLetterSeconds: 5, idempotencyKey: 'r1', reason: 'fixed' }] };
+  const events = simulate({ seed: 2, scenario });
+  assert.ok(only(events, 'replay-requested')[0]!.t > 100);
+});
+
 // ==================== PROPERTIES OVER SEEDS ====================
 
 const PROPERTY_SCENARIOS: Record<string, Scenario> = {

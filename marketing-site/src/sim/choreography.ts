@@ -9,7 +9,8 @@
 // nothing orders one endpoint against another but the run itself.
 import type { EventOf, SimEvent } from './engine.ts';
 
-export type CueKind = 'reveal' | 'travel' | 'pulse' | 'draw';
+// emerge: a route of the frame that is drawn faintly from the start and comes up with its step.
+export type CueKind = 'reveal' | 'travel' | 'pulse' | 'draw' | 'emerge';
 
 export interface Cue {
   /** The data-k key of the figure element the cue animates (data-path for a travel). */
@@ -54,7 +55,7 @@ function only<K extends SimEvent['kind']>(events: readonly SimEvent[], kind: K):
 /** The choreography of Figure 1 for one engine run of S1. */
 export function figure1Choreography(events: readonly SimEvent[], motion: typeof MOTION = MOTION): Choreography {
   const cues: Cue[] = [];
-  const cue = (key: string, kind: CueKind, at: number, step: number, duration: number = motion[kind === 'draw' ? 'travel' : kind]) =>
+  const cue = (key: string, kind: CueKind, at: number, step: number, duration: number = motion[kind === 'draw' ? 'travel' : kind === 'emerge' ? 'reveal' : kind]) =>
     cues.push({ key, kind, at: Math.round(at), duration, step });
 
   const committed = only(events, 'committed');
@@ -79,6 +80,7 @@ export function figure1Choreography(events: readonly SimEvent[], motion: typeof 
   t = steps[1]!.end;
   steps.push({ start: t, end: t + motion.travel + motion.dwell });
   cue('step-3', 'reveal', t, 3);
+  cue('answer-route', 'emerge', t, 3);
   cue('answer', 'travel', t, 3);
   cue('answer-label', 'reveal', t + motion.travel, 3);
   cue('answer-note', 'reveal', t + motion.travel, 3);
@@ -88,6 +90,7 @@ export function figure1Choreography(events: readonly SimEvent[], motion: typeof 
   const step4 = t;
   cue('step-4', 'reveal', t, 4);
   cue('store-later', 'reveal', t, 4);
+  cue('fanout-routes', 'emerge', t, 4);
   cue('fanout', 'travel', t + motion.reveal, 4);
   for (const lane of LANES) {
     cue(`fanout-${lane.toLowerCase()}`, 'travel', t + motion.reveal + motion.travel, 4);

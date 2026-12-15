@@ -13,7 +13,7 @@
 
 interface Cue {
   key: string;
-  kind: 'reveal' | 'travel' | 'pulse' | 'draw';
+  kind: 'reveal' | 'travel' | 'pulse' | 'draw' | 'emerge';
   at: number;
   duration: number;
   step: number;
@@ -94,6 +94,13 @@ class HeroLifecycle extends HTMLElement {
     this.next?.addEventListener('click', () => this.step(1));
     this.querySelector('[data-action="restart"]')?.addEventListener('click', () => this.restart());
     this.wide.addEventListener('change', () => this.relayout());
+    // Reduced motion switched on while the figure plays: stop at the rest frame at once.
+    this.reduced.addEventListener('change', () => {
+      if (!this.reduced.matches) return;
+      this.autoPaused = false;
+      this.showRest();
+      this.querySelector<HTMLDetailsElement>('[data-transcript]')?.setAttribute('open', '');
+    });
     document.addEventListener('visibilitychange', () => this.onVisibility());
     if (this.reduced.matches) this.querySelector<HTMLDetailsElement>('[data-transcript]')?.setAttribute('open', '');
     this.dataset.ready = '';
@@ -147,8 +154,10 @@ class HeroLifecycle extends HTMLElement {
   private async rewindAndPlay(): Promise<void> {
     const svg = this.visibleSvg();
     if (svg === null) return;
-    const fading = [...svg.querySelectorAll('[data-k]')].map((element) =>
-      element.animate([{ opacity: 1 }, { opacity: 0 }], { duration: this.reduced.matches ? 0 : REWIND_MS, easing: EASE, fill: 'forwards' }));
+    const emerging = new Set(this.choreography.cues.filter((cue) => cue.kind === 'emerge').map((cue) => cue.key));
+    const fading = [...svg.querySelectorAll<SVGElement>('[data-k]')].map((element) =>
+      element.animate([{ opacity: 1 }, { opacity: emerging.has(element.dataset.k ?? '') ? 0.22 : 0 }],
+        { duration: this.reduced.matches ? 0 : REWIND_MS, easing: EASE, fill: 'forwards' }));
     await Promise.allSettled(fading.map((animation) => animation.finished));
     this.build(0);
     for (const animation of fading) animation.cancel();
@@ -300,6 +309,8 @@ class HeroLifecycle extends HTMLElement {
         { strokeDasharray: '1', strokeDashoffset: '0', opacity: 1 }];
     }
     if (kind === 'pulse') return [{ opacity: 0, transform: 'scale(0.7)' }, { opacity: 0.85, transform: 'scale(1)', offset: 0.25 }, { opacity: 0, transform: 'scale(1.7)' }];
+    // A route of the frame stays faintly visible before its step, so the layout reads at once.
+    if (kind === 'emerge') return [{ opacity: 0.22 }, { opacity: 1 }];
     return [{ opacity: 0 }, { opacity: 1 }];
   }
 
@@ -342,7 +353,9 @@ class HeroLifecycle extends HTMLElement {
 
   private setState(state: State): void {
     this.state = state;
-    this.toggle?.setAttribute('aria-pressed', String(state !== 'playing'));
+    // At rest the toggle is a plain "Play" button; playing or paused it is the "Pause" toggle.
+    if (state === 'rest') this.toggle?.removeAttribute('aria-pressed');
+    else this.toggle?.setAttribute('aria-pressed', String(state === 'paused'));
     this.dataset.state = state;
   }
 

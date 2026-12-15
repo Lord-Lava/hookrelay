@@ -74,8 +74,10 @@ const choreography = figure1Choreography(run);
         <path class="track" data-path="request" d="M176 154 H252" />
         <Step n={1} x={216} y={136} />
 
-        <path class="route route--trunk" d="M256 182 H185" />
-        <polygon class="head head--trunk" points="176,182 185,177.5 185,186.5" />
+        <g data-k="answer-route">
+          <path class="route route--trunk" d="M256 182 H185" />
+          <polygon class="head head--trunk" points="176,182 185,177.5 185,186.5" />
+        </g>
         <path class="track" data-path="answer" d="M256 182 H180" />
         <text class="t-code" x="216" y="224" text-anchor="middle" data-k="answer-label">{l.accepted.text}</text>
         <Step n={3} x={216} y={244} />
@@ -121,13 +123,17 @@ const choreography = figure1Choreography(run);
       </g>
 
       <g class="fanout">
-        <path class="route route--trunk" d="M652 184 H712" />
+        <g data-k="fanout-routes">
+          <path class="route route--trunk" d="M652 184 H712" />
+        </g>
         <path class="track" data-path="fanout" d="M652 184 H712" />
         <Step n={4} x={680} y={166} />
         <text class="t-small" x="662" y="208">{l.fanOut.text}</text>
-        <path class="route" d="M712 184 L796 100 H800" />
-        <path class="route" d="M712 184 H800" />
-        <path class="route" d="M712 184 L790 262 H800" />
+        <g data-k="fanout-routes">
+          <path class="route" d="M712 184 L796 100 H800" />
+          <path class="route" d="M712 184 H800" />
+          <path class="route" d="M712 184 L790 262 H800" />
+        </g>
         <path class="track" data-path="fanout-a" d="M712 184 L796 100 H808" />
         <path class="track" data-path="fanout-b" d="M712 184 H808" />
         <path class="track" data-path="fanout-c" d="M712 184 L790 262 H808" />
@@ -244,8 +250,10 @@ const choreography = figure1Choreography(run);
       <text class="t-label" x="206" y="58">{l.validate.text}</text>
       <Step n={1} x={180} y={52} />
       {/* The 202 leaves Accept after the commit (step 2) and returns to your app (step 3). */}
-      <path class="route route--trunk" d="M232 72 V88 H60 V81" />
-      <polygon class="head head--trunk" points="60,72 56,81 64,81" />
+      <g data-k="answer-route">
+        <path class="route route--trunk" d="M232 72 V88 H60 V81" />
+        <polygon class="head head--trunk" points="60,72 56,81 64,81" />
+      </g>
       <path class="track" data-path="answer" d="M232 72 V88 H60 V74" />
       <text class="t-code" x="70" y="104" data-k="answer-label">{l.accepted.text}</text>
       <Step n={3} x={176} y={100} />
@@ -276,7 +284,9 @@ const choreography = figure1Choreography(run);
       <text class="t-small" x="44" y="272" data-k="answer-note">{l.storedNote1.text} {l.storedNote2.text}</text>
       <g transform="translate(0 54)">
 
-      <path class="route route--trunk" d="M30 196 V446" />
+      <g data-k="fanout-routes">
+        <path class="route route--trunk" d="M30 196 V446" />
+      </g>
       <path class="track" data-path="fanout" d="M30 196 V240" />
       <path class="track" data-path="fanout-a" d="M30 240 V286 H44" />
       <path class="track" data-path="fanout-b" d="M30 240 V366 H44" />
@@ -284,7 +294,9 @@ const choreography = figure1Choreography(run);
       <text class="t-small" x="44" y="240">{l.fanOut.text}</text>
       <text class="t-small detail" x="100" y="240" data-k="signed">{l.signed.text}</text>
 
-      <path class="route" d="M30 286 H44" />
+      <g data-k="fanout-routes">
+        <path class="route" d="M30 286 H44" />
+      </g>
       <g data-k="lane-a">
         <g class="bullet"><circle cx="54" cy="286" r="10" /><text x="54" y="290">A</text></g>
         <text class="t-label" x="70" y="262">{l.endpointA.text}</text>
@@ -302,7 +314,9 @@ const choreography = figure1Choreography(run);
         <text class="t-code detail" x="120" y="310" text-anchor="middle">{l.code200.text}</text>
       </g>
 
-      <path class="route" d="M30 366 H44" />
+      <g data-k="fanout-routes">
+        <path class="route" d="M30 366 H44" />
+      </g>
       <g data-k="lane-b">
         <g class="bullet"><circle cx="54" cy="366" r="10" /><text x="54" y="370">B</text></g>
         <text class="t-label" x="70" y="342">{l.endpointB.text}</text>
@@ -335,7 +349,9 @@ const choreography = figure1Choreography(run);
       </g>
       <text class="t-small detail" x="240" y="405" text-anchor="middle" data-k="b-same-id">{l.sameId.text}</text>
 
-      <path class="route" d="M30 446 H44" />
+      <g data-k="fanout-routes">
+        <path class="route" d="M30 446 H44" />
+      </g>
       <g data-k="lane-c">
         <g class="bullet"><circle cx="54" cy="446" r="10" /><text x="54" y="450">C</text></g>
         <text class="t-label" x="70" y="422">{l.endpointC.text}</text>
@@ -379,9 +395,16 @@ const choreography = figure1Choreography(run);
        shifts; invisible and inert until the script runs, so there is never a dead button. -->
   <div class="instrument__controls" data-slot="hero-controls">
     <div class="player" role="group" aria-label={p.group.text} data-player>
+      <!-- Playing or paused: "Pause", a toggle (aria-pressed). At rest: "Play", a plain button. -->
       <button type="button" class="player__button player__button--toggle" data-action="toggle" aria-pressed="false">
-        <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3h2.5v10H4.5zM9 3h2.5v10H9z" /></svg>
-        <span>{p.pause.text}</span>
+        <span class="player__face player__face--pause">
+          <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3h2.5v10H4.5zM9 3h2.5v10H9z" /></svg>
+          <span>{p.pause.text}</span>
+        </span>
+        <span class="player__face player__face--play">
+          <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9l7-4.5z" /></svg>
+          <span>{p.play.text}</span>
+        </span>
       </button>
       <button type="button" class="player__button" data-action="previous">
         <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3.5 5.5 8l5 4.5z" /></svg>
@@ -492,6 +515,21 @@ const choreography = figure1Choreography(run);
 
   .player__button[aria-disabled='true']:hover {
     background: transparent;
+  }
+
+  .player__face {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hr-space-2);
+  }
+
+  .player__face--play,
+  hero-lifecycle[data-state='rest'] .player__face--pause {
+    display: none;
+  }
+
+  hero-lifecycle[data-state='rest'] .player__face--play {
+    display: inline-flex;
   }
 
   .player__icon {

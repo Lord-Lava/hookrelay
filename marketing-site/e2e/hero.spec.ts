@@ -33,6 +33,10 @@ async function scriptTimes(page: Page): Promise<(CSSNumberish | null)[]> {
 
 test.describe('hero with motion', () => {
   test.use({ viewport: WIDE });
+  // Review L6: the autoplay gate reads the core count; fix it so the runner's own does not matter.
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, get: () => 8 }));
+  });
 
   test('givenMotionWelcome_whenFigureInView_thenAutoplaysOnceAndRestsAtTheStaticFrame', async ({ page }) => {
     await page.goto('/');
@@ -42,7 +46,10 @@ test.describe('hero with motion', () => {
     // The rest frame is the static markup: no animation and no particle remain.
     expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
     await expect(hero(page).locator('.particle')).toHaveCount(0);
-    await expect(hero(page).locator('[data-action="toggle"]')).toHaveAttribute('aria-pressed', 'true');
+    // Review L2: at rest the toggle is a plain "Play" button, not a pressed "Pause".
+    const toggle = hero(page).locator('[data-action="toggle"]');
+    expect(await toggle.getAttribute('aria-pressed')).toBeNull();
+    await expect(toggle).toHaveAccessibleName('Play');
     // It never loops.
     await page.waitForTimeout(1500);
     expect(await heroState(page)).toBe('rest');
@@ -65,8 +72,10 @@ test.describe('hero with motion', () => {
     await page.goto('/');
     await waitForState(page, 'playing', 10_000);
     const toggle = hero(page).locator('[data-action="toggle"]');
+    await expect(toggle).toHaveAccessibleName('Pause');
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(toggle).toHaveAccessibleName('Pause');
     await expect(toggle).toBeFocused();
     expect(await running(page)).toBe(0);
     const before = await scriptTimes(page);
@@ -147,8 +156,33 @@ test.describe('hero with motion', () => {
     await waitForState(page, 'playing');
   });
 
+  test('givenPlaying_whenReducedMotionTurnsOn_thenStopsAtTheRestFrame', async ({ page }) => {
+    // Review L3.
+    await page.goto('/');
+    await waitForState(page, 'playing', 10_000);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await waitForState(page, 'rest');
+    expect(await page.evaluate(() => document.getAnimations().filter((animation) => !(animation instanceof CSSTransition)).length)).toBe(0);
+    await expect(hero(page).locator('[data-transcript]')).toHaveAttribute('open', '');
+  });
+
+  test('givenFirstFrame_whenPlaying_thenTheReturnRouteAndFanOutAreFaintUntilTheirSteps', async ({ page }) => {
+    // Review L5: the frame's later routes are drawn faintly and come up with their steps.
+    await page.goto('/');
+    await waitForState(page, 'playing', 10_000);
+    await hero(page).locator('[data-action="toggle"]').click();
+    await hero(page).locator('[data-action="restart"]').click();
+    await hero(page).locator('[data-action="toggle"]').click();
+    const opacity = (key: string) => hero(page).locator(`.fig--wide [data-k="${key}"]`).first().evaluate((element) => Number(getComputedStyle(element).opacity));
+    expect(await opacity('fanout-routes')).toBeLessThan(0.5);
+    expect(await opacity('answer-route')).toBeLessThan(0.5);
+    for (let step = 0; step < 4; step += 1) await hero(page).locator('[data-action="next"]').click();
+    expect(await opacity('fanout-routes')).toBe(1);
+    expect(await opacity('answer-route')).toBe(1);
+  });
+
   test('givenTwoCores_whenLoaded_thenNoAutoplayAndTheFinalFrameStays', async ({ page }) => {
-    await page.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 2 }));
+    await page.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, get: () => 2 }));
     await page.goto('/');
     await page.waitForTimeout(2500);
     expect(await heroState(page)).toBe('rest');

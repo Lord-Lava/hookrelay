@@ -48,6 +48,7 @@ export const lifecycle = {
   player: {
     group: ui('Playback of Figure 1'),
     pause: ui('Pause'),
+    play: ui('Play'),
     previous: ui('Previous step'),
     next: ui('Next step'),
     restart: ui('Play from the start'),

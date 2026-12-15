@@ -68,6 +68,8 @@ export interface Submission {
 
 export interface ReplaySpec {
   endpoint: string;
+  /** Which submission's delivery to the endpoint is replayed; required when there are several. */
+  submission?: number;
   /** When the replay is requested: an absolute time, or a delay after the delivery is dead-lettered. */
   at?: number;
   afterDeadLetterSeconds?: number;
@@ -106,7 +108,12 @@ export type SimEvent = Base & (
   | { kind: 'transition'; deliveryId: string; endpoint: string; from: Status | null; to: Status; cycle: number }
   | { kind: 'attempt-started'; deliveryId: string; endpoint: string; webhookId: string; attempt: number; cycle: number; cycleAttempt: number; webhookTimestamp: number }
   | { kind: 'attempt-finished'; deliveryId: string; endpoint: string; webhookId: string; attempt: number; cycle: number; cycleAttempt: number;
-      outcome: Outcome; httpStatus?: number; errorCode?: string; durationMs: number; duplicate: boolean; retryAfterSeconds?: number }
+      outcome: Outcome; httpStatus?: number; errorCode?: string; durationMs: number;
+      /** The receiver had done the work of this webhook-id: a duplicate it should skip. */
+      duplicate: boolean;
+      /** An earlier attempt of this webhook-id timed out, so the receiver may have done the work: perhaps a duplicate. */
+      possibleDuplicate: boolean;
+      retryAfterSeconds?: number }
   | { kind: 'retry-scheduled'; deliveryId: string; endpoint: string; cycle: number; afterAttempt: number; nextAttemptAt: number; stepSeconds: number;
       drawnSeconds: number; retryAfterSeconds?: number; raisedByRetryAfter: boolean; clampedToDeadline: boolean }
   | { kind: 'delivered'; deliveryId: string; endpoint: string; cycle: number }
@@ -122,6 +129,7 @@ type WithoutTime<E> = E extends unknown ? Omit<E, 't' | 'seq'> : never;
 
 interface Delivery {
   id: string;
+  submission: number;
   webhookId: string;
   endpoint: EndpointSpec;
   eventId: string;
@@ -159,10 +167,23 @@ export function canonicalJson(text: string): string {
     while (index < text.length && ' \t\n\r'.includes(text[index]!)) index += 1;
   };
   const stringToken = (): string => {
-    const match = /^"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/.exec(text.slice(index));
-    if (match === null) return fail();
-    index += match[0].length;
-    return match[0];
+    // A JSON string: no raw control character, only the escapes JSON allows.
+    let end = index + 1;
+    while (end < text.length && text[end] !== '"') {
+      if (text.charCodeAt(end) < 0x20) return fail();
+      if (text[end] === '\\') {
+        const escape = text[end + 1] ?? '';
+        if ('"\\/bfnrt'.includes(escape) && escape !== '') end += 2;
+        else if (escape === 'u' && /^[0-9a-fA-F]{4}$/.test(text.slice(end + 2, end + 6))) end += 6;
+        else return fail();
+      } else {
+        end += 1;
+      }
+    }
+    if (end >= text.length) return fail();
+    const token = text.slice(index, end + 1);
+    index = end + 1;
+    return token;
   };
   const value = (): string => {
     space();
@@ -300,6 +321,8 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
   const stored = new Map<string, { eventId: string; content: string; acceptedAt: number }>();
   const deliveries: Delivery[] = [];
   const processedIds = new Set<string>();
+  // Webhook-ids whose attempt timed out: the receiver may or may not have processed it (at least once).
+  const unknownIds = new Set<string>();
   // ReplayAdmissionLimiter: one window per project, opened by the first request after the last ended.
   let replayWindow = { end: -Infinity, requests: 0 };
   const pendingReplays = new Map<string, ReplaySpec[]>();
@@ -316,10 +339,11 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
   const deadLetter = (delivery: Delivery, reason: string) => {
     transition(delivery, 'DEAD_LETTERED');
     emit({ kind: 'dead-lettered', deliveryId: delivery.id, endpoint: delivery.endpoint.id, cycle: delivery.cycle, reason });
-    for (const replay of pendingReplays.get(delivery.endpoint.id) ?? []) {
-      if (replay.afterDeadLetterSeconds !== undefined) at(now + replay.afterDeadLetterSeconds, () => requestReplay(replay));
-    }
-    pendingReplays.delete(delivery.endpoint.id);
+    // Replays waiting for this delivery's dead letter, requested for exactly this delivery.
+    const waiting = pendingReplays.get(delivery.endpoint.id) ?? [];
+    const due = waiting.filter((replay) => replay.submission === undefined || replay.submission === delivery.submission);
+    pendingReplays.set(delivery.endpoint.id, waiting.filter((replay) => !due.includes(replay)));
+    for (const replay of due) at(now + replay.afterDeadLetterSeconds!, () => requestReplay({ ...replay, submission: delivery.submission }));
   };
 
   const attempt = (delivery: Delivery) => {
@@ -343,10 +367,12 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
     const result = classify(response, rules);
     // The receiver had already done the work of this webhook-id: a duplicate it should skip.
     const duplicate = processedIds.has(delivery.webhookId);
+    const possibleDuplicate = !duplicate && unknownIds.has(delivery.webhookId);
     if (result.processed) processedIds.add(delivery.webhookId);
+    if (result.errorCode === 'TIMEOUT') unknownIds.add(delivery.webhookId);
     at(now + result.durationMs / 1000, () => {
       emit({ kind: 'attempt-finished', deliveryId: delivery.id, endpoint: delivery.endpoint.id, webhookId: delivery.webhookId, attempt: number, cycle,
-        cycleAttempt, outcome: result.outcome, durationMs: result.durationMs, duplicate,
+        cycleAttempt, outcome: result.outcome, durationMs: result.durationMs, duplicate, possibleDuplicate,
         ...(result.httpStatus === undefined ? {} : { httpStatus: result.httpStatus }),
         ...(result.errorCode === undefined ? {} : { errorCode: result.errorCode }),
         ...(result.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: result.retryAfterSeconds }) });
@@ -378,9 +404,9 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
     });
   };
 
-  const fanOut = (eventId: string, acceptedAt: number) => {
+  const fanOut = (eventId: string, acceptedAt: number, submission: number) => {
     const created: Delivery[] = scenario.endpoints.map((endpoint) => ({
-      id: uuid(random), webhookId: '', endpoint, eventId, acceptedAt, status: 'PENDING', attempts: 0, cycle: 0, cycleAttempts: 0,
+      id: uuid(random), submission, webhookId: '', endpoint, eventId, acceptedAt, status: 'PENDING', attempts: 0, cycle: 0, cycleAttempts: 0,
       // Fan-out caps cycle 0 as a replay caps its cycle: min(now + horizon, accepted + retention).
       maxAttempts: rules.retry.maxAttempts, deadline: Math.min(now + rules.retry.cycleHorizonSeconds, acceptedAt + rules.replay.windowSeconds),
       replayKeys: new Map(),
@@ -420,7 +446,7 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
       emit({ kind: 'committed', submission: index, eventId });
       const acceptedAt = now;
       at(now + illustrative.answerSeconds, () => emit({ kind: 'accepted', submission: index, eventId, status: 202, replayed: false }));
-      at(now + illustrative.fanOutSeconds, () => fanOut(eventId, acceptedAt));
+      at(now + illustrative.fanOutSeconds, () => fanOut(eventId, acceptedAt, index));
     });
   };
 
@@ -428,7 +454,10 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
     if (replay.reason.length < 1 || replay.reason.length > rules.replay.reasonMaxLength) {
       throw new Error(`engine: a replay reason must have 1 to ${rules.replay.reasonMaxLength} characters`);
     }
-    const delivery = deliveries.find((candidate) => candidate.endpoint.id === replay.endpoint) ?? null;
+    const candidates = deliveries.filter((candidate) => candidate.endpoint.id === replay.endpoint
+      && (replay.submission === undefined || candidate.submission === replay.submission));
+    if (candidates.length > 1) throw new Error(`engine: replay of ${replay.endpoint} is ambiguous; name the submission`);
+    const delivery = candidates[0] ?? null;
     emit({ kind: 'replay-requested', deliveryId: delivery?.id ?? null, endpoint: replay.endpoint, idempotencyKey: replay.idempotencyKey, reason: replay.reason });
     const answer = (status: 200 | 202 | 404 | 409 | 429, extra: { cycle?: number; deadline?: number; refusal?: ReplayRefusal; retryAfterSeconds?: number } = {}) =>
       emit({ kind: 'replay-answered', deliveryId: delivery?.id ?? null, endpoint: replay.endpoint, status, ...extra });
