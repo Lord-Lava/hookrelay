@@ -9,7 +9,8 @@ import {
 } from '../scripts/check-publication.ts';
 
 const context = {
-  published: 'Sign with whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA= or write to receiver@example.com.',
+  // The contract text names ADR-015 (as the v0.3.2 receiver contract does): that allows nothing.
+  published: 'Sign with whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA= or write to receiver@example.com (ADR-015).',
   publishedPaths: ['docs/receiving-webhooks.md'],
 };
 const categories = Object.keys(COPY4_CATEGORIES) as Category[];

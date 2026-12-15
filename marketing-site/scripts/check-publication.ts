@@ -62,8 +62,11 @@ export const PUBLICATION_RULES: readonly Rule[] = [
   ...fromDocs(INTERNAL_ID_PATTERNS.filter(([id]) => id !== 'adr-number'), 'step-id'),
   // The marketing plan's steps and decisions: MW.2, MW.10, MW-Q32, MW-D13.
   { id: 'marketing-step-or-decision', category: 'step-id', pattern: /\bMW(?:\.\d{1,2}[a-z]?|-[QD]\d{1,2}(?:\.\d)?)\b/g },
+  // The Compose service names used as hosts (//postgres, rabbitmq:5672): only their use as a host.
+  { id: 'service-host', category: 'internal-host', pattern: /\/\/(?:postgres|rabbitmq|keycloak|backend|frontend|caddy|prometheus|grafana|alertmanager)(?=[:/"'\s])|\b(?:postgres|rabbitmq|keycloak|caddy|prometheus|grafana|alertmanager):\d{2,5}\b/g },
   { id: 'internal-host', category: 'internal-host', pattern: /\b[\w-]+\.(?:internal|local|lan|corp|intra|svc)\b|\blocalhost\b|\bhr-beta\b|\b(?:[\w-]+\.)*cloudapp\.azure\.com\b/gi },
-  { id: 'ipv4-literal', category: 'ip-literal', pattern: /(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.])/g },
+  // An address may end a sentence ("at 10.1.2.3."); a fifth number group (1.2.3.4.5) is a version.
+  { id: 'ipv4-literal', category: 'ip-literal', pattern: /(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?!\w|\.\d)/g },
   { id: 'ipv6-literal', category: 'ip-literal', pattern: /(?<![\w:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?)(?![\w:])/gi },
   { id: 'pem-block', category: 'secret-shape', pattern: /-----BEGIN [A-Z0-9 ]+-----/g },
   { id: 'jwt', category: 'secret-shape', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
@@ -73,6 +76,8 @@ export const PUBLICATION_RULES: readonly Rule[] = [
   { id: 'slack-token', category: 'secret-shape', pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
   { id: 'stripe-key', category: 'secret-shape', pattern: /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}/g },
   { id: 'credential-assignment', category: 'secret-shape', pattern: /\b(?:AccountKey|SharedAccessKey|client_secret|password|api[_-]?key|token)\s*[=:]\s*["']?[A-Za-z0-9+/=_-]{16,}/gi },
+  { id: 'resend-key', category: 'secret-shape', pattern: /\bre_[A-Za-z0-9_]{20,}\b/g },
+  { id: 'secret-assignment', category: 'secret-shape', pattern: /\b(?:secret|client[-_]secret|private[-_]key)\s*[=:]\s*["']?[A-Za-z0-9+/=_-]{12,}/gi },
   { id: 'api-key', category: 'secret-shape', pattern: /\bhr_live_[A-Za-z0-9_-]+/g },
   { id: 'signing-secret', category: 'secret-shape', pattern: /\bwhsec_[A-Za-z0-9+/=_-]{8,}/g },
   { id: 'email-address', category: 'unpublished-contact', pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g },
@@ -85,24 +90,27 @@ export const PUBLICATION_FIXTURES: Record<Category, { reported: { text: string; 
     reported: [{ text: 'See docs/runbooks/x.md' }, { text: 'built in /Users/someone/x' }, { text: 'src: marketing-site/src/x.ts' }, { text: 'logged in pending-decisions' }, { text: `see ${brand.productName.toLowerCase()}-ops` }, { text: 'AUTH_PLAN.md' }],
     allowed: [{ text: '<a href="/how-it-works/">How it works</a>' }, { text: '<pre data-source="docs/receiving-webhooks.md">' }],
   },
-  'adr-id': { reported: [{ text: 'per ADR-039' }], allowed: [{ text: 'ADR is not a number here' }] },
+  'adr-id': { reported: [{ text: 'per ADR-039' }, { text: 'Decided in ADR-015.' }], allowed: [{ text: 'ADR is not a number here' }] },
   'step-id': {
-    reported: [{ text: 'lands in MW.4' }, { text: 'decision MW-Q32' }, { text: 'step DD.5' }, { text: 'R8.5' }, { text: 'D-DD25' }, { text: '<p title="M-3">' }],
+    reported: [{ text: 'lands in MW.4' }, { text: 'decision MW-Q32' }, { text: 'step DD.5' }, { text: 'R8.5' }, { text: 'D-DD25' }, { text: '<p title="M-3">' },
+      { text: '<p d="D-DD25">', file: '/index.html' }],
     allowed: [{ text: 'Node.js 26.15.0 and Astro 7.5.1' }, { text: '<path d="M-3 0 L-1 2" />', file: '/index.html' }],
   },
   'internal-host': {
-    reported: [{ text: 'http://localhost:4322' }, { text: 'db.internal' }, { text: 'hr-beta' }, { text: 'x.centralindia.cloudapp.azure.com', file: '/privacy/index.html' }],
+    reported: [{ text: 'http://localhost:4322' }, { text: 'db.internal' }, { text: 'hr-beta' }, { text: 'x.centralindia.cloudapp.azure.com', file: '/privacy/index.html' },
+      { text: 'jdbc:postgresql://postgres:5432/db' }, { text: 'amqp to rabbitmq:5672' }],
     allowed: [{ text: 'a local copy' }],
   },
   'ip-literal': {
-    reported: [{ text: 'data-x="10.0.0.12"' }, { text: '/* fe80::1:2:3 */', file: '/a.css' }],
-    allowed: [{ text: 'version 1.2.3' }, { text: 'Astro 7.5.1, Node.js 26.15.0' }],
+    reported: [{ text: 'data-x="10.0.0.12"' }, { text: '/* fe80::1:2:3 */', file: '/a.css' }, { text: '<p>Reach the database at 10.1.2.3.</p>' }],
+    allowed: [{ text: 'version 1.2.3' }, { text: 'Astro 7.5.1, Node.js 26.15.0' }, { text: 'example host 192.0.2.10.' }, { text: 'build 1.2.3.4.5' }],
   },
   'secret-shape': {
     reported: [
       { text: '-----BEGIN RSA PRIVATE KEY-----' }, { text: 'AKIAABCDEFGHIJKLMNOP' }, { text: 'ghp_abcdefghijklmnopqrstuvwxyz0123456789AB' },
       { text: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.abcdefghijkl' }, { text: 'hr_live_abc123_def' },
       { text: 'whsec_c2VjcmV0c2VjcmV0c2VjcmV0' }, { text: 'password = "abcdefghijklmnop1234"', file: '/a.js' },
+      { text: 're_AbCdEfGhIjKlMnOpQrStUvWx' }, { text: 'secret: "q1w2e3r4t5y6u7i8"', file: '/a.json' },
     ],
     allowed: [{ text: 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=' }, { text: 'Keys stored as hashes' }],
   },
@@ -118,8 +126,16 @@ export const PUBLICATION_FIXTURES: Record<Category, { reported: { text: string; 
 
 const DOCUMENTATION_V4 = [[192, 0, 2], [198, 51, 100], [203, 0, 113]];
 
+/**
+ * The categories whose published examples may appear: the receiver contract documents test-vector
+ * secrets, example addresses and documentation-range IPs. An identifier, path, host or provider name
+ * is never allowed for being in the contract text (the contract itself names ADR-015, which no page
+ * may show).
+ */
+const EXAMPLE_CATEGORIES: ReadonlySet<Category> = new Set(['secret-shape', 'unpublished-contact', 'ip-literal']);
+
 function allowed(rule: Rule, match: string, file: string, context: Context): boolean {
-  if (context.published.includes(match)) return true;
+  if (EXAMPLE_CATEGORIES.has(rule.category) && context.published.includes(match)) return true;
   if (rule.category === 'internal-path' && (context.publishedPaths ?? []).includes(match)) return true;
   if (rule.id === 'ipv4-literal') {
     const octets = match.split('.').map(Number);
@@ -136,7 +152,9 @@ function allowed(rule: Rule, match: string, file: string, context: Context): boo
  */
 export function scannedText(file: string, text: string): string {
   if (!/\.(?:html|svg)$/.test(file)) return text;
-  return text.replace(/\s(?:d|points|viewBox|transform)="[^"]*"/g, ' ');
+  // Only on SVG drawing elements, so the attribute names cannot hide text elsewhere.
+  return text.replace(/<(svg|path|polygon|polyline|g|rect|circle|line|use)\b[^>]*>/gi,
+    (tag) => tag.replace(/\s(?:d|points|viewBox|transform)="[^"]*"/g, ' '));
 }
 
 export function publicationProblems(files: Readonly<Record<string, string>>, context: Context): string[] {
