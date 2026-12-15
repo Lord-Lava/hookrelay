@@ -26,6 +26,7 @@ let oidc: FakeOidc;
 let consoleApi: FakeConsole;
 let bff: Bff;
 let lines: string[];
+let clock: TestClock;
 
 before(async () => {
   oidc = await startFakeOidc();
@@ -47,7 +48,8 @@ beforeEach(() => {
     request.url === `/v1/console/projects/${PROJECT_ID}/events/${EVENT_ID}`
       ? { status: 200, text: `{"id":"${EVENT_ID}","projectId":"${PROJECT_ID}","eventType":"payment.settled","data":${DATA},"createdAt":"${CREATED_AT}"}` }
       : undefined;
-  bff = testBff(oidc, { clock: new TestClock().now, write: (line) => lines.push(line) }, { HOOKRELAY_BACKEND_INTERNAL_URL: consoleApi.baseUrl });
+  clock = new TestClock();
+  bff = testBff(oidc, { clock: clock.now, write: (line) => lines.push(line) }, { HOOKRELAY_BACKEND_INTERNAL_URL: consoleApi.baseUrl });
 });
 
 async function signedIn(): Promise<CookieJar> {
@@ -117,6 +119,25 @@ describe('event data route', () => {
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.equal(consoleApi.requests.length, 0);
     assert.deepEqual(loggedStatuses().at(-1), [ROUTE, 'session_ended', 401]);
+  });
+
+  test('givenKeycloakUnreachableWithExpiredAccessToken_whenEventDataRead_then503WithRetryAfterAndSessionKept', async () => {
+    // Given: S-A1, the access token expired while Keycloak is stopped
+    const jar = await signedIn();
+    clock.advance(301_000);
+    oidc.behaviour.tokenEndpointDown = true;
+
+    // When
+    const response = await eventData(jar, PROJECT_ID, EVENT_ID);
+
+    // Then: a defined answer the page shows, never an unhandled error, and no console call
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('retry-after'), '10');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(await response.text(), 'Sign-in is temporarily unavailable. Try again in a few seconds.');
+    assert.deepEqual(consoleApi.requests, []);
+    assert.equal(bff.sessions.size, 1);
+    assert.deepEqual(loggedStatuses().at(-1), ['/projects/[projectId]/events/[eventId]/data', 'sign_in_unavailable', 503]);
   });
 
   test('givenConsoleRefusesSession_whenEventDataRead_then401AndSessionEnded', async () => {

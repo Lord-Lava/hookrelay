@@ -116,6 +116,21 @@ describe('extendSession', () => {
     assert.deepEqual(deadline, { session: 'live', remainingMs: 30 * MINUTE, limit: 'idle' });
   });
 
+  test('givenKeycloakUnreachableWithExpiredAccessToken_whenExtended_thenSessionKeptTouchedAndLive', async () => {
+    // Given: ten minutes after sign-in, Keycloak stopped (S-A1); the BFF keeps the session for when it is back
+    const cookie = await signedIn();
+    const subject = bff.sessions.get(hashId(cookie))?.subject;
+    clock.advance(10 * MINUTE);
+    oidc.behaviour.tokenEndpointDown = true;
+
+    // When
+    const extended = await extendIdleDeadline(bff.verifier, bff.sessions, cookie, CONTEXT);
+
+    // Then: "Stay signed in" still answers, without an unhandled error
+    assert.deepEqual(extended, { deadline: { session: 'live', remainingMs: 30 * MINUTE, limit: 'idle' }, subject });
+    assert.equal(bff.sessions.size, 1);
+  });
+
   test('givenIdleDeadlineBeyondAbsoluteExpiry_whenExtended_thenAbsoluteDeadlineNotPostponed', async () => {
     // Given: extended at 25 minutes (refreshing the expired access token); at 54 minutes the idle
     // deadline after another extension (84 minutes) lies beyond the absolute one (60 minutes)

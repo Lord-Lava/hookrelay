@@ -12,10 +12,10 @@ import { DASHBOARD, SESSION_COOKIE, signOut, userFor } from './support.ts';
  * isolation, HSTS from Caddy, no Server or Via banner, and `Cache-Control: no-store` on every
  * response the proxy handles (section 5.3: every path but the bundler's static files and
  * favicon.ico). Pages, their redirects and errors, the public pages, the route handlers (the event
- * data, the licence notices, the health route, the sign-in routes, the invitation stash, sign-out),
- * a Server Action's answer, the proxy's own redirect to sign-in and its 403 (e2e/headers.ts; the
- * forbidden page and the unverified /verify-email are checked in a11y.spec.ts, the 500 page by the
- * standalone check). Then no request outside the dashboard's origin while every non-billing route
+ * data, the licence notices, the health route, the sign-in routes, the sign-in unavailable page,
+ * the invitation stash, sign-out), a Server Action's answer, the proxy's own redirect to sign-in
+ * and its 403 (e2e/headers.ts; the forbidden page and the unverified /verify-email are checked in
+ * a11y.spec.ts, the 500 page by the standalone check). Then no request outside the dashboard's origin while every non-billing route
  * and the public pages load in the browser.
  */
 
@@ -36,6 +36,7 @@ test('givenEveryRoute_whenHeadersInspected_thenSecurityHeadersPresent', async ({
     ['sign-in start', '/auth/login?returnTo=%2Forganizations', 303, null],
     ['session ended with a live session', '/auth/session-ended?returnTo=%2Forganizations', 303, null],
     ['sign-in callback without its login', '/auth/callback?code=e2e-code&state=e2e-state', 400, /^text\/html/],
+    ['sign-in unavailable', '/auth/sign-in-unavailable?returnTo=%2Forganizations', 503, /^text\/html/],
     ['signed out', '/signed-out', 200, /^text\/html/],
   ];
   const nonces: string[] = [];

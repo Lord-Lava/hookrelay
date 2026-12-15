@@ -36,6 +36,8 @@ export interface FakeOidcBehaviour {
   tokenDelayMs?: number;
   /** Drop every token request without an answer, as an unreachable Keycloak would. */
   tokenEndpointDown?: boolean;
+  /** Answer every token request with this 5xx status and an OAuth error body, as Keycloak without its database would. */
+  tokenServerError?: number;
   /** Access-token lifetime in seconds (Keycloak's realm: 300). */
   accessTokenSeconds?: number;
   /** Sign the ID tokens with a key that the JWKS does not publish. */
@@ -79,6 +81,8 @@ export interface FakeOidc {
   authorize(authorizationUrl: URL): Promise<URL>;
   /** Forgets recorded requests, issued values and behaviour (codes and refresh tokens stay valid). */
   reset(): void;
+  /** Resolves once every token request received so far has been handled (also a delayed one whose client gave up). */
+  settled(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -195,6 +199,10 @@ export async function startFakeOidc(clientId = 'hookrelay-dashboard'): Promise<F
       request.socket.destroy();
       return;
     }
+    if (behaviour.tokenServerError !== undefined) {
+      json(response, behaviour.tokenServerError, { error: 'unknown_error', error_description: 'For more on this error consult the server log.' });
+      return;
+    }
     const credentials = basicCredentials(request.headers.authorization);
     if (credentials?.id !== clientId || credentials.secret !== clientSecret || form.has('client_secret')) {
       json(response, 401, { error: 'unauthorized_client', error_description: 'Invalid client credentials' });
@@ -265,12 +273,15 @@ export async function startFakeOidc(clientId = 'hookrelay-dashboard'): Promise<F
     response.end();
   };
 
+  const pendingTokenRequests = new Set<Promise<void>>();
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://fake');
     if (request.method === 'GET' && url.pathname === `${OIDC}/auth`) {
       handleAuthorize(url, response);
     } else if (request.method === 'POST' && url.pathname === `${OIDC}/token`) {
-      handleToken(request, response).catch(() => json(response, 500, { error: 'server_error' }));
+      const handled = handleToken(request, response).catch(() => json(response, 500, { error: 'server_error' }));
+      pendingTokenRequests.add(handled);
+      void handled.then(() => pendingTokenRequests.delete(handled));
     } else if (request.method === 'GET' && url.pathname === `${OIDC}/certs`) {
       jwksRequests.push(request.headers.host);
       const jwk = publicKey.export({ format: 'jwk' });
@@ -310,6 +321,9 @@ export async function startFakeOidc(clientId = 'hookrelay-dashboard'): Promise<F
       for (const key of Object.keys(behaviour) as (keyof FakeOidcBehaviour)[]) {
         delete behaviour[key];
       }
+    },
+    async settled() {
+      await Promise.all([...pendingTokenRequests]);
     },
     close() {
       server.closeAllConnections();

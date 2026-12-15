@@ -1,6 +1,5 @@
 import 'server-only';
 
-import { hasErrorKind, markErrorKind } from '#server/errors.ts';
 import type { Logger } from '#server/log.ts';
 import { isOidcGrantError } from '#server/oidc/client.ts';
 import type { GrantedTokens, OidcClient } from '#server/oidc/client.ts';
@@ -11,25 +10,24 @@ import type { Clock, Session, SessionStore, SessionTokens } from '#server/sessio
 export const REFRESH_AHEAD_MS = 30_000;
 /** A session younger than this that ends at once marks the loop breaker's `fresh=1` (F.2 H.9). */
 export const FRESH_SESSION_MS = 60_000;
+/**
+ * After a refresh found Keycloak unreachable, no refresh is attempted for this long, for any
+ * session: a request that needs one answers at once instead of waiting for the refresh deadline
+ * again (game day S-A1: every console request waited about 5 s). It is also the `Retry-After` of
+ * the answers that say so.
+ */
+export const REFRESH_RETRY_AFTER_MS = 10_000;
 
+/**
+ * `unavailable`: the access token has expired and Keycloak could not refresh it (unreachable, too
+ * slow or answering 5xx). The session is kept, so it refreshes once Keycloak answers again; the
+ * caller must answer without the session's access token, which the console API would refuse.
+ */
 export type VerifyResult =
   | { readonly kind: 'live'; readonly session: Session }
   | { readonly kind: 'none' }
-  | { readonly kind: 'ended'; readonly fresh: boolean };
-
-/** Keycloak could not refresh an access token that has already expired; the session stays. */
-export class RefreshUnavailableError extends Error {
-  constructor(options?: { cause: unknown }) {
-    super('The access token expired and could not be refreshed', options);
-    this.name = 'RefreshUnavailableError';
-    markErrorKind(this, 'RefreshUnavailableError');
-  }
-}
-
-/** Whether `value` is a {@link RefreshUnavailableError} of any bundle (never use `instanceof`: `#server/errors.ts`). */
-export function isRefreshUnavailableError(value: unknown): value is RefreshUnavailableError {
-  return hasErrorKind(value, 'RefreshUnavailableError');
-}
+  | { readonly kind: 'ended'; readonly fresh: boolean }
+  | { readonly kind: 'unavailable' };
 
 type RefreshOutcome = 'refreshed' | 'ended' | 'unavailable';
 
@@ -73,7 +71,8 @@ export function sessionTokens(granted: GrantedTokens, now: number, previous?: Se
  * grant runs once per session at a time (concurrent requests await the same promise), because
  * Keycloak rotates refresh tokens and refuses a second use. `invalid_grant`, any other refusal or
  * invalid answer, or an expired refresh token ends the session; an unreachable Keycloak keeps it,
- * with the current access token while that is still valid.
+ * with the current access token while that is still valid and as `unavailable` once it has
+ * expired. After an unreachable Keycloak, refreshes pause for {@link REFRESH_RETRY_AFTER_MS}.
  */
 export class SessionVerifier {
   readonly #store: SessionStore;
@@ -82,6 +81,8 @@ export class SessionVerifier {
   readonly #log: Logger;
   readonly #onRefreshFailure: () => void;
   readonly #inFlight = new Map<string, Promise<RefreshOutcome>>();
+  /** When refreshes may run again after Keycloak was found unreachable (the store's clock). */
+  #refreshPausedUntil = Number.NEGATIVE_INFINITY;
 
   constructor(options: SessionVerifierOptions) {
     this.#store = options.store;
@@ -113,7 +114,7 @@ export class SessionVerifier {
       return { kind: 'ended', fresh: this.#clock() - session.createdAt < FRESH_SESSION_MS };
     }
     if (outcome === 'unavailable' && session.accessTokenExpiresAt <= this.#clock()) {
-      throw new RefreshUnavailableError();
+      return { kind: 'unavailable' };
     }
     return { kind: 'live', session };
   }
@@ -125,10 +126,14 @@ export class SessionVerifier {
     return { kind: 'ended', fresh };
   }
 
+  /** The session's running refresh, `unavailable` while refreshes are paused, or a new refresh. */
   #refreshOnce(session: Session, context: RequestContext): Promise<RefreshOutcome> {
     const running = this.#inFlight.get(session.idHash);
     if (running !== undefined) {
       return running;
+    }
+    if (this.#clock() < this.#refreshPausedUntil) {
+      return Promise.resolve('unavailable');
     }
     const refresh = this.#refresh(session, context).finally(() => {
       this.#inFlight.delete(session.idHash);
@@ -170,6 +175,9 @@ export class SessionVerifier {
       this.#onRefreshFailure();
       // A refused or invalid answer ends the session; only an unreachable Keycloak keeps it.
       const ended = !isOidcGrantError(error) || error.failure !== 'unavailable';
+      if (!ended) {
+        this.#refreshPausedUntil = this.#clock() + REFRESH_RETRY_AFTER_MS;
+      }
       record(ended ? 'session_ended' : 'refresh_failed', ended ? 401 : 502);
       return ended ? 'ended' : 'unavailable';
     }
@@ -186,6 +194,14 @@ export function sessionEndedPath(returnTo: string, fresh: boolean): string {
     query.set('fresh', '1');
   }
   return `/auth/session-ended?${query.toString()}`;
+}
+
+/**
+ * Where a render path sends a browser whose access token expired while Keycloak cannot refresh it:
+ * the page that asks to try again (`/auth/sign-in-unavailable`). `returnTo` must already be validated.
+ */
+export function signInUnavailablePath(returnTo: string): string {
+  return `/auth/sign-in-unavailable?${new URLSearchParams({ returnTo }).toString()}`;
 }
 
 /** Where a render path sends a browser without any session cookie. */

@@ -70,7 +70,7 @@ const nextPublicMessage =
 
 // The error classes of src/server/errors.ts (ERROR_KINDS): Next.js evaluates a server module once
 // per bundle, so `instanceof` is false for an error made by another bundle's copy of the class.
-const crossBundleErrors = '/^(BackendError|ConfigError|OidcGrantError|RefreshUnavailableError|SessionEndedError)$/';
+const crossBundleErrors = '/^(BackendError|ConfigError|OidcGrantError|SessionEndedError)$/';
 const crossBundleErrorMessage =
   "Next.js loads a server module once per bundle, so instanceof misses errors from another bundle; use the guard that the class's module exports (src/server/errors.ts).";
 

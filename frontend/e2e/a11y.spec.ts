@@ -102,8 +102,8 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   await inviteeContext.close();
 
   // the public pages: signed out, and the route handlers' pages (a sign-in callback without its
-  // login, the loop breaker for a cookie that names no session); a live page first (Firefox's
-  // last scan left a copy)
+  // login, sign-in unavailable, the loop breaker for a cookie that names no session); a live page
+  // first (Firefox's last scan left a copy)
   await page.goto('/organizations');
   await signOut(page);
   await expectReflow(page, 'signed out');
@@ -112,6 +112,10 @@ test('givenEveryRoute_whenScannedWithAxe_thenNoSeriousOrCriticalViolations', asy
   await expect(page.getByRole('heading', { level: 1, name: 'Sign-in expired, start again' })).toBeVisible();
   await expectReflow(page, 'sign-in expired');
   await expectNoSeriousAxeViolations(page, testInfo, 'sign-in expired');
+  await page.goto('/auth/sign-in-unavailable?returnTo=%2Forganizations');
+  await expect(page.getByRole('heading', { level: 1, name: 'Sign-in is temporarily unavailable' })).toBeVisible();
+  await expectReflow(page, 'sign-in unavailable');
+  await expectNoSeriousAxeViolations(page, testInfo, 'sign-in unavailable');
   await page.context().addCookies([{ name: SESSION_COOKIE, value: 'A'.repeat(43), url: `${DASHBOARD}/`, secure: true, httpOnly: true, sameSite: 'Lax' }]);
   await page.goto('/auth/session-ended?returnTo=%2Forganizations&fresh=1');
   await expect(page.getByRole('heading', { level: 1, name: 'We could not open your dashboard' })).toBeVisible();

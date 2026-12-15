@@ -6,7 +6,7 @@ import type { Bff } from '#server/bff.ts';
 import { handleCallback, handleLogin, handleLogout } from '#server/oidc/handlers.ts';
 import { LOGIN_COOKIE, SESSION_COOKIE } from '#server/session/cookies.ts';
 import { hashId } from '#server/session/store.ts';
-import { isRefreshUnavailableError } from '#server/session/verify.ts';
+import { REFRESH_RETRY_AFTER_MS } from '#server/session/verify.ts';
 
 import {
   browserRequest,
@@ -390,19 +390,155 @@ describe('refresh', () => {
     assert.equal(bff.counters.refreshFailures, 1);
   });
 
-  test('givenKeycloakUnreachableOnRefresh_whenAccessTokenExpired_thenRefreshUnavailableErrorAndSessionKept', async () => {
+  test('givenKeycloakUnreachableOnRefresh_whenAccessTokenExpired_thenUnavailableAndSessionKept', async () => {
     // Given
     const jar = new CookieJar();
     await signIn(bff, oidc, jar);
     clock.advance(301_000);
     oidc.behaviour.tokenEndpointDown = true;
 
-    // When / Then
-    await assert.rejects(
-      bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-6', method: 'GET' }),
-      (error: unknown) => isRefreshUnavailableError(error),
-    );
+    // When
+    const result = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-6', method: 'GET' });
+
+    // Then: a result, not an exception (S-A1: an unhandled error rendered the 500 page)
+    assert.deepEqual(result, { kind: 'unavailable' });
     assert.equal(bff.sessions.size, 1);
+    assert.equal(bff.counters.refreshFailures, 1);
+  });
+
+  test('givenRefreshJustFoundKeycloakUnreachable_whenVerifiedAgainWithinTheRetryWindow_thenNoNewGrant', async () => {
+    // Given: one failed refresh (S-A1: every console request waited about 5 s for its own attempt)
+    const jar = new CookieJar();
+    await signIn(bff, oidc, jar);
+    clock.advance(301_000);
+    oidc.behaviour.tokenEndpointDown = true;
+    await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-7', method: 'GET' });
+    clock.advance(REFRESH_RETRY_AFTER_MS - 1);
+
+    // When
+    const result = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-8', method: 'GET' });
+
+    // Then
+    assert.deepEqual(result, { kind: 'unavailable' });
+    assert.deepEqual(grantTypes(), ['authorization_code', 'refresh_token']);
+    assert.equal(bff.sessions.size, 1);
+  });
+
+  test('givenKeycloakBackAfterTheRetryWindow_whenVerified_thenRefreshTokenRedeemedAndSessionLive', async () => {
+    // Given: a failed refresh, then Keycloak answers again (its sessions survive a restart)
+    const jar = new CookieJar();
+    await signIn(bff, oidc, jar);
+    clock.advance(301_000);
+    oidc.behaviour.tokenEndpointDown = true;
+    await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-9', method: 'GET' });
+    oidc.behaviour.tokenEndpointDown = false;
+    clock.advance(REFRESH_RETRY_AFTER_MS);
+
+    // When
+    const result = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-10', method: 'GET' });
+
+    // Then
+    assert.equal(result.kind, 'live');
+    assert.equal(result.kind === 'live' ? result.session.accessToken : '', oidc.issued.accessTokens[1]);
+    assert.deepEqual(grantTypes(), ['authorization_code', 'refresh_token', 'refresh_token']);
+  });
+
+  test('givenTokenEndpointAnswersServerErrorWithOAuthBody_whenRefreshed_thenUnavailableAndSessionKept', async () => {
+    // Given: Keycloak without its database (S-A2) answers the grant with a 5xx, which is no refusal
+    const jar = new CookieJar();
+    await signIn(bff, oidc, jar);
+    clock.advance(301_000);
+    oidc.behaviour.tokenServerError = 500;
+
+    // When
+    const result = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-11', method: 'GET' });
+
+    // Then
+    assert.deepEqual(result, { kind: 'unavailable' });
+    assert.equal(bff.sessions.size, 1);
+  });
+
+  test('givenTokenEndpointSlowerThanTheRefreshDeadline_whenRefreshed_thenUnavailableWithinTheDeadline', async () => {
+    // Given: a token endpoint that answers after 3 s, and a refresh deadline of 0.3 s
+    bff = testBff(oidc, { clock: clock.now, oidcTimeouts: { refreshTimeoutSeconds: 0.3 } });
+    const jar = new CookieJar();
+    await signIn(bff, oidc, jar);
+    clock.advance(301_000);
+    oidc.behaviour.tokenDelayMs = 3_000;
+    const started = performance.now();
+
+    // When
+    const result = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-12', method: 'GET' });
+
+    // Then
+    const elapsedMs = performance.now() - started;
+    assert.deepEqual(result, { kind: 'unavailable' });
+    assert.ok(elapsedMs < 2_000, `the refresh took ${Math.round(elapsedMs)} ms`);
+    assert.equal(bff.sessions.size, 1);
+    await oidc.settled();
+  });
+
+  test('givenGrantCompletedByKeycloakAfterTheDeadline_whenRefreshedAfterThePause_thenSessionEnded', async () => {
+    // Given: Keycloak rotates the refresh token but answers after the deadline (the accepted cost of
+    // a short deadline: the kept refresh token is spent, so the user signs in again through SSO)
+    bff = testBff(oidc, { clock: clock.now, oidcTimeouts: { refreshTimeoutSeconds: 0.2 } });
+    const jar = new CookieJar();
+    await signIn(bff, oidc, jar);
+    clock.advance(301_000);
+    oidc.behaviour.tokenDelayMs = 600;
+    const late = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-13', method: 'GET' });
+    await oidc.settled();
+    delete oidc.behaviour.tokenDelayMs;
+    clock.advance(REFRESH_RETRY_AFTER_MS);
+
+    // When
+    const result = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-14', method: 'GET' });
+
+    // Then
+    assert.deepEqual(late, { kind: 'unavailable' });
+    assert.deepEqual(result, { kind: 'ended', fresh: false });
+    assert.equal(bff.sessions.size, 0);
+  });
+
+  test('givenRefreshesPausedBySessionA_whenSessionBWithExpiredTokenVerified_thenUnavailableWithoutAGrant', async () => {
+    // Given: two sessions with expired access tokens; A's refresh finds Keycloak unreachable
+    const first = new CookieJar();
+    const second = new CookieJar();
+    await signIn(bff, oidc, first);
+    await signIn(bff, oidc, second);
+    clock.advance(301_000);
+    oidc.behaviour.tokenEndpointDown = true;
+    await bff.verifier.verify(first.get(SESSION_COOKIE), { requestId: 'req-15', method: 'GET' });
+    const grants = oidc.tokenRequests.length;
+
+    // When
+    const result = await bff.verifier.verify(second.get(SESSION_COOKIE), { requestId: 'req-16', method: 'GET' });
+
+    // Then: the pause holds for every session, so B answers at once
+    assert.deepEqual(result, { kind: 'unavailable' });
+    assert.equal(oidc.tokenRequests.length, grants);
+    assert.equal(bff.sessions.size, 2);
+  });
+
+  test('givenRefreshesPaused_whenSessionWithValidTokenInsideTheRefreshWindowVerified_thenLiveWithItsTokenWithoutAGrant', async () => {
+    // Given: A's token expired; B's has 20 s left (inside the 30 s refresh window); A's refresh fails
+    const first = new CookieJar();
+    const second = new CookieJar();
+    await signIn(bff, oidc, first);
+    clock.advance(21_000);
+    await signIn(bff, oidc, second);
+    clock.advance(280_000);
+    oidc.behaviour.tokenEndpointDown = true;
+    await bff.verifier.verify(first.get(SESSION_COOKIE), { requestId: 'req-17', method: 'GET' });
+    const grants = oidc.tokenRequests.length;
+
+    // When
+    const result = await bff.verifier.verify(second.get(SESSION_COOKIE), { requestId: 'req-18', method: 'GET' });
+
+    // Then
+    assert.equal(result.kind, 'live');
+    assert.equal(result.kind === 'live' ? result.session.accessToken : '', oidc.issued.accessTokens[1]);
+    assert.equal(oidc.tokenRequests.length, grants);
   });
 
   test('givenExpiredRefreshToken_whenVerified_thenSessionEndedWithoutGrant', async () => {

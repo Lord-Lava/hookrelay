@@ -99,6 +99,12 @@ The Next.js server is the dashboard's backend-for-frontend (BFF, ADR-037 in
    also gets a 401 (for example an account being deleted), it shows "We could not open your
    dashboard" instead of looping through Keycloak. If Keycloak's token endpoint cannot be reached
    during the callback, the page "Sign-in is unavailable" answers 502.
+   If Keycloak cannot refresh an access token that has expired (unreachable, slower than the
+   4-second refresh deadline, or answering 5xx), the session is kept and a page or Server Action
+   redirects to `/auth/sign-in-unavailable` (the invitation page shows its sign-in step instead), which answers 503 with `Retry-After: 10` and "Try again" and
+   changes no session or cookie; for 10 seconds after such a failure no refresh is tried, so pages
+   answer at once, and once Keycloak answers again the next page refreshes the kept session without
+   a new sign-in (game day 2026-12-14, S-A1).
 7. `POST /auth/logout` (a plain HTML form, so it works without JavaScript) deletes the session,
    clears the session, login and invitation cookies and redirects to Keycloak's end-session
    endpoint with `id_token_hint` and `post_logout_redirect_uri=<origin>/signed-out`.
@@ -605,7 +611,7 @@ it in the `frontend-e2e` matrix of `.github/workflows/verify.yml` (`browser` × 
   bundle (instrumentation, each route handler, each page), and the process's Bff is built from the
   instrumentation bundle's copy, so a route handler or page holds a different copy of the class.
   Use the guard that the class's module exports (`isSessionEndedError`, `isBackendError`,
-  `isOidcGrantError`, `isRefreshUnavailableError`, `isConfigError`); they read a brand that
+  `isOidcGrantError`, `isConfigError`); they read a brand that
   `src/server/errors.ts` puts on every error. ESLint forbids `instanceof` with these classes, and a
   new error class gets a kind in `ERROR_KINDS` and in the rule of `eslint.config.mjs`.
   `test/cross-bundle.test.ts` reproduces the bundles with Node module hooks
@@ -705,7 +711,7 @@ See FRONTEND_PLAN section 5.2. After step F.9:
 - `src/instrumentation.ts` — configuration check and housekeeping at server start;
 - `src/app/` — `layout.tsx` (dynamic rendering, tokens, styles, font), `page.tsx` (redirect),
   `signed-out/page.tsx`, `not-found.tsx`, `error.tsx`, `global-error.tsx`,
-  `auth/{login,callback,logout,session-ended}/route.ts`, `invitations/stash/route.ts`,
+  `auth/{login,callback,logout,session-ended,sign-in-unavailable}/route.ts`, `invitations/stash/route.ts`,
   `invitations/accept/` (page and Server Action), `(dashboard)/layout.tsx` (session gate, the
   verify-email redirect and the idle warning; its Server Actions in `(dashboard)/actions/`, F.9), `(dashboard)/{verify-email,onboarding,organizations,projects}/` with the
   organization and project layouts, pages and Server Actions (`actions.ts` next to each page; the

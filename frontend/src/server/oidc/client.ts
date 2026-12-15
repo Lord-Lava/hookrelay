@@ -36,7 +36,9 @@ export interface GrantedTokens {
  * Why a grant failed. `invalid_grant`: the token endpoint refused a spent, rotated, revoked or
  * expired code or refresh token. `rejected`: any other refusal by the token endpoint, or an answer
  * that fails validation (ID-token signature, `iss`, `aud`, `nonce`, `exp`, subject). `unavailable`:
- * Keycloak could not be reached in time or answered with an unexpected status.
+ * Keycloak could not be reached in time, answered with an unexpected status, or answered with a
+ * server error (5xx, an OAuth error body included: Keycloak without its database, game day S-A2),
+ * which is an outage and no refusal of the grant.
  */
 export type GrantFailure = 'invalid_grant' | 'rejected' | 'unavailable';
 
@@ -66,9 +68,20 @@ export interface OidcClient {
 }
 
 export interface OidcClientOptions {
-  /** Deadline of each token and JWKS request (openid-client's default is 30 seconds). */
+  /** Deadline of each sign-in token request and its JWKS request (openid-client's default is 30 seconds). */
   readonly timeoutSeconds?: number;
+  /** Deadline of each refresh grant and its JWKS request; {@link REFRESH_TIMEOUT_SECONDS} by default. */
+  readonly refreshTimeoutSeconds?: number;
 }
+
+/** Deadline of a sign-in's code exchange: the user waits on the callback for it. */
+export const SIGN_IN_TIMEOUT_SECONDS = 10;
+/**
+ * Deadline of a refresh grant. A render waits for it, so it bounds how long a console page can
+ * hang while Keycloak is unreachable (game day S-A1: about 5 s per request, then the 500 page),
+ * and stays well above the token endpoint's answer time when Keycloak is healthy.
+ */
+export const REFRESH_TIMEOUT_SECONDS = 4;
 
 /**
  * Explicit server metadata instead of discovery (docs/FRONTEND_PLAN.md F.2 H.1): the browser-facing
@@ -120,6 +133,9 @@ function grantError(error: unknown): OidcGrantError {
     return error;
   }
   if (error instanceof ResponseBodyError) {
+    if (error.status >= 500) {
+      return new OidcGrantError('unavailable', { cause: error });
+    }
     return new OidcGrantError(error.error === 'invalid_grant' ? 'invalid_grant' : 'rejected', { cause: error });
   }
   const unavailable =
@@ -128,16 +144,8 @@ function grantError(error: unknown): OidcGrantError {
   return new OidcGrantError(unavailable ? 'unavailable' : 'rejected', { cause: error });
 }
 
-/**
- * The `hookrelay-dashboard` client of openid-client 6 (D-F05): confidential, `client_secret_basic`
- * (D-F10), PKCE S256 with `state` and `nonce`, ID tokens RS256 and signature-checked against the
- * JWKS ({@link enableNonRepudiationChecks}, because openid-client otherwise relies on TLS for a
- * token-endpoint response, and the internal hop is plain HTTP). openid-client's HTTPS-only rule
- * applies to a whole `Configuration`; it is lifted only when the internal base URL is `http://`,
- * and config.ts admits `http://` for the public endpoints only on `localhost`, so in a deployment
- * the lifted rule covers exactly the internal token and JWKS requests (the beta exception D-A18).
- */
-export function createOidcClient(config: DashboardConfig, options: OidcClientOptions = {}): OidcClient {
+/** One `Configuration` of the client; every request it sends has the deadline `timeoutSeconds`. */
+function clientConfiguration(config: DashboardConfig, timeoutSeconds: number): Configuration {
   const configuration = new Configuration(
     serverMetadata(config),
     config.oidcClientId,
@@ -148,7 +156,24 @@ export function createOidcClient(config: DashboardConfig, options: OidcClientOpt
     allowInsecureRequests(configuration);
   }
   enableNonRepudiationChecks(configuration);
-  configuration.timeout = options.timeoutSeconds ?? 10;
+  configuration.timeout = timeoutSeconds;
+  return configuration;
+}
+
+/**
+ * The `hookrelay-dashboard` client of openid-client 6 (D-F05): confidential, `client_secret_basic`
+ * (D-F10), PKCE S256 with `state` and `nonce`, ID tokens RS256 and signature-checked against the
+ * JWKS ({@link enableNonRepudiationChecks}, because openid-client otherwise relies on TLS for a
+ * token-endpoint response, and the internal hop is plain HTTP). openid-client's HTTPS-only rule
+ * applies to a whole `Configuration`; it is lifted only when the internal base URL is `http://`,
+ * and config.ts admits `http://` for the public endpoints only on `localhost`, so in a deployment
+ * the lifted rule covers exactly the internal token and JWKS requests (the beta exception D-A18).
+ * A `Configuration` has one deadline for all of its requests, so the refresh grant has its own,
+ * shorter one ({@link REFRESH_TIMEOUT_SECONDS}).
+ */
+export function createOidcClient(config: DashboardConfig, options: OidcClientOptions = {}): OidcClient {
+  const configuration = clientConfiguration(config, options.timeoutSeconds ?? SIGN_IN_TIMEOUT_SECONDS);
+  const refreshConfiguration = clientConfiguration(config, options.refreshTimeoutSeconds ?? REFRESH_TIMEOUT_SECONDS);
   const redirectUri = `${config.dashboardOrigin}/auth/callback`;
 
   return {
@@ -183,7 +208,7 @@ export function createOidcClient(config: DashboardConfig, options: OidcClientOpt
 
     async refresh(refreshToken, expectedSubject) {
       try {
-        const response = await refreshTokenGrant(configuration, refreshToken);
+        const response = await refreshTokenGrant(refreshConfiguration, refreshToken);
         const subject = response.claims()?.sub;
         if (subject !== undefined && subject !== expectedSubject) {
           throw new OidcGrantError('rejected');
